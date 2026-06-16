@@ -198,6 +198,22 @@ mod tests {
     }
 
     #[test]
+    fn tuplo_vs_agrupamento() {
+        // `(e)` é só agrupamento; `(a, b)` é um tuplo; `()` é o tuplo vazio.
+        assert!(!matches!(pe("(1 + 2)"), Expr::Tuple(_)));
+        match pe("(1, 2, 3)") {
+            Expr::Tuple(items) => assert_eq!(items.len(), 3),
+            other => panic!("esperava tuplo, veio {other:?}"),
+        }
+        match pe("()") {
+            Expr::Tuple(items) => assert!(items.is_empty()),
+            other => panic!("esperava tuplo vazio, veio {other:?}"),
+        }
+        // vírgula final tolerada
+        assert!(matches!(pe("(1, 2,)"), Expr::Tuple(_)));
+    }
+
+    #[test]
     fn matmul_liga_mais_que_soma() {
         // a + b @ c  ==  a + (b @ c)
         match pe("a + b @ c") {

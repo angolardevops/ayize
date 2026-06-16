@@ -197,7 +197,7 @@ impl Resolver {
                 self.resolve_expr(base);
                 self.resolve_expr(index);
             }
-            Expr::List(items) => {
+            Expr::List(items) | Expr::Tuple(items) => {
                 for it in items {
                     self.resolve_expr(it);
                 }
