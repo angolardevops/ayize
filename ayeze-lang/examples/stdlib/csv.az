@@ -1,0 +1,21 @@
+// Uso do módulo `csv` da stdlib (API .az): ingestão de datasets tabulares (RFC
+// 4180 — aspas, vírgulas e quebras embutidas). NOTA: design da superfície;
+// implementação real e testada em crates/ayeze-stdlib/src/csv.rs (Rust).
+
+import csv
+import fs
+
+fn main() {
+    // parse com cabeçalho: primeira linha = nomes das colunas
+    let (cols, registos) = csv.parse_with_header(fs.read("dataset.csv")?)?
+    print("colunas: ${cols}")
+
+    // pipeline de dados: filtrar/agregar uma coluna
+    for r in registos {
+        print("${r["city"]} → ${r["pop"]}")
+    }
+
+    // escrever de volta (cita só o necessário, escapa aspas como "")
+    let linhas = [["id", "text"], ["1", "a,b\"c"]]
+    fs.write("saida.csv", csv.write(linhas))?
+}
