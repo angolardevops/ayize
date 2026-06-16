@@ -1,0 +1,20 @@
+// Uso do módulo `complex` da stdlib (API .az): números complexos + DFT — a base
+// de sinal e de computação quântica. NOTA: design da superfície; implementação real
+// e testada (Euler, DFT round-trip) em crates/ayeze-stdlib/src/complex.rs (Rust).
+
+import complex
+
+fn main() {
+    // aritmética complexa (operadores + - * /)
+    let a = complex.new(1.0, 2.0)
+    let b = complex.new(3.0, 4.0)
+    print("(1+2i)(3+4i) = ${a * b}")   // -5+10i
+    print("|3+4i| = ${b.abs()}")        // 5
+
+    // identidade de Euler: e^{iπ} = -1
+    print("e^{iπ} = ${complex.i().scale(3.14159265).exp()}")
+
+    // transformada de Fourier de um sinal
+    let espectro = complex.dft(sinal)
+    // ... análise de frequências, filtros, etc.
+}
