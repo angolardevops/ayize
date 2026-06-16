@@ -62,6 +62,50 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     Ok(Tensor { shape: vec![m, n], data })
 }
 
+/// Quantos worker threads usar por defeito (cores disponíveis).
+pub fn num_threads() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+}
+
+/// `matmul` **paralelo**: divide as linhas do resultado pelos `threads` workers
+/// (cada um escreve a sua fatia disjunta). Resultado **idêntico** ao `matmul`
+/// sequencial (mesmas operações, só repartidas) — é o despacho de eficiência para
+/// matrizes grandes, sem dependências externas (a HAL acrescenta GPU/NPU/BLAS).
+pub fn matmul_parallel(a: &Tensor, b: &Tensor, threads: usize) -> Result<Tensor, String> {
+    if a.shape.len() != 2 || b.shape.len() != 2 {
+        return Err("matmul requires two 2-D tensors".into());
+    }
+    let (m, k) = (a.shape[0], a.shape[1]);
+    let (k2, n) = (b.shape[0], b.shape[1]);
+    if k != k2 {
+        return Err(format!(
+            "matmul: inner dimensions do not match: [{m}, {k}] @ [{k2}, {n}] ({k} vs {k2})"
+        ));
+    }
+    let threads = threads.max(1);
+    let mut data = vec![0.0f32; m * n];
+    let rows_per = m.div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        for (t, out_chunk) in data.chunks_mut(rows_per * n).enumerate() {
+            let (a, b) = (&a, &b);
+            let row0 = t * rows_per;
+            s.spawn(move || {
+                for (ri, out_row) in out_chunk.chunks_mut(n).enumerate() {
+                    let i = row0 + ri;
+                    for (j, slot) in out_row.iter_mut().enumerate() {
+                        let mut acc = 0.0f32;
+                        for p in 0..k {
+                            acc += a.data[i * k + p] * b.data[p * n + j];
+                        }
+                        *slot = acc;
+                    }
+                }
+            });
+        }
+    });
+    Ok(Tensor { shape: vec![m, n], data })
+}
+
 /// Soma elemento-a-elemento (formas iguais).
 pub fn add(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     if a.shape != b.shape {
@@ -149,6 +193,20 @@ mod tests {
         let c = matmul(&a, &b).unwrap();
         assert_eq!(c.shape, vec![2, 2]);
         assert!(approx(&c.data, &[4.0, 5.0, 10.0, 11.0]));
+    }
+
+    #[test]
+    fn matmul_paralelo_iguala_o_sequencial() {
+        // resultado idêntico ao naïve, para várias formas (incl. linhas não
+        // divisíveis pelo nº de threads).
+        for (m, k, n) in [(5usize, 3usize, 4usize), (7, 7, 7), (1, 8, 2), (16, 4, 9)] {
+            let a = Tensor::matrix(m, k, (0..m * k).map(|i| (i as f32 % 5.0) - 2.0).collect()).unwrap();
+            let b = Tensor::matrix(k, n, (0..k * n).map(|i| (i as f32 % 3.0) - 1.0).collect()).unwrap();
+            let seq = matmul(&a, &b).unwrap();
+            for threads in [1, 2, 4, 8] {
+                assert_eq!(matmul_parallel(&a, &b, threads).unwrap(), seq, "m{m} k{k} n{n} t{threads}");
+            }
+        }
     }
 
     #[test]
