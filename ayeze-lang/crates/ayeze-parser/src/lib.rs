@@ -1,0 +1,198 @@
+//! Parser da Ayeze — recursive descent (estrutura) + Pratt (expressões).
+//!
+//! Consome os `(Token, Span)` do `ayeze-lexer` e produz a AST de `ast.rs`.
+
+pub mod ast;
+mod expr;
+mod stmt;
+
+use ayeze_lexer::{Span, Token};
+use ast::*;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseError {
+    pub msg: String,
+    pub span: Span,
+}
+
+pub struct Parser {
+    toks: Vec<(Token, Span)>,
+    pos: usize,
+}
+
+impl Parser {
+    pub fn new(toks: Vec<(Token, Span)>) -> Self {
+        Self { toks, pos: 0 }
+    }
+
+    fn peek(&self) -> Option<&Token> {
+        self.toks.get(self.pos).map(|(t, _)| t)
+    }
+
+    fn advance(&mut self) -> Option<Token> {
+        let t = self.toks.get(self.pos).map(|(t, _)| t.clone());
+        if t.is_some() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn eat(&mut self, want: &Token) -> bool {
+        if self.peek() == Some(want) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, want: Token) -> Result<(), ParseError> {
+        if self.eat(&want) {
+            Ok(())
+        } else {
+            Err(self.error(&format!("esperava {:?}", want)))
+        }
+    }
+
+    fn error(&self, msg: &str) -> ParseError {
+        let span = self
+            .toks
+            .get(self.pos)
+            .map(|(_, s)| s.clone())
+            .unwrap_or(0..0);
+        ParseError {
+            msg: msg.to_string(),
+            span,
+        }
+    }
+
+    /// Consome e devolve um identificador, ou erro.
+    fn ident(&mut self) -> Result<String, ParseError> {
+        match self.advance() {
+            Some(Token::Ident(s)) => Ok(s),
+            _ => Err(self.error("esperava um identificador")),
+        }
+    }
+
+    /// Um bloco `{ stmt* }`.
+    fn parse_block(&mut self) -> Result<Block, ParseError> {
+        self.expect(Token::LBrace)?;
+        let mut stmts = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            stmts.push(self.parse_stmt()?);
+        }
+        self.expect(Token::RBrace)?;
+        Ok(stmts)
+    }
+
+    /// Um tipo: `int`, `User`, `tensor<T>`, `chan<T>`, `list<T>`, `?T`, `dyn`.
+    fn parse_type(&mut self) -> Result<Type, ParseError> {
+        match self.advance() {
+            Some(Token::Tensor) => {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::Tensor(Box::new(t)))
+            }
+            Some(Token::Chan) => {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::Chan(Box::new(t)))
+            }
+            Some(Token::List) => {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::List(Box::new(t)))
+            }
+            Some(Token::Dyn) => Ok(Type::Dyn),
+            Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
+            Some(Token::Ident(s)) => Ok(Type::Named(s)),
+            other => Err(self.error(&format!("esperava um tipo, encontrei {:?}", other))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pe(s: &str) -> Expr {
+        let toks = ayeze_lexer::tokenize(s).unwrap();
+        Parser::new(toks).parse_expr(0).unwrap()
+    }
+
+    #[test]
+    fn matmul_liga_mais_que_soma() {
+        // a + b @ c  ==  a + (b @ c)
+        match pe("a + b @ c") {
+            Expr::Binary { op: BinOp::Add, right, .. } => {
+                assert!(matches!(*right, Expr::Binary { op: BinOp::MatMul, .. }));
+            }
+            other => panic!("esperava Add no topo, veio {:?}", other),
+        }
+    }
+
+    #[test]
+    fn estrela_liga_mais_que_soma() {
+        // 2 + 3 * 4  ==  2 + (3 * 4)
+        match pe("2 + 3 * 4") {
+            Expr::Binary { op: BinOp::Add, right, .. } => {
+                assert!(matches!(*right, Expr::Binary { op: BinOp::Mul, .. }))
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn power_associa_a_direita() {
+        // 2 ** 3 ** 2  ==  2 ** (3 ** 2)
+        match pe("2 ** 3 ** 2") {
+            Expr::Binary { op: BinOp::Pow, right, .. } => {
+                assert!(matches!(*right, Expr::Binary { op: BinOp::Pow, .. }))
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn pipe_e_o_mais_fraco() {
+        // a + b |> f  ==  (a + b) |> f
+        match pe("a + b |> f") {
+            Expr::Binary { op: BinOp::Pipe, left, .. } => {
+                assert!(matches!(*left, Expr::Binary { op: BinOp::Add, .. }))
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn chamada_campo_try() {
+        // x.f(1)?  ->  Try(Call(Field(x, "f"), [1]))
+        assert!(matches!(pe("x.f(1)?"), Expr::Try { .. }));
+    }
+
+    #[test]
+    fn parseia_funcao() {
+        let toks = ayeze_lexer::tokenize("fn add(a: int, b: int) -> int { return a + b }").unwrap();
+        let f = Parser::new(toks).parse_function().unwrap();
+        assert_eq!(f.name, "add");
+        assert_eq!(f.params.len(), 2);
+        assert!(f.ret.is_some());
+        assert_eq!(f.body.len(), 1);
+    }
+
+    #[test]
+    fn let_mut_com_tipo() {
+        let toks = ayeze_lexer::tokenize("let mut x: int = 5").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::Let { name, mutable, ty, .. } => {
+                assert_eq!(name, "x");
+                assert!(mutable);
+                assert!(ty.is_some());
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+}

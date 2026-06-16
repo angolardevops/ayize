@@ -1,0 +1,161 @@
+//! Expressões via Pratt parsing (precedência por "binding power").
+
+use crate::ast::*;
+use crate::{ParseError, Parser};
+use ayeze_lexer::Token;
+
+/// Força de ligação dos operadores binários: `(esquerda, direita)`.
+/// `esquerda < direita` ⇒ associativo à esquerda; `esquerda > direita` ⇒ à direita.
+fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
+    use Token::*;
+    Some(match tok {
+        PipeOp => (1, 2),                          // |>  — o mais fraco
+        OrOr => (3, 4),
+        AndAnd => (5, 6),
+        EqEq | NotEq | Lt | Gt | Le | Ge => (7, 8),
+        Plus | Minus => (9, 10),
+        Star | Slash | Percent | At => (11, 12),   // @ junto a * e /
+        Power => (14, 13),                          // **  — mais forte e à direita
+        _ => return None,
+    })
+}
+
+/// Remove as aspas exteriores de um literal de string (`"a"` → `a`).
+fn unquote(raw: &str) -> String {
+    raw.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(raw)
+        .to_string()
+}
+
+fn to_binop(t: &Token) -> BinOp {
+    use Token::*;
+    match t {
+        Plus => BinOp::Add,
+        Minus => BinOp::Sub,
+        Star => BinOp::Mul,
+        Slash => BinOp::Div,
+        Percent => BinOp::Mod,
+        At => BinOp::MatMul,
+        Power => BinOp::Pow,
+        EqEq => BinOp::Eq,
+        NotEq => BinOp::Ne,
+        Lt => BinOp::Lt,
+        Gt => BinOp::Gt,
+        Le => BinOp::Le,
+        Ge => BinOp::Ge,
+        AndAnd => BinOp::And,
+        OrOr => BinOp::Or,
+        PipeOp => BinOp::Pipe,
+        _ => unreachable!("não é operador binário: {:?}", t),
+    }
+}
+
+impl Parser {
+    /// Pratt: analisa uma expressão com força mínima `min_bp`.
+    pub fn parse_expr(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
+        let mut left = self.parse_prefix()?;
+
+        while let Some(tok) = self.peek().cloned() {
+            // Pós-fixos (mais fortes que qualquer infixo): () [] . ?
+            if self.parse_postfix(&mut left, &tok)? {
+                continue;
+            }
+
+            let (l_bp, r_bp) = match infix_bp(&tok) {
+                Some(bp) if bp.0 >= min_bp => bp,
+                _ => break,
+            };
+            let _ = l_bp;
+            self.advance(); // consome o operador
+            let right = self.parse_expr(r_bp)?;
+            left = Expr::Binary {
+                op: to_binop(&tok),
+                left: Box::new(left),
+                right: Box::new(right),
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
+        match self.advance() {
+            Some(Token::Int(n)) => Ok(Expr::Int(n)),
+            Some(Token::Float(f)) => Ok(Expr::Float(f)),
+            Some(Token::Str(s)) => Ok(Expr::Str(unquote(&s))),
+            Some(Token::True) => Ok(Expr::Bool(true)),
+            Some(Token::False) => Ok(Expr::Bool(false)),
+            Some(Token::Ident(s)) => Ok(Expr::Ident(s)),
+            Some(Token::Minus) => Ok(Expr::Unary {
+                op: UnOp::Neg,
+                expr: Box::new(self.parse_expr(13)?),
+            }),
+            Some(Token::Bang) => Ok(Expr::Unary {
+                op: UnOp::Not,
+                expr: Box::new(self.parse_expr(13)?),
+            }),
+            Some(Token::Await) => Ok(Expr::Await {
+                expr: Box::new(self.parse_expr(13)?),
+            }),
+            Some(Token::LParen) => {
+                let e = self.parse_expr(0)?;
+                self.expect(Token::RParen)?;
+                Ok(e)
+            }
+            other => Err(self.error(&format!("esperava uma expressão, encontrei {:?}", other))),
+        }
+    }
+
+    /// Trata `()` `[]` `.` `?`. Devolve `true` se consumiu algo.
+    fn parse_postfix(&mut self, left: &mut Expr, tok: &Token) -> Result<bool, ParseError> {
+        match tok {
+            Token::LParen => {
+                self.advance();
+                let mut args = Vec::new();
+                while self.peek() != Some(&Token::RParen) {
+                    args.push(self.parse_expr(0)?);
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Token::RParen)?;
+                *left = Expr::Call {
+                    callee: Box::new(left.clone()),
+                    args,
+                };
+                Ok(true)
+            }
+            Token::LBracket => {
+                self.advance();
+                let index = self.parse_expr(0)?;
+                self.expect(Token::RBracket)?;
+                *left = Expr::Index {
+                    base: Box::new(left.clone()),
+                    index: Box::new(index),
+                };
+                Ok(true)
+            }
+            Token::Dot => {
+                self.advance();
+                match self.advance() {
+                    Some(Token::Ident(name)) => {
+                        *left = Expr::Field {
+                            base: Box::new(left.clone()),
+                            name,
+                        };
+                        Ok(true)
+                    }
+                    _ => Err(self.error("esperava nome de campo após '.'")),
+                }
+            }
+            Token::Question => {
+                self.advance();
+                *left = Expr::Try {
+                    expr: Box::new(left.clone()),
+                };
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}

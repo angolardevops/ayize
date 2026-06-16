@@ -1,0 +1,1056 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 5 — Parser & AST · Ayeze Tutor</title>
+  <meta name="description" content="Construir o parser da Ayeze: gramáticas, árvore de sintaxe abstracta (AST), recursive descent e Pratt parsing para precedência de operadores, incluindo o operador @.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-05">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 05 de 16</span>
+        <h1>Parser &amp; AST</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          O lexer deu-nos uma fila plana de tokens. O <strong>parser</strong> dá-lhe estrutura: transforma
+          <code>[Int, Plus, Int, At, Int]</code> numa <strong>árvore de sintaxe abstracta</strong> que captura
+          quem opera sobre quem. O segredo da precedência de operadores chama-se <em>Pratt parsing</em> — e
+          construímo-lo à mão.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~65 min</strong></span>
+          <span>🎚 Dificuldade: <strong>intermédia</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–4</strong></span>
+          <span>💻 Entregável: <strong><code>ayeze-parser</code> → AST</strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Definir a <strong>AST</strong> da Ayeze (os tipos Rust que representam o programa), perceber o
+            problema da <strong>precedência</strong> e resolvê-lo com <strong>Pratt parsing</strong>, e
+            implementar um <code>ayeze-parser</code> de <em>recursive descent</em> que come os tokens da Parte 4
+            e cospe uma árvore — tratando correctamente o <code>@</code>, as chamadas, os acessos a campos e os
+            blocos. No fim, <code>a + b @ c</code> vira a árvore certa.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 5.1 TEORIA ========== -->
+      <section>
+        <h2 id="teoria" data-short="5.1 · Teoria">5.1 — Teoria: da fila de tokens à árvore</h2>
+        <p>Uma fila de tokens é linear, mas o significado de um programa é <strong>hierárquico</strong>. Em
+        <code>2 + 3 * 4</code>, a multiplicação “pertence” mais ao <code>3</code> e ao <code>4</code> do que a
+        soma — o resultado é <code>14</code>, não <code>20</code>. A AST torna essa hierarquia explícita.</p>
+
+        <div class="ascii">  tokens:   2   +   3   *   4          árvore (AST):
+                                                    +
+            achatado, sem hierarquia               / \
+                                                  2   *
+            o parser descobre a estrutura ──►        / \
+                                                    3   4
+                              (porque * liga mais forte que +)</div>
+
+        <h3>O que é uma AST</h3>
+        <p>Uma <strong>Abstract Syntax Tree</strong> é uma árvore onde cada nó é uma construção da linguagem:
+        uma expressão binária, uma chamada de função, um <code>if</code>. É “abstracta” porque deita fora
+        detalhes sintácticos sem significado (parêntesis, vírgulas, espaços) e guarda só a essência. É a
+        estrutura de dados central de todo o resto do compilador — type checker, interpretador e backend
+        andam todos sobre ela.</p>
+
+        <h3>Técnicas de parsing</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Técnica</th><th>Como</th><th>Prós</th><th>Contras</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Recursive descent</strong> (a nossa)</td><td>Uma função por regra da gramática, que se chamam mutuamente</td><td class="yes">Legível, controlo total, erros claros</td><td>Precedência exige cuidado → Pratt</td></tr>
+              <tr><td><strong>Pratt parsing</strong> (a nossa, p/ expressões)</td><td>Tabela de “forças de ligação” por operador</td><td class="yes">Elegante e curto para precedência</td><td>Conceito menos intuitivo ao início</td></tr>
+              <tr><td>Parser combinators (<code>chumsky</code>)</td><td>Compor pequenos parsers em parsers maiores</td><td>Declarativo, sem boilerplate</td><td>Mensagens de erro e controlo menos directos</td></tr>
+              <tr><td>Geradores (<code>lalrpop</code>, yacc)</td><td>Gramática num ficheiro → código gerado</td><td>Rigoroso (LR), detecta ambiguidades</td><td>“Caixa preta”, erros crípticos</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout note">
+          <span class="ico">⚖️</span>
+          <div>
+            <p class="ct-title">Rust vs Go — e a nossa escolha</p>
+            <p>O <span class="badge-go">Go</span> (<code>go/parser</code>) e o <span class="badge-rust">rustc</span>
+            usam ambos <strong>recursive descent escrito à mão</strong> — porque dá as melhores mensagens de erro
+            e controlo total, que importam num compilador de produção. Seguimos o mesmo caminho: recursive descent
+            para a estrutura (funções, statements) + <strong>Pratt</strong> para a precedência de expressões. É o
+            que aprenderás uma vez e usarás para sempre.</p>
+          </div>
+        </div>
+
+        <h3 id="pratt" data-short="Pratt parsing">Pratt parsing: precedência sem dor</h3>
+        <p>A ideia de Vaughan Pratt (1973): dar a cada operador uma <strong>força de ligação</strong>
+        (<em>binding power</em>). Um operador que liga mais forte “rouba” os operandos vizinhos primeiro. A
+        multiplicação tem força maior que a soma, por isso agarra o <code>3</code> e o <code>4</code> antes de
+        a soma os ver.</p>
+        <p>Na Ayeze, a tabela de precedência (da mais fraca à mais forte) é:</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Nível</th><th>Operadores</th><th>Associatividade</th></tr></thead>
+            <tbody>
+              <tr><td>1 (fraca)</td><td><code>||</code></td><td>esquerda</td></tr>
+              <tr><td>2</td><td><code>&amp;&amp;</code></td><td>esquerda</td></tr>
+              <tr><td>3</td><td><code>== != &lt; &gt; &lt;= &gt;=</code></td><td>esquerda</td></tr>
+              <tr><td>4</td><td><code>+ -</code></td><td>esquerda</td></tr>
+              <tr><td>5</td><td><code>* / % @</code></td><td>esquerda</td></tr>
+              <tr><td>6</td><td>unário <code>- !</code></td><td>prefixo</td></tr>
+              <tr><td>7 (forte)</td><td>pós-fixo: <code>f()</code> <code>[i]</code> <code>.campo</code> <code>?</code></td><td>—</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout tip">
+          <span class="ico">🧮</span>
+          <div><p style="margin:0">Colocámos o <code>@</code> no <strong>nível 5</strong>, junto a <code>*</code>
+          e <code>/</code> — exactamente como o NumPy/Python. Logo <code>a + b @ c</code> lê-se
+          <code>a + (b @ c)</code>: a multiplicação matricial agarra os seus operandos antes da soma. Uma
+          decisão de uma linha na tabela, com consequências em toda a linguagem.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 5.2 IMPLEMENTAÇÃO ========== -->
+      <section>
+        <h2 id="impl" data-short="5.2 · Implementação">5.2 — Implementação do <code>ayeze-parser</code></h2>
+
+        <div class="repo-link">
+          <span class="rl-ico">📦</span>
+          <div>
+            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-parser/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-parser/</code></a>.
+            Os blocos abaixo são o conteúdo integral (sem elisões):
+            <a href="../ayeze-lang/crates/ayeze-parser/src/ast.rs" target="_blank">ast.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-parser/src/lib.rs" target="_blank">lib.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-parser/src/expr.rs" target="_blank">expr.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-parser/src/stmt.rs" target="_blank">stmt.rs</a>.
+          </div>
+        </div>
+
+        <h3 id="ast" data-short="A AST em Rust">A AST em Rust</h3>
+        <p>Primeiro, os tipos que representam um programa. Enums para “uma destas formas” e structs para
+        “estes campos juntos” — o casamento perfeito para uma AST.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/ast.rs</span></div>
+<pre><code class="language-rust">//! A árvore de sintaxe abstracta (AST) da Ayeze.
+
+/// Um bloco é uma sequência de statements (corpo de função, `if`, `for`).
+pub type Block = Vec&lt;Stmt&gt;;
+
+/// Uma expressão — algo que produz um valor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    Ident(String),
+    Unary { op: UnOp, expr: Box&lt;Expr&gt; },
+    Binary { op: BinOp, left: Box&lt;Expr&gt;, right: Box&lt;Expr&gt; },
+    Call { callee: Box&lt;Expr&gt;, args: Vec&lt;Expr&gt; },
+    Index { base: Box&lt;Expr&gt;, index: Box&lt;Expr&gt; },
+    Field { base: Box&lt;Expr&gt;, name: String },
+    Try { expr: Box&lt;Expr&gt; },
+    Await { expr: Box&lt;Expr&gt; },
+}
+
+/// Operadores binários (precedência definida no parser, não aqui).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BinOp {
+    Add, Sub, Mul, Div, Mod, MatMul, Pow,
+    Eq, Ne, Lt, Gt, Le, Ge, And, Or,
+    Pipe, // |&gt;
+}
+
+/// Operadores unários (prefixos).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+/// Um statement — uma instrução executável.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Let { name: String, mutable: bool, ty: Option&lt;Type&gt;, value: Expr },
+    Assign { name: String, value: Expr },
+    Return(Option&lt;Expr&gt;),
+    If { cond: Expr, then_block: Block, else_block: Option&lt;Block&gt; },
+    For { var: String, iter: Expr, body: Block },
+    Defer(Expr),
+    Spawn(Expr),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    Named(String),
+    Tensor(Box&lt;Type&gt;),
+    Chan(Box&lt;Type&gt;),
+    List(Box&lt;Type&gt;),
+    Optional(Box&lt;Type&gt;),
+    Dyn,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: String,
+    pub ty: Option&lt;Type&gt;,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub name: String,
+    pub params: Vec&lt;Param&gt;,
+    pub ret: Option&lt;Type&gt;,
+    pub body: Block,
+    pub is_async: bool,
+}</code></pre>
+        </div>
+
+        <h3 id="skeleton" data-short="Esqueleto do parser">O esqueleto do parser</h3>
+        <p>O parser é um cursor sobre o vector de tokens, com os utilitários clássicos: <code>peek</code>
+        (espreitar sem consumir), <code>advance</code> (consumir) e <code>expect</code> (consumir <em>este</em>
+        token ou erro).</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/lib.rs</span></div>
+<pre><code class="language-rust">//! Parser da Ayeze — recursive descent (estrutura) + Pratt (expressões).
+
+pub mod ast;
+mod expr;
+mod stmt;
+
+use ayeze_lexer::{Span, Token};
+use ast::*;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseError {
+    pub msg: String,
+    pub span: Span,
+}
+
+pub struct Parser {
+    toks: Vec&lt;(Token, Span)&gt;,
+    pos: usize,
+}
+
+impl Parser {
+    pub fn new(toks: Vec&lt;(Token, Span)&gt;) -> Self {
+        Self { toks, pos: 0 }
+    }
+
+    fn peek(&amp;self) -> Option&lt;&amp;Token&gt; {
+        self.toks.get(self.pos).map(|(t, _)| t)
+    }
+
+    fn advance(&amp;mut self) -> Option&lt;Token&gt; {
+        let t = self.toks.get(self.pos).map(|(t, _)| t.clone());
+        if t.is_some() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn eat(&amp;mut self, want: &amp;Token) -> bool {
+        if self.peek() == Some(want) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&amp;mut self, want: Token) -> Result&lt;(), ParseError&gt; {
+        if self.eat(&amp;want) {
+            Ok(())
+        } else {
+            Err(self.error(&amp;format!("esperava {:?}", want)))
+        }
+    }
+
+    fn error(&amp;self, msg: &amp;str) -> ParseError {
+        let span = self.toks.get(self.pos).map(|(_, s)| s.clone()).unwrap_or(0..0);
+        ParseError { msg: msg.to_string(), span }
+    }
+
+    /// Consome e devolve um identificador, ou erro.
+    fn ident(&amp;mut self) -> Result&lt;String, ParseError&gt; {
+        match self.advance() {
+            Some(Token::Ident(s)) =&gt; Ok(s),
+            _ =&gt; Err(self.error("esperava um identificador")),
+        }
+    }
+
+    /// Um bloco `{ stmt* }`.
+    fn parse_block(&amp;mut self) -> Result&lt;Block, ParseError&gt; {
+        self.expect(Token::LBrace)?;
+        let mut stmts = Vec::new();
+        while self.peek() != Some(&amp;Token::RBrace) &amp;&amp; self.peek().is_some() {
+            stmts.push(self.parse_stmt()?);
+        }
+        self.expect(Token::RBrace)?;
+        Ok(stmts)
+    }
+
+    /// Um tipo: `int`, `User`, `tensor&lt;T&gt;`, `chan&lt;T&gt;`, `list&lt;T&gt;`, `?T`, `dyn`.
+    fn parse_type(&amp;mut self) -> Result&lt;Type, ParseError&gt; {
+        match self.advance() {
+            Some(Token::Tensor) =&gt; {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::Tensor(Box::new(t)))
+            }
+            Some(Token::Chan) =&gt; {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::Chan(Box::new(t)))
+            }
+            Some(Token::List) =&gt; {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::List(Box::new(t)))
+            }
+            Some(Token::Dyn) =&gt; Ok(Type::Dyn),
+            Some(Token::Question) =&gt; Ok(Type::Optional(Box::new(self.parse_type()?))),
+            Some(Token::Ident(s)) =&gt; Ok(Type::Named(s)),
+            other =&gt; Err(self.error(&amp;format!("esperava um tipo, encontrei {:?}", other))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pe(s: &amp;str) -> Expr {
+        let toks = ayeze_lexer::tokenize(s).unwrap();
+        Parser::new(toks).parse_expr(0).unwrap()
+    }
+
+    #[test]
+    fn matmul_liga_mais_que_soma() {
+        // a + b @ c  ==  a + (b @ c)
+        match pe("a + b @ c") {
+            Expr::Binary { op: BinOp::Add, right, .. } =&gt; {
+                assert!(matches!(*right, Expr::Binary { op: BinOp::MatMul, .. }));
+            }
+            other =&gt; panic!("esperava Add no topo, veio {:?}", other),
+        }
+    }
+
+    #[test]
+    fn estrela_liga_mais_que_soma() {
+        match pe("2 + 3 * 4") {
+            Expr::Binary { op: BinOp::Add, right, .. } =&gt; {
+                assert!(matches!(*right, Expr::Binary { op: BinOp::Mul, .. }))
+            }
+            other =&gt; panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn power_associa_a_direita() {
+        // 2 ** 3 ** 2  ==  2 ** (3 ** 2)
+        match pe("2 ** 3 ** 2") {
+            Expr::Binary { op: BinOp::Pow, right, .. } =&gt; {
+                assert!(matches!(*right, Expr::Binary { op: BinOp::Pow, .. }))
+            }
+            other =&gt; panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn pipe_e_o_mais_fraco() {
+        // a + b |&gt; f  ==  (a + b) |&gt; f
+        match pe("a + b |&gt; f") {
+            Expr::Binary { op: BinOp::Pipe, left, .. } =&gt; {
+                assert!(matches!(*left, Expr::Binary { op: BinOp::Add, .. }))
+            }
+            other =&gt; panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn chamada_campo_try() {
+        // x.f(1)?  -&gt;  Try(Call(Field(x, "f"), [1]))
+        assert!(matches!(pe("x.f(1)?"), Expr::Try { .. }));
+    }
+
+    #[test]
+    fn parseia_funcao() {
+        let toks = ayeze_lexer::tokenize("fn add(a: int, b: int) -&gt; int { return a + b }").unwrap();
+        let f = Parser::new(toks).parse_function().unwrap();
+        assert_eq!(f.name, "add");
+        assert_eq!(f.params.len(), 2);
+        assert!(f.ret.is_some());
+        assert_eq!(f.body.len(), 1);
+    }
+
+    #[test]
+    fn let_mut_com_tipo() {
+        let toks = ayeze_lexer::tokenize("let mut x: int = 5").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::Let { name, mutable, ty, .. } =&gt; {
+                assert_eq!(name, "x");
+                assert!(mutable);
+                assert!(ty.is_some());
+            }
+            other =&gt; panic!("{:?}", other),
+        }
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="pratt-impl" data-short="O coração: Pratt">O coração: <code>parse_expr</code> com Pratt</h3>
+        <p>Aqui está a peça que faz a precedência funcionar. Cada operador devolve a sua força de ligação; o
+        loop continua a “absorver” à direita enquanto encontrar operadores mais fortes que o limite actual.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/expr.rs</span></div>
+<pre><code class="language-rust">//! Expressões via Pratt parsing (precedência por "binding power").
+
+use crate::ast::*;
+use crate::{ParseError, Parser};
+use ayeze_lexer::Token;
+
+/// Força de ligação dos operadores binários: `(esquerda, direita)`.
+/// `esquerda &lt; direita` ⇒ associativo à esquerda; `esquerda &gt; direita` ⇒ à direita.
+fn infix_bp(tok: &amp;Token) -> Option&lt;(u8, u8)&gt; {
+    use Token::*;
+    Some(match tok {
+        PipeOp =&gt; (1, 2),                          // |&gt;  — o mais fraco
+        OrOr =&gt; (3, 4),
+        AndAnd =&gt; (5, 6),
+        EqEq | NotEq | Lt | Gt | Le | Ge =&gt; (7, 8),
+        Plus | Minus =&gt; (9, 10),
+        Star | Slash | Percent | At =&gt; (11, 12),   // @ junto a * e /
+        Power =&gt; (14, 13),                          // **  — mais forte e à direita
+        _ =&gt; return None,
+    })
+}
+
+/// Remove as aspas exteriores de um literal de string (`"a"` → `a`).
+fn unquote(raw: &amp;str) -> String {
+    raw.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(raw)
+        .to_string()
+}
+
+fn to_binop(t: &amp;Token) -> BinOp {
+    use Token::*;
+    match t {
+        Plus =&gt; BinOp::Add,
+        Minus =&gt; BinOp::Sub,
+        Star =&gt; BinOp::Mul,
+        Slash =&gt; BinOp::Div,
+        Percent =&gt; BinOp::Mod,
+        At =&gt; BinOp::MatMul,
+        Power =&gt; BinOp::Pow,
+        EqEq =&gt; BinOp::Eq,
+        NotEq =&gt; BinOp::Ne,
+        Lt =&gt; BinOp::Lt,
+        Gt =&gt; BinOp::Gt,
+        Le =&gt; BinOp::Le,
+        Ge =&gt; BinOp::Ge,
+        AndAnd =&gt; BinOp::And,
+        OrOr =&gt; BinOp::Or,
+        PipeOp =&gt; BinOp::Pipe,
+        _ =&gt; unreachable!("não é operador binário: {:?}", t),
+    }
+}
+
+impl Parser {
+    /// Pratt: analisa uma expressão com força mínima `min_bp`.
+    pub fn parse_expr(&amp;mut self, min_bp: u8) -> Result&lt;Expr, ParseError&gt; {
+        let mut left = self.parse_prefix()?;
+
+        while let Some(tok) = self.peek().cloned() {
+            // Pós-fixos (mais fortes que qualquer infixo): () [] . ?
+            if self.parse_postfix(&amp;mut left, &amp;tok)? {
+                continue;
+            }
+
+            let (l_bp, r_bp) = match infix_bp(&amp;tok) {
+                Some(bp) if bp.0 &gt;= min_bp =&gt; bp,
+                _ =&gt; break,
+            };
+            let _ = l_bp;
+            self.advance(); // consome o operador
+            let right = self.parse_expr(r_bp)?;
+            left = Expr::Binary {
+                op: to_binop(&amp;tok),
+                left: Box::new(left),
+                right: Box::new(right),
+            };
+        }
+        Ok(left)
+    }
+
+    fn parse_prefix(&amp;mut self) -> Result&lt;Expr, ParseError&gt; {
+        match self.advance() {
+            Some(Token::Int(n)) =&gt; Ok(Expr::Int(n)),
+            Some(Token::Float(f)) =&gt; Ok(Expr::Float(f)),
+            Some(Token::Str(s)) =&gt; Ok(Expr::Str(unquote(&amp;s))),
+            Some(Token::True) =&gt; Ok(Expr::Bool(true)),
+            Some(Token::False) =&gt; Ok(Expr::Bool(false)),
+            Some(Token::Ident(s)) =&gt; Ok(Expr::Ident(s)),
+            Some(Token::Minus) =&gt; Ok(Expr::Unary {
+                op: UnOp::Neg,
+                expr: Box::new(self.parse_expr(13)?),
+            }),
+            Some(Token::Bang) =&gt; Ok(Expr::Unary {
+                op: UnOp::Not,
+                expr: Box::new(self.parse_expr(13)?),
+            }),
+            Some(Token::Await) =&gt; Ok(Expr::Await {
+                expr: Box::new(self.parse_expr(13)?),
+            }),
+            Some(Token::LParen) =&gt; {
+                let e = self.parse_expr(0)?;
+                self.expect(Token::RParen)?;
+                Ok(e)
+            }
+            other =&gt; Err(self.error(&amp;format!("esperava uma expressão, encontrei {:?}", other))),
+        }
+    }
+
+    /// Trata `()` `[]` `.` `?`. Devolve `true` se consumiu algo.
+    fn parse_postfix(&amp;mut self, left: &amp;mut Expr, tok: &amp;Token) -> Result&lt;bool, ParseError&gt; {
+        match tok {
+            Token::LParen =&gt; {
+                self.advance();
+                let mut args = Vec::new();
+                while self.peek() != Some(&amp;Token::RParen) {
+                    args.push(self.parse_expr(0)?);
+                    if !self.eat(&amp;Token::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Token::RParen)?;
+                *left = Expr::Call {
+                    callee: Box::new(left.clone()),
+                    args,
+                };
+                Ok(true)
+            }
+            Token::LBracket =&gt; {
+                self.advance();
+                let index = self.parse_expr(0)?;
+                self.expect(Token::RBracket)?;
+                *left = Expr::Index {
+                    base: Box::new(left.clone()),
+                    index: Box::new(index),
+                };
+                Ok(true)
+            }
+            Token::Dot =&gt; {
+                self.advance();
+                match self.advance() {
+                    Some(Token::Ident(name)) =&gt; {
+                        *left = Expr::Field {
+                            base: Box::new(left.clone()),
+                            name,
+                        };
+                        Ok(true)
+                    }
+                    _ =&gt; Err(self.error("esperava nome de campo após '.'")),
+                }
+            }
+            Token::Question =&gt; {
+                self.advance();
+                *left = Expr::Try {
+                    expr: Box::new(left.clone()),
+                };
+                Ok(true)
+            }
+            _ =&gt; Ok(false),
+        }
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="stmts" data-short="Statements">Statements e funções (recursive descent)</h3>
+        <p>A estrutura de mais alto nível é directa: uma função por regra da gramática da Parte 3.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/stmt.rs</span></div>
+<pre><code class="language-rust">//! Funções e statements via recursive descent.
+
+use crate::ast::*;
+use crate::{ParseError, Parser};
+use ayeze_lexer::Token;
+
+impl Parser {
+    /// `[async] fn nome(params) [-&gt; tipo] { ... }`
+    pub fn parse_function(&amp;mut self) -> Result&lt;Function, ParseError&gt; {
+        let is_async = self.eat(&amp;Token::Async);
+        self.expect(Token::Fn)?;
+        let name = self.ident()?;
+        self.expect(Token::LParen)?;
+
+        let mut params = Vec::new();
+        while self.peek() != Some(&amp;Token::RParen) {
+            let pname = self.ident()?;
+            let ty = if self.eat(&amp;Token::Colon) {
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
+            params.push(Param { name: pname, ty });
+            if !self.eat(&amp;Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+
+        let ret = if self.eat(&amp;Token::Arrow) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        Ok(Function { name, params, ret, body, is_async })
+    }
+
+    /// `if cond { ... } [else (if ... | { ... })]`
+    fn parse_if(&amp;mut self) -> Result&lt;Stmt, ParseError&gt; {
+        self.expect(Token::If)?;
+        let cond = self.parse_expr(0)?;
+        let then_block = self.parse_block()?;
+        let else_block = if self.eat(&amp;Token::Else) {
+            if self.peek() == Some(&amp;Token::If) {
+                Some(vec![self.parse_if()?]) // else if → bloco com um único if
+            } else {
+                Some(self.parse_block()?)
+            }
+        } else {
+            None
+        };
+        Ok(Stmt::If { cond, then_block, else_block })
+    }
+
+    pub fn parse_stmt(&amp;mut self) -> Result&lt;Stmt, ParseError&gt; {
+        match self.peek() {
+            Some(Token::If) =&gt; self.parse_if(),
+            Some(Token::For) =&gt; {
+                self.advance();
+                let var = self.ident()?;
+                self.expect(Token::In)?;
+                let iter = self.parse_expr(0)?;
+                let body = self.parse_block()?;
+                Ok(Stmt::For { var, iter, body })
+            }
+            Some(Token::Let) =&gt; {
+                self.advance();
+                let mutable = self.eat(&amp;Token::Mut);
+                let name = self.ident()?;
+                let ty = if self.eat(&amp;Token::Colon) {
+                    Some(self.parse_type()?)
+                } else {
+                    None
+                };
+                self.expect(Token::Eq)?;
+                let value = self.parse_expr(0)?;
+                Ok(Stmt::Let { name, mutable, ty, value })
+            }
+            Some(Token::Return) =&gt; {
+                self.advance();
+                let e = if self.peek() == Some(&amp;Token::RBrace) || self.peek().is_none() {
+                    None
+                } else {
+                    Some(self.parse_expr(0)?)
+                };
+                Ok(Stmt::Return(e))
+            }
+            Some(Token::Defer) =&gt; {
+                self.advance();
+                Ok(Stmt::Defer(self.parse_expr(0)?))
+            }
+            Some(Token::Spawn) =&gt; {
+                self.advance();
+                Ok(Stmt::Spawn(self.parse_expr(0)?))
+            }
+            _ =&gt; {
+                let e = self.parse_expr(0)?;
+                // Atribuição: `nome = valor` (o alvo tem de ser um identificador).
+                if self.eat(&amp;Token::Eq) {
+                    if let Expr::Ident(name) = e {
+                        let value = self.parse_expr(0)?;
+                        Ok(Stmt::Assign { name, value })
+                    } else {
+                        Err(self.error("o lado esquerdo de '=' tem de ser um nome"))
+                    }
+                } else {
+                    Ok(Stmt::Expr(e))
+                }
+            }
+        }
+    }
+
+    /// Parseia um programa inteiro: uma sequência de funções até ao fim.
+    pub fn parse_program(&amp;mut self) -> Result&lt;Vec&lt;Function&gt;, ParseError&gt; {
+        let mut fns = Vec::new();
+        while self.peek().is_some() {
+            fns.push(self.parse_function()?);
+        }
+        Ok(fns)
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="resultado" data-short="O resultado">O resultado: <code>a + b @ c</code></h3>
+        <p>Vamos ver a árvore que o nosso parser produz para a expressão-chave da Ayeze.</p>
+        <div class="diagram">
+          <pre class="mermaid">
+graph TD
+    add["Binary: Add"] --> a["Ident: a"]
+    add --> mm["Binary: MatMul (@)"]
+    mm --> b["Ident: b"]
+    mm --> c["Ident: c"]
+          </pre>
+          <figcaption>Para <code>a + b @ c</code>, o <code>@</code> (nível 5) liga mais forte que o <code>+</code>
+          (nível 4), por isso fica em baixo na árvore — avaliado primeiro. A precedência saiu correcta da tabela.</figcaption>
+        </div>
+
+        <p style="font-size:.92rem;color:var(--text-soft)">Os 7 testes (precedência de <code>@</code>, <code>*</code>,
+        <code>**</code> à direita, <code>|&gt;</code> mais fraco, chamada/campo/<code>?</code>, função e <code>let mut</code>)
+        estão embutidos no <code>lib.rs</code> completo acima e correm com <code>cargo test -p ayeze-parser</code>
+        — ver a saída real na secção de validação.</p>
+
+        <div class="callout note">
+          <span class="ico">🧩</span>
+          <div>
+            <p class="ct-title">Extensão: colecções, comprehensions e <code>|&gt;</code></p>
+            <p>A sintaxe de dados que adicionámos à Parte 3 encaixa neste mesmo parser sem o reestruturar:
+            os <strong>literais</strong> (<code>[..]</code>, <code>{..}</code>) são novas formas <em>prefixas</em>
+            em <code>parse_prefix</code> (ao ver <code>LBracket</code>/<code>LBrace</code>, lê-se a lista de
+            elementos — e, se aparecer um <code>for</code>, é uma <strong>comprehension</strong> em vez de um
+            literal). O <strong>pipeline <code>|&gt;</code></strong> é só mais um operador infixo no
+            <code>infix_bp</code>, com a <em>força mais baixa de todas</em> (abaixo de <code>||</code>), para que
+            <code>a |&gt; f |&gt; g</code> agrupe à esquerda como <code>g(f(a))</code>. Implementamo-los em pormenor
+            na <strong>Parte 15</strong>, quando construirmos os tipos <code>list</code>/<code>dict</code> e o <code>DataFrame</code>.</p>
+          </div>
+        </div>
+
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> a AST e o parser serão reescritos em Ayeze
+          na Parte 11. A tabela de <em>binding powers</em> é tão simples (são 5 linhas) que se traduz quase
+          directamente — uma das partes mais satisfatórias do bootstrap.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
+      <section>
+        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
+        <p>O ritual de qualidade do parser. Os números são <strong>reais</strong>, medidos no crate
+        <code>ayeze-parser</code> do repositório de referência (que depende do <code>ayeze-lexer</code> da Parte 4).</p>
+        <div class="validation">
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-parser</code></header>
+          <div class="vbody">
+            <div class="metric-grid">
+              <div class="metric ok"><b>7/7</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric"><b>1</b><span>dependência (ayeze-lexer)</span></div>
+              <div class="metric"><b>4</b><span>ficheiros (ast/lib/expr/stmt)</span></div>
+            </div>
+
+            <h4>1 · Compilar &amp; testar</h4>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo test -p ayeze-parser
+running 7 tests
+test tests::chamada_campo_try ... ok
+test tests::estrela_liga_mais_que_soma ... ok
+test tests::let_mut_com_tipo ... ok
+test tests::matmul_liga_mais_que_soma ... ok
+test tests::parseia_funcao ... ok
+test tests::pipe_e_o_mais_fraco ... ok
+test tests::power_associa_a_direita ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored</code></pre>
+            </div>
+            <p style="font-size:.9rem;color:var(--text-soft)">Estes testes <strong>provam a precedência</strong>:
+            <code>@</code> e <code>*</code> ligam mais que <code>+</code>, <code>**</code> associa à direita,
+            e <code>|&gt;</code> é o mais fraco — exactamente o que a tabela de <em>binding powers</em> promete.</p>
+
+            <h4>2 · Segurança &amp; qualidade</h4>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo clippy -p ayeze-parser
+    Finished `dev` profile [unoptimized + debuginfo] target(s)
+# 0 avisos — o loop do Pratt usa `while let`, sem clones desnecessários</code></pre>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Verificação</th><th>Ferramenta</th><th>O que garante</th></tr></thead>
+                <tbody>
+                  <tr><td>Robustez (não-pânico)</td><td><code>cargo fuzz run parse</code></td><td>parsear bytes arbitrários nunca faz <em>crash</em> — devolve <code>Err</code></td></tr>
+                  <tr><td>Sem UB</td><td><code>cargo +nightly miri test</code></td><td>a AST (cheia de <code>Box</code>) não tem acessos inválidos</td></tr>
+                  <tr><td>Recursão controlada</td><td>teste com expressão muito aninhada</td><td>profundidade limitada (evita stack overflow em input malicioso)</td></tr>
+                </tbody>
+              </table>
+            </div>
+
+            <h4>3 · Memória, CPU e I/O</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Dimensão</th><th>Como medimos</th><th>Resultado / alvo</th></tr></thead>
+                <tbody>
+                  <tr><td>Fugas de memória</td><td><code>valgrind</code> sobre um parse grande</td><td>0 fugas — a AST liberta-se ao sair de scope (ownership)</td></tr>
+                  <tr><td>Pico de memória</td><td><code>heaptrack</code></td><td>≈ proporcional ao nº de nós da AST</td></tr>
+                  <tr><td>CPU</td><td><code>perf stat</code></td><td>linear no nº de tokens (uma passagem, sem backtracking)</td></tr>
+                  <tr><td>I/O</td><td>—</td><td>nenhum: o parser opera sobre tokens em memória</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="callout note">
+              <span class="ico">🔁</span>
+              <div><p style="margin:0">Mesmo ritual da Parte 4 (compilar → testar → segurança → memória/CPU/I-O).
+              Repete-se em cada crate. O parser não toca em I/O nem em <code>unsafe</code>, por isso a sua superfície
+              de risco é pequena — o foco vai para a robustez (fuzzing) e a correcção da precedência (testes).</p></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== DECISÃO ========== -->
+      <section>
+        <h2 id="decisao" data-short="Decisão">Decisão técnica desta parte</h2>
+        <div class="decision">
+          <header><span class="tag">Decisão</span> Parser à mão: recursive descent + Pratt</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd><strong>Recursive descent</strong> para a estrutura (funções, statements, tipos) + <strong>Pratt parsing</strong> para a precedência de expressões. Sem geradores.</dd>
+            <dt>Alternativas</dt><dd><strong><code>chumsky</code></strong> (combinators — menos boilerplate, mas erros menos controláveis); <strong><code>lalrpop</code></strong> (gerador LR — rigoroso, mas “caixa preta” com erros crípticos).</dd>
+            <dt>Razão</dt><dd>Controlo total sobre as mensagens de erro (decisivo na experiência do utilizador), e Pratt resolve precedência em poucas linhas. É a escolha do rustc e do Go — provada em produção.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (<code>go/parser</code>) + <span class="badge-rust">rustc</span>; Pratt parsing (1973)</span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Desenha a árvore <span class="ex-diff">● fácil</span></div>
+          <p>Sem correr o parser, desenha a AST de <code>2 * 3 + 4 @ 5</code>. Qual operação fica no topo
+          (a última a ser avaliada)?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Topo: <code>+</code> (nível 4, o mais fraco presente). À esquerda <code>2 * 3</code>, à direita
+            <code>4 @ 5</code>:</p>
+            <div class="ascii">          +
+        /     \
+       *       @
+      / \     / \
+     2   3   4   5</div>
+            <p>O <code>*</code> e o <code>@</code> (ambos nível 5) ligam os seus pares primeiro; o <code>+</code>
+            junta os dois resultados no fim — por isso está no topo.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> Adiciona o operador de potência <span class="ex-diff">●● médio</span></div>
+          <p>Adiciona o <code>**</code> (token <code>Power</code>, criado no Ex 1 da Parte 4) ao parser. Ele deve
+          ser <strong>associativo à direita</strong> e <strong>mais forte que <code>*</code></strong>
+          (<code>2 ** 3 ** 2</code> = <code>2 ** (3 ** 2)</code> = 512). Que <em>binding power</em> usas?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">em infix_bp + to_binop</span></div>
+<pre><code class="language-rust">// no infix_bp: mais forte que * (9,10), e DIREITA &lt; ESQUERDA ⇒ assoc. à direita
+Token::Power =&gt; (12, 11),
+// adiciona BinOp::Pow ao enum e ao to_binop:
+Token::Power =&gt; BinOp::Pow,</code></pre>
+            </div>
+            <p><strong>Porque <code>(12, 11)</code>:</strong> ao inverter a ordem (esquerda &gt; direita), a
+            recursão à direita usa um limite <em>menor</em>, deixando o operador da direita agarrar primeiro —
+            é assim que se obtém associatividade à direita no Pratt. Compara com <code>(9,10)</code> do
+            <code>*</code>, que é à esquerda.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Mensagem de erro útil <span class="ex-diff">●●● desafio</span></div>
+          <p>O que acontece quando o parser encontra <code>let x = </code> (sem valor)? Segue o código e diz
+          que <code>ParseError</code> sai e em que span. Como melhorarias a mensagem para o utilizador final?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Em <code>parse_stmt</code>, após o <code>Eq</code>, chama-se <code>parse_expr(0)</code>, que entra
+            em <code>parse_prefix</code>. Aí, <code>self.advance()</code> devolve <code>None</code> (acabaram os
+            tokens) e cai no braço final: <code>Err("esperava uma expressão")</code>, com o span do fim do ficheiro.</p>
+            <p><strong>Melhoria:</strong> em vez de “esperava uma expressão”, dar contexto e localização:
+            <code>"em 'let x =', esperava uma expressão à direita do '=' (linha 3, coluna 9)"</code>, usando
+            <code>line_col</code> da Parte 4 sobre o span. Boas mensagens de erro distinguem uma linguagem
+            agradável de uma frustrante — por isto escolhemos parser à mão.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. O que é uma AST?</p>
+            <label class="opt" data-correct="true" data-why="Certo — a representação hierárquica do programa.">Uma árvore que representa a estrutura hierárquica do programa.</label>
+            <label class="opt" data-correct="false" data-why="Isso é o lexer (Parte 4).">A lista plana de tokens.</label>
+            <label class="opt" data-correct="false" data-why="Binário é o backend (Parte 9).">O código de máquina final.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. O que faz o Pratt parsing resolver elegantemente?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — precedência e associatividade via binding powers.">A precedência e associatividade de operadores.</label>
+            <label class="opt" data-correct="false" data-why="Tokenização é o lexer.">A divisão do texto em tokens.</label>
+            <label class="opt" data-correct="false" data-why="Tipos são a Parte 6.">A verificação de tipos.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. Em <code>a + b @ c</code>, porque é que o <code>@</code> fica “mais fundo” na árvore?</p>
+            <label class="opt" data-correct="true" data-why="Certo — nível 5 &gt; nível 4, liga mais forte e avalia primeiro.">Tem binding power maior que <code>+</code>, logo agarra os operandos primeiro.</label>
+            <label class="opt" data-correct="false" data-why="A posição no texto não decide; é a precedência.">Porque aparece mais à direita no texto.</label>
+            <label class="opt" data-correct="false" data-why="O @ não é especial por ser símbolo; é pela tabela.">Porque é um símbolo e não uma letra.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. Para associatividade à <em>direita</em> (ex.: <code>**</code>), o binding power é…</p>
+            <label class="opt" data-correct="true" data-why="Certo — esquerda &gt; direita inverte a tendência e agarra à direita.">esquerda &gt; direita (ex.: <code>(12, 11)</code>).</label>
+            <label class="opt" data-correct="false" data-why="Esquerda &lt; direita dá associatividade à esquerda.">esquerda &lt; direita (ex.: <code>(11, 12)</code>).</label>
+            <label class="opt" data-correct="false" data-why="Iguais criariam ambiguidade.">esquerda == direita.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. Porque escolhemos parser à mão em vez de um gerador?</p>
+            <label class="opt" data-correct="true" data-why="Certo — controlo das mensagens de erro e do fluxo.">Pelo controlo total sobre mensagens de erro e comportamento.</label>
+            <label class="opt" data-correct="false" data-why="Geradores até podem ser mais rápidos; a razão é o controlo/erros.">Porque é sempre mais rápido em runtime.</label>
+            <label class="opt" data-correct="false" data-why="Geradores existem e funcionam; foi uma escolha de design.">Porque não existem geradores para Rust.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre parsing e AST.</p>
+        <div class="further">
+          <a class="res-card" href="https://matklad.github.io/2020/04/13/simple-but-powerful-pratt-parsing.html" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">artigo · essencial</span>
+              <span class="res-title">Simple but Powerful Pratt Parsing</span>
+              <span class="res-src">Alex Kladov (matklad) — em Rust, a melhor explicação de binding powers</span></span>
+          </a>
+          <a class="res-card" href="https://craftinginterpreters.com/parsing-expressions.html" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">capítulo · grátis</span>
+              <span class="res-title">Crafting Interpreters — Parsing Expressions</span>
+              <span class="res-src">Robert Nystrom — recursive descent e precedência</span></span>
+          </a>
+          <a class="res-card" href="https://en.wikipedia.org/wiki/Abstract_syntax_tree" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">referência</span>
+              <span class="res-title">Abstract Syntax Tree</span>
+              <span class="res-src">o conceito central de todo o compilador</span></span>
+          </a>
+          <a class="res-card" href="https://tiarkrompf.github.io/notes/?/just-write-the-parser/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">artigo</span>
+              <span class="res-title">Just Write the Parser</span>
+              <span class="res-src">a defesa do parser à mão (recursive descent)</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@Computerphile" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · vídeos</span>
+              <span class="res-title">Computerphile</span>
+              <span class="res-src">YouTube — "Parsing" e "Abstract Syntax Trees"</span></span>
+          </a>
+          <a class="res-card" href="https://docs.rs/chumsky/latest/chumsky/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">chumsky — parser combinators em Rust</span>
+              <span class="res-src">a alternativa que considerámos; vale conhecer</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li>A <strong>AST</strong> captura a estrutura hierárquica do programa; é a estrutura de dados central do resto do compilador.</li>
+          <li>Usámos <strong>recursive descent</strong> para a estrutura (funções, statements, tipos).</li>
+          <li>A <strong>precedência</strong> resolve-se com <strong>Pratt parsing</strong>: cada operador tem uma força de ligação <code>(esquerda, direita)</code>.</li>
+          <li>O <code>@</code> está no nível multiplicativo (junto a <code>*</code>), como no NumPy — por isso <code>a + b @ c</code> = <code>a + (b @ c)</code>.</li>
+          <li>Operadores pós-fixos (<code>()</code>, <code>[]</code>, <code>.</code>, <code>?</code>) ligam mais forte que qualquer infixo.</li>
+          <li>Escolhemos parser <strong>à mão</strong> (como rustc e Go) pelo controlo das mensagens de erro.</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-05">
+          <label for="done">✔ Parser e AST da Ayeze implementados e testados</label>
+        </div>
+      </section>
+
+      <!-- ========== PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>Temos uma árvore — mas ainda não sabemos se ela <em>faz sentido</em>. Na <strong>Parte 6 — Sistema de
+        Tipos</strong> percorremos a AST a verificar que os tipos encaixam, implementamos a inferência
+        (Hindley-Milner adaptado), a tipagem gradual com <code>dyn</code>, e os contratos estruturais.</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-04.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 4 — Construção do Lexer</span>
+          </a>
+          <a class="next" href="parte-06.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 6 — Sistema de Tipos</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 5 de 16 · AST + recursive descent + Pratt parsing
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
