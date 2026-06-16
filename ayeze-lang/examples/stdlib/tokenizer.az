@@ -1,0 +1,18 @@
+// Uso do módulo `tokenizer` da stdlib (API .az): texto ↔ ids. NOTA: design da
+// superfície; a implementação real e testada (BPE lossless) está em
+// crates/ayeze-stdlib/src/tokenizer.rs (Rust). É a ponte texto↔modelo de um LM.
+
+import tokenizer
+
+fn main() {
+    // char-level (nanoGPT pequeno): vocab = caracteres únicos do corpus
+    let ct = tokenizer.CharTokenizer("hello ayeze")
+    print("char ids: ${ct.encode("hello")}")
+    print("decode:   ${ct.decode(ct.encode("hello"))}")
+
+    // BPE byte-level (estilo GPT): treina merges, comprime, é lossless
+    let bpe = tokenizer.Bpe.train("the cat sat on the mat, the cat ran", 300)
+    let ids = bpe.encode("the cat on the mat")
+    print("BPE ids:  ${ids}")
+    print("decode:   ${bpe.decode(ids)}")   // == original (lossless)
+}
