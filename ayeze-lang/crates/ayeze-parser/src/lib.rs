@@ -50,7 +50,7 @@ impl Parser {
         if self.eat(&want) {
             Ok(())
         } else {
-            Err(self.error(&format!("esperava {:?}", want)))
+            Err(self.error(&format!("expected {:?}", want)))
         }
     }
 
@@ -70,7 +70,7 @@ impl Parser {
     fn ident(&mut self) -> Result<String, ParseError> {
         match self.advance() {
             Some(Token::Ident(s)) => Ok(s),
-            _ => Err(self.error("esperava um identificador")),
+            _ => Err(self.error("expected an identifier")),
         }
     }
 
@@ -109,7 +109,7 @@ impl Parser {
             Some(Token::Dyn) => Ok(Type::Dyn),
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => Ok(Type::Named(s)),
-            other => Err(self.error(&format!("esperava um tipo, encontrei {:?}", other))),
+            other => Err(self.error(&format!("expected a type, found {:?}", other))),
         }
     }
 }

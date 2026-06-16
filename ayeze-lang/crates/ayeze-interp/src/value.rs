@@ -27,14 +27,14 @@ pub enum Value {
 /// (ex.: "operação `+` inválida entre inteiro e booleano").
 pub fn type_name(v: &Value) -> &'static str {
     match v {
-        Value::Int(_) => "inteiro",
+        Value::Int(_) => "integer",
         Value::Float(_) => "float",
-        Value::Bool(_) => "booleano",
+        Value::Bool(_) => "boolean",
         Value::Str(_) => "string",
         Value::Nil => "nil",
-        Value::List(_) => "lista",
-        Value::Closure { .. } => "função",
-        Value::Native(_) => "função nativa",
+        Value::List(_) => "list",
+        Value::Closure { .. } => "function",
+        Value::Native(_) => "native function",
     }
 }
 

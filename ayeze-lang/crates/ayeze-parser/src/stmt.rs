@@ -132,7 +132,7 @@ impl Parser {
                         let value = self.parse_expr(0)?;
                         Ok(Stmt::Assign { name, value })
                     } else {
-                        Err(self.error("o lado esquerdo de '=' tem de ser um nome"))
+                        Err(self.error("the left-hand side of '=' must be a name"))
                     }
                 } else {
                     Ok(Stmt::Expr(e))

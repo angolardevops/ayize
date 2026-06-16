@@ -50,7 +50,7 @@ pub fn save(tensors: &[TensorInfo]) -> Vec<u8> {
 /// Carrega tensores de bytes no formato safetensors.
 pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
     if bytes.len() < 8 {
-        return Err("ficheiro safetensors demasiado curto".into());
+        return Err("safetensors file too short".into());
     }
     let mut len_buf = [0u8; 8];
     len_buf.copy_from_slice(&bytes[0..8]);
@@ -58,17 +58,17 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
     // Subtração segura: somar `8 + header_len` poderia transbordar usize com um
     // header_len malicioso/corrompido e causar panic. Comparamos contra o resto.
     if header_len > bytes.len() - 8 {
-        return Err("header safetensors truncado".into());
+        return Err("truncated safetensors header".into());
     }
 
     let header_str =
-        std::str::from_utf8(&bytes[8..8 + header_len]).map_err(|_| "header não é UTF-8".to_string())?;
+        std::str::from_utf8(&bytes[8..8 + header_len]).map_err(|_| "header is not UTF-8".to_string())?;
     let header = json::parse(header_str)?;
     let data = &bytes[8 + header_len..];
 
     let pairs = match header {
         Json::Object(p) => p,
-        _ => return Err("o header não é um objecto JSON".into()),
+        _ => return Err("the header is not a JSON object".into()),
     };
 
     let mut out = Vec::new();
@@ -78,24 +78,24 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
         }
         let dtype = match info.get("dtype") {
             Some(Json::Str(s)) => s.clone(),
-            _ => return Err(format!("'{name}': falta 'dtype'")),
+            _ => return Err(format!("'{name}': missing 'dtype'")),
         };
         let shape = match info.get("shape") {
             Some(Json::Array(a)) => a
                 .iter()
                 .filter_map(|x| if let Json::Num(n) = x { Some(*n as usize) } else { None })
                 .collect(),
-            _ => return Err(format!("'{name}': falta 'shape'")),
+            _ => return Err(format!("'{name}': missing 'shape'")),
         };
         let (start, end) = match info.get("data_offsets") {
             Some(Json::Array(a)) if a.len() == 2 => {
                 let g = |j: &Json| if let Json::Num(n) = j { *n as usize } else { 0 };
                 (g(&a[0]), g(&a[1]))
             }
-            _ => return Err(format!("'{name}': 'data_offsets' inválido")),
+            _ => return Err(format!("'{name}': invalid 'data_offsets'")),
         };
         if start > end || end > data.len() {
-            return Err(format!("'{name}': offsets fora dos limites"));
+            return Err(format!("'{name}': offsets out of bounds"));
         }
         out.push(TensorInfo {
             name,
