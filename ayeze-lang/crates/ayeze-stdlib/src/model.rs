@@ -32,6 +32,21 @@ impl Linear {
     pub fn params(&self) -> Vec<Var> {
         vec![self.w.clone(), self.b.clone()]
     }
+
+    /// Pesos nomeados (`prefix.w`, `prefix.b`) — para gravar em safetensors.
+    pub fn state(&self, prefix: &str) -> Vec<(String, crate::linalg::Tensor)> {
+        vec![(format!("{prefix}.w"), self.w.value()), (format!("{prefix}.b"), self.b.value())]
+    }
+
+    /// Carrega os pesos a partir de um *state dict* (do `checkpoint::load_state`).
+    pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>, prefix: &str) {
+        if let Some(w) = map.get(&format!("{prefix}.w")) {
+            self.w.set_value(w.clone());
+        }
+        if let Some(b) = map.get(&format!("{prefix}.b")) {
+            self.b.set_value(b.clone());
+        }
+    }
 }
 
 /// Tabela de embeddings treinável `[vocab, d]`: `forward(indices) -> [n, d]`.
@@ -49,6 +64,16 @@ impl Embedding {
     }
     pub fn params(&self) -> Vec<Var> {
         vec![self.table.clone()]
+    }
+
+    pub fn state(&self, prefix: &str) -> Vec<(String, crate::linalg::Tensor)> {
+        vec![(format!("{prefix}.table"), self.table.value())]
+    }
+
+    pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>, prefix: &str) {
+        if let Some(t) = map.get(&format!("{prefix}.table")) {
+            self.table.set_value(t.clone());
+        }
     }
 }
 
