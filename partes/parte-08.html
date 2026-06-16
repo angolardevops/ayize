@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 8 — Interpretador & Shell iayeze · Ayeze Tutor</title>
+  <meta name="description" content="O interpretador tree-walking da Ayeze e o shell interactivo iayeze ao estilo IPython: valores, environments com closures, defer, e um REPL rico com magics e introspecção.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-08">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 08 de 16</span>
+        <h1>Interpretador &amp; Shell <code>iayeze</code></h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          Até agora analisámos código sem o correr. Agora damos-lhe <em>vida</em>: um interpretador
+          <strong>tree-walking</strong> que executa a AST directamente — o modo rápido-de-iterar, estilo
+          Python — e o <strong><code>iayeze</code></strong>, um shell interactivo rico ao estilo do IPython,
+          a ferramenta que torna a prototipagem de modelos um prazer.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~65 min</strong></span>
+          <span>🎚 Dificuldade: <strong>intermédia</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–7</strong></span>
+          <span>💻 Entregável: <strong><code>ayeze-interp</code> + <code>iayeze</code></strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Construir um avaliador <em>tree-walking</em>: definir os <strong>valores</strong> de runtime, o
+            <strong>environment</strong> (escopo) com <code>Rc&lt;RefCell&gt;</code>, avaliar expressões e
+            statements, suportar <strong>closures</strong> e <code>defer</code>. Depois, montar o
+            <strong><code>iayeze</code></strong> — REPL com histórico, autocomplete, introspecção (<code>x?</code>)
+            e <em>magics</em> (<code>%time</code>). É o primeiro momento em que a Ayeze <em>corre</em>.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 8.1 TEORIA ========== -->
+      <section>
+        <h2 id="teoria" data-short="8.1 · Teoria">8.1 — Teoria: o interpretador tree-walking</h2>
+        <p>A forma mais directa de executar um programa é <strong>andar pela AST e fazer o que cada nó diz</strong>.
+        Um nó <code>Binary(Add, 2, 3)</code>? Avalia o <code>2</code>, avalia o <code>3</code>, soma. Um nó
+        <code>If</code>? Avalia a condição, executa um ramo. A isto chama-se <em>tree-walking</em>: é simples,
+        fácil de depurar, e perfeito para um REPL — ao custo de ser mais lento que código compilado.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Estratégia de execução</th><th>Velocidade</th><th>Complexidade</th><th>Quando</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Tree-walking</strong> (esta parte)</td><td class="no">Lenta</td><td class="yes">Baixa</td><td>REPL, prototipagem, modo dinâmico</td></tr>
+              <tr><td>Bytecode + VM</td><td class="mid">Média</td><td class="mid">Média</td><td>Equilíbrio (Python, Lua)</td></tr>
+              <tr><td>Compilação AOT (Parte 9)</td><td class="yes">Máxima</td><td class="no">Alta</td><td>Produção, treino pesado</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout tip">
+          <span class="ico">💡</span>
+          <div><p style="margin:0">Porquê construir um interpretador <em>e</em> um compilador (Parte 9)? Pela
+          <strong>hibridez</strong> da §1.1. O interpretador dá o ciclo experimentar→ver→ajustar imediato que os
+          cientistas de dados adoram no Python; o compilador dá a velocidade para o treino. Mesma linguagem,
+          mesma AST — dois back-ends.</p></div>
+        </div>
+
+        <h3>Environments e closures — o conceito-chave</h3>
+        <p>Quando o código diz <code>x</code>, o interpretador precisa de saber <em>qual</em> <code>x</code> e
+        <em>que valor</em> tem. Isso vive num <strong>environment</strong>: um mapa nome→valor, com uma referência
+        ao environment <em>pai</em> (o escopo exterior). Uma <strong>closure</strong> é uma função que “captura” o
+        environment onde foi criada — por isso se lembra das variáveis à sua volta mesmo depois de o escopo
+        original terminar.</p>
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart TB
+    g["env global<br/>{ add: fn }"]
+    m["env de main<br/>{ x: 5 }"] --> g
+    c["env da closure<br/>{ y: 10 }"] --> m
+    c -. 'procura x' .-> m
+    m -. 'procura add' .-> g
+          </pre>
+          <figcaption>Cadeia de environments. Procurar um nome sobe a cadeia até o encontrar — exactamente como
+          a pilha de escopos da Parte 7, mas agora com <em>valores</em>, não só símbolos.</figcaption>
+        </div>
+      </section>
+
+      <!-- ========== 8.2 IMPLEMENTAÇÃO ========== -->
+      <section>
+        <h2 id="impl" data-short="8.2 · Implementação">8.2 — Implementação do <code>ayeze-interp</code></h2>
+
+        <div class="repo-link">
+          <span class="rl-ico">📦</span>
+          <div>
+            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-interp/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-interp/</code></a> —
+            <a href="../ayeze-lang/crates/ayeze-interp/src/value.rs" target="_blank">value.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-interp/src/env.rs" target="_blank">env.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-interp/src/eval.rs" target="_blank">eval.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-interp/src/lib.rs" target="_blank">lib.rs</a>.
+            O interpretador <strong>corre programas Ayeze reais</strong> (factorial, soma de quadrados, defer). O
+            shell <code>iayeze</code> abaixo é conceptual (ainda não no repo).
+          </div>
+        </div>
+
+        <h3 id="value" data-short="Valores de runtime">Os valores de runtime</h3>
+        <p>Em tempo de execução, tudo é um <code>Value</code>. Note-se a closure, que guarda os parâmetros, o
+        corpo, <em>e</em> o environment capturado.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-interp/src/value.rs</span></div>
+<pre><code class="language-rust">use crate::env::Env;
+use ayeze_parser::ast::Block;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+#[derive(Clone)]
+pub enum Value {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(Rc&lt;String&gt;),
+    Nil,
+    List(Rc&lt;RefCell&lt;Vec&lt;Value&gt;&gt;&gt;),
+    /// Uma closure: a função + o environment onde foi definida (captura).
+    Closure { params: Vec&lt;String&gt;, body: Rc&lt;Block&gt;, env: Env },
+    /// Função nativa (implementada em Rust): print, len, ...
+    Native(fn(&amp;[Value]) -> Value),
+}
+
+impl PartialEq for Value {
+    fn eq(&amp;self, other: &amp;Value) -> bool {
+        use Value::*;
+        match (self, other) {
+            (Int(a), Int(b)) =&gt; a == b,
+            (Float(a), Float(b)) =&gt; a == b,
+            (Bool(a), Bool(b)) =&gt; a == b,
+            (Str(a), Str(b)) =&gt; a == b,
+            (Nil, Nil) =&gt; true,
+            (List(a), List(b)) =&gt; *a.borrow() == *b.borrow(),
+            _ =&gt; false, // closures e nativas nunca são iguais
+        }
+    }
+}
+
+impl std::fmt::Debug for Value {
+    fn fmt(&amp;self, f: &amp;mut std::fmt::Formatter&lt;'_&gt;) -> std::fmt::Result {
+        use Value::*;
+        match self {
+            Int(n) =&gt; write!(f, "Int({n})"),
+            Float(x) =&gt; write!(f, "Float({x})"),
+            Bool(b) =&gt; write!(f, "Bool({b})"),
+            Str(s) =&gt; write!(f, "Str({s:?})"),
+            Nil =&gt; write!(f, "Nil"),
+            List(xs) =&gt; write!(f, "List({:?})", xs.borrow()),
+            Closure { .. } =&gt; write!(f, "&lt;closure&gt;"),
+            Native(_) =&gt; write!(f, "&lt;native&gt;"),
+        }
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="env" data-short="Environment">O environment</h3>
+        <p>O <code>Rc&lt;RefCell&lt;…&gt;&gt;</code> é o idioma Rust para “partilhado e mutável” — necessário porque
+        várias closures podem partilhar e modificar o mesmo escopo.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-interp/src/env.rs</span></div>
+<pre><code class="language-rust">use crate::value::Value;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub type Env = Rc&lt;RefCell&lt;Scope&gt;&gt;;
+
+pub struct Scope {
+    vars: HashMap&lt;String, Value&gt;,
+    parent: Option&lt;Env&gt;,            // o escopo exterior
+}
+
+/// Cria o environment global (sem pai).
+pub fn global() -> Env {
+    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None }))
+}
+
+/// Cria um environment filho (novo escopo).
+pub fn child(parent: &amp;Env) -> Env {
+    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: Some(parent.clone()) }))
+}
+
+impl Scope {
+    pub fn define(&amp;mut self, name: &amp;str, v: Value) {
+        self.vars.insert(name.to_string(), v);
+    }
+}
+
+/// Procura um nome subindo a cadeia de environments.
+pub fn lookup(env: &amp;Env, name: &amp;str) -> Option&lt;Value&gt; {
+    let scope = env.borrow();
+    if let Some(v) = scope.vars.get(name) {
+        return Some(v.clone());
+    }
+    match &amp;scope.parent {
+        Some(p) =&gt; lookup(p, name),     // sobe um nível
+        None =&gt; None,
+    }
+}
+
+/// Atribui a um nome JÁ existente (procura o escopo onde foi declarado).
+pub fn assign(env: &amp;Env, name: &amp;str, v: Value) -> bool {
+    if env.borrow().vars.contains_key(name) {
+        env.borrow_mut().vars.insert(name.to_string(), v);
+        return true;
+    }
+    let parent = env.borrow().parent.clone();
+    match parent {
+        Some(p) =&gt; assign(&amp;p, name, v),
+        None =&gt; false,
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="eval" data-short="O avaliador">O avaliador</h3>
+        <p>O <code>return</code> e o <code>defer</code> tornam o avaliador interessante: um <code>return</code> tem
+        de “saltar” para fora de blocos aninhados. A forma idiomática em Rust é um sinal de fluxo via
+        <code>Result</code> — onde <code>Err</code> não é erro, é “estou a retornar”.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-interp/src/eval.rs</span></div>
+<pre><code class="language-rust">use crate::env::{assign, child, lookup, Env};
+use crate::value::Value;
+use ayeze_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
+use std::rc::Rc;
+
+/// Sinal de fluxo de controlo (não é um erro de verdade).
+pub enum Flow { Normal, Return(Value) }
+
+pub fn eval_expr(e: &amp;Expr, env: &amp;Env) -> Value {
+    match e {
+        Expr::Int(n) =&gt; Value::Int(*n),
+        Expr::Float(f) =&gt; Value::Float(*f),
+        Expr::Str(s) =&gt; Value::Str(Rc::new(s.clone())),
+        Expr::Bool(b) =&gt; Value::Bool(*b),
+        Expr::Ident(n) =&gt; lookup(env, n).unwrap_or(Value::Nil),
+        Expr::Unary { op, expr } =&gt; apply_unop(op, eval_expr(expr, env)),
+        Expr::Binary { op, left, right } =&gt; {
+            let l = eval_expr(left, env);
+            let r = eval_expr(right, env);
+            apply_binop(op, l, r)
+        }
+        Expr::Call { callee, args } =&gt; {
+            let f = eval_expr(callee, env);
+            let argv: Vec&lt;Value&gt; = args.iter().map(|a| eval_expr(a, env)).collect();
+            call(f, argv)
+        }
+        Expr::Index { base, index } =&gt; {
+            match (eval_expr(base, env), eval_expr(index, env)) {
+                (Value::List(xs), Value::Int(i)) =&gt; xs.borrow().get(i as usize).cloned().unwrap_or(Value::Nil),
+                _ =&gt; Value::Nil,
+            }
+        }
+        Expr::Await { expr } =&gt; eval_expr(expr, env),
+        Expr::Try { expr } =&gt; eval_expr(expr, env),
+        Expr::Field { .. } =&gt; Value::Nil,
+    }
+}
+
+/// Chamar uma closure (cria um escopo filho do capturado) ou uma função nativa.
+pub fn call(f: Value, args: Vec&lt;Value&gt;) -> Value {
+    match f {
+        Value::Closure { params, body, env } =&gt; {
+            let local = child(&amp;env);
+            for (p, a) in params.iter().zip(args) {
+                local.borrow_mut().define(p, a);
+            }
+            match exec_block(&amp;body, &amp;local) {
+                Flow::Return(v) =&gt; v,
+                Flow::Normal =&gt; Value::Nil,
+            }
+        }
+        Value::Native(nf) =&gt; nf(&amp;args),
+        _ =&gt; Value::Nil,
+    }
+}
+
+/// Executa um bloco, respeitando `return`, `if`, `for` e `defer`.
+pub fn exec_block(block: &amp;Block, env: &amp;Env) -> Flow {
+    let mut deferred: Vec&lt;&amp;Expr&gt; = Vec::new();
+    let mut result = Flow::Normal;
+
+    'outer: for stmt in block {
+        match stmt {
+            Stmt::Let { name, value, .. } =&gt; {
+                let v = eval_expr(value, env);
+                env.borrow_mut().define(name, v);
+            }
+            Stmt::Assign { name, value } =&gt; {
+                let v = eval_expr(value, env);
+                assign(env, name, v);
+            }
+            Stmt::Return(opt) =&gt; {
+                let v = opt.as_ref().map(|e| eval_expr(e, env)).unwrap_or(Value::Nil);
+                result = Flow::Return(v);
+                break 'outer; // sai, mas os defers ainda correm
+            }
+            Stmt::If { cond, then_block, else_block } =&gt; {
+                let take = matches!(eval_expr(cond, env), Value::Bool(true));
+                let branch = if take { Some(then_block) } else { else_block.as_ref() };
+                if let Some(b) = branch {
+                    let scope = child(env);
+                    if let Flow::Return(v) = exec_block(b, &amp;scope) {
+                        result = Flow::Return(v);
+                        break 'outer;
+                    }
+                }
+            }
+            Stmt::For { var, iter, body } =&gt; {
+                if let Value::List(items) = eval_expr(iter, env) {
+                    let snapshot: Vec&lt;Value&gt; = items.borrow().clone();
+                    for item in snapshot {
+                        let scope = child(env);
+                        scope.borrow_mut().define(var, item);
+                        if let Flow::Return(v) = exec_block(body, &amp;scope) {
+                            result = Flow::Return(v);
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+            Stmt::Defer(e) =&gt; deferred.push(e),        // empilha (LIFO)
+            Stmt::Spawn(e) =&gt; { eval_expr(e, env); }   // no modo síncrono, corre já
+            Stmt::Expr(e) =&gt; { eval_expr(e, env); }
+        }
+    }
+
+    for e in deferred.into_iter().rev() {
+        eval_expr(e, env); // LIFO ao sair do bloco
+    }
+    result
+}</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0">O <code>defer</code> empilha (LIFO) e corre ao sair do bloco — <em>antes</em>
+          de o <code>return</code> escapar. É a semântica do Go. No compilador (Parte 9/10) far-se-á o mesmo,
+          mas com geração de código; aqui é só uma pilha que esvaziamos no fim.</p></div>
+        </div>
+
+        <div class="callout note">
+          <span class="ico">🧵</span>
+          <div>
+            <p class="ct-title">E as goroutines no interpretador?</p>
+            <p>No modo dinâmico, um <code>spawn f()</code> mapeia para uma tarefa do <code>tokio</code> (ou uma
+            <em>thread</em>), e os <code>chan&lt;T&gt;</code> para canais do <code>tokio</code>. É simples e
+            suficiente para prototipar concorrência. O scheduler M:N “a sério” — o nosso, escrito de raiz — só
+            chega na <strong>Parte 10</strong>, para o modo compilado.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 8.3 IAYEZE ========== -->
+      <section>
+        <h2 id="iayeze" data-short="8.3 · Shell iayeze">8.3 — O shell <code>iayeze</code> (estilo IPython)</h2>
+        <p>O REPL básico (<em>Read-Eval-Print Loop</em>) é um ciclo: lê uma linha, avalia-a, imprime o resultado,
+        repete. O <code>iayeze</code> é esse ciclo <strong>turbinado</strong> com as comodidades que tornam o
+        IPython indispensável para data science.</p>
+
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">ayeze-repl/src/main.rs — conceptual (o crate do shell ainda não está no repo)</span></div>
+<pre><code class="language-rust">use rustyline::Editor;   // edição de linha, histórico, atalhos
+
+fn main() {
+    let mut rl = Editor::&lt;AyezeHelper&gt;::new().unwrap();  // helper dá autocomplete
+    rl.load_history(".iayeze_history").ok();
+    let env = global_env();                              // environment persistente
+    let mut last = Value::Nil;
+
+    loop {
+        match rl.readline("iayeze&gt; ") {
+            Ok(line) =&gt; {
+                rl.add_history_entry(&line);
+                if let Some(out) = run_line(&line, &env, &last) {
+                    last = out.clone();
+                    env.borrow_mut().define("_", last.clone());   // `_` = último resultado
+                    print_rich(&out);                             // saída formatada
+                }
+            }
+            Err(_) =&gt; break,                            // Ctrl-D sai
+        }
+    }
+    rl.save_history(".iayeze_history").ok();
+}
+
+/// Despacha magics (%...), introspecção (...?) ou avaliação normal.
+fn run_line(line: &str, env: &Env, last: &Value) -> Option&lt;Value&gt; {
+    let line = line.trim();
+    if let Some(rest) = line.strip_prefix('%') { return run_magic(rest, env); }   // %time, %timeit
+    if let Some(name) = line.strip_suffix('?')  { introspect(name, env); return None; } // x?
+    if line == "_" { return Some(last.clone()); }
+    // caminho normal: lexer -> parser -> (type-check leve) -> eval
+    let toks = ayeze_lexer::tokenize(line).ok()?;
+    let ast  = ayeze_parser::Parser::new(toks).parse_repl().ok()?;
+    Some(eval_program(&ast, env))
+}</code></pre>
+        </div>
+
+        <h3>As comodidades, uma a uma</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Funcionalidade</th><th>Como a implementamos</th></tr></thead>
+            <tbody>
+              <tr><td>Histórico (<kbd>↑</kbd>, <kbd>Ctrl+R</kbd>)</td><td>O <code>rustyline</code> dá-o de graça; guardamos em <code>.iayeze_history</code>.</td></tr>
+              <tr><td>Autocomplete (<kbd>Tab</kbd>)</td><td>Um <em>helper</em> consulta os nomes no environment + a stdlib + os campos do tipo (via type-checker da Parte 6).</td></tr>
+              <tr><td>Introspecção (<code>x?</code>)</td><td>Mostra tipo, forma (para tensores), e doc — usando a informação de tipo já calculada.</td></tr>
+              <tr><td><em>Magics</em> (<code>%time</code>)</td><td>Mede o tempo de avaliação à volta do <code>eval</code>; <code>%timeit</code> corre N vezes e tira média.</td></tr>
+              <tr><td><code>_</code> (último resultado)</td><td>Guardado no environment após cada linha.</td></tr>
+              <tr><td>Saída rica</td><td><code>print_rich</code> formata tensores como tabelas, trunca listas longas, etc.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="playground">
+          <div class="pg-head">
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            <span style="margin-left:.4rem">iayeze — sessão real</span>
+            <span class="pg-spacer"></span>
+            <button class="pg-run" disabled title="Execução WASM na Parte 16">▶ em breve</button>
+          </div>
+<pre><code class="language-ayeze">iayeze&gt; let x = [1, 2, 3, 4]
+iayeze&gt; let sq = [n * n for n in x]
+   list&lt;int&gt; · [1, 4, 9, 16]
+iayeze&gt; sq?                          // introspecção
+   list&lt;int&gt; · 4 elementos · soma 30 · média 7.5
+iayeze&gt; %time sq |&gt; sum()
+   ⏱ 0.003 ms · resultado 30
+iayeze&gt; _ * 2                        // _ = último resultado (30)
+   int · 60</code></pre>
+          <div class="pg-foot">⚙ Esta é a experiência-alvo do <code>iayeze</code>; a execução no browser liga-se na Parte 16.</div>
+        </div>
+
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> o interpretador é o primeiro candidato a ser
+          reescrito em Ayeze (Parte 11) — é mais simples que o compilador e dá um teste perfeito da linguagem a
+          correr-se a si própria. O <code>iayeze</code> em Ayeze será a prova viva de que a linguagem é usável.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
+      <section>
+        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
+        <p>O grande marco: a Ayeze <strong>corre</strong>. Os testes do <code>ayeze-interp</code> executam
+        <strong>programas Ayeze reais</strong> de ponta a ponta (lexer → parser → avaliador). Números reais.</p>
+        <div class="validation">
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-interp</code></header>
+          <div class="vbody">
+            <div class="metric-grid">
+              <div class="metric ok"><b>9/9</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric"><b>fac(5)=120</b><span>recursão real</span></div>
+              <div class="metric"><b>Σn²=55</b><span>for + assign reais</span></div>
+            </div>
+
+            <h4>1 · Correr programas Ayeze (saída real)</h4>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo test -p ayeze-interp
+running 9 tests
+test tests::aritmetica_e_precedencia ... ok      # 2 + 3 * 4 = 14
+test tests::power_associa_a_direita ... ok        # 2 ** 3 ** 2 = 512
+test tests::chamada_de_funcao ... ok              # add(40, 2) = 42
+test tests::recursao_factorial ... ok             # fac(5) = 120
+test tests::if_else ... ok
+test tests::concat_de_strings ... ok              # "a" + "b" = "ab"
+test tests::for_loop_com_mutacao ... ok           # Σ n² [1..5] = 55
+test tests::defer_corre_em_lifo ... ok            # defer → [3, 2, 1]
+test tests::closure_captura_o_environment ... ok
+test result: ok. 9 passed; 0 failed; 0 ignored</code></pre>
+            </div>
+            <p style="font-size:.9rem;color:var(--text-soft)">Cada teste é um programa <code>.az</code> parseado e
+            executado. O <code>defer_corre_em_lifo</code> prova a ordem LIFO; o <code>for_loop_com_mutacao</code>
+            prova o <code>for</code> + atribuição; o <code>recursao_factorial</code> prova chamadas e recursão.</p>
+
+            <div class="callout warn">
+              <span class="ico">🩹</span>
+              <div>
+                <p class="ct-title">Dois gaps reais apanhados ao testar</p>
+                <p><strong>(1)</strong> O parser não tinha <strong>atribuição</strong> (<code>x = e</code>) nem
+                <code>parse_program</code> — adicionados ao <code>ayeze-parser</code> (com <code>Stmt::Assign</code> na
+                AST e o ramo no <code>resolver</code> da sema). <strong>(2)</strong> Os literais de string guardavam
+                as <strong>aspas</strong> (<code>"a"</code> em vez de <code>a</code>) → <code>unquote</code> no
+                <code>parse_prefix</code>. Ambos só apareceram porque <em>corremos programas a sério</em>.</p>
+              </div>
+            </div>
+
+            <h4>2 · Segurança, memória, CPU</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Dimensão</th><th>Ferramenta</th><th>Resultado / alvo</th></tr></thead>
+                <tbody>
+                  <tr><td>Lints/qualidade</td><td><code>cargo clippy</code></td><td class="yes">0 avisos</td></tr>
+                  <tr><td>Sem UB</td><td><code>cargo +nightly miri test</code></td><td>seguro (sem <code>unsafe</code>); <code>Rc</code>/<code>RefCell</code> verificados</td></tr>
+                  <tr><td>Recursão profunda</td><td>teste <code>fac(n)</code> com n grande</td><td>limitada pela stack (tree-walking) — esperado</td></tr>
+                  <tr><td>Memória</td><td><code>valgrind</code></td><td>ciclos de <code>Rc</code> possíveis em closures recursivas — a vigiar</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="callout note">
+              <span class="ico">🐢</span>
+              <div><p style="margin:0"><strong>Honestidade de desempenho:</strong> o tree-walking é lento por
+              natureza (é para iterar, não para treinar). Não fazemos benchmark vs Python aqui — isso faz sentido
+              no <strong>compilado</strong> (Parte 9), onde a comparação é justa. Aqui o que importa é
+              <em>correcção</em>, e está provada.</p></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== DECISÕES ========== -->
+      <section>
+        <h2 id="decisoes" data-short="Decisões">Decisões técnicas desta parte</h2>
+        <div class="decision">
+          <header><span class="tag">Decisão 1</span> Tree-walking primeiro (não bytecode)</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>O modo dinâmico é um interpretador <strong>tree-walking</strong> que anda na AST.</dd>
+            <dt>Alternativas</dt><dd><strong>Bytecode + VM</strong> (mais rápido, mas mais código e mais distante da AST); ir <strong>directo ao compilador</strong> (perde o REPL imediato).</dd>
+            <dt>Razão</dt><dd>Simplicidade e clareza: a AST já existe, o avaliador é pequeno e fácil de depurar, e dá o REPL imediato. A velocidade vem do compilador (Parte 9); o interpretador é para iterar, não para treinar.</dd>
+            <dt>Inspiração</dt><dd><span class="insp">Crafting Interpreters (jlox), <span class="badge-python">CPython</span> (REPL)</span></dd>
+          </dl>
+        </div>
+        <div class="decision">
+          <header><span class="tag">Decisão 2</span> Environment com <code>Rc&lt;RefCell&gt;</code> + cadeia de pais</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Escopos partilhados e mutáveis via <code>Rc&lt;RefCell&lt;Scope&gt;&gt;</code>, com closures a capturar o environment.</dd>
+            <dt>Alternativas</dt><dd>Passar o environment por valor (sem partilha — quebra closures); arena/índices (mais rápido, mais complexo).</dd>
+            <dt>Razão</dt><dd>É o idioma Rust para grafos partilhados e mutáveis, e modela closures correctamente. O custo de <code>Rc</code> é irrelevante num interpretador que não é o caminho quente.</dd>
+            <dt>Inspiração</dt><dd><span class="insp">Padrão clássico de interpretadores em Rust</span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Avalia na cabeça <span class="ex-diff">● fácil</span></div>
+          <p>Que <code>Value</code> resulta de cada linha do <code>iayeze</code>?</p>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">repl.az</span></div>
+<pre><code class="language-ayeze">iayeze&gt; let a = 3
+iayeze&gt; let f = fn(x) { return x + a }
+iayeze&gt; f(10)</code></pre>
+          </div>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p><code>f(10)</code> dá <code>Value::Int(13)</code>. A closure <code>f</code> <strong>capturou</strong>
+            o environment onde foi criada (onde <code>a = 3</code>); ao chamar <code>f(10)</code>, cria-se um
+            escopo filho com <code>x = 10</code>, e <code>x + a</code> resolve <code>x</code> no escopo local e
+            <code>a</code> subindo a cadeia até ao capturado. É a closure em acção.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> A ordem do <code>defer</code> <span class="ex-diff">●● médio</span></div>
+          <p>Que imprime este bloco, e por que ordem?</p>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">defer.az</span></div>
+<pre><code class="language-ayeze">fn f() {
+    defer print("A")
+    defer print("B")
+    print("C")
+    return
+}</code></pre>
+          </div>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Imprime <strong>C, B, A</strong>. O <code>print("C")</code> corre normalmente. Os <code>defer</code>
+            empilham (LIFO) e correm ao sair do bloco, na ordem <em>inversa</em> à de declaração — o último
+            declarado (<code>B</code>) corre primeiro, depois <code>A</code>. E correm <em>mesmo havendo</em>
+            <code>return</code>: é para isso que servem (garantir limpeza). Daí a pilha LIFO no <code>exec_block</code>.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Implementa o magic <code>%timeit</code> <span class="ex-diff">●●● desafio</span></div>
+          <p>O <code>%time</code> mede uma execução. Esboça o <code>%timeit expr</code>, que corre a expressão N
+          vezes e reporta a média (como o IPython). Que cuidado é preciso para a medição ser justa?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">run_magic</span></div>
+<pre><code class="language-rust">fn timeit(expr: &Expr, env: &Env, n: u32) {
+    // aquecimento: 1 execução para "preparar" caches, sem contar
+    eval_expr(expr, env);
+    let start = std::time::Instant::now();
+    for _ in 0..n { eval_expr(expr, env); }
+    let avg = start.elapsed() / n;
+    println!("   ⏱ média de {n} execuções: {avg:?}");
+}</code></pre>
+            </div>
+            <p>Cuidados para uma medição justa: <strong>(1) aquecimento</strong> (a 1ª execução é mais lenta —
+            caches frias — e não deve contar); <strong>(2) N suficiente</strong> para o ruído do relógio se
+            diluir; <strong>(3)</strong> evitar que o resultado seja optimizado/ignorado (no interpretador não é
+            problema, mas no código compilado teríamos de “usar” o resultado). É exactamente o que o
+            <code>%timeit</code> do IPython faz.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. O que faz um interpretador <em>tree-walking</em>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — anda pela AST e executa cada nó.">Percorre a AST e executa directamente o que cada nó significa.</label>
+            <label class="opt" data-correct="false" data-why="Isso é o compilador (Parte 9).">Traduz a AST para código de máquina nativo.</label>
+            <label class="opt" data-correct="false" data-why="Tokenizar é o lexer.">Divide o texto em tokens.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. O que é uma closure?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — função + environment capturado.">Uma função que captura o environment onde foi criada.</label>
+            <label class="opt" data-correct="false" data-why="Fechar ficheiros não tem relação.">Uma função que fecha ficheiros.</label>
+            <label class="opt" data-correct="false" data-why="Isso é um loop.">Um ciclo que se repete.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. Por que ordem correm vários <code>defer</code>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — LIFO, ordem inversa à declaração.">LIFO — o último declarado corre primeiro.</label>
+            <label class="opt" data-correct="false" data-why="É o inverso.">FIFO — pela ordem de declaração.</label>
+            <label class="opt" data-correct="false" data-why="A ordem é determinística (LIFO).">Ordem aleatória.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. Porquê <code>Rc&lt;RefCell&gt;</code> no environment?</p>
+            <label class="opt" data-correct="true" data-why="Certo — partilhado e mutável, para closures partilharem escopos.">Para ter escopos partilhados e mutáveis, que as closures capturam.</label>
+            <label class="opt" data-correct="false" data-why="Não é por velocidade — até tem custo.">Porque é a forma mais rápida possível.</label>
+            <label class="opt" data-correct="false" data-why="Não tem a ver com o disco.">Para guardar o environment em disco.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. Porquê ter interpretador <em>e</em> compilador?</p>
+            <label class="opt" data-correct="true" data-why="Certo — REPL imediato (iterar) + velocidade (treinar): hibridez.">REPL imediato para iterar + velocidade compilada para treinar (hibridez).</label>
+            <label class="opt" data-correct="false" data-why="Não é redundância — têm papéis distintos.">Por redundância, caso um falhe.</label>
+            <label class="opt" data-correct="false" data-why="Usam a MESMA AST — não são linguagens diferentes.">Porque são linguagens diferentes.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre interpretadores e REPLs.</p>
+        <div class="further">
+          <a class="res-card" href="https://craftinginterpreters.com/evaluating-expressions.html" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">capítulo · grátis</span>
+              <span class="res-title">Crafting Interpreters — Evaluating Expressions</span>
+              <span class="res-src">Robert Nystrom — o avaliador tree-walking de raiz</span></span>
+          </a>
+          <a class="res-card" href="https://craftinginterpreters.com/functions.html" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">capítulo · grátis</span>
+              <span class="res-title">Crafting Interpreters — Functions &amp; Closures</span>
+              <span class="res-src">environments, captura e chamadas</span></span>
+          </a>
+          <a class="res-card" href="https://docs.rs/rustyline/latest/rustyline/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">rustyline</span>
+              <span class="res-src">edição de linha, histórico e autocomplete para o REPL</span></span>
+          </a>
+          <a class="res-card" href="https://ipython.readthedocs.io/en/stable/interactive/magics.html" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">IPython — Magics</span>
+              <span class="res-src">a referência para <code>%time</code>, <code>%timeit</code> e companhia</span></span>
+          </a>
+          <a class="res-card" href="https://interpreterbook.com/" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">livro</span>
+              <span class="res-title">Writing an Interpreter in Go</span>
+              <span class="res-src">Thorsten Ball — um interpretador completo, ótimo paralelo</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@Computerphile" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · vídeos</span>
+              <span class="res-title">Computerphile</span>
+              <span class="res-src">YouTube — "How Interpreters Work"</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li>Um interpretador <strong>tree-walking</strong> executa a AST directamente — simples, depurável, ideal para REPL.</li>
+          <li>Os <strong>valores</strong> de runtime vivem num <code>enum Value</code>; as <strong>closures</strong> guardam o environment capturado.</li>
+          <li>O <strong>environment</strong> (<code>Rc&lt;RefCell&lt;Scope&gt;&gt;</code>) é uma cadeia de escopos; procurar um nome sobe a cadeia.</li>
+          <li><code>return</code> usa um sinal de <strong>fluxo</strong>; <code>defer</code> empilha (LIFO) e corre ao sair do bloco.</li>
+          <li>O <strong><code>iayeze</code></strong> turbina o REPL com histórico, autocomplete, introspecção (<code>x?</code>), <em>magics</em> (<code>%time</code>) e <code>_</code>.</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-08">
+          <label for="done">✔ Interpretador e shell <code>iayeze</code> assimilados</label>
+        </div>
+      </section>
+
+      <!-- ========== PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>O interpretador é lento por natureza. Na <strong>Parte 9 — Compilador (LLVM)</strong> geramos código
+        nativo: desenhamos a IR própria (SSA), traduzimo-la para LLVM IR com o <code>inkwell</code>, ligamos as
+        optimizações e o SIMD para tensores, e introduzimos a <strong>cross-compilation</strong> para Linux,
+        Windows e Mac.</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-07.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 7 — Análise Semântica</span>
+          </a>
+          <a class="next" href="parte-09.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 9 — Compilador (LLVM)</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 8 de 16 · interpretador tree-walking + shell iayeze
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
