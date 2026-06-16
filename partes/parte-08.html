@@ -126,6 +126,7 @@ flowchart TB
 <pre><code class="language-rust">use crate::env::Env;
 use ayeze_parser::ast::Block;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -136,6 +137,8 @@ pub enum Value {
     Str(Rc&lt;String&gt;),
     Nil,
     List(Rc&lt;RefCell&lt;Vec&lt;Value&gt;&gt;&gt;),
+    /// Instância de um `type` (struct): nome do tipo + campos mutáveis partilhados.
+    Struct { type_name: Rc&lt;String&gt;, fields: Rc&lt;RefCell&lt;HashMap&lt;String, Value&gt;&gt;&gt; },
     /// Uma closure: a função + o environment onde foi definida (captura).
     Closure { params: Vec&lt;String&gt;, body: Rc&lt;Block&gt;, env: Env },
     /// Função nativa (implementada em Rust): print, len, ...
@@ -167,11 +170,52 @@ impl std::fmt::Debug for Value {
             Str(s) =&gt; write!(f, "Str({s:?})"),
             Nil =&gt; write!(f, "Nil"),
             List(xs) =&gt; write!(f, "List({:?})", xs.borrow()),
+            Struct { type_name, fields } =&gt; write!(f, "Struct({type_name}, {:?})", fields.borrow()),
             Closure { .. } =&gt; write!(f, "&lt;closure&gt;"),
             Native(_) =&gt; write!(f, "&lt;native&gt;"),
         }
     }
 }</code></pre>
+        </div>
+
+        <div class="callout note">
+          <span class="ico">🧱</span>
+          <div>
+            <p class="ct-title">Structs reais: <code>type</code>, campos, métodos e <code>self</code></p>
+            <p>O que era <code>[E0540]</code> (“acesso a campo ainda não suportado”) passou a ser um recurso real.
+            Um <code>type</code> vira <code>Value::Struct</code> (campos mutáveis em <code>Rc&lt;RefCell&gt;</code>); os
+            métodos ficam registados no global sob a chave <code>"Tipo#metodo"</code> e o despacho de
+            <code>obj.metodo(args)</code> liga <code>self</code> ao receptor. A construção é
+            <code>Nome { campo: valor }</code> — desambiguada do <code>{</code> de blocos por uma flag
+            <em>no-struct-literal</em> ao parsear condições (a mesma solução do Rust).</p>
+            <div class="repo-link">
+              <span class="rl-ico">📦</span>
+              <div>Exemplo runnable: <a href="../ayeze-lang/examples/account.az" target="_blank"><code>examples/account.az</code></a> —
+              <code>ayeze run examples/account.az → Int(175)</code>.</div>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">account.az — struct + método + self + mutação (saída real)</span></div>
+<pre><code class="language-ayeze">/// Uma conta bancária simples.
+type Account {
+    owner: string
+    balance: int
+
+    /// Deposita um valor e devolve o novo saldo.
+    fn deposit(self, amount) {
+        self.balance = self.balance + amount   // mutação de campo
+        return self.balance
+    }
+}
+
+fn main() {
+    let a = Account { owner: "Ana", balance: 100 }
+    a.deposit(50)
+    return a.deposit(25)   // → Int(175)
+}</code></pre>
+            </div>
+            <p style="margin-bottom:0"><strong>É o pré-requisito do <code>contract</code></strong> (interfaces, próximo
+            passo): só faz sentido um <code>contract Reader</code> quando há tipos com métodos que o satisfaçam.</p>
+          </div>
         </div>
 
         <h3 id="env" data-short="Environment">O environment</h3>
@@ -466,7 +510,7 @@ iayeze&gt; _ * 2                        // _ = último resultado (30)
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-interp</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>18/18</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>32/32</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>0 falhas</b><span>silenciosas (causa raiz)</span></div>
               <div class="metric"><b>fac(5)=120</b><span>recursão real</span></div>
