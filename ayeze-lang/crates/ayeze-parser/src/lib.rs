@@ -195,4 +195,16 @@ mod tests {
             other => panic!("{:?}", other),
         }
     }
+
+    #[test]
+    fn while_loop_break_continue() {
+        fn stmt(s: &str) -> Stmt {
+            let toks = ayeze_lexer::tokenize(s).unwrap();
+            Parser::new(toks).parse_stmt().unwrap()
+        }
+        assert!(matches!(stmt("while i < 5 { i = i + 1 }"), Stmt::While { .. }));
+        assert!(matches!(stmt("loop { break }"), Stmt::Loop { .. }));
+        assert!(matches!(stmt("break"), Stmt::Break));
+        assert!(matches!(stmt("continue"), Stmt::Continue));
+    }
 }

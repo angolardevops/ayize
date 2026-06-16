@@ -15,6 +15,8 @@ struct Sym {
 #[derive(Default)]
 pub struct Resolver {
     scopes: Vec<HashMap<String, Sym>>,
+    /// Profundidade de ciclos a envolver o statement atual (para validar break/continue).
+    loop_depth: usize,
     pub diags: Vec<Diagnostic>,
 }
 
@@ -116,10 +118,32 @@ impl Resolver {
                 self.resolve_expr(iter);
                 self.begin();
                 self.declare(var);
+                self.loop_depth += 1;
                 for s in body {
                     self.resolve_stmt(s);
                 }
+                self.loop_depth -= 1;
                 self.end();
+            }
+            Stmt::While { cond, body } => {
+                self.resolve_expr(cond);
+                self.loop_depth += 1;
+                self.resolve_block(body);
+                self.loop_depth -= 1;
+            }
+            Stmt::Loop { body } => {
+                self.loop_depth += 1;
+                self.resolve_block(body);
+                self.loop_depth -= 1;
+            }
+            Stmt::Break | Stmt::Continue => {
+                if self.loop_depth == 0 {
+                    let kw = if matches!(stmt, Stmt::Break) { "break" } else { "continue" };
+                    self.diags.push(Diagnostic::error(
+                        "E0451",
+                        format!("`{kw}` só pode ser usado dentro de um ciclo (`for`/`while`/`loop`)"),
+                    ));
+                }
             }
             Stmt::Defer(e) | Stmt::Spawn(e) => self.resolve_expr(e),
             Stmt::Expr(e) => self.resolve_expr(e),
