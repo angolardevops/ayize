@@ -3,6 +3,7 @@
 pub mod ty;
 pub mod infer;
 pub mod check;
+pub mod shape;
 pub mod diag;
 
 pub use check::TypeEnv;
@@ -107,10 +108,67 @@ mod tests {
         let toks = ayeze_lexer::tokenize("a @ b").unwrap();
         let expr = Parser::new(toks).parse_expr(0).unwrap();
         let mut env = TypeEnv::new();
-        env.define("a", Ty::Tensor(Box::new(Ty::Float)));
-        env.define("b", Ty::Tensor(Box::new(Ty::Float)));
+        env.define("a", Ty::Tensor(Box::new(Ty::Float), vec![]));
+        env.define("b", Ty::Tensor(Box::new(Ty::Float), vec![]));
         let t = Infer::new().check_expr(&expr, &env).unwrap();
-        assert_eq!(t, Ty::Tensor(Box::new(Ty::Float)));
+        assert_eq!(t, Ty::Tensor(Box::new(Ty::Float), vec![]));
+    }
+
+    // ─── Formas de tensor no tipo (o diferencial LLM) ───
+
+    use ayeze_parser::ast::Dim;
+
+    fn t_f32(shape: Vec<Dim>) -> Ty {
+        Ty::Tensor(Box::new(Ty::Float), shape)
+    }
+
+    fn check_matmul(a: Ty, b: Ty) -> Result<Ty, TypeError> {
+        let toks = ayeze_lexer::tokenize("a @ b").unwrap();
+        let expr = Parser::new(toks).parse_expr(0).unwrap();
+        let mut env = TypeEnv::new();
+        env.define("a", a);
+        env.define("b", b);
+        Infer::new().check_expr(&expr, &env)
+    }
+
+    #[test]
+    fn matmul_com_shape_calcula_resultado() {
+        // [s, d] @ [d, k] -> [s, k]
+        let s = || Dim::Named("s".into());
+        let d = || Dim::Named("d".into());
+        let k = || Dim::Named("k".into());
+        let r = check_matmul(t_f32(vec![s(), d()]), t_f32(vec![d(), k()])).unwrap();
+        assert_eq!(r, t_f32(vec![s(), k()]));
+    }
+
+    #[test]
+    fn matmul_shape_mismatch_e_apanhado() {
+        // [2, 3] @ [4, 5] — dimensões internas 3 e 4 não batem.
+        let err = check_matmul(
+            t_f32(vec![Dim::Lit(2), Dim::Lit(3)]),
+            t_f32(vec![Dim::Lit(4), Dim::Lit(5)]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, TypeError::ShapeMismatch { .. }), "veio: {err:?}");
+    }
+
+    #[test]
+    fn matmul_sem_shape_e_gradual() {
+        // sem forma → sem verificação, devolve tensor sem forma (não é erro).
+        let r = check_matmul(t_f32(vec![]), t_f32(vec![])).unwrap();
+        assert_eq!(r, t_f32(vec![]));
+    }
+
+    #[test]
+    fn parse_tensor_com_shape() {
+        let toks = ayeze_lexer::tokenize("fn f(x: tensor<f32>[s, 512]) { return x }").unwrap();
+        let f = Parser::new(toks).parse_function().unwrap();
+        match &f.params[0].ty {
+            Some(ayeze_parser::ast::Type::Tensor(_, shape)) => {
+                assert_eq!(shape, &vec![Dim::Named("s".into()), Dim::Lit(512)]);
+            }
+            other => panic!("expected a shaped tensor, got {other:?}"),
+        }
     }
 
     #[test]

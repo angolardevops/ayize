@@ -17,7 +17,7 @@ pub fn ty_of_annotation(t: &Type) -> Ty {
             "char" => Ty::Char,
             _ => Ty::Named(n.clone()),
         },
-        Type::Tensor(inner) => Ty::Tensor(Box::new(ty_of_annotation(inner))),
+        Type::Tensor(inner, shape) => Ty::Tensor(Box::new(ty_of_annotation(inner)), shape.clone()),
         Type::Chan(inner) => Ty::Chan(Box::new(ty_of_annotation(inner))),
         Type::List(inner) => Ty::List(Box::new(ty_of_annotation(inner))),
         Type::Optional(inner) => Ty::Optional(Box::new(ty_of_annotation(inner))),
@@ -92,12 +92,17 @@ impl Infer {
                 let lt = self.check_expr(left, env)?;
                 let rt = self.check_expr(right, env)?;
                 match op {
-                    // @ exige tensores dos dois lados e devolve tensor.
+                    // @ exige tensores (mesmo elemento) dos dois lados; valida a forma
+                    // (matmul 2D `[m,k] @ [k,n] -> [m,n]`) de modo gradual.
                     BinOp::MatMul => {
                         let elem = self.fresh();
-                        self.unify(&lt, &Ty::Tensor(Box::new(elem.clone())))?;
-                        self.unify(&rt, &Ty::Tensor(Box::new(elem.clone())))?;
-                        Ok(Ty::Tensor(Box::new(self.resolve(&elem))))
+                        // forma vazia aqui → o unify não compara formas (gradual).
+                        self.unify(&lt, &Ty::Tensor(Box::new(elem.clone()), vec![]))?;
+                        self.unify(&rt, &Ty::Tensor(Box::new(elem.clone()), vec![]))?;
+                        let lt_r = self.resolve(&lt);
+                        let rt_r = self.resolve(&rt);
+                        let shape = crate::shape::matmul_shape(&lt_r, &rt_r)?;
+                        Ok(Ty::Tensor(Box::new(self.resolve(&elem)), shape))
                     }
                     // Aritmética: ambos os lados iguais; resultado do mesmo tipo.
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow => {
