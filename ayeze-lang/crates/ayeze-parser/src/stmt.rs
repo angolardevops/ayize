@@ -178,12 +178,13 @@ impl Parser {
         let mut prog = Program::default();
         while self.peek().is_some() {
             if self.peek() == Some(&Token::Import) {
-                // `import nome` ou `import pacote.modulo` — consumido e ignorado por agora.
+                // `import nome` ou `import pacote.modulo` — guarda o módulo (1º segmento).
                 self.advance();
-                self.ident()?;
+                let module = self.ident()?;
                 while self.eat(&Token::Dot) {
                     self.ident()?;
                 }
+                prog.imports.push(module);
                 continue;
             }
             // doc-comments precedem uma função, um `type` ou um `contract`.

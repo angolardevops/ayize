@@ -7,3 +7,4 @@ description = "Interpretador tree-walking da Ayeze (Parte 8)."
 [dependencies]
 ayeze-lexer = { path = "../ayeze-lexer" }
 ayeze-parser = { path = "../ayeze-parser" }
+ayeze-stdlib = { path = "../ayeze-stdlib" }

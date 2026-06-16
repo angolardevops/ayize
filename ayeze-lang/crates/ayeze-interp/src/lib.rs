@@ -2,6 +2,7 @@
 
 pub mod env;
 pub mod eval;
+pub mod modules;
 pub mod value;
 
 pub use env::{assign, child, global, lookup, Env};
@@ -66,6 +67,18 @@ pub fn try_load(src: &str) -> Result<Env, String> {
 
     let g = global();
     define_builtins(&g); // print, Ok, Err, is_ok, is_err, unwrap_or
+    // Módulos importados (`import log`) → valores `Module` no global. Um módulo
+    // desconhecido é um erro honesto (não um `import` silenciosamente ignorado).
+    for module in &prog.imports {
+        match modules::load_module(module) {
+            Some(m) => g.borrow_mut().define(module, m),
+            None => {
+                return Err(format!(
+                    "E0426: unknown module `{module}` (not a stdlib module callable from .az yet)"
+                ))
+            }
+        }
+    }
     for f in prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let cl = Value::Closure {

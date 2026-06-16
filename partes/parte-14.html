@@ -823,6 +823,28 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/regex_demo.rs" target="_blank">regex_demo</a> (validação/extração + anti-ReDoS).
           </div>
         </div>
+
+        <div class="callout tip">
+          <span class="ico">🌉</span>
+          <div>
+            <p class="ct-title">A ponte stdlib → <code>.az</code> (em construção)</p>
+            <p>Historicamente, os exemplos <code>.az</code> eram <em>esboços de design</em> (a stdlib real vive em
+            Rust). Isso está a mudar: o interpretador tem agora um <strong>sistema de módulos nativos</strong> —
+            <code>import log</code> resolve mesmo, e <code>log.info("req", [("status", "200")])</code> corre a
+            implementação Rust real e testada. A ponte converte os valores do interpretador (incl. <strong>tuplos</strong>
+            <code>(k, v)</code>) para os tipos da stdlib e de volta. Um módulo não-ligado dá um erro honesto
+            (<code>E0426</code>), nunca um <code>import</code> silenciosamente ignorado.</p>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">ayeze run examples/stdlib/log.az — saída real</span></div>
+<pre><code class="language-bash">INFO ts=... request path=/v1/chat/completions status=200 ms=42
+WARN ts=... slow upstream ms=1300
+ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
+            </div>
+            <p style="margin-bottom:0">É o mecanismo que fará a superfície <strong>migrar de Rust para <code>.az</code></strong>
+            módulo a módulo. <code>log</code> é o primeiro ligado; os restantes seguem incrementalmente.</p>
+          </div>
+        </div>
+
         <div class="validation">
           <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/csv/regex (31 módulos)</header>
           <div class="vbody">

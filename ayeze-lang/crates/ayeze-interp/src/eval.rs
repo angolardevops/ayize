@@ -132,6 +132,18 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             // receptor, com `self` ligado ao receptor.
             if let Expr::Field { base, name } = callee.as_ref() {
                 let recv = eval_expr(base, env)?;
+                // Chamada a função de módulo: `log.info(...)` — NÃO injeta o módulo
+                // como `self`; despacha para a função nativa com só os args do user.
+                if let Value::Module { name: mname, items } = &recv {
+                    let mut argv = Vec::with_capacity(args.len());
+                    for a in args {
+                        argv.push(eval_expr(a, env)?);
+                    }
+                    return match items.get(name) {
+                        Some(f) => call(f.clone(), argv),
+                        None => Err(rt("E0544", format!("module `{mname}` has no member `{name}`"))),
+                    };
+                }
                 let mut argv = Vec::with_capacity(args.len() + 1);
                 argv.push(recv.clone());
                 for a in args {
@@ -234,6 +246,10 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     .get(name)
                     .cloned()
                     .ok_or_else(|| rt("E0541", format!("struct `{tn}` has no field `{name}`"))),
+                Value::Module { name: mname, items } => items
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| rt("E0544", format!("module `{mname}` has no member `{name}`"))),
                 other => Err(rt(
                     "E0540",
                     format!("cannot access field `{name}` on {}", type_name(other)),
@@ -276,6 +292,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             }
         }
         Value::Native(nf) => Ok(nf(&args)),
+        Value::NativeFn(nf) => nf(&args).map_err(|m| rt("E0531", m)),
         other => Err(rt(
             "E0530",
             format!("cannot call a value of type {}", type_name(&other)),
