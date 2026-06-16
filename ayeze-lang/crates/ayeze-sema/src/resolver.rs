@@ -169,7 +169,7 @@ impl Resolver {
                 self.resolve_expr(index);
             }
             Expr::Field { base, .. } => self.resolve_expr(base),
-            Expr::Try { expr } | Expr::Await { expr } => self.resolve_expr(expr),
+            Expr::Try { expr } => self.resolve_expr(expr),
             // literais: nada a resolver
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) => {}
         }

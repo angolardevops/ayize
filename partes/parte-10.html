@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Parte 10 — Runtime: CPU/GPU/NPU & Memória · Ayeze Tutor</title>
-  <meta name="description" content="O runtime da Ayeze: scheduler M:N de goroutines com work-stealing, async/await, defer, gestão de memória híbrida e a HAL que despacha tensores para CPU (AVX-512), GPU (CUDA/ROCm) e NPU.">
+  <meta name="description" content="O runtime da Ayeze: scheduler M:N de goroutines com work-stealing, concorrência CSP (canais chan/select), defer, gestão de memória híbrida e a HAL que despacha tensores para CPU (AVX-512), GPU (CUDA/ROCm) e NPU.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -29,9 +29,9 @@
         <h1>Runtime: CPU / GPU / NPU &amp; Memória</h1>
         <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
           O binário da Parte 9 não corre no vácuo — precisa de um <strong>runtime</strong> por baixo: o sistema
-          que agenda goroutines, conduz <code>async/await</code>, garante o <code>defer</code>, gere a memória, e
-          despacha os tensores para o melhor hardware. É o motor que faz a Ayeze ser ao mesmo tempo concorrente
-          como Go e rápida como Rust.
+          que agenda goroutines (modelo CSP), passa valores por canais, garante o <code>defer</code>, gere a
+          memória, e despacha os tensores para o melhor hardware. É o motor que faz a Ayeze ser ao mesmo tempo
+          concorrente como Go e rápida como Rust.
         </p>
         <div class="meta-row">
           <span>⏱ <strong>~85 min</strong></span>
@@ -46,9 +46,10 @@
           <span class="ico">🎯</span>
           <div>
             <p class="ct-title">Objectivo desta parte</p>
-            <p>Construir o <strong>scheduler M:N</strong> com <em>work-stealing</em> (goroutines), o
-            <strong>executor de <code>async/await</code></strong>, a semântica de <code>defer</code> em código
-            compilado, a <strong>gestão de memória híbrida</strong> (ownership simplificado + RC + GC opcional), e
+            <p>Construir o <strong>scheduler M:N</strong> com <em>work-stealing</em> (goroutines), os
+            <strong>canais (<code>chan</code>/<code>select</code>) do modelo CSP</strong>, a semântica de
+            <code>defer</code> em código compilado, a <strong>gestão de memória híbrida</strong> (ownership
+            simplificado + RC + GC opcional), e
             a <strong>HAL</strong> que executa tensores em CPU (AVX-512), GPU (CUDA/ROCm) e NPU. É onde a teoria
             das §1.4 e §2.2 vira motor real.</p>
           </div>
@@ -141,40 +142,57 @@ pub fn spawn(task: Task, sched: &Scheduler) { sched.global.push(task); }</code><
         </div>
       </section>
 
-      <!-- ========== 10.2 ASYNC ========== -->
+      <!-- ========== 10.2 CSP ========== -->
       <section>
-        <h2 id="async" data-short="10.2 · async/await">10.2 — <code>async/await</code> para I/O</h2>
-        <p>Goroutines brilham em trabalho <em>CPU-bound</em> (treino por cores). Mas para <em>I/O</em> (carregar
-        datasets, chamadas HTTP) o melhor modelo é <code>async/await</code>: uma função <code>async</code> não
-        bloqueia uma thread enquanto espera — <strong>cede</strong> o controlo e é retomada quando o dado chega.</p>
-        <p>Em Rust (e na Ayeze compilada), uma <code>async fn</code> torna-se uma <strong>máquina de estados</strong>:
-        cada <code>await</code> é um ponto onde pode pausar. O <strong>executor</strong> conduz essas máquinas; no
-        nosso caso, é o mesmo scheduler M:N — uma <code>Task</code> que devolve <code>Poll::Pending</code> é
-        simplesmente re-agendada quando o I/O completa.</p>
+        <h2 id="csp" data-short="10.2 · CSP: goroutines + canais">10.2 — Concorrência CSP: goroutines + canais (sem <code>async</code>)</h2>
+        <div class="callout note">
+          <span class="ico">🧭</span>
+          <div>
+            <p class="ct-title">Decisão de design (revisão Pike/van Rossum)</p>
+            <p>A Ayeze <strong>não tem <code>async</code>/<code>await</code></strong>. Escolhemos o modelo
+            <strong>CSP</strong> do Go — goroutines com <code>spawn</code> + canais <code>chan&lt;T&gt;</code> +
+            <code>select</code> — e deixámos cair o modelo async. Porquê? Para matar o problema
+            <em>“what color is your function?”</em>: com <code>async</code>, assim que uma função é assíncrona,
+            <strong>toda</strong> a cadeia de chamadas fica “contaminada” (uma função normal não pode chamar uma
+            <code>async</code> sem se tornar <code>async</code> também). Numa linguagem de <em>serving</em> de LLMs,
+            onde quase tudo é I/O concorrente, essa fricção paga-se mil vezes.</p>
+          </div>
+        </div>
+        <p>A ideia-chave do Go: <strong>não precisas de <code>async</code> para I/O</strong>. Uma goroutine que
+        bloqueia à espera de I/O é <strong>barata</strong> porque o scheduler M:N a <strong>estaciona</strong> e
+        corre outra goroutine no mesmo worker (thread do SO). Escreves código <strong>linear e legível</strong>
+        — sem <code>await</code>, sem máquinas de estado explícitas — e o <em>runtime</em> trata de não desperdiçar
+        a thread. Uma função é só uma função, sem “cor”.</p>
         <div class="code-compare">
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">goroutine (CPU-bound)</span></div>
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">goroutines (CPU-bound)</span></div>
 <pre><code class="language-ayeze">// paralelizar treino por cores
 for shard in dataset.shards() {
     spawn train_shard(shard)
 }</code></pre>
           </div>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">async (I/O-bound)</span></div>
-<pre><code class="language-ayeze">// esperar I/O sem bloquear a thread
-async fn carregar(urls: list&lt;string&gt;) {
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">goroutines + canal (I/O-bound)</span></div>
+<pre><code class="language-ayeze">// I/O concorrente — código linear, sem `await`
+fn carregar(urls: list&lt;string&gt;) -&gt; chan&lt;Bytes&gt; {
+    let out: chan&lt;Bytes&gt; = chan()
     for u in urls {
-        let data = await http.get(u)   // cede aqui
-        store(data)
+        spawn {
+            let data = http.get(u)?   // bloqueia ESTA goroutine; o
+            out &lt;- data               // worker corre outras entretanto
+        }
     }
+    return out
 }</code></pre>
           </div>
         </div>
         <div class="callout tip">
           <span class="ico">🧩</span>
-          <div><p style="margin:0">A genialidade de unificar os dois: o <code>await</code> e o <code>spawn</code>
-          correm sobre o <strong>mesmo</strong> scheduler. Uma goroutine que faz <code>await</code> de I/O liberta
-          o worker para executar outra goroutine. CPU e I/O partilham os mesmos cores, sem desperdício.</p></div>
+          <div><p style="margin:0">Um só modelo para CPU <em>e</em> I/O: tudo é <code>spawn</code> sobre o
+          <strong>mesmo</strong> scheduler M:N. Uma goroutine bloqueada em I/O liberta o worker para outra. Sem a
+          dicotomia <code>async</code> vs síncrono, sem “cor de função” — exactamente o que torna o Go produtivo
+          em servidores. O <code>chan&lt;T&gt;</code> e o <code>select</code> chegam com o runtime real (esta parte
+          é o design; o interpretador da Parte 8 ainda corre <code>spawn</code> de forma síncrona).</p></div>
         </div>
       </section>
 
@@ -383,10 +401,10 @@ test result: ok. 6 passed; 0 failed</code></pre>
         <div class="decision">
           <header><span class="tag">Decisão 1</span> Scheduler M:N próprio com work-stealing</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd>Scheduler M:N escrito de raiz (sobre filas <em>lock-free</em> do <code>crossbeam</code>), com <em>work-stealing</em> e stacks crescíveis; o mesmo executor conduz <code>async/await</code>.</dd>
+            <dt>Decisão</dt><dd>Scheduler M:N escrito de raiz (sobre filas <em>lock-free</em> do <code>crossbeam</code>), com <em>work-stealing</em> e stacks crescíveis; corre goroutines (modelo <strong>CSP</strong>), e o I/O bloqueante é tratado <strong>estacionando</strong> a goroutine — sem <code>async</code>.</dd>
             <dt>Alternativas</dt><dd>Assentar tudo no <code>tokio</code> (rápido, menos controlo); só threads do SO (não escala a milhares).</dd>
-            <dt>Razão</dt><dd>Controlo sobre scheduling/preempção e integração com a HAL, mais valor pedagógico. Unificar goroutines e async no mesmo executor evita desperdiçar cores.</dd>
-            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (M:N, work-stealing) + <span class="badge-rust">Rust</span> (async como máquina de estados)</span></dd>
+            <dt>Razão</dt><dd>Controlo sobre scheduling/preempção e integração com a HAL, mais valor pedagógico. Uma só forma de concorrência — quando uma goroutine bloqueia em I/O, o scheduler estaciona-a e corre outra no mesmo worker, sem desperdiçar cores e sem “cor de função”.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (CSP: M:N, work-stealing, parking de goroutines em I/O)</span></dd>
           </dl>
         </div>
         <div class="decision">
@@ -405,19 +423,20 @@ test result: ok. 6 passed; 0 failed</code></pre>
         <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
 
         <div class="exercise">
-          <div class="ex-head"><span class="ex-tag">Ex 1</span> Goroutine ou async? <span class="ex-diff">● fácil</span></div>
-          <p>Para cada tarefa, diz se usarias <code>spawn</code> (goroutine) ou <code>async/await</code>, e porquê:
-          (a) multiplicar 1000 matrizes independentes; (b) descarregar 50 ficheiros de um servidor; (c) treinar
-          shards de um dataset em paralelo.</p>
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Porque é que uma goroutine bloqueada em I/O não desperdiça a thread? <span class="ex-diff">● fácil</span></div>
+          <p>Na Ayeze não há <code>async</code>/<code>await</code>: as três tarefas seguintes fazem-se todas com
+          <code>spawn</code> (goroutine). Para cada uma, explica o que o scheduler M:N faz por baixo:
+          (a) multiplicar 1000 matrizes independentes; (b) descarregar 50 ficheiros de um servidor (cada um espera
+          a rede); (c) treinar shards de um dataset em paralelo.</p>
           <details class="solution">
             <summary>Ver gabarito</summary>
             <ul>
-              <li><strong>(a) <code>spawn</code></strong> — CPU-bound puro; queres espalhar pelos cores.</li>
-              <li><strong>(b) <code>async/await</code></strong> — I/O-bound; esperar respostas sem bloquear threads.</li>
-              <li><strong>(c) <code>spawn</code></strong> — CPU/GPU-bound; cada shard ocupa cores/device.</li>
+              <li><strong>(a)</strong> CPU-bound puro — cada goroutine ocupa um worker a computar; o <em>work-stealing</em> mantém os cores cheios.</li>
+              <li><strong>(b)</strong> I/O-bound — quando uma goroutine bloqueia à espera da rede, o scheduler <strong>estaciona-a</strong> e corre outra no mesmo worker; a thread do SO nunca fica parada. Escreves código linear, sem <code>await</code>.</li>
+              <li><strong>(c)</strong> CPU/GPU-bound — cada shard ocupa cores/device; mesma mecânica do (a).</li>
             </ul>
-            <p>Regra prática: <em>computar</em> → goroutine; <em>esperar</em> → async. E como partilham o mesmo
-            scheduler, podes misturá-los (ex.: goroutines que fazem <code>await</code> de I/O no meio).</p>
+            <p>Ideia-chave: uma só forma de concorrência (CSP). O blocking sai grátis porque o scheduler
+            multiplexa N goroutines sobre M threads — sem <code>async</code>, sem “cor de função”.</p>
           </details>
         </div>
 
@@ -476,10 +495,10 @@ test result: ok. 6 passed; 0 failed</code></pre>
           </div>
 
           <div class="q">
-            <p>3. Quando preferir <code>async/await</code> a uma goroutine?</p>
-            <label class="opt" data-correct="true" data-why="Certo — I/O-bound: esperar sem bloquear threads.">Para trabalho I/O-bound (esperar rede/disco) sem bloquear threads.</label>
-            <label class="opt" data-correct="false" data-why="CPU-bound é território das goroutines.">Para cálculo CPU-bound intenso.</label>
-            <label class="opt" data-correct="false" data-why="Não é por ser mais simples — é pelo perfil I/O.">Porque é sempre mais simples.</label>
+            <p>3. Porque é que a Ayeze não tem <code>async</code>/<code>await</code>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — o scheduler estaciona a goroutine bloqueada e corre outra no mesmo worker; sem async, sem “cor de função”.">Porque uma goroutine que bloqueia em I/O é barata: o scheduler M:N estaciona-a e corre outra no mesmo worker.</label>
+            <label class="opt" data-correct="false" data-why="É o contrário — o modelo CSP (goroutines) cobre I/O e CPU.">Porque as goroutines não conseguem lidar com I/O.</label>
+            <label class="opt" data-correct="false" data-why="Não é uma limitação do LLVM — é uma decisão de design (CSP em vez de async).">Porque o LLVM não suporta máquinas de estado.</label>
             <p class="q-feedback"></p>
           </div>
 
@@ -504,7 +523,7 @@ test result: ok. 6 passed; 0 failed</code></pre>
       <!-- ========== LEITURAS ========== -->
       <section>
         <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
-        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre scheduling, async e memória.</p>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre scheduling, concorrência e memória.</p>
         <div class="further">
           <a class="res-card" href="https://go.dev/src/runtime/proc.go" target="_blank" rel="noopener">
             <span class="res-ico">📄</span><span>
@@ -516,7 +535,7 @@ test result: ok. 6 passed; 0 failed</code></pre>
             <span class="res-ico">📘</span><span>
               <span class="res-type">livro · grátis</span>
               <span class="res-title">Asynchronous Programming in Rust</span>
-              <span class="res-src">futures, executores e máquinas de estado</span></span>
+              <span class="res-src">como o <em>async</em> funciona noutra linguagem — útil como contraste ao modelo CSP da Ayeze</span></span>
           </a>
           <a class="res-card" href="https://docs.rs/crossbeam/latest/crossbeam/deque/index.html" target="_blank" rel="noopener">
             <span class="res-ico">📄</span><span>
@@ -550,7 +569,7 @@ test result: ok. 6 passed; 0 failed</code></pre>
         <h2 id="resumo" data-short="Resumo">Resumo</h2>
         <ul>
           <li>O <strong>scheduler M:N</strong> multiplexa N goroutines sobre M threads, com <strong>work-stealing</strong> para manter os cores cheios.</li>
-          <li><code>async/await</code> (máquinas de estado) corre no <strong>mesmo</strong> executor — goroutines para CPU, async para I/O.</li>
+          <li>As goroutines (modelo <strong>CSP</strong>) cobrem CPU <em>e</em> I/O — uma goroutine bloqueada em I/O é <strong>estacionada</strong> pelo scheduler, que corre outra no mesmo worker. Sem <code>async</code>, sem “cor de função”.</li>
           <li><code>defer</code> compilado insere a limpeza em <strong>todos</strong> os pontos de saída (return e panic).</li>
           <li>A memória é <strong>híbrida por papel</strong>: stack/move, ownership+arena (tensores, sem GC), <code>rc&lt;T&gt;</code> (partilha), GC opcional (modo dinâmico).</li>
           <li>A <strong>HAL</strong> despacha tensores para CPU (AVX-512/BLAS), GPU (cuBLAS/rocBLAS) ou NPU — minimizando transferências host↔device.</li>
@@ -585,7 +604,7 @@ test result: ok. 6 passed; 0 failed</code></pre>
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 10 de 16 · scheduler M:N + async + defer + memória + HAL
+    Ayeze Tutor · Parte 10 de 16 · scheduler M:N + canais CSP + defer + memória + HAL
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

@@ -271,7 +271,6 @@ pub fn eval_expr(e: &amp;Expr, env: &amp;Env) -> Value {
                 _ =&gt; Value::Nil,
             }
         }
-        Expr::Await { expr } =&gt; eval_expr(expr, env),
         Expr::Try { expr } =&gt; eval_expr(expr, env),
         Expr::Field { .. } =&gt; Value::Nil,
     }

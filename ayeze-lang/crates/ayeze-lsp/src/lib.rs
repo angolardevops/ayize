@@ -80,9 +80,10 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
 /// Sugestões de autocomplete: palavras-chave + nomes de funções do documento.
 pub fn completions(src: &str) -> Vec<String> {
     let mut items: Vec<String> = [
-        "fn", "let", "mut", "if", "else", "for", "in", "while", "return", "match",
-        "async", "await", "defer", "spawn", "contract", "type", "import", "with",
-        "true", "false", "tensor", "chan", "dyn", "list", "set", "dict",
+        "fn", "let", "mut", "if", "else", "for", "in", "while", "loop", "break",
+        "continue", "return", "match", "defer", "spawn", "select", "contract",
+        "type", "import", "with", "true", "false", "tensor", "chan", "dyn",
+        "list", "set", "dict",
     ]
     .iter()
     .map(|s| s.to_string())
