@@ -19,6 +19,9 @@ pub enum Value {
         type_name: Rc<String>,
         fields: Rc<RefCell<HashMap<String, Value>>>,
     },
+    /// Um `Result`: `true` = `Ok(v)`, `false` = `Err(v)`. Erros como VALORES
+    /// (estilo Rust); o operador `?` desempacota `Ok` e propaga `Err`.
+    Result(bool, Rc<Value>),
     /// Uma closure: a função + o environment onde foi definida (captura).
     Closure {
         params: Vec<String>,
@@ -40,6 +43,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Nil => "nil",
         Value::List(_) => "list",
         Value::Struct { .. } => "struct",
+        Value::Result(..) => "result",
         Value::Closure { .. } => "function",
         Value::Native(_) => "native function",
     }
@@ -65,6 +69,8 @@ pub fn display(v: &Value) -> String {
             let parts: Vec<String> = keys.iter().map(|k| format!("{k}: {}", display(&f[*k]))).collect();
             format!("{type_name} {{ {} }}", parts.join(", "))
         }
+        Value::Result(true, v) => format!("Ok({})", display(v)),
+        Value::Result(false, v) => format!("Err({})", display(v)),
         Value::Closure { .. } => "<fn>".to_string(),
         Value::Native(_) => "<native>".to_string(),
     }
@@ -83,6 +89,7 @@ impl PartialEq for Value {
             (Struct { type_name: ta, fields: fa }, Struct { type_name: tb, fields: fb }) => {
                 ta == tb && *fa.borrow() == *fb.borrow()
             }
+            (Result(oa, a), Result(ob, b)) => oa == ob && a == b,
             _ => false, // closures e nativas nunca são iguais
         }
     }
@@ -99,6 +106,8 @@ impl std::fmt::Debug for Value {
             Nil => write!(f, "Nil"),
             List(xs) => write!(f, "List({:?})", xs.borrow()),
             Struct { type_name, fields } => write!(f, "Struct({type_name}, {:?})", fields.borrow()),
+            Result(true, v) => write!(f, "Ok({v:?})"),
+            Result(false, v) => write!(f, "Err({v:?})"),
             Closure { .. } => write!(f, "<closure>"),
             Native(_) => write!(f, "<native>"),
         }
