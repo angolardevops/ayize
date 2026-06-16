@@ -69,6 +69,9 @@ impl Resolver {
         for &builtin in BUILTINS {
             self.declare(builtin); // funções nativas embutidas (ver ayeze-interp)
         }
+        for module in &prog.imports {
+            self.declare(module); // `import log` põe `log` em scope
+        }
         for f in &prog.functions {
             self.declare(&f.name);
         }

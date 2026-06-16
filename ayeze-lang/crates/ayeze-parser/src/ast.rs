@@ -149,9 +149,12 @@ pub struct Contract {
     pub doc: Option<String>,
 }
 
-/// Um programa completo: funções de topo + tipos + contratos.
+/// Um programa completo: imports + funções de topo + tipos + contratos.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
+    /// Módulos importados (`import log` → `"log"`). O primeiro segmento de um
+    /// caminho com pontos (`import a.b` → `"a"`).
+    pub imports: Vec<String>,
     pub functions: Vec<Function>,
     pub types: Vec<TypeDecl>,
     pub contracts: Vec<Contract>,
