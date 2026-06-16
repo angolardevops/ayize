@@ -747,6 +747,7 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/error.rs" target="_blank">error.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/context.rs" target="_blank">context.rs</a> (erros/cancelamento) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/complex.rs" target="_blank">complex.rs</a> (complexos/DFT — sinal/quântica) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/image.rs" target="_blank">image.rs</a> (PNG real/PPM — visão/multimodal) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/linalg.rs" target="_blank">linalg.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/nn.rs" target="_blank">nn.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs" target="_blank">autograd.rs</a> +
@@ -782,7 +783,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/kvcache.az" target="_blank">kvcache.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/checkpoint.az" target="_blank">checkpoint.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/error.az" target="_blank">error.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/complex.az" target="_blank">complex.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/complex.az" target="_blank">complex.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/image.az" target="_blank">image.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -810,17 +812,36 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/matmul_bench.rs" target="_blank">matmul_bench</a> (matmul paralelo 4×),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/checkpoint_demo.rs" target="_blank">checkpoint_demo</a> (safetensors round-trip),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/error_ctx_demo.rs" target="_blank">error_ctx_demo</a> (causa raiz + cancelamento),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/complex_demo.rs" target="_blank">complex_demo</a> (DFT + qubit Hadamard).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/complex_demo.rs" target="_blank">complex_demo</a> (DFT + qubit Hadamard),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/image_demo.rs" target="_blank">image_demo</a> (PNG real + tensor de visão).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/context/complex (28 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/complex/image (29 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>120/120</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>126/126</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>image·PNG</b><span>válido (CRC+Adler)</span></div>
               <div class="metric ok"><b>complex·DFT</b><span>sinal + quântica</span></div>
-              <div class="metric ok"><b>error·context</b><span>causa raiz + cancelamento</span></div>
+            </div>
+
+            <div class="callout note">
+              <span class="ico">🖼️</span>
+              <div>
+                <p class="ct-title">Visão — <code>image</code>: PNG real + ponte para tensor (multimodal)</p>
+                <p>Sem dependências externas, o módulo escreve um <strong>PNG válido</strong> (blocos DEFLATE
+                <em>stored</em> + CRC-32 + Adler-32 — o <code>file(1)</code> e o <code>zlib</code> do Python
+                descodificam-no) e faz I/O PPM com round-trip exacto. O que o torna nativo para LLM é
+                <code>to_tensor()</code>: <em>imagem → tensor normalizado <code>[0,1]</code> → <code>nn</code> →
+                <code>autograd</code></em> — exactamente a entrada de uma rede de visão.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">image_demo — saída real</span></div>
+<pre><code class="language-bash">PNG gravado em gradiente.png: 12420 bytes  # file: "PNG image data, 64 x 64, 8-bit/color RGB"
+8×8×3 → tensor de 192 valores em [0,1]      # image → nn → autograd
+PPM round-trip idêntico: true</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout note">
