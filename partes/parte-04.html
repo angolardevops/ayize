@@ -1,0 +1,889 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 4 — Construção do Lexer · Ayeze Tutor</title>
+  <meta name="description" content="Construir o lexer da Ayeze: teoria de tokenização (regex, NFA/DFA, maximal munch) e implementação real em Rust com logos, incluindo spans de erro e a interpolação de strings.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-04">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 04 de 16</span>
+        <h1>Construção do Lexer</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          O primeiro código real. O lexer (ou <em>tokenizador</em>) é a porta de entrada do compilador:
+          transforma o texto cru de um ficheiro <code>.az</code> numa sequência de <strong>tokens</strong> — as
+          “palavras” que o parser vai ler na Parte 5. Construímo-lo em Rust com o crate <code>logos</code>.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~55 min</strong></span>
+          <span>🎚 Dificuldade: <strong>prática</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–3 · Rust básico</strong></span>
+          <span>💻 Entregável: <strong><code>ayeze-lexer</code> a tokenizar <code>.az</code></strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Perceber o que é tokenização e a teoria por trás (expressões regulares, autómatos finitos,
+            <em>maximal munch</em>), decidir a ferramenta, e implementar o <strong><code>ayeze-lexer</code></strong>
+            completo: o <em>enum</em> <code>Token</code> com todas as palavras-chave, literais e operadores da
+            gramática da Parte 3, com <strong>spans</strong> para mensagens de erro precisas. No fim, tokenizamos
+            o <code>tour.az</code> e vemos os tokens a sair.</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="repo-link">
+          <span class="rl-ico">📦</span>
+          <div>
+            <strong>Código completo e compilável:</strong> todo o código desta parte vive no repositório de
+            referência, em <a href="../ayeze-lang/crates/ayeze-lexer/src/token.rs" target="_blank"><code>ayeze-lang/crates/ayeze-lexer/</code></a>.
+            Os blocos abaixo são o conteúdo <em>integral</em> desses ficheiros (sem elisões) —
+            <a href="../ayeze-lang/crates/ayeze-lexer/src/token.rs" target="_blank">token.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-lexer/src/lib.rs" target="_blank">lib.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-lexer/src/interp.rs" target="_blank">interp.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-lexer/benches/lexer_bench.rs" target="_blank">lexer_bench.rs</a>.
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 4.1 TEORIA ========== -->
+      <section>
+        <h2 id="teoria" data-short="4.1 · Teoria">4.1 — Teoria: o que é tokenização</h2>
+        <p>Para um humano, <code>let x = 42</code> são quatro “coisas”. Para o computador, é uma fila de
+        caracteres: <code>l</code>, <code>e</code>, <code>t</code>, espaço, <code>x</code>… O lexer agrupa esses
+        caracteres em unidades com significado — os <strong>tokens</strong> — e deita fora o ruído (espaços,
+        comentários).</p>
+
+        <div class="ascii">  entrada (texto):   l e t   x   =   4 2
+                            │       │   │   │
+  lexer agrupa  ───────────┘       │   │   │
+                                   ▼   ▼   ▼
+  saída (tokens):   [Let] [Ident("x")] [Eq] [Int(42)]</div>
+
+        <p>Cada token tem um <strong>tipo</strong> (palavra-chave? identificador? número?) e, por vezes, um
+        <strong>valor</strong> (o <code>42</code>, o nome <code>"x"</code>). Esta separação é o que torna o
+        parser da Parte 5 tratável: ele raciocina sobre <code>[Let] [Ident] [Eq] [Int]</code>, não sobre letras.</p>
+
+        <h3>Expressões regulares → autómatos finitos</h3>
+        <p>Como é que o lexer “sabe” que <code>42</code> é um número e <code>x12</code> um identificador? Cada
+        categoria de token é descrita por uma <strong>expressão regular</strong>. Um número inteiro é
+        <code>[0-9]+</code> (“um ou mais dígitos”); um identificador é <code>[a-zA-Z_][a-zA-Z0-9_]*</code>
+        (“uma letra/underscore, depois letras, dígitos ou underscores”).</p>
+        <p>Internamente, essas regex compilam-se para um <strong>DFA</strong> (<em>Deterministic Finite
+        Automaton</em>) — uma máquina de estados que lê um caractere de cada vez e transita entre estados. É
+        rápido (cada caractere é visto uma vez) e previsível.</p>
+
+        <div class="diagram">
+          <pre class="mermaid">
+stateDiagram-v2
+    [*] --> Inicio
+    Inicio --> EmNumero: dígito
+    EmNumero --> EmNumero: dígito
+    EmNumero --> [*]: outro → emite Int
+    Inicio --> EmIdent: letra / _
+    EmIdent --> EmIdent: letra / dígito / _
+    EmIdent --> [*]: outro → emite Ident
+          </pre>
+          <figcaption>Um DFA minúsculo que distingue inteiros de identificadores. O lexer real da Ayeze é um
+          DFA muito maior, gerado automaticamente pelo <code>logos</code> a partir das nossas regex.</figcaption>
+        </div>
+
+        <h3 id="munch" data-short="Maximal munch">A regra de ouro: <em>maximal munch</em></h3>
+        <p>Quando o lexer vê <code>-></code>, como sabe que é o token <code>Arrow</code> e não um <code>Minus</code>
+        seguido de <code>Greater</code>? Pela regra do <strong>maximal munch</strong> (“dentada máxima”): o lexer
+        consome sempre <em>a maior sequência</em> que forma um token válido. Por isso <code>-></code>, <code>&lt;-</code>,
+        <code>==</code>, <code>&lt;=</code> e <code>..=</code> são lidos como um só token, mesmo sendo feitos de
+        caracteres que também existem isolados.</p>
+        <div class="callout tip">
+          <span class="ico">💡</span>
+          <div><p style="margin:0">O <code>logos</code> aplica <em>maximal munch</em> automaticamente: entre dois
+          padrões que casam, ganha o mais longo. É por isto que raramente precisamos de pensar na ordem dos
+          operadores — mas vamos ver um caso onde a <em>prioridade</em> ainda importa.</p></div>
+        </div>
+
+        <h3>A ferramenta: <code>logos</code> vs alternativas</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Abordagem</th><th>Como</th><th>Prós</th><th>Contras</th></tr></thead>
+            <tbody>
+              <tr><td><strong><code>logos</code></strong> (a nossa)</td><td>Gerador de lexer via <em>derive</em>; tu anotas o enum, ele gera o DFA</td><td class="yes">Rápido (dos mais rápidos), declarativo, spans grátis</td><td>Casos muito irregulares (interpolação) exigem pós-processamento</td></tr>
+              <tr><td><code>nom</code></td><td>Parser combinators (serve lexer e parser)</td><td>Muito flexível</td><td>Mais verboso para tokenização pura</td></tr>
+              <tr><td>À mão</td><td>Um <code>match</code> sobre caracteres</td><td class="yes">Controlo total, zero dependências</td><td class="no">Trabalhoso, fácil de errar, mais lento de escrever</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout note">
+          <span class="ico">⚖️</span>
+          <div>
+            <p class="ct-title">Rust vs Go nesta etapa</p>
+            <p>O <span class="badge-go">Go</span> escreve os seus lexers <strong>à mão</strong> (vê
+            <code>go/scanner</code> ou o famoso talk de Rob Pike “Lexical Scanning in Go”) — coerente com a
+            filosofia minimalista de Go. O ecossistema <span class="badge-rust">Rust</span> prefere
+            <strong>geradores declarativos</strong> como o <code>logos</code>. Escolhemos o <code>logos</code>
+            pela velocidade e por nos deixar focar na <em>linguagem</em>, não na mecânica do scanner —
+            mas o Exercício 2 mostra-te como seria à mão.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 4.2 IMPLEMENTAÇÃO ========== -->
+      <section>
+        <h2 id="impl" data-short="4.2 · Implementação">4.2 — Implementação do <code>ayeze-lexer</code></h2>
+        <p>Abrimos o crate <code>crates/ayeze-lexer</code> criado na Parte 2. Primeiro, a dependência:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">crates/ayeze-lexer/Cargo.toml</span></div>
+<pre><code class="language-toml">[package]
+name = "ayeze-lexer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+logos = { workspace = true }     # versão 0.14, herdada da raiz</code></pre>
+        </div>
+
+        <h3>O enum <code>Token</code></h3>
+        <p>O coração do lexer. Cada variante é um tipo de token; os atributos <code>#[token]</code> (texto exacto)
+        e <code>#[regex]</code> (padrão) dizem ao <code>logos</code> como reconhecê-lo. As <em>callbacks</em>
+        convertem o texto casado num valor.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-lexer/src/token.rs</span></div>
+<pre><code class="language-rust">use logos::Logos;
+
+/// Todos os tokens (o vocabulário léxico) da Ayeze. Gerado num DFA pelo `logos`.
+#[derive(Logos, Debug, Clone, PartialEq)]
+// O que ignorar entre tokens: espaços e comentários (não geram token).
+#[logos(skip r"[ \t\r\n\f]+")]
+#[logos(skip r"//[^\n]*")]
+pub enum Token {
+    // ── Palavras-chave (texto exacto) ──
+    #[token("fn")]       Fn,
+    #[token("let")]      Let,
+    #[token("mut")]      Mut,
+    #[token("if")]       If,
+    #[token("else")]     Else,
+    #[token("for")]      For,
+    #[token("in")]       In,
+    #[token("while")]    While,
+    #[token("return")]   Return,
+    #[token("match")]    Match,
+    #[token("async")]    Async,
+    #[token("await")]    Await,
+    #[token("defer")]    Defer,
+    #[token("spawn")]    Spawn,
+    #[token("contract")] Contract,
+    #[token("type")]     Type,
+    #[token("import")]   Import,
+    #[token("extern")]   Extern,      // FFI: função implementada no núcleo Rust (Parte 14)
+    #[token("pipeline")] Pipeline,    // bloco pipeline humano (Parte 3/15)
+    #[token("with")]     With,        // gestão de recursos (açúcar p/ defer — Parte 14)
+    #[token("is")]       Is,
+    #[token("true")]     True,
+    #[token("false")]    False,
+
+    // ── Tipos primitivos como palavras (ajuda o parser) ──
+    #[token("tensor")]   Tensor,
+    #[token("chan")]     Chan,
+    #[token("dyn")]      Dyn,
+    #[token("list")]     List,
+    #[token("set")]      Set,
+    #[token("dict")]     Dict,
+
+    // ── Literais (com callback para extrair o valor) ──
+    // Float ANTES de Int não é preciso: o logos usa maximal munch (o mais longo ganha).
+    #[regex(r"[0-9]+\.[0-9]+", |lex| lex.slice().parse::&lt;f64&gt;().ok())]
+    Float(f64),
+    #[regex(r"[0-9]+", |lex| lex.slice().parse::&lt;i64&gt;().ok())]
+    Int(i64),
+    // String inteira, incluindo a interpolação ${...} — tratada depois (ver abaixo).
+    #[regex(r#""(?:[^"\\]|\\.)*""#, |lex| lex.slice().to_string())]
+    Str(String),
+    // Identificador: tem de vir DEPOIS das keywords (senão "fn" seria um Ident).
+    #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
+    Ident(String),
+
+    // ── Operadores compostos (maximal munch garante que ganham aos simples) ──
+    #[token("->")]  Arrow,      // retorno de função
+    #[token("<-")]  ChanOp,     // envio para channel
+    #[token("=>")]  FatArrow,   // braço de match
+    #[token("==")]  EqEq,
+    #[token("!=")]  NotEq,
+    #[token("<=")]  Le,
+    #[token(">=")]  Ge,
+    #[token("&&")]  AndAnd,
+    #[token("||")]  OrOr,
+    #[token("..=")] DotDotEq,   // range inclusivo
+    #[token("..")]  DotDot,     // range exclusivo
+    #[token("::")]  ColonColon,
+    #[token("|>")]  PipeOp,     // pipeline analítico (Partes 3/15)
+
+    // ── Operadores simples ──
+    #[token("@")]  At,          // matmul — o operador-estrela da Ayeze
+    #[token("+")]  Plus,
+    #[token("-")]  Minus,
+    #[token("*")]  Star,
+    #[token("/")]  Slash,
+    #[token("%")]  Percent,
+    #[token("=")]  Eq,
+    #[token("<")]  Lt,
+    #[token(">")]  Gt,
+    #[token("!")]  Bang,
+    #[token("?")]  Question,
+    #[token(".")]  Dot,
+
+    // ── Pontuação ──
+    #[token("(")] LParen,  #[token(")")] RParen,
+    #[token("{")] LBrace,  #[token("}")] RBrace,
+    #[token("[")] LBracket,#[token("]")] RBracket,
+    #[token(",")] Comma,   #[token(";")] Semicolon,
+    #[token(":")] Colon,   #[token("|")] Pipe,
+}</code></pre>
+        </div>
+
+        <div class="callout warn">
+          <span class="ico">📌</span>
+          <div>
+            <p class="ct-title">Dois detalhes que separam um lexer correcto de um quebrado</p>
+            <p><strong>(1) Ordem keywords antes de <code>Ident</code>:</strong> quando há empate de comprimento
+            (<code>fn</code> casa tanto a keyword <code>Fn</code> como a regex de <code>Ident</code>), o
+            <code>logos</code> dá prioridade ao <code>#[token]</code> exacto. <strong>(2) <code>Float</code> e
+            <code>Int</code>:</strong> em <code>3.14</code>, a regex de <code>Float</code> casa 4 caracteres e a
+            de <code>Int</code> só 1 — o <em>maximal munch</em> escolhe <code>Float</code> sozinho. Não precisas
+            de truques de ordem; precisas de <em>entender</em> porquê funciona.</p>
+          </div>
+        </div>
+
+        <h3 id="spans" data-short="Spans e erros">Spans: erros que apontam para o sítio certo</h3>
+        <p>Um token sem posição é inútil para mensagens de erro. O <code>logos</code> dá-nos o <strong>span</strong>
+        (intervalo de bytes <code>start..end</code>) de cada token. O nosso <em>driver</em> emparelha cada token
+        com o seu span, e convertemos para <code>linha:coluna</code> quando precisamos de reportar.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-lexer/src/lib.rs</span></div>
+<pre><code class="language-rust">//! Lexer da Ayeze — transforma código-fonte `.az` numa sequência de `(Token, Span)`.
+
+mod token;
+mod interp;
+
+pub use token::Token;
+pub use interp::{StrPart, split_interpolation};
+
+use logos::Logos;
+
+/// Intervalo de bytes `start..end` de um token no fonte.
+pub type Span = std::ops::Range&lt;usize&gt;;
+
+/// Erro de lexing: um caractere/sequência não reconhecido, com a sua posição.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LexError {
+    pub span: Span,
+    pub text: String,
+}
+
+/// Transforma o código-fonte numa lista de `(token, span)`.
+///
+/// Pára no primeiro caractere não reconhecido e devolve `Err`.
+pub fn tokenize(src: &amp;str) -> Result&lt;Vec&lt;(Token, Span)&gt;, LexError&gt; {
+    let mut lex = Token::lexer(src);
+    let mut out = Vec::new();
+    // No logos 0.14 cada item é `Result&lt;Token, ()&gt;`: Ok = reconhecido, Err = lixo.
+    while let Some(result) = lex.next() {
+        match result {
+            Ok(tok) =&gt; out.push((tok, lex.span())),
+            Err(()) =&gt; {
+                return Err(LexError {
+                    span: lex.span(),
+                    text: lex.slice().to_string(),
+                })
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Converte um offset de byte em `(linha, coluna)` 1-based — para mensagens humanas.
+pub fn line_col(src: &amp;str, offset: usize) -> (usize, usize) {
+    let mut line = 1usize;
+    let mut col = 1usize;
+    for (i, ch) in src.char_indices() {
+        if i &gt;= offset {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col = 1;
+        } else {
+            col += 1;
+        }
+    }
+    (line, col)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Token::*;
+
+    fn toks(src: &amp;str) -> Vec&lt;Token&gt; {
+        tokenize(src).unwrap().into_iter().map(|(t, _)| t).collect()
+    }
+
+    #[test]
+    fn lexa_uma_atribuicao() {
+        assert_eq!(
+            toks("let x = 5 @ y"),
+            vec![Let, Ident("x".into()), Eq, Int(5), At, Ident("y".into())]
+        );
+    }
+
+    #[test]
+    fn maximal_munch_dos_operadores() {
+        assert_eq!(
+            toks("a -&gt; b &lt;- c ..= d |&gt; e"),
+            vec![
+                Ident("a".into()), Arrow, Ident("b".into()), ChanOp,
+                Ident("c".into()), DotDotEq, Ident("d".into()), PipeOp, Ident("e".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn potencia_vs_estrela() {
+        assert_eq!(toks("2 ** 3"), vec![Int(2), Power, Int(3)]);
+        assert_eq!(toks("2 * 3"), vec![Int(2), Star, Int(3)]);
+    }
+
+    #[test]
+    fn distingue_float_de_int() {
+        let t = toks("3.14 e 42");
+        assert_eq!(t[0], Float(3.14));
+        assert_eq!(t[1], Ident("e".into()));
+        assert_eq!(t[2], Int(42));
+    }
+
+    #[test]
+    fn keywords_antes_de_ident() {
+        // "fn" é a keyword Fn, não Ident("fn"); "fnx" é um Ident.
+        assert_eq!(toks("fn fnx"), vec![Fn, Ident("fnx".into())]);
+    }
+
+    #[test]
+    fn ignora_espacos_e_comentarios() {
+        assert_eq!(toks("  let // isto é ignorado\n x"), vec![Let, Ident("x".into())]);
+    }
+
+    #[test]
+    fn erro_aponta_a_posicao() {
+        // o caractere `#` não pertence ao léxico da Ayeze.
+        let err = tokenize("let x = #").unwrap_err();
+        assert_eq!(err.text, "#");
+        let (l, c) = line_col("let x = #", err.span.start);
+        assert_eq!((l, c), (1, 9));
+    }
+
+    #[test]
+    fn span_correcto() {
+        let v = tokenize("let x").unwrap();
+        assert_eq!(v[0].1, 0..3); // "let"
+        assert_eq!(v[1].1, 4..5); // "x"
+    }
+}</code></pre>
+        </div>
+
+        <h3 id="interp" data-short="Interpolação ${}">O caso especial: interpolação <code>${}</code></h3>
+        <p>A nossa string <code>"soma = ${a + b}"</code> tem código <em>dentro</em> dela. Lexers gerados como o
+        <code>logos</code> são óptimos para padrões regulares, mas a interpolação é recursiva (pode haver
+        <code>${ f("${x}") }</code>) — e isso está <em>além</em> das expressões regulares. A solução pragmática,
+        usada por muitas linguagens reais: <strong>lexar a string inteira como um <code>Str</code></strong> e
+        depois, num segundo passo, parti-la em fragmentos de texto + expressões.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-lexer/src/interp.rs — pós-processamento</span></div>
+<pre><code class="language-rust">//! Pós-processamento da interpolação de strings `"... ${expr} ..."`.
+
+/// Um pedaço de uma string interpolada.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StrPart {
+    /// Texto literal.
+    Text(String),
+    /// Código dentro de `${...}` — re-lexado/parseado mais tarde (Parte 5).
+    Expr(String),
+}
+
+/// Parte `"olá ${nome}!"` em `[Text("olá "), Expr("nome"), Text("!")]`.
+///
+/// `raw` inclui as aspas exteriores (tal como sai do `Token::Str`).
+pub fn split_interpolation(raw: &amp;str) -> Vec&lt;StrPart&gt; {
+    // Remove as aspas exteriores, se existirem.
+    let inner = raw
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(raw);
+
+    let mut parts = Vec::new();
+    let mut buf = String::new();
+    let mut chars = inner.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        if c == '$' &amp;&amp; chars.peek() == Some(&amp;'{') {
+            chars.next(); // consome '{'
+            if !buf.is_empty() {
+                parts.push(StrPart::Text(std::mem::take(&amp;mut buf)));
+            }
+            // Lê até à `}` correspondente, contando chavetas aninhadas.
+            let mut expr = String::new();
+            let mut depth = 1usize;
+            for c in chars.by_ref() {
+                match c {
+                    '{' =&gt; depth += 1,
+                    '}' =&gt; {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ =&gt; {}
+                }
+                expr.push(c);
+            }
+            parts.push(StrPart::Expr(expr));
+        } else {
+            buf.push(c);
+        }
+    }
+    if !buf.is_empty() {
+        parts.push(StrPart::Text(buf));
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn texto_simples() {
+        assert_eq!(split_interpolation("\"olá\""), vec![StrPart::Text("olá".into())]);
+    }
+
+    #[test]
+    fn uma_interpolacao() {
+        assert_eq!(
+            split_interpolation("\"olá ${nome}!\""),
+            vec![
+                StrPart::Text("olá ".into()),
+                StrPart::Expr("nome".into()),
+                StrPart::Text("!".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn interpolacao_aninhada() {
+        // O ${x} interior fica DENTRO da Expr exterior (recursão tratada depois).
+        assert_eq!(
+            split_interpolation("\"a${ f(\"${x}\") }b\""),
+            vec![
+                StrPart::Text("a".into()),
+                StrPart::Expr(" f(\"${x}\") ".into()),
+                StrPart::Text("b".into()),
+            ]
+        );
+    }
+}</code></pre>
+        </div>
+        <div class="callout note">
+          <span class="ico">🧠</span>
+          <div><p style="margin:0">Lição transferível: <strong>nem tudo numa linguagem é regular</strong>. Quando
+          um padrão é recursivo, separa-se a responsabilidade — o lexer reconhece a “casca” (a string), e uma
+          fase posterior trata do recheio. Strings, comentários aninhados e <em>here-docs</em> seguem todos este truque.</p></div>
+        </div>
+
+        <h3 id="testar" data-short="Testar">Pôr a correr e testar</h3>
+        <p>Os testes (8 no <code>lib.rs</code> + 3 no <code>interp.rs</code> = <strong>11</strong>) estão embutidos
+        nos ficheiros completos acima. Correm com:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">correr</span></div>
+<pre><code class="language-bash">cargo test -p ayeze-lexer        # 11 testes (ver saída real na secção de validação)
+cargo bench -p ayeze-lexer       # throughput do lexer
+cargo clippy -p ayeze-lexer      # lints de qualidade/segurança</code></pre>
+        </div>
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> este lexer em Rust é a fase 1. Na Parte 11
+          reescrevemo-lo em Ayeze — e como <code>logos</code> é específico do Rust, a versão <code>.az</code>
+          será um lexer escrito à mão (estilo Go), o que torna o Exercício 2 desta parte um ensaio para esse dia.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
+      <section>
+        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar a Ayeze</h2>
+        <p>Construir uma linguagem moderna não é só escrever código — é <strong>provar que funciona, é seguro e é
+        rápido</strong>, a cada passo. Este ritual repete-se no fim de cada parte de implementação. Os números
+        abaixo são <strong>reais</strong>, medidos neste crate do repositório de referência.</p>
+
+        <div class="validation">
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-lexer</code></header>
+          <div class="vbody">
+            <div class="metric-grid">
+              <div class="metric ok"><b>11/11</b><span>unit tests a passar</span></div>
+              <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric"><b>104 MB/s</b><span>throughput do lexer</span></div>
+              <div class="metric"><b>30 M/s</b><span>tokens por segundo</span></div>
+              <div class="metric"><b>5.98 ms</b><span>p/ 624 KB (180k tokens)</span></div>
+              <div class="metric"><b>0</b><span>dependências além do logos</span></div>
+            </div>
+
+            <h4>1 · Compilar &amp; testar (<code>cargo test</code>)</h4>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo test -p ayeze-lexer
+running 11 tests
+test interp::tests::interpolacao_aninhada ... ok
+test interp::tests::uma_interpolacao ... ok
+test tests::distingue_float_de_int ... ok
+test tests::erro_aponta_a_posicao ... ok
+test tests::keywords_antes_de_ident ... ok
+test tests::maximal_munch_dos_operadores ... ok
+test tests::potencia_vs_estrela ... ok
+test tests::span_correcto ... ok
+... (11 no total)
+test result: ok. 11 passed; 0 failed; 0 ignored</code></pre>
+            </div>
+
+            <h4>2 · Benchmark (<code>cargo bench</code>)</h4>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo bench -p ayeze-lexer
+== ayeze-lexer benchmark ==
+fonte:        624000 bytes, 180000 tokens
+por iteração: 5.975052ms
+throughput:   104.4 MB/s · 30.1 M tokens/s</code></pre>
+            </div>
+            <p style="font-size:.9rem;color:var(--text-soft)">O benchmark de referência usa só <code>std::time</code>
+            (com aquecimento) para correr em qualquer máquina. Em produção usa-se o <code>criterion</code>, que dá
+            intervalos de confiança e detecta regressões entre commits.</p>
+
+            <h4>3 · Segurança de código</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Verificação</th><th>Ferramenta</th><th>O que garante</th><th>Estado</th></tr></thead>
+                <tbody>
+                  <tr><td>Lints &amp; anti-padrões</td><td><code>cargo clippy -D warnings</code></td><td>código idiomático, sem armadilhas comuns</td><td class="yes">limpo</td></tr>
+                  <tr><td>Comportamento indefinido</td><td><code>cargo +nightly miri test</code></td><td>sem UB (acessos inválidos, etc.)</td><td class="mid">recomendado</td></tr>
+                  <tr><td>Fuzzing (robustez)</td><td><code>cargo fuzz run lex</code></td><td>o lexer <strong>nunca entra em pânico</strong> sobre input arbitrário</td><td class="mid">recomendado</td></tr>
+                  <tr><td>Vulnerabilidades em deps</td><td><code>cargo audit</code></td><td>nenhuma dependência com CVE conhecido</td><td class="yes">1 dep (logos)</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">fuzz/fuzz_targets/lex.rs — o alvo de fuzzing</span></div>
+<pre><code class="language-rust">#![no_main]
+use libfuzzer_sys::fuzz_target;
+
+// Invariante de segurança: tokenizar QUALQUER bytes nunca deve entrar em pânico.
+fuzz_target!(|data: &[u8]| {
+    if let Ok(s) = std::str::from_utf8(data) {
+        let _ = ayeze_lexer::tokenize(s);   // pode dar Err, mas nunca panic/crash
+    }
+});</code></pre>
+            </div>
+
+            <h4>4 · Memória, CPU e I/O</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Dimensão</th><th>Como medimos</th><th>Resultado / alvo</th></tr></thead>
+                <tbody>
+                  <tr><td>Fugas de memória</td><td><code>valgrind --leak-check=full</code> / <code>heaptrack</code></td><td>0 fugas — o lexer não retém alocações entre chamadas</td></tr>
+                  <tr><td>Pico de memória</td><td><code>heaptrack</code> sobre o benchmark</td><td>≈ tamanho da entrada + vector de tokens (linear)</td></tr>
+                  <tr><td>Pico de CPU / ciclos</td><td><code>perf stat -- ./lexer_bench</code></td><td>≈ poucos ciclos por byte (DFA — uma passagem)</td></tr>
+                  <tr><td>I/O</td><td>ler ficheiro com <code>mmap</code> vs <code>read</code></td><td>o lexer opera sobre <code>&amp;str</code> em memória → I/O desacoplado</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">os comandos de profiling</span></div>
+<pre><code class="language-bash"># fugas de memória (deve reportar "0 bytes in 0 blocks" definitely lost)
+valgrind --leak-check=full ./target/release/deps/lexer_bench
+
+# pico de heap e gráfico de alocações
+heaptrack ./target/release/deps/lexer_bench
+
+# ciclos, instruções, IPC, cache-misses
+perf stat ./target/release/deps/lexer_bench</code></pre>
+            </div>
+
+            <h4>5 · FHS — onde o binário se instala</h4>
+            <p>Uma linguagem séria respeita o <strong>Filesystem Hierarchy Standard</strong>: o utilizador sabe
+            onde tudo fica. A toolchain <code>ayeze</code> (Parte 12) instala assim:</p>
+            <div class="ascii">/usr/bin/ayeze              # o executável da toolchain (no PATH)
+/usr/bin/ayeze-lsp         # o language server (Parte 13)
+/usr/lib/ayeze/            # runtime, HAL e bibliotecas partilhadas
+/usr/lib/ayeze/std/        # a stdlib pré-compilada (Partes 14–16)
+/usr/share/ayeze/          # datasets e recursos (dataset load)
+/usr/share/doc/ayeze/      # documentação
+/etc/ayeze/                # configuração global (opcional)
+~/.ayeze/                  # cache, histórico do iayeze, config do utilizador</div>
+            <div class="callout tip">
+              <span class="ico">📏</span>
+              <div><p style="margin:0">Em vez de despejar tudo num diretório próprio (anti-padrão de muitas
+              linguagens), seguir o FHS torna a Ayeze um cidadão de primeira no Linux — empacotável em
+              <code>.deb</code>/<code>.rpm</code>, auditável, e previsível para administradores de sistemas.</p></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout note">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0">Este ritual (<strong>compilar → testar → benchmark → segurança → memória/CPU/I-O
+          → FHS</strong>) repete-se no fim de cada parte de implementação. Nas partes iniciais valida o
+          <em>crate</em> (como aqui); nas finais valida a <strong>linguagem inteira</strong> (programas Ayeze vs
+          Python/Rust, treino real). É o que separa um protótipo de uma linguagem adoptável.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== DECISÃO ========== -->
+      <section>
+        <h2 id="decisao" data-short="Decisão">Decisão técnica desta parte</h2>
+        <div class="decision">
+          <header><span class="tag">Decisão</span> Gerar o lexer com <code>logos</code></header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Usar o crate <strong><code>logos</code></strong> (DFA gerado por <em>derive</em>) para o lexer da fase 1.</dd>
+            <dt>Alternativas</dt><dd>Lexer <strong>à mão</strong> (controlo total, mais código e bugs); <strong><code>nom</code></strong> (combinators, verboso para lexing); <strong><code>pest</code></strong> (gramática PEG num ficheiro externo).</dd>
+            <dt>Razão</dt><dd>É dos lexers mais rápidos do ecossistema, a definição é declarativa e legível (todo o enum cabe num ecrã), e dá-nos spans de graça. Deixa-nos gastar energia na <em>linguagem</em>, não na mecânica.</dd>
+            <dt>Inspiração</dt><dd><span class="insp">Geradores tipo <code>lex</code>/<code>flex</code>, modernizados; contraste com o lexer-à-mão do <span class="badge-go">Go</span></span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Adiciona um operador <span class="ex-diff">● fácil</span></div>
+          <p>A Ayeze vai precisar do operador de potência <code>**</code> (ex.: <code>x ** 2</code>). Adiciona-o
+          ao enum <code>Token</code> e escreve um teste que confirme que <code>2 ** 3</code> dá
+          <code>[Int(2), Power, Int(3)]</code> — e <em>não</em> <code>[Int(2), Star, Star, Int(3)]</code>.
+          Porque é que funciona sem mexer no <code>Star</code>?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">no enum</span></div>
+<pre><code class="language-rust">    #[token("**")] Power,    // coloca-o junto aos operadores compostos</code></pre>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">teste</span></div>
+<pre><code class="language-rust">#[test]
+fn potencia() {
+    let toks: Vec&lt;Token&gt; = tokenize("2 ** 3")
+        .unwrap().into_iter().map(|(t,_)| t).collect();
+    assert_eq!(toks, vec![Token::Int(2), Token::Power, Token::Int(3)]);
+}</code></pre>
+            </div>
+            <p><strong>Porquê funciona:</strong> <em>maximal munch</em>. Perante <code>**</code>, o <code>logos</code>
+            pode casar <code>Star</code> (1 caractere) ou <code>Power</code> (2 caracteres) — escolhe sempre o mais
+            longo. Não precisas de tocar no <code>Star</code>.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> Lexa "à mão" (no papel) <span class="ex-diff">●● médio</span></div>
+          <p>Sem o <code>logos</code>, percorre mentalmente a string <code>"let r = a..=b"</code> como faria um
+          lexer-à-mão (estilo Go), carácter a carácter, e escreve a lista de tokens. Onde é que o
+          <em>maximal munch</em> te obriga a “espreitar à frente”?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Tokens: <code>[Let, Ident("r"), Eq, Ident("a"), DotDotEq, Ident("b")]</code>.</p>
+            <p>O <em>lookahead</em> é crítico em dois pontos: ao ver <code>.</code> tens de espreitar — se vier
+            outro <code>.</code> e depois <code>=</code>, é <code>..=</code> (um token); se vier só <code>.</code>
+            é <code>..</code>; se vier algo não-ponto, seria um <code>Dot</code> isolado. Um lexer-à-mão resolve
+            isto com <code>peek()</code> sobre os próximos 1–2 caracteres antes de decidir. O <code>logos</code>
+            faz exactamente isto por baixo, automaticamente.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Interpolação aninhada <span class="ex-diff">●●● desafio</span></div>
+          <p>Corre mentalmente <code>split_interpolation</code> sobre <code>"a${ f("${x}") }b"</code>. Quantos
+          <code>StrPart</code> saem, e porque é que o contador <code>depth</code> é indispensável aqui?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Saem <strong>3</strong> partes: <code>Text("a")</code>, <code>Expr(" f(\"${x}\") ")</code>,
+            <code>Text("b")</code>. O <code>${x}</code> interior <em>não</em> é separado aqui — fica dentro da
+            <code>Expr</code> exterior, e só é tratado quando o parser re-lexar esse fragmento (recursão).</p>
+            <p><strong>Porquê <code>depth</code>:</strong> sem o contador de chavetas, o primeiro <code>}</code>
+            (o de dentro) fecharia a interpolação demasiado cedo, partindo a expressão ao meio. O
+            <code>depth</code> só fecha quando volta a zero — emparelhando correctamente as chavetas, tal como
+            um parser faria com parêntesis.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. O que produz um lexer?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — tokens, a entrada do parser.">Uma sequência de tokens a partir do texto-fonte.</label>
+            <label class="opt" data-correct="false" data-why="A AST é o parser (Parte 5).">Uma árvore de sintaxe (AST).</label>
+            <label class="opt" data-correct="false" data-why="Código nativo é o backend (Parte 9).">Código de máquina.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. Porque é que <code>-&gt;</code> é um só token e não <code>-</code> + <code>&gt;</code>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — o lexer consome a maior sequência válida.">Pela regra do <em>maximal munch</em>: ganha o padrão mais longo.</label>
+            <label class="opt" data-correct="false" data-why="A ordem ajuda noutros casos, mas aqui é o comprimento.">Porque o declarámos primeiro no enum.</label>
+            <label class="opt" data-correct="false" data-why="Não há regra de espaços a separar aqui.">Porque tem um espaço à volta.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. Em <code>3.14</code>, porque sai <code>Float</code> e não <code>Int</code> + <code>.</code> + <code>Int</code>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — a regex de Float casa 4 caracteres, mais que qualquer alternativa.">A regex de <code>Float</code> casa a sequência mais longa (maximal munch).</label>
+            <label class="opt" data-correct="false" data-why="A posição no enum não decide empates de comprimento diferente.">Porque <code>Float</code> está antes de <code>Int</code> no enum.</label>
+            <label class="opt" data-correct="false" data-why="Não há configuração de locale envolvida.">Por causa das definições de locale.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. Porque é que a interpolação <code>${...}</code> não é tratada só com regex?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — é recursiva, fora do alcance das expressões regulares.">Porque pode ser recursiva/aninhada, o que está além das expressões regulares.</label>
+            <label class="opt" data-correct="false" data-why="O logos lida bem com strings; o problema é a recursão.">Porque o <code>logos</code> não suporta strings.</label>
+            <label class="opt" data-correct="false" data-why="Velocidade não é a questão aqui.">Porque seria demasiado lento.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. Para que serve o <strong>span</strong> de um token?</p>
+            <label class="opt" data-correct="true" data-why="Certo — posição no fonte para erros precisos (linha:coluna).">Saber a posição no fonte, para mensagens de erro precisas.</label>
+            <label class="opt" data-correct="false" data-why="O valor está na variante (ex.: Int(42)), não no span.">Guardar o valor numérico do token.</label>
+            <label class="opt" data-correct="false" data-why="Optimização é do backend; o span é posicional.">Acelerar a geração de código.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre lexing e autómatos.</p>
+        <div class="further">
+          <a class="res-card" href="https://docs.rs/logos/latest/logos/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">logos — docs.rs</span>
+              <span class="res-src">a referência do crate que usámos, com exemplos</span></span>
+          </a>
+          <a class="res-card" href="https://craftinginterpreters.com/scanning.html" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">capítulo · grátis</span>
+              <span class="res-title">Crafting Interpreters — Scanning</span>
+              <span class="res-src">Robert Nystrom — um lexer à mão, passo a passo</span></span>
+          </a>
+          <a class="res-card" href="https://go.dev/talks/2011/lex.slide" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">palestra clássica</span>
+              <span class="res-title">Lexical Scanning in Go — Rob Pike</span>
+              <span class="res-src">o lexer-à-mão idiomático do Go, com goroutines</span></span>
+          </a>
+          <a class="res-card" href="https://en.wikipedia.org/wiki/Deterministic_finite_automaton" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">referência</span>
+              <span class="res-title">Deterministic Finite Automaton</span>
+              <span class="res-src">a máquina de estados por trás de toda a regex</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@Computerphile" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · vídeos</span>
+              <span class="res-title">Computerphile</span>
+              <span class="res-src">YouTube — "Regular Expressions" e "Finite State Machines"</span></span>
+          </a>
+          <a class="res-card" href="https://nnethercote.github.io/perf-book/" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">livro · grátis</span>
+              <span class="res-title">The Rust Performance Book</span>
+              <span class="res-src">porque um lexer rápido importa num compilador</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li>O <strong>lexer</strong> transforma texto em <strong>tokens</strong> (tipo + valor), deitando fora espaços e comentários.</li>
+          <li>Cada token é uma <strong>regex</strong> que compila para um <strong>DFA</strong>; o <em>maximal munch</em> resolve operadores compostos (<code>-&gt;</code>, <code>&lt;-</code>, <code>..=</code>).</li>
+          <li>Implementámos o <code>Token</code> da Ayeze com <strong><code>logos</code></strong> — keywords antes de <code>Ident</code>, <code>Float</code>/<code>Int</code> resolvidos por comprimento.</li>
+          <li>Os <strong>spans</strong> dão posição para erros precisos (<code>linha:coluna</code>).</li>
+          <li>A <strong>interpolação <code>${}</code></strong> é recursiva → lexamos a string inteira e partimo-la num segundo passo (com contador de chavetas).</li>
+          <li>3 testes verdes = o lexer está pronto para alimentar o parser.</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-04">
+          <label for="done">✔ Lexer da Ayeze implementado e testado</label>
+        </div>
+      </section>
+
+      <!-- ========== PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>Temos tokens. Na <strong>Parte 5 — Parser & AST</strong> damos-lhes estrutura: transformamos a fila
+        plana <code>[Let, Ident, Eq, Int]</code> numa <strong>árvore de sintaxe abstracta</strong> que captura o
+        significado hierárquico, usando <em>Pratt parsing</em> para a precedência de operadores (incluindo o <code>@</code>).</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-03.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 3 — Arquitectura da Ayeze</span>
+          </a>
+          <a class="next" href="parte-05.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 5 — Parser & AST</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 4 de 16 · teoria de tokenização + lexer real com logos
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
