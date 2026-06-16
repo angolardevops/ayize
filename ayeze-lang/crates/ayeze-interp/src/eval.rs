@@ -1,7 +1,7 @@
 //! O avaliador tree-walking.
 
 use crate::env::{assign, child, lookup, Env};
-use crate::value::{type_name, Value};
+use crate::value::{display, type_name, Value};
 use ayeze_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -101,6 +101,17 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Int(n) => Ok(Value::Int(*n)),
         Expr::Float(f) => Ok(Value::Float(*f)),
         Expr::Str(s) => Ok(Value::Str(Rc::new(s.clone()))),
+        Expr::Interp(parts) => {
+            use ayeze_parser::ast::InterpPart;
+            let mut out = String::new();
+            for part in parts {
+                match part {
+                    InterpPart::Text(t) => out.push_str(t),
+                    InterpPart::Expr(e) => out.push_str(&display(&eval_expr(e, env)?)),
+                }
+            }
+            Ok(Value::Str(Rc::new(out)))
+        }
         Expr::Bool(b) => Ok(Value::Bool(*b)),
         Expr::Nil => Ok(Value::Nil),
         // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
@@ -156,6 +167,13 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 type_name: Rc::new(name.clone()),
                 fields: Rc::new(RefCell::new(map)),
             })
+        }
+        Expr::List(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(eval_expr(item, env)?);
+            }
+            Ok(Value::List(Rc::new(RefCell::new(values))))
         }
         Expr::Index { base, index } => {
             let b = eval_expr(base, env)?;
