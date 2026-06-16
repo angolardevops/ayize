@@ -1,0 +1,14 @@
+# Artefactos de build Rust
+ayeze-lang/target/
+
+# Extensão VSCode (build TypeScript / pacote)
+**/node_modules/
+ayeze-lang/tools/vscode-extension/out/
+*.vsix
+
+# REPL / estado local
+.iayeze_history
+
+# Sistema operativo / editores
+.DS_Store
+*.swp
