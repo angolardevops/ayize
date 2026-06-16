@@ -744,6 +744,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/error.rs" target="_blank">error.rs</a> +
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/context.rs" target="_blank">context.rs</a> (erros/cancelamento) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/linalg.rs" target="_blank">linalg.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/nn.rs" target="_blank">nn.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs" target="_blank">autograd.rs</a> +
@@ -777,7 +779,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/nanogpt.az" target="_blank">nanogpt.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/quant.az" target="_blank">quant.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/kvcache.az" target="_blank">kvcache.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/checkpoint.az" target="_blank">checkpoint.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/checkpoint.az" target="_blank">checkpoint.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/error.az" target="_blank">error.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -803,17 +806,36 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/quant_demo.rs" target="_blank">quant_demo</a> (int8: 4× menos memória),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/kvcache_demo.rs" target="_blank">kvcache_demo</a> (geração O(n)),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/matmul_bench.rs" target="_blank">matmul_bench</a> (matmul paralelo 4×),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/checkpoint_demo.rs" target="_blank">checkpoint_demo</a> (safetensors round-trip).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/checkpoint_demo.rs" target="_blank">checkpoint_demo</a> (safetensors round-trip),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/error_ctx_demo.rs" target="_blank">error_ctx_demo</a> (causa raiz + cancelamento).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/kvcache/checkpoint (25 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/error/context (27 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>108/108</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>116/116</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>error·context</b><span>causa raiz + cancelamento</span></div>
               <div class="metric ok"><b>safetensors↔nn</b><span>round-trip idêntico</span></div>
-              <div class="metric ok"><b>int8·KV·∥matmul</b><span>eixo Gerganov</span></div>
+            </div>
+
+            <div class="callout note">
+              <span class="ico">🧯</span>
+              <div>
+                <p class="ct-title">Track DevOps — <code>error</code> + <code>context</code></p>
+                <p><code>error</code>: erros <strong>encadeáveis</strong> (<code>wrap</code>) que preservam a causa
+                raiz (<code>root()</code>) e a cadeia (<code>"fetch model: dial …: connection refused"</code>) —
+                estilo <code>errors.Unwrap</code> do Go. <code>context</code>: <strong>cancelamento e prazo</strong>
+                propagáveis (estilo <code>context.Context</code>) — clonar partilha o estado, cancelar uma cópia
+                cancela todas; essencial para serving concorrente.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">error_ctx_demo — saída real</span></div>
+<pre><code class="language-bash">erro: fetch model: dial 127.0.0.1:8080: connection refused   (raiz: "connection refused")
+context cancelado → trabalho.is_done() = true  (context cancelled)
+context com prazo 0 → context deadline exceeded</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout note">
