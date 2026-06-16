@@ -1,0 +1,19 @@
+// Uso do módulo `quant` da stdlib (API .az): quantização int8 para inferência
+// eficiente (eixo Gerganov/ggml). NOTA: design da superfície; implementação real
+// e testada em crates/ayeze-stdlib/src/quant.rs (Rust).
+
+import quant
+import linalg
+
+fn main() {
+    let w = linalg.matrix(4, 4, [/* ... pesos ... */])?
+
+    // quantiza para int8 (4x menos memória, escala por linha)
+    let qw = quant.quantize(w)
+    print("f32: ${w.data.len() * 4} bytes → int8: ${qw.bytes()} bytes")
+
+    // infere com o peso quantizado: x @ dequant(qw)
+    let x = linalg.matrix(1, 4, [1.0, 0.0 - 2.0, 0.5, 3.0])?
+    let y = quant.qmatmul(x, qw)   // ≈ x @ w, mas com pesos int8 na memória
+    print("y = ${y}")
+}
