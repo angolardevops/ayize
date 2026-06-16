@@ -20,9 +20,6 @@ pub fn format_program(src: &str) -> Result<String, String> {
 
 fn fmt_function(f: &Function) -> String {
     let mut s = String::new();
-    if f.is_async {
-        s.push_str("async ");
-    }
     s.push_str("fn ");
     s.push_str(&f.name);
     s.push('(');
@@ -171,7 +168,6 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 15), fmt_expr(index, 0)),
         Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
         Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
-        Expr::Await { expr } => format!("await {}", fmt_expr(expr, 14)),
     }
 }
 

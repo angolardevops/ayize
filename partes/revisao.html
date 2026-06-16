@@ -247,7 +247,7 @@ fn iterar(v: Value) -> Box&lt;dyn Iterator&lt;Item = Value&gt;&gt; {
               <tr><td><code>Rc&lt;RefCell&lt;T&gt;&gt;</code></td><td>8</td><td>Environments partilhados/mutáveis → modelo de <strong>closures</strong> do interpretador.</td></tr>
               <tr><td><code>trait</code> + <code>dyn Trait</code></td><td>2, 10, 13</td><td><code>trait Device</code> = a <strong>HAL</strong>; contraste com os <strong>contratos estruturais</strong> da Ayeze (que divergem: estruturais, não nominais).</td></tr>
               <tr><td><code>is_x86_feature_detected!</code>, <code>#[target_feature]</code>, <code>std::arch</code></td><td>2, 9</td><td>Deteção SIMD em runtime e emissão AVX-512 → política de <strong>degradação elegante</strong> da HAL.</td></tr>
-              <tr><td><code>async</code> / <code>await</code> / <code>Future</code></td><td>10</td><td>Modelo de máquina-de-estados → o <code>async/await</code> da Ayeze para I/O.</td></tr>
+              <tr><td><code>async</code> / <code>await</code> / <code>Future</code></td><td>10</td><td>Modelo de máquina-de-estados do Rust → a Ayeze escolheu <strong>CSP</strong> (goroutines+canais), não <code>async</code>; a Parte 10 constrói o scheduler M:N.</td></tr>
               <tr><td><code>inkwell</code> + <code>TargetTriple</code> / <code>TargetMachine</code></td><td>9</td><td>Backend LLVM e <strong>cross-compilation</strong> (<code>--target</code>).</td></tr>
               <tr><td><code>crossbeam::deque</code> (filas lock-free)</td><td>10</td><td>Base do <strong>scheduler M:N</strong> com work-stealing.</td></tr>
               <tr><td><code>tower-lsp</code> + <code>#[async_trait]</code></td><td>13</td><td>Servidor LSP que reaproveita o front-end.</td></tr>
