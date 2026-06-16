@@ -467,10 +467,10 @@ iayeze&gt; _ * 2                        // _ = último resultado (30)
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-interp</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>9/9</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>18/18</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>0 falhas</b><span>silenciosas (causa raiz)</span></div>
               <div class="metric"><b>fac(5)=120</b><span>recursão real</span></div>
-              <div class="metric"><b>Σn²=55</b><span>for + assign reais</span></div>
             </div>
 
             <h4>1 · Correr programas Ayeze (saída real)</h4>
@@ -487,7 +487,52 @@ test tests::concat_de_strings ... ok              # "a" + "b" = "ab"
 test tests::for_loop_com_mutacao ... ok           # Σ n² [1..5] = 55
 test tests::defer_corre_em_lifo ... ok            # defer → [3, 2, 1]
 test tests::closure_captura_o_environment ... ok
-test result: ok. 9 passed; 0 failed; 0 ignored</code></pre>
+# falhas que ANTES eram silenciosas e agora apontam a causa raiz:
+test tests::divisao_por_zero_e_erro_nao_zero_silencioso ... ok   # [E0501]
+test tests::indice_fora_de_alcance_aponta_tamanho ... ok         # [E0502]
+test tests::operacao_entre_tipos_incompativeis_e_erro ... ok     # [E0510]
+test tests::expoente_negativo_inteiro_e_erro_explicito ... ok    # [E0512]
+test tests::atribuir_a_nao_declarado_e_erro ... ok               # [E0426]
+test tests::coercao_int_float_funciona ... ok                    # 1 + 2.5 = 3.5
+test result: ok. 18 passed; 0 failed; 0 ignored</code></pre>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🎯</span>
+              <div>
+                <p class="ct-title">Pilar: o erro aponta a causa raiz — nunca uma falha silenciosa</p>
+                <p>O avaliador devolvia resultados <em>errados em silêncio</em>: <code>10 / 0</code> dava
+                <code>0</code>, um índice fora de alcance dava <code>nil</code>, <code>1 + "x"</code> dava
+                <code>nil</code>, e atribuir a um nome não declarado não fazia nada. Cada um destes geraria um bug
+                que o developer caçaria durante horas — o oposto do que prometemos. Agora <code>eval</code> devolve
+                <code>Result&lt;Value, RuntimeError&gt;</code> e cada falha tem <strong>código + causa</strong>:</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayeze`</span></div>
+<pre><code class="language-bash">$ cat div0.az
+fn main() {
+    let batch_size = 0
+    return 320 / batch_size
+}
+$ ayeze run div0.az
+erro a correr 'div0.az': [E0501] divisão por zero: 320 / 0
+$ echo $?
+1</code></pre>
+                </div>
+                <table style="font-size:.85rem;margin-top:.6rem">
+                  <thead><tr><th>Código</th><th>Causa (antes era…)</th></tr></thead>
+                  <tbody>
+                    <tr><td><code>E0501</code></td><td>divisão/resto inteiro por zero <em>(dava 0)</em></td></tr>
+                    <tr><td><code>E0502</code></td><td>índice fora de alcance — diz o índice e o tamanho real <em>(dava nil)</em></td></tr>
+                    <tr><td><code>E0510</code></td><td>operação entre tipos incompatíveis <em>(dava nil)</em></td></tr>
+                    <tr><td><code>E0512</code></td><td>expoente negativo em potência inteira <em>(dava 0)</em></td></tr>
+                    <tr><td><code>E0426</code></td><td>atribuição a nome não declarado <em>(era no-op)</em></td></tr>
+                  </tbody>
+                </table>
+                <p style="margin-top:.5rem"><strong>Decisão deliberada:</strong> a divisão de <em>floats</em> por
+                <code>0.0</code> <u>não</u> é erro — segue a norma IEEE-754 (<code>±inf</code>/<code>NaN</code>), que é
+                um valor matematicamente definido. Só a divisão <em>inteira</em> por zero é uma falha. E
+                <code>1 + 2.5</code> passou a fazer coerção numérica (= <code>3.5</code>) em vez de falhar.</p>
+              </div>
             </div>
             <p style="font-size:.9rem;color:var(--text-soft)">Cada teste é um programa <code>.az</code> parseado e
             executado. O <code>defer_corre_em_lifo</code> prova a ordem LIFO; o <code>for_loop_com_mutacao</code>

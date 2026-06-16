@@ -5,7 +5,7 @@ pub mod eval;
 pub mod value;
 
 pub use env::{assign, child, global, lookup, Env};
-pub use eval::{call, eval_expr, exec_block, Flow};
+pub use eval::{call, eval_expr, exec_block, Flow, RuntimeError};
 pub use value::Value;
 
 use ayeze_parser::Parser;
@@ -45,10 +45,12 @@ pub fn try_load(src: &str) -> Result<Env, String> {
 }
 
 /// Corre um programa sem entrar em pânico: carrega-o e chama `main()`.
+/// Um erro de execução (ex.: divisão por zero) volta como `String` legível com o
+/// código e a causa raiz — em vez de produzir um resultado errado em silêncio.
 pub fn try_run(src: &str) -> Result<Value, String> {
     let g = try_load(src)?;
     let main = lookup(&g, "main").ok_or_else(|| "falta a função `fn main`".to_string())?;
-    Ok(call(main, vec![]))
+    call(main, vec![]).map_err(|e| e.to_string())
 }
 
 /// Carrega um programa (versão de conveniência que entra em pânico em erro — testes).
@@ -129,7 +131,7 @@ mod tests {
             Value::Int(4),
             Value::Int(5),
         ]);
-        assert_eq!(call(f, vec![nums]), Value::Int(55));
+        assert_eq!(call(f, vec![nums]).unwrap(), Value::Int(55));
     }
 
     #[test]
@@ -138,7 +140,7 @@ mod tests {
         g.borrow_mut().define("log_push", Value::Native(log_push));
         let f = lookup(&g, "run").unwrap();
         let log = list(vec![]);
-        call(f, vec![log.clone()]);
+        call(f, vec![log.clone()]).unwrap();
         // 3 corre primeiro; os defers correm em LIFO: 2, depois 1.
         assert_eq!(log, list(vec![Value::Int(3), Value::Int(2), Value::Int(1)]));
     }
@@ -148,5 +150,70 @@ mod tests {
         // a função `dobro` usa `add`, que está no environment global capturado.
         let src = "fn add(a, b) { return a + b } fn dobro(x) { return add(x, x) } fn main() { return dobro(21) }";
         assert_eq!(run(src), Value::Int(42));
+    }
+
+    // ─── Falhas que ANTES eram silenciosas, agora apontam a causa raiz ───
+
+    #[test]
+    fn divisao_por_zero_e_erro_nao_zero_silencioso() {
+        let err = try_run("fn main() { return 10 / 0 }").unwrap_err();
+        assert!(err.contains("E0501"), "esperava E0501, veio: {err}");
+        assert!(err.contains("divisão por zero"));
+    }
+
+    #[test]
+    fn resto_por_zero_e_erro() {
+        assert!(try_run("fn main() { return 7 % 0 }").unwrap_err().contains("E0501"));
+    }
+
+    #[test]
+    fn indice_fora_de_alcance_aponta_tamanho() {
+        let g = load("fn at(xs, i) { return xs[i] }");
+        let f = lookup(&g, "at").unwrap();
+        let xs = list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+        let err = call(f, vec![xs, Value::Int(5)]).unwrap_err();
+        assert_eq!(err.code, "E0502");
+        assert!(err.msg.contains("3 elementos"), "msg: {}", err.msg);
+    }
+
+    #[test]
+    fn indice_negativo_e_erro() {
+        let g = load("fn at(xs, i) { return xs[i] }");
+        let f = lookup(&g, "at").unwrap();
+        let xs = list(vec![Value::Int(1)]);
+        assert_eq!(call(f, vec![xs, Value::Int(-1)]).unwrap_err().code, "E0502");
+    }
+
+    #[test]
+    fn operacao_entre_tipos_incompativeis_e_erro() {
+        // antes: 1 + true devolvia Nil em silêncio.
+        let err = try_run(r#"fn main() { return 1 + "x" }"#).unwrap_err();
+        assert!(err.contains("E0510"), "veio: {err}");
+    }
+
+    #[test]
+    fn coercao_int_float_funciona() {
+        // operação numérica mista é válida (não é erro): 1 + 2.5 == 3.5
+        assert_eq!(run("fn main() { return 1 + 2.5 }"), Value::Float(3.5));
+    }
+
+    #[test]
+    fn expoente_negativo_inteiro_e_erro_explicito() {
+        assert!(try_run("fn main() { return 2 ** -1 }").unwrap_err().contains("E0512"));
+    }
+
+    #[test]
+    fn atribuir_a_nao_declarado_e_erro() {
+        let err = try_run("fn main() { x = 5 return x }").unwrap_err();
+        assert!(err.contains("E0426"), "veio: {err}");
+    }
+
+    #[test]
+    fn divisao_float_por_zero_segue_ieee_nao_e_erro() {
+        // floats: 1.0 / 0.0 = inf (valor bem-definido), não é erro.
+        match run("fn main() { return 1.0 / 0.0 }") {
+            Value::Float(x) => assert!(x.is_infinite()),
+            other => panic!("esperava float inf, veio {other:?}"),
+        }
     }
 }
