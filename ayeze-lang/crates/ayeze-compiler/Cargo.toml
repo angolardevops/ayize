@@ -1,0 +1,9 @@
+[package]
+name = "ayeze-compiler"
+version = "0.1.0"
+edition = "2021"
+description = "IR própria (SSA) e backend da Ayeze (Parte 9). O backend LLVM (inkwell) é referência."
+
+[dependencies]
+ayeze-lexer = { path = "../ayeze-lexer" }
+ayeze-parser = { path = "../ayeze-parser" }
