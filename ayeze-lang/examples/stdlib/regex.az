@@ -1,0 +1,24 @@
+// Uso do módulo `regex` da stdlib (API .az): validação, extração e limpeza de
+// texto — o companheiro do `csv` num pipeline de dados. NOTA: design da superfície;
+// implementação real e testada (simulação estilo Thompson, sem backtracking
+// catastrófico) em crates/ayeze-stdlib/src/regex.rs (Rust).
+
+import regex
+import csv
+import fs
+
+fn main() {
+    // validar campos de um dataset
+    let email = regex.new("^[a-z0-9.]+@[a-z0-9]+\\.[a-z]+$")?
+    let (cols, registos) = csv.parse_with_header(fs.read("contactos.csv")?)?
+    for r in registos {
+        if !email.is_match(r["email"]) {
+            print("email inválido: ${r["email"]}")
+        }
+    }
+
+    // extrair e limpar
+    let num = regex.new("[0-9]+")?
+    print("primeiro número: ${num.find("status 404 em 12ms")}")
+    print(num.replace_all("cartão 1234 5678", "####"))
+}

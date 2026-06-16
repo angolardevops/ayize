@@ -31,6 +31,7 @@ pub mod os;
 pub mod path;
 pub mod quant;
 pub mod random;
+pub mod regex;
 pub mod safetensors;
 pub mod serve;
 pub mod time;
