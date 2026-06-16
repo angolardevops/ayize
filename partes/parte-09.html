@@ -1,0 +1,622 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 9 — Compilador (LLVM) · Ayeze Tutor</title>
+  <meta name="description" content="O compilador da Ayeze: uma IR própria em SSA, geração de LLVM IR com inkwell, optimizações e SIMD para tensores, e cross-compilation para Linux, Windows e Mac.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-09">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 09 de 16</span>
+        <h1>Compilador (LLVM)</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          O interpretador da Parte 8 é cómodo mas lento. Agora geramos <strong>código nativo</strong>: desenhamos
+          uma IR própria em SSA, traduzimo-la para LLVM IR com o <code>inkwell</code>, ligamos as optimizações e o
+          SIMD para tensores, e produzimos binários para <strong>Linux, Windows e Mac</strong> — com a honestidade
+          técnica de explicar o que “um binário único” realmente significa.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~80 min</strong></span>
+          <span>🎚 Dificuldade: <strong>avançada</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–8 · LLVM 17</strong></span>
+          <span>💻 Entregável: <strong><code>ayeze-compiler</code> → binário nativo</strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Perceber porque existe uma <strong>IR intermédia</strong> e o que é <strong>SSA</strong>; baixar a
+            AST validada para a nossa IR; gerar <strong>LLVM IR</strong> com o <code>inkwell</code>; ligar as
+            <strong>optimizações</strong> (inlining, vectorização SIMD, LTO); e configurar a
+            <strong>cross-compilation</strong> para os três sistemas operativos — fechando com a decisão
+            (detalhada) sobre o “binário universal”.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 9.1 IR ========== -->
+      <section>
+        <h2 id="ir" data-short="9.1 · IR e SSA">9.1 — Porquê uma IR, e o que é SSA</h2>
+        <p>Poderíamos gerar LLVM IR directamente da AST — mas a AST é uma estrutura de <em>sintaxe</em>, cheia de
+        aninhamentos e açúcar. Uma <strong>IR (representação intermédia)</strong> própria é uma forma mais
+        simples, plana e neutra, desenhada para ser <em>optimizada</em> e <em>traduzida</em>, não lida por
+        humanos. É a ponte entre o front-end (Partes 4–7) e o LLVM.</p>
+
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart LR
+    ast["AST validada<br/>(Parte 7)"] --> ir["IR própria (SSA)<br/>plana, optimizável"]
+    ir --> llvm["LLVM IR<br/>(via inkwell)"]
+    llvm --> opt["passes LLVM<br/>O0…O3, LTO"]
+    opt --> obj["código-objecto<br/>por alvo"]
+    obj --> bin["binário nativo"]
+          </pre>
+          <figcaption>Duas traduções intermédias antes do binário: a nossa IR (que controlamos) e a LLVM IR (que
+          nos dá optimizações de classe mundial). Cada uma simplifica a anterior.</figcaption>
+        </div>
+
+        <h3>SSA — Static Single Assignment</h3>
+        <p>A nossa IR está em <strong>SSA</strong>: cada “variável” é atribuída <em>exactamente uma vez</em>. Em
+        vez de reescrever <code>x</code>, cria-se <code>x1</code>, <code>x2</code>, … Isto parece estranho, mas
+        torna as optimizações <strong>triviais</strong>: para saber de onde vem um valor, há só uma definição
+        possível. É a forma usada por LLVM, JVM, V8 — praticamente todos os compiladores modernos.</p>
+        <div class="code-compare">
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">código normal</span></div>
+<pre><code class="language-ayeze">let x = 1
+x = x + 2
+x = x * 3
+return x</code></pre>
+          </div>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">clike</span><span class="cb-file">em SSA (cada nome 1×)</span></div>
+<pre><code class="language-clike">x1 = 1
+x2 = x1 + 2
+x3 = x2 * 3
+ret x3</code></pre>
+          </div>
+        </div>
+        <div class="callout tip">
+          <span class="ico">🔀</span>
+          <div><p style="margin:0">E quando dois caminhos se juntam (ex.: depois de um <code>if</code>)? Usa-se um
+          <strong>nó phi (φ)</strong>: <code>x3 = φ(x1 do ramo-A, x2 do ramo-B)</code> — “escolhe o valor conforme
+          o caminho por onde vieste”. O phi é a única peça contra-intuitiva do SSA, e o LLVM gere-a por nós.</p></div>
+        </div>
+
+        <h3>A nossa IR em Rust</h3>
+        <div class="repo-link">
+          <span class="rl-ico">📦</span>
+          <div>
+            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-compiler/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-compiler/</code></a> —
+            <a href="../ayeze-lang/crates/ayeze-compiler/src/ir.rs" target="_blank">ir.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-compiler/src/lower.rs" target="_blank">lower.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-compiler/src/lib.rs" target="_blank">lib.rs</a>.
+            A IR é construída e <strong>avaliada</strong> sem depender do LLVM (sempre testável). O backend
+            LLVM (§9.2) é mostrado <em>e foi verificado</em> com o LLVM 18 — ver a secção de validação.
+          </div>
+        </div>
+        <p>Aqui está a IR <strong>implementada</strong> (foco na aritmética SSA — o suficiente para provar o
+        conceito e correr os testes). As instruções de control-flow (<code>Phi</code>, <code>Branch</code>) e de
+        tensores (<code>MatMul</code>) são a evolução natural quando baixarmos <code>if</code>/<code>for</code> e o <code>@</code>.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-compiler/src/ir.rs</span></div>
+<pre><code class="language-rust">use std::fmt;
+
+/// Um valor SSA = o índice da instrução que o produz.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ValueId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum IrOp { Add, Sub, Mul, Div, Mod, Pow }
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Inst {
+    ConstInt(i64),
+    Bin { op: IrOp, lhs: ValueId, rhs: ValueId },
+}
+
+/// Uma função em IR: a lista de instruções (SSA) e o valor de retorno.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct IrFunction {
+    pub insts: Vec&lt;Inst&gt;,
+    pub ret: Option&lt;ValueId&gt;,
+}
+
+impl IrFunction {
+    pub fn new() -> Self { Self::default() }
+
+    /// Emite uma instrução e devolve o seu `ValueId` (o índice na lista).
+    pub fn push(&amp;mut self, inst: Inst) -> ValueId {
+        let id = ValueId(self.insts.len() as u32);
+        self.insts.push(inst);
+        id
+    }
+}
+
+// (impl Display imprime "%0 = const 2 / %2 = mul %0, %1 / ret %2" — ver ir.rs no repo)</code></pre>
+        </div>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-compiler/src/lower.rs — baixar a AST para IR</span></div>
+<pre><code class="language-rust">use crate::ir::{Inst, IrFunction, IrOp, ValueId};
+use ayeze_parser::ast::{BinOp, Expr};
+
+/// Baixa uma expressão para IR, devolvendo o `ValueId` do resultado.
+pub fn lower_expr(e: &amp;Expr, f: &amp;mut IrFunction) -> Option&lt;ValueId&gt; {
+    match e {
+        Expr::Int(n) =&gt; Some(f.push(Inst::ConstInt(*n))),
+        Expr::Binary { op, left, right } =&gt; {
+            let lhs = lower_expr(left, f)?;
+            let rhs = lower_expr(right, f)?;
+            let op = match op {
+                BinOp::Add =&gt; IrOp::Add, BinOp::Sub =&gt; IrOp::Sub, BinOp::Mul =&gt; IrOp::Mul,
+                BinOp::Div =&gt; IrOp::Div, BinOp::Mod =&gt; IrOp::Mod, BinOp::Pow =&gt; IrOp::Pow,
+                _ =&gt; return None,
+            };
+            Some(f.push(Inst::Bin { op, lhs, rhs }))
+        }
+        _ =&gt; None,
+    }
+}</code></pre>
+        </div>
+      </section>
+
+      <!-- ========== 9.2 LLVM ========== -->
+      <section>
+        <h2 id="llvm" data-short="9.2 · Backend LLVM">9.2 — Backend LLVM com <code>inkwell</code></h2>
+        <p>O <code>inkwell</code> é um <em>wrapper</em> seguro sobre a API C++ do LLVM. Construímos um
+        <code>Module</code>, e para cada função emitimos instruções com um <code>Builder</code>. Eis a
+        compilação de uma função <code>add(a, b)</code> — o “hello world” da geração de código:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">codegen.rs — VERIFICADO: compila e faz JIT com LLVM 18 (ver validação)</span></div>
+<pre><code class="language-rust">use inkwell::context::Context;
+use inkwell::OptimizationLevel;
+
+fn compile_add(ctx: &Context) {
+    let module  = ctx.create_module("ayeze");
+    let builder = ctx.create_builder();
+    let i64t    = ctx.i64_type();
+
+    // assinatura: (i64, i64) -> i64
+    let fn_type = i64t.fn_type(&[i64t.into(), i64t.into()], false);
+    let function = module.add_function("add", fn_type, None);
+
+    // bloco de entrada
+    let entry = ctx.append_basic_block(function, "entry");
+    builder.position_at_end(entry);
+
+    // ler os parâmetros, somar, devolver
+    let a = function.get_nth_param(0).unwrap().into_int_value();
+    let b = function.get_nth_param(1).unwrap().into_int_value();
+    let sum = builder.build_int_add(a, b, "sum").unwrap();
+    builder.build_return(Some(&sum)).unwrap();
+
+    module.verify().unwrap();          // o LLVM valida a IR que gerámos
+}</code></pre>
+        </div>
+        <p>A LLVM IR gerada é legível — útil para depurar o compilador:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">clike</span><span class="cb-file">add.ll (LLVM IR)</span></div>
+<pre><code class="language-clike">define i64 @add(i64 %0, i64 %1) {
+entry:
+  %sum = add i64 %0, %1
+  ret i64 %sum
+}</code></pre>
+        </div>
+        <p>A tradução geral é dirigida pela nossa IR: cada <code>Inst</code> mapeia para uma ou poucas chamadas
+        do <code>builder</code>. Os <code>Phi</code> da nossa IR viram <code>build_phi</code>; os
+        <code>Branch</code> viram <code>build_conditional_branch</code>; e assim por diante.</p>
+      </section>
+
+      <!-- ========== 9.3 OPTIMIZAÇÕES ========== -->
+      <section>
+        <h2 id="opt" data-short="9.3 · Optimizações & SIMD">9.3 — Optimizações e SIMD para tensores</h2>
+        <p>A grande vantagem do LLVM são os <strong>passes de optimização</strong>: dezenas de transformações
+        que pegam na IR e a tornam mais rápida sem mudar o significado. Escolhemos o nível via
+        <code>OptimizationLevel</code> (mapeia para <code>-O0</code>…<code>-O3</code>).</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Pass</th><th>O que faz</th><th>Porque importa para LLMs</th></tr></thead>
+            <tbody>
+              <tr><td>Inlining</td><td>Substitui chamadas pequenas pelo corpo</td><td>Funções de activação minúsculas chamadas milhões de vezes</td></tr>
+              <tr><td>Loop vectorization</td><td>Transforma loops escalares em SIMD</td><td>Operações elemento-a-elemento em tensores → AVX-512</td></tr>
+              <tr><td>LICM</td><td>Tira cálculos invariantes para fora de loops</td><td>Menos trabalho repetido no loop de treino</td></tr>
+              <tr><td>Dead code elimination</td><td>Remove código que não afecta o resultado</td><td>Binários menores e mais rápidos</td></tr>
+              <tr><td>LTO</td><td>Optimiza através de fronteiras de módulos</td><td>Inlining entre a stdlib de tensores e o teu código</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>O caminho do <code>@</code> até ao AVX-512</h3>
+        <p>Aqui ganha-se a aposta da §1.4. Como <code>tensor&lt;f32&gt;</code> é <em>primitivo</em> e
+        <code>MatMul</code>/<code>BinOp</code> sobre tensores são instruções da <em>nossa</em> IR, podemos emitir
+        LLVM IR <strong>vectorizado</strong> directamente — ou delegar à HAL (Parte 10) quando há GPU. Um exemplo
+        de soma de tensores que o LLVM transforma em AVX:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">codegen de tensor add — usa tipos vectoriais do LLVM</span></div>
+<pre><code class="language-rust">// processa 16 floats por iteração com um tipo vectorial &lt;16 x float&gt;
+let f32x16 = ctx.f32_type().vec_type(16);
+// o LLVM, com target-feature +avx512f, mapeia isto para UMA instrução vaddps
+let v = builder.build_float_add(va, vb, "vadd").unwrap();
+// ... loop sobre o tensor em passos de 16, com cauda escalar para o resto</code></pre>
+        </div>
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> o compilador é a peça mais difícil de
+          reescrever em Ayeze (Parte 11) — precisa de bindings para o LLVM a partir da própria Ayeze (via a stdlib
+          de FFI). Mas é também o sinal máximo de maturidade: quando a Ayeze gerar o seu próprio binário, o
+          bootstrap está completo.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 9.4 CROSS-COMPILATION ========== -->
+      <section>
+        <h2 id="cross" data-short="9.4 · Cross-compilation">9.4 — Cross-compilation e o “binário único”, com honestidade</h2>
+        <p>Queremos a experiência do Go: escolher o alvo e obter <strong>um binário estático, sem dependências</strong>,
+        que se copia e corre. O LLVM torna isto natural, porque separa a IR (neutra) do <strong>target</strong>
+        (onde vai correr). Um <em>target triple</em> descreve o alvo: <code>arquitectura-vendor-os</code>.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">target.rs — referência (API inkwell de cross-compilation)</span></div>
+<pre><code class="language-rust">use inkwell::targets::*;
+use inkwell::OptimizationLevel;
+use std::path::Path;
+
+/// Emite código-objecto para um alvo arbitrário (cross-compilation).
+fn emit_for(triple_str: &str, cpu: &str, features: &str, module: &Module, out: &Path) {
+    Target::initialize_all(&InitializationConfig::default());   // todos os back-ends
+    let triple = TargetTriple::create(triple_str);
+    let target = Target::from_triple(&triple).unwrap();
+    let tm = target.create_target_machine(
+        &triple, cpu, features,                 // ex.: "x86-64", "+avx2,+fma"
+        OptimizationLevel::Aggressive,          // -O3
+        RelocMode::PIC, CodeModel::Default,
+    ).unwrap();
+    module.set_triple(&triple);
+    tm.write_to_file(module, FileType::Object, out).unwrap();    // .o → depois liga-se
+}</code></pre>
+        </div>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">a experiência do utilizador (Parte 12)</span></div>
+<pre><code class="language-bash">ayeze build --target linux/amd64      # x86_64-unknown-linux-gnu
+ayeze build --target windows/amd64    # x86_64-pc-windows-msvc
+ayeze build --target mac/arm64        # aarch64-apple-darwin
+ayeze build --target linux/arm64      # aarch64-unknown-linux-gnu
+# resultado: UM binário estático por alvo, sem runtime externo</code></pre>
+        </div>
+
+        <div class="callout danger">
+          <span class="ico">⚠️</span>
+          <div>
+            <p class="ct-title">A verdade sobre “um binário que corre em qualquer arquitectura”</p>
+            <p>Código nativo é, por definição, <strong>específico de uma arquitectura</strong>: as instruções de
+            um ARM não são as de um x86. Logo, um único ficheiro de código de máquina <em>não pode</em> correr
+            literalmente em todas as arquitecturas — isso é física, não preguiça de design. Há três formas de
+            chegar perto, cada uma com o seu preço:</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Abordagem</th><th>“Um ficheiro”?</th><th>Velocidade</th><th>Preço</th><th>Quem usa</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Nativo por-alvo</strong> (default Ayeze)</td><td class="no">Não — um por (os, arch)</td><td class="yes">Máxima</td><td>Compilar N vezes</td><td class="badge-go">Go</td></tr>
+              <tr><td><strong>Fat / universal binary</strong></td><td class="yes">Sim (várias “fatias”)</td><td class="yes">Máxima</td><td>Ficheiro maior; só os arch incluídos</td><td>macOS (universal)</td></tr>
+              <tr><td><strong>Bytecode + VM</strong></td><td class="yes">Sim, mesmo bytecode</td><td class="no">Menor (JIT/interpreta)</td><td>Precisa da VM instalada</td><td>Java, .NET</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="decision">
+          <header><span class="tag">Decisão</span> Nativo por-alvo (default) + fat binary opcional; bytecode fica para o interpretador</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd><code>ayeze build --target …</code> produz um binário <strong>nativo estático</strong> por alvo (modelo Go). Um <code>--target universal</code> opcional empacota várias fatias num só ficheiro (modelo macOS). Para “escreve uma vez, corre em qualquer lado” a qualquer custo, existe o <strong>interpretador</strong> (Parte 8) — portável, mais lento.</dd>
+            <dt>Alternativas</dt><dd><strong>Só bytecode+VM</strong> para tudo: dá “um ficheiro universal”, mas <em>sacrifica a performance</em> — o oposto do Princípio 2.</dd>
+            <dt>Razão</dt><dd>O Princípio 2 (rápida como Rust) é inegociável para o caminho compilado. Damos a portabilidade real onde ela importa (per-target trivial + fat binary), e mantemos o caminho “universal lento” no interpretador para quem o quiser. Honestidade &gt; marketing.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (cross-compile trivial) + macOS (universal binaries)</span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
+      <section>
+        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
+        <p>Duas verificações reais: a <strong>IR própria</strong> (testada sem LLVM) e o <strong>backend LLVM</strong>
+        (compilado e executado por JIT com o LLVM 18 instalado nesta máquina).</p>
+        <div class="validation">
+          <header><span class="tag">verificado</span> IR própria (<code>ayeze-compiler</code>) + backend LLVM 18</header>
+          <div class="vbody">
+            <div class="metric-grid">
+              <div class="metric ok"><b>5/5</b><span>testes da IR a passar</span></div>
+              <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>JIT=42</b><span>add(40,2) via LLVM 18</span></div>
+              <div class="metric"><b>2+3*4=14</b><span>IR avaliada (precedência)</span></div>
+            </div>
+
+            <h4>1 · IR própria (sem LLVM — sempre testável)</h4>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo test -p ayeze-compiler
+running 5 tests
+test tests::baixa_e_avalia_precedencia ... ok     # 2 + 3 * 4 = 14
+test tests::power_pela_ir ... ok                   # 2 ** 3 ** 2 = 512
+test tests::ssa_uma_definicao_por_valor ... ok     # 3 insts, ret %2
+test tests::ir_textual_legivel ... ok              # dump SSA exacto
+test tests::expressao_grande ... ok                # (2+3)*(4+5) = 45
+test result: ok. 5 passed; 0 failed; 0 ignored</code></pre>
+            </div>
+            <p style="font-size:.9rem;color:var(--text-soft)">O teste <code>ir_textual_legivel</code> verifica
+            o dump SSA exacto: <code>%0 = const 2 / %1 = const 3 / %2 = mul %0, %1 / ret %2</code>. A IR é avaliada
+            numa só passagem — prova que a baixagem está correcta.</p>
+
+            <h4>2 · Backend LLVM — compilado e executado por JIT (real)</h4>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real (inkwell + LLVM 18.1.3)</span></div>
+<pre><code class="language-bash"># o codegen.rs da §9.2, compilado com inkwell (feature llvm18-0) e LLVM 18:
+$ LLVM_SYS_180_PREFIX=$(llvm-config --prefix) cargo run
+JIT add(40, 2) = 42
+--- LLVM IR gerada ---
+define i64 @add(i64 %0, i64 %1) {
+entry:
+  %sum = add i64 %0, %1
+  ret i64 %sum
+}</code></pre>
+            </div>
+            <div class="callout tip">
+              <span class="ico">✅</span>
+              <div><p style="margin:0">O <code>codegen.rs</code> da §9.2 <strong>não é pseudo-código</strong>: foi
+              compilado com o <code>inkwell</code> e o LLVM 18, e o seu <em>execution engine</em> fez JIT da
+              função <code>add</code>, devolvendo <code>42</code>. A LLVM IR impressa é idêntica à mostrada na §9.2.
+              (Mantemos o backend LLVM <em>fora</em> do workspace de testes para o resto compilar sem exigir LLVM.)</p></div>
+            </div>
+
+            <h4>3 · Segurança, memória, CPU</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Dimensão</th><th>Ferramenta</th><th>Resultado / alvo</th></tr></thead>
+                <tbody>
+                  <tr><td>Lints/qualidade (IR)</td><td><code>cargo clippy</code></td><td class="yes">0 avisos</td></tr>
+                  <tr><td>Sem UB (IR)</td><td><code>cargo +nightly miri test</code></td><td>seguro (sem <code>unsafe</code>)</td></tr>
+                  <tr><td>JIT (backend)</td><td>inkwell execution engine</td><td>requer LLVM 18; <code>module.verify()</code> passa</td></tr>
+                  <tr><td>Dependências de build</td><td>—</td><td>LLVM 18 + <code>libpolly-18-dev</code> para o backend</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="callout warn">
+              <span class="ico">🩹</span>
+              <div><p style="margin:0"><strong>Detalhe real de build:</strong> o <code>llvm-sys</code> exigiu a
+              biblioteca <code>Polly</code> (resolvido com <code>libpolly-18-dev</code>). É o tipo de fricção de
+              toolchain que uma linguagem séria documenta — e que só se descobre <em>compilando a sério</em>.</p></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Converte para SSA <span class="ex-diff">● fácil</span></div>
+          <p>Reescreve em SSA (cada nome atribuído uma só vez):</p>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">in.az</span></div>
+<pre><code class="language-ayeze">let a = 10
+let b = a + 5
+a = b * 2
+return a</code></pre>
+          </div>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">clike</span><span class="cb-file">SSA</span></div>
+<pre><code class="language-clike">a1 = 10
+b1 = a1 + 5
+a2 = b1 * 2     ; a reatribuição vira um NOVO nome
+ret a2</code></pre>
+            </div>
+            <p>A reatribuição de <code>a</code> não muta <code>a1</code> — cria <code>a2</code>. Como não há
+            ramos, não é preciso phi. É esta unicidade que torna óbvio que <code>ret</code> devolve <code>a2</code>
+            e não <code>a1</code>.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> Onde entra o phi? <span class="ex-diff">●● médio</span></div>
+          <p>Em que ponto deste código é necessário um nó phi, e o que ele escolhe?</p>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">phi.az</span></div>
+<pre><code class="language-ayeze">let x = 0
+if cond { x = 1 } else { x = 2 }
+return x</code></pre>
+          </div>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>No bloco <em>após</em> o <code>if</code> (onde os dois ramos se juntam). Cada ramo produz a sua
+            versão (<code>x1 = 1</code> no <code>then</code>, <code>x2 = 2</code> no <code>else</code>), e o
+            <code>return</code> precisa de saber qual usar: <code>x3 = φ(x1 se veio do then, x2 se veio do else)</code>.
+            O phi “resolve” a ambiguidade da junção de caminhos — é exactamente para isto que existe.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Defende a decisão do binário <span class="ex-diff">●●● desafio</span></div>
+          <p>Um colega insiste: “Vamos compilar tudo para um bytecode universal, assim temos UM ficheiro que corre
+          em qualquer lado.” Responde como arquitecto: que princípio invocas, e que alternativa ofereces para
+          satisfazer a necessidade real dele?</p>
+          <details class="solution">
+            <summary>Ver resposta-modelo</summary>
+            <p>Invoco o <strong>Princípio 2 (rápida como Rust)</strong>, inegociável para o caminho compilado:
+            um bytecode universal obriga a uma VM (interpretar/JIT), sacrificando a velocidade que é a razão de
+            ser da Ayeze para treino. A “necessidade real” do colega é <em>portabilidade/conveniência</em>, e
+            satisfazemo-la de três formas sem matar a performance: (1) cross-compile trivial (<code>--target</code>)
+            para gerar nativos para todos os alvos a partir de uma máquina; (2) <code>--target universal</code>
+            (fat binary) para “um ficheiro” entre arquitecturas de um SO; (3) o <strong>interpretador</strong>
+            (Parte 8) para quem quer mesmo “corre em qualquer lado” e aceita ser mais lento. Damos-lhe portabilidade
+            <em>e</em> mantemos a velocidade — em vez de escolher só uma.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. Porque ter uma IR própria antes do LLVM?</p>
+            <label class="opt" data-correct="true" data-why="Certo — forma plana e neutra, fácil de optimizar e traduzir.">É uma forma plana e neutra, mais simples de optimizar e traduzir que a AST.</label>
+            <label class="opt" data-correct="false" data-why="O LLVM já optimiza; a IR própria é por controlo/simplicidade.">Porque o LLVM não optimiza nada.</label>
+            <label class="opt" data-correct="false" data-why="A IR não tem a ver com tokens.">Para tokenizar mais depressa.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. O que caracteriza a forma SSA?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — cada nome é atribuído exactamente uma vez.">Cada variável é atribuída exactamente uma vez.</label>
+            <label class="opt" data-correct="false" data-why="É o contrário — uma definição por nome.">As variáveis podem ser reescritas livremente.</label>
+            <label class="opt" data-correct="false" data-why="SSA é sobre atribuições, não tipos.">Todos os valores são do mesmo tipo.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. Para que serve um nó phi (φ)?</p>
+            <label class="opt" data-correct="true" data-why="Certo — escolhe o valor conforme o caminho na junção de ramos.">Escolher o valor certo quando dois caminhos de controlo se juntam.</label>
+            <label class="opt" data-correct="false" data-why="Não tem a ver com floats.">Converter inteiros em floats.</label>
+            <label class="opt" data-correct="false" data-why="Chamadas são Call, não phi.">Chamar funções externas.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. Porque é que <code>tensor</code> ser primitivo ajuda a vectorização?</p>
+            <label class="opt" data-correct="true" data-why="Certo — o compilador emite tipos vectoriais/SIMD directamente.">O compilador conhece-o e pode emitir SIMD (AVX-512) directamente.</label>
+            <label class="opt" data-correct="false" data-why="Sintaxe bonita não vectoriza.">Só por ter sintaxe mais bonita.</label>
+            <label class="opt" data-correct="false" data-why="É o oposto — primitivo dá mais controlo ao compilador.">Porque o compilador o ignora.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. Um único ficheiro de código nativo pode correr em qualquer arquitectura?</p>
+            <label class="opt" data-correct="true" data-why="Certo — não; precisa de fat binary ou bytecode+VM.">Não — código nativo é específico da arquitectura; é preciso fat binary ou uma VM.</label>
+            <label class="opt" data-correct="false" data-why="Não é só uma flag — é uma limitação física.">Sim, basta uma flag do compilador.</label>
+            <label class="opt" data-correct="false" data-why="O LLVM ajuda a cross-compilar, mas não torna 1 binário universal nativo.">Sim, o LLVM trata disso automaticamente.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre LLVM, SSA e codegen.</p>
+        <div class="further">
+          <a class="res-card" href="https://llvm.org/docs/tutorial/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">tutorial oficial</span>
+              <span class="res-title">LLVM Kaleidoscope</span>
+              <span class="res-src">construir um compilador sobre LLVM, capítulo a capítulo</span></span>
+          </a>
+          <a class="res-card" href="https://thedan64.github.io/inkwell/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">Inkwell</span>
+              <span class="res-src">os bindings de LLVM em Rust que usámos</span></span>
+          </a>
+          <a class="res-card" href="https://en.wikipedia.org/wiki/Static_single-assignment_form" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">referência</span>
+              <span class="res-title">Static Single-Assignment Form</span>
+              <span class="res-src">SSA e nós phi explicados</span></span>
+          </a>
+          <a class="res-card" href="https://llvm.org/docs/LangRef.html" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">referência</span>
+              <span class="res-title">LLVM Language Reference</span>
+              <span class="res-src">a especificação completa da LLVM IR</span></span>
+          </a>
+          <a class="res-card" href="https://go.dev/doc/install/source#environment" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">Go — GOOS/GOARCH</span>
+              <span class="res-src">o modelo de cross-compilation que imitamos</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@LLVMPROJ" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · palestras</span>
+              <span class="res-title">LLVM Project (Developers' Meeting)</span>
+              <span class="res-src">YouTube — internals e optimizações do LLVM</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li>Uma <strong>IR própria</strong> simplifica a AST antes do LLVM; está em <strong>SSA</strong> (cada nome 1×) para optimização trivial, com <strong>nós phi</strong> nas junções.</li>
+          <li>Geramos <strong>LLVM IR</strong> com o <code>inkwell</code>: <code>Module</code> + <code>Builder</code>, uma instrução de cada vez.</li>
+          <li>Os <strong>passes do LLVM</strong> (inlining, vectorização, LICM, LTO) dão velocidade; o <code>@</code> sobre tensores primitivos vira <strong>SIMD AVX-512</strong>.</li>
+          <li>A <strong>cross-compilation</strong> é trivial via <em>target triple</em> (<code>--target os/arch</code>) → binário estático único por alvo.</li>
+          <li>“Um binário para qualquer arquitectura” exige <strong>fat binary</strong> ou <strong>VM</strong>; a Ayeze faz nativo por-alvo + fat opcional, e deixa o “universal lento” ao interpretador — performance é inegociável.</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-09">
+          <label for="done">✔ Compilador, optimizações e cross-compilation assimilados</label>
+        </div>
+      </section>
+
+      <!-- ========== PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>Geramos código nativo — mas ele precisa de um sistema por baixo para correr. Na <strong>Parte 10 —
+        Runtime: CPU/GPU/NPU & Memória</strong> construímos o scheduler M:N das goroutines, o <code>async/await</code>,
+        a gestão de memória, e a HAL que despacha os tensores para CPU (AVX-512), GPU (CUDA/ROCm) e NPU.</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-08.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 8 — Interpretador & Shell</span>
+          </a>
+          <a class="next" href="parte-10.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 10 — Runtime: CPU/GPU/NPU & Memória</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 9 de 16 · IR/SSA + LLVM (inkwell) + SIMD + cross-compilation
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
