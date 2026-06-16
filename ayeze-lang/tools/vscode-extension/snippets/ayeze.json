@@ -1,0 +1,32 @@
+{
+  "Função": {
+    "prefix": "fn",
+    "body": ["fn ${1:nome}(${2:args}) -> ${3:int} {", "\t$0", "}"],
+    "description": "Declara uma função"
+  },
+  "Função main": {
+    "prefix": "main",
+    "body": ["fn main() {", "\t$0", "}"],
+    "description": "Função principal"
+  },
+  "If/else": {
+    "prefix": "if",
+    "body": ["if ${1:cond} {", "\t$2", "} else {", "\t$3", "}"],
+    "description": "Condicional"
+  },
+  "For": {
+    "prefix": "for",
+    "body": ["for ${1:x} in ${2:items} {", "\t$0", "}"],
+    "description": "Ciclo for"
+  },
+  "Contrato": {
+    "prefix": "contract",
+    "body": ["contract ${1:Nome} {", "\tfn ${2:metodo}(self) -> ${3:string}", "}"],
+    "description": "Declara um contrato (interface estrutural)"
+  },
+  "Tipo": {
+    "prefix": "type",
+    "body": ["type ${1:Nome} {", "\t${2:campo}: ${3:tipo}", "}"],
+    "description": "Declara um tipo (struct)"
+  }
+}
