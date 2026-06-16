@@ -237,6 +237,64 @@ pub fn gelu(a: &Var) -> Var {
     )
 }
 
+/// Fatia as colunas `[start, start+len)` de `[r, c]` → `[r, len]`. Para separar
+/// as cabeças da atenção multi-head. Backward: dispersa de volta na região.
+pub fn slice_cols(x: &Var, start: usize, len: usize) -> Var {
+    let xv = x.value();
+    let (r, c) = (xv.shape[0], xv.shape[1]);
+    let mut data = vec![0.0f32; r * len];
+    for i in 0..r {
+        data[i * len..(i + 1) * len].copy_from_slice(&xv.data[i * c + start..i * c + start + len]);
+    }
+    let xc = x.clone();
+    Var::from(
+        Tensor { shape: vec![r, len], data },
+        vec![x.clone()],
+        Box::new(move |g| {
+            let mut grad = vec![0.0f32; r * c];
+            for i in 0..r {
+                for j in 0..len {
+                    grad[i * c + start + j] += g.data[i * len + j];
+                }
+            }
+            accumulate(&xc, Tensor { shape: vec![r, c], data: grad });
+        }),
+    )
+}
+
+/// Concatena `[r, c_k]` por colunas → `[r, Σ c_k]`. Junta as cabeças da atenção.
+/// Backward: reparte as colunas do gradiente por cada parte.
+pub fn concat_cols(parts: &[Var]) -> Var {
+    let r = parts[0].value().shape[0];
+    let widths: Vec<usize> = parts.iter().map(|p| p.value().shape[1]).collect();
+    let total: usize = widths.iter().sum();
+    let mut data = vec![0.0f32; r * total];
+    let mut off = 0;
+    for (p, &w) in parts.iter().zip(&widths) {
+        let pv = p.value();
+        for i in 0..r {
+            data[i * total + off..i * total + off + w].copy_from_slice(&pv.data[i * w..(i + 1) * w]);
+        }
+        off += w;
+    }
+    let pcs = parts.to_vec();
+    Var::from(
+        Tensor { shape: vec![r, total], data },
+        parts.to_vec(),
+        Box::new(move |g| {
+            let mut off = 0;
+            for (p, &w) in pcs.iter().zip(&widths) {
+                let mut grad = vec![0.0f32; r * w];
+                for i in 0..r {
+                    grad[i * w..(i + 1) * w].copy_from_slice(&g.data[i * total + off..i * total + off + w]);
+                }
+                accumulate(p, Tensor { shape: vec![r, w], data: grad });
+                off += w;
+            }
+        }),
+    )
+}
+
 /// Embedding lookup diferenciável: junta as linhas de `table` `[vocab, d]` para os
 /// `indices` (comprimento `n`) → `[n, d]`. Backward: dispersa (scatter) os
 /// gradientes de volta para as linhas usadas. É a camada de entrada de um LM.
@@ -496,6 +554,22 @@ mod tests {
         let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
         let l = sum(&scale(&transpose(&matmul(&Var::new(x.clone()), &w)), 2.0));
         backward(&l);
+        assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn gradcheck_slice_concat() {
+        // loss = sum(gelu(concat_cols([slice(z,0,1), slice(z,1,2)]))) — z = X@W [2,3]
+        let x = Tensor::matrix(2, 2, vec![0.5, -1.0, 1.0, 0.3]).unwrap();
+        let w0 = vec![0.2, -0.1, 0.4, 0.5, 0.3, -0.2]; // [2,3]
+        let build = |wd: &[f32]| -> Var {
+            let z = matmul(&Var::new(x.clone()), &Var::new(Tensor::matrix(2, 3, wd.to_vec()).unwrap()));
+            sum(&gelu(&concat_cols(&[slice_cols(&z, 0, 1), slice_cols(&z, 1, 2)])))
+        };
+        let loss_of = |wd: &[f32]| -> f32 { build(wd).value().data[0] };
+        let w = Var::new(Tensor::matrix(2, 3, w0.clone()).unwrap());
+        let z = matmul(&Var::new(x.clone()), &w);
+        backward(&sum(&gelu(&concat_cols(&[slice_cols(&z, 0, 1), slice_cols(&z, 1, 2)]))));
         assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
     }
 

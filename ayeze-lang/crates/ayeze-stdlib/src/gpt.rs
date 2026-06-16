@@ -9,7 +9,7 @@
 //!   logits = head(x)                            // [seq, vocab]
 
 use crate::autograd::{self as ag, Var};
-use crate::model::{causal_attention, Embedding, Linear};
+use crate::model::{multi_head_attention, Embedding, Linear};
 use crate::random::Rng;
 
 pub struct Gpt {
@@ -20,10 +20,11 @@ pub struct Gpt {
     head: Linear,
     pub block_size: usize,
     pub vocab: usize,
+    heads: usize,
 }
 
 impl Gpt {
-    pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, rng: &mut Rng) -> Self {
+    pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, rng: &mut Rng) -> Self {
         Gpt {
             tok: Embedding::new(vocab, d, rng),
             pos: Embedding::new(block_size, d, rng),
@@ -32,6 +33,7 @@ impl Gpt {
             head: Linear::new(d, vocab, rng),
             block_size,
             vocab,
+            heads,
         }
     }
 
@@ -39,7 +41,7 @@ impl Gpt {
     pub fn forward(&self, ids: &[usize]) -> Var {
         let positions: Vec<usize> = (0..ids.len()).collect();
         let x = ag::add(&self.tok.forward(ids), &self.pos.forward(&positions));
-        let x = ag::add(&x, &causal_attention(&x, &x, &x)); // residual de atenção
+        let x = ag::add(&x, &multi_head_attention(&x, &x, &x, self.heads)); // residual
         let mlp = self.fc2.forward(&ag::gelu(&self.fc1.forward(&x)));
         let x = ag::add(&x, &mlp); // residual do MLP
         self.head.forward(&x)
@@ -123,7 +125,7 @@ mod tests {
         // memoriza "abcabcabcabc" (ids 0,1,2 repetidos) e gera a continuação.
         let seq: Vec<usize> = (0..12).map(|i| i % 3).collect(); // [0,1,2,0,1,2,...]
         let mut rng = Rng::new(3);
-        let gpt = Gpt::new(3, 16, seq.len(), 32, &mut rng);
+        let gpt = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng); // 2 cabeças (d=16 → dh=8)
 
         let (first, last) = train_next_token(&gpt, &seq, 600, 0.02);
         assert!(last < first * 0.1, "GPT não treinou: {first} -> {last}");
@@ -137,7 +139,7 @@ mod tests {
     #[test]
     fn forward_tem_a_forma_certa() {
         let mut rng = Rng::new(1);
-        let gpt = Gpt::new(5, 8, 4, 16, &mut rng);
+        let gpt = Gpt::new(5, 8, 4, 16, 2, &mut rng);
         let logits = gpt.forward(&[1, 2, 3]).value();
         assert_eq!(logits.shape, vec![3, 5]); // [seq, vocab]
     }
