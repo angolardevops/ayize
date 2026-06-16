@@ -1,6 +1,10 @@
 //! I/O de ficheiros — a base da stdlib (a superfície `with` em Ayeze chama isto).
+//!
+//! O **tronco componível**: `copy` liga qualquer `Read` a qualquer `Write` (estilo
+//! `io.Copy` do Go / `std::io::copy` do Rust). É a contrapartida em Rust das
+//! interfaces `Reader`/`Writer` da Ayeze (ver `examples/io_compose.az`).
 
-use std::io::Write;
+use std::io::{Read, Write};
 
 /// Lê um ficheiro inteiro para uma `String`.
 pub fn read_to_string(path: &str) -> std::io::Result<String> {
@@ -16,6 +20,22 @@ pub fn write(path: &str, content: &str) -> std::io::Result<()> {
 /// Lê um ficheiro e devolve as suas linhas.
 pub fn read_lines(path: &str) -> std::io::Result<Vec<String>> {
     Ok(read_to_string(path)?.lines().map(|l| l.to_string()).collect())
+}
+
+/// Copia tudo de um `Reader` para um `Writer`, em blocos, até ao EOF; devolve o
+/// número de bytes copiados. É o tronco componível: qualquer fonte → qualquer
+/// destino (ficheiro, socket, buffer...) sem código específico para cada par.
+pub fn copy<R: Read, W: Write>(src: &mut R, dst: &mut W) -> std::io::Result<u64> {
+    let mut buf = [0u8; 8 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = src.read(&mut buf)?;
+        if n == 0 {
+            return Ok(total); // EOF
+        }
+        dst.write_all(&buf[..n])?;
+        total += n as u64;
+    }
 }
 
 #[cfg(test)]
@@ -47,5 +67,16 @@ mod tests {
     #[test]
     fn erro_ficheiro_inexistente() {
         assert!(read_to_string("/nao/existe/de/certeza.az").is_err());
+    }
+
+    #[test]
+    fn copy_liga_reader_a_writer() {
+        // qualquer Read → qualquer Write: aqui, &[u8] (fonte) → Vec<u8> (destino).
+        let src = b"ayeze stream of bytes";
+        let mut reader = &src[..];
+        let mut dst: Vec<u8> = Vec::new();
+        let n = copy(&mut reader, &mut dst).unwrap();
+        assert_eq!(n, src.len() as u64);
+        assert_eq!(dst, src);
     }
 }

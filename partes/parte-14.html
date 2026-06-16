@@ -745,6 +745,9 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/hash.az" target="_blank">hash.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/serve.az" target="_blank">serve.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/safetensors.az" target="_blank">safetensors.az</a>.
+            <strong>Tronco componível runnable</strong>:
+            <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
+            (<code>ayeze run → Int(5050)</code>).
             <br><strong>Verificação runnable (.rs)</strong> (<code>cargo run -p ayeze-stdlib --example …</code>):
             json_demo, random_demo, hash_demo,
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_demo.rs" target="_blank">serve_demo</a>,
@@ -756,10 +759,58 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
           <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>37/37</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>38/38</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>OpenAI</b><span>API compatível (curl real)</span></div>
+              <div class="metric ok"><b>Reader/Writer</b><span>tronco componível</span></div>
               <div class="metric ok"><b>safetensors</b><span>round-trip HF real</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🪵</span>
+              <div>
+                <p class="ct-title">O tronco componível: <code>Reader</code> / <code>Writer</code> / <code>copy</code> (PR-C)</p>
+                <p>O que torna a stdlib do Go e do Rust componível não são os módulos — é um par de <em>interfaces</em>:
+                <code>io.Reader</code>/<code>io.Writer</code> (Go) e os <em>traits</em> <code>Read</code>/<code>Write</code>
+                (Rust). Sem elas, cada módulo reinventa o I/O e nada encaixa. Com elas, <code>copy</code> liga
+                <strong>qualquer</strong> fonte a <strong>qualquer</strong> destino. Agora que a Ayeze tem
+                <code>contract</code> (Parte 7), o tronco existe nos <strong>dois</strong> níveis:</p>
+                <div class="code-compare">
+                  <div class="code-block">
+                    <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">examples/io_compose.az — corre (Int(5050))</span></div>
+<pre><code class="language-ayeze">contract Reader { fn read(self) -&gt; ?int }
+contract Writer { fn write(self, x) -&gt; int }
+
+// copia de QUALQUER Reader p/ QUALQUER Writer
+fn copy(src, dst) {
+    loop {
+        if let x = src.read() { dst.write(x) }
+        else { break }
+    }
+}
+// Counter : Reader  →  copy  →  Sink : Writer  ⇒  5050</code></pre>
+                  </div>
+                  <div class="code-block">
+                    <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-stdlib/src/io.rs — o copy real (testado)</span></div>
+<pre><code class="language-rust">/// Qualquer Read → qualquer Write, em blocos, até ao EOF.
+pub fn copy&lt;R: Read, W: Write&gt;(src: &amp;mut R, dst: &amp;mut W)
+    -&gt; std::io::Result&lt;u64&gt; {
+    let mut buf = [0u8; 8 * 1024];
+    let mut total = 0;
+    loop {
+        let n = src.read(&amp;mut buf)?;
+        if n == 0 { return Ok(total); }   // EOF
+        dst.write_all(&amp;buf[..n])?;
+        total += n as u64;
+    }
+}</code></pre>
+                  </div>
+                </div>
+                <p style="margin-bottom:0">A versão Ayeze é <em>duck-typed</em> em runtime (despacho de método) <em>e</em>
+                verificada em compile time (<code>Counter : Reader</code> → <code>[E0560]</code> se faltar
+                <code>read</code>). A versão Rust opera sobre os <em>traits</em> <code>Read</code>/<code>Write</code> do
+                <code>std</code>. É a base sobre a qual <code>net</code>, <code>tls</code>, <code>gzip</code> e os
+                <em>codecs</em> vão encaixar — o próximo passo da stdlib.</p>
+              </div>
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-stdlib/src/json.rs — excerto (parser, ficheiro completo no repo)</span></div>
