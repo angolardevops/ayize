@@ -10,6 +10,7 @@ pub mod hash;
 pub mod http;
 pub mod io;
 pub mod json;
+pub mod os;
 pub mod random;
 pub mod safetensors;
 pub mod serve;
