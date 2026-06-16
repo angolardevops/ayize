@@ -18,10 +18,24 @@ pub enum Expr {
     Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
     Call { callee: Box<Expr>, args: Vec<Expr> },
     Index { base: Box<Expr>, index: Box<Expr> },
+    /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
+    List(Vec<Expr>),
+    /// String interpolada `"... ${expr} ..."` — alterna texto literal e
+    /// sub-expressões avaliadas e convertidas para texto em runtime.
+    Interp(Vec<InterpPart>),
     Field { base: Box<Expr>, name: String },
     Try { expr: Box<Expr> },
     /// Literal de struct: `Nome { campo: valor, ... }`.
     StructLit { name: String, fields: Vec<(String, Expr)> },
+}
+
+/// Um fragmento de uma string interpolada.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InterpPart {
+    /// Texto literal (já sem aspas exteriores).
+    Text(String),
+    /// Uma sub-expressão `${...}`, avaliada e convertida para texto.
+    Expr(Expr),
 }
 
 /// Operadores binários (precedência definida no parser, não aqui).
