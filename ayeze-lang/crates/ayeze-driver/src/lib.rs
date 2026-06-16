@@ -168,6 +168,22 @@ mod tests {
     }
 
     #[test]
+    fn import_log_chama_a_stdlib() {
+        // A ponte stdlib→.az: `import log` + `log.info(msg, [(k,v)])` corre a
+        // implementação real (escreve no stderr) e devolve nil; o programa segue.
+        let src = "import log\nfn main() { log.info(\"req\", [(\"status\", \"200\")])  return 7 }";
+        assert_eq!(run_str(src).unwrap(), Value::Int(7));
+    }
+
+    #[test]
+    fn import_de_modulo_desconhecido_e_erro() {
+        let src = "import inexistente\nfn main() { return 0 }";
+        let err = run_str(src).unwrap_err();
+        assert!(err.contains("E0426"), "veio: {err}");
+        assert!(err.contains("inexistente"));
+    }
+
+    #[test]
     fn tuplos_literal_e_indexacao() {
         // Tuplo, lista de tuplos e indexação aninhada.
         let src = "fn main() { let kv = [(\"a\", 10), (\"b\", 20)]  return kv[1][1] + kv[0][1] }";
