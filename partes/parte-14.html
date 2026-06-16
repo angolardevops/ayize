@@ -806,6 +806,7 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/gpt_demo.rs" target="_blank">gpt_demo</a> (mini-GPT: atenção causal + treino),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/tokenizer_demo.rs" target="_blank">tokenizer_demo</a> (BPE lossless),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/nanogpt_demo.rs" target="_blank">nanogpt_demo</a> (treina + GERA texto),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/batch_demo.rs" target="_blank">batch_demo</a> (mini-batch: 2 padrões num modelo),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_gpt_demo.rs" target="_blank">serve_gpt_demo</a> (nanoGPT servido via OpenAI),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/quant_demo.rs" target="_blank">quant_demo</a> (int8: 4× menos memória),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/kvcache_demo.rs" target="_blank">kvcache_demo</a> (geração O(n)),
@@ -820,7 +821,7 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
           <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/complex/image (29 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>131/131</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>132/132</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>image·PNG</b><span>válido (CRC+Adler)</span></div>
               <div class="metric ok"><b>complex·DFT</b><span>sinal + quântica</span></div>
@@ -971,8 +972,10 @@ gerado  = "ayeze treina llms. ayeze trein"</code></pre>
                 backward analítico, gradient-checked) e <strong>dropout residual</strong> (regularização, só em
                 treino — a inferência fica determinística) — tudo a estabilizar e regularizar o treino em
                 profundidade. O dropout é a primeira op com modo <em>train</em>/<em>eval</em> explícito (sem estado
-                global escondido, fiel à filosofia da Ayeze). Refinamentos futuros: batching e ligar ao endpoint
-                <code>serve</code> (OpenAI-compatível) da Parte 16.</p>
+                global escondido, fiel à filosofia da Ayeze). Treina ainda em <strong>mini-batch</strong>
+                (<code>train_batch</code>): a média-sobre-lote acumula o gradiente de várias sequências num só grafo
+                (sem tensores 3D nem padding) — um único modelo aprende vários padrões. Refinamento futuro: ligar
+                ao endpoint <code>serve</code> (OpenAI-compatível) da Parte 16.</p>
               </div>
             </div>
 
@@ -1302,7 +1305,7 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
 # io/fs/path/os/time/crypto/log/net: ficheiros, env, exec, sockets, CSPRNG, ...
 # linalg/autograd/nn/optim/model/gpt/tokenizer/quant/kvcache: o stack de IA
 # complex/image: sinal/quântica e visão/multimodal
-test result: ok. 131 passed; 0 failed; 0 ignored   # 29 módulos</code></pre>
+test result: ok. 132 passed; 0 failed; 0 ignored   # 29 módulos</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🩹</span>
