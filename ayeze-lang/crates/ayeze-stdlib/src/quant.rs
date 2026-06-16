@@ -62,6 +62,75 @@ pub fn qmatmul(a: &Tensor, qw: &QTensor) -> Result<Tensor, String> {
     linalg::matmul(a, &dequantize(qw))
 }
 
+// ── int4 (Q4) — a quantização agressiva do llama.cpp (~8× menos que f32) ──
+
+/// Um tensor quantizado a **4 bits** (simétrico, por linha): cada valor ocupa meio
+/// byte. Dois nibbles (4 bits, complemento-a-2, alcance `[-7, 7]`) são empacotados
+/// por byte. É a contraparte mais agressiva do `QTensor` int8 — metade da memória,
+/// mais erro. Usado em pesos onde o tamanho domina (LLMs grandes em hardware modesto).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Q4Tensor {
+    pub shape: Vec<usize>, // [linhas, colunas]
+    pub packed: Vec<u8>,   // 2 valores int4 por byte (low nibble = índice par)
+    pub scales: Vec<f32>,  // uma por linha
+}
+
+impl Q4Tensor {
+    /// Bytes ocupados (nibbles empacotados + escalas f32).
+    pub fn bytes(&self) -> usize {
+        self.packed.len() + self.scales.len() * 4
+    }
+}
+
+/// Quantiza uma matriz 2D `f32` para int4 (simétrico, por linha, alcance `[-7,7]`).
+pub fn quantize_q4(t: &Tensor) -> Q4Tensor {
+    assert!(t.shape.len() == 2, "E0412: quantize_q4 expects a 2D tensor");
+    let (r, c) = (t.shape[0], t.shape[1]);
+    let mut packed = vec![0u8; r * c.div_ceil(2)];
+    let mut scales = vec![0.0f32; r];
+    let row_bytes = c.div_ceil(2);
+    for (i, scale_i) in scales.iter_mut().enumerate() {
+        let row = &t.data[i * c..(i + 1) * c];
+        let amax = row.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let scale = if amax > 0.0 { amax / 7.0 } else { 1.0 };
+        *scale_i = scale;
+        for (j, &val) in row.iter().enumerate() {
+            let q = (val / scale).round().clamp(-7.0, 7.0) as i8;
+            let nib = (q as u8) & 0x0F; // complemento-a-2 de 4 bits
+            let byte = i * row_bytes + j / 2;
+            if j % 2 == 0 {
+                packed[byte] = (packed[byte] & 0xF0) | nib;
+            } else {
+                packed[byte] = (packed[byte] & 0x0F) | (nib << 4);
+            }
+        }
+    }
+    Q4Tensor { shape: t.shape.clone(), packed, scales }
+}
+
+/// Desquantiza int4 de volta para `f32`.
+pub fn dequantize_q4(q: &Q4Tensor) -> Tensor {
+    let (r, c) = (q.shape[0], q.shape[1]);
+    let row_bytes = c.div_ceil(2);
+    let mut data = vec![0.0f32; r * c];
+    for i in 0..r {
+        let s = q.scales[i];
+        for j in 0..c {
+            let byte = q.packed[i * row_bytes + j / 2];
+            let nib = if j % 2 == 0 { byte & 0x0F } else { byte >> 4 };
+            // estende o sinal de 4 → 8 bits: nibbles >= 8 são negativos.
+            let val = if nib >= 8 { nib as i8 - 16 } else { nib as i8 };
+            data[i * c + j] = val as f32 * s;
+        }
+    }
+    Tensor { shape: q.shape.clone(), data }
+}
+
+/// Matmul com o operando direito quantizado a int4: `a @ dequant_q4(qw)`.
+pub fn q4matmul(a: &Tensor, qw: &Q4Tensor) -> Result<Tensor, String> {
+    linalg::matmul(a, &dequantize_q4(qw))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +174,52 @@ mod tests {
     fn linha_de_zeros_nao_rebenta() {
         let t = Tensor::matrix(1, 3, vec![0.0, 0.0, 0.0]).unwrap();
         assert_eq!(dequantize(&quantize(&t)).data, vec![0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn int4_round_trip_dentro_de_meio_passo() {
+        // A garantia honesta da quantização: o erro absoluto de cada valor é, no
+        // máximo, meio passo de escala (amax/14 por linha). É exacto nos extremos
+        // (±amax → ±7) e degrada no meio — o trade-off do int4.
+        let t = Tensor::matrix(2, 5, vec![1.0, -2.0, 3.5, 0.0, 7.0, -10.0, 5.0, 2.5, -7.0, 1.0]).unwrap();
+        let back = dequantize_q4(&quantize_q4(&t));
+        let (r, c) = (2, 5);
+        for i in 0..r {
+            let row = &t.data[i * c..(i + 1) * c];
+            let amax = row.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            let half_step = amax / 14.0;
+            for (j, &orig) in row.iter().enumerate() {
+                let err = (back.data[i * c + j] - orig).abs();
+                assert!(err <= half_step + 1e-4, "linha {i}: erro {err} > {half_step}");
+            }
+        }
+    }
+
+    #[test]
+    fn int4_poupa_quase_8x() {
+        // packed = r*ceil(c/2) bytes (0.5B/valor) + escalas → ~8x menos que f32.
+        let t = Tensor::matrix(64, 64, vec![0.5; 64 * 64]).unwrap();
+        let q = quantize_q4(&t);
+        let f32_bytes = t.data.len() * 4;
+        assert!(q.bytes() * 7 < f32_bytes, "{} vs {}", q.bytes(), f32_bytes);
+        // e é ~metade do int8
+        assert!(q.bytes() * 3 < quantize(&t).bytes() * 4);
+    }
+
+    #[test]
+    fn int4_coluna_impar_empacota_certo() {
+        // c ímpar: o último nibble do byte fica a zero mas não corrompe a leitura.
+        let t = Tensor::matrix(1, 3, vec![7.0, -7.0, 3.0]).unwrap();
+        let back = dequantize_q4(&quantize_q4(&t));
+        assert!(rel_close(&back.data, &t.data, 0.12), "{:?}", back.data);
+    }
+
+    #[test]
+    fn q4matmul_aproxima_o_f32() {
+        let a = Tensor::matrix(2, 3, vec![1.0, 2.0, 3.0, -1.0, 0.5, 2.0]).unwrap();
+        let w = Tensor::matrix(3, 2, vec![0.5, -1.0, 2.0, 1.5, -0.5, 0.25]).unwrap();
+        let exact = linalg::matmul(&a, &w).unwrap();
+        let quant = q4matmul(&a, &quantize_q4(&w)).unwrap();
+        assert!(rel_close(&quant.data, &exact.data, 0.15), "{:?} vs {:?}", quant.data, exact.data);
     }
 }
