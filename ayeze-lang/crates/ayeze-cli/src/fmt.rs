@@ -3,7 +3,7 @@
 //! Reparse + reimpressão com regras fixas. Por construção, o output é sempre
 //! sintaticamente válido (é a serialização de uma AST). É idempotente.
 
-use ayeze_parser::ast::{BinOp, Block, Dim, Expr, Function, Stmt, Type, UnOp};
+use ayeze_parser::ast::{BinOp, Block, Dim, Expr, Function, Stmt, Type, TypeDecl, UnOp};
 use ayeze_parser::Parser;
 
 const IND: &str = "    "; // 4 espaços
@@ -11,11 +11,39 @@ const IND: &str = "    "; // 4 espaços
 /// Formata um programa-fonte. Erro se não parsear.
 pub fn format_program(src: &str) -> Result<String, String> {
     let toks = ayeze_lexer::tokenize(src).map_err(|e| format!("lexing error: {e:?}"))?;
-    let fns = Parser::new(toks)
+    let prog = Parser::new(toks)
         .parse_program()
         .map_err(|e| format!("parsing error: {e:?}"))?;
-    let body: Vec<String> = fns.iter().map(fmt_function).collect();
-    Ok(body.join("\n\n") + "\n")
+    let mut items: Vec<String> = prog.types.iter().map(fmt_type_decl).collect();
+    items.extend(prog.functions.iter().map(fmt_function));
+    Ok(items.join("\n\n") + "\n")
+}
+
+/// Formata uma declaração `type Nome { campos... métodos... }`.
+fn fmt_type_decl(t: &TypeDecl) -> String {
+    let mut s = String::new();
+    if let Some(doc) = &t.doc {
+        for line in doc.lines() {
+            s.push_str("/// ");
+            s.push_str(line);
+            s.push('\n');
+        }
+    }
+    s.push_str(&format!("type {} {{\n", t.name));
+    for f in &t.fields {
+        match &f.ty {
+            Some(ty) => s.push_str(&format!("{IND}{}: {}\n", f.name, fmt_type(ty))),
+            None => s.push_str(&format!("{IND}{}\n", f.name)),
+        }
+    }
+    for m in &t.methods {
+        // indenta cada linha do método um nível.
+        for line in fmt_function(m).lines() {
+            s.push_str(&format!("{IND}{line}\n"));
+        }
+    }
+    s.push('}');
+    s
 }
 
 fn fmt_function(f: &Function) -> String {
@@ -71,6 +99,9 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             format!("let {m}{name}{t} = {}", fmt_expr(value, 0))
         }
         Stmt::Assign { name, value } => format!("{name} = {}", fmt_expr(value, 0)),
+        Stmt::SetField { object, field, value } => {
+            format!("{}.{field} = {}", fmt_expr(object, 15), fmt_expr(value, 0))
+        }
         Stmt::Return(Some(e)) => format!("return {}", fmt_expr(e, 0)),
         Stmt::Return(None) => "return".to_string(),
         Stmt::If { cond, then_block, else_block } => {
@@ -204,6 +235,13 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 15), fmt_expr(index, 0)),
         Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
         Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
+        Expr::StructLit { name, fields } => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", fmt_expr(v, 0)))
+                .collect();
+            format!("{name} {{ {} }}", parts.join(", "))
+        }
     }
 }
 

@@ -25,14 +25,14 @@ pub fn try_load(src: &str) -> Result<Env, String> {
         let (l, c) = ayeze_lexer::line_col(src, e.span.start);
         format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
     })?;
-    let fns = Parser::new(toks).parse_program().map_err(|e| {
+    let prog = Parser::new(toks).parse_program().map_err(|e| {
         let (l, c) = ayeze_lexer::line_col(src, e.span.start);
         format!("syntax error at {l}:{c}: {}", e.msg)
     })?;
 
     let g = global();
     g.borrow_mut().define("print", Value::Native(ayeze_print)); // nativo embutido
-    for f in fns {
+    for f in prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let cl = Value::Closure {
             params,
@@ -40,6 +40,19 @@ pub fn try_load(src: &str) -> Result<Env, String> {
             env: g.clone(),
         };
         g.borrow_mut().define(&f.name, cl);
+    }
+    // Métodos de cada `type` ficam no global sob a chave "Tipo#metodo"; o despacho
+    // (ver eval::eval_expr para `obj.metodo(...)`) procura-os por essa chave.
+    for t in prog.types {
+        for m in t.methods {
+            let params = m.params.iter().map(|p| p.name.clone()).collect();
+            let cl = Value::Closure {
+                params,
+                body: Rc::new(m.body),
+                env: g.clone(),
+            };
+            g.borrow_mut().define(&format!("{}#{}", t.name, m.name), cl);
+        }
     }
     Ok(g)
 }
@@ -164,6 +177,50 @@ mod tests {
     #[test]
     fn resto_por_zero_e_erro() {
         assert!(try_run("fn main() { return 7 % 0 }").unwrap_err().contains("E0501"));
+    }
+
+    // ─── type / structs: construção, campo, método, self, mutação ───
+
+    #[test]
+    fn struct_constroi_e_le_campo() {
+        let src = "type P { x: int y: int } fn main() { let p = P { x: 3, y: 4 } return p.x }";
+        assert_eq!(run(src), Value::Int(3));
+    }
+
+    #[test]
+    fn funcao_livre_le_campos() {
+        let src = "type P { x: int y: int } \
+                   fn dist2(p) { return p.x * p.x + p.y * p.y } \
+                   fn main() { let p = P { x: 3, y: 4 } return dist2(p) }";
+        assert_eq!(run(src), Value::Int(25)); // 9 + 16
+    }
+
+    #[test]
+    fn dispatch_de_metodo_com_self() {
+        let src = "type Counter { n: int \
+                       fn get(self) { return self.n } \
+                       fn bumped(self) { return self.n + 1 } } \
+                   fn main() { let c = Counter { n: 41 } return c.bumped() }";
+        assert_eq!(run(src), Value::Int(42));
+    }
+
+    #[test]
+    fn mutacao_de_campo() {
+        let src = "type Box { v: int } \
+                   fn main() { let b = Box { v: 1 } b.v = 99 return b.v }";
+        assert_eq!(run(src), Value::Int(99));
+    }
+
+    #[test]
+    fn campo_inexistente_e_erro() {
+        let src = "type P { x: int } fn main() { let p = P { x: 1 } return p.y }";
+        assert!(try_run(src).unwrap_err().contains("E0541"));
+    }
+
+    #[test]
+    fn metodo_inexistente_e_erro() {
+        let src = "type P { x: int } fn main() { let p = P { x: 1 } return p.foo() }";
+        assert!(try_run(src).unwrap_err().contains("E0542"));
     }
 
     #[test]

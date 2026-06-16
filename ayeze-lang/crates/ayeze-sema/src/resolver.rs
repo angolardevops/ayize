@@ -1,7 +1,7 @@
 //! Resolução de nomes com pilha de escopos + avisos de variáveis não usadas.
 
 use crate::diag::Diagnostic;
-use ayeze_parser::ast::{Block, Expr, Function, Stmt};
+use ayeze_parser::ast::{Block, Expr, Function, Program, Stmt};
 use std::collections::HashMap;
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
@@ -62,28 +62,40 @@ impl Resolver {
     }
 
     /// Resolve um programa inteiro: declara os nomes das funções no escopo global
-    /// (para as chamadas entre funções resolverem) e depois resolve cada corpo.
-    pub fn resolve_program(&mut self, fns: &[Function]) {
+    /// (para as chamadas entre funções resolverem) e depois resolve cada corpo —
+    /// incluindo os corpos dos métodos de cada `type` (com `self` em escopo).
+    pub fn resolve_program(&mut self, prog: &Program) {
         self.begin(); // escopo global
         for &builtin in BUILTINS {
             self.declare(builtin); // funções nativas embutidas (ver ayeze-interp)
         }
-        for f in fns {
+        for f in &prog.functions {
             self.declare(&f.name);
         }
-        for f in fns {
-            self.begin(); // escopo da função (parâmetros)
-            for p in &f.params {
-                self.declare(&p.name);
+        for f in &prog.functions {
+            self.resolve_fn_body(f);
+        }
+        // métodos de cada tipo: resolvidos com os seus parâmetros (inclui `self`).
+        for t in &prog.types {
+            for m in &t.methods {
+                self.resolve_fn_body(m);
             }
-            for s in &f.body {
-                self.resolve_stmt(s);
-            }
-            self.end();
         }
         // O escopo global é descartado SEM avisar: nomes de funções são API
         // (entry points), não "variáveis não usadas".
         self.scopes.pop();
+    }
+
+    /// Resolve o corpo de uma função/método num novo escopo com os seus parâmetros.
+    fn resolve_fn_body(&mut self, f: &Function) {
+        self.begin();
+        for p in &f.params {
+            self.declare(&p.name);
+        }
+        for s in &f.body {
+            self.resolve_stmt(s);
+        }
+        self.end();
     }
 
     /// Resolve o corpo de uma função (ponto de entrada).
@@ -104,6 +116,10 @@ impl Resolver {
             Stmt::Assign { name, value } => {
                 self.resolve_expr(value);
                 self.use_name(name); // atribuir a um nome conta como usá-lo (tem de existir)
+            }
+            Stmt::SetField { object, value, .. } => {
+                self.resolve_expr(object); // o campo não é um nome livre; o objecto é que tem de existir
+                self.resolve_expr(value);
             }
             Stmt::Return(Some(e)) => self.resolve_expr(e),
             Stmt::Return(None) => {}
@@ -183,6 +199,12 @@ impl Resolver {
             }
             Expr::Field { base, .. } => self.resolve_expr(base),
             Expr::Try { expr } => self.resolve_expr(expr),
+            Expr::StructLit { fields, .. } => {
+                // o nome do tipo não é um valor; só resolvemos os valores dos campos.
+                for (_, v) in fields {
+                    self.resolve_expr(v);
+                }
+            }
             // literais: nada a resolver
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
         }

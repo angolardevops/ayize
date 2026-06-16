@@ -1,0 +1,20 @@
+// Structs (`type`) com campos, métodos e `self` — corre no interpretador (Parte 8).
+//   ayeze run examples/account.az   →   Int(175)
+
+/// Uma conta bancária simples.
+type Account {
+    owner: string
+    balance: int
+
+    /// Deposita um valor e devolve o novo saldo.
+    fn deposit(self, amount) {
+        self.balance = self.balance + amount
+        return self.balance
+    }
+}
+
+fn main() {
+    let a = Account { owner: "Ana", balance: 100 }
+    a.deposit(50)
+    return a.deposit(25)   // 175
+}
