@@ -1,0 +1,8 @@
+[package]
+name = "ayeze-parser"
+version = "0.1.0"
+edition = "2021"
+description = "Parser (recursive descent + Pratt) e AST da linguagem Ayeze (Parte 5 do tutor)."
+
+[dependencies]
+ayeze-lexer = { path = "../ayeze-lexer" }
