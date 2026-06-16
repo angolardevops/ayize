@@ -208,6 +208,41 @@ mod tests {
         assert!(err.contains("E0426"), "veio: {err}");
     }
 
+    // ─── Controlo de fluxo: while / loop / break / continue ───
+
+    #[test]
+    fn while_conta_ate_um_limite() {
+        // soma 0+1+2+3+4 = 10 com while
+        let src = "fn main() { let mut i = 0 let mut s = 0 while i < 5 { s = s + i i = i + 1 } return s }";
+        assert_eq!(run(src), Value::Int(10));
+    }
+
+    #[test]
+    fn loop_com_break_termina() {
+        let src = "fn main() { let mut i = 0 loop { if i == 7 { break } i = i + 1 } return i }";
+        assert_eq!(run(src), Value::Int(7));
+    }
+
+    #[test]
+    fn continue_salta_a_iteracao() {
+        // soma só os pares de [0..6): 0+2+4 = 6
+        let src = "fn main() { let mut i = 0 let mut s = 0 while i < 6 { let cur = i i = i + 1 if cur % 2 == 1 { continue } s = s + cur } return s }";
+        assert_eq!(run(src), Value::Int(6));
+    }
+
+    #[test]
+    fn break_dentro_de_for() {
+        let g = load("fn ate(xs, alvo) { let mut achou = 0 for x in xs { if x == alvo { achou = 1 break } } return achou }");
+        let f = lookup(&g, "ate").unwrap();
+        let xs = list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
+        assert_eq!(call(f, vec![xs, Value::Int(2)]).unwrap(), Value::Int(1));
+    }
+
+    #[test]
+    fn condicao_nao_booleana_e_erro() {
+        assert!(try_run("fn main() { while 1 { return 0 } }").unwrap_err().contains("E0505"));
+    }
+
     #[test]
     fn divisao_float_por_zero_segue_ieee_nao_e_erro() {
         // floats: 1.0 / 0.0 = inf (valor bem-definido), não é erro.

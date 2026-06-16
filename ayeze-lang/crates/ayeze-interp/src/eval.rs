@@ -5,10 +5,13 @@ use crate::value::{type_name, Value};
 use ayeze_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
 use std::rc::Rc;
 
-/// Sinal de fluxo de controlo (não é um erro de verdade).
+/// Sinal de fluxo de controlo (não é um erro de verdade). Propaga-se para cima
+/// através de `exec_block` até ao ciclo (Break/Continue) ou à função (Return).
 pub enum Flow {
     Normal,
     Return(Value),
+    Break,
+    Continue,
 }
 
 /// Erro de execução. Carrega um **código** (para o IDE/tutor) e uma **mensagem que
@@ -106,7 +109,9 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             }
             match exec_block(&body, &local)? {
                 Flow::Return(v) => Ok(v),
-                Flow::Normal => Ok(Value::Nil),
+                // Normal/Break/Continue no topo de uma função produzem `nil`.
+                // (`break`/`continue` fora de ciclo são apanhados pela sema, E0451.)
+                _ => Ok(Value::Nil),
             }
         }
         Value::Native(nf) => Ok(nf(&args)),
@@ -173,8 +178,9 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 Some(b) => {
                     let scope = child(env);
                     match exec_block(b, &scope)? {
-                        Flow::Return(v) => Ok(Some(Flow::Return(v))),
                         Flow::Normal => Ok(None),
+                        // Return/Break/Continue sobem (o `if` é transparente ao fluxo).
+                        flow => Ok(Some(flow)),
                     }
                 }
                 None => Ok(None),
@@ -186,8 +192,10 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 for item in snapshot {
                     let scope = child(env);
                     scope.borrow_mut().define(var, item);
-                    if let Flow::Return(v) = exec_block(body, &scope)? {
-                        return Ok(Some(Flow::Return(v)));
+                    match exec_block(body, &scope)? {
+                        Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                        Flow::Break => break,                  // sai do `for`
+                        Flow::Continue | Flow::Normal => {}    // próxima iteração
                     }
                 }
                 Ok(None)
@@ -197,8 +205,46 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 format!("`for` só itera listas, mas isto é {}", type_name(&other)),
             )),
         },
+        Stmt::While { cond, body } => {
+            // O `while` re-avalia a condição a cada volta; tem de ser booleana.
+            while eval_cond(cond, env)? {
+                let scope = child(env);
+                match exec_block(body, &scope)? {
+                    Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                    Flow::Break => break,
+                    Flow::Continue | Flow::Normal => {}
+                }
+            }
+            Ok(None)
+        }
+        Stmt::Loop { body } => {
+            // Ciclo infinito: só sai com `break` (ou `return` a propagar).
+            loop {
+                let scope = child(env);
+                match exec_block(body, &scope)? {
+                    Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                    Flow::Break => break,
+                    Flow::Continue | Flow::Normal => {}
+                }
+            }
+            Ok(None)
+        }
+        // `break`/`continue` sobem até ao ciclo mais interno (ver For/While/Loop).
+        Stmt::Break => Ok(Some(Flow::Break)),
+        Stmt::Continue => Ok(Some(Flow::Continue)),
         // `defer` é tratado no `exec_block` (precisa de empilhar para LIFO).
         Stmt::Defer(_) => Ok(None),
+    }
+}
+
+/// Avalia uma condição garantindo que é booleana — senão, erro com causa raiz.
+fn eval_cond(cond: &Expr, env: &Env) -> EvalResult<bool> {
+    match eval_expr(cond, env)? {
+        Value::Bool(b) => Ok(b),
+        other => Err(rt(
+            "E0505",
+            format!("a condição tem de ser booleana, mas é {}", type_name(&other)),
+        )),
     }
 }
 

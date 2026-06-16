@@ -88,6 +88,19 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             fmt_block(body, depth + 1),
             IND.repeat(depth)
         ),
+        Stmt::While { cond, body } => format!(
+            "while {} {{\n{}{}}}",
+            fmt_expr(cond, 0),
+            fmt_block(body, depth + 1),
+            IND.repeat(depth)
+        ),
+        Stmt::Loop { body } => format!(
+            "loop {{\n{}{}}}",
+            fmt_block(body, depth + 1),
+            IND.repeat(depth)
+        ),
+        Stmt::Break => "break".to_string(),
+        Stmt::Continue => "continue".to_string(),
         Stmt::Defer(e) => format!("defer {}", fmt_expr(e, 0)),
         Stmt::Spawn(e) => format!("spawn {}", fmt_expr(e, 0)),
         Stmt::Expr(e) => fmt_expr(e, 0),

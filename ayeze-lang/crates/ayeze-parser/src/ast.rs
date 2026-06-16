@@ -43,6 +43,14 @@ pub enum Stmt {
     Return(Option<Expr>),
     If { cond: Expr, then_block: Block, else_block: Option<Block> },
     For { var: String, iter: Expr, body: Block },
+    /// `while cond { ... }` — repete enquanto a condição for verdadeira.
+    While { cond: Expr, body: Block },
+    /// `loop { ... }` — repete para sempre; sai com `break`.
+    Loop { body: Block },
+    /// `break` — sai do ciclo mais interno.
+    Break,
+    /// `continue` — salta para a próxima iteração do ciclo mais interno.
+    Continue,
     Defer(Expr),
     Spawn(Expr),
     Expr(Expr),
