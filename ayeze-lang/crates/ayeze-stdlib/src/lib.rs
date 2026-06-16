@@ -16,6 +16,7 @@ pub mod path;
 pub mod random;
 pub mod safetensors;
 pub mod serve;
+pub mod time;
 
 pub use json::Json;
 pub use random::Rng;

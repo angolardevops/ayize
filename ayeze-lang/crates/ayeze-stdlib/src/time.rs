@@ -1,0 +1,134 @@
+//! Tempo: `Duration`, relógio monotónico (`Instant`/`Stopwatch`) e hora UNIX.
+//!
+//! Pervasivo: timeouts, benchmarks, schedulers, observabilidade. Assenta no
+//! `std::time` (monotónico e correto). `Instant` serve só para medir **intervalos**
+//! (não tem relação com a hora do calendário); para timestamps usa `unix_secs`.
+
+use std::time::{Duration as StdDuration, Instant as StdInstant, SystemTime, UNIX_EPOCH};
+
+/// Um intervalo de tempo (resolução de nanossegundos).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Duration(StdDuration);
+
+impl Duration {
+    pub fn from_secs(s: u64) -> Self {
+        Self(StdDuration::from_secs(s))
+    }
+    pub fn from_millis(ms: u64) -> Self {
+        Self(StdDuration::from_millis(ms))
+    }
+    pub fn from_micros(us: u64) -> Self {
+        Self(StdDuration::from_micros(us))
+    }
+    pub fn from_nanos(ns: u64) -> Self {
+        Self(StdDuration::from_nanos(ns))
+    }
+
+    /// Total em milissegundos (truncado).
+    pub fn millis(&self) -> u128 {
+        self.0.as_millis()
+    }
+    pub fn micros(&self) -> u128 {
+        self.0.as_micros()
+    }
+    pub fn nanos(&self) -> u128 {
+        self.0.as_nanos()
+    }
+    /// Total em segundos como vírgula flutuante (ex.: `1.5`).
+    pub fn secs_f64(&self) -> f64 {
+        self.0.as_secs_f64()
+    }
+
+    /// Soma de dois intervalos.
+    pub fn add(&self, other: Duration) -> Duration {
+        Self(self.0 + other.0)
+    }
+}
+
+/// Um ponto no relógio **monotónico** — só serve para medir intervalos.
+#[derive(Debug, Clone, Copy)]
+pub struct Instant(StdInstant);
+
+/// O instante atual no relógio monotónico.
+pub fn now() -> Instant {
+    Instant(StdInstant::now())
+}
+
+impl Instant {
+    /// Quanto tempo passou desde este instante.
+    pub fn elapsed(&self) -> Duration {
+        Duration(self.0.elapsed())
+    }
+    /// O intervalo entre `earlier` e este instante (este deve ser ≥ `earlier`).
+    pub fn since(&self, earlier: Instant) -> Duration {
+        Duration(self.0.saturating_duration_since(earlier.0))
+    }
+}
+
+/// Um cronómetro: arranca em `start()`, lê-se com `elapsed()`.
+#[derive(Debug, Clone, Copy)]
+pub struct Stopwatch {
+    start: StdInstant,
+}
+
+impl Stopwatch {
+    pub fn start() -> Self {
+        Self { start: StdInstant::now() }
+    }
+    pub fn elapsed(&self) -> Duration {
+        Duration(self.start.elapsed())
+    }
+}
+
+/// A hora do calendário em segundos desde a época UNIX (1970-01-01 UTC).
+pub fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conversoes_de_duration() {
+        assert_eq!(Duration::from_secs(2).millis(), 2000);
+        assert_eq!(Duration::from_millis(1500).secs_f64(), 1.5);
+        assert_eq!(Duration::from_micros(1).nanos(), 1000);
+    }
+
+    #[test]
+    fn ordem_e_soma() {
+        assert!(Duration::from_millis(100) < Duration::from_secs(1));
+        let total = Duration::from_millis(300).add(Duration::from_millis(700));
+        assert_eq!(total.millis(), 1000);
+    }
+
+    #[test]
+    fn relogio_monotonico_nao_anda_para_tras() {
+        let a = now();
+        let b = now();
+        // b foi medido depois de a → o intervalo nunca é negativo (monotónico).
+        // (saturating_duration_since garante-o mesmo no pior caso.)
+        let _ = b.since(a).nanos(); // não entra em pânico; é um u128 válido
+    }
+
+    #[test]
+    fn stopwatch_mede() {
+        let sw = Stopwatch::start();
+        let mut acc: u64 = 0;
+        for i in 0..10_000 {
+            acc = acc.wrapping_add(i);
+        }
+        assert!(acc > 0);
+        let _ = sw.elapsed().nanos(); // mede sem pânico
+    }
+
+    #[test]
+    fn unix_secs_e_recente() {
+        // depois de 2020-01-01 (1_577_836_800) — sanidade do relógio de calendário.
+        assert!(unix_secs() > 1_577_836_800);
+    }
+}
