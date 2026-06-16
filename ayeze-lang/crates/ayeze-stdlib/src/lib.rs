@@ -15,6 +15,7 @@ pub mod io;
 pub mod json;
 pub mod linalg;
 pub mod log;
+pub mod model;
 pub mod net;
 pub mod nn;
 pub mod optim;
