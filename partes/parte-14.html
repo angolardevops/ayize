@@ -744,7 +744,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/linalg.rs" target="_blank">linalg.rs</a> (matmul/softmax — IA).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/linalg.rs" target="_blank">linalg.rs</a> +
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/nn.rs" target="_blank">nn.rs</a> (álgebra/camadas — IA).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -759,7 +760,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/crypto.az" target="_blank">crypto.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/log.az" target="_blank">log.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/net.az" target="_blank">net.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/linalg.az" target="_blank">linalg.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/linalg.az" target="_blank">linalg.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/nn.az" target="_blank">nn.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -773,17 +775,34 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/crypto_demo.rs" target="_blank">crypto_demo</a> (CSPRNG vs random),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/log_demo.rs" target="_blank">log_demo</a> (texto vs JSON),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/net_demo.rs" target="_blank">net_demo</a> (eco TCP real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/linalg_demo.rs" target="_blank">linalg_demo</a> (matmul/softmax real).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/linalg_demo.rs" target="_blank">linalg_demo</a> (matmul/softmax real),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/nn_demo.rs" target="_blank">nn_demo</a> (Linear + atenção real).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/net/linalg (15 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/linalg/nn (16 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>73/73</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>78/78</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>nn</b><span>Linear/attention/layernorm</span></div>
               <div class="metric ok"><b>linalg</b><span>matmul/softmax (IA)</span></div>
-              <div class="metric ok"><b>net</b><span>TCP/UDP + io.copy</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🧠</span>
+              <div>
+                <p class="ct-title">Track IA — <code>nn</code> (camadas neuronais → Transformer)</p>
+                <p>Os blocos de um Transformer, sobre o <code>linalg</code>: <code>Linear</code> (<code>x @ w + b</code>),
+                <code>relu</code>, <code>layernorm</code> (por linha) e <strong>atenção <em>scaled dot-product</em></strong>
+                (<code>softmax(q @ kᵀ / √d) @ v</code>). É o passo que aproxima a <strong>inferência real</strong> —
+                liga-se ao <code>serve</code> (endpoint OpenAI-compatível) na Parte 16.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">nn_demo — saída real</span></div>
+<pre><code class="language-bash">linear([1,2]) = [11, 22]                       # x @ I + [10,20]
+attention(0,0,v) = [2, 3, 2, 3]               # pesos uniformes → média das linhas de v</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout danger">
