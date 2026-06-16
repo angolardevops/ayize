@@ -1,0 +1,77 @@
+//! A árvore de sintaxe abstracta (AST) da Ayeze.
+
+/// Um bloco é uma sequência de statements (corpo de função, `if`, `for`).
+pub type Block = Vec<Stmt>;
+
+/// Uma expressão — algo que produz um valor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    Ident(String),
+    Unary { op: UnOp, expr: Box<Expr> },
+    Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
+    Call { callee: Box<Expr>, args: Vec<Expr> },
+    Index { base: Box<Expr>, index: Box<Expr> },
+    Field { base: Box<Expr>, name: String },
+    Try { expr: Box<Expr> },
+    Await { expr: Box<Expr> },
+}
+
+/// Operadores binários (precedência definida no parser, não aqui).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BinOp {
+    Add, Sub, Mul, Div, Mod, MatMul, Pow,
+    Eq, Ne, Lt, Gt, Le, Ge, And, Or,
+    Pipe, // |>
+}
+
+/// Operadores unários (prefixos).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+/// Um statement — uma instrução executável.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Let { name: String, mutable: bool, ty: Option<Type>, value: Expr },
+    Assign { name: String, value: Expr },
+    Return(Option<Expr>),
+    If { cond: Expr, then_block: Block, else_block: Option<Block> },
+    For { var: String, iter: Expr, body: Block },
+    Defer(Expr),
+    Spawn(Expr),
+    Expr(Expr),
+}
+
+/// Uma anotação de tipo na sintaxe (resolvida no type-checker).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    Named(String),
+    Tensor(Box<Type>),
+    Chan(Box<Type>),
+    List(Box<Type>),
+    Optional(Box<Type>),
+    Dyn,
+}
+
+/// Um parâmetro de função (nome + tipo opcional).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: String,
+    pub ty: Option<Type>,
+}
+
+/// Uma função: nome, parâmetros, retorno opcional, corpo e se é `async`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub body: Block,
+    pub is_async: bool,
+}
