@@ -5,6 +5,7 @@
 //! são design — ver o tutor. À medida que a linguagem cresce, a superfície de cada
 //! módulo migra de Rust para Ayeze (`.az`).
 
+pub mod crypto;
 pub mod flags;
 pub mod fs;
 pub mod hash;
