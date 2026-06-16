@@ -735,28 +735,31 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/random.rs" target="_blank">random.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/hash.rs" target="_blank">hash.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/http.rs" target="_blank">http.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/serve.rs" target="_blank">serve.rs</a> (OpenAI-compat).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/serve.rs" target="_blank">serve.rs</a> (OpenAI-compat) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/safetensors.rs" target="_blank">safetensors.rs</a> (interop HF).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/flags.az" target="_blank">flags.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/random.az" target="_blank">random.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/hash.az" target="_blank">hash.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/serve.az" target="_blank">serve.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/serve.az" target="_blank">serve.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/safetensors.az" target="_blank">safetensors.az</a>.
             <br><strong>Verificação runnable (.rs)</strong> (<code>cargo run -p ayeze-stdlib --example …</code>):
             json_demo, random_demo, hash_demo,
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_demo.rs" target="_blank">serve_demo</a>,
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_run.rs" target="_blank">serve_run</a> (servidor p/ curl).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_run.rs" target="_blank">serve_run</a> (servidor p/ curl),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/safetensors_demo.rs" target="_blank">safetensors_demo</a> (round-trip de pesos).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>33/33</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>37/37</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>OpenAI</b><span>API compatível (curl real)</span></div>
-              <div class="metric ok"><b>SHA-256</b><span>bate vectores oficiais</span></div>
+              <div class="metric ok"><b>safetensors</b><span>round-trip HF real</span></div>
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-stdlib/src/json.rs — excerto (parser, ficheiro completo no repo)</span></div>
@@ -859,13 +862,59 @@ $ curl -s :8799/v1/models
               SSE com <code>data: [DONE]</code>) é real e testado; o <strong>modelo</strong> é ainda um stub — a
               inferência real (nn/transformer) entra na Parte 16, ligando-se a este mesmo endpoint.</p></div>
             </div>
+            <h4 id="safetensors-real" data-short="Interop safetensors">Lever de interop nº 1: pesos <code>safetensors</code> (real)</h4>
+            <p>Para a Ayeze entrar no mercado de LLMs, tem de <strong>ler os pesos que já existem</strong>: milhões
+            de modelos no Hugging Face estão em <code>.safetensors</code>. O formato é deliberadamente simples — e
+            implementámo-lo <strong>de raiz</strong> sobre o nosso <code>json</code>, sem dependências:</p>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">text</span><span class="cb-file">layout binário do safetensors</span></div>
+<pre><code class="language-text">┌──────────────┬────────────────────────────┬─────────────────────┐
+│ u64 LE (8 B) │ header JSON (N bytes)        │ dados dos tensores  │
+│ = N          │ {"peso":{"dtype":"F32",      │ &lt;bytes contíguos,   │
+│              │  "shape":[2,2],              │  little-endian&gt;      │
+│              │  "data_offsets":[0,16]}}     │                     │
+└──────────────┴────────────────────────────┴─────────────────────┘
+  offsets são RELATIVOS ao início da secção de dados (não ao ficheiro)</code></pre>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-stdlib/src/safetensors.rs — excerto (ficheiro completo no repo)</span></div>
+<pre><code class="language-rust">/// Serializa tensores para o formato safetensors.
+pub fn save(tensors: &amp;[TensorInfo]) -> Vec&lt;u8&gt; {
+    // 1) concatena os dados, regista (start,end) de cada tensor no header JSON
+    // 2) escreve [u64 LE: len(header)] + header + dados
+}
+pub fn load(bytes: &amp;[u8]) -> Result&lt;Vec&lt;TensorInfo&gt;, String&gt; {
+    let header_len = u64::from_le_bytes(/* 8 primeiros bytes */) as usize;
+    if header_len > bytes.len() - 8 { return Err("header truncado".into()); }
+    // ↑ subtração, NÃO `8 + header_len` — ver bug em baixo
+}</code></pre>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">safetensors_demo — round-trip real (saída real)</span></div>
+<pre><code class="language-bash">$ cargo run -p ayeze-stdlib --example safetensors_demo
+ficheiro safetensors: 171 bytes
+checksum sha256: 8617a8018b669abaa14f8ec2cf42206034ba26792241c10c1b3898e10ae95fee
+tensores carregados:
+  embed.weight : F32 [2, 3] = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+  head.bias    : F32 [2]    = [0.0, 1.0]</code></pre>
+            </div>
+            <div class="callout danger">
+              <span class="ico">🩹</span>
+              <div><p style="margin:0"><strong>Bug real apanhado pelo teste de ficheiros inválidos:</strong> a versão
+              ingénua escrevia <code>if bytes.len() &lt; 8 + header_len</code>. Com um header corrompido
+              (<code>header_len = u64::MAX</code>), <code>8 + header_len</code> faz <strong>overflow de
+              <code>usize</code></strong> e dá <em>panic</em> em debug — exactamente o tipo de input hostil que um
+              loader de pesos recebe. Corrigido para a subtração segura <code>header_len &gt; bytes.len() - 8</code>.
+              É a causa raiz, não o sintoma: nunca somar dois tamanhos não confiáveis.</p></div>
+            </div>
             <div class="callout note">
               <span class="ico">🧭</span>
               <div><p style="margin:0"><strong>Roadmap:</strong> reais e testados —
-              <code>json</code>/<code>io</code>/<code>flags</code>/<code>random</code>/<code>hash</code> e o
-              <strong>servidor OpenAI-compatível</strong> (killer app). A seguir: interop de pesos
-              (<code>safetensors</code>/GGUF) e a inferência real (Parte 16). TLS/SSH/SQL assentam em
-              cripto/protocolos auditados quando chegarem.</p></div>
+              <code>json</code>/<code>io</code>/<code>flags</code>/<code>random</code>/<code>hash</code>, o
+              <strong>servidor OpenAI-compatível</strong> (killer app) e o <strong>interop
+              <code>safetensors</code></strong> (lê pesos do Hugging Face). A seguir: restante interop
+              (Arrow/Parquet, dlpack, ONNX), científico (math/linalg/stats) e a inferência real (Parte 16).
+              TLS/SSH/SQL assentam em cripto/protocolos auditados quando chegarem.</p></div>
             </div>
           </div>
         </div>
