@@ -9,6 +9,7 @@
 //! de ouro para validar um autograd.
 
 use crate::linalg::{self, Tensor};
+use crate::random::Rng;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -359,6 +360,40 @@ pub fn concat_cols(parts: &[Var]) -> Var {
     )
 }
 
+/// **Dropout** (inverted): durante o treino, zera cada elemento com probabilidade
+/// `p` e escala os sobreviventes por `1/(1−p)` — assim a média mantém-se e a
+/// inferência não precisa de reescalar. Em `eval` (ou `p == 0`) é a identidade.
+/// Regulariza (evita overfitting) forçando a rede a não depender de neurónios
+/// individuais. Backward: o gradiente passa só pela máscara (mesma escala).
+///
+/// Nota de design: `dropout` é a primeira op com comportamento dependente do
+/// **modo** (treino vs inferência) — daí o parâmetro `training` explícito, em vez
+/// de estado global escondido (segue a filosofia da Ayeze: sem efeitos ocultos).
+pub fn dropout(x: &Var, p: f32, training: bool, rng: &mut Rng) -> Var {
+    if !training || p <= 0.0 {
+        return x.clone(); // identidade: o mesmo nó, o gradiente flui natural
+    }
+    assert!(p < 1.0, "E0410: dropout probability must be in [0, 1)");
+    let xv = x.value();
+    let keep = 1.0 - p;
+    let scale = 1.0 / keep;
+    let mask: Vec<f32> = (0..xv.data.len())
+        .map(|_| if (rng.next_f64() as f32) < p { 0.0 } else { scale })
+        .collect();
+    let value: Vec<f32> = xv.data.iter().zip(&mask).map(|(v, m)| v * m).collect();
+    let shape = xv.shape.clone();
+    let xc = x.clone();
+    let mask_shape = shape.clone();
+    Var::from(
+        Tensor { shape, data: value },
+        vec![x.clone()],
+        Box::new(move |g| {
+            let grad: Vec<f32> = g.data.iter().zip(&mask).map(|(gi, m)| gi * m).collect();
+            accumulate(&xc, Tensor { shape: mask_shape.clone(), data: grad });
+        }),
+    )
+}
+
 /// Embedding lookup diferenciável: junta as linhas de `table` `[vocab, d]` para os
 /// `indices` (comprimento `n`) → `[n, d]`. Backward: dispersa (scatter) os
 /// gradientes de volta para as linhas usadas. É a camada de entrada de um LM.
@@ -641,6 +676,42 @@ mod tests {
             let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / 4.0;
             assert!(mean.abs() < 1e-4, "média {mean}");
             assert!((var - 1.0).abs() < 1e-3, "variância {var}");
+        }
+    }
+
+    #[test]
+    fn dropout_eval_e_identidade() {
+        // Em inferência, dropout não altera nada (mesmo com p alto).
+        let x = Var::new(Tensor::matrix(1, 4, vec![1.0, 2.0, 3.0, 4.0]).unwrap());
+        let mut rng = Rng::new(1);
+        let y = dropout(&x, 0.5, false, &mut rng);
+        assert_eq!(y.value().data, vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn dropout_train_mascara_escala_e_backward() {
+        // Em treino: cada saída é 0 ou x·(1/(1-p)); e o gradiente de sum passa
+        // exactamente pela máscara (d sum/dx = máscara).
+        let n = 2000;
+        let data = vec![1.0f32; n];
+        let x = Var::new(Tensor::matrix(1, n, data).unwrap());
+        let p = 0.3f32;
+        let scale = 1.0 / (1.0 - p);
+        let mut rng = Rng::new(42);
+        let y = dropout(&x, p, true, &mut rng);
+        // valores: ou 0 ou `scale`
+        for &v in &y.value().data {
+            assert!(v == 0.0 || (v - scale).abs() < 1e-6);
+        }
+        // preservação da média: E[saída] ≈ E[entrada] = 1.0
+        let mean = y.value().data.iter().sum::<f32>() / n as f32;
+        assert!((mean - 1.0).abs() < 0.05, "média {mean}");
+        // backward: grad de cada x é a própria máscara (0 ou scale)
+        let l = sum(&y);
+        backward(&l);
+        for (g, v) in x.grad().data.iter().zip(&y.value().data) {
+            // onde sobreviveu, grad = scale e valor = scale; onde caiu, ambos 0
+            assert!((g - v).abs() < 1e-6);
         }
     }
 
