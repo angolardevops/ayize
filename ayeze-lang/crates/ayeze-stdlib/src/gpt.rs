@@ -176,6 +176,46 @@ pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f32) -> (f32
     (first, last)
 }
 
+/// Treina sobre um **lote** de sequências (mini-batch SGD). Por passo: soma as
+/// loss de cada sequência num único grafo, faz a média e propaga uma só vez —
+/// o gradiente é exactamente a média dos gradientes do lote, o que estabiliza o
+/// treino vs. uma sequência de cada vez. Devolve (loss_média_inicial, final).
+///
+/// Decisão de design: em vez de tensores 3D `[B, T, C]` com broadcasting (que
+/// exigiriam reescrever todo o autograd), acumulamos sobre o grafo do lote. O
+/// resultado é idêntico à média-sobre-lote e mantém o autograd 2D e simples — as
+/// sequências podem até ter comprimentos diferentes (sem padding).
+pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f32) -> (f32, f32) {
+    use crate::optim::Adam;
+    assert!(!batch.is_empty(), "E0411: training batch must not be empty");
+    let b = batch.len() as f32;
+    let mut opt = Adam::new(gpt.params(), lr);
+    let mut rng = Rng::new(1234);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        // soma as loss das sequências do lote num único grafo
+        let mut total: Option<Var> = None;
+        for ids in batch {
+            let inputs = &ids[..ids.len() - 1];
+            let targets: Vec<usize> = ids[1..].to_vec();
+            let ce = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
+            total = Some(match total {
+                None => ce,
+                Some(acc) => ag::add(&acc, &ce),
+            });
+        }
+        let loss = ag::scale(&total.expect("non-empty batch"), 1.0 / b); // média do lote
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    (first, last)
+}
+
 /// Gera uma resposta de texto: tokeniza o `prompt` (char-level), gera `max_new`
 /// tokens (guloso) e descodifica APENAS o texto novo. É a ponte para o `serve`:
 /// `chat_completion_with(body, |p| chat_reply(&gpt, &tok, p, 32))`.
@@ -204,6 +244,23 @@ mod tests {
         let mut gen_rng = Rng::new(0);
         let out = gpt.generate(&[0, 1], 6, 0.0, &mut gen_rng);
         assert_eq!(out, vec![0, 1, 2, 0, 1, 2, 0, 1], "geração errada: {out:?}");
+    }
+
+    #[test]
+    fn nanogpt_treina_em_lote() {
+        // Mini-batch: aprende DUAS sequências distintas em simultâneo e gera cada
+        // uma corretamente. Prova que a média-sobre-lote funciona.
+        let s1 = vec![0, 1, 2, 0, 1, 2, 0, 1, 2];
+        let s2 = vec![2, 1, 0, 2, 1, 0, 2, 1, 0];
+        let mut rng = Rng::new(11);
+        let gpt = Gpt::new(3, 16, 9, 32, 2, &mut rng);
+
+        let (first, last) = train_batch(&gpt, &[s1, s2], 800, 0.02);
+        assert!(last < first * 0.2, "lote não treinou: {first} -> {last}");
+
+        let mut g = Rng::new(0);
+        assert_eq!(gpt.generate(&[0, 1], 4, 0.0, &mut g), vec![0, 1, 2, 0, 1, 2]);
+        assert_eq!(gpt.generate(&[2, 1], 4, 0.0, &mut g), vec![2, 1, 0, 2, 1, 0]);
     }
 
     #[test]
