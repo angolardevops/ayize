@@ -1,0 +1,9 @@
+// Factorial recursivo.
+fn fac(n) {
+    if n < 2 { return 1 }
+    return n * fac(n - 1)
+}
+
+fn main() {
+    return fac(6)   // 720
+}

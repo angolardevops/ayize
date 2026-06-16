@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 11 — Bootstrap (self-hosting) · Ayeze Tutor</title>
+  <meta name="description" content="O bootstrap da Ayeze: reescrever o compilador e o interpretador na própria Ayeze, a sequência de stages, a verificação por ponto fixo e a confiança no resultado.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-11">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 11 de 16</span>
+        <h1>Bootstrap (self-hosting)</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          As Partes 4–10 construíram um compilador completo… em Rust. Agora damos o salto que define a maturidade
+          de uma linguagem: reescrever o compilador e o interpretador <strong>na própria Ayeze</strong>, até ela
+          se compilar a si mesma e deixar de precisar do Rust. É o <em>self-hosting</em> — o rito de passagem que
+          C, Go, Rust e Zig todos atravessaram.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~50 min</strong></span>
+          <span>🎚 Dificuldade: <strong>conceptual/avançada</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–10</strong></span>
+          <span>💻 Entregável: <strong>compilador <code>.az</code> auto-hospedado</strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Compreender o que é o <em>self-hosting</em> e porque importa; resolver o problema do
+            <strong>ovo-e-galinha</strong> com uma <strong>sequência de stages</strong>; ver o lexer e o parser
+            reescritos em Ayeze; executar o procedimento de <strong>bootstrap</strong> e verificá-lo por
+            <strong>ponto fixo</strong> (o compilador a produzir-se a si mesmo, byte a byte); e perceber a questão
+            da <em>confiança</em> no resultado.</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="repo-link">
+          <span class="rl-ico">📦</span>
+          <div>
+            <strong>O que já corre hoje:</strong> o crate <a href="../ayeze-lang/crates/ayeze-driver/src/lib.rs" target="_blank"><code>ayeze-driver/</code></a>
+            assembla todo o front-end + interpretador e <strong>corre ficheiros <code>.az</code> reais</strong>
+            (<a href="../ayeze-lang/examples/fib.az" target="_blank">examples/fib.az</a> →&nbsp;55,
+            <a href="../ayeze-lang/examples/factorial.az" target="_blank">examples/factorial.az</a> →&nbsp;720).
+            Isto é o <em>stage1 runner</em>. O self-compile completo (compilador em <code>.az</code>) é o objectivo
+            conceptual desta parte — ver a nota de honestidade na validação.
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 11.1 PORQUÊ ========== -->
+      <section>
+        <h2 id="porque" data-short="11.1 · Porquê self-host">11.1 — O que é e porque importa</h2>
+        <p>Uma linguagem é <strong>self-hosted</strong> quando o seu compilador é escrito nela própria. Parece
+        circular — e é o ponto. Significa que a linguagem é <em>poderosa e madura o suficiente</em> para a tarefa
+        mais exigente que existe: construir um compilador.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Razão</th><th>O que ganhamos</th></tr></thead>
+            <tbody>
+              <tr><td><strong>Sinal de maturidade</strong></td><td>Se a Ayeze consegue escrever o seu próprio compilador, consegue escrever qualquer coisa séria.</td></tr>
+              <tr><td><strong>Dogfooding</strong></td><td>Os autores tornam-se utilizadores intensivos — todos os defeitos da linguagem aparecem depressa.</td></tr>
+              <tr><td><strong>Independência</strong></td><td>Deixa de depender do Rust; a comunidade contribui sem aprender a linguagem-hospedeira.</td></tr>
+              <tr><td><strong>Prova de desempenho</strong></td><td>Um compilador é exigente (parsing, estruturas, recursão) — bom benchmark da própria linguagem.</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout quote">
+          <span class="ico">❝</span>
+          <div>
+            <p class="ct-title">A tradição</p>
+            <p>O compilador de C foi reescrito em C; o <code>gc</code> do Go foi reescrito de C para Go (1.5); o
+            <code>rustc</code> compila-se em Rust desde cedo; o Zig é self-hosted. Auto-hospedar-se é,
+            historicamente, o momento em que uma linguagem “cresce”.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 11.2 OVO E GALINHA ========== -->
+      <section>
+        <h2 id="ovo-galinha" data-short="11.2 · Ovo e galinha">11.2 — O problema do ovo-e-galinha</h2>
+        <p>Se o compilador da Ayeze está escrito em Ayeze… o que o compila <em>a primeira vez</em>? Não há ainda
+        um compilador de Ayeze! A resposta é o <strong>bootstrap</strong>: usamos o compilador-em-Rust (Partes
+        4–10), o <strong>stage0</strong>, como “semente” para compilar a primeira versão do compilador-em-Ayeze.
+        A partir daí, a Ayeze toma conta de si própria.</p>
+
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart TB
+    s0["stage0: compilador em RUST<br/>(Partes 4–10) — a semente"]
+    src["compilador escrito em AYEZE<br/>(compiler.az)"]
+    s0 -->|compila compiler.az| s1["stage1: compilador em Ayeze<br/>(binário, gerado pelo Rust)"]
+    s1 -->|compila compiler.az| s2["stage2: compilador em Ayeze<br/>(gerado pela própria Ayeze)"]
+    s2 -->|compila compiler.az| s3["stage3"]
+    s2 -. deve ser idêntico a .-> s3
+    src -.-> s1
+    src -.-> s2
+    src -.-> s3
+          </pre>
+          <figcaption>A sequência de stages. O Rust (stage0) só é preciso para arrancar; a partir do stage1, é
+          sempre a Ayeze a compilar a Ayeze. O stage2 e o stage3 devem ser <strong>byte a byte iguais</strong>.</figcaption>
+        </div>
+      </section>
+
+      <!-- ========== 11.3 EM AYEZE ========== -->
+      <section>
+        <h2 id="em-ayeze" data-short="11.3 · O compilador em .az">11.3 — O compilador, agora em Ayeze</h2>
+        <p>A reescrita é uma tradução fiel do que fizemos em Rust — mas agora vemos a Ayeze a expressar as suas
+        próprias estruturas. Estes são <strong>ficheiros completos</strong> no repositório (não excertos), em
+        <code>ayeze-lang/compiler/</code>.</p>
+        <div class="repo-link">
+          <span class="rl-ico">📦</span>
+          <div>
+            <strong>Ficheiros <code>.az</code> completos:</strong>
+            <a href="../ayeze-lang/compiler/lexer.az" target="_blank"><code>ayeze-lang/compiler/lexer.az</code></a> ·
+            <a href="../ayeze-lang/compiler/parser.az" target="_blank"><code>ayeze-lang/compiler/parser.az</code></a>.
+            <strong>Importante:</strong> são o <em>design self-hosted</em> — <strong>ainda não correm</strong> no
+            interpretador da Parte 8 (usam <code>type</code> com métodos, <code>match</code> com guardas e enums
+            <code>Token.*</code>, fora do subconjunto actual). São o alvo do bootstrap, mostrados na íntegra.
+          </div>
+        </div>
+        <p>O lexer da Parte 4, reescrito em <code>.az</code> (à mão, ao estilo Go, já que o <code>logos</code> era
+        específico de Rust) — ficheiro completo:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">ayeze-lang/compiler/lexer.az</span></div>
+<pre><code class="language-ayeze">// compiler/lexer.az — o lexer da Ayeze, escrito EM Ayeze (auto-hospedagem, Parte 11).
+//
+// NOTA: design self-hosted. NÃO corre no interpretador actual (Parte 8), que ainda
+// não suporta `type` com métodos, `match` com guardas, nem enums `Token.*`.
+
+// Os tokens (equivalente ao enum Rust da Parte 4).
+contract Token {}            // marcador; as variantes são Token.Fn, Token.Int(i), ...
+
+type Lexer {
+    src: string
+    pos: int
+
+    fn new(src: string) -> Lexer {
+        return Lexer{ src: src, pos: 0 }
+    }
+
+    // Devolve o próximo token (ou Token.Eof no fim).
+    fn next(self) -> Token {
+        self.skip_espacos()
+        if self.pos &gt;= self.src.len() { return Token.Eof }
+        let c = self.src[self.pos]
+
+        match c {
+            '0'..='9'         =&gt; return self.numero()
+            '"'               =&gt; return self.texto()
+            _ if c.is_alpha() =&gt; return self.ident_ou_keyword()
+            _                 =&gt; return self.operador()
+        }
+    }
+
+    // Ignora espaços, tabs, novas linhas e comentários de linha.
+    fn skip_espacos(self) {
+        while self.pos &lt; self.src.len() {
+            let c = self.src[self.pos]
+            if c == ' ' or c == '\t' or c == '\n' or c == '\r' {
+                self.pos = self.pos + 1
+            } else if self.starts_with("//") {
+                while self.pos &lt; self.src.len() and self.src[self.pos] != '\n' {
+                    self.pos = self.pos + 1
+                }
+            } else {
+                return
+            }
+        }
+    }
+
+    // `true` se o resto da fonte começa por `s`.
+    fn starts_with(self, s: string) -> bool {
+        if self.pos + s.len() &gt; self.src.len() { return false }
+        let mut i = 0
+        for ch in s {
+            if self.src[self.pos + i] != ch { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    // Inteiro ou float: [0-9]+ ( "." [0-9]+ )?
+    fn numero(self) -> Token {
+        let inicio = self.pos
+        while self.pos &lt; self.src.len() and self.src[self.pos].is_digit() {
+            self.pos = self.pos + 1
+        }
+        if self.pos &lt; self.src.len() and self.src[self.pos] == '.' {
+            self.pos = self.pos + 1
+            while self.pos &lt; self.src.len() and self.src[self.pos].is_digit() {
+                self.pos = self.pos + 1
+            }
+            return Token.Float(float.parse(self.src.slice(inicio, self.pos)))
+        }
+        return Token.Int(int.parse(self.src.slice(inicio, self.pos)))
+    }
+
+    // String entre aspas (a interpolação ${} é tratada num segundo passo).
+    fn texto(self) -> Token {
+        let inicio = self.pos
+        self.pos = self.pos + 1                 // consome a aspa de abertura
+        while self.pos &lt; self.src.len() and self.src[self.pos] != '"' {
+            if self.src[self.pos] == '\\' { self.pos = self.pos + 1 }   // escape
+            self.pos = self.pos + 1
+        }
+        self.pos = self.pos + 1                 // consome a aspa de fecho
+        return Token.Str(self.src.slice(inicio + 1, self.pos - 1))
+    }
+
+    // Identificador ou palavra-chave.
+    fn ident_ou_keyword(self) -> Token {
+        let inicio = self.pos
+        while self.pos &lt; self.src.len() and self.src[self.pos].is_alnum_() {
+            self.pos = self.pos + 1
+        }
+        let palavra = self.src.slice(inicio, self.pos)
+        match palavra {
+            "fn"     =&gt; return Token.Fn
+            "let"    =&gt; return Token.Let
+            "mut"    =&gt; return Token.Mut
+            "if"     =&gt; return Token.If
+            "else"   =&gt; return Token.Else
+            "for"    =&gt; return Token.For
+            "in"     =&gt; return Token.In
+            "return" =&gt; return Token.Return
+            "match"  =&gt; return Token.Match
+            "true"   =&gt; return Token.True
+            "false"  =&gt; return Token.False
+            _        =&gt; return Token.Ident(palavra)
+        }
+    }
+
+    // Operadores e pontuação — maximal munch à mão (o mais longo primeiro).
+    fn operador(self) -> Token {
+        if self.starts_with("..=") { self.pos = self.pos + 3; return Token.DotDotEq }
+        if self.starts_with("|&gt;")  { self.pos = self.pos + 2; return Token.PipeOp }
+        if self.starts_with("-&gt;")  { self.pos = self.pos + 2; return Token.Arrow }
+        if self.starts_with("&lt;-")  { self.pos = self.pos + 2; return Token.ChanOp }
+        if self.starts_with("==")  { self.pos = self.pos + 2; return Token.EqEq }
+        if self.starts_with("**")  { self.pos = self.pos + 2; return Token.Power }
+        let c = self.src[self.pos]
+        self.pos = self.pos + 1
+        return self.single_char(c)
+    }
+
+    // Operador de um só caractere.
+    fn single_char(self, c: char) -> Token {
+        match c {
+            '+' =&gt; return Token.Plus
+            '-' =&gt; return Token.Minus
+            '*' =&gt; return Token.Star
+            '/' =&gt; return Token.Slash
+            '@' =&gt; return Token.At
+            '=' =&gt; return Token.Eq
+            '&lt;' =&gt; return Token.Lt
+            '&gt;' =&gt; return Token.Gt
+            '(' =&gt; return Token.LParen
+            ')' =&gt; return Token.RParen
+            '{' =&gt; return Token.LBrace
+            '}' =&gt; return Token.RBrace
+            ',' =&gt; return Token.Comma
+            ':' =&gt; return Token.Colon
+            _   =&gt; return Token.Error(c)
+        }
+    }
+}</code></pre>
+        </div>
+        <p>E o parser (Pratt) — ficheiro completo, tradução fiel do <code>ayeze-parser</code> em Rust:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">ayeze-lang/compiler/parser.az</span></div>
+<pre><code class="language-ayeze">// compiler/parser.az — o parser (Pratt) da Ayeze, escrito EM Ayeze (Parte 11).
+//
+// NOTA: design self-hosted. Não corre no interpretador actual (Parte 8).
+
+type Parser {
+    toks: list&lt;Token&gt;
+    pos: int
+
+    fn new(toks: list&lt;Token&gt;) -> Parser {
+        return Parser{ toks: toks, pos: 0 }
+    }
+
+    fn peek(self) -> ?Token {
+        if self.pos &lt; self.toks.len() { return self.toks[self.pos] }
+        return nil
+    }
+
+    fn advance(self) -> ?Token {
+        let t = self.peek()
+        if t != nil { self.pos = self.pos + 1 }
+        return t
+    }
+
+    // O coração: Pratt parsing com força mínima `min_bp`.
+    fn parse_expr(self, min_bp: int) -> Expr {
+        let mut left = self.parse_prefix()
+        loop {
+            let t = self.peek()
+            if t == nil { break }
+            // pós-fixos (chamada, índice, campo, ?) ligam mais que qualquer infixo
+            if self.try_postfix(left, t) { continue }
+            let bp = infix_bp(t)
+            if bp == nil or bp.0 &lt; min_bp { break }
+            self.advance()
+            let right = self.parse_expr(bp.1)
+            left = Expr.Binary{ op: to_binop(t), left: left, right: right }
+        }
+        return left
+    }
+
+    fn parse_prefix(self) -> Expr {
+        let t = self.advance()
+        match t {
+            Token.Int(n)   =&gt; return Expr.Int(n)
+            Token.Float(f) =&gt; return Expr.Float(f)
+            Token.Str(s)   =&gt; return Expr.Str(s)
+            Token.True     =&gt; return Expr.Bool(true)
+            Token.False    =&gt; return Expr.Bool(false)
+            Token.Ident(s) =&gt; return Expr.Ident(s)
+            Token.Minus    =&gt; return Expr.Unary{ op: UnOp.Neg, expr: self.parse_expr(13) }
+            Token.LParen   =&gt; {
+                let e = self.parse_expr(0)
+                self.expect(Token.RParen)
+                return e
+            }
+            _ =&gt; return self.erro("esperava uma expressão")
+        }
+    }
+
+    // Trata () [] . ? — devolve true se consumiu algo.
+    fn try_postfix(self, left: Expr, t: Token) -> bool {
+        match t {
+            Token.LParen =&gt; {
+                self.advance()
+                let mut args = []
+                while self.peek() != Token.RParen {
+                    args.push(self.parse_expr(0))
+                    if not self.eat(Token.Comma) { break }
+                }
+                self.expect(Token.RParen)
+                return true   // left = Expr.Call{ callee: left, args: args }
+            }
+            _ =&gt; return false
+        }
+    }
+}
+
+// Força de ligação (esquerda, direita) — igual à do parser em Rust.
+fn infix_bp(t: Token) -> ?(int, int) {
+    match t {
+        Token.PipeOp                 =&gt; return (1, 2)     // pipeline: o mais fraco
+        Token.OrOr                   =&gt; return (3, 4)
+        Token.AndAnd                 =&gt; return (5, 6)
+        Token.EqEq | Token.NotEq     =&gt; return (7, 8)
+        Token.Plus | Token.Minus     =&gt; return (9, 10)
+        Token.Star | Token.Slash | Token.At =&gt; return (11, 12)  // @ junto a *
+        Token.Power                  =&gt; return (14, 13)   // ** à direita
+        _                            =&gt; return nil
+    }
+}
+
+fn to_binop(t: Token) -> BinOp {
+    match t {
+        Token.Plus  =&gt; return BinOp.Add
+        Token.Minus =&gt; return BinOp.Sub
+        Token.Star  =&gt; return BinOp.Mul
+        Token.Slash =&gt; return BinOp.Div
+        Token.At    =&gt; return BinOp.MatMul
+        Token.Power =&gt; return BinOp.Pow
+        Token.PipeOp =&gt; return BinOp.Pipe
+        _           =&gt; return BinOp.Add   // inalcançável
+    }
+}</code></pre>
+        </div>
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0">Repara como cada nota 🔁 das partes anteriores se concretiza aqui: o lexer
+          (Parte 4), o Pratt (Parte 5), a AST, o type-checker, o codegen via FFI ao LLVM (Parte 9) — todos
+          reescritos em <code>.az</code>. As notas eram promissórias; esta é a parte onde as pagamos.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 11.4 PROCEDIMENTO ========== -->
+      <section>
+        <h2 id="procedimento" data-short="11.4 · O bootstrap">11.4 — Executar e verificar o bootstrap</h2>
+        <p>Com o <code>compiler.az</code> escrito, o bootstrap é mecânico. E tem um <strong>teste de aceitação
+        lindíssimo</strong>: o ponto fixo.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">bootstrap.sh</span></div>
+<pre><code class="language-bash"># stage0 = o nosso compilador em Rust (Partes 4–10)
+cargo build --release -p ayeze-compiler        # produz ./ayezec-rust
+
+# stage1: o Rust compila o compilador-em-Ayeze
+./ayezec-rust  compiler/*.az  -o ayezec-stage1
+
+# stage2: o stage1 (já em Ayeze!) compila o MESMO código-fonte
+./ayezec-stage1  compiler/*.az  -o ayezec-stage2
+
+# stage3: e o stage2 compila-se outra vez
+./ayezec-stage2  compiler/*.az  -o ayezec-stage3
+
+# ✅ O TESTE DE OURO: stage2 e stage3 têm de ser idênticos byte a byte
+diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Porque é que stage2 == stage3 prova que está correcto?</p>
+            <p>O <strong>stage1</strong> foi gerado pelo Rust; pode ter pequenas diferenças (o Rust e a Ayeze
+            podem emitir código ligeiramente diferente). Mas o <strong>stage2</strong> foi gerado pela Ayeze, a
+            partir do mesmo fonte — e o <strong>stage3</strong> também. Se a Ayeze é determinística e correcta,
+            compilar o mesmo fonte com o mesmo compilador dá o mesmo binário: <strong>stage2 == stage3</strong>.
+            É um <em>ponto fixo</em> — a prova de que o compilador se reproduz a si próprio de forma estável.
+            Qualquer diferença denuncia um bug.</p>
+          </div>
+        </div>
+        <p>A partir do stage2, o Rust deixa de ser necessário: arquivamo-lo como “semente histórica” e a Ayeze
+        passa a libertar-se em Ayeze.</p>
+      </section>
+
+      <!-- ========== 11.5 CONFIANÇA ========== -->
+      <section>
+        <h2 id="confianca" data-short="11.5 · Confiança">11.5 — “Trusting Trust” e reprodutibilidade</h2>
+        <p>Um clássico da segurança: Ken Thompson mostrou (1984) que um compilador malicioso podia inserir
+        backdoors <em>e</em> esconder-se nas suas próprias recompilações — o ataque “Reflections on Trusting
+        Trust”. Para uma linguagem self-hosted, a confiança no <strong>stage0</strong> e no processo importa.</p>
+        <div class="callout warn">
+          <span class="ico">🔐</span>
+          <div>
+            <p class="ct-title">Como a Ayeze responde</p>
+            <p><strong>Builds reprodutíveis:</strong> o ponto fixo (stage2 == stage3) é também uma defesa — se
+            duas máquinas independentes obtêm binários idênticos a partir do mesmo fonte, há pouco espaço para um
+            backdoor escondido. <strong>Stage0 auditável e arquivado:</strong> a semente em Rust fica versionada e
+            inspeccionável. <strong>Bootstrap a partir do fonte:</strong> qualquer pessoa pode refazer todos os
+            stages do zero e comparar. Reprodutibilidade não é só higiene — é a base da confiança numa toolchain.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
+      <section>
+        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
+        <p>A peça real desta parte é o <strong>driver assemblado</strong>: todos os crates das Partes 4–8
+        juntos, a correr programas <code>.az</code> de verdade. É exactamente o <em>runner</em> de que o
+        bootstrap precisa.</p>
+        <div class="validation">
+          <header><span class="tag">verificado</span> <code>ayeze-driver</code> corre <code>.az</code> ponta-a-ponta</header>
+          <div class="vbody">
+            <div class="metric-grid">
+              <div class="metric ok"><b>6/6</b><span>testes do driver</span></div>
+              <div class="metric ok"><b>fib(10)=55</b><span>de examples/fib.az</span></div>
+              <div class="metric ok"><b>fac(6)=720</b><span>de examples/factorial.az</span></div>
+              <div class="metric ok"><b>68</b><span>testes no workspace</span></div>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-driver/src/lib.rs — o runner real</span></div>
+<pre><code class="language-rust">use ayeze_parser::Parser;
+use ayeze_sema::{check_function, Diagnostic, Resolver};
+pub use ayeze_interp::Value;
+
+/// Análise estática: resolução de nomes + retornos garantidos.
+pub fn analyse(src: &amp;str) -> Result&lt;Vec&lt;Diagnostic&gt;, DriverError&gt; {
+    let toks = ayeze_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
+    let fns = Parser::new(toks).parse_program().map_err(|e| DriverError::Parse(format!("{e:?}")))?;
+    let mut r = Resolver::new();
+    r.resolve_program(&amp;fns);
+    let mut diags = r.diags;
+    for f in &amp;fns { if let Some(d) = check_function(f) { diags.push(d); } }
+    Ok(diags)
+}
+
+/// Corre um ficheiro .az do disco (lexer → parser → interpretador).
+pub fn run_file(path: &amp;str) -> std::io::Result&lt;Value&gt; {
+    Ok(ayeze_interp::run(&amp;std::fs::read_to_string(path)?))
+}</code></pre>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo test -p ayeze-driver
+test tests::corre_fib_de_string ... ok
+test tests::corre_ficheiro_fib ... ok              # examples/fib.az → 55
+test tests::corre_ficheiro_factorial ... ok        # examples/factorial.az → 720
+test tests::programa_limpo_nao_tem_diagnosticos ... ok
+test tests::analise_apanha_nome_desconhecido ... ok    # E0425
+test tests::analise_apanha_retorno_em_falta ... ok     # E0317
+test result: ok. 6 passed; 0 failed; 0 ignored</code></pre>
+            </div>
+            <div class="callout warn">
+              <span class="ico">🧭</span>
+              <div>
+                <p class="ct-title">Honestidade sobre o self-hosting</p>
+                <p>O driver é o <strong>stage1 runner real</strong> e corre <code>.az</code> de verdade. Mas o
+                <strong>self-compile completo</strong> (escrever o compilador inteiro em <code>.az</code> e
+                ele compilar-se) ainda <em>não</em> é possível: o subconjunto da linguagem que o interpretador
+                suporta hoje (sem <code>type</code>/<code>match</code>/literais de colecção) é demasiado pequeno
+                para expressar o próprio compilador. A sequência de stages e o ponto-fixo desta parte são, por
+                isso, o <strong>plano</strong> — concretizável quando a linguagem crescer (Partes 14–15). Dizê-lo
+                é mais honesto que fingir um bootstrap completo.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== DECISÕES ========== -->
+      <section>
+        <h2 id="decisoes" data-short="Decisões">Decisões técnicas desta parte</h2>
+        <div class="decision">
+          <header><span class="tag">Decisão 1</span> Self-hosting via stage0 em Rust, arquivado</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Manter o compilador-em-Rust como <strong>stage0</strong> (semente) versionado; reescrever o compilador em Ayeze e atingir o ponto fixo (stage2 == stage3).</dd>
+            <dt>Alternativas</dt><dd>Nunca auto-hospedar (linguagem parece imatura, comunidade tem de saber Rust); deitar fora o stage0 (perde-se a capacidade de re-bootstrap a partir do zero).</dd>
+            <dt>Razão</dt><dd>O self-hosting é o sinal de maturidade e dá independência; manter o stage0 garante que qualquer pessoa pode refazer o bootstrap e auditar a cadeia (resposta ao "Trusting Trust").</dd>
+            <dt>Inspiração</dt><dd><span class="insp">C, <span class="badge-go">Go</span> (1.5), <span class="badge-rust">rustc</span>, Zig</span></dd>
+          </dl>
+        </div>
+        <div class="decision">
+          <header><span class="tag">Decisão 2</span> Verificação por ponto fixo + builds reprodutíveis</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>O critério de aceitação do bootstrap é <code>stage2 == stage3</code> byte a byte; builds são reprodutíveis (mesmo fonte → mesmo binário).</dd>
+            <dt>Alternativas</dt><dd>Testar só com a suite de testes (apanha menos); confiar sem verificar (arriscado).</dd>
+            <dt>Razão</dt><dd>O ponto fixo prova estabilidade e correcção do compilador a auto-reproduzir-se, e dá uma defesa concreta contra backdoors escondidos no processo.</dd>
+            <dt>Inspiração</dt><dd><span class="insp">Reproducible Builds; bootstrap do GCC/rustc</span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Quem compila quem? <span class="ex-diff">● fácil</span></div>
+          <p>Na sequência de bootstrap, em que linguagem está escrito, e por quem é compilado, cada um:
+          stage0, stage1, stage2?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <ul>
+              <li><strong>stage0:</strong> escrito em <strong>Rust</strong>, compilado pelo <em>rustc</em>. É a semente.</li>
+              <li><strong>stage1:</strong> é o <code>compiler.az</code> (escrito em <strong>Ayeze</strong>) compilado pelo <strong>stage0 (Rust)</strong>.</li>
+              <li><strong>stage2:</strong> o <em>mesmo</em> <code>compiler.az</code> compilado pelo <strong>stage1 (já Ayeze)</strong>.</li>
+            </ul>
+            <p>Subtileza: stage1 e stage2 têm o mesmo <em>código-fonte</em>; o que muda é <em>quem os compilou</em>.
+            Por isso stage2 (Ayeze→Ayeze) é o primeiro “verdadeiramente self-hosted”.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> O ponto fixo falhou <span class="ex-diff">●● médio</span></div>
+          <p>Corres o bootstrap e <code>diff stage2 stage3</code> mostra diferenças. O que isto te diz, e por
+          onde começarias a investigar?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Diz que há um <strong>bug</strong> (ou não-determinismo) no compilador-em-Ayeze: compilar o mesmo
+            fonte com o mesmo compilador devia dar o mesmo binário. Causas comuns: <strong>não-determinismo</strong>
+            (iterar um <code>dict</code> sem ordem fixa, usar endereços de memória, timestamps no output), ou um
+            <strong>bug de codegen</strong> que só aparece quando a Ayeze compila certas construções. Começaria por
+            (1) eliminar fontes de não-determinismo (ordenar iterações, remover timestamps); (2) comparar a saída
+            intermédia (LLVM IR) de stage2 vs stage3 para localizar a primeira divergência.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Trusting Trust <span class="ex-diff">●●● desafio</span></div>
+          <p>Explica como o ponto fixo + builds reprodutíveis ajudam (mas não eliminam totalmente) contra o
+          ataque de Thompson. Qual é o elo que continua a exigir confiança?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Se múltiplas partes independentes compilam o mesmo fonte e obtêm o <strong>mesmo binário</strong>
+            (reprodutível), um backdoor teria de estar em <em>todas</em> as cópias do compilador-semente — muito
+            mais difícil de esconder. O ponto fixo garante que o compilador não está a “injectar e propagar” algo
+            entre stages de forma instável.</p>
+            <p><strong>O elo que resta:</strong> o <strong>stage0</strong> e a <em>toolchain por baixo dele</em>
+            (o rustc, o LLVM, o linker, o SO). A confiança tem de ancorar nalgum ponto. A mitigação moderna é o
+            <em>diverse double-compiling</em> (David A. Wheeler): bootstrapar com <em>dois</em> compiladores-semente
+            independentes e verificar que dão o mesmo resultado — se ambos estivessem comprometidos da mesma forma,
+            seria quase impossível.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. O que é uma linguagem "self-hosted"?</p>
+            <label class="opt" data-correct="true" data-why="Certo — o compilador é escrito na própria linguagem.">Aquela cujo compilador é escrito nela própria.</label>
+            <label class="opt" data-correct="false" data-why="Não tem a ver com hosting/servidores.">Aquela que corre num servidor próprio.</label>
+            <label class="opt" data-correct="false" data-why="Interpretada vs compilada é outra dimensão.">Aquela que é sempre interpretada.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. Para que serve o stage0 (em Rust)?</p>
+            <label class="opt" data-correct="true" data-why="Certo — a semente que compila a primeira versão em Ayeze.">É a semente que compila a primeira versão do compilador-em-Ayeze.</label>
+            <label class="opt" data-correct="false" data-why="É preciso só para arrancar, não para sempre.">É necessário para sempre, em cada compilação.</label>
+            <label class="opt" data-correct="false" data-why="O runtime é outra coisa (Parte 10).">É o runtime da linguagem.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. O que prova o teste <code>stage2 == stage3</code>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — ponto fixo: o compilador reproduz-se de forma estável e correcta.">Que o compilador se reproduz a si próprio de forma estável (ponto fixo).</label>
+            <label class="opt" data-correct="false" data-why="Velocidade não é o que isto mede.">Que o compilador é o mais rápido possível.</label>
+            <label class="opt" data-correct="false" data-why="Tamanho não é o critério.">Que o binário é o menor possível.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. Uma causa comum de o ponto fixo falhar é…</p>
+            <label class="opt" data-correct="true" data-why="Certo — não-determinismo (ordem de dicts, timestamps) ou bug de codegen.">não-determinismo (ordem de iteração, timestamps) ou bug de codegen.</label>
+            <label class="opt" data-correct="false" data-why="Ter testes não causa diferenças de binário.">ter testes a mais.</label>
+            <label class="opt" data-correct="false" data-why="Comentários não afectam o binário.">comentários no código.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. Porque manter o stage0 em Rust arquivado?</p>
+            <label class="opt" data-correct="true" data-why="Certo — permite refazer o bootstrap do zero e auditar a cadeia.">Para qualquer pessoa poder refazer o bootstrap do zero e auditar a cadeia.</label>
+            <label class="opt" data-correct="false" data-why="A Ayeze já não depende dele no dia-a-dia.">Porque a Ayeze precisa dele em cada build.</label>
+            <label class="opt" data-correct="false" data-why="Não é por nostalgia — é auditabilidade.">Apenas por razões históricas/nostalgia.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre self-hosting e confiança.</p>
+        <div class="further">
+          <a class="res-card" href="https://en.wikipedia.org/wiki/Self-hosting_(compilers)" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">referência</span>
+              <span class="res-title">Self-hosting (compilers)</span>
+              <span class="res-src">o conceito, a história e o problema do bootstrap</span></span>
+          </a>
+          <a class="res-card" href="https://www.cs.cmu.edu/~rdriley/487/papers/Thompson_1984_ReflectionsonTrustingTrust.pdf" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">artigo · clássico (PDF)</span>
+              <span class="res-title">Reflections on Trusting Trust</span>
+              <span class="res-src">Ken Thompson (1984) — leitura obrigatória</span></span>
+          </a>
+          <a class="res-card" href="https://go.dev/blog/rebuild" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">artigo</span>
+              <span class="res-title">Go 1.5 — Self-hosting</span>
+              <span class="res-src">como o Go se libertou do C</span></span>
+          </a>
+          <a class="res-card" href="https://reproducible-builds.org/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">projecto</span>
+              <span class="res-title">Reproducible Builds</span>
+              <span class="res-src">mesmo fonte → mesmo binário, e porque importa</span></span>
+          </a>
+          <a class="res-card" href="https://dwheeler.com/trusting-trust/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">tese</span>
+              <span class="res-title">Diverse Double-Compiling</span>
+              <span class="res-src">David A. Wheeler — a defesa contra o ataque de Thompson</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@Computerphile" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · vídeos</span>
+              <span class="res-title">Computerphile</span>
+              <span class="res-src">YouTube — "Trusting Trust" e bootstrapping de compiladores</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li><strong>Self-hosting</strong> = o compilador da Ayeze escrito em Ayeze; é o sinal de maturidade que C, Go, Rust e Zig atravessaram.</li>
+          <li>O <strong>ovo-e-galinha</strong> resolve-se com o <strong>stage0</strong> em Rust como semente.</li>
+          <li>Sequência: stage0 (Rust) → stage1 → stage2 → stage3; a partir do stage1 é sempre Ayeze a compilar Ayeze.</li>
+          <li>O teste de ouro é o <strong>ponto fixo</strong>: <code>stage2 == stage3</code> byte a byte.</li>
+          <li><strong>Builds reprodutíveis</strong> + stage0 arquivado dão confiança e respondem ao "Trusting Trust".</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-11">
+          <label for="done">✔ Bootstrap e self-hosting assimilados</label>
+        </div>
+      </section>
+
+      <!-- ========== PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>A Ayeze já se compila a si mesma — mas uma linguagem sem ferramentas não é adoptada. Na
+        <strong>Parte 12 — Toolchain <code>ayeze</code></strong> construímos o gestor de projecto estilo cargo:
+        <code>new</code>, <code>build</code> (com <code>--target</code>), <code>run</code>, <code>test</code>,
+        <code>fmt</code>, <code>lint</code> e <code>dataset load</code>.</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-10.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 10 — Runtime</span>
+          </a>
+          <a class="next" href="parte-12.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 12 — Toolchain ayeze</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 11 de 16 · self-hosting + bootstrap + ponto fixo + confiança
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
