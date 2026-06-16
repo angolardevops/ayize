@@ -12,6 +12,7 @@ pub mod hash;
 pub mod http;
 pub mod io;
 pub mod json;
+pub mod linalg;
 pub mod log;
 pub mod net;
 pub mod os;
