@@ -2,19 +2,23 @@
 //! de token e posicional + atenção causal + MLP + head) num modelo que **treina**
 //! sobre texto e **gera** autoregressivamente. É o objetivo Raschka/Karpathy.
 //!
-//! Bloco minimalista (sem layernorm, para manter o caminho diferenciável curto):
+//! Bloco transformer pre-norm (como o GPT-2 real) — LayerNorm treinável antes de
+//! cada sub-camada, o que estabiliza o treino em profundidade (Karpathy/Raschka):
 //!   x = tok_emb(ids) + pos_emb(0..seq)
-//!   x = x + causal_attention(x, x, x)          // residual
-//!   x = x + fc2(gelu(fc1(x)))                   // MLP residual
-//!   logits = head(x)                            // [seq, vocab]
+//!   x = x + causal_attention(ln1(x))           // residual, pre-norm
+//!   x = x + fc2(gelu(fc1(ln2(x))))             // MLP residual, pre-norm
+//!   logits = head(lnf(x))                       // norm final + [seq, vocab]
 
 use crate::autograd::{self as ag, Var};
-use crate::model::{multi_head_attention, Embedding, Linear};
+use crate::model::{multi_head_attention, Embedding, LayerNorm, Linear};
 use crate::random::Rng;
 
 pub struct Gpt {
     tok: Embedding,
     pos: Embedding,
+    ln1: LayerNorm,
+    ln2: LayerNorm,
+    lnf: LayerNorm,
     fc1: Linear,
     fc2: Linear,
     head: Linear,
@@ -28,6 +32,9 @@ impl Gpt {
         Gpt {
             tok: Embedding::new(vocab, d, rng),
             pos: Embedding::new(block_size, d, rng),
+            ln1: LayerNorm::new(d),
+            ln2: LayerNorm::new(d),
+            lnf: LayerNorm::new(d),
             fc1: Linear::new(d, hidden, rng),
             fc2: Linear::new(hidden, d, rng),
             head: Linear::new(d, vocab, rng),
@@ -41,15 +48,27 @@ impl Gpt {
     pub fn forward(&self, ids: &[usize]) -> Var {
         let positions: Vec<usize> = (0..ids.len()).collect();
         let x = ag::add(&self.tok.forward(ids), &self.pos.forward(&positions));
-        let x = ag::add(&x, &multi_head_attention(&x, &x, &x, self.heads)); // residual
-        let mlp = self.fc2.forward(&ag::gelu(&self.fc1.forward(&x)));
-        let x = ag::add(&x, &mlp); // residual do MLP
-        self.head.forward(&x)
+        // Atenção pre-norm com ligação residual.
+        let attn = multi_head_attention(&self.ln1.forward(&x), &self.ln1.forward(&x), &self.ln1.forward(&x), self.heads);
+        let x = ag::add(&x, &attn);
+        // MLP pre-norm com ligação residual.
+        let mlp = self.fc2.forward(&ag::gelu(&self.fc1.forward(&self.ln2.forward(&x))));
+        let x = ag::add(&x, &mlp);
+        // Norm final antes do head.
+        self.head.forward(&self.lnf.forward(&x))
     }
 
     pub fn params(&self) -> Vec<Var> {
         let mut p = self.tok.params();
-        for src in [self.pos.params(), self.fc1.params(), self.fc2.params(), self.head.params()] {
+        for src in [
+            self.pos.params(),
+            self.ln1.params(),
+            self.ln2.params(),
+            self.lnf.params(),
+            self.fc1.params(),
+            self.fc2.params(),
+            self.head.params(),
+        ] {
             p.extend(src);
         }
         p
@@ -59,6 +78,9 @@ impl Gpt {
     pub fn state(&self) -> Vec<(String, crate::linalg::Tensor)> {
         let mut s = self.tok.state("tok");
         s.extend(self.pos.state("pos"));
+        s.extend(self.ln1.state("ln1"));
+        s.extend(self.ln2.state("ln2"));
+        s.extend(self.lnf.state("lnf"));
         s.extend(self.fc1.state("fc1"));
         s.extend(self.fc2.state("fc2"));
         s.extend(self.head.state("head"));
@@ -69,6 +91,9 @@ impl Gpt {
     pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>) {
         self.tok.load_state(map, "tok");
         self.pos.load_state(map, "pos");
+        self.ln1.load_state(map, "ln1");
+        self.ln2.load_state(map, "ln2");
+        self.lnf.load_state(map, "lnf");
         self.fc1.load_state(map, "fc1");
         self.fc2.load_state(map, "fc2");
         self.head.load_state(map, "head");

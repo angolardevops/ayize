@@ -820,7 +820,7 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
           <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/complex/image (29 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>126/126</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>128/128</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>image·PNG</b><span>válido (CRC+Adler)</span></div>
               <div class="metric ok"><b>complex·DFT</b><span>sinal + quântica</span></div>
@@ -953,20 +953,23 @@ recarregado: "ayeze treina llms. ayeze t"   ·  idêntico: true</code></pre>
               <div>
                 <p class="ct-title">Track IA — <code>nanoGPT</code>: o circuito completo (treina e GERA texto)</p>
                 <p>A montagem final junta <strong>todo</strong> o track de IA construído de raiz: tokenizer →
-                embedding (token + posicional) → atenção causal + MLP residual → head → cross-entropy → Adam, e
-                geração autoregressiva com <em>sampling</em>. Treina sobre texto e <strong>gera</strong>:</p>
+                embedding (token + posicional) → <strong>bloco pre-norm</strong> (LayerNorm → atenção causal +
+                LayerNorm → MLP, ambos residuais) → norm final → head → cross-entropy → Adam, e geração
+                autoregressiva com <em>sampling</em>. É a arquitetura do GPT-2 real. Treina sobre texto e
+                <strong>gera</strong>:</p>
                 <div class="code-block">
                   <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">nanogpt_demo — saída real</span></div>
 <pre><code class="language-bash">corpus = "ayeze treina llms. ..."  (vocab 13 chars, 56 tokens)
-treino: loss 2.5672 -> 0.0000
+treino: loss 2.6952 -> 0.0000   # pre-norm com LayerNorm treinável
 prompt  = "ayeze "
 gerado  = "ayeze treina llms. ayeze trein"</code></pre>
                 </div>
                 <p style="margin-bottom:0"><strong>Objetivo Raschka/Karpathy cumprido:</strong> um GPT construído e
-                treinado de raiz, nativamente na Ayeze — agora com <strong>atenção multi-head</strong> (cada cabeça
-                aprende um padrão; <code>slice_cols</code>/<code>concat_cols</code> diferenciáveis, gradient-checked).
-                Refinamentos futuros: layernorm treinável, batching, e ligar ao endpoint <code>serve</code>
-                (OpenAI-compatível) da Parte 16.</p>
+                treinado de raiz, nativamente na Ayeze — com <strong>atenção multi-head</strong> (cada cabeça
+                aprende um padrão; <code>slice_cols</code>/<code>concat_cols</code> diferenciáveis) e
+                <strong>LayerNorm pre-norm treinável</strong> (<code>ln1</code>/<code>ln2</code>/<code>lnf</code>;
+                backward analítico, gradient-checked) — tudo a estabilizar o treino em profundidade.
+                Refinamentos futuros: batching e ligar ao endpoint <code>serve</code> (OpenAI-compatível) da Parte 16.</p>
               </div>
             </div>
 
@@ -1009,8 +1012,9 @@ gerado  = "ayeze treina llms. ayeze trein"</code></pre>
 entrada  = [0, 1, 2, 0, 1]      ("abcab")
 predição = [1, 2, 0, 1, 2]  alvo = [1, 2, 0, 1, 2]   ✓ prevê o próximo token</code></pre>
                 </div>
-                <p style="margin-bottom:0">Falta para o <strong>nanoGPT</strong> completo: multi-head (slice+concat),
-                embedding posicional, layernorm treinável no bloco, e um <strong>tokenizer</strong> (texto↔ids).</p>
+                <p style="margin-bottom:0">No <strong>nanoGPT</strong> completo isto ganha multi-head (slice+concat),
+                embedding posicional, <strong>LayerNorm treinável pre-norm</strong> no bloco, e um
+                <strong>tokenizer</strong> (texto↔ids) — ver o circuito final mais abaixo.</p>
               </div>
             </div>
 
@@ -1295,7 +1299,7 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
 # io/fs/path/os/time/crypto/log/net: ficheiros, env, exec, sockets, CSPRNG, ...
 # linalg/autograd/nn/optim/model/gpt/tokenizer/quant/kvcache: o stack de IA
 # complex/image: sinal/quântica e visão/multimodal
-test result: ok. 126 passed; 0 failed; 0 ignored   # 29 módulos</code></pre>
+test result: ok. 128 passed; 0 failed; 0 ignored   # 29 módulos</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🩹</span>

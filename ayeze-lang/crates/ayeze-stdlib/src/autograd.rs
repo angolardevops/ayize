@@ -237,6 +237,70 @@ pub fn gelu(a: &Var) -> Var {
     )
 }
 
+/// **LayerNorm** por linha de `[n, d]` com escala/desvio aprendíveis `gamma`/`beta`
+/// (ambos `[d]`, broadcast por linha). Normaliza cada linha para média 0 e
+/// variância 1 e depois aplica `y = gamma · x̂ + beta`. É o que estabiliza o
+/// treino de transformers profundos (pre-norm). Op fundida com backward analítico
+/// — o caminho diferenciável fica curto e o gradiente é exacto.
+///
+/// `x̂_j = (x_j − μ)·rstd`, com `μ = média`, `rstd = 1/√(var + eps)`.
+/// `dβ_j = Σ_i g_ij`, `dγ_j = Σ_i g_ij·x̂_ij`, e por linha
+/// `dx_j = rstd·(dx̂_j − mean(dx̂) − x̂_j·mean(dx̂·x̂))` onde `dx̂_j = g_j·γ_j`.
+pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
+    let xv = x.value();
+    let gv = gamma.value();
+    let bv = beta.value();
+    let (n, d) = (xv.shape[0], xv.shape[1]);
+    let mut value = vec![0.0f32; n * d];
+    let mut xhat = vec![0.0f32; n * d];
+    let mut rstd = vec![0.0f32; n];
+    for i in 0..n {
+        let row = &xv.data[i * d..(i + 1) * d];
+        let mean = row.iter().sum::<f32>() / d as f32;
+        let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
+        let rs = 1.0 / (var + eps).sqrt();
+        rstd[i] = rs;
+        for j in 0..d {
+            let h = (row[j] - mean) * rs;
+            xhat[i * d + j] = h;
+            value[i * d + j] = gv.data[j] * h + bv.data[j];
+        }
+    }
+    let (xc, gc, bc) = (x.clone(), gamma.clone(), beta.clone());
+    let gv_data = gv.data.clone();
+    Var::from(
+        Tensor { shape: vec![n, d], data: value },
+        vec![x.clone(), gamma.clone(), beta.clone()],
+        Box::new(move |g| {
+            let mut dx = vec![0.0f32; n * d];
+            let mut dgamma = vec![0.0f32; d];
+            let mut dbeta = vec![0.0f32; d];
+            for i in 0..n {
+                let go = &g.data[i * d..(i + 1) * d];
+                let h = &xhat[i * d..(i + 1) * d];
+                // dxhat_j = g_j · gamma_j ; e as duas médias usadas no termo de dx.
+                let mut sum_dxhat = 0.0f32;
+                let mut sum_dxhat_h = 0.0f32;
+                for j in 0..d {
+                    let dxhat = go[j] * gv_data[j];
+                    sum_dxhat += dxhat;
+                    sum_dxhat_h += dxhat * h[j];
+                    dgamma[j] += go[j] * h[j];
+                    dbeta[j] += go[j];
+                }
+                let (m1, m2) = (sum_dxhat / d as f32, sum_dxhat_h / d as f32);
+                for j in 0..d {
+                    let dxhat = go[j] * gv_data[j];
+                    dx[i * d + j] = rstd[i] * (dxhat - m1 - h[j] * m2);
+                }
+            }
+            accumulate(&xc, Tensor { shape: vec![n, d], data: dx });
+            accumulate(&gc, Tensor { shape: vec![d], data: dgamma });
+            accumulate(&bc, Tensor { shape: vec![d], data: dbeta });
+        }),
+    )
+}
+
 /// Fatia as colunas `[start, start+len)` de `[r, c]` → `[r, len]`. Para separar
 /// as cabeças da atenção multi-head. Backward: dispersa de volta na região.
 pub fn slice_cols(x: &Var, start: usize, len: usize) -> Var {
@@ -524,6 +588,60 @@ mod tests {
         let l = sum(&gelu(&matmul(&Var::new(x.clone()), &w)));
         backward(&l);
         assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn gradcheck_layernorm() {
+        // loss = sum(layernorm(X@W, gamma, beta)) — verifica o gradiente em X@W,
+        // gamma e beta, todos por gradient-checking numérico.
+        let x = Tensor::matrix(2, 3, vec![0.5, -1.0, 2.0, 1.5, 0.2, -0.7]).unwrap();
+        let g0 = vec![1.0, 0.8, 1.2]; // gamma [3]
+        let b0 = vec![0.1, -0.2, 0.3]; // beta [3]
+        let eps = 1e-5;
+
+        // grad em gamma
+        let loss_gamma = |gd: &[f32]| -> f32 {
+            let gm = Var::new(Tensor { shape: vec![3], data: gd.to_vec() });
+            let bt = Var::new(Tensor { shape: vec![3], data: b0.clone() });
+            sum(&layernorm(&Var::new(x.clone()), &gm, &bt, eps)).value().data[0]
+        };
+        // grad em beta
+        let loss_beta = |bd: &[f32]| -> f32 {
+            let gm = Var::new(Tensor { shape: vec![3], data: g0.clone() });
+            let bt = Var::new(Tensor { shape: vec![3], data: bd.to_vec() });
+            sum(&layernorm(&Var::new(x.clone()), &gm, &bt, eps)).value().data[0]
+        };
+        // grad em X (entrada)
+        let loss_x = |xd: &[f32]| -> f32 {
+            let gm = Var::new(Tensor { shape: vec![3], data: g0.clone() });
+            let bt = Var::new(Tensor { shape: vec![3], data: b0.clone() });
+            let xin = Var::new(Tensor::matrix(2, 3, xd.to_vec()).unwrap());
+            sum(&layernorm(&xin, &gm, &bt, eps)).value().data[0]
+        };
+
+        let gm = Var::new(Tensor { shape: vec![3], data: g0.clone() });
+        let bt = Var::new(Tensor { shape: vec![3], data: b0.clone() });
+        let xin = Var::new(x.clone());
+        let l = sum(&layernorm(&xin, &gm, &bt, eps));
+        backward(&l);
+        assert!(close(&gm.grad().data, &numeric_grad(&g0, &loss_gamma), 1e-2), "dgamma");
+        assert!(close(&bt.grad().data, &numeric_grad(&b0, &loss_beta), 1e-2), "dbeta");
+        assert!(close(&xin.grad().data, &numeric_grad(&x.data, &loss_x), 1e-2), "dx");
+    }
+
+    #[test]
+    fn layernorm_normaliza_cada_linha() {
+        // Com gamma=1, beta=0, cada linha de saída tem média ~0 e variância ~1.
+        let x = Tensor::matrix(2, 4, vec![1.0, 2.0, 3.0, 4.0, -5.0, 0.0, 5.0, 10.0]).unwrap();
+        let gm = Var::new(Tensor { shape: vec![4], data: vec![1.0; 4] });
+        let bt = Var::new(Tensor { shape: vec![4], data: vec![0.0; 4] });
+        let y = layernorm(&Var::new(x), &gm, &bt, 1e-5).value();
+        for row in y.data.chunks_exact(4) {
+            let mean = row.iter().sum::<f32>() / 4.0;
+            let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / 4.0;
+            assert!(mean.abs() < 1e-4, "média {mean}");
+            assert!((var - 1.0).abs() < 1e-3, "variância {var}");
+        }
     }
 
     #[test]

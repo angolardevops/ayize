@@ -49,6 +49,50 @@ impl Linear {
     }
 }
 
+/// **LayerNorm** treinável sobre `d` features: `gamma` (escala, init 1) e `beta`
+/// (desvio, init 0), ambos `[d]`. Normaliza cada linha e aplica `gamma·x̂ + beta`.
+/// É o que estabiliza transformers profundos (pre-norm: normalizar antes de cada
+/// sub-camada). Sem isto, gradientes explodem/desvanecem com a profundidade.
+pub struct LayerNorm {
+    pub gamma: Var,
+    pub beta: Var,
+    pub eps: f32,
+}
+
+impl LayerNorm {
+    pub fn new(d: usize) -> Self {
+        LayerNorm {
+            gamma: Var::new(Tensor { shape: vec![d], data: vec![1.0; d] }),
+            beta: Var::new(Tensor::zeros(vec![d])),
+            eps: 1e-5,
+        }
+    }
+
+    pub fn forward(&self, x: &Var) -> Var {
+        ag::layernorm(x, &self.gamma, &self.beta, self.eps)
+    }
+
+    pub fn params(&self) -> Vec<Var> {
+        vec![self.gamma.clone(), self.beta.clone()]
+    }
+
+    pub fn state(&self, prefix: &str) -> Vec<(String, crate::linalg::Tensor)> {
+        vec![
+            (format!("{prefix}.gamma"), self.gamma.value()),
+            (format!("{prefix}.beta"), self.beta.value()),
+        ]
+    }
+
+    pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>, prefix: &str) {
+        if let Some(g) = map.get(&format!("{prefix}.gamma")) {
+            self.gamma.set_value(g.clone());
+        }
+        if let Some(b) = map.get(&format!("{prefix}.beta")) {
+            self.beta.set_value(b.clone());
+        }
+    }
+}
+
 /// Tabela de embeddings treinável `[vocab, d]`: `forward(indices) -> [n, d]`.
 pub struct Embedding {
     pub table: Var,
