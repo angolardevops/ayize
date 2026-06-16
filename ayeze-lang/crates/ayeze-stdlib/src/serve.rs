@@ -1,41 +1,21 @@
 //! Serving de LLM — endpoint **compatível com a API da OpenAI** (`/v1/chat/completions`)
-//! e streaming SSE. O "modelo" é um stub (a inferência real chega na Parte 16); o que
-//! aqui é real e testável é o **protocolo**: apontar um cliente da OpenAI e funcionar.
+//! e streaming SSE. O protocolo é real e testável; o **modelo é injetável**: o stub
+//! por defeito, ou o nanoGPT real (`gpt`) via `chat_completion_with` — é a ponte
+//! "construir → treinar → SERVIR", tudo na Ayeze.
 
 use crate::http::{Request, Response, Server};
 use crate::json::{self, Json};
 
-/// O "modelo": gera uma resposta a partir do prompt. Stub determinístico — a
-/// inferência real (nn/transformer) entra na Parte 16. O protocolo à volta é real.
+/// O "modelo" por defeito: stub determinístico (eco). Para gerar com o nanoGPT
+/// real, usa `chat_completion_with(body, |prompt| ...)`.
 fn generate(prompt: &str) -> String {
     format!("(ayeze) recebi a tua mensagem: \"{prompt}\"")
 }
 
-/// Extrai o conteúdo da última mensagem `role == "user"` do corpo JSON.
-fn last_user_message(body: &str) -> String {
-    let v = match json::parse(body) {
-        Ok(v) => v,
-        Err(_) => return String::new(),
-    };
-    if let Some(Json::Array(msgs)) = v.get("messages") {
-        for m in msgs.iter().rev() {
-            if m.get("role") == Some(&Json::Str("user".to_string())) {
-                if let Some(Json::Str(c)) = m.get("content") {
-                    return c.clone();
-                }
-            }
-        }
-    }
-    String::new()
-}
-
-/// Resposta não-streaming no formato OpenAI `chat.completion`.
-pub fn chat_completion(body: &str) -> Json {
-    let prompt = last_user_message(body);
-    let content = generate(&prompt);
+/// Monta a resposta `chat.completion` (formato OpenAI) a partir do prompt+conteúdo.
+fn build_completion(prompt: &str, content: String) -> Json {
     let n_prompt = prompt.split_whitespace().count() as f64;
     let n_completion = content.split_whitespace().count() as f64;
-
     Json::Object(vec![
         ("id".into(), Json::Str("chatcmpl-ayeze-1".into())),
         ("object".into(), Json::Str("chat.completion".into())),
@@ -63,6 +43,38 @@ pub fn chat_completion(body: &str) -> Json {
             ]),
         ),
     ])
+}
+
+/// Como `chat_completion`, mas com um **gerador injetado** — liga aqui o nanoGPT
+/// real: `chat_completion_with(body, |p| chat_reply(&gpt, &tok, p, 32))`.
+pub fn chat_completion_with(body: &str, mut gen: impl FnMut(&str) -> String) -> Json {
+    let prompt = last_user_message(body);
+    let content = gen(&prompt);
+    build_completion(&prompt, content)
+}
+
+/// Extrai o conteúdo da última mensagem `role == "user"` do corpo JSON.
+fn last_user_message(body: &str) -> String {
+    let v = match json::parse(body) {
+        Ok(v) => v,
+        Err(_) => return String::new(),
+    };
+    if let Some(Json::Array(msgs)) = v.get("messages") {
+        for m in msgs.iter().rev() {
+            if m.get("role") == Some(&Json::Str("user".to_string())) {
+                if let Some(Json::Str(c)) = m.get("content") {
+                    return c.clone();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// Resposta não-streaming no formato OpenAI `chat.completion` (modelo stub).
+pub fn chat_completion(body: &str) -> Json {
+    let prompt = last_user_message(body);
+    build_completion(&prompt, generate(&prompt))
 }
 
 /// Chunks SSE para streaming token-a-token (`chat.completion.chunk`), terminando
