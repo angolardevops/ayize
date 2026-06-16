@@ -20,6 +20,8 @@ pub enum Expr {
     Index { base: Box<Expr>, index: Box<Expr> },
     Field { base: Box<Expr>, name: String },
     Try { expr: Box<Expr> },
+    /// Literal de struct: `Nome { campo: valor, ... }`.
+    StructLit { name: String, fields: Vec<(String, Expr)> },
 }
 
 /// Operadores binários (precedência definida no parser, não aqui).
@@ -42,6 +44,8 @@ pub enum UnOp {
 pub enum Stmt {
     Let { name: String, mutable: bool, ty: Option<Type>, value: Expr },
     Assign { name: String, value: Expr },
+    /// `objecto.campo = valor` — atribuição a um campo de struct.
+    SetField { object: Expr, field: String, value: Expr },
     Return(Option<Expr>),
     If { cond: Expr, then_block: Block, else_block: Option<Block> },
     /// `if let nome = expr { ... } [else { ... }]` — desempacotamento seguro de um
@@ -89,6 +93,30 @@ pub enum Type {
 pub struct Param {
     pub name: String,
     pub ty: Option<Type>,
+}
+
+/// Um campo de um `type` (struct): nome + tipo opcional.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub ty: Option<Type>,
+}
+
+/// Uma declaração `type Nome { campos... métodos... }` — um struct com métodos.
+/// A composição (não herança) far-se-á por *embedding* mais tarde.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeDecl {
+    pub name: String,
+    pub fields: Vec<Field>,
+    pub methods: Vec<Function>,
+    pub doc: Option<String>,
+}
+
+/// Um programa completo: funções de topo + declarações de tipo.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Program {
+    pub functions: Vec<Function>,
+    pub types: Vec<TypeDecl>,
 }
 
 /// Uma função: nome, parâmetros, retorno opcional, corpo e doc-comment.

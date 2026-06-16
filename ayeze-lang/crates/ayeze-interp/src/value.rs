@@ -3,6 +3,7 @@
 use crate::env::Env;
 use ayeze_parser::ast::Block;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -13,6 +14,11 @@ pub enum Value {
     Str(Rc<String>),
     Nil,
     List(Rc<RefCell<Vec<Value>>>),
+    /// Instância de um `type` (struct): nome do tipo + campos mutáveis partilhados.
+    Struct {
+        type_name: Rc<String>,
+        fields: Rc<RefCell<HashMap<String, Value>>>,
+    },
     /// Uma closure: a função + o environment onde foi definida (captura).
     Closure {
         params: Vec<String>,
@@ -33,6 +39,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Str(_) => "string",
         Value::Nil => "nil",
         Value::List(_) => "list",
+        Value::Struct { .. } => "struct",
         Value::Closure { .. } => "function",
         Value::Native(_) => "native function",
     }
@@ -50,6 +57,14 @@ pub fn display(v: &Value) -> String {
             let items: Vec<String> = xs.borrow().iter().map(display).collect();
             format!("[{}]", items.join(", "))
         }
+        Value::Struct { type_name, fields } => {
+            let f = fields.borrow();
+            // ordem estável (alfabética) para uma saída determinística.
+            let mut keys: Vec<&String> = f.keys().collect();
+            keys.sort();
+            let parts: Vec<String> = keys.iter().map(|k| format!("{k}: {}", display(&f[*k]))).collect();
+            format!("{type_name} {{ {} }}", parts.join(", "))
+        }
         Value::Closure { .. } => "<fn>".to_string(),
         Value::Native(_) => "<native>".to_string(),
     }
@@ -65,6 +80,9 @@ impl PartialEq for Value {
             (Str(a), Str(b)) => a == b,
             (Nil, Nil) => true,
             (List(a), List(b)) => *a.borrow() == *b.borrow(),
+            (Struct { type_name: ta, fields: fa }, Struct { type_name: tb, fields: fb }) => {
+                ta == tb && *fa.borrow() == *fb.borrow()
+            }
             _ => false, // closures e nativas nunca são iguais
         }
     }
@@ -80,6 +98,7 @@ impl std::fmt::Debug for Value {
             Str(s) => write!(f, "Str({s:?})"),
             Nil => write!(f, "Nil"),
             List(xs) => write!(f, "List({:?})", xs.borrow()),
+            Struct { type_name, fields } => write!(f, "Struct({type_name}, {:?})", fields.borrow()),
             Closure { .. } => write!(f, "<closure>"),
             Native(_) => write!(f, "<native>"),
         }

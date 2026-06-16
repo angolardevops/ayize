@@ -86,7 +86,14 @@ impl Parser {
             Some(Token::True) => Ok(Expr::Bool(true)),
             Some(Token::False) => Ok(Expr::Bool(false)),
             Some(Token::Nil) => Ok(Expr::Nil),
-            Some(Token::Ident(s)) => Ok(Expr::Ident(s)),
+            Some(Token::Ident(s)) => {
+                // Literal de struct `Nome { campo: valor, ... }` — só fora de condições.
+                if self.peek() == Some(&Token::LBrace) && !self.no_struct_literal {
+                    self.parse_struct_lit(s)
+                } else {
+                    Ok(Expr::Ident(s))
+                }
+            }
             Some(Token::Minus) => Ok(Expr::Unary {
                 op: UnOp::Neg,
                 expr: Box::new(self.parse_expr(13)?),
@@ -96,12 +103,36 @@ impl Parser {
                 expr: Box::new(self.parse_expr(13)?),
             }),
             Some(Token::LParen) => {
+                // dentro de `(...)` os literais de struct são permitidos de novo.
+                let saved = self.no_struct_literal;
+                self.no_struct_literal = false;
                 let e = self.parse_expr(0)?;
                 self.expect(Token::RParen)?;
+                self.no_struct_literal = saved;
                 Ok(e)
             }
             other => Err(self.error(&format!("expected an expression, found {:?}", other))),
         }
+    }
+
+    /// `Nome { campo: valor, ... }` — o `Nome` já foi consumido.
+    fn parse_struct_lit(&mut self, name: String) -> Result<Expr, ParseError> {
+        self.expect(Token::LBrace)?;
+        let saved = self.no_struct_literal;
+        self.no_struct_literal = false; // valores dos campos permitem literais de struct
+        let mut fields = Vec::new();
+        while self.peek() != Some(&Token::RBrace) {
+            let fname = self.ident()?;
+            self.expect(Token::Colon)?;
+            let value = self.parse_expr(0)?;
+            fields.push((fname, value));
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.no_struct_literal = saved;
+        self.expect(Token::RBrace)?;
+        Ok(Expr::StructLit { name, fields })
     }
 
     /// Trata `()` `[]` `.` `?`. Devolve `true` se consumiu algo.
@@ -109,6 +140,8 @@ impl Parser {
         match tok {
             Token::LParen => {
                 self.advance();
+                let saved = self.no_struct_literal;
+                self.no_struct_literal = false; // args de chamada permitem literais de struct
                 let mut args = Vec::new();
                 while self.peek() != Some(&Token::RParen) {
                     args.push(self.parse_expr(0)?);
@@ -116,6 +149,7 @@ impl Parser {
                         break;
                     }
                 }
+                self.no_struct_literal = saved;
                 self.expect(Token::RParen)?;
                 *left = Expr::Call {
                     callee: Box::new(left.clone()),

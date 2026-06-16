@@ -3,6 +3,8 @@
 use crate::env::{assign, child, lookup, Env};
 use crate::value::{type_name, Value};
 use ayeze_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Sinal de fluxo de controlo (não é um erro de verdade). Propaga-se para cima
@@ -59,12 +61,45 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             apply_binop(op, l, r)
         }
         Expr::Call { callee, args } => {
+            // Chamada de método: `receptor.metodo(args)` → despacha pelo tipo do
+            // receptor, com `self` ligado ao receptor.
+            if let Expr::Field { base, name } = callee.as_ref() {
+                let recv = eval_expr(base, env)?;
+                let mut argv = Vec::with_capacity(args.len() + 1);
+                argv.push(recv.clone());
+                for a in args {
+                    argv.push(eval_expr(a, env)?);
+                }
+                return match &recv {
+                    Value::Struct { type_name: tn, .. } => {
+                        let key = format!("{tn}#{name}");
+                        match lookup(env, &key) {
+                            Some(m) => call(m, argv),
+                            None => Err(rt("E0542", format!("type `{tn}` has no method `{name}`"))),
+                        }
+                    }
+                    other => Err(rt(
+                        "E0543",
+                        format!("cannot call method `{name}` on {}", type_name(other)),
+                    )),
+                };
+            }
             let f = eval_expr(callee, env)?;
             let mut argv = Vec::with_capacity(args.len());
             for a in args {
                 argv.push(eval_expr(a, env)?);
             }
             call(f, argv)
+        }
+        Expr::StructLit { name, fields } => {
+            let mut map = HashMap::with_capacity(fields.len());
+            for (fname, fexpr) in fields {
+                map.insert(fname.clone(), eval_expr(fexpr, env)?);
+            }
+            Ok(Value::Struct {
+                type_name: Rc::new(name.clone()),
+                fields: Rc::new(RefCell::new(map)),
+            })
         }
         Expr::Index { base, index } => {
             let b = eval_expr(base, env)?;
@@ -92,10 +127,20 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             }
         }
         Expr::Try { expr } => eval_expr(expr, env), // simplificado nesta fase
-        Expr::Field { .. } => Err(rt(
-            "E0540",
-            "field/method access is not yet supported by the interpreter (see Part 8)".to_string(),
-        )),
+        Expr::Field { base, name } => {
+            let b = eval_expr(base, env)?;
+            match &b {
+                Value::Struct { type_name: tn, fields } => fields
+                    .borrow()
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| rt("E0541", format!("struct `{tn}` has no field `{name}`"))),
+                other => Err(rt(
+                    "E0540",
+                    format!("cannot access field `{name}` on {}", type_name(other)),
+                )),
+            }
+        }
     }
 }
 
@@ -155,6 +200,23 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 ));
             }
             Ok(None)
+        }
+        Stmt::SetField { object, field, value } => {
+            let obj = eval_expr(object, env)?;
+            let v = eval_expr(value, env)?;
+            match &obj {
+                Value::Struct { type_name: tn, fields } => {
+                    if !fields.borrow().contains_key(field) {
+                        return Err(rt("E0541", format!("struct `{tn}` has no field `{field}`")));
+                    }
+                    fields.borrow_mut().insert(field.clone(), v);
+                    Ok(None)
+                }
+                other => Err(rt(
+                    "E0540",
+                    format!("cannot set field `{field}` on {}", type_name(other)),
+                )),
+            }
         }
         Stmt::Expr(e) => {
             eval_expr(e, env)?;

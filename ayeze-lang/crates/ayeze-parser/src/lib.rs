@@ -18,11 +18,15 @@ pub struct ParseError {
 pub struct Parser {
     toks: Vec<(Token, Span)>,
     pos: usize,
+    /// Quando `true`, um `Ident {` NÃO é lido como literal de struct (para resolver
+    /// a ambiguidade com o `{` de blocos em `if cond { ... }`). Ligado ao parsear
+    /// condições de `if`/`while`/`for`; desligado dentro de `(...)` e args de chamada.
+    no_struct_literal: bool,
 }
 
 impl Parser {
     pub fn new(toks: Vec<(Token, Span)>) -> Self {
-        Self { toks, pos: 0 }
+        Self { toks, pos: 0, no_struct_literal: false }
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -237,6 +241,35 @@ mod tests {
                 assert!(ty.is_some());
             }
             other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn type_decl_com_campos_e_metodos() {
+        let toks = ayeze_lexer::tokenize(
+            "type User { name: string age: int fn greet(self) -> string { return self.name } }",
+        )
+        .unwrap();
+        let prog = Parser::new(toks).parse_program().unwrap();
+        assert_eq!(prog.types.len(), 1);
+        let t = &prog.types[0];
+        assert_eq!(t.name, "User");
+        assert_eq!(t.fields.len(), 2);
+        assert_eq!(t.fields[0].name, "name");
+        assert_eq!(t.methods.len(), 1);
+        assert_eq!(t.methods[0].name, "greet");
+    }
+
+    #[test]
+    fn struct_literal_vs_bloco_de_if() {
+        // `if cond { }` — cond NÃO é um literal de struct
+        let toks = ayeze_lexer::tokenize("if ok { return 1 }").unwrap();
+        assert!(matches!(Parser::new(toks).parse_stmt().unwrap(), Stmt::If { .. }));
+        // `let p = P { x: 1 }` — AQUI é um literal de struct
+        let toks = ayeze_lexer::tokenize("let p = P { x: 1 }").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::Let { value: Expr::StructLit { name, .. }, .. } => assert_eq!(name, "P"),
+            other => panic!("expected a struct literal, got {other:?}"),
         }
     }
 

@@ -18,14 +18,14 @@ pub enum DriverError {
 /// Devolve a lista de diagnósticos (vazia = programa limpo).
 pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayeze_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
-    let fns = Parser::new(toks)
+    let prog = Parser::new(toks)
         .parse_program()
         .map_err(|e| DriverError::Parse(format!("{e:?}")))?;
 
     let mut resolver = Resolver::new();
-    resolver.resolve_program(&fns);
+    resolver.resolve_program(&prog);
     let mut diags = resolver.diags;
-    for f in &fns {
+    for f in &prog.functions {
         if let Some(d) = check_function(f) {
             diags.push(d);
         }
@@ -46,10 +46,11 @@ pub struct DocEntry {
 /// LLM que leem/escrevem código Ayeze (o diferencial "linguagem de IA").
 pub fn docs(src: &str) -> Result<Vec<DocEntry>, DriverError> {
     let toks = ayeze_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
-    let fns = Parser::new(toks)
+    let prog = Parser::new(toks)
         .parse_program()
         .map_err(|e| DriverError::Parse(format!("{e:?}")))?;
-    Ok(fns
+    Ok(prog
+        .functions
         .into_iter()
         .map(|f| DocEntry {
             name: f.name,
