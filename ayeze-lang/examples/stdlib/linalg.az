@@ -1,0 +1,22 @@
+// Uso do módulo `linalg` da stdlib (API .az): álgebra linear densa — o núcleo de
+// inferência. NOTA: design da superfície — a implementação real e testada está em
+// crates/ayeze-stdlib/src/linalg.rs (Rust). As formas casam com os tensores
+// tipados da Parte 6 (tensor<f32>[s,d]): o type-checker valida q @ k em compile
+// time, e o `linalg` valida em runtime.
+
+import linalg
+
+/// Atenção (simplificada): softmax(q @ kᵀ) @ v.
+fn attention(q: tensor<f32>[s, d], k: tensor<f32>[s, d], v: tensor<f32>[s, d]) -> tensor<f32>[s, d] {
+    let scores = linalg.matmul(q, linalg.transpose(k))?   // [s, s]
+    let weights = linalg.softmax(scores)                   // normaliza por linha
+    return linalg.matmul(weights, v)?                      // [s, d]
+}
+
+fn main() {
+    let a = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
+    let b = linalg.matrix(2, 2, [5.0, 6.0, 7.0, 8.0])?
+    let c = linalg.matmul(a, b)?          // [[19, 22], [43, 50]]
+    print("c = ${c}")
+    print("relu([-1, 2]) = ${linalg.relu(linalg.vector([0.0 - 1.0, 2.0]))}")
+}

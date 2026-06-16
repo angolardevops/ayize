@@ -1,0 +1,190 @@
+//! Álgebra linear densa (`f32`) — a base de inferência/treino: o núcleo de uma
+//! camada de atenção/MLP são `matmul`, `add`, `transpose`, `softmax`, `relu`.
+//!
+//! É a contraparte em runtime dos tensores tipados com forma (`tensor<f32>[s,d]`,
+//! Parte 6): aqui a forma é verificada em runtime e o `matmul` reporta um
+//! *shape mismatch* com causa raiz — nunca um resultado errado em silêncio.
+
+/// Um tensor denso row-major: forma + dados contíguos.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tensor {
+    pub shape: Vec<usize>,
+    pub data: Vec<f32>,
+}
+
+impl Tensor {
+    /// Um vetor 1D.
+    pub fn vector(data: Vec<f32>) -> Self {
+        Tensor { shape: vec![data.len()], data }
+    }
+
+    /// Uma matriz `rows × cols` (row-major). `Err` se os dados não baterem certo.
+    pub fn matrix(rows: usize, cols: usize, data: Vec<f32>) -> Result<Self, String> {
+        if data.len() != rows * cols {
+            return Err(format!(
+                "matrix: {} values do not fit a {rows}×{cols} matrix ({} expected)",
+                data.len(),
+                rows * cols
+            ));
+        }
+        Ok(Tensor { shape: vec![rows, cols], data })
+    }
+
+    /// Um tensor de zeros com a forma dada.
+    pub fn zeros(shape: Vec<usize>) -> Self {
+        let n = shape.iter().product();
+        Tensor { data: vec![0.0; n], shape }
+    }
+}
+
+/// `[m,k] @ [k,n] -> [m,n]`. Verifica as dimensões internas (erro com causa raiz).
+pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
+    if a.shape.len() != 2 || b.shape.len() != 2 {
+        return Err("matmul requires two 2-D tensors".into());
+    }
+    let (m, k) = (a.shape[0], a.shape[1]);
+    let (k2, n) = (b.shape[0], b.shape[1]);
+    if k != k2 {
+        return Err(format!(
+            "matmul: inner dimensions do not match: [{m}, {k}] @ [{k2}, {n}] ({k} vs {k2})"
+        ));
+    }
+    let mut data = vec![0.0f32; m * n];
+    for i in 0..m {
+        for j in 0..n {
+            let mut acc = 0.0f32;
+            for p in 0..k {
+                acc += a.data[i * k + p] * b.data[p * n + j];
+            }
+            data[i * n + j] = acc;
+        }
+    }
+    Ok(Tensor { shape: vec![m, n], data })
+}
+
+/// Soma elemento-a-elemento (formas iguais).
+pub fn add(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
+    if a.shape != b.shape {
+        return Err(format!("add: shapes differ: {:?} vs {:?}", a.shape, b.shape));
+    }
+    let data = a.data.iter().zip(&b.data).map(|(x, y)| x + y).collect();
+    Ok(Tensor { shape: a.shape.clone(), data })
+}
+
+/// Multiplica todos os elementos por um escalar.
+pub fn scale(a: &Tensor, s: f32) -> Tensor {
+    Tensor { shape: a.shape.clone(), data: a.data.iter().map(|x| x * s).collect() }
+}
+
+/// Transposta de uma matriz 2D.
+pub fn transpose(a: &Tensor) -> Result<Tensor, String> {
+    if a.shape.len() != 2 {
+        return Err("transpose requires a 2-D tensor".into());
+    }
+    let (r, c) = (a.shape[0], a.shape[1]);
+    let mut data = vec![0.0f32; r * c];
+    for i in 0..r {
+        for j in 0..c {
+            data[j * r + i] = a.data[i * c + j];
+        }
+    }
+    Ok(Tensor { shape: vec![c, r], data })
+}
+
+/// Produto interno de dois vetores 1D do mesmo comprimento.
+pub fn dot(a: &Tensor, b: &Tensor) -> Result<f32, String> {
+    if a.shape.len() != 1 || b.shape.len() != 1 || a.shape != b.shape {
+        return Err(format!("dot: needs two 1-D vectors of equal length: {:?} vs {:?}", a.shape, b.shape));
+    }
+    Ok(a.data.iter().zip(&b.data).map(|(x, y)| x * y).sum())
+}
+
+/// ReLU elemento-a-elemento: `max(0, x)`.
+pub fn relu(a: &Tensor) -> Tensor {
+    Tensor { shape: a.shape.clone(), data: a.data.iter().map(|x| x.max(0.0)).collect() }
+}
+
+/// Softmax 1D, **numericamente estável** (subtrai o máximo antes de exponenciar).
+pub fn softmax(a: &Tensor) -> Tensor {
+    let max = a.data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let exps: Vec<f32> = a.data.iter().map(|x| (x - max).exp()).collect();
+    let sum: f32 = exps.iter().sum();
+    Tensor { shape: a.shape.clone(), data: exps.iter().map(|e| e / sum).collect() }
+}
+
+/// Índice do maior valor (1D).
+pub fn argmax(a: &Tensor) -> usize {
+    let mut best = 0;
+    for i in 1..a.data.len() {
+        if a.data[i] > a.data[best] {
+            best = i;
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    #[test]
+    fn matmul_2x2() {
+        // [[1,2],[3,4]] @ [[5,6],[7,8]] = [[19,22],[43,50]]
+        let a = Tensor::matrix(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let b = Tensor::matrix(2, 2, vec![5.0, 6.0, 7.0, 8.0]).unwrap();
+        let c = matmul(&a, &b).unwrap();
+        assert_eq!(c.shape, vec![2, 2]);
+        assert!(approx(&c.data, &[19.0, 22.0, 43.0, 50.0]));
+    }
+
+    #[test]
+    fn matmul_retangular_e_shape() {
+        // [2,3] @ [3,2] -> [2,2]
+        let a = Tensor::matrix(2, 3, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let b = Tensor::matrix(3, 2, vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let c = matmul(&a, &b).unwrap();
+        assert_eq!(c.shape, vec![2, 2]);
+        assert!(approx(&c.data, &[4.0, 5.0, 10.0, 11.0]));
+    }
+
+    #[test]
+    fn matmul_shape_mismatch_e_erro() {
+        let a = Tensor::matrix(2, 3, vec![0.0; 6]).unwrap();
+        let b = Tensor::matrix(2, 2, vec![0.0; 4]).unwrap(); // 3 != 2
+        let err = matmul(&a, &b).unwrap_err();
+        assert!(err.contains("inner dimensions do not match"));
+    }
+
+    #[test]
+    fn add_transpose_dot() {
+        let a = Tensor::vector(vec![1.0, 2.0, 3.0]);
+        let b = Tensor::vector(vec![4.0, 5.0, 6.0]);
+        assert!(approx(&add(&a, &b).unwrap().data, &[5.0, 7.0, 9.0]));
+        assert_eq!(dot(&a, &b).unwrap(), 32.0); // 4+10+18
+        let m = Tensor::matrix(2, 3, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let t = transpose(&m).unwrap();
+        assert_eq!(t.shape, vec![3, 2]);
+        assert!(approx(&t.data, &[1.0, 4.0, 2.0, 5.0, 3.0, 6.0]));
+    }
+
+    #[test]
+    fn relu_e_argmax() {
+        let v = Tensor::vector(vec![-1.0, 0.0, 2.0, -3.0]);
+        assert!(approx(&relu(&v).data, &[0.0, 0.0, 2.0, 0.0]));
+        assert_eq!(argmax(&v), 2);
+    }
+
+    #[test]
+    fn softmax_soma_um_e_e_estavel() {
+        let s = softmax(&Tensor::vector(vec![1.0, 2.0, 3.0]));
+        let sum: f32 = s.data.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-6);
+        // estabilidade: valores grandes não dão NaN/inf (subtrai-se o máximo).
+        let big = softmax(&Tensor::vector(vec![1000.0, 1000.0]));
+        assert!(approx(&big.data, &[0.5, 0.5]));
+    }
+}
