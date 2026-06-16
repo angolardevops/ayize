@@ -8,6 +8,11 @@ impl Parser {
     /// `[/// doc]* fn nome(params) [-> tipo] { ... }`
     pub fn parse_function(&mut self) -> Result<Function, ParseError> {
         let doc = self.collect_doc(); // doc-comments que precedem a função
+        self.parse_function_with_doc(doc)
+    }
+
+    /// Como `parse_function`, mas com o doc-comment já recolhido pelo chamador.
+    pub fn parse_function_with_doc(&mut self, doc: Option<String>) -> Result<Function, ParseError> {
         self.expect(Token::Fn)?;
         let name = self.ident()?;
         self.expect(Token::LParen)?;
@@ -49,15 +54,24 @@ impl Parser {
         if self.eat(&Token::Let) {
             let name = self.ident()?;
             self.expect(Token::Eq)?;
-            let expr = self.parse_expr(0)?;
+            let expr = self.parse_cond_expr()?;
             let then_block = self.parse_block()?;
             let else_block = self.parse_else()?;
             return Ok(Stmt::IfLet { name, expr, then_block, else_block });
         }
-        let cond = self.parse_expr(0)?;
+        let cond = self.parse_cond_expr()?;
         let then_block = self.parse_block()?;
         let else_block = self.parse_else()?;
         Ok(Stmt::If { cond, then_block, else_block })
+    }
+
+    /// Parseia uma expressão de condição/iterador: o `{` seguinte é o bloco, NÃO um
+    /// literal de struct (desambigua `if cond {` de `Nome {`).
+    fn parse_cond_expr(&mut self) -> Result<Expr, ParseError> {
+        self.no_struct_literal = true;
+        let e = self.parse_expr(0);
+        self.no_struct_literal = false;
+        e
     }
 
     /// O `else` opcional (com encadeamento `else if`), partilhado por `if` e `if let`.
@@ -80,13 +94,13 @@ impl Parser {
                 self.advance();
                 let var = self.ident()?;
                 self.expect(Token::In)?;
-                let iter = self.parse_expr(0)?;
+                let iter = self.parse_cond_expr()?;
                 let body = self.parse_block()?;
                 Ok(Stmt::For { var, iter, body })
             }
             Some(Token::While) => {
                 self.advance();
-                let cond = self.parse_expr(0)?;
+                let cond = self.parse_cond_expr()?;
                 let body = self.parse_block()?;
                 Ok(Stmt::While { cond, body })
             }
@@ -140,13 +154,17 @@ impl Parser {
             }
             _ => {
                 let e = self.parse_expr(0)?;
-                // Atribuição: `nome = valor` (o alvo tem de ser um identificador).
+                // Atribuição: `nome = valor` ou `objecto.campo = valor`.
                 if self.eat(&Token::Eq) {
-                    if let Expr::Ident(name) = e {
-                        let value = self.parse_expr(0)?;
-                        Ok(Stmt::Assign { name, value })
-                    } else {
-                        Err(self.error("the left-hand side of '=' must be a name"))
+                    let value = self.parse_expr(0)?;
+                    match e {
+                        Expr::Ident(name) => Ok(Stmt::Assign { name, value }),
+                        Expr::Field { base, name } => Ok(Stmt::SetField {
+                            object: *base,
+                            field: name,
+                            value,
+                        }),
+                        _ => Err(self.error("the left-hand side of '=' must be a name or a field")),
                     }
                 } else {
                     Ok(Stmt::Expr(e))
@@ -155,11 +173,11 @@ impl Parser {
         }
     }
 
-    /// Parseia um programa inteiro: `import`s (ignorados nesta fase) + funções.
-    pub fn parse_program(&mut self) -> Result<Vec<Function>, ParseError> {
-        let mut fns = Vec::new();
-        while let Some(tok) = self.peek() {
-            if *tok == Token::Import {
+    /// Parseia um programa inteiro: `import`s (ignorados), funções e `type`s.
+    pub fn parse_program(&mut self) -> Result<Program, ParseError> {
+        let mut prog = Program::default();
+        while self.peek().is_some() {
+            if self.peek() == Some(&Token::Import) {
                 // `import nome` ou `import pacote.modulo` — consumido e ignorado por agora.
                 self.advance();
                 self.ident()?;
@@ -168,8 +186,37 @@ impl Parser {
                 }
                 continue;
             }
-            fns.push(self.parse_function()?);
+            // doc-comments precedem uma função OU um `type`.
+            let doc = self.collect_doc();
+            if self.peek() == Some(&Token::Type) {
+                prog.types.push(self.parse_type_decl(doc)?);
+            } else {
+                prog.functions.push(self.parse_function_with_doc(doc)?);
+            }
         }
-        Ok(fns)
+        Ok(prog)
+    }
+
+    /// `type Nome { campo: Tipo ... fn metodo(self, ...) {...} ... }`
+    fn parse_type_decl(&mut self, doc: Option<String>) -> Result<TypeDecl, ParseError> {
+        self.expect(Token::Type)?;
+        let name = self.ident()?;
+        self.expect(Token::LBrace)?;
+        let mut fields = Vec::new();
+        let mut methods = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let mdoc = self.collect_doc();
+            if self.peek() == Some(&Token::Fn) {
+                methods.push(self.parse_function_with_doc(mdoc)?);
+            } else {
+                // campo: `nome: Tipo` (o tipo é obrigatório nos campos).
+                let fname = self.ident()?;
+                self.expect(Token::Colon)?;
+                let ty = Some(self.parse_type()?);
+                fields.push(Field { name: fname, ty });
+            }
+        }
+        self.expect(Token::RBrace)?;
+        Ok(TypeDecl { name, fields, methods, doc })
     }
 }

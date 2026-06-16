@@ -35,7 +35,7 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
     };
 
     // 2) Parsing — erro com posição exacta (ParseError carrega span).
-    let fns = match Parser::new(toks).parse_program() {
+    let prog = match Parser::new(toks).parse_program() {
         Ok(f) => f,
         Err(e) => {
             let (line, col) = ayeze_lexer::line_col(src, e.span.start);
@@ -53,7 +53,7 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
     //    carregar spans; por agora reportamos na linha 1, ver Parte 7).
     let mut out = Vec::new();
     let mut resolver = ayeze_sema::Resolver::new();
-    resolver.resolve_program(&fns);
+    resolver.resolve_program(&prog);
     for d in &resolver.diags {
         out.push(LspDiag {
             line: 1,
@@ -63,7 +63,7 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
             message: d.msg.clone(),
         });
     }
-    for f in &fns {
+    for f in &prog.functions {
         if let Some(d) = ayeze_sema::check_function(f) {
             out.push(LspDiag {
                 line: 1,
@@ -90,9 +90,12 @@ pub fn completions(src: &str) -> Vec<String> {
     .collect();
 
     if let Ok(toks) = ayeze_lexer::tokenize(src) {
-        if let Ok(fns) = Parser::new(toks).parse_program() {
-            for f in fns {
+        if let Ok(prog) = Parser::new(toks).parse_program() {
+            for f in prog.functions {
                 items.push(f.name);
+            }
+            for t in prog.types {
+                items.push(t.name); // tipos também são completáveis
             }
         }
     }
