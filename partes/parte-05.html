@@ -207,9 +207,12 @@ pub enum Stmt {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Dim { Named(String), Lit(usize) }   // dimensão: `s` (simbólica) ou `512`
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     Named(String),
-    Tensor(Box&lt;Type&gt;),
+    Tensor(Box&lt;Type&gt;, Vec&lt;Dim&gt;),   // tensor&lt;f32&gt;[s, d] — forma opcional
     Chan(Box&lt;Type&gt;),
     List(Box&lt;Type&gt;),
     Optional(Box&lt;Type&gt;),
