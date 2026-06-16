@@ -1,0 +1,146 @@
+//! Resolução de nomes com pilha de escopos + avisos de variáveis não usadas.
+
+use crate::diag::Diagnostic;
+use ayeze_parser::ast::{Block, Expr, Function, Stmt};
+use std::collections::HashMap;
+
+struct Sym {
+    used: bool,
+}
+
+#[derive(Default)]
+pub struct Resolver {
+    scopes: Vec<HashMap<String, Sym>>,
+    pub diags: Vec<Diagnostic>,
+}
+
+impl Resolver {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn begin(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn end(&mut self) {
+        let scope = self.scopes.pop().expect("escopo desbalanceado");
+        for (name, sym) in scope {
+            if !sym.used && !name.starts_with('_') {
+                self.diags.push(Diagnostic::warn(
+                    "W0001",
+                    format!("variável `{name}` nunca é usada (prefixa com `_` se for intencional)"),
+                ));
+            }
+        }
+    }
+
+    fn declare(&mut self, name: &str) {
+        self.scopes
+            .last_mut()
+            .expect("sem escopo")
+            .insert(name.to_string(), Sym { used: false });
+    }
+
+    fn use_name(&mut self, name: &str) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(sym) = scope.get_mut(name) {
+                sym.used = true;
+                return;
+            }
+        }
+        self.diags.push(Diagnostic::error(
+            "E0425",
+            format!("nome `{name}` não está em scope"),
+        ));
+    }
+
+    /// Resolve um programa inteiro: declara os nomes das funções no escopo global
+    /// (para as chamadas entre funções resolverem) e depois resolve cada corpo.
+    pub fn resolve_program(&mut self, fns: &[Function]) {
+        self.begin(); // escopo global
+        for f in fns {
+            self.declare(&f.name);
+        }
+        for f in fns {
+            self.begin(); // escopo da função (parâmetros)
+            for p in &f.params {
+                self.declare(&p.name);
+            }
+            for s in &f.body {
+                self.resolve_stmt(s);
+            }
+            self.end();
+        }
+        // O escopo global é descartado SEM avisar: nomes de funções são API
+        // (entry points), não "variáveis não usadas".
+        self.scopes.pop();
+    }
+
+    /// Resolve o corpo de uma função (ponto de entrada).
+    pub fn resolve_block(&mut self, block: &Block) {
+        self.begin();
+        for stmt in block {
+            self.resolve_stmt(stmt);
+        }
+        self.end();
+    }
+
+    fn resolve_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                self.resolve_expr(value); // o valor é resolvido ANTES de declarar (apanha `let y = y`)
+                self.declare(name);
+            }
+            Stmt::Assign { name, value } => {
+                self.resolve_expr(value);
+                self.use_name(name); // atribuir a um nome conta como usá-lo (tem de existir)
+            }
+            Stmt::Return(Some(e)) => self.resolve_expr(e),
+            Stmt::Return(None) => {}
+            Stmt::If { cond, then_block, else_block } => {
+                self.resolve_expr(cond);
+                self.resolve_block(then_block);
+                if let Some(eb) = else_block {
+                    self.resolve_block(eb);
+                }
+            }
+            Stmt::For { var, iter, body } => {
+                self.resolve_expr(iter);
+                self.begin();
+                self.declare(var);
+                for s in body {
+                    self.resolve_stmt(s);
+                }
+                self.end();
+            }
+            Stmt::Defer(e) | Stmt::Spawn(e) => self.resolve_expr(e),
+            Stmt::Expr(e) => self.resolve_expr(e),
+        }
+    }
+
+    fn resolve_expr(&mut self, e: &Expr) {
+        match e {
+            Expr::Ident(n) => self.use_name(n),
+            Expr::Unary { expr, .. } => self.resolve_expr(expr),
+            Expr::Binary { left, right, .. } => {
+                self.resolve_expr(left);
+                self.resolve_expr(right);
+            }
+            Expr::Call { callee, args } => {
+                self.resolve_expr(callee);
+                for a in args {
+                    self.resolve_expr(a);
+                }
+            }
+            Expr::Index { base, index } => {
+                self.resolve_expr(base);
+                self.resolve_expr(index);
+            }
+            Expr::Field { base, .. } => self.resolve_expr(base),
+            Expr::Try { expr } | Expr::Await { expr } => self.resolve_expr(expr),
+            // literais: nada a resolver
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) => {}
+        }
+    }
+}
