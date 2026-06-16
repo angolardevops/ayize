@@ -11,6 +11,7 @@ pub mod http;
 pub mod io;
 pub mod json;
 pub mod random;
+pub mod safetensors;
 pub mod serve;
 
 pub use json::Json;
