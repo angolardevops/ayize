@@ -603,10 +603,42 @@ impl Diagnostic {
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-typeck</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>17/17</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>21/21</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric"><b>5</b><span>ficheiros (+<code>shape</code>)</span></div>
-              <div class="metric ok"><b>tensor[s,d]</b><span>shape no tipo</span></div>
+              <div class="metric"><b>6</b><span>ficheiros (+<code>shape</code>/<code>program</code>)</span></div>
+              <div class="metric ok"><b>ligado ao check</b><span>type-check gradual (H4)</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🔌</span>
+              <div>
+                <p class="ct-title">Hardening H4: o type-checker corre agora no <code>ayeze check</code> (gradual)</p>
+                <p>Antes, <code>1 + "x"</code> passava o <code>check</code> e só rebentava em runtime — o "estático como
+                Rust" não era <em>enforced</em>. Agora o <code>ayeze-typeck</code> está ligado ao pipeline de análise
+                (<code>ayeze-driver::analyse</code>), mas de forma <strong>gradual e sem falsos positivos</strong>:
+                todos os identificadores são tratados como <code>dyn</code> (permissivo nos nomes), por isso só
+                <strong>conflitos demonstráveis entre tipos concretos</strong> são reportados.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do `ayeze check`</span></div>
+<pre><code class="language-bash">$ cat bad.az
+fn main() { return 1 + "x" }
+$ ayeze check bad.az
+[E0510] error: type mismatch: expected int, found string
+
+$ cat niln.az
+fn main() { let t: int = nil return t }
+$ ayeze check niln.az
+[E0510] error: type mismatch: expected int, found ?_       # nil só cabe em ?T
+
+# código dinâmico legítimo (fib, structs, métodos, ?) → 0 falsos positivos
+$ ayeze check examples/fib.az        →  no problems
+$ ayeze check examples/result.az     →  no problems</code></pre>
+                </div>
+                <p style="margin-bottom:0">É a filosofia gradual em ação: o que se <em>pode provar</em> errado em
+                compile time é apanhado já; o resto fica para o runtime (com erros de causa raiz, H1–H3). À medida que
+                a inferência cobrir chamadas/campos, mais erros migram para compile time — sem nunca bloquear código
+                dinâmico legítimo.</p>
+              </div>
             </div>
 
             <h4>1 · Compilar &amp; testar</h4>
