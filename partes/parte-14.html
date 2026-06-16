@@ -776,7 +776,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/tokenizer.az" target="_blank">tokenizer.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/nanogpt.az" target="_blank">nanogpt.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/quant.az" target="_blank">quant.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/kvcache.az" target="_blank">kvcache.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/kvcache.az" target="_blank">kvcache.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/checkpoint.az" target="_blank">checkpoint.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -801,17 +802,18 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_gpt_demo.rs" target="_blank">serve_gpt_demo</a> (nanoGPT servido via OpenAI),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/quant_demo.rs" target="_blank">quant_demo</a> (int8: 4× menos memória),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/kvcache_demo.rs" target="_blank">kvcache_demo</a> (geração O(n)),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/matmul_bench.rs" target="_blank">matmul_bench</a> (matmul paralelo 4×).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/matmul_bench.rs" target="_blank">matmul_bench</a> (matmul paralelo 4×),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/checkpoint_demo.rs" target="_blank">checkpoint_demo</a> (safetensors round-trip).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/kvcache (matmul paralelo)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/kvcache/checkpoint (25 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>106/106</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>108/108</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>int8·KV-cache·∥matmul</b><span>eixo Gerganov</span></div>
-              <div class="metric ok"><b>BPE</b><span>lossless + comprime</span></div>
+              <div class="metric ok"><b>safetensors↔nn</b><span>round-trip idêntico</span></div>
+              <div class="metric ok"><b>int8·KV·∥matmul</b><span>eixo Gerganov</span></div>
             </div>
 
             <div class="callout note">
@@ -863,6 +865,24 @@ x @ w  (int8) = [8.45, 10.17, 11.95, 13.68]   # ~1% de erro, 4× menos memória
 sequencial: 39 ms
 paralelo:   9 ms  (4x mais rápido)   ·  idêntico ao sequencial: true</code></pre>
                 </div>
+              </div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">💾</span>
+              <div>
+                <p class="ct-title">Interop — <code>checkpoint</code>: pesos em safetensors (Hugging Face)</p>
+                <p>Fecha o eixo de interop: o <em>state dict</em> de um modelo (pesos nomeados) grava-se em
+                <strong>safetensors</strong> (o formato HF) e recarrega-se num modelo fresco. Provado por um teste e
+                pela demo: treinar → gravar → carregar → a <strong>geração é idêntica</strong>.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">checkpoint_demo — saída real</span></div>
+<pre><code class="language-bash">pesos gravados: 27870 bytes safetensors  (sha256: bd5ebb61...)
+treinado:    "ayeze treina llms. ayeze t"
+recarregado: "ayeze treina llms. ayeze t"   ·  idêntico: true</code></pre>
+                </div>
+                <p style="margin-bottom:0">A mesma porta serve para carregar pesos de modelos <em>pré-treinados</em>
+                do ecossistema HF (o formato é o mesmo) e inferi-los na Ayeze.</p>
               </div>
             </div>
 
