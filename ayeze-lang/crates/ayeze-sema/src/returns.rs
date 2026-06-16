@@ -40,7 +40,7 @@ pub fn check_function(f: &Function) -> Option<Diagnostic> {
     if f.ret.is_some() && !always_returns(&f.body) {
         Some(Diagnostic::error(
             "E0317",
-            format!("função `{}` pode terminar sem retornar um valor", f.name),
+            format!("function `{}` may finish without returning a value", f.name),
         ))
     } else {
         None

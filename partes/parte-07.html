@@ -166,7 +166,7 @@ impl Resolver {
             if !sym.used &amp;&amp; !name.starts_with('_') {   // _nome silencia o aviso (como Go/Rust)
                 self.diags.push(Diagnostic::warn(
                     "W0001",
-                    format!("variável `{name}` nunca é usada (prefixa com `_` se for intencional)"),
+                    format!("variable `{name}` is never used (prefix with `_` if intentional)"),
                 ));
             }
         }
@@ -188,7 +188,7 @@ impl Resolver {
         }
         self.diags.push(Diagnostic::error(
             "E0425",
-            format!("nome `{name}` não está em scope"),
+            format!("name `{name}` is not in scope"),
         ));
     }
 
@@ -397,13 +397,13 @@ pub fn check_dead_code(block: &amp;Block, out: &amp;mut Vec&lt;Diagnostic&gt;) {
 // (o aviso de variável não usada já é emitido em `end` — secção 7.2)</code></pre>
         </div>
         <p>Exemplo do que o developer vê:</p>
-        <div class="ascii">warning[W0001]: variável `temp` nunca é usada
+        <div class="ascii">warning[W0001]: variable `temp` is never used
   ┌─ treino.az:5:9
   │
 5 │     let temp = batch.size()
-  │         ^^^^ declarada aqui, mas nunca lida
+  │         ^^^^ declared here, but never read
   │
-  = ajuda: prefixa com `_` (`_temp`) se for intencional</div>
+  = help: prefix with `_` (`_temp`) if intentional</div>
       </section>
 
       <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->

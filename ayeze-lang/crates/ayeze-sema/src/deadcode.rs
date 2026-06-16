@@ -10,7 +10,7 @@ pub fn check_dead_code(block: &Block, out: &mut Vec<Diagnostic>) {
         if returned {
             out.push(Diagnostic::warn(
                 "W0002",
-                "código inalcançável (depois de `return`)",
+                "unreachable code (after `return`)",
             ));
             break; // um aviso por bloco basta
         }

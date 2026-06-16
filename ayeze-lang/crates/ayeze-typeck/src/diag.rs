@@ -57,10 +57,10 @@ impl Diagnostic {
             out.push_str(&format!("   | {}\n", lbl.msg));
         }
         if let Some(h) = &self.help {
-            out.push_str(&format!("   = ajuda: {}\n", h));
+            out.push_str(&format!("   = help: {}\n", h));
         }
         if let Some(cause) = &self.caused_by {
-            out.push_str("   = causado por:\n");
+            out.push_str("   = caused by:\n");
             out.push_str(&cause.render(src));
         }
         out

@@ -23,11 +23,11 @@ fn ayeze_print(args: &[Value]) -> Value {
 pub fn try_load(src: &str) -> Result<Env, String> {
     let toks = ayeze_lexer::tokenize(src).map_err(|e| {
         let (l, c) = ayeze_lexer::line_col(src, e.span.start);
-        format!("erro de lexing em {l}:{c}: caractere inesperado {:?}", e.text)
+        format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
     })?;
     let fns = Parser::new(toks).parse_program().map_err(|e| {
         let (l, c) = ayeze_lexer::line_col(src, e.span.start);
-        format!("erro de sintaxe em {l}:{c}: {}", e.msg)
+        format!("syntax error at {l}:{c}: {}", e.msg)
     })?;
 
     let g = global();
@@ -49,18 +49,18 @@ pub fn try_load(src: &str) -> Result<Env, String> {
 /// código e a causa raiz — em vez de produzir um resultado errado em silêncio.
 pub fn try_run(src: &str) -> Result<Value, String> {
     let g = try_load(src)?;
-    let main = lookup(&g, "main").ok_or_else(|| "falta a função `fn main`".to_string())?;
+    let main = lookup(&g, "main").ok_or_else(|| "missing the `fn main` function".to_string())?;
     call(main, vec![]).map_err(|e| e.to_string())
 }
 
 /// Carrega um programa (versão de conveniência que entra em pânico em erro — testes).
 pub fn load(src: &str) -> Env {
-    try_load(src).expect("programa Ayeze inválido")
+    try_load(src).expect("invalid Ayeze program")
 }
 
 /// Corre um programa (versão de conveniência que entra em pânico em erro — testes).
 pub fn run(src: &str) -> Value {
-    try_run(src).expect("programa Ayeze inválido")
+    try_run(src).expect("invalid Ayeze program")
 }
 
 #[cfg(test)]
@@ -158,7 +158,7 @@ mod tests {
     fn divisao_por_zero_e_erro_nao_zero_silencioso() {
         let err = try_run("fn main() { return 10 / 0 }").unwrap_err();
         assert!(err.contains("E0501"), "esperava E0501, veio: {err}");
-        assert!(err.contains("divisão por zero"));
+        assert!(err.contains("division by zero"));
     }
 
     #[test]
@@ -173,7 +173,7 @@ mod tests {
         let xs = list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
         let err = call(f, vec![xs, Value::Int(5)]).unwrap_err();
         assert_eq!(err.code, "E0502");
-        assert!(err.msg.contains("3 elementos"), "msg: {}", err.msg);
+        assert!(err.msg.contains("3 elements"), "msg: {}", err.msg);
     }
 
     #[test]
