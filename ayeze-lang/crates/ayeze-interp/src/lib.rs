@@ -11,11 +11,27 @@ pub use value::Value;
 use ayeze_parser::Parser;
 use std::rc::Rc;
 
-/// Carrega as funções de um programa num environment global e devolve-o.
-pub fn load(src: &str) -> Env {
-    let toks = ayeze_lexer::tokenize(src).expect("erro de lexing");
-    let fns = Parser::new(toks).parse_program().expect("erro de parsing");
+/// Função nativa `print(...)`: escreve os argumentos no stdout, separados por espaço.
+fn ayeze_print(args: &[Value]) -> Value {
+    let parts: Vec<String> = args.iter().map(value::display).collect();
+    println!("{}", parts.join(" "));
+    Value::Nil
+}
+
+/// Carrega as funções de um programa num environment global (com os nativos), sem
+/// entrar em pânico — devolve um erro legível em caso de lexing/parsing inválido.
+pub fn try_load(src: &str) -> Result<Env, String> {
+    let toks = ayeze_lexer::tokenize(src).map_err(|e| {
+        let (l, c) = ayeze_lexer::line_col(src, e.span.start);
+        format!("erro de lexing em {l}:{c}: caractere inesperado {:?}", e.text)
+    })?;
+    let fns = Parser::new(toks).parse_program().map_err(|e| {
+        let (l, c) = ayeze_lexer::line_col(src, e.span.start);
+        format!("erro de sintaxe em {l}:{c}: {}", e.msg)
+    })?;
+
     let g = global();
+    g.borrow_mut().define("print", Value::Native(ayeze_print)); // nativo embutido
     for f in fns {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let cl = Value::Closure {
@@ -25,14 +41,24 @@ pub fn load(src: &str) -> Env {
         };
         g.borrow_mut().define(&f.name, cl);
     }
-    g
+    Ok(g)
 }
 
-/// Corre um programa: carrega-o e chama `main()`.
+/// Corre um programa sem entrar em pânico: carrega-o e chama `main()`.
+pub fn try_run(src: &str) -> Result<Value, String> {
+    let g = try_load(src)?;
+    let main = lookup(&g, "main").ok_or_else(|| "falta a função `fn main`".to_string())?;
+    Ok(call(main, vec![]))
+}
+
+/// Carrega um programa (versão de conveniência que entra em pânico em erro — testes).
+pub fn load(src: &str) -> Env {
+    try_load(src).expect("programa Ayeze inválido")
+}
+
+/// Corre um programa (versão de conveniência que entra em pânico em erro — testes).
 pub fn run(src: &str) -> Value {
-    let g = load(src);
-    let main = lookup(&g, "main").expect("falta `fn main`");
-    call(main, vec![])
+    try_run(src).expect("programa Ayeze inválido")
 }
 
 #[cfg(test)]

@@ -4,6 +4,10 @@ use crate::diag::Diagnostic;
 use ayeze_parser::ast::{Block, Expr, Function, Stmt};
 use std::collections::HashMap;
 
+/// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
+/// análise para não serem reportadas como "fora de scope".
+const BUILTINS: &[&str] = &["print"];
+
 struct Sym {
     used: bool,
 }
@@ -59,6 +63,9 @@ impl Resolver {
     /// (para as chamadas entre funções resolverem) e depois resolve cada corpo.
     pub fn resolve_program(&mut self, fns: &[Function]) {
         self.begin(); // escopo global
+        for &builtin in BUILTINS {
+            self.declare(builtin); // funções nativas embutidas (ver ayeze-interp)
+        }
         for f in fns {
             self.declare(&f.name);
         }

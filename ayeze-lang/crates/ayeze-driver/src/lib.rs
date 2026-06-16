@@ -33,15 +33,16 @@ pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     Ok(diags)
 }
 
-/// Corre um programa Ayeze (string), chamando `main()`. Devolve o valor de retorno.
-pub fn run_str(src: &str) -> Value {
-    ayeze_interp::run(src)
+/// Corre um programa Ayeze (string), chamando `main()`. Erro legível (sem pânico).
+pub fn run_str(src: &str) -> Result<Value, String> {
+    ayeze_interp::try_run(src)
 }
 
-/// Corre um ficheiro `.az` do disco.
-pub fn run_file(path: &str) -> std::io::Result<Value> {
-    let src = std::fs::read_to_string(path)?;
-    Ok(run_str(&src))
+/// Corre um ficheiro `.az` do disco. Erro legível em caso de I/O, lexing ou parsing.
+pub fn run_file(path: &str) -> Result<Value, String> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| format!("não consegui ler '{path}': {e}"))?;
+    ayeze_interp::try_run(&src)
 }
 
 #[cfg(test)]
@@ -51,7 +52,7 @@ mod tests {
     #[test]
     fn corre_fib_de_string() {
         let src = "fn fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } fn main() { return fib(10) }";
-        assert_eq!(run_str(src), Value::Int(55));
+        assert_eq!(run_str(src).unwrap(), Value::Int(55));
     }
 
     #[test]
