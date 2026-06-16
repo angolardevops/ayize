@@ -737,7 +737,9 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/http.rs" target="_blank">http.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/serve.rs" target="_blank">serve.rs</a> (OpenAI-compat) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/safetensors.rs" target="_blank">safetensors.rs</a> (interop HF) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/os.rs" target="_blank">os.rs</a> (env/args/exec).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/os.rs" target="_blank">os.rs</a> (env/args/exec) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/fs.rs" target="_blank">fs.rs</a> +
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -746,7 +748,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/hash.az" target="_blank">hash.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/serve.az" target="_blank">serve.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/safetensors.az" target="_blank">safetensors.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/os.az" target="_blank">os.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/os.az" target="_blank">os.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/fs.az" target="_blank">fs.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -759,23 +762,33 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>44/44</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>49/49</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>Reader/Writer</b><span>tronco componível</span></div>
-              <div class="metric ok"><b>os/exec</b><span>subprocessos reais</span></div>
+              <div class="metric ok"><b>os·fs·path</b><span>track DevOps</span></div>
             </div>
 
             <div class="callout note">
               <span class="ico">⚙️</span>
               <div>
-                <p class="ct-title">Track Sistemas/DevOps — módulo <code>os</code> (env · args · exec)</p>
-                <p>O primeiro módulo do track de sistemas: ambiente, argumentos, diretório de trabalho e
-                <strong>subprocessos</strong>. O <code>env</code> devolve <code>?string</code> (o <code>nil</code>-as-opcional:
-                uma variável pode não existir, e o tipo di-lo); o <code>exec</code> corre um processo e captura
-                <code>code</code>/<code>stdout</code>/<code>stderr</code>, estilo <code>os/exec</code> do Go.</p>
+                <p class="ct-title">Track Sistemas/DevOps — <code>os</code> · <code>fs</code> · <code>path</code></p>
+                <p>Os primeiros módulos do track de sistemas. <code>os</code>: ambiente, argumentos e
+                <strong>subprocessos</strong> (<code>env</code> devolve <code>?string</code> — o <code>nil</code>-as-opcional;
+                <code>exec</code> captura <code>code</code>/<code>stdout</code>/<code>stderr</code>, estilo Go).
+                <code>path</code>: manipulação <em>pura</em> de caminhos (<code>join</code>/<code>parent</code>/<code>ext</code>/<code>basename</code>).
+                <code>fs</code>: o sistema de ficheiros real (<code>exists</code>/<code>is_dir</code>/<code>read_dir</code>/<code>walk</code>/<code>size</code>).</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">fs + path (API .az)</span></div>
+<pre><code class="language-ayeze">let p = path.join("modelos", "gpt.safetensors")  // "modelos/gpt.safetensors"
+path.ext(p)          // ?string → "safetensors"
+fs.create_dir_all("saidas/checkpoints")?
+for f in fs.walk(".")? {                          // travessia recursiva
+    if let e = path.ext(f) { if e == "az" { print(f) } }
+}</code></pre>
+                </div>
                 <div class="code-block">
                   <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">os_demo — saída real (cargo run -p ayeze-stdlib --example os_demo)</span></div>
 <pre><code class="language-bash">AYEZE_DEMO = Some("ligado")
