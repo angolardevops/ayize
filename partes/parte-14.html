@@ -741,7 +741,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/fs.rs" target="_blank">fs.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/time.rs" target="_blank">time.rs</a> (duração/cronómetro) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -753,7 +754,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/os.az" target="_blank">os.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/fs.az" target="_blank">fs.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/time.az" target="_blank">time.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/crypto.az" target="_blank">crypto.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/crypto.az" target="_blank">crypto.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/log.az" target="_blank">log.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -764,17 +766,34 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/safetensors_demo.rs" target="_blank">safetensors_demo</a> (round-trip de pesos),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/os_demo.rs" target="_blank">os_demo</a> (env/exec real),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/time_demo.rs" target="_blank">time_demo</a> (cronómetro real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/crypto_demo.rs" target="_blank">crypto_demo</a> (CSPRNG vs random).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/crypto_demo.rs" target="_blank">crypto_demo</a> (CSPRNG vs random),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/log_demo.rs" target="_blank">log_demo</a> (texto vs JSON).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path/time/crypto</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path/time/crypto/log</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>59/59</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>63/63</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>crypto</b><span>CSPRNG ≠ random</span></div>
-              <div class="metric ok"><b>os·fs·path·time</b><span>track DevOps</span></div>
+              <div class="metric ok"><b>log</b><span>estruturado (texto/JSON)</span></div>
+            </div>
+
+            <div class="callout note">
+              <span class="ico">📋</span>
+              <div>
+                <p class="ct-title">Track Sistemas/DevOps — <code>log</code> estruturado (observabilidade)</p>
+                <p>Logging com <strong>níveis</strong> (debug/info/warn/error), <strong>campos chave-valor</strong> e
+                duas saídas: <em>texto</em> (humano) e <em>JSON</em> (máquina, para ingestão). Compõe com
+                <code>json</code> (escaping correto) e <code>time</code> (timestamp). As funções de formatação são
+                <strong>puras</strong> — testadas com saída determinística.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">log_demo — saída real</span></div>
+<pre><code class="language-bash">texto: INFO ts=1718000000 request path=/v1/chat/completions status=200 ms=42
+json:  {"level":"info","ts":1718000000,"msg":"request","path":"/v1/chat/completions","status":"200","ms":"42"}</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout danger">
