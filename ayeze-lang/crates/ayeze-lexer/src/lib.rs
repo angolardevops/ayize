@@ -77,6 +77,15 @@ mod tests {
     }
 
     #[test]
+    fn doc_comment_e_token_mas_comentario_normal_e_descartado() {
+        // `///` vira DocComment (conteúdo sem o `///`, trimado); `//` é descartado.
+        assert_eq!(
+            toks("/// soma dois\n// nota interna\nfn"),
+            vec![DocComment("soma dois".into()), Fn]
+        );
+    }
+
+    #[test]
     fn maximal_munch_dos_operadores() {
         assert_eq!(
             toks("a -> b <- c ..= d |> e"),
