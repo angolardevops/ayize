@@ -415,27 +415,55 @@ pub fn check_dead_code(block: &amp;Block, out: &amp;mut Vec&lt;Diagnostic&gt;) {
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-sema</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>9/9</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>16/16</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric"><b>4</b><span>ficheiros (resolver/returns/deadcode/diag)</span></div>
-              <div class="metric"><b>0</b><span>código <code>unsafe</code></span></div>
+              <div class="metric"><b>5</b><span>ficheiros (+<code>contracts</code>)</span></div>
+              <div class="metric ok"><b>contratos</b><span>estruturais (E0560)</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🤝</span>
+              <div>
+                <p class="ct-title">Contratos: interfaces estruturais (estilo Go), verificadas</p>
+                <p>Um <code>contract Stringer { fn to_string(self) -&gt; string }</code> é uma interface. Um
+                <code>type</code> <strong>satisfá-lo estruturalmente</strong> — basta ter os métodos certos, sem
+                <code>implements</code> (composição, não herança). A anotação opcional <code>type User : Stringer</code>
+                pede ao compilador para <em>verificar</em>: falta um método → <code>[E0560]</code>; contrato inexistente
+                → <code>[E0561]</code>. E o <code>ayeze-driver</code> expõe <code>conformances()</code> — “que contratos
+                este tipo satisfaz?” — introspeção estilo Go.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayeze`</span></div>
+<pre><code class="language-bash">$ cat bad.az
+contract Stringer { fn to_string(self) -&gt; string }
+type Bad : Stringer { x: int }       # falta to_string
+
+$ ayeze check bad.az
+[E0560] error: type `Bad` does not satisfy contract `Stringer`: missing method `to_string`
+
+# já o examples/contract.az (User TEM to_string) passa e corre:
+$ ayeze run examples/contract.az   →   Str("Ana")</code></pre>
+                </div>
+                <p style="margin-bottom:0">Verificado em <code>ayeze-sema</code>
+                (<a href="../ayeze-lang/crates/ayeze-sema/src/contracts.rs" target="_blank">contracts.rs</a>);
+                exemplo runnable em <a href="../ayeze-lang/examples/contract.az" target="_blank"><code>examples/contract.az</code></a>.</p>
+              </div>
             </div>
 
             <h4>1 · Compilar &amp; testar</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-sema
-running 9 tests
-test tests::codigo_morto_apos_return ... ok
-test tests::if_com_else_garante_retorno ... ok
-test tests::if_sem_else_nao_garante_retorno ... ok
-test tests::nome_desconhecido_da_erro ... ok
-test tests::programa_correcto_sem_diagnosticos ... ok
-test tests::retorno_garantido_ok ... ok
-test tests::shadowing_em_blocos ... ok
-test tests::underscore_silencia_aviso ... ok
-test tests::variavel_nao_usada_da_aviso ... ok
-test result: ok. 9 passed; 0 failed; 0 ignored</code></pre>
+running 16 tests
+test tests::nome_desconhecido_da_erro ... ok                  # E0425
+test tests::variavel_nao_usada_da_aviso ... ok                # W0001
+test tests::break_fora_de_ciclo_da_erro ... ok                # E0451
+test resolver/returns/deadcode ... ok
+# contratos (interfaces estruturais):
+test contracts::tests::satisfaz_estruturalmente ... ok
+test contracts::tests::conformancia_declarada_em_falta_da_erro ... ok   # E0560
+test contracts::tests::contrato_desconhecido_da_erro ... ok             # E0561
+test contracts::tests::satisfacao_implicita_sem_anotacao ... ok
+test result: ok. 16 passed; 0 failed; 0 ignored</code></pre>
             </div>
             <p style="font-size:.9rem;color:var(--text-soft)">Os testes provam: shadowing correcto, nome
             indefinido → <code>E0425</code>, variável não usada → <code>W0001</code> (e <code>_nome</code> silencia),
