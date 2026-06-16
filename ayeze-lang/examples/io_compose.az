@@ -1,0 +1,55 @@
+// O TRONCO componível da stdlib: as interfaces `Reader` e `Writer` (estilo Go),
+// e `copy` que liga qualquer Reader a qualquer Writer. Corre no interpretador.
+//   ayeze run examples/io_compose.az   →   Int(5050)   (1+2+...+100)
+
+/// Uma fonte de itens: `read` devolve o próximo item, ou `nil` no fim (EOF).
+contract Reader {
+    fn read(self) -> ?int
+}
+
+/// Um destino de itens: `write` recebe um item e devolve o total escrito.
+contract Writer {
+    fn write(self, x) -> int
+}
+
+/// Lê os inteiros de `next` até `last`, um de cada vez (um Reader).
+type Counter : Reader {
+    next: int
+    last: int
+
+    fn read(self) -> ?int {
+        if self.next > self.last { return nil }   // EOF
+        let v = self.next
+        self.next = self.next + 1
+        return v
+    }
+}
+
+/// Acumula a soma de tudo o que recebe (um Writer).
+type Sink : Writer {
+    total: int
+
+    fn write(self, x) -> int {
+        self.total = self.total + x
+        return self.total
+    }
+}
+
+/// O coração componível: copia de um Reader para um Writer até ao EOF.
+/// Funciona com QUALQUER tipo que satisfaça os contratos — sem o saber.
+fn copy(src, dst) {
+    loop {
+        if let x = src.read() {
+            dst.write(x)
+        } else {
+            break
+        }
+    }
+}
+
+fn main() {
+    let r = Counter { next: 1, last: 100 }
+    let w = Sink { total: 0 }
+    copy(r, w)
+    return w.total   // 5050
+}
