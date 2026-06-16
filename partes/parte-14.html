@@ -767,7 +767,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/nn.az" target="_blank">nn.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/autograd.az" target="_blank">autograd.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/optim.az" target="_blank">optim.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/model.az" target="_blank">model.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/model.az" target="_blank">model.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/gpt.az" target="_blank">gpt.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -785,17 +786,41 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/nn_demo.rs" target="_blank">nn_demo</a> (Linear + atenção real),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/autograd_demo.rs" target="_blank">autograd_demo</a> (SGD baixa a loss),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/train_demo.rs" target="_blank">train_demo</a> (classificador: cross-entropy + Adam),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/xor_demo.rs" target="_blank">xor_demo</a> (MLP resolve XOR).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/xor_demo.rs" target="_blank">xor_demo</a> (MLP resolve XOR),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/gpt_demo.rs" target="_blank">gpt_demo</a> (mini-GPT: atenção causal + treino).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/optim/model (20 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/model (20 módulos, núcleo de GPT)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>86/86</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>92/92</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>MLP</b><span>resolve XOR (treino real)</span></div>
-              <div class="metric ok"><b>Adam</b><span>converge</span></div>
+              <div class="metric ok"><b>atenção causal</b><span>+ embedding + GELU ✓</span></div>
+              <div class="metric ok"><b>mini-GPT</b><span>treina e prevê</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🤖</span>
+              <div>
+                <p class="ct-title">Track IA — bloco Transformer treinável: embedding + atenção causal + GELU</p>
+                <p>O coração de um GPT, tudo diferenciável e <em>gradient-checked</em>: <code>embedding</code> (lookup
+                com scatter no backward), <code>gelu</code>, <code>softmax_rows</code>, <code>transpose</code>,
+                <code>scale</code> e <strong>atenção causal</strong> — a máscara põe <code>-∞</code> acima da diagonal,
+                logo cada posição só "vê" o passado (o que torna o modelo <strong>autoregressivo</strong>). Empilhado
+                com <code>Embedding</code> + <code>Linear</code> + <code>cross_entropy</code> + <code>Adam</code>, dá um
+                <strong>mini-GPT que treina</strong>:</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">gpt_demo — saída real (embedding → atenção causal → head)</span></div>
+<pre><code class="language-bash">mini-GPT (embedding → atenção causal → head):
+  step   0: loss = 1.10658
+  step 400: loss = 0.00000
+entrada  = [0, 1, 2, 0, 1]      ("abcab")
+predição = [1, 2, 0, 1, 2]  alvo = [1, 2, 0, 1, 2]   ✓ prevê o próximo token</code></pre>
+                </div>
+                <p style="margin-bottom:0">Falta para o <strong>nanoGPT</strong> completo: multi-head (slice+concat),
+                embedding posicional, layernorm treinável no bloco, e um <strong>tokenizer</strong> (texto↔ids).</p>
+              </div>
             </div>
 
             <div class="callout danger">
