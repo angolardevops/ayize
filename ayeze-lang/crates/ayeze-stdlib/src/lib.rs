@@ -6,6 +6,7 @@
 //! módulo migra de Rust para Ayeze (`.az`).
 
 pub mod autograd;
+pub mod checkpoint;
 pub mod crypto;
 pub mod flags;
 pub mod fs;
