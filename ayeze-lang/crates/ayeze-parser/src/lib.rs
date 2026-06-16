@@ -113,7 +113,21 @@ impl Parser {
                 self.expect(Token::Lt)?;
                 let t = self.parse_type()?;
                 self.expect(Token::Gt)?;
-                Ok(Type::Tensor(Box::new(t)))
+                // forma opcional: `tensor<T>[d1, d2, ...]`
+                let shape = if self.eat(&Token::LBracket) {
+                    let mut dims = Vec::new();
+                    while self.peek() != Some(&Token::RBracket) {
+                        dims.push(self.parse_dim()?);
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(Token::RBracket)?;
+                    dims
+                } else {
+                    Vec::new()
+                };
+                Ok(Type::Tensor(Box::new(t), shape))
             }
             Some(Token::Chan) => {
                 self.expect(Token::Lt)?;
@@ -131,6 +145,15 @@ impl Parser {
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => Ok(Type::Named(s)),
             other => Err(self.error(&format!("expected a type, found {:?}", other))),
+        }
+    }
+
+    /// Uma dimensão de tensor: um inteiro literal (`512`) ou um nome simbólico (`d`).
+    fn parse_dim(&mut self) -> Result<Dim, ParseError> {
+        match self.advance() {
+            Some(Token::Int(n)) => Ok(Dim::Lit(n as usize)),
+            Some(Token::Ident(s)) => Ok(Dim::Named(s)),
+            _ => Err(self.error("expected a dimension (a name or an integer)")),
         }
     }
 }

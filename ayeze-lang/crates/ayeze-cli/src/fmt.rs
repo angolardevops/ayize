@@ -3,7 +3,7 @@
 //! Reparse + reimpressão com regras fixas. Por construção, o output é sempre
 //! sintaticamente válido (é a serialização de uma AST). É idempotente.
 
-use ayeze_parser::ast::{BinOp, Block, Expr, Function, Stmt, Type, UnOp};
+use ayeze_parser::ast::{BinOp, Block, Dim, Expr, Function, Stmt, Type, UnOp};
 use ayeze_parser::Parser;
 
 const IND: &str = "    "; // 4 espaços
@@ -127,11 +127,26 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
 fn fmt_type(t: &Type) -> String {
     match t {
         Type::Named(n) => n.clone(),
-        Type::Tensor(inner) => format!("tensor<{}>", fmt_type(inner)),
+        Type::Tensor(inner, shape) => {
+            let base = format!("tensor<{}>", fmt_type(inner));
+            if shape.is_empty() {
+                base
+            } else {
+                let dims: Vec<String> = shape.iter().map(fmt_dim).collect();
+                format!("{base}[{}]", dims.join(", "))
+            }
+        }
         Type::Chan(inner) => format!("chan<{}>", fmt_type(inner)),
         Type::List(inner) => format!("list<{}>", fmt_type(inner)),
         Type::Optional(inner) => format!("?{}", fmt_type(inner)),
         Type::Dyn => "dyn".to_string(),
+    }
+}
+
+fn fmt_dim(d: &Dim) -> String {
+    match d {
+        Dim::Named(n) => n.clone(),
+        Dim::Lit(n) => n.to_string(),
     }
 }
 

@@ -62,11 +62,22 @@ pub enum Stmt {
     Expr(Expr),
 }
 
+/// Uma dimensão de um tensor na anotação de tipo: simbólica (`s`, `d`, `k` — uma
+/// variável ao nível de tipo) ou literal (`512`, `2`). Permite ao type-checker
+/// validar `[s,d] @ [d,k] -> [s,k]` e apanhar *shape mismatch* em compile time.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dim {
+    Named(String),
+    Lit(usize),
+}
+
 /// Uma anotação de tipo na sintaxe (resolvida no type-checker).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     Named(String),
-    Tensor(Box<Type>),
+    /// `tensor<T>` ou `tensor<T>[d1, d2, ...]`. A forma (`shape`) é opcional
+    /// (gradual): vazia = não especificada, comporta-se como um tensor sem forma.
+    Tensor(Box<Type>, Vec<Dim>),
     Chan(Box<Type>),
     List(Box<Type>),
     Optional(Box<Type>),
