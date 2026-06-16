@@ -85,6 +85,7 @@ impl Parser {
             Some(Token::Str(s)) => Ok(Expr::Str(unquote(&s))),
             Some(Token::True) => Ok(Expr::Bool(true)),
             Some(Token::False) => Ok(Expr::Bool(false)),
+            Some(Token::Nil) => Ok(Expr::Nil),
             Some(Token::Ident(s)) => Ok(Expr::Ident(s)),
             Some(Token::Minus) => Ok(Expr::Unary {
                 op: UnOp::Neg,

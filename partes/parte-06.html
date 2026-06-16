@@ -111,6 +111,36 @@ flowchart LR
             </tbody>
           </table>
         </div>
+
+        <div class="callout danger">
+          <span class="ico">💣</span>
+          <div>
+            <p class="ct-title">O "erro de mil milhões" apanhado em compile time (revisão van Rossum)</p>
+            <p>O <code>nil</code> da Ayeze <strong>não é</strong> o <code>nil</code> solto do Go (que rebenta com
+            <em>nil pointer panic</em>) nem o <code>None</code> ubíquo do Python. O <code>nil</code> só pode existir
+            onde o tipo é <strong><code>?T</code></strong> (opcional). No type-checker, <code>nil : ?T</code> (Optional
+            de uma variável fresca) e — como <code>Optional</code> só unifica com <code>Optional</code> —
+            <code>let t: int = nil</code> é <strong>rejeitado</strong>: um <code>int</code> nunca é <code>nil</code>.</p>
+            <div class="code-compare">
+              <div class="code-block">
+                <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">rejeitado pelo type-checker</span></div>
+<pre><code class="language-ayeze">let t: int = nil   // ❌ [E0308] mismatched types:
+                   //    expected `int`, found `?T`</code></pre>
+              </div>
+              <div class="code-block">
+                <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">a única forma de usar um opcional</span></div>
+<pre><code class="language-ayeze">let t: ?int = first(xs)   // ✅ opcional explícito
+if let v = t {            // desempacota em segurança
+    use(v)                // v: int (nunca nil aqui)
+} else {
+    // ausente
+}</code></pre>
+              </div>
+            </div>
+            <p style="margin-bottom:0">O <code>if let</code> é a <strong>única</strong> porta para o valor interno —
+            como no Rust/Swift. Não há como desreferenciar um <code>nil</code> por acidente: o compilador não deixa.</p>
+          </div>
+        </div>
       </section>
 
       <!-- ========== 6.2 TIPOS ========== -->
@@ -287,6 +317,9 @@ impl Infer {
             Expr::Float(_) =&gt; Ok(Ty::Float),
             Expr::Str(_) =&gt; Ok(Ty::Str),
             Expr::Bool(_) =&gt; Ok(Ty::Bool),
+            // `nil` é o valor de um opcional: tipo `?T` (Optional de T fresco).
+            // Como Optional só unifica com Optional, `let t: int = nil` é rejeitado.
+            Expr::Nil =&gt; Ok(Ty::Optional(Box::new(self.fresh()))),
             Expr::Ident(n) =&gt; env.lookup(n).ok_or_else(|| TypeError::Unknown(n.clone())),
 
             Expr::Unary { op, expr } =&gt; {

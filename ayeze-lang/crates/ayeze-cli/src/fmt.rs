@@ -87,6 +87,18 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             }
             s
         }
+        Stmt::IfLet { name, expr, then_block, else_block } => {
+            let mut s = format!(
+                "if let {name} = {} {{\n{}{}}}",
+                fmt_expr(expr, 0),
+                fmt_block(then_block, depth + 1),
+                IND.repeat(depth)
+            );
+            if let Some(eb) = else_block {
+                s.push_str(&format!(" else {{\n{}{}}}", fmt_block(eb, depth + 1), IND.repeat(depth)));
+            }
+            s
+        }
         Stmt::For { var, iter, body } => format!(
             "for {var} in {} {{\n{}{}}}",
             fmt_expr(iter, 0),
@@ -152,6 +164,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Float(x) => x.to_string(),
         Expr::Str(s) => format!("\"{s}\""),
         Expr::Bool(b) => b.to_string(),
+        Expr::Nil => "nil".to_string(),
         Expr::Ident(n) => n.clone(),
         Expr::Unary { op, expr } => {
             let s = match op {

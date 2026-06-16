@@ -42,21 +42,35 @@ impl Parser {
         })
     }
 
-    /// `if cond { ... } [else (if ... | { ... })]`
+    /// `if let nome = expr { ... } [else { ... }]`  ou  `if cond { ... } [else ...]`
     fn parse_if(&mut self) -> Result<Stmt, ParseError> {
         self.expect(Token::If)?;
+        // `if let nome = expr { ... }` — desempacotamento seguro de um opcional.
+        if self.eat(&Token::Let) {
+            let name = self.ident()?;
+            self.expect(Token::Eq)?;
+            let expr = self.parse_expr(0)?;
+            let then_block = self.parse_block()?;
+            let else_block = self.parse_else()?;
+            return Ok(Stmt::IfLet { name, expr, then_block, else_block });
+        }
         let cond = self.parse_expr(0)?;
         let then_block = self.parse_block()?;
-        let else_block = if self.eat(&Token::Else) {
+        let else_block = self.parse_else()?;
+        Ok(Stmt::If { cond, then_block, else_block })
+    }
+
+    /// O `else` opcional (com encadeamento `else if`), partilhado por `if` e `if let`.
+    fn parse_else(&mut self) -> Result<Option<Block>, ParseError> {
+        if self.eat(&Token::Else) {
             if self.peek() == Some(&Token::If) {
-                Some(vec![self.parse_if()?]) // else if → bloco com um único if
+                Ok(Some(vec![self.parse_if()?])) // else if → bloco com um único if
             } else {
-                Some(self.parse_block()?)
+                Ok(Some(self.parse_block()?))
             }
         } else {
-            None
-        };
-        Ok(Stmt::If { cond, then_block, else_block })
+            Ok(None)
+        }
     }
 
     pub fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
