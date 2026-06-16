@@ -1,0 +1,24 @@
+// Uso de `checkpoint` + `safetensors` (API .az): gravar/carregar os pesos de um
+// modelo no formato Hugging Face. NOTA: design da superfície; implementação real
+// e testada (round-trip preserva a inferência) em crates Rust.
+
+import checkpoint
+import gpt
+import tokenizer
+import random
+
+fn main() {
+    let tok = tokenizer.CharTokenizer("ayeze treina llms.")
+    let rng = random.Rng(7)
+    let model = gpt.Gpt(tok.vocab_size(), 32, 18, 64, 4, rng)
+    gpt.train_next_token(model, tok.encode("ayeze treina llms."), 700, 0.02)
+
+    // gravar os pesos em safetensors (formato HF) — ex.: para um ficheiro
+    let bytes = checkpoint.save_state(model.state())
+    io.write_bytes("modelo.safetensors", bytes)?
+
+    // ... noutra sessão: carregar para um modelo fresco
+    let restored = gpt.Gpt(tok.vocab_size(), 32, 18, 64, 4, random.Rng(123))
+    restored.load_state(checkpoint.load_state(io.read_bytes("modelo.safetensors")?)?)
+    // a inferência de `restored` é idêntica à de `model`
+}

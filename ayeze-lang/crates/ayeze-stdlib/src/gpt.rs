@@ -55,6 +55,25 @@ impl Gpt {
         p
     }
 
+    /// O *state dict* completo (pesos nomeados) — para `checkpoint::save_state`.
+    pub fn state(&self) -> Vec<(String, crate::linalg::Tensor)> {
+        let mut s = self.tok.state("tok");
+        s.extend(self.pos.state("pos"));
+        s.extend(self.fc1.state("fc1"));
+        s.extend(self.fc2.state("fc2"));
+        s.extend(self.head.state("head"));
+        s
+    }
+
+    /// Carrega os pesos de um *state dict* (de `checkpoint::load_state`).
+    pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>) {
+        self.tok.load_state(map, "tok");
+        self.pos.load_state(map, "pos");
+        self.fc1.load_state(map, "fc1");
+        self.fc2.load_state(map, "fc2");
+        self.head.load_state(map, "head");
+    }
+
     /// Gera `n_new` tokens a partir de `prompt`, autoregressivamente. `temperature`
     /// 0 = guloso (argmax); > 0 = amostragem (mais alto = mais aleatório).
     pub fn generate(&self, prompt: &[usize], n_new: usize, temperature: f32, rng: &mut Rng) -> Vec<usize> {
@@ -169,6 +188,30 @@ mod tests {
         } else {
             panic!("sem content na resposta");
         }
+    }
+
+    #[test]
+    fn safetensors_round_trip_preserva_a_inferencia() {
+        // treinar → gravar pesos em safetensors → carregar num modelo fresco →
+        // a inferência tem de ser IDÊNTICA. Fecha o eixo de interop.
+        use crate::checkpoint;
+        let seq: Vec<usize> = (0..9).map(|i| i % 3).collect();
+        let mut rng = Rng::new(5);
+        let trained = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng);
+        train_next_token(&trained, &seq, 300, 0.02);
+
+        // grava o state dict no formato safetensors (HF)
+        let bytes = checkpoint::save_state(&trained.state());
+
+        // modelo NOVO (pesos aleatórios diferentes) → carrega os pesos treinados
+        let mut rng2 = Rng::new(999);
+        let fresh = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng2);
+        let map = checkpoint::load_state(&bytes).unwrap();
+        fresh.load_state(&map);
+
+        // a inferência do modelo recarregado == a do treinado
+        let inputs = &seq[..seq.len() - 1];
+        assert_eq!(fresh.forward(inputs).value(), trained.forward(inputs).value());
     }
 
     #[test]
