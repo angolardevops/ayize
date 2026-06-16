@@ -14,9 +14,45 @@ pub enum DriverError {
     Parse(String),
 }
 
+/// Tamanho da stack da thread onde o pipeline corre. Grande o suficiente para que
+/// os limites de profundidade (interpretador `MAX_CALL_DEPTH`, parser JSON) disparem
+/// como erro limpo ANTES de a stack do SO transbordar e abortar o processo (H2).
+const BIG_STACK: usize = 256 * 1024 * 1024;
+
+/// Corre `f` numa thread com stack grande e devolve o seu resultado. Um panic
+/// interno é convertido em `Err` (sem abortar nem vazar internos — par do H1).
+fn on_big_stack<T, E>(label: &str, f: impl FnOnce() -> Result<T, E> + Send + 'static) -> Result<T, E>
+where
+    T: Send + 'static,
+    E: Send + 'static + From<String>,
+{
+    match std::thread::Builder::new()
+        .stack_size(BIG_STACK)
+        .spawn(f)
+        .expect("spawn interpreter thread")
+        .join()
+    {
+        Ok(r) => r,
+        Err(_) => Err(E::from(format!(
+            "[E0500] internal {label} error (this is a bug; please report)"
+        ))),
+    }
+}
+
+impl From<String> for DriverError {
+    fn from(s: String) -> Self {
+        DriverError::Parse(s)
+    }
+}
+
 /// Faz a análise estática de um programa: resolução de nomes + retornos garantidos.
-/// Devolve a lista de diagnósticos (vazia = programa limpo).
+/// Devolve a lista de diagnósticos (vazia = programa limpo). Corre na stack grande.
 pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
+    let s = src.to_string();
+    on_big_stack("analysis", move || analyse_inner(&s))
+}
+
+fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let toks = ayeze_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
     let prog = Parser::new(toks)
         .parse_program()
@@ -85,6 +121,8 @@ pub fn docs(src: &str) -> Result<Vec<DocEntry>, DriverError> {
 }
 
 /// Corre um programa Ayeze (string), chamando `main()`. Erro legível (sem pânico).
+/// Nota: na stack PADRÃO — para programas pequenos (testes/biblioteca). O caminho
+/// do utilizador (CLI) usa `run_str_display`, com a stack grande + limite H2.
 pub fn run_str(src: &str) -> Result<Value, String> {
     ayeze_interp::try_run(src)
 }
@@ -96,6 +134,16 @@ pub fn run_file(path: &str) -> Result<Value, String> {
     ayeze_interp::try_run(&src)
 }
 
+/// Corre um programa na **stack grande** e devolve o resultado já formatado (o
+/// `Value` contém `Rc`, que não é `Send`, por isso formata-se dentro da thread).
+/// É o caminho do utilizador: recursão infinita → `[E0522]`, nunca *stack overflow*.
+pub fn run_str_display(src: &str) -> Result<String, String> {
+    let s = src.to_string();
+    on_big_stack("interpreter", move || {
+        ayeze_interp::try_run(&s).map(|v| format!("{v:?}"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +152,24 @@ mod tests {
     fn corre_fib_de_string() {
         let src = "fn fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } fn main() { return fib(10) }";
         assert_eq!(run_str(src).unwrap(), Value::Int(55));
+    }
+
+    #[test]
+    fn recursao_infinita_e_erro_limpo_nao_stack_overflow() {
+        // Hardening H2: corre na stack grande; o limite de profundidade dispara
+        // antes do overflow do SO → [E0522], em vez de abortar o processo.
+        let src = "fn r(n) { return r(n) } fn main() { return r(0) }";
+        let err = run_str_display(src).unwrap_err();
+        assert!(err.contains("E0522"), "veio: {err}");
+        assert!(err.contains("recursion limit"));
+    }
+
+    #[test]
+    fn recursao_legitima_profunda_funciona() {
+        // ~5000 de profundidade (< 10000) corre sem problemas na stack grande.
+        let src = "fn soma(n) { if n <= 0 { return 0 } return n + soma(n - 1) } fn main() { return soma(5000) }";
+        // 5000*5001/2 = 12502500
+        assert_eq!(run_str_display(src).unwrap(), "Int(12502500)");
     }
 
     #[test]
