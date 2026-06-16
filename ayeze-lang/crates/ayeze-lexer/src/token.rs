@@ -47,6 +47,12 @@ pub enum Token {
     #[token("set")]      Set,
     #[token("dict")]     Dict,
 
+    // ── Doc comments (`///`) — capturados como token, ao contrário do `//`
+    // normal (que é descartado pelo skip). Prioridade explícita para ganhar ao
+    // skip de `//` no empate de comprimento. O conteúdo vem sem o `///` e trimado.
+    #[regex(r"///[^\n]*", |lex| lex.slice()[3..].trim().to_string(), priority = 10)]
+    DocComment(String),
+
     // ── Literais (com callback para extrair o valor) ────────────────
     // Float casa mais caracteres que Int → maximal munch escolhe-o sozinho.
     #[regex(r"[0-9]+\.[0-9]+", |lex| lex.slice().parse::<f64>().ok())]
