@@ -23,6 +23,23 @@ pub enum Value {
     Native(fn(&[Value]) -> Value),
 }
 
+/// Representação amigável de um valor (para `print`, ao contrário do `Debug`).
+pub fn display(v: &Value) -> String {
+    match v {
+        Value::Int(n) => n.to_string(),
+        Value::Float(x) => x.to_string(),
+        Value::Bool(b) => b.to_string(),
+        Value::Str(s) => s.to_string(),
+        Value::Nil => "nil".to_string(),
+        Value::List(xs) => {
+            let items: Vec<String> = xs.borrow().iter().map(display).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Closure { .. } => "<fn>".to_string(),
+        Value::Native(_) => "<native>".to_string(),
+    }
+}
+
 impl PartialEq for Value {
     fn eq(&self, other: &Value) -> bool {
         use Value::*;
