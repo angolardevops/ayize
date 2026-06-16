@@ -116,6 +116,16 @@ pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f32) -> (f32
     (first, last)
 }
 
+/// Gera uma resposta de texto: tokeniza o `prompt` (char-level), gera `max_new`
+/// tokens (guloso) e descodifica APENAS o texto novo. É a ponte para o `serve`:
+/// `chat_completion_with(body, |p| chat_reply(&gpt, &tok, p, 32))`.
+pub fn chat_reply(gpt: &Gpt, tok: &crate::tokenizer::CharTokenizer, prompt: &str, max_new: usize) -> String {
+    let mut rng = Rng::new(0); // guloso (temp 0) → determinístico; rng não é usado
+    let ids = tok.encode(prompt);
+    let out = gpt.generate(&ids, max_new, 0.0, &mut rng);
+    tok.decode(&out[ids.len()..]) // só os tokens gerados
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,6 +144,31 @@ mod tests {
         let mut gen_rng = Rng::new(0);
         let out = gpt.generate(&[0, 1], 6, 0.0, &mut gen_rng);
         assert_eq!(out, vec![0, 1, 2, 0, 1, 2, 0, 1], "geração errada: {out:?}");
+    }
+
+    #[test]
+    fn nanogpt_responde_via_serve_openai() {
+        // ponte construir→treinar→SERVIR: o nanoGPT gera dentro de uma resposta
+        // OpenAI-compatível (chat_completion_with).
+        use crate::tokenizer::CharTokenizer;
+        let corpus = "ayeze treina llms. ayeze treina llms. ayeze treina llms.";
+        let tok = CharTokenizer::from_text(corpus);
+        let ids = tok.encode(corpus);
+        let mut rng = Rng::new(7);
+        let gpt = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, &mut rng);
+        train_next_token(&gpt, &ids, 700, 0.02);
+
+        let body = r#"{"messages":[{"role":"user","content":"ayeze "}]}"#;
+        let resp = crate::serve::chat_completion_with(body, |p| chat_reply(&gpt, &tok, p, 18));
+        // a resposta tem a forma OpenAI e o content é texto gerado pelo modelo.
+        let content = resp
+            .get("choices").and_then(|c| if let crate::json::Json::Array(a) = c { a.first() } else { None })
+            .and_then(|c0| c0.get("message")).and_then(|m| m.get("content"));
+        if let Some(crate::json::Json::Str(s)) = content {
+            assert!(s.contains("treina"), "esperava texto gerado, veio {s:?}");
+        } else {
+            panic!("sem content na resposta");
+        }
     }
 
     #[test]
