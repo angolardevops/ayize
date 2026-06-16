@@ -139,6 +139,8 @@ pub enum Value {
     List(Rc&lt;RefCell&lt;Vec&lt;Value&gt;&gt;&gt;),
     /// Instância de um `type` (struct): nome do tipo + campos mutáveis partilhados.
     Struct { type_name: Rc&lt;String&gt;, fields: Rc&lt;RefCell&lt;HashMap&lt;String, Value&gt;&gt;&gt; },
+    /// Result: `true` = Ok(v), `false` = Err(v). Erros como VALORES; `?` propaga.
+    Result(bool, Rc&lt;Value&gt;),
     /// Uma closure: a função + o environment onde foi definida (captura).
     Closure { params: Vec&lt;String&gt;, body: Rc&lt;Block&gt;, env: Env },
     /// Função nativa (implementada em Rust): print, len, ...
@@ -590,6 +592,29 @@ $ echo $?
                   corre numa thread com <strong>stack de 256&nbsp;MB</strong>, para o limite disparar <em>antes</em> do
                   overflow do SO; recursão legítima profunda (ex.: 5000) continua a correr. O parser JSON tem o seu
                   próprio limite (<code>MAX_JSON_DEPTH = 256</code>) contra input hostil profundamente aninhado.</p></div>
+                </div>
+                <div class="callout danger" style="margin-top:.5rem">
+                  <span class="ico">🎯</span>
+                  <div><p style="margin:0"><strong>Hardening H3 (erros como valores reais):</strong> o operador
+                  <code>?</code> deixou de ser decoração. <code>5?</code> dava <code>5</code> (no-op) — uma
+                  <em>resposta errada em silêncio</em>; agora é <code>[E0523]</code>. O <code>Result</code> é um valor
+                  de runtime (<code>Ok(v)</code>/<code>Err(e)</code>) e o <code>?</code> <strong>propaga</strong> o
+                  <code>Err</code> até à fronteira da função (via um canal de controlo <code>Propagate</code>, capturado
+                  no <code>call</code>). Exemplo runnable:
+                  <a href="../ayeze-lang/examples/result.az" target="_blank"><code>examples/result.az</code></a>.</p>
+                  <div class="code-block">
+                    <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">result.az — Ok/Err + ? (saída real)</span></div>
+<pre><code class="language-ayeze">fn parse_port(s) {
+    if s &lt; 0 { return Err("porta negativa") }
+    return Ok(s)
+}
+fn setup(p) {
+    let port = parse_port(p)?     // propaga Err se falhar
+    return Ok(port + 1)
+}
+fn main() { return unwrap_or(setup(8080), 0 - 1) }   // → Int(8081)
+//          setup(0 - 8080)  →  Err("porta negativa")  →  unwrap_or → -1</code></pre>
+                  </div>
                 </div>
                 <p style="margin-top:.5rem"><strong>Decisão deliberada:</strong> a divisão de <em>floats</em> por
                 <code>0.0</code> <u>não</u> é erro — segue a norma IEEE-754 (<code>±inf</code>/<code>NaN</code>), que é
