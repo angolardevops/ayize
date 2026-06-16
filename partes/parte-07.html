@@ -249,7 +249,7 @@ impl Resolver {
                 self.resolve_expr(index);
             }
             Expr::Field { base, .. } =&gt; self.resolve_expr(base),
-            Expr::Try { expr } | Expr::Await { expr } =&gt; self.resolve_expr(expr),
+            Expr::Try { expr } =&gt; self.resolve_expr(expr),
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) =&gt; {}
         }
     }

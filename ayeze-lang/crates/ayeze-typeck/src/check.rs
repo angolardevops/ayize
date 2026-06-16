@@ -76,8 +76,6 @@ impl Infer {
                 }
             }
 
-            Expr::Await { expr } => self.check_expr(expr, env),
-
             // O operador `?`: o operando tem de ser um Result<T, E>; devolve T.
             Expr::Try { expr } => {
                 let inner = self.check_expr(expr, env)?;

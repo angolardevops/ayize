@@ -90,8 +90,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 )),
             }
         }
-        Expr::Await { expr } => eval_expr(expr, env), // no modo síncrono, await é transparente
-        Expr::Try { expr } => eval_expr(expr, env),   // simplificado nesta fase
+        Expr::Try { expr } => eval_expr(expr, env), // simplificado nesta fase
         Expr::Field { .. } => Err(rt(
             "E0540",
             "field/method access is not yet supported by the interpreter (see Part 8)".to_string(),

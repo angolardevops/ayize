@@ -5,9 +5,8 @@ use crate::{ParseError, Parser};
 use ayeze_lexer::Token;
 
 impl Parser {
-    /// `[async] fn nome(params) [-> tipo] { ... }`
+    /// `fn nome(params) [-> tipo] { ... }`
     pub fn parse_function(&mut self) -> Result<Function, ParseError> {
-        let is_async = self.eat(&Token::Async);
         self.expect(Token::Fn)?;
         let name = self.ident()?;
         self.expect(Token::LParen)?;
@@ -38,7 +37,6 @@ impl Parser {
             params,
             ret,
             body,
-            is_async,
         })
     }
 

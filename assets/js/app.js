@@ -229,7 +229,7 @@ function registerAyezePrism() {
         "string": /[\s\S]+/
       }
     },
-    "keyword": /\b(?:fn|let|mut|if|else|for|in|while|return|async|await|defer|contract|type|match|chan|go|import|pub|const|self|is|as|spawn|pipeline|where|with|extern)\b/,
+    "keyword": /\b(?:fn|let|mut|if|else|for|in|while|loop|break|continue|return|defer|contract|type|match|chan|select|go|import|pub|const|self|is|as|spawn|pipeline|where|with|extern)\b/,
     "boolean": /\b(?:true|false|nil)\b/,
     "builtin-type": { pattern: /\b(?:int|float|f32|f64|i32|i64|bool|string|char|tensor|dyn|any|list|set|dict|DataFrame|ndarray|Result|Option|error)\b/, alias: "class-name" },
     "function": /\b[a-zA-Z_]\w*(?=\s*\()/,

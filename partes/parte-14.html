@@ -248,14 +248,14 @@ fn handle(conn: net.Conn) {
           <span class="ico">⚙️</span>
           <div><p style="margin:0">Repara no padrão <code>spawn handle(conn)</code>: é o modelo de concorrência do
           Go (“uma goroutine por ligação”), que escala a dezenas de milhares de conexões graças ao scheduler M:N
-          da Parte 10. O <code>net</code> sob o capô usa <code>async</code> para o I/O não bloquear os workers.</p></div>
+          da Parte 10. O <code>net</code> sob o capô usa <strong>I/O não-bloqueante</strong> + o scheduler M:N (que <strong>estaciona</strong> a goroutine bloqueada em I/O) para não prender os workers.</p></div>
         </div>
         <h4>Código-base do <code>net</code></h4>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/net.az</span></div>
 <pre><code class="language-ayeze">// NÚCLEO (Rust, src/net.rs): sockets via libc / Winsock, expostos por extern.
 extern fn net_listen_tcp(addr: string) -> int      // handle do listener (&lt;0 = erro)
-extern fn net_accept(listener: int) -> int         // handle da ligação (async por baixo)
+extern fn net_accept(listener: int) -> int         // handle da ligação (I/O não-bloqueante; parking da goroutine)
 extern fn net_write(conn: int, data: bytes) -> int
 extern fn net_read_line(conn: int) -> ?string
 extern fn net_close(conn: int)
@@ -298,7 +298,7 @@ pub fn listen_tcp(addr: string) -> Result&lt;Listener, error&gt; {
           <div class="code-block">
             <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">cliente</span></div>
 <pre><code class="language-ayeze">import http
-let resp = await http.get("https://api.exemplo.com/dados")?
+let resp = http.get("https://api.exemplo.com/dados")?
 print(resp.status)        // 200
 let json = resp.json()?   // descodifica
 print(json["nome"])</code></pre>
@@ -454,7 +454,7 @@ type WebServer {
     }
     fn proxy(self, route: string, to: string) {         // reverse-proxy
         self.inner.any("${route}*", fn(req) {
-            return await http.forward(req, to)           // usa http.get/post
+            return http.forward(req, to)                 // usa http.get/post
         })
     }
     fn gzip(self, on: bool)   { self.inner.middleware(gzip_mw(on)) }

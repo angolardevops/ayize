@@ -27,8 +27,6 @@ pub enum Token {
     #[token("continue")] Continue,
     #[token("return")]   Return,
     #[token("match")]    Match,
-    #[token("async")]    Async,
-    #[token("await")]    Await,
     #[token("defer")]    Defer,
     #[token("spawn")]    Spawn,
     #[token("contract")] Contract,
