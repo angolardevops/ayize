@@ -1,0 +1,862 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 2 — Ambiente de Desenvolvimento · Ayeze Tutor</title>
+  <meta name="description" content="Montar a oficina para construir a Ayeze: Rust, LLVM, toolchains de CPU/GPU/NPU, o shell iayeze e o workspace Cargo com a biblioteca padrão de baterias incluídas.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-02">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 02 de 16</span>
+        <h1>Ambiente de Desenvolvimento</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          Saímos da teoria e montamos a oficina. No fim desta parte tens a toolchain instalada
+          (incluindo aceleradores), o <em>workspace</em> do <code>ayeze-lang</code> a compilar, e
+          o esqueleto de <strong>todas</strong> as peças — compilador, runtime, shell e a biblioteca
+          padrão de baterias — já no sítio.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~45 min</strong></span>
+          <span>🎚 Dificuldade: <strong>introdutória/prática</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Parte 1 · terminal</strong></span>
+          <span>💻 Resultado: <strong><code>cargo build</code> verde</strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Instalar e justificar cada ferramenta (Rust, LLVM, toolchains de GPU/NPU, deteção de SIMD),
+            conhecer o <strong>shell interactivo <code>iayeze</code></strong> que vamos construir, e criar o
+            <em>workspace</em> Cargo com todos os <em>crates</em> — incluindo a <strong>stdlib de baterias
+            incluídas</strong> (rede, HTTP, TLS, SSH, web server, PDF) e a <strong>HAL</strong> de hardware.
+            Acabas com um projecto que compila de ponta a ponta, mesmo que ainda “vazio”.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 2.1 ========== -->
+      <section>
+        <h2 id="host" data-short="2.1 · Linguagem hospedeira">2.1 — A linguagem hospedeira: porquê Rust</h2>
+        <p>Um facto que confunde principiantes: <strong>uma linguagem nova é, no início, um programa escrito
+        noutra linguagem</strong>. O primeiro compilador da Ayeze será um programa Rust que lê <code>.az</code>
+        e produz binários. A essa linguagem chamamos <em>hospedeira</em> (<em>host language</em>). Só na
+        Parte 11 (Bootstrap) a Ayeze passa a compilar-se a si própria.</p>
+
+        <div class="decision">
+          <header><span class="tag">Decisão</span> A linguagem hospedeira da Ayeze é o Rust</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Escrever o compilador, o interpretador, o runtime e a stdlib (fase 1) em <strong>Rust</strong>.</dd>
+            <dt>Alternativas</dt><dd><strong>C++</strong> (rápido, mas inseguro e verboso), <strong>Go</strong> (simples, mas GC e bindings LLVM imaturos), <strong>OCaml/Haskell</strong> (excelentes para compiladores, ecossistema de hardware/SIMD fraco), <strong>Python</strong> (ótimo para protótipos, lento para um compilador a sério).</dd>
+            <dt>Razão</dt><dd>Performance ≈ C++ <em>com</em> segurança de memória; ecossistema de parsing maduro (<code>logos</code>, <code>chumsky</code>); <em>bindings</em> LLVM de primeira (<code>inkwell</code>); excelente <em>cross-compilation</em>; e — bónus pedagógico — a Ayeze herda muitas ideias do Rust, por isso escrevê-la em Rust ensina-as duas vezes.</dd>
+            <dt>Inspiração</dt><dd><span class="insp">O próprio <span class="badge-rust">rustc</span> começou em OCaml; <span class="badge-go">Go</span> começou em C. Toda a linguagem nasce hospedada noutra.</span></dd>
+          </dl>
+        </div>
+
+        <h3>Rust vs Go como ferramenta de build — o que vamos imitar</h3>
+        <p>A experiência de <em>build</em> que damos ao utilizador da Ayeze (Parte 12) vai roubar dos dois.
+        Vale a pena ver como cada um organiza um projecto:</p>
+        <div class="code-compare">
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">cargo (Rust)</span></div>
+<pre><code class="language-bash">cargo new app        # cria projecto
+cargo build          # compila (debug)
+cargo build --release
+cargo test           # testes embutidos
+cargo run            # compila + corre
+# manifesto: Cargo.toml  ·  workspaces nativos</code></pre>
+          </div>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">go</span></div>
+<pre><code class="language-bash">go mod init app      # inicia módulo
+go build             # compila
+go test ./...        # testes embutidos
+go run .             # compila + corre
+go fmt ./...         # formatter oficial
+# manifesto: go.mod  ·  toolchain única</code></pre>
+          </div>
+        </div>
+        <div class="callout tip">
+          <span class="ico">💡</span>
+          <div><p style="margin:0">Ambos provam a mesma lição: <strong>uma linguagem moderna sem um gestor de
+          projecto integrado não é adoptada</strong>. Por isso o <code>ayeze</code> (Parte 12) terá
+          <code>build</code>, <code>run</code>, <code>test</code>, <code>fmt</code> e <code>repl</code> desde o início.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 2.2 ========== -->
+      <section>
+        <h2 id="ferramentas" data-short="2.2 · Ferramentas">2.2 — Ferramentas necessárias</h2>
+
+        <h3>Núcleo: Rust + LLVM</h3>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">instalar o núcleo</span></div>
+<pre><code class="language-bash"># 1) Rust (rustup gere versões e targets)
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustc --version          # confirma
+cargo --version
+
+# 2) LLVM — o backend que transforma a nossa IR em código nativo
+#    Linux (Debian/Ubuntu):
+sudo apt install llvm-17 llvm-17-dev clang-17
+#    macOS:
+brew install llvm@17
+#    Aponta o inkwell para esta versão (variável de ambiente):
+export LLVM_SYS_170_PREFIX=$(llvm-config-17 --prefix)
+
+# 3) Git + ferramentas de qualidade
+rustup component add rustfmt clippy
+</code></pre>
+        </div>
+
+        <div class="callout warn">
+          <span class="ico">📌</span>
+          <div><p style="margin:0"><strong>Versão do LLVM importa.</strong> O <em>crate</em> <code>inkwell</code>
+          liga-se a uma versão específica via <em>feature flag</em> (ex.: <code>llvm17-0</code>). Fixa a versão
+          agora para evitar horas de dores de cabeça na Parte 9. Usamos <strong>LLVM 17</strong> ao longo do curso.</p></div>
+        </div>
+
+        <h3 id="hardware" data-short="Toolchains de hardware">Aceleradores: CPU, GPU e NPU</h3>
+        <p>A Ayeze tem de correr bem em três classes de hardware. A oficina precisa de saber falar com todas —
+        e o <em>como</em> entra fundo na Parte 10; aqui apenas <strong>instalamos e detectamos</strong>.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Alvo</th><th>O que aproveita</th><th>O que instalar</th><th>Como a Ayeze chega lá</th></tr></thead>
+            <tbody>
+              <tr>
+                <td><strong>CPU</strong> (Intel/AMD)</td>
+                <td>SIMD: AVX2 (256-bit), AVX-512 (512-bit), FMA</td>
+                <td>Nada extra — vem do LLVM/Rust</td>
+                <td><code>target-cpu=native</code> + intrínsecos via LLVM</td>
+              </tr>
+              <tr>
+                <td><strong>GPU NVIDIA</strong></td>
+                <td>Milhares de cores, tensor cores</td>
+                <td>CUDA Toolkit (<code>nvcc</code>, drivers)</td>
+                <td>Backend PTX do LLVM (alvo <code>nvptx64</code>)</td>
+              </tr>
+              <tr>
+                <td><strong>GPU AMD</strong></td>
+                <td>Compute units, matrix cores</td>
+                <td>ROCm (<code>hip</code>, drivers)</td>
+                <td>Backend AMDGPU do LLVM</td>
+              </tr>
+              <tr>
+                <td><strong>NPU</strong></td>
+                <td>Aceleração de inferência de baixo consumo</td>
+                <td>Intel NPU SDK / oneAPI (e equivalentes)</td>
+                <td>Camada HAL → runtime do vendor</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout note">
+          <span class="ico">🧩</span>
+          <div>
+            <p class="ct-title">Deteção de capacidades — degradar com elegância</p>
+            <p>Nem toda a gente tem GPU NVIDIA nem CPU com AVX-512. A regra de ouro: <strong>detectar em
+            runtime e escolher o melhor caminho disponível</strong>, caindo para o CPU escalar se preciso.
+            Em Rust (a nossa hospedeira) isto faz-se de forma trivial — e é exactamente o padrão que a HAL
+            da Ayeze vai expor.</p>
+          </div>
+        </div>
+
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-hal/src/detect.rs</span></div>
+<pre><code class="language-rust">/// Capacidades do hardware detectadas no arranque.
+pub struct Caps {
+    pub avx2: bool,
+    pub avx512: bool,
+    pub cuda: bool,
+    pub rocm: bool,
+    pub npu: bool,
+}
+
+pub fn detect() -> Caps {
+    Caps {
+        // intrínsecos do Rust: zero custo, resolvido pelo CPU em runtime
+        avx2:   is_x86_feature_detected!("avx2"),
+        avx512: is_x86_feature_detected!("avx512f"),
+        // estes verificam a presença das bibliotecas/drivers do vendor
+        cuda:   probe_lib("libcudart"),
+        rocm:   probe_lib("libamdhip64"),
+        npu:    probe_lib("libnpu"),
+    }
+}
+
+fn probe_lib(_name: &str) -> bool {
+    // tenta dlopen da biblioteca; devolve false se ausente (implementado na Parte 10)
+    false
+}</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">compilar para o teu CPU específico</span></div>
+<pre><code class="language-bash"># diz ao LLVM para usar TODAS as instruções do CPU desta máquina
+RUSTFLAGS="-C target-cpu=native" cargo build --release
+
+# ver que features o teu CPU expõe
+rustc --print cfg -C target-cpu=native | grep target_feature</code></pre>
+        </div>
+
+        <!-- ===== Diretivas nativas + libs Rust por alvo ===== -->
+        <h3 id="diretivas" data-short="Diretivas + libs por alvo">Diretivas nativas e bibliotecas Rust, alvo a alvo</h3>
+        <p>“Falar com o hardware” em Rust faz-se por três vias: <strong>flags do compilador</strong> (afectam
+        todo o binário), <strong>atributos no código</strong> (afectam uma função) e <strong>intrínsecos</strong>
+        (instruções específicas, chamadas como se fossem funções). A Ayeze vai gerar estas mesmas construções
+        via LLVM — mas precisamos de as dominar primeiro na hospedeira.</p>
+
+        <!-- CPU -->
+        <h4>① CPU — SIMD com <code>std::arch</code>, portable-SIMD e <code>rayon</code></h4>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Mecanismo</th><th>Forma</th><th>Quando usar</th></tr></thead>
+            <tbody>
+              <tr><td>Flag de build</td><td><code>-C target-cpu=native</code>, <code>-C target-feature=+avx2,+fma</code></td><td>Binário para a própria máquina</td></tr>
+              <tr><td>Atributo de função</td><td><code>#[target_feature(enable="avx512f")]</code> + <code>#[inline]</code></td><td>Caminho rápido seleccionado em runtime</td></tr>
+              <tr><td>Intrínsecos</td><td><code>std::arch::x86_64::_mm512_fmadd_ps</code></td><td>Controlo instrução-a-instrução</td></tr>
+              <tr><td>Portable SIMD</td><td><code>core::simd</code> (crate <code>wide</code>, <code>pulp</code>)</td><td>SIMD sem escrever por arquitectura</td></tr>
+              <tr><td>Paralelismo de dados</td><td><code>rayon</code> (<code>par_iter</code>), <code>num_cpus</code></td><td>Espalhar por todos os cores</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-hal/src/cpu.rs — soma vectorizada com fallback</span></div>
+<pre><code class="language-rust">use std::arch::x86_64::*;
+
+/// Caminho AVX-512: processa 16 floats por iteração.
+/// `target_feature` diz ao compilador que PODE emitir estas instruções —
+/// só o chamamos depois de detect().avx512 dar true (senão: instrução ilegal).
+#[target_feature(enable = "avx512f")]
+unsafe fn add_avx512(a: &[f32], b: &[f32], out: &mut [f32]) {
+    for i in (0..a.len()).step_by(16) {
+        let va = _mm512_loadu_ps(a.as_ptr().add(i));
+        let vb = _mm512_loadu_ps(b.as_ptr().add(i));
+        _mm512_storeu_ps(out.as_mut_ptr().add(i), _mm512_add_ps(va, vb));
+    }
+}
+
+/// Fallback escalar — corre em qualquer CPU.
+fn add_scalar(a: &[f32], b: &[f32], out: &mut [f32]) {
+    for i in 0..a.len() { out[i] = a[i] + b[i]; }
+}
+
+/// A HAL escolhe o melhor caminho disponível — esta é a essência do padrão.
+pub fn add(a: &[f32], b: &[f32], out: &mut [f32]) {
+    if is_x86_feature_detected!("avx512f") && a.len() % 16 == 0 {
+        unsafe { add_avx512(a, b, out) }
+    } else {
+        add_scalar(a, b, out)   // degradação elegante
+    }
+}</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">⚙️</span>
+          <div><p style="margin:0">Para distribuir a soma por <em>todos os cores</em>, embrulha-se isto em
+          <code>rayon</code>: <code>out.par_chunks_mut(N).zip(...).for_each(|...| add(...))</code>. SIMD
+          (dentro do core) × cores (rayon) × dispositivos (HAL) são os três níveis de paralelismo da §1.4.</p></div>
+        </div>
+
+        <!-- GPU -->
+        <h4>② GPU — NVIDIA, AMD e o caminho portável</h4>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Backend</th><th>Diretiva / alvo LLVM</th><th>Bibliotecas Rust</th></tr></thead>
+            <tbody>
+              <tr><td><strong>NVIDIA (CUDA)</strong></td><td>Alvo <code>nvptx64-nvidia-cuda</code> → gera <em>PTX</em></td><td><code>cust</code> / projecto <a href="https://github.com/Rust-GPU/Rust-CUDA">Rust-CUDA</a>, <code>cudarc</code></td></tr>
+              <tr><td><strong>AMD (ROCm/HIP)</strong></td><td>Alvo <code>amdgcn-amd-amdhsa</code></td><td><em>bindings</em> HIP via FFI</td></tr>
+              <tr><td><strong>Portável</strong></td><td>Vulkan / Metal / DX12 / WebGPU</td><td><a href="https://wgpu.rs">wgpu</a>, <code>ash</code>, <a href="https://github.com/tracel-ai/cubecl">cubecl</a></td></tr>
+              <tr><td><strong>Álgebra pronta</strong></td><td>—</td><td>cuBLAS / rocBLAS via FFI; <code>candle</code> como referência</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>O fluxo é sempre o mesmo: <strong>(1)</strong> compilar um <em>kernel</em> (a função que corre na GPU)
+        para o formato do dispositivo (PTX para NVIDIA), <strong>(2)</strong> copiar dados host→device,
+        <strong>(3)</strong> lançar o kernel sobre milhares de threads, <strong>(4)</strong> copiar o resultado
+        de volta. O LLVM — que já é o nosso backend — sabe gerar PTX e AMDGPU, por isso a Ayeze reutiliza a
+        <em>mesma</em> infra-estrutura do CPU para apontar à GPU.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">esboço do lançamento de um kernel (cust)</span></div>
+<pre><code class="language-rust">// 1. carregar o módulo PTX que o LLVM gerou a partir de código Ayeze
+let module = Module::from_ptx(PTX_GERADO, &[])?;
+let func = module.get_function("matmul_kernel")?;
+
+// 2. host -> device
+let d_a = DeviceBuffer::from_slice(&a)?;
+let d_b = DeviceBuffer::from_slice(&b)?;
+let mut d_c = DeviceBuffer::zeroed(m * n)?;
+
+// 3. lançar: grelha de blocos × threads
+unsafe { launch!(func&lt;&lt;&lt;grid, block, 0, stream&gt;&gt;&gt;(
+    d_a.as_device_ptr(), d_b.as_device_ptr(), d_c.as_device_ptr(), m, n, k
+))?; }
+
+// 4. device -> host
+d_c.copy_to(&mut c)?;</code></pre>
+        </div>
+
+        <!-- NPU -->
+        <h4>③ NPU — offload de grafos de inferência</h4>
+        <p>As NPUs (Intel NPU, Apple Neural Engine, aceleradores móveis) são optimizadas para <em>inferência</em>
+        de baixo consumo, não para treino geral. O padrão da indústria não é escrever kernels à mão, mas
+        <strong>entregar um grafo de operações a um runtime do vendor</strong> que o mapeia para o silício.</p>
+        <ul>
+          <li><strong>ONNX Runtime</strong> — crate <code>ort</code>: corre grafos ONNX com <em>execution
+          providers</em> para NPU/GPU/CPU.</li>
+          <li><strong>OpenVINO</strong> (Intel) — crate <code>openvino</code>: alvo natural da Intel NPU.</li>
+          <li><strong>FFI directo ao SDK do vendor</strong> quando é preciso controlo fino.</li>
+        </ul>
+        <div class="callout note">
+          <span class="ico">🧭</span>
+          <div><p style="margin:0">Implicação de design: a Ayeze tratará a NPU como um <em>device</em> que
+          aceita <em>grafos</em>, não instruções soltas. O compilador agrupa operações tensoriais num subgrafo
+          e a HAL decide: executar instrução-a-instrução (CPU/GPU) ou exportar o grafo (NPU). Aprofundamos na Parte 10.</p></div>
+        </div>
+
+        <!-- HAL em detalhe -->
+        <h3 id="hal-detalhe" data-short="A HAL em detalhe">A HAL em detalhe</h3>
+        <p>A <em>Hardware Abstraction Layer</em> é a peça que torna o resto da linguagem agnóstica ao hardware.
+        O seu desenho assenta em duas abstracções: um <strong>dispositivo</strong> (onde a computação corre) e
+        um <strong>buffer</strong> (onde os dados vivem — que pode estar na RAM do host ou na memória do device).</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-hal/src/lib.rs — o contrato da HAL</span></div>
+<pre><code class="language-rust">/// Onde os dados vivem. Mover entre device e host é EXPLÍCITO e caro.
+pub trait Buffer {
+    fn len(&self) -> usize;
+    fn to_host(&self) -> Vec&lt;f32&gt;;        // device -> host
+}
+
+/// Um dispositivo de computação. CPU, GPU ou NPU implementam isto.
+pub trait Device: Send + Sync {
+    fn name(&self) -> &str;                              // "cpu(avx512)", "cuda:0", "npu"
+    fn alloc(&self, len: usize) -> Box&lt;dyn Buffer&gt;;     // memória no device
+    fn upload(&self, data: &[f32]) -> Box&lt;dyn Buffer&gt;;  // host -> device
+    fn matmul(&self, a: &dyn Buffer, b: &dyn Buffer, m: usize, n: usize, k: usize) -> Box&lt;dyn Buffer&gt;;
+    fn add(&self, a: &dyn Buffer, b: &dyn Buffer) -> Box&lt;dyn Buffer&gt;;
+    // ... o conjunto mínimo de operações que todo o device suporta
+}
+
+/// Selecção em runtime: o melhor device disponível, com fallback garantido para CPU.
+pub fn best_device(caps: &Caps) -> Box&lt;dyn Device&gt; {
+    if caps.cuda  { return Box::new(CudaDevice::new(0)); }
+    if caps.rocm  { return Box::new(RocmDevice::new(0)); }
+    Box::new(CpuDevice::new(caps))   // sempre existe
+}</code></pre>
+        </div>
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart LR
+    op["op tensorial<br/>a @ b (em .az)"] --> hal{HAL<br/>best_device}
+    hal -->|cuda| g["CudaDevice<br/>kernel PTX"]
+    hal -->|rocm| r["RocmDevice<br/>AMDGPU"]
+    hal -->|grafo| n["NpuDevice<br/>ONNX/OpenVINO"]
+    hal -->|fallback| c["CpuDevice<br/>AVX-512 + rayon"]
+    g & r & n & c --> res["Buffer de resultado"]
+          </pre>
+          <figcaption>A mesma operação <code>@</code> escrita uma vez em Ayeze despacha para o melhor backend.
+          O <code>CpuDevice</code> é o piso garantido — nunca falha por falta de hardware.</figcaption>
+        </div>
+        <div class="callout warn">
+          <span class="ico">🧠</span>
+          <div>
+            <p class="ct-title">O modelo de memória é metade da batalha</p>
+            <p>Repara que <code>to_host()</code> e <code>upload()</code> são explícitos. Em LLMs, mover um
+            tensor de gigabytes entre host e GPU custa mais que o cálculo em si. A HAL <strong>não esconde</strong>
+            estas transferências — torna-as visíveis para o programador as poder minimizar (manter os dados no
+            device entre operações). É a lição da §1.4 (localidade) aplicada ao hardware heterogéneo.</p>
+          </div>
+        </div>
+
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div>
+            <p class="ct-title">Auto-hospedagem — o destino de cada crate</p>
+            <p>Tudo o que escrevemos em Rust (lexer, parser, runtime, HAL, stdlib) é a <strong>fase 1</strong>.
+            Na <strong>Parte 11</strong> reescrevemos o compilador e o interpretador <em>na própria Ayeze</em>, e a
+            partir daí a linguagem compila-se a si mesma. Vais ver esta nota 🔁 ao fim de cada componente, a
+            lembrar o que será reescrito em <code>.az</code> — porque o objectivo final é não dependermos do
+            Rust nem de mais ninguém.</p>
+          </div>
+        </div>
+
+        <h3 id="shell" data-short="Shell iayeze">O shell interactivo <code>iayeze</code></h3>
+        <p>A Ayeze terá dois modos de conversa: o REPL básico (<code>ayeze repl</code>) e um shell <strong>rico
+        ao estilo do IPython</strong> chamado <code>iayeze</code>. É a ferramenta que torna a prototipagem de
+        modelos agradável — e construímo-lo na Parte 8, sobre o interpretador.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Funcionalidade IPython</th><th>Equivalente <code>iayeze</code></th><th>Para quê</th></tr></thead>
+            <tbody>
+              <tr><td>Histórico persistente + pesquisa</td><td><span class="yes">✓</span> <kbd>↑</kbd> / <kbd>Ctrl+R</kbd></td><td>Repetir experiências</td></tr>
+              <tr><td>Autocomplete com <kbd>Tab</kbd></td><td><span class="yes">✓</span> via o nosso type-checker</td><td>Descobrir a API</td></tr>
+              <tr><td>Introspecção (<code>obj?</code>)</td><td><span class="yes">✓</span> <code>tensor?</code> mostra tipo, forma, doc</td><td>Aprender sem sair do shell</td></tr>
+              <tr><td><em>Magics</em> (<code>%time</code>, <code>%timeit</code>)</td><td><span class="yes">✓</span> <code>%time model.step(b)</code></td><td>Medir desempenho na hora</td></tr>
+              <tr><td>Saída rica (tabelas, gráficos)</td><td><span class="yes">✓</span> pré-visualização de tensores</td><td>Inspeccionar dados</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="playground">
+          <div class="pg-head">
+            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+            <span style="margin-left:.4rem">iayeze — prévia (Parte 8)</span>
+            <span class="pg-spacer"></span>
+            <button class="pg-run" disabled title="Construído na Parte 8">▶ em breve</button>
+          </div>
+<pre><code class="language-ayeze">iayeze&gt; let x = tensor.randn([2, 3])
+iayeze&gt; x?                       // introspecção
+   tensor&lt;f32&gt; · forma [2, 3] · device cpu(avx512) · 6 elementos
+iayeze&gt; %time (x @ x.transpose())
+   ⏱ 0.04 ms · resultado tensor&lt;f32&gt; [2, 2]
+iayeze&gt; _.sum()                 // `_` = último resultado
+   tensor&lt;f32&gt; · escalar · 3.81</code></pre>
+          <div class="pg-foot">⚙ O shell rico nasce na Parte 8; aqui mostra a experiência-alvo.</div>
+        </div>
+
+        <h3>Editor</h3>
+        <p>Recomendamos <strong>VSCode com <code>rust-analyzer</code></strong> para escrever a hospedeira.
+        O plugin da <em>própria</em> Ayeze (highlight, autocomplete de <code>.az</code>) construímo-lo na
+        Parte 13 — por agora, o highlight que vês neste tutor já usa a definição de linguagem que vamos formalizar.</p>
+      </section>
+
+      <!-- ========== 2.3 ========== -->
+      <section>
+        <h2 id="setup" data-short="2.3 · Setup do projecto">2.3 — Setup do projecto <code>ayeze-lang</code></h2>
+        <p>Um <em>workspace</em> Cargo agrupa vários <em>crates</em> que se compilam e testam juntos — perfeito
+        para um compilador, onde cada fase (lexer, parser, …) é uma biblioteca separada mas interligada.
+        Vamos criar <strong>todas</strong> as peças agora, incluindo as baterias, para que o crescimento futuro
+        seja “preencher”, não “reestruturar”.</p>
+
+        <h3>Estrutura de pastas</h3>
+        <div class="ascii">ayeze-lang/
+├── Cargo.toml                  # manifesto do workspace
+├── rust-toolchain.toml         # fixa a versão de Rust
+├── crates/
+│   ├── ayeze-lexer/            # Parte 4  — fonte → tokens
+│   ├── ayeze-parser/           # Parte 5  — tokens → AST
+│   ├── ayeze-typeck/           # Parte 6  — sistema de tipos + inferência
+│   ├── ayeze-sema/             # Parte 7  — análise semântica
+│   ├── ayeze-interp/           # Parte 8  — interpretador (tree-walking)
+│   ├── ayeze-repl/             # Parte 8  — shell interactivo `iayeze`
+│   ├── ayeze-compiler/         # Parte 9  — backend LLVM (inkwell)
+│   ├── ayeze-runtime/          # Parte 10 — scheduler M:N, async, memória
+│   ├── ayeze-hal/              # Parte 10 — Hardware Abstraction Layer (CPU/GPU/NPU)
+│   ├── ayeze-cli/              # Parte 12 — o comando `ayeze`
+│   └── ayeze-stdlib/           # Partes 14–16 — BATERIAS INCLUÍDAS
+│       └── src/
+│           # ── Sistema, rede, serving & DX ────────────────────────  (P14)
+│           ├── io.rs           # ficheiros + `with` + buffers
+│           ├── net.rs          # pilha TCP/UDP, sockets, DNS
+│           ├── http.rs         # cliente + servidor HTTP/HTTPS
+│           ├── tls.rs          # TLS (handshake, certificados)
+│           ├── ssh.rs          # cliente/servidor SSH
+│           ├── web.rs          # web server embutido (tipo nginx)
+│           ├── docs.rs         # geração de PDF e documentos
+│           ├── sql.rs          # SQL nativo (SQLite/Postgres/MySQL)
+│           ├── ebpf.rs         # programas eBPF (observability kernel)
+│           ├── netfilter.rs    # netfilter/nftables (firewall)
+│           ├── os.rs           # namespaces, cgroups, syscalls (Lin/Win/Mac)
+│           ├── serve.rs        # servidor compatível com a API OpenAI
+│           ├── stream.rs       # SSE / WebSocket (streaming de tokens)
+│           ├── grpc.rs         # gRPC (serving de alto débito)
+│           ├── log.rs          # log estruturado + tracing
+│           ├── metrics.rs      # métricas estilo Prometheus
+│           ├── flags.rs        # parsing de argumentos (CLI)
+│           ├── time.rs         # tempo, duração, timers
+│           ├── fs.rs           # paths, FHS, watch
+│           ├── testing.rs      # framework de testes + bench
+│           # ── Dados, interop & científico ──────────────────────────  (P15)
+│           ├── collections.rs  # list/set/dict + comprehensions
+│           ├── dataframe.rs    # DataFrame estilo pandas
+│           ├── ndarray.rs      # arrays N-dim estilo numpy
+│           ├── pipeline.rs     # pipeline analítico (|&gt; e bloco)
+│           ├── random.rs       # RNG com seed + distribuições
+│           ├── math.rs         # trig, exp, log, erf, gamma, softmax
+│           ├── linalg.rs       # SVD, QR, eig, solve, inv
+│           ├── stats.rs        # estatística e amostragem
+│           ├── regex.rs        # expressões regulares + unicode
+│           ├── json.rs         # JSON (+ yaml.rs, toml.rs, csv.rs)
+│           ├── arrow.rs        # Arrow / Parquet (dados colunares)
+│           ├── dlpack.rs       # troca zero-copy c/ PyTorch/NumPy/JAX
+│           └── hash.rs         # sha256, blake3 (checksums)
+│           # ── LLM / AI generativa ─────────────────────────────────  (P16)
+│           # tensor, nn, optim, peft, trl, dataset (HF), safetensors,
+│           # gguf, onnx, pickle (read), collective (allreduce), checkpoint
+├── examples/
+│   └── hello.az
+├── tests/                      # testes de integração ponta-a-ponta
+├── docs/
+└── tools/
+    └── vscode-extension/       # Parte 13</div>
+
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart TD
+    cli["ayeze-cli<br/>(comando ayeze)"] --> lex[ayeze-lexer]
+    cli --> repl["ayeze-repl<br/>(iayeze)"]
+    lex --> par[ayeze-parser]
+    par --> tc[ayeze-typeck]
+    tc --> sema[ayeze-sema]
+    sema --> interp[ayeze-interp]
+    sema --> comp["ayeze-compiler<br/>(LLVM)"]
+    repl --> interp
+    interp --> rt[ayeze-runtime]
+    comp --> rt
+    rt --> hal["ayeze-hal<br/>CPU · GPU · NPU"]
+    rt --> std["ayeze-stdlib<br/>net · http · tls · ssh · web · docs"]
+    std --> hal
+          </pre>
+          <figcaption>O grafo de dependências do workspace. Cada caixa é um crate; cada seta, um
+          <code>use</code>. Tudo aponta, no fim, para o runtime e a HAL.</figcaption>
+        </div>
+
+        <h3>Os manifestos</h3>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">Cargo.toml (raiz — workspace)</span></div>
+<pre><code class="language-toml">[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+# Dependências partilhadas: versão definida uma vez, herdada por todos.
+[workspace.dependencies]
+logos    = "0.14"          # lexer (Parte 4)
+chumsky  = "0.9"           # parser (Parte 5)
+inkwell  = { version = "0.5", features = ["llvm17-0"] }   # LLVM (Parte 9)
+thiserror = "1"            # erros ergonómicos
+
+# Perfil de release agressivo — queremos um compilador rápido.
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">rust-toolchain.toml</span></div>
+<pre><code class="language-toml">[toolchain]
+channel = "1.82"                 # fixa a versão para builds reprodutíveis
+components = ["rustfmt", "clippy"]</code></pre>
+        </div>
+
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">crates/ayeze-lexer/Cargo.toml</span></div>
+<pre><code class="language-toml">[package]
+name = "ayeze-lexer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+logos = { workspace = true }     # herda a versão da raiz</code></pre>
+        </div>
+
+        <h3 id="primeiro-build" data-short="Primeiro build">Criar tudo e o primeiro <code>cargo build</code></h3>
+        <p>Em vez de criar cada crate à mão, um pequeno script gera o esqueleto inteiro:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">scaffold.sh</span></div>
+<pre><code class="language-bash">#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p ayeze-lang/crates && cd ayeze-lang
+
+crates=(lexer parser typeck sema interp repl compiler runtime hal cli stdlib)
+for c in "${crates[@]}"; do
+  cargo new --lib "crates/ayeze-$c" --name "ayeze-$c" >/dev/null
+done
+# o cli é um binário, não biblioteca:
+rm -rf crates/ayeze-cli && cargo new --bin crates/ayeze-cli --name ayeze-cli >/dev/null
+
+mkdir -p examples tests docs tools/vscode-extension
+echo 'fn main() { print("Olá, Ayeze!") }' > examples/hello.az
+echo "esqueleto criado ✔  —  agora escreve o Cargo.toml da raiz acima"</code></pre>
+        </div>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">primeiro build</span></div>
+<pre><code class="language-bash">bash scaffold.sh
+cd ayeze-lang
+# (cola o Cargo.toml do workspace e o rust-toolchain.toml mostrados acima)
+cargo build           # compila os 11 crates vazios
+cargo test            # 0 testes, mas confirma que o workspace é coerente
+cargo clippy          # linter — deve passar limpo</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">✅</span>
+          <div><p style="margin:0">Se vês <code>Finished dev [unoptimized + debuginfo]</code>, a oficina está
+          pronta. Tens 11 crates que ainda não fazem nada — mas o esqueleto onde vamos pendurar o resto das
+          14 partes está montado e a compilar.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== DECISÕES ========== -->
+      <section>
+        <h2 id="decisoes" data-short="Decisões">Decisões técnicas desta parte</h2>
+
+        <div class="decision">
+          <header><span class="tag">Decisão</span> Biblioteca padrão "baterias incluídas", sem dependências de terceiros</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>A Ayeze entrega de raiz: I/O e ficheiros (com <code>with</code>), pilha TCP/UDP e sockets, HTTP/HTTPS (cliente e servidor), TLS, SSH, um web server embutido minimalista (tipo nginx), e geração de PDF/documentos.</dd>
+            <dt>Alternativas</dt><dd><span class="badge-rust">Rust</span>: stdlib pequena + ecossistema <code>crates.io</code> (flexível, mas frágil em supply-chain e fragmentado). <span class="badge-python">Python</span>: stdlib grande mas com módulos datados.</dd>
+            <dt>Razão</dt><dd>Segue a filosofia do <span class="badge-go">Go</span> ("a stdlib é a plataforma"): menos fricção, menos risco de supply-chain, API coerente. Para a audiência de ML, ter <code>http</code>/<code>tls</code>/<code>docs</code> prontos elimina dependências problemáticas. Desempenho de Go no paralelismo, ergonomia do <code>with</code> do Python.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (net/http, crypto/tls embutidos) + <span class="badge-python">Python</span> (<code>with</code>, <em>batteries included</em>)</span></dd>
+          </dl>
+        </div>
+
+        <div class="decision">
+          <header><span class="tag">Decisão</span> Uma única HAL para CPU, GPU e NPU</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Toda a aceleração passa por uma <em>Hardware Abstraction Layer</em> (<code>ayeze-hal</code>): o mesmo código corre em CPU (SIMD), GPU (CUDA/ROCm) ou NPU, escolhendo o backend disponível em runtime.</dd>
+            <dt>Alternativas</dt><dd>Amarrar a um vendor (só CUDA — exclui AMD/Intel); ou expor backends separados ao programador (mais controlo, muito mais complexidade).</dd>
+            <dt>Razão</dt><dd>Portabilidade de hardware é requisito para LLMs. A HAL detecta capacidades (vimos em §2.2) e degrada com elegância para CPU escalar quando nada mais existe.</dd>
+            <dt>Inspiração</dt><dd><span class="insp">Mojo / XLA / abstrações de <em>device</em> do PyTorch</span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Monta a oficina e compila o esqueleto <span class="ex-diff">● fácil</span></div>
+          <p>Instala Rust e LLVM 17, corre o <code>scaffold.sh</code>, cola os manifestos e chega a um
+          <code>cargo build</code> verde. Depois responde: quantos crates compilaram, e qual é o único que é
+          binário em vez de biblioteca?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Compilam <strong>11 crates</strong> (lexer, parser, typeck, sema, interp, repl, compiler,
+            runtime, hal, cli, stdlib). O único <strong>binário</strong> é <code>ayeze-cli</code> — tem
+            <code>fn main()</code> e produz o executável <code>ayeze</code>; os outros são bibliotecas
+            (<code>--lib</code>) que ele importa. Verifica com <code>cargo build --bin ayeze-cli</code>.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> Que SIMD tem o teu CPU? <span class="ex-diff">●● médio</span></div>
+          <p>Descobre se a tua máquina suporta AVX2 e/ou AVX-512, das duas formas: pela linha de comando e por
+          um pequeno programa Rust que use <code>is_x86_feature_detected!</code>. Explica porque é que esta
+          deteção tem de ser em <em>runtime</em> e não em <em>compile-time</em>.</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">linha de comando</span></div>
+<pre><code class="language-bash"># Linux:
+grep -o 'avx[0-9_]*' /proc/cpuinfo | sort -u
+# qualquer plataforma, via Rust:
+rustc --print cfg -C target-cpu=native | grep avx</code></pre>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">detect.rs</span></div>
+<pre><code class="language-rust">fn main() {
+    println!("avx2:   {}", is_x86_feature_detected!("avx2"));
+    println!("avx512: {}", is_x86_feature_detected!("avx512f"));
+}</code></pre>
+            </div>
+            <p><strong>Porquê runtime:</strong> um binário compilado <em>uma vez</em> pode ser distribuído e
+            correr em CPUs diferentes. Se assumíssemos AVX-512 em compile-time, o programa <em>crasharia</em>
+            (instrução ilegal) numa máquina mais antiga. Detectar em runtime permite ter vários caminhos no
+            mesmo binário e escolher o melhor para a máquina actual — exactamente o que a HAL faz.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Baterias incluídas: defende ou contesta <span class="ex-diff">●●● desafio</span></div>
+          <p>A decisão de meter HTTP, TLS, SSH e PDF na stdlib é controversa. Escreve um argumento <em>a favor</em>
+          e um <em>contra</em>, cada um com 2–3 frases. Depois decide: para a audiência da Ayeze (cientistas de
+          dados / engenheiros de ML), qual ganha?</p>
+          <details class="solution">
+            <summary>Ver uma resposta-modelo</summary>
+            <p><strong>A favor:</strong> elimina a roleta de escolher entre 5 bibliotecas de HTTP; garante uma
+            API coerente e versionada com a linguagem; reduz drasticamente o risco de <em>supply-chain</em>
+            (cada dependência externa é uma porta de entrada). É a aposta do Go, e funcionou.</p>
+            <p><strong>Contra:</strong> a stdlib “congela” implementações — quando o TLS evolui, a linguagem
+            tem de acompanhar; aumenta a superfície de manutenção do projecto; e pode ficar atrás de
+            bibliotecas especializadas da comunidade.</p>
+            <p><strong>Veredicto Ayeze:</strong> a favor. Para quem quer treinar modelos e servir inferência
+            sem se tornar especialista em gestão de dependências, “funciona out-of-the-box” vale mais que
+            “máxima flexibilidade”. Mitigamos o contra mantendo as baterias <em>modulares</em> (cada uma é um
+            módulo do <code>ayeze-stdlib</code>) para poderem evoluir sem partir o resto.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. O que é a “linguagem hospedeira”?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — o primeiro compilador Ayeze é um programa Rust.">A linguagem em que escrevemos o primeiro compilador da Ayeze (Rust).</label>
+            <label class="opt" data-correct="false" data-why="Isso é o alvo, não a hospedeira.">O sistema operativo onde a Ayeze corre.</label>
+            <label class="opt" data-correct="false" data-why="A sintaxe da Ayeze é independente da hospedeira.">A sintaxe final da Ayeze.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. Porque é que a deteção de AVX-512 deve ser em runtime?</p>
+            <label class="opt" data-correct="false" data-why="Compile-time fixaria a suposição e crasharia noutras máquinas.">Porque é mais rápido detectar em compile-time.</label>
+            <label class="opt" data-correct="true" data-why="Certo: um binário pode correr em CPUs diferentes; runtime evita instruções ilegais.">Para o mesmo binário correr em CPUs diferentes sem crashar com instruções ilegais.</label>
+            <label class="opt" data-correct="false" data-why="O LLVM sabe, mas a máquina-alvo pode não ser a de compilação.">Porque o LLVM não sabe o que é AVX-512.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. Qual é a filosofia da stdlib da Ayeze?</p>
+            <label class="opt" data-correct="false" data-why="É o oposto — queremos baterias incluídas.">Mínima, delegando tudo a bibliotecas de terceiros.</label>
+            <label class="opt" data-correct="true" data-why="Correcto: net/http/tls/ssh/web/docs de raiz, estilo Go.">"Baterias incluídas": rede, HTTP, TLS, SSH, web server e PDF de raiz.</label>
+            <label class="opt" data-correct="false" data-why="Não dependemos do pip nem equivalente externo.">Instalada via gestor de pacotes externo a pedido.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. Para que serve a <code>ayeze-hal</code>?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — abstrai CPU/GPU/NPU e escolhe o backend em runtime.">Abstrair CPU/GPU/NPU sob uma API única, escolhendo o backend disponível.</label>
+            <label class="opt" data-correct="false" data-why="O highlight é do editor/Prism, não da HAL.">Fazer o syntax highlighting do editor.</label>
+            <label class="opt" data-correct="false" data-why="Isso é o lexer/parser.">Transformar tokens em AST.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. Por que criamos já os 11 crates, mesmo vazios?</p>
+            <label class="opt" data-correct="false" data-why="Não é por causa do build time — vazios compilam num instante.">Para o build demorar mais e parecer profissional.</label>
+            <label class="opt" data-correct="true" data-why="Certo: o crescimento futuro vira 'preencher', não 'reestruturar'.">Para que adicionar funcionalidade seja "preencher", não "reestruturar" o projecto.</label>
+            <label class="opt" data-correct="false" data-why="O Cargo não exige isso.">Porque o Cargo obriga a criar todos os crates de uma vez.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS E VÍDEOS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre LLVM, SIMD, GPU e HAL.</p>
+        <div class="further">
+          <a class="res-card" href="https://llvm.org/docs/tutorial/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">tutorial oficial</span>
+              <span class="res-title">LLVM Kaleidoscope</span>
+              <span class="res-src">llvm.org — construir uma linguagem sobre o LLVM, passo a passo</span></span>
+          </a>
+          <a class="res-card" href="https://thedan64.github.io/inkwell/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">Inkwell — LLVM seguro em Rust</span>
+              <span class="res-src">os bindings que a Ayeze usa no compilador (Parte 9)</span></span>
+          </a>
+          <a class="res-card" href="https://doc.rust-lang.org/core/arch/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">std::arch — intrínsecos SIMD</span>
+              <span class="res-src">doc.rust-lang.org — AVX2/AVX-512 a partir de Rust</span></span>
+          </a>
+          <a class="res-card" href="https://nnethercote.github.io/perf-book/" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">livro · grátis online</span>
+              <span class="res-title">The Rust Performance Book</span>
+              <span class="res-src">Nicholas Nethercote — medir e optimizar Rust</span></span>
+          </a>
+          <a class="res-card" href="https://www.agner.org/optimize/" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">manuais de referência</span>
+              <span class="res-title">Agner Fog — Optimization Manuals</span>
+              <span class="res-src">a bíblia da microarquitectura Intel/AMD e SIMD</span></span>
+          </a>
+          <a class="res-card" href="https://github.com/Rust-GPU/Rust-CUDA" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">projecto · repositório</span>
+              <span class="res-title">Rust-CUDA</span>
+              <span class="res-src">GitHub — escrever e lançar kernels CUDA em Rust</span></span>
+          </a>
+          <a class="res-card" href="https://sotrh.github.io/learn-wgpu/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">tutorial</span>
+              <span class="res-title">Learn wgpu</span>
+              <span class="res-src">o caminho portável de GPU (Vulkan/Metal/DX12/WebGPU)</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@LowLevelLearning" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · vídeos</span>
+              <span class="res-title">Low Level Learning</span>
+              <span class="res-src">YouTube — sistemas, toolchains e programação de baixo nível</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li>Uma linguagem nova nasce hospedada noutra; a hospedeira da Ayeze é o <strong>Rust</strong>
+          (performance + segurança + ecossistema LLVM).</li>
+          <li>O núcleo da oficina é <strong>Rust + LLVM 17</strong> (via <code>inkwell</code>), mais
+          <code>rustfmt</code>/<code>clippy</code>.</li>
+          <li>Suportamos <strong>CPU (SIMD), GPU (CUDA/ROCm) e NPU</strong>, com <strong>deteção em runtime</strong>
+          e degradação elegante — tudo atrás de uma <strong>HAL</strong>.</li>
+          <li>O <strong><code>iayeze</code></strong> (shell rico estilo IPython) e o REPL nascem na Parte 8.</li>
+          <li>Criámos o <em>workspace</em> com 11 crates, já incluindo a <strong>stdlib de baterias</strong>
+          (net, http, tls, ssh, web, docs) — porque a especialização não é colada no fim.</li>
+          <li><code>cargo build</code> verde = oficina pronta.</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-02">
+          <label for="done">✔ Ambiente montado e <code>cargo build</code> a passar</label>
+        </div>
+      </section>
+
+      <!-- ========== PRÓXIMOS PASSOS / PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>Com a oficina pronta, na <strong>Parte 3 — Arquitectura da Ayeze</strong> desenhamos a linguagem:
+        a filosofia, a sintaxe <code>.az</code> definitiva, o pipeline de compilação e o registo formal de
+        cada decisão (com alternativas e inspiração). É o plano que o resto do curso implementa.</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-01.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 1 — Fundamentos Teóricos</span>
+          </a>
+          <a class="next" href="parte-03.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 3 — Arquitectura da Ayeze</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 2 de 16 · ambiente + workspace + baterias incluídas
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
