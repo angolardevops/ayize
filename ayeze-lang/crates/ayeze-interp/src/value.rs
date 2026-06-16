@@ -23,6 +23,21 @@ pub enum Value {
     Native(fn(&[Value]) -> Value),
 }
 
+/// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
+/// (ex.: "operação `+` inválida entre inteiro e booleano").
+pub fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Int(_) => "inteiro",
+        Value::Float(_) => "float",
+        Value::Bool(_) => "booleano",
+        Value::Str(_) => "string",
+        Value::Nil => "nil",
+        Value::List(_) => "lista",
+        Value::Closure { .. } => "função",
+        Value::Native(_) => "função nativa",
+    }
+}
+
 /// Representação amigável de um valor (para `print`, ao contrário do `Debug`).
 pub fn display(v: &Value) -> String {
     match v {
