@@ -1,0 +1,129 @@
+//! KV-cache — a otimização central do llama.cpp para geração autoregressiva.
+//!
+//! Sem cache, cada novo token recomputa as projeções K e V de TODOS os tokens
+//! anteriores (geração O(n²) em recomputação). Com cache, K e V de cada token são
+//! calculados UMA vez e reutilizados: cada passo só projeta o token novo e atende
+//! aos K/V em cache. É inferência pura (forward-only, `f32`), à parte do treino.
+
+use crate::linalg::{self, Tensor};
+
+/// Atenção causal com KV-cache: mantém K e V acumulados entre passos.
+pub struct KvAttention {
+    wq: Tensor, // [d, d]
+    wk: Tensor,
+    wv: Tensor,
+    kc: Vec<f32>, // K em cache, achatado [t, d]
+    vc: Vec<f32>, // V em cache, achatado [t, d]
+    t: usize,     // tokens em cache
+    d: usize,
+}
+
+fn row_proj(x: &[f32], w: &Tensor) -> Vec<f32> {
+    // x: [d] → x @ w : [d]
+    let xt = Tensor::matrix(1, x.len(), x.to_vec()).expect("kv x");
+    linalg::matmul(&xt, w).expect("kv proj").data
+}
+
+impl KvAttention {
+    pub fn new(wq: Tensor, wk: Tensor, wv: Tensor) -> Self {
+        let d = wq.shape[0];
+        KvAttention { wq, wk, wv, kc: Vec::new(), vc: Vec::new(), t: 0, d }
+    }
+
+    pub fn cache_len(&self) -> usize {
+        self.t
+    }
+
+    /// Processa o próximo token `x_t` (`[d]`): projeta q/k/v, mete k/v em cache, e
+    /// atende `q` a TODOS os k/v em cache (causal por construção). Devolve `[d]`.
+    pub fn step(&mut self, x_t: &[f32]) -> Vec<f32> {
+        let d = self.d;
+        let q = row_proj(x_t, &self.wq);
+        let k = row_proj(x_t, &self.wk);
+        let v = row_proj(x_t, &self.wv);
+        self.kc.extend_from_slice(&k); // K/V deste token: calculados UMA vez
+        self.vc.extend_from_slice(&v);
+        self.t += 1;
+
+        // scores = q · k_i / sqrt(d), para cada k em cache
+        let scale = 1.0 / (d as f32).sqrt();
+        let mut scores: Vec<f32> = (0..self.t)
+            .map(|i| {
+                let ki = &self.kc[i * d..(i + 1) * d];
+                q.iter().zip(ki).map(|(a, b)| a * b).sum::<f32>() * scale
+            })
+            .collect();
+        // softmax estável
+        let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let mut sum = 0.0;
+        for s in scores.iter_mut() {
+            *s = (*s - max).exp();
+            sum += *s;
+        }
+        // saída = Σ_i w_i · v_i
+        let mut out = vec![0.0f32; d];
+        for (w, vrow) in scores.iter().zip(self.vc.chunks_exact(d)) {
+            let w = w / sum;
+            for (o, vj) in out.iter_mut().zip(vrow) {
+                *o += w * vj;
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Atenção causal completa (sem cache): projeta tudo, e cada query i atende a 0..=i.
+    fn full_causal(x: &Tensor, wq: &Tensor, wk: &Tensor, wv: &Tensor) -> Tensor {
+        let (s, d) = (x.shape[0], x.shape[1]);
+        let q = linalg::matmul(x, wq).unwrap();
+        let k = linalg::matmul(x, wk).unwrap();
+        let v = linalg::matmul(x, wv).unwrap();
+        let scale = 1.0 / (d as f32).sqrt();
+        let mut out = vec![0.0f32; s * d];
+        for i in 0..s {
+            let mut scores = vec![0.0f32; i + 1];
+            for (j, sc) in scores.iter_mut().enumerate() {
+                *sc = (0..d).map(|t| q.data[i * d + t] * k.data[j * d + t]).sum::<f32>() * scale;
+            }
+            let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let mut sum = 0.0;
+            for sc in scores.iter_mut() {
+                *sc = (*sc - max).exp();
+                sum += *sc;
+            }
+            for (j, &w) in scores.iter().enumerate() {
+                for t in 0..d {
+                    out[i * d + t] += (w / sum) * v.data[j * d + t];
+                }
+            }
+        }
+        Tensor { shape: vec![s, d], data: out }
+    }
+
+    #[test]
+    fn cache_iguala_o_calculo_completo() {
+        // O KV-cache passo-a-passo tem de dar EXATAMENTE o mesmo que a atenção
+        // causal completa — provando que a otimização é correta.
+        let d = 4;
+        let x = Tensor::matrix(3, d, vec![0.5, -1.0, 2.0, 0.3, 1.0, 0.0, -0.5, 0.8, -0.2, 1.5, 0.1, -1.0]).unwrap();
+        let wq = Tensor::matrix(d, d, (0..16).map(|i| 0.1 * i as f32 - 0.7).collect()).unwrap();
+        let wk = Tensor::matrix(d, d, (0..16).map(|i| -0.05 * i as f32 + 0.3).collect()).unwrap();
+        let wv = Tensor::matrix(d, d, (0..16).map(|i| 0.2 * (i % 5) as f32 - 0.4).collect()).unwrap();
+
+        let full = full_causal(&x, &wq, &wk, &wv);
+        let mut cache = KvAttention::new(wq, wk, wv);
+        for i in 0..3 {
+            let out = cache.step(&x.data[i * d..(i + 1) * d]);
+            let expected = &full.data[i * d..(i + 1) * d];
+            assert!(
+                out.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-5),
+                "passo {i}: {out:?} vs {expected:?}"
+            );
+        }
+        assert_eq!(cache.cache_len(), 3); // K/V de cada token guardados uma vez
+    }
+}
