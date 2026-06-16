@@ -1,0 +1,20 @@
+// Uso do módulo `safetensors` da stdlib (API .az): interop de pesos com o
+// ecossistema Hugging Face. NOTA: design da superfície — ver json.az.
+
+import safetensors
+import hash
+
+fn main() {
+    // carregar pesos de um modelo HF (.safetensors)
+    let tensores = safetensors.load_file("modelo.safetensors")?
+    for t in tensores {
+        print("${t.name}: ${t.dtype} ${t.shape}")
+    }
+
+    // gravar pesos (ex.: depois de fine-tuning)
+    safetensors.save_file("afinado.safetensors", tensores)?
+
+    // verificar integridade com sha256 (módulo hash)
+    let bytes = io.read_bytes("afinado.safetensors")?
+    print("checksum = ${hash.sha256_hex(bytes)}")
+}
