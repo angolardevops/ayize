@@ -3,9 +3,28 @@
 use crate::env::{assign, child, lookup, Env};
 use crate::value::{type_name, Value};
 use ayeze_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// Profundidade máxima de chamadas. Recursão infinita (ou patológica) passa a ser
+/// um erro limpo `[E0522]` em vez de um *stack overflow* que aborta o processo
+/// (hardening H2 — anti-DoS). O interpretador corre numa thread com stack grande
+/// (ver `ayeze-driver`) para que este limite dispare ANTES do overflow do SO.
+pub const MAX_CALL_DEPTH: usize = 10_000;
+
+thread_local! {
+    static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Incrementa a profundidade ao entrar numa chamada; decrementa sempre ao sair
+/// (mesmo em erro/return), via `Drop`.
+struct DepthGuard;
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        CALL_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
 
 /// Sinal de fluxo de controlo (não é um erro de verdade). Propaga-se para cima
 /// através de `exec_block` até ao ciclo (Break/Continue) ou à função (Return).
@@ -146,6 +165,20 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
 
 /// Chama uma closure ou função nativa.
 pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
+    // Limite de profundidade (H2): apanha recursão infinita/patológica como erro
+    // limpo, em vez de deixar a stack do SO transbordar e abortar o processo.
+    let depth = CALL_DEPTH.with(|d| {
+        let n = d.get() + 1;
+        d.set(n);
+        n
+    });
+    let _guard = DepthGuard;
+    if depth > MAX_CALL_DEPTH {
+        return Err(rt(
+            "E0522",
+            format!("recursion limit exceeded ({MAX_CALL_DEPTH}); possible infinite recursion"),
+        ));
+    }
     match f {
         Value::Closure { params, body, env } => {
             let local = child(&env);

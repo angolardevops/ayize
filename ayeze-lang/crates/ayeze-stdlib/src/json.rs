@@ -26,8 +26,12 @@ impl Json {
 }
 
 /// Faz o parse de uma string JSON.
+/// Profundidade máxima de aninhamento. Input não-confiável com milhares de `[`/`{`
+/// aninhados deixa de causar *stack overflow* (DoS) e passa a um `Err` limpo (H2).
+pub const MAX_JSON_DEPTH: usize = 256;
+
 pub fn parse(src: &str) -> Result<Json, String> {
-    let mut p = Parser { bytes: src.as_bytes(), pos: 0 };
+    let mut p = Parser { bytes: src.as_bytes(), pos: 0, depth: 0 };
     p.skip_ws();
     let v = p.value()?;
     p.skip_ws();
@@ -174,6 +178,7 @@ fn write_escaped(s: &str, out: &mut String) {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl Parser<'_> {
@@ -190,14 +195,26 @@ impl Parser<'_> {
     fn value(&mut self) -> Result<Json, String> {
         self.skip_ws();
         match self.peek() {
-            Some(b'{') => self.object(),
-            Some(b'[') => self.array(),
+            Some(b'{') => self.nested(Self::object),
+            Some(b'[') => self.nested(Self::array),
             Some(b'"') => Ok(Json::Str(self.string()?)),
             Some(b't') | Some(b'f') => self.boolean(),
             Some(b'n') => self.null(),
             Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
             other => Err(format!("unexpected token: {other:?} at position {}", self.pos)),
         }
+    }
+
+    /// Entra num container (`{`/`[`) contando a profundidade — para o input não
+    /// poder forçar recursão ilimitada (DoS). `Err` limpo ao exceder o limite.
+    fn nested(&mut self, f: fn(&mut Self) -> Result<Json, String>) -> Result<Json, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting too deep (> {MAX_JSON_DEPTH}); possible DoS"));
+        }
+        let r = f(self);
+        self.depth -= 1;
+        r
     }
 
     fn object(&mut self) -> Result<Json, String> {
@@ -326,6 +343,17 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn aninhamento_profundo_e_erro_nao_crash() {
+        // Hardening H2: input hostil (300 níveis) → Err limpo, não stack overflow.
+        let hostil = "[".repeat(300) + &"]".repeat(300);
+        let err = parse(&hostil).unwrap_err();
+        assert!(err.contains("too deep"), "veio: {err}");
+        // aninhamento moderado (10) continua a parsear bem.
+        let ok = "[".repeat(10) + "1" + &"]".repeat(10);
+        assert!(parse(&ok).is_ok());
+    }
 
     #[test]
     fn parse_primitivos() {
