@@ -218,6 +218,19 @@ mod tests {
     }
 
     #[test]
+    fn nil_literal_e_if_let() {
+        assert!(matches!(pe("nil"), Expr::Nil));
+        let toks = ayeze_lexer::tokenize("if let v = o { return v } else { return 0 }").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::IfLet { name, else_block, .. } => {
+                assert_eq!(name, "v");
+                assert!(else_block.is_some());
+            }
+            other => panic!("expected IfLet, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn doc_comment_anexa_a_funcao() {
         let toks = ayeze_lexer::tokenize(
             "/// Soma dois inteiros.\n/// Devolve a + b.\nfn add(a, b) { return a + b }",

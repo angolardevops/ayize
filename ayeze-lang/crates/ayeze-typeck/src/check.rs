@@ -2,8 +2,28 @@
 
 use crate::infer::{Infer, TypeError};
 use crate::ty::Ty;
-use ayeze_parser::ast::{BinOp, Expr, UnOp};
+use ayeze_parser::ast::{BinOp, Expr, Type, UnOp};
 use std::collections::HashMap;
+
+/// Converte uma anotação de tipo da sintaxe (`ast::Type`) no tipo interno (`Ty`).
+/// Os nomes primitivos conhecidos viram tipos concretos; o resto fica `Named`.
+pub fn ty_of_annotation(t: &Type) -> Ty {
+    match t {
+        Type::Named(n) => match n.as_str() {
+            "int" => Ty::Int,
+            "float" => Ty::Float,
+            "bool" => Ty::Bool,
+            "string" => Ty::Str,
+            "char" => Ty::Char,
+            _ => Ty::Named(n.clone()),
+        },
+        Type::Tensor(inner) => Ty::Tensor(Box::new(ty_of_annotation(inner))),
+        Type::Chan(inner) => Ty::Chan(Box::new(ty_of_annotation(inner))),
+        Type::List(inner) => Ty::List(Box::new(ty_of_annotation(inner))),
+        Type::Optional(inner) => Ty::Optional(Box::new(ty_of_annotation(inner))),
+        Type::Dyn => Ty::Dyn,
+    }
+}
 
 /// O ambiente de tipos: nome → tipo (escopo simples).
 #[derive(Default)]
@@ -24,6 +44,25 @@ impl TypeEnv {
 }
 
 impl Infer {
+    /// Verifica um `let nome [: tipo] = valor`. Se houver anotação, unifica-a com o
+    /// tipo do valor — é aqui que `let t: int = nil` é rejeitado (Optional≠Int).
+    pub fn check_let(
+        &mut self,
+        annotation: Option<&Type>,
+        value: &Expr,
+        env: &TypeEnv,
+    ) -> Result<Ty, TypeError> {
+        let t_val = self.check_expr(value, env)?;
+        match annotation {
+            Some(a) => {
+                let t_ann = ty_of_annotation(a);
+                self.unify(&t_ann, &t_val)?;
+                Ok(self.resolve(&t_ann))
+            }
+            None => Ok(t_val),
+        }
+    }
+
     /// Calcula o tipo de uma expressão (ou um `TypeError`).
     pub fn check_expr(&mut self, e: &Expr, env: &TypeEnv) -> Result<Ty, TypeError> {
         match e {
@@ -31,6 +70,11 @@ impl Infer {
             Expr::Float(_) => Ok(Ty::Float),
             Expr::Str(_) => Ok(Ty::Str),
             Expr::Bool(_) => Ok(Ty::Bool),
+            // `nil` é o valor de um opcional: tipo `?T` com T fresco. Como `Optional`
+            // só unifica com `Optional`, `let t: int = nil` é REJEITADO (mismatch) —
+            // o "erro de mil milhões" apanhado em compile time. Um valor só pode ser
+            // `nil` se o seu tipo for `?T`.
+            Expr::Nil => Ok(Ty::Optional(Box::new(self.fresh()))),
             Expr::Ident(n) => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.clone())),
 
             Expr::Unary { op, expr } => {

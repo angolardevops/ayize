@@ -38,6 +38,7 @@ pub enum Token {
     #[token("is")]       Is,
     #[token("true")]     True,
     #[token("false")]    False,
+    #[token("nil")]      Nil,
 
     // ── Tipos primitivos como palavras-chave (ajudam o parser) ──────
     #[token("tensor")]   Tensor,

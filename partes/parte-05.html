@@ -163,6 +163,7 @@ pub enum Expr {
     Float(f64),
     Str(String),
     Bool(bool),
+    Nil,                       // o literal `nil` — valor de um `?T`
     Ident(String),
     Unary { op: UnOp, expr: Box&lt;Expr&gt; },
     Binary { op: BinOp, left: Box&lt;Expr&gt;, right: Box&lt;Expr&gt; },
@@ -194,6 +195,7 @@ pub enum Stmt {
     Assign { name: String, value: Expr },
     Return(Option&lt;Expr&gt;),
     If { cond: Expr, then_block: Block, else_block: Option&lt;Block&gt; },
+    IfLet { name: String, expr: Expr, then_block: Block, else_block: Option&lt;Block&gt; }, // if let nome = ?T
     For { var: String, iter: Expr, body: Block },
     While { cond: Expr, body: Block },   // repete enquanto a condição for verdadeira
     Loop { body: Block },                // repete para sempre; sai com `break`

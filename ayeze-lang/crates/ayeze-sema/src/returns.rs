@@ -14,6 +14,12 @@ pub fn always_returns(block: &Block) -> bool {
             {
                 return true;
             }
+            // Idem para `if let` (com ambos os ramos).
+            Stmt::IfLet { then_block, else_block: Some(eb), .. }
+                if always_returns(then_block) && always_returns(eb) =>
+            {
+                return true;
+            }
             // Um `loop` sem `break` diverge (nunca cai para o statement seguinte):
             // conta como "retorna sempre" e silencia falsos E0317.
             Stmt::Loop { body } if !has_break(body) => return true,

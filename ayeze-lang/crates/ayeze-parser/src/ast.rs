@@ -10,6 +10,9 @@ pub enum Expr {
     Float(f64),
     Str(String),
     Bool(bool),
+    /// O literal `nil` — o valor de um opcional ausente. O seu tipo é `?T`
+    /// (Optional de uma variável fresca); nunca unifica com um tipo concreto não-opcional.
+    Nil,
     Ident(String),
     Unary { op: UnOp, expr: Box<Expr> },
     Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
@@ -41,6 +44,10 @@ pub enum Stmt {
     Assign { name: String, value: Expr },
     Return(Option<Expr>),
     If { cond: Expr, then_block: Block, else_block: Option<Block> },
+    /// `if let nome = expr { ... } [else { ... }]` — desempacotamento seguro de um
+    /// opcional (`?T`): o `then_block` corre com `nome` ligado ao valor interno só
+    /// quando `expr` não é `nil`. É a ÚNICA forma de usar um opcional (não há null solto).
+    IfLet { name: String, expr: Expr, then_block: Block, else_block: Option<Block> },
     For { var: String, iter: Expr, body: Block },
     /// `while cond { ... }` — repete enquanto a condição for verdadeira.
     While { cond: Expr, body: Block },

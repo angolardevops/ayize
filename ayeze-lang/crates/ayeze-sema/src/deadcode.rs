@@ -16,7 +16,8 @@ pub fn check_dead_code(block: &Block, out: &mut Vec<Diagnostic>) {
         }
         match stmt {
             Stmt::Return(_) => returned = true,
-            Stmt::If { then_block, else_block, .. } => {
+            Stmt::If { then_block, else_block, .. }
+            | Stmt::IfLet { then_block, else_block, .. } => {
                 check_dead_code(then_block, out);
                 if let Some(eb) = else_block {
                     check_dead_code(eb, out);
