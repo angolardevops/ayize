@@ -16,6 +16,7 @@ pub mod fs;
 pub mod gpt;
 pub mod hash;
 pub mod http;
+pub mod image;
 pub mod io;
 pub mod json;
 pub mod kvcache;
