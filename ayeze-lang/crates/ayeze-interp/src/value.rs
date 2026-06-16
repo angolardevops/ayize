@@ -32,6 +32,15 @@ pub enum Value {
     },
     /// Função nativa (implementada em Rust): print, len, ...
     Native(fn(&[Value]) -> Value),
+    /// Função nativa **falível** de um módulo da stdlib — pode devolver um erro
+    /// (ex.: argumentos do tipo errado, parse inválido).
+    NativeFn(fn(&[Value]) -> Result<Value, String>),
+    /// Um módulo da stdlib importado (`import log`) — um namespace de funções
+    /// nativas acessíveis por `log.info(...)`.
+    Module {
+        name: Rc<String>,
+        items: Rc<HashMap<String, Value>>,
+    },
 }
 
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
@@ -48,7 +57,8 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Struct { .. } => "struct",
         Value::Result(..) => "result",
         Value::Closure { .. } => "function",
-        Value::Native(_) => "native function",
+        Value::Native(_) | Value::NativeFn(_) => "native function",
+        Value::Module { .. } => "module",
     }
 }
 
@@ -79,7 +89,8 @@ pub fn display(v: &Value) -> String {
         Value::Result(true, v) => format!("Ok({})", display(v)),
         Value::Result(false, v) => format!("Err({})", display(v)),
         Value::Closure { .. } => "<fn>".to_string(),
-        Value::Native(_) => "<native>".to_string(),
+        Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
+        Value::Module { name, .. } => format!("<module {name}>"),
     }
 }
 
@@ -118,7 +129,8 @@ impl std::fmt::Debug for Value {
             Result(true, v) => write!(f, "Ok({v:?})"),
             Result(false, v) => write!(f, "Err({v:?})"),
             Closure { .. } => write!(f, "<closure>"),
-            Native(_) => write!(f, "<native>"),
+            Native(_) | NativeFn(_) => write!(f, "<native>"),
+            Module { name, .. } => write!(f, "<module {name}>"),
         }
     }
 }
