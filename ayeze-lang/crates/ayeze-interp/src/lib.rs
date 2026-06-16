@@ -5,7 +5,7 @@ pub mod eval;
 pub mod value;
 
 pub use env::{assign, child, global, lookup, Env};
-pub use eval::{call, eval_expr, exec_block, Flow, RuntimeError};
+pub use eval::{call, eval_expr, exec_block, Control, Flow, RuntimeError};
 pub use value::Value;
 
 use ayeze_parser::Parser;
@@ -16,6 +16,40 @@ fn ayeze_print(args: &[Value]) -> Value {
     let parts: Vec<String> = args.iter().map(value::display).collect();
     println!("{}", parts.join(" "));
     Value::Nil
+}
+
+/// `Ok(v)` / `Err(e)` — construtores de Result (erros como valores).
+fn ayeze_ok(args: &[Value]) -> Value {
+    Value::Result(true, Rc::new(args.first().cloned().unwrap_or(Value::Nil)))
+}
+fn ayeze_err(args: &[Value]) -> Value {
+    Value::Result(false, Rc::new(args.first().cloned().unwrap_or(Value::Nil)))
+}
+/// `is_ok(r)` / `is_err(r)` — predicados sobre um Result.
+fn ayeze_is_ok(args: &[Value]) -> Value {
+    Value::Bool(matches!(args.first(), Some(Value::Result(true, _))))
+}
+fn ayeze_is_err(args: &[Value]) -> Value {
+    Value::Bool(matches!(args.first(), Some(Value::Result(false, _))))
+}
+/// `unwrap_or(r, default)` — o valor de `Ok`, ou `default` se for `Err`.
+fn ayeze_unwrap_or(args: &[Value]) -> Value {
+    match args.first() {
+        Some(Value::Result(true, v)) => (**v).clone(),
+        _ => args.get(1).cloned().unwrap_or(Value::Nil),
+    }
+}
+
+/// Regista os nativos embutidos no environment global. Os nomes têm de constar
+/// dos BUILTINS do `ayeze-sema` (senão a análise reporta-os como fora de scope).
+fn define_builtins(g: &Env) {
+    let mut b = g.borrow_mut();
+    b.define("print", Value::Native(ayeze_print));
+    b.define("Ok", Value::Native(ayeze_ok));
+    b.define("Err", Value::Native(ayeze_err));
+    b.define("is_ok", Value::Native(ayeze_is_ok));
+    b.define("is_err", Value::Native(ayeze_is_err));
+    b.define("unwrap_or", Value::Native(ayeze_unwrap_or));
 }
 
 /// Carrega as funções de um programa num environment global (com os nativos), sem
@@ -31,7 +65,7 @@ pub fn try_load(src: &str) -> Result<Env, String> {
     })?;
 
     let g = global();
-    g.borrow_mut().define("print", Value::Native(ayeze_print)); // nativo embutido
+    define_builtins(&g); // print, Ok, Err, is_ok, is_err, unwrap_or
     for f in prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let cl = Value::Closure {
@@ -63,7 +97,7 @@ pub fn try_load(src: &str) -> Result<Env, String> {
 pub fn try_run(src: &str) -> Result<Value, String> {
     let g = try_load(src)?;
     let main = lookup(&g, "main").ok_or_else(|| "missing the `fn main` function".to_string())?;
-    call(main, vec![]).map_err(|e| e.to_string())
+    call(main, vec![]).map_err(|e| e.into_message())
 }
 
 /// Carrega um programa (versão de conveniência que entra em pânico em erro — testes).
@@ -214,6 +248,51 @@ mod tests {
         assert_eq!(run("fn main() { return 1000 * 1000 }"), Value::Int(1_000_000));
     }
 
+    // ─── Hardening H3: Result real + `?` que propaga ───
+
+    #[test]
+    fn try_desempacota_ok() {
+        assert_eq!(run("fn f() { let x = Ok(5)? return x } fn main() { return f() }"), Value::Int(5));
+    }
+
+    #[test]
+    fn try_propaga_err_ate_a_funcao() {
+        // o `?` em f encontra Err → f retorna Err("boom"); main devolve-o.
+        let v = run(r#"fn f() { let x = Err("boom")? return x } fn main() { return f() }"#);
+        match v {
+            Value::Result(false, e) => assert_eq!(*e, Value::Str(Rc::new("boom".to_string()))),
+            other => panic!("esperava Err(\"boom\"), veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn try_sobre_nao_result_e_erro_nao_no_op() {
+        // ANTES: `5?` devolvia 5 (no-op). Agora é um erro explícito.
+        assert!(try_run("fn main() { return 5? }").unwrap_err().contains("E0523"));
+    }
+
+    #[test]
+    fn ok_err_e_helpers() {
+        assert_eq!(run("fn main() { return unwrap_or(Err(0), 99) }"), Value::Int(99));
+        assert_eq!(run("fn main() { return unwrap_or(Ok(7), 99) }"), Value::Int(7));
+        assert_eq!(run("fn main() { return is_ok(Ok(1)) }"), Value::Bool(true));
+        assert_eq!(run("fn main() { return is_err(Err(1)) }"), Value::Bool(true));
+    }
+
+    #[test]
+    fn cadeia_de_propagacao() {
+        // g chama f; o Err propaga por ambas as fronteiras de função.
+        let src = r#"
+            fn f(n) { if n < 0 { return Err("negativo") } return Ok(n) }
+            fn g(n) { let v = f(n)? return Ok(v + 1) }
+            fn main() { return g(0 - 5) }
+        "#;
+        match run(src) {
+            Value::Result(false, e) => assert_eq!(*e, Value::Str(Rc::new("negativo".to_string()))),
+            other => panic!("veio {other:?}"),
+        }
+    }
+
     // ─── type / structs: construção, campo, método, self, mutação ───
 
     #[test]
@@ -264,8 +343,8 @@ mod tests {
         let f = lookup(&g, "at").unwrap();
         let xs = list(vec![Value::Int(1), Value::Int(2), Value::Int(3)]);
         let err = call(f, vec![xs, Value::Int(5)]).unwrap_err();
-        assert_eq!(err.code, "E0502");
-        assert!(err.msg.contains("3 elements"), "msg: {}", err.msg);
+        assert_eq!(err.code(), "E0502");
+        assert!(err.into_message().contains("3 elements"));
     }
 
     #[test]
@@ -273,7 +352,7 @@ mod tests {
         let g = load("fn at(xs, i) { return xs[i] }");
         let f = lookup(&g, "at").unwrap();
         let xs = list(vec![Value::Int(1)]);
-        assert_eq!(call(f, vec![xs, Value::Int(-1)]).unwrap_err().code, "E0502");
+        assert_eq!(call(f, vec![xs, Value::Int(-1)]).unwrap_err().code(), "E0502");
     }
 
     #[test]
