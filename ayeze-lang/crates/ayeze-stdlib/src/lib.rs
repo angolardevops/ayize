@@ -7,7 +7,9 @@
 
 pub mod autograd;
 pub mod checkpoint;
+pub mod context;
 pub mod crypto;
+pub mod error;
 pub mod flags;
 pub mod fs;
 pub mod gpt;
