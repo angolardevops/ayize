@@ -10,6 +10,7 @@ pub mod checkpoint;
 pub mod complex;
 pub mod context;
 pub mod crypto;
+pub mod csv;
 pub mod error;
 pub mod flags;
 pub mod fs;

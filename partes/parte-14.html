@@ -737,6 +737,7 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/http.rs" target="_blank">http.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/serve.rs" target="_blank">serve.rs</a> (OpenAI-compat) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/safetensors.rs" target="_blank">safetensors.rs</a> (interop HF) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/csv.rs" target="_blank">csv.rs</a> (datasets — RFC 4180) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/os.rs" target="_blank">os.rs</a> (env/args/exec) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/fs.rs" target="_blank">fs.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos) ·
@@ -784,7 +785,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/checkpoint.az" target="_blank">checkpoint.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/error.az" target="_blank">error.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/complex.az" target="_blank">complex.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/image.az" target="_blank">image.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/image.az" target="_blank">image.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/csv.az" target="_blank">csv.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -814,17 +816,36 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/checkpoint_demo.rs" target="_blank">checkpoint_demo</a> (safetensors round-trip),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/error_ctx_demo.rs" target="_blank">error_ctx_demo</a> (causa raiz + cancelamento),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/complex_demo.rs" target="_blank">complex_demo</a> (DFT + qubit Hadamard),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/image_demo.rs" target="_blank">image_demo</a> (PNG real + tensor de visão).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/image_demo.rs" target="_blank">image_demo</a> (PNG real + tensor de visão),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/csv_demo.rs" target="_blank">csv_demo</a> (ingestão de dataset + round-trip).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/complex/image (29 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/image/csv (30 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>136/136</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>145/145</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>csv·RFC 4180</b><span>aspas/escapes/round-trip</span></div>
               <div class="metric ok"><b>image·PNG</b><span>válido (CRC+Adler)</span></div>
-              <div class="metric ok"><b>complex·DFT</b><span>sinal + quântica</span></div>
+            </div>
+
+            <div class="callout note">
+              <span class="ico">📊</span>
+              <div>
+                <p class="ct-title">Dados — <code>csv</code>: ingestão de datasets (RFC 4180)</p>
+                <p>A porta entre <em>ficheiros em disco</em> e os tensores do track de IA. Parser conforme o
+                RFC 4180: campos entre aspas com <code>,</code>, <code>\n</code> e <code>""</code> (aspas escapadas)
+                embutidos; <code>parse_with_header</code> mapeia coluna→valor; <code>write</code> cita só o necessário.
+                Round-trip exacto mesmo com campos complicados.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">csv_demo — saída real</span></div>
+<pre><code class="language-bash">colunas: ["city", "pop", "note"]
+registo 0 = [("city", "São Paulo, BR"), ("pop", "12300000"), ("note", "the \"big\" one")]
+população total = 12845000      # agregou a coluna pop
+round-trip idêntico: true</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout note">
@@ -1312,7 +1333,7 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
 # io/fs/path/os/time/crypto/log/net: ficheiros, env, exec, sockets, CSPRNG, ...
 # linalg/autograd/nn/optim/model/gpt/tokenizer/quant/kvcache: o stack de IA
 # complex/image: sinal/quântica e visão/multimodal
-test result: ok. 136 passed; 0 failed; 0 ignored   # 29 módulos</code></pre>
+test result: ok. 145 passed; 0 failed; 0 ignored   # 30 módulos</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🩹</span>
