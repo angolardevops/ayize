@@ -773,8 +773,9 @@ graph TD
           (nível 4), por isso fica em baixo na árvore — avaliado primeiro. A precedência saiu correcta da tabela.</figcaption>
         </div>
 
-        <p style="font-size:.92rem;color:var(--text-soft)">Os 7 testes (precedência de <code>@</code>, <code>*</code>,
-        <code>**</code> à direita, <code>|&gt;</code> mais fraco, chamada/campo/<code>?</code>, função e <code>let mut</code>)
+        <p style="font-size:.92rem;color:var(--text-soft)">Os 13 testes (precedência de <code>@</code>, <code>*</code>,
+        <code>**</code> à direita, <code>|&gt;</code> mais fraco, chamada/campo/<code>?</code>, função e <code>let mut</code>,
+        <code>///</code> na AST, <code>type</code>/structs e a desambiguação struct-literal-vs-bloco)
         estão embutidos no <code>lib.rs</code> completo acima e correm com <code>cargo test -p ayeze-parser</code>
         — ver a saída real na secção de validação.</p>
 
