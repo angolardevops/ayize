@@ -34,6 +34,43 @@ impl Linear {
     }
 }
 
+/// Tabela de embeddings treinável `[vocab, d]`: `forward(indices) -> [n, d]`.
+pub struct Embedding {
+    pub table: Var,
+}
+
+impl Embedding {
+    pub fn new(vocab: usize, d: usize, rng: &mut Rng) -> Self {
+        let data: Vec<f32> = (0..vocab * d).map(|_| rng.uniform(-0.1, 0.1) as f32).collect();
+        Embedding { table: Var::new(Tensor::matrix(vocab, d, data).expect("embedding table")) }
+    }
+    pub fn forward(&self, indices: &[usize]) -> Var {
+        ag::embedding(&self.table, indices)
+    }
+    pub fn params(&self) -> Vec<Var> {
+        vec![self.table.clone()]
+    }
+}
+
+/// Auto-atenção **causal** (single-head): `softmax(mask(q @ kᵀ / √d)) @ v`.
+/// A máscara causal põe `-∞` acima da diagonal — cada posição só "vê" o passado
+/// (o que torna um modelo autoregressivo, à GPT). `q,k,v`: `[s, d]` → `[s, d]`.
+pub fn causal_attention(q: &Var, k: &Var, v: &Var) -> Var {
+    let s = q.value().shape[0];
+    let d = q.value().shape[1];
+    let scores = ag::scale(&ag::matmul(q, &ag::transpose(k)), 1.0 / (d as f32).sqrt());
+    // máscara constante: 0 na diagonal e abaixo, -1e9 acima.
+    let mut m = vec![0.0f32; s * s];
+    for i in 0..s {
+        for j in (i + 1)..s {
+            m[i * s + j] = -1e9;
+        }
+    }
+    let mask = Var::new(Tensor { shape: vec![s, s], data: m });
+    let weights = ag::softmax_rows(&ag::add(&scores, &mask));
+    ag::matmul(&weights, v)
+}
+
 /// Perceptrão multicamada: `Linear → ReLU → … → Linear` (sem ReLU na última).
 pub struct Mlp {
     pub layers: Vec<Linear>,
@@ -72,6 +109,48 @@ mod tests {
         assert_eq!(lin.params().len(), 2); // w, b
         let x = Var::new(Tensor::matrix(1, 3, vec![1.0, 2.0, 3.0]).unwrap());
         assert_eq!(lin.forward(&x).value().shape, vec![1, 2]);
+    }
+
+    #[test]
+    fn causal_attention_so_ve_o_passado() {
+        // Com q=k=0, os scores são 0; após a máscara causal + softmax por linha,
+        // a posição i atribui peso uniforme a 0..=i (e 0 ao futuro). Logo a saída
+        // da linha 0 = v[0]; a da linha 1 = média(v[0], v[1]).
+        let z = Tensor::matrix(2, 2, vec![0.0, 0.0, 0.0, 0.0]).unwrap();
+        let v = Tensor::matrix(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let out = causal_attention(&Var::new(z.clone()), &Var::new(z), &Var::new(v)).value();
+        assert!((out.data[0] - 1.0).abs() < 1e-5 && (out.data[1] - 2.0).abs() < 1e-5); // = v[0]
+        assert!((out.data[2] - 2.0).abs() < 1e-5 && (out.data[3] - 3.0).abs() < 1e-5); // = média
+    }
+
+    #[test]
+    fn gradcheck_causal_attention() {
+        // loss(W) = sum(causal_attention(X@W, X@W, X@W)) — exercita transpose,
+        // scale, máscara, softmax_rows e matmul juntos.
+        let x = Tensor::matrix(3, 2, vec![0.5, -1.0, 1.0, 0.2, -0.3, 0.8]).unwrap();
+        let w0 = vec![0.3, -0.2, 0.1, 0.4];
+        let loss_of = |wd: &[f32]| -> f32 {
+            let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
+            let p = ag::matmul(&Var::new(x.clone()), &w);
+            ag::sum(&causal_attention(&p, &p, &p)).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+        let p = ag::matmul(&Var::new(x.clone()), &w);
+        ag::backward(&ag::sum(&causal_attention(&p, &p, &p)));
+        let eps = 1e-3;
+        let mut numeric = vec![0.0f32; w0.len()];
+        for i in 0..w0.len() {
+            let mut wp = w0.clone();
+            wp[i] += eps;
+            let mut wm = w0.clone();
+            wm[i] -= eps;
+            numeric[i] = (loss_of(&wp) - loss_of(&wm)) / (2.0 * eps);
+        }
+        let analytic = w.grad().data;
+        assert!(
+            analytic.iter().zip(&numeric).all(|(a, b)| (a - b).abs() < 1e-2),
+            "{analytic:?} vs {numeric:?}"
+        );
     }
 
     #[test]
