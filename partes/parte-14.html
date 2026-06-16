@@ -742,7 +742,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/time.rs" target="_blank">time.rs</a> (duração/cronómetro) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -755,7 +756,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/fs.az" target="_blank">fs.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/time.az" target="_blank">time.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/crypto.az" target="_blank">crypto.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/log.az" target="_blank">log.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/log.az" target="_blank">log.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/net.az" target="_blank">net.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -767,17 +769,36 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/os_demo.rs" target="_blank">os_demo</a> (env/exec real),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/time_demo.rs" target="_blank">time_demo</a> (cronómetro real),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/crypto_demo.rs" target="_blank">crypto_demo</a> (CSPRNG vs random),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/log_demo.rs" target="_blank">log_demo</a> (texto vs JSON).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/log_demo.rs" target="_blank">log_demo</a> (texto vs JSON),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/net_demo.rs" target="_blank">net_demo</a> (eco TCP real).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path/time/crypto/log</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path/time/crypto/log/net</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>63/63</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>67/67</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>crypto</b><span>CSPRNG ≠ random</span></div>
+              <div class="metric ok"><b>net</b><span>TCP/UDP + io.copy</span></div>
               <div class="metric ok"><b>log</b><span>estruturado (texto/JSON)</span></div>
+            </div>
+
+            <div class="callout note">
+              <span class="ico">🔌</span>
+              <div>
+                <p class="ct-title">Track Sistemas/DevOps — <code>net</code> (sockets TCP/UDP)</p>
+                <p>A camada primitiva de rede sob o <code>http</code>/<code>serve</code>: <code>dial</code>/<code>listen</code>/<code>send</code>/<code>recv</code>
+                (TCP) e <code>udp_bind</code>/<code>udp_send_to</code>/<code>udp_recv</code> (UDP). Como um
+                <code>TcpStream</code> é <code>Reader</code>+<code>Writer</code>, encaixa no <strong>tronco
+                componível</strong>: <code>io.copy(a, b)</code> faz proxy entre ligações sem código específico —
+                verificado por um teste de eco TCP cliente↔servidor real.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">net_demo — eco TCP real (saída real)</span></div>
+<pre><code class="language-bash">servidor TCP à escuta em 127.0.0.1:31027
+servidor recebeu de 127.0.0.1:49762: "ola ayeze"
+cliente recebeu de volta: "ola ayeze"</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout note">
