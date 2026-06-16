@@ -1,0 +1,5 @@
+[package]
+name = "ayeze-hal"
+version = "0.1.0"
+edition = "2021"
+description = "Hardware Abstraction Layer da Ayeze: Device + CpuDevice (Parte 10). GPU/NPU são referência."
