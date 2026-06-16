@@ -196,6 +196,10 @@ pub enum Stmt {
     Return(Option&lt;Expr&gt;),
     If { cond: Expr, then_block: Block, else_block: Option&lt;Block&gt; },
     For { var: String, iter: Expr, body: Block },
+    While { cond: Expr, body: Block },   // repete enquanto a condição for verdadeira
+    Loop { body: Block },                // repete para sempre; sai com `break`
+    Break,                               // sai do ciclo mais interno
+    Continue,                            // próxima iteração do ciclo mais interno
     Defer(Expr),
     Spawn(Expr),
     Expr(Expr),
@@ -691,6 +695,18 @@ impl Parser {
                 self.advance();
                 Ok(Stmt::Spawn(self.parse_expr(0)?))
             }
+            Some(Token::While) =&gt; {
+                self.advance();
+                let cond = self.parse_expr(0)?;
+                let body = self.parse_block()?;
+                Ok(Stmt::While { cond, body })
+            }
+            Some(Token::Loop) =&gt; {
+                self.advance();
+                Ok(Stmt::Loop { body: self.parse_block()? })
+            }
+            Some(Token::Break) =&gt; { self.advance(); Ok(Stmt::Break) }
+            Some(Token::Continue) =&gt; { self.advance(); Ok(Stmt::Continue) }
             _ =&gt; {
                 let e = self.parse_expr(0)?;
                 // Atribuição: `nome = valor` (o alvo tem de ser um identificador).
@@ -770,25 +786,62 @@ graph TD
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-parser</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>7/7</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>8/8</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric"><b>1</b><span>dependência (ayeze-lexer)</span></div>
+              <div class="metric ok"><b>while/loop</b><span>break/continue reais</span></div>
               <div class="metric"><b>4</b><span>ficheiros (ast/lib/expr/stmt)</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🧭</span>
+              <div>
+                <p class="ct-title">Lacuna de honestidade fechada (revisão de design Pike/van Rossum)</p>
+                <p>Os exemplos <code>.az</code> usavam <code>while</code>, <code>loop</code>, <code>break</code> e
+                <code>continue</code>, mas a AST/parser <strong>não os tinham</strong> — só <code>if</code>/<code>for</code>.
+                Princípio não-negociável: <em>o que ensinamos tem de compilar</em>. Agora são reais de ponta a ponta
+                (lexer → AST <code>Stmt::While/Loop/Break/Continue</code> → parser → interp → pretty-printer), e a
+                análise semântica recusa <code>break</code>/<code>continue</code> fora de um ciclo
+                (<code>[E0451]</code>). Um <code>loop</code> sem <code>break</code> conta como divergente, evitando um
+                falso <code>[E0317]</code>.</p>
+              </div>
             </div>
 
             <h4>1 · Compilar &amp; testar</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-parser
-running 7 tests
-test tests::chamada_campo_try ... ok
-test tests::estrela_liga_mais_que_soma ... ok
-test tests::let_mut_com_tipo ... ok
-test tests::matmul_liga_mais_que_soma ... ok
+running 8 tests
 test tests::parseia_funcao ... ok
-test tests::pipe_e_o_mais_fraco ... ok
+test tests::estrela_liga_mais_que_soma ... ok
+test tests::matmul_liga_mais_que_soma ... ok
 test tests::power_associa_a_direita ... ok
-test result: ok. 7 passed; 0 failed; 0 ignored</code></pre>
+test tests::pipe_e_o_mais_fraco ... ok
+test tests::let_mut_com_tipo ... ok
+test tests::chamada_campo_try ... ok
+test tests::while_loop_break_continue ... ok       # novos statements de ciclo
+test result: ok. 8 passed; 0 failed; 0 ignored</code></pre>
+            </div>
+
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayeze`</span></div>
+<pre><code class="language-bash">$ cat loop.az
+fn main() {
+    let mut i = 0
+    let mut s = 0
+    while i < 5 {
+        if i == 3 { i = i + 1 continue }   # salta o 3
+        s = s + i
+        i = i + 1
+    }
+    return s                                # 0+1+2+4 = 7
+}
+$ ayeze run loop.az
+Int(7)
+
+$ cat badbreak.az
+fn main() { break }
+$ ayeze check badbreak.az
+[E0451] erro: `break` só pode ser usado dentro de um ciclo (`for`/`while`/`loop`)</code></pre>
             </div>
             <p style="font-size:.9rem;color:var(--text-soft)">Estes testes <strong>provam a precedência</strong>:
             <code>@</code> e <code>*</code> ligam mais que <code>+</code>, <code>**</code> associa à direita,

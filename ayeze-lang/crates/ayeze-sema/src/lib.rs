@@ -56,6 +56,26 @@ mod tests {
     }
 
     #[test]
+    fn break_fora_de_ciclo_da_erro() {
+        let d = resolve("fn f() { break }");
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].code, "E0451");
+        assert!(d[0].is_error());
+    }
+
+    #[test]
+    fn break_dentro_de_ciclo_e_valido() {
+        let d = resolve("fn f() { while true { break } }");
+        assert!(d.is_empty(), "esperava 0 diagnósticos, veio {:?}", d);
+    }
+
+    #[test]
+    fn loop_sem_break_conta_como_retorno() {
+        // função com tipo de retorno mas cujo corpo é um loop divergente: sem E0317.
+        assert!(check_function(&func("fn f() -> int { loop { return 1 } }")).is_none());
+    }
+
+    #[test]
     fn shadowing_em_blocos() {
         // o x interno é usado; o externo também → sem avisos
         let d = resolve("fn f() { let x = 1 if true { let x = 2 return x } return x }");

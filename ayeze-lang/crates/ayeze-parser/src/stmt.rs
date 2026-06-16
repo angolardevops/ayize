@@ -70,6 +70,25 @@ impl Parser {
                 let body = self.parse_block()?;
                 Ok(Stmt::For { var, iter, body })
             }
+            Some(Token::While) => {
+                self.advance();
+                let cond = self.parse_expr(0)?;
+                let body = self.parse_block()?;
+                Ok(Stmt::While { cond, body })
+            }
+            Some(Token::Loop) => {
+                self.advance();
+                let body = self.parse_block()?;
+                Ok(Stmt::Loop { body })
+            }
+            Some(Token::Break) => {
+                self.advance();
+                Ok(Stmt::Break)
+            }
+            Some(Token::Continue) => {
+                self.advance();
+                Ok(Stmt::Continue)
+            }
             Some(Token::Let) => {
                 self.advance();
                 let mutable = self.eat(&Token::Mut);
