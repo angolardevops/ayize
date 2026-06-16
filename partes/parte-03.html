@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 3 — Arquitectura da Ayeze · Ayeze Tutor</title>
+  <meta name="description" content="A filosofia da Ayeze, a sintaxe .az definitiva com gramática EBNF, o pipeline de compilação e as decisões arquitecturais fundadoras, comparadas com Rust e Go.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-03">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 03 de 16</span>
+        <h1>Arquitectura da Ayeze</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          Antes de escrever o lexer, precisamos de saber <em>o que</em> ele vai ler. Esta é a parte do
+          arquitecto: fixamos a filosofia, desenhamos a <strong>sintaxe <code>.az</code> definitiva</strong>
+          com uma gramática formal, traçamos o pipeline de compilação e registamos as decisões que governam
+          tudo o que vem a seguir.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~50 min</strong></span>
+          <span>🎚 Dificuldade: <strong>conceptual/decisória</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–2</strong></span>
+          <span>💻 Entregável: <strong>gramática EBNF + spec de sintaxe</strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Sair com a <strong>especificação da linguagem</strong> nas mãos: os princípios de design, a
+            sintaxe completa do <code>.az</code> (cada construção justificada contra Rust e Go), uma
+            <strong>gramática EBNF</strong> que servirá de contrato para o parser (Parte 5), o pipeline
+            <em>lexer→…→backend</em>, e as <strong>4 decisões arquitecturais</strong> formais. Continuamos sem
+            escrever código de implementação — mas tudo o que decidimos aqui vira código nas próximas 13 partes.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 3.1 FILOSOFIA ========== -->
+      <section>
+        <h2 id="filosofia" data-short="3.1 · Filosofia">3.1 — A filosofia da Ayeze</h2>
+        <p>Uma linguagem sem uma filosofia clara torna-se um amontoado de funcionalidades incoerentes. Toda a
+        decisão de design da Ayeze responde a um destes seis princípios — por ordem de prioridade, porque quando
+        dois entram em conflito, o mais alto ganha.</p>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>#</th><th>Princípio</th><th>O que significa na prática</th></tr></thead>
+            <tbody>
+              <tr><td>1</td><td><strong>Legível como Go</strong></td><td>Sintaxe pequena, poucas palavras-chave, sem ruído. Um cientista de dados lê <code>.az</code> sem manual.</td></tr>
+              <tr><td>2</td><td><strong>Rápida como Rust</strong></td><td>Compila a nativo via LLVM; abstracções de custo-zero; SIMD nos tensores; sem GC nos caminhos quentes.</td></tr>
+              <tr><td>3</td><td><strong>Gradual</strong></td><td>Estática por defeito (segurança + velocidade), dinâmica via <code>dyn</code> quando a flexibilidade compensa.</td></tr>
+              <tr><td>4</td><td><strong>Concorrente de origem</strong></td><td>Goroutines + channels para CPU, <code>async/await</code> para I/O, <code>defer</code> para limpeza — tudo na linguagem base.</td></tr>
+              <tr><td>5</td><td><strong>Composição, não herança</strong></td><td>Contratos estruturais e <em>embedding</em>. Sem classes, sem hierarquias frágeis.</td></tr>
+              <tr><td>6</td><td><strong>Tensores são cidadãos</strong></td><td><code>tensor&lt;T&gt;</code> é primitivo, com operador <code>@</code> e despacho de hardware via HAL.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout tip">
+          <span class="ico">⚖️</span>
+          <div><p style="margin:0"><strong>O conflito clássico:</strong> legibilidade (1) <em>vs</em> performance (2).
+          Quando os dois colidem, a Ayeze escolhe a sintaxe simples e deixa o <em>compilador</em> trabalhar mais.
+          Exemplo: nada de lifetimes explícitos (legível), à custa de o compilador inferir mais (complexo de implementar).
+          Pagamos nós, os construtores, para o utilizador não pagar.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 3.2 SINTAXE ========== -->
+      <section>
+        <h2 id="sintaxe" data-short="3.2 · Sintaxe .az">3.2 — A sintaxe <code>.az</code>, definitiva</h2>
+        <p>Aqui fixamos a forma da linguagem. Estas escolhas foram confirmadas na Parte 1; agora damos-lhes
+        corpo completo. Lê o programa anotado abaixo — cobre quase toda a superfície da linguagem.</p>
+
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">tour.az — a sintaxe num só ficheiro</span></div>
+<pre><code class="language-ayeze">import std.io
+import std.http
+
+// ── Funções: tipo anotado com `:`, retorno com `->`
+fn add(a: int, b: int) -> int {
+    return a + b
+}
+
+// Inferência: sem anotação, o tipo vem do contexto
+fn double(x) {
+    return x * 2          // x inferido como numérico no call-site
+}
+
+// `let` (imutável) vs `let mut` (mutável) — imutável por defeito, como Rust
+fn demo() {
+    let pi = 3.14159      // imutável
+    let mut total = 0     // mutável
+    total = total + 1
+}
+
+// Tipagem dinâmica explícita: `dyn` é opt-in
+fn describe(v: dyn) -> string {
+    if v is int    { return "int: ${v}" }
+    if v is string { return "string: ${v}" }
+    return "desconhecido"
+}
+
+// ── Contratos: interface estrutural (sem `implements`, satisfeito por forma)
+contract Stringer {
+    fn to_string(self) -> string
+}
+
+// ── Tipos (structs) com métodos. Satisfazem Stringer implicitamente.
+type User {
+    name: string
+    age:  int
+
+    fn to_string(self) -> string {
+        return "User(${self.name}, ${self.age})"
+    }
+}
+
+// Composição por embedding (em vez de herança)
+type Admin {
+    User                  // embute User: Admin tem name, age e to_string
+    level: int
+}
+
+// ── Erros como valores: Result + Option + operador `?`
+fn parse_port(s: string) -> Result&lt;int, error&gt; {
+    let n = int.parse(s)?         // `?` propaga o erro se falhar
+    if n &lt; 0 { return Err("porta negativa") }
+    return Ok(n)
+}
+
+// ── Concorrência estilo Go: goroutines + channels
+fn worker(jobs: chan&lt;int&gt;, results: chan&lt;int&gt;) {
+    for job in jobs {             // itera até o channel fechar
+        results &lt;- job * job      // envia para o channel
+    }
+}
+
+// ── Async/await estilo Rust + defer estilo Go
+async fn fetch(url: string) -> Result&lt;string, error&gt; {
+    defer io.print("fetch terminado")   // corre ao sair do scope
+    let resp = await http.get(url)
+    return Ok(resp.body)
+}
+
+// ── Tensores: tipo primitivo, operador @ para matmul
+fn attention(q: tensor&lt;f32&gt;, k: tensor&lt;f32&gt;, v: tensor&lt;f32&gt;) -> tensor&lt;f32&gt; {
+    let scores = (q @ k.transpose()) / sqrt(k.dim(-1))
+    return softmax(scores) @ v
+}
+
+// ── match exaustivo
+fn classify(n: int) -> string {
+    match n {
+        0       =&gt; return "zero"
+        1 | 2   =&gt; return "pequeno"
+        _       =&gt; return "grande"     // `_` obrigatório se não exaustivo
+    }
+}
+
+fn main() {
+    let jobs = chan&lt;int&gt;(10)
+    let results = chan&lt;int&gt;(10)
+    spawn worker(jobs, results)         // lança goroutine
+    for i in 1..=5 { jobs &lt;- i }
+    io.print("pronto")
+}</code></pre>
+        </div>
+
+        <h3 id="cheatsheet" data-short="Ayeze vs Rust vs Go">Folha de comparação: Ayeze vs Rust vs Go</h3>
+        <p>Onde a Ayeze foi buscar cada decisão sintáctica:</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Conceito</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th><strong>Ayeze</strong></th></tr></thead>
+            <tbody>
+              <tr><td>Anotação de tipo</td><td><code>x: i32</code></td><td><code>x int</code></td><td><code>x: int</code> <small>(Rust)</small></td></tr>
+              <tr><td>Função</td><td><code>fn f() -&gt; T</code></td><td><code>func f() T</code></td><td><code>fn f() -&gt; T</code> <small>(Rust)</small></td></tr>
+              <tr><td>Imutável por defeito</td><td><span class="yes">sim</span> (<code>let</code>)</td><td><span class="no">não</span> (<code>var</code>)</td><td><span class="yes">sim</span> <small>(Rust)</small></td></tr>
+              <tr><td>Variável mutável</td><td><code>let mut</code></td><td><code>var</code> / <code>:=</code></td><td><code>let mut</code> <small>(Rust)</small></td></tr>
+              <tr><td>Interfaces</td><td>traits (nominais)</td><td>interfaces (estruturais)</td><td><code>contract</code> (estruturais) <small>(Go)</small></td></tr>
+              <tr><td>Concorrência</td><td><code>async</code>/tokio</td><td><code>go f()</code></td><td><code>spawn f()</code> + <code>async</code> <small>(ambos)</small></td></tr>
+              <tr><td>Channels</td><td><code>mpsc</code> (lib)</td><td><code>ch &lt;- v</code></td><td><code>ch &lt;- v</code> <small>(Go)</small></td></tr>
+              <tr><td>Limpeza</td><td>RAII / <code>Drop</code></td><td><code>defer</code></td><td><code>defer</code> <small>(Go)</small></td></tr>
+              <tr><td>Erros</td><td><code>Result</code> + <code>?</code></td><td><code>(v, err)</code></td><td><code>Result</code> + <code>?</code> <small>(Rust)</small></td></tr>
+              <tr><td>Interpolação</td><td><code>format!("{x}")</code></td><td><code>fmt.Sprintf</code></td><td><code>"${x}"</code> <small>(própria)</small></td></tr>
+              <tr><td>Matmul</td><td>—</td><td>—</td><td><code>a @ b</code> <small>(NumPy)</small></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="callout note">
+          <span class="ico">🧭</span>
+          <div><p style="margin:0">Padrão claro: a Ayeze rouba a <strong>sintaxe de tipos e segurança ao Rust</strong>
+          (anotações <code>:</code>, imutável por defeito, <code>Result</code>/<code>?</code>) e a
+          <strong>simplicidade de concorrência e abstracção ao Go</strong> (<code>spawn</code>, channels,
+          contratos, <code>defer</code>). A interpolação <code>${}</code> e o <code>@</code> são as duas notas próprias.</p></div>
+        </div>
+
+        <h3 id="colecoes" data-short="Colecções & pipelines">Colecções, <em>comprehensions</em> e pipelines</h3>
+        <p>Para a audiência de dados, a Ayeze traz três comodidades do Python directamente na linguagem (não
+        numa biblioteca): <strong>colecções literais</strong> (<code>list</code>, <code>set</code>,
+        <code>dict</code>), <strong>comprehensions</strong>, e um <strong>operador de pipeline</strong>
+        <code>|&gt;</code> para encadear transformações de dados de forma legível.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">data.az</span></div>
+<pre><code class="language-ayeze">// Colecções literais (tipos nativos, ver Parte 15)
+let nums  = [1, 2, 3, 4, 5]            // list&lt;int&gt;
+let vis   = {1, 2, 3}                  // set&lt;int&gt;
+let ages  = {"ana": 30, "rui": 25}    // dict&lt;string, int&gt;
+
+// Comprehensions (estilo Python, mas compiladas)
+let pares    = [x for x in nums if x % 2 == 0]        // [2, 4]
+let quadrados = [x * x for x in nums]                 // [1, 4, 9, 16, 25]
+let lookup   = {u.name: u.age for u in users}         // dict comprehension
+
+// Pipeline analítico: dados fluem da esquerda para a direita
+let resumo = nums
+    |&gt; filter(fn(x) { x &gt; 2 })
+    |&gt; map(fn(x) { x * 10 })
+    |&gt; sum()                          // 120
+
+// O mesmo sobre um DataFrame (Parte 15) — analytics estilo pandas
+let top = vendas
+    |&gt; df.where("regiao" == "LAD-1")
+    |&gt; df.group_by("produto")
+    |&gt; df.agg(total: sum("valor"))
+    |&gt; df.sort("total", desc: true)
+    |&gt; df.head(10)</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">🔗</span>
+          <div><p style="margin:0">O <code>|&gt;</code> tem a <strong>precedência mais baixa</strong> de todos os
+          operadores (mais fraca que <code>||</code>), para que <code>a |&gt; f |&gt; g</code> signifique
+          <code>g(f(a))</code> sem parêntesis. As colecções são <em>tipos da linguagem</em>; o
+          <code>DataFrame</code>/<code>ndarray</code> e os verbos <code>filter</code>/<code>map</code>/<code>df.*</code>
+          vivem na stdlib (Parte 15). A sintaxe entra aqui; a implementação chega lá.</p></div>
+        </div>
+
+        <h4 id="pipeline-stmt" data-short="Bloco pipeline">A forma humana: o bloco <code>pipeline</code></h4>
+        <p>O operador <code>|&gt;</code> é conciso, mas para análises longas torna-se uma escada de chamadas. Para
+        esses casos, a Ayeze oferece um <strong>statement <code>pipeline</code></strong> — açúcar sintáctico que
+        lê quase como linguagem natural e que o compilador <em>baixa</em> exactamente para a cadeia de
+        <code>|&gt;</code> equivalente. Cada linha é um <strong>estágio</strong>, com um verbo claro à cabeça:</p>
+        <div class="code-compare">
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">forma humana</span></div>
+<pre><code class="language-ayeze">let top = pipeline vendas {
+    where    regiao == "LAD-1"
+    group by produto
+    agg      total = sum(valor)
+    sort by  total desc
+    take     10
+}</code></pre>
+          </div>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">baixa para isto (|&gt;)</span></div>
+<pre><code class="language-ayeze">let top = vendas
+    |&gt; df.where("regiao" == "LAD-1")
+    |&gt; df.group_by("produto")
+    |&gt; df.agg(total: sum("valor"))
+    |&gt; df.sort("total", desc: true)
+    |&gt; df.head(10)</code></pre>
+          </div>
+        </div>
+        <div class="callout note">
+          <span class="ico">🧱</span>
+          <div>
+            <p class="ct-title">Porquê duas formas para a mesma coisa?</p>
+            <p>É a <strong>tensão Princípio 1 (legível) vs minimalismo</strong> resolvida com camadas: o
+            <code>|&gt;</code> é o primitivo (uma só regra na gramática, fácil de compilar); o bloco
+            <code>pipeline</code> é <em>açúcar</em> que o parser desfaz (<em>desugar</em>) na cadeia de
+            <code>|&gt;</code> antes da análise de tipos. Resultado: a linguagem-núcleo continua pequena (só o
+            <code>|&gt;</code> existe para o type-checker e o backend), mas o utilizador de dados escreve algo que
+            se lê como uma consulta. Cada verbo (<code>where</code>, <code>group by</code>, <code>agg</code>,
+            <code>sort by</code>, <code>take</code>) mapeia 1:1 para um método de <code>DataFrame</code> (Parte 15).</p>
+          </div>
+        </div>
+
+        <h3 id="gramatica" data-short="Gramática EBNF">A gramática, em EBNF</h3>
+        <p>Esta gramática é o <strong>contrato formal</strong> entre o lexer (Parte 4) e o parser (Parte 5).
+        EBNF (<em>Extended Backus-Naur Form</em>) descreve a estrutura: <code>|</code> é alternativa,
+        <code>{ }</code> é “zero ou mais”, <code>[ ]</code> é “opcional”.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ebnf</span><span class="cb-file">ayeze.ebnf — núcleo da gramática</span></div>
+<pre><code class="language-clike">program     = { import | item } ;
+import      = "import" , path , newline ;
+item        = function | type_decl | contract_decl ;
+
+function    = [ "async" ] , "fn" , ident , "(" , [ params ] , ")" ,
+              [ "->" , type ] , block ;
+params      = param , { "," , param } ;
+param       = ident , [ ":" , type ] ;          (* tipo opcional = inferido *)
+
+type_decl   = "type" , ident , "{" , { field | method } , "}" ;
+field       = ident , ":" , type , newline ;
+method      = function ;
+contract_decl = "contract" , ident , "{" , { fn_sig } , "}" ;
+fn_sig      = "fn" , ident , "(" , [ params ] , ")" , [ "->" , type ] ;
+
+block       = "{" , { statement } , "}" ;
+statement   = let_stmt | return_stmt | if_stmt | for_stmt
+            | while_stmt | match_stmt | defer_stmt | spawn_stmt
+            | pipeline_block | expr ;
+let_stmt    = "let" , [ "mut" ] , ident , [ ":" , type ] , "=" , expr ;
+return_stmt = "return" , [ expr ] ;
+if_stmt     = "if" , expr , block , [ "else" , ( if_stmt | block ) ] ;
+for_stmt    = "for" , ident , "in" , expr , block ;
+defer_stmt  = "defer" , expr ;
+spawn_stmt  = "spawn" , expr ;
+
+type        = ident                                 (* int, string, User *)
+            | "tensor" , "<" , type , ">"
+            | "chan" , "<" , type , ">"
+            | "list" , "<" , type , ">"
+            | "set"  , "<" , type , ">"
+            | "dict" , "<" , type , "," , type , ">"
+            | "?" , type                            (* Option *)
+            | "dyn" ;
+
+expr        = literal | ident | call | binary | matmul | await_expr
+            | channel_send | index | field_access
+            | collection | comprehension | pipeline ;
+binary      = expr , operator , expr ;
+matmul      = expr , "@" , expr ;
+await_expr  = "await" , expr ;
+channel_send = expr , "<-" , expr ;
+
+(* Colecções literais *)
+collection  = list_lit | set_lit | dict_lit ;
+list_lit    = "[" , [ expr , { "," , expr } ] , "]" ;
+set_lit     = "{" , expr , { "," , expr } , "}" ;
+dict_lit    = "{" , [ pair , { "," , pair } ] , "}" ;
+pair        = expr , ":" , expr ;
+
+(* Comprehensions estilo Python *)
+comprehension = ( "[" , expr | "{" , ( expr | pair ) ) ,
+                "for" , ident , "in" , expr , [ "if" , expr ] ,
+                ( "]" | "}" ) ;
+
+(* Pipeline: precedência MAIS BAIXA de todos os operadores *)
+pipeline    = expr , "|>" , expr ;
+
+(* Bloco pipeline — açúcar que baixa para a cadeia de |> *)
+pipeline_block = "pipeline" , expr , "{" , { pipe_stage } , "}" ;
+pipe_stage  = ident , { ident } , [ expr ] , newline ;  (* where/group by/agg/sort by/take *)
+
+operator    = "|>"                                  (* mais fraco *)
+            | "||" | "&&"
+            | "==" | "!=" | "<" | ">" | "<=" | ">="
+            | "+" | "-" | "*" | "/" | "%" | "@"     (* mais forte *)
+            | "?" ;</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">📐</span>
+          <div><p style="margin:0">Repara como <code>tensor&lt;T&gt;</code>, <code>chan&lt;T&gt;</code>, <code>@</code>
+          e <code>&lt;-</code> estão na gramática <em>base</em>, não numa biblioteca. É a §1.4 em acção: para o
+          compilador optimizar tensores, eles têm de existir ao nível da própria linguagem.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 3.3 PIPELINE ========== -->
+      <section>
+        <h2 id="pipeline" data-short="3.3 · Pipeline">3.3 — O pipeline de compilação</h2>
+        <p>Um ficheiro <code>.az</code> percorre este caminho. Os dois ramos no fim são a hibridez da §1.1:
+        o mesmo <em>front-end</em> (até à AST validada) alimenta tanto o interpretador como o compilador.</p>
+
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart TB
+    src["main.az<br/>(texto)"] --> lex["Lexer · Parte 4<br/>tokens"]
+    lex --> par["Parser · Parte 5<br/>AST"]
+    par --> tc["Type Checker · Parte 6<br/>AST tipada"]
+    tc --> sema["Análise Semântica · Parte 7<br/>AST validada"]
+    sema --> branch{modo?}
+    branch -->|dinâmico / REPL| interp["Interpretador · Parte 8<br/>(tree-walking)"]
+    branch -->|release| ir["IR própria (SSA) · Parte 9"]
+    ir --> llvm["LLVM IR"]
+    llvm --> opt["Optimizações LLVM<br/>(inlining, SIMD, LTO)"]
+    opt --> backend{alvo}
+    backend -->|cpu| cpu["binário nativo<br/>(AVX-512)"]
+    backend -->|gpu| ptx["PTX / AMDGPU"]
+    backend -->|npu| graph["grafo p/ runtime NPU"]
+    interp --> rt["Runtime · Parte 10<br/>scheduler M:N · HAL"]
+    cpu --> rt
+    ptx --> rt
+    graph --> rt
+          </pre>
+          <figcaption>O front-end (lexer→semântica) é partilhado; só depois o caminho diverge entre
+          interpretar e compilar. Os três alvos de hardware convergem no runtime + HAL da Parte 10.</figcaption>
+        </div>
+
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div>
+            <p class="ct-title">Auto-hospedagem — onde isto chega</p>
+            <p>Todo este pipeline será primeiro escrito em Rust (Partes 4–10) e depois <strong>reescrito em
+            Ayeze</strong> na Parte 11. A gramática que acabámos de fixar é, por isso, a especificação que tanto
+            o compilador-em-Rust como o futuro compilador-em-Ayeze terão de respeitar — palavra por palavra.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 3.4 DECISÕES ========== -->
+      <section>
+        <h2 id="decisoes" data-short="3.4 · Decisões">3.4 — As 4 decisões arquitecturais</h2>
+        <p>Estas são as decisões de fundação. Cada uma com o formato do curso: o que escolhemos, o que
+        rejeitámos, porquê, e de onde veio.</p>
+
+        <div class="decision">
+          <header><span class="tag">Decisão 1</span> Backend de compilação: LLVM</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Gerar código nativo via <strong>LLVM</strong> (através do crate <code>inkwell</code>).</dd>
+            <dt>Alternativas</dt><dd><strong>Cranelift</strong> (leve, rápido a compilar, mas jovem e com menos optimizações); <strong>backend próprio</strong> (controlo total, anos de trabalho); <strong>transpilar para C</strong> (portável, mas perde controlo e depende de um compilador C).</dd>
+            <dt>Razão</dt><dd>O LLVM dá-nos optimizações de classe mundial (inlining, vectorização SIMD, LTO) e, crucialmente, <strong>geração para CPU, GPU (PTX/AMDGPU) e auto-vectorização AVX-512</strong> — exactamente os alvos da §2.2. É a mesma escolha do Rust, Swift e Julia.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-rust">Rust</span>, Swift, Julia, Clang</span></dd>
+          </dl>
+        </div>
+
+        <div class="decision">
+          <header><span class="tag">Decisão 2</span> Concorrência: goroutines (M:N) + async/await</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Scheduler <strong>M:N próprio</strong> com <code>spawn</code> e channels para paralelismo CPU, mais <code>async/await</code> para I/O.</dd>
+            <dt>Alternativas</dt><dd><strong>Só async</strong> (estilo Rust — óptimo para I/O, desajeitado para CPU-bound); <strong>só threads do SO</strong> (simples, mas não escala a milhares); <strong>assentar em tokio</strong> (rápido de implementar, menos pedagógico, menos controlo do scheduler).</dd>
+            <dt>Razão</dt><dd>Treino é CPU/GPU-bound (goroutines brilham); carregar datasets e servir inferência é I/O-bound (async brilha). Ter ambos serve os dois perfis sem comprometer nenhum. Construímos o scheduler de raiz na Parte 10.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (M:N, channels) + <span class="badge-rust">Rust</span> (async/await)</span></dd>
+          </dl>
+        </div>
+
+        <div class="decision">
+          <header><span class="tag">Decisão 3</span> Memória: ownership simplificado + GC opcional</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Ownership <strong>sem lifetimes explícitos</strong> nos caminhos compilados; <strong>GC opcional</strong> apenas no modo dinâmico/REPL.</dd>
+            <dt>Alternativas</dt><dd><strong>Borrow checker completo do Rust</strong> (máxima segurança, curva proibitiva para a audiência); <strong>GC puro tipo Go</strong> (simples, mas pausas que envenenam loops de treino); <strong>manual tipo C</strong> (rápido e perigoso).</dd>
+            <dt>Razão</dt><dd>Princípio 1 (legível) > custo de implementação. Sem pausas de GC nos caminhos quentes (Princípio 2), mas com a comodidade do GC quando se prototipa. O compilador infere os <em>moves</em>; o utilizador não anota lifetimes.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-rust">Rust</span> (ownership) com a ergonomia visada pelo <span class="badge-go">Go</span></span></dd>
+          </dl>
+        </div>
+
+        <div class="decision">
+          <header><span class="tag">Decisão 4</span> Abstracção: contratos estruturais</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd><strong>Contratos</strong> satisfeitos por forma (ter os métodos basta), composição por <em>embedding</em>. Sem classes, sem herança.</dd>
+            <dt>Alternativas</dt><dd><strong>Traits nominais do Rust</strong> (explícito <code>impl Trait for Type</code> — mais verboso); <strong>classes com herança</strong> (familiar, mas gera hierarquias frágeis, diamond problem).</dd>
+            <dt>Razão</dt><dd>Pipelines de layers de uma rede neuronal compõem-se naturalmente (Princípio 5): cada layer satisfaz o contrato <code>Layer</code> só por ter <code>forward()</code>. Sem cerimónia, sem hierarquia. É o modelo do Go, validado em escala.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (interfaces estruturais + embedding)</span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Lê a sintaxe <span class="ex-diff">● fácil</span></div>
+          <p>Sem correr nada, diz o que cada linha faz e qual o tipo (anotado ou inferido):</p>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">quiz.az</span></div>
+<pre><code class="language-ayeze">let mut acc = 0
+let nome: string = "Ayeze"
+fn quad(x) { return x @ x }
+let r = parse_port("8080")?</code></pre>
+          </div>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <ol>
+              <li><code>let mut acc = 0</code> — variável <strong>mutável</strong>, tipo <code>int</code> <em>inferido</em> do literal <code>0</code>.</li>
+              <li><code>let nome: string = "Ayeze"</code> — imutável, tipo <code>string</code> <em>anotado</em> explicitamente.</li>
+              <li><code>fn quad(x) { return x @ x }</code> — função com parâmetro <em>sem anotação</em>; o <code>@</code> força <code>x</code> a ser <code>tensor</code> (matmul); retorno inferido <code>tensor</code>.</li>
+              <li><code>let r = parse_port("8080")?</code> — chama a função; o <code>?</code> <strong>propaga o erro</strong> se for <code>Err</code>, senão <code>r</code> recebe o <code>int</code> de dentro do <code>Ok</code>.</li>
+            </ol>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> Traduz de Go/Rust para Ayeze <span class="ex-diff">●● médio</span></div>
+          <p>Reescreve este excerto Go em Ayeze, mantendo a semântica:</p>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">go</span><span class="cb-file">original.go</span></div>
+<pre><code class="language-go">func greet(name string) string {
+    return fmt.Sprintf("Olá, %s", name)
+}
+ch := make(chan int, 4)
+go func() { ch <- 42 }()</code></pre>
+          </div>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">traduzido.az</span></div>
+<pre><code class="language-ayeze">fn greet(name: string) -> string {
+    return "Olá, ${name}"          // interpolação em vez de Sprintf
+}
+let ch = chan&lt;int&gt;(4)              // channel com buffer 4
+spawn { ch &lt;- 42 }                 // goroutine anónima</code></pre>
+            </div>
+            <p>Diferenças-chave: <code>func</code>→<code>fn</code> com <code>-&gt;</code>; <code>fmt.Sprintf</code>→interpolação <code>${}</code>; <code>make(chan int, 4)</code>→<code>chan&lt;int&gt;(4)</code>; <code>go</code>→<code>spawn</code>.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Defende uma decisão <span class="ex-diff">●●● desafio</span></div>
+          <p>Um colega propõe: “Vamos adoptar o borrow checker completo do Rust, com lifetimes, para termos
+          segurança máxima.” Escreve a tua resposta como arquitecto: que princípio(s) da §3.1 invocas, qual o
+          trade-off, e qual a alternativa que a Ayeze adopta?</p>
+          <details class="solution">
+            <summary>Ver resposta-modelo</summary>
+            <p>Invoco o <strong>Princípio 1 (legível como Go)</strong>, que tem prioridade sobre a segurança
+            máxima. Lifetimes explícitos são <em>a</em> principal barreira de entrada do Rust e afastariam a
+            audiência-alvo (cientistas de dados). O trade-off é real: perdemos algumas garantias estáticas.
+            A Ayeze compensa com a <strong>Decisão 3</strong> — ownership <em>simplificado</em> (o compilador
+            infere os moves, sem o utilizador anotar lifetimes) + GC opcional no modo dinâmico. Resultado:
+            ~90% da segurança do Rust com ~10% da curva. É uma troca consciente, não um acidente.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. Quando dois princípios de design colidem, qual ganha?</p>
+            <label class="opt" data-correct="true" data-why="Certo — a lista é por prioridade; o nº mais baixo vence.">O de prioridade mais alta (número mais baixo) — ex.: legibilidade antes de performance.</label>
+            <label class="opt" data-correct="false" data-why="Não há votação; a prioridade é fixa.">Decide-se caso a caso por votação.</label>
+            <label class="opt" data-correct="false" data-why="Performance é o nº 2, não o topo.">Ganha sempre a performance.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. Em Ayeze, <code>let x = 5</code> é…</p>
+            <label class="opt" data-correct="true" data-why="Exacto — imutável por defeito, como Rust; usa-se `let mut` para mutar.">imutável (precisa de <code>let mut</code> para poder mudar).</label>
+            <label class="opt" data-correct="false" data-why="É o contrário — o default é imutável.">mutável por defeito.</label>
+            <label class="opt" data-correct="false" data-why="O tipo é inferido como int, mas a pergunta é sobre mutabilidade.">um erro, falta o tipo.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. Porque é que escolhemos LLVM em vez de Cranelift?</p>
+            <label class="opt" data-correct="true" data-why="Certo — optimizações maduras + geração CPU/GPU (PTX/AMDGPU) e SIMD.">Optimizações maduras e geração para CPU, GPU e SIMD AVX-512.</label>
+            <label class="opt" data-correct="false" data-why="Cranelift é que é mais leve e rápido a compilar.">Porque é mais leve e compila mais depressa.</label>
+            <label class="opt" data-correct="false" data-why="Ambos suportam Rust; a razão é a maturidade das optimizações.">Porque o Cranelift não funciona com Rust.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. O que satisfaz um <code>contract</code> em Ayeze?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — estrutural: ter os métodos chega, sem declaração.">Ter os métodos exigidos — implicitamente, sem declarar <code>implements</code>.</label>
+            <label class="opt" data-correct="false" data-why="Isso seria nominal (estilo Rust/Java); a Ayeze é estrutural.">Declarar explicitamente <code>implements Contrato</code>.</label>
+            <label class="opt" data-correct="false" data-why="Não há herança na Ayeze.">Herdar de uma classe base.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. Para que serve a gramática EBNF que fixámos?</p>
+            <label class="opt" data-correct="true" data-why="Certo — é o contrato formal entre lexer e parser, e a spec do compilador self-hosted.">É o contrato formal que o parser (e o futuro compilador em Ayeze) têm de respeitar.</label>
+            <label class="opt" data-correct="false" data-why="EBNF descreve sintaxe, não optimiza nada.">Optimiza o código gerado.</label>
+            <label class="opt" data-correct="false" data-why="O highlight é do Prism; EBNF é a estrutura da linguagem.">Faz o syntax highlighting.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre design de linguagens e gramáticas.</p>
+        <div class="further">
+          <a class="res-card" href="https://craftinginterpreters.com/representing-code.html" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">capítulo · grátis</span>
+              <span class="res-title">Crafting Interpreters — Representing Code</span>
+              <span class="res-src">Robert Nystrom — gramáticas e AST na prática</span></span>
+          </a>
+          <a class="res-card" href="https://en.wikipedia.org/wiki/Extended_Backus%E2%80%93Naur_form" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">referência</span>
+              <span class="res-title">Extended Backus–Naur Form (EBNF)</span>
+              <span class="res-src">a notação que usámos para a gramática</span></span>
+          </a>
+          <a class="res-card" href="https://doc.rust-lang.org/reference/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">The Rust Reference</span>
+              <span class="res-src">como uma linguagem real especifica sintaxe e semântica</span></span>
+          </a>
+          <a class="res-card" href="https://go.dev/ref/spec" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">especificação</span>
+              <span class="res-title">The Go Programming Language Specification</span>
+              <span class="res-src">um exemplo de spec minimalista e legível</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@Computerphile" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · vídeos</span>
+              <span class="res-title">Computerphile</span>
+              <span class="res-src">YouTube — "Grammars", "Parsing" e design de linguagens</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@StrangeLoopConf" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · palestras</span>
+              <span class="res-title">Strange Loop Conference</span>
+              <span class="res-src">YouTube — palestras de referência sobre desenho de linguagens</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li>A Ayeze tem <strong>6 princípios priorizados</strong>; em conflito, o de prioridade mais alta vence (legível &gt; rápido).</li>
+          <li>A <strong>sintaxe <code>.az</code></strong> rouba tipos/segurança ao Rust (<code>: T</code>, <code>let mut</code>, <code>Result</code>/<code>?</code>) e concorrência/abstracção ao Go (<code>spawn</code>, channels, <code>contract</code>, <code>defer</code>); <code>${}</code> e <code>@</code> são próprias.</li>
+          <li>Fixámos uma <strong>gramática EBNF</strong> — o contrato para o parser e para o futuro compilador self-hosted.</li>
+          <li>O <strong>pipeline</strong> partilha o front-end e diverge entre interpretar e compilar; os 3 alvos de hardware convergem no runtime+HAL.</li>
+          <li><strong>4 decisões fundadoras</strong>: LLVM, goroutines+async, ownership simplificado+GC opcional, contratos estruturais.</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-03">
+          <label for="done">✔ Arquitectura e sintaxe <code>.az</code> assimiladas</label>
+        </div>
+      </section>
+
+      <!-- ========== PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>Com a gramática fixada, na <strong>Parte 4 — Lexer</strong> escrevemos o primeiro código real: o
+        tokenizador que transforma o texto <code>.az</code> na sequência de tokens que a gramática espera.
+        Usamos o crate <code>logos</code> e testamos com o <code>tour.az</code> desta parte.</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-02.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 2 — Ambiente de Desenvolvimento</span>
+          </a>
+          <a class="next" href="parte-04.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 4 — Construção do Lexer</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 3 de 16 · filosofia + sintaxe .az + gramática + decisões
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
