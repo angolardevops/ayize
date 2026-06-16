@@ -645,17 +645,15 @@ $ ayeze check examples/result.az     →  no problems</code></pre>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-typeck
-running 17 tests
+running 21 tests
 test tests::soma_de_ints ... ok                       # 1 + 2 → int
 test tests::dyn_unifica_com_tudo ... ok               # gradual
-test tests::mismatch_soma_int_str ... ok
-test tests::matmul_exige_tensores ... ok
-test tests::nil_tem_tipo_opcional ... ok              # nil : ?T
 test tests::nil_num_tipo_concreto_e_rejeitado ... ok  # let t: int = nil ❌
 test tests::matmul_com_shape_calcula_resultado ... ok # [s,d]@[d,k]→[s,k]
 test tests::matmul_shape_mismatch_e_apanhado ... ok   # [2,3]@[4,5] ❌
-test tests::parse_tensor_com_shape ... ok
-test result: ok. 17 passed; 0 failed; 0 ignored</code></pre>
+test program::tests::soma_int_string_e_erro ... ok    # check de programa (H4)
+test program::tests::codigo_dinamico_legitimo_nao_da_falsos_positivos ... ok
+test result: ok. 21 passed; 0 failed; 0 ignored</code></pre>
             </div>
             <p style="font-size:.9rem;color:var(--text-soft)">Os testes provam o essencial: inferência
             (<code>1 + 2 → int</code>), tipagem gradual (<code>dyn</code> unifica com tudo), o <code>@</code> a
