@@ -14,10 +14,25 @@ pub fn always_returns(block: &Block) -> bool {
             {
                 return true;
             }
+            // Um `loop` sem `break` diverge (nunca cai para o statement seguinte):
+            // conta como "retorna sempre" e silencia falsos E0317.
+            Stmt::Loop { body } if !has_break(body) => return true,
             _ => {}
         }
     }
     false
+}
+
+/// Há um `break` que termina ESTE ciclo? (não desce a ciclos aninhados, cujos
+/// `break` pertencem ao ciclo interno).
+fn has_break(block: &Block) -> bool {
+    block.iter().any(|s| match s {
+        Stmt::Break => true,
+        Stmt::If { then_block, else_block, .. } => {
+            has_break(then_block) || else_block.as_ref().is_some_and(has_break)
+        }
+        _ => false,
+    })
 }
 
 /// Se a função declara um tipo de retorno, todos os caminhos têm de retornar.
