@@ -748,7 +748,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/nn.rs" target="_blank">nn.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs" target="_blank">autograd.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/optim.rs" target="_blank">optim.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/model.rs" target="_blank">model.rs</a> (álgebra/camadas/treino — IA).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/model.rs" target="_blank">model.rs</a> +
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/tokenizer.rs" target="_blank">tokenizer.rs</a> (álgebra/camadas/treino/BPE — IA).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -768,7 +769,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/autograd.az" target="_blank">autograd.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/optim.az" target="_blank">optim.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/model.az" target="_blank">model.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/gpt.az" target="_blank">gpt.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/gpt.az" target="_blank">gpt.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/tokenizer.az" target="_blank">tokenizer.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -787,17 +789,39 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/autograd_demo.rs" target="_blank">autograd_demo</a> (SGD baixa a loss),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/train_demo.rs" target="_blank">train_demo</a> (classificador: cross-entropy + Adam),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/xor_demo.rs" target="_blank">xor_demo</a> (MLP resolve XOR),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/gpt_demo.rs" target="_blank">gpt_demo</a> (mini-GPT: atenção causal + treino).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/gpt_demo.rs" target="_blank">gpt_demo</a> (mini-GPT: atenção causal + treino),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/tokenizer_demo.rs" target="_blank">tokenizer_demo</a> (BPE lossless).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/model (20 módulos, núcleo de GPT)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/model/tokenizer (21 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>92/92</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>96/96</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>atenção causal</b><span>+ embedding + GELU ✓</span></div>
+              <div class="metric ok"><b>BPE</b><span>lossless + comprime</span></div>
               <div class="metric ok"><b>mini-GPT</b><span>treina e prevê</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🔤</span>
+              <div>
+                <p class="ct-title">Track IA — <code>tokenizer</code>: a ponte texto ↔ ids (char + BPE)</p>
+                <p>A peça que fecha o circuito <em>texto → modelo → texto</em>. <code>CharTokenizer</code> (char-level,
+                como o nanoGPT pequeno) e <strong><code>Bpe</code></strong> (byte-pair encoding byte-level, estilo
+                <em>minbpe</em> do Karpathy — o tokenizer real do GPT). O BPE treina fundindo o par mais frequente, é
+                <strong>lossless</strong> e <strong>comprime</strong> texto repetido; bytes garantem que UTF-8
+                arbitrário faz sempre round-trip.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">tokenizer_demo — saída real</span></div>
+<pre><code class="language-bash">BPE vocab = 267, 'the cat on the mat' → 3 tokens (de 18 bytes)
+  ids    = [259, 262, 266]
+  decode = "the cat on the mat"  (lossless = true)
+  utf-8: "café ☕"</code></pre>
+                </div>
+                <p style="margin-bottom:0">Com o tokenizer + o núcleo Transformer, o circuito está completo: falta só
+                montar o <strong>nanoGPT</strong> (multi-head + posicional) e treinar sobre texto real.</p>
+              </div>
             </div>
 
             <div class="callout danger">

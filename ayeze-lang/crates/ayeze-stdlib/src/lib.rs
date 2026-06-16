@@ -25,6 +25,7 @@ pub mod random;
 pub mod safetensors;
 pub mod serve;
 pub mod time;
+pub mod tokenizer;
 
 pub use json::Json;
 pub use random::Rng;
