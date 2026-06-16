@@ -54,6 +54,39 @@ mod tests {
         assert!(matches!(check("x + 1"), Err(TypeError::Unknown(_))));
     }
 
+    // Verifica um `let nome [: tipo] = valor` (usa o parser de statements).
+    fn check_let(s: &str) -> Result<Ty, TypeError> {
+        let toks = ayeze_lexer::tokenize(s).unwrap();
+        let stmt = Parser::new(toks).parse_stmt().unwrap();
+        match stmt {
+            ayeze_parser::ast::Stmt::Let { ty, value, .. } => {
+                Infer::new().check_let(ty.as_ref(), &value, &TypeEnv::new())
+            }
+            other => panic!("expected a let, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nil_tem_tipo_opcional() {
+        // `nil` sozinho é `?T` (Optional de uma variável fresca).
+        assert!(matches!(check("nil"), Ok(Ty::Optional(_))));
+    }
+
+    #[test]
+    fn nil_num_tipo_concreto_e_rejeitado() {
+        // O "erro de mil milhões" apanhado em compile time: um int nunca é nil.
+        assert!(matches!(
+            check_let("let t: int = nil"),
+            Err(TypeError::Mismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn nil_num_opcional_e_aceite() {
+        // `let t: ?int = nil` unifica (Optional vs Optional).
+        assert!(check_let("let t: ?int = nil").is_ok());
+    }
+
     #[test]
     fn dyn_unifica_com_tudo() {
         let mut inf = Infer::new();

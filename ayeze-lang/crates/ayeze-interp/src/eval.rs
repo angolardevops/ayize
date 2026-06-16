@@ -44,6 +44,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Float(f) => Ok(Value::Float(*f)),
         Expr::Str(s) => Ok(Value::Str(Rc::new(s.clone()))),
         Expr::Bool(b) => Ok(Value::Bool(*b)),
+        Expr::Nil => Ok(Value::Nil),
         // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
         // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
         Expr::Ident(n) => lookup(env, n)
@@ -183,6 +184,30 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     }
                 }
                 None => Ok(None),
+            }
+        }
+        Stmt::IfLet { name, expr, then_block, else_block } => {
+            // Desempacota um opcional: corre o then-block com `name` ligado ao valor
+            // só quando não é `nil`. Caso contrário, corre o else (se existir).
+            match eval_expr(expr, env)? {
+                Value::Nil => match else_block {
+                    Some(eb) => {
+                        let scope = child(env);
+                        match exec_block(eb, &scope)? {
+                            Flow::Normal => Ok(None),
+                            flow => Ok(Some(flow)),
+                        }
+                    }
+                    None => Ok(None),
+                },
+                v => {
+                    let scope = child(env);
+                    scope.borrow_mut().define(name, v); // `name` só existe no then-block
+                    match exec_block(then_block, &scope)? {
+                        Flow::Normal => Ok(None),
+                        flow => Ok(Some(flow)),
+                    }
+                }
             }
         }
         Stmt::For { var, iter, body } => match eval_expr(iter, env)? {
