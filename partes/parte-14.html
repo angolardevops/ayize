@@ -740,7 +740,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/os.rs" target="_blank">os.rs</a> (env/args/exec) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/fs.rs" target="_blank">fs.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/time.rs" target="_blank">time.rs</a> (duração/cronómetro).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/time.rs" target="_blank">time.rs</a> (duração/cronómetro) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -751,7 +752,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/safetensors.az" target="_blank">safetensors.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/os.az" target="_blank">os.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/fs.az" target="_blank">fs.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/time.az" target="_blank">time.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/time.az" target="_blank">time.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/crypto.az" target="_blank">crypto.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -761,17 +763,36 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_run.rs" target="_blank">serve_run</a> (servidor p/ curl),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/safetensors_demo.rs" target="_blank">safetensors_demo</a> (round-trip de pesos),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/os_demo.rs" target="_blank">os_demo</a> (env/exec real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/time_demo.rs" target="_blank">time_demo</a> (cronómetro real).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/time_demo.rs" target="_blank">time_demo</a> (cronómetro real),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/crypto_demo.rs" target="_blank">crypto_demo</a> (CSPRNG vs random).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path/time</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path/time/crypto</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>54/54</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>59/59</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>Reader/Writer</b><span>tronco componível</span></div>
+              <div class="metric ok"><b>crypto</b><span>CSPRNG ≠ random</span></div>
               <div class="metric ok"><b>os·fs·path·time</b><span>track DevOps</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🔐</span>
+              <div>
+                <p class="ct-title">Hardening H5 (segurança): <code>crypto</code> seguro ≠ <code>random</code> reprodutível</p>
+                <p>Auditoria Graydon: usar um PRNG rápido para segredos é uma vulnerabilidade. A Ayeze separa os dois,
+                e o <em>tipo de erro</em> também: o <code>random</code> (xoshiro) é <strong>reprodutível</strong> a
+                partir da seed — ótimo para simulação/ML, <strong>nunca</strong> para segredos. O <code>crypto</code>
+                lê do <strong>CSPRNG do sistema operativo</strong> (<code>/dev/urandom</code>) — <em>nunca inventamos
+                cripto</em>. <code>token_hex</code>/<code>rand_bytes</code>/<code>rand_below</code> (sem viés de módulo).</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">crypto_demo — saída real</span></div>
+<pre><code class="language-bash">token (128 bits): 112bdadabb9cbe73acc6c0c1829b4c25
+token (outro):    630c44fd948d16e585663fc3f3789f11   # ≠ (seguro, não reprodutível)
+random seed 42:   1546998764402558742 == 1546998764402558742   # = (reprodutível → inseguro p/ segredos)</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout note">
