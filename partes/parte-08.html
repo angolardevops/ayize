@@ -569,8 +569,18 @@ $ echo $?
                     <tr><td><code>E0510</code></td><td>operação entre tipos incompatíveis <em>(dava nil)</em></td></tr>
                     <tr><td><code>E0512</code></td><td>expoente negativo em potência inteira <em>(dava 0)</em></td></tr>
                     <tr><td><code>E0426</code></td><td>atribuição a nome não declarado <em>(era no-op)</em></td></tr>
+                    <tr><td><code>E0521</code></td><td><strong>overflow de inteiros</strong> — auditoria Graydon <em>(antes: panic do Rust + path interno vazado)</em></td></tr>
                   </tbody>
                 </table>
+                <div class="callout danger" style="margin-top:.7rem">
+                  <span class="ico">🛡️</span>
+                  <div><p style="margin:0"><strong>Hardening H1 (criticidade):</strong> a aritmética inteira é agora
+                  <em>verificada</em> — <code>9223372036854775807 + 1</code> dá <code>[E0521] integer overflow</code>
+                  (não o panic <code>attempt to add with overflow</code>, classe de bug "Ariane 5"). E o CLI tem uma
+                  fronteira <code>catch_unwind</code> + hook de panic silencioso: <strong>nenhum</strong> detalhe
+                  interno do Rust (<code>crates/…:linha</code>) vaza para o utilizador — um panic vira
+                  <code>[E0500] internal interpreter error</code>.</p></div>
+                </div>
                 <p style="margin-top:.5rem"><strong>Decisão deliberada:</strong> a divisão de <em>floats</em> por
                 <code>0.0</code> <u>não</u> é erro — segue a norma IEEE-754 (<code>±inf</code>/<code>NaN</code>), que é
                 um valor matematicamente definido. Só a divisão <em>inteira</em> por zero é uma falha. E

@@ -179,6 +179,41 @@ mod tests {
         assert!(try_run("fn main() { return 7 % 0 }").unwrap_err().contains("E0501"));
     }
 
+    // ─── Hardening H1: overflow de inteiros é erro limpo, não panic ───
+
+    #[test]
+    fn overflow_de_soma_e_erro_nao_panic() {
+        let err = try_run("fn main() { return 9223372036854775807 + 1 }").unwrap_err();
+        assert!(err.contains("E0521"), "veio: {err}");
+        assert!(err.contains("integer overflow"));
+    }
+
+    #[test]
+    fn overflow_de_multiplicacao_e_erro() {
+        assert!(try_run("fn main() { return 9223372036854775807 * 2 }").unwrap_err().contains("E0521"));
+    }
+
+    #[test]
+    fn overflow_de_potencia_e_erro() {
+        assert!(try_run("fn main() { return 10 ** 100 }").unwrap_err().contains("E0521"));
+    }
+
+    #[test]
+    fn negar_int_min_e_erro_nao_panic() {
+        // -(i64::MIN) transborda; tem de ser erro, não panic.
+        let err = try_run("fn main() { let x = 0 - 9223372036854775807 return -x - 1 }");
+        // (-9223372036854775807 - 1) = i64::MIN; depois -(i64::MIN) → overflow
+        // construímos i64::MIN e negamo-lo:
+        let err2 = try_run("fn main() { return -(0 - 9223372036854775807 - 1) }").unwrap_err();
+        assert!(err2.contains("E0521"), "veio: {err2}");
+        let _ = err;
+    }
+
+    #[test]
+    fn aritmetica_normal_continua_a_funcionar() {
+        assert_eq!(run("fn main() { return 1000 * 1000 }"), Value::Int(1_000_000));
+    }
+
     // ─── type / structs: construção, campo, método, self, mutação ───
 
     #[test]
