@@ -3,8 +3,11 @@
 pub mod ty;
 pub mod infer;
 pub mod check;
+pub mod program;
 pub mod shape;
 pub mod diag;
+
+pub use program::{check_program, TypeDiag};
 
 pub use check::TypeEnv;
 pub use diag::{Diagnostic, Label};

@@ -68,6 +68,11 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     }
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
     diags.extend(ayeze_sema::check_contracts(&prog));
+    // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
+    // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
+    for td in ayeze_typeck::check_program(&prog) {
+        diags.push(Diagnostic::error(td.code, td.msg));
+    }
     Ok(diags)
 }
 
