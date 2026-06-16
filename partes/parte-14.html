@@ -1191,11 +1191,10 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-stdlib
-# json: primitivos, objecto aninhado, espaços, round-trip (preserva ordem),
-#       escapes, UTF-8 (olá), e erros em JSON inválido
-# io:   escrever/ler, ler linhas, erro em ficheiro inexistente
-# flags: --chave=valor, --flag booleana, posicionais, mistura
-test result: ok. 13 passed; 0 failed; 0 ignored</code></pre>
+# json: primitivos, aninhado, round-trip, escapes, UTF-8, anti-DoS
+# io/fs/path/os/time/crypto/log/net: ficheiros, env, exec, sockets, CSPRNG, ...
+# linalg/autograd/nn/optim/model/gpt/tokenizer/quant/kvcache: o stack de IA
+test result: ok. 105 passed; 0 failed; 0 ignored   # 24 módulos</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🩹</span>
