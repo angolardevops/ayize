@@ -20,6 +20,9 @@ pub enum Expr {
     Index { base: Box<Expr>, index: Box<Expr> },
     /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
     List(Vec<Expr>),
+    /// Literal de tuplo: `(e1, e2, ...)` — heterogéneo, tamanho fixo. `()` é o
+    /// tuplo vazio; `(e)` é só agrupamento (não um tuplo).
+    Tuple(Vec<Expr>),
     /// String interpolada `"... ${expr} ..."` — alterna texto literal e
     /// sub-expressões avaliadas e convertidas para texto em runtime.
     Interp(Vec<InterpPart>),
