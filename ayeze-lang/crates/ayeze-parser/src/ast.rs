@@ -102,21 +102,42 @@ pub struct Field {
     pub ty: Option<Type>,
 }
 
-/// Uma declaração `type Nome { campos... métodos... }` — um struct com métodos.
-/// A composição (não herança) far-se-á por *embedding* mais tarde.
+/// Uma declaração `type Nome [: Contrato, ...] { campos... métodos... }` — um struct
+/// com métodos. `implements` lista os contratos que se declara satisfazer (opcional);
+/// a composição (não herança) far-se-á por *embedding* mais tarde.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDecl {
     pub name: String,
+    pub implements: Vec<String>,
     pub fields: Vec<Field>,
     pub methods: Vec<Function>,
     pub doc: Option<String>,
 }
 
-/// Um programa completo: funções de topo + declarações de tipo.
+/// A assinatura de um método de contrato (sem corpo).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MethodSig {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub doc: Option<String>,
+}
+
+/// Um `contract Nome { fn metodo(self, ...) -> Ret ... }` — uma interface estrutural
+/// (estilo Go): um `type` satisfá-lo se tiver os métodos certos, sem o declarar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contract {
+    pub name: String,
+    pub methods: Vec<MethodSig>,
+    pub doc: Option<String>,
+}
+
+/// Um programa completo: funções de topo + tipos + contratos.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
     pub functions: Vec<Function>,
     pub types: Vec<TypeDecl>,
+    pub contracts: Vec<Contract>,
 }
 
 /// Uma função: nome, parâmetros, retorno opcional, corpo e doc-comment.
