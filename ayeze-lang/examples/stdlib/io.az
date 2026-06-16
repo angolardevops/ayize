@@ -1,0 +1,19 @@
+// Uso do módulo `io` da stdlib (API .az). NOTA: design da superfície — ver json.az.
+
+import io
+
+fn main() {
+    // escrever com `with` (fecho garantido)
+    with f = io.create("saida.txt") {
+        f.write("linha 1\nlinha 2\nlinha 3")?
+    }
+
+    // ler tudo
+    let texto = io.read_to_string("saida.txt")?
+    print(texto)
+
+    // ler linha a linha
+    for linha in io.read_lines("saida.txt")? {
+        print("> ${linha}")
+    }
+}

@@ -1,0 +1,24 @@
+// Uso do módulo `json` da stdlib — a API tal como o utilizador a escreve em Ayeze.
+// NOTA: design da superfície (.az). Corre quando a stdlib estiver exposta ao
+// interpretador; hoje a implementação real e testada está em crates/ayeze-stdlib (Rust).
+
+import json
+
+fn main() {
+    let fonte = "{\"nome\": \"ayeze\", \"versao\": 1, \"tags\": [\"fast\", \"safe\", null]}"
+
+    // parse → árvore Json
+    let v = json.parse(fonte)?
+
+    // acesso a campos
+    print("nome = ${v.get(\"nome\")}")
+
+    // serializar compacto (para ficheiros/rede)
+    print(json.to_string(v))
+
+    // pretty-print elegante (indent = 2)
+    print(json.jq(v, 2))
+
+    // pretty-print colorido no terminal (estilo `jq`)
+    print(json.jq_color(v, 2))
+}
