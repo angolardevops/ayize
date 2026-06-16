@@ -159,6 +159,113 @@ pub fn add_bias(x: &Var, b: &Var) -> Var {
     )
 }
 
+/// Transposta de uma matriz 2D. `dA = transpose(G)`.
+pub fn transpose(a: &Var) -> Var {
+    let value = linalg::transpose(&a.value()).expect("autograd transpose");
+    let ac = a.clone();
+    Var::from(
+        value,
+        vec![a.clone()],
+        Box::new(move |g| accumulate(&ac, linalg::transpose(g).expect("autograd transpose back"))),
+    )
+}
+
+/// Multiplica por um escalar constante `s`. `dA = s · G`.
+pub fn scale(a: &Var, s: f32) -> Var {
+    let value = linalg::scale(&a.value(), s);
+    let ac = a.clone();
+    Var::from(value, vec![a.clone()], Box::new(move |g| accumulate(&ac, linalg::scale(g, s))))
+}
+
+/// Softmax por LINHA de `[r, c]` (estável). Jacobiano-vetor por linha:
+/// `dx_j = p_j · (g_j − Σ_k g_k p_k)`.
+pub fn softmax_rows(a: &Var) -> Var {
+    let av = a.value();
+    let (r, c) = (av.shape[0], av.shape[1]);
+    let mut probs = vec![0.0f32; r * c];
+    for i in 0..r {
+        let row = &av.data[i * c..(i + 1) * c];
+        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f32 = exps.iter().sum();
+        for j in 0..c {
+            probs[i * c + j] = exps[j] / sum;
+        }
+    }
+    let ac = a.clone();
+    Var::from(
+        Tensor { shape: vec![r, c], data: probs.clone() },
+        vec![a.clone()],
+        Box::new(move |g| {
+            let mut grad = vec![0.0f32; r * c];
+            for i in 0..r {
+                let gp: f32 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
+                for j in 0..c {
+                    grad[i * c + j] = probs[i * c + j] * (g.data[i * c + j] - gp);
+                }
+            }
+            accumulate(&ac, Tensor { shape: vec![r, c], data: grad });
+        }),
+    )
+}
+
+/// GELU (aproximação tanh do GPT). `0.5x(1 + tanh(√(2/π)(x + 0.044715x³)))`.
+pub fn gelu(a: &Var) -> Var {
+    const C: f32 = 0.7978846; // sqrt(2/pi)
+    const A: f32 = 0.044715;
+    let av = a.value();
+    let value: Vec<f32> = av.data.iter().map(|&x| {
+        let inner = C * (x + A * x * x * x);
+        0.5 * x * (1.0 + inner.tanh())
+    }).collect();
+    let xs = av.data.clone();
+    let shape = av.shape.clone();
+    let ac = a.clone();
+    Var::from(
+        Tensor { shape: shape.clone(), data: value },
+        vec![a.clone()],
+        Box::new(move |g| {
+            let grad: Vec<f32> = xs.iter().zip(&g.data).map(|(&x, &gi)| {
+                let inner = C * (x + A * x * x * x);
+                let t = inner.tanh();
+                let dinner = C * (1.0 + 3.0 * A * x * x);
+                let d = 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * dinner;
+                gi * d
+            }).collect();
+            accumulate(&ac, Tensor { shape: shape.clone(), data: grad });
+        }),
+    )
+}
+
+/// Embedding lookup diferenciável: junta as linhas de `table` `[vocab, d]` para os
+/// `indices` (comprimento `n`) → `[n, d]`. Backward: dispersa (scatter) os
+/// gradientes de volta para as linhas usadas. É a camada de entrada de um LM.
+pub fn embedding(table: &Var, indices: &[usize]) -> Var {
+    let tv = table.value();
+    let d = tv.shape[1];
+    let vocab = tv.shape[0];
+    let n = indices.len();
+    let mut data = vec![0.0f32; n * d];
+    for (i, &idx) in indices.iter().enumerate() {
+        data[i * d..(i + 1) * d].copy_from_slice(&tv.data[idx * d..(idx + 1) * d]);
+    }
+    let idx = indices.to_vec();
+    let tc = table.clone();
+    Var::from(
+        Tensor { shape: vec![n, d], data },
+        vec![table.clone()],
+        Box::new(move |g| {
+            let mut grad = vec![0.0f32; vocab * d];
+            for (i, &row) in idx.iter().enumerate() {
+                for j in 0..d {
+                    grad[row * d + j] += g.data[i * d + j];
+                }
+            }
+            accumulate(&tc, Tensor { shape: vec![vocab, d], data: grad });
+        }),
+    )
+}
+
 /// Soma de todos os elementos → escalar `[1]`. `d/dx_i = 1`.
 pub fn sum(a: &Var) -> Var {
     let av = a.value();
@@ -345,6 +452,66 @@ mod tests {
         backward(&l);
         let numeric = numeric_grad(&w0, &loss_of);
         assert!(close(&w.grad().data, &numeric, 1e-2), "{:?} vs {:?}", w.grad().data, numeric);
+    }
+
+    #[test]
+    fn gradcheck_gelu() {
+        let x = Tensor::matrix(1, 3, vec![0.3, -1.2, 2.0]).unwrap();
+        let w0 = vec![0.5, -0.4, 0.2, 0.9, -0.1, 0.7, 0.3, -0.6, 0.8]; // [3,3]
+        let loss_of = |wd: &[f32]| -> f32 {
+            let w = Var::new(Tensor::matrix(3, 3, wd.to_vec()).unwrap());
+            sum(&gelu(&matmul(&Var::new(x.clone()), &w))).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(3, 3, w0.clone()).unwrap());
+        let l = sum(&gelu(&matmul(&Var::new(x.clone()), &w)));
+        backward(&l);
+        assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn gradcheck_softmax_rows() {
+        // loss = mse(softmax_rows(X@W), T)
+        let x = Tensor::matrix(2, 2, vec![0.5, -1.0, 1.0, 2.0]).unwrap();
+        let t = Tensor::matrix(2, 2, vec![1.0, 0.0, 0.0, 1.0]).unwrap();
+        let w0 = vec![0.2, -0.3, 0.5, 0.1];
+        let loss_of = |wd: &[f32]| -> f32 {
+            let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
+            mse(&softmax_rows(&matmul(&Var::new(x.clone()), &w)), &t).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+        let l = mse(&softmax_rows(&matmul(&Var::new(x.clone()), &w)), &t);
+        backward(&l);
+        assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn gradcheck_transpose_scale() {
+        // loss = sum(scale(transpose(X@W), 2.0))
+        let x = Tensor::matrix(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let w0 = vec![0.1, 0.2, 0.3, 0.4];
+        let loss_of = |wd: &[f32]| -> f32 {
+            let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
+            sum(&scale(&transpose(&matmul(&Var::new(x.clone()), &w)), 2.0)).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+        let l = sum(&scale(&transpose(&matmul(&Var::new(x.clone()), &w)), 2.0));
+        backward(&l);
+        assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn gradcheck_embedding() {
+        // loss(table) = sum(gelu(embedding(table, [0,2,0])))
+        let idx = [0usize, 2, 0];
+        let t0: Vec<f32> = (0..3 * 2).map(|i| 0.1 * i as f32 - 0.3).collect(); // [3,2]
+        let loss_of = |td: &[f32]| -> f32 {
+            let table = Var::new(Tensor::matrix(3, 2, td.to_vec()).unwrap());
+            sum(&gelu(&embedding(&table, &idx))).value().data[0]
+        };
+        let table = Var::new(Tensor::matrix(3, 2, t0.clone()).unwrap());
+        let l = sum(&gelu(&embedding(&table, &idx)));
+        backward(&l);
+        assert!(close(&table.grad().data, &numeric_grad(&t0, &loss_of), 1e-2));
     }
 
     #[test]
