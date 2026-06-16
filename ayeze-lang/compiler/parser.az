@@ -1,0 +1,104 @@
+// compiler/parser.az — o parser (Pratt) da Ayeze, escrito EM Ayeze (Parte 11).
+//
+// NOTA: design self-hosted. Não corre no interpretador actual (Parte 8). É o alvo
+// do bootstrap: a tradução fiel do ayeze-parser (Rust, Parte 5) para a própria Ayeze.
+
+type Parser {
+    toks: list<Token>
+    pos: int
+
+    fn new(toks: list<Token>) -> Parser {
+        return Parser{ toks: toks, pos: 0 }
+    }
+
+    fn peek(self) -> ?Token {
+        if self.pos < self.toks.len() { return self.toks[self.pos] }
+        return nil
+    }
+
+    fn advance(self) -> ?Token {
+        let t = self.peek()
+        if t != nil { self.pos = self.pos + 1 }
+        return t
+    }
+
+    // O coração: Pratt parsing com força mínima `min_bp`.
+    fn parse_expr(self, min_bp: int) -> Expr {
+        let mut left = self.parse_prefix()
+        loop {
+            let t = self.peek()
+            if t == nil { break }
+            // pós-fixos (chamada, índice, campo, ?) ligam mais que qualquer infixo
+            if self.try_postfix(left, t) { continue }
+            let bp = infix_bp(t)
+            if bp == nil or bp.0 < min_bp { break }
+            self.advance()
+            let right = self.parse_expr(bp.1)
+            left = Expr.Binary{ op: to_binop(t), left: left, right: right }
+        }
+        return left
+    }
+
+    fn parse_prefix(self) -> Expr {
+        let t = self.advance()
+        match t {
+            Token.Int(n)   => return Expr.Int(n)
+            Token.Float(f) => return Expr.Float(f)
+            Token.Str(s)   => return Expr.Str(s)
+            Token.True     => return Expr.Bool(true)
+            Token.False    => return Expr.Bool(false)
+            Token.Ident(s) => return Expr.Ident(s)
+            Token.Minus    => return Expr.Unary{ op: UnOp.Neg, expr: self.parse_expr(13) }
+            Token.LParen   => {
+                let e = self.parse_expr(0)
+                self.expect(Token.RParen)
+                return e
+            }
+            _ => return self.erro("esperava uma expressão")
+        }
+    }
+
+    // Trata () [] . ? — devolve true se consumiu algo.
+    fn try_postfix(self, left: Expr, t: Token) -> bool {
+        match t {
+            Token.LParen => {
+                self.advance()
+                let mut args = []
+                while self.peek() != Token.RParen {
+                    args.push(self.parse_expr(0))
+                    if not self.eat(Token.Comma) { break }
+                }
+                self.expect(Token.RParen)
+                return true   // left = Expr.Call{ callee: left, args: args }
+            }
+            _ => return false
+        }
+    }
+}
+
+// Força de ligação (esquerda, direita) — igual à do parser em Rust.
+fn infix_bp(t: Token) -> ?(int, int) {
+    match t {
+        Token.PipeOp                 => return (1, 2)     // pipeline: o mais fraco
+        Token.OrOr                   => return (3, 4)
+        Token.AndAnd                 => return (5, 6)
+        Token.EqEq | Token.NotEq     => return (7, 8)
+        Token.Plus | Token.Minus     => return (9, 10)
+        Token.Star | Token.Slash | Token.At => return (11, 12)  // @ junto a *
+        Token.Power                  => return (14, 13)   // ** à direita
+        _                            => return nil
+    }
+}
+
+fn to_binop(t: Token) -> BinOp {
+    match t {
+        Token.Plus  => return BinOp.Add
+        Token.Minus => return BinOp.Sub
+        Token.Star  => return BinOp.Mul
+        Token.Slash => return BinOp.Div
+        Token.At    => return BinOp.MatMul
+        Token.Power => return BinOp.Pow
+        Token.PipeOp => return BinOp.Pipe
+        _           => return BinOp.Add   // inalcançável
+    }
+}
