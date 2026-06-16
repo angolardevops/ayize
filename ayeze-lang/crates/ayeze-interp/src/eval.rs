@@ -364,7 +364,11 @@ pub fn exec_block(block: &Block, env: &Env) -> EvalResult<Flow> {
 
 fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
     match (op, &v) {
-        (UnOp::Neg, Value::Int(n)) => Ok(Value::Int(-n)),
+        // `-i64::MIN` transborda → erro explícito (não panic).
+        (UnOp::Neg, Value::Int(n)) => n
+            .checked_neg()
+            .map(Value::Int)
+            .ok_or_else(|| rt("E0521", format!("integer overflow: -({n})"))),
         (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         (UnOp::Neg, other) => Err(rt(
@@ -403,22 +407,26 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
 fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
     use BinOp::*;
     use Value::*;
+    // Overflow de inteiros é um ERRO explícito (não um panic do Rust nem um
+    // wrap silencioso) — a classe de bug "Ariane 5" apanhada com causa raiz.
+    let overflow = |sym: &str| rt("E0521", format!("integer overflow: {a} {sym} {b}"));
     Ok(match op {
-        Add => Int(a + b),
-        Sub => Int(a - b),
-        Mul => Int(a * b),
+        Add => Int(a.checked_add(b).ok_or_else(|| overflow("+"))?),
+        Sub => Int(a.checked_sub(b).ok_or_else(|| overflow("-"))?),
+        Mul => Int(a.checked_mul(b).ok_or_else(|| overflow("*"))?),
         // Falha silenciosa anterior: `a / 0 == 0`. Agora aponta a causa raiz.
+        // `checked_div` também apanha o overflow de `i64::MIN / -1`.
         Div => {
             if b == 0 {
                 return Err(rt("E0501", format!("division by zero: {a} / 0")));
             }
-            Int(a / b)
+            Int(a.checked_div(b).ok_or_else(|| overflow("/"))?)
         }
         Mod => {
             if b == 0 {
                 return Err(rt("E0501", format!("modulo by zero: {a} % 0")));
             }
-            Int(a % b)
+            Int(a.checked_rem(b).ok_or_else(|| overflow("%"))?)
         }
         // Expoente negativo em inteiros dava `0` em silêncio; agora é explícito.
         Pow => {
@@ -428,7 +436,8 @@ fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
                     format!("negative exponent ({b}) in an integer power: use floats (e.g. {a}.0 ** {b}.0)"),
                 ));
             }
-            Int(a.pow(b as u32))
+            let exp = u32::try_from(b).map_err(|_| overflow("**"))?;
+            Int(a.checked_pow(exp).ok_or_else(|| overflow("**"))?)
         }
         Eq => Bool(a == b),
         Ne => Bool(a != b),

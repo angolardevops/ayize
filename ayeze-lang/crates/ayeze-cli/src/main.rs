@@ -33,6 +33,11 @@ enum Cmd {
 }
 
 fn main() -> ExitCode {
+    // Hardening (H1): silencia o printer de panic do Rust para que NENHUM detalhe
+    // interno (`crates/...:linha`) vaze para o utilizador. Os erros do programa
+    // Ayeze chegam sempre por `RuntimeError` com código; um panic é um bug NOSSO
+    // e é reportado de forma limpa (ver `cmd_run`).
+    std::panic::set_hook(Box::new(|_| {}));
     match Cli::parse().cmd {
         Cmd::New { nome } => cmd_new(&nome),
         Cmd::Run { ficheiro } => cmd_run(&ficheiro),
@@ -66,13 +71,20 @@ fn cmd_run(path: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    match run_str(&src) {
-        Ok(v) => {
+    // Fronteira anti-panic: um panic interno vira um erro limpo, nunca o stack
+    // trace do Rust. (O stack overflow aborta e não é apanhável — por isso o
+    // interpretador tem um limite de profundidade, ver H2.)
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_str(&src))) {
+        Ok(Ok(v)) => {
             println!("{v:?}");
             ExitCode::SUCCESS
         }
-        Err(e) => {
+        Ok(Err(e)) => {
             eprintln!("error running '{path}': {e}");
+            ExitCode::FAILURE
+        }
+        Err(_) => {
+            eprintln!("error running '{path}': [E0500] internal interpreter error (this is a bug; please report)");
             ExitCode::FAILURE
         }
     }
