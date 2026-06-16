@@ -208,6 +208,31 @@ mod tests {
         assert!(err.contains("E0426"), "veio: {err}");
     }
 
+    // ─── nil + if let (desempacotamento seguro de opcionais) ───
+
+    #[test]
+    fn if_let_desempacota_quando_nao_e_nil() {
+        let src = "fn first_or(xs, d) { if let v = xs[0] { return v } return d } fn main() { return 0 }";
+        let g = load(src);
+        let f = lookup(&g, "first_or").unwrap();
+        let xs = list(vec![Value::Int(7), Value::Int(8)]);
+        assert_eq!(call(f, vec![xs, Value::Int(-1)]).unwrap(), Value::Int(7));
+    }
+
+    #[test]
+    fn if_let_corre_else_quando_nil() {
+        let src = "fn unwrap_or(o, d) { if let v = o { return v } else { return d } } fn main() { return 0 }";
+        let g = load(src);
+        let f = lookup(&g, "unwrap_or").unwrap();
+        assert_eq!(call(f.clone(), vec![Value::Nil, Value::Int(42)]).unwrap(), Value::Int(42));
+        assert_eq!(call(f, vec![Value::Int(9), Value::Int(42)]).unwrap(), Value::Int(9));
+    }
+
+    #[test]
+    fn nil_e_um_literal() {
+        assert_eq!(run("fn main() { return nil }"), Value::Nil);
+    }
+
     // ─── Controlo de fluxo: while / loop / break / continue ───
 
     #[test]

@@ -114,6 +114,19 @@ impl Resolver {
                     self.resolve_block(eb);
                 }
             }
+            Stmt::IfLet { name, expr, then_block, else_block } => {
+                self.resolve_expr(expr);
+                // o nome ligado pelo `if let` só existe no then-block.
+                self.begin();
+                self.declare(name);
+                for s in then_block {
+                    self.resolve_stmt(s);
+                }
+                self.end();
+                if let Some(eb) = else_block {
+                    self.resolve_block(eb);
+                }
+            }
             Stmt::For { var, iter, body } => {
                 self.resolve_expr(iter);
                 self.begin();
@@ -171,7 +184,7 @@ impl Resolver {
             Expr::Field { base, .. } => self.resolve_expr(base),
             Expr::Try { expr } => self.resolve_expr(expr),
             // literais: nada a resolver
-            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) => {}
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
         }
     }
 }
