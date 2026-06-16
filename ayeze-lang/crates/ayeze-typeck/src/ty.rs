@@ -30,3 +30,32 @@ pub enum Ty {
     Dyn,
     Var(u32),
 }
+
+/// Nome amigável de um tipo, para mensagens de erro limpas (sem Debug do Rust).
+pub fn display_ty(t: &Ty) -> String {
+    match t {
+        Ty::Int => "int".into(),
+        Ty::Float => "float".into(),
+        Ty::Bool => "bool".into(),
+        Ty::Str => "string".into(),
+        Ty::Char => "char".into(),
+        Ty::Tensor(e, _) => format!("tensor<{}>", display_ty(e)),
+        Ty::Chan(e) => format!("chan<{}>", display_ty(e)),
+        Ty::List(e) => format!("list<{}>", display_ty(e)),
+        Ty::Set(e) => format!("set<{}>", display_ty(e)),
+        Ty::Dict(k, v) => format!("dict<{}, {}>", display_ty(k), display_ty(v)),
+        Ty::Tuple(ts) => {
+            let parts: Vec<String> = ts.iter().map(display_ty).collect();
+            format!("({})", parts.join(", "))
+        }
+        Ty::Optional(e) => format!("?{}", display_ty(e)),
+        Ty::Result(o, e) => format!("Result<{}, {}>", display_ty(o), display_ty(e)),
+        Ty::Func(ps, r) => {
+            let parts: Vec<String> = ps.iter().map(display_ty).collect();
+            format!("fn({}) -> {}", parts.join(", "), display_ty(r))
+        }
+        Ty::Named(n) => n.clone(),
+        Ty::Dyn => "dyn".into(),
+        Ty::Var(_) => "_".into(), // variável de tipo livre (inferência)
+    }
+}
