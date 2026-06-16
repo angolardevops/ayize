@@ -235,16 +235,16 @@ return a+b }</code></pre>
           </table>
         </div>
         <div class="ascii">$ ayeze lint
-warning[L0042]: cópia redundante de tensor `w` no loop de treino
+warning[L0042]: redundant tensor copy `w` in the training loop
   ┌─ train.az:14:18
   │
 14 │     let wc = w.clone()
-  │              ^^^^^^^^^ esta cópia de 340 MB corre a cada iteração
+  │              ^^^^^^^^^ this 340 MB copy runs on every iteration
   │
-  = ajuda: usa `w` directamente (é só lido), ou move a cópia para fora do loop
-  = nota: `ayeze lint --fix` não corrige este (precisa de decisão tua)
+  = help: use `w` directly (it is only read), or move the copy out of the loop
+  = note: `ayeze lint --fix` does not fix this (it needs your decision)
 
-3 avisos · 1 corrigível automaticamente (corre `ayeze lint --fix`)</div>
+3 warnings · 1 automatically fixable (run `ayeze lint --fix`)</div>
         <div class="callout note">
           <span class="ico">🎯</span>
           <div><p style="margin:0">Repara no lint <code>redundant-clone</code>/<code>host-device-copy</code>: são
@@ -308,7 +308,7 @@ $ ayeze check examples/factorial.az
 ✓ examples/factorial.az: sem problemas
 
 $ ayeze check programa_com_erro.az
-[E0425] erro: nome `foo` não está em scope        # exit 1
+[E0425] error: name `foo` is not in scope        # exit 1
 
 $ ayeze fmt --check desformatado.az
 desformatado.az: não está formatado (corre `ayeze fmt ...`)   # exit 1

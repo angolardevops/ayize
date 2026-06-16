@@ -10,10 +10,10 @@ const IND: &str = "    "; // 4 espaços
 
 /// Formata um programa-fonte. Erro se não parsear.
 pub fn format_program(src: &str) -> Result<String, String> {
-    let toks = ayeze_lexer::tokenize(src).map_err(|e| format!("erro de lexing: {e:?}"))?;
+    let toks = ayeze_lexer::tokenize(src).map_err(|e| format!("lexing error: {e:?}"))?;
     let fns = Parser::new(toks)
         .parse_program()
-        .map_err(|e| format!("erro de parsing: {e:?}"))?;
+        .map_err(|e| format!("parsing error: {e:?}"))?;
     let body: Vec<String> = fns.iter().map(fmt_function).collect();
     Ok(body.join("\n\n") + "\n")
 }

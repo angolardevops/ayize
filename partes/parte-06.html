@@ -465,10 +465,10 @@ impl Diagnostic {
             out.push_str(&amp;format!("   | {}\n", lbl.msg));
         }
         if let Some(h) = &amp;self.help {
-            out.push_str(&amp;format!("   = ajuda: {}\n", h));
+            out.push_str(&amp;format!("   = help: {}\n", h));
         }
         if let Some(cause) = &amp;self.caused_by {
-            out.push_str("   = causado por:\n");
+            out.push_str("   = caused by:\n");
             out.push_str(&amp;cause.render(src));
         }
         out
@@ -477,15 +477,15 @@ impl Diagnostic {
         </div>
 
         <p>Para <code>let x: int = "olá"</code>, o <code>render()</code> produz:</p>
-        <div class="ascii">error[E0308]: tipos incompatíveis
+        <div class="ascii">error[E0308]: mismatched types
   ┌─ modelo.az:3:18
   │
 3 │     let x: int = "olá"
-  │            ───   ^^^^^ esperava `int`, encontrou `string`
+  │            ───   ^^^^^ expected `int`, found `string`
   │            │
-  │            tipo anotado aqui
+  │            type annotated here
   │
-  = ajuda: converte com `int.parse("olá")`, ou muda a anotação para `string`</div>
+  = help: convert with `int.parse("olá")`, or change the annotation to `string`</div>
 
         <div class="callout tip">
           <span class="ico">🎯</span>
@@ -505,19 +505,19 @@ impl Diagnostic {
         <p>Muitos erros são <em>cascatas</em>: um tipo errado lá no fundo provoca dez erros à superfície. Sem
         cuidado, o compilador despeja os dez e o developer caça a origem. A Ayeze faz o contrário: <strong>colapsa
         a cascata na raiz</strong> e mostra o caminho.</p>
-        <div class="ascii">error[E0308]: tipos incompatíveis em `media`
+        <div class="ascii">error[E0308]: mismatched types in `media`
   ┌─ stats.az:7:12
   │
 7 │     return soma / total
-  │            ^^^^^^^^^^^^^ esperava `float`, encontrou `string`
+  │            ^^^^^^^^^^^^^ expected `float`, found `string`
   │
-  = causado por: `total` foi inferido como `string`
+  = caused by: `total` was inferred as `string`
   ┌─ stats.az:4:17
   │
-4 │     let total = "0"        ← a RAIZ: aspas a mais
-  │                 ^^^ aqui `total` ficou `string`, não `int`
+4 │     let total = "0"        ← the ROOT: extra quotes
+  │                 ^^^ here `total` became `string`, not `int`
   │
-  = ajuda: remove as aspas — `let total = 0`</div>
+  = help: remove the quotes — `let total = 0`</div>
         <div class="callout selfhost">
           <span class="ico">🔁</span>
           <div><p style="margin:0"><strong>Auto-hospedagem:</strong> os spans que o lexer (Parte 4) e o parser
@@ -670,14 +670,14 @@ test result: ok. 10 passed; 0 failed; 0 ignored</code></pre>
           <details class="solution">
             <summary>Ver gabarito</summary>
             <p>Detectar que existe um método de nome <em>parecido</em> (distância de edição pequena) e sugeri-lo:</p>
-            <div class="ascii">error[E0277]: o tipo `Model` não satisfaz o contrato `Layer`
+            <div class="ascii">error[E0277]: the type `Model` does not satisfy the contract `Layer`
   ┌─ rede.az:9:11
   │
 9 │     model.forwrd(x)
-  │           ^^^^^^ método `forwrd` não existe em `Model`
+  │           ^^^^^^ method `forwrd` does not exist on `Model`
   │
-  = ajuda: existe um método com nome parecido: `forward`
-  = nota: `Layer` exige `forward(self, x: tensor&lt;f32&gt;) -> tensor&lt;f32&gt;`</div>
+  = help: there is a method with a similar name: `forward`
+  = note: `Layer` requires `forward(self, x: tensor&lt;f32&gt;) -> tensor&lt;f32&gt;`</div>
             <p>A sugestão “quis dizer <code>forward</code>?” (via distância de Levenshtein) é das melhorias de
             diagnóstico com maior retorno — apanha typos, o erro mais comum de todos. É o tipo de detalhe que
             faz o developer corrigir em segundos.</p>

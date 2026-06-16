@@ -287,7 +287,7 @@ impl Parser {
         if self.eat(&amp;want) {
             Ok(())
         } else {
-            Err(self.error(&amp;format!("esperava {:?}", want)))
+            Err(self.error(&amp;format!("expected {:?}", want)))
         }
     }
 
@@ -300,7 +300,7 @@ impl Parser {
     fn ident(&amp;mut self) -> Result&lt;String, ParseError&gt; {
         match self.advance() {
             Some(Token::Ident(s)) =&gt; Ok(s),
-            _ =&gt; Err(self.error("esperava um identificador")),
+            _ =&gt; Err(self.error("expected an identifier")),
         }
     }
 
@@ -339,7 +339,7 @@ impl Parser {
             Some(Token::Dyn) =&gt; Ok(Type::Dyn),
             Some(Token::Question) =&gt; Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) =&gt; Ok(Type::Named(s)),
-            other =&gt; Err(self.error(&amp;format!("esperava um tipo, encontrei {:?}", other))),
+            other =&gt; Err(self.error(&amp;format!("expected a type, found {:?}", other))),
         }
     }
 }
@@ -360,7 +360,7 @@ mod tests {
             Expr::Binary { op: BinOp::Add, right, .. } =&gt; {
                 assert!(matches!(*right, Expr::Binary { op: BinOp::MatMul, .. }));
             }
-            other =&gt; panic!("esperava Add no topo, veio {:?}", other),
+            other =&gt; panic!("expected Add at the top, found {:?}", other),
         }
     }
 
@@ -536,7 +536,7 @@ impl Parser {
                 self.expect(Token::RParen)?;
                 Ok(e)
             }
-            other =&gt; Err(self.error(&amp;format!("esperava uma expressão, encontrei {:?}", other))),
+            other =&gt; Err(self.error(&amp;format!("expected an expression, found {:?}", other))),
         }
     }
 
@@ -579,7 +579,7 @@ impl Parser {
                         };
                         Ok(true)
                     }
-                    _ =&gt; Err(self.error("esperava nome de campo após '.'")),
+                    _ =&gt; Err(self.error("expected a field name after '.'")),
                 }
             }
             Token::Question =&gt; {
@@ -841,7 +841,7 @@ Int(7)
 $ cat badbreak.az
 fn main() { break }
 $ ayeze check badbreak.az
-[E0451] erro: `break` só pode ser usado dentro de um ciclo (`for`/`while`/`loop`)</code></pre>
+[E0451] error: `break` can only be used inside a loop (`for`/`while`/`loop`)</code></pre>
             </div>
             <p style="font-size:.9rem;color:var(--text-soft)">Estes testes <strong>provam a precedência</strong>:
             <code>@</code> e <code>*</code> ligam mais que <code>+</code>, <code>**</code> associa à direita,
@@ -952,7 +952,7 @@ Token::Power =&gt; BinOp::Pow,</code></pre>
             <summary>Ver gabarito</summary>
             <p>Em <code>parse_stmt</code>, após o <code>Eq</code>, chama-se <code>parse_expr(0)</code>, que entra
             em <code>parse_prefix</code>. Aí, <code>self.advance()</code> devolve <code>None</code> (acabaram os
-            tokens) e cai no braço final: <code>Err("esperava uma expressão")</code>, com o span do fim do ficheiro.</p>
+            tokens) e cai no braço final: <code>Err("expected an expression")</code>, com o span do fim do ficheiro.</p>
             <p><strong>Melhoria:</strong> em vez de “esperava uma expressão”, dar contexto e localização:
             <code>"em 'let x =', esperava uma expressão à direita do '=' (linha 3, coluna 9)"</code>, usando
             <code>line_col</code> da Parte 4 sobre o span. Boas mensagens de erro distinguem uma linguagem

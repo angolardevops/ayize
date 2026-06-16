@@ -32,7 +32,7 @@ pub fn parse(src: &str) -> Result<Json, String> {
     let v = p.value()?;
     p.skip_ws();
     if p.pos != p.bytes.len() {
-        return Err(format!("lixo após o valor JSON na posição {}", p.pos));
+        return Err(format!("trailing garbage after JSON value at position {}", p.pos));
     }
     Ok(v)
 }
@@ -196,7 +196,7 @@ impl Parser<'_> {
             Some(b't') | Some(b'f') => self.boolean(),
             Some(b'n') => self.null(),
             Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
-            other => Err(format!("token inesperado: {other:?} na posição {}", self.pos)),
+            other => Err(format!("unexpected token: {other:?} at position {}", self.pos)),
         }
     }
 
@@ -213,7 +213,7 @@ impl Parser<'_> {
             let key = self.string()?;
             self.skip_ws();
             if self.peek() != Some(b':') {
-                return Err(format!("esperava ':' na posição {}", self.pos));
+                return Err(format!("expected ':' at position {}", self.pos));
             }
             self.pos += 1;
             let val = self.value()?;
@@ -225,7 +225,7 @@ impl Parser<'_> {
                     self.pos += 1;
                     return Ok(Json::Object(pairs));
                 }
-                _ => return Err(format!("esperava ',' ou '}}' na posição {}", self.pos)),
+                _ => return Err(format!("expected ',' or '}}' at position {}", self.pos)),
             }
         }
     }
@@ -248,14 +248,14 @@ impl Parser<'_> {
                     self.pos += 1;
                     return Ok(Json::Array(items));
                 }
-                _ => return Err(format!("esperava ',' ou ']' na posição {}", self.pos)),
+                _ => return Err(format!("expected ',' or ']' at position {}", self.pos)),
             }
         }
     }
 
     fn string(&mut self) -> Result<String, String> {
         if self.peek() != Some(b'"') {
-            return Err(format!("esperava '\"' na posição {}", self.pos));
+            return Err(format!("expected '\"' at position {}", self.pos));
         }
         self.pos += 1;
         // Acumulamos BYTES (não `c as char`) para preservar UTF-8 multi-byte (ex.: "olá").
@@ -263,9 +263,9 @@ impl Parser<'_> {
         while let Some(c) = self.peek() {
             self.pos += 1;
             match c {
-                b'"' => return String::from_utf8(buf).map_err(|_| "UTF-8 inválido".to_string()),
+                b'"' => return String::from_utf8(buf).map_err(|_| "invalid UTF-8".to_string()),
                 b'\\' => {
-                    let e = self.peek().ok_or("escape no fim")?;
+                    let e = self.peek().ok_or("escape at end of input")?;
                     self.pos += 1;
                     match e {
                         b'"' => buf.push(b'"'),
@@ -274,13 +274,13 @@ impl Parser<'_> {
                         b'n' => buf.push(b'\n'),
                         b't' => buf.push(b'\t'),
                         b'r' => buf.push(b'\r'),
-                        other => return Err(format!("escape inválido: {other:?}")),
+                        other => return Err(format!("invalid escape: {other:?}")),
                     }
                 }
                 _ => buf.push(c),
             }
         }
-        Err("string sem fecho".into())
+        Err("unterminated string".into())
     }
 
     fn number(&mut self) -> Result<Json, String> {
@@ -298,7 +298,7 @@ impl Parser<'_> {
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap();
         text.parse::<f64>()
             .map(Json::Num)
-            .map_err(|_| format!("número inválido: {text}"))
+            .map_err(|_| format!("invalid number: {text}"))
     }
 
     fn boolean(&mut self) -> Result<Json, String> {
@@ -309,7 +309,7 @@ impl Parser<'_> {
             self.pos += 5;
             Ok(Json::Bool(false))
         } else {
-            Err(format!("booleano inválido na posição {}", self.pos))
+            Err(format!("invalid boolean at position {}", self.pos))
         }
     }
 
@@ -318,7 +318,7 @@ impl Parser<'_> {
             self.pos += 4;
             Ok(Json::Null)
         } else {
-            Err(format!("esperava 'null' na posição {}", self.pos))
+            Err(format!("expected 'null' at position {}", self.pos))
         }
     }
 }

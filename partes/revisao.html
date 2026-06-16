@@ -96,7 +96,7 @@
     fn ident(&mut self) -> Result&lt;String, ParseError&gt; {
         match self.advance() {
             Some(Token::Ident(s)) =&gt; Ok(s),
-            _ =&gt; Err(self.error("esperava um identificador")),
+            _ =&gt; Err(self.error("expected an identifier")),
         }
     }
 
@@ -120,7 +120,7 @@
             Some(Token::Dyn)    =&gt; Ok(Type::Dyn),
             Some(Token::Question)=&gt; Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s))=&gt; Ok(Type::Named(s)),
-            other =&gt; Err(self.error(&format!("esperava um tipo, encontrei {:?}", other))),
+            other =&gt; Err(self.error(&format!("expected a type, found {:?}", other))),
         }
     }
 }</code></pre>

@@ -41,7 +41,7 @@ pub fn run_str(src: &str) -> Result<Value, String> {
 /// Corre um ficheiro `.az` do disco. Erro legível em caso de I/O, lexing ou parsing.
 pub fn run_file(path: &str) -> Result<Value, String> {
     let src = std::fs::read_to_string(path)
-        .map_err(|e| format!("não consegui ler '{path}': {e}"))?;
+        .map_err(|e| format!("could not read '{path}': {e}"))?;
     ayeze_interp::try_run(&src)
 }
 

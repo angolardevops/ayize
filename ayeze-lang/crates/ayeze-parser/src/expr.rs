@@ -47,7 +47,7 @@ fn to_binop(t: &Token) -> BinOp {
         AndAnd => BinOp::And,
         OrOr => BinOp::Or,
         PipeOp => BinOp::Pipe,
-        _ => unreachable!("não é operador binário: {:?}", t),
+        _ => unreachable!("not a binary operator: {:?}", t),
     }
 }
 
@@ -102,7 +102,7 @@ impl Parser {
                 self.expect(Token::RParen)?;
                 Ok(e)
             }
-            other => Err(self.error(&format!("esperava uma expressão, encontrei {:?}", other))),
+            other => Err(self.error(&format!("expected an expression, found {:?}", other))),
         }
     }
 
@@ -145,7 +145,7 @@ impl Parser {
                         };
                         Ok(true)
                     }
-                    _ => Err(self.error("esperava nome de campo após '.'")),
+                    _ => Err(self.error("expected a field name after '.'")),
                 }
             }
             Token::Question => {

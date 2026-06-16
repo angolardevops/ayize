@@ -82,12 +82,12 @@ mod tests {
 
     #[test]
     fn diagnostico_renderiza_com_posicao() {
-        let d = Diagnostic::error("E0308", "tipos incompatíveis", 9..14)
-            .with_label("esperava `int`, encontrou `string`")
-            .with_help("converte com int.parse(...)");
+        let d = Diagnostic::error("E0308", "mismatched types", 9..14)
+            .with_label("expected `int`, found `string`")
+            .with_help("convert with int.parse(...)");
         let out = d.render("let x: int = \"olá\"");
         assert!(out.contains("E0308"));
-        assert!(out.contains("ajuda"));
+        assert!(out.contains("help"));
         assert!(out.contains("--> 1:")); // tem posição
     }
 }
