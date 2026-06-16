@@ -1,0 +1,5 @@
+[package]
+name = "ayeze-stdlib"
+version = "0.1.0"
+edition = "2021"
+description = "Biblioteca padrão da Ayeze (Partes 14–16). Módulos reais (json, io, flags) + design para o resto."

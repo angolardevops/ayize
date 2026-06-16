@@ -1,0 +1,15 @@
+//! Biblioteca padrão da Ayeze (Partes 14–16).
+//!
+//! Estado: alguns módulos são **reais e testados** (`json`, `flags`, `io`); os
+//! restantes (net, http, tls, ssh, web, sql, ebpf, os, serving, científico, LLM)
+//! são design — ver o tutor. À medida que a linguagem cresce, a superfície de cada
+//! módulo migra de Rust para Ayeze (`.az`).
+
+pub mod flags;
+pub mod hash;
+pub mod io;
+pub mod json;
+pub mod random;
+
+pub use json::Json;
+pub use random::Rng;
