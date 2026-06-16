@@ -25,6 +25,8 @@ pub struct Gpt {
     pub block_size: usize,
     pub vocab: usize,
     heads: usize,
+    /// Probabilidade de dropout residual (só aplicada em treino). 0 = desligado.
+    pub dropout: f32,
 }
 
 impl Gpt {
@@ -41,19 +43,32 @@ impl Gpt {
             block_size,
             vocab,
             heads,
+            dropout: 0.0,
         }
     }
 
-    /// Forward: ids `[seq]` → logits `[seq, vocab]`.
+    /// Forward de inferência: ids `[seq]` → logits `[seq, vocab]`. Sem dropout
+    /// (determinístico) — é o caminho usado por `generate`.
     pub fn forward(&self, ids: &[usize]) -> Var {
+        let mut rng = Rng::new(0); // não usado em eval (dropout é identidade)
+        self.forward_impl(ids, false, &mut rng)
+    }
+
+    /// Forward de treino: aplica dropout residual com o `rng` fornecido. Usa-o no
+    /// ciclo de treino para regularizar; `generate`/`forward` ficam determinísticos.
+    pub fn forward_train(&self, ids: &[usize], rng: &mut Rng) -> Var {
+        self.forward_impl(ids, true, rng)
+    }
+
+    fn forward_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
         let positions: Vec<usize> = (0..ids.len()).collect();
         let x = ag::add(&self.tok.forward(ids), &self.pos.forward(&positions));
-        // Atenção pre-norm com ligação residual.
+        // Atenção pre-norm + dropout residual.
         let attn = multi_head_attention(&self.ln1.forward(&x), &self.ln1.forward(&x), &self.ln1.forward(&x), self.heads);
-        let x = ag::add(&x, &attn);
-        // MLP pre-norm com ligação residual.
+        let x = ag::add(&x, &ag::dropout(&attn, self.dropout, training, rng));
+        // MLP pre-norm + dropout residual.
         let mlp = self.fc2.forward(&ag::gelu(&self.fc1.forward(&self.ln2.forward(&x))));
-        let x = ag::add(&x, &mlp);
+        let x = ag::add(&x, &ag::dropout(&mlp, self.dropout, training, rng));
         // Norm final antes do head.
         self.head.forward(&self.lnf.forward(&x))
     }
@@ -146,10 +161,11 @@ pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f32) -> (f32
     let inputs = &ids[..ids.len() - 1];
     let targets: Vec<usize> = ids[1..].to_vec();
     let mut opt = Adam::new(gpt.params(), lr);
+    let mut rng = Rng::new(1234); // dropout do treino (se gpt.dropout > 0)
     let (mut first, mut last) = (0.0, 0.0);
     for k in 0..steps {
         opt.zero_grad();
-        let loss = ag::cross_entropy(&gpt.forward(inputs), &targets);
+        let loss = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
         last = loss.value().data[0];
         if k == 0 {
             first = last;
@@ -188,6 +204,24 @@ mod tests {
         let mut gen_rng = Rng::new(0);
         let out = gpt.generate(&[0, 1], 6, 0.0, &mut gen_rng);
         assert_eq!(out, vec![0, 1, 2, 0, 1, 2, 0, 1], "geração errada: {out:?}");
+    }
+
+    #[test]
+    fn nanogpt_treina_com_dropout() {
+        // Com dropout > 0, o treino continua a convergir, e a geração (eval, sem
+        // dropout) recupera o padrão. Prova que train/eval estão bem separados.
+        let seq: Vec<usize> = (0..12).map(|i| i % 3).collect();
+        let mut rng = Rng::new(3);
+        let mut gpt = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng);
+        gpt.dropout = 0.1;
+
+        let (first, last) = train_next_token(&gpt, &seq, 700, 0.02);
+        assert!(last < first * 0.2, "GPT com dropout não treinou: {first} -> {last}");
+
+        // forward de inferência é determinístico (dropout off): duas chamadas iguais.
+        let a = gpt.forward(&[0, 1, 2]).value().data;
+        let b = gpt.forward(&[0, 1, 2]).value().data;
+        assert_eq!(a, b, "forward de inferência deve ser determinístico");
     }
 
     #[test]
