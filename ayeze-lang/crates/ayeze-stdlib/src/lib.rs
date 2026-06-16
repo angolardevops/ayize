@@ -13,6 +13,7 @@ pub mod http;
 pub mod io;
 pub mod json;
 pub mod log;
+pub mod net;
 pub mod os;
 pub mod path;
 pub mod random;
