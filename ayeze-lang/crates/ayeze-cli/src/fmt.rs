@@ -293,6 +293,10 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("[{}]", parts.join(", "))
         }
+        Expr::Tuple(items) => {
+            let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
+            format!("({})", parts.join(", "))
+        }
         Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
         Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
         Expr::StructLit { name, fields } => {

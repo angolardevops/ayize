@@ -175,6 +175,13 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             }
             Ok(Value::List(Rc::new(RefCell::new(values))))
         }
+        Expr::Tuple(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(eval_expr(item, env)?);
+            }
+            Ok(Value::Tuple(Rc::new(values)))
+        }
         Expr::Index { base, index } => {
             let b = eval_expr(base, env)?;
             let i = eval_expr(index, env)?;
@@ -190,7 +197,16 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     }
                     Ok(xs.borrow()[*idx as usize].clone())
                 }
-                (Value::List(_), other) => Err(rt(
+                (Value::Tuple(xs), Value::Int(idx)) => {
+                    if *idx < 0 || *idx as usize >= xs.len() {
+                        return Err(rt(
+                            "E0502",
+                            format!("index {idx} out of range: the tuple has {} elements (valid indices: 0..{})", xs.len(), xs.len()),
+                        ));
+                    }
+                    Ok(xs[*idx as usize].clone())
+                }
+                (Value::List(_) | Value::Tuple(_), other) => Err(rt(
                     "E0503",
                     format!("index must be an integer, but it is {}", type_name(other)),
                 )),

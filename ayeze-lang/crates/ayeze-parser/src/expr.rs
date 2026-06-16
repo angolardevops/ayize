@@ -106,10 +106,29 @@ impl Parser {
                 // dentro de `(...)` os literais de struct são permitidos de novo.
                 let saved = self.no_struct_literal;
                 self.no_struct_literal = false;
-                let e = self.parse_expr(0)?;
+                // tuplo vazio `()`
+                if self.peek() == Some(&Token::RParen) {
+                    self.advance();
+                    self.no_struct_literal = saved;
+                    return Ok(Expr::Tuple(Vec::new()));
+                }
+                let first = self.parse_expr(0)?;
+                let result = if self.peek() == Some(&Token::Comma) {
+                    // tuplo `(e1, e2, ...)` (vírgula final opcional)
+                    let mut items = vec![first];
+                    while self.eat(&Token::Comma) {
+                        if self.peek() == Some(&Token::RParen) {
+                            break;
+                        }
+                        items.push(self.parse_expr(0)?);
+                    }
+                    Expr::Tuple(items)
+                } else {
+                    first // só agrupamento: `(e)`
+                };
                 self.expect(Token::RParen)?;
                 self.no_struct_literal = saved;
-                Ok(e)
+                Ok(result)
             }
             Some(Token::LBracket) => {
                 // Literal de lista `[e1, e2, ...]` (vírgula final opcional). Dentro
