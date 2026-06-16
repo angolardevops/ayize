@@ -35,7 +35,7 @@
     },
     "keywords": {
       "name": "keyword.control.ayeze",
-      "match": "\\b(fn|let|mut|if|else|for|in|while|return|match|async|await|defer|spawn|contract|type|import|extern|pipeline|with|is|as)\\b"
+      "match": "\\b(fn|let|mut|if|else|for|in|while|loop|break|continue|return|match|defer|spawn|select|contract|type|import|extern|pipeline|with|is|as)\\b"
     },
     "types": {
       "name": "storage.type.ayeze",

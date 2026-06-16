@@ -170,7 +170,6 @@ pub enum Expr {
     Index { base: Box&lt;Expr&gt;, index: Box&lt;Expr&gt; },
     Field { base: Box&lt;Expr&gt;, name: String },
     Try { expr: Box&lt;Expr&gt; },
-    Await { expr: Box&lt;Expr&gt; },
 }
 
 /// Operadores binários (precedência definida no parser, não aqui).
@@ -227,7 +226,6 @@ pub struct Function {
     pub params: Vec&lt;Param&gt;,
     pub ret: Option&lt;Type&gt;,
     pub body: Block,
-    pub is_async: bool,
 }</code></pre>
         </div>
 
@@ -528,9 +526,6 @@ impl Parser {
                 op: UnOp::Not,
                 expr: Box::new(self.parse_expr(13)?),
             }),
-            Some(Token::Await) =&gt; Ok(Expr::Await {
-                expr: Box::new(self.parse_expr(13)?),
-            }),
             Some(Token::LParen) =&gt; {
                 let e = self.parse_expr(0)?;
                 self.expect(Token::RParen)?;
@@ -606,9 +601,8 @@ use crate::{ParseError, Parser};
 use ayeze_lexer::Token;
 
 impl Parser {
-    /// `[async] fn nome(params) [-&gt; tipo] { ... }`
+    /// `fn nome(params) [-&gt; tipo] { ... }`
     pub fn parse_function(&amp;mut self) -> Result&lt;Function, ParseError&gt; {
-        let is_async = self.eat(&amp;Token::Async);
         self.expect(Token::Fn)?;
         let name = self.ident()?;
         self.expect(Token::LParen)?;
@@ -634,7 +628,7 @@ impl Parser {
             None
         };
         let body = self.parse_block()?;
-        Ok(Function { name, params, ret, body, is_async })
+        Ok(Function { name, params, ret, body })
     }
 
     /// `if cond { ... } [else (if ... | { ... })]`

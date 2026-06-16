@@ -69,7 +69,7 @@
               <tr><td>1</td><td><strong>Legível como Go</strong></td><td>Sintaxe pequena, poucas palavras-chave, sem ruído. Um cientista de dados lê <code>.az</code> sem manual.</td></tr>
               <tr><td>2</td><td><strong>Rápida como Rust</strong></td><td>Compila a nativo via LLVM; abstracções de custo-zero; SIMD nos tensores; sem GC nos caminhos quentes.</td></tr>
               <tr><td>3</td><td><strong>Gradual</strong></td><td>Estática por defeito (segurança + velocidade), dinâmica via <code>dyn</code> quando a flexibilidade compensa.</td></tr>
-              <tr><td>4</td><td><strong>Concorrente de origem</strong></td><td>Goroutines + channels para CPU, <code>async/await</code> para I/O, <code>defer</code> para limpeza — tudo na linguagem base.</td></tr>
+              <tr><td>4</td><td><strong>Concorrente de origem</strong></td><td>CSP: goroutines (<code>spawn</code>) + canais (<code>chan</code>/<code>select</code>) para CPU e I/O, <code>defer</code> para limpeza — tudo na linguagem base, sem “cor de função”.</td></tr>
               <tr><td>5</td><td><strong>Composição, não herança</strong></td><td>Contratos estruturais e <em>embedding</em>. Sem classes, sem hierarquias frágeis.</td></tr>
               <tr><td>6</td><td><strong>Tensores são cidadãos</strong></td><td><code>tensor&lt;T&gt;</code> é primitivo, com operador <code>@</code> e despacho de hardware via HAL.</td></tr>
             </tbody>
@@ -155,10 +155,10 @@ fn worker(jobs: chan&lt;int&gt;, results: chan&lt;int&gt;) {
     }
 }
 
-// ── Async/await estilo Rust + defer estilo Go
-async fn fetch(url: string) -> Result&lt;string, error&gt; {
+// ── I/O concorrente CSP (sem async) + defer estilo Go
+fn fetch(url: string) -> Result&lt;string, error&gt; {
     defer io.print("fetch terminado")   // corre ao sair do scope
-    let resp = await http.get(url)
+    let resp = http.get(url)?           // bloqueia a goroutine; o scheduler corre outras
     return Ok(resp.body)
 }
 
@@ -197,7 +197,7 @@ fn main() {
               <tr><td>Imutável por defeito</td><td><span class="yes">sim</span> (<code>let</code>)</td><td><span class="no">não</span> (<code>var</code>)</td><td><span class="yes">sim</span> <small>(Rust)</small></td></tr>
               <tr><td>Variável mutável</td><td><code>let mut</code></td><td><code>var</code> / <code>:=</code></td><td><code>let mut</code> <small>(Rust)</small></td></tr>
               <tr><td>Interfaces</td><td>traits (nominais)</td><td>interfaces (estruturais)</td><td><code>contract</code> (estruturais) <small>(Go)</small></td></tr>
-              <tr><td>Concorrência</td><td><code>async</code>/tokio</td><td><code>go f()</code></td><td><code>spawn f()</code> + <code>async</code> <small>(ambos)</small></td></tr>
+              <tr><td>Concorrência</td><td><code>async</code>/tokio</td><td><code>go f()</code></td><td><code>spawn f()</code> <small>(Go, CSP)</small></td></tr>
               <tr><td>Channels</td><td><code>mpsc</code> (lib)</td><td><code>ch &lt;- v</code></td><td><code>ch &lt;- v</code> <small>(Go)</small></td></tr>
               <tr><td>Limpeza</td><td>RAII / <code>Drop</code></td><td><code>defer</code></td><td><code>defer</code> <small>(Go)</small></td></tr>
               <tr><td>Erros</td><td><code>Result</code> + <code>?</code></td><td><code>(v, err)</code></td><td><code>Result</code> + <code>?</code> <small>(Rust)</small></td></tr>
@@ -304,7 +304,7 @@ let top = vendas
 import      = "import" , path , newline ;
 item        = function | type_decl | contract_decl ;
 
-function    = [ "async" ] , "fn" , ident , "(" , [ params ] , ")" ,
+function    = "fn" , ident , "(" , [ params ] , ")" ,
               [ "->" , type ] , block ;
 params      = param , { "," , param } ;
 param       = ident , [ ":" , type ] ;          (* tipo opcional = inferido *)
@@ -335,12 +335,11 @@ type        = ident                                 (* int, string, User *)
             | "?" , type                            (* Option *)
             | "dyn" ;
 
-expr        = literal | ident | call | binary | matmul | await_expr
+expr        = literal | ident | call | binary | matmul
             | channel_send | index | field_access
             | collection | comprehension | pipeline ;
 binary      = expr , operator , expr ;
 matmul      = expr , "@" , expr ;
-await_expr  = "await" , expr ;
 channel_send = expr , "<-" , expr ;
 
 (* Colecções literais *)
@@ -435,12 +434,12 @@ flowchart TB
         </div>
 
         <div class="decision">
-          <header><span class="tag">Decisão 2</span> Concorrência: goroutines (M:N) + async/await</header>
+          <header><span class="tag">Decisão 2</span> Concorrência: CSP — goroutines (M:N) + canais</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd>Scheduler <strong>M:N próprio</strong> com <code>spawn</code> e channels para paralelismo CPU, mais <code>async/await</code> para I/O.</dd>
-            <dt>Alternativas</dt><dd><strong>Só async</strong> (estilo Rust — óptimo para I/O, desajeitado para CPU-bound); <strong>só threads do SO</strong> (simples, mas não escala a milhares); <strong>assentar em tokio</strong> (rápido de implementar, menos pedagógico, menos controlo do scheduler).</dd>
-            <dt>Razão</dt><dd>Treino é CPU/GPU-bound (goroutines brilham); carregar datasets e servir inferência é I/O-bound (async brilha). Ter ambos serve os dois perfis sem comprometer nenhum. Construímos o scheduler de raiz na Parte 10.</dd>
-            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (M:N, channels) + <span class="badge-rust">Rust</span> (async/await)</span></dd>
+            <dt>Decisão</dt><dd>Scheduler <strong>M:N próprio</strong> com <code>spawn</code>, canais <code>chan&lt;T&gt;</code> e <code>select</code> — modelo <strong>CSP</strong> do Go. <strong>Sem <code>async</code>/<code>await</code>.</strong></dd>
+            <dt>Alternativas</dt><dd><strong>async/await</strong> (estilo Rust — óptimo para I/O, mas impõe a “cor de função” a toda a stack); <strong>só threads do SO</strong> (simples, mas não escala a milhares); <strong>híbrido async+CSP</strong> (mais poder, mas duas semânticas a confundir).</dd>
+            <dt>Razão</dt><dd>Uma só forma de fazer concorrência (CPU <em>e</em> I/O): a goroutine que bloqueia em I/O é barata porque o scheduler a estaciona. Escreve-se código linear, sem o problema <em>“what color is your function?”</em>. Para <em>serving</em> de LLMs (quase tudo I/O), elimina fricção. Construímos o scheduler de raiz na Parte 10.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (CSP: M:N, channels, select)</span></dd>
           </dl>
         </div>
 
@@ -631,7 +630,7 @@ spawn { ch &lt;- 42 }                 // goroutine anónima</code></pre>
           <li>A <strong>sintaxe <code>.az</code></strong> rouba tipos/segurança ao Rust (<code>: T</code>, <code>let mut</code>, <code>Result</code>/<code>?</code>) e concorrência/abstracção ao Go (<code>spawn</code>, channels, <code>contract</code>, <code>defer</code>); <code>${}</code> e <code>@</code> são próprias.</li>
           <li>Fixámos uma <strong>gramática EBNF</strong> — o contrato para o parser e para o futuro compilador self-hosted.</li>
           <li>O <strong>pipeline</strong> partilha o front-end e diverge entre interpretar e compilar; os 3 alvos de hardware convergem no runtime+HAL.</li>
-          <li><strong>4 decisões fundadoras</strong>: LLVM, goroutines+async, ownership simplificado+GC opcional, contratos estruturais.</li>
+          <li><strong>4 decisões fundadoras</strong>: LLVM, goroutines+canais (CSP), ownership simplificado+GC opcional, contratos estruturais.</li>
         </ul>
 
         <div class="progress-check">

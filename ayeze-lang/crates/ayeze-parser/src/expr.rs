@@ -94,9 +94,6 @@ impl Parser {
                 op: UnOp::Not,
                 expr: Box::new(self.parse_expr(13)?),
             }),
-            Some(Token::Await) => Ok(Expr::Await {
-                expr: Box::new(self.parse_expr(13)?),
-            }),
             Some(Token::LParen) => {
                 let e = self.parse_expr(0)?;
                 self.expect(Token::RParen)?;

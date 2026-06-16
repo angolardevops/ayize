@@ -17,7 +17,6 @@ pub enum Expr {
     Index { base: Box<Expr>, index: Box<Expr> },
     Field { base: Box<Expr>, name: String },
     Try { expr: Box<Expr> },
-    Await { expr: Box<Expr> },
 }
 
 /// Operadores binários (precedência definida no parser, não aqui).
@@ -74,12 +73,15 @@ pub struct Param {
     pub ty: Option<Type>,
 }
 
-/// Uma função: nome, parâmetros, retorno opcional, corpo e se é `async`.
+/// Uma função: nome, parâmetros, retorno opcional e corpo.
+///
+/// A Ayeze não tem `async`/`await`: a concorrência é CSP (goroutines com `spawn`
+/// e canais `chan<T>`), à la Go. Uma função é só uma função, sem "cor" — não há o
+/// problema *what-color-is-your-function* do modelo async.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub body: Block,
-    pub is_async: bool,
 }

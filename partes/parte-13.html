@@ -148,8 +148,9 @@ pub fn diagnostics(src: &amp;str) -> Vec&lt;LspDiag&gt; {
 
 /// Autocomplete: palavras-chave + nomes de funções do documento.
 pub fn completions(src: &amp;str) -> Vec&lt;String&gt; {
-    let mut items: Vec&lt;String&gt; = ["fn","let","mut","if","else","for","in","return","match",
-        "async","await","defer","spawn","contract","type","with","tensor","list","dict"]
+    let mut items: Vec&lt;String&gt; = ["fn","let","mut","if","else","for","in","while","loop",
+        "break","continue","return","match","defer","spawn","select","contract","type","with",
+        "tensor","chan","list","dict"]
         .iter().map(|s| s.to_string()).collect();
     if let Ok(toks) = ayeze_lexer::tokenize(src) {
         if let Ok(fns) = ayeze_parser::Parser::new(toks).parse_program() {
@@ -268,7 +269,7 @@ impl LanguageServer for Ayeze {
   "scopeName": "source.ayeze",
   "patterns": [
     { "name": "keyword.control.ayeze",
-      "match": "\\b(fn|let|mut|if|else|for|in|return|match|async|await|defer|spawn|contract|type|pipeline)\\b" },
+      "match": "\\b(fn|let|mut|if|else|for|in|while|loop|break|continue|return|match|defer|spawn|select|contract|type|pipeline)\\b" },
     { "name": "storage.type.ayeze",
       "match": "\\b(int|float|f32|bool|string|tensor|chan|dyn|list|set|dict)\\b" },
     { "name": "keyword.operator.matmul.ayeze", "match": "@|\\|>" },

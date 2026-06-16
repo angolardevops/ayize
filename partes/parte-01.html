@@ -284,7 +284,7 @@ func main() {
             <thead><tr><th>Eixo de design</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th>O que a Ayeze tira</th></tr></thead>
             <tbody>
               <tr><td>Memória</td><td>Ownership + borrowing, sem GC</td><td>Garbage collector</td><td>Ownership simplificado + GC opcional</td></tr>
-              <tr><td>Concorrência</td><td><code>async/await</code> + futures</td><td>Goroutines + channels</td><td><strong>Ambos</strong>: <code>spawn</code>/<code>chan</code> <em>e</em> <code>async/await</code></td></tr>
+              <tr><td>Concorrência</td><td><code>async/await</code> + futures</td><td>Goroutines + channels</td><td><strong>CSP</strong>: <code>spawn</code>/<code>chan</code>/<code>select</code> (estilo Go)</td></tr>
               <tr><td>Abstracção</td><td>Traits (nominais)</td><td>Interfaces (estruturais)</td><td>Contratos estruturais</td></tr>
               <tr><td>Erros</td><td><code>Result&lt;T,E&gt;</code> + <code>?</code></td><td>Múltiplos retornos <code>(val, err)</code></td><td><code>Result</code> + <code>?</code> + <code>defer</code></td></tr>
               <tr><td>Limpeza de recursos</td><td>RAII (<code>Drop</code>)</td><td><code>defer</code></td><td><code>defer</code> (mais explícito)</td></tr>
@@ -321,7 +321,8 @@ func main() {
             <dd>As <em>futures</em> são preguiçosas e só avançam quando um executor (ex.: <code>tokio</code>) as
             conduz. <strong>Porquê:</strong> não impor um runtime a quem não precisa.
             <strong>Custo:</strong> ecossistema fragmentado, “cor das funções”. <strong class="badge-rust">Ayeze:</strong>
-            adopta <code>async/await</code> para I/O, <em>com</em> um runtime incluído (menos fricção).</dd>
+            <em>rejeita</em> o modelo <code>async</code> — adopta <strong>CSP</strong> (goroutines + canais, estilo Go)
+            com runtime incluído, para que I/O concorrente seja escrito como código linear, sem “cor de função”.</dd>
 
             <dt>Sem null, erros como valores</dt>
             <dd><code>Option&lt;T&gt;</code> e <code>Result&lt;T,E&gt;</code> + operador <code>?</code> tornam a
@@ -425,7 +426,7 @@ func main() {
           <span class="ico">🧬</span>
           <div>
             <p class="ct-title">O ADN da Ayeze, destilado destas decisões</p>
-            <p><strong>Do Rust:</strong> ownership (simplificado), <code>Result</code>/<code>?</code>, async/await,
+            <p><strong>Do Rust:</strong> ownership (simplificado), <code>Result</code>/<code>?</code>,
             zero-cost. <strong>Do Go:</strong> goroutines M:N, channels, contratos estruturais, minimalismo.
             <strong>Do Python:</strong> modo dinâmico (<code>dyn</code>) e REPL. <strong>Do C++:</strong> o
             princípio zero-cost — mas com <code>defer</code> em vez de RAII e <em>sem</em> UB. Cada linha desta
@@ -667,14 +668,14 @@ go build -o sum_go sum.go   && time ./sum_go
           frases a defendê-la com trade-offs reais (não há resposta única certa — há argumentos bons e maus):</p>
           <ol>
             <li>Devíamos copiar o <em>borrow checker</em> completo do Rust (com lifetimes) para máxima segurança, ou simplificá-lo arriscando menos garantias?</li>
-            <li>Para concorrência, bastam goroutines (Go) ou também precisamos de <code>async/await</code> (Rust)? Porquê ter os dois aumentaria a complexidade?</li>
+            <li>Para concorrência, basta o modelo <strong>CSP</strong> (goroutines + canais, estilo Go) para CPU <em>e</em> I/O, ou precisamos também de <code>async/await</code> (Rust)? Que custo traz acrescentar <code>async</code> por cima das goroutines?</li>
             <li>O operador de matmul deve ser <code>@</code> (como NumPy), <code>*</code> sobrecarregado, ou uma função <code>matmul()</code>? Que sinal cada escolha envia?</li>
           </ol>
           <details class="solution">
             <summary>Ver uma resposta-modelo (entre várias válidas)</summary>
             <ol>
               <li><strong>Simplificar.</strong> A audiência-alvo (cientistas de dados) abandona linguagens com curva íngreme. Lifetimes explícitos são o maior obstáculo do Rust. Trade-off honesto: perdemos algumas garantias estáticas, que compensamos com ownership simplificado + GC opcional no modo dinâmico. <em>Decisão da Ayeze: simplificar.</em></li>
-              <li><strong>Ter os dois, com papéis distintos.</strong> Goroutines (<code>spawn</code>) brilham em paralelismo CPU-bound (treino distribuído por cores); <code>async/await</code> brilha em I/O (carregar datasets, chamadas de rede). Forçar um só modelo serviria mal metade dos casos. O custo de complexidade vale a abrangência. <em>Decisão da Ayeze: ambos.</em></li>
+              <li><strong>Só CSP.</strong> As goroutines (<code>spawn</code>) cobrem o paralelismo CPU-bound (treino distribuído por cores) <em>e</em> o I/O (carregar datasets, chamadas de rede): uma goroutine que bloqueia à espera de I/O é barata, porque o scheduler M:N a estaciona e corre outra no mesmo worker. Acrescentar <code>async/await</code> por cima imporia a “cor de função” a toda a stack — sem ganho real, já que o blocking sai grátis. <em>Decisão da Ayeze: CSP apenas (goroutines + canais), sem <code>async</code>.</em></li>
               <li><strong><code>@</code>.</strong> <code>*</code> sobrecarregado é ambíguo (multiplicação elemento-a-elemento <em>vs</em> matricial — uma fonte clássica de bugs). <code>matmul()</code> é verboso em expressões encadeadas. <code>@</code> é familiar a quem vem do NumPy e sinaliza “esta linguagem leva tensores a sério”. <em>Decisão da Ayeze: <code>@</code>.</em></li>
             </ol>
           </details>
