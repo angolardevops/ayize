@@ -1,0 +1,107 @@
+//! Hardware Abstraction Layer (HAL) da Ayeze.
+//!
+//! Define o contrato `Device` e a implementação `CpuDevice` (o piso garantido).
+//! Os devices de GPU (CUDA/ROCm) e NPU são referência no tutor; aqui o CPU é real
+//! e testável. A selecção em runtime degrada elegantemente para o CPU.
+
+pub mod detect;
+pub use detect::{detect, Caps};
+
+/// Um dispositivo de computação. CPU, GPU ou NPU implementam isto.
+pub trait Device {
+    fn name(&self) -> &str;
+    /// Soma elemento-a-elemento.
+    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32>;
+    /// Multiplicação de matrizes: `a` é m×k, `b` é k×n, resultado m×n (row-major).
+    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32>;
+}
+
+/// O device de CPU — sempre disponível. O nome reflecte o melhor SIMD detectado.
+pub struct CpuDevice {
+    name: String,
+}
+
+impl CpuDevice {
+    pub fn new(caps: &Caps) -> Self {
+        let name = if caps.avx512 {
+            "cpu(avx512)"
+        } else if caps.avx2 {
+            "cpu(avx2)"
+        } else {
+            "cpu(scalar)"
+        };
+        Self { name: name.to_string() }
+    }
+}
+
+impl Device for CpuDevice {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32> {
+        a.iter().zip(b).map(|(x, y)| x + y).collect()
+    }
+
+    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; m * n];
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0.0f32;
+                for p in 0..k {
+                    acc += a[i * k + p] * b[p * n + j];
+                }
+                out[i * n + j] = acc;
+            }
+        }
+        out
+    }
+}
+
+/// Selecção em runtime: o melhor device disponível, com fallback garantido p/ CPU.
+/// (CUDA/ROCm/NPU entrariam aqui, antes do CPU, quando presentes.)
+pub fn best_device() -> Box<dyn Device> {
+    Box::new(CpuDevice::new(&detect()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matmul_2x2() {
+        // [[1,2],[3,4]] @ [[5,6],[7,8]] = [[19,22],[43,50]]
+        let a = [1.0, 2.0, 3.0, 4.0];
+        let b = [5.0, 6.0, 7.0, 8.0];
+        let dev = CpuDevice::new(&Caps::default());
+        assert_eq!(dev.matmul(&a, &b, 2, 2, 2), vec![19.0, 22.0, 43.0, 50.0]);
+    }
+
+    #[test]
+    fn matmul_nao_quadrada() {
+        // (2x3) @ (3x2) = (2x2)
+        let a = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]; // 2x3
+        let b = [7.0, 8.0, 9.0, 10.0, 11.0, 12.0]; // 3x2
+        let dev = CpuDevice::new(&Caps::default());
+        // linha0: [1*7+2*9+3*11, 1*8+2*10+3*12] = [58, 64]
+        // linha1: [4*7+5*9+6*11, 4*8+5*10+6*12] = [139, 154]
+        assert_eq!(dev.matmul(&a, &b, 2, 2, 3), vec![58.0, 64.0, 139.0, 154.0]);
+    }
+
+    #[test]
+    fn soma_elemento_a_elemento() {
+        let dev = CpuDevice::new(&Caps::default());
+        assert_eq!(dev.add(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]), vec![11.0, 22.0, 33.0]);
+    }
+
+    #[test]
+    fn best_device_e_sempre_cpu_garantido() {
+        let dev = best_device();
+        assert!(dev.name().starts_with("cpu"));
+    }
+
+    #[test]
+    fn detect_nao_entra_em_panico() {
+        let _caps = detect(); // só tem de correr sem panic
+    }
+}

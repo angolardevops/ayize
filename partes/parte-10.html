@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 10 — Runtime: CPU/GPU/NPU & Memória · Ayeze Tutor</title>
+  <meta name="description" content="O runtime da Ayeze: scheduler M:N de goroutines com work-stealing, async/await, defer, gestão de memória híbrida e a HAL que despacha tensores para CPU (AVX-512), GPU (CUDA/ROCm) e NPU.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-10">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 10 de 16</span>
+        <h1>Runtime: CPU / GPU / NPU &amp; Memória</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          O binário da Parte 9 não corre no vácuo — precisa de um <strong>runtime</strong> por baixo: o sistema
+          que agenda goroutines, conduz <code>async/await</code>, garante o <code>defer</code>, gere a memória, e
+          despacha os tensores para o melhor hardware. É o motor que faz a Ayeze ser ao mesmo tempo concorrente
+          como Go e rápida como Rust.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~85 min</strong></span>
+          <span>🎚 Dificuldade: <strong>avançada</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–9</strong></span>
+          <span>💻 Entregável: <strong><code>ayeze-runtime</code> + <code>ayeze-hal</code></strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Construir o <strong>scheduler M:N</strong> com <em>work-stealing</em> (goroutines), o
+            <strong>executor de <code>async/await</code></strong>, a semântica de <code>defer</code> em código
+            compilado, a <strong>gestão de memória híbrida</strong> (ownership simplificado + RC + GC opcional), e
+            a <strong>HAL</strong> que executa tensores em CPU (AVX-512), GPU (CUDA/ROCm) e NPU. É onde a teoria
+            das §1.4 e §2.2 vira motor real.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 10.1 SCHEDULER ========== -->
+      <section>
+        <h2 id="scheduler" data-short="10.1 · Scheduler M:N">10.1 — O scheduler M:N (goroutines)</h2>
+        <div class="repo-link">
+          <span class="rl-ico">📦</span>
+          <div>
+            <strong>Código real e compilável:</strong> a HAL em <a href="../ayeze-lang/crates/ayeze-hal/src/lib.rs" target="_blank"><code>ayeze-hal/</code></a>
+            (<a href="../ayeze-lang/crates/ayeze-hal/src/lib.rs" target="_blank">lib.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-hal/src/detect.rs" target="_blank">detect.rs</a>) e o executor paralelo em
+            <a href="../ayeze-lang/crates/ayeze-runtime/src/lib.rs" target="_blank"><code>ayeze-runtime/</code></a>.
+            O <code>CpuDevice</code> (matmul real) e o paralelismo são testados; o scheduler M:N work-stealing
+            (crossbeam) e os devices GPU/NPU são o design de produção (referência).
+          </div>
+        </div>
+        <p>Uma <em>thread</em> do sistema operativo é cara: ~1–8&nbsp;MB de stack, e o SO faz a troca de contexto.
+        Lançar milhares delas não escala. A solução do Go — que adoptamos — é o <strong>scheduler M:N</strong>:
+        <strong>M</strong> threads do SO executam <strong>N</strong> goroutines (N ≫ M), cada goroutine com uma
+        stack minúscula que cresce sob procura. O runtime multiplexa-as.</p>
+
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart TB
+    subgraph SO["threads do SO (M = nº de cores)"]
+      P0["worker 0<br/>(fila local)"]
+      P1["worker 1<br/>(fila local)"]
+      P2["worker 2<br/>(fila local)"]
+    end
+    G1["goroutine"] --> P0
+    G2["goroutine"] --> P0
+    G3["goroutine"] --> P1
+    G4["goroutine"] --> P2
+    P1 -. rouba trabalho .-> P0
+    P2 -. rouba trabalho .-> P0
+          </pre>
+          <figcaption><em>Work-stealing</em>: cada worker tem a sua fila; quando fica sem trabalho, “rouba” de
+          um worker ocupado. Mantém todos os cores cheios sem um ponto central de contenção.</figcaption>
+        </div>
+
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">sched.rs — design de produção (crossbeam work-stealing); o repo implementa um executor std::thread::scope</span></div>
+<pre><code class="language-rust">use crossbeam::deque::{Injector, Stealer, Worker};
+use std::sync::Arc;
+
+pub struct Scheduler {
+    global: Arc&lt;Injector&lt;Task&gt;&gt;,       // fila global (overflow / novas tasks)
+    stealers: Vec&lt;Stealer&lt;Task&gt;&gt;,       // para roubar das filas dos outros
+}
+
+/// Uma goroutine: uma stack pequena (cresce) + o que falta executar.
+pub struct Task { pub future: BoxedCoroutine, pub stack: GrowableStack }
+
+impl Scheduler {
+    /// Loop de cada worker (corre numa thread do SO).
+    fn run_worker(&self, local: &Worker&lt;Task&gt;) {
+        loop {
+            // 1) trabalho local  2) fila global  3) roubar a outro
+            let task = local.pop()
+                .or_else(|| self.global.steal().success())
+                .or_else(|| self.stealers.iter().find_map(|s| s.steal().success()));
+
+            match task {
+                Some(mut t) =&gt; match t.poll() {       // executa até bloquear/ceder
+                    Poll::Pending =&gt; { /* re-agenda quando o evento chegar */ }
+                    Poll::Ready(_) =&gt; { /* terminou */ }
+                },
+                None =&gt; self.park(),                   // nada a fazer: dorme até ser acordado
+            }
+        }
+    }
+}
+
+/// `spawn f()` em Ayeze → empurra uma Task para o scheduler.
+pub fn spawn(task: Task, sched: &Scheduler) { sched.global.push(task); }</code></pre>
+        </div>
+        <div class="callout note">
+          <span class="ico">⚖️</span>
+          <div>
+            <p class="ct-title">Porquê scheduler próprio e não só tokio?</p>
+            <p>No modo dinâmico (Parte 8) usámos o <code>tokio</code> — rápido de montar. Mas para o modo
+            compilado queremos <strong>controlo do scheduling</strong> (stacks crescíveis, preempção, integração
+            com a HAL) e valor pedagógico: entender um M:N por dentro. Reutilizamos peças sólidas
+            (<code>crossbeam</code> para as filas <em>lock-free</em>), mas o scheduler é nosso.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 10.2 ASYNC ========== -->
+      <section>
+        <h2 id="async" data-short="10.2 · async/await">10.2 — <code>async/await</code> para I/O</h2>
+        <p>Goroutines brilham em trabalho <em>CPU-bound</em> (treino por cores). Mas para <em>I/O</em> (carregar
+        datasets, chamadas HTTP) o melhor modelo é <code>async/await</code>: uma função <code>async</code> não
+        bloqueia uma thread enquanto espera — <strong>cede</strong> o controlo e é retomada quando o dado chega.</p>
+        <p>Em Rust (e na Ayeze compilada), uma <code>async fn</code> torna-se uma <strong>máquina de estados</strong>:
+        cada <code>await</code> é um ponto onde pode pausar. O <strong>executor</strong> conduz essas máquinas; no
+        nosso caso, é o mesmo scheduler M:N — uma <code>Task</code> que devolve <code>Poll::Pending</code> é
+        simplesmente re-agendada quando o I/O completa.</p>
+        <div class="code-compare">
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">goroutine (CPU-bound)</span></div>
+<pre><code class="language-ayeze">// paralelizar treino por cores
+for shard in dataset.shards() {
+    spawn train_shard(shard)
+}</code></pre>
+          </div>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">async (I/O-bound)</span></div>
+<pre><code class="language-ayeze">// esperar I/O sem bloquear a thread
+async fn carregar(urls: list&lt;string&gt;) {
+    for u in urls {
+        let data = await http.get(u)   // cede aqui
+        store(data)
+    }
+}</code></pre>
+          </div>
+        </div>
+        <div class="callout tip">
+          <span class="ico">🧩</span>
+          <div><p style="margin:0">A genialidade de unificar os dois: o <code>await</code> e o <code>spawn</code>
+          correm sobre o <strong>mesmo</strong> scheduler. Uma goroutine que faz <code>await</code> de I/O liberta
+          o worker para executar outra goroutine. CPU e I/O partilham os mesmos cores, sem desperdício.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 10.3 DEFER ========== -->
+      <section>
+        <h2 id="defer" data-short="10.3 · defer">10.3 — <code>defer</code> em código compilado</h2>
+        <p>No interpretador (Parte 8) o <code>defer</code> era uma pilha que esvaziávamos no fim. No compilado, o
+        compilador <strong>insere as chamadas diferidas</strong> em todos os pontos de saída do scope — incluindo
+        os caminhos de <code>return</code> e de <em>panic</em>. A garantia: o <code>defer</code> corre
+        <em>sempre</em>, aconteça o que acontecer.</p>
+        <div class="ascii">  código Ayeze:                  o compilador gera (conceptualmente):
+  fn f() {                       fn f() {
+      let h = open("x")              let h = open("x")
+      defer h.close()               // ... corpo ...
+      // ... corpo ...        ──►    h.close()   // inserido antes de CADA saída
+      return                        return
+  }                              }   // e também no caminho de panic (unwind)</div>
+        <div class="callout tip">
+          <span class="ico">🛡️</span>
+          <div><p style="margin:0">É a alternativa da Ayeze ao RAII do C++ (destrutores) e ao <code>Drop</code> do
+          Rust: mais <strong>explícito</strong> (vês o <code>defer</code> no código) e mais simples de ensinar,
+          mantendo a garantia de limpeza de recursos. Princípio 1 (legível) em acção.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 10.4 MEMÓRIA ========== -->
+      <section>
+        <h2 id="memoria" data-short="10.4 · Memória">10.4 — Gestão de memória híbrida</h2>
+        <p>Aqui executa-se a Decisão 3 da Parte 3: <strong>ownership simplificado + RC + GC opcional</strong>.
+        A ideia é dar a velocidade do Rust nos caminhos quentes (sem pausas) e a comodidade do GC onde o custo
+        não importa. A Ayeze escolhe a estratégia por <em>tipo de dado</em>:</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Tipo de dado</th><th>Estratégia</th><th>Porquê</th></tr></thead>
+            <tbody>
+              <tr><td>Valores na stack (int, float, structs pequenas)</td><td>Stack / move</td><td>Zero custo, libertados ao sair do scope</td></tr>
+              <tr><td>Tensores (grandes, caminho quente)</td><td><strong>Ownership + arena</strong></td><td>Sem GC: pausas envenenariam o treino</td></tr>
+              <tr><td>Estruturas partilhadas (grafos, closures)</td><td><strong>Reference counting</strong> (<code>rc&lt;T&gt;</code>)</td><td>Partilha sem complexidade de lifetimes</td></tr>
+              <tr><td>Modo dinâmico / REPL</td><td><strong>GC opcional</strong></td><td>Comodidade ao prototipar; velocidade não é crítica</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart LR
+    v["valor criado"] --> q{caminho quente<br/>ou grande?}
+    q -->|sim| own["ownership + arena<br/>(sem GC, sem pausas)"]
+    q -->|partilhado| rc["reference counting<br/>rc&lt;T&gt;"]
+    q -->|modo dinâmico| gc["GC opcional"]
+          </pre>
+          <figcaption>A memória não é “uma” estratégia — é escolhida pelo papel do dado. Tensores nunca tocam no
+          GC; o REPL pode usá-lo à vontade.</figcaption>
+        </div>
+        <div class="callout note">
+          <span class="ico">🧠</span>
+          <div>
+            <p class="ct-title">Ownership “simplificado” — o que removemos do Rust</p>
+            <p>Mantemos a ideia central (cada valor tem um dono; liberta-se ao sair do scope; <em>move</em> em vez
+            de cópia). <strong>Removemos as anotações de lifetime explícitas</strong> (<code>&amp;'a</code>): o
+            compilador infere o tempo de vida nos casos comuns e, quando não consegue provar segurança, cai para
+            <code>rc&lt;T&gt;</code> (RC) em vez de exigir anotações do utilizador. Trocamos algumas garantias
+            estáticas por uma curva muito mais suave — a aposta da Decisão 3.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 10.5 HAL ========== -->
+      <section>
+        <h2 id="hal" data-short="10.5 · Tensores & HAL">10.5 — Runtime de tensores e a HAL</h2>
+        <p>Recordando a Parte 2: a <strong>HAL</strong> (<em>Hardware Abstraction Layer</em>) é o que torna o
+        <code>a @ b</code> agnóstico ao hardware. Aqui ligamo-la ao runtime. Uma operação tensorial percorre:
+        <strong>op → HAL escolhe device → kernel do backend → resultado</strong>.</p>
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart TB
+    op["a @ b (compilado)"] --> hal{HAL: melhor device?}
+    hal -->|CPU| cpu["BLAS + AVX-512<br/>(OpenBLAS / MKL)"]
+    hal -->|GPU NVIDIA| cuda["cuBLAS / kernel PTX"]
+    hal -->|GPU AMD| rocm["rocBLAS"]
+    hal -->|NPU| npu["grafo → ONNX/OpenVINO"]
+    cpu & cuda & rocm & npu --> r["tensor resultado"]
+          </pre>
+          <figcaption>O mesmo <code>@</code> despacha para o melhor backend disponível, com o CPU+AVX-512 como
+          piso garantido. A escolha é em runtime, via deteção de capacidades (§2.2).</figcaption>
+        </div>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">tensor_ops.rs — design (despacho p/ GPU/NPU); o CpuDevice real está no repo (ver validação)</span></div>
+<pre><code class="language-rust">/// matmul de runtime: o compilador (Parte 9) emite uma chamada a isto.
+pub fn matmul(a: &Tensor, b: &Tensor, hal: &dyn Device) -> Tensor {
+    // se os tensores já estão no device, não há cópia host&lt;-&gt;device (localidade!)
+    let da = hal.ensure_on_device(a);
+    let db = hal.ensure_on_device(b);
+    hal.matmul(&da, &db, a.rows(), b.cols(), a.cols())   // despacho polimórfico
+}
+
+/// Caminho CPU: BLAS quando disponível, fallback SIMD próprio.
+impl Device for CpuDevice {
+    fn matmul(&self, a: &Buf, b: &Buf, m: usize, n: usize, k: usize) -> Buf {
+        if self.has_blas { blas_sgemm(a, b, m, n, k) }       // OpenBLAS/MKL
+        else { simd_sgemm_avx512(a, b, m, n, k) }            // o nosso kernel AVX-512
+    }
+}</code></pre>
+        </div>
+        <div class="callout warn">
+          <span class="ico">🧠</span>
+          <div>
+            <p class="ct-title">A regra de ouro dos tensores: minimizar transferências</p>
+            <p>Repara em <code>ensure_on_device</code>: mover um tensor de gigabytes entre RAM e GPU custa mais
+            que o próprio cálculo. O runtime <strong>mantém os tensores no device</strong> entre operações
+            encadeadas (<code>x @ w1 @ w2</code> não volta à RAM no meio). É a §1.4 (localidade) elevada ao
+            hardware heterogéneo — e a razão de a HAL tornar as transferências explícitas.</p>
+          </div>
+        </div>
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> o scheduler e a gestão de memória estão entre
+          as peças mais delicadas a reescrever em Ayeze (Parte 11) — exigem que a linguagem expresse concorrência
+          e controlo de memória de baixo nível em si própria. Consegui-lo prova que a Ayeze não é “só” uma
+          linguagem de alto nível.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
+      <section>
+        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
+        <p>Validamos o que é implementável sem hardware especializado: o <strong>executor paralelo</strong>
+        (<code>ayeze-runtime</code>) e o <strong>CpuDevice da HAL</strong> (<code>ayeze-hal</code>) — ambos reais e testados.</p>
+
+        <h3>O código real implementado</h3>
+        <div class="code-compare">
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">ayeze-runtime/src/lib.rs (real)</span></div>
+<pre><code class="language-rust">/// Aplica `f` a cada item em paralelo, preservando a ordem.
+pub fn parallel_map&lt;T, R, F&gt;(items: &amp;[T], workers: usize, f: F) -&gt; Vec&lt;R&gt;
+where T: Sync, R: Send + Default + Clone, F: Fn(&amp;T) -&gt; R + Sync {
+    let n = items.len();
+    let mut out: Vec&lt;R&gt; = vec![R::default(); n];
+    if n == 0 { return out; }
+    let chunk = n.div_ceil(workers.clamp(1, n));
+    let f = &amp;f;
+    std::thread::scope(|s| {
+        for (out_c, in_c) in out.chunks_mut(chunk).zip(items.chunks(chunk)) {
+            s.spawn(move || for (o, it) in out_c.iter_mut().zip(in_c) { *o = f(it); });
+        }
+    });
+    out
+}</code></pre>
+          </div>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">ayeze-hal/src/lib.rs — CpuDevice (real)</span></div>
+<pre><code class="language-rust">impl Device for CpuDevice {
+    fn matmul(&amp;self, a: &amp;[f32], b: &amp;[f32], m: usize, n: usize, k: usize) -&gt; Vec&lt;f32&gt; {
+        let mut out = vec![0.0f32; m * n];
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0.0f32;
+                for p in 0..k { acc += a[i * k + p] * b[p * n + j]; }
+                out[i * n + j] = acc;
+            }
+        }
+        out
+    }
+    // add(...) elemento-a-elemento; name() reflecte o SIMD detectado
+}</code></pre>
+          </div>
+        </div>
+
+        <div class="validation">
+          <header><span class="tag">verificado</span> <code>ayeze-hal</code> + <code>ayeze-runtime</code></header>
+          <div class="vbody">
+            <div class="metric-grid">
+              <div class="metric ok"><b>5/5</b><span>testes da HAL</span></div>
+              <div class="metric ok"><b>6/6</b><span>testes do runtime</span></div>
+              <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric"><b>500500</b><span>parallel_sum(1..=1000)</span></div>
+            </div>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo test -p ayeze-hal -p ayeze-runtime
+# ayeze-hal:
+test tests::matmul_2x2 ... ok                  # [[1,2],[3,4]]@[[5,6],[7,8]] = [[19,22],[43,50]]
+test tests::matmul_nao_quadrada ... ok          # (2x3)@(3x2) = (2x2)
+test tests::best_device_e_sempre_cpu_garantido ... ok
+test result: ok. 5 passed; 0 failed
+# ayeze-runtime:
+test tests::parallel_map_iguala_o_sequencial ... ok
+test tests::parallel_sum_correcta ... ok        # 1..=1000 = 500500
+test tests::varias_matmuls_em_paralelo ... ok    # runtime + HAL juntos
+test result: ok. 6 passed; 0 failed</code></pre>
+            </div>
+            <div class="callout note">
+              <span class="ico">🧭</span>
+              <div><p style="margin:0"><strong>Honestidade de âmbito:</strong> o <code>parallel_map</code> usa
+              <code>std::thread::scope</code> (um executor simples mas <em>real</em> que divide o trabalho por
+              cores). O scheduler M:N com <em>work-stealing</em> (crossbeam) e os devices <strong>GPU/NPU</strong>
+              ficam como design de referência — exigem hardware/dependências que não validamos aqui. O que está
+              implementado (paralelismo CPU + matmul) está provado.</p></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== DECISÕES ========== -->
+      <section>
+        <h2 id="decisoes" data-short="Decisões">Decisões técnicas desta parte</h2>
+        <div class="decision">
+          <header><span class="tag">Decisão 1</span> Scheduler M:N próprio com work-stealing</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Scheduler M:N escrito de raiz (sobre filas <em>lock-free</em> do <code>crossbeam</code>), com <em>work-stealing</em> e stacks crescíveis; o mesmo executor conduz <code>async/await</code>.</dd>
+            <dt>Alternativas</dt><dd>Assentar tudo no <code>tokio</code> (rápido, menos controlo); só threads do SO (não escala a milhares).</dd>
+            <dt>Razão</dt><dd>Controlo sobre scheduling/preempção e integração com a HAL, mais valor pedagógico. Unificar goroutines e async no mesmo executor evita desperdiçar cores.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (M:N, work-stealing) + <span class="badge-rust">Rust</span> (async como máquina de estados)</span></dd>
+          </dl>
+        </div>
+        <div class="decision">
+          <header><span class="tag">Decisão 2</span> Memória híbrida escolhida por papel do dado</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Stack/move para valores pequenos; ownership+arena para tensores (sem GC); <code>rc&lt;T&gt;</code> para partilha; GC opcional no modo dinâmico.</dd>
+            <dt>Alternativas</dt><dd>GC puro (pausas no treino); borrow-checker completo (curva proibitiva); manual (perigoso).</dd>
+            <dt>Razão</dt><dd>Velocidade onde importa (tensores nunca tocam no GC), comodidade onde não importa (REPL). Sem lifetimes explícitos: inferência + fallback para RC.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-rust">Rust</span> (ownership/RC) + <span class="badge-go">Go</span> (GC) — o melhor de cada num só sistema</span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Goroutine ou async? <span class="ex-diff">● fácil</span></div>
+          <p>Para cada tarefa, diz se usarias <code>spawn</code> (goroutine) ou <code>async/await</code>, e porquê:
+          (a) multiplicar 1000 matrizes independentes; (b) descarregar 50 ficheiros de um servidor; (c) treinar
+          shards de um dataset em paralelo.</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <ul>
+              <li><strong>(a) <code>spawn</code></strong> — CPU-bound puro; queres espalhar pelos cores.</li>
+              <li><strong>(b) <code>async/await</code></strong> — I/O-bound; esperar respostas sem bloquear threads.</li>
+              <li><strong>(c) <code>spawn</code></strong> — CPU/GPU-bound; cada shard ocupa cores/device.</li>
+            </ul>
+            <p>Regra prática: <em>computar</em> → goroutine; <em>esperar</em> → async. E como partilham o mesmo
+            scheduler, podes misturá-los (ex.: goroutines que fazem <code>await</code> de I/O no meio).</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> Que estratégia de memória? <span class="ex-diff">●● médio</span></div>
+          <p>Classifica a estratégia de memória para: (a) <code>let i = 42</code>; (b) um <code>tensor&lt;f32&gt;</code>
+          de 2&nbsp;GB num loop de treino; (c) um nó de grafo apontado por vários outros nós.</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <ul>
+              <li><strong>(a) Stack</strong> — valor pequeno, libertado ao sair do scope, custo zero.</li>
+              <li><strong>(b) Ownership + arena</strong> — grande e no caminho quente; nunca pode tocar no GC
+              (uma pausa no loop de treino seria catastrófica).</li>
+              <li><strong>(c) <code>rc&lt;T&gt;</code></strong> — partilha por vários donos; o RC liberta quando o
+              último referenciador desaparece, sem lifetimes explícitos.</li>
+            </ul>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Localidade no device <span class="ex-diff">●●● desafio</span></div>
+          <p>Tens <code>let y = (x @ w1) @ w2</code> com tudo em GPU. Quantas transferências host↔device deve o
+          runtime fazer no caso ideal, e o que faria um runtime ingénuo? Estima o impacto.</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p><strong>Ideal: zero transferências intermédias.</strong> <code>x</code>, <code>w1</code>,
+            <code>w2</code> já estão na GPU; o resultado de <code>x @ w1</code> fica <em>na GPU</em> e alimenta
+            directamente <code>@ w2</code>. Só o resultado final desce à RAM se for preciso.</p>
+            <p>Um runtime <strong>ingénuo</strong> traria o resultado intermédio para a RAM e voltaria a enviá-lo
+            — duas transferências de um tensor potencialmente enorme. Como mover dados pode ser 10–100× mais lento
+            que a multiplicação em si, isto pode <strong>dominar o tempo total</strong>. Daí <code>ensure_on_device</code>
+            e manter tudo no device entre operações encadeadas. É a optimização nº 1 em sistemas de ML.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. O que significa scheduler “M:N”?</p>
+            <label class="opt" data-correct="true" data-why="Certo — M threads do SO executam N goroutines (N ≫ M).">M threads do SO executam N goroutines, com N muito maior que M.</label>
+            <label class="opt" data-correct="false" data-why="É o contrário — há menos threads que goroutines.">Uma thread do SO por cada goroutine.</label>
+            <label class="opt" data-correct="false" data-why="Não tem a ver com memória.">M megabytes para N tensores.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. O que faz o <em>work-stealing</em>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — um worker ocioso rouba trabalho de um ocupado.">Um worker sem trabalho rouba tarefas da fila de outro ocupado.</label>
+            <label class="opt" data-correct="false" data-why="Não há fila única central — é justamente para a evitar.">Centraliza tudo numa única fila global.</label>
+            <label class="opt" data-correct="false" data-why="Não tem a ver com memória.">Rouba memória de outros processos.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. Quando preferir <code>async/await</code> a uma goroutine?</p>
+            <label class="opt" data-correct="true" data-why="Certo — I/O-bound: esperar sem bloquear threads.">Para trabalho I/O-bound (esperar rede/disco) sem bloquear threads.</label>
+            <label class="opt" data-correct="false" data-why="CPU-bound é território das goroutines.">Para cálculo CPU-bound intenso.</label>
+            <label class="opt" data-correct="false" data-why="Não é por ser mais simples — é pelo perfil I/O.">Porque é sempre mais simples.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. Porque é que os tensores não usam GC?</p>
+            <label class="opt" data-correct="true" data-why="Certo — as pausas do GC envenenariam o loop de treino.">Porque as pausas do GC seriam catastróficas no loop de treino.</label>
+            <label class="opt" data-correct="false" data-why="Tamanho não impede GC; o problema são as pausas.">Porque são grandes demais para a memória.</label>
+            <label class="opt" data-correct="false" data-why="Tensores também precisam de gestão — via ownership/arena.">Porque não precisam de gestão de memória.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. Qual a optimização nº 1 em operações tensoriais encadeadas?</p>
+            <label class="opt" data-correct="true" data-why="Certo — manter os dados no device, evitando transferências host↔device.">Minimizar transferências host↔device, mantendo os tensores no device.</label>
+            <label class="opt" data-correct="false" data-why="Mais threads não resolve o gargalo de transferência.">Lançar o máximo de threads possível.</label>
+            <label class="opt" data-correct="false" data-why="Comprimir tem o seu custo; o gargalo é a transferência.">Comprimir todos os tensores.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre scheduling, async e memória.</p>
+        <div class="further">
+          <a class="res-card" href="https://go.dev/src/runtime/proc.go" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">código-fonte</span>
+              <span class="res-title">Go runtime — o scheduler (proc.go)</span>
+              <span class="res-src">o M:N work-stealing real, comentado</span></span>
+          </a>
+          <a class="res-card" href="https://rust-lang.github.io/async-book/" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">livro · grátis</span>
+              <span class="res-title">Asynchronous Programming in Rust</span>
+              <span class="res-src">futures, executores e máquinas de estado</span></span>
+          </a>
+          <a class="res-card" href="https://docs.rs/crossbeam/latest/crossbeam/deque/index.html" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">crossbeam — deque (work-stealing)</span>
+              <span class="res-src">as filas lock-free que o nosso scheduler usa</span></span>
+          </a>
+          <a class="res-card" href="https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">livro · grátis</span>
+              <span class="res-title">The Rust Book — Ownership</span>
+              <span class="res-src">a base que simplificámos na Ayeze</span></span>
+          </a>
+          <a class="res-card" href="https://siboehm.com/articles/22/CUDA-MMM" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">artigo</span>
+              <span class="res-title">How to optimize a CUDA Matmul Kernel</span>
+              <span class="res-src">localidade e memória em GPU, na prática</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@Computerphile" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · vídeos</span>
+              <span class="res-title">Computerphile</span>
+              <span class="res-src">YouTube — "Garbage Collection" e "Threads vs Async"</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li>O <strong>scheduler M:N</strong> multiplexa N goroutines sobre M threads, com <strong>work-stealing</strong> para manter os cores cheios.</li>
+          <li><code>async/await</code> (máquinas de estado) corre no <strong>mesmo</strong> executor — goroutines para CPU, async para I/O.</li>
+          <li><code>defer</code> compilado insere a limpeza em <strong>todos</strong> os pontos de saída (return e panic).</li>
+          <li>A memória é <strong>híbrida por papel</strong>: stack/move, ownership+arena (tensores, sem GC), <code>rc&lt;T&gt;</code> (partilha), GC opcional (modo dinâmico).</li>
+          <li>A <strong>HAL</strong> despacha tensores para CPU (AVX-512/BLAS), GPU (cuBLAS/rocBLAS) ou NPU — minimizando transferências host↔device.</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-10">
+          <label for="done">✔ Runtime, concorrência, memória e HAL assimilados</label>
+        </div>
+      </section>
+
+      <!-- ========== PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>O compilador e o runtime estão completos — em Rust. Na <strong>Parte 11 — Bootstrap</strong> dá-se o
+        salto que define a maturidade da linguagem: reescrevemos o compilador e o interpretador da Ayeze
+        <em>na própria Ayeze</em>, até ela se compilar a si mesma e deixar de depender do Rust.</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-09.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 9 — Compilador (LLVM)</span>
+          </a>
+          <a class="next" href="parte-11.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 11 — Bootstrap (self-hosting)</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 10 de 16 · scheduler M:N + async + defer + memória + HAL
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
