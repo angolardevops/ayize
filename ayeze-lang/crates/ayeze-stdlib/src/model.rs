@@ -71,6 +71,25 @@ pub fn causal_attention(q: &Var, k: &Var, v: &Var) -> Var {
     ag::matmul(&weights, v)
 }
 
+/// Atenção causal **multi-head**: divide a dimensão `d` em `heads` cabeças de
+/// tamanho `d/heads`, aplica atenção causal a cada uma, e concatena. Cada cabeça
+/// aprende um padrão de atenção diferente (a chave da capacidade de um Transformer).
+/// `q,k,v`: `[s, d]` (com `d` divisível por `heads`) → `[s, d]`.
+pub fn multi_head_attention(q: &Var, k: &Var, v: &Var, heads: usize) -> Var {
+    let d = q.value().shape[1];
+    assert!(d.is_multiple_of(heads), "d ({d}) tem de ser divisível por heads ({heads})");
+    let dh = d / heads;
+    let outs: Vec<Var> = (0..heads)
+        .map(|h| {
+            let qh = ag::slice_cols(q, h * dh, dh);
+            let kh = ag::slice_cols(k, h * dh, dh);
+            let vh = ag::slice_cols(v, h * dh, dh);
+            causal_attention(&qh, &kh, &vh)
+        })
+        .collect();
+    ag::concat_cols(&outs)
+}
+
 /// Perceptrão multicamada: `Linear → ReLU → … → Linear` (sem ReLU na última).
 pub struct Mlp {
     pub layers: Vec<Linear>,

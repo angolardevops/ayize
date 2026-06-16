@@ -12,7 +12,7 @@ fn main() {
     let ids = tok.encode(corpus)
 
     let rng = random.Rng(7)
-    let model = gpt.Gpt(tok.vocab_size(), 32, ids.len(), 64, rng)   // vocab, d, block, hidden
+    let model = gpt.Gpt(tok.vocab_size(), 32, ids.len(), 64, 4, rng)   // vocab, d, block, hidden, heads
 
     // treina a prever o próximo token (cross-entropy + Adam, por baixo)
     gpt.train_next_token(model, ids, 700, 0.02)
