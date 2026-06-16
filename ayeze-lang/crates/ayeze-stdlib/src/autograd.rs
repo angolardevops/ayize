@@ -129,6 +129,36 @@ pub fn relu(a: &Var) -> Var {
     )
 }
 
+/// Soma um bias `[out]` a cada linha de `x` `[n, out]` (broadcast).
+/// `dx = G`; `db = soma das linhas de G` (soma por coluna).
+pub fn add_bias(x: &Var, b: &Var) -> Var {
+    let xv = x.value();
+    let bv = b.value();
+    let (n, out) = (xv.shape[0], xv.shape[1]);
+    let mut data = xv.data.clone();
+    for i in 0..n {
+        for j in 0..out {
+            data[i * out + j] += bv.data[j];
+        }
+    }
+    let xc = x.clone();
+    let bc = b.clone();
+    Var::from(
+        Tensor { shape: vec![n, out], data },
+        vec![x.clone(), b.clone()],
+        Box::new(move |g| {
+            accumulate(&xc, g.clone());
+            let mut db = vec![0.0f32; out];
+            for row in g.data.chunks_exact(out) {
+                for (db_j, val) in db.iter_mut().zip(row) {
+                    *db_j += val;
+                }
+            }
+            accumulate(&bc, Tensor { shape: vec![out], data: db });
+        }),
+    )
+}
+
 /// Soma de todos os elementos → escalar `[1]`. `d/dx_i = 1`.
 pub fn sum(a: &Var) -> Var {
     let av = a.value();
