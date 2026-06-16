@@ -171,6 +171,7 @@ pub enum Expr {
     Index { base: Box&lt;Expr&gt;, index: Box&lt;Expr&gt; },
     Field { base: Box&lt;Expr&gt;, name: String },
     Try { expr: Box&lt;Expr&gt; },
+    StructLit { name: String, fields: Vec&lt;(String, Expr)&gt; },   // Nome { campo: valor }
 }
 
 /// Operadores binários (precedência definida no parser, não aqui).
@@ -193,6 +194,7 @@ pub enum UnOp {
 pub enum Stmt {
     Let { name: String, mutable: bool, ty: Option&lt;Type&gt;, value: Expr },
     Assign { name: String, value: Expr },
+    SetField { object: Expr, field: String, value: Expr },   // objecto.campo = valor
     Return(Option&lt;Expr&gt;),
     If { cond: Expr, then_block: Block, else_block: Option&lt;Block&gt; },
     IfLet { name: String, expr: Expr, then_block: Block, else_block: Option&lt;Block&gt; }, // if let nome = ?T
@@ -808,9 +810,9 @@ graph TD
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-parser</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>8/8</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>13/13</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>while/loop</b><span>break/continue reais</span></div>
+              <div class="metric ok"><b>structs</b><span>type/contract/if-let reais</span></div>
               <div class="metric"><b>4</b><span>ficheiros (ast/lib/expr/stmt)</span></div>
             </div>
 
@@ -832,16 +834,17 @@ graph TD
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-parser
-running 8 tests
+running 13 tests
 test tests::parseia_funcao ... ok
-test tests::estrela_liga_mais_que_soma ... ok
-test tests::matmul_liga_mais_que_soma ... ok
+test tests::matmul_liga_mais_que_soma ... ok          # @ liga mais que +
 test tests::power_associa_a_direita ... ok
 test tests::pipe_e_o_mais_fraco ... ok
-test tests::let_mut_com_tipo ... ok
-test tests::chamada_campo_try ... ok
-test tests::while_loop_break_continue ... ok       # novos statements de ciclo
-test result: ok. 8 passed; 0 failed; 0 ignored</code></pre>
+test tests::while_loop_break_continue ... ok          # statements de ciclo
+test tests::nil_literal_e_if_let ... ok               # nil + if let
+test tests::doc_comment_anexa_a_funcao ... ok         # /// na AST
+test tests::type_decl_com_campos_e_metodos ... ok     # type/structs
+test tests::struct_literal_vs_bloco_de_if ... ok      # desambiguação
+test result: ok. 13 passed; 0 failed; 0 ignored</code></pre>
             </div>
 
             <div class="code-block">

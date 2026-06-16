@@ -520,24 +520,24 @@ iayeze&gt; _ * 2                        // _ = último resultado (30)
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-interp
-running 9 tests
-test tests::aritmetica_e_precedencia ... ok      # 2 + 3 * 4 = 14
-test tests::power_associa_a_direita ... ok        # 2 ** 3 ** 2 = 512
-test tests::chamada_de_funcao ... ok              # add(40, 2) = 42
+running 32 tests
 test tests::recursao_factorial ... ok             # fac(5) = 120
-test tests::if_else ... ok
-test tests::concat_de_strings ... ok              # "a" + "b" = "ab"
 test tests::for_loop_com_mutacao ... ok           # Σ n² [1..5] = 55
 test tests::defer_corre_em_lifo ... ok            # defer → [3, 2, 1]
-test tests::closure_captura_o_environment ... ok
 # falhas que ANTES eram silenciosas e agora apontam a causa raiz:
 test tests::divisao_por_zero_e_erro_nao_zero_silencioso ... ok   # [E0501]
 test tests::indice_fora_de_alcance_aponta_tamanho ... ok         # [E0502]
-test tests::operacao_entre_tipos_incompativeis_e_erro ... ok     # [E0510]
-test tests::expoente_negativo_inteiro_e_erro_explicito ... ok    # [E0512]
-test tests::atribuir_a_nao_declarado_e_erro ... ok               # [E0426]
-test tests::coercao_int_float_funciona ... ok                    # 1 + 2.5 = 3.5
-test result: ok. 18 passed; 0 failed; 0 ignored</code></pre>
+# while / loop / break / continue:
+test tests::while_conta_ate_um_limite ... ok
+test tests::loop_com_break_termina ... ok
+# nil + if let:
+test tests::if_let_corre_else_quando_nil ... ok
+# type / structs (campos, métodos, self, mutação):
+test tests::dispatch_de_metodo_com_self ... ok                   # Counter.bumped() = 42
+test tests::mutacao_de_campo ... ok                              # b.v = 99
+test tests::campo_inexistente_e_erro ... ok                      # [E0541]
+test tests::metodo_inexistente_e_erro ... ok                     # [E0542]
+test result: ok. 32 passed; 0 failed; 0 ignored</code></pre>
             </div>
 
             <div class="callout danger">
