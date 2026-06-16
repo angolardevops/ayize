@@ -94,6 +94,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::approx_constant)] // 3.14 é apenas um literal de teste, não π
     fn distingue_float_de_int() {
         let t = toks("3.14 e 42");
         assert_eq!(t[0], Float(3.14));

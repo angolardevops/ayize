@@ -35,7 +35,7 @@ impl Resolver {
             if !sym.used && !name.starts_with('_') {
                 self.diags.push(Diagnostic::warn(
                     "W0001",
-                    format!("variável `{name}` nunca é usada (prefixa com `_` se for intencional)"),
+                    format!("variable `{name}` is never used (prefix with `_` if intentional)"),
                 ));
             }
         }
@@ -57,7 +57,7 @@ impl Resolver {
         }
         self.diags.push(Diagnostic::error(
             "E0425",
-            format!("nome `{name}` não está em scope"),
+            format!("name `{name}` is not in scope"),
         ));
     }
 
@@ -141,7 +141,7 @@ impl Resolver {
                     let kw = if matches!(stmt, Stmt::Break) { "break" } else { "continue" };
                     self.diags.push(Diagnostic::error(
                         "E0451",
-                        format!("`{kw}` só pode ser usado dentro de um ciclo (`for`/`while`/`loop`)"),
+                        format!("`{kw}` can only be used inside a loop (`for`/`while`/`loop`)"),
                     ));
                 }
             }

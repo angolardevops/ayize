@@ -45,7 +45,7 @@ fn cmd_run(path: &str) -> ExitCode {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("erro a ler '{path}': {e}");
+            eprintln!("error reading '{path}': {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -54,7 +54,7 @@ fn cmd_run(path: &str) -> ExitCode {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
-                eprintln!("{path}: não corre — {} erro(s):", erros.len());
+                eprintln!("{path}: will not run — {} error(s):", erros.len());
                 for d in erros {
                     eprintln!("  [{}] {}", d.code, d.msg);
                 }
@@ -72,7 +72,7 @@ fn cmd_run(path: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("erro a correr '{path}': {e}");
+            eprintln!("error running '{path}': {e}");
             ExitCode::FAILURE
         }
     }
@@ -82,19 +82,19 @@ fn cmd_check(path: &str) -> ExitCode {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("erro a ler '{path}': {e}");
+            eprintln!("error reading '{path}': {e}");
             return ExitCode::FAILURE;
         }
     };
     match analyse(&src) {
         Ok(diags) if diags.is_empty() => {
-            println!("✓ {path}: sem problemas");
+            println!("✓ {path}: no problems");
             ExitCode::SUCCESS
         }
         Ok(diags) => {
             let mut erros = 0;
             for d in &diags {
-                let tag = if d.severity == Severity::Error { erros += 1; "erro" } else { "aviso" };
+                let tag = if d.severity == Severity::Error { erros += 1; "error" } else { "warning" };
                 println!("[{}] {}: {}", d.code, tag, d.msg);
             }
             if erros > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
@@ -110,7 +110,7 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("erro a ler '{path}': {e}");
+            eprintln!("error reading '{path}': {e}");
             return ExitCode::FAILURE;
         }
     };
@@ -119,16 +119,16 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
             if formatado == src {
                 ExitCode::SUCCESS
             } else {
-                eprintln!("{path}: não está formatado (corre `ayeze fmt {path}`)");
+                eprintln!("{path}: not formatted (run `ayeze fmt {path}`)");
                 ExitCode::FAILURE
             }
         }
         Ok(formatado) => {
             if let Err(e) = std::fs::write(path, formatado) {
-                eprintln!("erro a escrever '{path}': {e}");
+                eprintln!("error writing '{path}': {e}");
                 return ExitCode::FAILURE;
             }
-            println!("formatado: {path}");
+            println!("formatted: {path}");
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -141,13 +141,13 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
 fn cmd_new(nome: &str) -> ExitCode {
     use std::fs;
     if fs::create_dir_all(format!("{nome}/src")).is_err() {
-        eprintln!("não consegui criar o projecto '{nome}'");
+        eprintln!("could not create project '{nome}'");
         return ExitCode::FAILURE;
     }
     let manifest = format!("[package]\nname = \"{nome}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n");
     let main_az = "fn main() {\n    print(\"Olá, Ayeze!\")\n}\n";
     let _ = fs::write(format!("{nome}/Ayeze.toml"), manifest);
     let _ = fs::write(format!("{nome}/src/main.az"), main_az);
-    println!("projecto '{nome}' criado");
+    println!("project '{nome}' created");
     ExitCode::SUCCESS
 }

@@ -47,7 +47,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
         // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
         Expr::Ident(n) => lookup(env, n)
-            .ok_or_else(|| rt("E0420", format!("nome `{n}` não está definido em runtime"))),
+            .ok_or_else(|| rt("E0420", format!("name `{n}` is not defined at runtime"))),
         Expr::Unary { op, expr } => {
             let v = eval_expr(expr, env)?;
             apply_unop(op, v)
@@ -75,18 +75,18 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                         // Causa raiz: o índice exato e o tamanho real da lista.
                         return Err(rt(
                             "E0502",
-                            format!("índice {idx} fora de alcance: a lista tem {len} elementos (índices válidos: 0..{len})"),
+                            format!("index {idx} out of range: the list has {len} elements (valid indices: 0..{len})"),
                         ));
                     }
                     Ok(xs.borrow()[*idx as usize].clone())
                 }
                 (Value::List(_), other) => Err(rt(
                     "E0503",
-                    format!("índice tem de ser um inteiro, mas é {}", type_name(other)),
+                    format!("index must be an integer, but it is {}", type_name(other)),
                 )),
                 (other, _) => Err(rt(
                     "E0503",
-                    format!("só se pode indexar uma lista, mas isto é {}", type_name(other)),
+                    format!("only a list can be indexed, but this is {}", type_name(other)),
                 )),
             }
         }
@@ -94,7 +94,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Try { expr } => eval_expr(expr, env),   // simplificado nesta fase
         Expr::Field { .. } => Err(rt(
             "E0540",
-            "acesso a campo/método ainda não é suportado pelo interpretador (ver Parte 8)".to_string(),
+            "field/method access is not yet supported by the interpreter (see Part 8)".to_string(),
         )),
     }
 }
@@ -117,7 +117,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
         Value::Native(nf) => Ok(nf(&args)),
         other => Err(rt(
             "E0530",
-            format!("não é possível chamar um valor do tipo {}", type_name(&other)),
+            format!("cannot call a value of type {}", type_name(&other)),
         )),
     }
 }
@@ -151,7 +151,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             if !assign(env, name, v) {
                 return Err(rt(
                     "E0426",
-                    format!("não se pode atribuir a `{name}`: não foi declarado (usa `let {name} = …`)"),
+                    format!("cannot assign to `{name}`: it was not declared (use `let {name} = …`)"),
                 ));
             }
             Ok(None)
@@ -202,7 +202,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             }
             other => Err(rt(
                 "E0504",
-                format!("`for` só itera listas, mas isto é {}", type_name(&other)),
+                format!("`for` only iterates over lists, but this is {}", type_name(&other)),
             )),
         },
         Stmt::While { cond, body } => {
@@ -243,7 +243,7 @@ fn eval_cond(cond: &Expr, env: &Env) -> EvalResult<bool> {
         Value::Bool(b) => Ok(b),
         other => Err(rt(
             "E0505",
-            format!("a condição tem de ser booleana, mas é {}", type_name(&other)),
+            format!("condition must be a boolean, but it is {}", type_name(&other)),
         )),
     }
 }
@@ -283,11 +283,11 @@ fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
         (UnOp::Neg, other) => Err(rt(
             "E0511",
-            format!("não se pode negar (`-`) um valor do tipo {}", type_name(other)),
+            format!("cannot negate (`-`) a value of type {}", type_name(other)),
         )),
         (UnOp::Not, other) => Err(rt(
             "E0511",
-            format!("`!` espera um booleano, mas recebeu {}", type_name(other)),
+            format!("`!` expects a boolean, but received {}", type_name(other)),
         )),
     }
 }
@@ -305,7 +305,7 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         _ => Err(rt(
             "E0510",
             format!(
-                "operação `{}` inválida entre {} e {}",
+                "invalid operation `{}` between {} and {}",
                 op_sym(op),
                 type_name(&l),
                 type_name(&r)
@@ -324,13 +324,13 @@ fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
         // Falha silenciosa anterior: `a / 0 == 0`. Agora aponta a causa raiz.
         Div => {
             if b == 0 {
-                return Err(rt("E0501", format!("divisão por zero: {a} / 0")));
+                return Err(rt("E0501", format!("division by zero: {a} / 0")));
             }
             Int(a / b)
         }
         Mod => {
             if b == 0 {
-                return Err(rt("E0501", format!("resto por zero: {a} % 0")));
+                return Err(rt("E0501", format!("modulo by zero: {a} % 0")));
             }
             Int(a % b)
         }
@@ -339,7 +339,7 @@ fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
             if b < 0 {
                 return Err(rt(
                     "E0512",
-                    format!("expoente negativo ({b}) numa potência inteira: usa floats (ex.: {a}.0 ** {b}.0)"),
+                    format!("negative exponent ({b}) in an integer power: use floats (e.g. {a}.0 ** {b}.0)"),
                 ));
             }
             Int(a.pow(b as u32))
@@ -350,7 +350,7 @@ fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
         Gt => Bool(a > b),
         Le => Bool(a <= b),
         Ge => Bool(a >= b),
-        _ => return Err(rt("E0510", format!("operação `{}` inválida entre inteiros", op_sym(op)))),
+        _ => return Err(rt("E0510", format!("invalid operation `{}` between integers", op_sym(op)))),
     })
 }
 
@@ -371,7 +371,7 @@ fn float_binop(op: &BinOp, a: f64, b: f64) -> EvalResult<Value> {
         Gt => Bool(a > b),
         Le => Bool(a <= b),
         Ge => Bool(a >= b),
-        _ => return Err(rt("E0510", format!("operação `{}` inválida entre floats", op_sym(op)))),
+        _ => return Err(rt("E0510", format!("invalid operation `{}` between floats", op_sym(op)))),
     })
 }
 
@@ -383,7 +383,7 @@ fn bool_binop(op: &BinOp, a: bool, b: bool) -> EvalResult<Value> {
         Or => Bool(a || b),
         Eq => Bool(a == b),
         Ne => Bool(a != b),
-        _ => return Err(rt("E0510", format!("operação `{}` inválida entre booleanos", op_sym(op)))),
+        _ => return Err(rt("E0510", format!("invalid operation `{}` between booleans", op_sym(op)))),
     })
 }
 
@@ -394,7 +394,7 @@ fn str_binop(op: &BinOp, a: &str, b: &str) -> EvalResult<Value> {
         Add => Str(Rc::new(format!("{a}{b}"))),
         Eq => Bool(a == b),
         Ne => Bool(a != b),
-        _ => return Err(rt("E0510", format!("operação `{}` inválida entre strings", op_sym(op)))),
+        _ => return Err(rt("E0510", format!("invalid operation `{}` between strings", op_sym(op)))),
     })
 }
 
