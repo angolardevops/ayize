@@ -17,6 +17,7 @@ pub mod linalg;
 pub mod log;
 pub mod net;
 pub mod nn;
+pub mod optim;
 pub mod os;
 pub mod path;
 pub mod random;
