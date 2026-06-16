@@ -1,0 +1,17 @@
+// hello.az — o primeiro programa Ayeze.
+// Ainda não compila (o compilador nasce na Parte 9); serve de referência
+// de sintaxe para as Partes 1–3.
+
+fn soma_quadrados(nums: [int]) -> int {
+    let total = 0
+    for n in nums {
+        total = total + n * n
+    }
+    return total
+}
+
+fn main() {
+    let nums = [1, 2, 3, 4, 5]
+    print("Olá, Ayeze!")
+    print("soma dos quadrados = ${soma_quadrados(nums)}")   // → 55
+}
