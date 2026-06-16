@@ -14,6 +14,7 @@ pub mod hash;
 pub mod http;
 pub mod io;
 pub mod json;
+pub mod kvcache;
 pub mod linalg;
 pub mod log;
 pub mod model;
