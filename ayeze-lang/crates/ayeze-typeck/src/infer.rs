@@ -7,6 +7,8 @@ pub enum TypeError {
     Mismatch { expected: Ty, found: Ty },
     Unknown(String),
     NotCallable(Ty),
+    /// Formas de tensor incompatíveis (ex.: `[2,3] @ [4,5]`). `msg` aponta a causa raiz.
+    ShapeMismatch { msg: String },
 }
 
 /// Estado da inferência: a tabela de substituições das variáveis de tipo.
@@ -53,8 +55,22 @@ impl Infer {
                 Ok(())
             }
 
+            // Tensores: unifica o elemento; a forma é verificada de modo gradual
+            // (só quando AMBAS as formas estão especificadas) — ver `dims_match`.
+            (Ty::Tensor(x, sx), Ty::Tensor(y, sy)) => {
+                self.unify(x, y)?;
+                if !sx.is_empty() && !sy.is_empty() && !crate::shape::shapes_match(sx, sy) {
+                    return Err(TypeError::ShapeMismatch {
+                        msg: format!(
+                            "tensor shape mismatch: {} vs {}",
+                            crate::shape::fmt_shape(sx),
+                            crate::shape::fmt_shape(sy)
+                        ),
+                    });
+                }
+                Ok(())
+            }
             // Estruturas: unifica recursivamente o interior.
-            (Ty::Tensor(x), Ty::Tensor(y)) => self.unify(x, y),
             (Ty::List(x), Ty::List(y)) => self.unify(x, y),
             (Ty::Set(x), Ty::Set(y)) => self.unify(x, y),
             (Ty::Chan(x), Ty::Chan(y)) => self.unify(x, y),

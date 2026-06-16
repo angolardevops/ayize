@@ -171,7 +171,7 @@ pub enum Ty {
     Bool,
     Str,
     Char,
-    Tensor(Box&lt;Ty&gt;),          // tensor&lt;f32&gt;
+    Tensor(Box&lt;Ty&gt;, Vec&lt;Dim&gt;), // tensor&lt;f32&gt;[s, d] — forma opcional (gradual)
     Chan(Box&lt;Ty&gt;),            // chan&lt;int&gt;
 
     // Compostos
@@ -195,6 +195,42 @@ pub enum Ty {
           totalmente anotado nunca o tem; um programa inferido enche-se deles e a unificação resolve-os. E
           <code>Dyn</code> é o nosso <em>escape hatch</em> gradual — qualquer tipo unifica com <code>Dyn</code>,
           adiando a verificação para runtime.</p></div>
+        </div>
+
+        <div class="callout danger">
+          <span class="ico">📐</span>
+          <div>
+            <p class="ct-title">Formas de tensor no tipo — o bug nº 1 de ML apanhado em compile time</p>
+            <p>É aqui que a Ayeze faz o que <strong>nem Rust, nem Go, nem Python</strong> fazem bem: a forma do
+            tensor vive no <em>tipo</em>. <code>Ty::Tensor</code> carrega um <code>Vec&lt;Dim&gt;</code> onde cada
+            <code>Dim</code> é simbólica (<code>s</code>, <code>d</code>, <code>k</code> — variável ao nível de tipo)
+            ou literal (<code>512</code>). O operador <code>@</code> (matmul) valida as dimensões internas:
+            <code>[m, k] @ [k, n] → [m, n]</code>. Um <em>shape mismatch</em> deixa de ser um <em>stack trace</em>
+            a meio do treino e passa a ser um <strong>erro de compilação</strong>.</p>
+            <div class="code-compare">
+              <div class="code-block">
+                <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">atenção — validada pelo tipo</span></div>
+<pre><code class="language-ayeze">// q,k: [seq, dim] → scores: [seq, seq]
+fn atten(q: tensor&lt;f32&gt;[s, d],
+         k: tensor&lt;f32&gt;[s, d])
+  -&gt; tensor&lt;f32&gt;[s, s] {
+    return q @ k        // [s,d] @ [d,s] (k transposto)
+}                       // ✅ resultado [s, s]</code></pre>
+              </div>
+              <div class="code-block">
+                <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">mismatch apanhado (saída real do teste)</span></div>
+<pre><code class="language-bash"># [2, 3] @ [4, 5]
+TypeError::ShapeMismatch:
+  matmul: inner dimensions do not match:
+  [2, 3] @ [4, 5] (3 vs 4)</code></pre>
+              </div>
+            </div>
+            <p style="margin-bottom:0"><strong>Gradual (conselho do Pike):</strong> a forma é opcional. Um
+            <code>tensor&lt;f32&gt;</code> sem <code>[...]</code> comporta-se como antes, sem verificação. Dimensões
+            mistas (nome vs literal) são permissivas — só reportamos quando o conflito é <em>demonstrável</em>
+            (dois literais diferentes, ou dois nomes diferentes). Verificado em <code>ayeze-typeck</code>
+            (<a href="../ayeze-lang/crates/ayeze-typeck/src/shape.rs" target="_blank">shape.rs</a>).</p>
+          </div>
         </div>
       </section>
 
