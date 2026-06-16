@@ -53,6 +53,12 @@ impl Var {
         self.0.borrow_mut().grad = Tensor::zeros(shape);
     }
 
+    /// Substitui o valor deste nó (usado pelo optimizer para atualizar parâmetros
+    /// in-place entre passos, mantendo o mesmo `Var` no grafo).
+    pub fn set_value(&self, value: Tensor) {
+        self.0.borrow_mut().value = value;
+    }
+
     fn from(value: Tensor, parents: Vec<Var>, backward: Box<dyn Fn(&Tensor)>) -> Var {
         let grad = Tensor::zeros(value.shape.clone());
         Var(Rc::new(RefCell::new(Node { value, grad, parents, backward })))
@@ -159,6 +165,46 @@ pub fn mse(pred: &Var, target: &Tensor) -> Var {
     )
 }
 
+/// Cross-entropy de classificação sobre `logits` `[n, c]` e índices de classe
+/// `targets` (comprimento `n`). Funde o softmax: a loss é
+/// `mean_i( -log softmax(logits_i)[target_i] )` e o gradiente é o famoso e estável
+/// `(softmax(logits) - onehot(target)) / n`. É a loss de um modelo de linguagem.
+pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
+    let lv = logits.value();
+    let (n, c) = (lv.shape[0], lv.shape[1]);
+    let mut probs = vec![0.0f32; n * c];
+    let mut loss = 0.0f32;
+    for i in 0..n {
+        let row = &lv.data[i * c..(i + 1) * c];
+        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f32 = exps.iter().sum();
+        for j in 0..c {
+            probs[i * c + j] = exps[j] / sum;
+        }
+        loss += -(probs[i * c + targets[i]].max(1e-12).ln());
+    }
+    loss /= n as f32;
+
+    let targets = targets.to_vec();
+    let pc = logits.clone();
+    Var::from(
+        Tensor::vector(vec![loss]),
+        vec![logits.clone()],
+        Box::new(move |g| {
+            let s = g.data[0];
+            let mut grad = probs.clone();
+            for i in 0..n {
+                grad[i * c + targets[i]] -= 1.0; // softmax - onehot
+            }
+            for x in grad.iter_mut() {
+                *x *= s / n as f32;
+            }
+            accumulate(&pc, Tensor { shape: vec![n, c], data: grad });
+        }),
+    )
+}
+
 /// Retropropaga a partir de uma raiz **escalar** (a loss): ordena topologicamente
 /// e propaga os gradientes em ordem inversa. Os gradientes acumulam-se (chama
 /// `zero_grad` nos parâmetros entre passos).
@@ -248,6 +294,24 @@ mod tests {
 
         let w = Var::new(Tensor::matrix(2, 1, w0.clone()).unwrap());
         let l = mse(&matmul(&Var::new(x.clone()), &w), &t);
+        backward(&l);
+        let numeric = numeric_grad(&w0, &loss_of);
+        assert!(close(&w.grad().data, &numeric, 1e-2), "{:?} vs {:?}", w.grad().data, numeric);
+    }
+
+    #[test]
+    fn gradcheck_cross_entropy() {
+        // loss(W) = cross_entropy(X @ W, targets) — gradiente analítico vs numérico.
+        let x = Tensor::matrix(2, 2, vec![1.0, 2.0, -1.0, 0.5]).unwrap();
+        let targets = [0usize, 1usize];
+        let w0 = vec![0.2, -0.1, 0.4, 0.3]; // [2,2] → 2 classes
+
+        let loss_of = |wd: &[f32]| -> f32 {
+            let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
+            cross_entropy(&matmul(&Var::new(x.clone()), &w), &targets).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+        let l = cross_entropy(&matmul(&Var::new(x.clone()), &w), &targets);
         backward(&l);
         let numeric = numeric_grad(&w0, &loss_of);
         assert!(close(&w.grad().data, &numeric, 1e-2), "{:?} vs {:?}", w.grad().data, numeric);

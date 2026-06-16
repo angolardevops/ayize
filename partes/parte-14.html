@@ -746,7 +746,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/linalg.rs" target="_blank">linalg.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/nn.rs" target="_blank">nn.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs" target="_blank">autograd.rs</a> (álgebra/camadas/treino — IA).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs" target="_blank">autograd.rs</a> +
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/optim.rs" target="_blank">optim.rs</a> (álgebra/camadas/treino — IA).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -763,7 +764,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/net.az" target="_blank">net.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/linalg.az" target="_blank">linalg.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/nn.az" target="_blank">nn.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/autograd.az" target="_blank">autograd.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/autograd.az" target="_blank">autograd.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/optim.az" target="_blank">optim.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -779,17 +781,39 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/net_demo.rs" target="_blank">net_demo</a> (eco TCP real),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/linalg_demo.rs" target="_blank">linalg_demo</a> (matmul/softmax real),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/nn_demo.rs" target="_blank">nn_demo</a> (Linear + atenção real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/autograd_demo.rs" target="_blank">autograd_demo</a> (TREINO: SGD baixa a loss).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/autograd_demo.rs" target="_blank">autograd_demo</a> (SGD baixa a loss),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/train_demo.rs" target="_blank">train_demo</a> (classificador: cross-entropy + Adam).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/nn/autograd (17 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/autograd/optim (19 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>81/81</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>84/84</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>autograd</b><span>gradient-check ✓</span></div>
-              <div class="metric ok"><b>nn</b><span>Linear/attention</span></div>
+              <div class="metric ok"><b>cross-entropy</b><span>gradient-check ✓</span></div>
+              <div class="metric ok"><b>Adam</b><span>converge</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">📉</span>
+              <div>
+                <p class="ct-title">Track IA — <code>cross_entropy</code> + <code>Adam</code>: o ciclo de treino completo</p>
+                <p>A loss de um modelo de linguagem é <strong>cross-entropy</strong> sobre os logits — agora nativa,
+                com o softmax-backward fundido e estável (gradiente <code>softmax − onehot</code>), validado por
+                gradient checking. O <code>optim.Adam</code> (momentos com correção de viés) é o optimizer padrão dos
+                Transformers. O ciclo <code>zero_grad → forward → cross_entropy → backward → step</code> treina um
+                classificador real:</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">train_demo — saída real</span></div>
+<pre><code class="language-bash">treino de classificador (cross-entropy + Adam):
+  step  0: loss = 0.69315
+  step 80: loss = 0.00650
+predições = [0, 0, 1, 1]  alvos = [0, 0, 1, 1]   ✓ aprendido</code></pre>
+                </div>
+                <p style="margin-bottom:0">Falta para o <strong>nanoGPT</strong>: autograd dentro do <code>nn</code>
+                (Linear/attention treináveis) + embedding/multi-head/máscara causal/GELU + tokenizer.</p>
+              </div>
             </div>
 
             <div class="callout danger">
