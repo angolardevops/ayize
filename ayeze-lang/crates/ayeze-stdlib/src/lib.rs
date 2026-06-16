@@ -15,6 +15,7 @@ pub mod json;
 pub mod linalg;
 pub mod log;
 pub mod net;
+pub mod nn;
 pub mod os;
 pub mod path;
 pub mod random;
