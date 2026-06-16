@@ -5,8 +5,9 @@ use crate::{ParseError, Parser};
 use ayeze_lexer::Token;
 
 impl Parser {
-    /// `fn nome(params) [-> tipo] { ... }`
+    /// `[/// doc]* fn nome(params) [-> tipo] { ... }`
     pub fn parse_function(&mut self) -> Result<Function, ParseError> {
+        let doc = self.collect_doc(); // doc-comments que precedem a função
         self.expect(Token::Fn)?;
         let name = self.ident()?;
         self.expect(Token::LParen)?;
@@ -37,6 +38,7 @@ impl Parser {
             params,
             ret,
             body,
+            doc,
         })
     }
 

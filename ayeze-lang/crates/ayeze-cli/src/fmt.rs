@@ -20,6 +20,14 @@ pub fn format_program(src: &str) -> Result<String, String> {
 
 fn fmt_function(f: &Function) -> String {
     let mut s = String::new();
+    // Preserva o doc-comment (`///`), uma linha de cada vez, antes da função.
+    if let Some(doc) = &f.doc {
+        for line in doc.lines() {
+            s.push_str("/// ");
+            s.push_str(line);
+            s.push('\n');
+        }
+    }
     s.push_str("fn ");
     s.push_str(&f.name);
     s.push('(');
@@ -180,6 +188,13 @@ mod tests {
         let entrada = "fn  add(a:int,b:int)->int{\nreturn a+b }";
         let esperado = "fn add(a: int, b: int) -> int {\n    return a + b\n}\n";
         assert_eq!(format_program(entrada).unwrap(), esperado);
+    }
+
+    #[test]
+    fn preserva_doc_comment_no_formatter() {
+        // o `///` da função sobrevive ao round-trip do formatter.
+        let out = format_program("/// Soma a e b.\nfn add(a,b){return a+b}").unwrap();
+        assert!(out.starts_with("/// Soma a e b.\nfn add(a, b)"), "veio: {out}");
     }
 
     #[test]

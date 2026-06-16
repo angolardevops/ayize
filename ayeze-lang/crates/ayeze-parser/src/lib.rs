@@ -66,6 +66,22 @@ impl Parser {
         }
     }
 
+    /// Consome `///` consecutivos (um por linha) e junta-os num único doc-string.
+    /// Devolve `None` se não houver doc-comment.
+    fn collect_doc(&mut self) -> Option<String> {
+        let mut lines = Vec::new();
+        while let Some(Token::DocComment(_)) = self.peek() {
+            if let Some(Token::DocComment(s)) = self.advance() {
+                lines.push(s);
+            }
+        }
+        if lines.is_empty() {
+            None
+        } else {
+            Some(lines.join("\n"))
+        }
+    }
+
     /// Consome e devolve um identificador, ou erro.
     fn ident(&mut self) -> Result<String, ParseError> {
         match self.advance() {
@@ -74,11 +90,16 @@ impl Parser {
         }
     }
 
-    /// Um bloco `{ stmt* }`.
+    /// Um bloco `{ stmt* }`. Doc-comments soltos dentro de um bloco são ignorados
+    /// (os `///` documentam declarações de topo, não statements internos).
     fn parse_block(&mut self) -> Result<Block, ParseError> {
         self.expect(Token::LBrace)?;
         let mut stmts = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            if matches!(self.peek(), Some(Token::DocComment(_))) {
+                self.advance(); // descarta doc-comment solto
+                continue;
+            }
             stmts.push(self.parse_stmt()?);
         }
         self.expect(Token::RBrace)?;
@@ -194,6 +215,23 @@ mod tests {
             }
             other => panic!("{:?}", other),
         }
+    }
+
+    #[test]
+    fn doc_comment_anexa_a_funcao() {
+        let toks = ayeze_lexer::tokenize(
+            "/// Soma dois inteiros.\n/// Devolve a + b.\nfn add(a, b) { return a + b }",
+        )
+        .unwrap();
+        let f = Parser::new(toks).parse_function().unwrap();
+        assert_eq!(f.name, "add");
+        assert_eq!(f.doc.as_deref(), Some("Soma dois inteiros.\nDevolve a + b."));
+    }
+
+    #[test]
+    fn funcao_sem_doc_tem_doc_none() {
+        let toks = ayeze_lexer::tokenize("fn f() { return 1 }").unwrap();
+        assert_eq!(Parser::new(toks).parse_function().unwrap().doc, None);
     }
 
     #[test]
