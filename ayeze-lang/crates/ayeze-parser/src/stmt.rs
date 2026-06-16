@@ -186,21 +186,72 @@ impl Parser {
                 }
                 continue;
             }
-            // doc-comments precedem uma função OU um `type`.
+            // doc-comments precedem uma função, um `type` ou um `contract`.
             let doc = self.collect_doc();
-            if self.peek() == Some(&Token::Type) {
-                prog.types.push(self.parse_type_decl(doc)?);
-            } else {
-                prog.functions.push(self.parse_function_with_doc(doc)?);
+            match self.peek() {
+                Some(Token::Type) => prog.types.push(self.parse_type_decl(doc)?),
+                Some(Token::Contract) => prog.contracts.push(self.parse_contract(doc)?),
+                _ => prog.functions.push(self.parse_function_with_doc(doc)?),
             }
         }
         Ok(prog)
     }
 
-    /// `type Nome { campo: Tipo ... fn metodo(self, ...) {...} ... }`
+    /// `contract Nome { fn metodo(self, ...) [-> Tipo] ... }` (assinaturas, sem corpo).
+    fn parse_contract(&mut self, doc: Option<String>) -> Result<Contract, ParseError> {
+        self.expect(Token::Contract)?;
+        let name = self.ident()?;
+        self.expect(Token::LBrace)?;
+        let mut methods = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let mdoc = self.collect_doc();
+            methods.push(self.parse_method_sig(mdoc)?);
+        }
+        self.expect(Token::RBrace)?;
+        Ok(Contract { name, methods, doc })
+    }
+
+    /// Uma assinatura de método: `fn nome(params) [-> Tipo]` — SEM corpo.
+    fn parse_method_sig(&mut self, doc: Option<String>) -> Result<MethodSig, ParseError> {
+        self.expect(Token::Fn)?;
+        let name = self.ident()?;
+        self.expect(Token::LParen)?;
+        let mut params = Vec::new();
+        while self.peek() != Some(&Token::RParen) {
+            let pname = self.ident()?;
+            let ty = if self.eat(&Token::Colon) {
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
+            params.push(Param { name: pname, ty });
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        let ret = if self.eat(&Token::Arrow) {
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        Ok(MethodSig { name, params, ret, doc })
+    }
+
+    /// `type Nome [: C1, C2] { campo: Tipo ... fn metodo(self, ...) {...} ... }`
     fn parse_type_decl(&mut self, doc: Option<String>) -> Result<TypeDecl, ParseError> {
         self.expect(Token::Type)?;
         let name = self.ident()?;
+        // conformância opcional: `: Contrato1, Contrato2`
+        let mut implements = Vec::new();
+        if self.eat(&Token::Colon) {
+            loop {
+                implements.push(self.ident()?);
+                if !self.eat(&Token::Comma) {
+                    break;
+                }
+            }
+        }
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -217,6 +268,6 @@ impl Parser {
             }
         }
         self.expect(Token::RBrace)?;
-        Ok(TypeDecl { name, fields, methods, doc })
+        Ok(TypeDecl { name, implements, fields, methods, doc })
     }
 }

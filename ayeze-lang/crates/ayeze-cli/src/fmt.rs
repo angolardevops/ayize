@@ -3,7 +3,9 @@
 //! Reparse + reimpressão com regras fixas. Por construção, o output é sempre
 //! sintaticamente válido (é a serialização de uma AST). É idempotente.
 
-use ayeze_parser::ast::{BinOp, Block, Dim, Expr, Function, Stmt, Type, TypeDecl, UnOp};
+use ayeze_parser::ast::{
+    BinOp, Block, Contract, Dim, Expr, Function, MethodSig, Stmt, Type, TypeDecl, UnOp,
+};
 use ayeze_parser::Parser;
 
 const IND: &str = "    "; // 4 espaços
@@ -14,9 +16,42 @@ pub fn format_program(src: &str) -> Result<String, String> {
     let prog = Parser::new(toks)
         .parse_program()
         .map_err(|e| format!("parsing error: {e:?}"))?;
-    let mut items: Vec<String> = prog.types.iter().map(fmt_type_decl).collect();
+    let mut items: Vec<String> = prog.contracts.iter().map(fmt_contract).collect();
+    items.extend(prog.types.iter().map(fmt_type_decl));
     items.extend(prog.functions.iter().map(fmt_function));
     Ok(items.join("\n\n") + "\n")
+}
+
+/// Formata `contract Nome { fn metodo(self, ...) -> Ret ... }` (assinaturas).
+fn fmt_contract(c: &Contract) -> String {
+    let mut s = String::new();
+    if let Some(doc) = &c.doc {
+        for line in doc.lines() {
+            s.push_str(&format!("/// {line}\n"));
+        }
+    }
+    s.push_str(&format!("contract {} {{\n", c.name));
+    for m in &c.methods {
+        s.push_str(&format!("{IND}{}\n", fmt_method_sig(m)));
+    }
+    s.push('}');
+    s
+}
+
+fn fmt_method_sig(m: &MethodSig) -> String {
+    let params: Vec<String> = m
+        .params
+        .iter()
+        .map(|p| match &p.ty {
+            Some(t) => format!("{}: {}", p.name, fmt_type(t)),
+            None => p.name.clone(),
+        })
+        .collect();
+    let ret = match &m.ret {
+        Some(t) => format!(" -> {}", fmt_type(t)),
+        None => String::new(),
+    };
+    format!("fn {}({}){ret}", m.name, params.join(", "))
 }
 
 /// Formata uma declaração `type Nome { campos... métodos... }`.
@@ -29,7 +64,12 @@ fn fmt_type_decl(t: &TypeDecl) -> String {
             s.push('\n');
         }
     }
-    s.push_str(&format!("type {} {{\n", t.name));
+    let impls = if t.implements.is_empty() {
+        String::new()
+    } else {
+        format!(" : {}", t.implements.join(", "))
+    };
+    s.push_str(&format!("type {}{impls} {{\n", t.name));
     for f in &t.fields {
         match &f.ty {
             Some(ty) => s.push_str(&format!("{IND}{}: {}\n", f.name, fmt_type(ty))),

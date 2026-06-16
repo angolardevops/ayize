@@ -1,10 +1,12 @@
 //! Análise semântica da Ayeze — resolução de nomes, retornos, código morto (Parte 7).
 
+pub mod contracts;
 pub mod deadcode;
 pub mod diag;
 pub mod resolver;
 pub mod returns;
 
+pub use contracts::{check_contracts, missing_methods, satisfies};
 pub use diag::{Diagnostic, Severity};
 pub use resolver::Resolver;
 pub use returns::{always_returns, check_function};
