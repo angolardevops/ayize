@@ -6,11 +6,13 @@
 //! módulo migra de Rust para Ayeze (`.az`).
 
 pub mod flags;
+pub mod fs;
 pub mod hash;
 pub mod http;
 pub mod io;
 pub mod json;
 pub mod os;
+pub mod path;
 pub mod random;
 pub mod safetensors;
 pub mod serve;
