@@ -129,6 +129,18 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             collect_names_expr(base, names);
             collect_names_expr(index, names);
         }
+        Expr::List(items) => {
+            for it in items {
+                collect_names_expr(it, names);
+            }
+        }
+        Expr::Interp(parts) => {
+            for p in parts {
+                if let ayeze_parser::ast::InterpPart::Expr(e) = p {
+                    collect_names_expr(e, names);
+                }
+            }
+        }
         Expr::Field { base, .. } => collect_names_expr(base, names),
         Expr::StructLit { name, fields } => {
             names.insert(name.clone());

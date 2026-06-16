@@ -145,6 +145,13 @@ impl Parser {
                 self.expect(Token::Gt)?;
                 Ok(Type::List(Box::new(t)))
             }
+            // Açúcar sintático `[T]` para `list<T>` — simétrico com o literal de
+            // lista `[1, 2, 3]` (como em Swift). Mais leve que `list<T>`.
+            Some(Token::LBracket) => {
+                let t = self.parse_type()?;
+                self.expect(Token::RBracket)?;
+                Ok(Type::List(Box::new(t)))
+            }
             Some(Token::Dyn) => Ok(Type::Dyn),
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => Ok(Type::Named(s)),
@@ -169,6 +176,25 @@ mod tests {
     fn pe(s: &str) -> Expr {
         let toks = ayeze_lexer::tokenize(s).unwrap();
         Parser::new(toks).parse_expr(0).unwrap()
+    }
+
+    fn pt(s: &str) -> Type {
+        let toks = ayeze_lexer::tokenize(s).unwrap();
+        Parser::new(toks).parse_type().unwrap()
+    }
+
+    #[test]
+    fn bracket_type_e_acucar_de_list() {
+        // `[T]` é exactamente `list<T>` (mesma AST).
+        assert_eq!(pt("[Int]"), pt("list<Int>"));
+        assert!(matches!(pt("[String]"), Type::List(_)));
+        // aninhado: `[[Int]]` → lista de listas
+        match pt("[[Int]]") {
+            Type::List(inner) => assert!(matches!(*inner, Type::List(_))),
+            other => panic!("esperava lista aninhada, veio {other:?}"),
+        }
+        // dentro de outros tipos: `?[Int]` (opcional de lista)
+        assert!(matches!(pt("?[Int]"), Type::Optional(_)));
     }
 
     #[test]
