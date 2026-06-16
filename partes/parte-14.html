@@ -800,9 +800,9 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
           <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/tokenizer/gpt (22 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>98/98</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>99/99</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>nanoGPT</b><span>treina + gera texto</span></div>
+              <div class="metric ok"><b>multi-head</b><span>nanoGPT treina/gera</span></div>
               <div class="metric ok"><b>BPE</b><span>lossless + comprime</span></div>
             </div>
 
@@ -821,8 +821,10 @@ prompt  = "ayeze "
 gerado  = "ayeze treina llms. ayeze trein"</code></pre>
                 </div>
                 <p style="margin-bottom:0"><strong>Objetivo Raschka/Karpathy cumprido:</strong> um GPT construído e
-                treinado de raiz, nativamente na Ayeze. Refinamentos futuros: multi-head, layernorm treinável,
-                batching, e ligar ao endpoint <code>serve</code> (OpenAI-compatível) da Parte 16.</p>
+                treinado de raiz, nativamente na Ayeze — agora com <strong>atenção multi-head</strong> (cada cabeça
+                aprende um padrão; <code>slice_cols</code>/<code>concat_cols</code> diferenciáveis, gradient-checked).
+                Refinamentos futuros: layernorm treinável, batching, e ligar ao endpoint <code>serve</code>
+                (OpenAI-compatível) da Parte 16.</p>
               </div>
             </div>
 
