@@ -743,7 +743,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/time.rs" target="_blank">time.rs</a> (duração/cronómetro) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/linalg.rs" target="_blank">linalg.rs</a> (matmul/softmax — IA).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -757,7 +758,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/time.az" target="_blank">time.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/crypto.az" target="_blank">crypto.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/log.az" target="_blank">log.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/net.az" target="_blank">net.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/net.az" target="_blank">net.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/linalg.az" target="_blank">linalg.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -770,17 +772,36 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/time_demo.rs" target="_blank">time_demo</a> (cronómetro real),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/crypto_demo.rs" target="_blank">crypto_demo</a> (CSPRNG vs random),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/log_demo.rs" target="_blank">log_demo</a> (texto vs JSON),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/net_demo.rs" target="_blank">net_demo</a> (eco TCP real).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/net_demo.rs" target="_blank">net_demo</a> (eco TCP real),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/linalg_demo.rs" target="_blank">linalg_demo</a> (matmul/softmax real).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path/time/crypto/log/net</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/net/linalg (15 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>67/67</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>73/73</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>linalg</b><span>matmul/softmax (IA)</span></div>
               <div class="metric ok"><b>net</b><span>TCP/UDP + io.copy</span></div>
-              <div class="metric ok"><b>log</b><span>estruturado (texto/JSON)</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🧮</span>
+              <div>
+                <p class="ct-title">Track IA — <code>linalg</code> (matmul · softmax · atenção)</p>
+                <p>O primeiro módulo do track de IA: álgebra linear densa <code>f32</code> — o núcleo de uma camada
+                de atenção/MLP. <code>matmul</code>/<code>add</code>/<code>transpose</code>/<code>dot</code>/<code>relu</code>/<code>softmax</code>
+                (estável), com a forma verificada em runtime. É a <strong>contraparte</strong> dos tensores tipados da
+                Parte 6 (<code>tensor&lt;f32&gt;[s,d]</code>): o type-checker valida <code>q @ k</code> em compile time;
+                o <code>linalg</code> executa-o e revalida em runtime — nunca um resultado errado em silêncio.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">linalg_demo — saída real</span></div>
+<pre><code class="language-bash">[[1,2],[3,4]] @ [[5,6],[7,8]] = [19, 22, 43, 50]  shape [2, 2]
+softmax([1,2,3]) = [0.090, 0.245, 0.665]  (soma 1.000)
+matmul [2,3]@[2,2] -> "inner dimensions do not match: [2, 3] @ [2, 2] (3 vs 2)"</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout note">
