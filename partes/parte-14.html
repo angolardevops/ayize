@@ -751,7 +751,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/model.rs" target="_blank">model.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/tokenizer.rs" target="_blank">tokenizer.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/gpt.rs" target="_blank">gpt.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/quant.rs" target="_blank">quant.rs</a> (álgebra/camadas/treino/BPE/nanoGPT/int8 — IA).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/quant.rs" target="_blank">quant.rs</a> +
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/kvcache.rs" target="_blank">kvcache.rs</a> (treino/nanoGPT/int8/KV-cache — IA).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -774,7 +775,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/gpt.az" target="_blank">gpt.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/tokenizer.az" target="_blank">tokenizer.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/nanogpt.az" target="_blank">nanogpt.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/quant.az" target="_blank">quant.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/quant.az" target="_blank">quant.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/kvcache.az" target="_blank">kvcache.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -797,17 +799,35 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/tokenizer_demo.rs" target="_blank">tokenizer_demo</a> (BPE lossless),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/nanogpt_demo.rs" target="_blank">nanogpt_demo</a> (treina + GERA texto),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_gpt_demo.rs" target="_blank">serve_gpt_demo</a> (nanoGPT servido via OpenAI),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/quant_demo.rs" target="_blank">quant_demo</a> (int8: 4× menos memória).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/quant_demo.rs" target="_blank">quant_demo</a> (int8: 4× menos memória),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/kvcache_demo.rs" target="_blank">kvcache_demo</a> (geração O(n)).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/gpt/quant (23 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/quant/kvcache (24 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>104/104</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>105/105</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>int8</b><span>quant ~4× (Gerganov)</span></div>
+              <div class="metric ok"><b>int8 · KV-cache</b><span>eixo Gerganov</span></div>
               <div class="metric ok"><b>BPE</b><span>lossless + comprime</span></div>
+            </div>
+
+            <div class="callout note">
+              <span class="ico">⚡</span>
+              <div>
+                <p class="ct-title">Eixo Gerganov — <code>kvcache</code>: geração O(n) (KV-cache)</p>
+                <p>A otimização central do llama.cpp: na geração autoregressiva, K e V de cada token são calculados
+                <strong>uma vez</strong> e reutilizados — cada passo só projeta o token novo e atende aos K/V em cache.
+                Sem cache, cada passo recomputava K/V de todos os anteriores (O(n²)). Provado <strong>idêntico</strong>
+                ao cálculo completo (teste de equivalência), e é inferência pura (forward-only).</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">kvcache_demo — saída real</span></div>
+<pre><code class="language-bash">geração com KV-cache (cada passo só projeta o token novo):
+  token 0: cache_len=1 ...   token 3: cache_len=4 ...
+K/V de cada token calculados UMA vez → O(n) por token (vs O(n²) sem cache)</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout note">
