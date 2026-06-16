@@ -4,7 +4,7 @@
 
 mod fmt;
 
-use ayeze_driver::{analyse, run_str};
+use ayeze_driver::{analyse, run_str_display};
 use ayeze_sema::Severity;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -71,20 +71,16 @@ fn cmd_run(path: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    // Fronteira anti-panic: um panic interno vira um erro limpo, nunca o stack
-    // trace do Rust. (O stack overflow aborta e não é apanhável — por isso o
-    // interpretador tem um limite de profundidade, ver H2.)
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_str(&src))) {
-        Ok(Ok(v)) => {
-            println!("{v:?}");
+    // Corre na stack grande do driver, com limite de profundidade (H2): recursão
+    // infinita vira `[E0522]` e um panic interno vira `[E0500]` — nunca um stack
+    // overflow que aborta o processo nem um trace do Rust (par do H1).
+    match run_str_display(&src) {
+        Ok(out) => {
+            println!("{out}");
             ExitCode::SUCCESS
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             eprintln!("error running '{path}': {e}");
-            ExitCode::FAILURE
-        }
-        Err(_) => {
-            eprintln!("error running '{path}': [E0500] internal interpreter error (this is a bug; please report)");
             ExitCode::FAILURE
         }
     }
