@@ -1,0 +1,9 @@
+[package]
+name = "ayeze-sema"
+version = "0.1.0"
+edition = "2021"
+description = "Análise semântica da Ayeze: resolução de nomes, retornos, código morto (Parte 7)."
+
+[dependencies]
+ayeze-lexer = { path = "../ayeze-lexer" }
+ayeze-parser = { path = "../ayeze-parser" }
