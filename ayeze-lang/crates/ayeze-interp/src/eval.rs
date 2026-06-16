@@ -51,13 +51,50 @@ impl std::fmt::Display for RuntimeError {
 
 impl std::error::Error for RuntimeError {}
 
-/// Constrói um `RuntimeError` de forma concisa.
-fn rt(code: &'static str, msg: impl Into<String>) -> RuntimeError {
-    RuntimeError { code, msg: msg.into() }
+/// Sinal de erro/controlo do avaliador. Distingue um **erro de execução** real de
+/// uma **propagação `?`** (um `Err` que o `?` faz subir até à função envolvente,
+/// que então retorna esse `Err`). É como o `?` do Rust funciona, em runtime.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Control {
+    /// Erro de execução com código + causa (não é uma falha silenciosa).
+    Error(RuntimeError),
+    /// `?` encontrou um `Err(v)`: desenrola até à fronteira da função.
+    Propagate(Value),
+}
+
+impl Control {
+    /// O código do erro (para testes/IDE). `Propagate` não tem código próprio.
+    pub fn code(&self) -> &str {
+        match self {
+            Control::Error(e) => e.code,
+            Control::Propagate(_) => "E0524",
+        }
+    }
+
+    /// Mensagem legível (para o CLI/driver). A propagação não-apanhada é um bug.
+    pub fn into_message(self) -> String {
+        match self {
+            Control::Error(e) => e.to_string(),
+            Control::Propagate(v) => {
+                format!("[E0524] error propagated out of the program: {}", crate::value::display(&v))
+            }
+        }
+    }
+}
+
+impl From<RuntimeError> for Control {
+    fn from(e: RuntimeError) -> Self {
+        Control::Error(e)
+    }
+}
+
+/// Constrói um `Control::Error` de forma concisa.
+fn rt(code: &'static str, msg: impl Into<String>) -> Control {
+    Control::Error(RuntimeError { code, msg: msg.into() })
 }
 
 /// Resultado de avaliar uma expressão/bloco.
-pub type EvalResult<T> = Result<T, RuntimeError>;
+pub type EvalResult<T> = Result<T, Control>;
 
 pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
     match e {
@@ -145,7 +182,16 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 )),
             }
         }
-        Expr::Try { expr } => eval_expr(expr, env), // simplificado nesta fase
+        // Operador `?`: desempacota `Ok(v)` → `v`; `Err(e)` → propaga até à função.
+        // Aplicado a algo que não é Result, é um erro explícito (não silencioso).
+        Expr::Try { expr } => match eval_expr(expr, env)? {
+            Value::Result(true, v) => Ok((*v).clone()),
+            Value::Result(false, e) => Err(Control::Propagate((*e).clone())),
+            other => Err(rt(
+                "E0523",
+                format!("`?` applied to a non-Result value (got {})", type_name(&other)),
+            )),
+        },
         Expr::Field { base, name } => {
             let b = eval_expr(base, env)?;
             match &b {
@@ -185,11 +231,14 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             for (p, a) in params.iter().zip(args) {
                 local.borrow_mut().define(p, a);
             }
-            match exec_block(&body, &local)? {
-                Flow::Return(v) => Ok(v),
+            match exec_block(&body, &local) {
+                Ok(Flow::Return(v)) => Ok(v),
                 // Normal/Break/Continue no topo de uma função produzem `nil`.
                 // (`break`/`continue` fora de ciclo são apanhados pela sema, E0451.)
-                _ => Ok(Value::Nil),
+                Ok(_) => Ok(Value::Nil),
+                // O `?` desenrolou até aqui: a função retorna `Err(e)` (re-embrulha).
+                Err(Control::Propagate(e)) => Ok(Value::Result(false, Rc::new(e))),
+                Err(err) => Err(err),
             }
         }
         Value::Native(nf) => Ok(nf(&args)),
