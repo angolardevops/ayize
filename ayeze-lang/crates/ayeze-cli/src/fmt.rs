@@ -1,0 +1,197 @@
+//! Formatter canónico da Ayeze — um pretty-printer da AST.
+//!
+//! Reparse + reimpressão com regras fixas. Por construção, o output é sempre
+//! sintaticamente válido (é a serialização de uma AST). É idempotente.
+
+use ayeze_parser::ast::{BinOp, Block, Expr, Function, Stmt, Type, UnOp};
+use ayeze_parser::Parser;
+
+const IND: &str = "    "; // 4 espaços
+
+/// Formata um programa-fonte. Erro se não parsear.
+pub fn format_program(src: &str) -> Result<String, String> {
+    let toks = ayeze_lexer::tokenize(src).map_err(|e| format!("erro de lexing: {e:?}"))?;
+    let fns = Parser::new(toks)
+        .parse_program()
+        .map_err(|e| format!("erro de parsing: {e:?}"))?;
+    let body: Vec<String> = fns.iter().map(fmt_function).collect();
+    Ok(body.join("\n\n") + "\n")
+}
+
+fn fmt_function(f: &Function) -> String {
+    let mut s = String::new();
+    if f.is_async {
+        s.push_str("async ");
+    }
+    s.push_str("fn ");
+    s.push_str(&f.name);
+    s.push('(');
+    let params: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| match &p.ty {
+            Some(t) => format!("{}: {}", p.name, fmt_type(t)),
+            None => p.name.clone(),
+        })
+        .collect();
+    s.push_str(&params.join(", "));
+    s.push(')');
+    if let Some(r) = &f.ret {
+        s.push_str(&format!(" -> {}", fmt_type(r)));
+    }
+    s.push_str(" {\n");
+    s.push_str(&fmt_block(&f.body, 1));
+    s.push('}');
+    s
+}
+
+fn fmt_block(b: &Block, depth: usize) -> String {
+    let mut out = String::new();
+    for stmt in b {
+        out.push_str(&IND.repeat(depth));
+        out.push_str(&fmt_stmt(stmt, depth));
+        out.push('\n');
+    }
+    out
+}
+
+fn fmt_stmt(s: &Stmt, depth: usize) -> String {
+    match s {
+        Stmt::Let { name, mutable, ty, value } => {
+            let m = if *mutable { "mut " } else { "" };
+            let t = match ty {
+                Some(t) => format!(": {}", fmt_type(t)),
+                None => String::new(),
+            };
+            format!("let {m}{name}{t} = {}", fmt_expr(value, 0))
+        }
+        Stmt::Assign { name, value } => format!("{name} = {}", fmt_expr(value, 0)),
+        Stmt::Return(Some(e)) => format!("return {}", fmt_expr(e, 0)),
+        Stmt::Return(None) => "return".to_string(),
+        Stmt::If { cond, then_block, else_block } => {
+            let mut s = format!("if {} {{\n{}{}}}", fmt_expr(cond, 0), fmt_block(then_block, depth + 1), IND.repeat(depth));
+            if let Some(eb) = else_block {
+                // else-if: bloco com um único `if`
+                if eb.len() == 1 {
+                    if let Stmt::If { .. } = &eb[0] {
+                        s.push_str(&format!(" else {}", fmt_stmt(&eb[0], depth)));
+                        return s;
+                    }
+                }
+                s.push_str(&format!(" else {{\n{}{}}}", fmt_block(eb, depth + 1), IND.repeat(depth)));
+            }
+            s
+        }
+        Stmt::For { var, iter, body } => format!(
+            "for {var} in {} {{\n{}{}}}",
+            fmt_expr(iter, 0),
+            fmt_block(body, depth + 1),
+            IND.repeat(depth)
+        ),
+        Stmt::Defer(e) => format!("defer {}", fmt_expr(e, 0)),
+        Stmt::Spawn(e) => format!("spawn {}", fmt_expr(e, 0)),
+        Stmt::Expr(e) => fmt_expr(e, 0),
+    }
+}
+
+fn fmt_type(t: &Type) -> String {
+    match t {
+        Type::Named(n) => n.clone(),
+        Type::Tensor(inner) => format!("tensor<{}>", fmt_type(inner)),
+        Type::Chan(inner) => format!("chan<{}>", fmt_type(inner)),
+        Type::List(inner) => format!("list<{}>", fmt_type(inner)),
+        Type::Optional(inner) => format!("?{}", fmt_type(inner)),
+        Type::Dyn => "dyn".to_string(),
+    }
+}
+
+/// Precedência para decidir parêntesis (igual à do parser).
+fn op_bp(op: &BinOp) -> u8 {
+    use BinOp::*;
+    match op {
+        Pipe => 1,
+        Or => 3,
+        And => 5,
+        Eq | Ne | Lt | Gt | Le | Ge => 7,
+        Add | Sub => 9,
+        Mul | Div | Mod | MatMul => 11,
+        Pow => 13,
+    }
+}
+
+fn op_sym(op: &BinOp) -> &'static str {
+    use BinOp::*;
+    match op {
+        Add => "+", Sub => "-", Mul => "*", Div => "/", Mod => "%", MatMul => "@", Pow => "**",
+        Eq => "==", Ne => "!=", Lt => "<", Gt => ">", Le => "<=", Ge => ">=",
+        And => "&&", Or => "||", Pipe => "|>",
+    }
+}
+
+fn fmt_expr(e: &Expr, min_bp: u8) -> String {
+    match e {
+        Expr::Int(n) => n.to_string(),
+        Expr::Float(x) => x.to_string(),
+        Expr::Str(s) => format!("\"{s}\""),
+        Expr::Bool(b) => b.to_string(),
+        Expr::Ident(n) => n.clone(),
+        Expr::Unary { op, expr } => {
+            let s = match op {
+                UnOp::Neg => "-",
+                UnOp::Not => "!",
+            };
+            format!("{s}{}", fmt_expr(expr, 14))
+        }
+        Expr::Binary { op, left, right } => {
+            let bp = op_bp(op);
+            let inner = format!("{} {} {}", fmt_expr(left, bp), op_sym(op), fmt_expr(right, bp + 1));
+            if bp < min_bp {
+                format!("({inner})")
+            } else {
+                inner
+            }
+        }
+        Expr::Call { callee, args } => {
+            let a: Vec<String> = args.iter().map(|x| fmt_expr(x, 0)).collect();
+            format!("{}({})", fmt_expr(callee, 15), a.join(", "))
+        }
+        Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 15), fmt_expr(index, 0)),
+        Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
+        Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
+        Expr::Await { expr } => format!("await {}", fmt_expr(expr, 14)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formata_funcao_bagunçada() {
+        let entrada = "fn  add(a:int,b:int)->int{\nreturn a+b }";
+        let esperado = "fn add(a: int, b: int) -> int {\n    return a + b\n}\n";
+        assert_eq!(format_program(entrada).unwrap(), esperado);
+    }
+
+    #[test]
+    fn preserva_precedencia_sem_parens_extra() {
+        // 2 + 3 * 4 não deve ganhar parêntesis (mul liga mais que add)
+        let out = format_program("fn main(){return 2+3*4}").unwrap();
+        assert!(out.contains("return 2 + 3 * 4"));
+    }
+
+    #[test]
+    fn poe_parens_quando_necessario() {
+        // (2 + 3) * 4 precisa de manter os parêntesis
+        let out = format_program("fn main(){return (2+3)*4}").unwrap();
+        assert!(out.contains("(2 + 3) * 4"));
+    }
+
+    #[test]
+    fn formatter_e_idempotente() {
+        let src = "fn fib(n){if n<2{return n}\nreturn fib(n-1)+fib(n-2)}";
+        let uma = format_program(src).unwrap();
+        let duas = format_program(&uma).unwrap();
+        assert_eq!(uma, duas, "formatar duas vezes deve dar o mesmo");
+    }
+}

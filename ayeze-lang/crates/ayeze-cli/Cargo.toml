@@ -1,0 +1,16 @@
+[package]
+name = "ayeze-cli"
+version = "0.1.0"
+edition = "2021"
+description = "A toolchain `ayeze`: run, check, fmt, new (Parte 12)."
+
+[[bin]]
+name = "ayeze"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+ayeze-lexer = { path = "../ayeze-lexer" }
+ayeze-parser = { path = "../ayeze-parser" }
+ayeze-sema = { path = "../ayeze-sema" }
+ayeze-driver = { path = "../ayeze-driver" }
