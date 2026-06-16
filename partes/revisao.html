@@ -193,14 +193,21 @@ fn iterar(v: Value) -> Box&lt;dyn Iterator&lt;Item = Value&gt;&gt; {
           </div>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/ast.rs (Stmt corrigido)</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/ast.rs (Stmt — estado actual completo)</span></div>
 <pre><code class="language-rust">pub enum Stmt {
-    Let    { name: String, mutable: bool, ty: Option&lt;Type&gt;, value: Expr },
+    Let      { name: String, mutable: bool, ty: Option&lt;Type&gt;, value: Expr },
+    Assign   { name: String, value: Expr },
+    SetField { object: Expr, field: String, value: Expr },   // obj.campo = valor
     Return(Option&lt;Expr&gt;),
-    If     { cond: Expr, then_block: Block, else_block: Option&lt;Block&gt; },
-    For    { var: String, iter: Expr, body: Block },
-    Defer(Expr),        // ← ADICIONADO (usado pelo interpretador e pelo runtime)
-    Spawn(Expr),        // ← ADICIONADO (goroutine; estava na gramática, faltava na AST)
+    If       { cond: Expr, then_block: Block, else_block: Option&lt;Block&gt; },
+    IfLet    { name: String, expr: Expr, then_block: Block, else_block: Option&lt;Block&gt; },
+    For      { var: String, iter: Expr, body: Block },
+    While    { cond: Expr, body: Block },
+    Loop     { body: Block },
+    Break,
+    Continue,
+    Defer(Expr),        // ← ADICIONADO na B2 (usado pelo interpretador e pelo runtime)
+    Spawn(Expr),        // ← ADICIONADO na B2 (goroutine CSP)
     Expr(Expr),
 }</code></pre>
         </div>
