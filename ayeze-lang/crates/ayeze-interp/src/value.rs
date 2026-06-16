@@ -14,6 +14,8 @@ pub enum Value {
     Str(Rc<String>),
     Nil,
     List(Rc<RefCell<Vec<Value>>>),
+    /// Tuplo imutável de tamanho fixo: `(a, b, ...)`. Heterogéneo.
+    Tuple(Rc<Vec<Value>>),
     /// Instância de um `type` (struct): nome do tipo + campos mutáveis partilhados.
     Struct {
         type_name: Rc<String>,
@@ -42,6 +44,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Str(_) => "string",
         Value::Nil => "nil",
         Value::List(_) => "list",
+        Value::Tuple(_) => "tuple",
         Value::Struct { .. } => "struct",
         Value::Result(..) => "result",
         Value::Closure { .. } => "function",
@@ -60,6 +63,10 @@ pub fn display(v: &Value) -> String {
         Value::List(xs) => {
             let items: Vec<String> = xs.borrow().iter().map(display).collect();
             format!("[{}]", items.join(", "))
+        }
+        Value::Tuple(xs) => {
+            let items: Vec<String> = xs.iter().map(display).collect();
+            format!("({})", items.join(", "))
         }
         Value::Struct { type_name, fields } => {
             let f = fields.borrow();
@@ -86,6 +93,7 @@ impl PartialEq for Value {
             (Str(a), Str(b)) => a == b,
             (Nil, Nil) => true,
             (List(a), List(b)) => *a.borrow() == *b.borrow(),
+            (Tuple(a), Tuple(b)) => a == b,
             (Struct { type_name: ta, fields: fa }, Struct { type_name: tb, fields: fb }) => {
                 ta == tb && *fa.borrow() == *fb.borrow()
             }
@@ -105,6 +113,7 @@ impl std::fmt::Debug for Value {
             Str(s) => write!(f, "Str({s:?})"),
             Nil => write!(f, "Nil"),
             List(xs) => write!(f, "List({:?})", xs.borrow()),
+            Tuple(xs) => write!(f, "Tuple({xs:?})"),
             Struct { type_name, fields } => write!(f, "Struct({type_name}, {:?})", fields.borrow()),
             Result(true, v) => write!(f, "Ok({v:?})"),
             Result(false, v) => write!(f, "Err({v:?})"),

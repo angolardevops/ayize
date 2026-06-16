@@ -168,6 +168,13 @@ mod tests {
     }
 
     #[test]
+    fn tuplos_literal_e_indexacao() {
+        // Tuplo, lista de tuplos e indexação aninhada.
+        let src = "fn main() { let kv = [(\"a\", 10), (\"b\", 20)]  return kv[1][1] + kv[0][1] }";
+        assert_eq!(run_str(src).unwrap(), Value::Int(30)); // 20 + 10
+    }
+
+    #[test]
     fn interpolacao_de_string_avalia_expressoes() {
         // `${...}` é avaliado e convertido para texto (não impresso literalmente).
         let src = "fn main() { let x = 6  let y = 7  return \"=> ${x * y} fim\" }";

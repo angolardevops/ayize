@@ -129,7 +129,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             collect_names_expr(base, names);
             collect_names_expr(index, names);
         }
-        Expr::List(items) => {
+        Expr::List(items) | Expr::Tuple(items) => {
             for it in items {
                 collect_names_expr(it, names);
             }
