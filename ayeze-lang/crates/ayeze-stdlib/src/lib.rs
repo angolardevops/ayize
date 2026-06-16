@@ -7,9 +7,11 @@
 
 pub mod flags;
 pub mod hash;
+pub mod http;
 pub mod io;
 pub mod json;
 pub mod random;
+pub mod serve;
 
 pub use json::Json;
 pub use random::Rng;

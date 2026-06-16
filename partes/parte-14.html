@@ -733,27 +733,29 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/io.rs" target="_blank">io.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/flags.rs" target="_blank">flags.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/random.rs" target="_blank">random.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/hash.rs" target="_blank">hash.rs</a>.
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/hash.rs" target="_blank">hash.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/http.rs" target="_blank">http.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/serve.rs" target="_blank">serve.rs</a> (OpenAI-compat).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/flags.az" target="_blank">flags.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/random.az" target="_blank">random.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/hash.az" target="_blank">hash.az</a>
-            (mostram a superfície que o utilizador escreve).
-            <br><strong>Verificação runnable (.rs)</strong> do núcleo (<code>cargo run -p ayeze-stdlib --example …</code>):
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/json_demo.rs" target="_blank">json_demo</a>,
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/random_demo.rs" target="_blank">random_demo</a>,
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/hash_demo.rs" target="_blank">hash_demo</a>, …
+            <a href="../ayeze-lang/examples/stdlib/hash.az" target="_blank">hash.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/serve.az" target="_blank">serve.az</a>.
+            <br><strong>Verificação runnable (.rs)</strong> (<code>cargo run -p ayeze-stdlib --example …</code>):
+            json_demo, random_demo, hash_demo,
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_demo.rs" target="_blank">serve_demo</a>,
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_run.rs" target="_blank">serve_run</a> (servidor p/ curl).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json / io / flags / random / hash</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>26/26</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>33/33</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>0</b><span>dependências (só std)</span></div>
+              <div class="metric ok"><b>OpenAI</b><span>API compatível (curl real)</span></div>
               <div class="metric ok"><b>SHA-256</b><span>bate vectores oficiais</span></div>
             </div>
             <div class="code-block">
@@ -832,12 +834,38 @@ sha256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 # ↑ idênticos aos vectores oficiais do NIST</code></pre>
               </div>
             </div>
+            <h4 id="serving-real" data-short="Serving OpenAI">Killer app: servidor compatível com a OpenAI (real)</h4>
+            <p>O <code>http</code> (servidor HTTP/1.1 mínimo, std-only) + o <code>serve</code> dão um endpoint
+            <strong>compatível com a API da OpenAI</strong>. Verificado por <strong>teste de integração TCP</strong>
+            <em>e</em> por <strong>curl real</strong>:</p>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">curl real contra o servidor (saída real)</span></div>
+<pre><code class="language-bash">$ ayeze-stdlib --example serve_run 127.0.0.1:8799 &amp;
+a servir API compatível com a OpenAI em http://127.0.0.1:8799
+
+$ curl -s :8799/v1/chat/completions -d '{"messages":[{"role":"user","content":"o que és?"}]}'
+{"id":"chatcmpl-ayeze-1","object":"chat.completion","model":"ayeze",
+ "choices":[{"index":0,"message":{"role":"assistant",
+   "content":"(ayeze) recebi a tua mensagem: \"o que és?\""},"finish_reason":"stop"}],
+ "usage":{"prompt_tokens":3,"completion_tokens":8,"total_tokens":11}}
+
+$ curl -s :8799/v1/models
+{"object":"list","data":[{"id":"ayeze","object":"model"}]}</code></pre>
+            </div>
+            <div class="callout tip">
+              <span class="ico">🚀</span>
+              <div><p style="margin:0">É a tese de adopção em acção: um cliente da OpenAI aponta para a Ayeze e
+              <strong>funciona</strong>. O <em>protocolo</em> (HTTP, formato <code>chat.completion</code>, streaming
+              SSE com <code>data: [DONE]</code>) é real e testado; o <strong>modelo</strong> é ainda um stub — a
+              inferência real (nn/transformer) entra na Parte 16, ligando-se a este mesmo endpoint.</p></div>
+            </div>
             <div class="callout note">
               <span class="ico">🧭</span>
-              <div><p style="margin:0"><strong>Roadmap:</strong> <code>json</code>/<code>io</code>/<code>flags</code>/<code>random</code>/<code>hash</code>
-              reais e testados; a seguir, pela ordem de impacto de mercado — o servidor <strong>compatível com a
-              OpenAI + streaming</strong> (killer app) e a interop de pesos (<code>safetensors</code>).
-              TLS/SSH/SQL assentam em cripto/protocolos auditados quando chegarem.</p></div>
+              <div><p style="margin:0"><strong>Roadmap:</strong> reais e testados —
+              <code>json</code>/<code>io</code>/<code>flags</code>/<code>random</code>/<code>hash</code> e o
+              <strong>servidor OpenAI-compatível</strong> (killer app). A seguir: interop de pesos
+              (<code>safetensors</code>/GGUF) e a inferência real (Parte 16). TLS/SSH/SQL assentam em
+              cripto/protocolos auditados quando chegarem.</p></div>
             </div>
           </div>
         </div>
