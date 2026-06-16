@@ -30,7 +30,31 @@ pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
             diags.push(d);
         }
     }
+    // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
+    diags.extend(ayeze_sema::check_contracts(&prog));
     Ok(diags)
+}
+
+/// Para cada `type`, lista os contratos que satisfaz **estruturalmente** (mesmo sem
+/// os declarar) — introspeção estilo Go ("que interfaces este tipo satisfaz?").
+pub fn conformances(src: &str) -> Result<Vec<(String, Vec<String>)>, DriverError> {
+    let toks = ayeze_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
+    let prog = Parser::new(toks)
+        .parse_program()
+        .map_err(|e| DriverError::Parse(format!("{e:?}")))?;
+    Ok(prog
+        .types
+        .iter()
+        .map(|ty| {
+            let sat: Vec<String> = prog
+                .contracts
+                .iter()
+                .filter(|c| ayeze_sema::satisfies(ty, c))
+                .map(|c| c.name.clone())
+                .collect();
+            (ty.name.clone(), sat)
+        })
+        .collect())
 }
 
 /// Uma entrada no *outline* de um programa: assinatura + doc-comment.
@@ -80,6 +104,23 @@ mod tests {
     fn corre_fib_de_string() {
         let src = "fn fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } fn main() { return fib(10) }";
         assert_eq!(run_str(src).unwrap(), Value::Int(55));
+    }
+
+    #[test]
+    fn analyse_apanha_conformancia_em_falta() {
+        let src = "contract Stringer { fn to_string(self) -> string } type Bad : Stringer { x: int }";
+        let diags = analyse(src).unwrap();
+        assert!(diags.iter().any(|d| d.code == "E0560"), "diags: {diags:?}");
+    }
+
+    #[test]
+    fn conformances_lista_satisfacao_implicita() {
+        let src = "contract Stringer { fn to_string(self) -> string } \
+                   type User { name: string  fn to_string(self) -> string { return self.name } }";
+        let conf = conformances(src).unwrap();
+        assert_eq!(conf.len(), 1);
+        assert_eq!(conf[0].0, "User");
+        assert_eq!(conf[0].1, vec!["Stringer"]); // satisfaz mesmo sem o declarar
     }
 
     #[test]
