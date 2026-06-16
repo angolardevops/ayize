@@ -9,6 +9,7 @@ pub mod autograd;
 pub mod crypto;
 pub mod flags;
 pub mod fs;
+pub mod gpt;
 pub mod hash;
 pub mod http;
 pub mod io;

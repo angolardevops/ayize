@@ -1,0 +1,144 @@
+//! nanoGPT — a montagem final do track de IA: junta tudo (tokenizer + embedding
+//! de token e posicional + atenção causal + MLP + head) num modelo que **treina**
+//! sobre texto e **gera** autoregressivamente. É o objetivo Raschka/Karpathy.
+//!
+//! Bloco minimalista (sem layernorm, para manter o caminho diferenciável curto):
+//!   x = tok_emb(ids) + pos_emb(0..seq)
+//!   x = x + causal_attention(x, x, x)          // residual
+//!   x = x + fc2(gelu(fc1(x)))                   // MLP residual
+//!   logits = head(x)                            // [seq, vocab]
+
+use crate::autograd::{self as ag, Var};
+use crate::model::{causal_attention, Embedding, Linear};
+use crate::random::Rng;
+
+pub struct Gpt {
+    tok: Embedding,
+    pos: Embedding,
+    fc1: Linear,
+    fc2: Linear,
+    head: Linear,
+    pub block_size: usize,
+    pub vocab: usize,
+}
+
+impl Gpt {
+    pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, rng: &mut Rng) -> Self {
+        Gpt {
+            tok: Embedding::new(vocab, d, rng),
+            pos: Embedding::new(block_size, d, rng),
+            fc1: Linear::new(d, hidden, rng),
+            fc2: Linear::new(hidden, d, rng),
+            head: Linear::new(d, vocab, rng),
+            block_size,
+            vocab,
+        }
+    }
+
+    /// Forward: ids `[seq]` → logits `[seq, vocab]`.
+    pub fn forward(&self, ids: &[usize]) -> Var {
+        let positions: Vec<usize> = (0..ids.len()).collect();
+        let x = ag::add(&self.tok.forward(ids), &self.pos.forward(&positions));
+        let x = ag::add(&x, &causal_attention(&x, &x, &x)); // residual de atenção
+        let mlp = self.fc2.forward(&ag::gelu(&self.fc1.forward(&x)));
+        let x = ag::add(&x, &mlp); // residual do MLP
+        self.head.forward(&x)
+    }
+
+    pub fn params(&self) -> Vec<Var> {
+        let mut p = self.tok.params();
+        for src in [self.pos.params(), self.fc1.params(), self.fc2.params(), self.head.params()] {
+            p.extend(src);
+        }
+        p
+    }
+
+    /// Gera `n_new` tokens a partir de `prompt`, autoregressivamente. `temperature`
+    /// 0 = guloso (argmax); > 0 = amostragem (mais alto = mais aleatório).
+    pub fn generate(&self, prompt: &[usize], n_new: usize, temperature: f32, rng: &mut Rng) -> Vec<usize> {
+        let mut ids = prompt.to_vec();
+        for _ in 0..n_new {
+            let start = ids.len().saturating_sub(self.block_size);
+            let ctx = &ids[start..];
+            let logits = self.forward(ctx).value(); // [ctx, vocab]
+            let last = &logits.data[(ctx.len() - 1) * self.vocab..ctx.len() * self.vocab];
+            ids.push(sample(last, temperature, rng));
+        }
+        ids
+    }
+}
+
+/// Amostra um índice a partir de logits. `temperature <= 0` → guloso (argmax).
+fn sample(logits: &[f32], temperature: f32, rng: &mut Rng) -> usize {
+    if temperature <= 0.0 {
+        let mut best = 0;
+        for i in 1..logits.len() {
+            if logits[i] > logits[best] {
+                best = i;
+            }
+        }
+        return best;
+    }
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let exps: Vec<f32> = logits.iter().map(|x| ((x - max) / temperature).exp()).collect();
+    let sum: f32 = exps.iter().sum();
+    let r = rng.next_f64() as f32 * sum;
+    let mut acc = 0.0;
+    for (i, e) in exps.iter().enumerate() {
+        acc += e;
+        if r < acc {
+            return i;
+        }
+    }
+    logits.len() - 1
+}
+
+/// Treina o GPT a prever o próximo token de `ids` (uma sequência) por `steps`
+/// passos de Adam. Devolve (loss_inicial, loss_final). Conveniência para demos/testes.
+pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f32) -> (f32, f32) {
+    use crate::optim::Adam;
+    let inputs = &ids[..ids.len() - 1];
+    let targets: Vec<usize> = ids[1..].to_vec();
+    let mut opt = Adam::new(gpt.params(), lr);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        let loss = ag::cross_entropy(&gpt.forward(inputs), &targets);
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    (first, last)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nanogpt_treina_e_gera_a_sequencia() {
+        // memoriza "abcabcabcabc" (ids 0,1,2 repetidos) e gera a continuação.
+        let seq: Vec<usize> = (0..12).map(|i| i % 3).collect(); // [0,1,2,0,1,2,...]
+        let mut rng = Rng::new(3);
+        let gpt = Gpt::new(3, 16, seq.len(), 32, &mut rng);
+
+        let (first, last) = train_next_token(&gpt, &seq, 600, 0.02);
+        assert!(last < first * 0.1, "GPT não treinou: {first} -> {last}");
+
+        // geração GULOSA a partir de "ab" deve continuar o padrão: c,a,b,c,a,...
+        let mut gen_rng = Rng::new(0);
+        let out = gpt.generate(&[0, 1], 6, 0.0, &mut gen_rng);
+        assert_eq!(out, vec![0, 1, 2, 0, 1, 2, 0, 1], "geração errada: {out:?}");
+    }
+
+    #[test]
+    fn forward_tem_a_forma_certa() {
+        let mut rng = Rng::new(1);
+        let gpt = Gpt::new(5, 8, 4, 16, &mut rng);
+        let logits = gpt.forward(&[1, 2, 3]).value();
+        assert_eq!(logits.shape, vec![3, 5]); // [seq, vocab]
+    }
+}
