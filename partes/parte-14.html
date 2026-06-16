@@ -739,7 +739,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/safetensors.rs" target="_blank">safetensors.rs</a> (interop HF) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/os.rs" target="_blank">os.rs</a> (env/args/exec) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/fs.rs" target="_blank">fs.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/time.rs" target="_blank">time.rs</a> (duração/cronómetro).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -749,7 +750,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/serve.az" target="_blank">serve.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/safetensors.az" target="_blank">safetensors.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/os.az" target="_blank">os.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/fs.az" target="_blank">fs.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/fs.az" target="_blank">fs.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/time.az" target="_blank">time.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -758,17 +760,18 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_demo.rs" target="_blank">serve_demo</a>,
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_run.rs" target="_blank">serve_run</a> (servidor p/ curl),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/safetensors_demo.rs" target="_blank">safetensors_demo</a> (round-trip de pesos),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/os_demo.rs" target="_blank">os_demo</a> (env/exec real).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/os_demo.rs" target="_blank">os_demo</a> (env/exec real),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/time_demo.rs" target="_blank">time_demo</a> (cronómetro real).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — json/io/flags/random/hash/http/serve/safetensors/os/fs/path/time</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>49/49</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>54/54</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>Reader/Writer</b><span>tronco componível</span></div>
-              <div class="metric ok"><b>os·fs·path</b><span>track DevOps</span></div>
+              <div class="metric ok"><b>os·fs·path·time</b><span>track DevOps</span></div>
             </div>
 
             <div class="callout note">
@@ -779,7 +782,9 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
                 <strong>subprocessos</strong> (<code>env</code> devolve <code>?string</code> — o <code>nil</code>-as-opcional;
                 <code>exec</code> captura <code>code</code>/<code>stdout</code>/<code>stderr</code>, estilo Go).
                 <code>path</code>: manipulação <em>pura</em> de caminhos (<code>join</code>/<code>parent</code>/<code>ext</code>/<code>basename</code>).
-                <code>fs</code>: o sistema de ficheiros real (<code>exists</code>/<code>is_dir</code>/<code>read_dir</code>/<code>walk</code>/<code>size</code>).</p>
+                <code>fs</code>: o sistema de ficheiros real (<code>exists</code>/<code>is_dir</code>/<code>read_dir</code>/<code>walk</code>/<code>size</code>).
+                <code>time</code>: <code>Duration</code>, relógio monotónico (<code>Stopwatch</code>) e hora UNIX — para timeouts,
+                benchmarks e observabilidade.</p>
                 <div class="code-block">
                   <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">fs + path (API .az)</span></div>
 <pre><code class="language-ayeze">let p = path.join("modelos", "gpt.safetensors")  // "modelos/gpt.safetensors"
