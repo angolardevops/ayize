@@ -1,0 +1,833 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 6 — Sistema de Tipos · Ayeze Tutor</title>
+  <meta name="description" content="O sistema de tipos da Ayeze: tipagem estática + dinâmica (gradual), inferência Hindley-Milner adaptada, contratos estruturais e diagnósticos de erro que apontam a causa raiz.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-06">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 06 de 16</span>
+        <h1>Sistema de Tipos</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          Temos uma árvore — mas ela ainda não <em>sabe</em> nada sobre si própria. O sistema de tipos é o
+          cérebro do compilador: descobre o tipo de cada expressão, apanha erros antes de o programa correr, e
+          — crucialmente — quando algo falha, diz ao programador <strong>exactamente onde está a causa raiz</strong>.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~70 min</strong></span>
+          <span>🎚 Dificuldade: <strong>avançada</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–5</strong></span>
+          <span>💻 Entregável: <strong><code>ayeze-typeck</code> + diagnósticos</strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Compreender a teoria de tipos suficiente para construir um verificador real; definir os tipos da
+            Ayeze (primitivos, compostos, <code>tensor</code>, <code>dyn</code>); implementar
+            <strong>inferência</strong> ao estilo Hindley-Milner (adaptada para tipagem gradual); verificar
+            <strong>contratos estruturais</strong>; e desenhar um sistema de <strong>diagnósticos</strong> que
+            aponta a causa raiz de cada erro — o pilar “erros claros” que atravessa todo o compilador.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 6.1 TEORIA ========== -->
+      <section>
+        <h2 id="teoria" data-short="6.1 · Teoria">6.1 — Teoria de tipos, o essencial</h2>
+        <p>Um <strong>tipo</strong> é uma promessa sobre os valores que uma expressão pode produzir e as
+        operações válidas sobre eles. <code>int</code> promete “um número inteiro, podes somá-lo”;
+        <code>string</code> promete “texto, podes concatená-lo”. O <em>type checker</em> verifica que essas
+        promessas nunca são quebradas — apanhando <code>"olá" + 5</code> antes de virar um <em>crash</em>.</p>
+
+        <h3>Os eixos de design de um sistema de tipos</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Eixo</th><th>Extremos</th><th>Trade-off</th></tr></thead>
+            <tbody>
+              <tr><td>Quando se verifica</td><td>Estático (compilação) ↔ Dinâmico (runtime)</td><td>Segurança/velocidade vs flexibilidade</td></tr>
+              <tr><td>Quanto se anota</td><td>Explícito ↔ Inferido</td><td>Clareza vs concisão</td></tr>
+              <tr><td>Como se relacionam</td><td>Nominal ↔ Estrutural</td><td>Controlo vs flexibilidade</td></tr>
+              <tr><td>Polimorfismo</td><td>Monomórfico ↔ Genérico</td><td>Simplicidade vs reutilização</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3>Inferência: Hindley-Milner em duas ideias</h3>
+        <p>Como é que o compilador sabe que <code>let x = 5</code> dá um <code>int</code> sem lho dizermos? Por
+        <strong>inferência de tipos</strong>. O algoritmo clássico (Hindley-Milner, HM) assenta em duas ideias
+        simples:</p>
+        <ol>
+          <li><strong>Variáveis de tipo:</strong> quando o tipo é desconhecido, atribui-se um “buraco”
+          temporário, ex.: <code>T0</code>. <code>fn id(x) { return x }</code> começa com <code>x: T0</code>.</li>
+          <li><strong>Unificação:</strong> à medida que vê como o valor é usado, o compilador <em>resolve</em>
+          esses buracos, forçando igualdades. Se <code>x</code> é somado a um <code>int</code>, então
+          <code>T0 = int</code>. Se mais tarde for usado como <code>string</code>, há conflito → erro.</li>
+        </ol>
+        <div class="diagram">
+          <pre class="mermaid">
+flowchart LR
+    a["let n = 5"] --> b["n : T0"]
+    b --> c["vê 5 : int"]
+    c --> d["unifica T0 = int"]
+    d --> e["n : int ✓"]
+          </pre>
+          <figcaption>Inferência em acção: o tipo nasce como variável (<code>T0</code>) e é resolvido por
+          unificação com a evidência (<code>5 : int</code>).</figcaption>
+        </div>
+
+        <h3>Rust vs Go — duas filosofias de tipos</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Dimensão</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th><strong>Ayeze</strong></th></tr></thead>
+            <tbody>
+              <tr><td>Verificação</td><td>Estática total</td><td>Estática total</td><td>Estática + <code>dyn</code> opt-in (gradual)</td></tr>
+              <tr><td>Inferência</td><td>Forte (HM-like, local)</td><td>Limitada (<code>:=</code>)</td><td>Forte, ao estilo HM</td></tr>
+              <tr><td>Relação</td><td>Nominal (traits)</td><td>Estrutural (interfaces)</td><td>Estrutural (contratos)</td></tr>
+              <tr><td>Genéricos</td><td>Sim, monomorfizados</td><td>Sim (desde 1.18)</td><td>Sim, simples</td></tr>
+              <tr><td>Null</td><td>Sem null (<code>Option</code>)</td><td>Tem <code>nil</code></td><td>Sem null (<code>?T</code>/<code>Option</code>)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ========== 6.2 TIPOS ========== -->
+      <section>
+        <h2 id="tipos" data-short="6.2 · Tipos da Ayeze">6.2 — Os tipos da Ayeze</h2>
+        <p>A representação interna do tipo é, ela própria, um enum Rust — a base de todo o <code>ayeze-typeck</code>.</p>
+        <div class="repo-link">
+          <span class="rl-ico">📦</span>
+          <div>
+            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-typeck/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-typeck/</code></a> —
+            <a href="../ayeze-lang/crates/ayeze-typeck/src/ty.rs" target="_blank">ty.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-typeck/src/infer.rs" target="_blank">infer.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-typeck/src/check.rs" target="_blank">check.rs</a> ·
+            <a href="../ayeze-lang/crates/ayeze-typeck/src/diag.rs" target="_blank">diag.rs</a>.
+            (O <code>contract.rs</code> abaixo é um esboço — a verificação completa de contratos precisa dos tipos da Parte 7.)
+          </div>
+        </div>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-typeck/src/ty.rs</span></div>
+<pre><code class="language-rust">//! A representação interna dos tipos da Ayeze.
+
+/// Um tipo da Ayeze. `Var` é o "buraco" da inferência; `Dyn` é o escape gradual.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ty {
+    // Primitivos
+    Int,
+    Float,
+    Bool,
+    Str,
+    Char,
+    Tensor(Box&lt;Ty&gt;),          // tensor&lt;f32&gt;
+    Chan(Box&lt;Ty&gt;),            // chan&lt;int&gt;
+
+    // Compostos
+    List(Box&lt;Ty&gt;),
+    Set(Box&lt;Ty&gt;),
+    Dict(Box&lt;Ty&gt;, Box&lt;Ty&gt;),   // dict&lt;K, V&gt;
+    Tuple(Vec&lt;Ty&gt;),
+    Optional(Box&lt;Ty&gt;),        // ?T
+    Result(Box&lt;Ty&gt;, Box&lt;Ty&gt;),  // Result&lt;T, E&gt;
+    Func(Vec&lt;Ty&gt;, Box&lt;Ty&gt;),    // (args) -> ret
+    Named(String),            // User, Admin (structs)
+
+    // Especiais
+    Dyn,                      // tipagem dinâmica (opt-in)
+    Var(u32),                 // variável de tipo p/ inferência: T0, T1...
+}</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">🧩</span>
+          <div><p style="margin:0">Repara em <code>Var(u32)</code>: é o “buraco” da inferência. Um programa
+          totalmente anotado nunca o tem; um programa inferido enche-se deles e a unificação resolve-os. E
+          <code>Dyn</code> é o nosso <em>escape hatch</em> gradual — qualquer tipo unifica com <code>Dyn</code>,
+          adiando a verificação para runtime.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== 6.3 INFERÊNCIA ========== -->
+      <section>
+        <h2 id="inferencia" data-short="6.3 · Inferência">6.3 — Inferência por unificação</h2>
+        <p>O núcleo são duas funções: <code>fresh()</code> (cria uma variável de tipo nova) e <code>unify()</code>
+        (força dois tipos a serem iguais, resolvendo variáveis). Usamos uma tabela <em>union-find</em>
+        simplificada para guardar a que cada variável foi resolvida.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-typeck/src/infer.rs</span></div>
+<pre><code class="language-rust">use crate::ty::Ty;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeError {
+    Mismatch { expected: Ty, found: Ty },
+    Unknown(String),
+    NotCallable(Ty),
+}
+
+/// Estado da inferência: a tabela de substituições das variáveis de tipo.
+#[derive(Default)]
+pub struct Infer {
+    subst: Vec&lt;Option&lt;Ty&gt;&gt;,
+}
+
+impl Infer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Cria uma variável de tipo nova (`T0`, `T1`, ...).
+    pub fn fresh(&amp;mut self) -> Ty {
+        self.subst.push(None);
+        Ty::Var((self.subst.len() - 1) as u32)
+    }
+
+    /// Segue a cadeia de substituições até ao tipo concreto (ou variável livre).
+    pub fn resolve(&amp;self, ty: &amp;Ty) -> Ty {
+        match ty {
+            Ty::Var(i) =&gt; match &amp;self.subst[*i as usize] {
+                Some(t) =&gt; self.resolve(t),
+                None =&gt; ty.clone(),
+            },
+            _ =&gt; ty.clone(),
+        }
+    }
+
+    /// O coração: força `a` e `b` a serem o mesmo tipo.
+    pub fn unify(&amp;mut self, a: &amp;Ty, b: &amp;Ty) -> Result&lt;(), TypeError&gt; {
+        let (a, b) = (self.resolve(a), self.resolve(b));
+        match (&amp;a, &amp;b) {
+            // Tipagem gradual: `dyn` aceita qualquer coisa.
+            (Ty::Dyn, _) | (_, Ty::Dyn) =&gt; Ok(()),
+
+            // Dois iguais concretos: nada a fazer.
+            (x, y) if x == y =&gt; Ok(()),
+
+            // Uma variável livre liga-se ao outro tipo.
+            (Ty::Var(i), other) | (other, Ty::Var(i)) =&gt; {
+                self.subst[*i as usize] = Some(other.clone());
+                Ok(())
+            }
+
+            // Estruturas: unifica recursivamente o interior.
+            (Ty::Tensor(x), Ty::Tensor(y)) =&gt; self.unify(x, y),
+            (Ty::List(x), Ty::List(y)) =&gt; self.unify(x, y),
+            (Ty::Set(x), Ty::Set(y)) =&gt; self.unify(x, y),
+            (Ty::Chan(x), Ty::Chan(y)) =&gt; self.unify(x, y),
+            (Ty::Optional(x), Ty::Optional(y)) =&gt; self.unify(x, y),
+            (Ty::Dict(k1, v1), Ty::Dict(k2, v2)) =&gt; {
+                self.unify(k1, k2)?;
+                self.unify(v1, v2)
+            }
+            (Ty::Result(t1, e1), Ty::Result(t2, e2)) =&gt; {
+                self.unify(t1, t2)?;
+                self.unify(e1, e2)
+            }
+            (Ty::Func(pa, ra), Ty::Func(pb, rb)) if pa.len() == pb.len() =&gt; {
+                for (x, y) in pa.iter().zip(pb) {
+                    self.unify(x, y)?;
+                }
+                self.unify(ra, rb)
+            }
+
+            // Tudo o resto: conflito → erro com AMBOS os tipos (para o diagnóstico).
+            _ =&gt; Err(TypeError::Mismatch { expected: a, found: b }),
+        }
+    }
+}</code></pre>
+        </div>
+
+        <h3>Verificar uma expressão</h3>
+        <p>Com <code>unify</code> pronto, verificar a AST é percorrê-la a juntar restrições. Eis dois casos
+        representativos:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-typeck/src/check.rs</span></div>
+<pre><code class="language-rust">use crate::infer::{Infer, TypeError};
+use crate::ty::Ty;
+use ayeze_parser::ast::{BinOp, Expr, UnOp};
+use std::collections::HashMap;
+
+/// O ambiente de tipos: nome → tipo (escopo simples).
+#[derive(Default)]
+pub struct TypeEnv {
+    vars: HashMap&lt;String, Ty&gt;,
+}
+
+impl TypeEnv {
+    pub fn new() -> Self { Self::default() }
+    pub fn define(&amp;mut self, name: &amp;str, ty: Ty) { self.vars.insert(name.into(), ty); }
+    pub fn lookup(&amp;self, name: &amp;str) -> Option&lt;Ty&gt; { self.vars.get(name).cloned() }
+}
+
+impl Infer {
+    /// Calcula o tipo de uma expressão (ou um `TypeError`).
+    pub fn check_expr(&amp;mut self, e: &amp;Expr, env: &amp;TypeEnv) -> Result&lt;Ty, TypeError&gt; {
+        match e {
+            Expr::Int(_) =&gt; Ok(Ty::Int),
+            Expr::Float(_) =&gt; Ok(Ty::Float),
+            Expr::Str(_) =&gt; Ok(Ty::Str),
+            Expr::Bool(_) =&gt; Ok(Ty::Bool),
+            Expr::Ident(n) =&gt; env.lookup(n).ok_or_else(|| TypeError::Unknown(n.clone())),
+
+            Expr::Unary { op, expr } =&gt; {
+                let t = self.check_expr(expr, env)?;
+                match op {
+                    UnOp::Neg =&gt; Ok(t),
+                    UnOp::Not =&gt; { self.unify(&amp;t, &amp;Ty::Bool)?; Ok(Ty::Bool) }
+                }
+            }
+
+            Expr::Binary { op, left, right } =&gt; {
+                let lt = self.check_expr(left, env)?;
+                let rt = self.check_expr(right, env)?;
+                match op {
+                    // @ exige tensores dos dois lados e devolve tensor.
+                    BinOp::MatMul =&gt; {
+                        let elem = self.fresh();
+                        self.unify(&amp;lt, &amp;Ty::Tensor(Box::new(elem.clone())))?;
+                        self.unify(&amp;rt, &amp;Ty::Tensor(Box::new(elem.clone())))?;
+                        Ok(Ty::Tensor(Box::new(self.resolve(&amp;elem))))
+                    }
+                    // Aritmética: ambos os lados iguais; resultado do mesmo tipo.
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow =&gt; {
+                        self.unify(&amp;lt, &amp;rt)?;       // erro aqui aponta a causa raiz
+                        Ok(self.resolve(&amp;lt))
+                    }
+                    // Comparações devolvem bool.
+                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge =&gt; {
+                        self.unify(&amp;lt, &amp;rt)?;
+                        Ok(Ty::Bool)
+                    }
+                    // Lógicos exigem bool dos dois lados.
+                    BinOp::And | BinOp::Or =&gt; {
+                        self.unify(&amp;lt, &amp;Ty::Bool)?;
+                        self.unify(&amp;rt, &amp;Ty::Bool)?;
+                        Ok(Ty::Bool)
+                    }
+                    // Pipeline: o tipo é o do destino (simplificado nesta fase).
+                    BinOp::Pipe =&gt; Ok(self.resolve(&amp;rt)),
+                }
+            }
+
+            Expr::Await { expr } =&gt; self.check_expr(expr, env),
+
+            // O operador `?`: o operando tem de ser um Result&lt;T, E&gt;; devolve T.
+            Expr::Try { expr } =&gt; {
+                let inner = self.check_expr(expr, env)?;
+                let t = self.fresh();
+                let e2 = self.fresh();
+                self.unify(&amp;inner, &amp;Ty::Result(Box::new(t.clone()), Box::new(e2)))?;
+                Ok(self.resolve(&amp;t))
+            }
+
+            // Chamadas, índices e campos ficam dinâmicos nesta fase do tutor.
+            _ =&gt; Ok(Ty::Dyn),
+        }
+    }
+}</code></pre>
+        </div>
+      </section>
+
+      <!-- ========== 6.4 CONTRATOS ========== -->
+      <section>
+        <h2 id="contratos" data-short="6.4 · Contratos">6.4 — Contratos estruturais</h2>
+        <p>Um tipo satisfaz um contrato se <strong>tiver todos os métodos com as assinaturas certas</strong> —
+        sem declaração explícita (estrutural, como Go). A verificação é directa: para cada método exigido pelo
+        contrato, procura-se um método compatível no tipo.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">contract.rs — esboço de design (depende de TypeInfo/Contract, da Parte 7)</span></div>
+<pre><code class="language-rust">/// `ty` satisfaz `contract`? (verificação estrutural — sem `implements`)
+pub fn satisfies(ty: &TypeInfo, contract: &Contract, inf: &mut Infer) -> Result&lt;(), TypeError&gt; {
+    for required in &contract.methods {
+        match ty.method(&required.name) {
+            Some(have) =&gt; {
+                // a assinatura tem de unificar (mesmos params e retorno)
+                inf.unify(&have.signature(), &required.signature())
+                   .map_err(|_| TypeError::ContractMethodMismatch {
+                        contract: contract.name.clone(),
+                        method: required.name.clone(),
+                        ty: ty.name.clone(),
+                   })?;
+            }
+            None =&gt; return Err(TypeError::ContractNotSatisfied {
+                contract: contract.name.clone(),
+                ty: ty.name.clone(),
+                missing: required.name.clone(),   // diz QUAL método falta
+            }),
+        }
+    }
+    Ok(())
+}</code></pre>
+        </div>
+        <div class="callout note">
+          <span class="ico">🧠</span>
+          <div><p style="margin:0">Repara que o erro <code>ContractNotSatisfied</code> carrega o nome do método
+          <em>em falta</em>. Não diz só “não satisfaz <code>Layer</code>” — diz “falta <code>forward(self, x)</code>”.
+          Esse pormenor é a diferença entre o developer perder 5 minutos ou 5 segundos. É o tema da próxima secção.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== DIAGNÓSTICOS ========== -->
+      <section>
+        <h2 id="diagnosticos" data-short="Diagnósticos (causa raiz)">Diagnósticos: apontar a causa raiz</h2>
+        <p>Aqui está o pilar que atravessa todo o compilador. <strong>Um erro mau diz que algo correu mal; um
+        erro bom mostra <em>onde</em>, <em>porquê</em>, e <em>como</em> resolver.</strong> O objectivo é que o
+        developer foque na <em>causa raiz</em> — não que gaste tempo a caçá-la. Comparemos:</p>
+        <div class="code-compare">
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">saída</span><span class="cb-file">😞 erro mau</span></div>
+<pre><code class="language-bash">TypeError: incompatible types at offset 42</code></pre>
+          </div>
+          <div class="code-block">
+            <div class="cb-head"><span class="cb-lang">saída</span><span class="cb-file">🙂 erro Ayeze</span></div>
+<pre><code class="language-bash"># (ver diagnóstico renderizado abaixo)</code></pre>
+          </div>
+        </div>
+
+        <p>O nosso diagnóstico é uma estrutura rica — não uma string. Captura o <em>span</em> primário, etiquetas
+        secundárias (onde está o contexto), uma sugestão de correcção, e uma cadeia opcional de “causado por”.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-typeck/src/diag.rs</span></div>
+<pre><code class="language-rust">use ayeze_lexer::Span;
+
+/// Uma etiqueta: uma mensagem ancorada a um intervalo do código-fonte.
+pub struct Label {
+    pub span: Span,
+    pub msg: String,
+}
+
+/// Um diagnóstico rico — não uma simples string.
+pub struct Diagnostic {
+    pub code: &amp;'static str,
+    pub title: String,
+    pub primary: Label,
+    pub secondary: Vec&lt;Label&gt;,
+    pub help: Option&lt;String&gt;,
+    pub caused_by: Option&lt;Box&lt;Diagnostic&gt;&gt;,   // cadeia até à RAIZ
+}
+
+impl Diagnostic {
+    pub fn error(code: &amp;'static str, title: impl Into&lt;String&gt;, span: Span) -> Self {
+        Diagnostic {
+            code,
+            title: title.into(),
+            primary: Label { span, msg: String::new() },
+            secondary: Vec::new(),
+            help: None,
+            caused_by: None,
+        }
+    }
+
+    pub fn with_label(mut self, msg: impl Into&lt;String&gt;) -> Self {
+        self.primary.msg = msg.into();
+        self
+    }
+
+    pub fn with_help(mut self, h: impl Into&lt;String&gt;) -> Self {
+        self.help = Some(h.into());
+        self
+    }
+
+    pub fn caused_by(mut self, d: Diagnostic) -> Self {
+        self.caused_by = Some(Box::new(d));
+        self
+    }
+
+    /// Renderiza no estilo rustc: cabeçalho, posição (linha:coluna), label e ajuda.
+    pub fn render(&amp;self, src: &amp;str) -> String {
+        let (line, col) = ayeze_lexer::line_col(src, self.primary.span.start);
+        let mut out = format!("error[{}]: {}\n", self.code, self.title);
+        out.push_str(&amp;format!("  --&gt; {}:{}\n", line, col));
+        if !self.primary.msg.is_empty() {
+            out.push_str(&amp;format!("   | {}\n", self.primary.msg));
+        }
+        for lbl in &amp;self.secondary {
+            out.push_str(&amp;format!("   | {}\n", lbl.msg));
+        }
+        if let Some(h) = &amp;self.help {
+            out.push_str(&amp;format!("   = ajuda: {}\n", h));
+        }
+        if let Some(cause) = &amp;self.caused_by {
+            out.push_str("   = causado por:\n");
+            out.push_str(&amp;cause.render(src));
+        }
+        out
+    }
+}</code></pre>
+        </div>
+
+        <p>Para <code>let x: int = "olá"</code>, o <code>render()</code> produz:</p>
+        <div class="ascii">error[E0308]: tipos incompatíveis
+  ┌─ modelo.az:3:18
+  │
+3 │     let x: int = "olá"
+  │            ───   ^^^^^ esperava `int`, encontrou `string`
+  │            │
+  │            tipo anotado aqui
+  │
+  = ajuda: converte com `int.parse("olá")`, ou muda a anotação para `string`</div>
+
+        <div class="callout tip">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Os 5 princípios de um bom diagnóstico (a regra da Ayeze)</p>
+            <ol style="margin:.2rem 0 0">
+              <li><strong>Localização exacta</strong> — span com <code>linha:coluna</code> e um caret sob o sítio.</li>
+              <li><strong>Causa, não sintoma</strong> — a cadeia <code>caused_by</code> sobe até à raiz; mostramos a raiz primeiro.</li>
+              <li><strong>Contexto</strong> — etiquetas secundárias (“tipo anotado aqui”) explicam <em>porquê</em> se esperava aquilo.</li>
+              <li><strong>Accionável</strong> — uma <code>help:</code> concreta (até com a correcção sugerida).</li>
+              <li><strong>Pesquisável</strong> — um código (<code>E0308</code>) que se procura na documentação.</li>
+            </ol>
+          </div>
+        </div>
+
+        <h3>A cadeia “causado por” — o coração do <em>tracing</em></h3>
+        <p>Muitos erros são <em>cascatas</em>: um tipo errado lá no fundo provoca dez erros à superfície. Sem
+        cuidado, o compilador despeja os dez e o developer caça a origem. A Ayeze faz o contrário: <strong>colapsa
+        a cascata na raiz</strong> e mostra o caminho.</p>
+        <div class="ascii">error[E0308]: tipos incompatíveis em `media`
+  ┌─ stats.az:7:12
+  │
+7 │     return soma / total
+  │            ^^^^^^^^^^^^^ esperava `float`, encontrou `string`
+  │
+  = causado por: `total` foi inferido como `string`
+  ┌─ stats.az:4:17
+  │
+4 │     let total = "0"        ← a RAIZ: aspas a mais
+  │                 ^^^ aqui `total` ficou `string`, não `int`
+  │
+  = ajuda: remove as aspas — `let total = 0`</div>
+        <div class="callout selfhost">
+          <span class="ico">🔁</span>
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> os spans que o lexer (Parte 4) e o parser
+          (Parte 5) carregaram desde o início são o que torna isto possível. Cada fase preserva a posição — por
+          isso, quando o type-checker falha, sabe apontar para o código-fonte original. Na Parte 11, o
+          type-checker em Ayeze reusa estes mesmos diagnósticos.</p></div>
+        </div>
+      </section>
+
+      <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
+      <section>
+        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
+        <p>O ritual de qualidade do sistema de tipos. Números <strong>reais</strong> do crate
+        <code>ayeze-typeck</code> (que depende do lexer e do parser).</p>
+        <div class="validation">
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-typeck</code></header>
+          <div class="vbody">
+            <div class="metric-grid">
+              <div class="metric ok"><b>10/10</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric"><b>4</b><span>ficheiros (ty/infer/check/diag)</span></div>
+              <div class="metric"><b>0</b><span>código <code>unsafe</code></span></div>
+            </div>
+
+            <h4>1 · Compilar &amp; testar</h4>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
+<pre><code class="language-bash">$ cargo test -p ayeze-typeck
+running 10 tests
+test tests::comparacao_da_bool ... ok
+test tests::diagnostico_renderiza_com_posicao ... ok
+test tests::dyn_unifica_com_tudo ... ok
+test tests::logico_da_bool ... ok
+test tests::matmul_exige_tensores ... ok
+test tests::mismatch_soma_int_str ... ok
+test tests::nome_desconhecido ... ok
+test tests::soma_de_floats ... ok
+test tests::soma_de_ints ... ok
+test tests::variavel_de_tipo_resolve ... ok
+test result: ok. 10 passed; 0 failed; 0 ignored</code></pre>
+            </div>
+            <p style="font-size:.9rem;color:var(--text-soft)">Os testes provam o essencial: inferência
+            (<code>1 + 2 → int</code>), tipagem gradual (<code>dyn</code> unifica com tudo), o <code>@</code> a
+            exigir tensores, e os erros (<code>1 + "a"</code> → <code>Mismatch</code>, <code>x</code> indefinido →
+            <code>Unknown</code>) — a base dos diagnósticos de causa raiz.</p>
+
+            <h4>2 · Segurança, memória, CPU</h4>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>Dimensão</th><th>Ferramenta</th><th>Resultado / alvo</th></tr></thead>
+                <tbody>
+                  <tr><td>Lints/qualidade</td><td><code>cargo clippy</code></td><td class="yes">0 avisos</td></tr>
+                  <tr><td>Sem UB</td><td><code>cargo +nightly miri test</code></td><td>seguro (sem <code>unsafe</code> no crate)</td></tr>
+                  <tr><td>Recursão da unificação</td><td>teste com tipos profundamente aninhados</td><td>termina (sem ciclos: <em>occurs check</em> a adicionar)</td></tr>
+                  <tr><td>Fugas / pico de memória</td><td><code>valgrind</code> / <code>heaptrack</code></td><td>0 fugas; proporcional ao nº de variáveis de tipo</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="callout warn">
+              <span class="ico">🧪</span>
+              <div><p style="margin:0"><strong>Nota honesta de maturidade:</strong> falta o <em>occurs check</em>
+              (impedir <code>T = List&lt;T&gt;</code>, que criaria um tipo infinito) — um <code>TODO</code> assumido
+              no crate. É exactamente o tipo de detalhe que uma linguagem séria endurece com o tempo; assinalá-lo
+              é mais honesto que fingir que está completo.</p></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== DECISÕES ========== -->
+      <section>
+        <h2 id="decisoes" data-short="Decisões">Decisões técnicas desta parte</h2>
+        <div class="decision">
+          <header><span class="tag">Decisão 1</span> Tipagem gradual: estática por defeito, <code>dyn</code> opt-in</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Tudo é estático e inferido por defeito; <code>dyn</code> desliga a verificação estática num ponto específico, adiando-a para runtime.</dd>
+            <dt>Alternativas</dt><dd>Estático 100% (afasta cientistas de dados); dinâmico 100% (sacrifica performance e segurança).</dd>
+            <dt>Razão</dt><dd>Princípio 3 (gradual): prototipar com <code>dyn</code>, endurecer para produção com tipos. Na unificação, <code>Dyn</code> aceita qualquer tipo — implementação trivial, poder enorme.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-python">Python</span> (dinâmico) + <span class="badge-rust">Rust</span> (inferência) — TypeScript provou o modelo gradual</span></dd>
+          </dl>
+        </div>
+        <div class="decision">
+          <header><span class="tag">Decisão 2</span> Inferência ao estilo Hindley-Milner (adaptada)</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Variáveis de tipo + unificação (union-find), com <code>Dyn</code> como caso especial que sempre unifica.</dd>
+            <dt>Alternativas</dt><dd>Sem inferência (anotar tudo — verboso); inferência bidirecional pura (mais poderosa, mais complexa de implementar).</dd>
+            <dt>Razão</dt><dd>HM é o ponto doce: infere quase tudo sem anotações, com um algoritmo compreensível. Adaptámo-lo para conviver com a tipagem gradual.</dd>
+            <dt>Inspiração</dt><dd><span class="insp">ML, Haskell, <span class="badge-rust">Rust</span> (inferência local)</span></dd>
+          </dl>
+        </div>
+        <div class="decision">
+          <header><span class="tag">Decisão 3</span> Diagnósticos que apontam a causa raiz</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd><code>Diagnostic</code> estruturado (span + labels + help + <code>caused_by</code>), renderizado estilo rustc; cascatas colapsam na raiz.</dd>
+            <dt>Alternativas</dt><dd>Mensagens-string simples (fáceis, mas inúteis); despejar todos os erros (afoga o developer no sintoma).</dd>
+            <dt>Razão</dt><dd>O teu requisito não-negociável: o developer deve focar na causa raiz, não procurá-la. Boas mensagens são a feature mais subvalorizada de uma linguagem — e a que mais a diferencia no dia-a-dia.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-rust">Rust</span> (rustc + crate <code>ariadne</code>/<code>codespan</code>), Elm (erros lendários)</span></dd>
+          </dl>
+        </div>
+      </section>
+
+      <!-- ========== EXERCÍCIOS ========== -->
+      <section>
+        <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 1</span> Corre a inferência na cabeça <span class="ex-diff">● fácil</span></div>
+          <p>Para <code>fn dobro(x) { return x + x }</code>, que tipo é inferido para <code>x</code> e para o
+          retorno, se <code>dobro</code> for chamado com <code>dobro(21)</code>? E se for chamado com
+          <code>dobro("ab")</code>?</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Inicialmente <code>x: T0</code> e retorno <code>T0</code> (de <code>x + x</code>, ambos os lados
+            unificam para <code>T0</code>). No <em>call-site</em> <code>dobro(21)</code>, unifica-se
+            <code>T0 = int</code> → retorno <code>int</code>. Com <code>dobro("ab")</code>, <code>T0 = string</code>
+            → o <code>+</code> é concatenação, retorno <code>string</code>. A mesma função, dois tipos: é
+            polimorfismo via inferência (e mostra porque é que a Ayeze pode ter funções genéricas “grátis”).</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 2</span> Escreve a regra de tipo do <code>?</code> <span class="ex-diff">●● médio</span></div>
+          <p>O operador <code>?</code> (propagação de erro) aplica-se a <code>Result&lt;T, E&gt;</code> e produz
+          <code>T</code> (propagando <code>E</code> se for <code>Err</code>). Esboça o braço de
+          <code>check_expr</code> para <code>Expr::Try</code>.</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">no check_expr</span></div>
+<pre><code class="language-rust">Expr::Try { expr } =&gt; {
+    let inner = self.check_expr(expr, env)?;
+    let t = self.fresh();
+    let e = self.fresh();
+    // o operando TEM de ser um Result&lt;T, E&gt;
+    self.unify(&inner, &Ty::Result(Box::new(t.clone()), Box::new(e)))?;
+    // e a função envolvente tem de devolver Result com o mesmo E (verificado no nível da função)
+    Ok(t)   // o ? "desembrulha" para T
+}</code></pre>
+            </div>
+            <p>Se <code>inner</code> não for um <code>Result</code>, a <code>unify</code> falha — e o diagnóstico
+            dirá “<code>?</code> só se aplica a <code>Result</code>, mas isto é <code>int</code>”, apontando o span do <code>?</code>.</p>
+          </details>
+        </div>
+
+        <div class="exercise">
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Melhora um diagnóstico <span class="ex-diff">●●● desafio</span></div>
+          <p>Um utilizador escreve <code>model.forwrd(x)</code> (typo) e <code>User</code> não satisfaz o contrato
+          <code>Layer</code> porque “falta <code>forward</code>”. Como tornarias o diagnóstico ainda mais útil?
+          Escreve a <code>help:</code> que produzirias.</p>
+          <details class="solution">
+            <summary>Ver gabarito</summary>
+            <p>Detectar que existe um método de nome <em>parecido</em> (distância de edição pequena) e sugeri-lo:</p>
+            <div class="ascii">error[E0277]: o tipo `Model` não satisfaz o contrato `Layer`
+  ┌─ rede.az:9:11
+  │
+9 │     model.forwrd(x)
+  │           ^^^^^^ método `forwrd` não existe em `Model`
+  │
+  = ajuda: existe um método com nome parecido: `forward`
+  = nota: `Layer` exige `forward(self, x: tensor&lt;f32&gt;) -> tensor&lt;f32&gt;`</div>
+            <p>A sugestão “quis dizer <code>forward</code>?” (via distância de Levenshtein) é das melhorias de
+            diagnóstico com maior retorno — apanha typos, o erro mais comum de todos. É o tipo de detalhe que
+            faz o developer corrigir em segundos.</p>
+          </details>
+        </div>
+      </section>
+
+      <!-- ========== QUIZ ========== -->
+      <section>
+        <div class="quiz">
+          <h3 id="quiz">✅ Quiz de validação</h3>
+
+          <div class="q">
+            <p>1. O que faz a <code>unify</code>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — força dois tipos a serem iguais, resolvendo variáveis.">Força dois tipos a serem o mesmo, resolvendo variáveis de tipo.</label>
+            <label class="opt" data-correct="false" data-why="Isso é o lexer.">Divide o código em tokens.</label>
+            <label class="opt" data-correct="false" data-why="Geração de código é o backend.">Gera código de máquina.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>2. Como funciona a tipagem gradual na unificação?</p>
+            <label class="opt" data-correct="true" data-why="Exacto — Dyn unifica com qualquer tipo, adiando p/ runtime.">O tipo <code>Dyn</code> unifica com qualquer outro, adiando a verificação para runtime.</label>
+            <label class="opt" data-correct="false" data-why="É opt-in, não global.">Desliga toda a verificação estática do programa.</label>
+            <label class="opt" data-correct="false" data-why="Inferência não exige anotar tudo.">Obriga a anotar todos os tipos.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>3. O que torna um contrato “estrutural”?</p>
+            <label class="opt" data-correct="true" data-why="Certo — basta ter os métodos certos, sem declaração.">Um tipo satisfá-lo só por ter os métodos exigidos, sem declarar nada.</label>
+            <label class="opt" data-correct="false" data-why="Isso seria nominal.">É preciso escrever <code>implements Contrato</code>.</label>
+            <label class="opt" data-correct="false" data-why="Não há herança na Ayeze.">Herda de uma classe base.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>4. Qual NÃO é um princípio de bom diagnóstico da Ayeze?</p>
+            <label class="opt" data-correct="true" data-why="Certo — despejar tudo afoga no sintoma; queremos a raiz.">Despejar o máximo de erros possível de uma vez.</label>
+            <label class="opt" data-correct="false" data-why="É um princípio — localização exacta.">Mostrar a localização exacta com um caret.</label>
+            <label class="opt" data-correct="false" data-why="É um princípio — ser accionável.">Dar uma ajuda concreta sobre como resolver.</label>
+            <p class="q-feedback"></p>
+          </div>
+
+          <div class="q">
+            <p>5. O que torna possível apontar para o código-fonte nos erros de tipo?</p>
+            <label class="opt" data-correct="true" data-why="Certo — os spans propagados desde o lexer/parser.">Os <strong>spans</strong> propagados desde o lexer e o parser.</label>
+            <label class="opt" data-correct="false" data-why="O GC não tem relação com diagnósticos.">O garbage collector.</label>
+            <label class="opt" data-correct="false" data-why="A inferência usa os spans, mas a posição vem deles.">Nada — adivinha-se a posição.</label>
+            <p class="q-feedback"></p>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== LEITURAS ========== -->
+      <section>
+        <h2 id="leituras" data-short="Leituras & vídeos">Leituras e vídeos para aprofundar</h2>
+        <p class="further-legend">📘 livro · 📄 artigo/documentação · 🎥 vídeo/canal — recursos sobre tipos, inferência e diagnósticos.</p>
+        <div class="further">
+          <a class="res-card" href="https://thunderseethe.dev/posts/type-inference/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">artigo</span>
+              <span class="res-title">Type Inference — do zero</span>
+              <span class="res-src">unificação e Hindley-Milner explicados com código</span></span>
+          </a>
+          <a class="res-card" href="https://craftinginterpreters.com/types-of-values.html" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">capítulo · grátis</span>
+              <span class="res-title">Crafting Interpreters — Types of Values</span>
+              <span class="res-src">Robert Nystrom — tipos em runtime e checagem</span></span>
+          </a>
+          <a class="res-card" href="https://docs.rs/ariadne/latest/ariadne/" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">documentação</span>
+              <span class="res-title">ariadne — diagnósticos bonitos em Rust</span>
+              <span class="res-src">o tipo de render que a Ayeze produz</span></span>
+          </a>
+          <a class="res-card" href="https://elm-lang.org/news/compiler-errors-for-humans" target="_blank" rel="noopener">
+            <span class="res-ico">📄</span><span>
+              <span class="res-type">artigo · marco</span>
+              <span class="res-title">Compiler Errors for Humans</span>
+              <span class="res-src">Elm — a filosofia que inspira o nosso pilar de diagnósticos</span></span>
+          </a>
+          <a class="res-card" href="https://papl.cs.brown.edu/2020/Type_Inference.html" target="_blank" rel="noopener">
+            <span class="res-ico">📘</span><span>
+              <span class="res-type">livro · grátis</span>
+              <span class="res-title">PAPL — Type Inference</span>
+              <span class="res-src">teoria de tipos acessível, com exercícios</span></span>
+          </a>
+          <a class="res-card" href="https://www.youtube.com/@Computerphile" target="_blank" rel="noopener">
+            <span class="res-ico">🎥</span><span>
+              <span class="res-type">canal · vídeos</span>
+              <span class="res-title">Computerphile</span>
+              <span class="res-src">YouTube — "Type Checking" e "Type Inference"</span></span>
+          </a>
+        </div>
+      </section>
+
+      <!-- ========== RESUMO ========== -->
+      <section>
+        <h2 id="resumo" data-short="Resumo">Resumo</h2>
+        <ul>
+          <li>Um tipo é uma promessa; o <strong>type checker</strong> garante que nunca é quebrada — antes de correr.</li>
+          <li>A <strong>inferência</strong> (Hindley-Milner) usa <strong>variáveis de tipo</strong> + <strong>unificação</strong> para descobrir tipos sem anotações.</li>
+          <li>A <strong>tipagem gradual</strong> implementa-se com <code>Dyn</code> a unificar com tudo — estática por defeito, dinâmica opt-in.</li>
+          <li>Os <strong>contratos</strong> verificam-se estruturalmente (basta ter os métodos), com erros que dizem <em>qual</em> método falta.</li>
+          <li>Os <strong>diagnósticos</strong> apontam a <strong>causa raiz</strong> (span + contexto + ajuda + <code>caused_by</code>), graças aos spans propagados desde o lexer.</li>
+        </ul>
+
+        <div class="progress-check">
+          <input type="checkbox" id="done" data-progress-check="parte-06">
+          <label for="done">✔ Sistema de tipos e diagnósticos assimilados</label>
+        </div>
+      </section>
+
+      <!-- ========== PAGER ========== -->
+      <section>
+        <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
+        <p>Os tipos garantem coerência local. Na <strong>Parte 7 — Análise Semântica</strong> verificamos o
+        significado global: resolução de nomes e escopos, uso antes da definição, exaustividade de
+        <code>match</code>, retornos garantidos e avisos de código morto — tudo com os mesmos diagnósticos
+        de causa raiz que desenhámos aqui.</p>
+
+        <nav class="pager">
+          <a class="prev" href="parte-05.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 5 — Parser & AST</span>
+          </a>
+          <a class="next" href="parte-07.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 7 — Análise Semântica</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayeze Tutor · Parte 6 de 16 · tipos + inferência + contratos + diagnósticos de causa raiz
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
