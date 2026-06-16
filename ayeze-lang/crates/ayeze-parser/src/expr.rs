@@ -82,7 +82,7 @@ impl Parser {
         match self.advance() {
             Some(Token::Int(n)) => Ok(Expr::Int(n)),
             Some(Token::Float(f)) => Ok(Expr::Float(f)),
-            Some(Token::Str(s)) => Ok(Expr::Str(unquote(&s))),
+            Some(Token::Str(s)) => self.parse_string(&s),
             Some(Token::True) => Ok(Expr::Bool(true)),
             Some(Token::False) => Ok(Expr::Bool(false)),
             Some(Token::Nil) => Ok(Expr::Nil),
@@ -111,8 +111,50 @@ impl Parser {
                 self.no_struct_literal = saved;
                 Ok(e)
             }
+            Some(Token::LBracket) => {
+                // Literal de lista `[e1, e2, ...]` (vírgula final opcional). Dentro
+                // dos `[...]` os literais de struct voltam a ser permitidos.
+                let saved = self.no_struct_literal;
+                self.no_struct_literal = false;
+                let mut items = Vec::new();
+                while self.peek() != Some(&Token::RBracket) {
+                    items.push(self.parse_expr(0)?);
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.no_struct_literal = saved;
+                self.expect(Token::RBracket)?;
+                Ok(Expr::List(items))
+            }
             other => Err(self.error(&format!("expected an expression, found {:?}", other))),
         }
+    }
+
+    /// Um literal de string, com interpolação `${...}`. Sem `${}`, é um `Expr::Str`
+    /// simples; caso contrário, parte-se em fragmentos de texto + sub-expressões
+    /// (cada uma re-lexada e parseada aqui), produzindo um `Expr::Interp`.
+    fn parse_string(&mut self, raw: &str) -> Result<Expr, ParseError> {
+        use ayeze_lexer::{split_interpolation, StrPart};
+        let raw_parts = split_interpolation(raw);
+        // Caminho rápido: nenhuma interpolação → string literal pura.
+        if !raw_parts.iter().any(|p| matches!(p, StrPart::Expr(_))) {
+            return Ok(Expr::Str(unquote(raw)));
+        }
+        let mut parts = Vec::with_capacity(raw_parts.len());
+        for part in raw_parts {
+            match part {
+                StrPart::Text(t) => parts.push(InterpPart::Text(t)),
+                StrPart::Expr(code) => {
+                    let toks = ayeze_lexer::tokenize(&code)
+                        .map_err(|e| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?;
+                    let mut sub = Parser::new(toks);
+                    let expr = sub.parse_expr(0)?;
+                    parts.push(InterpPart::Expr(expr));
+                }
+            }
+        }
+        Ok(Expr::Interp(parts))
     }
 
     /// `Nome { campo: valor, ... }` — o `Nome` já foi consumido.

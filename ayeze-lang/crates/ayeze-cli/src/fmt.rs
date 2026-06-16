@@ -249,6 +249,22 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Int(n) => n.to_string(),
         Expr::Float(x) => x.to_string(),
         Expr::Str(s) => format!("\"{s}\""),
+        Expr::Interp(parts) => {
+            use ayeze_parser::ast::InterpPart;
+            let mut out = String::from("\"");
+            for part in parts {
+                match part {
+                    InterpPart::Text(t) => out.push_str(t),
+                    InterpPart::Expr(e) => {
+                        out.push_str("${");
+                        out.push_str(&fmt_expr(e, 0));
+                        out.push('}');
+                    }
+                }
+            }
+            out.push('"');
+            out
+        }
         Expr::Bool(b) => b.to_string(),
         Expr::Nil => "nil".to_string(),
         Expr::Ident(n) => n.clone(),
@@ -273,6 +289,10 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             format!("{}({})", fmt_expr(callee, 15), a.join(", "))
         }
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 15), fmt_expr(index, 0)),
+        Expr::List(items) => {
+            let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
+            format!("[{}]", parts.join(", "))
+        }
         Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
         Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
         Expr::StructLit { name, fields } => {

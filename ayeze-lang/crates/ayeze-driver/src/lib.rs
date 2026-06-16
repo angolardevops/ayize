@@ -160,6 +160,21 @@ mod tests {
     }
 
     #[test]
+    fn listas_literal_indexacao_e_for() {
+        // Literal de lista `[..]`, tipo `[Int]`, indexação e `for ... in`.
+        let src = "fn soma(xs: [Int]) -> Int { let mut t = 0  for x in xs { t = t + x }  return t } \
+                   fn main() { let ns = [10, 20, 30]  return soma(ns) + ns[0] }";
+        assert_eq!(run_str(src).unwrap(), Value::Int(70)); // 60 + 10
+    }
+
+    #[test]
+    fn interpolacao_de_string_avalia_expressoes() {
+        // `${...}` é avaliado e convertido para texto (não impresso literalmente).
+        let src = "fn main() { let x = 6  let y = 7  return \"=> ${x * y} fim\" }";
+        assert_eq!(run_str_display(src).unwrap(), "Str(\"=> 42 fim\")");
+    }
+
+    #[test]
     fn recursao_infinita_e_erro_limpo_nao_stack_overflow() {
         // Hardening H2: corre na stack grande; o limite de profundidade dispara
         // antes do overflow do SO → [E0522], em vez de abortar o processo.

@@ -197,6 +197,18 @@ impl Resolver {
                 self.resolve_expr(base);
                 self.resolve_expr(index);
             }
+            Expr::List(items) => {
+                for it in items {
+                    self.resolve_expr(it);
+                }
+            }
+            Expr::Interp(parts) => {
+                for p in parts {
+                    if let ayeze_parser::ast::InterpPart::Expr(e) = p {
+                        self.resolve_expr(e);
+                    }
+                }
+            }
             Expr::Field { base, .. } => self.resolve_expr(base),
             Expr::Try { expr } => self.resolve_expr(expr),
             Expr::StructLit { fields, .. } => {

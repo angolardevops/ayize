@@ -773,11 +773,11 @@ graph TD
           (nível 4), por isso fica em baixo na árvore — avaliado primeiro. A precedência saiu correcta da tabela.</figcaption>
         </div>
 
-        <p style="font-size:.92rem;color:var(--text-soft)">Os 13 testes (precedência de <code>@</code>, <code>*</code>,
+        <p style="font-size:.92rem;color:var(--text-soft)">Os 14 testes (precedência de <code>@</code>, <code>*</code>,
         <code>**</code> à direita, <code>|&gt;</code> mais fraco, chamada/campo/<code>?</code>, função e <code>let mut</code>,
-        <code>///</code> na AST, <code>type</code>/structs e a desambiguação struct-literal-vs-bloco)
-        estão embutidos no <code>lib.rs</code> completo acima e correm com <code>cargo test -p ayeze-parser</code>
-        — ver a saída real na secção de validação.</p>
+        <code>///</code> na AST, <code>type</code>/structs, a desambiguação struct-literal-vs-bloco e os literais/tipos
+        de lista <code>[T]</code>/<code>[..]</code>) estão embutidos no <code>lib.rs</code> completo acima e correm com
+        <code>cargo test -p ayeze-parser</code> — ver a saída real na secção de validação.</p>
 
         <div class="callout note">
           <span class="ico">🧩</span>
@@ -811,7 +811,7 @@ graph TD
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-parser</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>13/13</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>14/14</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>structs</b><span>type/contract/if-let reais</span></div>
               <div class="metric"><b>4</b><span>ficheiros (ast/lib/expr/stmt)</span></div>
@@ -845,7 +845,8 @@ test tests::nil_literal_e_if_let ... ok               # nil + if let
 test tests::doc_comment_anexa_a_funcao ... ok         # /// na AST
 test tests::type_decl_com_campos_e_metodos ... ok     # type/structs
 test tests::struct_literal_vs_bloco_de_if ... ok      # desambiguação
-test result: ok. 13 passed; 0 failed; 0 ignored</code></pre>
+test tests::bracket_type_e_acucar_de_list ... ok      # [T] == list<T>
+test result: ok. 14 passed; 0 failed; 0 ignored</code></pre>
             </div>
 
             <div class="code-block">

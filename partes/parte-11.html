@@ -469,10 +469,10 @@ diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"
           <header><span class="tag">verificado</span> <code>ayeze-driver</code> corre <code>.az</code> ponta-a-ponta</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>11/11</b><span>testes do driver</span></div>
+              <div class="metric ok"><b>13/13</b><span>testes do driver</span></div>
               <div class="metric ok"><b>fib(10)=55</b><span>de examples/fib.az</span></div>
               <div class="metric ok"><b>fac(6)=720</b><span>de examples/factorial.az</span></div>
-              <div class="metric ok"><b>287</b><span>testes no workspace</span></div>
+              <div class="metric ok"><b>290</b><span>testes no workspace</span></div>
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-driver/src/lib.rs — o runner real</span></div>
@@ -511,7 +511,9 @@ test tests::conformances_lista_satisfacao_implicita ... ok
 test tests::docs_extrai_outline_com_doc_comments ... ok
 test tests::recursao_legitima_profunda_funciona ... ok
 test tests::recursao_infinita_e_erro_limpo_nao_stack_overflow ... ok   # E0522, sem stack overflow
-test result: ok. 11 passed; 0 failed; 0 ignored</code></pre>
+test tests::listas_literal_indexacao_e_for ... ok      # [T], [..], indexação, for-in
+test tests::interpolacao_de_string_avalia_expressoes ... ok            # "${expr}"
+test result: ok. 13 passed; 0 failed; 0 ignored</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🧭</span>
