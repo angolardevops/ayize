@@ -4,7 +4,7 @@
 
 mod fmt;
 
-use ayeze_driver::{analyse, run_file};
+use ayeze_driver::{analyse, run_str};
 use ayeze_sema::Severity;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -42,7 +42,31 @@ fn main() -> ExitCode {
 }
 
 fn cmd_run(path: &str) -> ExitCode {
-    match run_file(path) {
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("erro a ler '{path}': {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Análise estática primeiro: recusa correr se houver ERROS (avisos não bloqueiam).
+    match analyse(&src) {
+        Ok(diags) => {
+            let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
+            if !erros.is_empty() {
+                eprintln!("{path}: não corre — {} erro(s):", erros.len());
+                for d in erros {
+                    eprintln!("  [{}] {}", d.code, d.msg);
+                }
+                return ExitCode::FAILURE;
+            }
+        }
+        Err(e) => {
+            eprintln!("{e:?}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match run_str(&src) {
         Ok(v) => {
             println!("{v:?}");
             ExitCode::SUCCESS

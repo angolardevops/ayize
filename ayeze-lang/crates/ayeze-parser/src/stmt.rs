@@ -122,10 +122,19 @@ impl Parser {
         }
     }
 
-    /// Parseia um programa inteiro: uma sequência de funções até ao fim.
+    /// Parseia um programa inteiro: `import`s (ignorados nesta fase) + funções.
     pub fn parse_program(&mut self) -> Result<Vec<Function>, ParseError> {
         let mut fns = Vec::new();
-        while self.peek().is_some() {
+        while let Some(tok) = self.peek() {
+            if *tok == Token::Import {
+                // `import nome` ou `import pacote.modulo` — consumido e ignorado por agora.
+                self.advance();
+                self.ident()?;
+                while self.eat(&Token::Dot) {
+                    self.ident()?;
+                }
+                continue;
+            }
             fns.push(self.parse_function()?);
         }
         Ok(fns)
