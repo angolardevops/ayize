@@ -33,6 +33,32 @@ pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     Ok(diags)
 }
 
+/// Uma entrada no *outline* de um programa: assinatura + doc-comment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocEntry {
+    pub name: String,
+    pub params: Vec<String>,
+    pub doc: Option<String>,
+}
+
+/// Extrai o *outline* documentado de um programa — nome, parâmetros e `///` de cada
+/// função. É a base de introspeção para o LSP (hover), o `ayeze doc`, e para agentes
+/// LLM que leem/escrevem código Ayeze (o diferencial "linguagem de IA").
+pub fn docs(src: &str) -> Result<Vec<DocEntry>, DriverError> {
+    let toks = ayeze_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
+    let fns = Parser::new(toks)
+        .parse_program()
+        .map_err(|e| DriverError::Parse(format!("{e:?}")))?;
+    Ok(fns
+        .into_iter()
+        .map(|f| DocEntry {
+            name: f.name,
+            params: f.params.into_iter().map(|p| p.name).collect(),
+            doc: f.doc,
+        })
+        .collect())
+}
+
 /// Corre um programa Ayeze (string), chamando `main()`. Erro legível (sem pânico).
 pub fn run_str(src: &str) -> Result<Value, String> {
     ayeze_interp::try_run(src)
@@ -53,6 +79,18 @@ mod tests {
     fn corre_fib_de_string() {
         let src = "fn fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } fn main() { return fib(10) }";
         assert_eq!(run_str(src).unwrap(), Value::Int(55));
+    }
+
+    #[test]
+    fn docs_extrai_outline_com_doc_comments() {
+        let src = "/// Soma a e b.\nfn add(a, b) { return a + b }\nfn main() { return 0 }";
+        let outline = docs(src).unwrap();
+        assert_eq!(outline.len(), 2);
+        assert_eq!(outline[0].name, "add");
+        assert_eq!(outline[0].params, vec!["a", "b"]);
+        assert_eq!(outline[0].doc.as_deref(), Some("Soma a e b."));
+        assert_eq!(outline[1].name, "main");
+        assert_eq!(outline[1].doc, None); // sem doc-comment
     }
 
     #[test]

@@ -73,15 +73,19 @@ pub struct Param {
     pub ty: Option<Type>,
 }
 
-/// Uma função: nome, parâmetros, retorno opcional e corpo.
+/// Uma função: nome, parâmetros, retorno opcional, corpo e doc-comment.
 ///
 /// A Ayeze não tem `async`/`await`: a concorrência é CSP (goroutines com `spawn`
 /// e canais `chan<T>`), à la Go. Uma função é só uma função, sem "cor" — não há o
 /// problema *what-color-is-your-function* do modelo async.
+///
+/// `doc` guarda o doc-comment (`///`) que precede a função — cidadão de primeira
+/// classe da AST, consultável por tooling (LSP, `ayeze doc`) e por agentes LLM.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
     pub name: String,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub body: Block,
+    pub doc: Option<String>,
 }
