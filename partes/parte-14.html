@@ -749,7 +749,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs" target="_blank">autograd.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/optim.rs" target="_blank">optim.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/model.rs" target="_blank">model.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/tokenizer.rs" target="_blank">tokenizer.rs</a> (álgebra/camadas/treino/BPE — IA).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/tokenizer.rs" target="_blank">tokenizer.rs</a> +
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/gpt.rs" target="_blank">gpt.rs</a> (álgebra/camadas/treino/BPE/nanoGPT — IA).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
             <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
@@ -770,7 +771,8 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/examples/stdlib/optim.az" target="_blank">optim.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/model.az" target="_blank">model.az</a> ·
             <a href="../ayeze-lang/examples/stdlib/gpt.az" target="_blank">gpt.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/tokenizer.az" target="_blank">tokenizer.az</a>.
+            <a href="../ayeze-lang/examples/stdlib/tokenizer.az" target="_blank">tokenizer.az</a> ·
+            <a href="../ayeze-lang/examples/stdlib/nanogpt.az" target="_blank">nanogpt.az</a>.
             <strong>Tronco componível runnable</strong>:
             <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
             (<code>ayeze run → Int(5050)</code>).
@@ -790,17 +792,38 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/train_demo.rs" target="_blank">train_demo</a> (classificador: cross-entropy + Adam),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/xor_demo.rs" target="_blank">xor_demo</a> (MLP resolve XOR),
             <a href="../ayeze-lang/crates/ayeze-stdlib/examples/gpt_demo.rs" target="_blank">gpt_demo</a> (mini-GPT: atenção causal + treino),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/tokenizer_demo.rs" target="_blank">tokenizer_demo</a> (BPE lossless).
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/tokenizer_demo.rs" target="_blank">tokenizer_demo</a> (BPE lossless),
+            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/nanogpt_demo.rs" target="_blank">nanogpt_demo</a> (treina + GERA texto).
           </div>
         </div>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/model/tokenizer (21 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/tokenizer/gpt (22 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>96/96</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>98/98</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>nanoGPT</b><span>treina + gera texto</span></div>
               <div class="metric ok"><b>BPE</b><span>lossless + comprime</span></div>
-              <div class="metric ok"><b>mini-GPT</b><span>treina e prevê</span></div>
+            </div>
+
+            <div class="callout danger">
+              <span class="ico">🏁</span>
+              <div>
+                <p class="ct-title">Track IA — <code>nanoGPT</code>: o circuito completo (treina e GERA texto)</p>
+                <p>A montagem final junta <strong>todo</strong> o track de IA construído de raiz: tokenizer →
+                embedding (token + posicional) → atenção causal + MLP residual → head → cross-entropy → Adam, e
+                geração autoregressiva com <em>sampling</em>. Treina sobre texto e <strong>gera</strong>:</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">nanogpt_demo — saída real</span></div>
+<pre><code class="language-bash">corpus = "ayeze treina llms. ..."  (vocab 13 chars, 56 tokens)
+treino: loss 2.5672 -> 0.0000
+prompt  = "ayeze "
+gerado  = "ayeze treina llms. ayeze trein"</code></pre>
+                </div>
+                <p style="margin-bottom:0"><strong>Objetivo Raschka/Karpathy cumprido:</strong> um GPT construído e
+                treinado de raiz, nativamente na Ayeze. Refinamentos futuros: multi-head, layernorm treinável,
+                batching, e ligar ao endpoint <code>serve</code> (OpenAI-compatível) da Parte 16.</p>
+              </div>
             </div>
 
             <div class="callout danger">

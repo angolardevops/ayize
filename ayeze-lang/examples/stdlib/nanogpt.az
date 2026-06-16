@@ -1,0 +1,23 @@
+// nanoGPT em Ayeze (API .az): o track de IA inteiro junto — tokenizer → treino →
+// GERAÇÃO de texto. NOTA: design da superfície; a implementação real e testada
+// (treina e gera) está em crates/ayeze-stdlib/src/gpt.rs (Rust).
+
+import gpt
+import tokenizer
+import random
+
+fn main() {
+    let corpus = "ayeze treina llms. ayeze treina llms. ayeze treina llms."
+    let tok = tokenizer.CharTokenizer(corpus)
+    let ids = tok.encode(corpus)
+
+    let rng = random.Rng(7)
+    let model = gpt.Gpt(tok.vocab_size(), 32, ids.len(), 64, rng)   // vocab, d, block, hidden
+
+    // treina a prever o próximo token (cross-entropy + Adam, por baixo)
+    gpt.train_next_token(model, ids, 700, 0.02)
+
+    // gera autoregressivamente a partir de um prompt (guloso: temperature 0)
+    let saida = model.generate(tok.encode("ayeze "), 24, 0.0, rng)
+    print("gerado = ${tok.decode(saida)}")   // "ayeze treina llms. ayeze trein"
+}
