@@ -335,16 +335,16 @@ flowchart TB
             for v in [true, false] {
                 if !covered.contains(&v) {
                     diags.push(Diagnostic::error(
-                        "E0004", format!("`match` não exaustivo: falta o caso `{v}`"), m.span)
-                        .with_help("adiciona o braço em falta, ou um `_` para apanhar o resto"));
+                        "E0004", format!("non-exhaustive `match`: missing case `{v}`"), m.span)
+                        .with_help("add the missing arm, or a `_` to catch the rest"));
                 }
             }
         }
         // tipos com infinitos valores (int, string) EXIGEM um `_`
         Ty::Int | Ty::Str =&gt; {
             diags.push(Diagnostic::error(
-                "E0004", "`match` sobre tipo infinito precisa de um braço `_`".into(), m.span)
-                .with_help("adiciona `_ => ...` no fim"));
+                "E0004", "`match` over an infinite type needs a `_` arm".into(), m.span)
+                .with_help("add `_ => ...` at the end"));
         }
         _ =&gt; { /* enums/variantes: comparar com a lista de variantes do tipo */ }
     }

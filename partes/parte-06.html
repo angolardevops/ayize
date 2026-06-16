@@ -603,28 +603,27 @@ impl Diagnostic {
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-typeck</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>10/10</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>17/17</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric"><b>4</b><span>ficheiros (ty/infer/check/diag)</span></div>
-              <div class="metric"><b>0</b><span>código <code>unsafe</code></span></div>
+              <div class="metric"><b>5</b><span>ficheiros (+<code>shape</code>)</span></div>
+              <div class="metric ok"><b>tensor[s,d]</b><span>shape no tipo</span></div>
             </div>
 
             <h4>1 · Compilar &amp; testar</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-typeck
-running 10 tests
-test tests::comparacao_da_bool ... ok
-test tests::diagnostico_renderiza_com_posicao ... ok
-test tests::dyn_unifica_com_tudo ... ok
-test tests::logico_da_bool ... ok
-test tests::matmul_exige_tensores ... ok
+running 17 tests
+test tests::soma_de_ints ... ok                       # 1 + 2 → int
+test tests::dyn_unifica_com_tudo ... ok               # gradual
 test tests::mismatch_soma_int_str ... ok
-test tests::nome_desconhecido ... ok
-test tests::soma_de_floats ... ok
-test tests::soma_de_ints ... ok
-test tests::variavel_de_tipo_resolve ... ok
-test result: ok. 10 passed; 0 failed; 0 ignored</code></pre>
+test tests::matmul_exige_tensores ... ok
+test tests::nil_tem_tipo_opcional ... ok              # nil : ?T
+test tests::nil_num_tipo_concreto_e_rejeitado ... ok  # let t: int = nil ❌
+test tests::matmul_com_shape_calcula_resultado ... ok # [s,d]@[d,k]→[s,k]
+test tests::matmul_shape_mismatch_e_apanhado ... ok   # [2,3]@[4,5] ❌
+test tests::parse_tensor_com_shape ... ok
+test result: ok. 17 passed; 0 failed; 0 ignored</code></pre>
             </div>
             <p style="font-size:.9rem;color:var(--text-soft)">Os testes provam o essencial: inferência
             (<code>1 + 2 → int</code>), tipagem gradual (<code>dyn</code> unifica com tudo), o <code>@</code> a

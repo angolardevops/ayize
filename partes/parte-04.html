@@ -545,7 +545,7 @@ cargo clippy -p ayeze-lexer      # lints de qualidade/segurança</code></pre>
           <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-lexer</code></header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>11/11</b><span>unit tests a passar</span></div>
+              <div class="metric ok"><b>12/12</b><span>unit tests a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric"><b>104 MB/s</b><span>throughput do lexer</span></div>
               <div class="metric"><b>30 M/s</b><span>tokens por segundo</span></div>
@@ -557,17 +557,16 @@ cargo clippy -p ayeze-lexer      # lints de qualidade/segurança</code></pre>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-lexer
-running 11 tests
+running 12 tests
 test interp::tests::interpolacao_aninhada ... ok
 test interp::tests::uma_interpolacao ... ok
 test tests::distingue_float_de_int ... ok
-test tests::erro_aponta_a_posicao ... ok
 test tests::keywords_antes_de_ident ... ok
 test tests::maximal_munch_dos_operadores ... ok
 test tests::potencia_vs_estrela ... ok
-test tests::span_correcto ... ok
-... (11 no total)
-test result: ok. 11 passed; 0 failed; 0 ignored</code></pre>
+test tests::doc_comment_e_token_mas_comentario_normal_e_descartado ... ok   # ///
+... (12 no total)
+test result: ok. 12 passed; 0 failed; 0 ignored</code></pre>
             </div>
 
             <h4>2 · Benchmark (<code>cargo bench</code>)</h4>
