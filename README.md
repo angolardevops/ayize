@@ -1,5 +1,8 @@
 # Ayeze
 
+[![CI](https://github.com/angolardevops/ayeze/actions/workflows/ci.yml/badge.svg)](https://github.com/angolardevops/ayeze/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#licença)
+
 **Ayeze** é uma linguagem de programação *LLM-native* (`.az`) — desenhada para
 treinar e servir modelos de linguagem de forma legível, segura e determinística,
 com uma implementação de referência em Rust.
@@ -178,6 +181,18 @@ ayeze/
 
 ## Contribuir
 
-Issues e PRs são bem-vindos. Antes de submeter: `cargo test` e
-`cargo clippy --workspace --all-targets` (a árvore mantém 0 avisos). Toda a
-mensagem de erro do compilador é em inglês (pilar de consistência).
+Issues e PRs são bem-vindos — ver [CONTRIBUTING.md](CONTRIBUTING.md) e o
+[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Antes de submeter: `cargo test` e
+`cargo clippy --workspace --all-targets -- -D warnings` (a árvore mantém 0 avisos),
+a partir de `ayeze-lang/`. A CI corre as duas em cada PR.
+
+## Licença
+
+Licenciado sob qualquer uma das seguintes, à tua escolha:
+
+- Apache License 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+`SPDX: MIT OR Apache-2.0`. Salvo indicação em contrário, qualquer contribuição
+submetida por ti para inclusão no projeto será duplamente licenciada assim, sem
+termos adicionais.
