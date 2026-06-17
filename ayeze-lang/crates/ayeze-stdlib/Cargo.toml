@@ -3,3 +3,10 @@ name = "ayeze-stdlib"
 version = "0.1.0"
 edition = "2021"
 description = "Biblioteca padrão da Ayeze (Partes 14–16). Módulos reais (json, io, flags) + design para o resto."
+
+# A ÚNICA dependência de terceiros do projeto: TLS. Cripto NÃO se faz à mão —
+# `rustls` (puro-Rust, vetado) é a forma responsável de ter HTTPS seguro.
+[dependencies]
+# backend `ring` (puro, sem C/cmake) em vez do default aws-lc-rs.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8"
