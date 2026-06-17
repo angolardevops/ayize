@@ -41,17 +41,31 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
         env.define(n, Ty::Dyn);
     }
 
-    // 2) percorre os corpos, verificando cada expressão (Infer fresco por raiz).
+    // 2) percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
+    //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
+    //    `a @ b` com formas anotadas incompatíveis falha em compile time.
     let mut out = Vec::new();
     for f in &prog.functions {
-        check_block(&f.body, &env, &mut out);
+        check_block(&f.body, &fn_env(&env, &f.params), &mut out);
     }
     for t in &prog.types {
         for m in &t.methods {
-            check_block(&m.body, &env, &mut out);
+            check_block(&m.body, &fn_env(&env, &m.params), &mut out);
         }
     }
     out
+}
+
+/// Ambiente de uma função: o global (tudo `Dyn`) + os parâmetros com o seu tipo
+/// anotado por cima. Params sem anotação ficam `Dyn` (gradual).
+fn fn_env(global: &TypeEnv, params: &[ayeze_parser::ast::Param]) -> TypeEnv {
+    let mut env = global.clone();
+    for p in params {
+        if let Some(t) = &p.ty {
+            env.define(&p.name, crate::check::ty_of_annotation(t));
+        }
+    }
+    env
 }
 
 fn collect_names_fn(f: &Function, names: &mut HashSet<String>) {
