@@ -178,6 +178,10 @@ ayeze/
 - **GPU (experimental):** um device GPU portável via `wgpu` (matmul num shader de
   compute) está no HAL atrás da feature opcional `gpu-wgpu` (fora do build base).
   Testado contra o CPU. Integrá-lo no treino e um backend CUDA são os próximos passos.
+- **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`, feature opcional
+  `llvm`) compila um subset numérico (`int` + aritmética + `if`/`else` + recursão) para
+  **código nativo** e corre por JIT; o resto cai no interpretador. Validado contra o
+  interpretador (fib, factorial).
 - **Em falta / roteiro:** carregar pesos de modelos externos (ex.: GPT-2 da HF, com
   mapeamento de nomes); treino na GPU (autograd no device) + backend CUDA; backend
   compilado (LLVM/Cranelift). Plano detalhado e honesto em
