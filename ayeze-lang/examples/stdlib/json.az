@@ -1,24 +1,24 @@
-// Uso do módulo `json` da stdlib — a API tal como o utilizador a escreve em Ayeze.
-// NOTA: design da superfície (.az). Corre quando a stdlib estiver exposta ao
-// interpretador; hoje a implementação real e testada está em crates/ayeze-stdlib (Rust).
+// Uso do módulo `json` da stdlib (API .az): parse → mapas/listas/valores, e
+// serialização. Implementação real e testada em crates/ayeze-stdlib/src/json.rs
+// (Rust). CORRE: ayeze run json.az
 
 import json
 
 fn main() {
     let fonte = "{\"nome\": \"ayeze\", \"versao\": 1, \"tags\": [\"fast\", \"safe\", null]}"
 
-    // parse → árvore Json
+    // parse → o objeto vira um MAPA; arrays viram listas
     let v = json.parse(fonte)?
 
-    // acesso a campos
-    print("nome = ${v.get(\"nome\")}")
+    // acesso a campos (mapas têm indexação por chave e .get)
+    let nome = v["nome"]
+    let versao = v["versao"]
+    print("nome = ${nome}  versao = ${versao}")
 
-    // serializar compacto (para ficheiros/rede)
-    print(json.to_string(v))
+    // serializar compacto (para ficheiros/rede) — round-trip
+    let compacto = json.to_string(v)
+    print(compacto)
 
     // pretty-print elegante (indent = 2)
     print(json.jq(v, 2))
-
-    // pretty-print colorido no terminal (estilo `jq`)
-    print(json.jq_color(v, 2))
 }
