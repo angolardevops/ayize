@@ -26,6 +26,17 @@ pub fn load_module(name: &str) -> Option<Value> {
             ],
         )),
         "hash" => Some(module("hash", &[("sha256_hex", hash_sha256_hex), ("sha256", hash_sha256)])),
+        "path" => Some(module(
+            "path",
+            &[
+                ("join", path_join),
+                ("parent", path_parent),
+                ("basename", path_basename),
+                ("ext", path_ext),
+                ("stem", path_stem),
+                ("is_absolute", path_is_absolute),
+            ],
+        )),
         _ => None,
     }
 }
@@ -183,4 +194,37 @@ fn hash_sha256(args: &[Value]) -> Result<Value, String> {
     Ok(Value::List(Rc::new(std::cell::RefCell::new(
         digest.iter().map(|b| Value::Int(*b as i64)).collect(),
     ))))
+}
+
+// ── path (manipulação de caminhos, puro) ─────────────────────────────────────
+
+fn arg_str(args: &[Value], i: usize, method: &str) -> Result<String, String> {
+    Ok(as_str(args.get(i).ok_or_else(|| format!("E0531: {method} is missing an argument"))?, method)?.to_string())
+}
+
+/// `Option<String>` da stdlib → `Str` ou `nil` na Ayeze.
+fn opt_str(o: Option<String>) -> Value {
+    match o {
+        Some(s) => Value::Str(Rc::new(s)),
+        None => Value::Nil,
+    }
+}
+
+fn path_join(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayeze_stdlib::path::join(&arg_str(args, 0, "join")?, &arg_str(args, 1, "join")?))))
+}
+fn path_parent(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayeze_stdlib::path::parent(&arg_str(args, 0, "parent")?)))
+}
+fn path_basename(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayeze_stdlib::path::basename(&arg_str(args, 0, "basename")?)))
+}
+fn path_ext(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayeze_stdlib::path::ext(&arg_str(args, 0, "ext")?)))
+}
+fn path_stem(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayeze_stdlib::path::stem(&arg_str(args, 0, "stem")?)))
+}
+fn path_is_absolute(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayeze_stdlib::path::is_absolute(&arg_str(args, 0, "is_absolute")?)))
 }

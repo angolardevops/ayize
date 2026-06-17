@@ -1,0 +1,17 @@
+// Uso do módulo `path` da stdlib (API .az): manipulação de caminhos (puro, sem
+// tocar no disco). Implementação real e testada em crates/ayeze-stdlib/src/path.rs
+// (Rust). Este exemplo CORRE: ayeze run path.az
+
+import path
+
+fn main() {
+    let p = path.join("datasets", "wikitext.csv")
+    print("join          = ${p}")
+    print("basename      = ${path.basename(p)}")
+    print("ext           = ${path.ext(p)}")
+    print("stem          = ${path.stem(p)}")
+    print("parent        = ${path.parent(p)}")
+    print("is_absolute   = ${path.is_absolute(p)}")
+    let abs = path.is_absolute("/etc/hosts")
+    print("is_absolute / = ${abs}")
+}
