@@ -738,6 +738,27 @@ mod tests {
     }
 
     #[test]
+    fn finetuning_stage3_de_dentro_do_az() {
+        // Passo 8 (classificação) + passo 9 (instrução) da pipeline Raschka, ambos
+        // chamados a partir de .az — fecha o Stage 3 na superfície da linguagem.
+        let src = "import gpt \
+            fn main() { \
+                let clf = gpt.classifier(4, 16, 3, 32, 2, 2, 7) \
+                let exemplos = [([0, 2, 2], 0), ([0, 3, 2], 0), ([1, 2, 2], 1), ([1, 3, 2], 1)] \
+                let r = clf.finetune(exemplos, 400, 0.02) \
+                let model = gpt.new(4, 16, 8, 32, 2, 5) \
+                let ri = model.finetune_instructions([([0, 1], [2, 3])], 500, 0.02) \
+                let resp = model.generate([0, 1], 2, 0.0, 0) \
+                return [r[\"accuracy\"], clf.predict([1, 2, 2]), resp[2], resp[3]] \
+            }";
+        // exatidão 1.0, predict=1, e a geração reproduz a resposta [2, 3]
+        assert_eq!(
+            run_str_display(src).unwrap(),
+            "List([Float(1), Int(1), Int(2), Int(3)])"
+        );
+    }
+
+    #[test]
     fn recursao_infinita_e_erro_limpo_nao_stack_overflow() {
         // Hardening H2: corre na stack grande; o limite de profundidade dispara
         // antes do overflow do SO → [E0522], em vez de abortar o processo.

@@ -128,11 +128,12 @@ com TLS real). Exemplos por módulo em [`ayeze-lang/examples/stdlib/`](ayeze-lan
 ## Construir um LLM
 
 A stack de IA é real e testada (autograd reverse-mode verificado por *gradient
-checking*). Cobre 7 dos 9 passos da pipeline "Build an LLM from scratch" de
-Sebastian Raschka — preparação de dados, atenção causal multi-head, arquitetura
-transformer (LayerNorm, GELU, MLP, residuais), pré-treino, training loop (Adam),
-avaliação/geração e *load* de pesos (safetensors). O nanoGPT treina e gera texto
-a partir de `.az`:
+checking*) e cobre a pipeline "Build an LLM from scratch" de Sebastian Raschka —
+preparação de dados, atenção causal multi-head, arquitetura transformer (LayerNorm,
+GELU, MLP, residuais), pré-treino, training loop (Adam), avaliação/geração e
+**finetuning** (classificação + instrução). O *load* de pesos externos
+(safetensors) existe em Rust mas ainda não na superfície `.az`. O nanoGPT treina e
+gera texto a partir de `.az`:
 
 ```console
 $ ayeze run ayeze-lang/examples/stdlib/nanogpt.az
@@ -170,9 +171,10 @@ ayeze/
   estática (nomes, tipos graduais, retornos, dead-code) e stdlib com 17 módulos
   chamáveis de `.az`.
 - Stack de IA: tensores + autograd, nn (Linear/Embedding/LayerNorm), atenção,
-  nanoGPT, tokenizer (char + BPE), Adam/SGD, safetensors.
-- **Em falta / roteiro:** finetuning de classificação e de instrução (Stage 3 da
-  pipeline LLM); backend compilado (LLVM); aceleração GPU.
+  nanoGPT, tokenizer (char + BPE), Adam/SGD, safetensors, e **finetuning**
+  (classificação + instrução).
+- **Em falta / roteiro:** *load* de pesos externos na superfície `.az`; backend
+  compilado (LLVM); aceleração GPU.
 
 ## Contribuir
 
