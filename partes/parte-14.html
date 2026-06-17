@@ -746,6 +746,7 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP) ·
+            <a href="../ayeze-lang/crates/ayeze-stdlib/src/netsec.rs" target="_blank">netsec.rs</a> (anti-SSRF/limites) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/error.rs" target="_blank">error.rs</a> +
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/context.rs" target="_blank">context.rs</a> (erros/cancelamento) ·
             <a href="../ayeze-lang/crates/ayeze-stdlib/src/complex.rs" target="_blank">complex.rs</a> (complexos/DFT — sinal/quântica) ·
@@ -884,13 +885,31 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
         </div>
 
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/csv/regex (31 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/regex/netsec (32 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>155/155</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>160/160</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
+              <div class="metric ok"><b>netsec·SSRF</b><span>interno bloqueado</span></div>
               <div class="metric ok"><b>regex·Thompson</b><span>sem ReDoS</span></div>
-              <div class="metric ok"><b>csv·RFC 4180</b><span>aspas/escapes/round-trip</span></div>
+            </div>
+
+            <div class="callout warn">
+              <span class="ico">🛡️</span>
+              <div>
+                <p class="ct-title">Fundação de segurança de rede — <code>netsec</code> (antes do net/http)</p>
+                <p>A rede é a maior superfície de ataque nova; por isso as defesas vêm <strong>por omissão</strong>,
+                a insegurança só por escolha explícita. <code>netsec</code> dá: <strong>limites</strong> conservadores
+                (connect 10 s, read 30 s, corpo ≤ 8 MiB), e um guard <strong>anti-SSRF</strong> que recusa alvos
+                internos — loopback, redes privadas (10/8, 172.16/12, 192.168/16, ULA), e link-local incluindo o IP
+                de <em>metadata</em> da cloud (169.254.169.254). O <code>dial_guarded</code> <strong>resolve o nome e
+                verifica o IP</strong> antes de ligar (defesa contra DNS-rebinding), com timeout.</p>
+                <div class="code-block">
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">netsec — testes reais</span></div>
+<pre><code class="language-bash">is_blocked_ip(169.254.169.254) = true   # metadata da cloud → recusado
+dial_guarded("127.0.0.1:9")     = PermissionDenied   # antes de sequer ligar</code></pre>
+                </div>
+              </div>
             </div>
 
             <div class="callout note">
@@ -1415,7 +1434,7 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
 # io/fs/path/os/time/crypto/log/net: ficheiros, env, exec, sockets, CSPRNG, ...
 # linalg/autograd/nn/optim/model/gpt/tokenizer/quant/kvcache: o stack de IA
 # complex/image: sinal/quântica e visão/multimodal
-test result: ok. 155 passed; 0 failed; 0 ignored   # 31 módulos</code></pre>
+test result: ok. 160 passed; 0 failed; 0 ignored   # 32 módulos</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🩹</span>

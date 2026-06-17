@@ -25,6 +25,7 @@ pub mod linalg;
 pub mod log;
 pub mod model;
 pub mod net;
+pub mod netsec;
 pub mod nn;
 pub mod optim;
 pub mod os;
