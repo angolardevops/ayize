@@ -26,7 +26,7 @@ pub fn ty_of_annotation(t: &Type) -> Ty {
 }
 
 /// O ambiente de tipos: nome → tipo (escopo simples).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct TypeEnv {
     vars: HashMap<String, Ty>,
 }
