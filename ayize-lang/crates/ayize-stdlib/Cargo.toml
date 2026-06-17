@@ -4,9 +4,16 @@ version = "0.1.0"
 edition = "2021"
 description = "Biblioteca padrão da Ayize (Partes 14–16). Módulos reais (json, io, flags) + design para o resto."
 
+[features]
+default = []
+# Despacha o matmul de tensores (e, por arrasto, o autograd/treino) para a GPU via
+# o HAL (wgpu) quando a matriz é grande. Opcional — fora do build base.
+gpu = ["dep:ayize-hal", "ayize-hal/gpu-wgpu"]
+
 # A ÚNICA dependência de terceiros do projeto: TLS. Cripto NÃO se faz à mão —
 # `rustls` (puro-Rust, vetado) é a forma responsável de ter HTTPS seguro.
 [dependencies]
 # backend `ring` (puro, sem C/cmake) em vez do default aws-lc-rs.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
+ayize-hal = { path = "../ayize-hal", optional = true }
