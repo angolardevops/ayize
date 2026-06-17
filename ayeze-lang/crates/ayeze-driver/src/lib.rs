@@ -327,6 +327,27 @@ mod tests {
     }
 
     #[test]
+    fn linalg_matmul_paralelo_igual_ao_sequencial() {
+        // Paralelismo do runtime (std::thread) exposto ao .az: o matmul paralelo dá
+        // EXACTAMENTE o mesmo resultado que o sequencial (correção > velocidade).
+        // (Usa a igualdade estrutural de listas via `==`.)
+        let src = "import linalg\n\
+            fn main() {\n\
+              let a = linalg.matrix(4, 3, [1.0,2.0,3.0, 4.0,5.0,6.0, 7.0,8.0,9.0, 1.0,0.0,1.0])?\n\
+              let b = linalg.matrix(3, 2, [1.0,0.0, 0.0,1.0, 1.0,1.0])?\n\
+              return a.matmul(b).to_list() == a.matmul_parallel(b, 4).to_list()\n\
+            }";
+        assert_eq!(run_str(src).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
+    fn igualdade_estrutural_de_listas() {
+        assert_eq!(run_str("fn main() { return [1, 2, 3] == [1, 2, 3] }").unwrap(), Value::Bool(true));
+        assert_eq!(run_str("fn main() { return [1, 2] != [1, 2, 3] }").unwrap(), Value::Bool(true));
+        assert_eq!(run_str("fn main() { return (1, 2) == (1, 2) }").unwrap(), Value::Bool(true));
+    }
+
+    #[test]
     fn import_linalg_tensores() {
         // matmul via operador @ → forma [2,2]; .shape() devolve [2,2]
         let sh = "import linalg\nfn main() { let a = linalg.matrix(2, 3, [1.0,2.0,3.0,4.0,5.0,6.0])?  let w = linalg.matrix(3, 2, [1.0,0.0,0.0,1.0,1.0,1.0])?  return (a @ w).shape() }";

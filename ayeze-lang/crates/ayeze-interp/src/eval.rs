@@ -697,6 +697,12 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         {
             crate::modules::tensor_binop(matches!(op, BinOp::MatMul), &l, &r).map_err(|m| rt("E0510", m))
         }
+        // `==`/`!=` estruturais para QUALQUER par (listas, tuplos, mapas, nil, tipos
+        // mistos) — usa a igualdade do `Value`. Tipos diferentes ⇒ `!=` (não erro).
+        _ if matches!(op, BinOp::Eq | BinOp::Ne) => {
+            let eq = l == r;
+            Ok(Value::Bool(if matches!(op, BinOp::Eq) { eq } else { !eq }))
+        }
         _ => Err(rt(
             "E0510",
             format!(

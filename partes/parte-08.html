@@ -413,10 +413,11 @@ pub fn exec_block(block: &amp;Block, env: &amp;Env) -> Flow {
             de fundo que pertence ao <strong>modo compilado</strong> (Parte 10: scheduler M:N + canais), não ao
             tree-walker, que será substituído.</p>
             <p style="margin-bottom:0"><strong>Decisão de design (estilo PyTorch):</strong> o <code>.az</code>
-            <em>orquestra</em> single-thread e o <strong>paralelismo pesado vive no runtime</strong> (ex.:
-            <code>linalg.matmul_parallel</code> em <code>std::thread</code>, futuros workers de dados) — tal como o
-            Python conduz kernels C/CUDA paralelos. Para um <em>trainer</em>, este é o desenho certo, não um
-            compromisso.</p>
+            <em>orquestra</em> single-thread e o <strong>paralelismo pesado vive no runtime</strong> — tal como o
+            Python conduz kernels C/CUDA paralelos. E já é <strong>chamável do <code>.az</code></strong>:
+            <code>t.matmul_parallel(other, threads)</code> reparte as linhas por workers (<code>std::thread</code>)
+            e dá <em>exactamente</em> o mesmo resultado que o sequencial; <code>linalg.num_threads()</code> diz
+            quantos há. Para um <em>trainer</em>, este é o desenho certo, não um compromisso.</p>
           </div>
         </div>
       </section>
