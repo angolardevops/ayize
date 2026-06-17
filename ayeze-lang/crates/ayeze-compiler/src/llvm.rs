@@ -12,6 +12,7 @@ use ayeze_parser::Parser;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
+use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
 use inkwell::values::{FunctionValue, IntValue};
 use inkwell::{IntPredicate, OptimizationLevel};
 use std::collections::HashMap;
@@ -240,6 +241,28 @@ impl<'ctx> Codegen<'ctx> {
         if main.count_params() != 0 {
             return None;
         }
+        // OBRIGATÓRIO antes do JIT: inicializa o target nativo e fixa o triple + o
+        // **data layout** do módulo a partir do target machine do host. Sem o data
+        // layout o código gerado tem ABI/layout indefinidos e a chamada rebenta
+        // (segfault), sobretudo em builds optimizadas (release).
+        Target::initialize_native(&InitializationConfig::default()).ok()?;
+        let triple = TargetMachine::get_default_triple();
+        let target = Target::from_triple(&triple).ok()?;
+        let tm = target.create_target_machine(
+            &triple,
+            TargetMachine::get_host_cpu_name()
+                .to_str()
+                .unwrap_or("generic"),
+            TargetMachine::get_host_cpu_features()
+                .to_str()
+                .unwrap_or(""),
+            OptimizationLevel::None,
+            RelocMode::Default,
+            CodeModel::JITDefault,
+        )?;
+        self.module.set_triple(&triple);
+        self.module
+            .set_data_layout(&tm.get_target_data().get_data_layout());
         let engine = self
             .module
             .create_jit_execution_engine(OptimizationLevel::None)

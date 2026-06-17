@@ -98,7 +98,10 @@
             pelo <code>Ayeze.toml</code> (chave <code>entry</code>, default <code>src/main.az</code>) — tal como o
             <code>cargo</code> usa o <code>Cargo.toml</code>. O <code>ayeze test</code> corre as funções
             <code>fn test_*()</code> (com o builtin <code>assert</code>) e devolve exit-code ≠ 0 em falha (pronto para
-            CI). Os subcomandos abaixo (<code>build --target</code>, <code>lint</code>, <code>dataset</code>) são o
+            CI). <code>ayeze run --jit</code> (experimental, build com a feature <code>jit</code>) tenta o
+            <strong>backend compilado</strong> (JIT LLVM do subset numérico) e cai no interpretador se o
+            programa estiver fora do subset — ver <a href="../docs/ROADMAP.md" target="_blank">ROADMAP</a>.
+            Os subcomandos abaixo (<code>build --target</code>, <code>lint</code>, <code>dataset</code>) são o
             design completo (roadmap).
           </div>
         </div>

@@ -86,6 +86,7 @@ dependencies = [
 name = "ayeze-cli"
 version = "0.1.0"
 dependencies = [
+ "ayeze-compiler",
  "ayeze-driver",
  "ayeze-lexer",
  "ayeze-parser",
