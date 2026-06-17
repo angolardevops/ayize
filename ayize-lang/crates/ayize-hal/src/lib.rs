@@ -136,6 +136,28 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn matmul_residente_encadeado() {
+        // A @ B @ C com o intermédio B@C a ficar RESIDENTE na GPU (sem download).
+        // C é a identidade → B@C = B → A@B = [[19,22],[43,50]].
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let a = [1.0f32, 2.0, 3.0, 4.0];
+        let b = [5.0f32, 6.0, 7.0, 8.0];
+        let ident = [1.0f32, 0.0, 0.0, 1.0];
+        let (ba, bb, bc) = (gpu.upload(&a), gpu.upload(&b), gpu.upload(&ident));
+        // B@C fica na GPU e é entrada directa da matmul seguinte (sem voltar ao CPU).
+        let bc_res = gpu.matmul_into(&bb, &bc, 2, 2, 2);
+        let abc = gpu.matmul_into(&ba, &bc_res, 2, 2, 2);
+        let got = gpu.read(&abc, 4);
+        for (x, y) in got.iter().zip(&[19.0f32, 22.0, 43.0, 50.0]) {
+            assert!((x - y).abs() < 1e-3, "{x} vs {y}");
+        }
+    }
+
     #[test]
     fn detect_nao_entra_em_panico() {
         let _caps = detect(); // só tem de correr sem panic
