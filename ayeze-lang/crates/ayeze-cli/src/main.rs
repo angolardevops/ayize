@@ -159,7 +159,11 @@ fn cmd_run(path: &str) -> ExitCode {
     // `import` de outros `.az` resolvem relativamente à directoria do programa.
     match run_file_display(path) {
         Ok(out) => {
-            println!("{out}");
+            // O valor de retorno de `main` é mostrado (útil para `return 8081`),
+            // mas um `main` sem retorno dá `nil` — não poluímos a saída com isso.
+            if out != "Nil" {
+                println!("{out}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

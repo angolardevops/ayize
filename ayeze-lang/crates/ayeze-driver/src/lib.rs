@@ -723,7 +723,7 @@ mod tests {
         // Número de nomes diferente do tamanho do valor → erro claro (não silêncio).
         let src = "fn main() { let (a, b) = [1, 2, 3] return a }";
         let err = run_str_display(src).unwrap_err();
-        assert!(err.contains("E0546"), "veio: {err}");
+        assert!(err.contains("E0552"), "veio: {err}");
         assert!(err.contains("destructuring mismatch"));
     }
 
