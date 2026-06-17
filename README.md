@@ -1,0 +1,178 @@
+# Ayeze
+
+**Ayeze** é uma linguagem de programação *LLM-native* (`.az`) — desenhada para
+treinar e servir modelos de linguagem de forma legível, segura e determinística,
+com uma implementação de referência em Rust.
+
+> Estado: implementação de referência funcional (interpretador + toolchain + stdlib
+> com stack de IA). Ver [estado e roteiro](#estado).
+
+```ayeze
+fn main() {
+    print("Olá, Ayeze!")
+}
+```
+
+```console
+$ ayeze run hello.az
+Olá, Ayeze!
+```
+
+---
+
+## Porquê
+
+A maioria do treino de LLMs vive em Python colado com C++/CUDA. O Ayeze parte de
+quatro pilares não-negociáveis:
+
+- **O erro aponta sempre a causa raiz** — nunca uma falha silenciosa. `10 / 0` é
+  `[E0501] division by zero`, não `0`. Cada erro de runtime traz um **traceback**
+  com função e linha.
+- **Determinismo** — mesmo programa, mesma saída (incl. inicialização de pesos e
+  amostragem com seed explícita).
+- **Segurança por omissão** — aritmética inteira verificada (sem overflow
+  silencioso), limite de recursão (anti-DoS), e rede com guarda anti-SSRF.
+- **Bateria de IA incluída** — tensores com autograd reverse-mode, atenção,
+  transformer, treino e geração — sem dependências de terceiros (a única é
+  `rustls`, para TLS).
+
+## Instalar
+
+Precisas de [Rust](https://rustup.rs) (edição estável recente).
+
+```console
+$ git clone https://github.com/angolardevops/ayeze.git
+$ cd ayeze/ayeze-lang
+$ cargo install --path crates/ayeze-cli
+```
+
+Isto instala o binário `ayeze`. Confirma com `ayeze --help`.
+
+## Primeiro projecto
+
+```console
+$ ayeze new ola
+$ cd ola
+$ ayeze run            # descobre o entrypoint pelo Ayeze.toml
+Olá, Ayeze!
+```
+
+Um projecto tem um `Ayeze.toml` (com a chave `entry`, default `src/main.az`), tal
+como o `cargo` usa o `Cargo.toml`.
+
+## A toolchain
+
+| Comando | O que faz |
+|---|---|
+| `ayeze new <nome>` | cria um projecto (`Ayeze.toml` + `src/main.az`) |
+| `ayeze run [ficheiro]` | corre o programa (chama `main`) |
+| `ayeze check [ficheiro]` | análise estática (nomes, tipos, retornos) sem correr |
+| `ayeze fmt [ficheiro]` | formata o código (`--check` só verifica) |
+| `ayeze test [ficheiro]` | corre as funções `fn test_*()` (com `assert`); exit ≠ 0 em falha |
+
+Sem ficheiro, os comandos descobrem o entrypoint via `Ayeze.toml`.
+
+## A linguagem em 30 segundos
+
+```ayeze
+// tipos: int, float, bool, string, list [T], tuplos, maps, structs (type)
+fn classifica(n: int) -> string {
+    if n < 0 { return "negativo" }
+    if n == 0 { return "zero" }
+    return "positivo"
+}
+
+// erros como valores: Result + o operador `?`
+fn parse_port(s) {
+    if s < 0 { return Err("porta negativa") }
+    return Ok(s)
+}
+
+// structs com métodos e `self`
+type Conta {
+    saldo: int
+    fn deposita(self, x) { self.saldo = self.saldo + x  return self.saldo }
+}
+
+fn main() {
+    let xs = [3, 1, 4, 1, 5]
+    for x in xs { print("x = ${x}") }          // interpolação de strings
+    let (a, b) = (10, 20)                       // destructuring
+    let port = unwrap_or(parse_port(8080), 0)  // 8080
+    print("a=${a} b=${b} port=${port}")
+}
+```
+
+Referência completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
+[docs/ERRORS.md](docs/ERRORS.md).
+
+## Biblioteca padrão
+
+Importa um módulo com `import nome` e usa-o por `nome.funcao(...)`:
+
+```ayeze
+import json
+import nn
+
+fn main() {
+    let dados = json.parse("{\"lr\": 0.001}")?   // parse devolve Result
+    print("lr = ${dados["lr"]}")
+}
+```
+
+Módulos disponíveis a partir de `.az`: `log`, `crypto`, `hash`, `path`, `time`,
+`regex`, `random`, `csv`, `json`, `fs`, `io`, `os`, `linalg` (tensores),
+`nn` (redes), `tokenizer` (char + BPE), `gpt` (nanoGPT), `http` (cliente/servidor
+com TLS real). Exemplos por módulo em [`ayeze-lang/examples/stdlib/`](ayeze-lang/examples/stdlib/).
+
+## Construir um LLM
+
+A stack de IA é real e testada (autograd reverse-mode verificado por *gradient
+checking*). Cobre 7 dos 9 passos da pipeline "Build an LLM from scratch" de
+Sebastian Raschka — preparação de dados, atenção causal multi-head, arquitetura
+transformer (LayerNorm, GELU, MLP, residuais), pré-treino, training loop (Adam),
+avaliação/geração e *load* de pesos (safetensors). O nanoGPT treina e gera texto
+a partir de `.az`:
+
+```console
+$ ayeze run ayeze-lang/examples/stdlib/nanogpt.az
+```
+
+## O curso (tutor)
+
+O diretório [`partes/`](partes/) é um curso de 16 capítulos que **constrói o
+compilador e o interpretador do zero** (lexer → parser → tipos → semântica →
+interpretador → LLVM → runtime → bootstrap → toolchain → LSP → stdlib/IA). É a
+documentação profunda de *como o Ayeze é feito*. Abre `index.html` num browser.
+
+> Para *aprender a usar* a linguagem, começa por este README e por
+> [docs/LANGUAGE.md](docs/LANGUAGE.md). O curso em `partes/` é para quem quer
+> perceber a implementação.
+
+## Layout do repositório
+
+```
+ayeze/
+├── README.md            ← estás aqui
+├── docs/                ← referência da linguagem e dos erros
+├── index.html, partes/  ← o curso (construir o compilador)
+└── ayeze-lang/          ← a implementação em Rust (workspace cargo)
+    ├── crates/          ← lexer, parser, sema, typeck, interp, driver, cli, stdlib…
+    └── examples/        ← programas .az (incl. examples/stdlib/)
+```
+
+## Estado
+
+- Interpretador *tree-walking*, toolchain (`new/run/check/fmt/test`), análise
+  estática (nomes, tipos graduais, retornos, dead-code) e stdlib com 17 módulos
+  chamáveis de `.az`.
+- Stack de IA: tensores + autograd, nn (Linear/Embedding/LayerNorm), atenção,
+  nanoGPT, tokenizer (char + BPE), Adam/SGD, safetensors.
+- **Em falta / roteiro:** finetuning de classificação e de instrução (Stage 3 da
+  pipeline LLM); backend compilado (LLVM); aceleração GPU.
+
+## Contribuir
+
+Issues e PRs são bem-vindos. Antes de submeter: `cargo test` e
+`cargo clippy --workspace --all-targets` (a árvore mantém 0 avisos). Toda a
+mensagem de erro do compilador é em inglês (pilar de consistência).
