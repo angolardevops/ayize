@@ -1,32 +1,37 @@
 //! Backend compilado: um **JIT de um subset numérico** via LLVM (inkwell).
 //!
-//! Compila funções sobre `int` (i64) com aritmética, comparações, `if`/`else`,
-//! `let`/mutação, `while`/`loop` (+`break`/`continue`) e chamadas/recursão para
-//! **código nativo**, e executa `main` por JIT. Qualquer construção fora do subset
-//! (strings, listas, floats, `/`, `?`, …) faz a compilação devolver `None` — o
-//! chamador cai no interpretador (modo híbrido, como o JVM/V8). A aritmética inteira
-//! (`+`/`-`/`*`) é **verificada**: o overflow acumula num flag global e, se acontecer,
-//! `run_main` devolve `None` para o interpretador re-correr e reportar o `E0521` limpo
-//! — a mesma semântica do interpretador, agora também no caminho compilado.
+//! Compila funções sobre `int` (i64) e `float` (f64) com aritmética, comparações,
+//! `if`/`else`, `let`/mutação, `while`/`loop` (+`break`/`continue`) e chamadas/recursão
+//! para **código nativo**, e executa `main` por JIT. Fora do subset (strings, listas,
+//! `?`, …) → `None`, e o chamador cai no interpretador (modo híbrido).
 //!
-//! Modelo: cada variável (parâmetro ou `let`) é uma `alloca` no bloco de entrada; ler
-//! é um `load`, escrever um `store`. Isto torna a mutação e os ciclos triviais (o
-//! `mem2reg` do LLVM promoveria isto a SSA com optimizações ligadas).
+//! Tipos: cada valor é `i64` ou `f64` (`Val`). Os parâmetros e o retorno de cada função
+//! vêm das **anotações** (`int`/`float`; sem anotação = `int`). Numa operação mista
+//! int×float, o int é promovido a float — **a mesma coerção do interpretador**.
+//!
+//! A aritmética inteira (`+`/`-`/`*`) é **verificada**: o overflow acumula num flag
+//! global e, se acontecer, `run_main` devolve `None` (→ o interpretador reporta `E0521`).
 
-use ayize_parser::ast::{BinOp, Block, Expr, Program, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, Expr, Program, Stmt, Type, UnOp};
 use ayize_parser::Parser;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
-use inkwell::values::{FunctionValue, IntValue, PointerValue};
-use inkwell::{IntPredicate, OptimizationLevel};
+use inkwell::values::{FloatValue, FunctionValue, IntValue, PointerValue};
+use inkwell::{FloatPredicate, IntPredicate, OptimizationLevel};
 use std::collections::HashMap;
 
-/// Compila o programa e corre `main()` por JIT. Devolve `None` se algo estiver fora
-/// do subset compilável (o chamador deve então usar o interpretador).
-pub fn jit_main(src: &str) -> Option<i64> {
+/// O resultado de correr `main()` por JIT — inteiro ou float, conforme o tipo de retorno.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JitValue {
+    Int(i64),
+    Float(f64),
+}
+
+/// Compila o programa e corre `main()` por JIT. `None` se algo estiver fora do subset.
+pub fn jit_main(src: &str) -> Option<JitValue> {
     let toks = ayize_lexer::tokenize(src).ok()?;
     let prog = Parser::new(toks).with_src(src).parse_program().ok()?;
     let context = Context::create();
@@ -34,21 +39,36 @@ pub fn jit_main(src: &str) -> Option<i64> {
     cg.run_main()
 }
 
-/// Variáveis em escopo: nome → ponteiro para a sua `alloca`.
-type Scope<'ctx> = HashMap<String, PointerValue<'ctx>>;
-/// Pilha de ciclos activos: `(bloco de continuação, bloco de saída)` para `continue`/`break`.
+/// Um valor gerado: inteiro (`i64`) ou vírgula flutuante (`f64`).
+#[derive(Clone, Copy)]
+enum Val<'ctx> {
+    I(IntValue<'ctx>),
+    F(FloatValue<'ctx>),
+}
+impl Val<'_> {
+    fn is_float(&self) -> bool {
+        matches!(self, Val::F(_))
+    }
+}
+
+/// Variáveis em escopo: nome → (ponteiro para a `alloca`, é float?).
+type Scope<'ctx> = HashMap<String, (PointerValue<'ctx>, bool)>;
+/// Pilha de ciclos: `(bloco de continuação, bloco de saída)` para `continue`/`break`.
 type Loops<'ctx> = Vec<(BasicBlock<'ctx>, BasicBlock<'ctx>)>;
+
+/// A anotação `float`/`f64`/`f32` → float; tudo o resto (incl. ausência) → int.
+fn ty_is_float(t: Option<&Type>) -> bool {
+    matches!(t, Some(Type::Named(n)) if n == "float" || n == "f64" || n == "f32")
+}
 
 struct Codegen<'ctx> {
     ctx: &'ctx Context,
     module: Module<'ctx>,
     builder: Builder<'ctx>,
-    /// Nome da função → o seu `FunctionValue` (para chamadas/recursão).
     funcs: HashMap<String, FunctionValue<'ctx>>,
-    /// Flag global `i32` de overflow: cada `+`/`-`/`*` verificado faz OR do seu bit
-    /// de overflow aqui. O `run_main` lê-o no fim; se != 0, devolve `None` (→ o
-    /// interpretador re-corre e reporta o `E0521` limpo). É como a aritmética
-    /// verificada da Ayize chega ao caminho compilado, mantendo a mesma semântica.
+    /// Assinatura de cada função: `(parâmetros são float?, retorno é float?)`.
+    sigs: HashMap<String, (Vec<bool>, bool)>,
+    /// Flag global `i32` de overflow (ver `checked`).
     overflow: PointerValue<'ctx>,
 }
 
@@ -56,23 +76,35 @@ impl<'ctx> Codegen<'ctx> {
     fn new(ctx: &'ctx Context, prog: &Program) -> Option<Self> {
         let module = ctx.create_module("ayize");
         let builder = ctx.create_builder();
-        let i64t = ctx.i64_type();
+        let (i64t, f64t, i32t) = (ctx.i64_type(), ctx.f64_type(), ctx.i32_type());
 
-        // 1) declara todas as funções (i64 por parâmetro, retorno i64).
+        // 1) declara cada função com a assinatura tipada (pelas anotações).
         let mut funcs = HashMap::new();
+        let mut sigs = HashMap::new();
         for f in &prog.functions {
-            let params = vec![i64t.into(); f.params.len()];
-            let fty = i64t.fn_type(&params, false);
-            let fv = module.add_function(&f.name, fty, None);
-            funcs.insert(f.name.clone(), fv);
+            let pfloat: Vec<bool> = f
+                .params
+                .iter()
+                .map(|p| ty_is_float(p.ty.as_ref()))
+                .collect();
+            let rfloat = ty_is_float(f.ret.as_ref());
+            let params: Vec<_> = pfloat
+                .iter()
+                .map(|&isf| if isf { f64t.into() } else { i64t.into() })
+                .collect();
+            let fty = if rfloat {
+                f64t.fn_type(&params, false)
+            } else {
+                i64t.fn_type(&params, false)
+            };
+            funcs.insert(f.name.clone(), module.add_function(&f.name, fty, None));
+            sigs.insert(f.name.clone(), (pfloat, rfloat));
         }
-        // flag global de overflow (i32, inicial 0).
-        let i32t = ctx.i32_type();
+
+        // flag de overflow + getter para o ler após o JIT.
         let ovf_global = module.add_global(i32t, None, "ayize_overflow");
         ovf_global.set_initializer(&i32t.const_zero());
         let overflow = ovf_global.as_pointer_value();
-        // getter para ler o flag após o JIT (chamável como uma função; evita depender
-        // de `get_global_address`).
         let getfn = module.add_function("ayize_overflow_get", i32t.fn_type(&[], false), None);
         let gbb = ctx.append_basic_block(getfn, "entry");
         builder.position_at_end(gbb);
@@ -81,32 +113,37 @@ impl<'ctx> Codegen<'ctx> {
             .ok()?
             .into_int_value();
         builder.build_return(Some(&loaded)).ok()?;
+
         let cg = Codegen {
             ctx,
             module,
             builder,
             funcs,
+            sigs,
             overflow,
         };
 
         // 2) gera o corpo de cada função.
         for f in &prog.functions {
             let fv = *cg.funcs.get(&f.name)?;
+            let (pfloat, rfloat) = cg.sigs.get(&f.name)?.clone();
             let entry = ctx.append_basic_block(fv, "entry");
             cg.builder.position_at_end(entry);
-            // cada parâmetro vira uma alloca com o valor de entrada guardado.
             let mut scope: Scope = HashMap::new();
             for (i, p) in f.params.iter().enumerate() {
-                let ptr = cg.entry_alloca(fv, &p.name);
-                let val = fv.get_nth_param(i as u32)?.into_int_value();
-                cg.builder.build_store(ptr, val).ok()?;
-                scope.insert(p.name.clone(), ptr);
+                let isf = pfloat[i];
+                let ptr = cg.entry_alloca(fv, &p.name, isf);
+                let val = fv.get_nth_param(i as u32)?;
+                if isf {
+                    cg.builder.build_store(ptr, val.into_float_value()).ok()?;
+                } else {
+                    cg.builder.build_store(ptr, val.into_int_value()).ok()?;
+                }
+                scope.insert(p.name.clone(), (ptr, isf));
             }
             let mut loops: Loops = Vec::new();
-            let terminated = cg.gen_block(&f.body, fv, &mut scope, &mut loops)?;
-            // toda a função do subset tem de terminar num `return` em todos os caminhos.
-            if !terminated {
-                return None;
+            if !cg.gen_block(&f.body, fv, &mut scope, &mut loops, rfloat)? {
+                return None; // algum caminho não retorna
             }
         }
 
@@ -114,45 +151,67 @@ impl<'ctx> Codegen<'ctx> {
         Some(cg)
     }
 
-    /// Cria uma `alloca i64` no TOPO do bloco de entrada (nunca dentro de um ciclo,
-    /// senão alocaria a cada iteração).
-    fn entry_alloca(&self, func: FunctionValue<'ctx>, name: &str) -> PointerValue<'ctx> {
-        let entry = func
-            .get_first_basic_block()
-            .expect("a função tem bloco de entrada");
+    fn entry_alloca(
+        &self,
+        func: FunctionValue<'ctx>,
+        name: &str,
+        is_float: bool,
+    ) -> PointerValue<'ctx> {
+        let entry = func.get_first_basic_block().expect("bloco de entrada");
         let tmp = self.ctx.create_builder();
         match entry.get_first_instruction() {
             Some(first) => tmp.position_before(&first),
             None => tmp.position_at_end(entry),
         }
-        tmp.build_alloca(self.ctx.i64_type(), name).expect("alloca")
+        if is_float {
+            tmp.build_alloca(self.ctx.f64_type(), name).expect("alloca")
+        } else {
+            tmp.build_alloca(self.ctx.i64_type(), name).expect("alloca")
+        }
     }
 
-    /// Gera um bloco. Devolve `true` se o bloco corrente ficou terminado (return/break/continue).
+    /// Promove um `Val` para o tipo pretendido. Int→float é a coerção do interpretador;
+    /// float→int não é seguro → `None`.
+    fn coerce(&self, v: Val<'ctx>, want_float: bool) -> Option<Val<'ctx>> {
+        match (v, want_float) {
+            (Val::I(_), false) | (Val::F(_), true) => Some(v),
+            (Val::I(i), true) => Some(Val::F(
+                self.builder
+                    .build_signed_int_to_float(i, self.ctx.f64_type(), "sitofp")
+                    .ok()?,
+            )),
+            (Val::F(_), false) => None,
+        }
+    }
+
     fn gen_block(
         &self,
         block: &Block,
         func: FunctionValue<'ctx>,
         scope: &mut Scope<'ctx>,
         loops: &mut Loops<'ctx>,
+        ret_float: bool,
     ) -> Option<bool> {
         for sp in block {
             match &sp.node {
                 Stmt::Return(Some(e)) => {
-                    let v = self.gen_expr(e, scope)?;
-                    self.builder.build_return(Some(&v)).ok()?;
+                    let v = self.coerce(self.gen_expr(e, scope)?, ret_float)?;
+                    match v {
+                        Val::I(i) => self.builder.build_return(Some(&i)).ok()?,
+                        Val::F(f) => self.builder.build_return(Some(&f)).ok()?,
+                    };
                     return Some(true);
                 }
                 Stmt::Let { name, value, .. } => {
                     let v = self.gen_expr(value, scope)?;
-                    let ptr = self.entry_alloca(func, name);
-                    self.builder.build_store(ptr, v).ok()?;
-                    scope.insert(name.clone(), ptr);
+                    let ptr = self.entry_alloca(func, name, v.is_float());
+                    self.store(ptr, v)?;
+                    scope.insert(name.clone(), (ptr, v.is_float()));
                 }
                 Stmt::Assign { name, value } => {
-                    let v = self.gen_expr(value, scope)?;
-                    let ptr = *scope.get(name)?; // tem de já existir (sema garante)
-                    self.builder.build_store(ptr, v).ok()?;
+                    let (ptr, isf) = *scope.get(name)?;
+                    let v = self.coerce(self.gen_expr(value, scope)?, isf)?;
+                    self.store(ptr, v)?;
                 }
                 Stmt::If {
                     cond,
@@ -174,21 +233,20 @@ impl<'ctx> Codegen<'ctx> {
 
                     self.builder.position_at_end(then_bb);
                     let mut then_scope = scope.clone();
-                    let t_term = self.gen_block(then_block, func, &mut then_scope, loops)?;
+                    let t_term =
+                        self.gen_block(then_block, func, &mut then_scope, loops, ret_float)?;
                     if !t_term {
                         self.builder.build_unconditional_branch(cont_bb).ok()?;
                     }
-
                     let mut e_term = false;
                     if let Some(eb) = else_block {
                         self.builder.position_at_end(else_bb);
                         let mut else_scope = scope.clone();
-                        e_term = self.gen_block(eb, func, &mut else_scope, loops)?;
+                        e_term = self.gen_block(eb, func, &mut else_scope, loops, ret_float)?;
                         if !e_term {
                             self.builder.build_unconditional_branch(cont_bb).ok()?;
                         }
                     }
-
                     if has_else && t_term && e_term {
                         unsafe { cont_bb.delete().ok()? };
                         return Some(true);
@@ -205,11 +263,10 @@ impl<'ctx> Codegen<'ctx> {
                     self.builder
                         .build_conditional_branch(c, body_bb, exit)
                         .ok()?;
-
                     self.builder.position_at_end(body_bb);
                     loops.push((head, exit));
                     let mut body_scope = scope.clone();
-                    let term = self.gen_block(body, func, &mut body_scope, loops)?;
+                    let term = self.gen_block(body, func, &mut body_scope, loops, ret_float)?;
                     loops.pop();
                     if !term {
                         self.builder.build_unconditional_branch(head).ok()?;
@@ -221,9 +278,9 @@ impl<'ctx> Codegen<'ctx> {
                     let exit = self.ctx.append_basic_block(func, "loop.exit");
                     self.builder.build_unconditional_branch(body_bb).ok()?;
                     self.builder.position_at_end(body_bb);
-                    loops.push((body_bb, exit)); // continue → topo do corpo; break → saída
+                    loops.push((body_bb, exit));
                     let mut body_scope = scope.clone();
-                    let term = self.gen_block(body, func, &mut body_scope, loops)?;
+                    let term = self.gen_block(body, func, &mut body_scope, loops, ret_float)?;
                     loops.pop();
                     if !term {
                         self.builder.build_unconditional_branch(body_bb).ok()?;
@@ -231,7 +288,7 @@ impl<'ctx> Codegen<'ctx> {
                     self.builder.position_at_end(exit);
                 }
                 Stmt::Break => {
-                    let (_, exit) = *loops.last()?; // fora de ciclo → None (a sema apanha E0451)
+                    let (_, exit) = *loops.last()?;
                     self.builder.build_unconditional_branch(exit).ok()?;
                     return Some(true);
                 }
@@ -240,46 +297,71 @@ impl<'ctx> Codegen<'ctx> {
                     self.builder.build_unconditional_branch(head).ok()?;
                     return Some(true);
                 }
-                // Fora do subset → falha a compilação (fallback ao interpretador).
                 _ => return None,
             }
         }
         Some(false)
     }
 
-    /// Uma condição → `i1`. `gen_expr` devolve i64 (comparações já vêm como 0/1);
-    /// testa `!= 0`.
-    fn gen_cond(&self, e: &Expr, scope: &Scope<'ctx>) -> Option<IntValue<'ctx>> {
-        let v = self.gen_expr(e, scope)?;
-        self.builder
-            .build_int_compare(
-                IntPredicate::NE,
-                v,
-                self.ctx.i64_type().const_zero(),
-                "tobool",
-            )
-            .ok()
+    fn store(&self, ptr: PointerValue<'ctx>, v: Val<'ctx>) -> Option<()> {
+        match v {
+            Val::I(i) => self.builder.build_store(ptr, i).ok()?,
+            Val::F(f) => self.builder.build_store(ptr, f).ok()?,
+        };
+        Some(())
     }
 
-    /// Gera uma expressão → um `i64`. Comparações devolvem 0/1 (i64).
-    fn gen_expr(&self, e: &Expr, scope: &Scope<'ctx>) -> Option<IntValue<'ctx>> {
-        let i64t = self.ctx.i64_type();
+    /// Uma condição → `i1`. Int: `!= 0`; float: `!= 0.0` (ordenado).
+    fn gen_cond(&self, e: &Expr, scope: &Scope<'ctx>) -> Option<IntValue<'ctx>> {
+        match self.gen_expr(e, scope)? {
+            Val::I(i) => self
+                .builder
+                .build_int_compare(
+                    IntPredicate::NE,
+                    i,
+                    self.ctx.i64_type().const_zero(),
+                    "tobool",
+                )
+                .ok(),
+            Val::F(f) => self
+                .builder
+                .build_float_compare(
+                    FloatPredicate::ONE,
+                    f,
+                    self.ctx.f64_type().const_zero(),
+                    "tobool",
+                )
+                .ok(),
+        }
+    }
+
+    fn gen_expr(&self, e: &Expr, scope: &Scope<'ctx>) -> Option<Val<'ctx>> {
         match e {
-            Expr::Int(n) => Some(i64t.const_int(*n as u64, true)),
+            Expr::Int(n) => Some(Val::I(self.ctx.i64_type().const_int(*n as u64, true))),
+            Expr::Float(x) => Some(Val::F(self.ctx.f64_type().const_float(*x))),
             Expr::Ident(name) => {
-                let ptr = *scope.get(name)?;
-                self.builder
-                    .build_load(i64t, ptr, name)
-                    .ok()
-                    .map(|v| v.into_int_value())
+                let (ptr, isf) = *scope.get(name)?;
+                if isf {
+                    let v = self
+                        .builder
+                        .build_load(self.ctx.f64_type(), ptr, name)
+                        .ok()?;
+                    Some(Val::F(v.into_float_value()))
+                } else {
+                    let v = self
+                        .builder
+                        .build_load(self.ctx.i64_type(), ptr, name)
+                        .ok()?;
+                    Some(Val::I(v.into_int_value()))
+                }
             }
             Expr::Unary {
                 op: UnOp::Neg,
                 expr,
-            } => {
-                let v = self.gen_expr(expr, scope)?;
-                self.builder.build_int_neg(v, "neg").ok()
-            }
+            } => match self.gen_expr(expr, scope)? {
+                Val::I(i) => Some(Val::I(self.builder.build_int_neg(i, "neg").ok()?)),
+                Val::F(f) => Some(Val::F(self.builder.build_float_neg(f, "fneg").ok()?)),
+            },
             Expr::Binary { op, left, right } => {
                 let a = self.gen_expr(left, scope)?;
                 let b = self.gen_expr(right, scope)?;
@@ -291,60 +373,96 @@ impl<'ctx> Codegen<'ctx> {
                     _ => return None,
                 };
                 let fv = *self.funcs.get(name)?;
-                if fv.count_params() as usize != args.len() {
+                let (pfloat, rfloat) = self.sigs.get(name)?.clone();
+                if pfloat.len() != args.len() {
                     return None;
                 }
                 let mut argv = Vec::with_capacity(args.len());
-                for a in args {
-                    argv.push(self.gen_expr(a, scope)?.into());
+                for (a, &want_f) in args.iter().zip(&pfloat) {
+                    match self.coerce(self.gen_expr(a, scope)?, want_f)? {
+                        Val::I(i) => argv.push(i.into()),
+                        Val::F(f) => argv.push(f.into()),
+                    }
                 }
-                let call = self.builder.build_call(fv, &argv, "call").ok()?;
-                call.try_as_basic_value().left().map(|v| v.into_int_value())
+                let r = self
+                    .builder
+                    .build_call(fv, &argv, "call")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                Some(if rfloat {
+                    Val::F(r.into_float_value())
+                } else {
+                    Val::I(r.into_int_value())
+                })
             }
-            // Fora do subset numérico (strings, listas, floats, bool, …) → None.
             _ => None,
         }
     }
 
-    fn gen_binop(
-        &self,
-        op: &BinOp,
-        a: IntValue<'ctx>,
-        b: IntValue<'ctx>,
-    ) -> Option<IntValue<'ctx>> {
-        let b_ = &self.builder;
-        let cmp = |p: IntPredicate, name: &str| -> Option<IntValue<'ctx>> {
-            let r = b_.build_int_compare(p, a, b, name).ok()?;
-            b_.build_int_z_extend(r, self.ctx.i64_type(), "zext").ok()
+    fn gen_binop(&self, op: &BinOp, a: Val<'ctx>, b: Val<'ctx>) -> Option<Val<'ctx>> {
+        // Operação em float se algum operando for float (promove o int — coerção do interp).
+        if a.is_float() || b.is_float() {
+            let (Val::F(x), Val::F(y)) = (self.coerce(a, true)?, self.coerce(b, true)?) else {
+                return None;
+            };
+            let bd = &self.builder;
+            let fcmp = |p: FloatPredicate, name: &str| -> Option<Val<'ctx>> {
+                let r = bd.build_float_compare(p, x, y, name).ok()?;
+                Some(Val::I(
+                    bd.build_int_z_extend(r, self.ctx.i64_type(), "zext").ok()?,
+                ))
+            };
+            return match op {
+                BinOp::Add => Some(Val::F(bd.build_float_add(x, y, "fadd").ok()?)),
+                BinOp::Sub => Some(Val::F(bd.build_float_sub(x, y, "fsub").ok()?)),
+                BinOp::Mul => Some(Val::F(bd.build_float_mul(x, y, "fmul").ok()?)),
+                BinOp::Div => Some(Val::F(bd.build_float_div(x, y, "fdiv").ok()?)),
+                BinOp::Lt => fcmp(FloatPredicate::OLT, "flt"),
+                BinOp::Gt => fcmp(FloatPredicate::OGT, "fgt"),
+                BinOp::Le => fcmp(FloatPredicate::OLE, "fle"),
+                BinOp::Ge => fcmp(FloatPredicate::OGE, "fge"),
+                BinOp::Eq => fcmp(FloatPredicate::OEQ, "feq"),
+                BinOp::Ne => fcmp(FloatPredicate::ONE, "fne"),
+                _ => None,
+            };
+        }
+        // ambos inteiros.
+        let (Val::I(x), Val::I(y)) = (a, b) else {
+            return None;
+        };
+        let bd = &self.builder;
+        let icmp = |p: IntPredicate, name: &str| -> Option<Val<'ctx>> {
+            let r = bd.build_int_compare(p, x, y, name).ok()?;
+            Some(Val::I(
+                bd.build_int_z_extend(r, self.ctx.i64_type(), "zext").ok()?,
+            ))
         };
         match op {
-            // aritmética VERIFICADA: o bit de overflow é acumulado no flag global.
-            BinOp::Add => self.checked("llvm.sadd.with.overflow", a, b, "add"),
-            BinOp::Sub => self.checked("llvm.ssub.with.overflow", a, b, "sub"),
-            BinOp::Mul => self.checked("llvm.smul.with.overflow", a, b, "mul"),
-            BinOp::Lt => cmp(IntPredicate::SLT, "lt"),
-            BinOp::Gt => cmp(IntPredicate::SGT, "gt"),
-            BinOp::Le => cmp(IntPredicate::SLE, "le"),
-            BinOp::Ge => cmp(IntPredicate::SGE, "ge"),
-            BinOp::Eq => cmp(IntPredicate::EQ, "eq"),
-            BinOp::Ne => cmp(IntPredicate::NE, "ne"),
-            // Div/Mod/Pow ficam de fora (semântica de erro é do interpretador); And/Or/etc. → None.
+            BinOp::Add => self.checked("llvm.sadd.with.overflow", x, y, "add"),
+            BinOp::Sub => self.checked("llvm.ssub.with.overflow", x, y, "sub"),
+            BinOp::Mul => self.checked("llvm.smul.with.overflow", x, y, "mul"),
+            BinOp::Lt => icmp(IntPredicate::SLT, "lt"),
+            BinOp::Gt => icmp(IntPredicate::SGT, "gt"),
+            BinOp::Le => icmp(IntPredicate::SLE, "le"),
+            BinOp::Ge => icmp(IntPredicate::SGE, "ge"),
+            BinOp::Eq => icmp(IntPredicate::EQ, "eq"),
+            BinOp::Ne => icmp(IntPredicate::NE, "ne"),
             _ => None,
         }
     }
 
-    /// Operação aritmética VERIFICADA via intrínseco `llvm.s{add,sub,mul}.with.overflow`:
-    /// devolve o resultado e acumula o bit de overflow no flag global (`self.overflow`).
+    /// Op inteira VERIFICADA via `llvm.s*.with.overflow`: acumula o bit de overflow no
+    /// flag global. Devolve o resultado (`Val::I`).
     fn checked(
         &self,
         intrinsic: &str,
         a: IntValue<'ctx>,
         b: IntValue<'ctx>,
         name: &str,
-    ) -> Option<IntValue<'ctx>> {
+    ) -> Option<Val<'ctx>> {
         use inkwell::intrinsics::Intrinsic;
-        let i64t = self.ctx.i64_type();
-        let i32t = self.ctx.i32_type();
+        let (i64t, i32t) = (self.ctx.i64_type(), self.ctx.i32_type());
         let f = Intrinsic::find(intrinsic)?.get_declaration(&self.module, &[i64t.into()])?;
         let agg = self
             .builder
@@ -362,8 +480,7 @@ impl<'ctx> Codegen<'ctx> {
             .builder
             .build_extract_value(agg, 1, "ovf")
             .ok()?
-            .into_int_value(); // i1
-                               // overflow_flag |= (i32) ovf
+            .into_int_value();
         let cur = self
             .builder
             .build_load(i32t, self.overflow, "ofl")
@@ -372,18 +489,15 @@ impl<'ctx> Codegen<'ctx> {
         let ovf32 = self.builder.build_int_z_extend(ovf, i32t, "ovf32").ok()?;
         let merged = self.builder.build_or(cur, ovf32, "ofl2").ok()?;
         self.builder.build_store(self.overflow, merged).ok()?;
-        Some(res)
+        Some(Val::I(res))
     }
 
-    /// JIT e execução de `main()` (tem de ter 0 parâmetros).
-    fn run_main(&self) -> Option<i64> {
+    fn run_main(&self) -> Option<JitValue> {
         let main = *self.funcs.get("main")?;
         if main.count_params() != 0 {
             return None;
         }
-        // OBRIGATÓRIO antes do JIT: inicializa o target nativo e fixa o triple + o
-        // **data layout** do módulo a partir do target machine do host. Sem o data
-        // layout o código gerado tem ABI/layout indefinidos e a chamada rebenta.
+        let (_, ret_float) = *self.sigs.get("main")?;
         Target::initialize_native(&InitializationConfig::default()).ok()?;
         let triple = TargetMachine::get_default_triple();
         let target = Target::from_triple(&triple).ok()?;
@@ -406,21 +520,28 @@ impl<'ctx> Codegen<'ctx> {
             .module
             .create_jit_execution_engine(OptimizationLevel::None)
             .ok()?;
-        // SAFETY: a assinatura bate com a declarada (i64()), e o módulo foi verificado.
+
+        // SAFETY: a assinatura bate com a declarada, e o módulo foi verificado.
         let result = unsafe {
-            let f = engine
-                .get_function::<unsafe extern "C" fn() -> i64>("main")
-                .ok()?;
-            f.call()
+            if ret_float {
+                let f = engine
+                    .get_function::<unsafe extern "C" fn() -> f64>("main")
+                    .ok()?;
+                JitValue::Float(f.call())
+            } else {
+                let f = engine
+                    .get_function::<unsafe extern "C" fn() -> i64>("main")
+                    .ok()?;
+                JitValue::Int(f.call())
+            }
         };
-        // Verifica o flag de overflow. Se algum `+`/`-`/`*` transbordou, o resultado
-        // nativo é lixo (wrap) — devolvemos `None` para o chamador re-correr no
-        // interpretador, que reporta o `E0521` limpo (mesma semântica verificada).
+        // overflow inteiro → None (o interpretador reporta E0521).
         let overflowed = unsafe {
-            let getf = engine
+            engine
                 .get_function::<unsafe extern "C" fn() -> i32>("ayize_overflow_get")
-                .ok()?;
-            getf.call() != 0
+                .ok()?
+                .call()
+                != 0
         };
         if overflowed {
             return None;
@@ -433,74 +554,84 @@ impl<'ctx> Codegen<'ctx> {
 mod tests {
     use super::*;
 
+    fn int(src: &str) -> Option<i64> {
+        match jit_main(src) {
+            Some(JitValue::Int(n)) => Some(n),
+            _ => None,
+        }
+    }
+
     #[test]
     fn jit_fib_recursivo() {
         let src = "fn fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } \
                    fn main() { return fib(10) }";
-        assert_eq!(jit_main(src), Some(55));
+        assert_eq!(int(src), Some(55));
     }
 
     #[test]
     fn jit_factorial_recursivo() {
         let src = "fn fac(n) { if n < 2 { return 1 } return n * fac(n - 1) } \
                    fn main() { return fac(6) }";
-        assert_eq!(jit_main(src), Some(720));
+        assert_eq!(int(src), Some(720));
     }
 
     #[test]
     fn jit_if_else_e_let() {
         let src = "fn sinal(n) { if n < 0 { return 0 - 1 } else { return 1 } } \
                    fn main() { let x = sinal(0 - 5) let y = sinal(3) return x + y }";
-        assert_eq!(jit_main(src), Some(0));
+        assert_eq!(int(src), Some(0));
     }
 
     #[test]
     fn jit_while_com_mutacao() {
-        // factorial ITERATIVO: while + variáveis mutáveis (allocas).
         let src = "fn fac(n) { let mut acc = 1  let mut i = 2 \
                    while i <= n { acc = acc * i  i = i + 1 } return acc } \
                    fn main() { return fac(6) }";
-        assert_eq!(jit_main(src), Some(720));
+        assert_eq!(int(src), Some(720));
     }
 
     #[test]
     fn jit_loop_com_break() {
-        // soma 0..4 com `loop` + `break`.
         let src = "fn main() { let mut s = 0  let mut i = 0 \
                    loop { if i >= 5 { break } s = s + i  i = i + 1 } return s }";
-        assert_eq!(jit_main(src), Some(10));
+        assert_eq!(int(src), Some(10));
     }
 
     #[test]
     fn jit_while_com_continue() {
-        // soma 1..6 saltando o 3 (continue).
         let src = "fn main() { let mut s = 0  let mut i = 0 \
                    while i < 6 { i = i + 1  if i == 3 { continue } s = s + i } return s }";
-        assert_eq!(jit_main(src), Some(18));
+        assert_eq!(int(src), Some(18));
+    }
+
+    #[test]
+    fn jit_float_anotado() {
+        // função float (param/retorno anotados) + main float. fdiv e fmul.
+        let src = "fn area(r: float) -> float { return 3.0 * r * r } \
+                   fn main() -> float { return area(2.0) / 2.0 }";
+        // area(2)=12; /2 = 6.0
+        assert_eq!(jit_main(src), Some(JitValue::Float(6.0)));
+    }
+
+    #[test]
+    fn jit_coercao_int_float() {
+        // mistura int×float → promove o int (coerção do interpretador): 1 + 0.5 = 1.5.
+        let src = "fn main() -> float { return 1 + 0.5 }";
+        assert_eq!(jit_main(src), Some(JitValue::Float(1.5)));
     }
 
     #[test]
     fn overflow_verificado_cai_no_interpretador() {
-        // i64::MAX + 1 transborda → o JIT deteta e devolve None (fallback fiel ao
-        // interpretador, que reportaria E0521). Sem verificação, daria o valor errado.
-        assert_eq!(
-            jit_main("fn main() { return 9223372036854775807 + 1 }"),
-            None
-        );
-        // multiplicação que transborda dentro de um ciclo também é apanhada.
+        assert_eq!(int("fn main() { return 9223372036854775807 + 1 }"), None);
         let mul = "fn main() { let mut x = 1  let mut i = 0 \
                    while i < 64 { x = x * 2  i = i + 1 } return x }";
-        assert_eq!(jit_main(mul), None);
-        // sem overflow, continua a compilar e a dar o valor certo.
-        assert_eq!(
-            jit_main("fn main() { return 1000 * 1000 + 7 }"),
-            Some(1000007)
-        );
+        assert_eq!(int(mul), None);
+        assert_eq!(int("fn main() { return 1000 * 1000 + 7 }"), Some(1000007));
     }
 
     #[test]
     fn fora_do_subset_devolve_none() {
         assert_eq!(jit_main("fn main() { return \"x\" }"), None);
-        assert_eq!(jit_main("fn main() { return 10 / 2 }"), None);
+        assert_eq!(jit_main("fn main() { return 10 / 2 }"), None); // int div fora do subset
     }
 }
