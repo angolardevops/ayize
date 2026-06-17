@@ -92,13 +92,14 @@
             <strong>Binário real e funcional:</strong> <a href="../ayeze-lang/crates/ayeze-cli/src/main.rs" target="_blank"><code>ayeze-cli/</code></a>
             (<a href="../ayeze-lang/crates/ayeze-cli/src/main.rs" target="_blank">main.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-cli/src/fmt.rs" target="_blank">fmt.rs</a>) implementa <strong>hoje</strong>
-            <code>run</code>, <code>check</code>, <code>fmt</code> e <code>new</code> sobre o <code>ayeze-driver</code> —
-            verificados na secção de validação. Sem ficheiro, <code>run</code>/<code>check</code>/<code>fmt</code>
-            descobrem o <strong>entrypoint</strong> pelo <code>Ayeze.toml</code> (chave <code>entry</code>, default
-            <code>src/main.az</code>) — tal como o <code>cargo</code> usa o <code>Cargo.toml</code>; assim
-            <code>ayeze run</code> dentro de um projecto "simplesmente funciona". Os subcomandos abaixo
-            (<code>build --target</code>, <code>test</code>, <code>lint</code>, <code>dataset</code>) são o design
-            completo (roadmap).
+            <code>run</code>, <code>check</code>, <code>fmt</code>, <code>new</code> e <code>test</code> sobre o
+            <code>ayeze-driver</code> — verificados na secção de validação. Sem ficheiro,
+            <code>run</code>/<code>check</code>/<code>fmt</code>/<code>test</code> descobrem o <strong>entrypoint</strong>
+            pelo <code>Ayeze.toml</code> (chave <code>entry</code>, default <code>src/main.az</code>) — tal como o
+            <code>cargo</code> usa o <code>Cargo.toml</code>. O <code>ayeze test</code> corre as funções
+            <code>fn test_*()</code> (com o builtin <code>assert</code>) e devolve exit-code ≠ 0 em falha (pronto para
+            CI). Os subcomandos abaixo (<code>build --target</code>, <code>lint</code>, <code>dataset</code>) são o
+            design completo (roadmap).
           </div>
         </div>
         <p>O <code>ayeze-cli</code> é um binário que despacha subcomandos. Em Rust, o <code>clap</code> torna isto
