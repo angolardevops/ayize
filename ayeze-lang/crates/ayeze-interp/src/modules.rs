@@ -39,6 +39,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "time" => Some(time_module()),
         "regex" => Some(module("regex", &[("new", regex_new)])),
+        "random" => Some(module("random", &[("Rng", rng_new)])),
         _ => None,
     }
 }
@@ -59,6 +60,9 @@ pub fn call_method(
         "Regex" => data
             .downcast_ref::<ayeze_stdlib::regex::Regex>()
             .map(|re| regex_method(re, method, args)),
+        "Rng" => data
+            .downcast_ref::<std::cell::RefCell<ayeze_stdlib::random::Rng>>()
+            .map(|cell| rng_method(cell, method, args)),
         _ => None,
     }
 }
@@ -88,6 +92,16 @@ fn as_int(v: &Value, what: &str) -> Result<i64, String> {
     match v {
         Value::Int(n) => Ok(*n),
         other => Err(format!("E0531: expected an integer for {what}, got {}", crate::value::type_name(other))),
+    }
+}
+
+/// Aceita `Int` ou `Float` como `f64` (conveniência para args numéricos).
+fn as_float(args: &[Value], i: usize, what: &str) -> Result<f64, String> {
+    match args.get(i) {
+        Some(Value::Float(x)) => Ok(*x),
+        Some(Value::Int(n)) => Ok(*n as f64),
+        Some(other) => Err(format!("E0531: expected a number for {what}, got {}", crate::value::type_name(other))),
+        None => Err(format!("E0531: {what} is missing an argument")),
     }
 }
 
@@ -364,5 +378,40 @@ fn regex_method(re: &ayeze_stdlib::regex::Regex, method: &str, args: &[Value]) -
             Ok(Value::Str(Rc::new(re.replace_all(&arg_str(args, 0, "replace_all")?, &arg_str(args, 1, "replace_all")?))))
         }
         _ => Err(format!("Regex has no method `{method}`")),
+    }
+}
+
+// ── random (PRNG xoshiro com estado — objeto opaco mutável) ──────────────────
+
+/// `random.Rng(seed)` — cria um gerador com seed determinística (reprodutível).
+fn rng_new(args: &[Value]) -> Result<Value, String> {
+    let seed = as_int(args.first().ok_or("E0531: Rng expects a seed")?, "Rng")? as u64;
+    Ok(obj("Rng", std::cell::RefCell::new(ayeze_stdlib::random::Rng::new(seed))))
+}
+
+fn rng_method(
+    cell: &std::cell::RefCell<ayeze_stdlib::random::Rng>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    let mut r = cell.borrow_mut();
+    match method {
+        "next_u64" => Ok(Value::Int(r.next_u64() as i64)),
+        "next_f64" => Ok(Value::Float(r.next_f64())),
+        "uniform" => Ok(Value::Float(r.uniform(as_float(args, 0, "uniform")?, as_float(args, 1, "uniform")?))),
+        "normal" => Ok(Value::Float(r.normal(as_float(args, 0, "normal")?, as_float(args, 1, "normal")?))),
+        "range" => {
+            let lo = as_int(args.first().ok_or("E0531: range expects lo")?, "range")?;
+            let hi = as_int(args.get(1).ok_or("E0531: range expects hi")?, "range")?;
+            Ok(Value::Int(r.range(lo, hi)))
+        }
+        "shuffle" => match args.first() {
+            Some(Value::List(xs)) => {
+                r.shuffle(&mut xs.borrow_mut());
+                Ok(Value::Nil)
+            }
+            _ => Err("E0531: shuffle expects a list".to_string()),
+        },
+        _ => Err(format!("Rng has no method `{method}`")),
     }
 }
