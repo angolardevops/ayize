@@ -181,10 +181,10 @@ ayize/
   **treino beneficia por arrasto**. Testado contra o CPU. Falta manter os tensores
   residentes no device (o ganho real) e um backend CUDA — ver [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
-  numérico (`int` + aritmética **verificada** + `if`/`else` + `while`/`loop` + mutação +
-  recursão) para **código nativo** e corre por JIT; o resto (e o overflow) cai no
-  interpretador. Validado contra o interpretador (fib, factorial recursivo e iterativo;
-  overflow → `E0521`).
+  numérico (`int` **e `float`** + aritmética **verificada** + `if`/`else` + `while`/`loop`
+  + mutação + recursão) para **código nativo** e corre por JIT; o resto (e o overflow) cai
+  no interpretador. Tipos vêm das anotações, com a mesma coerção int×float do interpretador.
+  Validado: fib, factorial recursivo/iterativo, `area(r: float)`, overflow → `E0521`.
   Ligado ao CLI por `ayize run --jit ficheiro.az` (modo híbrido). Requer build com a
   feature `jit` **e LTO desligado** (interação LLVM-JIT × thin-LTO):
   ```console

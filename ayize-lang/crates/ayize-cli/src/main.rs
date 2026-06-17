@@ -141,16 +141,19 @@ fn manifest_entry(content: &str) -> Option<String> {
 // esperado, não um defeito.
 #[cfg_attr(not(feature = "jit"), allow(dead_code))]
 enum JitOutcome {
-    /// O JIT compilou e executou; o `main` devolveu este inteiro.
-    Ran(i64),
+    /// O JIT compilou e executou; o `main` devolveu este valor (já formatado, ex.:
+    /// `Int(55)` ou `Float(6)`), igual ao que o interpretador mostraria.
+    Ran(String),
     /// Fora do caminho compilado — cair no interpretador (com a razão).
     Fallback(String),
 }
 
 #[cfg(feature = "jit")]
 fn try_jit(src: &str) -> JitOutcome {
+    use ayize_compiler::llvm::JitValue;
     match ayize_compiler::llvm::jit_main(src) {
-        Some(n) => JitOutcome::Ran(n),
+        Some(JitValue::Int(n)) => JitOutcome::Ran(format!("Int({n})")),
+        Some(JitValue::Float(x)) => JitOutcome::Ran(format!("Float({x})")),
         None => JitOutcome::Fallback("programa fora do subset compilável".to_string()),
     }
 }
@@ -188,9 +191,9 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
     // Caminho compilado (opt-in): tenta o JIT; cai no interpretador se fora do subset.
     if jit {
         match try_jit(&src) {
-            JitOutcome::Ran(n) => {
+            JitOutcome::Ran(value) => {
                 eprintln!("[compilado e executado via LLVM JIT]");
-                println!("Int({n})");
+                println!("{value}");
                 return ExitCode::SUCCESS;
             }
             JitOutcome::Fallback(reason) => {
