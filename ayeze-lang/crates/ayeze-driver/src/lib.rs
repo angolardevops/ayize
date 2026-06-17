@@ -176,6 +176,19 @@ mod tests {
     }
 
     #[test]
+    fn import_path_funcoes_puras() {
+        use std::rc::Rc;
+        let base = "import path\nfn main() { return path.basename(path.join(\"a\", \"b.csv\")) }";
+        assert_eq!(run_str(base).unwrap(), Value::Str(Rc::new("b.csv".to_string())));
+        // ext de um caminho
+        let ext = "import path\nfn main() { return path.ext(\"x/y.json\") }";
+        assert_eq!(run_str(ext).unwrap(), Value::Str(Rc::new("json".to_string())));
+        // is_absolute
+        let abs = "import path\nfn main() { return path.is_absolute(\"/etc\") }";
+        assert_eq!(run_str(abs).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
     fn escapes_de_string() {
         use std::rc::Rc;
         // \t entre a e b → comprimento 3
