@@ -176,6 +176,17 @@ mod tests {
     }
 
     #[test]
+    fn import_os_env_e_exec() {
+        use std::rc::Rc;
+        // set_env → env (round-trip de ambiente)
+        let e = "import os\nfn main() { os.set_env(\"AZ_TEST_VAR\", \"42\")  if let v = os.env(\"AZ_TEST_VAR\") { return v }  return \"?\" }";
+        assert_eq!(run_str(e).unwrap(), Value::Str(Rc::new("42".to_string())));
+        // exec → mapa {ok, stdout, ...}
+        let x = "import os\nfn main() { let r = os.exec(\"echo\", [\"hi\"])?  return r[\"ok\"] }";
+        assert_eq!(run_str(x).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
     fn import_fs_io_round_trip() {
         use std::rc::Rc;
         // write → read_to_string (round-trip de I/O real, sob /tmp)

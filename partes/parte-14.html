@@ -843,8 +843,9 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             <p style="margin-bottom:0">É o mecanismo que fará a superfície <strong>migrar de Rust para <code>.az</code></strong>
             módulo a módulo. Já ligados: <code>log</code>, <code>crypto</code>, <code>hash</code>, <code>path</code>,
             <code>time</code>, <code>regex</code>, <code>random</code>, <code>csv</code>, <code>json</code>,
-            <code>fs</code> e <code>io</code> (nativas <strong>falíveis</strong> que devolvem <code>Ok/Err</code>,
-            desempacotados com <code>?</code> — incl. <strong>I/O real</strong> de ficheiros); métodos
+            <code>fs</code>, <code>io</code> e <code>os</code> (nativas <strong>falíveis</strong> que devolvem
+            <code>Ok/Err</code>, desempacotados com <code>?</code> — incl. <strong>I/O real</strong> de ficheiros,
+            ambiente e subprocessos); métodos
             built-in: <code>.len()</code> e métodos de string (<code>.bytes()</code>, <code>.upper()</code>,
             <code>.split()</code>, <code>.contains()</code>, <code>.trim()</code>, …) com escapes <code>\n</code>/<code>\t</code>;
             <strong>objetos opacos com métodos</strong> — <code>time.Stopwatch.start()</code> →
