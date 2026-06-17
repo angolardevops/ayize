@@ -32,18 +32,25 @@ gradual). Compilar isto para nativo não é trivial — é preciso uma represent
 valores, gestão de memória (Rc/GC) e *deopt* para o que não se consegue tipar.
 
 Milestones realistas (caminho híbrido, como o JVM/V8):
-1. **Subset numérico JIT** — funções com `int`/`float` e aritmética/controlo de
-   fluxo compilam para nativo; o resto cai no interpretador.
-2. **Funções + chamadas + structs monomórficos**.
-3. **Análise de escape + especialização** para reduzir alocações.
-4. Dinâmico completo fica sempre com *fallback* ao interpretador.
+1. ✅ **Subset numérico JIT** — funções `int` com aritmética (`+ - *`), comparações,
+   `if`/`else`, `let` e **recursão** compilam para **código nativo** via LLVM
+   (inkwell) e correm por JIT; o resto (strings, listas, floats, `/`, …) devolve
+   `None` → cai no interpretador. Validado contra o interpretador (fib → 55,
+   factorial → 720). Feature opcional `llvm`.
+2. ⬜ **Mais do subset** — `while`/`loop`, mutação (`let mut`/assign via allocas),
+   `float`, e aritmética verificada (overflow → mesma semântica do interpretador).
+3. ⬜ **Structs monomórficos + análise de escape** para reduzir alocações.
+4. ⬜ Dinâmico completo (closures, valores `Rc`) fica sempre com *fallback* ao
+   interpretador — é o limite natural do caminho compilado.
 
-Decisão de arquitetura (a tua):
-- **inkwell (LLVM)** — geração de código de topo, mas dependência **pesada** (exige
-  LLVM no sistema, pin de versão, CI mais lento). Quebra o espírito "poucas deps".
-- **Cranelift** — pure-Rust, sem LLVM no sistema, builds simples (é o que o
-  `wasmtime` usa). Menos otimizações que o LLVM, mas muito mais leve e portável.
-  Recomendação para um projeto OSS com poucas deps: **começar por Cranelift**.
+Decisão tomada: **inkwell (LLVM)**. Geração de código de topo; a dependência é pesada
+(exige LLVM no sistema), por isso é **opcional** (feature `llvm`, fora do build base e
+da CI). LLVM 18 chega para o desenvolvimento.
+(Alternativa não escolhida: **Cranelift** — pure-Rust, sem LLVM no sistema.)
+
+> Estado: o milestone 1 está feito como **primeiro corte** (JIT do subset numérico,
+> testado). O caminho até ao dinâmico completo é longo; o valor incremental vem de
+> alargar o subset (passo 2).
 
 ### Frente B — GPU (o verdadeiro lever para o pitch "LLM trainer")
 
