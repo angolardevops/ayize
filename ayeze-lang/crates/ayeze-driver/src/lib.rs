@@ -298,6 +298,20 @@ mod tests {
     }
 
     #[test]
+    fn import_tokenizer_texto_ids() {
+        use std::rc::Rc;
+        // char: encode → decode é lossless (a ponte texto↔modelo).
+        let rt = "import tokenizer\nfn main() { let t = tokenizer.char(\"ayeze treina llms\")  return t.decode(t.encode(\"llms\")) }";
+        assert_eq!(run_str(rt).unwrap(), Value::Str(Rc::new("llms".to_string())));
+        // vocab = nº de caracteres únicos
+        let vs = "import tokenizer\nfn main() { return tokenizer.char(\"abca\").vocab_size() }";
+        assert_eq!(run_str(vs).unwrap(), Value::Int(3));
+        // BPE também faz round-trip
+        let bpe = "import tokenizer\nfn main() { let t = tokenizer.bpe(\"ababab\", 300)  return t.decode(t.encode(\"abab\")) }";
+        assert_eq!(run_str(bpe).unwrap(), Value::Str(Rc::new("abab".to_string())));
+    }
+
+    #[test]
     fn import_linalg_tensores() {
         // matmul via operador @ → forma [2,2]; .shape() devolve [2,2]
         let sh = "import linalg\nfn main() { let a = linalg.matrix(2, 3, [1.0,2.0,3.0,4.0,5.0,6.0])?  let w = linalg.matrix(3, 2, [1.0,0.0,0.0,1.0,1.0,1.0])?  return (a @ w).shape() }";

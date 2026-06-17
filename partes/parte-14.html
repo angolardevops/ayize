@@ -852,7 +852,8 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             (<code>a @ w</code>, <code>.shape()</code>, <code>relu</code>/<code>softmax</code>/<code>argmax</code>,
             mismatch a falhar limpo) e <strong>autograd + treino</strong> — <code>nn.param</code>/<code>nn.matmul</code>/<code>nn.mse</code>/<code>nn.backward</code>
             + <code>nn.sgd</code>/<code>nn.adam</code> + <code>nn.cross_entropy</code>, ou seja <em>a linguagem treina
-            de dentro de si</em> — regressão e classificação); métodos
+            de dentro de si</em> — regressão e classificação; e <code>tokenizer</code> (texto↔ids, char + BPE,
+            lossless — a porta para treinar sobre texto)); métodos
             built-in: <code>.len()</code> e métodos de string (<code>.bytes()</code>, <code>.upper()</code>,
             <code>.split()</code>, <code>.contains()</code>, <code>.trim()</code>, …) com escapes <code>\n</code>/<code>\t</code>;
             <strong>objetos opacos com métodos</strong> — <code>time.Stopwatch.start()</code> →
