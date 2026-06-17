@@ -170,6 +170,22 @@ impl WgpuDevice {
         out
     }
 
+    /// Multiplica uma **cadeia** de matrizes `A0 @ A1 @ … @ An` mantendo os intermédios
+    /// RESIDENTES na GPU (só lê o resultado final). Cada matriz é `(dados row-major,
+    /// linhas, colunas)`; as dimensões têm de encadear (`cols[i] == rows[i+1]`), o que o
+    /// chamador valida. É o ganho da residência: um único round-trip para toda a cadeia.
+    pub fn matmul_chain(&self, mats: &[(&[f32], usize, usize)]) -> Vec<f32> {
+        let mut acc = self.upload(mats[0].0);
+        let m = mats[0].1; // linhas do resultado (constantes ao longo da cadeia)
+        let mut k = mats[0].2; // dimensão interna corrente (= colunas da matriz anterior)
+        for &(data, _r, c) in &mats[1..] {
+            let b = self.upload(data);
+            acc = self.matmul_into(&acc, &b, m, c, k); // (m×k) @ (k×c) = m×c, fica na GPU
+            k = c;
+        }
+        self.read(&acc, m * k)
+    }
+
     /// Lê `len` floats de um buffer residente de volta para o CPU.
     pub fn read(&self, buf: &wgpu::Buffer, len: usize) -> Vec<f32> {
         let dev = &self.device;
