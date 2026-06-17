@@ -841,7 +841,9 @@ WARN ts=... slow upstream ms=1300
 ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             </div>
             <p style="margin-bottom:0">É o mecanismo que fará a superfície <strong>migrar de Rust para <code>.az</code></strong>
-            módulo a módulo. <code>log</code> é o primeiro ligado; os restantes seguem incrementalmente.</p>
+            módulo a módulo. Já ligados: <code>log</code> e <code>crypto</code> (nativas <strong>falíveis</strong> que
+            devolvem <code>Ok/Err</code>, desempacotados com <code>?</code>); e métodos built-in como
+            <code>.len()</code> em listas/strings/tuplos. Os restantes seguem incrementalmente.</p>
           </div>
         </div>
 
