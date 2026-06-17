@@ -198,6 +198,25 @@ mod tests {
     }
 
     #[test]
+    fn nn_loss_nao_finita_falha_limpo() {
+        // Guarda de correção: lr absurdo → divergência → loss NaN/Inf → backward
+        // FALHA com E0549 (não propaga gradientes corrompidos em silêncio).
+        let src = "import nn\nimport linalg\n\
+            fn main() {\n\
+              let x = linalg.matrix(4, 2, [0.0,1.0, 1.0,1.0, 2.0,1.0, 3.0,1.0])?\n\
+              let y = linalg.matrix(4, 1, [1.0, 3.0, 5.0, 7.0])?\n\
+              let xv = nn.param(x)\n\
+              let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)\n\
+              let opt = nn.sgd([w], 1000.0)\n\
+              let mut i = 0\n\
+              while i < 50 { opt.zero_grad()  let l = nn.mse(nn.matmul(xv, w), y)  nn.backward(l)  opt.step()  i = i + 1 }\n\
+              return 0\n\
+            }";
+        let err = run_str_display(src).unwrap_err();
+        assert!(err.contains("E0549"), "esperava guarda de NaN, veio: {err}");
+    }
+
+    #[test]
     fn import_linalg_tensores() {
         // matmul via operador @ → forma [2,2]; .shape() devolve [2,2]
         let sh = "import linalg\nfn main() { let a = linalg.matrix(2, 3, [1.0,2.0,3.0,4.0,5.0,6.0])?  let w = linalg.matrix(3, 2, [1.0,0.0,0.0,1.0,1.0,1.0])?  return (a @ w).shape() }";
