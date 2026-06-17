@@ -469,10 +469,10 @@ diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"
           <header><span class="tag">verificado</span> <code>ayeze-driver</code> corre <code>.az</code> ponta-a-ponta</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>39/39</b><span>testes do driver</span></div>
+              <div class="metric ok"><b>40/40</b><span>testes do driver</span></div>
               <div class="metric ok"><b>fib(10)=55</b><span>de examples/fib.az</span></div>
               <div class="metric ok"><b>fac(6)=720</b><span>de examples/factorial.az</span></div>
-              <div class="metric ok"><b>338</b><span>testes no workspace</span></div>
+              <div class="metric ok"><b>339</b><span>testes no workspace</span></div>
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-driver/src/lib.rs — o runner real</span></div>
@@ -538,8 +538,9 @@ test tests::import_http_seguro_por_omissao ... ok      # http.get com anti-SSRF 
 test tests::http_dispatch_chama_handler_az ... ok      # callback nativo→.az (handler)
 test tests::http_serve_round_trip_real ... ok          # servidor HTTP real serve handler .az
 test tests::import_tokenizer_texto_ids ... ok          # texto↔ids lossless (char + BPE)
+test tests::import_gpt_treina_e_gera_em_az ... ok      # nanoGPT treina + GERA texto em .az
 test tests::import_de_modulo_desconhecido_e_erro ... ok                # E0426
-test result: ok. 39 passed; 0 failed; 0 ignored</code></pre>
+test result: ok. 40 passed; 0 failed; 0 ignored</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🧭</span>

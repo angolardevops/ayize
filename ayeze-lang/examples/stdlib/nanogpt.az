@@ -1,23 +1,31 @@
-// nanoGPT em Ayeze (API .az): o track de IA inteiro junto — tokenizer → treino →
-// GERAÇÃO de texto. NOTA: design da superfície; a implementação real e testada
-// (treina e gera) está em crates/ayeze-stdlib/src/gpt.rs (Rust).
+// nanoGPT em Ayeze (API .az): o track de IA inteiro junto, DE DENTRO DA LINGUAGEM
+// — texto → tokenizer → treino → GERAÇÃO. Implementação real e testada (autograd
+// gradient-checked, pre-norm + multi-head + dropout) em crates/ayeze-stdlib/src/
+// gpt.rs (Rust). CORRE: ayeze run nanogpt.az  (treina ~300 passos, alguns segundos)
 
 import gpt
 import tokenizer
-import random
 
 fn main() {
     let corpus = "ayeze treina llms. ayeze treina llms. ayeze treina llms."
-    let tok = tokenizer.CharTokenizer(corpus)
+
+    // texto → ids (tokenizer ao nível do caractere)
+    let tok = tokenizer.char(corpus)
+    let v = tok.vocab_size()
     let ids = tok.encode(corpus)
+    print("vocab = ${v}, ${ids.len()} tokens")
 
-    let rng = random.Rng(7)
-    let model = gpt.Gpt(tok.vocab_size(), 32, ids.len(), 64, 4, rng)   // vocab, d, block, hidden, heads
+    // construir e treinar o nanoGPT (embedding + atenção causal + MLP + head)
+    let model = gpt.new(v, 32, ids.len(), 64, 4, 7)
+    let r = model.train(ids, 300, 0.02)
+    let li = r["first"]
+    let lf = r["last"]
+    print("treino: loss ${li} → ${lf}")
 
-    // treina a prever o próximo token (cross-entropy + Adam, por baixo)
-    gpt.train_next_token(model, ids, 700, 0.02)
-
-    // gera autoregressivamente a partir de um prompt (guloso: temperature 0)
-    let saida = model.generate(tok.encode("ayeze "), 24, 0.0, rng)
-    print("gerado = ${tok.decode(saida)}")   // "ayeze treina llms. ayeze trein"
+    // gerar autoregressivamente a partir de um prompt (guloso: temperatura 0)
+    let prompt = tok.encode("ayeze ")
+    let out = model.generate(prompt, 22, 0.0, 0)
+    let texto = tok.decode(out)
+    print("prompt  = ayeze")
+    print("gerado  = ${texto}")
 }
