@@ -41,6 +41,13 @@ pub enum Value {
         name: Rc<String>,
         items: Rc<HashMap<String, Value>>,
     },
+    /// Um objeto **opaco** da stdlib (ex.: `Duration`, `Stopwatch`) — guarda um
+    /// valor Rust qualquer com um rótulo de tipo; os métodos de instância
+    /// (`dt.millis()`) são despachados pela ponte (`modules::call_method`).
+    Object {
+        type_name: Rc<String>,
+        data: Rc<dyn std::any::Any>,
+    },
 }
 
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
@@ -59,6 +66,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Closure { .. } => "function",
         Value::Native(_) | Value::NativeFn(_) => "native function",
         Value::Module { .. } => "module",
+        Value::Object { .. } => "object",
     }
 }
 
@@ -91,6 +99,7 @@ pub fn display(v: &Value) -> String {
         Value::Closure { .. } => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         Value::Module { name, .. } => format!("<module {name}>"),
+        Value::Object { type_name, .. } => format!("<{type_name}>"),
     }
 }
 
@@ -131,6 +140,7 @@ impl std::fmt::Debug for Value {
             Closure { .. } => write!(f, "<closure>"),
             Native(_) | NativeFn(_) => write!(f, "<native>"),
             Module { name, .. } => write!(f, "<module {name}>"),
+            Object { type_name, .. } => write!(f, "<{type_name}>"),
         }
     }
 }

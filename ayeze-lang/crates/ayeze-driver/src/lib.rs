@@ -176,6 +176,19 @@ mod tests {
     }
 
     #[test]
+    fn import_time_objetos_opacos() {
+        // Duration como objeto opaco: construtor + método de instância.
+        let ms = "import time\nfn main() { return time.Duration.from_secs(2).millis() }";
+        assert_eq!(run_str(ms).unwrap(), Value::Int(2000));
+        // add entre dois Duration (ambos objetos opacos)
+        let add = "import time\nfn main() { let a = time.Duration.from_secs(1)  let b = time.Duration.from_millis(500)  return a.add(b).millis() }";
+        assert_eq!(run_str(add).unwrap(), Value::Int(1500));
+        // unix_secs é um inteiro positivo
+        let now = "import time\nfn main() { return time.unix_secs() > 0 }";
+        assert_eq!(run_str(now).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
     fn import_path_funcoes_puras() {
         use std::rc::Rc;
         let base = "import path\nfn main() { return path.basename(path.join(\"a\", \"b.csv\")) }";
