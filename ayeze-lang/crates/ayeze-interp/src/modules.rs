@@ -38,6 +38,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             ],
         )),
         "time" => Some(time_module()),
+        "regex" => Some(module("regex", &[("new", regex_new)])),
         _ => None,
     }
 }
@@ -55,6 +56,9 @@ pub fn call_method(
         "Duration" => data.downcast_ref::<Duration>().map(|d| duration_method(d, method, args)),
         "Stopwatch" => data.downcast_ref::<Stopwatch>().map(|s| stopwatch_method(s, method, args)),
         "Instant" => data.downcast_ref::<Instant>().map(|i| instant_method(i, method, args)),
+        "Regex" => data
+            .downcast_ref::<ayeze_stdlib::regex::Regex>()
+            .map(|re| regex_method(re, method, args)),
         _ => None,
     }
 }
@@ -338,5 +342,27 @@ fn instant_method(i: &ayeze_stdlib::time::Instant, method: &str, args: &[Value])
             _ => Err("E0531: `since` expects an Instant argument".to_string()),
         },
         _ => Err(format!("Instant has no method `{method}`")),
+    }
+}
+
+// ── regex (motor estilo Thompson, objeto opaco) ──────────────────────────────
+
+/// `regex.new(pat)` — compila um padrão; devolve `Ok(Regex)` ou `Err(msg)`.
+fn regex_new(args: &[Value]) -> Result<Value, String> {
+    let pat = arg_str(args, 0, "new")?;
+    Ok(match ayeze_stdlib::regex::Regex::new(&pat) {
+        Ok(re) => ok(obj("Regex", re)),
+        Err(e) => err(e),
+    })
+}
+
+fn regex_method(re: &ayeze_stdlib::regex::Regex, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "is_match" => Ok(Value::Bool(re.is_match(&arg_str(args, 0, "is_match")?))),
+        "find" => Ok(opt_str(re.find(&arg_str(args, 0, "find")?).map(|s| s.to_string()))),
+        "replace_all" => {
+            Ok(Value::Str(Rc::new(re.replace_all(&arg_str(args, 0, "replace_all")?, &arg_str(args, 1, "replace_all")?))))
+        }
+        _ => Err(format!("Regex has no method `{method}`")),
     }
 }

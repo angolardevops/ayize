@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn import_regex_objeto_opaco() {
+        use std::rc::Rc;
+        // compilar → find
+        let find = "import regex\nfn main() { let re = regex.new(\"[0-9]+\")?  return re.find(\"ab12cd\") }";
+        assert_eq!(run_str(find).unwrap(), Value::Str(Rc::new("12".to_string())));
+        // is_match ancorado
+        let m = "import regex\nfn main() { let re = regex.new(\"^a+$\")?  return re.is_match(\"aaa\") }";
+        assert_eq!(run_str(m).unwrap(), Value::Bool(true));
+        // padrão inválido → Err (recuperável)
+        let bad = "import regex\nfn main() { return is_err(regex.new(\"(ab\")) }";
+        assert_eq!(run_str(bad).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
     fn import_time_objetos_opacos() {
         // Duration como objeto opaco: construtor + método de instância.
         let ms = "import time\nfn main() { return time.Duration.from_secs(2).millis() }";
