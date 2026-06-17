@@ -209,6 +209,25 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             }
             Ok(Value::Tuple(Rc::new(values)))
         }
+        Expr::Map(pairs) => {
+            let mut map: Vec<(String, Value)> = Vec::with_capacity(pairs.len());
+            for (kexpr, vexpr) in pairs {
+                let key = match eval_expr(kexpr, env)? {
+                    Value::Str(s) => (*s).clone(),
+                    other => {
+                        return Err(rt("E0548", format!("map keys must be strings, got {}", type_name(&other))))
+                    }
+                };
+                let val = eval_expr(vexpr, env)?;
+                // chave repetida: a última prevalece (mantém a 1ª posição)
+                if let Some(slot) = map.iter_mut().find(|(k, _)| *k == key) {
+                    slot.1 = val;
+                } else {
+                    map.push((key, val));
+                }
+            }
+            Ok(Value::Map(Rc::new(RefCell::new(map))))
+        }
         Expr::Index { base, index } => {
             let b = eval_expr(base, env)?;
             let i = eval_expr(index, env)?;
@@ -233,13 +252,24 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     }
                     Ok(xs[*idx as usize].clone())
                 }
+                (Value::Map(m), Value::Str(key)) => {
+                    let map = m.borrow();
+                    match map.iter().find(|(k, _)| k == key.as_str()) {
+                        Some((_, v)) => Ok(v.clone()),
+                        None => Err(rt("E0547", format!("key `{key}` not found in map"))),
+                    }
+                }
+                (Value::Map(_), other) => Err(rt(
+                    "E0503",
+                    format!("map keys must be strings, but the index is {}", type_name(other)),
+                )),
                 (Value::List(_) | Value::Tuple(_), other) => Err(rt(
                     "E0503",
                     format!("index must be an integer, but it is {}", type_name(other)),
                 )),
                 (other, _) => Err(rt(
                     "E0503",
-                    format!("only a list can be indexed, but this is {}", type_name(other)),
+                    format!("only a list, tuple or map can be indexed, but this is {}", type_name(other)),
                 )),
             }
         }
@@ -288,6 +318,7 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
             Value::List(xs) => Some(Ok(Value::Int(xs.borrow().len() as i64))),
             Value::Tuple(xs) => Some(Ok(Value::Int(xs.len() as i64))),
             Value::Str(s) => Some(Ok(Value::Int(s.chars().count() as i64))),
+            Value::Map(m) => Some(Ok(Value::Int(m.borrow().len() as i64))),
             _ => None,
         };
     }
@@ -295,7 +326,37 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
     if let Value::Str(s) = recv {
         return Some(str_method(s, name, args));
     }
+    // Métodos de mapa.
+    if let Value::Map(m) = recv {
+        return Some(map_method(m, name, args));
+    }
     None
+}
+
+/// Métodos built-in de mapa: `keys`/`has`/`get`. Erro (E0542) se desconhecido.
+fn map_method(m: &Rc<RefCell<Vec<(String, Value)>>>, name: &str, args: &[Value]) -> EvalResult<Value> {
+    let key_arg = |i: usize| -> EvalResult<String> {
+        match args.get(i) {
+            Some(Value::Str(s)) => Ok((**s).clone()),
+            Some(other) => Err(rt("E0546", format!("`{name}` expects a string key, got {}", type_name(other)))),
+            None => Err(rt("E0546", format!("`{name}` is missing a key argument"))),
+        }
+    };
+    match name {
+        "keys" => Ok(Value::List(Rc::new(RefCell::new(
+            m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect(),
+        )))),
+        "has" => {
+            let k = key_arg(0)?;
+            Ok(Value::Bool(m.borrow().iter().any(|(kk, _)| *kk == k)))
+        }
+        // `get` devolve nil se a chave não existir (acesso seguro, vs `m[k]`).
+        "get" => {
+            let k = key_arg(0)?;
+            Ok(m.borrow().iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone()).unwrap_or(Value::Nil))
+        }
+        _ => Err(rt("E0542", format!("map has no method `{name}`"))),
+    }
 }
 
 /// Argumento de string posicional para um método built-in.
@@ -497,9 +558,24 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
                 Ok(None)
             }
+            // `for k in mapa` itera as CHAVES (como em Python).
+            Value::Map(m) => {
+                let keys: Vec<Value> =
+                    m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect();
+                for key in keys {
+                    let scope = child(env);
+                    scope.borrow_mut().define(var, key);
+                    match exec_block(body, &scope)? {
+                        Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                        Flow::Break => break,
+                        Flow::Continue | Flow::Normal => {}
+                    }
+                }
+                Ok(None)
+            }
             other => Err(rt(
                 "E0504",
-                format!("`for` only iterates over lists, but this is {}", type_name(&other)),
+                format!("`for` only iterates over lists and maps, but this is {}", type_name(&other)),
             )),
         },
         Stmt::While { cond, body } => {

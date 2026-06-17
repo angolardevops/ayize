@@ -16,6 +16,9 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     /// Tuplo imutável de tamanho fixo: `(a, b, ...)`. Heterogéneo.
     Tuple(Rc<Vec<Value>>),
+    /// Mapa de chaves string → valores, com ordem de inserção preservada (como os
+    /// objetos JSON). Partilhado e mutável.
+    Map(Rc<RefCell<Vec<(String, Value)>>>),
     /// Instância de um `type` (struct): nome do tipo + campos mutáveis partilhados.
     Struct {
         type_name: Rc<String>,
@@ -61,6 +64,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Nil => "nil",
         Value::List(_) => "list",
         Value::Tuple(_) => "tuple",
+        Value::Map(_) => "map",
         Value::Struct { .. } => "struct",
         Value::Result(..) => "result",
         Value::Closure { .. } => "function",
@@ -85,6 +89,10 @@ pub fn display(v: &Value) -> String {
         Value::Tuple(xs) => {
             let items: Vec<String> = xs.iter().map(display).collect();
             format!("({})", items.join(", "))
+        }
+        Value::Map(m) => {
+            let items: Vec<String> = m.borrow().iter().map(|(k, v)| format!("{k}: {}", display(v))).collect();
+            format!("{{{}}}", items.join(", "))
         }
         Value::Struct { type_name, fields } => {
             let f = fields.borrow();
@@ -114,6 +122,7 @@ impl PartialEq for Value {
             (Nil, Nil) => true,
             (List(a), List(b)) => *a.borrow() == *b.borrow(),
             (Tuple(a), Tuple(b)) => a == b,
+            (Map(a), Map(b)) => *a.borrow() == *b.borrow(),
             (Struct { type_name: ta, fields: fa }, Struct { type_name: tb, fields: fb }) => {
                 ta == tb && *fa.borrow() == *fb.borrow()
             }
@@ -134,6 +143,7 @@ impl std::fmt::Debug for Value {
             Nil => write!(f, "Nil"),
             List(xs) => write!(f, "List({:?})", xs.borrow()),
             Tuple(xs) => write!(f, "Tuple({xs:?})"),
+            Map(m) => write!(f, "Map({:?})", m.borrow()),
             Struct { type_name, fields } => write!(f, "Struct({type_name}, {:?})", fields.borrow()),
             Result(true, v) => write!(f, "Ok({v:?})"),
             Result(false, v) => write!(f, "Err({v:?})"),
