@@ -33,7 +33,7 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
             collect_names_fn(m, &mut names);
         }
     }
-    for b in ["print", "Ok", "Err", "is_ok", "is_err", "unwrap_or", "self", "nil"] {
+    for b in ["print", "Ok", "Err", "is_ok", "is_err", "unwrap_or", "assert", "self", "nil"] {
         names.insert(b.to_string());
     }
     let mut env = TypeEnv::new();

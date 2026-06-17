@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
 /// análise para não serem reportadas como "fora de scope".
-const BUILTINS: &[&str] = &["print", "Ok", "Err", "is_ok", "is_err", "unwrap_or"];
+const BUILTINS: &[&str] = &["print", "Ok", "Err", "is_ok", "is_err", "unwrap_or", "assert"];
 
 struct Sym {
     used: bool,
