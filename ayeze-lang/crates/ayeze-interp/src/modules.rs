@@ -25,6 +25,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("token_hex", crypto_token_hex),
             ],
         )),
+        "hash" => Some(module("hash", &[("sha256_hex", hash_sha256_hex), ("sha256", hash_sha256)])),
         _ => None,
     }
 }
@@ -148,4 +149,38 @@ fn crypto_token_hex(args: &[Value]) -> Result<Value, String> {
         Ok(s) => ok(Value::Str(Rc::new(s))),
         Err(e) => err(format!("crypto.token_hex failed: {e}")),
     })
+}
+
+// ── hash (SHA-256) ───────────────────────────────────────────────────────────
+
+/// Converte um argumento de bytes (lista de inteiros `0..=255`) num `Vec<u8>`.
+fn as_bytes(v: Option<&Value>) -> Result<Vec<u8>, String> {
+    match v {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::with_capacity(xs.borrow().len());
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "byte")?;
+                if !(0..=255).contains(&n) {
+                    return Err(format!("E0531: byte out of range (0..=255): {n}"));
+                }
+                out.push(n as u8);
+            }
+            Ok(out)
+        }
+        Some(other) => Err(format!("E0531: expected a byte list, got {}", crate::value::type_name(other))),
+        None => Err("E0531: expected a byte list argument".to_string()),
+    }
+}
+
+fn hash_sha256_hex(args: &[Value]) -> Result<Value, String> {
+    let bytes = as_bytes(args.first())?;
+    Ok(Value::Str(Rc::new(ayeze_stdlib::hash::sha256_hex(&bytes))))
+}
+
+fn hash_sha256(args: &[Value]) -> Result<Value, String> {
+    let bytes = as_bytes(args.first())?;
+    let digest = ayeze_stdlib::hash::sha256(&bytes);
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        digest.iter().map(|b| Value::Int(*b as i64)).collect(),
+    ))))
 }

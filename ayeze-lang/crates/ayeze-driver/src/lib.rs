@@ -176,6 +176,24 @@ mod tests {
     }
 
     #[test]
+    fn metodos_de_string() {
+        assert_eq!(run_str("fn main() { return \"Olá\".upper() }").unwrap(), Value::Str(std::rc::Rc::new("OLÁ".to_string())));
+        assert_eq!(run_str("fn main() { return \"a,b,c\".split(\",\").len() }").unwrap(), Value::Int(3));
+        assert_eq!(run_str("fn main() { return \"hello\".contains(\"ell\") }").unwrap(), Value::Bool(true));
+        assert_eq!(run_str("fn main() { return \"  x  \".trim() }").unwrap(), Value::Str(std::rc::Rc::new("x".to_string())));
+        // "A".bytes() = [65]
+        assert_eq!(run_str("fn main() { return \"A\".bytes()[0] }").unwrap(), Value::Int(65));
+    }
+
+    #[test]
+    fn import_hash_sha256_vector_oficial() {
+        // sha256("abc") = ba7816bf...20015ad (vector oficial NIST).
+        let src = "import hash\nfn main() { return hash.sha256_hex(\"abc\".bytes()) }";
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(run_str(src).unwrap(), Value::Str(std::rc::Rc::new(expected.to_string())));
+    }
+
+    #[test]
     fn metodo_builtin_len() {
         // `.len()` em lista, string e tuplo.
         assert_eq!(run_str("fn main() { return [1, 2, 3].len() }").unwrap(), Value::Int(3));
