@@ -42,10 +42,9 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
      desligado** (`CARGO_PROFILE_RELEASE_LTO=off`) — o JIT do LLVM segfaulta com
      thin-LTO (interação conhecida; um `build.rs` avisa).
 2. 🟡 **Mais do subset** — ✅ `while`/`loop` (+`break`/`continue`) e **mutação**
-   (`let mut`/assign via allocas no bloco de entrada); validado com factorial
-   iterativo (→ 720) e somas com `break`/`continue`. ⬜ falta `float` e aritmética
-   verificada (overflow → mesma semântica do interpretador, para o `--jit` poder um
-   dia ser seguro por omissão).
+   (allocas); ✅ **aritmética verificada** (`+`/`-`/`*` via `llvm.s*.with.overflow`;
+   overflow → flag global → `run_main` devolve `None` → fallback ao interpretador, que
+   reporta `E0521` — mesma semântica, validado no CLI). ⬜ falta `float`.
 3. ⬜ **Structs monomórficos + análise de escape** para reduzir alocações.
 4. ⬜ Dinâmico completo (closures, valores `Rc`) fica sempre com *fallback* ao
    interpretador — é o limite natural do caminho compilado.
