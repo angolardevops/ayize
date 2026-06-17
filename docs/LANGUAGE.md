@@ -1,0 +1,285 @@
+# A linguagem Ayeze — referência
+
+Do básico ao avançado. Todos os exemplos correm com `ayeze run`. Para a teoria de
+*como* cada peça é implementada, ver o curso em [`../partes/`](../partes/).
+
+- [Programa mínimo](#programa-mínimo)
+- [Comentários](#comentários)
+- [Valores e tipos](#valores-e-tipos)
+- [Variáveis](#variáveis)
+- [Operadores](#operadores)
+- [Strings e interpolação](#strings-e-interpolação)
+- [Coleções](#coleções)
+- [Controlo de fluxo](#controlo-de-fluxo)
+- [Funções](#funções)
+- [Structs e métodos](#structs-e-métodos)
+- [Contratos](#contratos)
+- [Erros como valores](#erros-como-valores)
+- [Destructuring](#destructuring)
+- [defer](#defer)
+- [Módulos](#módulos)
+- [Tensores e o operador `@`](#tensores-e-o-operador-)
+- [Tipagem gradual](#tipagem-gradual)
+- [Testes](#testes)
+
+## Programa mínimo
+
+A execução começa em `fn main()`.
+
+```ayeze
+fn main() {
+    print("Olá, Ayeze!")
+}
+```
+
+`print` é um *builtin* (sempre disponível, sem `import`).
+
+## Comentários
+
+```ayeze
+// comentário de linha
+/// doc-comment (documenta a declaração seguinte)
+```
+
+## Valores e tipos
+
+| Tipo | Exemplos | Notas |
+|---|---|---|
+| `int` | `42`, `-7` | inteiro de 64 bits, aritmética **verificada** (overflow → `E0521`) |
+| `float` | `3.14`, `0.001` | vírgula flutuante de 64 bits |
+| `bool` | `true`, `false` | |
+| `string` | `"olá"` | suporta interpolação `${...}` e escapes `\n \t \" \\` |
+| `nil` | `nil` | valor de um opcional ausente (`?T`); só se usa via `if let` |
+| `list [T]` | `[1, 2, 3]` | lista homogénea, indexável, iterável |
+| tuplo | `(1, "a", true)` | heterogéneo, tamanho fixo |
+| map | `{ "k": "v" }` | chaves string, ordem de inserção preservada |
+| `type` | `User { ... }` | struct com campos e métodos |
+
+## Variáveis
+
+`let` declara; por omissão é imutável. `let mut` permite reatribuir.
+
+```ayeze
+let x = 10
+let mut total = 0
+total = total + x        // ok (mut)
+let nome: string = "Ana" // anotação de tipo opcional
+```
+
+Reatribuir a um nome não declarado é um **erro** (`E0426`), não um no-op silencioso.
+
+## Operadores
+
+```text
+aritméticos   + - * / %   ** (potência)
+comparação    == != < > <= >=
+lógicos       && ||  ! (not)
+pipe          |>          (encadeia: x |> f |> g)
+tensor        @           (multiplicação de matrizes — ver Tensores)
+propagação    ?           (sufixo, em Result — ver Erros)
+```
+
+## Strings e interpolação
+
+`${expr}` avalia a expressão e converte para texto. Aspas e chamadas funcionam
+dentro de `${...}`:
+
+```ayeze
+let m = { "lang": "Ayeze" }
+fn saud(n) { return "olá, ${n}" }
+
+fn main() {
+    let v = 1
+    print("map: ${m["lang"]} v${v}")   // map: Ayeze v1
+    print("call: ${saud("mundo")}")    // call: olá, mundo
+}
+```
+
+## Coleções
+
+```ayeze
+let xs = [10, 20, 30]
+print("${xs[1]}")          // 20  (indexação)
+for x in xs { print("${x}") }
+
+let par = (1, "um")        // tuplo
+let mapa = { "a": 1, "b": 2 }
+print("${mapa["a"]}")      // 1
+```
+
+## Controlo de fluxo
+
+```ayeze
+if n < 0 {
+    print("neg")
+} else if n == 0 {
+    print("zero")
+} else {
+    print("pos")
+}
+
+// if let: desempacota um opcional (?T) com segurança — a única forma de o usar
+if let v = talvez_valor() {
+    print("tinha ${v}")
+}
+
+for x in xs { ... }            // itera uma lista
+while cond { ... }             // repete enquanto verdadeiro
+loop { ... break }             // repete para sempre; sai com break
+// break / continue só dentro de ciclos (senão E0451)
+```
+
+## Funções
+
+```ayeze
+fn soma(a, b) { return a + b }
+
+// anotações de tipo são opcionais (tipagem gradual)
+fn dobro(n: int) -> int { return n * 2 }
+```
+
+Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
+(senão `E0317`, em compile time).
+
+## Structs e métodos
+
+```ayeze
+type Conta {
+    owner: string
+    balance: int
+
+    /// Deposita e devolve o novo saldo.
+    fn deposit(self, amount) {
+        self.balance = self.balance + amount
+        return self.balance
+    }
+}
+
+fn main() {
+    let a = Conta { owner: "Ana", balance: 100 }
+    a.deposit(50)
+    return a.deposit(25)   // 175
+}
+```
+
+## Contratos
+
+Interfaces estruturais (estilo Go). `: Stringer` pede ao compilador para
+**verificar** a conformância (`E0560` se faltar um método).
+
+```ayeze
+contract Stringer {
+    fn to_string(self) -> string
+}
+
+type User : Stringer {
+    name: string
+    fn to_string(self) -> string { return self.name }
+}
+```
+
+## Erros como valores
+
+Não há exceções. Um `Result` é `Ok(v)` ou `Err(e)`. O operador sufixo `?`
+desempacota um `Ok` ou **propaga** o `Err` para o chamador.
+
+```ayeze
+fn parse_port(s) {
+    if s < 0 { return Err("porta negativa") }
+    return Ok(s)
+}
+
+fn setup(p) {
+    let port = parse_port(p)?     // se Err, setup retorna esse Err já
+    return Ok(port + 1)
+}
+
+fn main() {
+    return unwrap_or(setup(8080), 0 - 1)   // 8081
+}
+```
+
+Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`.
+
+## Destructuring
+
+Desempacota um tuplo ou lista em vários nomes (a aridade tem de bater, senão
+`E0552`):
+
+```ayeze
+fn minmax(xs) { ... return (lo, hi) }
+
+let (lo, hi) = minmax([3, 1, 4])
+let (a, b, c) = [10, 20, 30]
+```
+
+## defer
+
+Adia uma expressão para o fim do bloco (ordem LIFO; corre mesmo em erro).
+
+```ayeze
+fn main() {
+    defer print("fecho")
+    print("trabalho")
+}   // imprime "trabalho" depois "fecho"
+```
+
+## Módulos
+
+```ayeze
+import json        // módulo da stdlib → usa-se por json.parse(...)
+import utils       // ficheiro local utils.az → usa-se por utils.fn(...)
+
+fn main() {
+    let d = json.parse("{\"n\": 1}")?   // parse devolve Result; `?` desempacota
+    print("${d["n"]}")
+}
+```
+
+Módulos da stdlib: `log`, `crypto`, `hash`, `path`, `time`, `regex`, `random`,
+`csv`, `json`, `fs`, `io`, `os`, `linalg`, `nn`, `tokenizer`, `gpt`, `http`.
+Exemplos em [`../ayeze-lang/examples/stdlib/`](../ayeze-lang/examples/stdlib/).
+
+## Tensores e o operador `@`
+
+`@` é multiplicação de matrizes. Com formas anotadas, a compatibilidade é
+verificada em compile time (`E0513` em *shape mismatch*).
+
+```ayeze
+import linalg
+
+fn main() {
+    // matrix(linhas, colunas, [valores em row-major]) — devolve Result
+    let a = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
+    let b = linalg.matrix(2, 2, [5.0, 6.0, 7.0, 8.0])?
+    let c = a @ b
+    print("${c.to_list()}")     // [19, 22, 43, 50]
+}
+```
+
+## Tipagem gradual
+
+As anotações são opcionais. O verificador é **gradual**: mapeia nomes sem
+anotação para `dyn` e só reporta conflitos entre tipos **concretos** demonstráveis
+(ex.: `1 + "x"` → `E0510`; `let t: int = nil` → `E0510`). Código dinâmico legítimo
+passa sem ruído. Anotar parâmetros ativa verificações mais fortes (ex.: shape-check
+de tensores).
+
+## Testes
+
+Funções chamadas `test_*` com `assert` correm via `ayeze test`:
+
+```ayeze
+fn dobro(n) { return n * 2 }
+
+fn test_dobro() {
+    assert(dobro(3) == 6, "dobro de 3")
+}
+```
+
+```console
+$ ayeze test mytests.az
+  ok   test_dobro
+
+1 test(s): 1 passed, 0 failed
+```

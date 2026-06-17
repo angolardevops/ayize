@@ -600,7 +600,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 Value::List(items) => items.borrow().clone(),
                 other => {
                     return Err(rt(
-                        "E0545",
+                        "E0551",
                         format!(
                             "cannot destructure a value of type {} (expected a tuple or list)",
                             type_name(&other)
@@ -610,7 +610,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             };
             if items.len() != names.len() {
                 return Err(rt(
-                    "E0546",
+                    "E0552",
                     format!(
                         "destructuring mismatch: {} names but the value has {} element(s)",
                         names.len(),
