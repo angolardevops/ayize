@@ -1,11 +1,17 @@
 //! Hardware Abstraction Layer (HAL) da Ayeze.
 //!
 //! Define o contrato `Device` e a implementação `CpuDevice` (o piso garantido).
-//! Os devices de GPU (CUDA/ROCm) e NPU são referência no tutor; aqui o CPU é real
-//! e testável. A selecção em runtime degrada elegantemente para o CPU.
+//! Um device GPU **real e portável** (via `wgpu`) entra com a feature `gpu-wgpu`;
+//! o backend CUDA é o próximo (precisa do toolkit CUDA + GPU NVIDIA — ver ROADMAP).
+//! A selecção em runtime degrada elegantemente para o CPU.
 
 pub mod detect;
 pub use detect::{detect, Caps};
+
+#[cfg(feature = "gpu-wgpu")]
+pub mod wgpu_device;
+#[cfg(feature = "gpu-wgpu")]
+pub use wgpu_device::WgpuDevice;
 
 /// Um dispositivo de computação. CPU, GPU ou NPU implementam isto.
 pub trait Device {
@@ -59,8 +65,13 @@ impl Device for CpuDevice {
 }
 
 /// Selecção em runtime: o melhor device disponível, com fallback garantido p/ CPU.
-/// (CUDA/ROCm/NPU entrariam aqui, antes do CPU, quando presentes.)
+/// Com `gpu-wgpu`, tenta primeiro a GPU; se não houver adapter, cai no CPU.
+/// (O backend CUDA entraria aqui também, quando implementado — ver ROADMAP.)
 pub fn best_device() -> Box<dyn Device> {
+    #[cfg(feature = "gpu-wgpu")]
+    if let Some(gpu) = wgpu_device::WgpuDevice::try_new() {
+        return Box::new(gpu);
+    }
     Box::new(CpuDevice::new(&detect()))
 }
 
@@ -94,10 +105,32 @@ mod tests {
         assert_eq!(dev.add(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]), vec![11.0, 22.0, 33.0]);
     }
 
+    #[cfg(not(feature = "gpu-wgpu"))]
     #[test]
     fn best_device_e_sempre_cpu_garantido() {
         let dev = best_device();
         assert!(dev.name().starts_with("cpu"));
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn wgpu_matmul_igual_ao_cpu() {
+        // A matmul da GPU tem de bater com a do CPU. Corre num adapter por software
+        // (Lavapipe) quando não há GPU física — valida o caminho de compute real.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let cpu = CpuDevice::new(&detect());
+        let (m, k, n) = (3usize, 4usize, 2usize);
+        let a: Vec<f32> = (0..m * k).map(|i| i as f32 * 0.5 - 1.0).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| i as f32 * 0.25).collect();
+        let g = gpu.matmul(&a, &b, m, n, k);
+        let c = cpu.matmul(&a, &b, m, n, k);
+        assert_eq!(g.len(), c.len());
+        for (x, y) in g.iter().zip(&c) {
+            assert!((x - y).abs() < 1e-4, "gpu {x} vs cpu {y}");
+        }
     }
 
     #[test]
