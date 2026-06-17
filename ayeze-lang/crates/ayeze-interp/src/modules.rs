@@ -86,7 +86,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("get", http_get), ("post", http_post), ("dispatch", http_dispatch), ("serve", http_serve)],
         )),
         "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
-        "gpt" => Some(module("gpt", &[("new", gpt_new)])),
+        "gpt" => Some(module("gpt", &[("new", gpt_new), ("classifier", gpt_classifier_new)])),
         "nn" => Some(module(
             "nn",
             &[
@@ -140,6 +140,9 @@ pub fn call_method(
             .map(|t| char_tok_method(t, method, args)),
         "Bpe" => data.downcast_ref::<ayeze_stdlib::tokenizer::Bpe>().map(|t| bpe_method(t, method, args)),
         "Gpt" => data.downcast_ref::<ayeze_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
+        "Classifier" => {
+            data.downcast_ref::<ayeze_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
+        }
         _ => None,
     }
 }
@@ -1089,7 +1092,149 @@ fn gpt_method(g: &ayeze_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             let out = g.generate(&prompt, n_new, temp, &mut rng);
             Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
         }
+        // .finetune_instructions([(prompt_ids, response_ids), ...], steps, lr) → {first, last}
+        // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
+        "finetune_instructions" => {
+            let examples = instruction_examples(args.first().ok_or("E0531: finetune_instructions expects examples")?)?;
+            let steps = as_int(args.get(1).ok_or("E0531: finetune_instructions expects steps")?, "steps")?.max(0) as usize;
+            let lr = as_float(args, 2, "finetune_instructions")? as f32;
+            let (first, last) = ayeze_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
+            Ok(loss_map(first, last))
+        }
         _ => Err(format!("Gpt has no method `{method}`")),
+    }
+}
+
+/// `{first, last}` — a loss inicial e final de um treino (formato comum).
+fn loss_map(first: f32, last: f32) -> Value {
+    Value::Map(Rc::new(std::cell::RefCell::new(vec![
+        ("first".to_string(), Value::Float(first as f64)),
+        ("last".to_string(), Value::Float(last as f64)),
+    ])))
+}
+
+/// Extrai uma lista de ids (`[Int, ...]`) de um único `Value`.
+fn ids_of(v: &Value, what: &str) -> Result<Vec<usize>, String> {
+    match v {
+        Value::List(xs) => {
+            let mut out = Vec::new();
+            for it in xs.borrow().iter() {
+                let n = as_int(it, what)?;
+                if n < 0 {
+                    return Err(format!("E0531: {what} ids must be >= 0"));
+                }
+                out.push(n as usize);
+            }
+            Ok(out)
+        }
+        _ => Err(format!("E0531: {what} expects a list of ids")),
+    }
+}
+
+/// Exemplos de classificação: `(ids, rótulo)`.
+type LabeledExamples = Vec<(Vec<usize>, usize)>;
+/// Exemplos de instrução: `(prompt_ids, response_ids)`.
+type InstructionPairs = Vec<(Vec<usize>, Vec<usize>)>;
+
+/// Lê uma lista de exemplos `[(ids, label), ...]` para a classificação.
+fn classifier_examples(v: &Value) -> Result<LabeledExamples, String> {
+    let outer = match v {
+        Value::List(xs) => xs,
+        _ => return Err("E0531: finetune expects a list of (ids, label) tuples".to_string()),
+    };
+    let mut out = Vec::new();
+    for item in outer.borrow().iter() {
+        let pair = match item {
+            Value::Tuple(t) if t.len() == 2 => t,
+            _ => return Err("E0531: each classification example must be a (ids, label) tuple".to_string()),
+        };
+        let ids = ids_of(&pair[0], "example")?;
+        if ids.is_empty() {
+            return Err("E0531: example ids must not be empty".to_string());
+        }
+        let label = as_int(&pair[1], "label")?;
+        if label < 0 {
+            return Err("E0531: label must be >= 0".to_string());
+        }
+        out.push((ids, label as usize));
+    }
+    if out.is_empty() {
+        return Err("E0531: classification set must not be empty".to_string());
+    }
+    Ok(out)
+}
+
+/// Lê uma lista de exemplos `[(prompt_ids, response_ids), ...]` para instrução.
+fn instruction_examples(v: &Value) -> Result<InstructionPairs, String> {
+    let outer = match v {
+        Value::List(xs) => xs,
+        _ => return Err("E0531: finetune_instructions expects a list of (prompt, response) tuples".to_string()),
+    };
+    let mut out = Vec::new();
+    for item in outer.borrow().iter() {
+        let pair = match item {
+            Value::Tuple(t) if t.len() == 2 => t,
+            _ => return Err("E0531: each instruction example must be a (prompt, response) tuple".to_string()),
+        };
+        let prompt = ids_of(&pair[0], "prompt")?;
+        let response = ids_of(&pair[1], "response")?;
+        if prompt.is_empty() || response.is_empty() {
+            return Err("E0531: prompt and response must not be empty".to_string());
+        }
+        out.push((prompt, response));
+    }
+    if out.is_empty() {
+        return Err("E0531: instruction set must not be empty".to_string());
+    }
+    Ok(out)
+}
+
+/// `gpt.classifier(vocab, d, block_size, hidden, heads, num_classes, seed)` — um
+/// classificador (modelo-base + cabeça linear) para finetuning supervisionado.
+fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
+    let dim = |i: usize, what: &str| -> Result<usize, String> {
+        let n = as_int(args.get(i).ok_or_else(|| format!("E0531: gpt.classifier missing {what}"))?, what)?;
+        if n <= 0 {
+            return Err(format!("E0531: gpt.classifier {what} must be > 0"));
+        }
+        Ok(n as usize)
+    };
+    let (vocab, d, block, hidden, heads, nc) = (
+        dim(0, "vocab")?,
+        dim(1, "d")?,
+        dim(2, "block_size")?,
+        dim(3, "hidden")?,
+        dim(4, "heads")?,
+        dim(5, "num_classes")?,
+    );
+    let seed = as_int(args.get(6).ok_or("E0531: gpt.classifier expects a seed")?, "seed")? as u64;
+    let mut rng = ayeze_stdlib::random::Rng::new(seed);
+    Ok(obj("Classifier", ayeze_stdlib::gpt::Classifier::new(vocab, d, block, hidden, heads, nc, &mut rng)))
+}
+
+fn classifier_method(clf: &ayeze_stdlib::gpt::Classifier, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .finetune([(ids, label), ...], steps, lr) → {first, last, accuracy}
+        "finetune" => {
+            let examples = classifier_examples(args.first().ok_or("E0531: finetune expects examples")?)?;
+            let steps = as_int(args.get(1).ok_or("E0531: finetune expects steps")?, "steps")?.max(0) as usize;
+            let lr = as_float(args, 2, "finetune")? as f32;
+            let (first, last, acc) = ayeze_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
+                ("first".to_string(), Value::Float(first as f64)),
+                ("last".to_string(), Value::Float(last as f64)),
+                ("accuracy".to_string(), Value::Float(acc as f64)),
+            ]))))
+        }
+        // .predict(ids) → classe prevista (Int)
+        "predict" => {
+            let ids = arg_ids(args, 0, "predict")?;
+            if ids.is_empty() {
+                return Err("E0531: predict expects a non-empty list of ids".to_string());
+            }
+            Ok(Value::Int(clf.predict(&ids) as i64))
+        }
+        _ => Err(format!("Classifier has no method `{method}`")),
     }
 }
 
