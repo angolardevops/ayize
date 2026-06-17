@@ -1,15 +1,19 @@
-// Uso do módulo `hash` da stdlib (API .az). NOTA: design da superfície — ver json.az.
+// Uso do módulo `hash` da stdlib (API .az): SHA-256 para checksums de datasets e
+// checkpoints de modelos. Implementação real e testada (vectores oficiais) em
+// crates/ayeze-stdlib/src/hash.rs (Rust). Este exemplo CORRE: ayeze run hash.az
 
 import hash
 
 fn main() {
-    // checksums (datasets, checkpoints de modelos)
-    print("sha256(\"abc\") = ${hash.sha256_hex(\"abc\".bytes())}")
+    // checksum de uma mensagem (string → bytes → digest hex)
+    let h = hash.sha256_hex("abc".bytes())
+    print("sha256(\"abc\") = ${h}")
 
-    // verificar a integridade de um checkpoint
-    let pesos = io.read_bytes("modelo.safetensors")?
-    let checksum = hash.sha256_hex(pesos)
-    if checksum == checksum_esperado {
+    // verificação de integridade: o mesmo conteúdo dá o mesmo digest
+    let conteudo = "pesos-do-modelo-v1"
+    let esperado = hash.sha256_hex(conteudo.bytes())
+    let atual = hash.sha256_hex(conteudo.bytes())
+    if atual == esperado {
         print("checkpoint íntegro ✓")
     } else {
         print("checkpoint corrompido ✗")
