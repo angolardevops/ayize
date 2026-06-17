@@ -11,8 +11,8 @@ env:
 
 defaults:
   run:
-    # O workspace Rust vive em ayeze-lang/ (a raiz do repo é o tutor).
-    working-directory: ayeze-lang
+    # O workspace Rust vive em ayize-lang/ (a raiz do repo é o tutor).
+    working-directory: ayize-lang
 
 jobs:
   test:
@@ -23,7 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ayeze-lang
+          workspaces: ayize-lang
       - name: cargo test
         run: cargo test --workspace --all-targets
 
@@ -37,6 +37,6 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ayeze-lang
+          workspaces: ayize-lang
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

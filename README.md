@@ -1,31 +1,31 @@
-# Ayeze
+# Ayize
 
-[![CI](https://github.com/angolardevops/ayeze/actions/workflows/ci.yml/badge.svg)](https://github.com/angolardevops/ayeze/actions/workflows/ci.yml)
+[![CI](https://github.com/angolardevops/ayize/actions/workflows/ci.yml/badge.svg)](https://github.com/angolardevops/ayize/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#licença)
 
-**Ayeze** é uma linguagem de programação *LLM-native* (`.az`) — desenhada para
+**Ayize** é uma linguagem de programação *LLM-native* (`.az`) — desenhada para
 treinar e servir modelos de linguagem de forma legível, segura e determinística,
 com uma implementação de referência em Rust.
 
 > Estado: implementação de referência funcional (interpretador + toolchain + stdlib
 > com stack de IA). Ver [estado e roteiro](#estado).
 
-```ayeze
+```ayize
 fn main() {
-    print("Olá, Ayeze!")
+    print("Olá, Ayize!")
 }
 ```
 
 ```console
-$ ayeze run hello.az
-Olá, Ayeze!
+$ ayize run hello.az
+Olá, Ayize!
 ```
 
 ---
 
 ## Porquê
 
-A maioria do treino de LLMs vive em Python colado com C++/CUDA. O Ayeze parte de
+A maioria do treino de LLMs vive em Python colado com C++/CUDA. O Ayize parte de
 quatro pilares não-negociáveis:
 
 - **O erro aponta sempre a causa raiz** — nunca uma falha silenciosa. `10 / 0` é
@@ -44,40 +44,40 @@ quatro pilares não-negociáveis:
 Precisas de [Rust](https://rustup.rs) (edição estável recente).
 
 ```console
-$ git clone https://github.com/angolardevops/ayeze.git
-$ cd ayeze/ayeze-lang
-$ cargo install --path crates/ayeze-cli
+$ git clone https://github.com/angolardevops/ayize.git
+$ cd ayize/ayize-lang
+$ cargo install --path crates/ayize-cli
 ```
 
-Isto instala o binário `ayeze`. Confirma com `ayeze --help`.
+Isto instala o binário `ayize`. Confirma com `ayize --help`.
 
 ## Primeiro projecto
 
 ```console
-$ ayeze new ola
+$ ayize new ola
 $ cd ola
-$ ayeze run            # descobre o entrypoint pelo Ayeze.toml
-Olá, Ayeze!
+$ ayize run            # descobre o entrypoint pelo Ayize.toml
+Olá, Ayize!
 ```
 
-Um projecto tem um `Ayeze.toml` (com a chave `entry`, default `src/main.az`), tal
+Um projecto tem um `Ayize.toml` (com a chave `entry`, default `src/main.az`), tal
 como o `cargo` usa o `Cargo.toml`.
 
 ## A toolchain
 
 | Comando | O que faz |
 |---|---|
-| `ayeze new <nome>` | cria um projecto (`Ayeze.toml` + `src/main.az`) |
-| `ayeze run [ficheiro]` | corre o programa (chama `main`) |
-| `ayeze check [ficheiro]` | análise estática (nomes, tipos, retornos) sem correr |
-| `ayeze fmt [ficheiro]` | formata o código (`--check` só verifica) |
-| `ayeze test [ficheiro]` | corre as funções `fn test_*()` (com `assert`); exit ≠ 0 em falha |
+| `ayize new <nome>` | cria um projecto (`Ayize.toml` + `src/main.az`) |
+| `ayize run [ficheiro]` | corre o programa (chama `main`) |
+| `ayize check [ficheiro]` | análise estática (nomes, tipos, retornos) sem correr |
+| `ayize fmt [ficheiro]` | formata o código (`--check` só verifica) |
+| `ayize test [ficheiro]` | corre as funções `fn test_*()` (com `assert`); exit ≠ 0 em falha |
 
-Sem ficheiro, os comandos descobrem o entrypoint via `Ayeze.toml`.
+Sem ficheiro, os comandos descobrem o entrypoint via `Ayize.toml`.
 
 ## A linguagem em 30 segundos
 
-```ayeze
+```ayize
 // tipos: int, float, bool, string, list [T], tuplos, maps, structs (type)
 fn classifica(n: int) -> string {
     if n < 0 { return "negativo" }
@@ -113,7 +113,7 @@ Referência completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
 
 Importa um módulo com `import nome` e usa-o por `nome.funcao(...)`:
 
-```ayeze
+```ayize
 import json
 import nn
 
@@ -126,7 +126,7 @@ fn main() {
 Módulos disponíveis a partir de `.az`: `log`, `crypto`, `hash`, `path`, `time`,
 `regex`, `random`, `csv`, `json`, `fs`, `io`, `os`, `linalg` (tensores),
 `nn` (redes), `tokenizer` (char + BPE), `gpt` (nanoGPT), `http` (cliente/servidor
-com TLS real). Exemplos por módulo em [`ayeze-lang/examples/stdlib/`](ayeze-lang/examples/stdlib/).
+com TLS real). Exemplos por módulo em [`ayize-lang/examples/stdlib/`](ayize-lang/examples/stdlib/).
 
 ## Construir um LLM
 
@@ -138,7 +138,7 @@ GELU, MLP, residuais), pré-treino, training loop (Adam), avaliação/geração,
 (classificação + instrução). O nanoGPT treina e gera texto a partir de `.az`:
 
 ```console
-$ ayeze run ayeze-lang/examples/stdlib/nanogpt.az
+$ ayize run ayize-lang/examples/stdlib/nanogpt.az
 ```
 
 Guia passo-a-passo (estilo Raschka, *aprender-fazendo*):
@@ -149,7 +149,7 @@ Guia passo-a-passo (estilo Raschka, *aprender-fazendo*):
 O diretório [`partes/`](partes/) é um curso de 16 capítulos que **constrói o
 compilador e o interpretador do zero** (lexer → parser → tipos → semântica →
 interpretador → LLVM → runtime → bootstrap → toolchain → LSP → stdlib/IA). É a
-documentação profunda de *como o Ayeze é feito*. Abre `index.html` num browser.
+documentação profunda de *como o Ayize é feito*. Abre `index.html` num browser.
 
 > Para *aprender a usar* a linguagem, começa por este README e por
 > [docs/LANGUAGE.md](docs/LANGUAGE.md). O curso em `partes/` é para quem quer
@@ -158,11 +158,11 @@ documentação profunda de *como o Ayeze é feito*. Abre `index.html` num browse
 ## Layout do repositório
 
 ```
-ayeze/
+ayize/
 ├── README.md            ← estás aqui
 ├── docs/                ← referência da linguagem e dos erros
 ├── index.html, partes/  ← o curso (construir o compilador)
-└── ayeze-lang/          ← a implementação em Rust (workspace cargo)
+└── ayize-lang/          ← a implementação em Rust (workspace cargo)
     ├── crates/          ← lexer, parser, sema, typeck, interp, driver, cli, stdlib…
     └── examples/        ← programas .az (incl. examples/stdlib/)
 ```
@@ -182,13 +182,13 @@ ayeze/
   numérico (`int` + aritmética + `if`/`else` + `while`/`loop` + mutação + recursão) para
   **código nativo** e corre por JIT; o resto cai no interpretador. Validado contra o
   interpretador (fib, factorial recursivo e iterativo).
-  Ligado ao CLI por `ayeze run --jit ficheiro.az` (modo híbrido). Requer build com a
+  Ligado ao CLI por `ayize run --jit ficheiro.az` (modo híbrido). Requer build com a
   feature `jit` **e LTO desligado** (interação LLVM-JIT × thin-LTO):
   ```console
   $ LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 \
       CARGO_PROFILE_RELEASE_LTO=off \
-      cargo install --path crates/ayeze-cli --features jit
-  $ ayeze run --jit examples/fib.az
+      cargo install --path crates/ayize-cli --features jit
+  $ ayize run --jit examples/fib.az
   [compilado e executado via LLVM JIT]
   Int(55)
   ```
@@ -202,7 +202,7 @@ ayeze/
 Issues e PRs são bem-vindos — ver [CONTRIBUTING.md](CONTRIBUTING.md) e o
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Antes de submeter: `cargo test` e
 `cargo clippy --workspace --all-targets -- -D warnings` (a árvore mantém 0 avisos),
-a partir de `ayeze-lang/`. A CI corre as duas em cada PR.
+a partir de `ayize-lang/`. A CI corre as duas em cada PR.
 
 ## Licença
 

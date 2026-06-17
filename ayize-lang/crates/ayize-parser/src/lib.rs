@@ -1,0 +1,443 @@
+//! Parser da Ayize — recursive descent (estrutura) + Pratt (expressões).
+//!
+//! Consome os `(Token, Span)` do `ayize-lexer` e produz a AST de `ast.rs`.
+
+pub mod ast;
+mod expr;
+mod stmt;
+
+use ast::*;
+use ayize_lexer::{Span, Token};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseError {
+    pub msg: String,
+    pub span: Span,
+}
+
+pub struct Parser {
+    toks: Vec<(Token, Span)>,
+    pos: usize,
+    /// Quando `true`, um `Ident {` NÃO é lido como literal de struct (para resolver
+    /// a ambiguidade com o `{` de blocos em `if cond { ... }`). Ligado ao parsear
+    /// condições de `if`/`while`/`for`; desligado dentro de `(...)` e args de chamada.
+    no_struct_literal: bool,
+    /// Offsets (em bytes) onde cada linha começa, para converter o `Span` de um
+    /// token na sua linha 1-indexada (tracebacks). Vazio → linhas desconhecidas (0).
+    line_starts: Vec<usize>,
+}
+
+impl Parser {
+    pub fn new(toks: Vec<(Token, Span)>) -> Self {
+        Self {
+            toks,
+            pos: 0,
+            no_struct_literal: false,
+            line_starts: Vec::new(),
+        }
+    }
+
+    /// Associa a fonte ao parser para que os statements fiquem anotados com a sua
+    /// linha (base dos tracebacks). Os entrypoints de produção usam isto; os testes
+    /// que só verificam a forma da AST podem continuar com `Parser::new`.
+    pub fn with_src(mut self, src: &str) -> Self {
+        let mut starts = vec![0];
+        for (i, b) in src.bytes().enumerate() {
+            if b == b'\n' {
+                starts.push(i + 1);
+            }
+        }
+        self.line_starts = starts;
+        self
+    }
+
+    /// A linha 1-indexada do token actual (0 se a fonte não foi associada).
+    fn cur_line(&self) -> u32 {
+        if self.line_starts.is_empty() {
+            return 0;
+        }
+        let off = self.toks.get(self.pos).map(|(_, s)| s.start).unwrap_or(0);
+        self.line_starts.partition_point(|&s| s <= off) as u32
+    }
+
+    fn peek(&self) -> Option<&Token> {
+        self.toks.get(self.pos).map(|(t, _)| t)
+    }
+
+    fn advance(&mut self) -> Option<Token> {
+        let t = self.toks.get(self.pos).map(|(t, _)| t.clone());
+        if t.is_some() {
+            self.pos += 1;
+        }
+        t
+    }
+
+    fn eat(&mut self, want: &Token) -> bool {
+        if self.peek() == Some(want) {
+            self.pos += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, want: Token) -> Result<(), ParseError> {
+        if self.eat(&want) {
+            Ok(())
+        } else {
+            Err(self.error(&format!("expected {:?}", want)))
+        }
+    }
+
+    fn error(&self, msg: &str) -> ParseError {
+        let span = self
+            .toks
+            .get(self.pos)
+            .map(|(_, s)| s.clone())
+            .unwrap_or(0..0);
+        ParseError {
+            msg: msg.to_string(),
+            span,
+        }
+    }
+
+    /// Consome `///` consecutivos (um por linha) e junta-os num único doc-string.
+    /// Devolve `None` se não houver doc-comment.
+    fn collect_doc(&mut self) -> Option<String> {
+        let mut lines = Vec::new();
+        while let Some(Token::DocComment(_)) = self.peek() {
+            if let Some(Token::DocComment(s)) = self.advance() {
+                lines.push(s);
+            }
+        }
+        if lines.is_empty() {
+            None
+        } else {
+            Some(lines.join("\n"))
+        }
+    }
+
+    /// Consome e devolve um identificador, ou erro.
+    fn ident(&mut self) -> Result<String, ParseError> {
+        match self.advance() {
+            Some(Token::Ident(s)) => Ok(s),
+            _ => Err(self.error("expected an identifier")),
+        }
+    }
+
+    /// Um bloco `{ stmt* }`. Doc-comments soltos dentro de um bloco são ignorados
+    /// (os `///` documentam declarações de topo, não statements internos).
+    fn parse_block(&mut self) -> Result<Block, ParseError> {
+        self.expect(Token::LBrace)?;
+        let mut stmts = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            if matches!(self.peek(), Some(Token::DocComment(_))) {
+                self.advance(); // descarta doc-comment solto
+                continue;
+            }
+            let line = self.cur_line();
+            let node = self.parse_stmt()?;
+            stmts.push(Spanned { line, node });
+        }
+        self.expect(Token::RBrace)?;
+        Ok(stmts)
+    }
+
+    /// Um tipo: `int`, `User`, `tensor<T>`, `chan<T>`, `list<T>`, `?T`, `dyn`.
+    fn parse_type(&mut self) -> Result<Type, ParseError> {
+        match self.advance() {
+            Some(Token::Tensor) => {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                // forma opcional: `tensor<T>[d1, d2, ...]`
+                let shape = if self.eat(&Token::LBracket) {
+                    let mut dims = Vec::new();
+                    while self.peek() != Some(&Token::RBracket) {
+                        dims.push(self.parse_dim()?);
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(Token::RBracket)?;
+                    dims
+                } else {
+                    Vec::new()
+                };
+                Ok(Type::Tensor(Box::new(t), shape))
+            }
+            Some(Token::Chan) => {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::Chan(Box::new(t)))
+            }
+            Some(Token::List) => {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::List(Box::new(t)))
+            }
+            // Açúcar sintático `[T]` para `list<T>` — simétrico com o literal de
+            // lista `[1, 2, 3]` (como em Swift). Mais leve que `list<T>`.
+            Some(Token::LBracket) => {
+                let t = self.parse_type()?;
+                self.expect(Token::RBracket)?;
+                Ok(Type::List(Box::new(t)))
+            }
+            Some(Token::Dyn) => Ok(Type::Dyn),
+            Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
+            Some(Token::Ident(s)) => Ok(Type::Named(s)),
+            other => Err(self.error(&format!("expected a type, found {:?}", other))),
+        }
+    }
+
+    /// Uma dimensão de tensor: um inteiro literal (`512`) ou um nome simbólico (`d`).
+    fn parse_dim(&mut self) -> Result<Dim, ParseError> {
+        match self.advance() {
+            Some(Token::Int(n)) => Ok(Dim::Lit(n as usize)),
+            Some(Token::Ident(s)) => Ok(Dim::Named(s)),
+            _ => Err(self.error("expected a dimension (a name or an integer)")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pe(s: &str) -> Expr {
+        let toks = ayize_lexer::tokenize(s).unwrap();
+        Parser::new(toks).parse_expr(0).unwrap()
+    }
+
+    fn pt(s: &str) -> Type {
+        let toks = ayize_lexer::tokenize(s).unwrap();
+        Parser::new(toks).parse_type().unwrap()
+    }
+
+    #[test]
+    fn bracket_type_e_acucar_de_list() {
+        // `[T]` é exactamente `list<T>` (mesma AST).
+        assert_eq!(pt("[Int]"), pt("list<Int>"));
+        assert!(matches!(pt("[String]"), Type::List(_)));
+        // aninhado: `[[Int]]` → lista de listas
+        match pt("[[Int]]") {
+            Type::List(inner) => assert!(matches!(*inner, Type::List(_))),
+            other => panic!("esperava lista aninhada, veio {other:?}"),
+        }
+        // dentro de outros tipos: `?[Int]` (opcional de lista)
+        assert!(matches!(pt("?[Int]"), Type::Optional(_)));
+    }
+
+    #[test]
+    fn tuplo_vs_agrupamento() {
+        // `(e)` é só agrupamento; `(a, b)` é um tuplo; `()` é o tuplo vazio.
+        assert!(!matches!(pe("(1 + 2)"), Expr::Tuple(_)));
+        match pe("(1, 2, 3)") {
+            Expr::Tuple(items) => assert_eq!(items.len(), 3),
+            other => panic!("esperava tuplo, veio {other:?}"),
+        }
+        match pe("()") {
+            Expr::Tuple(items) => assert!(items.is_empty()),
+            other => panic!("esperava tuplo vazio, veio {other:?}"),
+        }
+        // vírgula final tolerada
+        assert!(matches!(pe("(1, 2,)"), Expr::Tuple(_)));
+    }
+
+    #[test]
+    fn mapa_literal() {
+        // `{}` é o mapa vazio; `{k: v, ...}` é um mapa (vírgula final tolerada).
+        match pe("{}") {
+            Expr::Map(pairs) => assert!(pairs.is_empty()),
+            other => panic!("esperava mapa vazio, veio {other:?}"),
+        }
+        match pe("{\"a\": 1, \"b\": 2,}") {
+            Expr::Map(pairs) => assert_eq!(pairs.len(), 2),
+            other => panic!("esperava mapa, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn matmul_liga_mais_que_soma() {
+        // a + b @ c  ==  a + (b @ c)
+        match pe("a + b @ c") {
+            Expr::Binary {
+                op: BinOp::Add,
+                right,
+                ..
+            } => {
+                assert!(matches!(
+                    *right,
+                    Expr::Binary {
+                        op: BinOp::MatMul,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("esperava Add no topo, veio {:?}", other),
+        }
+    }
+
+    #[test]
+    fn estrela_liga_mais_que_soma() {
+        // 2 + 3 * 4  ==  2 + (3 * 4)
+        match pe("2 + 3 * 4") {
+            Expr::Binary {
+                op: BinOp::Add,
+                right,
+                ..
+            } => {
+                assert!(matches!(*right, Expr::Binary { op: BinOp::Mul, .. }))
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn power_associa_a_direita() {
+        // 2 ** 3 ** 2  ==  2 ** (3 ** 2)
+        match pe("2 ** 3 ** 2") {
+            Expr::Binary {
+                op: BinOp::Pow,
+                right,
+                ..
+            } => {
+                assert!(matches!(*right, Expr::Binary { op: BinOp::Pow, .. }))
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn pipe_e_o_mais_fraco() {
+        // a + b |> f  ==  (a + b) |> f
+        match pe("a + b |> f") {
+            Expr::Binary {
+                op: BinOp::Pipe,
+                left,
+                ..
+            } => {
+                assert!(matches!(*left, Expr::Binary { op: BinOp::Add, .. }))
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn chamada_campo_try() {
+        // x.f(1)?  ->  Try(Call(Field(x, "f"), [1]))
+        assert!(matches!(pe("x.f(1)?"), Expr::Try { .. }));
+    }
+
+    #[test]
+    fn parseia_funcao() {
+        let toks = ayize_lexer::tokenize("fn add(a: int, b: int) -> int { return a + b }").unwrap();
+        let f = Parser::new(toks).parse_function().unwrap();
+        assert_eq!(f.name, "add");
+        assert_eq!(f.params.len(), 2);
+        assert!(f.ret.is_some());
+        assert_eq!(f.body.len(), 1);
+    }
+
+    #[test]
+    fn let_mut_com_tipo() {
+        let toks = ayize_lexer::tokenize("let mut x: int = 5").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::Let {
+                name, mutable, ty, ..
+            } => {
+                assert_eq!(name, "x");
+                assert!(mutable);
+                assert!(ty.is_some());
+            }
+            other => panic!("{:?}", other),
+        }
+    }
+
+    #[test]
+    fn type_decl_com_campos_e_metodos() {
+        let toks = ayize_lexer::tokenize(
+            "type User { name: string age: int fn greet(self) -> string { return self.name } }",
+        )
+        .unwrap();
+        let prog = Parser::new(toks).parse_program().unwrap();
+        assert_eq!(prog.types.len(), 1);
+        let t = &prog.types[0];
+        assert_eq!(t.name, "User");
+        assert_eq!(t.fields.len(), 2);
+        assert_eq!(t.fields[0].name, "name");
+        assert_eq!(t.methods.len(), 1);
+        assert_eq!(t.methods[0].name, "greet");
+    }
+
+    #[test]
+    fn struct_literal_vs_bloco_de_if() {
+        // `if cond { }` — cond NÃO é um literal de struct
+        let toks = ayize_lexer::tokenize("if ok { return 1 }").unwrap();
+        assert!(matches!(
+            Parser::new(toks).parse_stmt().unwrap(),
+            Stmt::If { .. }
+        ));
+        // `let p = P { x: 1 }` — AQUI é um literal de struct
+        let toks = ayize_lexer::tokenize("let p = P { x: 1 }").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::Let {
+                value: Expr::StructLit { name, .. },
+                ..
+            } => assert_eq!(name, "P"),
+            other => panic!("expected a struct literal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn nil_literal_e_if_let() {
+        assert!(matches!(pe("nil"), Expr::Nil));
+        let toks = ayize_lexer::tokenize("if let v = o { return v } else { return 0 }").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::IfLet {
+                name, else_block, ..
+            } => {
+                assert_eq!(name, "v");
+                assert!(else_block.is_some());
+            }
+            other => panic!("expected IfLet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn doc_comment_anexa_a_funcao() {
+        let toks = ayize_lexer::tokenize(
+            "/// Soma dois inteiros.\n/// Devolve a + b.\nfn add(a, b) { return a + b }",
+        )
+        .unwrap();
+        let f = Parser::new(toks).parse_function().unwrap();
+        assert_eq!(f.name, "add");
+        assert_eq!(
+            f.doc.as_deref(),
+            Some("Soma dois inteiros.\nDevolve a + b.")
+        );
+    }
+
+    #[test]
+    fn funcao_sem_doc_tem_doc_none() {
+        let toks = ayize_lexer::tokenize("fn f() { return 1 }").unwrap();
+        assert_eq!(Parser::new(toks).parse_function().unwrap().doc, None);
+    }
+
+    #[test]
+    fn while_loop_break_continue() {
+        fn stmt(s: &str) -> Stmt {
+            let toks = ayize_lexer::tokenize(s).unwrap();
+            Parser::new(toks).parse_stmt().unwrap()
+        }
+        assert!(matches!(
+            stmt("while i < 5 { i = i + 1 }"),
+            Stmt::While { .. }
+        ));
+        assert!(matches!(stmt("loop { break }"), Stmt::Loop { .. }));
+        assert!(matches!(stmt("break"), Stmt::Break));
+        assert!(matches!(stmt("continue"), Stmt::Continue));
+    }
+}

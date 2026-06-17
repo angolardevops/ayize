@@ -1,0 +1,29 @@
+// Uso do módulo `os` da stdlib (API .az): ambiente, argumentos e subprocessos.
+// Implementação real e testada em crates/ayize-stdlib/src/os.rs (Rust).
+// CORRE: ayize run os.az
+
+import os
+
+fn main() {
+    // variável de ambiente → ?string (pode não existir; o tipo di-lo)
+    if let home = os.env("HOME") {
+        print("home = ${home}")
+    } else {
+        print("HOME não definida")
+    }
+
+    // diretoria de trabalho actual
+    let dir = os.cwd()?
+    print("cwd = ${dir}")
+
+    // nº de argumentos da linha de comando
+    let n = os.args().len()
+    print("nº de args = ${n}")
+
+    // correr um subprocesso → mapa {code, stdout, stderr, ok}
+    let r = os.exec("echo", ["olá", "ayize"])?
+    let okk = r["ok"]
+    let saida = r["stdout"]
+    print("echo ok? ${okk}")
+    print("saída: ${saida}")
+}

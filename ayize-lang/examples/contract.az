@@ -1,0 +1,24 @@
+// Contratos (interfaces estruturais, estilo Go) — corre no interpretador (Parte 8)
+// e é verificado pela análise semântica (Parte 7).
+//   ayize run examples/contract.az    →   Str("Ana")
+//   ayize check examples/contract.az  →   sem problemas (User satisfaz Stringer)
+
+/// Algo que se sabe converter para texto.
+contract Stringer {
+    fn to_string(self) -> string
+}
+
+// `: Stringer` pede ao compilador para VERIFICAR a conformância (E0560 se falhar).
+// Mesmo sem o declarar, o tipo satisfá-lo-ia estruturalmente (basta ter o método).
+type User : Stringer {
+    name: string
+
+    fn to_string(self) -> string {
+        return self.name
+    }
+}
+
+fn main() {
+    let u = User { name: "Ana" }
+    return u.to_string()   // "Ana"
+}

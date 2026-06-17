@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 13 — Plugin VSCode (LSP) · Ayeze Tutor</title>
-  <meta name="description" content="O suporte a editores da Ayeze: um Language Server (LSP) que reaproveita o compilador para dar diagnósticos, autocomplete, hover e go-to-definition, e a extensão VSCode com TextMate grammar.">
+  <title>Parte 13 — Plugin VSCode (LSP) · Ayize Tutor</title>
+  <meta name="description" content="O suporte a editores da Ayize: um Language Server (LSP) que reaproveita o compilador para dar diagnósticos, autocomplete, hover e go-to-definition, e a extensão VSCode com TextMate grammar.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -36,7 +36,7 @@
           <span>⏱ <strong>~55 min</strong></span>
           <span>🎚 Dificuldade: <strong>intermédia</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–12</strong></span>
-          <span>💻 Entregável: <strong><code>ayeze-lsp</code> + extensão VSCode</strong></span>
+          <span>💻 Entregável: <strong><code>ayize-lsp</code> + extensão VSCode</strong></span>
         </div>
       </div>
 
@@ -46,7 +46,7 @@
           <div>
             <p class="ct-title">Objectivo desta parte</p>
             <p>Compreender o <strong>LSP</strong> (Language Server Protocol) e porque resolve o problema
-            “N&nbsp;editores × M&nbsp;linguagens”; construir o <code>ayeze-lsp</code> reaproveitando o front-end
+            “N&nbsp;editores × M&nbsp;linguagens”; construir o <code>ayize-lsp</code> reaproveitando o front-end
             (Partes 4–7) para dar <strong>diagnósticos, autocomplete, hover e go-to-definition</strong>; criar a
             <strong>extensão VSCode</strong> (TextMate grammar + cliente LSP + snippets); e publicá-la.</p>
           </div>
@@ -66,15 +66,15 @@ flowchart LR
     subgraph editores
       vsc["VSCode"]; vim["Neovim"]; zed["Zed"]
     end
-    subgraph srv["ayeze-lsp (UM servidor)"]
+    subgraph srv["ayize-lsp (UM servidor)"]
       core["lexer · parser · typeck · sema<br/>(reutilizados das Partes 4–7)"]
     end
     vsc -->|JSON-RPC| srv
     vim -->|JSON-RPC| srv
     zed -->|JSON-RPC| srv
           </pre>
-          <figcaption>Um servidor, muitos editores. Escrevemos o <code>ayeze-lsp</code> uma vez e todos os
-          editores que falam LSP ganham suporte da Ayeze de graça.</figcaption>
+          <figcaption>Um servidor, muitos editores. Escrevemos o <code>ayize-lsp</code> uma vez e todos os
+          editores que falam LSP ganham suporte da Ayize de graça.</figcaption>
         </div>
         <div class="callout tip">
           <span class="ico">♻️</span>
@@ -86,11 +86,11 @@ flowchart LR
 
       <!-- ========== 13.2 SERVER ========== -->
       <section>
-        <h2 id="server" data-short="13.2 · O servidor LSP">13.2 — O servidor <code>ayeze-lsp</code></h2>
+        <h2 id="server" data-short="13.2 · O servidor LSP">13.2 — O servidor <code>ayize-lsp</code></h2>
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Motor de análise real e testado</strong> em <a href="../ayeze-lang/crates/ayeze-lsp/src/lib.rs" target="_blank"><code>crates/ayeze-lsp/</code></a>:
+            <strong>Motor de análise real e testado</strong> em <a href="../ayize-lang/crates/ayize-lsp/src/lib.rs" target="_blank"><code>crates/ayize-lsp/</code></a>:
             <code>diagnostics(src)</code> e <code>completions(src)</code> reaproveitam o lexer/parser/sema. A camada
             <code>tower-lsp</code> (JSON-RPC sobre stdio) é a integração fina por cima — mostrada como design.
           </div>
@@ -98,7 +98,7 @@ flowchart LR
         <p>Primeiro o <strong>motor</strong> (puro e testável) — converte os resultados do front-end em
         diagnósticos com posição:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-lsp/src/lib.rs (real, testado)</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-lsp/src/lib.rs (real, testado)</span></div>
 <pre><code class="language-rust">/// Um diagnóstico no formato que o LSP consome (posição 1-based + severidade).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LspDiag {
@@ -112,25 +112,25 @@ pub struct LspDiag {
 /// Calcula os diagnósticos de um documento `.az`.
 pub fn diagnostics(src: &amp;str) -> Vec&lt;LspDiag&gt; {
     // 1) Lexing — erro com posição EXACTA (o lexer carrega spans).
-    let toks = match ayeze_lexer::tokenize(src) {
+    let toks = match ayize_lexer::tokenize(src) {
         Ok(t) =&gt; t,
         Err(e) =&gt; {
-            let (line, col) = ayeze_lexer::line_col(src, e.span.start);
+            let (line, col) = ayize_lexer::line_col(src, e.span.start);
             return vec![LspDiag { line, col, severity: "error", code: "LEX".into(),
                                   message: format!("caractere inesperado: {:?}", e.text) }];
         }
     };
     // 2) Parsing — erro com posição exacta (ParseError carrega span).
-    let fns = match ayeze_parser::Parser::new(toks).parse_program() {
+    let fns = match ayize_parser::Parser::new(toks).parse_program() {
         Ok(f) =&gt; f,
         Err(e) =&gt; {
-            let (line, col) = ayeze_lexer::line_col(src, e.span.start);
+            let (line, col) = ayize_lexer::line_col(src, e.span.start);
             return vec![LspDiag { line, col, severity: "error", code: "PARSE".into(), message: e.msg }];
         }
     };
     // 3) Semântica — códigos/mensagens (resolução de nomes + retornos).
     let mut out = Vec::new();
-    let mut r = ayeze_sema::Resolver::new();
+    let mut r = ayize_sema::Resolver::new();
     r.resolve_program(&amp;fns);
     for d in &amp;r.diags {
         out.push(LspDiag { line: 1, col: 1,
@@ -138,7 +138,7 @@ pub fn diagnostics(src: &amp;str) -> Vec&lt;LspDiag&gt; {
             code: d.code.to_string(), message: d.msg.clone() });
     }
     for f in &amp;fns {
-        if let Some(d) = ayeze_sema::check_function(f) {
+        if let Some(d) = ayize_sema::check_function(f) {
             out.push(LspDiag { line: 1, col: 1, severity: "error",
                                code: d.code.to_string(), message: d.msg });
         }
@@ -152,8 +152,8 @@ pub fn completions(src: &amp;str) -> Vec&lt;String&gt; {
         "break","continue","return","match","defer","spawn","select","contract","type","with",
         "tensor","chan","list","dict"]
         .iter().map(|s| s.to_string()).collect();
-    if let Ok(toks) = ayeze_lexer::tokenize(src) {
-        if let Ok(fns) = ayeze_parser::Parser::new(toks).parse_program() {
+    if let Ok(toks) = ayize_lexer::tokenize(src) {
+        if let Ok(fns) = ayize_parser::Parser::new(toks).parse_program() {
             for f in fns { items.push(f.name); }
         }
     }
@@ -163,14 +163,14 @@ pub fn completions(src: &amp;str) -> Vec&lt;String&gt; {
         <p>Depois a <strong>camada <code>tower-lsp</code></strong> (design): trata do protocolo JSON-RPC e chama o
         motor acima. Eis o esqueleto com as quatro features essenciais:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">design · ayeze-lsp/src/server.rs (camada tower-lsp, a implementar)</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">design · ayize-lsp/src/server.rs (camada tower-lsp, a implementar)</span></div>
 <pre><code class="language-rust">use tower_lsp::{LanguageServer, LspService, Server, jsonrpc::Result};
 use tower_lsp::lsp_types::*;
 
-struct Ayeze;   // o nosso servidor
+struct Ayize;   // o nosso servidor
 
 #[tower_lsp::async_trait]
-impl LanguageServer for Ayeze {
+impl LanguageServer for Ayize {
     async fn initialize(&self, _: InitializeParams) -> Result&lt;InitializeResult&gt; {
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
@@ -239,24 +239,24 @@ impl LanguageServer for Ayeze {
       <section>
         <h2 id="extensao" data-short="13.3 · A extensão">13.3 — A extensão VSCode</h2>
         <p>A extensão tem duas responsabilidades: <strong>(1)</strong> o highlight imediato (via TextMate grammar,
-        sem precisar do servidor) e <strong>(2)</strong> arrancar e ligar-se ao <code>ayeze-lsp</code>.</p>
+        sem precisar do servidor) e <strong>(2)</strong> arrancar e ligar-se ao <code>ayize-lsp</code>.</p>
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Extensão completa e real</strong> em <a href="../ayeze-lang/tools/vscode-extension/package.json" target="_blank"><code>tools/vscode-extension/</code></a>
+            <strong>Extensão completa e real</strong> em <a href="../ayize-lang/tools/vscode-extension/package.json" target="_blank"><code>tools/vscode-extension/</code></a>
             (todos os JSON validados). Setup completo dos ficheiros:
           </div>
         </div>
         <div class="ascii">tools/vscode-extension/
-├── package.json                  # <a href="../ayeze-lang/tools/vscode-extension/package.json" target="_blank">manifesto</a> (language, grammar, snippets, config, LSP client)
-├── language-configuration.json   # <a href="../ayeze-lang/tools/vscode-extension/language-configuration.json" target="_blank">comentários, brackets, auto-close, indentação</a>
+├── package.json                  # <a href="../ayize-lang/tools/vscode-extension/package.json" target="_blank">manifesto</a> (language, grammar, snippets, config, LSP client)
+├── language-configuration.json   # <a href="../ayize-lang/tools/vscode-extension/language-configuration.json" target="_blank">comentários, brackets, auto-close, indentação</a>
 ├── syntaxes/
-│   └── ayeze.tmLanguage.json     # <a href="../ayeze-lang/tools/vscode-extension/syntaxes/ayeze.tmLanguage.json" target="_blank">grammar de highlight (completa)</a>
+│   └── ayize.tmLanguage.json     # <a href="../ayize-lang/tools/vscode-extension/syntaxes/ayize.tmLanguage.json" target="_blank">grammar de highlight (completa)</a>
 ├── snippets/
-│   └── ayeze.json                # <a href="../ayeze-lang/tools/vscode-extension/snippets/ayeze.json" target="_blank">fn, main, if, for, contract, type</a>
+│   └── ayize.json                # <a href="../ayize-lang/tools/vscode-extension/snippets/ayize.json" target="_blank">fn, main, if, for, contract, type</a>
 ├── src/
-│   └── extension.ts              # <a href="../ayeze-lang/tools/vscode-extension/src/extension.ts" target="_blank">cliente LSP</a>
-├── tsconfig.json                 # <a href="../ayeze-lang/tools/vscode-extension/tsconfig.json" target="_blank">config TypeScript</a>
+│   └── extension.ts              # <a href="../ayize-lang/tools/vscode-extension/src/extension.ts" target="_blank">cliente LSP</a>
+├── tsconfig.json                 # <a href="../ayize-lang/tools/vscode-extension/tsconfig.json" target="_blank">config TypeScript</a>
 ├── .vscodeignore                 # o que NÃO empacotar
 └── README.md                     # como instalar/publicar</div>
 
@@ -264,17 +264,17 @@ impl LanguageServer for Ayeze {
         <p>É a mesma técnica que dá cores aos exemplos deste tutor. Um ficheiro de regex que classifica tokens em
         <em>scopes</em> que o tema do editor colore:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">clike</span><span class="cb-file">tools/vscode-extension/syntaxes/ayeze.tmLanguage.json (excerto — ficheiro completo no repo)</span></div>
+          <div class="cb-head"><span class="cb-lang">clike</span><span class="cb-file">tools/vscode-extension/syntaxes/ayize.tmLanguage.json (excerto — ficheiro completo no repo)</span></div>
 <pre><code class="language-clike">{
-  "scopeName": "source.ayeze",
+  "scopeName": "source.ayize",
   "patterns": [
-    { "name": "keyword.control.ayeze",
+    { "name": "keyword.control.ayize",
       "match": "\\b(fn|let|mut|if|else|for|in|while|loop|break|continue|return|match|defer|spawn|select|contract|type|pipeline)\\b" },
-    { "name": "storage.type.ayeze",
+    { "name": "storage.type.ayize",
       "match": "\\b(int|float|f32|bool|string|tensor|chan|dyn|list|set|dict)\\b" },
-    { "name": "keyword.operator.matmul.ayeze", "match": "@|\\|>" },
-    { "name": "string.quoted.double.ayeze", "begin": "\"", "end": "\"" },
-    { "name": "comment.line.ayeze", "match": "//.*$" }
+    { "name": "keyword.operator.matmul.ayize", "match": "@|\\|>" },
+    { "name": "string.quoted.double.ayize", "begin": "\"", "end": "\"" },
+    { "name": "comment.line.ayize", "match": "//.*$" }
   ]
 }</code></pre>
         </div>
@@ -283,31 +283,31 @@ impl LanguageServer for Ayeze {
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">clike</span><span class="cb-file">tools/vscode-extension/package.json</span></div>
 <pre><code class="language-clike">{
-  "name": "ayeze",
-  "displayName": "Ayeze Language",
-  "description": "Suporte para a linguagem Ayeze (.az): highlighting, LSP, snippets.",
+  "name": "ayize",
+  "displayName": "Ayize Language",
+  "description": "Suporte para a linguagem Ayize (.az): highlighting, LSP, snippets.",
   "version": "0.1.0",
-  "publisher": "ayeze",
+  "publisher": "ayize",
   "license": "MIT",
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:ayeze"],
+  "activationEvents": ["onLanguage:ayize"],
   "main": "./out/extension.js",
   "contributes": {
     "languages": [
-      { "id": "ayeze", "aliases": ["Ayeze", "ayeze"], "extensions": [".az"],
+      { "id": "ayize", "aliases": ["Ayize", "ayize"], "extensions": [".az"],
         "configuration": "./language-configuration.json" }
     ],
     "grammars": [
-      { "language": "ayeze", "scopeName": "source.ayeze",
-        "path": "./syntaxes/ayeze.tmLanguage.json" }
+      { "language": "ayize", "scopeName": "source.ayize",
+        "path": "./syntaxes/ayize.tmLanguage.json" }
     ],
-    "snippets": [ { "language": "ayeze", "path": "./snippets/ayeze.json" } ],
+    "snippets": [ { "language": "ayize", "path": "./snippets/ayize.json" } ],
     "configuration": {
-      "title": "Ayeze",
+      "title": "Ayize",
       "properties": {
-        "ayeze.lsp.path": {
-          "type": "string", "default": "ayeze-lsp",
+        "ayize.lsp.path": {
+          "type": "string", "default": "ayize-lsp",
           "description": "Caminho para o executável do language server."
         }
       }
@@ -329,7 +329,7 @@ impl LanguageServer for Ayeze {
         <h3>O cliente LSP (ficheiro completo)</h3>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">clike</span><span class="cb-file">tools/vscode-extension/src/extension.ts</span></div>
-<pre><code class="language-clike">// Cliente VSCode da Ayeze: arranca o language server (ayeze-lsp) e fala LSP com ele.
+<pre><code class="language-clike">// Cliente VSCode da Ayize: arranca o language server (ayize-lsp) e fala LSP com ele.
 import { workspace, ExtensionContext } from "vscode";
 import {
   LanguageClient,
@@ -341,8 +341,8 @@ import {
 let client: LanguageClient;
 
 export function activate(_context: ExtensionContext) {
-  // Caminho do servidor: configurável (ayeze.lsp.path), por defeito "ayeze-lsp" no PATH.
-  const command = workspace.getConfiguration("ayeze").get&lt;string&gt;("lsp.path", "ayeze-lsp");
+  // Caminho do servidor: configurável (ayize.lsp.path), por defeito "ayize-lsp" no PATH.
+  const command = workspace.getConfiguration("ayize").get&lt;string&gt;("lsp.path", "ayize-lsp");
 
   const serverOptions: ServerOptions = {
     run: { command, transport: TransportKind.stdio },
@@ -350,11 +350,11 @@ export function activate(_context: ExtensionContext) {
   };
 
   const clientOptions: LanguageClientOptions = {
-    documentSelector: [{ scheme: "file", language: "ayeze" }],
+    documentSelector: [{ scheme: "file", language: "ayize" }],
     synchronize: { fileEvents: workspace.createFileSystemWatcher("**/*.az") },
   };
 
-  client = new LanguageClient("ayeze", "Ayeze Language Server", serverOptions, clientOptions);
+  client = new LanguageClient("ayize", "Ayize Language Server", serverOptions, clientOptions);
   client.start();
 }
 
@@ -394,15 +394,15 @@ export function deactivate(): Thenable&lt;void&gt; | undefined {
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">publicar no VSCode Marketplace</span></div>
 <pre><code class="language-bash">npm install -g @vscode/vsce        # a ferramenta de empacotamento
-vsce package                       # gera ayeze-0.1.0.vsix (instalável localmente)
+vsce package                       # gera ayize-0.1.0.vsix (instalável localmente)
 vsce publish                       # publica no Marketplace (precisa de um publisher)
-# o ayeze-lsp distribui-se com a toolchain (Parte 12) ou é baixado pela extensão</code></pre>
+# o ayize-lsp distribui-se com a toolchain (Parte 12) ou é baixado pela extensão</code></pre>
         </div>
         <div class="callout selfhost">
           <span class="ico">🔁</span>
-          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> o <code>ayeze-lsp</code>, tal como o resto do
-          compilador, pode ser reescrito em Ayeze (Parte 11). A extensão VSCode em si é TypeScript (é o que o
-          VSCode exige), mas a <em>inteligência</em> toda vive no servidor — que é Ayeze a analisar Ayeze.</p></div>
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> o <code>ayize-lsp</code>, tal como o resto do
+          compilador, pode ser reescrito em Ayize (Parte 11). A extensão VSCode em si é TypeScript (é o que o
+          VSCode exige), mas a <em>inteligência</em> toda vive no servidor — que é Ayize a analisar Ayize.</p></div>
         </div>
       </section>
 
@@ -412,7 +412,7 @@ vsce publish                       # publica no Marketplace (precisa de um publi
         <p>O <strong>motor de análise</strong> (que o servidor LSP envolve) é real e testado; a <strong>extensão
         VSCode</strong> está completa e os seus JSON são válidos.</p>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-lsp</code> (motor) + extensão VSCode</header>
+          <header><span class="tag">verificado</span> <code>ayize-lsp</code> (motor) + extensão VSCode</header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>6/6</b><span>testes do motor LSP</span></div>
@@ -422,7 +422,7 @@ vsce publish                       # publica no Marketplace (precisa de um publi
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-lsp
+<pre><code class="language-bash">$ cargo test -p ayize-lsp
 test tests::programa_limpo_sem_diagnosticos ... ok
 test tests::erro_de_lexing_com_posicao ... ok          # `#` → LEX em 1:9
 test tests::erro_de_parsing_com_posicao ... ok         # PARSE posicionado
@@ -432,8 +432,8 @@ test tests::completions_tem_keywords_e_funcoes ... ok   # "fn", "return", nomes 
 test result: ok. 6 passed; 0 failed; 0 ignored
 
 # extensão VSCode — todos os JSON validados:
-✓ package.json   ✓ language-configuration.json   ✓ syntaxes/ayeze.tmLanguage.json
-✓ snippets/ayeze.json   ✓ tsconfig.json</code></pre>
+✓ package.json   ✓ language-configuration.json   ✓ syntaxes/ayize.tmLanguage.json
+✓ snippets/ayize.json   ✓ tsconfig.json</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🧭</span>
@@ -456,7 +456,7 @@ test result: ok. 6 passed; 0 failed; 0 ignored
         <div class="decision">
           <header><span class="tag">Decisão 1</span> Um servidor LSP, todos os editores</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd>Suporte de editor via <strong>um único <code>ayeze-lsp</code></strong> (com <code>tower-lsp</code>), que qualquer editor compatível com LSP usa.</dd>
+            <dt>Decisão</dt><dd>Suporte de editor via <strong>um único <code>ayize-lsp</code></strong> (com <code>tower-lsp</code>), que qualquer editor compatível com LSP usa.</dd>
             <dt>Alternativas</dt><dd>Integração dedicada por editor (problema N×M, manutenção insustentável); só TextMate (highlight, mas sem inteligência).</dd>
             <dt>Razão</dt><dd>Escrever o suporte uma vez e ganhar VSCode, Neovim, Zed, etc. de graça. E reaproveita 100% o front-end do compilador — sem duplicar lógica.</dd>
             <dt>Inspiração</dt><dd><span class="insp">rust-analyzer, gopls — os LSPs de referência</span></dd>
@@ -502,7 +502,7 @@ test result: ok. 6 passed; 0 failed; 0 ignored
             <p><strong>Sem LSP:</strong> cada par editor×linguagem precisa de integração → 4×5 = <strong>20</strong>
             integrações. <strong>Com LSP:</strong> cada linguagem escreve 1 servidor e cada editor 1 cliente →
             5+4 = <strong>9</strong>. Em geral, passa de <strong>N×M para N+M</strong>. É a razão de o LSP ter
-            transformado o ecossistema de tooling — e de uma linguagem nova como a Ayeze poder ter suporte em
+            transformado o ecossistema de tooling — e de uma linguagem nova como a Ayize poder ter suporte em
             todos os editores escrevendo só o servidor.</p>
           </details>
         </div>
@@ -621,10 +621,10 @@ test result: ok. 6 passed; 0 failed; 0 ignored
         <h2 id="resumo" data-short="Resumo">Resumo</h2>
         <ul>
           <li>O <strong>LSP</strong> transforma o problema N×M (editor×linguagem) em N+M: um servidor, muitos editores.</li>
-          <li>O <code>ayeze-lsp</code> (<code>tower-lsp</code>) <strong>reaproveita o front-end</strong>: diagnósticos, completion, hover e goto vêm das Partes 6 e 7.</li>
+          <li>O <code>ayize-lsp</code> (<code>tower-lsp</code>) <strong>reaproveita o front-end</strong>: diagnósticos, completion, hover e goto vêm das Partes 6 e 7.</li>
           <li>A extensão tem duas camadas: <strong>TextMate grammar</strong> (highlight imediato) + <strong>cliente LSP</strong> (inteligência).</li>
           <li>O parser do LSP precisa de ser <strong>rápido</strong> e <strong>tolerante a erros</strong> (recompila a cada tecla, sobre código incompleto).</li>
-          <li>Publica-se com o <code>vsce</code>; um servidor escrito (futuramente) em Ayeze é Ayeze a analisar Ayeze.</li>
+          <li>Publica-se com o <code>vsce</code>; um servidor escrito (futuramente) em Ayize é Ayize a analisar Ayize.</li>
         </ul>
 
         <div class="progress-check">
@@ -644,7 +644,7 @@ test result: ok. 6 passed; 0 failed; 0 ignored
         <nav class="pager">
           <a class="prev" href="parte-12.html">
             <span class="dir">← Anterior</span>
-            <span class="ptitle">Parte 12 — Toolchain ayeze</span>
+            <span class="ptitle">Parte 12 — Toolchain ayize</span>
           </a>
           <a class="next" href="parte-14.html">
             <span class="dir">Próxima →</span>
@@ -657,7 +657,7 @@ test result: ok. 6 passed; 0 failed; 0 ignored
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 13 de 16 · LSP + TextMate grammar + extensão VSCode
+    Ayize Tutor · Parte 13 de 16 · LSP + TextMate grammar + extensão VSCode
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

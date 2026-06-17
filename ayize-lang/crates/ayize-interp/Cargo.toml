@@ -1,0 +1,10 @@
+[package]
+name = "ayize-interp"
+version = "0.1.0"
+edition = "2021"
+description = "Interpretador tree-walking da Ayize (Parte 8)."
+
+[dependencies]
+ayize-lexer = { path = "../ayize-lexer" }
+ayize-parser = { path = "../ayize-parser" }
+ayize-stdlib = { path = "../ayize-stdlib" }

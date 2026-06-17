@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 7 — Análise Semântica · Ayeze Tutor</title>
-  <meta name="description" content="Análise semântica da Ayeze: resolução de nomes e escopos, uso antes da definição, retornos garantidos, exaustividade de match e avisos de código morto.">
+  <title>Parte 7 — Análise Semântica · Ayize Tutor</title>
+  <meta name="description" content="Análise semântica da Ayize: resolução de nomes e escopos, uso antes da definição, retornos garantidos, exaustividade de match e avisos de código morto.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -37,7 +37,7 @@
           <span>⏱ <strong>~50 min</strong></span>
           <span>🎚 Dificuldade: <strong>intermédia</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–6</strong></span>
-          <span>💻 Entregável: <strong><code>ayeze-sema</code></strong></span>
+          <span>💻 Entregável: <strong><code>ayize-sema</code></strong></span>
         </div>
       </div>
 
@@ -46,7 +46,7 @@
           <span class="ico">🎯</span>
           <div>
             <p class="ct-title">Objectivo desta parte</p>
-            <p>Implementar o <code>ayeze-sema</code>: <strong>resolução de nomes</strong> com pilha de escopos,
+            <p>Implementar o <code>ayize-sema</code>: <strong>resolução de nomes</strong> com pilha de escopos,
             detecção de <strong>uso antes da definição</strong>, verificação de que <strong>todos os caminhos
             retornam</strong>, <strong>exaustividade de <code>match</code></strong>, e <strong>avisos</strong> de
             variáveis e código não usados — todos reportados com os diagnósticos de causa raiz da Parte 6.</p>
@@ -113,7 +113,7 @@ flowchart TB
             <p>O <span class="badge-go">Go</span> é dogmático: variável não usada e import não usado são
             <strong>erros</strong> (não avisos) — força o código limpo. O <span class="badge-rust">Rust</span>
             usa <strong>avisos</strong> ricos (e o <code>#[allow(unused)]</code> para silenciar) e tem a fase de
-            resolução mais sofisticada (lifetimes, borrow check). A Ayeze fica no meio: variável não usada é
+            resolução mais sofisticada (lifetimes, borrow check). A Ayize fica no meio: variável não usada é
             <strong>aviso</strong> (não bloqueia protótipos), mas com mensagem clara e auto-fix no linter (Parte 12).</p>
           </div>
         </div>
@@ -127,18 +127,18 @@ flowchart TB
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-sema/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-sema/</code></a> —
-            <a href="../ayeze-lang/crates/ayeze-sema/src/resolver.rs" target="_blank">resolver.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-sema/src/returns.rs" target="_blank">returns.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-sema/src/deadcode.rs" target="_blank">deadcode.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-sema/src/diag.rs" target="_blank">diag.rs</a>.
+            <strong>Código completo e compilável</strong> em <a href="../ayize-lang/crates/ayize-sema/src/lib.rs" target="_blank"><code>ayize-lang/crates/ayize-sema/</code></a> —
+            <a href="../ayize-lang/crates/ayize-sema/src/resolver.rs" target="_blank">resolver.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-sema/src/returns.rs" target="_blank">returns.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-sema/src/deadcode.rs" target="_blank">deadcode.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-sema/src/diag.rs" target="_blank">diag.rs</a>.
             (O <code>exhaust.rs</code> é esboço — precisa do nó <code>match</code> na AST.)
           </div>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-sema/src/resolver.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-sema/src/resolver.rs</span></div>
 <pre><code class="language-rust">use crate::diag::Diagnostic;
-use ayeze_parser::ast::{Block, Expr, Stmt};
+use ayize_parser::ast::{Block, Expr, Stmt};
 use std::collections::HashMap;
 
 struct Sym {
@@ -270,9 +270,9 @@ impl Resolver {
         <code>int</code>. Um <code>if</code> sem <code>else</code> que só retorna num ramo é um erro — porque o
         outro ramo “cai” para fora da função sem valor.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-sema/src/returns.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-sema/src/returns.rs</span></div>
 <pre><code class="language-rust">use crate::diag::Diagnostic;
-use ayeze_parser::ast::{Block, Function, Stmt};
+use ayize_parser::ast::{Block, Function, Stmt};
 
 /// Será que ESTE bloco garante um `return` em todos os caminhos?
 pub fn always_returns(block: &amp;Block) -> bool {
@@ -366,9 +366,9 @@ flowchart TB
         nunca leste é, muitas vezes, um bug (esqueceste-te de a usar) ou ruído (devias removê-la). O código a
         seguir a um <code>return</code> nunca corre — quase sempre um engano.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-sema/src/deadcode.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-sema/src/deadcode.rs</span></div>
 <pre><code class="language-rust">use crate::diag::Diagnostic;
-use ayeze_parser::ast::{Block, Stmt};
+use ayize_parser::ast::{Block, Stmt};
 
 /// Avisa sobre statements inalcançáveis depois de um `return`, recursivamente.
 pub fn check_dead_code(block: &amp;Block, out: &amp;mut Vec&lt;Diagnostic&gt;) {
@@ -410,9 +410,9 @@ pub fn check_dead_code(block: &amp;Block, out: &amp;mut Vec&lt;Diagnostic&gt;) {
       <section>
         <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
         <p>O ritual de qualidade da análise semântica. Números <strong>reais</strong> do crate
-        <code>ayeze-sema</code> (que depende do lexer e do parser).</p>
+        <code>ayize-sema</code> (que depende do lexer e do parser).</p>
         <div class="validation">
-          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-sema</code></header>
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayize-sema</code></header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>16/16</b><span>testes a passar</span></div>
@@ -429,30 +429,30 @@ pub fn check_dead_code(block: &amp;Block, out: &amp;mut Vec&lt;Diagnostic&gt;) {
                 <code>type</code> <strong>satisfá-lo estruturalmente</strong> — basta ter os métodos certos, sem
                 <code>implements</code> (composição, não herança). A anotação opcional <code>type User : Stringer</code>
                 pede ao compilador para <em>verificar</em>: falta um método → <code>[E0560]</code>; contrato inexistente
-                → <code>[E0561]</code>. E o <code>ayeze-driver</code> expõe <code>conformances()</code> — “que contratos
+                → <code>[E0561]</code>. E o <code>ayize-driver</code> expõe <code>conformances()</code> — “que contratos
                 este tipo satisfaz?” — introspeção estilo Go.</p>
                 <div class="code-block">
-                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayeze`</span></div>
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayize`</span></div>
 <pre><code class="language-bash">$ cat bad.az
 contract Stringer { fn to_string(self) -&gt; string }
 type Bad : Stringer { x: int }       # falta to_string
 
-$ ayeze check bad.az
+$ ayize check bad.az
 [E0560] error: type `Bad` does not satisfy contract `Stringer`: missing method `to_string`
 
 # já o examples/contract.az (User TEM to_string) passa e corre:
-$ ayeze run examples/contract.az   →   Str("Ana")</code></pre>
+$ ayize run examples/contract.az   →   Str("Ana")</code></pre>
                 </div>
-                <p style="margin-bottom:0">Verificado em <code>ayeze-sema</code>
-                (<a href="../ayeze-lang/crates/ayeze-sema/src/contracts.rs" target="_blank">contracts.rs</a>);
-                exemplo runnable em <a href="../ayeze-lang/examples/contract.az" target="_blank"><code>examples/contract.az</code></a>.</p>
+                <p style="margin-bottom:0">Verificado em <code>ayize-sema</code>
+                (<a href="../ayize-lang/crates/ayize-sema/src/contracts.rs" target="_blank">contracts.rs</a>);
+                exemplo runnable em <a href="../ayize-lang/examples/contract.az" target="_blank"><code>examples/contract.az</code></a>.</p>
               </div>
             </div>
 
             <h4>1 · Compilar &amp; testar</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-sema
+<pre><code class="language-bash">$ cargo test -p ayize-sema
 running 16 tests
 test tests::nome_desconhecido_da_erro ... ok                  # E0425
 test tests::variavel_nao_usada_da_aviso ... ok                # W0001
@@ -475,7 +475,7 @@ test result: ok. 16 passed; 0 failed; 0 ignored</code></pre>
                 <p class="ct-title">Correcção encontrada ao construir os testes</p>
                 <p>Os testes do <code>if</code> falharam ao início porque o <strong>parser não estava a parsear
                 <code>if</code>/<code>for</code> como statements</strong> (caíam em <code>Expr</code>). Adicionei
-                <code>parse_if</code> e os ramos <code>If</code>/<code>For</code> ao <code>ayeze-parser</code> (Parte 5,
+                <code>parse_if</code> e os ramos <code>If</code>/<code>For</code> ao <code>ayize-parser</code> (Parte 5,
                 já actualizada). É o valor de <em>compilar e testar a sério a cada passo</em>: o gap apareceu na hora.</p>
               </div>
             </div>
@@ -532,10 +532,10 @@ test result: ok. 16 passed; 0 failed; 0 ignored</code></pre>
 
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 1</span> Que erros/avisos saem? <span class="ex-diff">● fácil</span></div>
-          <p>Para cada programa, diz o diagnóstico (erro ou aviso) que o <code>ayeze-sema</code> produz:</p>
+          <p>Para cada programa, diz o diagnóstico (erro ou aviso) que o <code>ayize-sema</code> produz:</p>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">casos.az</span></div>
-<pre><code class="language-ayeze">// A
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">casos.az</span></div>
+<pre><code class="language-ayize">// A
 fn f() -> int { let r = 3 }
 // B
 fn g() { let x = 10; return; print(x) }
@@ -560,8 +560,8 @@ fn h(b: bool) -> int { match b { true => return 1 } }</code></pre>
           <div class="ex-head"><span class="ex-tag">Ex 2</span> Shadowing <span class="ex-diff">●● médio</span></div>
           <p>O que resolve cada <code>x</code> neste código, e há algum aviso?</p>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">shadow.az</span></div>
-<pre><code class="language-ayeze">fn main() {
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">shadow.az</span></div>
+<pre><code class="language-ayize">fn main() {
     let x = 1
     if true {
         let x = 2
@@ -625,7 +625,7 @@ fn h(b: bool) -> int { match b { true => return 1 } }</code></pre>
           </div>
 
           <div class="q">
-            <p>4. Porque é que a Ayeze trata variável não usada como aviso e não erro?</p>
+            <p>4. Porque é que a Ayize trata variável não usada como aviso e não erro?</p>
             <label class="opt" data-correct="true" data-why="Certo — Princípio 3: não bloquear protótipos; auto-fix no linter.">Para não bloquear a prototipagem (Princípio gradual), com auto-fix no linter.</label>
             <label class="opt" data-correct="false" data-why="É possível detectar — fazemo-lo.">Porque é impossível detectar.</label>
             <label class="opt" data-correct="false" data-why="O Go fá-lo erro; foi uma escolha nossa.">Porque nenhuma linguagem o faz.</label>
@@ -708,7 +708,7 @@ fn h(b: bool) -> int { match b { true => return 1 } }</code></pre>
       <section>
         <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
         <p>O front-end está completo: temos uma AST resolvida, tipada e validada. Na <strong>Parte 8 —
-        Interpretador & Shell <code>iayeze</code></strong> damos-lhe <em>vida</em>: um avaliador
+        Interpretador & Shell <code>iayize</code></strong> damos-lhe <em>vida</em>: um avaliador
         <em>tree-walking</em> que executa a AST directamente, e o shell interactivo rico ao estilo do IPython.</p>
 
         <nav class="pager">
@@ -727,7 +727,7 @@ fn h(b: bool) -> int { match b { true => return 1 } }</code></pre>
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 7 de 16 · resolução de nomes + retornos + exaustividade + avisos
+    Ayize Tutor · Parte 7 de 16 · resolução de nomes + retornos + exaustividade + avisos
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

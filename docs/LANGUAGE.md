@@ -1,6 +1,6 @@
-# A linguagem Ayeze — referência
+# A linguagem Ayize — referência
 
-Do básico ao avançado. Todos os exemplos correm com `ayeze run`. Para a teoria de
+Do básico ao avançado. Todos os exemplos correm com `ayize run`. Para a teoria de
 *como* cada peça é implementada, ver o curso em [`../partes/`](../partes/).
 
 - [Programa mínimo](#programa-mínimo)
@@ -26,9 +26,9 @@ Do básico ao avançado. Todos os exemplos correm com `ayeze run`. Para a teoria
 
 A execução começa em `fn main()`.
 
-```ayeze
+```ayize
 fn main() {
-    print("Olá, Ayeze!")
+    print("Olá, Ayize!")
 }
 ```
 
@@ -36,7 +36,7 @@ fn main() {
 
 ## Comentários
 
-```ayeze
+```ayize
 // comentário de linha
 /// doc-comment (documenta a declaração seguinte)
 ```
@@ -59,7 +59,7 @@ fn main() {
 
 `let` declara; por omissão é imutável. `let mut` permite reatribuir.
 
-```ayeze
+```ayize
 let x = 10
 let mut total = 0
 total = total + x        // ok (mut)
@@ -84,20 +84,20 @@ propagação    ?           (sufixo, em Result — ver Erros)
 `${expr}` avalia a expressão e converte para texto. Aspas e chamadas funcionam
 dentro de `${...}`:
 
-```ayeze
-let m = { "lang": "Ayeze" }
+```ayize
+let m = { "lang": "Ayize" }
 fn saud(n) { return "olá, ${n}" }
 
 fn main() {
     let v = 1
-    print("map: ${m["lang"]} v${v}")   // map: Ayeze v1
+    print("map: ${m["lang"]} v${v}")   // map: Ayize v1
     print("call: ${saud("mundo")}")    // call: olá, mundo
 }
 ```
 
 ## Coleções
 
-```ayeze
+```ayize
 let xs = [10, 20, 30]
 print("${xs[1]}")          // 20  (indexação)
 for x in xs { print("${x}") }
@@ -109,7 +109,7 @@ print("${mapa["a"]}")      // 1
 
 ## Controlo de fluxo
 
-```ayeze
+```ayize
 if n < 0 {
     print("neg")
 } else if n == 0 {
@@ -131,7 +131,7 @@ loop { ... break }             // repete para sempre; sai com break
 
 ## Funções
 
-```ayeze
+```ayize
 fn soma(a, b) { return a + b }
 
 // anotações de tipo são opcionais (tipagem gradual)
@@ -143,7 +143,7 @@ Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
 
 ## Structs e métodos
 
-```ayeze
+```ayize
 type Conta {
     owner: string
     balance: int
@@ -167,7 +167,7 @@ fn main() {
 Interfaces estruturais (estilo Go). `: Stringer` pede ao compilador para
 **verificar** a conformância (`E0560` se faltar um método).
 
-```ayeze
+```ayize
 contract Stringer {
     fn to_string(self) -> string
 }
@@ -183,7 +183,7 @@ type User : Stringer {
 Não há exceções. Um `Result` é `Ok(v)` ou `Err(e)`. O operador sufixo `?`
 desempacota um `Ok` ou **propaga** o `Err` para o chamador.
 
-```ayeze
+```ayize
 fn parse_port(s) {
     if s < 0 { return Err("porta negativa") }
     return Ok(s)
@@ -206,7 +206,7 @@ Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`.
 Desempacota um tuplo ou lista em vários nomes (a aridade tem de bater, senão
 `E0552`):
 
-```ayeze
+```ayize
 fn minmax(xs) { ... return (lo, hi) }
 
 let (lo, hi) = minmax([3, 1, 4])
@@ -217,7 +217,7 @@ let (a, b, c) = [10, 20, 30]
 
 Adia uma expressão para o fim do bloco (ordem LIFO; corre mesmo em erro).
 
-```ayeze
+```ayize
 fn main() {
     defer print("fecho")
     print("trabalho")
@@ -226,7 +226,7 @@ fn main() {
 
 ## Módulos
 
-```ayeze
+```ayize
 import json        // módulo da stdlib → usa-se por json.parse(...)
 import utils       // ficheiro local utils.az → usa-se por utils.fn(...)
 
@@ -238,14 +238,14 @@ fn main() {
 
 Módulos da stdlib: `log`, `crypto`, `hash`, `path`, `time`, `regex`, `random`,
 `csv`, `json`, `fs`, `io`, `os`, `linalg`, `nn`, `tokenizer`, `gpt`, `http`.
-Exemplos em [`../ayeze-lang/examples/stdlib/`](../ayeze-lang/examples/stdlib/).
+Exemplos em [`../ayize-lang/examples/stdlib/`](../ayize-lang/examples/stdlib/).
 
 ## Tensores e o operador `@`
 
 `@` é multiplicação de matrizes. Com formas anotadas, a compatibilidade é
 verificada em compile time (`E0513` em *shape mismatch*).
 
-```ayeze
+```ayize
 import linalg
 
 fn main() {
@@ -267,9 +267,9 @@ de tensores).
 
 ## Testes
 
-Funções chamadas `test_*` com `assert` correm via `ayeze test`:
+Funções chamadas `test_*` com `assert` correm via `ayize test`:
 
-```ayeze
+```ayize
 fn dobro(n) { return n * 2 }
 
 fn test_dobro() {
@@ -278,7 +278,7 @@ fn test_dobro() {
 ```
 
 ```console
-$ ayeze test mytests.az
+$ ayize test mytests.az
   ok   test_dobro
 
 1 test(s): 1 passed, 0 failed

@@ -1,0 +1,9 @@
+[package]
+name = "ayize-typeck"
+version = "0.1.0"
+edition = "2021"
+description = "Sistema de tipos da Ayize: inferência por unificação + diagnósticos (Parte 6)."
+
+[dependencies]
+ayize-lexer = { path = "../ayize-lexer" }
+ayize-parser = { path = "../ayize-parser" }

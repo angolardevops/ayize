@@ -1,0 +1,34 @@
+// Uso do módulo `linalg` da stdlib (API .az): tensores densos f32 como objetos de
+// 1ª classe — o núcleo do track de IA. Implementação real e testada em
+// crates/ayize-stdlib/src/linalg.rs (Rust). CORRE: ayize run linalg.az
+//
+// As formas casam com os tensores tipados da Parte 6 (tensor<f32>[s,d]): quando
+// anotadas, o type-checker valida `q @ k` em compile time; aqui o `linalg` é a
+// rede de segurança em runtime (mismatch → erro limpo).
+
+import linalg
+
+fn main() {
+    // construir tensores
+    let a = linalg.matrix(2, 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])?
+    let w = linalg.matrix(3, 2, [1.0, 0.0, 0.0, 1.0, 1.0, 1.0])?
+
+    // matmul pelo operador @ (a ergonomia headline)
+    let y = a @ w
+    print("shape(a @ w) = ${y.shape()}")
+    let valores = y.to_list()
+    print("a @ w = ${valores}")
+
+    // uma camada: relu(x @ w + b), com soma via +
+    let b = linalg.matrix(2, 2, [0.1, 0.1, 0.1, 0.1])?
+    let camada = (a @ w) + b
+    let ativado = camada.relu()
+    print("relu(a @ w + b) = ${ativado.to_list()}")
+
+    // softmax + argmax (a cabeça de classificação)
+    let logits = linalg.vector([2.0, 1.0, 0.1])
+    let probs = logits.softmax()
+    print("softmax = ${probs.to_list()}")
+    let classe = probs.argmax()
+    print("classe prevista = ${classe}")
+}

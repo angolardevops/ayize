@@ -1,0 +1,262 @@
+//! A árvore de sintaxe abstracta (AST) da Ayize.
+
+/// Um nó com a sua **linha de origem** (1-indexada) no ficheiro fonte. Usado para
+/// statements, de modo a que um erro de runtime saiba em que linha aconteceu — a
+/// base dos *tracebacks* (ver `ayize-interp`). Linha `0` significa "desconhecida"
+/// (ex.: AST construída em testes sem fonte associada).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spanned<T> {
+    pub line: u32,
+    pub node: T,
+}
+
+/// Um bloco é uma sequência de statements (corpo de função, `if`, `for`), cada um
+/// com a sua linha de origem.
+pub type Block = Vec<Spanned<Stmt>>;
+
+/// Uma expressão — algo que produz um valor.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Expr {
+    Int(i64),
+    Float(f64),
+    Str(String),
+    Bool(bool),
+    /// O literal `nil` — o valor de um opcional ausente. O seu tipo é `?T`
+    /// (Optional de uma variável fresca); nunca unifica com um tipo concreto não-opcional.
+    Nil,
+    Ident(String),
+    Unary {
+        op: UnOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
+    /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
+    List(Vec<Expr>),
+    /// Literal de tuplo: `(e1, e2, ...)` — heterogéneo, tamanho fixo. `()` é o
+    /// tuplo vazio; `(e)` é só agrupamento (não um tuplo).
+    Tuple(Vec<Expr>),
+    /// Literal de mapa: `{k1: v1, k2: v2, ...}` — chaves string, ordem preservada.
+    /// `{}` é o mapa vazio. As chaves são expressões que devem avaliar para string.
+    Map(Vec<(Expr, Expr)>),
+    /// String interpolada `"... ${expr} ..."` — alterna texto literal e
+    /// sub-expressões avaliadas e convertidas para texto em runtime.
+    Interp(Vec<InterpPart>),
+    Field {
+        base: Box<Expr>,
+        name: String,
+    },
+    Try {
+        expr: Box<Expr>,
+    },
+    /// Literal de struct: `Nome { campo: valor, ... }`.
+    StructLit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
+}
+
+/// Um fragmento de uma string interpolada.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InterpPart {
+    /// Texto literal (já sem aspas exteriores).
+    Text(String),
+    /// Uma sub-expressão `${...}`, avaliada e convertida para texto.
+    Expr(Expr),
+}
+
+/// Operadores binários (precedência definida no parser, não aqui).
+#[derive(Debug, Clone, PartialEq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    MatMul,
+    Pow,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    And,
+    Or,
+    Pipe, // |>
+}
+
+/// Operadores unários (prefixos).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UnOp {
+    Neg,
+    Not,
+}
+
+/// Um statement — uma instrução executável.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stmt {
+    Let {
+        name: String,
+        mutable: bool,
+        ty: Option<Type>,
+        value: Expr,
+    },
+    /// `let (a, b, ...) = expr` — desempacota um tuplo/lista nas variáveis nomeadas.
+    /// O número de nomes tem de bater com o tamanho do valor (verificado em runtime).
+    LetTuple {
+        names: Vec<String>,
+        value: Expr,
+    },
+    Assign {
+        name: String,
+        value: Expr,
+    },
+    /// `objecto.campo = valor` — atribuição a um campo de struct.
+    SetField {
+        object: Expr,
+        field: String,
+        value: Expr,
+    },
+    Return(Option<Expr>),
+    If {
+        cond: Expr,
+        then_block: Block,
+        else_block: Option<Block>,
+    },
+    /// `if let nome = expr { ... } [else { ... }]` — desempacotamento seguro de um
+    /// opcional (`?T`): o `then_block` corre com `nome` ligado ao valor interno só
+    /// quando `expr` não é `nil`. É a ÚNICA forma de usar um opcional (não há null solto).
+    IfLet {
+        name: String,
+        expr: Expr,
+        then_block: Block,
+        else_block: Option<Block>,
+    },
+    For {
+        var: String,
+        iter: Expr,
+        body: Block,
+    },
+    /// `while cond { ... }` — repete enquanto a condição for verdadeira.
+    While {
+        cond: Expr,
+        body: Block,
+    },
+    /// `loop { ... }` — repete para sempre; sai com `break`.
+    Loop {
+        body: Block,
+    },
+    /// `break` — sai do ciclo mais interno.
+    Break,
+    /// `continue` — salta para a próxima iteração do ciclo mais interno.
+    Continue,
+    Defer(Expr),
+    Spawn(Expr),
+    Expr(Expr),
+}
+
+/// Uma dimensão de um tensor na anotação de tipo: simbólica (`s`, `d`, `k` — uma
+/// variável ao nível de tipo) ou literal (`512`, `2`). Permite ao type-checker
+/// validar `[s,d] @ [d,k] -> [s,k]` e apanhar *shape mismatch* em compile time.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dim {
+    Named(String),
+    Lit(usize),
+}
+
+/// Uma anotação de tipo na sintaxe (resolvida no type-checker).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Type {
+    Named(String),
+    /// `tensor<T>` ou `tensor<T>[d1, d2, ...]`. A forma (`shape`) é opcional
+    /// (gradual): vazia = não especificada, comporta-se como um tensor sem forma.
+    Tensor(Box<Type>, Vec<Dim>),
+    Chan(Box<Type>),
+    List(Box<Type>),
+    Optional(Box<Type>),
+    Dyn,
+}
+
+/// Um parâmetro de função (nome + tipo opcional).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Param {
+    pub name: String,
+    pub ty: Option<Type>,
+}
+
+/// Um campo de um `type` (struct): nome + tipo opcional.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub ty: Option<Type>,
+}
+
+/// Uma declaração `type Nome [: Contrato, ...] { campos... métodos... }` — um struct
+/// com métodos. `implements` lista os contratos que se declara satisfazer (opcional);
+/// a composição (não herança) far-se-á por *embedding* mais tarde.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeDecl {
+    pub name: String,
+    pub implements: Vec<String>,
+    pub fields: Vec<Field>,
+    pub methods: Vec<Function>,
+    pub doc: Option<String>,
+}
+
+/// A assinatura de um método de contrato (sem corpo).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MethodSig {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub doc: Option<String>,
+}
+
+/// Um `contract Nome { fn metodo(self, ...) -> Ret ... }` — uma interface estrutural
+/// (estilo Go): um `type` satisfá-lo se tiver os métodos certos, sem o declarar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Contract {
+    pub name: String,
+    pub methods: Vec<MethodSig>,
+    pub doc: Option<String>,
+}
+
+/// Um programa completo: imports + funções de topo + tipos + contratos.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Program {
+    /// Módulos importados (`import log` → `"log"`). O primeiro segmento de um
+    /// caminho com pontos (`import a.b` → `"a"`).
+    pub imports: Vec<String>,
+    pub functions: Vec<Function>,
+    pub types: Vec<TypeDecl>,
+    pub contracts: Vec<Contract>,
+}
+
+/// Uma função: nome, parâmetros, retorno opcional, corpo e doc-comment.
+///
+/// A Ayize não tem `async`/`await`: a concorrência é CSP (goroutines com `spawn`
+/// e canais `chan<T>`), à la Go. Uma função é só uma função, sem "cor" — não há o
+/// problema *what-color-is-your-function* do modelo async.
+///
+/// `doc` guarda o doc-comment (`///`) que precede a função — cidadão de primeira
+/// classe da AST, consultável por tooling (LSP, `ayize doc`) e por agentes LLM.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Function {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Option<Type>,
+    pub body: Block,
+    pub doc: Option<String>,
+}

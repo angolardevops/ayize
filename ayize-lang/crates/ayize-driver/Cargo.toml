@@ -1,0 +1,12 @@
+[package]
+name = "ayize-driver"
+version = "0.1.0"
+edition = "2021"
+description = "Driver que assembla todo o front-end + interpretador para correr ficheiros .az (Parte 11)."
+
+[dependencies]
+ayize-lexer = { path = "../ayize-lexer" }
+ayize-parser = { path = "../ayize-parser" }
+ayize-sema = { path = "../ayize-sema" }
+ayize-typeck = { path = "../ayize-typeck" }
+ayize-interp = { path = "../ayize-interp" }
