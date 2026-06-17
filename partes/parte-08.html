@@ -403,14 +403,20 @@ pub fn exec_block(block: &amp;Block, env: &amp;Env) -> Flow {
           mas com geração de código; aqui é só uma pilha que esvaziamos no fim.</p></div>
         </div>
 
-        <div class="callout note">
+        <div class="callout warn">
           <span class="ico">🧵</span>
           <div>
-            <p class="ct-title">E as goroutines no interpretador?</p>
-            <p>No modo dinâmico, um <code>spawn f()</code> mapeia para uma tarefa do <code>tokio</code> (ou uma
-            <em>thread</em>), e os <code>chan&lt;T&gt;</code> para canais do <code>tokio</code>. É simples e
-            suficiente para prototipar concorrência. O scheduler M:N “a sério” — o nosso, escrito de raiz — só
-            chega na <strong>Parte 10</strong>, para o modo compilado.</p>
+            <p class="ct-title">E as goroutines no interpretador? (honestidade)</p>
+            <p><strong>Hoje, no interpretador, <code>spawn f()</code> corre <em>síncrono</em></strong> — executa
+            <code>f()</code> imediatamente, no mesmo fio. Os valores são <code>Rc&lt;RefCell&gt;</code> (não
+            <code>Send</code>), por isso concorrência real exigiria um modelo de valores partilháveis — uma decisão
+            de fundo que pertence ao <strong>modo compilado</strong> (Parte 10: scheduler M:N + canais), não ao
+            tree-walker, que será substituído.</p>
+            <p style="margin-bottom:0"><strong>Decisão de design (estilo PyTorch):</strong> o <code>.az</code>
+            <em>orquestra</em> single-thread e o <strong>paralelismo pesado vive no runtime</strong> (ex.:
+            <code>linalg.matmul_parallel</code> em <code>std::thread</code>, futuros workers de dados) — tal como o
+            Python conduz kernels C/CUDA paralelos. Para um <em>trainer</em>, este é o desenho certo, não um
+            compromisso.</p>
           </div>
         </div>
       </section>
