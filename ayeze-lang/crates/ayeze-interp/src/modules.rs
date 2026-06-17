@@ -79,7 +79,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "linalg" => Some(module(
             "linalg",
-            &[("matrix", la_matrix), ("vector", la_vector), ("zeros", la_zeros)],
+            &[("matrix", la_matrix), ("vector", la_vector), ("zeros", la_zeros), ("num_threads", la_num_threads)],
         )),
         "http" => Some(module(
             "http",
@@ -919,6 +919,11 @@ fn la_vector(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Tensor", ayeze_stdlib::linalg::Tensor::vector(as_f32_list(args.first(), "vector data")?)))
 }
 
+/// `linalg.num_threads()` — nº de workers que o paralelismo do runtime usa.
+fn la_num_threads(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(ayeze_stdlib::linalg::num_threads() as i64))
+}
+
 fn la_zeros(args: &[Value]) -> Result<Value, String> {
     let shape: Vec<usize> = match args.first() {
         Some(Value::List(xs)) => {
@@ -956,6 +961,17 @@ fn tensor_method(t: &ayeze_stdlib::linalg::Tensor, method: &str, args: &[Value])
             Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x as f64)).collect()))))
         }
         "matmul" => tensor(linalg::matmul(t, arg_tensor(args, 0, "matmul")?)),
+        // matmul PARALELO: divide as linhas por workers (std::thread) no runtime —
+        // o paralelismo "real" do modelo Ayeze (orquestra no .az, paraleliza no runtime).
+        "matmul_parallel" => {
+            let other = arg_tensor(args, 0, "matmul_parallel")?;
+            let threads = match args.get(1) {
+                Some(Value::Int(n)) if *n >= 1 => *n as usize,
+                None => linalg::num_threads(),
+                _ => return Err("E0531: matmul_parallel threads must be a positive integer".to_string()),
+            };
+            tensor(linalg::matmul_parallel(t, other, threads))
+        }
         "add" => tensor(linalg::add(t, arg_tensor(args, 0, "add")?)),
         "scale" => Ok(obj("Tensor", linalg::scale(t, as_float(args, 0, "scale")? as f32))),
         "transpose" => tensor(linalg::transpose(t)),
