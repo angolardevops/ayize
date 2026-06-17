@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 1 — Fundamentos Teóricos · Ayeze Tutor</title>
+  <title>Parte 1 — Fundamentos Teóricos · Ayize Tutor</title>
   <meta name="description" content="O que é uma linguagem de programação: sintaxe vs semântica, compilado vs interpretado, o que torna código rápido, e porquê construir uma linguagem para LLMs.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -28,7 +28,7 @@
         <span class="crumb">Curso · Parte 01 de 16</span>
         <h1>Fundamentos Teóricos</h1>
         <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
-          Antes de escrever uma única linha de Ayeze, precisas de saber o que <em>é</em> uma linguagem
+          Antes de escrever uma única linha de Ayize, precisas de saber o que <em>é</em> uma linguagem
           de programação — e porque é que vale a pena construir mais uma.
         </p>
         <div class="meta-row">
@@ -49,7 +49,7 @@
             comportamento</strong>, distinguir as grandes famílias de implementação
             (compilada / interpretada / híbrida), identificar <strong>o que torna código rápido</strong>
             num CPU moderno, e articular <strong>porque é que LLMs justificam uma linguagem dedicada</strong>.
-            Não escrevemos Ayeze ainda — construímos o vocabulário e a intuição que sustentam todas as
+            Não escrevemos Ayize ainda — construímos o vocabulário e a intuição que sustentam todas as
             decisões das próximas 15 partes.</p>
           </div>
         </div>
@@ -128,9 +128,9 @@
         <div class="callout tip">
           <span class="ico">💡</span>
           <div>
-            <p class="ct-title">A fronteira é difusa — e a Ayeze vive nela de propósito</p>
+            <p class="ct-title">A fronteira é difusa — e a Ayize vive nela de propósito</p>
             <p>“Compilada” vs “interpretada” é uma propriedade da <em>implementação</em>, não da linguagem.
-            Python tem implementações com JIT (PyPy); C pode ser interpretado. A Ayeze terá
+            Python tem implementações com JIT (PyPy); C pode ser interpretado. A Ayize terá
             <strong>ambos</strong>: um interpretador <em>tree-walking</em> (Parte 8) para prototipar e um
             compilador LLVM (Parte 9) para produção. Por isso lhe chamamos <strong>híbrida</strong>.</p>
           </div>
@@ -154,9 +154,9 @@ timeline
     1991 : Python — produtividade, dinâmica, lenta
     2009 : Go — concorrência simples + GC
     2015 : Rust — segurança de memória sem GC
-    2026 : Ayeze — performance de Rust, simplicidade de Go, foco em LLMs
+    2026 : Ayize — performance de Rust, simplicidade de Go, foco em LLMs
           </pre>
-          <figcaption>Cada salto resolveu uma dor da geração anterior. A Ayeze responde à dor actual:
+          <figcaption>Cada salto resolveu uma dor da geração anterior. A Ayize responde à dor actual:
           treinar e correr LLMs sem escolher entre “lento mas simples” (Python) e “rápido mas difícil” (C++).</figcaption>
         </div>
       </section>
@@ -181,7 +181,7 @@ flowchart LR
     interp --> out1["execução"]
     bin --> out2["execução"]
           </pre>
-          <figcaption>O <em>pipeline</em> da Ayeze. As primeiras quatro caixas são partilhadas por
+          <figcaption>O <em>pipeline</em> da Ayize. As primeiras quatro caixas são partilhadas por
           praticamente todas as linguagens do mundo.</figcaption>
         </div>
 
@@ -226,7 +226,7 @@ flowchart LR
         <div class="callout note">
           <span class="ico">🧭</span>
           <div>
-            <p class="ct-title">Para onde vai a Ayeze</p>
+            <p class="ct-title">Para onde vai a Ayize</p>
             <p>Ownership <em>simplificado</em> (sem <em>lifetimes</em> explícitos para não assustar
             cientistas de dados) com GC opcional no modo dinâmico. Detalhamos na Parte 10. A intuição que
             precisas agora: <em>queremos a velocidade do Rust sem a sua curva, e a comodidade do Go sem as
@@ -238,12 +238,12 @@ flowchart LR
       <!-- ========== 1.3 ========== -->
       <section>
         <h2 id="design-moderno" data-short="1.3 · Design moderno">1.3 — Decisões de design das linguagens modernas</h2>
-        <p>A Ayeze não nasce no vácuo: rouba descaradamente as melhores ideias. Para roubar bem, primeiro
+        <p>A Ayize não nasce no vácuo: rouba descaradamente as melhores ideias. Para roubar bem, primeiro
         é preciso entender <em>porque</em> cada linguagem escolheu o que escolheu.</p>
 
         <h3 id="rust-vs-go">Rust e Go: a comparação central do curso</h3>
         <p>Estas são as nossas duas referências constantes. Resolvem problemas parecidos com filosofias
-        opostas — e a Ayeze tenta o meio-termo informado.</p>
+        opostas — e a Ayize tenta o meio-termo informado.</p>
 
         <div class="code-compare">
           <div class="code-block">
@@ -281,7 +281,7 @@ func main() {
 
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Eixo de design</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th>O que a Ayeze tira</th></tr></thead>
+            <thead><tr><th>Eixo de design</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th>O que a Ayize tira</th></tr></thead>
             <tbody>
               <tr><td>Memória</td><td>Ownership + borrowing, sem GC</td><td>Garbage collector</td><td>Ownership simplificado + GC opcional</td></tr>
               <tr><td>Concorrência</td><td><code>async/await</code> + futures</td><td>Goroutines + channels</td><td><strong>CSP</strong>: <code>spawn</code>/<code>chan</code>/<code>select</code> (estilo Go)</td></tr>
@@ -297,7 +297,7 @@ func main() {
         <h3 id="decisoes-por-lingua" data-short="Decisões linguagem a linguagem">As decisões técnicas, linguagem a linguagem</h3>
         <p>A tabela acima resume; agora abrimos cada linguagem e olhamos para as <em>decisões de design
         assinadas</em> que a definem. Para cada uma: o que decidiu, <strong>porquê</strong>, o que isso
-        <strong>custou</strong>, e a <strong>posição da Ayeze</strong> (adopta, adapta ou rejeita). É deste
+        <strong>custou</strong>, e a <strong>posição da Ayize</strong> (adopta, adapta ou rejeita). É deste
         inventário que sai todo o ADN da nossa linguagem.</p>
 
         <!-- RUST -->
@@ -308,26 +308,26 @@ func main() {
             <dd>Cada valor tem um único <em>dono</em>; o compilador insere a libertação de memória ao fim do
             escopo e impede dois acessos mutáveis simultâneos. <strong>Porquê:</strong> segurança de memória
             <em>sem</em> garbage collector. <strong>Custo:</strong> os <em>lifetimes</em> explícitos são o maior
-            obstáculo de aprendizagem da linguagem. <strong class="badge-rust">Ayeze:</strong> adopta o
+            obstáculo de aprendizagem da linguagem. <strong class="badge-rust">Ayize:</strong> adopta o
             princípio, mas <em>simplificado</em> — sem anotar lifetimes à mão.</dd>
 
             <dt>Traits + monomorfização</dt>
             <dd>Polimorfismo resolvido em tempo de compilação: o compilador gera uma versão especializada por
             tipo. <strong>Porquê:</strong> abstracção <em>zero-cost</em> — genéricos sem custo em runtime.
-            <strong>Custo:</strong> binários maiores, tempos de compilação longos. <strong class="badge-rust">Ayeze:</strong>
+            <strong>Custo:</strong> binários maiores, tempos de compilação longos. <strong class="badge-rust">Ayize:</strong>
             herda a ideia, mas com <em>contratos estruturais</em> (estilo Go) em vez de traits nominais.</dd>
 
             <dt>async/await sem runtime embutido</dt>
             <dd>As <em>futures</em> são preguiçosas e só avançam quando um executor (ex.: <code>tokio</code>) as
             conduz. <strong>Porquê:</strong> não impor um runtime a quem não precisa.
-            <strong>Custo:</strong> ecossistema fragmentado, “cor das funções”. <strong class="badge-rust">Ayeze:</strong>
+            <strong>Custo:</strong> ecossistema fragmentado, “cor das funções”. <strong class="badge-rust">Ayize:</strong>
             <em>rejeita</em> o modelo <code>async</code> — adopta <strong>CSP</strong> (goroutines + canais, estilo Go)
             com runtime incluído, para que I/O concorrente seja escrito como código linear, sem “cor de função”.</dd>
 
             <dt>Sem null, erros como valores</dt>
             <dd><code>Option&lt;T&gt;</code> e <code>Result&lt;T,E&gt;</code> + operador <code>?</code> tornam a
             ausência e o erro explícitos no tipo. <strong>Porquê:</strong> eliminar a classe de bugs do
-            ponteiro nulo. <strong class="badge-rust">Ayeze:</strong> adopta <code>Result</code>, <code>?T</code>
+            ponteiro nulo. <strong class="badge-rust">Ayize:</strong> adopta <code>Result</code>, <code>?T</code>
             e <code>?</code>, combinados com <code>defer</code>.</dd>
           </dl>
         </div>
@@ -340,25 +340,25 @@ func main() {
             <dd>Milhares de “threads leves” multiplexadas pelo runtime sobre poucas threads do SO; cada uma
             arranca com uma stack minúscula que cresce sob procura. <strong>Porquê:</strong> concorrência
             massiva sem o peso de threads do sistema. <strong>Custo:</strong> um runtime e scheduler sempre
-            presentes. <strong class="badge-go">Ayeze:</strong> adopta — é o nosso modelo de paralelismo
+            presentes. <strong class="badge-go">Ayize:</strong> adopta — é o nosso modelo de paralelismo
             (<code>spawn</code>), implementado na Parte 10.</dd>
 
             <dt>Channels (modelo CSP)</dt>
             <dd>Goroutines comunicam por <em>channels</em> em vez de partilharem memória — “não comuniques
             partilhando memória; partilha memória comunicando”. <strong>Porquê:</strong> concorrência mais
-            fácil de raciocinar. <strong class="badge-go">Ayeze:</strong> adopta <code>chan&lt;T&gt;</code> com o
+            fácil de raciocinar. <strong class="badge-go">Ayize:</strong> adopta <code>chan&lt;T&gt;</code> com o
             operador <code>&lt;-</code>.</dd>
 
             <dt>Garbage collector concorrente</dt>
             <dd>GC de baixa latência optimizado para pausas curtas (sub-milissegundo). <strong>Porquê:</strong>
             remover a gestão de memória da cabeça do programador. <strong>Custo:</strong> pausas imprevisíveis —
-            veneno para um loop de treino. <strong class="badge-go">Ayeze:</strong> <em>rejeita por defeito</em>;
+            veneno para um loop de treino. <strong class="badge-go">Ayize:</strong> <em>rejeita por defeito</em>;
             GC só no modo dinâmico, ownership nos caminhos quentes.</dd>
 
             <dt>Interfaces estruturais + minimalismo</dt>
             <dd>Um tipo satisfaz uma interface só por <em>ter os métodos</em> — sem declarar nada. E a
             linguagem corta deliberadamente funcionalidades (sem herança; durante anos, sem genéricos).
-            <strong>Porquê:</strong> legibilidade e tempo de compilação rápido. <strong class="badge-go">Ayeze:</strong>
+            <strong>Porquê:</strong> legibilidade e tempo de compilação rápido. <strong class="badge-go">Ayize:</strong>
             adopta as interfaces estruturais — são os nossos <strong>contratos</strong>.</dd>
           </dl>
         </div>
@@ -370,25 +370,25 @@ func main() {
             <dt>Tipagem dinâmica + duck typing</dt>
             <dd>Os tipos vivem nos valores, não nas variáveis; “se faz quack, é um pato”. <strong>Porquê:</strong>
             código curto, prototipagem rápida, baixa barreira de entrada. <strong>Custo:</strong> erros de tipo
-            só aparecem em runtime. <strong class="badge-python">Ayeze:</strong> oferece este modo via
+            só aparecem em runtime. <strong class="badge-python">Ayize:</strong> oferece este modo via
             <code>dyn</code> — opt-in, não por defeito.</dd>
 
             <dt>GIL (Global Interpreter Lock)</dt>
             <dd>Um lock global garante que só uma thread executa bytecode de cada vez. <strong>Porquê:</strong>
             simplifica o interpretador e a integração com C. <strong>Custo:</strong> <em>mata o paralelismo
             real de threads</em> — o pecado original do Python para computação pesada.
-            <strong class="badge-python">Ayeze:</strong> <em>rejeita</em> — sem GIL, paralelismo verdadeiro com
+            <strong class="badge-python">Ayize:</strong> <em>rejeita</em> — sem GIL, paralelismo verdadeiro com
             goroutines.</dd>
 
             <dt>Tudo é objecto na heap</dt>
             <dd>Até um inteiro é um objecto com contagem de referências. <strong>Porquê:</strong> uniformidade e
             introspecção. <strong>Custo:</strong> indireção e pressão de memória — daí o ML real correr em C/CUDA
-            por baixo. <strong class="badge-python">Ayeze:</strong> <em>rejeita</em> no modo compilado; valores
+            por baixo. <strong class="badge-python">Ayize:</strong> <em>rejeita</em> no modo compilado; valores
             primitivos e tensores ficam contíguos.</dd>
 
             <dt>REPL e interactividade</dt>
             <dd>Executar linha a linha, inspeccionar, iterar. <strong>Porquê:</strong> o ciclo de experimentação
-            que os cientistas de dados adoram. <strong class="badge-python">Ayeze:</strong> <em>adopta</em> — é
+            que os cientistas de dados adoram. <strong class="badge-python">Ayize:</strong> <em>adopta</em> — é
             metade da razão de termos um interpretador (Parte 8).</dd>
           </dl>
         </div>
@@ -399,25 +399,25 @@ func main() {
           <dl class="dgrid">
             <dt>Zero-cost abstractions</dt>
             <dd>“Não pagas pelo que não usas, e o que usas não podia ser mais eficiente à mão.” <strong>Porquê:</strong>
-            permitir alto nível sem sacrificar o metal. <strong class="badge-python" style="color:#6b4fa0">Ayeze:</strong>
+            permitir alto nível sem sacrificar o metal. <strong class="badge-python" style="color:#6b4fa0">Ayize:</strong>
             <em>adopta como princípio orientador</em> — abstracções que compilam para o mesmo que escreverias manualmente.</dd>
 
             <dt>RAII — destrutores determinísticos</dt>
             <dd>Um recurso é libertado quando o objecto sai de escopo, via destrutor. <strong>Porquê:</strong>
             gestão de recursos previsível sem GC. <strong>Custo:</strong> semântica de cópia/movimento subtil.
-            <strong class="badge-python" style="color:#6b4fa0">Ayeze:</strong> prefere <code>defer</code>
+            <strong class="badge-python" style="color:#6b4fa0">Ayize:</strong> prefere <code>defer</code>
             <em>explícito</em> — mais legível que destrutores implícitos.</dd>
 
             <dt>Templates (metaprogramação)</dt>
             <dd>Genéricos por substituição em compile-time, Turing-completos. <strong>Porquê:</strong> bibliotecas
             poderosas e rápidas. <strong>Custo:</strong> erros crípticos, tempos de compilação brutais.
-            <strong class="badge-python" style="color:#6b4fa0">Ayeze:</strong> genéricos <em>simples</em>, sem
+            <strong class="badge-python" style="color:#6b4fa0">Ayize:</strong> genéricos <em>simples</em>, sem
             metaprogramação descontrolada.</dd>
 
             <dt>Memória manual + UB</dt>
             <dd>Controlo total de alocação, com <em>undefined behavior</em> à espreita (use-after-free, overflow).
             <strong>Porquê:</strong> desempenho máximo e proximidade ao hardware. <strong>Custo:</strong> a maior
-            fonte de vulnerabilidades de segurança da indústria. <strong class="badge-python" style="color:#6b4fa0">Ayeze:</strong>
+            fonte de vulnerabilidades de segurança da indústria. <strong class="badge-python" style="color:#6b4fa0">Ayize:</strong>
             <em>rejeita o UB</em> — segurança por ownership, controlo onde importa.</dd>
           </dl>
         </div>
@@ -425,7 +425,7 @@ func main() {
         <div class="callout tip">
           <span class="ico">🧬</span>
           <div>
-            <p class="ct-title">O ADN da Ayeze, destilado destas decisões</p>
+            <p class="ct-title">O ADN da Ayize, destilado destas decisões</p>
             <p><strong>Do Rust:</strong> ownership (simplificado), <code>Result</code>/<code>?</code>,
             zero-cost. <strong>Do Go:</strong> goroutines M:N, channels, contratos estruturais, minimalismo.
             <strong>Do Python:</strong> modo dinâmico (<code>dyn</code>) e REPL. <strong>Do C++:</strong> o
@@ -438,9 +438,9 @@ func main() {
           <span class="ico">⚠️</span>
           <div>
             <p class="ct-title">Honestidade intelectual (Restrição #5 do briefing)</p>
-            <p>A Ayeze <em>não</em> é solução universal. Para scripts de sistema rápidos, usa Bash. Para
+            <p>A Ayize <em>não</em> é solução universal. Para scripts de sistema rápidos, usa Bash. Para
             software com requisitos de segurança extremos e <em>lifetimes</em> complexos, o Rust puro será
-            superior. Para um protótipo de 20 linhas, Python continua imbatível em conveniência. A Ayeze
+            superior. Para um protótipo de 20 linhas, Python continua imbatível em conveniência. A Ayize
             aposta num nicho específico: <strong>código numérico/tensorial de alto desempenho com sintaxe
             acessível</strong>. Voltaremos a esta humildade em cada parte.</p>
           </div>
@@ -467,7 +467,7 @@ func main() {
           ponteiros) por ordens de grandeza. <em>Layout</em> importa mais que algoritmos, muitas vezes.</li>
           <li><strong>Zero-cost abstractions.</strong> Abstracções de alto nível que compilam para o mesmo
           código que escreverias à mão. Um <em>iterator</em> em Rust não é mais lento que um
-          <code>for</code> manual — o conceito vem de C++ e é central para a Ayeze.</li>
+          <code>for</code> manual — o conceito vem de C++ e é central para a Ayize.</li>
           <li><strong>Sem GC nos caminhos críticos.</strong> Um garbage collector pode pausar o programa em
           momentos imprevisíveis. Para um <em>loop</em> de treino, pausas são veneno. Daí o ownership.</li>
         </ul>
@@ -521,7 +521,7 @@ func main() {
               <tr><td>C++</td><td class="yes">Máximo</td><td class="no">Baixa</td><td class="yes">Sim</td><td class="yes">Sim</td></tr>
               <tr><td class="badge-rust">Rust</td><td class="yes">Máximo</td><td class="mid">Média (curva)</td><td class="yes">Sim</td><td class="yes">Sim</td></tr>
               <tr><td>Mojo</td><td class="yes">Alto</td><td class="yes">Alta</td><td class="yes">Sim</td><td class="no">Proprietária</td></tr>
-              <tr><td><strong>Ayeze</strong></td><td class="yes">Alvo: alto</td><td class="yes">Alta (estilo Go)</td><td class="yes">Goroutines + SIMD</td><td class="yes"><strong>Aberta</strong></td></tr>
+              <tr><td><strong>Ayize</strong></td><td class="yes">Alvo: alto</td><td class="yes">Alta (estilo Go)</td><td class="yes">Goroutines + SIMD</td><td class="yes"><strong>Aberta</strong></td></tr>
             </tbody>
           </table>
         </div>
@@ -529,7 +529,7 @@ func main() {
         <div class="callout note">
           <span class="ico">🚀</span>
           <div>
-            <p class="ct-title">A tese da Ayeze, numa frase</p>
+            <p class="ct-title">A tese da Ayize, numa frase</p>
             <p>Existe espaço para a <strong>primeira linguagem aberta desenhada de raiz para LLMs</strong>
             — com a simplicidade do Go, desempenho a aproximar-se de Rust/C++, e tensores como cidadãos de
             primeira classe. Mojo provou que há apetite; ser aberta é o diferencial.</p>
@@ -542,7 +542,7 @@ func main() {
         <h2 id="decisao" data-short="Decisão técnica">Decisão técnica desta parte</h2>
         <p>A Parte 1 é conceptual, mas estabelece a decisão-mãe de que tudo o resto depende:</p>
         <div class="decision">
-          <header><span class="tag">Decisão</span> Ayeze é uma linguagem compilada <em>e</em> interpretada (híbrida), com tensores primitivos</header>
+          <header><span class="tag">Decisão</span> Ayize é uma linguagem compilada <em>e</em> interpretada (híbrida), com tensores primitivos</header>
           <dl class="dgrid">
             <dt>Decisão</dt><dd>Pipeline duplo: interpretador <em>tree-walking</em> para iteração rápida + compilador LLVM AOT para produção. <code>tensor&lt;T&gt;</code> é tipo primitivo.</dd>
             <dt>Alternativas</dt><dd>(a) Só interpretada como Python — demasiado lenta para treino. (b) Só compilada como Rust — ciclo de iteração lento para experimentação. (c) Tensores como biblioteca — perde optimizações SIMD do compilador.</dd>
@@ -555,7 +555,7 @@ func main() {
       <!-- ========== EXERCÍCIOS ========== -->
       <section>
         <h2 id="exercicios" data-short="Exercícios">Exercícios práticos</h2>
-        <p>A teoria fixa-se com as mãos. Estes exercícios não exigem escrever Ayeze (ainda não existe) —
+        <p>A teoria fixa-se com as mãos. Estes exercícios não exigem escrever Ayize (ainda não existe) —
         exigem <em>medir</em> e <em>raciocinar</em> sobre as linguagens que a inspiram.</p>
 
         <!-- Ex 1 -->
@@ -624,7 +624,7 @@ go build -o sum_go sum.go   && time ./sum_go
               são objectos na heap. Tipicamente <strong>2–5 segundos</strong> — 50× a 100× mais lento.</li>
             </ul>
             <p><strong>A lição:</strong> a diferença não é o algoritmo (idêntico nos três) — é
-            <em>quando</em> e <em>quão bem</em> se traduz para a máquina (§1.1, §1.4). A Ayeze quer estar na
+            <em>quando</em> e <em>quão bem</em> se traduz para a máquina (§1.1, §1.4). A Ayize quer estar na
             zona Rust/Go quando compilada, mas oferecer um modo dinâmico tipo Python para prototipar.</p>
             <div class="callout warn" style="margin-top:.8rem">
               <span class="ico">🔬</span>
@@ -664,7 +664,7 @@ go build -o sum_go sum.go   && time ./sum_go
         <!-- Ex 3 -->
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 3</span> Decisões de design — argumenta <span class="ex-diff">●●● desafio</span></div>
-          <p>Imagina que estás na equipa da Ayeze. Para cada questão, escolhe uma posição e escreve 2–3
+          <p>Imagina que estás na equipa da Ayize. Para cada questão, escolhe uma posição e escreve 2–3
           frases a defendê-la com trade-offs reais (não há resposta única certa — há argumentos bons e maus):</p>
           <ol>
             <li>Devíamos copiar o <em>borrow checker</em> completo do Rust (com lifetimes) para máxima segurança, ou simplificá-lo arriscando menos garantias?</li>
@@ -674,9 +674,9 @@ go build -o sum_go sum.go   && time ./sum_go
           <details class="solution">
             <summary>Ver uma resposta-modelo (entre várias válidas)</summary>
             <ol>
-              <li><strong>Simplificar.</strong> A audiência-alvo (cientistas de dados) abandona linguagens com curva íngreme. Lifetimes explícitos são o maior obstáculo do Rust. Trade-off honesto: perdemos algumas garantias estáticas, que compensamos com ownership simplificado + GC opcional no modo dinâmico. <em>Decisão da Ayeze: simplificar.</em></li>
-              <li><strong>Só CSP.</strong> As goroutines (<code>spawn</code>) cobrem o paralelismo CPU-bound (treino distribuído por cores) <em>e</em> o I/O (carregar datasets, chamadas de rede): uma goroutine que bloqueia à espera de I/O é barata, porque o scheduler M:N a estaciona e corre outra no mesmo worker. Acrescentar <code>async/await</code> por cima imporia a “cor de função” a toda a stack — sem ganho real, já que o blocking sai grátis. <em>Decisão da Ayeze: CSP apenas (goroutines + canais), sem <code>async</code>.</em></li>
-              <li><strong><code>@</code>.</strong> <code>*</code> sobrecarregado é ambíguo (multiplicação elemento-a-elemento <em>vs</em> matricial — uma fonte clássica de bugs). <code>matmul()</code> é verboso em expressões encadeadas. <code>@</code> é familiar a quem vem do NumPy e sinaliza “esta linguagem leva tensores a sério”. <em>Decisão da Ayeze: <code>@</code>.</em></li>
+              <li><strong>Simplificar.</strong> A audiência-alvo (cientistas de dados) abandona linguagens com curva íngreme. Lifetimes explícitos são o maior obstáculo do Rust. Trade-off honesto: perdemos algumas garantias estáticas, que compensamos com ownership simplificado + GC opcional no modo dinâmico. <em>Decisão da Ayize: simplificar.</em></li>
+              <li><strong>Só CSP.</strong> As goroutines (<code>spawn</code>) cobrem o paralelismo CPU-bound (treino distribuído por cores) <em>e</em> o I/O (carregar datasets, chamadas de rede): uma goroutine que bloqueia à espera de I/O é barata, porque o scheduler M:N a estaciona e corre outra no mesmo worker. Acrescentar <code>async/await</code> por cima imporia a “cor de função” a toda a stack — sem ganho real, já que o blocking sai grátis. <em>Decisão da Ayize: CSP apenas (goroutines + canais), sem <code>async</code>.</em></li>
+              <li><strong><code>@</code>.</strong> <code>*</code> sobrecarregado é ambíguo (multiplicação elemento-a-elemento <em>vs</em> matricial — uma fonte clássica de bugs). <code>matmul()</code> é verboso em expressões encadeadas. <code>@</code> é familiar a quem vem do NumPy e sinaliza “esta linguagem leva tensores a sério”. <em>Decisão da Ayize: <code>@</code>.</em></li>
             </ol>
           </details>
         </div>
@@ -686,7 +686,7 @@ go build -o sum_go sum.go   && time ./sum_go
       <section>
         <h2 id="playground" data-short="Playground">Playground (prévia)</h2>
         <p>Ao longo do curso vais ver este painel. A execução real corre no browser via WASM — mas só
-        depois de a Ayeze compilar (Parte&nbsp;14). Por agora, mostra a sintaxe que vamos construir.</p>
+        depois de a Ayize compilar (Parte&nbsp;14). Por agora, mostra a sintaxe que vamos construir.</p>
         <div class="playground">
           <div class="pg-head">
             <span class="dot"></span><span class="dot"></span><span class="dot"></span>
@@ -694,7 +694,7 @@ go build -o sum_go sum.go   && time ./sum_go
             <span class="pg-spacer"></span>
             <button class="pg-run" disabled title="Disponível na Parte 14">▶ Run · em breve</button>
           </div>
-<pre><code class="language-ayeze">fn main() {
+<pre><code class="language-ayize">fn main() {
     let nums = [1, 2, 3, 4, 5]
     let total = 0
     for n in nums {
@@ -702,7 +702,7 @@ go build -o sum_go sum.go   && time ./sum_go
     }
     print("soma dos quadrados = ${total}")   // → 55
 }</code></pre>
-          <div class="pg-foot">⚙ Execução WASM activa-se na Parte 14, quando o compilador Ayeze existir.</div>
+          <div class="pg-foot">⚙ Execução WASM activa-se na Parte 14, quando o compilador Ayize existir.</div>
         </div>
       </section>
 
@@ -721,7 +721,7 @@ go build -o sum_go sum.go   && time ./sum_go
           </div>
 
           <div class="q">
-            <p>2. Porque é que a Ayeze será “híbrida”?</p>
+            <p>2. Porque é que a Ayize será “híbrida”?</p>
             <label class="opt" data-correct="false" data-why="Não é por mistura de paradigmas, mas de execução.">Porque mistura programação funcional e orientada a objectos.</label>
             <label class="opt" data-correct="true" data-why="Correcto: interpretador para iterar + compilador LLVM para produção.">Porque terá interpretador (iteração rápida) e compilador LLVM (produção).</label>
             <label class="opt" data-correct="false" data-why="Não corre na JVM.">Porque corre na máquina virtual de Java.</label>
@@ -745,7 +745,7 @@ go build -o sum_go sum.go   && time ./sum_go
           </div>
 
           <div class="q">
-            <p>5. Em que é que a Ayeze <em>não</em> tenta competir?</p>
+            <p>5. Em que é que a Ayize <em>não</em> tenta competir?</p>
             <label class="opt" data-correct="false" data-why="Aqui ela quer competir — é o seu nicho.">Código numérico/tensorial de alto desempenho.</label>
             <label class="opt" data-correct="true" data-why="Correcto e honesto: scripts triviais e segurança extrema com lifetimes não são o alvo.">Scripts triviais de 20 linhas ou segurança extrema com lifetimes complexos.</label>
             <label class="opt" data-correct="false" data-why="Sintaxe simples é precisamente um objectivo dela.">Ter sintaxe simples e legível.</label>
@@ -816,15 +816,15 @@ go build -o sum_go sum.go   && time ./sum_go
         <ul>
           <li>Uma linguagem é uma ponte entre humano e máquina; <strong>sintaxe</strong> é a forma,
           <strong>semântica</strong> é o significado.</li>
-          <li>Compilada (AOT), interpretada e híbrida diferem em <em>quando</em> traduzem. A Ayeze é
+          <li>Compilada (AOT), interpretada e híbrida diferem em <em>quando</em> traduzem. A Ayize é
           <strong>híbrida</strong>.</li>
           <li>O pipeline universal — <strong>lexer → parser → tipos → semântica → IR → backend</strong> —
           é o mapa das próximas partes.</li>
           <li>Velocidade vem de <strong>inlining, SIMD, cache-locality, zero-cost abstractions e evitar GC</strong>
           nos caminhos críticos.</li>
           <li>Rust dá <strong>velocidade + segurança</strong>; Go dá <strong>simplicidade + concorrência</strong>;
-          a Ayeze tenta o meio-termo informado, com <strong>tensores primitivos</strong> para LLMs.</li>
-          <li>A Ayeze não é universal — tem um nicho deliberado e admite onde não compete.</li>
+          a Ayize tenta o meio-termo informado, com <strong>tensores primitivos</strong> para LLMs.</li>
+          <li>A Ayize não é universal — tem um nicho deliberado e admite onde não compete.</li>
         </ul>
 
         <div class="progress-check">
@@ -837,7 +837,7 @@ go build -o sum_go sum.go   && time ./sum_go
       <section>
         <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
         <p>Na <strong>Parte 2</strong> saímos da teoria e montamos a oficina: instalamos a toolchain Rust e
-        o LLVM, criamos o <em>workspace</em> Cargo do projecto <code>ayeze-lang</code> com todos os
+        o LLVM, criamos o <em>workspace</em> Cargo do projecto <code>ayize-lang</code> com todos os
         <em>crates</em> (lexer, parser, typeck, …) e fazemos o primeiro <code>cargo build</code>.</p>
 
         <nav class="pager">
@@ -856,7 +856,7 @@ go build -o sum_go sum.go   && time ./sum_go
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 1 de 16 · teoria + comparação Rust/Go + exercícios
+    Ayize Tutor · Parte 1 de 16 · teoria + comparação Rust/Go + exercícios
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

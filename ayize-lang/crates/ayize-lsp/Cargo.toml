@@ -1,0 +1,10 @@
+[package]
+name = "ayize-lsp"
+version = "0.1.0"
+edition = "2021"
+description = "Motor de análise para o Language Server da Ayize (Parte 13). O servidor tower-lsp é a camada fina por cima."
+
+[dependencies]
+ayize-lexer = { path = "../ayize-lexer" }
+ayize-parser = { path = "../ayize-parser" }
+ayize-sema = { path = "../ayize-sema" }

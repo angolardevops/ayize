@@ -1,0 +1,28 @@
+// Uso do módulo `io` da stdlib (API .az): I/O de texto em ficheiros. Implementação
+// real e testada em crates/ayize-stdlib/src/io.rs (Rust). CORRE: ayize run io.az
+
+import io
+import fs
+
+fn main() {
+    let caminho = "/tmp/ayize_io_demo.txt"
+
+    // escrever texto
+    io.write(caminho, "linha 1\nlinha 2\nlinha 3")?
+
+    // ler tudo de uma vez
+    let texto = io.read_to_string(caminho)?
+    print("conteúdo:")
+    print(texto)
+
+    // ler linha a linha
+    print("por linha:")
+    for linha in io.read_lines(caminho)? {
+        print("> ${linha}")
+    }
+
+    // limpar
+    fs.remove_file(caminho)?
+    let existe = fs.exists(caminho)
+    print("existe depois de remover? ${existe}")
+}

@@ -1,0 +1,19 @@
+// Uso do módulo `kvcache` da stdlib (API .az): KV-cache para geração eficiente
+// (eixo Gerganov/llama.cpp). NOTA: design da superfície; implementação real e
+// testada (== ao cálculo completo) em crates/ayize-stdlib/src/kvcache.rs (Rust).
+
+import kvcache
+import linalg
+
+fn main() {
+    let d = 4
+    // pesos de projeção q/k/v (de um modelo treinado)
+    let attn = kvcache.KvAttention(wq, wk, wv)
+
+    // geração autoregressiva: a cada token só se projeta o NOVO, reusando o cache.
+    for t in 0..n {
+        let out = attn.step(token_embedding(t))   // K/V do passado vêm do cache
+        // ... usa `out` para prever o próximo token ...
+    }
+    // O(n) por token, em vez de O(n²) a recomputar K/V de todos os anteriores.
+}

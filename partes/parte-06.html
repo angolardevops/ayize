@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 6 — Sistema de Tipos · Ayeze Tutor</title>
-  <meta name="description" content="O sistema de tipos da Ayeze: tipagem estática + dinâmica (gradual), inferência Hindley-Milner adaptada, contratos estruturais e diagnósticos de erro que apontam a causa raiz.">
+  <title>Parte 6 — Sistema de Tipos · Ayize Tutor</title>
+  <meta name="description" content="O sistema de tipos da Ayize: tipagem estática + dinâmica (gradual), inferência Hindley-Milner adaptada, contratos estruturais e diagnósticos de erro que apontam a causa raiz.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -36,7 +36,7 @@
           <span>⏱ <strong>~70 min</strong></span>
           <span>🎚 Dificuldade: <strong>avançada</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–5</strong></span>
-          <span>💻 Entregável: <strong><code>ayeze-typeck</code> + diagnósticos</strong></span>
+          <span>💻 Entregável: <strong><code>ayize-typeck</code> + diagnósticos</strong></span>
         </div>
       </div>
 
@@ -46,7 +46,7 @@
           <div>
             <p class="ct-title">Objectivo desta parte</p>
             <p>Compreender a teoria de tipos suficiente para construir um verificador real; definir os tipos da
-            Ayeze (primitivos, compostos, <code>tensor</code>, <code>dyn</code>); implementar
+            Ayize (primitivos, compostos, <code>tensor</code>, <code>dyn</code>); implementar
             <strong>inferência</strong> ao estilo Hindley-Milner (adaptada para tipagem gradual); verificar
             <strong>contratos estruturais</strong>; e desenhar um sistema de <strong>diagnósticos</strong> que
             aponta a causa raiz de cada erro — o pilar “erros claros” que atravessa todo o compilador.</p>
@@ -101,7 +101,7 @@ flowchart LR
         <h3>Rust vs Go — duas filosofias de tipos</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Dimensão</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th><strong>Ayeze</strong></th></tr></thead>
+            <thead><tr><th>Dimensão</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th><strong>Ayize</strong></th></tr></thead>
             <tbody>
               <tr><td>Verificação</td><td>Estática total</td><td>Estática total</td><td>Estática + <code>dyn</code> opt-in (gradual)</td></tr>
               <tr><td>Inferência</td><td>Forte (HM-like, local)</td><td>Limitada (<code>:=</code>)</td><td>Forte, ao estilo HM</td></tr>
@@ -116,20 +116,20 @@ flowchart LR
           <span class="ico">💣</span>
           <div>
             <p class="ct-title">O "erro de mil milhões" apanhado em compile time (revisão van Rossum)</p>
-            <p>O <code>nil</code> da Ayeze <strong>não é</strong> o <code>nil</code> solto do Go (que rebenta com
+            <p>O <code>nil</code> da Ayize <strong>não é</strong> o <code>nil</code> solto do Go (que rebenta com
             <em>nil pointer panic</em>) nem o <code>None</code> ubíquo do Python. O <code>nil</code> só pode existir
             onde o tipo é <strong><code>?T</code></strong> (opcional). No type-checker, <code>nil : ?T</code> (Optional
             de uma variável fresca) e — como <code>Optional</code> só unifica com <code>Optional</code> —
             <code>let t: int = nil</code> é <strong>rejeitado</strong>: um <code>int</code> nunca é <code>nil</code>.</p>
             <div class="code-compare">
               <div class="code-block">
-                <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">rejeitado pelo type-checker</span></div>
-<pre><code class="language-ayeze">let t: int = nil   // ❌ [E0308] mismatched types:
+                <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">rejeitado pelo type-checker</span></div>
+<pre><code class="language-ayize">let t: int = nil   // ❌ [E0308] mismatched types:
                    //    expected `int`, found `?T`</code></pre>
               </div>
               <div class="code-block">
-                <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">a única forma de usar um opcional</span></div>
-<pre><code class="language-ayeze">let t: ?int = first(xs)   // ✅ opcional explícito
+                <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">a única forma de usar um opcional</span></div>
+<pre><code class="language-ayize">let t: ?int = first(xs)   // ✅ opcional explícito
 if let v = t {            // desempacota em segurança
     use(v)                // v: int (nunca nil aqui)
 } else {
@@ -145,24 +145,24 @@ if let v = t {            // desempacota em segurança
 
       <!-- ========== 6.2 TIPOS ========== -->
       <section>
-        <h2 id="tipos" data-short="6.2 · Tipos da Ayeze">6.2 — Os tipos da Ayeze</h2>
-        <p>A representação interna do tipo é, ela própria, um enum Rust — a base de todo o <code>ayeze-typeck</code>.</p>
+        <h2 id="tipos" data-short="6.2 · Tipos da Ayize">6.2 — Os tipos da Ayize</h2>
+        <p>A representação interna do tipo é, ela própria, um enum Rust — a base de todo o <code>ayize-typeck</code>.</p>
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-typeck/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-typeck/</code></a> —
-            <a href="../ayeze-lang/crates/ayeze-typeck/src/ty.rs" target="_blank">ty.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-typeck/src/infer.rs" target="_blank">infer.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-typeck/src/check.rs" target="_blank">check.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-typeck/src/diag.rs" target="_blank">diag.rs</a>.
+            <strong>Código completo e compilável</strong> em <a href="../ayize-lang/crates/ayize-typeck/src/lib.rs" target="_blank"><code>ayize-lang/crates/ayize-typeck/</code></a> —
+            <a href="../ayize-lang/crates/ayize-typeck/src/ty.rs" target="_blank">ty.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-typeck/src/infer.rs" target="_blank">infer.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-typeck/src/check.rs" target="_blank">check.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-typeck/src/diag.rs" target="_blank">diag.rs</a>.
             (O <code>contract.rs</code> abaixo é um esboço — a verificação completa de contratos precisa dos tipos da Parte 7.)
           </div>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-typeck/src/ty.rs</span></div>
-<pre><code class="language-rust">//! A representação interna dos tipos da Ayeze.
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-typeck/src/ty.rs</span></div>
+<pre><code class="language-rust">//! A representação interna dos tipos da Ayize.
 
-/// Um tipo da Ayeze. `Var` é o "buraco" da inferência; `Dyn` é o escape gradual.
+/// Um tipo da Ayize. `Var` é o "buraco" da inferência; `Dyn` é o escape gradual.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
     // Primitivos
@@ -201,7 +201,7 @@ pub enum Ty {
           <span class="ico">📐</span>
           <div>
             <p class="ct-title">Formas de tensor no tipo — o bug nº 1 de ML apanhado em compile time</p>
-            <p>É aqui que a Ayeze faz o que <strong>nem Rust, nem Go, nem Python</strong> fazem bem: a forma do
+            <p>É aqui que a Ayize faz o que <strong>nem Rust, nem Go, nem Python</strong> fazem bem: a forma do
             tensor vive no <em>tipo</em>. <code>Ty::Tensor</code> carrega um <code>Vec&lt;Dim&gt;</code> onde cada
             <code>Dim</code> é simbólica (<code>s</code>, <code>d</code>, <code>k</code> — variável ao nível de tipo)
             ou literal (<code>512</code>). O operador <code>@</code> (matmul) valida as dimensões internas:
@@ -209,8 +209,8 @@ pub enum Ty {
             a meio do treino e passa a ser um <strong>erro de compilação</strong>.</p>
             <div class="code-compare">
               <div class="code-block">
-                <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">atenção — validada pelo tipo</span></div>
-<pre><code class="language-ayeze">// q,k: [seq, dim] → scores: [seq, seq]
+                <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">atenção — validada pelo tipo</span></div>
+<pre><code class="language-ayize">// q,k: [seq, dim] → scores: [seq, seq]
 fn atten(q: tensor&lt;f32&gt;[s, d],
          k: tensor&lt;f32&gt;[s, d])
   -&gt; tensor&lt;f32&gt;[s, s] {
@@ -218,20 +218,20 @@ fn atten(q: tensor&lt;f32&gt;[s, d],
 }                       // ✅ resultado [s, s]</code></pre>
               </div>
               <div class="code-block">
-                <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">$ ayeze check (saída real) — mismatch apanhado ANTES de correr</span></div>
-<pre><code class="language-bash">$ ayeze check modelo.az    # params [2,3] e [4,5] anotados
+                <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">$ ayize check (saída real) — mismatch apanhado ANTES de correr</span></div>
+<pre><code class="language-bash">$ ayize check modelo.az    # params [2,3] e [4,5] anotados
 [E0513] error: matmul: inner dimensions do not match: [2, 3] @ [4, 5] (3 vs 4)</code></pre>
               </div>
             </div>
             <p><strong>Exigível nas assinaturas:</strong> quando um parâmetro é anotado com forma
             (<code>tensor&lt;f32&gt;[s, d]</code>), o corpo é verificado com essa forma — um <code>@</code>
-            incompatível falha em <code>ayeze check</code>/<code>run</code> (E0513), <em>antes</em> de qualquer treino
-            arrancar. É o diferencial LLM da Ayeze a pagar a fatura.</p>
+            incompatível falha em <code>ayize check</code>/<code>run</code> (E0513), <em>antes</em> de qualquer treino
+            arrancar. É o diferencial LLM da Ayize a pagar a fatura.</p>
             <p style="margin-bottom:0"><strong>Gradual (conselho do Pike):</strong> a forma é opcional. Um
             <code>tensor&lt;f32&gt;</code> sem <code>[...]</code> comporta-se como antes, sem verificação. Dimensões
             mistas (nome vs literal) são permissivas — só reportamos quando o conflito é <em>demonstrável</em>
-            (dois literais diferentes, ou dois nomes diferentes). Verificado em <code>ayeze-typeck</code>
-            (<a href="../ayeze-lang/crates/ayeze-typeck/src/shape.rs" target="_blank">shape.rs</a>).</p>
+            (dois literais diferentes, ou dois nomes diferentes). Verificado em <code>ayize-typeck</code>
+            (<a href="../ayize-lang/crates/ayize-typeck/src/shape.rs" target="_blank">shape.rs</a>).</p>
           </div>
         </div>
       </section>
@@ -243,7 +243,7 @@ fn atten(q: tensor&lt;f32&gt;[s, d],
         (força dois tipos a serem iguais, resolvendo variáveis). Usamos uma tabela <em>union-find</em>
         simplificada para guardar a que cada variável foi resolvida.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-typeck/src/infer.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-typeck/src/infer.rs</span></div>
 <pre><code class="language-rust">use crate::ty::Ty;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -329,10 +329,10 @@ impl Infer {
         <p>Com <code>unify</code> pronto, verificar a AST é percorrê-la a juntar restrições. Eis dois casos
         representativos:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-typeck/src/check.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-typeck/src/check.rs</span></div>
 <pre><code class="language-rust">use crate::infer::{Infer, TypeError};
 use crate::ty::Ty;
-use ayeze_parser::ast::{BinOp, Expr, UnOp};
+use ayize_parser::ast::{BinOp, Expr, UnOp};
 use std::collections::HashMap;
 
 /// O ambiente de tipos: nome → tipo (escopo simples).
@@ -468,7 +468,7 @@ pub fn satisfies(ty: &TypeInfo, contract: &Contract, inf: &mut Infer) -> Result&
 <pre><code class="language-bash">TypeError: incompatible types at offset 42</code></pre>
           </div>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">saída</span><span class="cb-file">🙂 erro Ayeze</span></div>
+            <div class="cb-head"><span class="cb-lang">saída</span><span class="cb-file">🙂 erro Ayize</span></div>
 <pre><code class="language-bash"># (ver diagnóstico renderizado abaixo)</code></pre>
           </div>
         </div>
@@ -476,8 +476,8 @@ pub fn satisfies(ty: &TypeInfo, contract: &Contract, inf: &mut Infer) -> Result&
         <p>O nosso diagnóstico é uma estrutura rica — não uma string. Captura o <em>span</em> primário, etiquetas
         secundárias (onde está o contexto), uma sugestão de correcção, e uma cadeia opcional de “causado por”.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-typeck/src/diag.rs</span></div>
-<pre><code class="language-rust">use ayeze_lexer::Span;
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-typeck/src/diag.rs</span></div>
+<pre><code class="language-rust">use ayize_lexer::Span;
 
 /// Uma etiqueta: uma mensagem ancorada a um intervalo do código-fonte.
 pub struct Label {
@@ -524,7 +524,7 @@ impl Diagnostic {
 
     /// Renderiza no estilo rustc: cabeçalho, posição (linha:coluna), label e ajuda.
     pub fn render(&amp;self, src: &amp;str) -> String {
-        let (line, col) = ayeze_lexer::line_col(src, self.primary.span.start);
+        let (line, col) = ayize_lexer::line_col(src, self.primary.span.start);
         let mut out = format!("error[{}]: {}\n", self.code, self.title);
         out.push_str(&amp;format!("  --&gt; {}:{}\n", line, col));
         if !self.primary.msg.is_empty() {
@@ -559,7 +559,7 @@ impl Diagnostic {
         <div class="callout tip">
           <span class="ico">🎯</span>
           <div>
-            <p class="ct-title">Os 5 princípios de um bom diagnóstico (a regra da Ayeze)</p>
+            <p class="ct-title">Os 5 princípios de um bom diagnóstico (a regra da Ayize)</p>
             <ol style="margin:.2rem 0 0">
               <li><strong>Localização exacta</strong> — span com <code>linha:coluna</code> e um caret sob o sítio.</li>
               <li><strong>Causa, não sintoma</strong> — a cadeia <code>caused_by</code> sobe até à raiz; mostramos a raiz primeiro.</li>
@@ -572,7 +572,7 @@ impl Diagnostic {
 
         <h3>A cadeia “causado por” — o coração do <em>tracing</em></h3>
         <p>Muitos erros são <em>cascatas</em>: um tipo errado lá no fundo provoca dez erros à superfície. Sem
-        cuidado, o compilador despeja os dez e o developer caça a origem. A Ayeze faz o contrário: <strong>colapsa
+        cuidado, o compilador despeja os dez e o developer caça a origem. A Ayize faz o contrário: <strong>colapsa
         a cascata na raiz</strong> e mostra o caminho.</p>
         <div class="ascii">error[E0308]: mismatched types in `media`
   ┌─ stats.az:7:12
@@ -592,7 +592,7 @@ impl Diagnostic {
           <div><p style="margin:0"><strong>Auto-hospedagem:</strong> os spans que o lexer (Parte 4) e o parser
           (Parte 5) carregaram desde o início são o que torna isto possível. Cada fase preserva a posição — por
           isso, quando o type-checker falha, sabe apontar para o código-fonte original. Na Parte 11, o
-          type-checker em Ayeze reusa estes mesmos diagnósticos.</p></div>
+          type-checker em Ayize reusa estes mesmos diagnósticos.</p></div>
         </div>
       </section>
 
@@ -600,9 +600,9 @@ impl Diagnostic {
       <section>
         <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
         <p>O ritual de qualidade do sistema de tipos. Números <strong>reais</strong> do crate
-        <code>ayeze-typeck</code> (que depende do lexer e do parser).</p>
+        <code>ayize-typeck</code> (que depende do lexer e do parser).</p>
         <div class="validation">
-          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-typeck</code></header>
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayize-typeck</code></header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>21/21</b><span>testes a passar</span></div>
@@ -614,27 +614,27 @@ impl Diagnostic {
             <div class="callout danger">
               <span class="ico">🔌</span>
               <div>
-                <p class="ct-title">Hardening H4: o type-checker corre agora no <code>ayeze check</code> (gradual)</p>
+                <p class="ct-title">Hardening H4: o type-checker corre agora no <code>ayize check</code> (gradual)</p>
                 <p>Antes, <code>1 + "x"</code> passava o <code>check</code> e só rebentava em runtime — o "estático como
-                Rust" não era <em>enforced</em>. Agora o <code>ayeze-typeck</code> está ligado ao pipeline de análise
-                (<code>ayeze-driver::analyse</code>), mas de forma <strong>gradual e sem falsos positivos</strong>:
+                Rust" não era <em>enforced</em>. Agora o <code>ayize-typeck</code> está ligado ao pipeline de análise
+                (<code>ayize-driver::analyse</code>), mas de forma <strong>gradual e sem falsos positivos</strong>:
                 todos os identificadores são tratados como <code>dyn</code> (permissivo nos nomes), por isso só
                 <strong>conflitos demonstráveis entre tipos concretos</strong> são reportados.</p>
                 <div class="code-block">
-                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do `ayeze check`</span></div>
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do `ayize check`</span></div>
 <pre><code class="language-bash">$ cat bad.az
 fn main() { return 1 + "x" }
-$ ayeze check bad.az
+$ ayize check bad.az
 [E0510] error: type mismatch: expected int, found string
 
 $ cat niln.az
 fn main() { let t: int = nil return t }
-$ ayeze check niln.az
+$ ayize check niln.az
 [E0510] error: type mismatch: expected int, found ?_       # nil só cabe em ?T
 
 # código dinâmico legítimo (fib, structs, métodos, ?) → 0 falsos positivos
-$ ayeze check examples/fib.az        →  no problems
-$ ayeze check examples/result.az     →  no problems</code></pre>
+$ ayize check examples/fib.az        →  no problems
+$ ayize check examples/result.az     →  no problems</code></pre>
                 </div>
                 <p style="margin-bottom:0">É a filosofia gradual em ação: o que se <em>pode provar</em> errado em
                 compile time é apanhado já; o resto fica para o runtime (com erros de causa raiz, H1–H3). À medida que
@@ -646,7 +646,7 @@ $ ayeze check examples/result.az     →  no problems</code></pre>
             <h4>1 · Compilar &amp; testar</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-typeck
+<pre><code class="language-bash">$ cargo test -p ayize-typeck
 running 21 tests
 test tests::soma_de_ints ... ok                       # 1 + 2 → int
 test tests::dyn_unifica_com_tudo ... ok               # gradual
@@ -732,7 +732,7 @@ test result: ok. 21 passed; 0 failed; 0 ignored</code></pre>
             unificam para <code>T0</code>). No <em>call-site</em> <code>dobro(21)</code>, unifica-se
             <code>T0 = int</code> → retorno <code>int</code>. Com <code>dobro("ab")</code>, <code>T0 = string</code>
             → o <code>+</code> é concatenação, retorno <code>string</code>. A mesma função, dois tipos: é
-            polimorfismo via inferência (e mostra porque é que a Ayeze pode ter funções genéricas “grátis”).</p>
+            polimorfismo via inferência (e mostra porque é que a Ayize pode ter funções genéricas “grátis”).</p>
           </details>
         </div>
 
@@ -808,12 +808,12 @@ test result: ok. 21 passed; 0 failed; 0 ignored</code></pre>
             <p>3. O que torna um contrato “estrutural”?</p>
             <label class="opt" data-correct="true" data-why="Certo — basta ter os métodos certos, sem declaração.">Um tipo satisfá-lo só por ter os métodos exigidos, sem declarar nada.</label>
             <label class="opt" data-correct="false" data-why="Isso seria nominal.">É preciso escrever <code>implements Contrato</code>.</label>
-            <label class="opt" data-correct="false" data-why="Não há herança na Ayeze.">Herda de uma classe base.</label>
+            <label class="opt" data-correct="false" data-why="Não há herança na Ayize.">Herda de uma classe base.</label>
             <p class="q-feedback"></p>
           </div>
 
           <div class="q">
-            <p>4. Qual NÃO é um princípio de bom diagnóstico da Ayeze?</p>
+            <p>4. Qual NÃO é um princípio de bom diagnóstico da Ayize?</p>
             <label class="opt" data-correct="true" data-why="Certo — despejar tudo afoga no sintoma; queremos a raiz.">Despejar o máximo de erros possível de uma vez.</label>
             <label class="opt" data-correct="false" data-why="É um princípio — localização exacta.">Mostrar a localização exacta com um caret.</label>
             <label class="opt" data-correct="false" data-why="É um princípio — ser accionável.">Dar uma ajuda concreta sobre como resolver.</label>
@@ -851,7 +851,7 @@ test result: ok. 21 passed; 0 failed; 0 ignored</code></pre>
             <span class="res-ico">📄</span><span>
               <span class="res-type">documentação</span>
               <span class="res-title">ariadne — diagnósticos bonitos em Rust</span>
-              <span class="res-src">o tipo de render que a Ayeze produz</span></span>
+              <span class="res-src">o tipo de render que a Ayize produz</span></span>
           </a>
           <a class="res-card" href="https://elm-lang.org/news/compiler-errors-for-humans" target="_blank" rel="noopener">
             <span class="res-ico">📄</span><span>
@@ -915,7 +915,7 @@ test result: ok. 21 passed; 0 failed; 0 ignored</code></pre>
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 6 de 16 · tipos + inferência + contratos + diagnósticos de causa raiz
+    Ayize Tutor · Parte 6 de 16 · tipos + inferência + contratos + diagnósticos de causa raiz
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

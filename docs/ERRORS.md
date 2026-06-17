@@ -1,11 +1,11 @@
-# Códigos de diagnóstico do Ayeze
+# Códigos de diagnóstico do Ayize
 
 Cada falha tem um **código** (`Exxxx`) e uma **mensagem que aponta a causa** — nunca
 uma falha silenciosa. Erros de runtime trazem ainda um **traceback** com função e
 linha. As mensagens são sempre em inglês (pilar de consistência).
 
-- `E03xx`–`E05xx` (estáticos): apanhados por `ayeze check`, antes de correr.
-- `E05xx` (runtime): durante `ayeze run`.
+- `E03xx`–`E05xx` (estáticos): apanhados por `ayize check`, antes de correr.
+- `E05xx` (runtime): durante `ayize run`.
 - `W000x`: avisos (não bloqueiam).
 
 ## Análise estática (compile time)

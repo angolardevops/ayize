@@ -1,0 +1,15 @@
+[package]
+name = "ayize-hal"
+version = "0.1.0"
+edition = "2021"
+description = "Hardware Abstraction Layer da Ayize: Device + CpuDevice, e um device GPU opcional (wgpu)."
+
+[features]
+default = []
+# Backend GPU portável (Vulkan/Metal/DX/GL) via wgpu — opcional, fora do build base.
+gpu-wgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+
+[dependencies]
+wgpu = { version = "22", optional = true }
+pollster = { version = "0.3", optional = true }
+bytemuck = { version = "1", optional = true, features = ["derive"] }

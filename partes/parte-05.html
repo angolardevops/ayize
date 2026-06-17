@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 5 — Parser & AST · Ayeze Tutor</title>
-  <meta name="description" content="Construir o parser da Ayeze: gramáticas, árvore de sintaxe abstracta (AST), recursive descent e Pratt parsing para precedência de operadores, incluindo o operador @.">
+  <title>Parte 5 — Parser & AST · Ayize Tutor</title>
+  <meta name="description" content="Construir o parser da Ayize: gramáticas, árvore de sintaxe abstracta (AST), recursive descent e Pratt parsing para precedência de operadores, incluindo o operador @.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -37,7 +37,7 @@
           <span>⏱ <strong>~65 min</strong></span>
           <span>🎚 Dificuldade: <strong>intermédia</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–4</strong></span>
-          <span>💻 Entregável: <strong><code>ayeze-parser</code> → AST</strong></span>
+          <span>💻 Entregável: <strong><code>ayize-parser</code> → AST</strong></span>
         </div>
       </div>
 
@@ -46,9 +46,9 @@
           <span class="ico">🎯</span>
           <div>
             <p class="ct-title">Objectivo desta parte</p>
-            <p>Definir a <strong>AST</strong> da Ayeze (os tipos Rust que representam o programa), perceber o
+            <p>Definir a <strong>AST</strong> da Ayize (os tipos Rust que representam o programa), perceber o
             problema da <strong>precedência</strong> e resolvê-lo com <strong>Pratt parsing</strong>, e
-            implementar um <code>ayeze-parser</code> de <em>recursive descent</em> que come os tokens da Parte 4
+            implementar um <code>ayize-parser</code> de <em>recursive descent</em> que come os tokens da Parte 4
             e cospe uma árvore — tratando correctamente o <code>@</code>, as chamadas, os acessos a campos e os
             blocos. No fim, <code>a + b @ c</code> vira a árvore certa.</p>
           </div>
@@ -106,7 +106,7 @@
         (<em>binding power</em>). Um operador que liga mais forte “rouba” os operandos vizinhos primeiro. A
         multiplicação tem força maior que a soma, por isso agarra o <code>3</code> e o <code>4</code> antes de
         a soma os ver.</p>
-        <p>Na Ayeze, a tabela de precedência (da mais fraca à mais forte) é:</p>
+        <p>Na Ayize, a tabela de precedência (da mais fraca à mais forte) é:</p>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Nível</th><th>Operadores</th><th>Associatividade</th></tr></thead>
@@ -132,17 +132,17 @@
 
       <!-- ========== 5.2 IMPLEMENTAÇÃO ========== -->
       <section>
-        <h2 id="impl" data-short="5.2 · Implementação">5.2 — Implementação do <code>ayeze-parser</code></h2>
+        <h2 id="impl" data-short="5.2 · Implementação">5.2 — Implementação do <code>ayize-parser</code></h2>
 
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-parser/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-parser/</code></a>.
+            <strong>Código completo e compilável</strong> em <a href="../ayize-lang/crates/ayize-parser/src/lib.rs" target="_blank"><code>ayize-lang/crates/ayize-parser/</code></a>.
             Os blocos abaixo são o conteúdo integral (sem elisões):
-            <a href="../ayeze-lang/crates/ayeze-parser/src/ast.rs" target="_blank">ast.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-parser/src/lib.rs" target="_blank">lib.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-parser/src/expr.rs" target="_blank">expr.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-parser/src/stmt.rs" target="_blank">stmt.rs</a>.
+            <a href="../ayize-lang/crates/ayize-parser/src/ast.rs" target="_blank">ast.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-parser/src/lib.rs" target="_blank">lib.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-parser/src/expr.rs" target="_blank">expr.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-parser/src/stmt.rs" target="_blank">stmt.rs</a>.
           </div>
         </div>
 
@@ -150,8 +150,8 @@
         <p>Primeiro, os tipos que representam um programa. Enums para “uma destas formas” e structs para
         “estes campos juntos” — o casamento perfeito para uma AST.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/ast.rs</span></div>
-<pre><code class="language-rust">//! A árvore de sintaxe abstracta (AST) da Ayeze.
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-parser/src/ast.rs</span></div>
+<pre><code class="language-rust">//! A árvore de sintaxe abstracta (AST) da Ayize.
 
 /// Um nó com a sua linha de origem (1-indexada) — a base dos tracebacks (Parte 8).
 #[derive(Debug, Clone, PartialEq)]
@@ -249,12 +249,12 @@ pub struct Function {
             <em>estrutura</em>, não texto perdido. Por isso o <code>///</code> não é descartado como o <code>//</code>:
             o lexer emite-o como <code>Token::DocComment</code>, o parser anexa-o ao <code>doc</code> da função, e o
             <em>tooling</em> consulta-o — tal como o <code>__doc__</code> do Python ou o <code>///</code> do Rust.
-            O <code>ayeze fmt</code> preserva-o no <em>round-trip</em>, e o <code>ayeze-driver</code> expõe
-            <code>docs(src)</code> (nome + parâmetros + doc) para o LSP (<em>hover</em>), o <code>ayeze doc</code> e
+            O <code>ayize fmt</code> preserva-o no <em>round-trip</em>, e o <code>ayize-driver</code> expõe
+            <code>docs(src)</code> (nome + parâmetros + doc) para o LSP (<em>hover</em>), o <code>ayize doc</code> e
             os agentes de IA.</p>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">exemplo .az</span></div>
-<pre><code class="language-ayeze">/// Soma dois inteiros.
+              <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">exemplo .az</span></div>
+<pre><code class="language-ayize">/// Soma dois inteiros.
 /// Devolve a + b.
 fn add(a: int, b: int) -> int {
     return a + b
@@ -268,14 +268,14 @@ fn add(a: int, b: int) -> int {
         (espreitar sem consumir), <code>advance</code> (consumir) e <code>expect</code> (consumir <em>este</em>
         token ou erro).</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/lib.rs</span></div>
-<pre><code class="language-rust">//! Parser da Ayeze — recursive descent (estrutura) + Pratt (expressões).
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-parser/src/lib.rs</span></div>
+<pre><code class="language-rust">//! Parser da Ayize — recursive descent (estrutura) + Pratt (expressões).
 
 pub mod ast;
 mod expr;
 mod stmt;
 
-use ayeze_lexer::{Span, Token};
+use ayize_lexer::{Span, Token};
 use ast::*;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -381,7 +381,7 @@ mod tests {
     use super::*;
 
     fn pe(s: &amp;str) -> Expr {
-        let toks = ayeze_lexer::tokenize(s).unwrap();
+        let toks = ayize_lexer::tokenize(s).unwrap();
         Parser::new(toks).parse_expr(0).unwrap()
     }
 
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn parseia_funcao() {
-        let toks = ayeze_lexer::tokenize("fn add(a: int, b: int) -&gt; int { return a + b }").unwrap();
+        let toks = ayize_lexer::tokenize("fn add(a: int, b: int) -&gt; int { return a + b }").unwrap();
         let f = Parser::new(toks).parse_function().unwrap();
         assert_eq!(f.name, "add");
         assert_eq!(f.params.len(), 2);
@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn let_mut_com_tipo() {
-        let toks = ayeze_lexer::tokenize("let mut x: int = 5").unwrap();
+        let toks = ayize_lexer::tokenize("let mut x: int = 5").unwrap();
         match Parser::new(toks).parse_stmt().unwrap() {
             Stmt::Let { name, mutable, ty, .. } =&gt; {
                 assert_eq!(name, "x");
@@ -463,12 +463,12 @@ mod tests {
         <p>Aqui está a peça que faz a precedência funcionar. Cada operador devolve a sua força de ligação; o
         loop continua a “absorver” à direita enquanto encontrar operadores mais fortes que o limite actual.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/expr.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-parser/src/expr.rs</span></div>
 <pre><code class="language-rust">//! Expressões via Pratt parsing (precedência por "binding power").
 
 use crate::ast::*;
 use crate::{ParseError, Parser};
-use ayeze_lexer::Token;
+use ayize_lexer::Token;
 
 /// Força de ligação dos operadores binários: `(esquerda, direita)`.
 /// `esquerda &lt; direita` ⇒ associativo à esquerda; `esquerda &gt; direita` ⇒ à direita.
@@ -627,12 +627,12 @@ impl Parser {
         <h3 id="stmts" data-short="Statements">Statements e funções (recursive descent)</h3>
         <p>A estrutura de mais alto nível é directa: uma função por regra da gramática da Parte 3.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/stmt.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-parser/src/stmt.rs</span></div>
 <pre><code class="language-rust">//! Funções e statements via recursive descent.
 
 use crate::ast::*;
 use crate::{ParseError, Parser};
-use ayeze_lexer::Token;
+use ayize_lexer::Token;
 
 impl Parser {
     /// `[/// doc]* fn nome(params) [-&gt; tipo] { ... }`
@@ -765,7 +765,7 @@ impl Parser {
         </div>
 
         <h3 id="resultado" data-short="O resultado">O resultado: <code>a + b @ c</code></h3>
-        <p>Vamos ver a árvore que o nosso parser produz para a expressão-chave da Ayeze.</p>
+        <p>Vamos ver a árvore que o nosso parser produz para a expressão-chave da Ayize.</p>
         <div class="diagram">
           <pre class="mermaid">
 graph TD
@@ -783,7 +783,7 @@ graph TD
         <code>///</code> na AST, <code>type</code>/structs, a desambiguação struct-literal-vs-bloco, os literais/tipos
         de lista <code>[T]</code>/<code>[..]</code>, os tuplos <code>(a, b)</code> vs. agrupamento <code>(e)</code> e os
         mapas <code>{k: v}</code>) estão embutidos no <code>lib.rs</code> completo acima e correm com
-        <code>cargo test -p ayeze-parser</code> — ver a saída real na secção de validação.</p>
+        <code>cargo test -p ayize-parser</code> — ver a saída real na secção de validação.</p>
 
         <div class="callout note">
           <span class="ico">🧩</span>
@@ -802,7 +802,7 @@ graph TD
 
         <div class="callout selfhost">
           <span class="ico">🔁</span>
-          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> a AST e o parser serão reescritos em Ayeze
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> a AST e o parser serão reescritos em Ayize
           na Parte 11. A tabela de <em>binding powers</em> é tão simples (são 5 linhas) que se traduz quase
           directamente — uma das partes mais satisfatórias do bootstrap.</p></div>
         </div>
@@ -812,9 +812,9 @@ graph TD
       <section>
         <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
         <p>O ritual de qualidade do parser. Os números são <strong>reais</strong>, medidos no crate
-        <code>ayeze-parser</code> do repositório de referência (que depende do <code>ayeze-lexer</code> da Parte 4).</p>
+        <code>ayize-parser</code> do repositório de referência (que depende do <code>ayize-lexer</code> da Parte 4).</p>
         <div class="validation">
-          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-parser</code></header>
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayize-parser</code></header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>16/16</b><span>testes a passar</span></div>
@@ -840,7 +840,7 @@ graph TD
             <h4>1 · Compilar &amp; testar</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-parser
+<pre><code class="language-bash">$ cargo test -p ayize-parser
 running 13 tests
 test tests::parseia_funcao ... ok
 test tests::matmul_liga_mais_que_soma ... ok          # @ liga mais que +
@@ -858,7 +858,7 @@ test result: ok. 16 passed; 0 failed; 0 ignored</code></pre>
             </div>
 
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayeze`</span></div>
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayize`</span></div>
 <pre><code class="language-bash">$ cat loop.az
 fn main() {
     let mut i = 0
@@ -870,12 +870,12 @@ fn main() {
     }
     return s                                # 0+1+2+4 = 7
 }
-$ ayeze run loop.az
+$ ayize run loop.az
 Int(7)
 
 $ cat badbreak.az
 fn main() { break }
-$ ayeze check badbreak.az
+$ ayize check badbreak.az
 [E0451] error: `break` can only be used inside a loop (`for`/`while`/`loop`)</code></pre>
             </div>
             <p style="font-size:.9rem;color:var(--text-soft)">Estes testes <strong>provam a precedência</strong>:
@@ -885,7 +885,7 @@ $ ayeze check badbreak.az
             <h4>2 · Segurança &amp; qualidade</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo clippy -p ayeze-parser
+<pre><code class="language-bash">$ cargo clippy -p ayize-parser
     Finished `dev` profile [unoptimized + debuginfo] target(s)
 # 0 avisos — o loop do Pratt usa `while let`, sem clones desnecessários</code></pre>
             </div>
@@ -1101,7 +1101,7 @@ Token::Power =&gt; BinOp::Pow,</code></pre>
 
         <div class="progress-check">
           <input type="checkbox" id="done" data-progress-check="parte-05">
-          <label for="done">✔ Parser e AST da Ayeze implementados e testados</label>
+          <label for="done">✔ Parser e AST da Ayize implementados e testados</label>
         </div>
       </section>
 
@@ -1128,7 +1128,7 @@ Token::Power =&gt; BinOp::Pow,</code></pre>
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 5 de 16 · AST + recursive descent + Pratt parsing
+    Ayize Tutor · Parte 5 de 16 · AST + recursive descent + Pratt parsing
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

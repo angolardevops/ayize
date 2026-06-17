@@ -1,0 +1,32 @@
+// Mini-GPT em Ayize (API .az): embedding → atenção CAUSAL → head, treinado a
+// prever o próximo token. NOTA: design da superfície; a implementação real e
+// testada (treina e memoriza a sequência) está nos crates Rust.
+
+import model
+import autograd as ag
+import optim
+import random
+
+fn main() {
+    let seq = [0, 1, 2, 0, 1, 2]           // "abcabc"
+    let inputs = seq[0..5]                  // [a,b,c,a,b]
+    let targets = seq[1..6]                 // [b,c,a,b,c]  (próximo token)
+    let vocab = 3
+    let d = 16
+
+    let rng = random.Rng(1)
+    let emb = model.Embedding(vocab, d, rng)
+    let head = model.Linear(d, vocab, rng)
+    let opt = optim.Adam(emb.params() + head.params(), 0.05)
+
+    for step in 0..400 {
+        opt.zero_grad()
+        let e = emb.forward(inputs)             // [5, d]
+        let a = model.causal_attention(e, e, e) // cada posição só vê o passado
+        let logits = head.forward(a)            // [5, vocab]
+        let loss = ag.cross_entropy(logits, targets)
+        ag.backward(loss)
+        opt.step()
+    }
+    print("mini-GPT treinado")
+}

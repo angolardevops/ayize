@@ -5,14 +5,14 @@ falta. Nada aqui está implementado ainda; é o plano.
 
 ## Onde estamos hoje
 
-- A linguagem corre num **interpretador tree-walking** (`ayeze-interp`) — correto,
+- A linguagem corre num **interpretador tree-walking** (`ayize-interp`) — correto,
   determinístico, mas não rápido como código nativo.
-- `ayeze-compiler` é um **IR mínimo de demonstração** (lowering de expressões
+- `ayize-compiler` é um **IR mínimo de demonstração** (lowering de expressões
   aritméticas + um avaliador do IR). **Não há backend LLVM** — o `inkwell` nem é
   dependência; a geração de IR LLVM mostrada na Parte 9 do curso é *referência*.
-- `ayeze-hal` é **CPU-only** (`best_device()` devolve sempre um `CpuDevice`); os
+- `ayize-hal` é **CPU-only** (`best_device()` devolve sempre um `CpuDevice`); os
   devices GPU/NPU da Parte 10 são *design de referência*.
-- `ayeze-runtime` faz **paralelismo de CPU** (work-stealing com `std::thread`).
+- `ayize-runtime` faz **paralelismo de CPU** (work-stealing com `std::thread`).
 - A stack de IA (`linalg`, `nn`, `autograd`, `gpt`) é **real e testada**, mas corre
   em **CPU** (com `matmul_parallel` multi-thread).
 
@@ -27,7 +27,7 @@ independentes**, e servem objetivos diferentes.
 
 Acelera **programas `.az` em geral** (a lógica que o utilizador escreve).
 
-O obstáculo: a Ayeze é **dinâmica** (valores `Rc<RefCell>`, closures, tipagem
+O obstáculo: a Ayize é **dinâmica** (valores `Rc<RefCell>`, closures, tipagem
 gradual). Compilar isto para nativo não é trivial — é preciso uma representação de
 valores, gestão de memória (Rc/GC) e *deopt* para o que não se consegue tipar.
 
@@ -37,7 +37,7 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
    (inkwell) e correm por JIT; o resto (strings, listas, floats, `/`, …) devolve
    `None` → cai no interpretador. Validado contra o interpretador (fib → 55,
    factorial → 720). Feature opcional `llvm`.
-   - **Ligado ao CLI:** `ayeze run --jit ficheiro.az` tenta o JIT e cai no
+   - **Ligado ao CLI:** `ayize run --jit ficheiro.az` tenta o JIT e cai no
      interpretador se fora do subset (modo híbrido). Build: feature `jit` **com LTO
      desligado** (`CARGO_PROFILE_RELEASE_LTO=off`) — o JIT do LLVM segfaulta com
      thin-LTO (interação conhecida; um `build.rs` avisa).
@@ -77,7 +77,7 @@ Milestones realistas:
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
    ambiente de dev actual).
-6. ⬜ **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayeze).
+6. ⬜ **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayize).
 
 > Estado: os passos 1–2 estão feitos como **primeiro corte** no HAL (matmul GPU
 > portável, testado). Falta o grande trabalho dos passos 3–4 (integrar na stdlib para

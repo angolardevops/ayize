@@ -1,0 +1,31 @@
+// nanoGPT em Ayize (API .az): o track de IA inteiro junto, DE DENTRO DA LINGUAGEM
+// — texto → tokenizer → treino → GERAÇÃO. Implementação real e testada (autograd
+// gradient-checked, pre-norm + multi-head + dropout) em crates/ayize-stdlib/src/
+// gpt.rs (Rust). CORRE: ayize run nanogpt.az  (treina ~300 passos, alguns segundos)
+
+import gpt
+import tokenizer
+
+fn main() {
+    let corpus = "ayize treina llms. ayize treina llms. ayize treina llms."
+
+    // texto → ids (tokenizer ao nível do caractere)
+    let tok = tokenizer.char(corpus)
+    let v = tok.vocab_size()
+    let ids = tok.encode(corpus)
+    print("vocab = ${v}, ${ids.len()} tokens")
+
+    // construir e treinar o nanoGPT (embedding + atenção causal + MLP + head)
+    let model = gpt.new(v, 32, ids.len(), 64, 4, 7)
+    let r = model.train(ids, 300, 0.02)
+    let li = r["first"]
+    let lf = r["last"]
+    print("treino: loss ${li} → ${lf}")
+
+    // gerar autoregressivamente a partir de um prompt (guloso: temperatura 0)
+    let prompt = tok.encode("ayize ")
+    let out = model.generate(prompt, 22, 0.0, 0)
+    let texto = tok.decode(out)
+    print("prompt  = ayize")
+    print("gerado  = ${texto}")
+}

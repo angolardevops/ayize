@@ -1,0 +1,1412 @@
+//! A ponte stdlib → `.az`: expõe módulos da `ayize-stdlib` (escritos em Rust) como
+//! valores `Module` chamáveis do interpretador. `import log` em `.az` resolve aqui.
+//!
+//! Cada função nativa converte os `Value` do interpretador para os tipos Rust da
+//! stdlib, chama a implementação real e testada, e converte o resultado de volta.
+//! É o mecanismo que fará a superfície migrar de Rust para `.az` ao longo do tempo.
+
+use crate::value::Value;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Uma função nativa de módulo: recebe os args avaliados, devolve um valor ou erro.
+type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
+
+/// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
+pub fn load_module(name: &str) -> Option<Value> {
+    match name {
+        "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
+        "crypto" => Some(module(
+            "crypto",
+            &[
+                ("rand_bytes", crypto_rand_bytes),
+                ("rand_u64", crypto_rand_u64),
+                ("rand_below", crypto_rand_below),
+                ("token_hex", crypto_token_hex),
+            ],
+        )),
+        "hash" => Some(module("hash", &[("sha256_hex", hash_sha256_hex), ("sha256", hash_sha256)])),
+        "path" => Some(module(
+            "path",
+            &[
+                ("join", path_join),
+                ("parent", path_parent),
+                ("basename", path_basename),
+                ("ext", path_ext),
+                ("stem", path_stem),
+                ("is_absolute", path_is_absolute),
+            ],
+        )),
+        "time" => Some(time_module()),
+        "regex" => Some(module("regex", &[("new", regex_new)])),
+        "random" => Some(module("random", &[("Rng", rng_new)])),
+        "csv" => Some(module(
+            "csv",
+            &[("parse", csv_parse), ("parse_with_header", csv_parse_with_header), ("write", csv_write)],
+        )),
+        "json" => Some(module(
+            "json",
+            &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq)],
+        )),
+        "fs" => Some(module(
+            "fs",
+            &[
+                ("exists", fs_exists),
+                ("is_dir", fs_is_dir),
+                ("is_file", fs_is_file),
+                ("size", fs_size),
+                ("read_dir", fs_read_dir),
+                ("create_dir_all", fs_create_dir_all),
+                ("remove_file", fs_remove_file),
+                ("remove_dir_all", fs_remove_dir_all),
+                ("walk", fs_walk),
+            ],
+        )),
+        "io" => Some(module(
+            "io",
+            &[("read_to_string", io_read_to_string), ("write", io_write), ("read_lines", io_read_lines)],
+        )),
+        "os" => Some(module(
+            "os",
+            &[
+                ("env", os_env),
+                ("set_env", os_set_env),
+                ("vars", os_vars),
+                ("args", os_args),
+                ("cwd", os_cwd),
+                ("exec", os_exec),
+            ],
+        )),
+        "linalg" => Some(module(
+            "linalg",
+            &[("matrix", la_matrix), ("vector", la_vector), ("zeros", la_zeros), ("num_threads", la_num_threads)],
+        )),
+        "http" => Some(module(
+            "http",
+            &[("get", http_get), ("post", http_post), ("dispatch", http_dispatch), ("serve", http_serve)],
+        )),
+        "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
+        "gpt" => Some(module("gpt", &[("new", gpt_new), ("classifier", gpt_classifier_new)])),
+        "nn" => Some(module(
+            "nn",
+            &[
+                ("param", nn_param),
+                ("matmul", nn_matmul),
+                ("add", nn_add),
+                ("add_bias", nn_add_bias),
+                ("relu", nn_relu),
+                ("gelu", nn_gelu),
+                ("softmax_rows", nn_softmax_rows),
+                ("mse", nn_mse),
+                ("cross_entropy", nn_cross_entropy),
+                ("backward", nn_backward),
+                ("sgd", nn_sgd),
+                ("adam", nn_adam),
+            ],
+        )),
+        _ => None,
+    }
+}
+
+/// Despacha um método de instância de um objeto opaco da stdlib. `None` se o tipo
+/// não for reconhecido (o interpretador devolve então E0542).
+pub fn call_method(
+    type_name: &str,
+    method: &str,
+    data: &Rc<dyn std::any::Any>,
+    args: &[Value],
+) -> Option<Result<Value, String>> {
+    use ayize_stdlib::time::{Duration, Instant, Stopwatch};
+    match type_name {
+        "Duration" => data.downcast_ref::<Duration>().map(|d| duration_method(d, method, args)),
+        "Stopwatch" => data.downcast_ref::<Stopwatch>().map(|s| stopwatch_method(s, method, args)),
+        "Instant" => data.downcast_ref::<Instant>().map(|i| instant_method(i, method, args)),
+        "Regex" => data
+            .downcast_ref::<ayize_stdlib::regex::Regex>()
+            .map(|re| regex_method(re, method, args)),
+        "Rng" => data
+            .downcast_ref::<std::cell::RefCell<ayize_stdlib::random::Rng>>()
+            .map(|cell| rng_method(cell, method, args)),
+        "Tensor" => data
+            .downcast_ref::<ayize_stdlib::linalg::Tensor>()
+            .map(|t| tensor_method(t, method, args)),
+        "Var" => data.downcast_ref::<ayize_stdlib::autograd::Var>().map(|v| var_method(v, method, args)),
+        "Sgd" => data.downcast_ref::<ayize_stdlib::optim::Sgd>().map(|o| sgd_method(o, method, args)),
+        "Adam" => data
+            .downcast_ref::<std::cell::RefCell<ayize_stdlib::optim::Adam>>()
+            .map(|cell| adam_method(cell, method, args)),
+        "CharTokenizer" => data
+            .downcast_ref::<ayize_stdlib::tokenizer::CharTokenizer>()
+            .map(|t| char_tok_method(t, method, args)),
+        "Bpe" => data.downcast_ref::<ayize_stdlib::tokenizer::Bpe>().map(|t| bpe_method(t, method, args)),
+        "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
+        "Classifier" => {
+            data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
+        }
+        _ => None,
+    }
+}
+
+/// Operadores sobre tensores: `a @ b` (matmul) e `a + b` (soma elemento-a-elemento).
+/// Usado pelo `apply_binop` do interpretador. Devolve `Err` legível em mismatch de
+/// forma (a tipagem gradual de shapes apanha-o em compile time quando anotado; aqui
+/// é a rede de segurança em runtime).
+pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, String> {
+    use ayize_stdlib::linalg;
+    let (Value::Object { data: ld, .. }, Value::Object { data: rd, .. }) = (l, r) else {
+        return Err(format!(
+            "E0510: tensor operator needs two tensors, got {} and {}",
+            crate::value::type_name(l),
+            crate::value::type_name(r)
+        ));
+    };
+    let (Some(a), Some(b)) =
+        (ld.downcast_ref::<linalg::Tensor>(), rd.downcast_ref::<linalg::Tensor>())
+    else {
+        return Err("E0510: tensor operator needs two tensors".to_string());
+    };
+    let out = if op_is_matmul { linalg::matmul(a, b) } else { linalg::add(a, b) };
+    out.map(|t| obj("Tensor", t))
+}
+
+/// Embrulha um valor Rust opaco (ex.: `Duration`) num `Value::Object`.
+fn obj<T: std::any::Any>(type_name: &str, value: T) -> Value {
+    Value::Object { type_name: Rc::new(type_name.to_string()), data: Rc::new(value) }
+}
+
+/// Constrói um `Value::Module` a partir de pares (nome, função nativa falível).
+fn module(name: &str, items: &[(&str, NativeFnPtr)]) -> Value {
+    let map: HashMap<String, Value> =
+        items.iter().map(|(k, f)| (k.to_string(), Value::NativeFn(*f))).collect();
+    Value::Module { name: Rc::new(name.to_string()), items: Rc::new(map) }
+}
+
+// ── Helpers de conversão Value → Rust ───────────────────────────────────────
+
+fn as_str<'a>(v: &'a Value, what: &str) -> Result<&'a str, String> {
+    match v {
+        Value::Str(s) => Ok(s.as_str()),
+        other => Err(format!("E0531: expected a string for {what}, got {}", crate::value::type_name(other))),
+    }
+}
+
+fn as_int(v: &Value, what: &str) -> Result<i64, String> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        other => Err(format!("E0531: expected an integer for {what}, got {}", crate::value::type_name(other))),
+    }
+}
+
+/// Aceita `Int` ou `Float` como `f64` (conveniência para args numéricos).
+fn as_float(args: &[Value], i: usize, what: &str) -> Result<f64, String> {
+    match args.get(i) {
+        Some(Value::Float(x)) => Ok(*x),
+        Some(Value::Int(n)) => Ok(*n as f64),
+        Some(other) => Err(format!("E0531: expected a number for {what}, got {}", crate::value::type_name(other))),
+        None => Err(format!("E0531: {what} is missing an argument")),
+    }
+}
+
+/// Embrulha um valor num `Ok(...)` da Ayize (para o `?` no `.az`).
+fn ok(v: Value) -> Value {
+    Value::Result(true, Rc::new(v))
+}
+/// Embrulha uma mensagem num `Err(...)` da Ayize (erro recuperável, ex.: I/O).
+fn err(msg: impl Into<String>) -> Value {
+    Value::Result(false, Rc::new(Value::Str(Rc::new(msg.into()))))
+}
+
+/// Extrai uma lista de campos `[(k, v), ...]` (tuplos de duas strings).
+fn as_fields(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
+    let Some(v) = v else { return Ok(Vec::new()) };
+    match v {
+        Value::List(xs) => {
+            let mut out = Vec::new();
+            for item in xs.borrow().iter() {
+                match item {
+                    Value::Tuple(t) if t.len() == 2 => {
+                        out.push((as_str(&t[0], "field key")?.to_string(), as_str(&t[1], "field value")?.to_string()));
+                    }
+                    _ => return Err("E0531: log fields must be a list of (key, value) string tuples".to_string()),
+                }
+            }
+            Ok(out)
+        }
+        other => Err(format!("E0531: log fields must be a list, got {}", crate::value::type_name(other))),
+    }
+}
+
+// ── log ─────────────────────────────────────────────────────────────────────
+
+fn emit(level: ayize_stdlib::log::Level, args: &[Value]) -> Result<Value, String> {
+    if args.is_empty() {
+        return Err("E0531: log expects a message".to_string());
+    }
+    let msg = as_str(&args[0], "log message")?;
+    let fields = as_fields(args.get(1))?;
+    let refs: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    ayize_stdlib::log::log(level, msg, &refs);
+    Ok(Value::Nil)
+}
+
+fn log_info(args: &[Value]) -> Result<Value, String> {
+    emit(ayize_stdlib::log::Level::Info, args)
+}
+fn log_warn(args: &[Value]) -> Result<Value, String> {
+    emit(ayize_stdlib::log::Level::Warn, args)
+}
+fn log_error(args: &[Value]) -> Result<Value, String> {
+    emit(ayize_stdlib::log::Level::Error, args)
+}
+
+// ── crypto (CSPRNG do SO) — funções falíveis → devolvem Ok/Err da Ayize ──────
+
+fn need_count(args: &[Value], what: &str) -> Result<usize, String> {
+    let n = as_int(args.first().ok_or_else(|| format!("E0531: {what} expects a count"))?, what)?;
+    if n < 0 {
+        return Err(format!("E0531: {what} count must be non-negative"));
+    }
+    Ok(n as usize)
+}
+
+fn crypto_rand_bytes(args: &[Value]) -> Result<Value, String> {
+    let n = need_count(args, "rand_bytes")?;
+    Ok(match ayize_stdlib::crypto::rand_bytes(n) {
+        Ok(bytes) => ok(Value::List(Rc::new(std::cell::RefCell::new(
+            bytes.into_iter().map(|b| Value::Int(b as i64)).collect(),
+        )))),
+        Err(e) => err(format!("crypto.rand_bytes failed: {e}")),
+    })
+}
+
+fn crypto_rand_u64(_args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::crypto::rand_u64() {
+        Ok(n) => ok(Value::Int(n as i64)),
+        Err(e) => err(format!("crypto.rand_u64 failed: {e}")),
+    })
+}
+
+fn crypto_rand_below(args: &[Value]) -> Result<Value, String> {
+    let max = need_count(args, "rand_below")?;
+    if max == 0 {
+        return Ok(err("crypto.rand_below: bound must be > 0"));
+    }
+    Ok(match ayize_stdlib::crypto::rand_below(max as u64) {
+        Ok(n) => ok(Value::Int(n as i64)),
+        Err(e) => err(format!("crypto.rand_below failed: {e}")),
+    })
+}
+
+fn crypto_token_hex(args: &[Value]) -> Result<Value, String> {
+    let n = need_count(args, "token_hex")?;
+    Ok(match ayize_stdlib::crypto::token_hex(n) {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("crypto.token_hex failed: {e}")),
+    })
+}
+
+// ── hash (SHA-256) ───────────────────────────────────────────────────────────
+
+/// Converte um argumento de bytes (lista de inteiros `0..=255`) num `Vec<u8>`.
+fn as_bytes(v: Option<&Value>) -> Result<Vec<u8>, String> {
+    match v {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::with_capacity(xs.borrow().len());
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "byte")?;
+                if !(0..=255).contains(&n) {
+                    return Err(format!("E0531: byte out of range (0..=255): {n}"));
+                }
+                out.push(n as u8);
+            }
+            Ok(out)
+        }
+        Some(other) => Err(format!("E0531: expected a byte list, got {}", crate::value::type_name(other))),
+        None => Err("E0531: expected a byte list argument".to_string()),
+    }
+}
+
+fn hash_sha256_hex(args: &[Value]) -> Result<Value, String> {
+    let bytes = as_bytes(args.first())?;
+    Ok(Value::Str(Rc::new(ayize_stdlib::hash::sha256_hex(&bytes))))
+}
+
+fn hash_sha256(args: &[Value]) -> Result<Value, String> {
+    let bytes = as_bytes(args.first())?;
+    let digest = ayize_stdlib::hash::sha256(&bytes);
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        digest.iter().map(|b| Value::Int(*b as i64)).collect(),
+    ))))
+}
+
+// ── path (manipulação de caminhos, puro) ─────────────────────────────────────
+
+fn arg_str(args: &[Value], i: usize, method: &str) -> Result<String, String> {
+    Ok(as_str(args.get(i).ok_or_else(|| format!("E0531: {method} is missing an argument"))?, method)?.to_string())
+}
+
+/// `Option<String>` da stdlib → `Str` ou `nil` na Ayize.
+fn opt_str(o: Option<String>) -> Value {
+    match o {
+        Some(s) => Value::Str(Rc::new(s)),
+        None => Value::Nil,
+    }
+}
+
+fn path_join(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::path::join(&arg_str(args, 0, "join")?, &arg_str(args, 1, "join")?))))
+}
+fn path_parent(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayize_stdlib::path::parent(&arg_str(args, 0, "parent")?)))
+}
+fn path_basename(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayize_stdlib::path::basename(&arg_str(args, 0, "basename")?)))
+}
+fn path_ext(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayize_stdlib::path::ext(&arg_str(args, 0, "ext")?)))
+}
+fn path_stem(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayize_stdlib::path::stem(&arg_str(args, 0, "stem")?)))
+}
+fn path_is_absolute(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayize_stdlib::path::is_absolute(&arg_str(args, 0, "is_absolute")?)))
+}
+
+// ── time (durações, cronómetro, hora UNIX) — com objetos opacos ──────────────
+
+/// Constrói o módulo `time` com sub-namespaces `Duration`/`Stopwatch`/`Instant`.
+fn time_module() -> Value {
+    let mut items: HashMap<String, Value> = HashMap::new();
+    items.insert("unix_secs".to_string(), Value::NativeFn(time_unix_secs));
+    items.insert(
+        "Duration".to_string(),
+        module(
+            "Duration",
+            &[
+                ("from_secs", dur_from_secs),
+                ("from_millis", dur_from_millis),
+                ("from_micros", dur_from_micros),
+                ("from_nanos", dur_from_nanos),
+            ],
+        ),
+    );
+    items.insert("Stopwatch".to_string(), module("Stopwatch", &[("start", sw_start)]));
+    items.insert("Instant".to_string(), module("Instant", &[("now", inst_now)]));
+    Value::Module { name: Rc::new("time".to_string()), items: Rc::new(items) }
+}
+
+fn time_unix_secs(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(ayize_stdlib::time::unix_secs() as i64))
+}
+
+fn dur_from_secs(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Duration", ayize_stdlib::time::Duration::from_secs(need_count(args, "from_secs")? as u64)))
+}
+fn dur_from_millis(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Duration", ayize_stdlib::time::Duration::from_millis(need_count(args, "from_millis")? as u64)))
+}
+fn dur_from_micros(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Duration", ayize_stdlib::time::Duration::from_micros(need_count(args, "from_micros")? as u64)))
+}
+fn dur_from_nanos(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Duration", ayize_stdlib::time::Duration::from_nanos(need_count(args, "from_nanos")? as u64)))
+}
+fn sw_start(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Stopwatch", ayize_stdlib::time::Stopwatch::start()))
+}
+fn inst_now(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Instant", ayize_stdlib::time::now()))
+}
+
+/// Extrai um `Duration` de um argumento `Value::Object`.
+fn arg_duration(args: &[Value], i: usize, method: &str) -> Result<ayize_stdlib::time::Duration, String> {
+    match args.get(i) {
+        Some(Value::Object { data, .. }) => data
+            .downcast_ref::<ayize_stdlib::time::Duration>()
+            .copied()
+            .ok_or_else(|| format!("E0531: `{method}` expects a Duration")),
+        _ => Err(format!("E0531: `{method}` expects a Duration argument")),
+    }
+}
+
+fn duration_method(d: &ayize_stdlib::time::Duration, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "millis" => Ok(Value::Int(d.millis() as i64)),
+        "micros" => Ok(Value::Int(d.micros() as i64)),
+        "nanos" => Ok(Value::Int(d.nanos() as i64)),
+        "secs_f64" => Ok(Value::Float(d.secs_f64())),
+        "add" => Ok(obj("Duration", d.add(arg_duration(args, 0, "add")?))),
+        _ => Err(format!("Duration has no method `{method}`")),
+    }
+}
+
+fn stopwatch_method(sw: &ayize_stdlib::time::Stopwatch, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "elapsed" => Ok(obj("Duration", sw.elapsed())),
+        _ => Err(format!("Stopwatch has no method `{method}`")),
+    }
+}
+
+fn instant_method(i: &ayize_stdlib::time::Instant, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "elapsed" => Ok(obj("Duration", i.elapsed())),
+        "since" => match args.first() {
+            Some(Value::Object { data, .. }) => data
+                .downcast_ref::<ayize_stdlib::time::Instant>()
+                .map(|earlier| obj("Duration", i.since(*earlier)))
+                .ok_or_else(|| "E0531: `since` expects an Instant".to_string()),
+            _ => Err("E0531: `since` expects an Instant argument".to_string()),
+        },
+        _ => Err(format!("Instant has no method `{method}`")),
+    }
+}
+
+// ── regex (motor estilo Thompson, objeto opaco) ──────────────────────────────
+
+/// `regex.new(pat)` — compila um padrão; devolve `Ok(Regex)` ou `Err(msg)`.
+fn regex_new(args: &[Value]) -> Result<Value, String> {
+    let pat = arg_str(args, 0, "new")?;
+    Ok(match ayize_stdlib::regex::Regex::new(&pat) {
+        Ok(re) => ok(obj("Regex", re)),
+        Err(e) => err(e),
+    })
+}
+
+fn regex_method(re: &ayize_stdlib::regex::Regex, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "is_match" => Ok(Value::Bool(re.is_match(&arg_str(args, 0, "is_match")?))),
+        "find" => Ok(opt_str(re.find(&arg_str(args, 0, "find")?).map(|s| s.to_string()))),
+        "replace_all" => {
+            Ok(Value::Str(Rc::new(re.replace_all(&arg_str(args, 0, "replace_all")?, &arg_str(args, 1, "replace_all")?))))
+        }
+        _ => Err(format!("Regex has no method `{method}`")),
+    }
+}
+
+// ── random (PRNG xoshiro com estado — objeto opaco mutável) ──────────────────
+
+/// `random.Rng(seed)` — cria um gerador com seed determinística (reprodutível).
+fn rng_new(args: &[Value]) -> Result<Value, String> {
+    let seed = as_int(args.first().ok_or("E0531: Rng expects a seed")?, "Rng")? as u64;
+    Ok(obj("Rng", std::cell::RefCell::new(ayize_stdlib::random::Rng::new(seed))))
+}
+
+fn rng_method(
+    cell: &std::cell::RefCell<ayize_stdlib::random::Rng>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    let mut r = cell.borrow_mut();
+    match method {
+        "next_u64" => Ok(Value::Int(r.next_u64() as i64)),
+        "next_f64" => Ok(Value::Float(r.next_f64())),
+        "uniform" => Ok(Value::Float(r.uniform(as_float(args, 0, "uniform")?, as_float(args, 1, "uniform")?))),
+        "normal" => Ok(Value::Float(r.normal(as_float(args, 0, "normal")?, as_float(args, 1, "normal")?))),
+        "range" => {
+            let lo = as_int(args.first().ok_or("E0531: range expects lo")?, "range")?;
+            let hi = as_int(args.get(1).ok_or("E0531: range expects hi")?, "range")?;
+            Ok(Value::Int(r.range(lo, hi)))
+        }
+        "shuffle" => match args.first() {
+            Some(Value::List(xs)) => {
+                r.shuffle(&mut xs.borrow_mut());
+                Ok(Value::Nil)
+            }
+            _ => Err("E0531: shuffle expects a list".to_string()),
+        },
+        _ => Err(format!("Rng has no method `{method}`")),
+    }
+}
+
+// ── csv (ingestão de datasets — usa listas e mapas) ──────────────────────────
+
+/// `Vec<Vec<String>>` → lista de listas de strings.
+fn rows_to_value(rows: Vec<Vec<String>>) -> Value {
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+                row.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+            )))
+        })
+        .collect();
+    Value::List(Rc::new(std::cell::RefCell::new(list)))
+}
+
+/// Lista de listas de strings → `Vec<Vec<String>>` (para `csv.write`).
+fn value_to_rows(v: Option<&Value>) -> Result<Vec<Vec<String>>, String> {
+    let Some(Value::List(rows)) = v else {
+        return Err("E0531: write expects a list of rows".to_string());
+    };
+    let mut out = Vec::new();
+    for row in rows.borrow().iter() {
+        let Value::List(cells) = row else {
+            return Err("E0531: each row must be a list of strings".to_string());
+        };
+        let mut r = Vec::new();
+        for cell in cells.borrow().iter() {
+            r.push(as_str(cell, "write cell")?.to_string());
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
+fn csv_parse(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "parse")?;
+    Ok(match ayize_stdlib::csv::parse(&text) {
+        Ok(rows) => ok(rows_to_value(rows)),
+        Err(e) => err(e),
+    })
+}
+
+fn csv_parse_with_header(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "parse_with_header")?;
+    Ok(match ayize_stdlib::csv::parse_with_header(&text) {
+        Ok((_header, records)) => {
+            // cada registo (Vec<(String,String)>) vira um mapa {coluna: valor}
+            let list: Vec<Value> = records
+                .into_iter()
+                .map(|rec| {
+                    let pairs: Vec<(String, Value)> =
+                        rec.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
+                    Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+                })
+                .collect();
+            ok(Value::List(Rc::new(std::cell::RefCell::new(list))))
+        }
+        Err(e) => err(e),
+    })
+}
+
+fn csv_write(args: &[Value]) -> Result<Value, String> {
+    let rows = value_to_rows(args.first())?;
+    Ok(Value::Str(Rc::new(ayize_stdlib::csv::write(&rows))))
+}
+
+// ── json (parse/serialize — usa mapas e listas) ──────────────────────────────
+
+use ayize_stdlib::json::Json;
+
+/// Converte uma árvore `Json` num `Value` do interpretador (Object→Map, Array→List).
+fn json_to_value(j: Json) -> Value {
+    match j {
+        Json::Null => Value::Nil,
+        Json::Bool(b) => Value::Bool(b),
+        Json::Num(n) => {
+            // inteiro exacto → Int (ergonómico); senão Float.
+            if n.fract() == 0.0 && n.is_finite() && n.abs() < 9.007e15 {
+                Value::Int(n as i64)
+            } else {
+                Value::Float(n)
+            }
+        }
+        Json::Str(s) => Value::Str(Rc::new(s)),
+        Json::Array(items) => Value::List(Rc::new(std::cell::RefCell::new(
+            items.into_iter().map(json_to_value).collect(),
+        ))),
+        Json::Object(pairs) => Value::Map(Rc::new(std::cell::RefCell::new(
+            pairs.into_iter().map(|(k, v)| (k, json_to_value(v))).collect(),
+        ))),
+    }
+}
+
+/// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err`
+/// para valores sem representação JSON (structs, funções, objetos opacos).
+fn value_to_json(v: &Value) -> Result<Json, String> {
+    Ok(match v {
+        Value::Nil => Json::Null,
+        Value::Bool(b) => Json::Bool(*b),
+        Value::Int(n) => Json::Num(*n as f64),
+        Value::Float(x) => Json::Num(*x),
+        Value::Str(s) => Json::Str((**s).clone()),
+        Value::List(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
+        Value::Tuple(xs) => Json::Array(xs.iter().map(value_to_json).collect::<Result<_, _>>()?),
+        Value::Map(m) => Json::Object(
+            m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
+        ),
+        other => return Err(format!("E0531: {} cannot be serialized to JSON", crate::value::type_name(other))),
+    })
+}
+
+fn json_parse(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "parse")?;
+    Ok(match ayize_stdlib::json::parse(&text) {
+        Ok(j) => ok(json_to_value(j)),
+        Err(e) => err(e),
+    })
+}
+
+fn json_to_string(args: &[Value]) -> Result<Value, String> {
+    let j = value_to_json(args.first().ok_or("E0531: to_string expects a value")?)?;
+    Ok(Value::Str(Rc::new(ayize_stdlib::json::to_string(&j))))
+}
+
+fn json_jq(args: &[Value]) -> Result<Value, String> {
+    let j = value_to_json(args.first().ok_or("E0531: jq expects a value")?)?;
+    let indent = match args.get(1) {
+        Some(Value::Int(n)) if *n >= 0 => *n as usize,
+        None => 2,
+        _ => return Err("E0531: jq indent must be a non-negative integer".to_string()),
+    };
+    Ok(Value::Str(Rc::new(ayize_stdlib::json::jq(&j, indent))))
+}
+
+// ── fs + io (sistema de ficheiros, I/O real) ─────────────────────────────────
+
+/// `Vec<String>` → lista de `Str` da Ayize.
+fn str_list(items: Vec<String>) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(items.into_iter().map(|s| Value::Str(Rc::new(s))).collect())))
+}
+
+/// `std::io::Result<()>` → `Ok(nil)`/`Err(msg)` da Ayize.
+fn unit_result(r: std::io::Result<()>, what: &str) -> Value {
+    match r {
+        Ok(()) => ok(Value::Nil),
+        Err(e) => err(format!("{what} failed: {e}")),
+    }
+}
+
+fn fs_exists(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayize_stdlib::fs::exists(&arg_str(args, 0, "exists")?)))
+}
+fn fs_is_dir(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayize_stdlib::fs::is_dir(&arg_str(args, 0, "is_dir")?)))
+}
+fn fs_is_file(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayize_stdlib::fs::is_file(&arg_str(args, 0, "is_file")?)))
+}
+fn fs_size(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::fs::size(&arg_str(args, 0, "size")?) {
+        Ok(n) => ok(Value::Int(n as i64)),
+        Err(e) => err(format!("size failed: {e}")),
+    })
+}
+fn fs_read_dir(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::fs::read_dir(&arg_str(args, 0, "read_dir")?) {
+        Ok(entries) => ok(str_list(entries)),
+        Err(e) => err(format!("read_dir failed: {e}")),
+    })
+}
+fn fs_create_dir_all(args: &[Value]) -> Result<Value, String> {
+    Ok(unit_result(ayize_stdlib::fs::create_dir_all(&arg_str(args, 0, "create_dir_all")?), "create_dir_all"))
+}
+fn fs_remove_file(args: &[Value]) -> Result<Value, String> {
+    Ok(unit_result(ayize_stdlib::fs::remove_file(&arg_str(args, 0, "remove_file")?), "remove_file"))
+}
+fn fs_remove_dir_all(args: &[Value]) -> Result<Value, String> {
+    Ok(unit_result(ayize_stdlib::fs::remove_dir_all(&arg_str(args, 0, "remove_dir_all")?), "remove_dir_all"))
+}
+fn fs_walk(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::fs::walk(&arg_str(args, 0, "walk")?) {
+        Ok(paths) => ok(str_list(paths)),
+        Err(e) => err(format!("walk failed: {e}")),
+    })
+}
+
+fn io_read_to_string(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::io::read_to_string(&arg_str(args, 0, "read_to_string")?) {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("read_to_string failed: {e}")),
+    })
+}
+fn io_write(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "write")?;
+    let content = arg_str(args, 1, "write")?;
+    Ok(unit_result(ayize_stdlib::io::write(&path, &content), "write"))
+}
+fn io_read_lines(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::io::read_lines(&arg_str(args, 0, "read_lines")?) {
+        Ok(lines) => ok(str_list(lines)),
+        Err(e) => err(format!("read_lines failed: {e}")),
+    })
+}
+
+// ── os (ambiente, argumentos, subprocessos) ──────────────────────────────────
+
+fn os_env(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayize_stdlib::os::env(&arg_str(args, 0, "env")?)))
+}
+fn os_set_env(args: &[Value]) -> Result<Value, String> {
+    ayize_stdlib::os::set_env(&arg_str(args, 0, "set_env")?, &arg_str(args, 1, "set_env")?);
+    Ok(Value::Nil)
+}
+fn os_vars(_args: &[Value]) -> Result<Value, String> {
+    // {chave: valor} preservando a ordem
+    let pairs = ayize_stdlib::os::vars().into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
+}
+fn os_args(_args: &[Value]) -> Result<Value, String> {
+    Ok(str_list(ayize_stdlib::os::args()))
+}
+fn os_cwd(_args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::os::cwd() {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("cwd failed: {e}")),
+    })
+}
+
+/// `os.exec(cmd, [args])` → `Ok({code, stdout, stderr, ok})` / `Err` se nem arrancou.
+fn os_exec(args: &[Value]) -> Result<Value, String> {
+    let cmd = arg_str(args, 0, "exec")?;
+    // argumentos: lista de strings (opcional)
+    let argv: Vec<String> = match args.get(1) {
+        None => Vec::new(),
+        Some(Value::List(xs)) => {
+            let mut v = Vec::new();
+            for item in xs.borrow().iter() {
+                v.push(as_str(item, "exec arg")?.to_string());
+            }
+            v
+        }
+        Some(other) => return Err(format!("E0531: exec args must be a list, got {}", crate::value::type_name(other))),
+    };
+    let refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
+    Ok(match ayize_stdlib::os::exec(&cmd, &refs) {
+        Ok(out) => {
+            let map = vec![
+                ("code".to_string(), Value::Int(out.code as i64)),
+                ("stdout".to_string(), Value::Str(Rc::new(out.stdout))),
+                ("stderr".to_string(), Value::Str(Rc::new(out.stderr))),
+                ("ok".to_string(), Value::Bool(out.code == 0)),
+            ];
+            ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+        }
+        Err(e) => err(format!("exec failed to launch `{cmd}`: {e}")),
+    })
+}
+
+// ── http (cliente seguro por omissão — anti-SSRF + timeouts + limites) ───────
+
+/// Resposta HTTP → mapa `{status, body, ok}`.
+fn http_response_value(status: u16, body: String) -> Value {
+    let map = vec![
+        ("status".to_string(), Value::Int(status as i64)),
+        ("body".to_string(), Value::Str(Rc::new(body))),
+        ("ok".to_string(), Value::Bool((200..300).contains(&status))),
+    ];
+    Value::Map(Rc::new(std::cell::RefCell::new(map)))
+}
+
+fn http_get(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "get")?;
+    Ok(match ayize_stdlib::http::get(&url, &ayize_stdlib::netsec::Limits::default()) {
+        Ok((status, body)) => ok(http_response_value(status, body)),
+        Err(e) => err(format!("http.get failed: {e}")),
+    })
+}
+
+fn http_post(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "post")?;
+    let body = arg_str(args, 1, "post")?;
+    Ok(match ayize_stdlib::http::post(&url, "application/json", &body, &ayize_stdlib::netsec::Limits::default()) {
+        Ok((status, body)) => ok(http_response_value(status, body)),
+        Err(e) => err(format!("http.post failed: {e}")),
+    })
+}
+
+/// Constrói o mapa de pedido `{method, path, body}` e chama o handler `.az`.
+fn call_handler(handler: &Value, req: Value) -> Result<Value, String> {
+    if !matches!(handler, Value::Closure { .. }) {
+        return Err("E0531: handler must be a function".to_string());
+    }
+    // callback nativo → interpretador: corre a closure `.az` com o pedido.
+    crate::eval::call(handler.clone(), vec![req]).map_err(|c| c.into_message())
+}
+
+/// `http.dispatch(handler, req)` — corre o handler `.az` sobre um mapa de pedido e
+/// devolve a resposta. É a lógica pura de um servidor (request → response),
+/// testável sem sockets; o `http.serve` é o mesmo sobre TCP real.
+fn http_dispatch(args: &[Value]) -> Result<Value, String> {
+    let handler = args.first().ok_or("E0531: dispatch expects (handler, request)")?;
+    let req = args.get(1).ok_or("E0531: dispatch expects a request map")?.clone();
+    call_handler(handler, req)
+}
+
+/// `http.serve(addr, handler)` — servidor HTTP/1.1 REAL (bloqueante). Para cada
+/// pedido, corre o handler `.az` e devolve a resposta. Bloqueia (single-thread,
+/// por decisão): corre num programa dedicado e fala-lhe por `curl`.
+fn http_serve(args: &[Value]) -> Result<Value, String> {
+    use std::io::{Read, Write};
+    let addr = arg_str(args, 0, "serve")?;
+    let handler = args.get(1).ok_or("E0531: serve expects (addr, handler)")?.clone();
+    let listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("serve bind failed: {e}"))?;
+    for stream in listener.incoming() {
+        let mut s = match stream {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = s.read(&mut buf).unwrap_or(0);
+        let raw = String::from_utf8_lossy(&buf[..n]);
+        let parsed = ayize_stdlib::http::parse_request(&raw);
+        let req = request_map(parsed.as_ref());
+        let (status, body) = match call_handler(&handler, req) {
+            Ok(resp) => response_parts(&resp),
+            Err(e) => (500, format!("handler error: {e}")),
+        };
+        let out = ayize_stdlib::http::Response::text(status, body).to_http();
+        let _ = s.write_all(out.as_bytes());
+    }
+    Ok(Value::Nil)
+}
+
+/// Mapa `{method, path, body}` a partir de um pedido parseado.
+fn request_map(req: Option<&ayize_stdlib::http::Request>) -> Value {
+    let (m, p, b) = match req {
+        Some(r) => (r.method.clone(), r.path.clone(), r.body.clone()),
+        None => (String::new(), String::new(), String::new()),
+    };
+    let map = vec![
+        ("method".to_string(), Value::Str(Rc::new(m))),
+        ("path".to_string(), Value::Str(Rc::new(p))),
+        ("body".to_string(), Value::Str(Rc::new(b))),
+    ];
+    Value::Map(Rc::new(std::cell::RefCell::new(map)))
+}
+
+/// Extrai `(status, body)` do mapa de resposta do handler. Tolerante: aceita um
+/// mapa `{status, body}` ou simplesmente uma string (→ 200).
+fn response_parts(resp: &Value) -> (u16, String) {
+    match resp {
+        Value::Str(s) => (200, (**s).clone()),
+        Value::Map(m) => {
+            let map = m.borrow();
+            let status = map
+                .iter()
+                .find(|(k, _)| k == "status")
+                .and_then(|(_, v)| if let Value::Int(n) = v { Some(*n as u16) } else { None })
+                .unwrap_or(200);
+            let body = map
+                .iter()
+                .find(|(k, _)| k == "body")
+                .map(|(_, v)| crate::value::display(v))
+                .unwrap_or_default();
+            (status, body)
+        }
+        other => (200, crate::value::display(other)),
+    }
+}
+
+// ── linalg (tensores como objetos de 1ª classe — o coração do track de IA) ───
+
+/// Extrai uma lista de números (`Int`/`Float`) como `Vec<f32>`.
+fn as_f32_list(v: Option<&Value>, what: &str) -> Result<Vec<f32>, String> {
+    match v {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::with_capacity(xs.borrow().len());
+            for item in xs.borrow().iter() {
+                out.push(match item {
+                    Value::Int(n) => *n as f32,
+                    Value::Float(x) => *x as f32,
+                    other => return Err(format!("E0531: {what} must be numbers, got {}", crate::value::type_name(other))),
+                });
+            }
+            Ok(out)
+        }
+        _ => Err(format!("E0531: {what} expects a list of numbers")),
+    }
+}
+
+fn la_matrix(args: &[Value]) -> Result<Value, String> {
+    let rows = need_count(args, "matrix")?;
+    let cols = as_int(args.get(1).ok_or("E0531: matrix expects cols")?, "matrix")? as usize;
+    let data = as_f32_list(args.get(2), "matrix data")?;
+    Ok(match ayize_stdlib::linalg::Tensor::matrix(rows, cols, data) {
+        Ok(t) => ok(obj("Tensor", t)),
+        Err(e) => err(e),
+    })
+}
+
+fn la_vector(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::vector(as_f32_list(args.first(), "vector data")?)))
+}
+
+/// `linalg.num_threads()` — nº de workers que o paralelismo do runtime usa.
+fn la_num_threads(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(ayize_stdlib::linalg::num_threads() as i64))
+}
+
+fn la_zeros(args: &[Value]) -> Result<Value, String> {
+    let shape: Vec<usize> = match args.first() {
+        Some(Value::List(xs)) => {
+            let mut s = Vec::new();
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "zeros dim")?;
+                if n < 0 {
+                    return Err("E0531: zeros dims must be non-negative".to_string());
+                }
+                s.push(n as usize);
+            }
+            s
+        }
+        _ => return Err("E0531: zeros expects a shape list".to_string()),
+    };
+    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::zeros(shape)))
+}
+
+/// Extrai um `&Tensor` de um argumento `Value::Object`.
+fn arg_tensor<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a ayize_stdlib::linalg::Tensor, String> {
+    match args.get(i) {
+        Some(Value::Object { data, .. }) => data
+            .downcast_ref::<ayize_stdlib::linalg::Tensor>()
+            .ok_or_else(|| format!("E0531: `{method}` expects a tensor argument")),
+        _ => Err(format!("E0531: `{method}` expects a tensor argument")),
+    }
+}
+
+fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::linalg;
+    let tensor = |r: Result<linalg::Tensor, String>| r.map(|t| obj("Tensor", t));
+    match method {
+        "shape" => Ok(str_or_int_list(&t.shape)),
+        "to_list" => {
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x as f64)).collect()))))
+        }
+        "matmul" => tensor(linalg::matmul(t, arg_tensor(args, 0, "matmul")?)),
+        // matmul PARALELO: divide as linhas por workers (std::thread) no runtime —
+        // o paralelismo "real" do modelo Ayize (orquestra no .az, paraleliza no runtime).
+        "matmul_parallel" => {
+            let other = arg_tensor(args, 0, "matmul_parallel")?;
+            let threads = match args.get(1) {
+                Some(Value::Int(n)) if *n >= 1 => *n as usize,
+                None => linalg::num_threads(),
+                _ => return Err("E0531: matmul_parallel threads must be a positive integer".to_string()),
+            };
+            tensor(linalg::matmul_parallel(t, other, threads))
+        }
+        "add" => tensor(linalg::add(t, arg_tensor(args, 0, "add")?)),
+        "scale" => Ok(obj("Tensor", linalg::scale(t, as_float(args, 0, "scale")? as f32))),
+        "transpose" => tensor(linalg::transpose(t)),
+        "dot" => linalg::dot(t, arg_tensor(args, 0, "dot")?).map(|x| Value::Float(x as f64)),
+        "relu" => Ok(obj("Tensor", linalg::relu(t))),
+        "softmax" => Ok(obj("Tensor", linalg::softmax(t))),
+        "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
+        "is_finite" => Ok(Value::Bool(t.data.iter().all(|x| x.is_finite()))),
+        _ => Err(format!("Tensor has no method `{method}`")),
+    }
+}
+
+/// `Vec<usize>` → lista de `Int` (para `.shape`).
+fn str_or_int_list(dims: &[usize]) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(dims.iter().map(|d| Value::Int(*d as i64)).collect())))
+}
+
+// ── tokenizer (texto ↔ ids — a porta para treinar sobre texto) ───────────────
+
+fn tok_char(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "char")?;
+    Ok(obj("CharTokenizer", ayize_stdlib::tokenizer::CharTokenizer::from_text(&text)))
+}
+
+fn tok_bpe(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "bpe")?;
+    let vocab = as_int(args.get(1).ok_or("E0531: bpe expects (text, vocab_size)")?, "bpe vocab")?;
+    if vocab < 256 {
+        return Err("E0531: bpe vocab_size must be >= 256".to_string());
+    }
+    Ok(obj("Bpe", ayize_stdlib::tokenizer::Bpe::train(&text, vocab as usize)))
+}
+
+/// Extrai uma lista de ids (`Int` >= 0) como `Vec<usize>`.
+fn arg_ids(args: &[Value], i: usize, method: &str) -> Result<Vec<usize>, String> {
+    match args.get(i) {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "id")?;
+                if n < 0 {
+                    return Err(format!("E0531: `{method}` ids must be >= 0"));
+                }
+                out.push(n as usize);
+            }
+            Ok(out)
+        }
+        _ => Err(format!("E0531: `{method}` expects a list of ids")),
+    }
+}
+
+fn char_tok_method(t: &ayize_stdlib::tokenizer::CharTokenizer, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
+        "encode" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            t.encode(&arg_str(args, 0, "encode")?).into_iter().map(|n| Value::Int(n as i64)).collect(),
+        )))),
+        "decode" => Ok(Value::Str(Rc::new(t.decode(&arg_ids(args, 0, "decode")?)))),
+        _ => Err(format!("CharTokenizer has no method `{method}`")),
+    }
+}
+
+fn bpe_method(t: &ayize_stdlib::tokenizer::Bpe, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
+        "encode" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            t.encode(&arg_str(args, 0, "encode")?).into_iter().map(|n| Value::Int(n as i64)).collect(),
+        )))),
+        "decode" => {
+            let ids: Vec<u32> = arg_ids(args, 0, "decode")?.into_iter().map(|n| n as u32).collect();
+            Ok(Value::Str(Rc::new(t.decode(&ids))))
+        }
+        _ => Err(format!("Bpe has no method `{method}`")),
+    }
+}
+
+// ── gpt (nanoGPT: treina e GERA texto de dentro do .az — o clímax do track IA) ─
+
+fn gpt_new(args: &[Value]) -> Result<Value, String> {
+    let dim = |i: usize, what: &str| -> Result<usize, String> {
+        let n = as_int(args.get(i).ok_or_else(|| format!("E0531: gpt.new missing {what}"))?, what)?;
+        if n <= 0 {
+            return Err(format!("E0531: gpt.new {what} must be > 0"));
+        }
+        Ok(n as usize)
+    };
+    let (vocab, d, block, hidden, heads) =
+        (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
+    let seed = as_int(args.get(5).ok_or("E0531: gpt.new expects a seed")?, "seed")? as u64;
+    let mut rng = ayize_stdlib::random::Rng::new(seed);
+    Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, &mut rng)))
+}
+
+fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .train(ids, steps, lr) → {first, last} (a loss inicial e final)
+        "train" => {
+            let ids = arg_ids(args, 0, "train")?;
+            let steps = as_int(args.get(1).ok_or("E0531: train expects steps")?, "steps")?.max(0) as usize;
+            let lr = as_float(args, 2, "train")? as f32;
+            let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
+            let map = vec![
+                ("first".to_string(), Value::Float(first as f64)),
+                ("last".to_string(), Value::Float(last as f64)),
+            ];
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+        }
+        // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
+        "generate" => {
+            let prompt = arg_ids(args, 0, "generate")?;
+            let n_new = as_int(args.get(1).ok_or("E0531: generate expects n_new")?, "n_new")?.max(0) as usize;
+            let temp = as_float(args, 2, "generate")? as f32;
+            let seed = as_int(args.get(3).ok_or("E0531: generate expects a seed")?, "seed")? as u64;
+            let mut rng = ayize_stdlib::random::Rng::new(seed);
+            let out = g.generate(&prompt, n_new, temp, &mut rng);
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+        }
+        // .save(path) → grava os pesos no formato safetensors (HF). Devolve nil.
+        "save" => {
+            let path = arg_str(args, 0, "save")?;
+            let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
+            std::fs::write(&path, bytes).map_err(|e| format!("E0531: could not write '{path}': {e}"))?;
+            Ok(Value::Nil)
+        }
+        // .load(path) → carrega pesos safetensors PARA ESTE modelo. A arquitetura tem
+        // de bater (validação de shape: mismatch → erro limpo, nunca corrupção silenciosa).
+        "load" => {
+            let path = arg_str(args, 0, "load")?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("E0531: could not read '{path}': {e}"))?;
+            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("E0531: {e}"))?;
+            // valida nomes e formas contra a arquitetura ACTUAL antes de aplicar.
+            for (name, expected) in g.state() {
+                match map.get(&name) {
+                    Some(loaded) if loaded.shape != expected.shape => {
+                        return Err(format!(
+                            "E0531: shape mismatch for `{name}`: file has {:?}, model expects {:?}",
+                            loaded.shape, expected.shape
+                        ));
+                    }
+                    Some(_) => {}
+                    None => return Err(format!("E0531: weights file is missing tensor `{name}`")),
+                }
+            }
+            g.load_state(&map);
+            Ok(Value::Nil)
+        }
+        // .finetune_instructions([(prompt_ids, response_ids), ...], steps, lr) → {first, last}
+        // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
+        "finetune_instructions" => {
+            let examples = instruction_examples(args.first().ok_or("E0531: finetune_instructions expects examples")?)?;
+            let steps = as_int(args.get(1).ok_or("E0531: finetune_instructions expects steps")?, "steps")?.max(0) as usize;
+            let lr = as_float(args, 2, "finetune_instructions")? as f32;
+            let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
+            Ok(loss_map(first, last))
+        }
+        _ => Err(format!("Gpt has no method `{method}`")),
+    }
+}
+
+/// `{first, last}` — a loss inicial e final de um treino (formato comum).
+fn loss_map(first: f32, last: f32) -> Value {
+    Value::Map(Rc::new(std::cell::RefCell::new(vec![
+        ("first".to_string(), Value::Float(first as f64)),
+        ("last".to_string(), Value::Float(last as f64)),
+    ])))
+}
+
+/// Extrai uma lista de ids (`[Int, ...]`) de um único `Value`.
+fn ids_of(v: &Value, what: &str) -> Result<Vec<usize>, String> {
+    match v {
+        Value::List(xs) => {
+            let mut out = Vec::new();
+            for it in xs.borrow().iter() {
+                let n = as_int(it, what)?;
+                if n < 0 {
+                    return Err(format!("E0531: {what} ids must be >= 0"));
+                }
+                out.push(n as usize);
+            }
+            Ok(out)
+        }
+        _ => Err(format!("E0531: {what} expects a list of ids")),
+    }
+}
+
+/// Exemplos de classificação: `(ids, rótulo)`.
+type LabeledExamples = Vec<(Vec<usize>, usize)>;
+/// Exemplos de instrução: `(prompt_ids, response_ids)`.
+type InstructionPairs = Vec<(Vec<usize>, Vec<usize>)>;
+
+/// Lê uma lista de exemplos `[(ids, label), ...]` para a classificação.
+fn classifier_examples(v: &Value) -> Result<LabeledExamples, String> {
+    let outer = match v {
+        Value::List(xs) => xs,
+        _ => return Err("E0531: finetune expects a list of (ids, label) tuples".to_string()),
+    };
+    let mut out = Vec::new();
+    for item in outer.borrow().iter() {
+        let pair = match item {
+            Value::Tuple(t) if t.len() == 2 => t,
+            _ => return Err("E0531: each classification example must be a (ids, label) tuple".to_string()),
+        };
+        let ids = ids_of(&pair[0], "example")?;
+        if ids.is_empty() {
+            return Err("E0531: example ids must not be empty".to_string());
+        }
+        let label = as_int(&pair[1], "label")?;
+        if label < 0 {
+            return Err("E0531: label must be >= 0".to_string());
+        }
+        out.push((ids, label as usize));
+    }
+    if out.is_empty() {
+        return Err("E0531: classification set must not be empty".to_string());
+    }
+    Ok(out)
+}
+
+/// Lê uma lista de exemplos `[(prompt_ids, response_ids), ...]` para instrução.
+fn instruction_examples(v: &Value) -> Result<InstructionPairs, String> {
+    let outer = match v {
+        Value::List(xs) => xs,
+        _ => return Err("E0531: finetune_instructions expects a list of (prompt, response) tuples".to_string()),
+    };
+    let mut out = Vec::new();
+    for item in outer.borrow().iter() {
+        let pair = match item {
+            Value::Tuple(t) if t.len() == 2 => t,
+            _ => return Err("E0531: each instruction example must be a (prompt, response) tuple".to_string()),
+        };
+        let prompt = ids_of(&pair[0], "prompt")?;
+        let response = ids_of(&pair[1], "response")?;
+        if prompt.is_empty() || response.is_empty() {
+            return Err("E0531: prompt and response must not be empty".to_string());
+        }
+        out.push((prompt, response));
+    }
+    if out.is_empty() {
+        return Err("E0531: instruction set must not be empty".to_string());
+    }
+    Ok(out)
+}
+
+/// `gpt.classifier(vocab, d, block_size, hidden, heads, num_classes, seed)` — um
+/// classificador (modelo-base + cabeça linear) para finetuning supervisionado.
+fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
+    let dim = |i: usize, what: &str| -> Result<usize, String> {
+        let n = as_int(args.get(i).ok_or_else(|| format!("E0531: gpt.classifier missing {what}"))?, what)?;
+        if n <= 0 {
+            return Err(format!("E0531: gpt.classifier {what} must be > 0"));
+        }
+        Ok(n as usize)
+    };
+    let (vocab, d, block, hidden, heads, nc) = (
+        dim(0, "vocab")?,
+        dim(1, "d")?,
+        dim(2, "block_size")?,
+        dim(3, "hidden")?,
+        dim(4, "heads")?,
+        dim(5, "num_classes")?,
+    );
+    let seed = as_int(args.get(6).ok_or("E0531: gpt.classifier expects a seed")?, "seed")? as u64;
+    let mut rng = ayize_stdlib::random::Rng::new(seed);
+    Ok(obj("Classifier", ayize_stdlib::gpt::Classifier::new(vocab, d, block, hidden, heads, nc, &mut rng)))
+}
+
+fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .finetune([(ids, label), ...], steps, lr) → {first, last, accuracy}
+        "finetune" => {
+            let examples = classifier_examples(args.first().ok_or("E0531: finetune expects examples")?)?;
+            let steps = as_int(args.get(1).ok_or("E0531: finetune expects steps")?, "steps")?.max(0) as usize;
+            let lr = as_float(args, 2, "finetune")? as f32;
+            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
+                ("first".to_string(), Value::Float(first as f64)),
+                ("last".to_string(), Value::Float(last as f64)),
+                ("accuracy".to_string(), Value::Float(acc as f64)),
+            ]))))
+        }
+        // .predict(ids) → classe prevista (Int)
+        "predict" => {
+            let ids = arg_ids(args, 0, "predict")?;
+            if ids.is_empty() {
+                return Err("E0531: predict expects a non-empty list of ids".to_string());
+            }
+            Ok(Value::Int(clf.predict(&ids) as i64))
+        }
+        _ => Err(format!("Classifier has no method `{method}`")),
+    }
+}
+
+// ── nn + autograd (treino de dentro do .az — o objetivo Raschka/Karpathy) ────
+
+use ayize_stdlib::autograd::{self as ag, Var};
+
+/// Extrai um `&Var` de um argumento `Value::Object`.
+fn arg_var<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a Var, String> {
+    match args.get(i) {
+        Some(Value::Object { data, .. }) => {
+            data.downcast_ref::<Var>().ok_or_else(|| format!("E0531: `{method}` expects a Var (autograd node)"))
+        }
+        _ => Err(format!("E0531: `{method}` expects a Var argument")),
+    }
+}
+
+/// `nn.param(tensor)` — embrulha um tensor num nó diferenciável (folha treinável).
+fn nn_param(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", Var::new(arg_tensor(args, 0, "param")?.clone())))
+}
+fn nn_matmul(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::matmul(arg_var(args, 0, "matmul")?, arg_var(args, 1, "matmul")?)))
+}
+fn nn_add(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::add(arg_var(args, 0, "add")?, arg_var(args, 1, "add")?)))
+}
+fn nn_add_bias(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::add_bias(arg_var(args, 0, "add_bias")?, arg_var(args, 1, "add_bias")?)))
+}
+fn nn_relu(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::relu(arg_var(args, 0, "relu")?)))
+}
+fn nn_gelu(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::gelu(arg_var(args, 0, "gelu")?)))
+}
+fn nn_softmax_rows(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::softmax_rows(arg_var(args, 0, "softmax_rows")?)))
+}
+fn nn_mse(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::mse(arg_var(args, 0, "mse")?, arg_tensor(args, 1, "mse")?)))
+}
+fn nn_cross_entropy(args: &[Value]) -> Result<Value, String> {
+    let logits = arg_var(args, 0, "cross_entropy")?;
+    let targets: Vec<usize> = match args.get(1) {
+        Some(Value::List(xs)) => {
+            let mut t = Vec::new();
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "cross_entropy target")?;
+                if n < 0 {
+                    return Err("E0531: cross_entropy targets must be >= 0".to_string());
+                }
+                t.push(n as usize);
+            }
+            t
+        }
+        _ => return Err("E0531: cross_entropy expects a list of target indices".to_string()),
+    };
+    Ok(obj("Var", ag::cross_entropy(logits, &targets)))
+}
+fn nn_backward(args: &[Value]) -> Result<Value, String> {
+    let loss = arg_var(args, 0, "backward")?;
+    // Guarda de correção (Graydon): uma loss NaN/Inf é divergência — FALHA aqui,
+    // em vez de propagar gradientes corrompidos em silêncio por todo o modelo.
+    if !loss.value().data.iter().all(|x| x.is_finite()) {
+        return Err(
+            "E0549: non-finite loss (NaN/Inf) — training diverged (try a smaller learning rate)".to_string(),
+        );
+    }
+    ag::backward(loss);
+    Ok(Value::Nil)
+}
+/// Extrai uma lista de parâmetros `Var` do primeiro argumento (para os optimizers).
+fn arg_param_list(args: &[Value], what: &str) -> Result<Vec<Var>, String> {
+    match args.first() {
+        Some(Value::List(xs)) => {
+            let mut p = Vec::new();
+            for item in xs.borrow().iter() {
+                match item {
+                    Value::Object { data, .. } if data.downcast_ref::<Var>().is_some() => {
+                        p.push(data.downcast_ref::<Var>().unwrap().clone());
+                    }
+                    _ => return Err(format!("E0531: {what} params must be a list of Var")),
+                }
+            }
+            Ok(p)
+        }
+        _ => Err(format!("E0531: {what} expects a list of params")),
+    }
+}
+
+fn nn_sgd(args: &[Value]) -> Result<Value, String> {
+    let params = arg_param_list(args, "sgd")?;
+    let lr = as_float(args, 1, "sgd")? as f32;
+    Ok(obj("Sgd", ayize_stdlib::optim::Sgd::new(params, lr)))
+}
+
+fn nn_adam(args: &[Value]) -> Result<Value, String> {
+    let params = arg_param_list(args, "adam")?;
+    let lr = as_float(args, 1, "adam")? as f32;
+    Ok(obj("Adam", std::cell::RefCell::new(ayize_stdlib::optim::Adam::new(params, lr))))
+}
+
+fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "value" => Ok(obj("Tensor", v.value())),
+        "grad" => Ok(obj("Tensor", v.grad())),
+        "zero_grad" => {
+            v.zero_grad();
+            Ok(Value::Nil)
+        }
+        _ => Err(format!("Var has no method `{method}`")),
+    }
+}
+
+fn sgd_method(o: &ayize_stdlib::optim::Sgd, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "step" => {
+            o.step();
+            Ok(Value::Nil)
+        }
+        "zero_grad" => {
+            o.zero_grad();
+            Ok(Value::Nil)
+        }
+        _ => Err(format!("Sgd has no method `{method}`")),
+    }
+}
+
+fn adam_method(
+    cell: &std::cell::RefCell<ayize_stdlib::optim::Adam>,
+    method: &str,
+    _args: &[Value],
+) -> Result<Value, String> {
+    match method {
+        "step" => {
+            cell.borrow_mut().step(); // Adam tem estado mutável (momentos)
+            Ok(Value::Nil)
+        }
+        "zero_grad" => {
+            cell.borrow().zero_grad();
+            Ok(Value::Nil)
+        }
+        _ => Err(format!("Adam has no method `{method}`")),
+    }
+}

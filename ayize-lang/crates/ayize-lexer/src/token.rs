@@ -1,0 +1,157 @@
+//! Tokens da linguagem Ayize.
+//!
+//! O `enum Token` é a definição completa do vocabulário léxico da Ayize.
+//! Os atributos `#[token]` casam texto exacto; `#[regex]` casam padrões.
+//! O `logos` gera um DFA a partir destas anotações e aplica *maximal munch*
+//! (o padrão mais longo ganha) automaticamente.
+
+use logos::{Lexer, Logos};
+
+/// Lê uma string `"..."` a partir da aspa de abertura (já consumida). Suporta
+/// interpolação `${...}` com aspas lá dentro: dentro de um `${...}` (chavetas
+/// balanceadas) uma `"` abre/fecha uma string ANINHADA e não termina a exterior.
+/// Devolve a fatia completa (com as duas aspas) ou `None` se a string não fechar.
+fn lex_string(lex: &mut Lexer<Token>) -> Option<String> {
+    let bytes = lex.remainder().as_bytes();
+    let mut i = 0;
+    let mut brace_depth = 0usize; // profundidade de `${ ... }`
+    let mut in_inner_str = false; // dentro de uma string aninhada num `${...}`
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i += 2; // salta o escape (no texto exterior ou numa string aninhada)
+            continue;
+        }
+        if brace_depth == 0 {
+            // texto da string exterior
+            if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+                brace_depth = 1;
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                lex.bump(i + 1); // consome até à aspa de fecho (inclusive)
+                return Some(lex.slice().to_string());
+            }
+        } else if in_inner_str {
+            if b == b'"' {
+                in_inner_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_inner_str = true,
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth -= 1,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None // string não terminada
+}
+
+/// Todos os tokens (o vocabulário léxico) da Ayize. Gerado num DFA pelo `logos`.
+#[derive(Logos, Debug, Clone, PartialEq)]
+// Entre tokens, ignora espaços em branco e comentários de linha (não geram token).
+#[logos(skip r"[ \t\r\n\f]+")]
+#[logos(skip r"//[^\n]*")]
+pub enum Token {
+    // ── Palavras-chave ──────────────────────────────────────────────
+    #[token("fn")]       Fn,
+    #[token("let")]      Let,
+    #[token("mut")]      Mut,
+    #[token("if")]       If,
+    #[token("else")]     Else,
+    #[token("for")]      For,
+    #[token("in")]       In,
+    #[token("while")]    While,
+    #[token("loop")]     Loop,
+    #[token("break")]    Break,
+    #[token("continue")] Continue,
+    #[token("return")]   Return,
+    #[token("match")]    Match,
+    #[token("defer")]    Defer,
+    #[token("spawn")]    Spawn,
+    #[token("contract")] Contract,
+    #[token("type")]     Type,
+    #[token("import")]   Import,
+    #[token("extern")]   Extern,
+    #[token("pipeline")] Pipeline,
+    #[token("with")]     With,
+    #[token("is")]       Is,
+    #[token("true")]     True,
+    #[token("false")]    False,
+    #[token("nil")]      Nil,
+
+    // ── Tipos primitivos como palavras-chave (ajudam o parser) ──────
+    #[token("tensor")]   Tensor,
+    #[token("chan")]     Chan,
+    #[token("dyn")]      Dyn,
+    #[token("list")]     List,
+    #[token("set")]      Set,
+    #[token("dict")]     Dict,
+
+    // ── Doc comments (`///`) — capturados como token, ao contrário do `//`
+    // normal (que é descartado pelo skip). Prioridade explícita para ganhar ao
+    // skip de `//` no empate de comprimento. O conteúdo vem sem o `///` e trimado.
+    #[regex(r"///[^\n]*", |lex| lex.slice()[3..].trim().to_string(), priority = 10)]
+    DocComment(String),
+
+    // ── Literais (com callback para extrair o valor) ────────────────
+    // Float casa mais caracteres que Int → maximal munch escolhe-o sozinho.
+    #[regex(r"[0-9]+\.[0-9]+", |lex| lex.slice().parse::<f64>().ok())]
+    Float(f64),
+    #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().ok())]
+    Int(i64),
+    // A string inteira, incl. interpolação ${...} — partida depois (ver interp.rs).
+    // Um callback (não uma regex) porque dentro de `${...}` pode haver aspas: em
+    // `"${m["k"]}"` ou `"${f("x")}"` a `"` interior NÃO termina a string. O scanner
+    // balanceia as chavetas de `${...}` e ignora aspas dentro de strings aninhadas.
+    #[token("\"", lex_string)]
+    Str(String),
+    // Identificador: vem DEPOIS das keywords; em empate de comprimento o `#[token]` ganha.
+    #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
+    Ident(String),
+
+    // ── Operadores compostos (maximal munch garante prioridade) ─────
+    #[token("->")]  Arrow,
+    #[token("<-")]  ChanOp,
+    #[token("=>")]  FatArrow,
+    #[token("==")]  EqEq,
+    #[token("!=")]  NotEq,
+    #[token("<=")]  Le,
+    #[token(">=")]  Ge,
+    #[token("&&")]  AndAnd,
+    #[token("||")]  OrOr,
+    #[token("..=")] DotDotEq,
+    #[token("..")]  DotDot,
+    #[token("::")]  ColonColon,
+    #[token("|>")]  PipeOp,
+    #[token("**")]  Power,
+
+    // ── Operadores simples ──────────────────────────────────────────
+    #[token("@")]  At,
+    #[token("+")]  Plus,
+    #[token("-")]  Minus,
+    #[token("*")]  Star,
+    #[token("/")]  Slash,
+    #[token("%")]  Percent,
+    #[token("=")]  Eq,
+    #[token("<")]  Lt,
+    #[token(">")]  Gt,
+    #[token("!")]  Bang,
+    #[token("?")]  Question,
+    #[token(".")]  Dot,
+
+    // ── Pontuação ───────────────────────────────────────────────────
+    #[token("(")] LParen,
+    #[token(")")] RParen,
+    #[token("{")] LBrace,
+    #[token("}")] RBrace,
+    #[token("[")] LBracket,
+    #[token("]")] RBracket,
+    #[token(",")] Comma,
+    #[token(";")] Semicolon,
+    #[token(":")] Colon,
+    #[token("|")] Pipe,
+}

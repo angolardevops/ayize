@@ -1,0 +1,144 @@
+// compiler/lexer.az — o lexer da Ayize, escrito EM Ayize (auto-hospedagem, Parte 11).
+//
+// NOTA: este é o design self-hosted. NÃO corre no interpretador actual (Parte 8),
+// que ainda não suporta `type` com métodos, `match` com guardas, nem enums `Token.*`.
+// É o alvo: quando a linguagem crescer (Partes 14–15), este ficheiro substitui o
+// lexer em Rust. Mostramo-lo completo para o bootstrap ser concreto.
+
+// Os tokens (equivalente ao enum Rust da Parte 4).
+contract Token {}            // marcador; as variantes são Token.Fn, Token.Int(i), ...
+
+type Lexer {
+    src: string
+    pos: int
+
+    fn new(src: string) -> Lexer {
+        return Lexer{ src: src, pos: 0 }
+    }
+
+    // Devolve o próximo token (ou Token.Eof no fim).
+    fn next(self) -> Token {
+        self.skip_espacos()
+        if self.pos >= self.src.len() { return Token.Eof }
+        let c = self.src[self.pos]
+
+        match c {
+            '0'..='9'         => return self.numero()
+            '"'               => return self.texto()
+            _ if c.is_alpha() => return self.ident_ou_keyword()
+            _                 => return self.operador()
+        }
+    }
+
+    // Ignora espaços, tabs, novas linhas e comentários de linha.
+    fn skip_espacos(self) {
+        while self.pos < self.src.len() {
+            let c = self.src[self.pos]
+            if c == ' ' or c == '\t' or c == '\n' or c == '\r' {
+                self.pos = self.pos + 1
+            } else if self.starts_with("//") {
+                while self.pos < self.src.len() and self.src[self.pos] != '\n' {
+                    self.pos = self.pos + 1
+                }
+            } else {
+                return
+            }
+        }
+    }
+
+    // `true` se o resto da fonte começa por `s`.
+    fn starts_with(self, s: string) -> bool {
+        if self.pos + s.len() > self.src.len() { return false }
+        let mut i = 0
+        for ch in s {
+            if self.src[self.pos + i] != ch { return false }
+            i = i + 1
+        }
+        return true
+    }
+
+    // Inteiro ou float: [0-9]+ ( "." [0-9]+ )?
+    fn numero(self) -> Token {
+        let inicio = self.pos
+        while self.pos < self.src.len() and self.src[self.pos].is_digit() {
+            self.pos = self.pos + 1
+        }
+        if self.pos < self.src.len() and self.src[self.pos] == '.' {
+            self.pos = self.pos + 1
+            while self.pos < self.src.len() and self.src[self.pos].is_digit() {
+                self.pos = self.pos + 1
+            }
+            return Token.Float(float.parse(self.src.slice(inicio, self.pos)))
+        }
+        return Token.Int(int.parse(self.src.slice(inicio, self.pos)))
+    }
+
+    // String entre aspas (a interpolação ${} é tratada num segundo passo).
+    fn texto(self) -> Token {
+        let inicio = self.pos
+        self.pos = self.pos + 1                 // consome a aspa de abertura
+        while self.pos < self.src.len() and self.src[self.pos] != '"' {
+            if self.src[self.pos] == '\\' { self.pos = self.pos + 1 }   // escape
+            self.pos = self.pos + 1
+        }
+        self.pos = self.pos + 1                 // consome a aspa de fecho
+        return Token.Str(self.src.slice(inicio + 1, self.pos - 1))
+    }
+
+    // Identificador ou palavra-chave.
+    fn ident_ou_keyword(self) -> Token {
+        let inicio = self.pos
+        while self.pos < self.src.len() and self.src[self.pos].is_alnum_() {
+            self.pos = self.pos + 1
+        }
+        let palavra = self.src.slice(inicio, self.pos)
+        match palavra {
+            "fn"     => return Token.Fn
+            "let"    => return Token.Let
+            "mut"    => return Token.Mut
+            "if"     => return Token.If
+            "else"   => return Token.Else
+            "for"    => return Token.For
+            "in"     => return Token.In
+            "return" => return Token.Return
+            "match"  => return Token.Match
+            "true"   => return Token.True
+            "false"  => return Token.False
+            _        => return Token.Ident(palavra)
+        }
+    }
+
+    // Operadores e pontuação — maximal munch à mão (o mais longo primeiro).
+    fn operador(self) -> Token {
+        if self.starts_with("..=") { self.pos = self.pos + 3; return Token.DotDotEq }
+        if self.starts_with("|>")  { self.pos = self.pos + 2; return Token.PipeOp }
+        if self.starts_with("->")  { self.pos = self.pos + 2; return Token.Arrow }
+        if self.starts_with("<-")  { self.pos = self.pos + 2; return Token.ChanOp }
+        if self.starts_with("==")  { self.pos = self.pos + 2; return Token.EqEq }
+        if self.starts_with("**")  { self.pos = self.pos + 2; return Token.Power }
+        let c = self.src[self.pos]
+        self.pos = self.pos + 1
+        return self.single_char(c)
+    }
+
+    // Operador de um só caractere.
+    fn single_char(self, c: char) -> Token {
+        match c {
+            '+' => return Token.Plus
+            '-' => return Token.Minus
+            '*' => return Token.Star
+            '/' => return Token.Slash
+            '@' => return Token.At
+            '=' => return Token.Eq
+            '<' => return Token.Lt
+            '>' => return Token.Gt
+            '(' => return Token.LParen
+            ')' => return Token.RParen
+            '{' => return Token.LBrace
+            '}' => return Token.RBrace
+            ',' => return Token.Comma
+            ':' => return Token.Colon
+            _   => return Token.Error(c)
+        }
+    }
+}
