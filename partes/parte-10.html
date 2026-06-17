@@ -66,8 +66,12 @@
             (<a href="../ayeze-lang/crates/ayeze-hal/src/lib.rs" target="_blank">lib.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-hal/src/detect.rs" target="_blank">detect.rs</a>) e o executor paralelo em
             <a href="../ayeze-lang/crates/ayeze-runtime/src/lib.rs" target="_blank"><code>ayeze-runtime/</code></a>.
-            O <code>CpuDevice</code> (matmul real) e o paralelismo são testados; o scheduler M:N work-stealing
-            (crossbeam) e os devices GPU/NPU são o design de produção (referência).
+            O <code>CpuDevice</code> (matmul real) e o paralelismo são testados. Há agora também um
+            <strong>device GPU real e portável</strong> (<code>WgpuDevice</code>, via <code>wgpu</code>) atrás da feature
+            opcional <code>gpu-wgpu</code>: a matmul corre num shader de compute (WGSL) e é testada contra o CPU —
+            até num adapter por software (Lavapipe), o que a torna validável sem hardware. O scheduler M:N
+            work-stealing (crossbeam) e o backend CUDA/NPU continuam design de produção (ver
+            <a href="../docs/ROADMAP.md" target="_blank">ROADMAP</a>).
           </div>
         </div>
         <p>Uma <em>thread</em> do sistema operativo é cara: ~1–8&nbsp;MB de stack, e o SO faz a troca de contexto.
