@@ -176,6 +176,16 @@ mod tests {
     }
 
     #[test]
+    fn import_random_rng_mutavel() {
+        // Seed determinística → valor reprodutível (objeto opaco com estado).
+        let rng = "import random\nfn main() { let r = random.Rng(42)  return r.range(0, 100) }";
+        assert_eq!(run_str(rng).unwrap(), Value::Int(42));
+        // shuffle muta a lista no lugar (preserva o comprimento).
+        let sh = "import random\nfn main() { let r = random.Rng(7)  let mut d = [1, 2, 3, 4, 5]  r.shuffle(d)  return d.len() }";
+        assert_eq!(run_str(sh).unwrap(), Value::Int(5));
+    }
+
+    #[test]
     fn import_regex_objeto_opaco() {
         use std::rc::Rc;
         // compilar → find
