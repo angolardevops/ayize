@@ -272,15 +272,61 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
 /// despacho de métodos de `type`). `Some(Err)` se for o método certo com aridade
 /// errada.
 fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
-    match name {
-        "len" if args.is_empty() => match recv {
+    // `.len()` — comum a listas, strings e tuplos.
+    if name == "len" {
+        if !args.is_empty() {
+            return Some(Err(rt("E0545", "`len` takes no arguments".to_string())));
+        }
+        return match recv {
             Value::List(xs) => Some(Ok(Value::Int(xs.borrow().len() as i64))),
             Value::Tuple(xs) => Some(Ok(Value::Int(xs.len() as i64))),
             Value::Str(s) => Some(Ok(Value::Int(s.chars().count() as i64))),
             _ => None,
-        },
-        "len" => Some(Err(rt("E0545", "`len` takes no arguments".to_string()))),
-        _ => None,
+        };
+    }
+    // Métodos de string.
+    if let Value::Str(s) = recv {
+        return Some(str_method(s, name, args));
+    }
+    None
+}
+
+/// Argumento de string posicional para um método built-in.
+fn str_arg(args: &[Value], i: usize, method: &str) -> EvalResult<String> {
+    match args.get(i) {
+        Some(Value::Str(s)) => Ok(s.to_string()),
+        Some(other) => Err(rt(
+            "E0546",
+            format!("`{method}` expects a string argument, got {}", type_name(other)),
+        )),
+        None => Err(rt("E0546", format!("`{method}` is missing an argument"))),
+    }
+}
+
+/// Métodos built-in de string. Erro (E0542) se o método não existir.
+fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
+    let s_val = |x: String| Ok(Value::Str(Rc::new(x)));
+    match name {
+        "bytes" => Ok(Value::List(Rc::new(RefCell::new(
+            s.bytes().map(|b| Value::Int(b as i64)).collect(),
+        )))),
+        "upper" => s_val(s.to_uppercase()),
+        "lower" => s_val(s.to_lowercase()),
+        "trim" => s_val(s.trim().to_string()),
+        "contains" => Ok(Value::Bool(s.contains(&str_arg(args, 0, "contains")?))),
+        "starts_with" => Ok(Value::Bool(s.starts_with(&str_arg(args, 0, "starts_with")?))),
+        "ends_with" => Ok(Value::Bool(s.ends_with(&str_arg(args, 0, "ends_with")?))),
+        "replace" => s_val(s.replace(&str_arg(args, 0, "replace")?, &str_arg(args, 1, "replace")?)),
+        "split" => {
+            let sep = str_arg(args, 0, "split")?;
+            let parts: Vec<Value> = if sep.is_empty() {
+                s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect()
+            } else {
+                s.split(&sep).map(|p| Value::Str(Rc::new(p.to_string()))).collect()
+            };
+            Ok(Value::List(Rc::new(RefCell::new(parts))))
+        }
+        _ => Err(rt("E0542", format!("string has no method `{name}`"))),
     }
 }
 
