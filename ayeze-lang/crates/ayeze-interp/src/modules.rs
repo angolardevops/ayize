@@ -77,6 +77,10 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("exec", os_exec),
             ],
         )),
+        "linalg" => Some(module(
+            "linalg",
+            &[("matrix", la_matrix), ("vector", la_vector), ("zeros", la_zeros)],
+        )),
         _ => None,
     }
 }
@@ -100,8 +104,33 @@ pub fn call_method(
         "Rng" => data
             .downcast_ref::<std::cell::RefCell<ayeze_stdlib::random::Rng>>()
             .map(|cell| rng_method(cell, method, args)),
+        "Tensor" => data
+            .downcast_ref::<ayeze_stdlib::linalg::Tensor>()
+            .map(|t| tensor_method(t, method, args)),
         _ => None,
     }
+}
+
+/// Operadores sobre tensores: `a @ b` (matmul) e `a + b` (soma elemento-a-elemento).
+/// Usado pelo `apply_binop` do interpretador. Devolve `Err` legível em mismatch de
+/// forma (a tipagem gradual de shapes apanha-o em compile time quando anotado; aqui
+/// é a rede de segurança em runtime).
+pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, String> {
+    use ayeze_stdlib::linalg;
+    let (Value::Object { data: ld, .. }, Value::Object { data: rd, .. }) = (l, r) else {
+        return Err(format!(
+            "E0510: tensor operator needs two tensors, got {} and {}",
+            crate::value::type_name(l),
+            crate::value::type_name(r)
+        ));
+    };
+    let (Some(a), Some(b)) =
+        (ld.downcast_ref::<linalg::Tensor>(), rd.downcast_ref::<linalg::Tensor>())
+    else {
+        return Err("E0510: tensor operator needs two tensors".to_string());
+    };
+    let out = if op_is_matmul { linalg::matmul(a, b) } else { linalg::add(a, b) };
+    out.map(|t| obj("Tensor", t))
 }
 
 /// Embrulha um valor Rust opaco (ex.: `Duration`) num `Value::Object`.
@@ -709,4 +738,91 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
         }
         Err(e) => err(format!("exec failed to launch `{cmd}`: {e}")),
     })
+}
+
+// ── linalg (tensores como objetos de 1ª classe — o coração do track de IA) ───
+
+/// Extrai uma lista de números (`Int`/`Float`) como `Vec<f32>`.
+fn as_f32_list(v: Option<&Value>, what: &str) -> Result<Vec<f32>, String> {
+    match v {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::with_capacity(xs.borrow().len());
+            for item in xs.borrow().iter() {
+                out.push(match item {
+                    Value::Int(n) => *n as f32,
+                    Value::Float(x) => *x as f32,
+                    other => return Err(format!("E0531: {what} must be numbers, got {}", crate::value::type_name(other))),
+                });
+            }
+            Ok(out)
+        }
+        _ => Err(format!("E0531: {what} expects a list of numbers")),
+    }
+}
+
+fn la_matrix(args: &[Value]) -> Result<Value, String> {
+    let rows = need_count(args, "matrix")?;
+    let cols = as_int(args.get(1).ok_or("E0531: matrix expects cols")?, "matrix")? as usize;
+    let data = as_f32_list(args.get(2), "matrix data")?;
+    Ok(match ayeze_stdlib::linalg::Tensor::matrix(rows, cols, data) {
+        Ok(t) => ok(obj("Tensor", t)),
+        Err(e) => err(e),
+    })
+}
+
+fn la_vector(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Tensor", ayeze_stdlib::linalg::Tensor::vector(as_f32_list(args.first(), "vector data")?)))
+}
+
+fn la_zeros(args: &[Value]) -> Result<Value, String> {
+    let shape: Vec<usize> = match args.first() {
+        Some(Value::List(xs)) => {
+            let mut s = Vec::new();
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "zeros dim")?;
+                if n < 0 {
+                    return Err("E0531: zeros dims must be non-negative".to_string());
+                }
+                s.push(n as usize);
+            }
+            s
+        }
+        _ => return Err("E0531: zeros expects a shape list".to_string()),
+    };
+    Ok(obj("Tensor", ayeze_stdlib::linalg::Tensor::zeros(shape)))
+}
+
+/// Extrai um `&Tensor` de um argumento `Value::Object`.
+fn arg_tensor<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a ayeze_stdlib::linalg::Tensor, String> {
+    match args.get(i) {
+        Some(Value::Object { data, .. }) => data
+            .downcast_ref::<ayeze_stdlib::linalg::Tensor>()
+            .ok_or_else(|| format!("E0531: `{method}` expects a tensor argument")),
+        _ => Err(format!("E0531: `{method}` expects a tensor argument")),
+    }
+}
+
+fn tensor_method(t: &ayeze_stdlib::linalg::Tensor, method: &str, args: &[Value]) -> Result<Value, String> {
+    use ayeze_stdlib::linalg;
+    let tensor = |r: Result<linalg::Tensor, String>| r.map(|t| obj("Tensor", t));
+    match method {
+        "shape" => Ok(str_or_int_list(&t.shape)),
+        "to_list" => {
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x as f64)).collect()))))
+        }
+        "matmul" => tensor(linalg::matmul(t, arg_tensor(args, 0, "matmul")?)),
+        "add" => tensor(linalg::add(t, arg_tensor(args, 0, "add")?)),
+        "scale" => Ok(obj("Tensor", linalg::scale(t, as_float(args, 0, "scale")? as f32))),
+        "transpose" => tensor(linalg::transpose(t)),
+        "dot" => linalg::dot(t, arg_tensor(args, 0, "dot")?).map(|x| Value::Float(x as f64)),
+        "relu" => Ok(obj("Tensor", linalg::relu(t))),
+        "softmax" => Ok(obj("Tensor", linalg::softmax(t))),
+        "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
+        _ => Err(format!("Tensor has no method `{method}`")),
+    }
+}
+
+/// `Vec<usize>` → lista de `Int` (para `.shape`).
+fn str_or_int_list(dims: &[usize]) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(dims.iter().map(|d| Value::Int(*d as i64)).collect())))
 }
