@@ -841,13 +841,14 @@ WARN ts=... slow upstream ms=1300
 ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             </div>
             <p style="margin-bottom:0">É o mecanismo que fará a superfície <strong>migrar de Rust para <code>.az</code></strong>
-            módulo a módulo. Já ligados: <code>log</code>, <code>crypto</code>, <code>hash</code>, <code>path</code> e
-            <code>time</code> (nativas <strong>falíveis</strong> que devolvem <code>Ok/Err</code>, desempacotados com
-            <code>?</code>); métodos built-in: <code>.len()</code> e métodos de string (<code>.bytes()</code>,
-            <code>.upper()</code>, <code>.split()</code>, <code>.contains()</code>, <code>.trim()</code>, …) com escapes
-            <code>\n</code>/<code>\t</code>; e <strong>objetos opacos com métodos</strong> (<code>time.Stopwatch.start()</code> →
-            <code>sw.elapsed().millis()</code>) via namespaces aninhados (<code>time.Duration</code>). Os restantes
-            seguem incrementalmente.</p>
+            módulo a módulo. Já ligados: <code>log</code>, <code>crypto</code>, <code>hash</code>, <code>path</code>,
+            <code>time</code> e <code>regex</code> (nativas <strong>falíveis</strong> que devolvem <code>Ok/Err</code>,
+            desempacotados com <code>?</code>); métodos built-in: <code>.len()</code> e métodos de string
+            (<code>.bytes()</code>, <code>.upper()</code>, <code>.split()</code>, <code>.contains()</code>,
+            <code>.trim()</code>, …) com escapes <code>\n</code>/<code>\t</code>; e <strong>objetos opacos com
+            métodos</strong> — <code>time.Stopwatch.start()</code> → <code>sw.elapsed().millis()</code> (namespaces
+            aninhados) e <code>regex.new(p)?</code> → <code>re.is_match(t)</code>. Os restantes seguem
+            incrementalmente.</p>
           </div>
         </div>
 
