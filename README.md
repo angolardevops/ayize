@@ -138,6 +138,9 @@ a partir de `.az`:
 $ ayeze run ayeze-lang/examples/stdlib/nanogpt.az
 ```
 
+Guia passo-a-passo (estilo Raschka, *aprender-fazendo*):
+[docs/BUILD-AN-LLM.md](docs/BUILD-AN-LLM.md).
+
 ## O curso (tutor)
 
 O diretório [`partes/`](partes/) é um curso de 16 capítulos que **constrói o
