@@ -85,6 +85,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "http",
             &[("get", http_get), ("post", http_post), ("dispatch", http_dispatch), ("serve", http_serve)],
         )),
+        "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
         "nn" => Some(module(
             "nn",
             &[
@@ -133,6 +134,10 @@ pub fn call_method(
         "Adam" => data
             .downcast_ref::<std::cell::RefCell<ayeze_stdlib::optim::Adam>>()
             .map(|cell| adam_method(cell, method, args)),
+        "CharTokenizer" => data
+            .downcast_ref::<ayeze_stdlib::tokenizer::CharTokenizer>()
+            .map(|t| char_tok_method(t, method, args)),
+        "Bpe" => data.downcast_ref::<ayeze_stdlib::tokenizer::Bpe>().map(|t| bpe_method(t, method, args)),
         _ => None,
     }
 }
@@ -964,6 +969,65 @@ fn tensor_method(t: &ayeze_stdlib::linalg::Tensor, method: &str, args: &[Value])
 /// `Vec<usize>` → lista de `Int` (para `.shape`).
 fn str_or_int_list(dims: &[usize]) -> Value {
     Value::List(Rc::new(std::cell::RefCell::new(dims.iter().map(|d| Value::Int(*d as i64)).collect())))
+}
+
+// ── tokenizer (texto ↔ ids — a porta para treinar sobre texto) ───────────────
+
+fn tok_char(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "char")?;
+    Ok(obj("CharTokenizer", ayeze_stdlib::tokenizer::CharTokenizer::from_text(&text)))
+}
+
+fn tok_bpe(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "bpe")?;
+    let vocab = as_int(args.get(1).ok_or("E0531: bpe expects (text, vocab_size)")?, "bpe vocab")?;
+    if vocab < 256 {
+        return Err("E0531: bpe vocab_size must be >= 256".to_string());
+    }
+    Ok(obj("Bpe", ayeze_stdlib::tokenizer::Bpe::train(&text, vocab as usize)))
+}
+
+/// Extrai uma lista de ids (`Int` >= 0) como `Vec<usize>`.
+fn arg_ids(args: &[Value], i: usize, method: &str) -> Result<Vec<usize>, String> {
+    match args.get(i) {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "id")?;
+                if n < 0 {
+                    return Err(format!("E0531: `{method}` ids must be >= 0"));
+                }
+                out.push(n as usize);
+            }
+            Ok(out)
+        }
+        _ => Err(format!("E0531: `{method}` expects a list of ids")),
+    }
+}
+
+fn char_tok_method(t: &ayeze_stdlib::tokenizer::CharTokenizer, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
+        "encode" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            t.encode(&arg_str(args, 0, "encode")?).into_iter().map(|n| Value::Int(n as i64)).collect(),
+        )))),
+        "decode" => Ok(Value::Str(Rc::new(t.decode(&arg_ids(args, 0, "decode")?)))),
+        _ => Err(format!("CharTokenizer has no method `{method}`")),
+    }
+}
+
+fn bpe_method(t: &ayeze_stdlib::tokenizer::Bpe, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
+        "encode" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            t.encode(&arg_str(args, 0, "encode")?).into_iter().map(|n| Value::Int(n as i64)).collect(),
+        )))),
+        "decode" => {
+            let ids: Vec<u32> = arg_ids(args, 0, "decode")?.into_iter().map(|n| n as u32).collect();
+            Ok(Value::Str(Rc::new(t.decode(&ids))))
+        }
+        _ => Err(format!("Bpe has no method `{method}`")),
+    }
 }
 
 // ── nn + autograd (treino de dentro do .az — o objetivo Raschka/Karpathy) ────
