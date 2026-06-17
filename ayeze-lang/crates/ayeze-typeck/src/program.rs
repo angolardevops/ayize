@@ -92,6 +92,12 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                 names.insert(name.clone());
                 collect_names_expr(value, names);
             }
+            Stmt::LetTuple { names: ns, value } => {
+                for n in ns {
+                    names.insert(n.clone());
+                }
+                collect_names_expr(value, names);
+            }
             Stmt::Assign { name, value } => {
                 names.insert(name.clone());
                 collect_names_expr(value, names);
@@ -199,6 +205,9 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 let mut inf = Infer::new();
                 record(inf.check_let(ty.as_ref(), value, env), out);
             }
+            // O valor de um destructuring é dinâmico (tuplo/lista) — sem anotação, só
+            // se verifica a expressão (a aridade é validada em runtime).
+            Stmt::LetTuple { value, .. } => check_one(value, env, out),
             Stmt::Assign { value, .. } => check_one(value, env, out),
             Stmt::SetField { object, value, .. } => {
                 check_one(object, env, out);

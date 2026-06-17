@@ -153,8 +153,12 @@
           <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/ast.rs</span></div>
 <pre><code class="language-rust">//! A árvore de sintaxe abstracta (AST) da Ayeze.
 
-/// Um bloco é uma sequência de statements (corpo de função, `if`, `for`).
-pub type Block = Vec&lt;Stmt&gt;;
+/// Um nó com a sua linha de origem (1-indexada) — a base dos tracebacks (Parte 8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spanned&lt;T&gt; { pub line: u32, pub node: T }
+
+/// Um bloco é uma sequência de statements, cada um com a sua linha de origem.
+pub type Block = Vec&lt;Spanned&lt;Stmt&gt;&gt;;
 
 /// Uma expressão — algo que produz um valor.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +197,7 @@ pub enum UnOp {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
     Let { name: String, mutable: bool, ty: Option&lt;Type&gt;, value: Expr },
+    LetTuple { names: Vec&lt;String&gt;, value: Expr },             // let (a, b) = expr — desempacota
     Assign { name: String, value: Expr },
     SetField { object: Expr, field: String, value: Expr },   // objecto.campo = valor
     Return(Option&lt;Expr&gt;),

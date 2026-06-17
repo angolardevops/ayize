@@ -710,6 +710,34 @@ mod tests {
     }
 
     #[test]
+    fn let_destructuring_de_tuplo_e_lista() {
+        // `let (a, b) = ...` desempacota tuplos (de funções) e listas.
+        let src = "fn par() { return (7, 9) } \
+                   fn main() { let (a, b) = par() \
+                   let (x, y, z) = [1, 2, 3] return a + b + x + y + z }";
+        assert_eq!(run_str_display(src).unwrap(), "Int(22)");
+    }
+
+    #[test]
+    fn let_destructuring_aridade_errada_falha_limpo() {
+        // Número de nomes diferente do tamanho do valor → erro claro (não silêncio).
+        let src = "fn main() { let (a, b) = [1, 2, 3] return a }";
+        let err = run_str_display(src).unwrap_err();
+        assert!(err.contains("E0546"), "veio: {err}");
+        assert!(err.contains("destructuring mismatch"));
+    }
+
+    #[test]
+    fn interpolacao_com_aspas_aninhadas() {
+        // Aspas DENTRO de `${...}` não terminam a string exterior: indexação de mapa
+        // com chave string e chamada com argumento string interpolam corretamente.
+        let src = "fn nome() { return \"Ayeze\" } \
+                   fn main() { let m = { \"k\": \"v\" } \
+                   return \"${m[\"k\"]}-${nome()}\" }";
+        assert_eq!(run_str_display(src).unwrap(), "Str(\"v-Ayeze\")");
+    }
+
+    #[test]
     fn recursao_infinita_e_erro_limpo_nao_stack_overflow() {
         // Hardening H2: corre na stack grande; o limite de profundidade dispara
         // antes do overflow do SO → [E0522], em vez de abortar o processo.
