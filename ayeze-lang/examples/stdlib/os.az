@@ -1,6 +1,6 @@
 // Uso do módulo `os` da stdlib (API .az): ambiente, argumentos e subprocessos.
-// NOTA: design da superfície — a implementação real e testada está em
-// crates/ayeze-stdlib/src/os.rs (Rust).
+// Implementação real e testada em crates/ayeze-stdlib/src/os.rs (Rust).
+// CORRE: ayeze run os.az
 
 import os
 
@@ -12,16 +12,18 @@ fn main() {
         print("HOME não definida")
     }
 
-    // argumentos da linha de comando
-    for arg in os.args() {
-        print("arg: ${arg}")
-    }
+    // diretoria de trabalho actual
+    let dir = os.cwd()?
+    print("cwd = ${dir}")
 
-    // correr um subprocesso e inspecionar o resultado
-    let r = os.exec("git", ["rev-parse", "--short", "HEAD"])?
-    if r.ok() {
-        print("commit = ${r.stdout}")
-    } else {
-        print("git falhou (${r.code}): ${r.stderr}")
-    }
+    // nº de argumentos da linha de comando
+    let n = os.args().len()
+    print("nº de args = ${n}")
+
+    // correr um subprocesso → mapa {code, stdout, stderr, ok}
+    let r = os.exec("echo", ["olá", "ayeze"])?
+    let okk = r["ok"]
+    let saida = r["stdout"]
+    print("echo ok? ${okk}")
+    print("saída: ${saida}")
 }
