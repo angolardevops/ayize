@@ -20,13 +20,13 @@ struct Cli {
 enum Cmd {
     /// Cria um novo projecto Ayeze.
     New { nome: String },
-    /// Corre um ficheiro .az (chama main()).
-    Run { ficheiro: String },
+    /// Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayeze.toml.
+    Run { ficheiro: Option<String> },
     /// Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr.
-    Check { ficheiro: String },
+    Check { ficheiro: Option<String> },
     /// Formata um ficheiro .az (canónico). Com --check, só verifica.
     Fmt {
-        ficheiro: String,
+        ficheiro: Option<String>,
         #[arg(long)]
         check: bool,
     },
@@ -40,10 +40,57 @@ fn main() -> ExitCode {
     std::panic::set_hook(Box::new(|_| {}));
     match Cli::parse().cmd {
         Cmd::New { nome } => cmd_new(&nome),
-        Cmd::Run { ficheiro } => cmd_run(&ficheiro),
-        Cmd::Check { ficheiro } => cmd_check(&ficheiro),
-        Cmd::Fmt { ficheiro, check } => cmd_fmt(&ficheiro, check),
+        Cmd::Run { ficheiro } => with_entry(ficheiro, cmd_run),
+        Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
+        Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
     }
+}
+
+/// Resolve o ficheiro-alvo e despacha. Sem `ficheiro` explícito, descobre o
+/// entrypoint do projecto via `Ayeze.toml` (como o `cargo` faz com o `Cargo.toml`).
+fn with_entry(ficheiro: Option<String>, run: impl FnOnce(&str) -> ExitCode) -> ExitCode {
+    match resolve_entry(ficheiro) {
+        Ok(path) => run(&path),
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Devolve o ficheiro explícito, ou o entrypoint do `Ayeze.toml` na directoria
+/// actual. O manifesto pode declarar `entry = "..."`; o default é `src/main.az`.
+fn resolve_entry(explicit: Option<String>) -> Result<String, String> {
+    if let Some(p) = explicit {
+        return Ok(p);
+    }
+    let manifest = std::path::Path::new("Ayeze.toml");
+    if !manifest.exists() {
+        return Err(
+            "no file given and no Ayeze.toml in the current directory\n  \
+             → pass a file (e.g. `ayeze run main.az`) or run inside a project created with `ayeze new`"
+                .to_string(),
+        );
+    }
+    let content = std::fs::read_to_string(manifest).map_err(|e| format!("could not read Ayeze.toml: {e}"))?;
+    let entry = manifest_entry(&content).unwrap_or_else(|| "src/main.az".to_string());
+    if !std::path::Path::new(&entry).exists() {
+        return Err(format!("entrypoint `{entry}` (from Ayeze.toml) does not exist"));
+    }
+    Ok(entry)
+}
+
+/// Lê `entry = "caminho"` do manifesto (parse mínimo, sem dependência de TOML).
+fn manifest_entry(content: &str) -> Option<String> {
+    for line in content.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("entry") {
+            if let Some(eq) = rest.trim_start().strip_prefix('=') {
+                return Some(eq.trim().trim_matches('"').to_string());
+            }
+        }
+    }
+    None
 }
 
 fn cmd_run(path: &str) -> ExitCode {
@@ -152,10 +199,28 @@ fn cmd_new(nome: &str) -> ExitCode {
         eprintln!("could not create project '{nome}'");
         return ExitCode::FAILURE;
     }
-    let manifest = format!("[package]\nname = \"{nome}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n");
+    let manifest = format!(
+        "[package]\nname = \"{nome}\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.az\"\n"
+    );
     let main_az = "fn main() {\n    print(\"Olá, Ayeze!\")\n}\n";
     let _ = fs::write(format!("{nome}/Ayeze.toml"), manifest);
     let _ = fs::write(format!("{nome}/src/main.az"), main_az);
     println!("project '{nome}' created");
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::manifest_entry;
+
+    #[test]
+    fn entry_do_manifesto() {
+        // default ausente → None (o chamador usa src/main.az)
+        assert_eq!(manifest_entry("[package]\nname = \"x\"\n"), None);
+        // chave entry explícita (com aspas e espaços)
+        assert_eq!(
+            manifest_entry("[package]\nname = \"x\"\nentry = \"app/start.az\"\n").as_deref(),
+            Some("app/start.az")
+        );
+    }
 }
