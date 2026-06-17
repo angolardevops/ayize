@@ -1,21 +1,25 @@
 // Uso do módulo `csv` da stdlib (API .az): ingestão de datasets tabulares (RFC
-// 4180 — aspas, vírgulas e quebras embutidas). NOTA: design da superfície;
-// implementação real e testada em crates/ayeze-stdlib/src/csv.rs (Rust).
+// 4180 — aspas, vírgulas e quebras embutidas). Implementação real e testada em
+// crates/ayeze-stdlib/src/csv.rs (Rust). CORRE: ayeze run csv.az
 
 import csv
-import fs
 
 fn main() {
-    // parse com cabeçalho: primeira linha = nomes das colunas
-    let (cols, registos) = csv.parse_with_header(fs.read("dataset.csv")?)?
-    print("colunas: ${cols}")
-
-    // pipeline de dados: filtrar/agregar uma coluna
+    // parse com cabeçalho → cada registo é um MAPA {coluna: valor}
+    let texto = "city,pop\nLisboa,545000\nLuanda,2776000\n"
+    let registos = csv.parse_with_header(texto)?
+    print("registos: ${registos.len()}")
     for r in registos {
-        print("${r["city"]} → ${r["pop"]}")
+        let cidade = r["city"]
+        let pop = r["pop"]
+        print("- ${cidade}: ${pop}")
     }
 
+    // parse de baixo nível (lista de linhas, cada linha lista de campos)
+    let linhas = csv.parse("a,b,c\n1,2,3\n")?
+    print("linhas (low-level): ${linhas.len()}")
+
     // escrever de volta (cita só o necessário, escapa aspas como "")
-    let linhas = [["id", "text"], ["1", "a,b\"c"]]
-    fs.write("saida.csv", csv.write(linhas))?
+    let out = csv.write([["id", "texto"], ["1", "a,b"]])
+    print(out)
 }

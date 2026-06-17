@@ -40,6 +40,10 @@ pub fn load_module(name: &str) -> Option<Value> {
         "time" => Some(time_module()),
         "regex" => Some(module("regex", &[("new", regex_new)])),
         "random" => Some(module("random", &[("Rng", rng_new)])),
+        "csv" => Some(module(
+            "csv",
+            &[("parse", csv_parse), ("parse_with_header", csv_parse_with_header), ("write", csv_write)],
+        )),
         _ => None,
     }
 }
@@ -414,4 +418,70 @@ fn rng_method(
         },
         _ => Err(format!("Rng has no method `{method}`")),
     }
+}
+
+// ── csv (ingestão de datasets — usa listas e mapas) ──────────────────────────
+
+/// `Vec<Vec<String>>` → lista de listas de strings.
+fn rows_to_value(rows: Vec<Vec<String>>) -> Value {
+    let list: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+                row.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+            )))
+        })
+        .collect();
+    Value::List(Rc::new(std::cell::RefCell::new(list)))
+}
+
+/// Lista de listas de strings → `Vec<Vec<String>>` (para `csv.write`).
+fn value_to_rows(v: Option<&Value>) -> Result<Vec<Vec<String>>, String> {
+    let Some(Value::List(rows)) = v else {
+        return Err("E0531: write expects a list of rows".to_string());
+    };
+    let mut out = Vec::new();
+    for row in rows.borrow().iter() {
+        let Value::List(cells) = row else {
+            return Err("E0531: each row must be a list of strings".to_string());
+        };
+        let mut r = Vec::new();
+        for cell in cells.borrow().iter() {
+            r.push(as_str(cell, "write cell")?.to_string());
+        }
+        out.push(r);
+    }
+    Ok(out)
+}
+
+fn csv_parse(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "parse")?;
+    Ok(match ayeze_stdlib::csv::parse(&text) {
+        Ok(rows) => ok(rows_to_value(rows)),
+        Err(e) => err(e),
+    })
+}
+
+fn csv_parse_with_header(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "parse_with_header")?;
+    Ok(match ayeze_stdlib::csv::parse_with_header(&text) {
+        Ok((_header, records)) => {
+            // cada registo (Vec<(String,String)>) vira um mapa {coluna: valor}
+            let list: Vec<Value> = records
+                .into_iter()
+                .map(|rec| {
+                    let pairs: Vec<(String, Value)> =
+                        rec.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
+                    Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+                })
+                .collect();
+            ok(Value::List(Rc::new(std::cell::RefCell::new(list))))
+        }
+        Err(e) => err(e),
+    })
+}
+
+fn csv_write(args: &[Value]) -> Result<Value, String> {
+    let rows = value_to_rows(args.first())?;
+    Ok(Value::Str(Rc::new(ayeze_stdlib::csv::write(&rows))))
 }
