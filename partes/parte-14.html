@@ -860,6 +860,29 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
           </div>
         </div>
 
+        <div class="callout warn">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Correção do treino — determinismo e guarda de NaN (revisão Graydon)</p>
+            <p>Para um <em>trainer</em>, reprodutibilidade é <strong>correção</strong>, não luxo. O contrato da Ayeze:</p>
+            <ul style="margin:.3rem 0 .5rem 1.1rem">
+              <li><strong>Determinístico</strong> dada a seed: <code>random.Rng(seed)</code> gera a mesma
+              sequência; os <strong>mapas preservam a ordem de inserção</strong>; o <code>.az</code> corre
+              <strong>single-thread</strong>.</li>
+              <li><strong>Ressalva honesta</strong>: <code>f32</code> não é associativo e o <code>matmul</code>
+              paralelo soma em ordem dependente do nº de threads — logo não há <em>bit-exactness</em> garantida
+              entre contagens de threads diferentes. (O caminho single-thread é exacto.)</li>
+              <li><strong>Guarda de NaN/Inf</strong>: <code>nn.backward(loss)</code> <strong>falha com
+              <code>E0549</code></strong> se a loss não for finita — a divergência pára em vez de propagar
+              gradientes corrompidos em silêncio. (<code>t.is_finite()</code> também está disponível.)</li>
+            </ul>
+            <div class="code-block">
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">lr absurdo → diverge → falha limpa</span></div>
+<pre><code class="language-bash">[E0549] non-finite loss (NaN/Inf) — training diverged (try a smaller learning rate)</code></pre>
+            </div>
+          </div>
+        </div>
+
         <div class="validation">
           <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/csv/regex (31 módulos)</header>
           <div class="vbody">
