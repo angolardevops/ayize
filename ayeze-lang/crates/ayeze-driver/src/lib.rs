@@ -258,12 +258,15 @@ mod tests {
 
     #[test]
     fn import_http_seguro_por_omissao() {
-        // Anti-SSRF: pedido a alvo interno é recusado (Err). Sem rede necessária.
+        // Anti-SSRF: pedido a alvo interno é recusado (Err). Determinístico, sem rede.
         let ssrf = "import http\nfn main() { return is_err(http.get(\"http://127.0.0.1:9/x\")) }";
         assert_eq!(run_str(ssrf).unwrap(), Value::Bool(true));
-        // https ainda não suportado (TLS roadmap) → Err limpo.
-        let tls = "import http\nfn main() { return is_err(http.get(\"https://example.com/\")) }";
-        assert_eq!(run_str(tls).unwrap(), Value::Bool(true));
+        // um alvo interno via https também é recusado pelo guard (antes do TLS).
+        let ssrf_tls = "import http\nfn main() { return is_err(http.get(\"https://127.0.0.1:9/x\")) }";
+        assert_eq!(run_str(ssrf_tls).unwrap(), Value::Bool(true));
+        // esquema inválido → Err.
+        let bad = "import http\nfn main() { return is_err(http.get(\"ftp://x/\")) }";
+        assert_eq!(run_str(bad).unwrap(), Value::Bool(true));
     }
 
     #[test]

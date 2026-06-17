@@ -847,8 +847,9 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             <code>fs</code>, <code>io</code>, <code>os</code>, <code>linalg</code>, <code>nn</code> e <code>http</code>
             (nativas <strong>falíveis</strong> que devolvem <code>Ok/Err</code>, desempacotados com <code>?</code> — incl.
             <strong>I/O real</strong> de ficheiros, ambiente, subprocessos, um <strong>cliente e servidor HTTP</strong>
-            seguros por omissão (anti-SSRF/timeouts via <code>netsec</code>; <code>http.serve</code> chama um handler
-            <code>.az</code> — callback nativo→interpretador), <strong>tensores</strong> de 1ª classe
+            seguros por omissão (anti-SSRF/timeouts via <code>netsec</code>; <strong>HTTPS real</strong> via TLS/rustls;
+            <code>http.serve</code> chama um handler <code>.az</code> — callback nativo→interpretador),
+            <strong>tensores</strong> de 1ª classe
             (<code>a @ w</code>, <code>.shape()</code>, <code>relu</code>/<code>softmax</code>/<code>argmax</code>,
             mismatch a falhar limpo) e <strong>autograd + treino</strong> — <code>nn.param</code>/<code>nn.matmul</code>/<code>nn.mse</code>/<code>nn.backward</code>
             + <code>nn.sgd</code>/<code>nn.adam</code> + <code>nn.cross_entropy</code>, ou seja <em>a linguagem treina
@@ -872,16 +873,18 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
           <div>
             <p class="ct-title">O que ainda NÃO está no <code>.az</code> (honestidade)</p>
             <ul style="margin:.3rem 0 0 1.1rem">
-              <li><strong>TLS / <code>https://</code></strong> — o <code>http</code> é texto-claro (anti-SSRF +
-              timeouts, mas sem cifra). TLS exige uma <strong>camada de FFI</strong> (a libc/uma crate de cripto) —
-              decisão de fundo, em <em>roadmap</em>. Hoje <code>https://</code> falha com erro claro, não em silêncio.</li>
-              <li><strong>Concorrência verdadeira</strong> — o <code>.az</code> é single-thread por decisão (modelo
-              PyTorch: orquestra aqui, paraleliza no runtime); goroutines/canais chegam com o <strong>modo
+              <li><strong>Concorrência verdadeira (goroutines/canais)</strong> — o <code>.az</code> é single-thread
+              por decisão (modelo PyTorch). O <strong>paralelismo do runtime já é chamável</strong>
+              (<code>t.matmul_parallel</code>); goroutines/canais ao nível da linguagem chegam com o <strong>modo
               compilado</strong> (Parte 10).</li>
               <li><strong>Alguns esboços <code>.az</code></strong> (ex.: <code>net.az</code>, <code>serve.az</code>,
               <code>safetensors.az</code>) ainda usam módulos/sintaxe não ligados — continuam <em>design da
               superfície</em> até serem migrados.</li>
             </ul>
+            <p style="margin:.45rem 0 0 0"><strong>Já resolvido:</strong> <strong>TLS/HTTPS</strong> —
+            <code>http.get("https://…")</code> faz um handshake TLS real (<code>rustls</code>, certificado validado
+            contra o trust store do SO), herdando o <code>netsec</code>. É a <em>única</em> dependência de terceiros
+            do projeto: cripto não se faz à mão (decisão de segurança — conselho do Graydon).</p>
           </div>
         </div>
 
