@@ -47,9 +47,12 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
    `i64`/`f64`; tipos pelas anotações; coerção int×float igual ao interpretador; `main`
    pode devolver float). Validado: fib/factorial, somas iterativas, `area(r:float)`,
    `1 + 0.5 = 1.5`, `17/5=3`, `10/0` → fallback `E0501`.
-   - ⬜ falta **structs** no JIT (só campos numéricos seriam viáveis; o exemplo
-     canónico tem campo `string` → cairia no interpretador — baixo ROI, adiado).
-3. ⬜ **Structs monomórficos + análise de escape** para reduzir alocações.
+   - ✅ **structs** no JIT (campos numéricos): construção, leitura/escrita de campos,
+     **métodos com `self`** (mutam o struct por referência, como o `Rc`), e structs como
+     parâmetro. Structs com campos não-numéricos (ex.: `string`) caem no interpretador.
+     Validado no CLI: `Conta{saldo}.deposita` compilado == interpretado (175).
+3. ⬜ **Análise de escape / mem2reg** — promover as allocas a registos SSA e reduzir
+   cópias (optimização; o LLVM já o faz com `-O`, falta ligá-lo).
 4. ⬜ Dinâmico completo (closures, valores `Rc`) fica sempre com *fallback* ao
    interpretador — é o limite natural do caminho compilado.
 

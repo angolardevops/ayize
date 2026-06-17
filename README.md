@@ -183,10 +183,11 @@ ayize/
   matrizes com os intermédios na GPU (um só round-trip). Falta o autograd device-aware
   (o ganho real de treino) e um backend CUDA — ver [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
-  numérico (`int` **e `float`** + aritmética **verificada** + `if`/`else` + `while`/`loop`
-  + mutação + recursão) para **código nativo** e corre por JIT; o resto (e o overflow) cai
-  no interpretador. Tipos vêm das anotações, com a mesma coerção int×float do interpretador.
-  Validado: fib, factorial recursivo/iterativo, `area(r: float)`, overflow → `E0521`.
+  numérico (`int` **e `float`**, **structs** com campos numéricos + métodos, aritmética
+  **verificada**, `if`/`else`, `while`/`loop`, mutação, recursão) para **código nativo** e
+  corre por JIT; o resto (strings, listas, overflow, …) cai no interpretador. Tipos vêm das
+  anotações, com a mesma coerção int×float. Validado: fib, factorial, `area(r: float)`,
+  `Conta.deposita` (struct+método), overflow → `E0521`.
   Ligado ao CLI por `ayize run --jit ficheiro.az` (modo híbrido). Requer build com a
   feature `jit` **e LTO desligado** (interação LLVM-JIT × thin-LTO):
   ```console
