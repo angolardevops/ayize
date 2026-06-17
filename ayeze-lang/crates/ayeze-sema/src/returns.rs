@@ -6,18 +6,22 @@ use ayeze_parser::ast::{Block, Function, Stmt};
 /// Será que ESTE bloco garante um `return` em todos os caminhos?
 pub fn always_returns(block: &Block) -> bool {
     for stmt in block {
-        match stmt {
+        match &stmt.node {
             Stmt::Return(_) => return true,
             // Um `if` só garante se AMBOS os ramos garantirem.
-            Stmt::If { then_block, else_block: Some(eb), .. }
-                if always_returns(then_block) && always_returns(eb) =>
-            {
+            Stmt::If {
+                then_block,
+                else_block: Some(eb),
+                ..
+            } if always_returns(then_block) && always_returns(eb) => {
                 return true;
             }
             // Idem para `if let` (com ambos os ramos).
-            Stmt::IfLet { then_block, else_block: Some(eb), .. }
-                if always_returns(then_block) && always_returns(eb) =>
-            {
+            Stmt::IfLet {
+                then_block,
+                else_block: Some(eb),
+                ..
+            } if always_returns(then_block) && always_returns(eb) => {
                 return true;
             }
             // Um `loop` sem `break` diverge (nunca cai para o statement seguinte):
@@ -32,11 +36,13 @@ pub fn always_returns(block: &Block) -> bool {
 /// Há um `break` que termina ESTE ciclo? (não desce a ciclos aninhados, cujos
 /// `break` pertencem ao ciclo interno).
 fn has_break(block: &Block) -> bool {
-    block.iter().any(|s| match s {
+    block.iter().any(|s| match &s.node {
         Stmt::Break => true,
-        Stmt::If { then_block, else_block, .. } => {
-            has_break(then_block) || else_block.as_ref().is_some_and(has_break)
-        }
+        Stmt::If {
+            then_block,
+            else_block,
+            ..
+        } => has_break(then_block) || else_block.as_ref().is_some_and(has_break),
         _ => false,
     })
 }

@@ -122,7 +122,7 @@ fn fmt_block(b: &Block, depth: usize) -> String {
     let mut out = String::new();
     for stmt in b {
         out.push_str(&IND.repeat(depth));
-        out.push_str(&fmt_stmt(stmt, depth));
+        out.push_str(&fmt_stmt(&stmt.node, depth));
         out.push('\n');
     }
     out
@@ -130,7 +130,12 @@ fn fmt_block(b: &Block, depth: usize) -> String {
 
 fn fmt_stmt(s: &Stmt, depth: usize) -> String {
     match s {
-        Stmt::Let { name, mutable, ty, value } => {
+        Stmt::Let {
+            name,
+            mutable,
+            ty,
+            value,
+        } => {
             let m = if *mutable { "mut " } else { "" };
             let t = match ty {
                 Some(t) => format!(": {}", fmt_type(t)),
@@ -139,26 +144,48 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             format!("let {m}{name}{t} = {}", fmt_expr(value, 0))
         }
         Stmt::Assign { name, value } => format!("{name} = {}", fmt_expr(value, 0)),
-        Stmt::SetField { object, field, value } => {
+        Stmt::SetField {
+            object,
+            field,
+            value,
+        } => {
             format!("{}.{field} = {}", fmt_expr(object, 15), fmt_expr(value, 0))
         }
         Stmt::Return(Some(e)) => format!("return {}", fmt_expr(e, 0)),
         Stmt::Return(None) => "return".to_string(),
-        Stmt::If { cond, then_block, else_block } => {
-            let mut s = format!("if {} {{\n{}{}}}", fmt_expr(cond, 0), fmt_block(then_block, depth + 1), IND.repeat(depth));
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            let mut s = format!(
+                "if {} {{\n{}{}}}",
+                fmt_expr(cond, 0),
+                fmt_block(then_block, depth + 1),
+                IND.repeat(depth)
+            );
             if let Some(eb) = else_block {
                 // else-if: bloco com um único `if`
                 if eb.len() == 1 {
-                    if let Stmt::If { .. } = &eb[0] {
-                        s.push_str(&format!(" else {}", fmt_stmt(&eb[0], depth)));
+                    if let Stmt::If { .. } = &eb[0].node {
+                        s.push_str(&format!(" else {}", fmt_stmt(&eb[0].node, depth)));
                         return s;
                     }
                 }
-                s.push_str(&format!(" else {{\n{}{}}}", fmt_block(eb, depth + 1), IND.repeat(depth)));
+                s.push_str(&format!(
+                    " else {{\n{}{}}}",
+                    fmt_block(eb, depth + 1),
+                    IND.repeat(depth)
+                ));
             }
             s
         }
-        Stmt::IfLet { name, expr, then_block, else_block } => {
+        Stmt::IfLet {
+            name,
+            expr,
+            then_block,
+            else_block,
+        } => {
             let mut s = format!(
                 "if let {name} = {} {{\n{}{}}}",
                 fmt_expr(expr, 0),
@@ -166,7 +193,11 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
                 IND.repeat(depth)
             );
             if let Some(eb) = else_block {
-                s.push_str(&format!(" else {{\n{}{}}}", fmt_block(eb, depth + 1), IND.repeat(depth)));
+                s.push_str(&format!(
+                    " else {{\n{}{}}}",
+                    fmt_block(eb, depth + 1),
+                    IND.repeat(depth)
+                ));
             }
             s
         }
@@ -238,9 +269,22 @@ fn op_bp(op: &BinOp) -> u8 {
 fn op_sym(op: &BinOp) -> &'static str {
     use BinOp::*;
     match op {
-        Add => "+", Sub => "-", Mul => "*", Div => "/", Mod => "%", MatMul => "@", Pow => "**",
-        Eq => "==", Ne => "!=", Lt => "<", Gt => ">", Le => "<=", Ge => ">=",
-        And => "&&", Or => "||", Pipe => "|>",
+        Add => "+",
+        Sub => "-",
+        Mul => "*",
+        Div => "/",
+        Mod => "%",
+        MatMul => "@",
+        Pow => "**",
+        Eq => "==",
+        Ne => "!=",
+        Lt => "<",
+        Gt => ">",
+        Le => "<=",
+        Ge => ">=",
+        And => "&&",
+        Or => "||",
+        Pipe => "|>",
     }
 }
 
@@ -295,7 +339,12 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         }
         Expr::Binary { op, left, right } => {
             let bp = op_bp(op);
-            let inner = format!("{} {} {}", fmt_expr(left, bp), op_sym(op), fmt_expr(right, bp + 1));
+            let inner = format!(
+                "{} {} {}",
+                fmt_expr(left, bp),
+                op_sym(op),
+                fmt_expr(right, bp + 1)
+            );
             if bp < min_bp {
                 format!("({inner})")
             } else {
@@ -316,8 +365,10 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             format!("({})", parts.join(", "))
         }
         Expr::Map(pairs) => {
-            let parts: Vec<String> =
-                pairs.iter().map(|(k, v)| format!("{}: {}", fmt_expr(k, 0), fmt_expr(v, 0))).collect();
+            let parts: Vec<String> = pairs
+                .iter()
+                .map(|(k, v)| format!("{}: {}", fmt_expr(k, 0), fmt_expr(v, 0)))
+                .collect();
             format!("{{{}}}", parts.join(", "))
         }
         Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
@@ -347,7 +398,10 @@ mod tests {
     fn preserva_doc_comment_no_formatter() {
         // o `///` da função sobrevive ao round-trip do formatter.
         let out = format_program("/// Soma a e b.\nfn add(a,b){return a+b}").unwrap();
-        assert!(out.starts_with("/// Soma a e b.\nfn add(a, b)"), "veio: {out}");
+        assert!(
+            out.starts_with("/// Soma a e b.\nfn add(a, b)"),
+            "veio: {out}"
+        );
     }
 
     #[test]

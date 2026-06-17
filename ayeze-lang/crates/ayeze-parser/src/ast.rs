@@ -1,7 +1,18 @@
 //! A árvore de sintaxe abstracta (AST) da Ayeze.
 
-/// Um bloco é uma sequência de statements (corpo de função, `if`, `for`).
-pub type Block = Vec<Stmt>;
+/// Um nó com a sua **linha de origem** (1-indexada) no ficheiro fonte. Usado para
+/// statements, de modo a que um erro de runtime saiba em que linha aconteceu — a
+/// base dos *tracebacks* (ver `ayeze-interp`). Linha `0` significa "desconhecida"
+/// (ex.: AST construída em testes sem fonte associada).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Spanned<T> {
+    pub line: u32,
+    pub node: T,
+}
+
+/// Um bloco é uma sequência de statements (corpo de função, `if`, `for`), cada um
+/// com a sua linha de origem.
+pub type Block = Vec<Spanned<Stmt>>;
 
 /// Uma expressão — algo que produz um valor.
 #[derive(Debug, Clone, PartialEq)]
@@ -14,10 +25,23 @@ pub enum Expr {
     /// (Optional de uma variável fresca); nunca unifica com um tipo concreto não-opcional.
     Nil,
     Ident(String),
-    Unary { op: UnOp, expr: Box<Expr> },
-    Binary { op: BinOp, left: Box<Expr>, right: Box<Expr> },
-    Call { callee: Box<Expr>, args: Vec<Expr> },
-    Index { base: Box<Expr>, index: Box<Expr> },
+    Unary {
+        op: UnOp,
+        expr: Box<Expr>,
+    },
+    Binary {
+        op: BinOp,
+        left: Box<Expr>,
+        right: Box<Expr>,
+    },
+    Call {
+        callee: Box<Expr>,
+        args: Vec<Expr>,
+    },
+    Index {
+        base: Box<Expr>,
+        index: Box<Expr>,
+    },
     /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
     List(Vec<Expr>),
     /// Literal de tuplo: `(e1, e2, ...)` — heterogéneo, tamanho fixo. `()` é o
@@ -29,10 +53,18 @@ pub enum Expr {
     /// String interpolada `"... ${expr} ..."` — alterna texto literal e
     /// sub-expressões avaliadas e convertidas para texto em runtime.
     Interp(Vec<InterpPart>),
-    Field { base: Box<Expr>, name: String },
-    Try { expr: Box<Expr> },
+    Field {
+        base: Box<Expr>,
+        name: String,
+    },
+    Try {
+        expr: Box<Expr>,
+    },
     /// Literal de struct: `Nome { campo: valor, ... }`.
-    StructLit { name: String, fields: Vec<(String, Expr)> },
+    StructLit {
+        name: String,
+        fields: Vec<(String, Expr)>,
+    },
 }
 
 /// Um fragmento de uma string interpolada.
@@ -47,8 +79,21 @@ pub enum InterpPart {
 /// Operadores binários (precedência definida no parser, não aqui).
 #[derive(Debug, Clone, PartialEq)]
 pub enum BinOp {
-    Add, Sub, Mul, Div, Mod, MatMul, Pow,
-    Eq, Ne, Lt, Gt, Le, Ge, And, Or,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    MatMul,
+    Pow,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    And,
+    Or,
     Pipe, // |>
 }
 
@@ -62,21 +107,51 @@ pub enum UnOp {
 /// Um statement — uma instrução executável.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stmt {
-    Let { name: String, mutable: bool, ty: Option<Type>, value: Expr },
-    Assign { name: String, value: Expr },
+    Let {
+        name: String,
+        mutable: bool,
+        ty: Option<Type>,
+        value: Expr,
+    },
+    Assign {
+        name: String,
+        value: Expr,
+    },
     /// `objecto.campo = valor` — atribuição a um campo de struct.
-    SetField { object: Expr, field: String, value: Expr },
+    SetField {
+        object: Expr,
+        field: String,
+        value: Expr,
+    },
     Return(Option<Expr>),
-    If { cond: Expr, then_block: Block, else_block: Option<Block> },
+    If {
+        cond: Expr,
+        then_block: Block,
+        else_block: Option<Block>,
+    },
     /// `if let nome = expr { ... } [else { ... }]` — desempacotamento seguro de um
     /// opcional (`?T`): o `then_block` corre com `nome` ligado ao valor interno só
     /// quando `expr` não é `nil`. É a ÚNICA forma de usar um opcional (não há null solto).
-    IfLet { name: String, expr: Expr, then_block: Block, else_block: Option<Block> },
-    For { var: String, iter: Expr, body: Block },
+    IfLet {
+        name: String,
+        expr: Expr,
+        then_block: Block,
+        else_block: Option<Block>,
+    },
+    For {
+        var: String,
+        iter: Expr,
+        body: Block,
+    },
     /// `while cond { ... }` — repete enquanto a condição for verdadeira.
-    While { cond: Expr, body: Block },
+    While {
+        cond: Expr,
+        body: Block,
+    },
     /// `loop { ... }` — repete para sempre; sai com `break`.
-    Loop { body: Block },
+    Loop {
+        body: Block,
+    },
     /// `break` — sai do ciclo mais interno.
     Break,
     /// `continue` — salta para a próxima iteração do ciclo mais interno.

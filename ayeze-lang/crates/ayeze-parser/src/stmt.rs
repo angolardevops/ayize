@@ -57,12 +57,21 @@ impl Parser {
             let expr = self.parse_cond_expr()?;
             let then_block = self.parse_block()?;
             let else_block = self.parse_else()?;
-            return Ok(Stmt::IfLet { name, expr, then_block, else_block });
+            return Ok(Stmt::IfLet {
+                name,
+                expr,
+                then_block,
+                else_block,
+            });
         }
         let cond = self.parse_cond_expr()?;
         let then_block = self.parse_block()?;
         let else_block = self.parse_else()?;
-        Ok(Stmt::If { cond, then_block, else_block })
+        Ok(Stmt::If {
+            cond,
+            then_block,
+            else_block,
+        })
     }
 
     /// Parseia uma expressão de condição/iterador: o `{` seguinte é o bloco, NÃO um
@@ -78,7 +87,12 @@ impl Parser {
     fn parse_else(&mut self) -> Result<Option<Block>, ParseError> {
         if self.eat(&Token::Else) {
             if self.peek() == Some(&Token::If) {
-                Ok(Some(vec![self.parse_if()?])) // else if → bloco com um único if
+                // else if → bloco com um único `if` (anotado com a sua linha)
+                let line = self.cur_line();
+                Ok(Some(vec![Spanned {
+                    line,
+                    node: self.parse_if()?,
+                }]))
             } else {
                 Ok(Some(self.parse_block()?))
             }
@@ -236,7 +250,12 @@ impl Parser {
         } else {
             None
         };
-        Ok(MethodSig { name, params, ret, doc })
+        Ok(MethodSig {
+            name,
+            params,
+            ret,
+            doc,
+        })
     }
 
     /// `type Nome [: C1, C2] { campo: Tipo ... fn metodo(self, ...) {...} ... }`
@@ -269,6 +288,12 @@ impl Parser {
             }
         }
         self.expect(Token::RBrace)?;
-        Ok(TypeDecl { name, implements, fields, methods, doc })
+        Ok(TypeDecl {
+            name,
+            implements,
+            fields,
+            methods,
+            doc,
+        })
     }
 }

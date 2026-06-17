@@ -17,11 +17,14 @@ pub enum DriverError {
 /// Tamanho da stack da thread onde o pipeline corre. Grande o suficiente para que
 /// os limites de profundidade (interpretador `MAX_CALL_DEPTH`, parser JSON) disparem
 /// como erro limpo ANTES de a stack do SO transbordar e abortar o processo (H2).
-const BIG_STACK: usize = 256 * 1024 * 1024;
+const BIG_STACK: usize = 512 * 1024 * 1024;
 
 /// Corre `f` numa thread com stack grande e devolve o seu resultado. Um panic
 /// interno é convertido em `Err` (sem abortar nem vazar internos — par do H1).
-fn on_big_stack<T, E>(label: &str, f: impl FnOnce() -> Result<T, E> + Send + 'static) -> Result<T, E>
+fn on_big_stack<T, E>(
+    label: &str,
+    f: impl FnOnce() -> Result<T, E> + Send + 'static,
+) -> Result<T, E>
 where
     T: Send + 'static,
     E: Send + 'static + From<String>,
@@ -134,8 +137,7 @@ pub fn run_str(src: &str) -> Result<Value, String> {
 
 /// Corre um ficheiro `.az` do disco. Erro legível em caso de I/O, lexing ou parsing.
 pub fn run_file(path: &str) -> Result<Value, String> {
-    let src = std::fs::read_to_string(path)
-        .map_err(|e| format!("could not read '{path}': {e}"))?;
+    let src = std::fs::read_to_string(path).map_err(|e| format!("could not read '{path}': {e}"))?;
     ayeze_interp::try_run(&src)
 }
 
@@ -172,8 +174,13 @@ mod tests {
     #[test]
     fn assert_e_ayeze_test() {
         // assert: ok se true, erro E0550 se false.
-        assert_eq!(run_str("fn main() { assert(1 == 1)  return 7 }").unwrap(), Value::Int(7));
-        assert!(run_str_display("fn main() { assert(1 == 2, \"nope\") }").unwrap_err().contains("E0550"));
+        assert_eq!(
+            run_str("fn main() { assert(1 == 1)  return 7 }").unwrap(),
+            Value::Int(7)
+        );
+        assert!(run_str_display("fn main() { assert(1 == 2, \"nope\") }")
+            .unwrap_err()
+            .contains("E0550"));
 
         // `ayeze test`: corre as fn test_* e reporta pass/fail.
         let dir = std::env::temp_dir().join("ayeze_test_runner_test");
@@ -198,11 +205,19 @@ mod tests {
         let dir = std::env::temp_dir().join("ayeze_multifile_test");
         let _ = std::fs::create_dir_all(&dir);
         std::fs::write(dir.join("utils.az"), "fn dobro(x) { return x * 2 }\n").unwrap();
-        std::fs::write(dir.join("main.az"), "import utils\nfn main() { return utils.dobro(21) }\n").unwrap();
+        std::fs::write(
+            dir.join("main.az"),
+            "import utils\nfn main() { return utils.dobro(21) }\n",
+        )
+        .unwrap();
         let out = run_file_display(dir.join("main.az").to_str().unwrap()).unwrap();
         assert_eq!(out, "Int(42)");
         // import de um ficheiro inexistente → erro claro E0426.
-        std::fs::write(dir.join("bad.az"), "import naoexiste\nfn main() { return 0 }\n").unwrap();
+        std::fs::write(
+            dir.join("bad.az"),
+            "import naoexiste\nfn main() { return 0 }\n",
+        )
+        .unwrap();
         let err = run_file_display(dir.join("bad.az").to_str().unwrap()).unwrap_err();
         assert!(err.contains("E0426"), "veio: {err}");
     }
@@ -216,7 +231,8 @@ mod tests {
     #[test]
     fn listas_literal_indexacao_e_for() {
         // Literal de lista `[..]`, tipo `[Int]`, indexação e `for ... in`.
-        let src = "fn soma(xs: [Int]) -> Int { let mut t = 0  for x in xs { t = t + x }  return t } \
+        let src =
+            "fn soma(xs: [Int]) -> Int { let mut t = 0  for x in xs { t = t + x }  return t } \
                    fn main() { let ns = [10, 20, 30]  return soma(ns) + ns[0] }";
         assert_eq!(run_str(src).unwrap(), Value::Int(70)); // 60 + 10
     }
@@ -277,7 +293,10 @@ mod tests {
         let src = "import http\n\
             fn h(req) { let p = req[\"path\"]  if p == \"/ping\" { return {\"status\": 200, \"body\": \"pong\"} }  return {\"status\": 404, \"body\": \"x\"} }\n\
             fn main() { let r = http.dispatch(h, {\"method\": \"GET\", \"path\": \"/ping\", \"body\": \"\"})  return r[\"body\"] }";
-        assert_eq!(run_str(src).unwrap(), Value::Str(Rc::new("pong".to_string())));
+        assert_eq!(
+            run_str(src).unwrap(),
+            Value::Str(Rc::new("pong".to_string()))
+        );
     }
 
     #[test]
@@ -316,7 +335,8 @@ mod tests {
         let ssrf = "import http\nfn main() { return is_err(http.get(\"http://127.0.0.1:9/x\")) }";
         assert_eq!(run_str(ssrf).unwrap(), Value::Bool(true));
         // um alvo interno via https também é recusado pelo guard (antes do TLS).
-        let ssrf_tls = "import http\nfn main() { return is_err(http.get(\"https://127.0.0.1:9/x\")) }";
+        let ssrf_tls =
+            "import http\nfn main() { return is_err(http.get(\"https://127.0.0.1:9/x\")) }";
         assert_eq!(run_str(ssrf_tls).unwrap(), Value::Bool(true));
         // esquema inválido → Err.
         let bad = "import http\nfn main() { return is_err(http.get(\"ftp://x/\")) }";
@@ -329,10 +349,16 @@ mod tests {
         // COMPILE TIME (analyse), não só em runtime.
         let bad = "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[4, 5]) -> tensor<f32>[2, 5] { return a @ b }\nfn main() { return 0 }";
         let diags = analyse(bad).unwrap();
-        assert!(diags.iter().any(|d| d.code == "E0513"), "esperava E0513, veio: {diags:?}");
+        assert!(
+            diags.iter().any(|d| d.code == "E0513"),
+            "esperava E0513, veio: {diags:?}"
+        );
         // shapes compatíveis → sem erros
         let good = "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[3, 5]) -> tensor<f32>[2, 5] { return a @ b }\nfn main() { return 0 }";
-        assert!(analyse(good).unwrap().iter().all(|d| !d.is_error()), "não devia ter erros");
+        assert!(
+            analyse(good).unwrap().iter().all(|d| !d.is_error()),
+            "não devia ter erros"
+        );
     }
 
     #[test]
@@ -374,13 +400,19 @@ mod tests {
         use std::rc::Rc;
         // char: encode → decode é lossless (a ponte texto↔modelo).
         let rt = "import tokenizer\nfn main() { let t = tokenizer.char(\"ayeze treina llms\")  return t.decode(t.encode(\"llms\")) }";
-        assert_eq!(run_str(rt).unwrap(), Value::Str(Rc::new("llms".to_string())));
+        assert_eq!(
+            run_str(rt).unwrap(),
+            Value::Str(Rc::new("llms".to_string()))
+        );
         // vocab = nº de caracteres únicos
         let vs = "import tokenizer\nfn main() { return tokenizer.char(\"abca\").vocab_size() }";
         assert_eq!(run_str(vs).unwrap(), Value::Int(3));
         // BPE também faz round-trip
         let bpe = "import tokenizer\nfn main() { let t = tokenizer.bpe(\"ababab\", 300)  return t.decode(t.encode(\"abab\")) }";
-        assert_eq!(run_str(bpe).unwrap(), Value::Str(Rc::new("abab".to_string())));
+        assert_eq!(
+            run_str(bpe).unwrap(),
+            Value::Str(Rc::new("abab".to_string()))
+        );
     }
 
     #[test]
@@ -399,9 +431,18 @@ mod tests {
 
     #[test]
     fn igualdade_estrutural_de_listas() {
-        assert_eq!(run_str("fn main() { return [1, 2, 3] == [1, 2, 3] }").unwrap(), Value::Bool(true));
-        assert_eq!(run_str("fn main() { return [1, 2] != [1, 2, 3] }").unwrap(), Value::Bool(true));
-        assert_eq!(run_str("fn main() { return (1, 2) == (1, 2) }").unwrap(), Value::Bool(true));
+        assert_eq!(
+            run_str("fn main() { return [1, 2, 3] == [1, 2, 3] }").unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            run_str("fn main() { return [1, 2] != [1, 2, 3] }").unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            run_str("fn main() { return (1, 2) == (1, 2) }").unwrap(),
+            Value::Bool(true)
+        );
     }
 
     #[test]
@@ -415,7 +456,8 @@ mod tests {
         let bad = "import linalg\nfn main() { let a = linalg.matrix(2, 3, [1.0,2.0,3.0,4.0,5.0,6.0])?  let b = linalg.matrix(2, 2, [1.0,2.0,3.0,4.0])?  let z = a @ b  return 0 }";
         assert!(run_str_display(bad).unwrap_err().contains("E0510"));
         // argmax sobre softmax de logits [2,1,0.1] → classe 0
-        let am = "import linalg\nfn main() { return linalg.vector([2.0, 1.0, 0.1]).softmax().argmax() }";
+        let am =
+            "import linalg\nfn main() { return linalg.vector([2.0, 1.0, 0.1]).softmax().argmax() }";
         assert_eq!(run_str(am).unwrap(), Value::Int(0));
     }
 
@@ -455,7 +497,10 @@ mod tests {
         assert_eq!(run_str(a).unwrap(), Value::Int(20));
         // round-trip compacto
         let rt = "import json\nfn main() { return json.to_string(json.parse(\"[1,2,3]\")?) }";
-        assert_eq!(run_str(rt).unwrap(), Value::Str(Rc::new("[1,2,3]".to_string())));
+        assert_eq!(
+            run_str(rt).unwrap(),
+            Value::Str(Rc::new("[1,2,3]".to_string()))
+        );
     }
 
     #[test]
@@ -469,7 +514,10 @@ mod tests {
         assert_eq!(run_str(p).unwrap(), Value::Int(2));
         // write cita campos com vírgula
         let w = "import csv\nfn main() { return csv.write([[\"x\", \"a,b\"]]) }";
-        assert_eq!(run_str(w).unwrap(), Value::Str(Rc::new("x,\"a,b\"\n".to_string())));
+        assert_eq!(
+            run_str(w).unwrap(),
+            Value::Str(Rc::new("x,\"a,b\"\n".to_string()))
+        );
     }
 
     #[test]
@@ -479,9 +527,18 @@ mod tests {
         let idx = "fn main() { let m = {\"a\": \"1\", \"b\": \"2\"}  return m[\"b\"] }";
         assert_eq!(run_str(idx).unwrap(), Value::Str(Rc::new("2".to_string())));
         // .len / .has / .get(missing) = nil
-        assert_eq!(run_str("fn main() { return {\"a\": 1, \"b\": 2}.len() }").unwrap(), Value::Int(2));
-        assert_eq!(run_str("fn main() { return {\"a\": 1}.has(\"a\") }").unwrap(), Value::Bool(true));
-        assert_eq!(run_str("fn main() { return {\"a\": 1}.get(\"x\") }").unwrap(), Value::Nil);
+        assert_eq!(
+            run_str("fn main() { return {\"a\": 1, \"b\": 2}.len() }").unwrap(),
+            Value::Int(2)
+        );
+        assert_eq!(
+            run_str("fn main() { return {\"a\": 1}.has(\"a\") }").unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            run_str("fn main() { return {\"a\": 1}.get(\"x\") }").unwrap(),
+            Value::Nil
+        );
         // chave em falta com [] é erro
         let bad = "fn main() { let m = {\"a\": 1}  return m[\"x\"] }";
         assert!(run_str_display(bad).unwrap_err().contains("E0547"));
@@ -505,7 +562,10 @@ mod tests {
         use std::rc::Rc;
         // compilar → find
         let find = "import regex\nfn main() { let re = regex.new(\"[0-9]+\")?  return re.find(\"ab12cd\") }";
-        assert_eq!(run_str(find).unwrap(), Value::Str(Rc::new("12".to_string())));
+        assert_eq!(
+            run_str(find).unwrap(),
+            Value::Str(Rc::new("12".to_string()))
+        );
         // is_match ancorado
         let m = "import regex\nfn main() { let re = regex.new(\"^a+$\")?  return re.is_match(\"aaa\") }";
         assert_eq!(run_str(m).unwrap(), Value::Bool(true));
@@ -531,10 +591,16 @@ mod tests {
     fn import_path_funcoes_puras() {
         use std::rc::Rc;
         let base = "import path\nfn main() { return path.basename(path.join(\"a\", \"b.csv\")) }";
-        assert_eq!(run_str(base).unwrap(), Value::Str(Rc::new("b.csv".to_string())));
+        assert_eq!(
+            run_str(base).unwrap(),
+            Value::Str(Rc::new("b.csv".to_string()))
+        );
         // ext de um caminho
         let ext = "import path\nfn main() { return path.ext(\"x/y.json\") }";
-        assert_eq!(run_str(ext).unwrap(), Value::Str(Rc::new("json".to_string())));
+        assert_eq!(
+            run_str(ext).unwrap(),
+            Value::Str(Rc::new("json".to_string()))
+        );
         // is_absolute
         let abs = "import path\nfn main() { return path.is_absolute(\"/etc\") }";
         assert_eq!(run_str(abs).unwrap(), Value::Bool(true));
@@ -544,9 +610,15 @@ mod tests {
     fn escapes_de_string() {
         use std::rc::Rc;
         // \t entre a e b → comprimento 3
-        assert_eq!(run_str("fn main() { return \"a\\tb\".len() }").unwrap(), Value::Int(3));
+        assert_eq!(
+            run_str("fn main() { return \"a\\tb\".len() }").unwrap(),
+            Value::Int(3)
+        );
         // \" vira aspas literais
-        assert_eq!(run_str("fn main() { return \"x\\\"y\" }").unwrap(), Value::Str(Rc::new("x\"y".to_string())));
+        assert_eq!(
+            run_str("fn main() { return \"x\\\"y\" }").unwrap(),
+            Value::Str(Rc::new("x\"y".to_string()))
+        );
         // \n numa interpolação
         assert_eq!(
             run_str("fn main() { let n = 2  return \"v=${n}\\n\" }").unwrap(),
@@ -556,12 +628,27 @@ mod tests {
 
     #[test]
     fn metodos_de_string() {
-        assert_eq!(run_str("fn main() { return \"Olá\".upper() }").unwrap(), Value::Str(std::rc::Rc::new("OLÁ".to_string())));
-        assert_eq!(run_str("fn main() { return \"a,b,c\".split(\",\").len() }").unwrap(), Value::Int(3));
-        assert_eq!(run_str("fn main() { return \"hello\".contains(\"ell\") }").unwrap(), Value::Bool(true));
-        assert_eq!(run_str("fn main() { return \"  x  \".trim() }").unwrap(), Value::Str(std::rc::Rc::new("x".to_string())));
+        assert_eq!(
+            run_str("fn main() { return \"Olá\".upper() }").unwrap(),
+            Value::Str(std::rc::Rc::new("OLÁ".to_string()))
+        );
+        assert_eq!(
+            run_str("fn main() { return \"a,b,c\".split(\",\").len() }").unwrap(),
+            Value::Int(3)
+        );
+        assert_eq!(
+            run_str("fn main() { return \"hello\".contains(\"ell\") }").unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            run_str("fn main() { return \"  x  \".trim() }").unwrap(),
+            Value::Str(std::rc::Rc::new("x".to_string()))
+        );
         // "A".bytes() = [65]
-        assert_eq!(run_str("fn main() { return \"A\".bytes()[0] }").unwrap(), Value::Int(65));
+        assert_eq!(
+            run_str("fn main() { return \"A\".bytes()[0] }").unwrap(),
+            Value::Int(65)
+        );
     }
 
     #[test]
@@ -569,15 +656,27 @@ mod tests {
         // sha256("abc") = ba7816bf...20015ad (vector oficial NIST).
         let src = "import hash\nfn main() { return hash.sha256_hex(\"abc\".bytes()) }";
         let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        assert_eq!(run_str(src).unwrap(), Value::Str(std::rc::Rc::new(expected.to_string())));
+        assert_eq!(
+            run_str(src).unwrap(),
+            Value::Str(std::rc::Rc::new(expected.to_string()))
+        );
     }
 
     #[test]
     fn metodo_builtin_len() {
         // `.len()` em lista, string e tuplo.
-        assert_eq!(run_str("fn main() { return [1, 2, 3].len() }").unwrap(), Value::Int(3));
-        assert_eq!(run_str("fn main() { return \"café\".len() }").unwrap(), Value::Int(4));
-        assert_eq!(run_str("fn main() { return (1, 2).len() }").unwrap(), Value::Int(2));
+        assert_eq!(
+            run_str("fn main() { return [1, 2, 3].len() }").unwrap(),
+            Value::Int(3)
+        );
+        assert_eq!(
+            run_str("fn main() { return \"café\".len() }").unwrap(),
+            Value::Int(4)
+        );
+        assert_eq!(
+            run_str("fn main() { return (1, 2).len() }").unwrap(),
+            Value::Int(2)
+        );
     }
 
     #[test]
@@ -621,6 +720,35 @@ mod tests {
     }
 
     #[test]
+    fn erro_de_runtime_traz_traceback_com_funcao_e_linha() {
+        // Um erro lançado no fundo de chamadas aninhadas reporta o CAMINHO completo
+        // (função + linha), não só a causa — "most recent call last" como o Python.
+        let src = "\
+fn divide(a, b) {
+    return a / b
+}
+fn calcula(x) {
+    return divide(x, 0)
+}
+fn main() {
+    return calcula(10)
+}";
+        let err = run_str_display(src).unwrap_err();
+        assert!(err.contains("E0501"), "veio: {err}");
+        assert!(
+            err.contains("traceback (most recent call last):"),
+            "veio: {err}"
+        );
+        // a ordem e as linhas exactas: main(8) → calcula(5) → divide(2)
+        assert!(err.contains("main (line 8)"), "veio: {err}");
+        assert!(err.contains("calcula (line 5)"), "veio: {err}");
+        assert!(err.contains("divide (line 2)"), "veio: {err}");
+        let i_main = err.find("main (line 8)").unwrap();
+        let i_div = err.find("divide (line 2)").unwrap();
+        assert!(i_main < i_div, "a moldura mais interna deve vir por último");
+    }
+
+    #[test]
     fn recursao_legitima_profunda_funciona() {
         // ~5000 de profundidade (< 10000) corre sem problemas na stack grande.
         let src = "fn soma(n) { if n <= 0 { return 0 } return n + soma(n - 1) } fn main() { return soma(5000) }";
@@ -630,7 +758,8 @@ mod tests {
 
     #[test]
     fn analyse_apanha_conformancia_em_falta() {
-        let src = "contract Stringer { fn to_string(self) -> string } type Bad : Stringer { x: int }";
+        let src =
+            "contract Stringer { fn to_string(self) -> string } type Bad : Stringer { x: int }";
         let diags = analyse(src).unwrap();
         assert!(diags.iter().any(|d| d.code == "E0560"), "diags: {diags:?}");
     }
