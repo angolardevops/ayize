@@ -39,7 +39,7 @@ pub enum Flow {
 /// aponta a causa raiz** — nunca uma falha silenciosa (pilar não-negociável da Ayeze).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeError {
-    pub code: &'static str,
+    pub code: String,
     pub msg: String,
 }
 
@@ -66,7 +66,7 @@ impl Control {
     /// O código do erro (para testes/IDE). `Propagate` não tem código próprio.
     pub fn code(&self) -> &str {
         match self {
-            Control::Error(e) => e.code,
+            Control::Error(e) => &e.code,
             Control::Propagate(_) => "E0524",
         }
     }
@@ -89,8 +89,20 @@ impl From<RuntimeError> for Control {
 }
 
 /// Constrói um `Control::Error` de forma concisa.
-fn rt(code: &'static str, msg: impl Into<String>) -> Control {
-    Control::Error(RuntimeError { code, msg: msg.into() })
+fn rt(code: &str, msg: impl Into<String>) -> Control {
+    Control::Error(RuntimeError { code: code.to_string(), msg: msg.into() })
+}
+
+/// Converte o erro (String) de uma função nativa de módulo num `Control::Error`.
+/// Se a mensagem começar com um código próprio (`E0549: ...`), respeita-o; senão
+/// usa o genérico `E0531` — evita a dupla-codificação `[E0531] E0549: ...`.
+fn native_err(m: String) -> Control {
+    if let Some((code, rest)) = m.split_once(": ") {
+        if code.len() >= 2 && code.starts_with('E') && code[1..].chars().all(|c| c.is_ascii_digit()) {
+            return rt(code, rest);
+        }
+    }
+    rt("E0531", m)
 }
 
 /// Resultado de avaliar uma expressão/bloco.
@@ -152,7 +164,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 // Métodos de objeto opaco da stdlib (ex.: `dt.millis()`).
                 if let Value::Object { type_name, data } = &recv {
                     return match crate::modules::call_method(type_name, name, data, &uargs) {
-                        Some(r) => r.map_err(|m| rt("E0531", m)),
+                        Some(r) => r.map_err(native_err),
                         None => Err(rt("E0542", format!("`{type_name}` has no method `{name}`"))),
                     };
                 }
@@ -431,7 +443,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             }
         }
         Value::Native(nf) => Ok(nf(&args)),
-        Value::NativeFn(nf) => nf(&args).map_err(|m| rt("E0531", m)),
+        Value::NativeFn(nf) => nf(&args).map_err(native_err),
         other => Err(rt(
             "E0530",
             format!("cannot call a value of type {}", type_name(&other)),
