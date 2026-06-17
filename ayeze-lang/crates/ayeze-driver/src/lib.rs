@@ -298,6 +298,21 @@ mod tests {
     }
 
     #[test]
+    fn import_gpt_treina_e_gera_em_az() {
+        // O clímax: um nanoGPT (modelo minúsculo, poucos passos) treina e GERA de
+        // dentro do .az. Verifica o circuito do bridge (train→{first,last}, generate).
+        let src = "import gpt\n\
+            fn main() {\n\
+              let m = gpt.new(3, 8, 6, 16, 2, 1)\n\
+              let r = m.train([0, 1, 2, 0, 1, 2], 30, 0.02)\n\
+              let out = m.generate([0, 1], 4, 0.0, 0)\n\
+              return out.len()\n\
+            }";
+        // generate devolve prompt(2) + n_new(4) = 6 ids.
+        assert_eq!(run_str(src).unwrap(), Value::Int(6));
+    }
+
+    #[test]
     fn import_tokenizer_texto_ids() {
         use std::rc::Rc;
         // char: encode → decode é lossless (a ponte texto↔modelo).
