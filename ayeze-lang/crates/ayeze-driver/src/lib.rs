@@ -217,6 +217,46 @@ mod tests {
     }
 
     #[test]
+    fn http_dispatch_chama_handler_az() {
+        use std::rc::Rc;
+        // callback nativo → interpretador: http.dispatch corre a closure .az.
+        let src = "import http\n\
+            fn h(req) { let p = req[\"path\"]  if p == \"/ping\" { return {\"status\": 200, \"body\": \"pong\"} }  return {\"status\": 404, \"body\": \"x\"} }\n\
+            fn main() { let r = http.dispatch(h, {\"method\": \"GET\", \"path\": \"/ping\", \"body\": \"\"})  return r[\"body\"] }";
+        assert_eq!(run_str(src).unwrap(), Value::Str(Rc::new("pong".to_string())));
+    }
+
+    #[test]
+    fn http_serve_round_trip_real() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::time::Duration;
+        let addr = "127.0.0.1:38771";
+        let src = format!(
+            "import http\nfn h(req) {{ return {{\"status\": 200, \"body\": \"ok-az\"}} }}\nfn main() {{ http.serve(\"{addr}\", h) }}"
+        );
+        // servidor bloqueante numa thread dedicada (single-thread no .az).
+        std::thread::spawn(move || {
+            let _ = run_str_display(&src);
+        });
+        // tenta ligar até o bind estar pronto (robusto, sem sleep fixo).
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = TcpStream::connect(addr) {
+                stream = Some(s);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut s = stream.expect("servidor não arrancou");
+        s.write_all(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.contains("200"), "sem 200: {resp}");
+        assert!(resp.contains("ok-az"), "sem corpo do handler: {resp}");
+    }
+
+    #[test]
     fn import_http_seguro_por_omissao() {
         // Anti-SSRF: pedido a alvo interno é recusado (Err). Sem rede necessária.
         let ssrf = "import http\nfn main() { return is_err(http.get(\"http://127.0.0.1:9/x\")) }";
