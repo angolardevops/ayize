@@ -116,7 +116,8 @@ ret x3</code></pre>
             A IR é construída e <strong>avaliada</strong> sem depender do LLVM (sempre testável). E há agora um
             <strong>JIT LLVM real</strong> (<code>llvm.rs</code>, feature opcional <code>llvm</code>, via
             <code>inkwell</code>): compila um <strong>subset numérico</strong> (<code>int</code> + aritmética +
-            <code>if</code>/<code>else</code> + recursão) para <strong>código nativo</strong> e corre por JIT;
+            <code>if</code>/<code>else</code> + <code>while</code>/<code>loop</code> + mutação + recursão) para
+            <strong>código nativo</strong> e corre por JIT;
             o que sai do subset cai no interpretador (modo híbrido). Verificado com o LLVM 18 contra o
             interpretador (fib&nbsp;→&nbsp;55, factorial&nbsp;→&nbsp;720).
           </div>

@@ -41,8 +41,11 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
      interpretador se fora do subset (modo híbrido). Build: feature `jit` **com LTO
      desligado** (`CARGO_PROFILE_RELEASE_LTO=off`) — o JIT do LLVM segfaulta com
      thin-LTO (interação conhecida; um `build.rs` avisa).
-2. ⬜ **Mais do subset** — `while`/`loop`, mutação (`let mut`/assign via allocas),
-   `float`, e aritmética verificada (overflow → mesma semântica do interpretador).
+2. 🟡 **Mais do subset** — ✅ `while`/`loop` (+`break`/`continue`) e **mutação**
+   (`let mut`/assign via allocas no bloco de entrada); validado com factorial
+   iterativo (→ 720) e somas com `break`/`continue`. ⬜ falta `float` e aritmética
+   verificada (overflow → mesma semântica do interpretador, para o `--jit` poder um
+   dia ser seguro por omissão).
 3. ⬜ **Structs monomórficos + análise de escape** para reduzir alocações.
 4. ⬜ Dinâmico completo (closures, valores `Rc`) fica sempre com *fallback* ao
    interpretador — é o limite natural do caminho compilado.

@@ -179,8 +179,9 @@ ayeze/
   compute) está no HAL atrás da feature opcional `gpu-wgpu` (fora do build base).
   Testado contra o CPU. Integrá-lo no treino e um backend CUDA são os próximos passos.
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
-  numérico (`int` + aritmética + `if`/`else` + recursão) para **código nativo** e corre
-  por JIT; o resto cai no interpretador. Validado contra o interpretador (fib, factorial).
+  numérico (`int` + aritmética + `if`/`else` + `while`/`loop` + mutação + recursão) para
+  **código nativo** e corre por JIT; o resto cai no interpretador. Validado contra o
+  interpretador (fib, factorial recursivo e iterativo).
   Ligado ao CLI por `ayeze run --jit ficheiro.az` (modo híbrido). Requer build com a
   feature `jit` **e LTO desligado** (interação LLVM-JIT × thin-LTO):
   ```console
