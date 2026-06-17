@@ -89,35 +89,36 @@ impl WgpuDevice {
             pipeline,
         })
     }
-}
 
-impl Device for WgpuDevice {
-    fn name(&self) -> &str {
-        &self.name
+    // ── Tensores RESIDENTES no device ────────────────────────────────────────────
+    // Buffers que vivem na GPU entre operações: o resultado de uma matmul pode ser a
+    // entrada da seguinte sem voltar ao CPU. É a base para acelerar o treino a sério
+    // (evita o round-trip CPU↔GPU por operação).
+
+    /// Carrega `data` para um buffer GPU residente (entrada de matmul e legível).
+    pub fn upload(&self, data: &[f32]) -> wgpu::Buffer {
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("resident"),
+                contents: bytemuck::cast_slice(data),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            })
     }
 
-    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32> {
-        // `add` não é o caminho quente; fica no CPU (correto e simples).
-        a.iter().zip(b).map(|(x, y)| x + y).collect()
-    }
-
-    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+    /// `a` (m×k) @ `b` (k×n) → buffer m×n que **fica na GPU** (sem download).
+    /// Encadeável: o resultado serve de entrada a outra matmul sem passar pelo CPU.
+    pub fn matmul_into(
+        &self,
+        a: &wgpu::Buffer,
+        b: &wgpu::Buffer,
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> wgpu::Buffer {
         let dev = &self.device;
-        let out_len = m * n;
-
-        let buf_a = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("a"),
-            contents: bytemuck::cast_slice(a),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let buf_b = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("b"),
-            contents: bytemuck::cast_slice(b),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let buf_out = dev.create_buffer(&wgpu::BufferDescriptor {
+        let out = dev.create_buffer(&wgpu::BufferDescriptor {
             label: Some("out"),
-            size: (out_len * std::mem::size_of::<f32>()) as u64,
+            size: (m * n * std::mem::size_of::<f32>()) as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -132,13 +133,6 @@ impl Device for WgpuDevice {
             contents: bytemuck::bytes_of(&dims),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let staging = dev.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("staging"),
-            size: (out_len * std::mem::size_of::<f32>()) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
         let layout = self.pipeline.get_bind_group_layout(0);
         let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("matmul-binds"),
@@ -146,15 +140,15 @@ impl Device for WgpuDevice {
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: buf_a.as_entire_binding(),
+                    resource: a.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: buf_b.as_entire_binding(),
+                    resource: b.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: buf_out.as_entire_binding(),
+                    resource: out.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -162,7 +156,6 @@ impl Device for WgpuDevice {
                 },
             ],
         });
-
         let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -171,13 +164,24 @@ impl Device for WgpuDevice {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &bind, &[]);
-            let gx = (n as u32).div_ceil(8);
-            let gy = (m as u32).div_ceil(8);
-            pass.dispatch_workgroups(gx, gy, 1);
+            pass.dispatch_workgroups((n as u32).div_ceil(8), (m as u32).div_ceil(8), 1);
         }
-        enc.copy_buffer_to_buffer(&buf_out, 0, &staging, 0, staging.size());
         self.queue.submit(Some(enc.finish()));
+        out
+    }
 
+    /// Lê `len` floats de um buffer residente de volta para o CPU.
+    pub fn read(&self, buf: &wgpu::Buffer, len: usize) -> Vec<f32> {
+        let dev = &self.device;
+        let staging = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: (len * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        enc.copy_buffer_to_buffer(buf, 0, &staging, 0, staging.size());
+        self.queue.submit(Some(enc.finish()));
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
@@ -190,5 +194,24 @@ impl Device for WgpuDevice {
         drop(data);
         staging.unmap();
         out
+    }
+}
+
+impl Device for WgpuDevice {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32> {
+        // `add` não é o caminho quente; fica no CPU (correto e simples).
+        a.iter().zip(b).map(|(x, y)| x + y).collect()
+    }
+
+    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        // one-shot = upload + matmul residente + download (reutiliza os primitivos).
+        let ba = self.upload(a);
+        let bb = self.upload(b);
+        let out = self.matmul_into(&ba, &bb, m, n, k);
+        self.read(&out, m * n)
     }
 }
