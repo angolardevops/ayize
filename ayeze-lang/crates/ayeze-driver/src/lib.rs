@@ -198,6 +198,16 @@ mod tests {
     }
 
     #[test]
+    fn import_http_seguro_por_omissao() {
+        // Anti-SSRF: pedido a alvo interno é recusado (Err). Sem rede necessária.
+        let ssrf = "import http\nfn main() { return is_err(http.get(\"http://127.0.0.1:9/x\")) }";
+        assert_eq!(run_str(ssrf).unwrap(), Value::Bool(true));
+        // https ainda não suportado (TLS roadmap) → Err limpo.
+        let tls = "import http\nfn main() { return is_err(http.get(\"https://example.com/\")) }";
+        assert_eq!(run_str(tls).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
     fn shape_check_exigivel_em_assinaturas() {
         // O diferencial LLM: com shapes ANOTADAS, um matmul incompatível falha em
         // COMPILE TIME (analyse), não só em runtime.

@@ -844,9 +844,10 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             <p style="margin-bottom:0">É o mecanismo que fará a superfície <strong>migrar de Rust para <code>.az</code></strong>
             módulo a módulo. Já ligados: <code>log</code>, <code>crypto</code>, <code>hash</code>, <code>path</code>,
             <code>time</code>, <code>regex</code>, <code>random</code>, <code>csv</code>, <code>json</code>,
-            <code>fs</code>, <code>io</code>, <code>os</code>, <code>linalg</code> e <code>nn</code> (nativas
-            <strong>falíveis</strong> que devolvem <code>Ok/Err</code>, desempacotados com <code>?</code> — incl.
-            <strong>I/O real</strong> de ficheiros, ambiente, subprocessos, <strong>tensores</strong> de 1ª classe
+            <code>fs</code>, <code>io</code>, <code>os</code>, <code>linalg</code>, <code>nn</code> e <code>http</code>
+            (nativas <strong>falíveis</strong> que devolvem <code>Ok/Err</code>, desempacotados com <code>?</code> — incl.
+            <strong>I/O real</strong> de ficheiros, ambiente, subprocessos, um <strong>cliente HTTP seguro por
+            omissão</strong> (anti-SSRF/timeouts via <code>netsec</code>), <strong>tensores</strong> de 1ª classe
             (<code>a @ w</code>, <code>.shape()</code>, <code>relu</code>/<code>softmax</code>/<code>argmax</code>,
             mismatch a falhar limpo) e <strong>autograd + treino</strong> — <code>nn.param</code>/<code>nn.matmul</code>/<code>nn.mse</code>/<code>nn.backward</code>
             + <code>nn.sgd</code>, ou seja <em>a linguagem treina de dentro de si</em>); métodos
@@ -888,7 +889,7 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
           <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/regex/netsec (32 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>160/160</b><span>testes a passar</span></div>
+              <div class="metric ok"><b>163/163</b><span>testes a passar</span></div>
               <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
               <div class="metric ok"><b>netsec·SSRF</b><span>interno bloqueado</span></div>
               <div class="metric ok"><b>regex·Thompson</b><span>sem ReDoS</span></div>
@@ -1434,7 +1435,7 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
 # io/fs/path/os/time/crypto/log/net: ficheiros, env, exec, sockets, CSPRNG, ...
 # linalg/autograd/nn/optim/model/gpt/tokenizer/quant/kvcache: o stack de IA
 # complex/image: sinal/quântica e visão/multimodal
-test result: ok. 160 passed; 0 failed; 0 ignored   # 32 módulos</code></pre>
+test result: ok. 163 passed; 0 failed; 0 ignored   # 32 módulos</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🩹</span>

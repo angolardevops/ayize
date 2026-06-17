@@ -59,6 +59,92 @@ impl Response {
     }
 }
 
+// ── Cliente HTTP/1.1 — seguro por omissão (via netsec) ───────────────────────
+
+/// Decompõe um URL `http://host[:port]/path`. Só `http://` (texto-claro): `https`
+/// precisa de TLS, que exige FFI — fica para a camada de FFI da Ayeze (roadmap).
+pub fn parse_url(url: &str) -> Result<(String, u16, String), String> {
+    let rest = url.strip_prefix("http://").ok_or_else(|| {
+        if url.starts_with("https://") {
+            "https/TLS not supported yet — use http:// (TLS is on the roadmap)".to_string()
+        } else {
+            "URL must start with http://".to_string()
+        }
+    })?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse::<u16>().map_err(|_| "invalid port in URL".to_string())?),
+        None => (authority.to_string(), 80),
+    };
+    if host.is_empty() {
+        return Err("empty host in URL".to_string());
+    }
+    Ok((host, port, path.to_string()))
+}
+
+/// Faz o parse de uma resposta HTTP crua → `(status, corpo)`.
+pub fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
+    let text = String::from_utf8_lossy(raw);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status_line = head.lines().next().ok_or("empty HTTP response")?;
+    let code = status_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or("malformed status line")?
+        .parse::<u16>()
+        .map_err(|_| "invalid status code".to_string())?;
+    Ok((code, body.to_string()))
+}
+
+/// `GET url` com defesa SSRF + timeouts + limite de corpo (defaults de `netsec`).
+pub fn get(url: &str, limits: &crate::netsec::Limits) -> Result<(u16, String), String> {
+    request("GET", url, None, limits)
+}
+
+/// `POST url` com `body` (e `content_type`), seguro por omissão.
+pub fn post(url: &str, content_type: &str, body: &str, limits: &crate::netsec::Limits) -> Result<(u16, String), String> {
+    request("POST", url, Some((content_type, body)), limits)
+}
+
+fn request(
+    method: &str,
+    url: &str,
+    body: Option<(&str, &str)>,
+    limits: &crate::netsec::Limits,
+) -> Result<(u16, String), String> {
+    let (host, port, path) = parse_url(url)?;
+    // dial_guarded resolve, recusa alvos internos (SSRF) e aplica timeout.
+    let mut stream = crate::netsec::dial_guarded(&format!("{host}:{port}"), limits).map_err(|e| e.to_string())?;
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: ayeze\r\n"
+    );
+    if let Some((ct, b)) = body {
+        req.push_str(&format!("Content-Type: {ct}\r\nContent-Length: {}\r\n", b.len()));
+    }
+    req.push_str("\r\n");
+    if let Some((_, b)) = body {
+        req.push_str(b);
+    }
+    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    // Lê com tecto de tamanho (anti-exaustão de recursos).
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > limits.max_body_bytes {
+            return Err(format!("response exceeds max body size ({} bytes)", limits.max_body_bytes));
+        }
+    }
+    parse_response(&buf)
+}
+
 /// Faz o parse de um pedido HTTP cru (linha de pedido + headers + corpo).
 pub fn parse_request(raw: &str) -> Option<Request> {
     let (head, body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
@@ -129,6 +215,33 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_decompoe() {
+        assert_eq!(parse_url("http://example.com/a/b").unwrap(), ("example.com".into(), 80, "/a/b".into()));
+        assert_eq!(parse_url("http://h:8080/").unwrap(), ("h".into(), 8080, "/".into()));
+        assert_eq!(parse_url("http://x.com").unwrap(), ("x.com".into(), 80, "/".into()));
+        assert!(parse_url("https://x.com/").unwrap_err().contains("TLS"));
+        assert!(parse_url("ftp://x/").is_err());
+    }
+
+    #[test]
+    fn resposta_decompoe() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nola mundo";
+        let (status, body) = parse_response(raw).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "ola mundo");
+        let (s404, _) = parse_response(b"HTTP/1.1 404 Not Found\r\n\r\n").unwrap();
+        assert_eq!(s404, 404);
+    }
+
+    #[test]
+    fn get_recusa_ssrf() {
+        // Segurança por omissão: um GET a um alvo interno é recusado pelo netsec
+        // ANTES de qualquer ligação (sem precisar de rede).
+        let err = get("http://127.0.0.1:9/admin", &crate::netsec::Limits::default()).unwrap_err();
+        assert!(err.to_lowercase().contains("blocked") || err.contains("SSRF"), "veio: {err}");
+    }
 
     #[test]
     fn parse_get() {
