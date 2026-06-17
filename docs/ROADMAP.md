@@ -42,11 +42,13 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
      desligado** (`CARGO_PROFILE_RELEASE_LTO=off`) — o JIT do LLVM segfaulta com
      thin-LTO (interação conhecida; um `build.rs` avisa).
 2. ✅ **Mais do subset** — `while`/`loop` (+`break`/`continue`), **mutação** (allocas),
-   **aritmética verificada** (`+`/`-`/`*` via `llvm.s*.with.overflow` → flag global →
-   fallback ao interpretador no overflow, `E0521`), e **`float`** (codegen tipado
-   `i64`/`f64`; tipos vêm das anotações; coerção int×float igual ao interpretador;
-   `main` pode devolver float). Validado: fib/factorial, somas iterativas, `area(r:float)`,
-   `1 + 0.5 = 1.5`.
+   **aritmética verificada** (`+`/`-`/`*` overflow `E0521`; `/`/`%` divisão-por-zero
+   e `MIN/-1` `E0501` — flag global → fallback fiel), e **`float`** (codegen tipado
+   `i64`/`f64`; tipos pelas anotações; coerção int×float igual ao interpretador; `main`
+   pode devolver float). Validado: fib/factorial, somas iterativas, `area(r:float)`,
+   `1 + 0.5 = 1.5`, `17/5=3`, `10/0` → fallback `E0501`.
+   - ⬜ falta **structs** no JIT (só campos numéricos seriam viáveis; o exemplo
+     canónico tem campo `string` → cairia no interpretador — baixo ROI, adiado).
 3. ⬜ **Structs monomórficos + análise de escape** para reduzir alocações.
 4. ⬜ Dinâmico completo (closures, valores `Rc`) fica sempre com *fallback* ao
    interpretador — é o limite natural do caminho compilado.

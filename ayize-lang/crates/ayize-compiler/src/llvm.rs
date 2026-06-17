@@ -9,8 +9,9 @@
 //! vêm das **anotações** (`int`/`float`; sem anotação = `int`). Numa operação mista
 //! int×float, o int é promovido a float — **a mesma coerção do interpretador**.
 //!
-//! A aritmética inteira (`+`/`-`/`*`) é **verificada**: o overflow acumula num flag
-//! global e, se acontecer, `run_main` devolve `None` (→ o interpretador reporta `E0521`).
+//! A aritmética inteira é **verificada**: `+`/`-`/`*` (overflow) e `/`/`%` (divisão por
+//! zero e `MIN/-1`) acumulam num flag global; se disparar, `run_main` devolve `None` e o
+//! interpretador reporta `E0521`/`E0501`. O `float` usa `fadd`…`fdiv`/`fcmp` (sem guarda).
 
 use ayize_parser::ast::{BinOp, Block, Expr, Program, Stmt, Type, UnOp};
 use ayize_parser::Parser;
@@ -442,6 +443,8 @@ impl<'ctx> Codegen<'ctx> {
             BinOp::Add => self.checked("llvm.sadd.with.overflow", x, y, "add"),
             BinOp::Sub => self.checked("llvm.ssub.with.overflow", x, y, "sub"),
             BinOp::Mul => self.checked("llvm.smul.with.overflow", x, y, "mul"),
+            BinOp::Div => self.checked_div(x, y, false),
+            BinOp::Mod => self.checked_div(x, y, true),
             BinOp::Lt => icmp(IntPredicate::SLT, "lt"),
             BinOp::Gt => icmp(IntPredicate::SGT, "gt"),
             BinOp::Le => icmp(IntPredicate::SLE, "le"),
@@ -490,6 +493,47 @@ impl<'ctx> Codegen<'ctx> {
         let merged = self.builder.build_or(cur, ovf32, "ofl2").ok()?;
         self.builder.build_store(self.overflow, merged).ok()?;
         Some(Val::I(res))
+    }
+
+    /// Divisão (`/`) ou resto (`%`) inteiros, VERIFICADOS: divisor 0 (e o caso
+    /// `i64::MIN / -1`) acendem o flag → `run_main` devolve `None` → o interpretador
+    /// reporta `E0501`/`E0521`. Sem UB: divide-se sempre por um divisor "seguro" (1
+    /// quando o real é inválido); o resultado é descartado nesse caso (fallback).
+    fn checked_div(&self, a: IntValue<'ctx>, b: IntValue<'ctx>, is_rem: bool) -> Option<Val<'ctx>> {
+        let bd = &self.builder;
+        let (i64t, i32t) = (self.ctx.i64_type(), self.ctx.i32_type());
+        let zero = i64t.const_zero();
+        let is_zero = bd
+            .build_int_compare(IntPredicate::EQ, b, zero, "divz")
+            .ok()?;
+        // i64::MIN / -1 transborda (UB no sdiv) → trata como inválido também.
+        let min = i64t.const_int(i64::MIN as u64, true);
+        let neg1 = i64t.const_int((-1i64) as u64, true);
+        let a_min = bd
+            .build_int_compare(IntPredicate::EQ, a, min, "amin")
+            .ok()?;
+        let b_neg1 = bd
+            .build_int_compare(IntPredicate::EQ, b, neg1, "bneg1")
+            .ok()?;
+        let ovf = bd.build_and(a_min, b_neg1, "divovf").ok()?;
+        let bad = bd.build_or(is_zero, ovf, "divbad").ok()?; // i1
+                                                             // flag |= bad
+        let cur = bd
+            .build_load(i32t, self.overflow, "ofl")
+            .ok()?
+            .into_int_value();
+        let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
+        let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
+        bd.build_store(self.overflow, merged).ok()?;
+        // divisor seguro = bad ? 1 : b  (evita o UB do sdiv/srem por zero ou overflow)
+        let one = i64t.const_int(1, false);
+        let safe_b = bd.build_select(bad, one, b, "safeb").ok()?.into_int_value();
+        let r = if is_rem {
+            bd.build_int_signed_rem(a, safe_b, "srem").ok()?
+        } else {
+            bd.build_int_signed_div(a, safe_b, "sdiv").ok()?
+        };
+        Some(Val::I(r))
     }
 
     fn run_main(&self) -> Option<JitValue> {
@@ -630,8 +674,23 @@ mod tests {
     }
 
     #[test]
+    fn jit_div_e_mod() {
+        assert_eq!(int("fn main() { return 17 / 5 }"), Some(3));
+        assert_eq!(int("fn main() { return 17 % 5 }"), Some(2));
+        // negativos (sdiv/srem trunca para zero, como o interpretador).
+        assert_eq!(int("fn main() { return (0 - 17) / 5 }"), Some(-3));
+    }
+
+    #[test]
+    fn div_por_zero_verificada_cai_no_interpretador() {
+        assert_eq!(int("fn main() { let z = 0 return 10 / z }"), None);
+        assert_eq!(int("fn main() { let z = 0 return 10 % z }"), None);
+        // divisão normal continua a dar o valor certo.
+        assert_eq!(int("fn main() { return 100 / 4 }"), Some(25));
+    }
+
+    #[test]
     fn fora_do_subset_devolve_none() {
         assert_eq!(jit_main("fn main() { return \"x\" }"), None);
-        assert_eq!(jit_main("fn main() { return 10 / 2 }"), None); // int div fora do subset
     }
 }
