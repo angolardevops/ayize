@@ -16,6 +16,15 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
+        "crypto" => Some(module(
+            "crypto",
+            &[
+                ("rand_bytes", crypto_rand_bytes),
+                ("rand_u64", crypto_rand_u64),
+                ("rand_below", crypto_rand_below),
+                ("token_hex", crypto_token_hex),
+            ],
+        )),
         _ => None,
     }
 }
@@ -34,6 +43,22 @@ fn as_str<'a>(v: &'a Value, what: &str) -> Result<&'a str, String> {
         Value::Str(s) => Ok(s.as_str()),
         other => Err(format!("E0531: expected a string for {what}, got {}", crate::value::type_name(other))),
     }
+}
+
+fn as_int(v: &Value, what: &str) -> Result<i64, String> {
+    match v {
+        Value::Int(n) => Ok(*n),
+        other => Err(format!("E0531: expected an integer for {what}, got {}", crate::value::type_name(other))),
+    }
+}
+
+/// Embrulha um valor num `Ok(...)` da Ayeze (para o `?` no `.az`).
+fn ok(v: Value) -> Value {
+    Value::Result(true, Rc::new(v))
+}
+/// Embrulha uma mensagem num `Err(...)` da Ayeze (erro recuperável, ex.: I/O).
+fn err(msg: impl Into<String>) -> Value {
+    Value::Result(false, Rc::new(Value::Str(Rc::new(msg.into()))))
 }
 
 /// Extrai uma lista de campos `[(k, v), ...]` (tuplos de duas strings).
@@ -77,4 +102,50 @@ fn log_warn(args: &[Value]) -> Result<Value, String> {
 }
 fn log_error(args: &[Value]) -> Result<Value, String> {
     emit(ayeze_stdlib::log::Level::Error, args)
+}
+
+// ── crypto (CSPRNG do SO) — funções falíveis → devolvem Ok/Err da Ayeze ──────
+
+fn need_count(args: &[Value], what: &str) -> Result<usize, String> {
+    let n = as_int(args.first().ok_or_else(|| format!("E0531: {what} expects a count"))?, what)?;
+    if n < 0 {
+        return Err(format!("E0531: {what} count must be non-negative"));
+    }
+    Ok(n as usize)
+}
+
+fn crypto_rand_bytes(args: &[Value]) -> Result<Value, String> {
+    let n = need_count(args, "rand_bytes")?;
+    Ok(match ayeze_stdlib::crypto::rand_bytes(n) {
+        Ok(bytes) => ok(Value::List(Rc::new(std::cell::RefCell::new(
+            bytes.into_iter().map(|b| Value::Int(b as i64)).collect(),
+        )))),
+        Err(e) => err(format!("crypto.rand_bytes failed: {e}")),
+    })
+}
+
+fn crypto_rand_u64(_args: &[Value]) -> Result<Value, String> {
+    Ok(match ayeze_stdlib::crypto::rand_u64() {
+        Ok(n) => ok(Value::Int(n as i64)),
+        Err(e) => err(format!("crypto.rand_u64 failed: {e}")),
+    })
+}
+
+fn crypto_rand_below(args: &[Value]) -> Result<Value, String> {
+    let max = need_count(args, "rand_below")?;
+    if max == 0 {
+        return Ok(err("crypto.rand_below: bound must be > 0"));
+    }
+    Ok(match ayeze_stdlib::crypto::rand_below(max as u64) {
+        Ok(n) => ok(Value::Int(n as i64)),
+        Err(e) => err(format!("crypto.rand_below failed: {e}")),
+    })
+}
+
+fn crypto_token_hex(args: &[Value]) -> Result<Value, String> {
+    let n = need_count(args, "token_hex")?;
+    Ok(match ayeze_stdlib::crypto::token_hex(n) {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("crypto.token_hex failed: {e}")),
+    })
 }
