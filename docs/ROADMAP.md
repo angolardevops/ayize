@@ -53,12 +53,21 @@ diretamente valiosa para o pitch enterprise **e não precisa do backend LLVM
 primeiro**: acelera-se a stdlib, não a linguagem.
 
 Milestones realistas:
-1. **Device GPU real no HAL** — `best_device()` passa a detetar e devolver uma GPU.
-2. **Matmul na GPU** — o kernel quente (`linalg`/`nn`), com fallback CPU.
-3. **Tensores residentes no device** — evitar copiar a cada operação.
-4. **Autograd no device** — as ops do grafo (matmul, softmax, layernorm, …)
-   despacham para a GPU; o `backward` também.
-5. **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayeze).
+1. ✅ **Device GPU real no HAL** — `WgpuDevice` (feature `gpu-wgpu`); `best_device()`
+   tenta a GPU e cai no CPU se não houver adapter.
+2. ✅ **Matmul na GPU** — shader de compute WGSL, **testado** contra o CPU (corre num
+   adapter por software, Lavapipe, quando não há GPU física → validável sem hardware).
+3. ⬜ **Tensores residentes no device** — evitar copiar a cada operação.
+4. ⬜ **Autograd/`linalg` no device** — as ops do grafo (matmul, softmax, layernorm…)
+   despacham para a GPU; o `backward` também. É aqui que o treino acelera de verdade.
+5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
+   toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
+   ambiente de dev actual).
+6. ⬜ **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayeze).
+
+> Estado: os passos 1–2 estão feitos como **primeiro corte** no HAL (matmul GPU
+> portável, testado). Falta o grande trabalho dos passos 3–4 (integrar na stdlib para
+> o treino correr na GPU) e o backend CUDA (passo 5).
 
 Decisão de arquitetura (a tua):
 - **wgpu (Vulkan/Metal/DX)** — portável, pure-Rust, corre em qualquer GPU; ideal

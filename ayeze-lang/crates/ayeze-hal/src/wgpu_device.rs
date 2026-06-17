@@ -1,0 +1,194 @@
+//! Device GPU portável via `wgpu` (Vulkan/Metal/DX/GL) — atrás da feature `gpu-wgpu`.
+//!
+//! Implementa `Device::matmul` num shader de compute (WGSL). É o primeiro passo da
+//! Frente B do roteiro (acelerar a stdlib na GPU). Portável: corre em qualquer GPU
+//! e até num adapter por software (Lavapipe), o que o torna testável sem hardware.
+
+use crate::Device;
+use wgpu::util::DeviceExt;
+
+/// Dimensões da matmul passadas ao shader (uniform). `_pad` alinha a 16 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Dims {
+    m: u32,
+    n: u32,
+    k: u32,
+    _pad: u32,
+}
+
+const MATMUL_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let row = gid.y;
+    let col = gid.x;
+    if (row >= d.m || col >= d.n) { return; }
+    var acc = 0.0;
+    for (var p: u32 = 0u; p < d.k; p = p + 1u) {
+        acc = acc + a[row * d.k + p] * b[p * d.n + col];
+    }
+    out[row * d.n + col] = acc;
+}
+"#;
+
+pub struct WgpuDevice {
+    name: String,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    pipeline: wgpu::ComputePipeline,
+}
+
+impl WgpuDevice {
+    /// Tenta inicializar um device GPU. Devolve `None` se não houver adapter
+    /// (a selecção em runtime cai então para o CPU).
+    pub fn try_new() -> Option<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::all(),
+            ..Default::default()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))?;
+        let info = adapter.get_info();
+        let (device, queue) = pollster::block_on(adapter.request_device(
+            &wgpu::DeviceDescriptor {
+                label: Some("ayeze-gpu"),
+                required_features: wgpu::Features::empty(),
+                required_limits: wgpu::Limits::downlevel_defaults(),
+                memory_hints: wgpu::MemoryHints::Performance,
+            },
+            None,
+        ))
+        .ok()?;
+
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("matmul"),
+            source: wgpu::ShaderSource::Wgsl(MATMUL_WGSL.into()),
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("matmul-pipeline"),
+            layout: None,
+            module: &shader,
+            entry_point: "main",
+            compilation_options: Default::default(),
+            cache: None,
+        });
+
+        Some(WgpuDevice {
+            name: format!("gpu-wgpu({})", info.name),
+            device,
+            queue,
+            pipeline,
+        })
+    }
+}
+
+impl Device for WgpuDevice {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32> {
+        // `add` não é o caminho quente; fica no CPU (correto e simples).
+        a.iter().zip(b).map(|(x, y)| x + y).collect()
+    }
+
+    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        let dev = &self.device;
+        let out_len = m * n;
+
+        let buf_a = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("a"),
+            contents: bytemuck::cast_slice(a),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let buf_b = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("b"),
+            contents: bytemuck::cast_slice(b),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let buf_out = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("out"),
+            size: (out_len * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let dims = Dims {
+            m: m as u32,
+            n: n as u32,
+            k: k as u32,
+            _pad: 0,
+        };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let staging = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: (out_len * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let layout = self.pipeline.get_bind_group_layout(0);
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("matmul-binds"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buf_a.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: buf_b.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: buf_out.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: buf_dims.as_entire_binding(),
+                },
+            ],
+        });
+
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("matmul-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            let gx = (n as u32).div_ceil(8);
+            let gy = (m as u32).div_ceil(8);
+            pass.dispatch_workgroups(gx, gy, 1);
+        }
+        enc.copy_buffer_to_buffer(&buf_out, 0, &staging, 0, staging.size());
+        self.queue.submit(Some(enc.finish()));
+
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        dev.poll(wgpu::Maintain::Wait);
+        rx.recv().ok();
+        let data = slice.get_mapped_range();
+        let out: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        staging.unmap();
+        out
+    }
+}

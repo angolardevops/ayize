@@ -175,9 +175,13 @@ ayeze/
 - Stack de IA: tensores + autograd, nn (Linear/Embedding/LayerNorm), atenção,
   nanoGPT, tokenizer (char + BPE), Adam/SGD, safetensors (`save`/`load`), e
   **finetuning** (classificação + instrução).
+- **GPU (experimental):** um device GPU portável via `wgpu` (matmul num shader de
+  compute) está no HAL atrás da feature opcional `gpu-wgpu` (fora do build base).
+  Testado contra o CPU. Integrá-lo no treino e um backend CUDA são os próximos passos.
 - **Em falta / roteiro:** carregar pesos de modelos externos (ex.: GPT-2 da HF, com
-  mapeamento de nomes); backend compilado (LLVM/Cranelift); aceleração GPU. Plano
-  detalhado e honesto em [docs/ROADMAP.md](docs/ROADMAP.md).
+  mapeamento de nomes); treino na GPU (autograd no device) + backend CUDA; backend
+  compilado (LLVM/Cranelift). Plano detalhado e honesto em
+  [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contribuir
 
