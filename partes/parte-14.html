@@ -867,6 +867,24 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
           </div>
         </div>
 
+        <div class="callout note">
+          <span class="ico">🧭</span>
+          <div>
+            <p class="ct-title">O que ainda NÃO está no <code>.az</code> (honestidade)</p>
+            <ul style="margin:.3rem 0 0 1.1rem">
+              <li><strong>TLS / <code>https://</code></strong> — o <code>http</code> é texto-claro (anti-SSRF +
+              timeouts, mas sem cifra). TLS exige uma <strong>camada de FFI</strong> (a libc/uma crate de cripto) —
+              decisão de fundo, em <em>roadmap</em>. Hoje <code>https://</code> falha com erro claro, não em silêncio.</li>
+              <li><strong>Concorrência verdadeira</strong> — o <code>.az</code> é single-thread por decisão (modelo
+              PyTorch: orquestra aqui, paraleliza no runtime); goroutines/canais chegam com o <strong>modo
+              compilado</strong> (Parte 10).</li>
+              <li><strong>Alguns esboços <code>.az</code></strong> (ex.: <code>net.az</code>, <code>serve.az</code>,
+              <code>safetensors.az</code>) ainda usam módulos/sintaxe não ligados — continuam <em>design da
+              superfície</em> até serem migrados.</li>
+            </ul>
+          </div>
+        </div>
+
         <div class="callout warn">
           <span class="ico">🎯</span>
           <div>
