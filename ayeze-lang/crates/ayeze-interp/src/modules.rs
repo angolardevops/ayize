@@ -44,6 +44,10 @@ pub fn load_module(name: &str) -> Option<Value> {
             "csv",
             &[("parse", csv_parse), ("parse_with_header", csv_parse_with_header), ("write", csv_write)],
         )),
+        "json" => Some(module(
+            "json",
+            &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq)],
+        )),
         _ => None,
     }
 }
@@ -484,4 +488,72 @@ fn csv_parse_with_header(args: &[Value]) -> Result<Value, String> {
 fn csv_write(args: &[Value]) -> Result<Value, String> {
     let rows = value_to_rows(args.first())?;
     Ok(Value::Str(Rc::new(ayeze_stdlib::csv::write(&rows))))
+}
+
+// ── json (parse/serialize — usa mapas e listas) ──────────────────────────────
+
+use ayeze_stdlib::json::Json;
+
+/// Converte uma árvore `Json` num `Value` do interpretador (Object→Map, Array→List).
+fn json_to_value(j: Json) -> Value {
+    match j {
+        Json::Null => Value::Nil,
+        Json::Bool(b) => Value::Bool(b),
+        Json::Num(n) => {
+            // inteiro exacto → Int (ergonómico); senão Float.
+            if n.fract() == 0.0 && n.is_finite() && n.abs() < 9.007e15 {
+                Value::Int(n as i64)
+            } else {
+                Value::Float(n)
+            }
+        }
+        Json::Str(s) => Value::Str(Rc::new(s)),
+        Json::Array(items) => Value::List(Rc::new(std::cell::RefCell::new(
+            items.into_iter().map(json_to_value).collect(),
+        ))),
+        Json::Object(pairs) => Value::Map(Rc::new(std::cell::RefCell::new(
+            pairs.into_iter().map(|(k, v)| (k, json_to_value(v))).collect(),
+        ))),
+    }
+}
+
+/// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err`
+/// para valores sem representação JSON (structs, funções, objetos opacos).
+fn value_to_json(v: &Value) -> Result<Json, String> {
+    Ok(match v {
+        Value::Nil => Json::Null,
+        Value::Bool(b) => Json::Bool(*b),
+        Value::Int(n) => Json::Num(*n as f64),
+        Value::Float(x) => Json::Num(*x),
+        Value::Str(s) => Json::Str((**s).clone()),
+        Value::List(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
+        Value::Tuple(xs) => Json::Array(xs.iter().map(value_to_json).collect::<Result<_, _>>()?),
+        Value::Map(m) => Json::Object(
+            m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
+        ),
+        other => return Err(format!("E0531: {} cannot be serialized to JSON", crate::value::type_name(other))),
+    })
+}
+
+fn json_parse(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "parse")?;
+    Ok(match ayeze_stdlib::json::parse(&text) {
+        Ok(j) => ok(json_to_value(j)),
+        Err(e) => err(e),
+    })
+}
+
+fn json_to_string(args: &[Value]) -> Result<Value, String> {
+    let j = value_to_json(args.first().ok_or("E0531: to_string expects a value")?)?;
+    Ok(Value::Str(Rc::new(ayeze_stdlib::json::to_string(&j))))
+}
+
+fn json_jq(args: &[Value]) -> Result<Value, String> {
+    let j = value_to_json(args.first().ok_or("E0531: jq expects a value")?)?;
+    let indent = match args.get(1) {
+        Some(Value::Int(n)) if *n >= 0 => *n as usize,
+        None => 2,
+        _ => return Err("E0531: jq indent must be a non-negative integer".to_string()),
+    };
+    Ok(Value::Str(Rc::new(ayeze_stdlib::json::jq(&j, indent))))
 }
