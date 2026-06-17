@@ -8,9 +8,16 @@ description = "A toolchain `ayeze`: run, check, fmt, new (Parte 12)."
 name = "ayeze"
 path = "src/main.rs"
 
+[features]
+default = []
+# Liga o backend JIT (LLVM via inkwell) ao `ayeze run --jit`. Opcional — requer
+# LLVM 18 para compilar. Sem esta feature, `--jit` apenas avisa e interpreta.
+jit = ["dep:ayeze-compiler", "ayeze-compiler/llvm"]
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 ayeze-lexer = { path = "../ayeze-lexer" }
 ayeze-parser = { path = "../ayeze-parser" }
 ayeze-sema = { path = "../ayeze-sema" }
 ayeze-driver = { path = "../ayeze-driver" }
+ayeze-compiler = { path = "../ayeze-compiler", optional = true }

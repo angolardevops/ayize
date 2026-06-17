@@ -37,6 +37,10 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
    (inkwell) e correm por JIT; o resto (strings, listas, floats, `/`, …) devolve
    `None` → cai no interpretador. Validado contra o interpretador (fib → 55,
    factorial → 720). Feature opcional `llvm`.
+   - **Ligado ao CLI:** `ayeze run --jit ficheiro.az` tenta o JIT e cai no
+     interpretador se fora do subset (modo híbrido). Build: feature `jit` **com LTO
+     desligado** (`CARGO_PROFILE_RELEASE_LTO=off`) — o JIT do LLVM segfaulta com
+     thin-LTO (interação conhecida; um `build.rs` avisa).
 2. ⬜ **Mais do subset** — `while`/`loop`, mutação (`let mut`/assign via allocas),
    `float`, e aritmética verificada (overflow → mesma semântica do interpretador).
 3. ⬜ **Structs monomórficos + análise de escape** para reduzir alocações.
