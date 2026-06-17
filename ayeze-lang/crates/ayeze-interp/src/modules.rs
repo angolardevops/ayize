@@ -1092,6 +1092,35 @@ fn gpt_method(g: &ayeze_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             let out = g.generate(&prompt, n_new, temp, &mut rng);
             Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
         }
+        // .save(path) → grava os pesos no formato safetensors (HF). Devolve nil.
+        "save" => {
+            let path = arg_str(args, 0, "save")?;
+            let bytes = ayeze_stdlib::checkpoint::save_state(&g.state());
+            std::fs::write(&path, bytes).map_err(|e| format!("E0531: could not write '{path}': {e}"))?;
+            Ok(Value::Nil)
+        }
+        // .load(path) → carrega pesos safetensors PARA ESTE modelo. A arquitetura tem
+        // de bater (validação de shape: mismatch → erro limpo, nunca corrupção silenciosa).
+        "load" => {
+            let path = arg_str(args, 0, "load")?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("E0531: could not read '{path}': {e}"))?;
+            let map = ayeze_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("E0531: {e}"))?;
+            // valida nomes e formas contra a arquitetura ACTUAL antes de aplicar.
+            for (name, expected) in g.state() {
+                match map.get(&name) {
+                    Some(loaded) if loaded.shape != expected.shape => {
+                        return Err(format!(
+                            "E0531: shape mismatch for `{name}`: file has {:?}, model expects {:?}",
+                            loaded.shape, expected.shape
+                        ));
+                    }
+                    Some(_) => {}
+                    None => return Err(format!("E0531: weights file is missing tensor `{name}`")),
+                }
+            }
+            g.load_state(&map);
+            Ok(Value::Nil)
+        }
         // .finetune_instructions([(prompt_ids, response_ids), ...], steps, lr) → {first, last}
         // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
         "finetune_instructions" => {

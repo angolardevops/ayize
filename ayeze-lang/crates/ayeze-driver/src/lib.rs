@@ -738,6 +738,29 @@ mod tests {
     }
 
     #[test]
+    fn pesos_safetensors_round_trip_de_dentro_do_az() {
+        // Passo 7 da pipeline: gravar/carregar pesos (safetensors) na superfície .az.
+        // Treina, grava, carrega num modelo fresco e a inferência fica IDÊNTICA.
+        let path = std::env::temp_dir().join("ayeze_st_roundtrip.safetensors");
+        let p = path.display().to_string();
+        let src = format!(
+            "import gpt \
+             fn main() {{ \
+                 let seq = [0, 1, 2, 0, 1, 2, 0, 1, 2] \
+                 let m = gpt.new(3, 16, 9, 32, 2, 5) \
+                 m.train(seq, 200, 0.02) \
+                 m.save(\"{p}\") \
+                 let fresh = gpt.new(3, 16, 9, 32, 2, 999) \
+                 fresh.load(\"{p}\") \
+                 return m.generate([0, 1], 4, 0.0, 0) == fresh.generate([0, 1], 4, 0.0, 0) \
+             }}"
+        );
+        let out = run_str_display(&src);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(out.unwrap(), "Bool(true)");
+    }
+
+    #[test]
     fn finetuning_stage3_de_dentro_do_az() {
         // Passo 8 (classificação) + passo 9 (instrução) da pipeline Raschka, ambos
         // chamados a partir de .az — fecha o Stage 3 na superfície da linguagem.
