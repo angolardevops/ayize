@@ -4,7 +4,7 @@
 
 mod fmt;
 
-use ayeze_driver::{analyse, run_str_display};
+use ayeze_driver::{analyse, run_file_display};
 use ayeze_sema::Severity;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -118,10 +118,9 @@ fn cmd_run(path: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    // Corre na stack grande do driver, com limite de profundidade (H2): recursão
-    // infinita vira `[E0522]` e um panic interno vira `[E0500]` — nunca um stack
-    // overflow que aborta o processo nem um trace do Rust (par do H1).
-    match run_str_display(&src) {
+    // Corre na stack grande do driver (limite H2), a partir do FICHEIRO — assim os
+    // `import` de outros `.az` resolvem relativamente à directoria do programa.
+    match run_file_display(path) {
         Ok(out) => {
             println!("{out}");
             ExitCode::SUCCESS
