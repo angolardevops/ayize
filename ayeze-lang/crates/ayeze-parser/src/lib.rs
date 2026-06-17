@@ -214,6 +214,19 @@ mod tests {
     }
 
     #[test]
+    fn mapa_literal() {
+        // `{}` é o mapa vazio; `{k: v, ...}` é um mapa (vírgula final tolerada).
+        match pe("{}") {
+            Expr::Map(pairs) => assert!(pairs.is_empty()),
+            other => panic!("esperava mapa vazio, veio {other:?}"),
+        }
+        match pe("{\"a\": 1, \"b\": 2,}") {
+            Expr::Map(pairs) => assert_eq!(pairs.len(), 2),
+            other => panic!("esperava mapa, veio {other:?}"),
+        }
+    }
+
+    #[test]
     fn matmul_liga_mais_que_soma() {
         // a + b @ c  ==  a + (b @ c)
         match pe("a + b @ c") {

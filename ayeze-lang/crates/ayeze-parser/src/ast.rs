@@ -23,6 +23,9 @@ pub enum Expr {
     /// Literal de tuplo: `(e1, e2, ...)` — heterogéneo, tamanho fixo. `()` é o
     /// tuplo vazio; `(e)` é só agrupamento (não um tuplo).
     Tuple(Vec<Expr>),
+    /// Literal de mapa: `{k1: v1, k2: v2, ...}` — chaves string, ordem preservada.
+    /// `{}` é o mapa vazio. As chaves são expressões que devem avaliar para string.
+    Map(Vec<(Expr, Expr)>),
     /// String interpolada `"... ${expr} ..."` — alterna texto literal e
     /// sub-expressões avaliadas e convertidas para texto em runtime.
     Interp(Vec<InterpPart>),
