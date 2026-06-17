@@ -28,10 +28,11 @@ A imagem-roteiro do livro tem 9 passos em 3 fases. O que o Ayeze já faz:
 | 2 · pré-treinar | 5) training loop | ✅ Adam + autograd |
 | 2 · pré-treinar | 6) avaliação | ✅ loss + geração |
 | 2 · pré-treinar | 7) carregar pesos pré-treinados | ⏳ existe em Rust (safetensors); ainda não na superfície `.az` |
-| 3 · finetune | 8) finetune → classificador | ⬜ roteiro |
-| 3 · finetune | 9) finetune → assistente | ⬜ roteiro |
+| 3 · finetune | 8) finetune → classificador | ✅ `gpt.classifier(...).finetune` |
+| 3 · finetune | 9) finetune → assistente | ✅ `model.finetune_instructions` |
 
-Este guia cobre os passos 1–6 (corríveis hoje em `.az`).
+Este guia cobre os passos 1–6 (pré-treino e geração) e os passos 8–9 (finetuning),
+todos corríveis em `.az`.
 
 ## Passo 1 — Dados: do texto a tokens
 
@@ -141,6 +142,43 @@ gerado = ayeze treina llms. ayeze tre
 Treinaste um LLM de ponta a ponta — tokenização, atenção, transformer, pré-treino
 e geração — a partir do Ayeze.
 
+## Stage 3 — Finetuning
+
+Depois de um modelo-base, o Stage 3 especializa-o. Ambos os modos correm em `.az`
+(exemplo completo: [`ayeze-lang/examples/stdlib/finetune.az`](../ayeze-lang/examples/stdlib/finetune.az)).
+
+### Passo 8 — Classificação
+
+`gpt.classifier(...)` é o modelo-base + uma cabeça linear `[d → num_classes]`. O
+`.finetune` treina a representação do **último token** a prever o rótulo (estilo
+Raschka, cap. 6) e devolve também a exatidão:
+
+```ayeze
+import gpt
+
+fn main() {
+    // (vocab, d, block_size, hidden, heads, num_classes, seed)
+    let clf = gpt.classifier(4, 16, 3, 32, 2, 2, 7)
+    let exemplos = [([0, 2, 2], 0), ([0, 3, 2], 0), ([1, 2, 2], 1), ([1, 3, 2], 1)]
+    let r = clf.finetune(exemplos, 400, 0.02)          // [(ids, rótulo)], steps, lr
+    print("exatidão = ${r["accuracy"]}")               // 1
+    print("predict = ${clf.predict([1, 2, 2])}")       // 1
+}
+```
+
+### Passo 9 — Instrução (assistente)
+
+`model.finetune_instructions` treina pares *(prompt, resposta)* com a **loss
+mascarada** — só os tokens da resposta contam, por isso o modelo aprende a
+*responder*, não a repetir o prompt:
+
+```ayeze
+let model = gpt.new(4, 16, 8, 32, 2, 5)
+let pares = [([0, 1], [2, 3])]                          // prompt → resposta
+model.finetune_instructions(pares, 500, 0.02)
+print("${model.generate([0, 1], 2, 0.0, 0)}")          // [0, 1, 2, 3]
+```
+
 ## O que está por baixo
 
 Os blocos que orquestraste são código real e testado (autograd verificado por
@@ -156,6 +194,6 @@ O capítulo 14 do curso explica como cada um foi construído.
 ## A seguir
 
 - **Carregar pesos pré-treinados (passo 7).** A I/O de `safetensors` já existe na
-  stdlib (Rust); falta expô-la à superfície `.az`.
-- **Finetuning (passos 8–9).** Cabeça de classificação + treino com labels, e
-  *instruction-tuning* para um assistente — o roteiro da Fase 3.
+  stdlib (Rust); falta expô-la à superfície `.az` (carregar GPT-2 externo).
+- **Escala.** Os finetunings acima são demonstrações didáticas; treino a sério
+  precisa do backend compilado (LLVM) e de aceleração GPU — o roteiro de longo prazo.

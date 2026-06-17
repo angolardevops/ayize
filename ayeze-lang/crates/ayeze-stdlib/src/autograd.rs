@@ -499,6 +499,56 @@ pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
     )
 }
 
+/// Como `cross_entropy`, mas só as posições com `mask[i] == true` contribuem para a
+/// loss e para o gradiente (as outras dão gradiente zero). A média é sobre o número
+/// de posições mascaradas. É a base do *instruction-tuning*: mascara-se o prompt e
+/// treina-se apenas a resposta.
+pub fn cross_entropy_masked(logits: &Var, targets: &[usize], mask: &[bool]) -> Var {
+    let lv = logits.value();
+    let (n, c) = (lv.shape[0], lv.shape[1]);
+    let count = mask.iter().filter(|&&m| m).count().max(1) as f32;
+    let mut probs = vec![0.0f32; n * c];
+    let mut loss = 0.0f32;
+    for i in 0..n {
+        let row = &lv.data[i * c..(i + 1) * c];
+        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f32 = exps.iter().sum();
+        for j in 0..c {
+            probs[i * c + j] = exps[j] / sum;
+        }
+        if mask[i] {
+            loss += -(probs[i * c + targets[i]].max(1e-12).ln());
+        }
+    }
+    loss /= count;
+
+    let targets = targets.to_vec();
+    let mask = mask.to_vec();
+    let pc = logits.clone();
+    Var::from(
+        Tensor::vector(vec![loss]),
+        vec![logits.clone()],
+        Box::new(move |g| {
+            let s = g.data[0];
+            let mut grad = vec![0.0f32; n * c];
+            for i in 0..n {
+                if !mask[i] {
+                    continue; // posição mascarada: gradiente zero
+                }
+                for j in 0..c {
+                    grad[i * c + j] = probs[i * c + j];
+                }
+                grad[i * c + targets[i]] -= 1.0; // softmax - onehot
+            }
+            for x in grad.iter_mut() {
+                *x *= s / count;
+            }
+            accumulate(&pc, Tensor { shape: vec![n, c], data: grad });
+        }),
+    )
+}
+
 /// Retropropaga a partir de uma raiz **escalar** (a loss): ordena topologicamente
 /// e propaga os gradientes em ordem inversa. Os gradientes acumulam-se (chama
 /// `zero_grad` nos parâmetros entre passos).
