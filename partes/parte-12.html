@@ -93,8 +93,12 @@
             (<a href="../ayeze-lang/crates/ayeze-cli/src/main.rs" target="_blank">main.rs</a> ·
             <a href="../ayeze-lang/crates/ayeze-cli/src/fmt.rs" target="_blank">fmt.rs</a>) implementa <strong>hoje</strong>
             <code>run</code>, <code>check</code>, <code>fmt</code> e <code>new</code> sobre o <code>ayeze-driver</code> —
-            verificados na secção de validação. Os subcomandos abaixo (<code>build --target</code>, <code>test</code>,
-            <code>lint</code>, <code>dataset</code>) são o design completo (roadmap).
+            verificados na secção de validação. Sem ficheiro, <code>run</code>/<code>check</code>/<code>fmt</code>
+            descobrem o <strong>entrypoint</strong> pelo <code>Ayeze.toml</code> (chave <code>entry</code>, default
+            <code>src/main.az</code>) — tal como o <code>cargo</code> usa o <code>Cargo.toml</code>; assim
+            <code>ayeze run</code> dentro de um projecto "simplesmente funciona". Os subcomandos abaixo
+            (<code>build --target</code>, <code>test</code>, <code>lint</code>, <code>dataset</code>) são o design
+            completo (roadmap).
           </div>
         </div>
         <p>O <code>ayeze-cli</code> é um binário que despacha subcomandos. Em Rust, o <code>clap</code> torna isto
