@@ -124,6 +124,12 @@ impl Resolver {
                 self.resolve_expr(value); // o valor é resolvido ANTES de declarar (apanha `let y = y`)
                 self.declare(name);
             }
+            Stmt::LetTuple { names, value } => {
+                self.resolve_expr(value); // resolve o valor antes de declarar os nomes
+                for n in names {
+                    self.declare(n);
+                }
+            }
             Stmt::Assign { name, value } => {
                 self.resolve_expr(value);
                 self.use_name(name); // atribuir a um nome conta como usá-lo (tem de existir)

@@ -113,6 +113,12 @@ pub enum Stmt {
         ty: Option<Type>,
         value: Expr,
     },
+    /// `let (a, b, ...) = expr` — desempacota um tuplo/lista nas variáveis nomeadas.
+    /// O número de nomes tem de bater com o tamanho do valor (verificado em runtime).
+    LetTuple {
+        names: Vec<String>,
+        value: Expr,
+    },
     Assign {
         name: String,
         value: Expr,
