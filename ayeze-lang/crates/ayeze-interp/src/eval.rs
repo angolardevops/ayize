@@ -679,6 +679,12 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         (Float(a), Int(b)) => float_binop(op, *a, *b as f64),
         (Bool(a), Bool(b)) => bool_binop(op, *a, *b),
         (Str(a), Str(b)) => str_binop(op, a, b),
+        // Tensores: `@` (matmul) e `+` (soma) despacham para a ponte do `linalg`.
+        (Object { type_name, .. }, Object { .. })
+            if type_name.as_str() == "Tensor" && matches!(op, BinOp::MatMul | BinOp::Add) =>
+        {
+            crate::modules::tensor_binop(matches!(op, BinOp::MatMul), &l, &r).map_err(|m| rt("E0510", m))
+        }
         _ => Err(rt(
             "E0510",
             format!(

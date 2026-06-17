@@ -176,6 +176,21 @@ mod tests {
     }
 
     #[test]
+    fn import_linalg_tensores() {
+        // matmul via operador @ → forma [2,2]; .shape() devolve [2,2]
+        let sh = "import linalg\nfn main() { let a = linalg.matrix(2, 3, [1.0,2.0,3.0,4.0,5.0,6.0])?  let w = linalg.matrix(3, 2, [1.0,0.0,0.0,1.0,1.0,1.0])?  return (a @ w).shape() }";
+        let v = run_str(sh).unwrap();
+        // shape é uma lista [2, 2]
+        assert_eq!(format!("{v:?}"), "List([Int(2), Int(2)])");
+        // mismatch de forma → erro limpo E0510 (rede de segurança em runtime)
+        let bad = "import linalg\nfn main() { let a = linalg.matrix(2, 3, [1.0,2.0,3.0,4.0,5.0,6.0])?  let b = linalg.matrix(2, 2, [1.0,2.0,3.0,4.0])?  let z = a @ b  return 0 }";
+        assert!(run_str_display(bad).unwrap_err().contains("E0510"));
+        // argmax sobre softmax de logits [2,1,0.1] → classe 0
+        let am = "import linalg\nfn main() { return linalg.vector([2.0, 1.0, 0.1]).softmax().argmax() }";
+        assert_eq!(run_str(am).unwrap(), Value::Int(0));
+    }
+
+    #[test]
     fn import_os_env_e_exec() {
         use std::rc::Rc;
         // set_env → env (round-trip de ambiente)
