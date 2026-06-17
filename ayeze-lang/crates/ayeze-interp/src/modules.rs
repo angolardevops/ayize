@@ -48,6 +48,24 @@ pub fn load_module(name: &str) -> Option<Value> {
             "json",
             &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq)],
         )),
+        "fs" => Some(module(
+            "fs",
+            &[
+                ("exists", fs_exists),
+                ("is_dir", fs_is_dir),
+                ("is_file", fs_is_file),
+                ("size", fs_size),
+                ("read_dir", fs_read_dir),
+                ("create_dir_all", fs_create_dir_all),
+                ("remove_file", fs_remove_file),
+                ("remove_dir_all", fs_remove_dir_all),
+                ("walk", fs_walk),
+            ],
+        )),
+        "io" => Some(module(
+            "io",
+            &[("read_to_string", io_read_to_string), ("write", io_write), ("read_lines", io_read_lines)],
+        )),
         _ => None,
     }
 }
@@ -556,4 +574,74 @@ fn json_jq(args: &[Value]) -> Result<Value, String> {
         _ => return Err("E0531: jq indent must be a non-negative integer".to_string()),
     };
     Ok(Value::Str(Rc::new(ayeze_stdlib::json::jq(&j, indent))))
+}
+
+// ── fs + io (sistema de ficheiros, I/O real) ─────────────────────────────────
+
+/// `Vec<String>` → lista de `Str` da Ayeze.
+fn str_list(items: Vec<String>) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(items.into_iter().map(|s| Value::Str(Rc::new(s))).collect())))
+}
+
+/// `std::io::Result<()>` → `Ok(nil)`/`Err(msg)` da Ayeze.
+fn unit_result(r: std::io::Result<()>, what: &str) -> Value {
+    match r {
+        Ok(()) => ok(Value::Nil),
+        Err(e) => err(format!("{what} failed: {e}")),
+    }
+}
+
+fn fs_exists(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayeze_stdlib::fs::exists(&arg_str(args, 0, "exists")?)))
+}
+fn fs_is_dir(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayeze_stdlib::fs::is_dir(&arg_str(args, 0, "is_dir")?)))
+}
+fn fs_is_file(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayeze_stdlib::fs::is_file(&arg_str(args, 0, "is_file")?)))
+}
+fn fs_size(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayeze_stdlib::fs::size(&arg_str(args, 0, "size")?) {
+        Ok(n) => ok(Value::Int(n as i64)),
+        Err(e) => err(format!("size failed: {e}")),
+    })
+}
+fn fs_read_dir(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayeze_stdlib::fs::read_dir(&arg_str(args, 0, "read_dir")?) {
+        Ok(entries) => ok(str_list(entries)),
+        Err(e) => err(format!("read_dir failed: {e}")),
+    })
+}
+fn fs_create_dir_all(args: &[Value]) -> Result<Value, String> {
+    Ok(unit_result(ayeze_stdlib::fs::create_dir_all(&arg_str(args, 0, "create_dir_all")?), "create_dir_all"))
+}
+fn fs_remove_file(args: &[Value]) -> Result<Value, String> {
+    Ok(unit_result(ayeze_stdlib::fs::remove_file(&arg_str(args, 0, "remove_file")?), "remove_file"))
+}
+fn fs_remove_dir_all(args: &[Value]) -> Result<Value, String> {
+    Ok(unit_result(ayeze_stdlib::fs::remove_dir_all(&arg_str(args, 0, "remove_dir_all")?), "remove_dir_all"))
+}
+fn fs_walk(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayeze_stdlib::fs::walk(&arg_str(args, 0, "walk")?) {
+        Ok(paths) => ok(str_list(paths)),
+        Err(e) => err(format!("walk failed: {e}")),
+    })
+}
+
+fn io_read_to_string(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayeze_stdlib::io::read_to_string(&arg_str(args, 0, "read_to_string")?) {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("read_to_string failed: {e}")),
+    })
+}
+fn io_write(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "write")?;
+    let content = arg_str(args, 1, "write")?;
+    Ok(unit_result(ayeze_stdlib::io::write(&path, &content), "write"))
+}
+fn io_read_lines(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayeze_stdlib::io::read_lines(&arg_str(args, 0, "read_lines")?) {
+        Ok(lines) => ok(str_list(lines)),
+        Err(e) => err(format!("read_lines failed: {e}")),
+    })
 }

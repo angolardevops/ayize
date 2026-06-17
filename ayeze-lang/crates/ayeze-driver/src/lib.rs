@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn import_fs_io_round_trip() {
+        use std::rc::Rc;
+        // write → read_to_string (round-trip de I/O real, sob /tmp)
+        let rt = "import io\nfn main() { io.write(\"/tmp/ayeze_test_rt.txt\", \"oi\")?  return io.read_to_string(\"/tmp/ayeze_test_rt.txt\")? }";
+        assert_eq!(run_str(rt).unwrap(), Value::Str(Rc::new("oi".to_string())));
+        // fs.exists + remove_file
+        let ex = "import io\nimport fs\nfn main() { io.write(\"/tmp/ayeze_test_ex.txt\", \"x\")?  let a = fs.exists(\"/tmp/ayeze_test_ex.txt\")  fs.remove_file(\"/tmp/ayeze_test_ex.txt\")?  let b = fs.exists(\"/tmp/ayeze_test_ex.txt\")  if a { if !b { return 1 } }  return 0 }";
+        assert_eq!(run_str(ex).unwrap(), Value::Int(1));
+        // read_lines conta as linhas
+        let rl = "import io\nfn main() { io.write(\"/tmp/ayeze_test_rl.txt\", \"a\\nb\\nc\")?  return io.read_lines(\"/tmp/ayeze_test_rl.txt\")?.len() }";
+        assert_eq!(run_str(rl).unwrap(), Value::Int(3));
+    }
+
+    #[test]
     fn import_json_parse_e_round_trip() {
         use std::rc::Rc;
         // objeto → mapa; acesso por chave

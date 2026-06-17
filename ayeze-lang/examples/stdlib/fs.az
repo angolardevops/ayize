@@ -1,29 +1,46 @@
-// Uso dos módulos `fs` + `path` da stdlib (API .az): sistema de ficheiros e
-// manipulação de caminhos. NOTA: design da superfície — a implementação real e
-// testada está em crates/ayeze-stdlib/src/{fs,path}.rs (Rust).
+// Uso dos módulos `fs` + `path` da stdlib (API .az): sistema de ficheiros (I/O
+// real) e manipulação de caminhos (puro). Implementação real e testada em
+// crates/ayeze-stdlib/src/{fs,path}.rs (Rust). CORRE: ayeze run fs.az
 
 import fs
+import io
 import path
 
 fn main() {
     // path: manipulação pura (não toca no disco)
-    let p = path.join("modelos", "gpt.safetensors")   // "modelos/gpt.safetensors"
-    print("dir  = ${path.parent(p)}")                  // ?string → "modelos"
-    print("nome = ${path.basename(p)}")                // "gpt.safetensors"
-    print("ext  = ${path.ext(p)}")                     // "safetensors"
+    let p = path.join("modelos", "gpt.safetensors")
+    let dir = path.parent(p)
+    let nome = path.basename(p)
+    let ext = path.ext(p)
+    print("dir = ${dir}  nome = ${nome}  ext = ${ext}")
 
-    // fs: operações reais
-    fs.create_dir_all("saidas/checkpoints")?
+    // fs: operações reais (sob /tmp, com limpeza)
+    let raiz = "/tmp/ayeze_fs_demo"
+    fs.create_dir_all(raiz)?
+    io.write(path.join(raiz, "a.az"), "fn main() {}")?
+    io.write(path.join(raiz, "b.txt"), "nota")?
 
-    // travessia recursiva: todos os .az do projecto
-    for f in fs.walk(".")? {
-        if let e = path.ext(f) {
-            if e == "az" { print("fonte: ${f}") }
+    // travessia recursiva: contar os .az
+    let mut azs = 0
+    for f in fs.walk(raiz)? {
+        let e = path.ext(f)
+        if e == "az" {
+            azs = azs + 1
         }
     }
+    print("ficheiros .az encontrados: ${azs}")
 
     // tamanho e existência
-    if fs.is_file(p) {
-        print("tamanho = ${fs.size(p)?} bytes")
+    let alvo = path.join(raiz, "b.txt")
+    let existe = fs.is_file(alvo)
+    print("b.txt existe? ${existe}")
+    if existe {
+        let n = fs.size(alvo)?
+        print("tamanho de b.txt = ${n} bytes")
     }
+
+    // limpar tudo
+    fs.remove_dir_all(raiz)?
+    let ainda = fs.exists(raiz)
+    print("ainda existe após limpar? ${ainda}")
 }
