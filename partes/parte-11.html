@@ -469,10 +469,10 @@ diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"
           <header><span class="tag">verificado</span> <code>ayeze-driver</code> corre <code>.az</code> ponta-a-ponta</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>42/42</b><span>testes do driver</span></div>
+              <div class="metric ok"><b>43/43</b><span>testes do driver</span></div>
               <div class="metric ok"><b>fib(10)=55</b><span>de examples/fib.az</span></div>
               <div class="metric ok"><b>fac(6)=720</b><span>de examples/factorial.az</span></div>
-              <div class="metric ok"><b>341</b><span>testes no workspace</span></div>
+              <div class="metric ok"><b>342</b><span>testes no workspace</span></div>
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-driver/src/lib.rs — o runner real</span></div>
@@ -500,6 +500,7 @@ pub fn run_file(path: &amp;str) -> std::io::Result&lt;Value&gt; {
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
 <pre><code class="language-bash">$ cargo test -p ayeze-driver
 test tests::corre_fib_de_string ... ok
+test tests::programa_multi_ficheiro ... ok         # import de utils.az → utils.fn()
 test tests::corre_ficheiro_fib ... ok              # examples/fib.az → 55
 test tests::corre_fib_de_string ... ok
 test tests::corre_ficheiro_factorial ... ok        # examples/factorial.az → 720
@@ -542,7 +543,7 @@ test tests::import_gpt_treina_e_gera_em_az ... ok      # nanoGPT treina + GERA t
 test tests::linalg_matmul_paralelo_igual_ao_sequencial ... ok          # paralelismo do runtime no .az
 test tests::igualdade_estrutural_de_listas ... ok      # == / != em listas/tuplos
 test tests::import_de_modulo_desconhecido_e_erro ... ok                # E0426
-test result: ok. 42 passed; 0 failed; 0 ignored</code></pre>
+test result: ok. 43 passed; 0 failed; 0 ignored</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🧭</span>

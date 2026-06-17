@@ -841,6 +841,10 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
 WARN ts=... slow upstream ms=1300
 ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             </div>
+            <p>O <code>import</code> também resolve <strong>ficheiros <code>.az</code> do utilizador</strong>:
+            <code>import utils</code> carrega <code>utils.az</code> da directoria do programa e expõe as suas funções
+            por <code>utils.funcao(...)</code> (com deteção de imports circulares, <code>E0427</code>) — programas
+            multi-ficheiro reais.</p>
             <p style="margin-bottom:0">É o mecanismo que fará a superfície <strong>migrar de Rust para <code>.az</code></strong>
             módulo a módulo. Já ligados: <code>log</code>, <code>crypto</code>, <code>hash</code>, <code>path</code>,
             <code>time</code>, <code>regex</code>, <code>random</code>, <code>csv</code>, <code>json</code>,
