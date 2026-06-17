@@ -176,6 +176,25 @@ mod tests {
     }
 
     #[test]
+    fn nn_adam_treina_classificador() {
+        // Classificador 2-classes (cross-entropy + Adam) em .az: a loss desce
+        // abaixo do baseline uniforme (ln 2 ≈ 0.69) → o modelo aprendeu.
+        let src = "import nn\nimport linalg\n\
+            fn main() {\n\
+              let x = linalg.matrix(4, 2, [0.0,0.0, 0.1,0.2, 1.0,1.0, 0.9,0.8])?\n\
+              let xv = nn.param(x)\n\
+              let w = nn.param(linalg.matrix(2, 2, [0.0,0.0,0.0,0.0])?)\n\
+              let opt = nn.adam([w], 0.1)\n\
+              let alvos = [0, 0, 1, 1]\n\
+              let mut i = 0\n\
+              while i < 200 { opt.zero_grad()  let l = nn.cross_entropy(nn.matmul(xv, w), alvos)  nn.backward(l)  opt.step()  i = i + 1 }\n\
+              let fin = nn.cross_entropy(nn.matmul(xv, w), alvos).value().to_list()[0]\n\
+              return fin < 0.5\n\
+            }";
+        assert_eq!(run_str(src).unwrap(), Value::Bool(true));
+    }
+
+    #[test]
     fn import_nn_treina_de_dentro_do_az() {
         // A linguagem TREINA: regressão linear (y=2x+1) via autograd + SGD em .az.
         // A loss final deve ser ~0 (convergiu).
