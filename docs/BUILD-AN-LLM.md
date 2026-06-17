@@ -27,7 +27,7 @@ A imagem-roteiro do livro tem 9 passos em 3 fases. O que o Ayeze já faz:
 | 2 · pré-treinar | 4) pré-treino | ✅ `model.train` |
 | 2 · pré-treinar | 5) training loop | ✅ Adam + autograd |
 | 2 · pré-treinar | 6) avaliação | ✅ loss + geração |
-| 2 · pré-treinar | 7) carregar pesos pré-treinados | ⏳ existe em Rust (safetensors); ainda não na superfície `.az` |
+| 2 · pré-treinar | 7) gravar/carregar pesos (safetensors) | ✅ `model.save` / `model.load` |
 | 3 · finetune | 8) finetune → classificador | ✅ `gpt.classifier(...).finetune` |
 | 3 · finetune | 9) finetune → assistente | ✅ `model.finetune_instructions` |
 
@@ -142,6 +142,25 @@ gerado = ayeze treina llms. ayeze tre
 Treinaste um LLM de ponta a ponta — tokenização, atenção, transformer, pré-treino
 e geração — a partir do Ayeze.
 
+## Passo 7 — Gravar e carregar pesos
+
+`model.save(path)` grava os pesos no formato **safetensors** (o mesmo da Hugging
+Face); `model.load(path)` carrega-os para um modelo da **mesma arquitetura** (um
+mismatch de forma dá erro limpo, nunca corrupção silenciosa):
+
+```ayeze
+let m = gpt.new(3, 16, 9, 32, 2, 5)
+m.train(seq, 200, 0.02)
+m.save("model.safetensors")
+
+let fresh = gpt.new(3, 16, 9, 32, 2, 999)   // pesos aleatórios diferentes
+fresh.load("model.safetensors")              // agora idêntico ao treinado
+```
+
+Exemplo completo: [`ayeze-lang/examples/stdlib/weights.az`](../ayeze-lang/examples/stdlib/weights.az).
+(Carregar pesos de um GPT-2 *externo* precisa ainda de um mapeamento de nomes — no
+roteiro.)
+
 ## Stage 3 — Finetuning
 
 Depois de um modelo-base, o Stage 3 especializa-o. Ambos os modos correm em `.az`
@@ -193,7 +212,7 @@ O capítulo 14 do curso explica como cada um foi construído.
 
 ## A seguir
 
-- **Carregar pesos pré-treinados (passo 7).** A I/O de `safetensors` já existe na
-  stdlib (Rust); falta expô-la à superfície `.az` (carregar GPT-2 externo).
-- **Escala.** Os finetunings acima são demonstrações didáticas; treino a sério
-  precisa do backend compilado (LLVM) e de aceleração GPU — o roteiro de longo prazo.
+- **Pesos externos.** `save`/`load` funcionam para modelos Ayeze; carregar um GPT-2
+  da Hugging Face precisa ainda de um mapeamento de nomes/layout — no roteiro.
+- **Escala.** Os treinos acima são demonstrações didáticas; treino a sério precisa do
+  backend compilado (LLVM) e de aceleração GPU — o roteiro de longo prazo.
