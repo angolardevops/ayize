@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn import_json_parse_e_round_trip() {
+        use std::rc::Rc;
+        // objeto → mapa; acesso por chave
+        let o = "import json\nfn main() { let v = json.parse(\"{\\\"a\\\": 1, \\\"b\\\": 2}\")?  return v[\"b\"] }";
+        assert_eq!(run_str(o).unwrap(), Value::Int(2));
+        // array aninhado → lista; indexação
+        let a = "import json\nfn main() { let v = json.parse(\"{\\\"t\\\": [10, 20]}\")?  return v[\"t\"][1] }";
+        assert_eq!(run_str(a).unwrap(), Value::Int(20));
+        // round-trip compacto
+        let rt = "import json\nfn main() { return json.to_string(json.parse(\"[1,2,3]\")?) }";
+        assert_eq!(run_str(rt).unwrap(), Value::Str(Rc::new("[1,2,3]".to_string())));
+    }
+
+    #[test]
     fn import_csv_registos_como_mapas() {
         use std::rc::Rc;
         // parse_with_header → lista de mapas; acesso por nome de coluna
