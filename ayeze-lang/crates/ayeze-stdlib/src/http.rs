@@ -61,28 +61,28 @@ impl Response {
 
 // ── Cliente HTTP/1.1 — seguro por omissão (via netsec) ───────────────────────
 
-/// Decompõe um URL `http://host[:port]/path`. Só `http://` (texto-claro): `https`
-/// precisa de TLS, que exige FFI — fica para a camada de FFI da Ayeze (roadmap).
-pub fn parse_url(url: &str) -> Result<(String, u16, String), String> {
-    let rest = url.strip_prefix("http://").ok_or_else(|| {
-        if url.starts_with("https://") {
-            "https/TLS not supported yet — use http:// (TLS is on the roadmap)".to_string()
-        } else {
-            "URL must start with http://".to_string()
-        }
-    })?;
+/// Decompõe um URL `http(s)://host[:port]/path` → `(tls, host, port, path)`.
+/// `https://` usa TLS (porta 443 por omissão); `http://` é texto-claro (porta 80).
+pub fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
+    let (tls, rest) = if let Some(r) = url.strip_prefix("https://") {
+        (true, r)
+    } else if let Some(r) = url.strip_prefix("http://") {
+        (false, r)
+    } else {
+        return Err("URL must start with http:// or https://".to_string());
+    };
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
     let (host, port) = match authority.rsplit_once(':') {
         Some((h, p)) => (h.to_string(), p.parse::<u16>().map_err(|_| "invalid port in URL".to_string())?),
-        None => (authority.to_string(), 80),
+        None => (authority.to_string(), if tls { 443 } else { 80 }),
     };
     if host.is_empty() {
         return Err("empty host in URL".to_string());
     }
-    Ok((host, port, path.to_string()))
+    Ok((tls, host, port, path.to_string()))
 }
 
 /// Faz o parse de uma resposta HTTP crua → `(status, corpo)`.
@@ -109,15 +109,44 @@ pub fn post(url: &str, content_type: &str, body: &str, limits: &crate::netsec::L
     request("POST", url, Some((content_type, body)), limits)
 }
 
+/// Algo sobre que se lê e escreve — abstrai o socket simples (`http`) do túnel
+/// TLS (`https`), para o caminho do pedido ser o mesmo.
+trait ReadWrite: Read + Write {}
+impl<T: Read + Write> ReadWrite for T {}
+
+/// Estabelece o túnel TLS sobre um TCP já ligado, validando o certificado do
+/// servidor contra o trust store do SO (rustls — a única dep de terceiros).
+fn tls_wrap(
+    tcp: std::net::TcpStream,
+    host: &str,
+) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
+    // Garante um provider de cripto instalado (idempotente).
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    let config = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| format!("invalid TLS server name: {host}"))?;
+    let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), server_name)
+        .map_err(|e| format!("TLS setup failed: {e}"))?;
+    Ok(rustls::StreamOwned::new(conn, tcp))
+}
+
 fn request(
     method: &str,
     url: &str,
     body: Option<(&str, &str)>,
     limits: &crate::netsec::Limits,
 ) -> Result<(u16, String), String> {
-    let (host, port, path) = parse_url(url)?;
+    let (tls, host, port, path) = parse_url(url)?;
     // dial_guarded resolve, recusa alvos internos (SSRF) e aplica timeout.
-    let mut stream = crate::netsec::dial_guarded(&format!("{host}:{port}"), limits).map_err(|e| e.to_string())?;
+    let tcp = crate::netsec::dial_guarded(&format!("{host}:{port}"), limits).map_err(|e| e.to_string())?;
+    // http → socket simples; https → túnel TLS validado.
+    let mut stream: Box<dyn ReadWrite> =
+        if tls { Box::new(tls_wrap(tcp, &host)?) } else { Box::new(tcp) };
+
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: ayeze\r\n"
     );
@@ -218,10 +247,11 @@ mod tests {
 
     #[test]
     fn url_decompoe() {
-        assert_eq!(parse_url("http://example.com/a/b").unwrap(), ("example.com".into(), 80, "/a/b".into()));
-        assert_eq!(parse_url("http://h:8080/").unwrap(), ("h".into(), 8080, "/".into()));
-        assert_eq!(parse_url("http://x.com").unwrap(), ("x.com".into(), 80, "/".into()));
-        assert!(parse_url("https://x.com/").unwrap_err().contains("TLS"));
+        assert_eq!(parse_url("http://example.com/a/b").unwrap(), (false, "example.com".into(), 80, "/a/b".into()));
+        assert_eq!(parse_url("http://h:8080/").unwrap(), (false, "h".into(), 8080, "/".into()));
+        assert_eq!(parse_url("http://x.com").unwrap(), (false, "x.com".into(), 80, "/".into()));
+        // https → tls=true, porta 443 por omissão
+        assert_eq!(parse_url("https://x.com/").unwrap(), (true, "x.com".into(), 443, "/".into()));
         assert!(parse_url("ftp://x/").is_err());
     }
 

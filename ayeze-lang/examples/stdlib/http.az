@@ -14,13 +14,14 @@ fn main() {
     let metadata = http.get("http://169.254.169.254/latest/meta-data/")
     print("pedido a metadata da cloud recusado? ${is_err(metadata)}")
 
-    // https ainda não é suportado (precisa de TLS — roadmap); falha limpo.
-    let seguro = http.get("https://example.com/")
-    print("https recusado (TLS é roadmap)? ${is_err(seguro)}")
+    // O guard aplica-se também a https (verifica o IP antes do handshake TLS).
+    let interno_tls = http.get("https://127.0.0.1:9/admin")
+    print("https interno recusado (SSRF antes do TLS)? ${is_err(interno_tls)}")
 
-    // Um GET externo REAL (precisa de rede). Devolve {status, body, ok}.
-    // Descomenta se tiveres rede:
-    //   let r = http.get("http://example.com/")?
-    //   print("status = ${r["status"]}")
-    print("(GET externo real: ver comentário — precisa de rede + http://)")
+    // HTTPS REAL (com rede): TLS via rustls, certificado validado contra o trust
+    // store do SO. Devolve {status, body, ok}. Descomenta se tiveres rede:
+    //   let r = http.get("https://example.com/")?
+    //   let s = r["status"]
+    //   print("status = ${s}")
+    print("(GET https externo real: ver comentário — precisa de rede)")
 }
