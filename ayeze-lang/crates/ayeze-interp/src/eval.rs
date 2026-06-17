@@ -592,6 +592,37 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             env.borrow_mut().define(name, v);
             Ok(None)
         }
+        Stmt::LetTuple { names, value } => {
+            let v = eval_expr(value, env)?;
+            // Desempacota um tuplo ou lista; a aridade tem de bater com os nomes.
+            let items: Vec<Value> = match v {
+                Value::Tuple(items) => (*items).clone(),
+                Value::List(items) => items.borrow().clone(),
+                other => {
+                    return Err(rt(
+                        "E0545",
+                        format!(
+                            "cannot destructure a value of type {} (expected a tuple or list)",
+                            type_name(&other)
+                        ),
+                    ))
+                }
+            };
+            if items.len() != names.len() {
+                return Err(rt(
+                    "E0546",
+                    format!(
+                        "destructuring mismatch: {} names but the value has {} element(s)",
+                        names.len(),
+                        items.len()
+                    ),
+                ));
+            }
+            for (n, item) in names.iter().zip(items) {
+                env.borrow_mut().define(n, item);
+            }
+            Ok(None)
+        }
         Stmt::Assign { name, value } => {
             let v = eval_expr(value, env)?;
             // Atribuir a um nome não declarado é um ERRO (não um no-op silencioso).

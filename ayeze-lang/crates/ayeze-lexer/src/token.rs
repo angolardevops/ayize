@@ -5,7 +5,50 @@
 //! O `logos` gera um DFA a partir destas anotações e aplica *maximal munch*
 //! (o padrão mais longo ganha) automaticamente.
 
-use logos::Logos;
+use logos::{Lexer, Logos};
+
+/// Lê uma string `"..."` a partir da aspa de abertura (já consumida). Suporta
+/// interpolação `${...}` com aspas lá dentro: dentro de um `${...}` (chavetas
+/// balanceadas) uma `"` abre/fecha uma string ANINHADA e não termina a exterior.
+/// Devolve a fatia completa (com as duas aspas) ou `None` se a string não fechar.
+fn lex_string(lex: &mut Lexer<Token>) -> Option<String> {
+    let bytes = lex.remainder().as_bytes();
+    let mut i = 0;
+    let mut brace_depth = 0usize; // profundidade de `${ ... }`
+    let mut in_inner_str = false; // dentro de uma string aninhada num `${...}`
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i += 2; // salta o escape (no texto exterior ou numa string aninhada)
+            continue;
+        }
+        if brace_depth == 0 {
+            // texto da string exterior
+            if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
+                brace_depth = 1;
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                lex.bump(i + 1); // consome até à aspa de fecho (inclusive)
+                return Some(lex.slice().to_string());
+            }
+        } else if in_inner_str {
+            if b == b'"' {
+                in_inner_str = false;
+            }
+        } else {
+            match b {
+                b'"' => in_inner_str = true,
+                b'{' => brace_depth += 1,
+                b'}' => brace_depth -= 1,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None // string não terminada
+}
 
 /// Todos os tokens (o vocabulário léxico) da Ayeze. Gerado num DFA pelo `logos`.
 #[derive(Logos, Debug, Clone, PartialEq)]
@@ -61,7 +104,10 @@ pub enum Token {
     #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().ok())]
     Int(i64),
     // A string inteira, incl. interpolação ${...} — partida depois (ver interp.rs).
-    #[regex(r#""(?:[^"\\]|\\.)*""#, |lex| lex.slice().to_string())]
+    // Um callback (não uma regex) porque dentro de `${...}` pode haver aspas: em
+    // `"${m["k"]}"` ou `"${f("x")}"` a `"` interior NÃO termina a string. O scanner
+    // balanceia as chavetas de `${...}` e ignora aspas dentro de strings aninhadas.
+    #[token("\"", lex_string)]
     Str(String),
     // Identificador: vem DEPOIS das keywords; em empate de comprimento o `#[token]` ganha.
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
