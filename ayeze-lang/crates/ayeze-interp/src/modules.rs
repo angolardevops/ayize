@@ -836,6 +836,7 @@ fn tensor_method(t: &ayeze_stdlib::linalg::Tensor, method: &str, args: &[Value])
         "relu" => Ok(obj("Tensor", linalg::relu(t))),
         "softmax" => Ok(obj("Tensor", linalg::softmax(t))),
         "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
+        "is_finite" => Ok(Value::Bool(t.data.iter().all(|x| x.is_finite()))),
         _ => Err(format!("Tensor has no method `{method}`")),
     }
 }
@@ -903,7 +904,15 @@ fn nn_cross_entropy(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::cross_entropy(logits, &targets)))
 }
 fn nn_backward(args: &[Value]) -> Result<Value, String> {
-    ag::backward(arg_var(args, 0, "backward")?);
+    let loss = arg_var(args, 0, "backward")?;
+    // Guarda de correção (Graydon): uma loss NaN/Inf é divergência — FALHA aqui,
+    // em vez de propagar gradientes corrompidos em silêncio por todo o modelo.
+    if !loss.value().data.iter().all(|x| x.is_finite()) {
+        return Err(
+            "E0549: non-finite loss (NaN/Inf) — training diverged (try a smaller learning rate)".to_string(),
+        );
+    }
+    ag::backward(loss);
     Ok(Value::Nil)
 }
 fn nn_sgd(args: &[Value]) -> Result<Value, String> {
