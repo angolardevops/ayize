@@ -66,6 +66,17 @@ pub fn load_module(name: &str) -> Option<Value> {
             "io",
             &[("read_to_string", io_read_to_string), ("write", io_write), ("read_lines", io_read_lines)],
         )),
+        "os" => Some(module(
+            "os",
+            &[
+                ("env", os_env),
+                ("set_env", os_set_env),
+                ("vars", os_vars),
+                ("args", os_args),
+                ("cwd", os_cwd),
+                ("exec", os_exec),
+            ],
+        )),
         _ => None,
     }
 }
@@ -643,5 +654,59 @@ fn io_read_lines(args: &[Value]) -> Result<Value, String> {
     Ok(match ayeze_stdlib::io::read_lines(&arg_str(args, 0, "read_lines")?) {
         Ok(lines) => ok(str_list(lines)),
         Err(e) => err(format!("read_lines failed: {e}")),
+    })
+}
+
+// ── os (ambiente, argumentos, subprocessos) ──────────────────────────────────
+
+fn os_env(args: &[Value]) -> Result<Value, String> {
+    Ok(opt_str(ayeze_stdlib::os::env(&arg_str(args, 0, "env")?)))
+}
+fn os_set_env(args: &[Value]) -> Result<Value, String> {
+    ayeze_stdlib::os::set_env(&arg_str(args, 0, "set_env")?, &arg_str(args, 1, "set_env")?);
+    Ok(Value::Nil)
+}
+fn os_vars(_args: &[Value]) -> Result<Value, String> {
+    // {chave: valor} preservando a ordem
+    let pairs = ayeze_stdlib::os::vars().into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
+}
+fn os_args(_args: &[Value]) -> Result<Value, String> {
+    Ok(str_list(ayeze_stdlib::os::args()))
+}
+fn os_cwd(_args: &[Value]) -> Result<Value, String> {
+    Ok(match ayeze_stdlib::os::cwd() {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("cwd failed: {e}")),
+    })
+}
+
+/// `os.exec(cmd, [args])` → `Ok({code, stdout, stderr, ok})` / `Err` se nem arrancou.
+fn os_exec(args: &[Value]) -> Result<Value, String> {
+    let cmd = arg_str(args, 0, "exec")?;
+    // argumentos: lista de strings (opcional)
+    let argv: Vec<String> = match args.get(1) {
+        None => Vec::new(),
+        Some(Value::List(xs)) => {
+            let mut v = Vec::new();
+            for item in xs.borrow().iter() {
+                v.push(as_str(item, "exec arg")?.to_string());
+            }
+            v
+        }
+        Some(other) => return Err(format!("E0531: exec args must be a list, got {}", crate::value::type_name(other))),
+    };
+    let refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
+    Ok(match ayeze_stdlib::os::exec(&cmd, &refs) {
+        Ok(out) => {
+            let map = vec![
+                ("code".to_string(), Value::Int(out.code as i64)),
+                ("stdout".to_string(), Value::Str(Rc::new(out.stdout))),
+                ("stderr".to_string(), Value::Str(Rc::new(out.stderr))),
+                ("ok".to_string(), Value::Bool(out.code == 0)),
+            ];
+            ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+        }
+        Err(e) => err(format!("exec failed to launch `{cmd}`: {e}")),
     })
 }
