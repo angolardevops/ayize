@@ -117,7 +117,7 @@ ret x3</code></pre>
             <strong>JIT LLVM real</strong> (<code>llvm.rs</code>, feature opcional <code>llvm</code>, via
             <code>inkwell</code>): compila um <strong>subset numérico</strong> (<code>int</code> e <code>float</code> + aritmética
             <strong>verificada</strong> + <code>if</code>/<code>else</code> + <code>while</code>/<code>loop</code> +
-            mutação + recursão) para <strong>código nativo</strong> e corre por JIT;
+            mutação + structs + recursão) para <strong>código nativo</strong> e corre por JIT;
             o que sai do subset cai no interpretador (modo híbrido). Verificado com o LLVM 18 contra o
             interpretador (fib&nbsp;→&nbsp;55, factorial&nbsp;→&nbsp;720).
           </div>
