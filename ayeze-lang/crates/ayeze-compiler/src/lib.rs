@@ -1,10 +1,15 @@
-//! Compilador da Ayeze — IR própria (SSA) + avaliador da IR (Parte 9).
+//! Compilador da Ayeze — IR própria (SSA) + avaliador da IR (Parte 9), e um
+//! **JIT LLVM opcional** (módulo `llvm`, feature `llvm`) que compila um subset
+//! numérico para código nativo via `inkwell`.
 //!
-//! O backend LLVM (via `inkwell`) é mostrado como referência no tutor; este crate
-//! constrói e valida a IR sem depender do LLVM, para ser sempre compilável/testável.
+//! O build base não depende do LLVM (a IR é sempre compilável/testável); a feature
+//! `llvm` liga o backend compilado de verdade.
 
 pub mod ir;
 pub mod lower;
+
+#[cfg(feature = "llvm")]
+pub mod llvm;
 
 pub use ir::{Inst, IrFunction, IrOp, ValueId};
 pub use lower::lower_expr;
