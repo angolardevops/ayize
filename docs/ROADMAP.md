@@ -71,17 +71,23 @@ Milestones realistas:
    tenta a GPU e cai no CPU se não houver adapter.
 2. ✅ **Matmul na GPU** — shader de compute WGSL, **testado** contra o CPU (corre num
    adapter por software, Lavapipe, quando não há GPU física → validável sem hardware).
-3. ⬜ **Tensores residentes no device** — evitar copiar a cada operação.
-4. ⬜ **Autograd/`linalg` no device** — as ops do grafo (matmul, softmax, layernorm…)
-   despacham para a GPU; o `backward` também. É aqui que o treino acelera de verdade.
+3. 🟡 **Matmul da stdlib na GPU** — `linalg::matmul` despacha para o device GPU (via
+   HAL) quando a matriz é grande (feature `gpu`, threshold `m·n·k ≥ 2^18`); como
+   `ag::matmul` (autograd) passa por aqui, o **treino beneficia por arrasto**. Testado:
+   GPU bate o CPU (tolerância ULP). ⬜ falta **tensores residentes no device** (evitar
+   copiar a cada op) — é isso que dá o ganho real; hoje cada matmul faz round-trip
+   CPU↔GPU, por isso só compensa em matrizes grandes.
+4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
    ambiente de dev actual).
 6. ⬜ **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayize).
+   Nota: GPU e CPU podem diferir ao nível do ULP (FMA da GPU), por isso o determinismo
+   é **por-classe-de-device** (correr sempre no mesmo tipo).
 
-> Estado: os passos 1–2 estão feitos como **primeiro corte** no HAL (matmul GPU
-> portável, testado). Falta o grande trabalho dos passos 3–4 (integrar na stdlib para
-> o treino correr na GPU) e o backend CUDA (passo 5).
+> Estado: passos 1–3 feitos como primeiro corte (matmul GPU portável e integrado na
+> stdlib/autograd, testado). O ganho real de treino vem do passo 3-resident (tensores
+> no device) — o trabalho grande a seguir — e o backend CUDA (passo 5).
 
 Decisão de arquitetura (a tua):
 - **wgpu (Vulkan/Metal/DX)** — portável, pure-Rust, corre em qualquer GPU; ideal
