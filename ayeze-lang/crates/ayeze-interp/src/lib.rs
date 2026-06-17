@@ -82,10 +82,13 @@ fn parse_src(src: &str) -> Result<ayeze_parser::ast::Program, String> {
         let (l, c) = ayeze_lexer::line_col(src, e.span.start);
         format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
     })?;
-    Parser::new(toks).parse_program().map_err(|e| {
-        let (l, c) = ayeze_lexer::line_col(src, e.span.start);
-        format!("syntax error at {l}:{c}: {}", e.msg)
-    })
+    Parser::new(toks)
+        .with_src(src)
+        .parse_program()
+        .map_err(|e| {
+            let (l, c) = ayeze_lexer::line_col(src, e.span.start);
+            format!("syntax error at {l}:{c}: {}", e.msg)
+        })
 }
 
 /// Define os `import`s, funções e métodos de um `prog` num environment. `base`, se
@@ -111,7 +114,12 @@ fn define_program_into(
     }
     for f in prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
-        let cl = Value::Closure { params, body: Rc::new(f.body), env: env.clone() };
+        let cl = Value::Closure {
+            name: Rc::from(f.name.as_str()),
+            params,
+            body: Rc::new(f.body),
+            env: env.clone(),
+        };
         env.borrow_mut().define(&f.name, cl);
     }
     // Métodos de cada `type` ficam no env sob a chave "Tipo#metodo" (ver o despacho
@@ -119,8 +127,14 @@ fn define_program_into(
     for t in prog.types {
         for m in t.methods {
             let params = m.params.iter().map(|p| p.name.clone()).collect();
-            let cl = Value::Closure { params, body: Rc::new(m.body), env: env.clone() };
-            env.borrow_mut().define(&format!("{}#{}", t.name, m.name), cl);
+            let cl = Value::Closure {
+                name: Rc::from(format!("{}.{}", t.name, m.name).as_str()),
+                params,
+                body: Rc::new(m.body),
+                env: env.clone(),
+            };
+            env.borrow_mut()
+                .define(&format!("{}#{}", t.name, m.name), cl);
         }
     }
     Ok(())
@@ -129,15 +143,23 @@ fn define_program_into(
 /// Carrega um ficheiro `.az` do utilizador (`<base>/<name>.az`) como um `Module`:
 /// as suas funções de topo ficam acessíveis por `name.funcao(...)`. Tem o seu
 /// próprio environment (builtins + as suas funções/imports), isolado do importador.
-fn load_user_module(name: &str, base: &Path, visited: &mut HashSet<PathBuf>) -> Result<Value, String> {
+fn load_user_module(
+    name: &str,
+    base: &Path,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<Value, String> {
     let path = base.join(format!("{name}.az"));
-    let canon = path
-        .canonicalize()
-        .map_err(|_| format!("E0426: module `{name}`: file `{}` not found", path.display()))?;
+    let canon = path.canonicalize().map_err(|_| {
+        format!(
+            "E0426: module `{name}`: file `{}` not found",
+            path.display()
+        )
+    })?;
     if !visited.insert(canon.clone()) {
         return Err(format!("E0427: circular import of module `{name}`"));
     }
-    let src = std::fs::read_to_string(&canon).map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
+    let src = std::fs::read_to_string(&canon)
+        .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
     let prog = parse_src(&src)?;
     let fn_names: Vec<String> = prog.functions.iter().map(|f| f.name.clone()).collect();
 
@@ -156,7 +178,10 @@ fn load_user_module(name: &str, base: &Path, visited: &mut HashSet<PathBuf>) -> 
             items.insert(fname, v);
         }
     }
-    Ok(Value::Module { name: Rc::new(name.to_string()), items: Rc::new(items) })
+    Ok(Value::Module {
+        name: Rc::new(name.to_string()),
+        items: Rc::new(items),
+    })
 }
 
 /// Carrega um programa num environment global (com nativos + imports). `base`, se
@@ -189,7 +214,8 @@ pub fn try_run(src: &str) -> Result<Value, String> {
 
 /// Corre um ficheiro `.az` resolvendo `import`s locais relativos à sua directoria.
 pub fn try_run_file(path: &Path) -> Result<Value, String> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("could not read '{}': {e}", path.display()))?;
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     run_loaded(try_load_base(&src, Some(base))?)
 }
@@ -201,11 +227,16 @@ pub type TestOutcome = (String, Result<(), String>);
 /// programa carregado. Devolve um `TestOutcome` por teste. Um teste **passa** se
 /// correr sem erro (usa `assert(...)` para validar).
 pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
-    let src = std::fs::read_to_string(path).map_err(|e| format!("could not read '{}': {e}", path.display()))?;
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let prog = parse_src(&src)?;
-    let names: Vec<String> =
-        prog.functions.iter().map(|f| f.name.clone()).filter(|n| n.starts_with("test_")).collect();
+    let names: Vec<String> = prog
+        .functions
+        .iter()
+        .map(|f| f.name.clone())
+        .filter(|n| n.starts_with("test_"))
+        .collect();
     let g = try_load_base(&src, Some(base))?;
     let mut out = Vec::new();
     for name in names {
@@ -265,7 +296,8 @@ mod tests {
 
     #[test]
     fn recursao_factorial() {
-        let src = "fn fac(n) { if n < 2 { return 1 } return n * fac(n - 1) } fn main() { return fac(5) }";
+        let src =
+            "fn fac(n) { if n < 2 { return 1 } return n * fac(n - 1) } fn main() { return fac(5) }";
         assert_eq!(run(src), Value::Int(120));
     }
 
@@ -279,7 +311,10 @@ mod tests {
 
     #[test]
     fn concat_de_strings() {
-        assert_eq!(run(r#"fn main() { return "a" + "b" }"#), Value::Str(Rc::new("ab".to_string())));
+        assert_eq!(
+            run(r#"fn main() { return "a" + "b" }"#),
+            Value::Str(Rc::new("ab".to_string()))
+        );
     }
 
     #[test]
@@ -301,7 +336,8 @@ mod tests {
 
     #[test]
     fn defer_corre_em_lifo() {
-        let g = load("fn run(log) { defer log_push(log, 1) defer log_push(log, 2) log_push(log, 3) }");
+        let g =
+            load("fn run(log) { defer log_push(log, 1) defer log_push(log, 2) log_push(log, 3) }");
         g.borrow_mut().define("log_push", Value::Native(log_push));
         let f = lookup(&g, "run").unwrap();
         let log = list(vec![]);
@@ -328,7 +364,9 @@ mod tests {
 
     #[test]
     fn resto_por_zero_e_erro() {
-        assert!(try_run("fn main() { return 7 % 0 }").unwrap_err().contains("E0501"));
+        assert!(try_run("fn main() { return 7 % 0 }")
+            .unwrap_err()
+            .contains("E0501"));
     }
 
     // ─── Hardening H1: overflow de inteiros é erro limpo, não panic ───
@@ -342,12 +380,16 @@ mod tests {
 
     #[test]
     fn overflow_de_multiplicacao_e_erro() {
-        assert!(try_run("fn main() { return 9223372036854775807 * 2 }").unwrap_err().contains("E0521"));
+        assert!(try_run("fn main() { return 9223372036854775807 * 2 }")
+            .unwrap_err()
+            .contains("E0521"));
     }
 
     #[test]
     fn overflow_de_potencia_e_erro() {
-        assert!(try_run("fn main() { return 10 ** 100 }").unwrap_err().contains("E0521"));
+        assert!(try_run("fn main() { return 10 ** 100 }")
+            .unwrap_err()
+            .contains("E0521"));
     }
 
     #[test]
@@ -363,14 +405,20 @@ mod tests {
 
     #[test]
     fn aritmetica_normal_continua_a_funcionar() {
-        assert_eq!(run("fn main() { return 1000 * 1000 }"), Value::Int(1_000_000));
+        assert_eq!(
+            run("fn main() { return 1000 * 1000 }"),
+            Value::Int(1_000_000)
+        );
     }
 
     // ─── Hardening H3: Result real + `?` que propaga ───
 
     #[test]
     fn try_desempacota_ok() {
-        assert_eq!(run("fn f() { let x = Ok(5)? return x } fn main() { return f() }"), Value::Int(5));
+        assert_eq!(
+            run("fn f() { let x = Ok(5)? return x } fn main() { return f() }"),
+            Value::Int(5)
+        );
     }
 
     #[test]
@@ -386,15 +434,26 @@ mod tests {
     #[test]
     fn try_sobre_nao_result_e_erro_nao_no_op() {
         // ANTES: `5?` devolvia 5 (no-op). Agora é um erro explícito.
-        assert!(try_run("fn main() { return 5? }").unwrap_err().contains("E0523"));
+        assert!(try_run("fn main() { return 5? }")
+            .unwrap_err()
+            .contains("E0523"));
     }
 
     #[test]
     fn ok_err_e_helpers() {
-        assert_eq!(run("fn main() { return unwrap_or(Err(0), 99) }"), Value::Int(99));
-        assert_eq!(run("fn main() { return unwrap_or(Ok(7), 99) }"), Value::Int(7));
+        assert_eq!(
+            run("fn main() { return unwrap_or(Err(0), 99) }"),
+            Value::Int(99)
+        );
+        assert_eq!(
+            run("fn main() { return unwrap_or(Ok(7), 99) }"),
+            Value::Int(7)
+        );
         assert_eq!(run("fn main() { return is_ok(Ok(1)) }"), Value::Bool(true));
-        assert_eq!(run("fn main() { return is_err(Err(1)) }"), Value::Bool(true));
+        assert_eq!(
+            run("fn main() { return is_err(Err(1)) }"),
+            Value::Bool(true)
+        );
     }
 
     #[test]
@@ -470,7 +529,10 @@ mod tests {
         let g = load("fn at(xs, i) { return xs[i] }");
         let f = lookup(&g, "at").unwrap();
         let xs = list(vec![Value::Int(1)]);
-        assert_eq!(call(f, vec![xs, Value::Int(-1)]).unwrap_err().code(), "E0502");
+        assert_eq!(
+            call(f, vec![xs, Value::Int(-1)]).unwrap_err().code(),
+            "E0502"
+        );
     }
 
     #[test]
@@ -488,7 +550,9 @@ mod tests {
 
     #[test]
     fn expoente_negativo_inteiro_e_erro_explicito() {
-        assert!(try_run("fn main() { return 2 ** -1 }").unwrap_err().contains("E0512"));
+        assert!(try_run("fn main() { return 2 ** -1 }")
+            .unwrap_err()
+            .contains("E0512"));
     }
 
     #[test]
@@ -501,7 +565,8 @@ mod tests {
 
     #[test]
     fn if_let_desempacota_quando_nao_e_nil() {
-        let src = "fn first_or(xs, d) { if let v = xs[0] { return v } return d } fn main() { return 0 }";
+        let src =
+            "fn first_or(xs, d) { if let v = xs[0] { return v } return d } fn main() { return 0 }";
         let g = load(src);
         let f = lookup(&g, "first_or").unwrap();
         let xs = list(vec![Value::Int(7), Value::Int(8)]);
@@ -513,8 +578,14 @@ mod tests {
         let src = "fn unwrap_or(o, d) { if let v = o { return v } else { return d } } fn main() { return 0 }";
         let g = load(src);
         let f = lookup(&g, "unwrap_or").unwrap();
-        assert_eq!(call(f.clone(), vec![Value::Nil, Value::Int(42)]).unwrap(), Value::Int(42));
-        assert_eq!(call(f, vec![Value::Int(9), Value::Int(42)]).unwrap(), Value::Int(9));
+        assert_eq!(
+            call(f.clone(), vec![Value::Nil, Value::Int(42)]).unwrap(),
+            Value::Int(42)
+        );
+        assert_eq!(
+            call(f, vec![Value::Int(9), Value::Int(42)]).unwrap(),
+            Value::Int(9)
+        );
     }
 
     #[test]
@@ -554,7 +625,9 @@ mod tests {
 
     #[test]
     fn condicao_nao_booleana_e_erro() {
-        assert!(try_run("fn main() { while 1 { return 0 } }").unwrap_err().contains("E0505"));
+        assert!(try_run("fn main() { while 1 { return 0 } }")
+            .unwrap_err()
+            .contains("E0505"));
     }
 
     #[test]

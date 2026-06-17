@@ -6,8 +6,8 @@ pub mod ast;
 mod expr;
 mod stmt;
 
-use ayeze_lexer::{Span, Token};
 use ast::*;
+use ayeze_lexer::{Span, Token};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
@@ -22,11 +22,42 @@ pub struct Parser {
     /// a ambiguidade com o `{` de blocos em `if cond { ... }`). Ligado ao parsear
     /// condições de `if`/`while`/`for`; desligado dentro de `(...)` e args de chamada.
     no_struct_literal: bool,
+    /// Offsets (em bytes) onde cada linha começa, para converter o `Span` de um
+    /// token na sua linha 1-indexada (tracebacks). Vazio → linhas desconhecidas (0).
+    line_starts: Vec<usize>,
 }
 
 impl Parser {
     pub fn new(toks: Vec<(Token, Span)>) -> Self {
-        Self { toks, pos: 0, no_struct_literal: false }
+        Self {
+            toks,
+            pos: 0,
+            no_struct_literal: false,
+            line_starts: Vec::new(),
+        }
+    }
+
+    /// Associa a fonte ao parser para que os statements fiquem anotados com a sua
+    /// linha (base dos tracebacks). Os entrypoints de produção usam isto; os testes
+    /// que só verificam a forma da AST podem continuar com `Parser::new`.
+    pub fn with_src(mut self, src: &str) -> Self {
+        let mut starts = vec![0];
+        for (i, b) in src.bytes().enumerate() {
+            if b == b'\n' {
+                starts.push(i + 1);
+            }
+        }
+        self.line_starts = starts;
+        self
+    }
+
+    /// A linha 1-indexada do token actual (0 se a fonte não foi associada).
+    fn cur_line(&self) -> u32 {
+        if self.line_starts.is_empty() {
+            return 0;
+        }
+        let off = self.toks.get(self.pos).map(|(_, s)| s.start).unwrap_or(0);
+        self.line_starts.partition_point(|&s| s <= off) as u32
     }
 
     fn peek(&self) -> Option<&Token> {
@@ -104,7 +135,9 @@ impl Parser {
                 self.advance(); // descarta doc-comment solto
                 continue;
             }
-            stmts.push(self.parse_stmt()?);
+            let line = self.cur_line();
+            let node = self.parse_stmt()?;
+            stmts.push(Spanned { line, node });
         }
         self.expect(Token::RBrace)?;
         Ok(stmts)
@@ -230,8 +263,18 @@ mod tests {
     fn matmul_liga_mais_que_soma() {
         // a + b @ c  ==  a + (b @ c)
         match pe("a + b @ c") {
-            Expr::Binary { op: BinOp::Add, right, .. } => {
-                assert!(matches!(*right, Expr::Binary { op: BinOp::MatMul, .. }));
+            Expr::Binary {
+                op: BinOp::Add,
+                right,
+                ..
+            } => {
+                assert!(matches!(
+                    *right,
+                    Expr::Binary {
+                        op: BinOp::MatMul,
+                        ..
+                    }
+                ));
             }
             other => panic!("esperava Add no topo, veio {:?}", other),
         }
@@ -241,7 +284,11 @@ mod tests {
     fn estrela_liga_mais_que_soma() {
         // 2 + 3 * 4  ==  2 + (3 * 4)
         match pe("2 + 3 * 4") {
-            Expr::Binary { op: BinOp::Add, right, .. } => {
+            Expr::Binary {
+                op: BinOp::Add,
+                right,
+                ..
+            } => {
                 assert!(matches!(*right, Expr::Binary { op: BinOp::Mul, .. }))
             }
             other => panic!("{:?}", other),
@@ -252,7 +299,11 @@ mod tests {
     fn power_associa_a_direita() {
         // 2 ** 3 ** 2  ==  2 ** (3 ** 2)
         match pe("2 ** 3 ** 2") {
-            Expr::Binary { op: BinOp::Pow, right, .. } => {
+            Expr::Binary {
+                op: BinOp::Pow,
+                right,
+                ..
+            } => {
                 assert!(matches!(*right, Expr::Binary { op: BinOp::Pow, .. }))
             }
             other => panic!("{:?}", other),
@@ -263,7 +314,11 @@ mod tests {
     fn pipe_e_o_mais_fraco() {
         // a + b |> f  ==  (a + b) |> f
         match pe("a + b |> f") {
-            Expr::Binary { op: BinOp::Pipe, left, .. } => {
+            Expr::Binary {
+                op: BinOp::Pipe,
+                left,
+                ..
+            } => {
                 assert!(matches!(*left, Expr::Binary { op: BinOp::Add, .. }))
             }
             other => panic!("{:?}", other),
@@ -290,7 +345,9 @@ mod tests {
     fn let_mut_com_tipo() {
         let toks = ayeze_lexer::tokenize("let mut x: int = 5").unwrap();
         match Parser::new(toks).parse_stmt().unwrap() {
-            Stmt::Let { name, mutable, ty, .. } => {
+            Stmt::Let {
+                name, mutable, ty, ..
+            } => {
                 assert_eq!(name, "x");
                 assert!(mutable);
                 assert!(ty.is_some());
@@ -319,11 +376,17 @@ mod tests {
     fn struct_literal_vs_bloco_de_if() {
         // `if cond { }` — cond NÃO é um literal de struct
         let toks = ayeze_lexer::tokenize("if ok { return 1 }").unwrap();
-        assert!(matches!(Parser::new(toks).parse_stmt().unwrap(), Stmt::If { .. }));
+        assert!(matches!(
+            Parser::new(toks).parse_stmt().unwrap(),
+            Stmt::If { .. }
+        ));
         // `let p = P { x: 1 }` — AQUI é um literal de struct
         let toks = ayeze_lexer::tokenize("let p = P { x: 1 }").unwrap();
         match Parser::new(toks).parse_stmt().unwrap() {
-            Stmt::Let { value: Expr::StructLit { name, .. }, .. } => assert_eq!(name, "P"),
+            Stmt::Let {
+                value: Expr::StructLit { name, .. },
+                ..
+            } => assert_eq!(name, "P"),
             other => panic!("expected a struct literal, got {other:?}"),
         }
     }
@@ -333,7 +396,9 @@ mod tests {
         assert!(matches!(pe("nil"), Expr::Nil));
         let toks = ayeze_lexer::tokenize("if let v = o { return v } else { return 0 }").unwrap();
         match Parser::new(toks).parse_stmt().unwrap() {
-            Stmt::IfLet { name, else_block, .. } => {
+            Stmt::IfLet {
+                name, else_block, ..
+            } => {
                 assert_eq!(name, "v");
                 assert!(else_block.is_some());
             }
@@ -349,7 +414,10 @@ mod tests {
         .unwrap();
         let f = Parser::new(toks).parse_function().unwrap();
         assert_eq!(f.name, "add");
-        assert_eq!(f.doc.as_deref(), Some("Soma dois inteiros.\nDevolve a + b."));
+        assert_eq!(
+            f.doc.as_deref(),
+            Some("Soma dois inteiros.\nDevolve a + b.")
+        );
     }
 
     #[test]
@@ -364,7 +432,10 @@ mod tests {
             let toks = ayeze_lexer::tokenize(s).unwrap();
             Parser::new(toks).parse_stmt().unwrap()
         }
-        assert!(matches!(stmt("while i < 5 { i = i + 1 }"), Stmt::While { .. }));
+        assert!(matches!(
+            stmt("while i < 5 { i = i + 1 }"),
+            Stmt::While { .. }
+        ));
         assert!(matches!(stmt("loop { break }"), Stmt::Loop { .. }));
         assert!(matches!(stmt("break"), Stmt::Break));
         assert!(matches!(stmt("continue"), Stmt::Continue));

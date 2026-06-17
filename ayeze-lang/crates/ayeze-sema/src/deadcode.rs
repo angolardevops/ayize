@@ -14,18 +14,26 @@ pub fn check_dead_code(block: &Block, out: &mut Vec<Diagnostic>) {
             ));
             break; // um aviso por bloco basta
         }
-        match stmt {
+        match &stmt.node {
             Stmt::Return(_) => returned = true,
-            Stmt::If { then_block, else_block, .. }
-            | Stmt::IfLet { then_block, else_block, .. } => {
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            }
+            | Stmt::IfLet {
+                then_block,
+                else_block,
+                ..
+            } => {
                 check_dead_code(then_block, out);
                 if let Some(eb) = else_block {
                     check_dead_code(eb, out);
                 }
             }
-            Stmt::For { body, .. }
-            | Stmt::While { body, .. }
-            | Stmt::Loop { body } => check_dead_code(body, out),
+            Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+                check_dead_code(body, out)
+            }
             // `break`/`continue` tornam o resto do bloco inalcançável.
             Stmt::Break | Stmt::Continue => returned = true,
             _ => {}
