@@ -153,6 +153,25 @@ impl Parser {
                 self.no_struct_literal = saved;
                 Ok(result)
             }
+            Some(Token::LBrace) => {
+                // Literal de mapa `{k: v, ...}` (vírgula final opcional). Em posição
+                // de expressão, `{` é sempre um mapa (a Ayeze não tem blocos-expressão).
+                let saved = self.no_struct_literal;
+                self.no_struct_literal = false;
+                let mut pairs = Vec::new();
+                while self.peek() != Some(&Token::RBrace) {
+                    let key = self.parse_expr(0)?;
+                    self.expect(Token::Colon)?;
+                    let value = self.parse_expr(0)?;
+                    pairs.push((key, value));
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.no_struct_literal = saved;
+                self.expect(Token::RBrace)?;
+                Ok(Expr::Map(pairs))
+            }
             Some(Token::LBracket) => {
                 // Literal de lista `[e1, e2, ...]` (vírgula final opcional). Dentro
                 // dos `[...]` os literais de struct voltam a ser permitidos.
