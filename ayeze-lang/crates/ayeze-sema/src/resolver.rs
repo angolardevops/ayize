@@ -6,7 +6,15 @@ use std::collections::HashMap;
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
 /// análise para não serem reportadas como "fora de scope".
-const BUILTINS: &[&str] = &["print", "Ok", "Err", "is_ok", "is_err", "unwrap_or", "assert"];
+const BUILTINS: &[&str] = &[
+    "print",
+    "Ok",
+    "Err",
+    "is_ok",
+    "is_err",
+    "unwrap_or",
+    "assert",
+];
 
 struct Sym {
     used: bool,
@@ -96,7 +104,7 @@ impl Resolver {
             self.declare(&p.name);
         }
         for s in &f.body {
-            self.resolve_stmt(s);
+            self.resolve_stmt(&s.node);
         }
         self.end();
     }
@@ -105,7 +113,7 @@ impl Resolver {
     pub fn resolve_block(&mut self, block: &Block) {
         self.begin();
         for stmt in block {
-            self.resolve_stmt(stmt);
+            self.resolve_stmt(&stmt.node);
         }
         self.end();
     }
@@ -126,20 +134,29 @@ impl Resolver {
             }
             Stmt::Return(Some(e)) => self.resolve_expr(e),
             Stmt::Return(None) => {}
-            Stmt::If { cond, then_block, else_block } => {
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
                 self.resolve_expr(cond);
                 self.resolve_block(then_block);
                 if let Some(eb) = else_block {
                     self.resolve_block(eb);
                 }
             }
-            Stmt::IfLet { name, expr, then_block, else_block } => {
+            Stmt::IfLet {
+                name,
+                expr,
+                then_block,
+                else_block,
+            } => {
                 self.resolve_expr(expr);
                 // o nome ligado pelo `if let` só existe no then-block.
                 self.begin();
                 self.declare(name);
                 for s in then_block {
-                    self.resolve_stmt(s);
+                    self.resolve_stmt(&s.node);
                 }
                 self.end();
                 if let Some(eb) = else_block {
@@ -152,7 +169,7 @@ impl Resolver {
                 self.declare(var);
                 self.loop_depth += 1;
                 for s in body {
-                    self.resolve_stmt(s);
+                    self.resolve_stmt(&s.node);
                 }
                 self.loop_depth -= 1;
                 self.end();
@@ -170,7 +187,11 @@ impl Resolver {
             }
             Stmt::Break | Stmt::Continue => {
                 if self.loop_depth == 0 {
-                    let kw = if matches!(stmt, Stmt::Break) { "break" } else { "continue" };
+                    let kw = if matches!(stmt, Stmt::Break) {
+                        "break"
+                    } else {
+                        "continue"
+                    };
                     self.diags.push(Diagnostic::error(
                         "E0451",
                         format!("`{kw}` can only be used inside a loop (`for`/`while`/`loop`)"),

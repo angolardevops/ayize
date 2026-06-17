@@ -27,8 +27,10 @@ pub enum Value {
     /// Um `Result`: `true` = `Ok(v)`, `false` = `Err(v)`. Erros como VALORES
     /// (estilo Rust); o operador `?` desempacota `Ok` e propaga `Err`.
     Result(bool, Rc<Value>),
-    /// Uma closure: a função + o environment onde foi definida (captura).
+    /// Uma closure: a função + o environment onde foi definida (captura). O `name`
+    /// é o nome da função/método de origem — usado para os tracebacks de runtime.
     Closure {
+        name: Rc<str>,
         params: Vec<String>,
         body: Rc<Block>,
         env: Env,
@@ -91,7 +93,11 @@ pub fn display(v: &Value) -> String {
             format!("({})", items.join(", "))
         }
         Value::Map(m) => {
-            let items: Vec<String> = m.borrow().iter().map(|(k, v)| format!("{k}: {}", display(v))).collect();
+            let items: Vec<String> = m
+                .borrow()
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", display(v)))
+                .collect();
             format!("{{{}}}", items.join(", "))
         }
         Value::Struct { type_name, fields } => {
@@ -99,7 +105,10 @@ pub fn display(v: &Value) -> String {
             // ordem estável (alfabética) para uma saída determinística.
             let mut keys: Vec<&String> = f.keys().collect();
             keys.sort();
-            let parts: Vec<String> = keys.iter().map(|k| format!("{k}: {}", display(&f[*k]))).collect();
+            let parts: Vec<String> = keys
+                .iter()
+                .map(|k| format!("{k}: {}", display(&f[*k])))
+                .collect();
             format!("{type_name} {{ {} }}", parts.join(", "))
         }
         Value::Result(true, v) => format!("Ok({})", display(v)),
@@ -123,9 +132,16 @@ impl PartialEq for Value {
             (List(a), List(b)) => *a.borrow() == *b.borrow(),
             (Tuple(a), Tuple(b)) => a == b,
             (Map(a), Map(b)) => *a.borrow() == *b.borrow(),
-            (Struct { type_name: ta, fields: fa }, Struct { type_name: tb, fields: fb }) => {
-                ta == tb && *fa.borrow() == *fb.borrow()
-            }
+            (
+                Struct {
+                    type_name: ta,
+                    fields: fa,
+                },
+                Struct {
+                    type_name: tb,
+                    fields: fb,
+                },
+            ) => ta == tb && *fa.borrow() == *fb.borrow(),
             (Result(oa, a), Result(ob, b)) => oa == ob && a == b,
             _ => false, // closures e nativas nunca são iguais
         }

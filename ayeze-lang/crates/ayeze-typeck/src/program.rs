@@ -33,7 +33,17 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
             collect_names_fn(m, &mut names);
         }
     }
-    for b in ["print", "Ok", "Err", "is_ok", "is_err", "unwrap_or", "assert", "self", "nil"] {
+    for b in [
+        "print",
+        "Ok",
+        "Err",
+        "is_ok",
+        "is_err",
+        "unwrap_or",
+        "assert",
+        "self",
+        "nil",
+    ] {
         names.insert(b.to_string());
     }
     let mut env = TypeEnv::new();
@@ -77,7 +87,7 @@ fn collect_names_fn(f: &Function, names: &mut HashSet<String>) {
 
 fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
     for s in b {
-        match s {
+        match &s.node {
             Stmt::Let { name, value, .. } => {
                 names.insert(name.clone());
                 collect_names_expr(value, names);
@@ -94,14 +104,23 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                 collect_names_expr(e, names)
             }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
-            Stmt::If { cond, then_block, else_block } => {
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
                 collect_names_expr(cond, names);
                 collect_names_block(then_block, names);
                 if let Some(eb) = else_block {
                     collect_names_block(eb, names);
                 }
             }
-            Stmt::IfLet { name, expr, then_block, else_block } => {
+            Stmt::IfLet {
+                name,
+                expr,
+                then_block,
+                else_block,
+            } => {
                 names.insert(name.clone());
                 collect_names_expr(expr, names);
                 collect_names_block(then_block, names);
@@ -174,7 +193,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
 
 fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
     for s in b {
-        match s {
+        match &s.node {
             // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
             Stmt::Let { ty, value, .. } => {
                 let mut inf = Infer::new();
@@ -189,14 +208,23 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 check_one(e, env, out)
             }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
-            Stmt::If { cond, then_block, else_block } => {
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
                 check_one(cond, env, out);
                 check_block(then_block, env, out);
                 if let Some(eb) = else_block {
                     check_block(eb, env, out);
                 }
             }
-            Stmt::IfLet { expr, then_block, else_block, .. } => {
+            Stmt::IfLet {
+                expr,
+                then_block,
+                else_block,
+                ..
+            } => {
                 check_one(expr, env, out);
                 check_block(then_block, env, out);
                 if let Some(eb) = else_block {
