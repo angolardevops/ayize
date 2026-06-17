@@ -20,12 +20,35 @@ fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
     })
 }
 
-/// Remove as aspas exteriores de um literal de string (`"a"` → `a`).
+/// Remove as aspas exteriores de um literal de string e processa os escapes.
 fn unquote(raw: &str) -> String {
-    raw.strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
-        .unwrap_or(raw)
-        .to_string()
+    let inner = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(raw);
+    unescape(inner)
+}
+
+/// Processa as sequências de escape de uma string: `\n \t \r \\ \" \' \0`. Um
+/// escape desconhecido (`\x`) mantém o carácter seguinte sem a barra.
+fn unescape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('0') => out.push('\0'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some('\'') => out.push('\''),
+            Some(other) => out.push(other), // escape desconhecido: mantém o carácter
+            None => out.push('\\'),         // barra solta no fim
+        }
+    }
+    out
 }
 
 fn to_binop(t: &Token) -> BinOp {
@@ -163,7 +186,7 @@ impl Parser {
         let mut parts = Vec::with_capacity(raw_parts.len());
         for part in raw_parts {
             match part {
-                StrPart::Text(t) => parts.push(InterpPart::Text(t)),
+                StrPart::Text(t) => parts.push(InterpPart::Text(unescape(&t))),
                 StrPart::Expr(code) => {
                     let toks = ayeze_lexer::tokenize(&code)
                         .map_err(|e| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?;
