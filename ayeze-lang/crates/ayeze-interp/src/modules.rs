@@ -86,6 +86,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("get", http_get), ("post", http_post), ("dispatch", http_dispatch), ("serve", http_serve)],
         )),
         "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
+        "gpt" => Some(module("gpt", &[("new", gpt_new)])),
         "nn" => Some(module(
             "nn",
             &[
@@ -138,6 +139,7 @@ pub fn call_method(
             .downcast_ref::<ayeze_stdlib::tokenizer::CharTokenizer>()
             .map(|t| char_tok_method(t, method, args)),
         "Bpe" => data.downcast_ref::<ayeze_stdlib::tokenizer::Bpe>().map(|t| bpe_method(t, method, args)),
+        "Gpt" => data.downcast_ref::<ayeze_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
         _ => None,
     }
 }
@@ -1027,6 +1029,51 @@ fn bpe_method(t: &ayeze_stdlib::tokenizer::Bpe, method: &str, args: &[Value]) ->
             Ok(Value::Str(Rc::new(t.decode(&ids))))
         }
         _ => Err(format!("Bpe has no method `{method}`")),
+    }
+}
+
+// ── gpt (nanoGPT: treina e GERA texto de dentro do .az — o clímax do track IA) ─
+
+fn gpt_new(args: &[Value]) -> Result<Value, String> {
+    let dim = |i: usize, what: &str| -> Result<usize, String> {
+        let n = as_int(args.get(i).ok_or_else(|| format!("E0531: gpt.new missing {what}"))?, what)?;
+        if n <= 0 {
+            return Err(format!("E0531: gpt.new {what} must be > 0"));
+        }
+        Ok(n as usize)
+    };
+    let (vocab, d, block, hidden, heads) =
+        (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
+    let seed = as_int(args.get(5).ok_or("E0531: gpt.new expects a seed")?, "seed")? as u64;
+    let mut rng = ayeze_stdlib::random::Rng::new(seed);
+    Ok(obj("Gpt", ayeze_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, &mut rng)))
+}
+
+fn gpt_method(g: &ayeze_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .train(ids, steps, lr) → {first, last} (a loss inicial e final)
+        "train" => {
+            let ids = arg_ids(args, 0, "train")?;
+            let steps = as_int(args.get(1).ok_or("E0531: train expects steps")?, "steps")?.max(0) as usize;
+            let lr = as_float(args, 2, "train")? as f32;
+            let (first, last) = ayeze_stdlib::gpt::train_next_token(g, &ids, steps, lr);
+            let map = vec![
+                ("first".to_string(), Value::Float(first as f64)),
+                ("last".to_string(), Value::Float(last as f64)),
+            ];
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+        }
+        // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
+        "generate" => {
+            let prompt = arg_ids(args, 0, "generate")?;
+            let n_new = as_int(args.get(1).ok_or("E0531: generate expects n_new")?, "n_new")?.max(0) as usize;
+            let temp = as_float(args, 2, "generate")? as f32;
+            let seed = as_int(args.get(3).ok_or("E0531: generate expects a seed")?, "seed")? as u64;
+            let mut rng = ayeze_stdlib::random::Rng::new(seed);
+            let out = g.generate(&prompt, n_new, temp, &mut rng);
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+        }
+        _ => Err(format!("Gpt has no method `{method}`")),
     }
 }
 
