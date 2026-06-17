@@ -176,6 +176,28 @@ mod tests {
     }
 
     #[test]
+    fn import_nn_treina_de_dentro_do_az() {
+        // A linguagem TREINA: regressão linear (y=2x+1) via autograd + SGD em .az.
+        // A loss final deve ser ~0 (convergiu).
+        let src = "import nn\nimport linalg\n\
+            fn main() {\n\
+              let x = linalg.matrix(4, 2, [0.0,1.0, 1.0,1.0, 2.0,1.0, 3.0,1.0])?\n\
+              let y = linalg.matrix(4, 1, [1.0, 3.0, 5.0, 7.0])?\n\
+              let xv = nn.param(x)\n\
+              let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)\n\
+              let opt = nn.sgd([w], 0.05)\n\
+              let mut i = 0\n\
+              while i < 300 { opt.zero_grad()  let p = nn.matmul(xv, w)  let l = nn.mse(p, y)  nn.backward(l)  opt.step()  i = i + 1 }\n\
+              let fin = nn.mse(nn.matmul(xv, w), y)\n\
+              return fin.value().to_list()[0]\n\
+            }";
+        match run_str(src).unwrap() {
+            Value::Float(loss) => assert!(loss < 0.001, "não convergiu: loss={loss}"),
+            other => panic!("esperava loss float, veio {other:?}"),
+        }
+    }
+
+    #[test]
     fn import_linalg_tensores() {
         // matmul via operador @ → forma [2,2]; .shape() devolve [2,2]
         let sh = "import linalg\nfn main() { let a = linalg.matrix(2, 3, [1.0,2.0,3.0,4.0,5.0,6.0])?  let w = linalg.matrix(3, 2, [1.0,0.0,0.0,1.0,1.0,1.0])?  return (a @ w).shape() }";

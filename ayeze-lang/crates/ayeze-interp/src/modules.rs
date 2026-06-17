@@ -81,6 +81,22 @@ pub fn load_module(name: &str) -> Option<Value> {
             "linalg",
             &[("matrix", la_matrix), ("vector", la_vector), ("zeros", la_zeros)],
         )),
+        "nn" => Some(module(
+            "nn",
+            &[
+                ("param", nn_param),
+                ("matmul", nn_matmul),
+                ("add", nn_add),
+                ("add_bias", nn_add_bias),
+                ("relu", nn_relu),
+                ("gelu", nn_gelu),
+                ("softmax_rows", nn_softmax_rows),
+                ("mse", nn_mse),
+                ("cross_entropy", nn_cross_entropy),
+                ("backward", nn_backward),
+                ("sgd", nn_sgd),
+            ],
+        )),
         _ => None,
     }
 }
@@ -107,6 +123,8 @@ pub fn call_method(
         "Tensor" => data
             .downcast_ref::<ayeze_stdlib::linalg::Tensor>()
             .map(|t| tensor_method(t, method, args)),
+        "Var" => data.downcast_ref::<ayeze_stdlib::autograd::Var>().map(|v| var_method(v, method, args)),
+        "Sgd" => data.downcast_ref::<ayeze_stdlib::optim::Sgd>().map(|o| sgd_method(o, method, args)),
         _ => None,
     }
 }
@@ -825,4 +843,111 @@ fn tensor_method(t: &ayeze_stdlib::linalg::Tensor, method: &str, args: &[Value])
 /// `Vec<usize>` → lista de `Int` (para `.shape`).
 fn str_or_int_list(dims: &[usize]) -> Value {
     Value::List(Rc::new(std::cell::RefCell::new(dims.iter().map(|d| Value::Int(*d as i64)).collect())))
+}
+
+// ── nn + autograd (treino de dentro do .az — o objetivo Raschka/Karpathy) ────
+
+use ayeze_stdlib::autograd::{self as ag, Var};
+
+/// Extrai um `&Var` de um argumento `Value::Object`.
+fn arg_var<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a Var, String> {
+    match args.get(i) {
+        Some(Value::Object { data, .. }) => {
+            data.downcast_ref::<Var>().ok_or_else(|| format!("E0531: `{method}` expects a Var (autograd node)"))
+        }
+        _ => Err(format!("E0531: `{method}` expects a Var argument")),
+    }
+}
+
+/// `nn.param(tensor)` — embrulha um tensor num nó diferenciável (folha treinável).
+fn nn_param(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", Var::new(arg_tensor(args, 0, "param")?.clone())))
+}
+fn nn_matmul(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::matmul(arg_var(args, 0, "matmul")?, arg_var(args, 1, "matmul")?)))
+}
+fn nn_add(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::add(arg_var(args, 0, "add")?, arg_var(args, 1, "add")?)))
+}
+fn nn_add_bias(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::add_bias(arg_var(args, 0, "add_bias")?, arg_var(args, 1, "add_bias")?)))
+}
+fn nn_relu(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::relu(arg_var(args, 0, "relu")?)))
+}
+fn nn_gelu(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::gelu(arg_var(args, 0, "gelu")?)))
+}
+fn nn_softmax_rows(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::softmax_rows(arg_var(args, 0, "softmax_rows")?)))
+}
+fn nn_mse(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::mse(arg_var(args, 0, "mse")?, arg_tensor(args, 1, "mse")?)))
+}
+fn nn_cross_entropy(args: &[Value]) -> Result<Value, String> {
+    let logits = arg_var(args, 0, "cross_entropy")?;
+    let targets: Vec<usize> = match args.get(1) {
+        Some(Value::List(xs)) => {
+            let mut t = Vec::new();
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "cross_entropy target")?;
+                if n < 0 {
+                    return Err("E0531: cross_entropy targets must be >= 0".to_string());
+                }
+                t.push(n as usize);
+            }
+            t
+        }
+        _ => return Err("E0531: cross_entropy expects a list of target indices".to_string()),
+    };
+    Ok(obj("Var", ag::cross_entropy(logits, &targets)))
+}
+fn nn_backward(args: &[Value]) -> Result<Value, String> {
+    ag::backward(arg_var(args, 0, "backward")?);
+    Ok(Value::Nil)
+}
+fn nn_sgd(args: &[Value]) -> Result<Value, String> {
+    let params: Vec<Var> = match args.first() {
+        Some(Value::List(xs)) => {
+            let mut p = Vec::new();
+            for item in xs.borrow().iter() {
+                match item {
+                    Value::Object { data, .. } if data.downcast_ref::<Var>().is_some() => {
+                        p.push(data.downcast_ref::<Var>().unwrap().clone());
+                    }
+                    _ => return Err("E0531: sgd params must be a list of Var".to_string()),
+                }
+            }
+            p
+        }
+        _ => return Err("E0531: sgd expects a list of params".to_string()),
+    };
+    let lr = as_float(args, 1, "sgd")? as f32;
+    Ok(obj("Sgd", ayeze_stdlib::optim::Sgd::new(params, lr)))
+}
+
+fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "value" => Ok(obj("Tensor", v.value())),
+        "grad" => Ok(obj("Tensor", v.grad())),
+        "zero_grad" => {
+            v.zero_grad();
+            Ok(Value::Nil)
+        }
+        _ => Err(format!("Var has no method `{method}`")),
+    }
+}
+
+fn sgd_method(o: &ayeze_stdlib::optim::Sgd, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "step" => {
+            o.step();
+            Ok(Value::Nil)
+        }
+        "zero_grad" => {
+            o.zero_grad();
+            Ok(Value::Nil)
+        }
+        _ => Err(format!("Sgd has no method `{method}`")),
+    }
 }
