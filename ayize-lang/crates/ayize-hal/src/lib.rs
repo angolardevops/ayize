@@ -14,7 +14,10 @@ pub mod wgpu_device;
 pub use wgpu_device::WgpuDevice;
 
 /// Um dispositivo de computação. CPU, GPU ou NPU implementam isto.
-pub trait Device {
+/// `Send + Sync` para poder viver num singleton global (`OnceLock`) — o padrão para
+/// um contexto GPU partilhado, sem recriar o device a cada chamada nem correr o
+/// `Drop` do wgpu ao sair de uma thread (que tocaria em TLS já destruído).
+pub trait Device: Send + Sync {
     fn name(&self) -> &str;
     /// Soma elemento-a-elemento.
     fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32>;
