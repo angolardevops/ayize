@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn escapes_de_string() {
+        use std::rc::Rc;
+        // \t entre a e b → comprimento 3
+        assert_eq!(run_str("fn main() { return \"a\\tb\".len() }").unwrap(), Value::Int(3));
+        // \" vira aspas literais
+        assert_eq!(run_str("fn main() { return \"x\\\"y\" }").unwrap(), Value::Str(Rc::new("x\"y".to_string())));
+        // \n numa interpolação
+        assert_eq!(
+            run_str("fn main() { let n = 2  return \"v=${n}\\n\" }").unwrap(),
+            Value::Str(Rc::new("v=2\n".to_string()))
+        );
+    }
+
+    #[test]
     fn metodos_de_string() {
         assert_eq!(run_str("fn main() { return \"Olá\".upper() }").unwrap(), Value::Str(std::rc::Rc::new("OLÁ".to_string())));
         assert_eq!(run_str("fn main() { return \"a,b,c\".split(\",\").len() }").unwrap(), Value::Int(3));
