@@ -37,8 +37,31 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("is_absolute", path_is_absolute),
             ],
         )),
+        "time" => Some(time_module()),
         _ => None,
     }
+}
+
+/// Despacha um método de instância de um objeto opaco da stdlib. `None` se o tipo
+/// não for reconhecido (o interpretador devolve então E0542).
+pub fn call_method(
+    type_name: &str,
+    method: &str,
+    data: &Rc<dyn std::any::Any>,
+    args: &[Value],
+) -> Option<Result<Value, String>> {
+    use ayeze_stdlib::time::{Duration, Instant, Stopwatch};
+    match type_name {
+        "Duration" => data.downcast_ref::<Duration>().map(|d| duration_method(d, method, args)),
+        "Stopwatch" => data.downcast_ref::<Stopwatch>().map(|s| stopwatch_method(s, method, args)),
+        "Instant" => data.downcast_ref::<Instant>().map(|i| instant_method(i, method, args)),
+        _ => None,
+    }
+}
+
+/// Embrulha um valor Rust opaco (ex.: `Duration`) num `Value::Object`.
+fn obj<T: std::any::Any>(type_name: &str, value: T) -> Value {
+    Value::Object { type_name: Rc::new(type_name.to_string()), data: Rc::new(value) }
 }
 
 /// Constrói um `Value::Module` a partir de pares (nome, função nativa falível).
@@ -227,4 +250,93 @@ fn path_stem(args: &[Value]) -> Result<Value, String> {
 }
 fn path_is_absolute(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Bool(ayeze_stdlib::path::is_absolute(&arg_str(args, 0, "is_absolute")?)))
+}
+
+// ── time (durações, cronómetro, hora UNIX) — com objetos opacos ──────────────
+
+/// Constrói o módulo `time` com sub-namespaces `Duration`/`Stopwatch`/`Instant`.
+fn time_module() -> Value {
+    let mut items: HashMap<String, Value> = HashMap::new();
+    items.insert("unix_secs".to_string(), Value::NativeFn(time_unix_secs));
+    items.insert(
+        "Duration".to_string(),
+        module(
+            "Duration",
+            &[
+                ("from_secs", dur_from_secs),
+                ("from_millis", dur_from_millis),
+                ("from_micros", dur_from_micros),
+                ("from_nanos", dur_from_nanos),
+            ],
+        ),
+    );
+    items.insert("Stopwatch".to_string(), module("Stopwatch", &[("start", sw_start)]));
+    items.insert("Instant".to_string(), module("Instant", &[("now", inst_now)]));
+    Value::Module { name: Rc::new("time".to_string()), items: Rc::new(items) }
+}
+
+fn time_unix_secs(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(ayeze_stdlib::time::unix_secs() as i64))
+}
+
+fn dur_from_secs(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Duration", ayeze_stdlib::time::Duration::from_secs(need_count(args, "from_secs")? as u64)))
+}
+fn dur_from_millis(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Duration", ayeze_stdlib::time::Duration::from_millis(need_count(args, "from_millis")? as u64)))
+}
+fn dur_from_micros(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Duration", ayeze_stdlib::time::Duration::from_micros(need_count(args, "from_micros")? as u64)))
+}
+fn dur_from_nanos(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Duration", ayeze_stdlib::time::Duration::from_nanos(need_count(args, "from_nanos")? as u64)))
+}
+fn sw_start(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Stopwatch", ayeze_stdlib::time::Stopwatch::start()))
+}
+fn inst_now(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Instant", ayeze_stdlib::time::now()))
+}
+
+/// Extrai um `Duration` de um argumento `Value::Object`.
+fn arg_duration(args: &[Value], i: usize, method: &str) -> Result<ayeze_stdlib::time::Duration, String> {
+    match args.get(i) {
+        Some(Value::Object { data, .. }) => data
+            .downcast_ref::<ayeze_stdlib::time::Duration>()
+            .copied()
+            .ok_or_else(|| format!("E0531: `{method}` expects a Duration")),
+        _ => Err(format!("E0531: `{method}` expects a Duration argument")),
+    }
+}
+
+fn duration_method(d: &ayeze_stdlib::time::Duration, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "millis" => Ok(Value::Int(d.millis() as i64)),
+        "micros" => Ok(Value::Int(d.micros() as i64)),
+        "nanos" => Ok(Value::Int(d.nanos() as i64)),
+        "secs_f64" => Ok(Value::Float(d.secs_f64())),
+        "add" => Ok(obj("Duration", d.add(arg_duration(args, 0, "add")?))),
+        _ => Err(format!("Duration has no method `{method}`")),
+    }
+}
+
+fn stopwatch_method(sw: &ayeze_stdlib::time::Stopwatch, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "elapsed" => Ok(obj("Duration", sw.elapsed())),
+        _ => Err(format!("Stopwatch has no method `{method}`")),
+    }
+}
+
+fn instant_method(i: &ayeze_stdlib::time::Instant, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "elapsed" => Ok(obj("Duration", i.elapsed())),
+        "since" => match args.first() {
+            Some(Value::Object { data, .. }) => data
+                .downcast_ref::<ayeze_stdlib::time::Instant>()
+                .map(|earlier| obj("Duration", i.since(*earlier)))
+                .ok_or_else(|| "E0531: `since` expects an Instant".to_string()),
+            _ => Err("E0531: `since` expects an Instant argument".to_string()),
+        },
+        _ => Err(format!("Instant has no method `{method}`")),
+    }
 }
