@@ -75,9 +75,12 @@ Milestones realistas:
 3. 🟡 **Matmul da stdlib na GPU** — `linalg::matmul` despacha para o device GPU (via
    HAL) quando a matriz é grande (feature `gpu`, threshold `m·n·k ≥ 2^18`); como
    `ag::matmul` (autograd) passa por aqui, o **treino beneficia por arrasto**. Testado:
-   GPU bate o CPU (tolerância ULP). ⬜ falta **tensores residentes no device** (evitar
-   copiar a cada op) — é isso que dá o ganho real; hoje cada matmul faz round-trip
-   CPU↔GPU, por isso só compensa em matrizes grandes.
+   GPU bate o CPU (tolerância ULP).
+   - ✅ **Primitivo de residência** no HAL: `WgpuDevice::{upload, matmul_into, read}` —
+     buffers que ficam na GPU entre matmuls (o resultado de uma é entrada da seguinte
+     **sem round-trip CPU**). Testado com `A@B@C` encadeado (o intermédio fica residente).
+   - ⬜ falta **usar a residência na stdlib/autograd** (tensores device-aware que ficam
+     no device ao longo do grafo) — é o que elimina as cópias e dá o ganho real de treino.
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
