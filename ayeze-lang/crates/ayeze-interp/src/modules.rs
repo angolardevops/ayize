@@ -96,6 +96,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("cross_entropy", nn_cross_entropy),
                 ("backward", nn_backward),
                 ("sgd", nn_sgd),
+                ("adam", nn_adam),
             ],
         )),
         _ => None,
@@ -126,6 +127,9 @@ pub fn call_method(
             .map(|t| tensor_method(t, method, args)),
         "Var" => data.downcast_ref::<ayeze_stdlib::autograd::Var>().map(|v| var_method(v, method, args)),
         "Sgd" => data.downcast_ref::<ayeze_stdlib::optim::Sgd>().map(|o| sgd_method(o, method, args)),
+        "Adam" => data
+            .downcast_ref::<std::cell::RefCell<ayeze_stdlib::optim::Adam>>()
+            .map(|cell| adam_method(cell, method, args)),
         _ => None,
     }
 }
@@ -945,8 +949,9 @@ fn nn_backward(args: &[Value]) -> Result<Value, String> {
     ag::backward(loss);
     Ok(Value::Nil)
 }
-fn nn_sgd(args: &[Value]) -> Result<Value, String> {
-    let params: Vec<Var> = match args.first() {
+/// Extrai uma lista de parâmetros `Var` do primeiro argumento (para os optimizers).
+fn arg_param_list(args: &[Value], what: &str) -> Result<Vec<Var>, String> {
+    match args.first() {
         Some(Value::List(xs)) => {
             let mut p = Vec::new();
             for item in xs.borrow().iter() {
@@ -954,15 +959,25 @@ fn nn_sgd(args: &[Value]) -> Result<Value, String> {
                     Value::Object { data, .. } if data.downcast_ref::<Var>().is_some() => {
                         p.push(data.downcast_ref::<Var>().unwrap().clone());
                     }
-                    _ => return Err("E0531: sgd params must be a list of Var".to_string()),
+                    _ => return Err(format!("E0531: {what} params must be a list of Var")),
                 }
             }
-            p
+            Ok(p)
         }
-        _ => return Err("E0531: sgd expects a list of params".to_string()),
-    };
+        _ => Err(format!("E0531: {what} expects a list of params")),
+    }
+}
+
+fn nn_sgd(args: &[Value]) -> Result<Value, String> {
+    let params = arg_param_list(args, "sgd")?;
     let lr = as_float(args, 1, "sgd")? as f32;
     Ok(obj("Sgd", ayeze_stdlib::optim::Sgd::new(params, lr)))
+}
+
+fn nn_adam(args: &[Value]) -> Result<Value, String> {
+    let params = arg_param_list(args, "adam")?;
+    let lr = as_float(args, 1, "adam")? as f32;
+    Ok(obj("Adam", std::cell::RefCell::new(ayeze_stdlib::optim::Adam::new(params, lr))))
 }
 
 fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
@@ -988,5 +1003,23 @@ fn sgd_method(o: &ayeze_stdlib::optim::Sgd, method: &str, _args: &[Value]) -> Re
             Ok(Value::Nil)
         }
         _ => Err(format!("Sgd has no method `{method}`")),
+    }
+}
+
+fn adam_method(
+    cell: &std::cell::RefCell<ayeze_stdlib::optim::Adam>,
+    method: &str,
+    _args: &[Value],
+) -> Result<Value, String> {
+    match method {
+        "step" => {
+            cell.borrow_mut().step(); // Adam tem estado mutável (momentos)
+            Ok(Value::Nil)
+        }
+        "zero_grad" => {
+            cell.borrow().zero_grad();
+            Ok(Value::Nil)
+        }
+        _ => Err(format!("Adam has no method `{method}`")),
     }
 }
