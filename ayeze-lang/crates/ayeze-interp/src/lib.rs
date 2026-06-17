@@ -53,64 +53,125 @@ fn define_builtins(g: &Env) {
     b.define("unwrap_or", Value::Native(ayeze_unwrap_or));
 }
 
-/// Carrega as funções de um programa num environment global (com os nativos), sem
-/// entrar em pânico — devolve um erro legível em caso de lexing/parsing inválido.
-pub fn try_load(src: &str) -> Result<Env, String> {
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+/// Faz o parse de uma string para um `Program`, com erro legível (linha:coluna).
+fn parse_src(src: &str) -> Result<ayeze_parser::ast::Program, String> {
     let toks = ayeze_lexer::tokenize(src).map_err(|e| {
         let (l, c) = ayeze_lexer::line_col(src, e.span.start);
         format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
     })?;
-    let prog = Parser::new(toks).parse_program().map_err(|e| {
+    Parser::new(toks).parse_program().map_err(|e| {
         let (l, c) = ayeze_lexer::line_col(src, e.span.start);
         format!("syntax error at {l}:{c}: {}", e.msg)
-    })?;
+    })
+}
 
-    let g = global();
-    define_builtins(&g); // print, Ok, Err, is_ok, is_err, unwrap_or
-    // Módulos importados (`import log`) → valores `Module` no global. Um módulo
-    // desconhecido é um erro honesto (não um `import` silenciosamente ignorado).
+/// Define os `import`s, funções e métodos de um `prog` num environment. `base`, se
+/// presente, é a directoria para resolver imports de **ficheiros `.az` do utilizador**
+/// (não-stdlib); `visited` deteta importações circulares.
+fn define_program_into(
+    prog: ayeze_parser::ast::Program,
+    env: &Env,
+    base: Option<&Path>,
+    visited: &mut HashSet<PathBuf>,
+) -> Result<(), String> {
     for module in &prog.imports {
-        match modules::load_module(module) {
-            Some(m) => g.borrow_mut().define(module, m),
-            None => {
-                return Err(format!(
-                    "E0426: unknown module `{module}` (not a stdlib module callable from .az yet)"
-                ))
-            }
+        if let Some(m) = modules::load_module(module) {
+            env.borrow_mut().define(module, m); // módulo da stdlib
+        } else if let Some(base) = base {
+            let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
+            env.borrow_mut().define(module, m);
+        } else {
+            return Err(format!(
+                "E0426: unknown module `{module}` (a stdlib module, or run from a file for local `.az` imports)"
+            ));
         }
     }
     for f in prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
-        let cl = Value::Closure {
-            params,
-            body: Rc::new(f.body),
-            env: g.clone(),
-        };
-        g.borrow_mut().define(&f.name, cl);
+        let cl = Value::Closure { params, body: Rc::new(f.body), env: env.clone() };
+        env.borrow_mut().define(&f.name, cl);
     }
-    // Métodos de cada `type` ficam no global sob a chave "Tipo#metodo"; o despacho
-    // (ver eval::eval_expr para `obj.metodo(...)`) procura-os por essa chave.
+    // Métodos de cada `type` ficam no env sob a chave "Tipo#metodo" (ver o despacho
+    // de `obj.metodo(...)` em eval::eval_expr).
     for t in prog.types {
         for m in t.methods {
             let params = m.params.iter().map(|p| p.name.clone()).collect();
-            let cl = Value::Closure {
-                params,
-                body: Rc::new(m.body),
-                env: g.clone(),
-            };
-            g.borrow_mut().define(&format!("{}#{}", t.name, m.name), cl);
+            let cl = Value::Closure { params, body: Rc::new(m.body), env: env.clone() };
+            env.borrow_mut().define(&format!("{}#{}", t.name, m.name), cl);
         }
     }
+    Ok(())
+}
+
+/// Carrega um ficheiro `.az` do utilizador (`<base>/<name>.az`) como um `Module`:
+/// as suas funções de topo ficam acessíveis por `name.funcao(...)`. Tem o seu
+/// próprio environment (builtins + as suas funções/imports), isolado do importador.
+fn load_user_module(name: &str, base: &Path, visited: &mut HashSet<PathBuf>) -> Result<Value, String> {
+    let path = base.join(format!("{name}.az"));
+    let canon = path
+        .canonicalize()
+        .map_err(|_| format!("E0426: module `{name}`: file `{}` not found", path.display()))?;
+    if !visited.insert(canon.clone()) {
+        return Err(format!("E0427: circular import of module `{name}`"));
+    }
+    let src = std::fs::read_to_string(&canon).map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;
+    let prog = parse_src(&src)?;
+    let fn_names: Vec<String> = prog.functions.iter().map(|f| f.name.clone()).collect();
+
+    // environment próprio do módulo (builtins + as suas funções/imports).
+    let menv = global();
+    define_builtins(&menv);
+    let mod_base = canon.parent().map(|p| p.to_path_buf());
+    define_program_into(prog, &menv, mod_base.as_deref(), visited)?;
+    visited.remove(&canon); // permite diamantes (mesmo módulo via dois caminhos)
+
+    // expõe as funções de topo como itens do módulo.
+    use std::collections::HashMap;
+    let mut items: HashMap<String, Value> = HashMap::new();
+    for fname in fn_names {
+        if let Some(v) = lookup(&menv, &fname) {
+            items.insert(fname, v);
+        }
+    }
+    Ok(Value::Module { name: Rc::new(name.to_string()), items: Rc::new(items) })
+}
+
+/// Carrega um programa num environment global (com nativos + imports). `base`, se
+/// presente, permite `import` de ficheiros `.az` locais.
+fn try_load_base(src: &str, base: Option<&Path>) -> Result<Env, String> {
+    let prog = parse_src(src)?;
+    let g = global();
+    define_builtins(&g); // print, Ok, Err, is_ok, is_err, unwrap_or
+    let mut visited = HashSet::new();
+    define_program_into(prog, &g, base, &mut visited)?;
     Ok(g)
+}
+
+/// Carrega as funções de um programa (string, sem imports de ficheiros locais).
+pub fn try_load(src: &str) -> Result<Env, String> {
+    try_load_base(src, None)
+}
+
+fn run_loaded(g: Env) -> Result<Value, String> {
+    let main = lookup(&g, "main").ok_or_else(|| "missing the `fn main` function".to_string())?;
+    call(main, vec![]).map_err(|e| e.into_message())
 }
 
 /// Corre um programa sem entrar em pânico: carrega-o e chama `main()`.
 /// Um erro de execução (ex.: divisão por zero) volta como `String` legível com o
 /// código e a causa raiz — em vez de produzir um resultado errado em silêncio.
 pub fn try_run(src: &str) -> Result<Value, String> {
-    let g = try_load(src)?;
-    let main = lookup(&g, "main").ok_or_else(|| "missing the `fn main` function".to_string())?;
-    call(main, vec![]).map_err(|e| e.into_message())
+    run_loaded(try_load(src)?)
+}
+
+/// Corre um ficheiro `.az` resolvendo `import`s locais relativos à sua directoria.
+pub fn try_run_file(path: &Path) -> Result<Value, String> {
+    let src = std::fs::read_to_string(path).map_err(|e| format!("could not read '{}': {e}", path.display()))?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    run_loaded(try_load_base(&src, Some(base))?)
 }
 
 /// Carrega um programa (versão de conveniência que entra em pânico em erro — testes).

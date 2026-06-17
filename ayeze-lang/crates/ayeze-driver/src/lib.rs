@@ -149,9 +149,34 @@ pub fn run_str_display(src: &str) -> Result<String, String> {
     })
 }
 
+/// Como `run_str_display`, mas a partir de um **ficheiro** — resolve `import`s de
+/// outros `.az` relativos à directoria do ficheiro (programas multi-ficheiro).
+pub fn run_file_display(path: &str) -> Result<String, String> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("interpreter", move || {
+        ayeze_interp::try_run_file(&p).map(|v| format!("{v:?}"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programa_multi_ficheiro() {
+        // `main.az` importa `utils.az` (ficheiro do utilizador) e chama as suas
+        // funções por `utils.fn(...)`. Usa uma directoria temporária única.
+        let dir = std::env::temp_dir().join("ayeze_multifile_test");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("utils.az"), "fn dobro(x) { return x * 2 }\n").unwrap();
+        std::fs::write(dir.join("main.az"), "import utils\nfn main() { return utils.dobro(21) }\n").unwrap();
+        let out = run_file_display(dir.join("main.az").to_str().unwrap()).unwrap();
+        assert_eq!(out, "Int(42)");
+        // import de um ficheiro inexistente → erro claro E0426.
+        std::fs::write(dir.join("bad.az"), "import naoexiste\nfn main() { return 0 }\n").unwrap();
+        let err = run_file_display(dir.join("bad.az").to_str().unwrap()).unwrap_err();
+        assert!(err.contains("E0426"), "veio: {err}");
+    }
 
     #[test]
     fn corre_fib_de_string() {
