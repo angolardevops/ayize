@@ -176,7 +176,8 @@ ayeze/
   nanoGPT, tokenizer (char + BPE), Adam/SGD, safetensors (`save`/`load`), e
   **finetuning** (classificação + instrução).
 - **Em falta / roteiro:** carregar pesos de modelos externos (ex.: GPT-2 da HF, com
-  mapeamento de nomes); backend compilado (LLVM); aceleração GPU.
+  mapeamento de nomes); backend compilado (LLVM/Cranelift); aceleração GPU. Plano
+  detalhado e honesto em [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contribuir
 

@@ -1,0 +1,83 @@
+# Roteiro — backend compilado (LLVM) e GPU
+
+Este documento é honesto sobre o **estado actual** e sobre o **trabalho real** que
+falta. Nada aqui está implementado ainda; é o plano.
+
+## Onde estamos hoje
+
+- A linguagem corre num **interpretador tree-walking** (`ayeze-interp`) — correto,
+  determinístico, mas não rápido como código nativo.
+- `ayeze-compiler` é um **IR mínimo de demonstração** (lowering de expressões
+  aritméticas + um avaliador do IR). **Não há backend LLVM** — o `inkwell` nem é
+  dependência; a geração de IR LLVM mostrada na Parte 9 do curso é *referência*.
+- `ayeze-hal` é **CPU-only** (`best_device()` devolve sempre um `CpuDevice`); os
+  devices GPU/NPU da Parte 10 são *design de referência*.
+- `ayeze-runtime` faz **paralelismo de CPU** (work-stealing com `std::thread`).
+- A stack de IA (`linalg`, `nn`, `autograd`, `gpt`) é **real e testada**, mas corre
+  em **CPU** (com `matmul_parallel` multi-thread).
+
+O tutor reflecte tudo isto com notas de honestidade — não há sobre-promessa.
+
+## Duas frentes independentes
+
+É importante: **o backend LLVM e a aceleração GPU são, em larga medida,
+independentes**, e servem objetivos diferentes.
+
+### Frente A — backend compilado (LLVM/Cranelift)
+
+Acelera **programas `.az` em geral** (a lógica que o utilizador escreve).
+
+O obstáculo: a Ayeze é **dinâmica** (valores `Rc<RefCell>`, closures, tipagem
+gradual). Compilar isto para nativo não é trivial — é preciso uma representação de
+valores, gestão de memória (Rc/GC) e *deopt* para o que não se consegue tipar.
+
+Milestones realistas (caminho híbrido, como o JVM/V8):
+1. **Subset numérico JIT** — funções com `int`/`float` e aritmética/controlo de
+   fluxo compilam para nativo; o resto cai no interpretador.
+2. **Funções + chamadas + structs monomórficos**.
+3. **Análise de escape + especialização** para reduzir alocações.
+4. Dinâmico completo fica sempre com *fallback* ao interpretador.
+
+Decisão de arquitetura (a tua):
+- **inkwell (LLVM)** — geração de código de topo, mas dependência **pesada** (exige
+  LLVM no sistema, pin de versão, CI mais lento). Quebra o espírito "poucas deps".
+- **Cranelift** — pure-Rust, sem LLVM no sistema, builds simples (é o que o
+  `wasmtime` usa). Menos otimizações que o LLVM, mas muito mais leve e portável.
+  Recomendação para um projeto OSS com poucas deps: **começar por Cranelift**.
+
+### Frente B — GPU (o verdadeiro lever para o pitch "LLM trainer")
+
+Para **treinar LLMs**, o gargalo NÃO é a velocidade do `.az` — é o **throughput de
+matmul/atenção**, que hoje vive na **stdlib em Rust**. Por isso a GPU é mais
+diretamente valiosa para o pitch enterprise **e não precisa do backend LLVM
+primeiro**: acelera-se a stdlib, não a linguagem.
+
+Milestones realistas:
+1. **Device GPU real no HAL** — `best_device()` passa a detetar e devolver uma GPU.
+2. **Matmul na GPU** — o kernel quente (`linalg`/`nn`), com fallback CPU.
+3. **Tensores residentes no device** — evitar copiar a cada operação.
+4. **Autograd no device** — as ops do grafo (matmul, softmax, layernorm, …)
+   despacham para a GPU; o `backward` também.
+5. **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayeze).
+
+Decisão de arquitetura (a tua):
+- **wgpu (Vulkan/Metal/DX)** — portável, pure-Rust, corre em qualquer GPU; ideal
+  para um OSS multi-plataforma. Menos pico de performance que CUDA.
+- **cudarc / CUDA** — performance máxima em NVIDIA, mas exige o toolkit CUDA e prende
+  a NVIDIA. (Nota: o ambiente de desenvolvimento actual tem GPU NVIDIA mas **sem
+  toolkit CUDA**, por isso kernels CUDA não são testáveis aqui sem o instalar.)
+
+## Recomendação
+
+Para o objetivo declarado — **uma linguagem com potencial para empresas que adotam
+LLM trainers** — a ordem de maior ROI é:
+
+1. **GPU matmul na stdlib** (Frente B, passos 1–2) — é o que move o ponteiro do
+   treino, e é independente do backend.
+2. **Autograd no device** (Frente B, passos 3–4) — treino real acelerado.
+3. **Backend Cranelift para o subset numérico** (Frente A) — acelera o `.az` à volta
+   do treino, com builds leves.
+
+O backend LLVM completo é necessário-mas-não-suficiente para o pitch; a GPU é o
+bloqueador real. Ambas as frentes são grandes e precisam das decisões de dependência
+acima antes de arrancar.
