@@ -218,13 +218,15 @@ fn atten(q: tensor&lt;f32&gt;[s, d],
 }                       // ✅ resultado [s, s]</code></pre>
               </div>
               <div class="code-block">
-                <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">mismatch apanhado (saída real do teste)</span></div>
-<pre><code class="language-bash"># [2, 3] @ [4, 5]
-TypeError::ShapeMismatch:
-  matmul: inner dimensions do not match:
-  [2, 3] @ [4, 5] (3 vs 4)</code></pre>
+                <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">$ ayeze check (saída real) — mismatch apanhado ANTES de correr</span></div>
+<pre><code class="language-bash">$ ayeze check modelo.az    # params [2,3] e [4,5] anotados
+[E0513] error: matmul: inner dimensions do not match: [2, 3] @ [4, 5] (3 vs 4)</code></pre>
               </div>
             </div>
+            <p><strong>Exigível nas assinaturas:</strong> quando um parâmetro é anotado com forma
+            (<code>tensor&lt;f32&gt;[s, d]</code>), o corpo é verificado com essa forma — um <code>@</code>
+            incompatível falha em <code>ayeze check</code>/<code>run</code> (E0513), <em>antes</em> de qualquer treino
+            arrancar. É o diferencial LLM da Ayeze a pagar a fatura.</p>
             <p style="margin-bottom:0"><strong>Gradual (conselho do Pike):</strong> a forma é opcional. Um
             <code>tensor&lt;f32&gt;</code> sem <code>[...]</code> comporta-se como antes, sem verificação. Dimensões
             mistas (nome vs literal) são permissivas — só reportamos quando o conflito é <em>demonstrável</em>

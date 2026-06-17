@@ -198,6 +198,18 @@ mod tests {
     }
 
     #[test]
+    fn shape_check_exigivel_em_assinaturas() {
+        // O diferencial LLM: com shapes ANOTADAS, um matmul incompatível falha em
+        // COMPILE TIME (analyse), não só em runtime.
+        let bad = "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[4, 5]) -> tensor<f32>[2, 5] { return a @ b }\nfn main() { return 0 }";
+        let diags = analyse(bad).unwrap();
+        assert!(diags.iter().any(|d| d.code == "E0513"), "esperava E0513, veio: {diags:?}");
+        // shapes compatíveis → sem erros
+        let good = "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[3, 5]) -> tensor<f32>[2, 5] { return a @ b }\nfn main() { return 0 }";
+        assert!(analyse(good).unwrap().iter().all(|d| !d.is_error()), "não devia ter erros");
+    }
+
+    #[test]
     fn nn_loss_nao_finita_falha_limpo() {
         // Guarda de correção: lr absurdo → divergência → loss NaN/Inf → backward
         // FALHA com E0549 (não propaga gradientes corrompidos em silêncio).
