@@ -176,6 +176,22 @@ mod tests {
     }
 
     #[test]
+    fn metodo_builtin_len() {
+        // `.len()` em lista, string e tuplo.
+        assert_eq!(run_str("fn main() { return [1, 2, 3].len() }").unwrap(), Value::Int(3));
+        assert_eq!(run_str("fn main() { return \"café\".len() }").unwrap(), Value::Int(4));
+        assert_eq!(run_str("fn main() { return (1, 2).len() }").unwrap(), Value::Int(2));
+    }
+
+    #[test]
+    fn import_crypto_devolve_result_e_len() {
+        // A ponte crypto: nativas falíveis devolvem Ok/Err, o `?` desempacota, e
+        // `.len()` conta os bytes gerados pelo CSPRNG.
+        let src = "import crypto\nfn main() { let k = crypto.rand_bytes(16)?  return k.len() }";
+        assert_eq!(run_str(src).unwrap(), Value::Int(16));
+    }
+
+    #[test]
     fn import_de_modulo_desconhecido_e_erro() {
         let src = "import inexistente\nfn main() { return 0 }";
         let err = run_str(src).unwrap_err();
