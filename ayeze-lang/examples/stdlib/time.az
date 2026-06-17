@@ -1,19 +1,29 @@
 // Uso do módulo `time` da stdlib (API .az): durações, cronómetro e hora UNIX.
-// NOTA: design da superfície — a implementação real e testada está em
-// crates/ayeze-stdlib/src/time.rs (Rust).
+// Implementação real e testada em crates/ayeze-stdlib/src/time.rs (Rust).
+// Este exemplo CORRE: ayeze run time.az
 
 import time
+
+fn trabalho() -> Int {
+    let mut s = 0
+    for i in [1, 2, 3, 4, 5] {
+        s = s + i * i
+    }
+    return s
+}
 
 fn main() {
     // medir um intervalo com um cronómetro (relógio monotónico)
     let sw = time.Stopwatch.start()
-    treinar_uma_epoca()
+    let r = trabalho()
     let dt = sw.elapsed()
-    print("época em ${dt.millis()} ms (${dt.secs_f64()} s)")
+    print("trabalho (=${r}) em ${dt.micros()} µs")
 
     // construir e somar durações
     let timeout = time.Duration.from_secs(30)
-    print("timeout = ${timeout.millis()} ms")
+    let extra = time.Duration.from_millis(500)
+    let total = timeout.add(extra)
+    print("timeout = ${timeout.millis()} ms; total = ${total.millis()} ms")
 
     // hora do calendário (timestamp para logs/checkpoints)
     print("agora (unix) = ${time.unix_secs()}")

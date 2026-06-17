@@ -149,6 +149,13 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 for a in args {
                     uargs.push(eval_expr(a, env)?);
                 }
+                // Métodos de objeto opaco da stdlib (ex.: `dt.millis()`).
+                if let Value::Object { type_name, data } = &recv {
+                    return match crate::modules::call_method(type_name, name, data, &uargs) {
+                        Some(r) => r.map_err(|m| rt("E0531", m)),
+                        None => Err(rt("E0542", format!("`{type_name}` has no method `{name}`"))),
+                    };
+                }
                 // Métodos built-in sobre tipos nativos (ex.: `xs.len()`).
                 if let Some(r) = builtin_method(&recv, name, &uargs) {
                     return r;
