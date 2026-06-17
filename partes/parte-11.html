@@ -469,10 +469,10 @@ diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"
           <header><span class="tag">verificado</span> <code>ayeze-driver</code> corre <code>.az</code> ponta-a-ponta</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>28/28</b><span>testes do driver</span></div>
+              <div class="metric ok"><b>29/29</b><span>testes do driver</span></div>
               <div class="metric ok"><b>fib(10)=55</b><span>de examples/fib.az</span></div>
               <div class="metric ok"><b>fac(6)=720</b><span>de examples/factorial.az</span></div>
-              <div class="metric ok"><b>319</b><span>testes no workspace</span></div>
+              <div class="metric ok"><b>320</b><span>testes no workspace</span></div>
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-driver/src/lib.rs — o runner real</span></div>
@@ -527,8 +527,9 @@ test tests::import_random_rng_mutavel ... ok           # Rng com estado + shuffl
 test tests::maps_literal_indexacao_e_metodos ... ok    # {k:v}, m[k], .has/.get/.keys, for-in
 test tests::import_csv_registos_como_mapas ... ok      # parse_with_header → lista de mapas
 test tests::import_json_parse_e_round_trip ... ok      # parse → mapas/listas; to_string round-trip
+test tests::import_fs_io_round_trip ... ok             # io.write/read + fs.exists/remove
 test tests::import_de_modulo_desconhecido_e_erro ... ok                # E0426
-test result: ok. 28 passed; 0 failed; 0 ignored</code></pre>
+test result: ok. 29 passed; 0 failed; 0 ignored</code></pre>
             </div>
             <div class="callout warn">
               <span class="ico">🧭</span>
