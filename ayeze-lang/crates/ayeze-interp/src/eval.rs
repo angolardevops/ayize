@@ -144,11 +144,19 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                         None => Err(rt("E0544", format!("module `{mname}` has no member `{name}`"))),
                     };
                 }
-                let mut argv = Vec::with_capacity(args.len() + 1);
-                argv.push(recv.clone());
+                // Args do utilizador (sem o receptor).
+                let mut uargs = Vec::with_capacity(args.len());
                 for a in args {
-                    argv.push(eval_expr(a, env)?);
+                    uargs.push(eval_expr(a, env)?);
                 }
+                // Métodos built-in sobre tipos nativos (ex.: `xs.len()`).
+                if let Some(r) = builtin_method(&recv, name, &uargs) {
+                    return r;
+                }
+                // Métodos de `type` (struct): despacha por "Tipo#metodo" com `self`.
+                let mut argv = Vec::with_capacity(uargs.len() + 1);
+                argv.push(recv.clone());
+                argv.extend(uargs);
                 return match &recv {
                     Value::Struct { type_name: tn, .. } => {
                         let key = format!("{tn}#{name}");
@@ -256,6 +264,23 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 )),
             }
         }
+    }
+}
+
+/// Métodos built-in sobre valores nativos (listas, strings, tuplos). Devolve
+/// `None` se `name` não for um método built-in do tipo de `recv` (segue para o
+/// despacho de métodos de `type`). `Some(Err)` se for o método certo com aridade
+/// errada.
+fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
+    match name {
+        "len" if args.is_empty() => match recv {
+            Value::List(xs) => Some(Ok(Value::Int(xs.borrow().len() as i64))),
+            Value::Tuple(xs) => Some(Ok(Value::Int(xs.len() as i64))),
+            Value::Str(s) => Some(Ok(Value::Int(s.chars().count() as i64))),
+            _ => None,
+        },
+        "len" => Some(Err(rt("E0545", "`len` takes no arguments".to_string()))),
+        _ => None,
     }
 }
 
