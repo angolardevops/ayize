@@ -4,9 +4,10 @@
 //! `let`/mutação, `while`/`loop` (+`break`/`continue`) e chamadas/recursão para
 //! **código nativo**, e executa `main` por JIT. Qualquer construção fora do subset
 //! (strings, listas, floats, `/`, `?`, …) faz a compilação devolver `None` — o
-//! chamador cai no interpretador (modo híbrido, como o JVM/V8). Aritmética inteira
-//! aqui NÃO é verificada (o interpretador continua a ser a referência para
-//! overflow/divisão por zero).
+//! chamador cai no interpretador (modo híbrido, como o JVM/V8). A aritmética inteira
+//! (`+`/`-`/`*`) é **verificada**: o overflow acumula num flag global e, se acontecer,
+//! `run_main` devolve `None` para o interpretador re-correr e reportar o `E0521` limpo
+//! — a mesma semântica do interpretador, agora também no caminho compilado.
 //!
 //! Modelo: cada variável (parâmetro ou `let`) é uma `alloca` no bloco de entrada; ler
 //! é um `load`, escrever um `store`. Isto torna a mutação e os ciclos triviais (o
@@ -44,6 +45,11 @@ struct Codegen<'ctx> {
     builder: Builder<'ctx>,
     /// Nome da função → o seu `FunctionValue` (para chamadas/recursão).
     funcs: HashMap<String, FunctionValue<'ctx>>,
+    /// Flag global `i32` de overflow: cada `+`/`-`/`*` verificado faz OR do seu bit
+    /// de overflow aqui. O `run_main` lê-o no fim; se != 0, devolve `None` (→ o
+    /// interpretador re-corre e reporta o `E0521` limpo). É como a aritmética
+    /// verificada da Ayize chega ao caminho compilado, mantendo a mesma semântica.
+    overflow: PointerValue<'ctx>,
 }
 
 impl<'ctx> Codegen<'ctx> {
@@ -60,11 +66,27 @@ impl<'ctx> Codegen<'ctx> {
             let fv = module.add_function(&f.name, fty, None);
             funcs.insert(f.name.clone(), fv);
         }
+        // flag global de overflow (i32, inicial 0).
+        let i32t = ctx.i32_type();
+        let ovf_global = module.add_global(i32t, None, "ayize_overflow");
+        ovf_global.set_initializer(&i32t.const_zero());
+        let overflow = ovf_global.as_pointer_value();
+        // getter para ler o flag após o JIT (chamável como uma função; evita depender
+        // de `get_global_address`).
+        let getfn = module.add_function("ayize_overflow_get", i32t.fn_type(&[], false), None);
+        let gbb = ctx.append_basic_block(getfn, "entry");
+        builder.position_at_end(gbb);
+        let loaded = builder
+            .build_load(i32t, overflow, "v")
+            .ok()?
+            .into_int_value();
+        builder.build_return(Some(&loaded)).ok()?;
         let cg = Codegen {
             ctx,
             module,
             builder,
             funcs,
+            overflow,
         };
 
         // 2) gera o corpo de cada função.
@@ -296,9 +318,10 @@ impl<'ctx> Codegen<'ctx> {
             b_.build_int_z_extend(r, self.ctx.i64_type(), "zext").ok()
         };
         match op {
-            BinOp::Add => b_.build_int_add(a, b, "add").ok(),
-            BinOp::Sub => b_.build_int_sub(a, b, "sub").ok(),
-            BinOp::Mul => b_.build_int_mul(a, b, "mul").ok(),
+            // aritmética VERIFICADA: o bit de overflow é acumulado no flag global.
+            BinOp::Add => self.checked("llvm.sadd.with.overflow", a, b, "add"),
+            BinOp::Sub => self.checked("llvm.ssub.with.overflow", a, b, "sub"),
+            BinOp::Mul => self.checked("llvm.smul.with.overflow", a, b, "mul"),
             BinOp::Lt => cmp(IntPredicate::SLT, "lt"),
             BinOp::Gt => cmp(IntPredicate::SGT, "gt"),
             BinOp::Le => cmp(IntPredicate::SLE, "le"),
@@ -308,6 +331,48 @@ impl<'ctx> Codegen<'ctx> {
             // Div/Mod/Pow ficam de fora (semântica de erro é do interpretador); And/Or/etc. → None.
             _ => None,
         }
+    }
+
+    /// Operação aritmética VERIFICADA via intrínseco `llvm.s{add,sub,mul}.with.overflow`:
+    /// devolve o resultado e acumula o bit de overflow no flag global (`self.overflow`).
+    fn checked(
+        &self,
+        intrinsic: &str,
+        a: IntValue<'ctx>,
+        b: IntValue<'ctx>,
+        name: &str,
+    ) -> Option<IntValue<'ctx>> {
+        use inkwell::intrinsics::Intrinsic;
+        let i64t = self.ctx.i64_type();
+        let i32t = self.ctx.i32_type();
+        let f = Intrinsic::find(intrinsic)?.get_declaration(&self.module, &[i64t.into()])?;
+        let agg = self
+            .builder
+            .build_call(f, &[a.into(), b.into()], name)
+            .ok()?
+            .try_as_basic_value()
+            .left()?
+            .into_struct_value();
+        let res = self
+            .builder
+            .build_extract_value(agg, 0, "res")
+            .ok()?
+            .into_int_value();
+        let ovf = self
+            .builder
+            .build_extract_value(agg, 1, "ovf")
+            .ok()?
+            .into_int_value(); // i1
+                               // overflow_flag |= (i32) ovf
+        let cur = self
+            .builder
+            .build_load(i32t, self.overflow, "ofl")
+            .ok()?
+            .into_int_value();
+        let ovf32 = self.builder.build_int_z_extend(ovf, i32t, "ovf32").ok()?;
+        let merged = self.builder.build_or(cur, ovf32, "ofl2").ok()?;
+        self.builder.build_store(self.overflow, merged).ok()?;
+        Some(res)
     }
 
     /// JIT e execução de `main()` (tem de ter 0 parâmetros).
@@ -342,12 +407,25 @@ impl<'ctx> Codegen<'ctx> {
             .create_jit_execution_engine(OptimizationLevel::None)
             .ok()?;
         // SAFETY: a assinatura bate com a declarada (i64()), e o módulo foi verificado.
-        unsafe {
+        let result = unsafe {
             let f = engine
                 .get_function::<unsafe extern "C" fn() -> i64>("main")
                 .ok()?;
-            Some(f.call())
+            f.call()
+        };
+        // Verifica o flag de overflow. Se algum `+`/`-`/`*` transbordou, o resultado
+        // nativo é lixo (wrap) — devolvemos `None` para o chamador re-correr no
+        // interpretador, que reporta o `E0521` limpo (mesma semântica verificada).
+        let overflowed = unsafe {
+            let getf = engine
+                .get_function::<unsafe extern "C" fn() -> i32>("ayize_overflow_get")
+                .ok()?;
+            getf.call() != 0
+        };
+        if overflowed {
+            return None;
         }
+        Some(result)
     }
 }
 
@@ -399,6 +477,25 @@ mod tests {
         let src = "fn main() { let mut s = 0  let mut i = 0 \
                    while i < 6 { i = i + 1  if i == 3 { continue } s = s + i } return s }";
         assert_eq!(jit_main(src), Some(18));
+    }
+
+    #[test]
+    fn overflow_verificado_cai_no_interpretador() {
+        // i64::MAX + 1 transborda → o JIT deteta e devolve None (fallback fiel ao
+        // interpretador, que reportaria E0521). Sem verificação, daria o valor errado.
+        assert_eq!(
+            jit_main("fn main() { return 9223372036854775807 + 1 }"),
+            None
+        );
+        // multiplicação que transborda dentro de um ciclo também é apanhada.
+        let mul = "fn main() { let mut x = 1  let mut i = 0 \
+                   while i < 64 { x = x * 2  i = i + 1 } return x }";
+        assert_eq!(jit_main(mul), None);
+        // sem overflow, continua a compilar e a dar o valor certo.
+        assert_eq!(
+            jit_main("fn main() { return 1000 * 1000 + 7 }"),
+            Some(1000007)
+        );
     }
 
     #[test]
