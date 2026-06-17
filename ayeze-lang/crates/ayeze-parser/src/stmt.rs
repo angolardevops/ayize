@@ -133,6 +133,26 @@ impl Parser {
             }
             Some(Token::Let) => {
                 self.advance();
+                // `let (a, b, ...) = expr` — desempacotamento de tuplo/lista.
+                if self.peek() == Some(&Token::LParen) {
+                    self.advance(); // consome '('
+                    let mut names = Vec::new();
+                    while self.peek() != Some(&Token::RParen) {
+                        names.push(self.ident()?);
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(Token::RParen)?;
+                    if names.len() < 2 {
+                        return Err(
+                            self.error("destructuring `let (...)` needs at least two names")
+                        );
+                    }
+                    self.expect(Token::Eq)?;
+                    let value = self.parse_expr(0)?;
+                    return Ok(Stmt::LetTuple { names, value });
+                }
                 let mutable = self.eat(&Token::Mut);
                 let name = self.ident()?;
                 let ty = if self.eat(&Token::Colon) {

@@ -216,7 +216,9 @@ pub enum Token {
     #[regex(r"[0-9]+", |lex| lex.slice().parse::&lt;i64&gt;().ok())]
     Int(i64),
     // String inteira, incluindo a interpolação ${...} — tratada depois (ver abaixo).
-    #[regex(r#""(?:[^"\\]|\\.)*""#, |lex| lex.slice().to_string())]
+    // É um CALLBACK (não uma regex) porque dentro de ${...} pode haver aspas:
+    // em "${m["k"]}" ou "${f("x")}" a `"` interior NÃO termina a string.
+    #[token("\"", lex_string)]
     Str(String),
     // Identificador: tem de vir DEPOIS das keywords (senão "fn" seria um Ident).
     #[regex(r"[a-zA-Z_][a-zA-Z0-9_]*", |lex| lex.slice().to_string())]
@@ -415,6 +417,14 @@ mod tests {
         <code>${ f("${x}") }</code>) — e isso está <em>além</em> das expressões regulares. A solução pragmática,
         usada por muitas linguagens reais: <strong>lexar a string inteira como um <code>Str</code></strong> e
         depois, num segundo passo, parti-la em fragmentos de texto + expressões.</p>
+        <div class="callout note">
+          <span class="ico">🔤</span>
+          <div><p style="margin:0">Capturar a string inteira é feito por um <strong>callback</strong>
+          (<code>lex_string</code>), não por uma regex: dentro de um <code>${...}</code> pode haver aspas —
+          <code>"${m["k"]}"</code>, <code>"${f("x")}"</code> — e a <code>"</code> interior <em>não</em> deve
+          terminar a string. O scanner balanceia as chavetas de <code>${...}</code> e ignora as aspas de strings
+          aninhadas, fechando a exterior só na <code>"</code> ao nível de topo.</p></div>
+        </div>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-lexer/src/interp.rs — pós-processamento</span></div>
 <pre><code class="language-rust">//! Pós-processamento da interpolação de strings `"... ${expr} ..."`.

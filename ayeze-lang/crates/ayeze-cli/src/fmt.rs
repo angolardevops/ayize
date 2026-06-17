@@ -143,6 +143,9 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             };
             format!("let {m}{name}{t} = {}", fmt_expr(value, 0))
         }
+        Stmt::LetTuple { names, value } => {
+            format!("let ({}) = {}", names.join(", "), fmt_expr(value, 0))
+        }
         Stmt::Assign { name, value } => format!("{name} = {}", fmt_expr(value, 0)),
         Stmt::SetField {
             object,
