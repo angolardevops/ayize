@@ -176,6 +176,20 @@ mod tests {
     }
 
     #[test]
+    fn import_csv_registos_como_mapas() {
+        use std::rc::Rc;
+        // parse_with_header → lista de mapas; acesso por nome de coluna
+        let h = "import csv\nfn main() { let rs = csv.parse_with_header(\"a,b\\n1,2\\n\")?  return rs[0][\"b\"] }";
+        assert_eq!(run_str(h).unwrap(), Value::Str(Rc::new("2".to_string())));
+        // parse low-level
+        let p = "import csv\nfn main() { return csv.parse(\"a,b\\nc,d\\n\")?.len() }";
+        assert_eq!(run_str(p).unwrap(), Value::Int(2));
+        // write cita campos com vírgula
+        let w = "import csv\nfn main() { return csv.write([[\"x\", \"a,b\"]]) }";
+        assert_eq!(run_str(w).unwrap(), Value::Str(Rc::new("x,\"a,b\"\n".to_string())));
+    }
+
+    #[test]
     fn maps_literal_indexacao_e_metodos() {
         use std::rc::Rc;
         // literal + indexação por chave
