@@ -211,6 +211,51 @@ impl WgpuDevice {
         staging.unmap();
         out
     }
+
+    /// Cria um **tensor residente** `rows×cols` na GPU a partir de dados do CPU.
+    pub fn tensor(&self, data: &[f32], rows: usize, cols: usize) -> DeviceTensor<'_> {
+        DeviceTensor {
+            dev: self,
+            buffer: self.upload(data),
+            rows,
+            cols,
+        }
+    }
+}
+
+/// Um tensor que vive na GPU. As operações (`matmul`) produzem novos tensores
+/// **residentes** — só se volta ao CPU com `to_vec()`. É a base composável para o
+/// autograd device-aware (fase 1): um `Var` poderá guardar um `DeviceTensor` e manter
+/// o forward/backward no device, sem cópias por operação.
+pub struct DeviceTensor<'d> {
+    dev: &'d WgpuDevice,
+    buffer: wgpu::Buffer,
+    pub rows: usize,
+    pub cols: usize,
+}
+
+impl<'d> DeviceTensor<'d> {
+    /// `self` (rows×cols) @ `other` (cols×other.cols) → novo tensor residente rows×other.cols.
+    pub fn matmul(&self, other: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+        let out = self.dev.matmul_into(
+            &self.buffer,
+            &other.buffer,
+            self.rows,
+            other.cols,
+            self.cols,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: other.cols,
+        }
+    }
+
+    /// Traz os valores de volta para o CPU (row-major).
+    pub fn to_vec(&self) -> Vec<f32> {
+        self.dev.read(&self.buffer, self.rows * self.cols)
+    }
 }
 
 impl Device for WgpuDevice {
