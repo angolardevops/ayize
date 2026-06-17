@@ -1,9 +1,10 @@
 //! Backend compilado: um **JIT de um subset numérico** via LLVM (inkwell).
 //!
-//! Compila funções sobre `int` (i64) e `float` (f64) com aritmética, comparações,
-//! `if`/`else`, `let`/mutação, `while`/`loop` (+`break`/`continue`) e chamadas/recursão
-//! para **código nativo**, e executa `main` por JIT. Fora do subset (strings, listas,
-//! `?`, …) → `None`, e o chamador cai no interpretador (modo híbrido).
+//! Compila funções sobre `int` (i64) e `float` (f64), **structs** (campos numéricos +
+//! métodos com `self`), com aritmética, comparações, `if`/`else`, `let`/mutação,
+//! `while`/`loop` (+`break`/`continue`) e chamadas/recursão para **código nativo**, e
+//! executa `main` por JIT. Fora do subset (strings, listas, `?`, structs com campos
+//! não-numéricos, …) → `None`, e o chamador cai no interpretador (modo híbrido).
 //!
 //! Tipos: cada valor é `i64` ou `f64` (`Val`). Os parâmetros e o retorno de cada função
 //! vêm das **anotações** (`int`/`float`; sem anotação = `int`). Numa operação mista
@@ -20,8 +21,9 @@ use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
-use inkwell::values::{FloatValue, FunctionValue, IntValue, PointerValue};
-use inkwell::{FloatPredicate, IntPredicate, OptimizationLevel};
+use inkwell::types::StructType;
+use inkwell::values::{BasicMetadataValueEnum, FloatValue, FunctionValue, IntValue, PointerValue};
+use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 use std::collections::HashMap;
 
 /// O resultado de correr `main()` por JIT — inteiro ou float, conforme o tipo de retorno.
@@ -40,11 +42,14 @@ pub fn jit_main(src: &str) -> Option<JitValue> {
     cg.run_main()
 }
 
-/// Um valor gerado: inteiro (`i64`) ou vírgula flutuante (`f64`).
+/// Um valor gerado: inteiro (`i64`), float (`f64`) ou um **struct** (ponteiro para a
+/// memória do struct + índice do tipo no registo). Structs têm semântica de referência
+/// (partilham o ponteiro), como o `Rc` do interpretador.
 #[derive(Clone, Copy)]
 enum Val<'ctx> {
     I(IntValue<'ctx>),
     F(FloatValue<'ctx>),
+    S(PointerValue<'ctx>, u32),
 }
 impl Val<'_> {
     fn is_float(&self) -> bool {
@@ -52,14 +57,38 @@ impl Val<'_> {
     }
 }
 
-/// Variáveis em escopo: nome → (ponteiro para a `alloca`, é float?).
-type Scope<'ctx> = HashMap<String, (PointerValue<'ctx>, bool)>;
+/// O tipo de uma variável/parâmetro (cabe num `Copy`).
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Scalar(bool), // is_float
+    Struct(u32),  // índice no registo de structs
+}
+
+/// Variáveis em escopo: nome → (ponteiro, tipo). Para escalares o ponteiro é a `alloca`
+/// (load/store); para structs é o próprio ponteiro para a memória do struct.
+type Scope<'ctx> = HashMap<String, (PointerValue<'ctx>, Slot)>;
 /// Pilha de ciclos: `(bloco de continuação, bloco de saída)` para `continue`/`break`.
 type Loops<'ctx> = Vec<(BasicBlock<'ctx>, BasicBlock<'ctx>)>;
 
-/// A anotação `float`/`f64`/`f32` → float; tudo o resto (incl. ausência) → int.
-fn ty_is_float(t: Option<&Type>) -> bool {
-    matches!(t, Some(Type::Named(n)) if n == "float" || n == "f64" || n == "f32")
+/// Classifica uma anotação num `Slot`: float/int (escalares), ou um struct registado.
+/// `None` se for um tipo fora do subset (string, lista, struct não-compilável).
+fn classify_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Slot> {
+    match t {
+        None => Some(Slot::Scalar(false)), // sem anotação = int
+        Some(Type::Named(n)) if n == "float" || n == "f64" || n == "f32" => {
+            Some(Slot::Scalar(true))
+        }
+        Some(Type::Named(n)) if n == "int" => Some(Slot::Scalar(false)),
+        Some(Type::Named(n)) => struct_idx.get(n).map(|&i| Slot::Struct(i)),
+        _ => None,
+    }
+}
+
+/// Um struct registado: nome, o tipo LLVM + os campos `(nome, é float?)` por ordem.
+struct StructDef<'ctx> {
+    name: String,
+    llvm: StructType<'ctx>,
+    fields: Vec<(String, bool)>,
 }
 
 struct Codegen<'ctx> {
@@ -67,9 +96,13 @@ struct Codegen<'ctx> {
     module: Module<'ctx>,
     builder: Builder<'ctx>,
     funcs: HashMap<String, FunctionValue<'ctx>>,
-    /// Assinatura de cada função: `(parâmetros são float?, retorno é float?)`.
-    sigs: HashMap<String, (Vec<bool>, bool)>,
-    /// Flag global `i32` de overflow (ver `checked`).
+    /// Assinatura de cada função/método: `(tipos dos parâmetros, retorno é float?)`.
+    /// Métodos são indexados por `"Tipo.metodo"` e têm `self` (um struct) como 1º param.
+    sigs: HashMap<String, (Vec<Slot>, bool)>,
+    /// Structs compiláveis (campos numéricos), por índice; + mapa nome→índice.
+    structs: Vec<StructDef<'ctx>>,
+    struct_idx: HashMap<String, u32>,
+    /// Flag global `i32` de overflow/erro de divisão (ver `checked`/`checked_div`).
     overflow: PointerValue<'ctx>,
 }
 
@@ -78,28 +111,97 @@ impl<'ctx> Codegen<'ctx> {
         let module = ctx.create_module("ayize");
         let builder = ctx.create_builder();
         let (i64t, f64t, i32t) = (ctx.i64_type(), ctx.f64_type(), ctx.i32_type());
+        let ptr_t = ctx.ptr_type(AddressSpace::default());
 
-        // 1) declara cada função com a assinatura tipada (pelas anotações).
+        // 0) regista os structs com campos NUMÉRICOS (int/float). Um tipo com campo
+        //    não-numérico não é registado → qualquer uso dele falha a compilação (None).
+        let mut structs: Vec<StructDef> = Vec::new();
+        let mut struct_idx: HashMap<String, u32> = HashMap::new();
+        for t in &prog.types {
+            let mut fields = Vec::new();
+            let mut tys = Vec::new();
+            let mut ok = true;
+            for fld in &t.fields {
+                match classify_ty(&HashMap::new(), fld.ty.as_ref()) {
+                    Some(Slot::Scalar(isf)) => {
+                        fields.push((fld.name.clone(), isf));
+                        tys.push(if isf { f64t.into() } else { i64t.into() });
+                    }
+                    _ => {
+                        ok = false; // campo não-numérico (string/lista/struct) → não compilável
+                        break;
+                    }
+                }
+            }
+            if ok {
+                struct_idx.insert(t.name.clone(), structs.len() as u32);
+                structs.push(StructDef {
+                    name: t.name.clone(),
+                    llvm: ctx.struct_type(&tys, false),
+                    fields,
+                });
+            }
+        }
+
+        // tipo LLVM (param) de um Slot.
+        let slot_ty = |s: Slot| -> inkwell::types::BasicMetadataTypeEnum {
+            match s {
+                Slot::Scalar(true) => f64t.into(),
+                Slot::Scalar(false) => i64t.into(),
+                Slot::Struct(_) => ptr_t.into(),
+            }
+        };
+
         let mut funcs = HashMap::new();
         let mut sigs = HashMap::new();
+
+        // 1) declara funções de topo (params/ret pelas anotações; struct→ponteiro).
         for f in &prog.functions {
-            let pfloat: Vec<bool> = f
+            let pslots = f
                 .params
                 .iter()
-                .map(|p| ty_is_float(p.ty.as_ref()))
-                .collect();
-            let rfloat = ty_is_float(f.ret.as_ref());
-            let params: Vec<_> = pfloat
-                .iter()
-                .map(|&isf| if isf { f64t.into() } else { i64t.into() })
-                .collect();
+                .map(|p| classify_ty(&struct_idx, p.ty.as_ref()))
+                .collect::<Option<Vec<Slot>>>()?;
+            let rfloat = match classify_ty(&struct_idx, f.ret.as_ref())? {
+                Slot::Scalar(b) => b,
+                Slot::Struct(_) => return None, // retornar struct (alloca local) → dangling
+            };
+            let params: Vec<_> = pslots.iter().map(|&s| slot_ty(s)).collect();
             let fty = if rfloat {
                 f64t.fn_type(&params, false)
             } else {
                 i64t.fn_type(&params, false)
             };
             funcs.insert(f.name.clone(), module.add_function(&f.name, fty, None));
-            sigs.insert(f.name.clone(), (pfloat, rfloat));
+            sigs.insert(f.name.clone(), (pslots, rfloat));
+        }
+        // 2) declara métodos "Tipo.metodo": self (ponteiro ao struct) é o 1º param.
+        for t in &prog.types {
+            let Some(&tidx) = struct_idx.get(&t.name) else {
+                continue;
+            };
+            for m in &t.methods {
+                if m.params.is_empty() {
+                    return None; // método sem `self`
+                }
+                let mut pslots = vec![Slot::Struct(tidx)]; // self
+                for p in &m.params[1..] {
+                    pslots.push(classify_ty(&struct_idx, p.ty.as_ref())?);
+                }
+                let rfloat = match classify_ty(&struct_idx, m.ret.as_ref())? {
+                    Slot::Scalar(b) => b,
+                    Slot::Struct(_) => return None,
+                };
+                let params: Vec<_> = pslots.iter().map(|&s| slot_ty(s)).collect();
+                let fty = if rfloat {
+                    f64t.fn_type(&params, false)
+                } else {
+                    i64t.fn_type(&params, false)
+                };
+                let fname = format!("{}.{}", t.name, m.name);
+                funcs.insert(fname.clone(), module.add_function(&fname, fty, None));
+                sigs.insert(fname, (pslots, rfloat));
+            }
         }
 
         // flag de overflow + getter para o ler após o JIT.
@@ -121,35 +223,59 @@ impl<'ctx> Codegen<'ctx> {
             builder,
             funcs,
             sigs,
+            structs,
+            struct_idx,
             overflow,
         };
 
-        // 2) gera o corpo de cada função.
+        // 3) gera os corpos: funções de topo + métodos.
         for f in &prog.functions {
-            let fv = *cg.funcs.get(&f.name)?;
-            let (pfloat, rfloat) = cg.sigs.get(&f.name)?.clone();
-            let entry = ctx.append_basic_block(fv, "entry");
-            cg.builder.position_at_end(entry);
-            let mut scope: Scope = HashMap::new();
-            for (i, p) in f.params.iter().enumerate() {
-                let isf = pfloat[i];
-                let ptr = cg.entry_alloca(fv, &p.name, isf);
-                let val = fv.get_nth_param(i as u32)?;
-                if isf {
-                    cg.builder.build_store(ptr, val.into_float_value()).ok()?;
-                } else {
-                    cg.builder.build_store(ptr, val.into_int_value()).ok()?;
-                }
-                scope.insert(p.name.clone(), (ptr, isf));
+            cg.gen_function(&f.name, f)?;
+        }
+        for t in &prog.types {
+            if !cg.struct_idx.contains_key(&t.name) {
+                continue;
             }
-            let mut loops: Loops = Vec::new();
-            if !cg.gen_block(&f.body, fv, &mut scope, &mut loops, rfloat)? {
-                return None; // algum caminho não retorna
+            for m in &t.methods {
+                cg.gen_function(&format!("{}.{}", t.name, m.name), m)?;
             }
         }
 
         cg.module.verify().ok()?;
         Some(cg)
+    }
+
+    /// Gera o corpo de uma função/método (entrada, params no escopo, statements).
+    fn gen_function(&self, fname: &str, f: &ayize_parser::ast::Function) -> Option<()> {
+        let fv = *self.funcs.get(fname)?;
+        let (pslots, rfloat) = self.sigs.get(fname)?.clone();
+        let entry = self.ctx.append_basic_block(fv, "entry");
+        self.builder.position_at_end(entry);
+        let mut scope: Scope = HashMap::new();
+        for (i, p) in f.params.iter().enumerate() {
+            let slot = pslots[i];
+            let val = fv.get_nth_param(i as u32)?;
+            match slot {
+                Slot::Scalar(isf) => {
+                    let ptr = self.entry_alloca(fv, &p.name, isf);
+                    if isf {
+                        self.builder.build_store(ptr, val.into_float_value()).ok()?;
+                    } else {
+                        self.builder.build_store(ptr, val.into_int_value()).ok()?;
+                    }
+                    scope.insert(p.name.clone(), (ptr, slot));
+                }
+                // struct: o parâmetro JÁ é o ponteiro para a memória do struct.
+                Slot::Struct(_) => {
+                    scope.insert(p.name.clone(), (val.into_pointer_value(), slot));
+                }
+            }
+        }
+        let mut loops: Loops = Vec::new();
+        if !self.gen_block(&f.body, fv, &mut scope, &mut loops, rfloat)? {
+            return None; // algum caminho não retorna
+        }
+        Some(())
     }
 
     fn entry_alloca(
@@ -182,6 +308,7 @@ impl<'ctx> Codegen<'ctx> {
                     .ok()?,
             )),
             (Val::F(_), false) => None,
+            (Val::S(..), _) => None, // um struct não é um escalar
         }
     }
 
@@ -200,19 +327,50 @@ impl<'ctx> Codegen<'ctx> {
                     match v {
                         Val::I(i) => self.builder.build_return(Some(&i)).ok()?,
                         Val::F(f) => self.builder.build_return(Some(&f)).ok()?,
+                        Val::S(..) => return None, // funções não retornam structs
                     };
                     return Some(true);
                 }
-                Stmt::Let { name, value, .. } => {
-                    let v = self.gen_expr(value, scope)?;
-                    let ptr = self.entry_alloca(func, name, v.is_float());
-                    self.store(ptr, v)?;
-                    scope.insert(name.clone(), (ptr, v.is_float()));
-                }
+                Stmt::Let { name, value, .. } => match self.gen_expr(value, scope)? {
+                    // struct: o nome passa a apontar para a MESMA memória (referência, como o Rc).
+                    Val::S(ptr, idx) => {
+                        scope.insert(name.clone(), (ptr, Slot::Struct(idx)));
+                    }
+                    scalar => {
+                        let isf = scalar.is_float();
+                        let ptr = self.entry_alloca(func, name, isf);
+                        self.store(ptr, scalar)?;
+                        scope.insert(name.clone(), (ptr, Slot::Scalar(isf)));
+                    }
+                },
                 Stmt::Assign { name, value } => {
-                    let (ptr, isf) = *scope.get(name)?;
+                    let entry = *scope.get(name)?;
+                    match entry.1 {
+                        Slot::Scalar(isf) => {
+                            let v = self.coerce(self.gen_expr(value, scope)?, isf)?;
+                            self.store(entry.0, v)?;
+                        }
+                        Slot::Struct(idx) => match self.gen_expr(value, scope)? {
+                            Val::S(np, ni) if ni == idx => {
+                                scope.insert(name.clone(), (np, entry.1));
+                            }
+                            _ => return None,
+                        },
+                    }
+                }
+                Stmt::SetField {
+                    object,
+                    field,
+                    value,
+                } => {
+                    let (ptr, idx) = match self.gen_expr(object, scope)? {
+                        Val::S(p, i) => (p, i),
+                        _ => return None,
+                    };
+                    let (fidx, isf) = self.field_info(idx, field)?;
                     let v = self.coerce(self.gen_expr(value, scope)?, isf)?;
-                    self.store(ptr, v)?;
+                    let fptr = self.struct_gep(ptr, idx, fidx)?;
+                    self.store(fptr, v)?;
                 }
                 Stmt::If {
                     cond,
@@ -298,6 +456,11 @@ impl<'ctx> Codegen<'ctx> {
                     self.builder.build_unconditional_branch(head).ok()?;
                     return Some(true);
                 }
+                // Expressão como statement (ex.: uma chamada de método pelos efeitos): avalia
+                // e descarta o valor.
+                Stmt::Expr(e) => {
+                    self.gen_expr(e, scope)?;
+                }
                 _ => return None,
             }
         }
@@ -308,8 +471,50 @@ impl<'ctx> Codegen<'ctx> {
         match v {
             Val::I(i) => self.builder.build_store(ptr, i).ok()?,
             Val::F(f) => self.builder.build_store(ptr, f).ok()?,
+            Val::S(..) => return None, // structs não se guardam por valor aqui
         };
         Some(())
+    }
+
+    /// `(índice, é float?)` de um campo de um struct (por nome).
+    fn field_info(&self, sidx: u32, name: &str) -> Option<(u32, bool)> {
+        let def = self.structs.get(sidx as usize)?;
+        def.fields
+            .iter()
+            .position(|(n, _)| n == name)
+            .map(|i| (i as u32, def.fields[i].1))
+    }
+
+    /// Ponteiro para um campo (`GEP`) de um struct residente em `ptr`.
+    fn struct_gep(
+        &self,
+        ptr: PointerValue<'ctx>,
+        sidx: u32,
+        fidx: u32,
+    ) -> Option<PointerValue<'ctx>> {
+        let ty = self.structs.get(sidx as usize)?.llvm;
+        self.builder.build_struct_gep(ty, ptr, fidx, "fld").ok()
+    }
+
+    /// Avalia `e` e converte-o para um argumento do tipo `slot` (coerção escalar, ou
+    /// struct do tipo certo). Devolve o valor pronto para uma chamada LLVM.
+    fn arg_for(
+        &self,
+        e: &Expr,
+        slot: Slot,
+        scope: &Scope<'ctx>,
+    ) -> Option<BasicMetadataValueEnum<'ctx>> {
+        match slot {
+            Slot::Scalar(isf) => match self.coerce(self.gen_expr(e, scope)?, isf)? {
+                Val::I(i) => Some(i.into()),
+                Val::F(f) => Some(f.into()),
+                Val::S(..) => None,
+            },
+            Slot::Struct(idx) => match self.gen_expr(e, scope)? {
+                Val::S(p, i) if i == idx => Some(p.into()),
+                _ => None,
+            },
+        }
     }
 
     /// Uma condição → `i1`. Int: `!= 0`; float: `!= 0.0` (ordenado).
@@ -333,6 +538,7 @@ impl<'ctx> Codegen<'ctx> {
                     "tobool",
                 )
                 .ok(),
+            Val::S(..) => None, // um struct não é uma condição
         }
     }
 
@@ -340,65 +546,121 @@ impl<'ctx> Codegen<'ctx> {
         match e {
             Expr::Int(n) => Some(Val::I(self.ctx.i64_type().const_int(*n as u64, true))),
             Expr::Float(x) => Some(Val::F(self.ctx.f64_type().const_float(*x))),
-            Expr::Ident(name) => {
-                let (ptr, isf) = *scope.get(name)?;
-                if isf {
+            Expr::Ident(name) => match *scope.get(name)? {
+                (ptr, Slot::Scalar(true)) => {
                     let v = self
                         .builder
                         .build_load(self.ctx.f64_type(), ptr, name)
                         .ok()?;
                     Some(Val::F(v.into_float_value()))
-                } else {
+                }
+                (ptr, Slot::Scalar(false)) => {
                     let v = self
                         .builder
                         .build_load(self.ctx.i64_type(), ptr, name)
                         .ok()?;
                     Some(Val::I(v.into_int_value()))
                 }
-            }
+                // struct: o "valor" é o próprio ponteiro (referência).
+                (ptr, Slot::Struct(idx)) => Some(Val::S(ptr, idx)),
+            },
             Expr::Unary {
                 op: UnOp::Neg,
                 expr,
             } => match self.gen_expr(expr, scope)? {
                 Val::I(i) => Some(Val::I(self.builder.build_int_neg(i, "neg").ok()?)),
                 Val::F(f) => Some(Val::F(self.builder.build_float_neg(f, "fneg").ok()?)),
+                Val::S(..) => None,
             },
             Expr::Binary { op, left, right } => {
                 let a = self.gen_expr(left, scope)?;
                 let b = self.gen_expr(right, scope)?;
                 self.gen_binop(op, a, b)
             }
-            Expr::Call { callee, args } => {
-                let name = match callee.as_ref() {
-                    Expr::Ident(n) => n,
+            // Literal de struct: `Nome { campo: valor, ... }` (campos numéricos).
+            Expr::StructLit { name, fields } => {
+                let idx = *self.struct_idx.get(name)?;
+                let def = &self.structs[idx as usize];
+                let sty = def.llvm;
+                let sptr = self.builder.build_alloca(sty, "struct").ok()?;
+                for (fi, (fname, fisf)) in def.fields.iter().enumerate() {
+                    let (_, vexpr) = fields.iter().find(|(n, _)| n == fname)?;
+                    let v = self.coerce(self.gen_expr(vexpr, scope)?, *fisf)?;
+                    let fptr = self
+                        .builder
+                        .build_struct_gep(sty, sptr, fi as u32, "fld")
+                        .ok()?;
+                    self.store(fptr, v)?;
+                }
+                Some(Val::S(sptr, idx))
+            }
+            // Acesso a campo: `base.campo` (leitura).
+            Expr::Field { base, name } => {
+                let (ptr, idx) = match self.gen_expr(base, scope)? {
+                    Val::S(p, i) => (p, i),
                     _ => return None,
                 };
-                let fv = *self.funcs.get(name)?;
-                let (pfloat, rfloat) = self.sigs.get(name)?.clone();
-                if pfloat.len() != args.len() {
-                    return None;
-                }
-                let mut argv = Vec::with_capacity(args.len());
-                for (a, &want_f) in args.iter().zip(&pfloat) {
-                    match self.coerce(self.gen_expr(a, scope)?, want_f)? {
-                        Val::I(i) => argv.push(i.into()),
-                        Val::F(f) => argv.push(f.into()),
-                    }
-                }
-                let r = self
-                    .builder
-                    .build_call(fv, &argv, "call")
-                    .ok()?
-                    .try_as_basic_value()
-                    .left()?;
-                Some(if rfloat {
-                    Val::F(r.into_float_value())
+                let (fidx, isf) = self.field_info(idx, name)?;
+                let fptr = self.struct_gep(ptr, idx, fidx)?;
+                let ty: inkwell::types::BasicTypeEnum = if isf {
+                    self.ctx.f64_type().into()
                 } else {
-                    Val::I(r.into_int_value())
+                    self.ctx.i64_type().into()
+                };
+                let v = self.builder.build_load(ty, fptr, name).ok()?;
+                Some(if isf {
+                    Val::F(v.into_float_value())
+                } else {
+                    Val::I(v.into_int_value())
                 })
             }
+            Expr::Call { callee, args } => self.gen_call(callee, args, scope),
             _ => None,
         }
+    }
+
+    /// Chamada: função de topo (`f(args)`) ou método (`obj.m(args)`).
+    fn gen_call(&self, callee: &Expr, args: &[Expr], scope: &Scope<'ctx>) -> Option<Val<'ctx>> {
+        let (fname, self_arg): (String, Option<PointerValue<'ctx>>) = match callee {
+            Expr::Ident(n) => (n.clone(), None),
+            // método: o `self` é o struct base; a função é "Tipo.metodo".
+            Expr::Field { base, name } => {
+                let (sptr, sidx) = match self.gen_expr(base, scope)? {
+                    Val::S(p, i) => (p, i),
+                    _ => return None,
+                };
+                let tname = &self.structs[sidx as usize].name;
+                (format!("{tname}.{name}"), Some(sptr))
+            }
+            _ => return None,
+        };
+        let fv = *self.funcs.get(&fname)?;
+        let (pslots, rfloat) = self.sigs.get(&fname)?.clone();
+        let mut argv: Vec<BasicMetadataValueEnum> = Vec::with_capacity(pslots.len());
+        // o 1º slot de um método é o `self` (já avaliado).
+        let rest = if let Some(sp) = self_arg {
+            argv.push(sp.into());
+            &pslots[1..]
+        } else {
+            &pslots[..]
+        };
+        if rest.len() != args.len() {
+            return None;
+        }
+        for (a, &slot) in args.iter().zip(rest) {
+            argv.push(self.arg_for(a, slot, scope)?);
+        }
+        let r = self
+            .builder
+            .build_call(fv, &argv, "call")
+            .ok()?
+            .try_as_basic_value()
+            .left()?;
+        Some(if rfloat {
+            Val::F(r.into_float_value())
+        } else {
+            Val::I(r.into_int_value())
+        })
     }
 
     fn gen_binop(&self, op: &BinOp, a: Val<'ctx>, b: Val<'ctx>) -> Option<Val<'ctx>> {
@@ -655,6 +917,39 @@ mod tests {
                    fn main() -> float { return area(2.0) / 2.0 }";
         // area(2)=12; /2 = 6.0
         assert_eq!(jit_main(src), Some(JitValue::Float(6.0)));
+    }
+
+    #[test]
+    fn jit_struct_campos() {
+        // construção, leitura e escrita de campos de um struct numérico.
+        let src = "type P { x: int  y: int } \
+                   fn main() { let mut p = P { x: 1, y: 2 }  p.x = p.x + 10  return p.x + p.y }";
+        assert_eq!(int(src), Some(13)); // (1+10) + 2
+    }
+
+    #[test]
+    fn jit_struct_metodo_com_self() {
+        // método que muta `self` e devolve um campo (estilo Account.deposit).
+        let src = "type Conta { saldo: int \
+                     fn deposita(self, x) { self.saldo = self.saldo + x  return self.saldo } } \
+                   fn main() { let c = Conta { saldo: 100 }  c.deposita(50)  return c.deposita(25) }";
+        assert_eq!(int(src), Some(175));
+    }
+
+    #[test]
+    fn jit_struct_passado_a_funcao() {
+        // struct passado por referência a uma função de topo.
+        let src = "type V { a: int  b: int } \
+                   fn soma(v: V) { return v.a + v.b } \
+                   fn main() { let v = V { a: 3, b: 4 }  return soma(v) }";
+        assert_eq!(int(src), Some(7));
+    }
+
+    #[test]
+    fn jit_struct_com_campo_string_cai_no_interpretador() {
+        // campo não-numérico → fora do subset → None (fallback).
+        let src = "type U { nome: string } fn main() { let u = U { nome: \"a\" } return 1 }";
+        assert_eq!(jit_main(src), None);
     }
 
     #[test]
