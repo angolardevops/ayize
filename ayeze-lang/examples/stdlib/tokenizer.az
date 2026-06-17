@@ -1,18 +1,31 @@
-// Uso do módulo `tokenizer` da stdlib (API .az): texto ↔ ids. NOTA: design da
-// superfície; a implementação real e testada (BPE lossless) está em
-// crates/ayeze-stdlib/src/tokenizer.rs (Rust). É a ponte texto↔modelo de um LM.
+// Uso do módulo `tokenizer` da stdlib (API .az): texto ↔ ids — a porta para
+// treinar sobre texto (caminho para o nanoGPT). Implementação real e testada
+// (lossless, BPE) em crates/ayeze-stdlib/src/tokenizer.rs (Rust).
+// CORRE: ayeze run tokenizer.az
 
 import tokenizer
 
 fn main() {
-    // char-level (nanoGPT pequeno): vocab = caracteres únicos do corpus
-    let ct = tokenizer.CharTokenizer("hello ayeze")
-    print("char ids: ${ct.encode("hello")}")
-    print("decode:   ${ct.decode(ct.encode("hello"))}")
+    let corpus = "ayeze treina llms. ayeze treina llms."
 
-    // BPE byte-level (estilo GPT): treina merges, comprime, é lossless
-    let bpe = tokenizer.Bpe.train("the cat sat on the mat, the cat ran", 300)
-    let ids = bpe.encode("the cat on the mat")
-    print("BPE ids:  ${ids}")
-    print("decode:   ${bpe.decode(ids)}")   // == original (lossless)
+    // tokenizer ao nível do caractere: vocab = caracteres únicos do corpus
+    let tok = tokenizer.char(corpus)
+    let v = tok.vocab_size()
+    print("vocab (char) = ${v}")
+
+    let ids = tok.encode("ayeze")
+    print("encode(ayeze):")
+    print(ids)
+    let de = tok.decode(ids)
+    let lossless = de == "ayeze"
+    print("decode → ${de}  (lossless? ${lossless})")
+
+    // BPE: começa nos bytes e funde os pares mais frequentes até ao vocab alvo
+    let bpe = tokenizer.bpe(corpus, 300)
+    let vb = bpe.vocab_size()
+    print("vocab (bpe) = ${vb}")
+    let bids = bpe.encode("treina")
+    let bde = bpe.decode(bids)
+    let blossless = bde == "treina"
+    print("bpe decode → ${bde}  (lossless? ${blossless})")
 }
