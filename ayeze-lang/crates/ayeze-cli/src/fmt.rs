@@ -244,17 +244,35 @@ fn op_sym(op: &BinOp) -> &'static str {
     }
 }
 
+/// Re-escapa uma string para a reemitir como literal de código (inverso do
+/// `unescape` do parser) — garante que `fmt(fmt(x)) == fmt(x)` e o round-trip.
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn fmt_expr(e: &Expr, min_bp: u8) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
         Expr::Float(x) => x.to_string(),
-        Expr::Str(s) => format!("\"{s}\""),
+        Expr::Str(s) => format!("\"{}\"", escape(s)),
         Expr::Interp(parts) => {
             use ayeze_parser::ast::InterpPart;
             let mut out = String::from("\"");
             for part in parts {
                 match part {
-                    InterpPart::Text(t) => out.push_str(t),
+                    InterpPart::Text(t) => out.push_str(&escape(t)),
                     InterpPart::Expr(e) => {
                         out.push_str("${");
                         out.push_str(&fmt_expr(e, 0));
@@ -347,5 +365,14 @@ mod tests {
         let uma = format_program(src).unwrap();
         let duas = format_program(&uma).unwrap();
         assert_eq!(uma, duas, "formatar duas vezes deve dar o mesmo");
+    }
+
+    #[test]
+    fn reescapa_strings_no_round_trip() {
+        // Os escapes sobrevivem: o parser desescapa, o formatter reescapa.
+        let src = "fn main(){print(\"a\\nb\\t\\\"c\\\"\")}";
+        let uma = format_program(src).unwrap();
+        assert!(uma.contains(r#""a\nb\t\"c\"""#), "veio: {uma}");
+        assert_eq!(uma, format_program(&uma).unwrap()); // idempotente
     }
 }
