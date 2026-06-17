@@ -81,6 +81,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "linalg",
             &[("matrix", la_matrix), ("vector", la_vector), ("zeros", la_zeros)],
         )),
+        "http" => Some(module("http", &[("get", http_get), ("post", http_post)])),
         "nn" => Some(module(
             "nn",
             &[
@@ -755,6 +756,35 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
             ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
         }
         Err(e) => err(format!("exec failed to launch `{cmd}`: {e}")),
+    })
+}
+
+// ── http (cliente seguro por omissão — anti-SSRF + timeouts + limites) ───────
+
+/// Resposta HTTP → mapa `{status, body, ok}`.
+fn http_response_value(status: u16, body: String) -> Value {
+    let map = vec![
+        ("status".to_string(), Value::Int(status as i64)),
+        ("body".to_string(), Value::Str(Rc::new(body))),
+        ("ok".to_string(), Value::Bool((200..300).contains(&status))),
+    ];
+    Value::Map(Rc::new(std::cell::RefCell::new(map)))
+}
+
+fn http_get(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "get")?;
+    Ok(match ayeze_stdlib::http::get(&url, &ayeze_stdlib::netsec::Limits::default()) {
+        Ok((status, body)) => ok(http_response_value(status, body)),
+        Err(e) => err(format!("http.get failed: {e}")),
+    })
+}
+
+fn http_post(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "post")?;
+    let body = arg_str(args, 1, "post")?;
+    Ok(match ayeze_stdlib::http::post(&url, "application/json", &body, &ayeze_stdlib::netsec::Limits::default()) {
+        Ok((status, body)) => ok(http_response_value(status, body)),
+        Err(e) => err(format!("http.post failed: {e}")),
     })
 }
 
