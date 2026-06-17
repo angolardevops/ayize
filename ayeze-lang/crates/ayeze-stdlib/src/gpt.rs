@@ -24,6 +24,7 @@ pub struct Gpt {
     head: Linear,
     pub block_size: usize,
     pub vocab: usize,
+    pub d: usize,
     heads: usize,
     /// Probabilidade de dropout residual (só aplicada em treino). 0 = desligado.
     pub dropout: f32,
@@ -42,6 +43,7 @@ impl Gpt {
             head: Linear::new(d, vocab, rng),
             block_size,
             vocab,
+            d,
             heads,
             dropout: 0.0,
         }
@@ -61,6 +63,13 @@ impl Gpt {
     }
 
     fn forward_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
+        self.head.forward(&self.features_impl(ids, training, rng))
+    }
+
+    /// A representação interna `[seq, d]` (saída da norm final, ANTES do head de
+    /// vocabulário). É o que uma cabeça de finetuning (ex.: classificação) usa por
+    /// cima do modelo-base — ver `Classifier`.
+    fn features_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
         let positions: Vec<usize> = (0..ids.len()).collect();
         let x = ag::add(&self.tok.forward(ids), &self.pos.forward(&positions));
         // Atenção pre-norm + dropout residual.
@@ -69,8 +78,8 @@ impl Gpt {
         // MLP pre-norm + dropout residual.
         let mlp = self.fc2.forward(&ag::gelu(&self.fc1.forward(&self.ln2.forward(&x))));
         let x = ag::add(&x, &ag::dropout(&mlp, self.dropout, training, rng));
-        // Norm final antes do head.
-        self.head.forward(&self.lnf.forward(&x))
+        // Norm final (a representação que a head — de vocab ou de finetuning — recebe).
+        self.lnf.forward(&x)
     }
 
     pub fn params(&self) -> Vec<Var> {
@@ -216,6 +225,131 @@ pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f32) -> (f
     (first, last)
 }
 
+/// Finetune por INSTRUÇÃO (passo 9 da pipeline). Cada exemplo é `(prompt, resposta)`
+/// em ids; o modelo treina a prever o próximo token, mas a loss é **mascarada** para
+/// contar só as posições da resposta — aprende a *responder* à instrução em vez de
+/// apenas modelar o prompt. Devolve (loss_inicial, loss_final).
+pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], steps: usize, lr: f32) -> (f32, f32) {
+    use crate::optim::Adam;
+    assert!(!examples.is_empty(), "E0411: instruction set must not be empty");
+    let b = examples.len() as f32;
+    let mut opt = Adam::new(gpt.params(), lr);
+    let mut rng = Rng::new(1234);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        let mut total: Option<Var> = None;
+        for (prompt, response) in examples {
+            let mut full = prompt.clone();
+            full.extend_from_slice(response);
+            let inputs = &full[..full.len() - 1];
+            let targets: Vec<usize> = full[1..].to_vec();
+            // a posição i prevê full[i+1]; conta só quando esse alvo é da resposta.
+            let mask: Vec<bool> = (0..targets.len()).map(|i| i + 1 >= prompt.len()).collect();
+            let ce = ag::cross_entropy_masked(&gpt.forward_train(inputs, &mut rng), &targets, &mask);
+            total = Some(match total {
+                None => ce,
+                Some(acc) => ag::add(&acc, &ce),
+            });
+        }
+        let loss = ag::scale(&total.expect("non-empty instruction set"), 1.0 / b);
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    (first, last)
+}
+
+/// Um classificador de sequências (passo 8 da pipeline): o modelo-base como extrator
+/// de features + uma cabeça linear `[d -> num_classes]`. O finetune supervisionado
+/// treina a representação do ÚLTIMO token a prever o rótulo (estilo Raschka, cap. 6).
+pub struct Classifier {
+    body: Gpt,
+    head: Linear,
+    pub num_classes: usize,
+}
+
+impl Classifier {
+    pub fn new(
+        vocab: usize,
+        d: usize,
+        block_size: usize,
+        hidden: usize,
+        heads: usize,
+        num_classes: usize,
+        rng: &mut Rng,
+    ) -> Self {
+        let body = Gpt::new(vocab, d, block_size, hidden, heads, rng);
+        let head = Linear::new(d, num_classes, rng);
+        Classifier { body, head, num_classes }
+    }
+
+    /// Logits de classe por posição: `[seq, num_classes]`.
+    fn class_logits(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
+        self.head.forward(&self.body.features_impl(ids, training, rng))
+    }
+
+    /// A classe prevista: argmax dos logits do ÚLTIMO token.
+    pub fn predict(&self, ids: &[usize]) -> usize {
+        let mut rng = Rng::new(0);
+        let logits = self.class_logits(ids, false, &mut rng).value();
+        let c = self.num_classes;
+        let last = &logits.data[(ids.len() - 1) * c..ids.len() * c];
+        let mut best = 0;
+        for i in 1..c {
+            if last[i] > last[best] {
+                best = i;
+            }
+        }
+        best
+    }
+
+    fn params(&self) -> Vec<Var> {
+        let mut p = self.body.params();
+        p.extend(self.head.params());
+        p
+    }
+}
+
+/// Finetune supervisionado de classificação. Cada exemplo é `(ids, rótulo)`.
+/// Devolve (loss_inicial, loss_final, exatidão no conjunto de treino).
+pub fn finetune_classifier(clf: &Classifier, examples: &[(Vec<usize>, usize)], steps: usize, lr: f32) -> (f32, f32, f32) {
+    use crate::optim::Adam;
+    assert!(!examples.is_empty(), "E0411: classification set must not be empty");
+    let b = examples.len() as f32;
+    let mut opt = Adam::new(clf.params(), lr);
+    let mut rng = Rng::new(1234);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        let mut total: Option<Var> = None;
+        for (ids, label) in examples {
+            let logits = clf.class_logits(ids, true, &mut rng); // [seq, num_classes]
+            let targets = vec![*label; ids.len()];
+            // só o último token classifica (a sua representação vê toda a sequência).
+            let mut mask = vec![false; ids.len()];
+            *mask.last_mut().unwrap() = true;
+            let ce = ag::cross_entropy_masked(&logits, &targets, &mask);
+            total = Some(match total {
+                None => ce,
+                Some(acc) => ag::add(&acc, &ce),
+            });
+        }
+        let loss = ag::scale(&total.expect("non-empty classification set"), 1.0 / b);
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    let correct = examples.iter().filter(|(ids, label)| clf.predict(ids) == *label).count();
+    (first, last, correct as f32 / b)
+}
+
 /// Gera uma resposta de texto: tokeniza o `prompt` (char-level), gera `max_new`
 /// tokens (guloso) e descodifica APENAS o texto novo. É a ponte para o `serve`:
 /// `chat_completion_with(body, |p| chat_reply(&gpt, &tok, p, 32))`.
@@ -328,6 +462,40 @@ mod tests {
         // a inferência do modelo recarregado == a do treinado
         let inputs = &seq[..seq.len() - 1];
         assert_eq!(fresh.forward(inputs).value(), trained.forward(inputs).value());
+    }
+
+    #[test]
+    fn finetune_classifier_aprende_a_separar_classes() {
+        // Passo 8: duas classes distinguidas pelo 1º token. O classificador finetuna
+        // a representação do último token e atinge 100% de exatidão.
+        let exemplos: Vec<(Vec<usize>, usize)> = vec![
+            (vec![0, 2, 2], 0),
+            (vec![0, 3, 2], 0),
+            (vec![1, 2, 2], 1),
+            (vec![1, 3, 2], 1),
+        ];
+        let mut rng = Rng::new(7);
+        let clf = Classifier::new(4, 16, 3, 32, 2, 2, &mut rng);
+        let (first, last, acc) = finetune_classifier(&clf, &exemplos, 400, 0.02);
+        assert!(last < first, "classificador não treinou: {first} -> {last}");
+        assert_eq!(acc, 1.0, "exatidão {acc} (esperava 1.0)");
+        assert_eq!(clf.predict(&[1, 2, 2]), 1);
+        assert_eq!(clf.predict(&[0, 3, 2]), 0);
+    }
+
+    #[test]
+    fn finetune_instruction_aprende_a_responder() {
+        // Passo 9: dado o prompt [0,1], aprende a responder [2,3] (loss mascarada só
+        // na resposta). Depois de treinar, a geração gulosa produz a resposta.
+        let exemplos: Vec<(Vec<usize>, Vec<usize>)> = vec![(vec![0, 1], vec![2, 3])];
+        let mut rng = Rng::new(5);
+        let gpt = Gpt::new(4, 16, 8, 32, 2, &mut rng);
+        let (first, last) = finetune_instruction(&gpt, &exemplos, 500, 0.02);
+        assert!(last < first * 0.2, "instruction-tuning não treinou: {first} -> {last}");
+
+        let mut g = Rng::new(0);
+        let out = gpt.generate(&[0, 1], 2, 0.0, &mut g);
+        assert_eq!(out, vec![0, 1, 2, 3], "não aprendeu a responder: {out:?}");
     }
 
     #[test]

@@ -889,6 +889,11 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             <code>http.get("https://…")</code> faz um handshake TLS real (<code>rustls</code>, certificado validado
             contra o trust store do SO), herdando o <code>netsec</code>. É a <em>única</em> dependência de terceiros
             do projeto: cripto não se faz à mão (decisão de segurança — conselho do Graydon).</p>
+            <p style="margin:.45rem 0 0 0"><strong>Também já no <code>.az</code>:</strong> o <strong>finetuning
+            (Stage 3 da pipeline Raschka)</strong> — <code>gpt.classifier(...).finetune</code> (classificação) e
+            <code>model.finetune_instructions</code> (instrução, com loss mascarada na resposta). Ver
+            <a href="../docs/BUILD-AN-LLM.md" target="_blank">docs/BUILD-AN-LLM.md</a> e
+            <a href="../ayeze-lang/examples/stdlib/finetune.az" target="_blank">examples/stdlib/finetune.az</a>.</p>
           </div>
         </div>
 
