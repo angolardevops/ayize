@@ -205,6 +205,12 @@ impl Resolver {
                     self.resolve_expr(it);
                 }
             }
+            Expr::Map(pairs) => {
+                for (k, v) in pairs {
+                    self.resolve_expr(k);
+                    self.resolve_expr(v);
+                }
+            }
             Expr::Interp(parts) => {
                 for p in parts {
                     if let ayeze_parser::ast::InterpPart::Expr(e) = p {

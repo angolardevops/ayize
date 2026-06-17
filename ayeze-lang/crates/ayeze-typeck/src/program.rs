@@ -134,6 +134,12 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(it, names);
             }
         }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                collect_names_expr(k, names);
+                collect_names_expr(v, names);
+            }
+        }
         Expr::Interp(parts) => {
             for p in parts {
                 if let ayeze_parser::ast::InterpPart::Expr(e) = p {

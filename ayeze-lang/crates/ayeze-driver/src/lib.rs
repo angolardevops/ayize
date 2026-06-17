@@ -176,6 +176,24 @@ mod tests {
     }
 
     #[test]
+    fn maps_literal_indexacao_e_metodos() {
+        use std::rc::Rc;
+        // literal + indexação por chave
+        let idx = "fn main() { let m = {\"a\": \"1\", \"b\": \"2\"}  return m[\"b\"] }";
+        assert_eq!(run_str(idx).unwrap(), Value::Str(Rc::new("2".to_string())));
+        // .len / .has / .get(missing) = nil
+        assert_eq!(run_str("fn main() { return {\"a\": 1, \"b\": 2}.len() }").unwrap(), Value::Int(2));
+        assert_eq!(run_str("fn main() { return {\"a\": 1}.has(\"a\") }").unwrap(), Value::Bool(true));
+        assert_eq!(run_str("fn main() { return {\"a\": 1}.get(\"x\") }").unwrap(), Value::Nil);
+        // chave em falta com [] é erro
+        let bad = "fn main() { let m = {\"a\": 1}  return m[\"x\"] }";
+        assert!(run_str_display(bad).unwrap_err().contains("E0547"));
+        // for-in itera as chaves (ordem de inserção)
+        let it = "fn main() { let m = {\"x\": 1, \"y\": 2}  let mut s = \"\"  for k in m { s = s + k }  return s }";
+        assert_eq!(run_str(it).unwrap(), Value::Str(Rc::new("xy".to_string())));
+    }
+
+    #[test]
     fn import_random_rng_mutavel() {
         // Seed determinística → valor reprodutível (objeto opaco com estado).
         let rng = "import random\nfn main() { let r = random.Rng(42)  return r.range(0, 100) }";
