@@ -51,6 +51,26 @@ fn define_builtins(g: &Env) {
     b.define("is_ok", Value::Native(ayeze_is_ok));
     b.define("is_err", Value::Native(ayeze_is_err));
     b.define("unwrap_or", Value::Native(ayeze_unwrap_or));
+    b.define("assert", Value::NativeFn(ayeze_assert)); // falha o teste/programa se falso
+}
+
+/// `assert(cond, [msg])` — falha (erro `E0550`) se `cond` não for `true`. A base
+/// dos testes em `.az` (`ayeze test`).
+fn ayeze_assert(args: &[Value]) -> Result<Value, String> {
+    match args.first() {
+        Some(Value::Bool(true)) => Ok(Value::Nil),
+        Some(Value::Bool(false)) => {
+            let msg = match args.get(1) {
+                Some(Value::Str(s)) => format!(": {s}"),
+                _ => String::new(),
+            };
+            Err(format!("E0550: assertion failed{msg}"))
+        }
+        other => Err(format!(
+            "E0550: assert expects a boolean, got {}",
+            other.map(value::type_name).unwrap_or("nothing")
+        )),
+    }
 }
 
 use std::collections::HashSet;
@@ -172,6 +192,30 @@ pub fn try_run_file(path: &Path) -> Result<Value, String> {
     let src = std::fs::read_to_string(path).map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     run_loaded(try_load_base(&src, Some(base))?)
+}
+
+/// O resultado de um teste: `(nome, Ok(()) se passou | Err(mensagem) se falhou)`.
+pub type TestOutcome = (String, Result<(), String>);
+
+/// Corre todas as funções de teste de um ficheiro (`fn test_*()`), cada uma num
+/// programa carregado. Devolve um `TestOutcome` por teste. Um teste **passa** se
+/// correr sem erro (usa `assert(...)` para validar).
+pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
+    let src = std::fs::read_to_string(path).map_err(|e| format!("could not read '{}': {e}", path.display()))?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let prog = parse_src(&src)?;
+    let names: Vec<String> =
+        prog.functions.iter().map(|f| f.name.clone()).filter(|n| n.starts_with("test_")).collect();
+    let g = try_load_base(&src, Some(base))?;
+    let mut out = Vec::new();
+    for name in names {
+        let result = match lookup(&g, &name) {
+            Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
+            None => Err("test function vanished".to_string()),
+        };
+        out.push((name, result));
+    }
+    Ok(out)
 }
 
 /// Carrega um programa (versão de conveniência que entra em pânico em erro — testes).

@@ -4,7 +4,7 @@
 
 mod fmt;
 
-use ayeze_driver::{analyse, run_file_display};
+use ayeze_driver::{analyse, run_file_display, run_tests};
 use ayeze_sema::Severity;
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -30,6 +30,8 @@ enum Cmd {
         #[arg(long)]
         check: bool,
     },
+    /// Corre as funções `fn test_*()` de um ficheiro .az.
+    Test { ficheiro: Option<String> },
 }
 
 fn main() -> ExitCode {
@@ -43,6 +45,41 @@ fn main() -> ExitCode {
         Cmd::Run { ficheiro } => with_entry(ficheiro, cmd_run),
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
+        Cmd::Test { ficheiro } => with_entry(ficheiro, cmd_test),
+    }
+}
+
+fn cmd_test(path: &str) -> ExitCode {
+    let results = match run_tests(path) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error loading tests from '{path}': {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if results.is_empty() {
+        println!("no tests found in {path} (name test functions `fn test_…()`)");
+        return ExitCode::SUCCESS;
+    }
+    let mut passed = 0;
+    let mut failed = 0;
+    for (name, outcome) in &results {
+        match outcome {
+            Ok(()) => {
+                passed += 1;
+                println!("  ok   {name}");
+            }
+            Err(e) => {
+                failed += 1;
+                println!("  FAIL {name} — {e}");
+            }
+        }
+    }
+    println!("\n{} test(s): {passed} passed, {failed} failed", results.len());
+    if failed > 0 {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 

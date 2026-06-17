@@ -158,9 +158,38 @@ pub fn run_file_display(path: &str) -> Result<String, String> {
     })
 }
 
+/// Corre as funções `fn test_*()` de um ficheiro (na stack grande). Devolve um
+/// `TestOutcome` por teste — a base do `ayeze test`.
+pub fn run_tests(path: &str) -> Result<Vec<ayeze_interp::TestOutcome>, String> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("test-runner", move || ayeze_interp::try_run_tests(&p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assert_e_ayeze_test() {
+        // assert: ok se true, erro E0550 se false.
+        assert_eq!(run_str("fn main() { assert(1 == 1)  return 7 }").unwrap(), Value::Int(7));
+        assert!(run_str_display("fn main() { assert(1 == 2, \"nope\") }").unwrap_err().contains("E0550"));
+
+        // `ayeze test`: corre as fn test_* e reporta pass/fail.
+        let dir = std::env::temp_dir().join("ayeze_test_runner_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let prog = "fn d(x) { return x * 2 }\n\
+                    fn test_passa() { assert(d(21) == 42) }\n\
+                    fn test_falha() { assert(d(1) == 99, \"errado\") }\n\
+                    fn nao_e_teste() { return 0 }\n";
+        let p = dir.join("t.az");
+        std::fs::write(&p, prog).unwrap();
+        let results = run_tests(p.to_str().unwrap()).unwrap();
+        assert_eq!(results.len(), 2); // só as test_*
+        let map: std::collections::HashMap<_, _> = results.into_iter().collect();
+        assert!(map["test_passa"].is_ok());
+        assert!(map["test_falha"].as_ref().unwrap_err().contains("E0550"));
+    }
 
     #[test]
     fn programa_multi_ficheiro() {
