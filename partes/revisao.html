@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Revisão & Mapa do Projecto · Ayeze Tutor</title>
-  <meta name="description" content="Revisão das Partes 1–13: mapa do projecto (que pasta cada parte constrói), auditoria de completude de código (com as elisões agora completas), correcções e o resumo das diretivas Rust usadas nas decisões da Ayeze.">
+  <title>Revisão & Mapa do Projecto · Ayize Tutor</title>
+  <meta name="description" content="Revisão das Partes 1–13: mapa do projecto (que pasta cada parte constrói), auditoria de completude de código (com as elisões agora completas), correcções e o resumo das diretivas Rust usadas nas decisões da Ayize.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -29,9 +29,9 @@
         <h1>Revisão &amp; Mapa do Projecto</h1>
         <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
           Uma paragem de controlo de qualidade antes das baterias. Aqui consolidamos <strong>onde</strong> cada
-          parte construiu (que pasta do <code>ayeze-lang/</code>), auditamos a <strong>completude do código</strong>
+          parte construiu (que pasta do <code>ayize-lang/</code>), auditamos a <strong>completude do código</strong>
           (completando aqui o que foi elidido por brevidade), corrigimos inconsistências, e resumimos as
-          <strong>diretivas do Rust</strong> que informaram as decisões técnicas da Ayeze.
+          <strong>diretivas do Rust</strong> que informaram as decisões técnicas da Ayize.
         </p>
         <div class="meta-row">
           <span>🧭 <strong>Mapa do projecto</strong></span>
@@ -44,13 +44,13 @@
       <!-- ========== A. MAPA ========== -->
       <section>
         <h2 id="mapa" data-short="A · Mapa do projecto">A — Mapa do projecto: que pasta cada parte constrói</h2>
-        <p>Todas as partes constroem dentro do <em>workspace</em> <code>ayeze-lang/</code> definido na Parte 2.
+        <p>Todas as partes constroem dentro do <em>workspace</em> <code>ayize-lang/</code> definido na Parte 2.
         A coluna “Estado” indica: <span class="status-ok">crate real</span> (compila e tem testes a passar),
         <span class="status-part">referência</span> (código mostrado, depende de hardware/deps não validados aqui),
         <span class="status-glue">conceptual</span> (design ainda não implementado).</p>
         <div class="callout tip">
           <span class="ico">✅</span>
-          <div><p style="margin:0"><strong>Estado verificado do repositório de referência</strong> (<code>ayeze-lang/</code>):
+          <div><p style="margin:0"><strong>Estado verificado do repositório de referência</strong> (<code>ayize-lang/</code>):
           <strong>8 crates reais · 62 testes a passar · 0 avisos do clippy · <code>cargo doc</code> sem erros</strong>.
           Backend LLVM verificado por JIT (Parte 9). Cada bloco de código nas partes é o conteúdo integral do ficheiro real.</p></div>
         </div>
@@ -58,17 +58,17 @@
           <table>
             <thead><tr><th>Parte</th><th>Pasta / crate</th><th>Ficheiros reais</th><th>Estado</th></tr></thead>
             <tbody>
-              <tr><td>02 — Ambiente</td><td><code>ayeze-lang/</code> (raiz)</td><td><code>Cargo.toml</code>, workspace</td><td class="status-ok">workspace real</td></tr>
-              <tr><td>04 — Lexer</td><td><code>crates/ayeze-lexer/</code></td><td><code>token.rs</code>, <code>lib.rs</code>, <code>interp.rs</code>, <code>benches/</code></td><td class="status-ok">crate real · 11 testes</td></tr>
-              <tr><td>05 — Parser</td><td><code>crates/ayeze-parser/</code></td><td><code>ast.rs</code>, <code>lib.rs</code>, <code>expr.rs</code>, <code>stmt.rs</code></td><td class="status-ok">crate real · 7 testes</td></tr>
-              <tr><td>06 — Tipos</td><td><code>crates/ayeze-typeck/</code></td><td><code>ty.rs</code>, <code>infer.rs</code>, <code>check.rs</code>, <code>diag.rs</code> (<code>contract.rs</code> = esboço)</td><td class="status-ok">crate real · 10 testes</td></tr>
-              <tr><td>07 — Semântica</td><td><code>crates/ayeze-sema/</code></td><td><code>resolver.rs</code>, <code>returns.rs</code>, <code>deadcode.rs</code>, <code>diag.rs</code> (<code>exhaust.rs</code> = esboço)</td><td class="status-ok">crate real · 9 testes</td></tr>
-              <tr><td>08 — Interpretador</td><td><code>crates/ayeze-interp/</code></td><td><code>value.rs</code>, <code>env.rs</code>, <code>eval.rs</code>, <code>lib.rs</code> (<code>iayeze</code> = conceptual)</td><td class="status-ok">crate real · 9 testes</td></tr>
-              <tr><td>09 — Compilador</td><td><code>crates/ayeze-compiler/</code></td><td><code>ir.rs</code>, <code>lower.rs</code>, <code>lib.rs</code> (codegen LLVM verificado à parte)</td><td class="status-ok">crate real · 5 testes</td></tr>
-              <tr><td>10 — Runtime & HAL</td><td><code>crates/ayeze-hal/</code>, <code>crates/ayeze-runtime/</code></td><td><code>hal/lib.rs</code>, <code>detect.rs</code>, <code>runtime/lib.rs</code> (GPU/NPU + M:N = referência)</td><td class="status-ok">2 crates reais · 11 testes</td></tr>
+              <tr><td>02 — Ambiente</td><td><code>ayize-lang/</code> (raiz)</td><td><code>Cargo.toml</code>, workspace</td><td class="status-ok">workspace real</td></tr>
+              <tr><td>04 — Lexer</td><td><code>crates/ayize-lexer/</code></td><td><code>token.rs</code>, <code>lib.rs</code>, <code>interp.rs</code>, <code>benches/</code></td><td class="status-ok">crate real · 11 testes</td></tr>
+              <tr><td>05 — Parser</td><td><code>crates/ayize-parser/</code></td><td><code>ast.rs</code>, <code>lib.rs</code>, <code>expr.rs</code>, <code>stmt.rs</code></td><td class="status-ok">crate real · 7 testes</td></tr>
+              <tr><td>06 — Tipos</td><td><code>crates/ayize-typeck/</code></td><td><code>ty.rs</code>, <code>infer.rs</code>, <code>check.rs</code>, <code>diag.rs</code> (<code>contract.rs</code> = esboço)</td><td class="status-ok">crate real · 10 testes</td></tr>
+              <tr><td>07 — Semântica</td><td><code>crates/ayize-sema/</code></td><td><code>resolver.rs</code>, <code>returns.rs</code>, <code>deadcode.rs</code>, <code>diag.rs</code> (<code>exhaust.rs</code> = esboço)</td><td class="status-ok">crate real · 9 testes</td></tr>
+              <tr><td>08 — Interpretador</td><td><code>crates/ayize-interp/</code></td><td><code>value.rs</code>, <code>env.rs</code>, <code>eval.rs</code>, <code>lib.rs</code> (<code>iayize</code> = conceptual)</td><td class="status-ok">crate real · 9 testes</td></tr>
+              <tr><td>09 — Compilador</td><td><code>crates/ayize-compiler/</code></td><td><code>ir.rs</code>, <code>lower.rs</code>, <code>lib.rs</code> (codegen LLVM verificado à parte)</td><td class="status-ok">crate real · 5 testes</td></tr>
+              <tr><td>10 — Runtime & HAL</td><td><code>crates/ayize-hal/</code>, <code>crates/ayize-runtime/</code></td><td><code>hal/lib.rs</code>, <code>detect.rs</code>, <code>runtime/lib.rs</code> (GPU/NPU + M:N = referência)</td><td class="status-ok">2 crates reais · 11 testes</td></tr>
               <tr><td>11 — Bootstrap</td><td><code>compiler/*.az</code> + <code>bootstrap.sh</code></td><td><code>lexer.az</code>, <code>parser.az</code></td><td class="status-glue">conceptual (próxima parte)</td></tr>
-              <tr><td>12 — Toolchain</td><td><code>crates/ayeze-cli/</code></td><td><code>main.rs</code>, <code>Ayeze.toml</code></td><td class="status-part">referência (a implementar)</td></tr>
-              <tr><td>13 — LSP & VSCode</td><td><code>crates/ayeze-lsp/</code>, <code>tools/vscode-extension/</code></td><td>LSP server + extensão</td><td class="status-part">referência (a implementar)</td></tr>
+              <tr><td>12 — Toolchain</td><td><code>crates/ayize-cli/</code></td><td><code>main.rs</code>, <code>Ayize.toml</code></td><td class="status-part">referência (a implementar)</td></tr>
+              <tr><td>13 — LSP & VSCode</td><td><code>crates/ayize-lsp/</code>, <code>tools/vscode-extension/</code></td><td>LSP server + extensão</td><td class="status-part">referência (a implementar)</td></tr>
             </tbody>
           </table>
         </div>
@@ -90,7 +90,7 @@
         <h3 id="b1" data-short="B1 · Helpers do parser">B1 — Parser (Parte 5): <code>ident</code>, <code>parse_block</code>, <code>parse_type</code></h3>
         <p>O <code>parse_function</code> e o <code>parse_stmt</code> chamavam estes helpers sem os mostrar. Aqui estão:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/stmt.rs (helpers em falta)</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-parser/src/stmt.rs (helpers em falta)</span></div>
 <pre><code class="language-rust">impl Parser {
     /// Consome e devolve um identificador, ou erro.
     fn ident(&mut self) -> Result&lt;String, ParseError&gt; {
@@ -131,7 +131,7 @@
         <code>if</code>/<code>for</code>/<code>defer</code> no ramo <code>_ =&gt; {}</code> (com o <code>defer</code>
         comentado). Eis a versão <strong>completa e funcional</strong>:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-interp/src/eval.rs (exec_block completo)</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-interp/src/eval.rs (exec_block completo)</span></div>
 <pre><code class="language-rust">pub fn exec_block(block: &Block, env: &Env) -> Flow {
     let mut deferred: Vec&lt;&Expr&gt; = Vec::new();
     let mut result = Flow::Normal;
@@ -193,7 +193,7 @@ fn iterar(v: Value) -> Box&lt;dyn Iterator&lt;Item = Value&gt;&gt; {
           </div>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-parser/src/ast.rs (Stmt — estado actual completo)</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-parser/src/ast.rs (Stmt — estado actual completo)</span></div>
 <pre><code class="language-rust">pub enum Stmt {
     Let      { name: String, mutable: bool, ty: Option&lt;Type&gt;, value: Expr },
     Assign   { name: String, value: Expr },
@@ -238,29 +238,29 @@ fn iterar(v: Value) -> Box&lt;dyn Iterator&lt;Item = Value&gt;&gt; {
 
       <!-- ========== C. DIRETIVAS RUST ========== -->
       <section>
-        <h2 id="rust" data-short="C · Diretivas Rust">C — Diretivas e features do Rust nas decisões da Ayeze</h2>
+        <h2 id="rust" data-short="C · Diretivas Rust">C — Diretivas e features do Rust nas decisões da Ayize</h2>
         <p>O Rust é a linguagem-hospedeira (Parte 2), mas também a <strong>maior fonte de inspiração</strong> de
         design. Esta tabela liga cada <em>diretiva/feature</em> do Rust que usámos ao ponto do curso onde aparece
-        e à <strong>decisão técnica da Ayeze</strong> que informou.</p>
+        e à <strong>decisão técnica da Ayize</strong> que informou.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Diretiva / feature Rust</th><th>Onde (parte)</th><th>Para que serviu / que decisão Ayeze informou</th></tr></thead>
+            <thead><tr><th>Diretiva / feature Rust</th><th>Onde (parte)</th><th>Para que serviu / que decisão Ayize informou</th></tr></thead>
             <tbody>
               <tr><td><code>#[derive(Logos)]</code>, <code>#[token]</code>, <code>#[regex]</code></td><td>4</td><td>Lexer declarativo → decisão de gerar o lexer com <code>logos</code> (vs à mão).</td></tr>
               <tr><td><code>enum</code> + <code>Box&lt;T&gt;</code> (recursivo)</td><td>5, 6, 9</td><td>Representar AST, tipos e IR como somas de variantes — base de todo o compilador.</td></tr>
-              <tr><td><code>Result&lt;T,E&gt;</code> + operador <code>?</code></td><td>todas</td><td><strong>Inspirou directamente</strong> o tratamento de erros da Ayeze (<code>Result</code>/<code>?</code>/<code>?T</code>).</td></tr>
-              <tr><td><code>match</code> exaustivo</td><td>6, 7</td><td>Inspirou a <strong>exaustividade obrigatória</strong> de <code>match</code> na Ayeze (Parte 7).</td></tr>
-              <tr><td>Ownership, <em>borrow</em>, <em>move</em></td><td>10</td><td>Base do <strong>ownership simplificado</strong> da Ayeze (sem lifetimes explícitos).</td></tr>
+              <tr><td><code>Result&lt;T,E&gt;</code> + operador <code>?</code></td><td>todas</td><td><strong>Inspirou directamente</strong> o tratamento de erros da Ayize (<code>Result</code>/<code>?</code>/<code>?T</code>).</td></tr>
+              <tr><td><code>match</code> exaustivo</td><td>6, 7</td><td>Inspirou a <strong>exaustividade obrigatória</strong> de <code>match</code> na Ayize (Parte 7).</td></tr>
+              <tr><td>Ownership, <em>borrow</em>, <em>move</em></td><td>10</td><td>Base do <strong>ownership simplificado</strong> da Ayize (sem lifetimes explícitos).</td></tr>
               <tr><td><code>Rc&lt;RefCell&lt;T&gt;&gt;</code></td><td>8</td><td>Environments partilhados/mutáveis → modelo de <strong>closures</strong> do interpretador.</td></tr>
-              <tr><td><code>trait</code> + <code>dyn Trait</code></td><td>2, 10, 13</td><td><code>trait Device</code> = a <strong>HAL</strong>; contraste com os <strong>contratos estruturais</strong> da Ayeze (que divergem: estruturais, não nominais).</td></tr>
+              <tr><td><code>trait</code> + <code>dyn Trait</code></td><td>2, 10, 13</td><td><code>trait Device</code> = a <strong>HAL</strong>; contraste com os <strong>contratos estruturais</strong> da Ayize (que divergem: estruturais, não nominais).</td></tr>
               <tr><td><code>is_x86_feature_detected!</code>, <code>#[target_feature]</code>, <code>std::arch</code></td><td>2, 9</td><td>Deteção SIMD em runtime e emissão AVX-512 → política de <strong>degradação elegante</strong> da HAL.</td></tr>
-              <tr><td><code>async</code> / <code>await</code> / <code>Future</code></td><td>10</td><td>Modelo de máquina-de-estados do Rust → a Ayeze escolheu <strong>CSP</strong> (goroutines+canais), não <code>async</code>; a Parte 10 constrói o scheduler M:N.</td></tr>
+              <tr><td><code>async</code> / <code>await</code> / <code>Future</code></td><td>10</td><td>Modelo de máquina-de-estados do Rust → a Ayize escolheu <strong>CSP</strong> (goroutines+canais), não <code>async</code>; a Parte 10 constrói o scheduler M:N.</td></tr>
               <tr><td><code>inkwell</code> + <code>TargetTriple</code> / <code>TargetMachine</code></td><td>9</td><td>Backend LLVM e <strong>cross-compilation</strong> (<code>--target</code>).</td></tr>
               <tr><td><code>crossbeam::deque</code> (filas lock-free)</td><td>10</td><td>Base do <strong>scheduler M:N</strong> com work-stealing.</td></tr>
               <tr><td><code>tower-lsp</code> + <code>#[async_trait]</code></td><td>13</td><td>Servidor LSP que reaproveita o front-end.</td></tr>
-              <tr><td><em>cargo workspace</em>, <code>[workspace.dependencies]</code></td><td>2</td><td>Estrutura multi-crate; inspirou a toolchain <code>ayeze</code> (Parte 12).</td></tr>
-              <tr><td><code>clap</code> (<code>#[derive(Parser)]</code>)</td><td>12</td><td>Subcomandos da CLI <code>ayeze</code>.</td></tr>
-              <tr><td><code>#[cfg(test)]</code> + <code>#[test]</code></td><td>4, 5</td><td>Testes embutidos → inspirou <code>ayeze test</code> e os <code>*_test.az</code>.</td></tr>
+              <tr><td><em>cargo workspace</em>, <code>[workspace.dependencies]</code></td><td>2</td><td>Estrutura multi-crate; inspirou a toolchain <code>ayize</code> (Parte 12).</td></tr>
+              <tr><td><code>clap</code> (<code>#[derive(Parser)]</code>)</td><td>12</td><td>Subcomandos da CLI <code>ayize</code>.</td></tr>
+              <tr><td><code>#[cfg(test)]</code> + <code>#[test]</code></td><td>4, 5</td><td>Testes embutidos → inspirou <code>ayize test</code> e os <code>*_test.az</code>.</td></tr>
             </tbody>
           </table>
         </div>
@@ -269,7 +269,7 @@ fn iterar(v: Value) -> Box&lt;dyn Iterator&lt;Item = Value&gt;&gt; {
           <div><p style="margin:0">Repara num padrão: algumas features do Rust foram <strong>usadas como
           ferramenta</strong> (logos, inkwell, crossbeam, clap) e outras foram <strong>copiadas como design</strong>
           (<code>Result</code>/<code>?</code>, exaustividade, ownership). A coluna da direita distingue as duas —
-          é essa distinção que torna a Ayeze “inspirada em Rust” sem ser “um clone de Rust”.</p></div>
+          é essa distinção que torna a Ayize “inspirada em Rust” sem ser “um clone de Rust”.</p></div>
         </div>
       </section>
 
@@ -299,11 +299,11 @@ fn iterar(v: Value) -> Box&lt;dyn Iterator&lt;Item = Value&gt;&gt; {
       <section>
         <h2 id="resumo" data-short="Resumo">Resumo da revisão</h2>
         <ul>
-          <li><strong>Mapa do projecto</strong> (secção A): cada parte mapeada à sua pasta em <code>ayeze-lang/</code>, com estado de completude.</li>
+          <li><strong>Mapa do projecto</strong> (secção A): cada parte mapeada à sua pasta em <code>ayize-lang/</code>, com estado de completude.</li>
           <li><strong>Realce de contexto</strong>: cada parte de implementação mostra agora um banner 📁 com a pasta onde mexes.</li>
           <li><strong>Código completado</strong> (secção B): helpers do parser e o <code>exec_block</code> completo do interpretador — nada conceptual fica de fora.</li>
           <li><strong>4 correcções</strong> (secção D), incluindo as variantes <code>Defer</code>/<code>Spawn</code> em falta na AST.</li>
-          <li><strong>Diretivas Rust</strong> (secção C): tabela ligando cada feature usada à decisão da Ayeze que informou.</li>
+          <li><strong>Diretivas Rust</strong> (secção C): tabela ligando cada feature usada à decisão da Ayize que informou.</li>
         </ul>
         <div class="cta-row" style="justify-content:flex-start;margin-top:1.5rem">
           <a class="btn btn-primary" href="parte-14.html">Avançar para a Parte 14 — Stdlib: Sistema & Rede →</a>
@@ -315,7 +315,7 @@ fn iterar(v: Value) -> Box&lt;dyn Iterator&lt;Item = Value&gt;&gt; {
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Revisão das Partes 1–13 · mapa + auditoria de código + diretivas Rust
+    Ayize Tutor · Revisão das Partes 1–13 · mapa + auditoria de código + diretivas Rust
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

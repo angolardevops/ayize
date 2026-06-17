@@ -1,0 +1,42 @@
+//! Biblioteca padrão da Ayize (Partes 14–16).
+//!
+//! Estado: alguns módulos são **reais e testados** (`json`, `flags`, `io`); os
+//! restantes (net, http, tls, ssh, web, sql, ebpf, os, serving, científico, LLM)
+//! são design — ver o tutor. À medida que a linguagem cresce, a superfície de cada
+//! módulo migra de Rust para Ayize (`.az`).
+
+pub mod autograd;
+pub mod checkpoint;
+pub mod complex;
+pub mod context;
+pub mod crypto;
+pub mod csv;
+pub mod error;
+pub mod flags;
+pub mod fs;
+pub mod gpt;
+pub mod hash;
+pub mod http;
+pub mod image;
+pub mod io;
+pub mod json;
+pub mod kvcache;
+pub mod linalg;
+pub mod log;
+pub mod model;
+pub mod net;
+pub mod netsec;
+pub mod nn;
+pub mod optim;
+pub mod os;
+pub mod path;
+pub mod quant;
+pub mod random;
+pub mod regex;
+pub mod safetensors;
+pub mod serve;
+pub mod time;
+pub mod tokenizer;
+
+pub use json::Json;
+pub use random::Rng;

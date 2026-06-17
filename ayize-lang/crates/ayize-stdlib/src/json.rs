@@ -1,0 +1,452 @@
+//! JSON nativo — parser + serializador (sem dependências). O lever de interop nº 1:
+//! configs, APIs e datasets falam JSON. Preserva a ordem das chaves dos objectos.
+
+use std::fmt::Write as _;
+
+/// Um valor JSON.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    Num(f64),
+    Str(String),
+    Array(Vec<Json>),
+    /// Objecto com ordem de inserção preservada.
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    /// Acede a um campo de um objecto pelo nome.
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Object(pairs) => pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+}
+
+/// Faz o parse de uma string JSON.
+/// Profundidade máxima de aninhamento. Input não-confiável com milhares de `[`/`{`
+/// aninhados deixa de causar *stack overflow* (DoS) e passa a um `Err` limpo (H2).
+pub const MAX_JSON_DEPTH: usize = 256;
+
+pub fn parse(src: &str) -> Result<Json, String> {
+    let mut p = Parser { bytes: src.as_bytes(), pos: 0, depth: 0 };
+    p.skip_ws();
+    let v = p.value()?;
+    p.skip_ws();
+    if p.pos != p.bytes.len() {
+        return Err(format!("trailing garbage after JSON value at position {}", p.pos));
+    }
+    Ok(v)
+}
+
+/// Serializa um valor JSON para texto (compacto).
+pub fn to_string(v: &Json) -> String {
+    let mut out = String::new();
+    write_json(v, &mut out);
+    out
+}
+
+fn write_json(v: &Json, out: &mut String) {
+    match v {
+        Json::Null => out.push_str("null"),
+        Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Json::Num(n) => {
+            let _ = write!(out, "{n}");
+        }
+        Json::Str(s) => write_escaped(s, out),
+        Json::Array(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_json(item, out);
+            }
+            out.push(']');
+        }
+        Json::Object(pairs) => {
+            out.push('{');
+            for (i, (k, val)) in pairs.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_escaped(k, out);
+                out.push(':');
+                write_json(val, out);
+            }
+            out.push('}');
+        }
+    }
+}
+
+// ── Pretty-printing (json.jq) ──────────────────────────────────────────────
+// Códigos ANSI para a saída colorida no terminal (estilo `jq`).
+const C_KEY: &str = "\x1b[36m"; // ciano — chaves
+const C_STR: &str = "\x1b[32m"; // verde — strings
+const C_NUM: &str = "\x1b[33m"; // amarelo — números
+const C_LIT: &str = "\x1b[35m"; // magenta — true/false/null
+const C_RST: &str = "\x1b[0m";
+
+fn paint(color: bool, code: &str, text: &str) -> String {
+    if color {
+        format!("{code}{text}{C_RST}")
+    } else {
+        text.to_string()
+    }
+}
+
+fn quoted(s: &str) -> String {
+    let mut out = String::new();
+    write_escaped(s, &mut out);
+    out
+}
+
+/// Pretty-print indentado (elegante), sem cor — ideal para ficheiros e pipes.
+/// `indent` = nº de espaços por nível.
+pub fn jq(v: &Json, indent: usize) -> String {
+    jq_impl(v, indent, 0, false)
+}
+
+/// Pretty-print indentado e **colorido** (ANSI) — para o terminal, estilo `jq`.
+pub fn jq_color(v: &Json, indent: usize) -> String {
+    jq_impl(v, indent, 0, true)
+}
+
+fn jq_impl(v: &Json, indent: usize, depth: usize, color: bool) -> String {
+    let pad = |d: usize| " ".repeat(indent * d);
+    match v {
+        Json::Null => paint(color, C_LIT, "null"),
+        Json::Bool(b) => paint(color, C_LIT, if *b { "true" } else { "false" }),
+        Json::Num(n) => paint(color, C_NUM, &n.to_string()),
+        Json::Str(s) => paint(color, C_STR, &quoted(s)),
+        Json::Array(items) => {
+            if items.is_empty() {
+                return "[]".to_string();
+            }
+            let mut out = String::from("[\n");
+            for (i, item) in items.iter().enumerate() {
+                out.push_str(&pad(depth + 1));
+                out.push_str(&jq_impl(item, indent, depth + 1, color));
+                if i + 1 < items.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out.push_str(&pad(depth));
+            out.push(']');
+            out
+        }
+        Json::Object(pairs) => {
+            if pairs.is_empty() {
+                return "{}".to_string();
+            }
+            let mut out = String::from("{\n");
+            for (i, (k, val)) in pairs.iter().enumerate() {
+                out.push_str(&pad(depth + 1));
+                out.push_str(&paint(color, C_KEY, &quoted(k)));
+                out.push_str(": ");
+                out.push_str(&jq_impl(val, indent, depth + 1, color));
+                if i + 1 < pairs.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out.push_str(&pad(depth));
+            out.push('}');
+            out
+        }
+    }
+}
+
+fn write_escaped(s: &str, out: &mut String) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+struct Parser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    depth: usize,
+}
+
+impl Parser<'_> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\n' | b'\r') {
+            self.pos += 1;
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn value(&mut self) -> Result<Json, String> {
+        self.skip_ws();
+        match self.peek() {
+            Some(b'{') => self.nested(Self::object),
+            Some(b'[') => self.nested(Self::array),
+            Some(b'"') => Ok(Json::Str(self.string()?)),
+            Some(b't') | Some(b'f') => self.boolean(),
+            Some(b'n') => self.null(),
+            Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
+            other => Err(format!("unexpected token: {other:?} at position {}", self.pos)),
+        }
+    }
+
+    /// Entra num container (`{`/`[`) contando a profundidade — para o input não
+    /// poder forçar recursão ilimitada (DoS). `Err` limpo ao exceder o limite.
+    fn nested(&mut self, f: fn(&mut Self) -> Result<Json, String>) -> Result<Json, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting too deep (> {MAX_JSON_DEPTH}); possible DoS"));
+        }
+        let r = f(self);
+        self.depth -= 1;
+        r
+    }
+
+    fn object(&mut self) -> Result<Json, String> {
+        self.pos += 1; // '{'
+        let mut pairs = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b'}') {
+            self.pos += 1;
+            return Ok(Json::Object(pairs));
+        }
+        loop {
+            self.skip_ws();
+            let key = self.string()?;
+            self.skip_ws();
+            if self.peek() != Some(b':') {
+                return Err(format!("expected ':' at position {}", self.pos));
+            }
+            self.pos += 1;
+            let val = self.value()?;
+            pairs.push((key, val));
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b'}') => {
+                    self.pos += 1;
+                    return Ok(Json::Object(pairs));
+                }
+                _ => return Err(format!("expected ',' or '}}' at position {}", self.pos)),
+            }
+        }
+    }
+
+    fn array(&mut self) -> Result<Json, String> {
+        self.pos += 1; // '['
+        let mut items = Vec::new();
+        self.skip_ws();
+        if self.peek() == Some(b']') {
+            self.pos += 1;
+            return Ok(Json::Array(items));
+        }
+        loop {
+            let v = self.value()?;
+            items.push(v);
+            self.skip_ws();
+            match self.peek() {
+                Some(b',') => self.pos += 1,
+                Some(b']') => {
+                    self.pos += 1;
+                    return Ok(Json::Array(items));
+                }
+                _ => return Err(format!("expected ',' or ']' at position {}", self.pos)),
+            }
+        }
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        if self.peek() != Some(b'"') {
+            return Err(format!("expected '\"' at position {}", self.pos));
+        }
+        self.pos += 1;
+        // Acumulamos BYTES (não `c as char`) para preservar UTF-8 multi-byte (ex.: "olá").
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(c) = self.peek() {
+            self.pos += 1;
+            match c {
+                b'"' => return String::from_utf8(buf).map_err(|_| "invalid UTF-8".to_string()),
+                b'\\' => {
+                    let e = self.peek().ok_or("escape at end of input")?;
+                    self.pos += 1;
+                    match e {
+                        b'"' => buf.push(b'"'),
+                        b'\\' => buf.push(b'\\'),
+                        b'/' => buf.push(b'/'),
+                        b'n' => buf.push(b'\n'),
+                        b't' => buf.push(b'\t'),
+                        b'r' => buf.push(b'\r'),
+                        other => return Err(format!("invalid escape: {other:?}")),
+                    }
+                }
+                _ => buf.push(c),
+            }
+        }
+        Err("unterminated string".into())
+    }
+
+    fn number(&mut self) -> Result<Json, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() || c == b'.' || c == b'e' || c == b'E' || c == b'+' || c == b'-' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap();
+        text.parse::<f64>()
+            .map(Json::Num)
+            .map_err(|_| format!("invalid number: {text}"))
+    }
+
+    fn boolean(&mut self) -> Result<Json, String> {
+        if self.bytes[self.pos..].starts_with(b"true") {
+            self.pos += 4;
+            Ok(Json::Bool(true))
+        } else if self.bytes[self.pos..].starts_with(b"false") {
+            self.pos += 5;
+            Ok(Json::Bool(false))
+        } else {
+            Err(format!("invalid boolean at position {}", self.pos))
+        }
+    }
+
+    fn null(&mut self) -> Result<Json, String> {
+        if self.bytes[self.pos..].starts_with(b"null") {
+            self.pos += 4;
+            Ok(Json::Null)
+        } else {
+            Err(format!("expected 'null' at position {}", self.pos))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aninhamento_profundo_e_erro_nao_crash() {
+        // Hardening H2: input hostil (300 níveis) → Err limpo, não stack overflow.
+        let hostil = "[".repeat(300) + &"]".repeat(300);
+        let err = parse(&hostil).unwrap_err();
+        assert!(err.contains("too deep"), "veio: {err}");
+        // aninhamento moderado (10) continua a parsear bem.
+        let ok = "[".repeat(10) + "1" + &"]".repeat(10);
+        assert!(parse(&ok).is_ok());
+    }
+
+    #[test]
+    fn parse_primitivos() {
+        assert_eq!(parse("true").unwrap(), Json::Bool(true));
+        assert_eq!(parse("null").unwrap(), Json::Null);
+        assert_eq!(parse("42").unwrap(), Json::Num(42.0));
+        assert_eq!(parse("-3.5").unwrap(), Json::Num(-3.5));
+        assert_eq!(parse("\"olá\"").unwrap(), Json::Str("olá".into()));
+    }
+
+    #[test]
+    fn parse_objecto_aninhado() {
+        let v = parse(r#"{"nome":"ayize","versao":1,"tags":["llm",true,null]}"#).unwrap();
+        assert_eq!(v.get("nome"), Some(&Json::Str("ayize".into())));
+        assert_eq!(v.get("versao"), Some(&Json::Num(1.0)));
+        if let Some(Json::Array(a)) = v.get("tags") {
+            assert_eq!(a.len(), 3);
+            assert_eq!(a[1], Json::Bool(true));
+            assert_eq!(a[2], Json::Null);
+        } else {
+            panic!("tags não é array");
+        }
+    }
+
+    #[test]
+    fn ignora_espacos() {
+        let v = parse("  {  \"a\" : 1 , \"b\" : 2 }  ").unwrap();
+        assert_eq!(v.get("a"), Some(&Json::Num(1.0)));
+        assert_eq!(v.get("b"), Some(&Json::Num(2.0)));
+    }
+
+    #[test]
+    fn round_trip_preserva_ordem() {
+        let src = r#"{"z":1,"a":2,"m":[1,2,3]}"#;
+        let v = parse(src).unwrap();
+        // serializar e voltar a parsear dá o mesmo valor; a ordem das chaves mantém-se
+        assert_eq!(to_string(&v), src);
+        assert_eq!(parse(&to_string(&v)).unwrap(), v);
+    }
+
+    #[test]
+    fn escapes() {
+        let v = parse(r#""linha1\nlinha2\t\"fim\"""#).unwrap();
+        assert_eq!(v, Json::Str("linha1\nlinha2\t\"fim\"".into()));
+        assert_eq!(to_string(&v), r#""linha1\nlinha2\t\"fim\"""#);
+    }
+
+    #[test]
+    fn jq_indenta_de_forma_elegante() {
+        let v = parse(r#"{"a":1,"b":[1,2]}"#).unwrap();
+        let esperado = "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}";
+        assert_eq!(jq(&v, 2), esperado);
+    }
+
+    #[test]
+    fn jq_objecto_e_array_vazios() {
+        assert_eq!(jq(&parse("{}").unwrap(), 2), "{}");
+        assert_eq!(jq(&parse("[]").unwrap(), 4), "[]");
+    }
+
+    #[test]
+    fn jq_color_tem_ansi_e_sem_cor_iguala_jq() {
+        let v = parse(r#"{"nome":"ayize","tags":[true,null]}"#).unwrap();
+        let colorido = jq_color(&v, 2);
+        assert!(colorido.contains("\x1b[")); // tem códigos de cor
+        // remover os códigos ANSI deve dar exactamente a versão sem cor
+        let limpo = strip_ansi(&colorido);
+        assert_eq!(limpo, jq(&v, 2));
+    }
+
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                // consome até ao 'm' do código ANSI
+                for x in chars.by_ref() {
+                    if x == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn erro_em_json_invalido() {
+        assert!(parse("{").is_err());
+        assert!(parse("[1,2").is_err());
+        assert!(parse("tru").is_err());
+        assert!(parse("1 2").is_err()); // lixo após o valor
+    }
+}

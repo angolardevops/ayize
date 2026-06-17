@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 12 — Toolchain ayeze · Ayeze Tutor</title>
-  <meta name="description" content="A toolchain ayeze: gestor de projecto estilo cargo (new/build/run/test/fmt/lint/doc/publish), o manifesto Ayeze.toml, formatter, linter com auto-fix e o subcomando dataset load.">
+  <title>Parte 12 — Toolchain ayize · Ayize Tutor</title>
+  <meta name="description" content="A toolchain ayize: gestor de projecto estilo cargo (new/build/run/test/fmt/lint/doc/publish), o manifesto Ayize.toml, formatter, linter com auto-fix e o subcomando dataset load.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -26,18 +26,18 @@
 
       <div class="part-head">
         <span class="crumb">Curso · Parte 12 de 16</span>
-        <h1>Toolchain <code>ayeze</code></h1>
+        <h1>Toolchain <code>ayize</code></h1>
         <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
           Uma linguagem só com compilador não chega a ser adoptada. O que faz o Rust e o Go agradáveis no
           dia-a-dia é a <strong>ferramenta única</strong> que cria, compila, corre, testa, formata e analisa o
-          projecto. Construímos a <code>ayeze</code> — o <code>cargo</code>/<code>go</code> da nossa linguagem —
+          projecto. Construímos a <code>ayize</code> — o <code>cargo</code>/<code>go</code> da nossa linguagem —
           incluindo <code>build --target</code> e <code>dataset load</code>.
         </p>
         <div class="meta-row">
           <span>⏱ <strong>~55 min</strong></span>
           <span>🎚 Dificuldade: <strong>prática</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–11</strong></span>
-          <span>💻 Entregável: <strong>comando <code>ayeze</code></strong></span>
+          <span>💻 Entregável: <strong>comando <code>ayize</code></strong></span>
         </div>
       </div>
 
@@ -46,10 +46,10 @@
           <span class="ico">🎯</span>
           <div>
             <p class="ct-title">Objectivo desta parte</p>
-            <p>Construir a CLI <code>ayeze</code> (no crate <code>ayeze-cli</code>): os comandos
+            <p>Construir a CLI <code>ayize</code> (no crate <code>ayize-cli</code>): os comandos
             <code>new</code>, <code>build</code> (com <code>--target</code>), <code>run</code>, <code>test</code>,
             <code>fmt</code>, <code>lint</code>, <code>doc</code> e <code>dataset load</code>; o manifesto
-            <strong><code>Ayeze.toml</code></strong>; o <strong>formatter</strong> e o <strong>linter</strong>
+            <strong><code>Ayize.toml</code></strong>; o <strong>formatter</strong> e o <strong>linter</strong>
             (reutilizando os diagnósticos da Parte 6/7, com auto-fix). É a peça que baixa a fricção de adopção a zero.</p>
           </div>
         </div>
@@ -64,55 +64,55 @@
         prática, o que decide se um principiante fica ou desiste.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Tarefa</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th><strong>Ayeze</strong></th></tr></thead>
+            <thead><tr><th>Tarefa</th><th class="badge-rust">Rust</th><th class="badge-go">Go</th><th><strong>Ayize</strong></th></tr></thead>
             <tbody>
-              <tr><td>Criar projecto</td><td><code>cargo new</code></td><td><code>go mod init</code></td><td><code>ayeze new</code></td></tr>
-              <tr><td>Compilar</td><td><code>cargo build</code></td><td><code>go build</code></td><td><code>ayeze build</code></td></tr>
-              <tr><td>Correr</td><td><code>cargo run</code></td><td><code>go run</code></td><td><code>ayeze run</code></td></tr>
-              <tr><td>Testar</td><td><code>cargo test</code></td><td><code>go test</code></td><td><code>ayeze test</code></td></tr>
-              <tr><td>Formatar</td><td><code>cargo fmt</code></td><td><code>go fmt</code></td><td><code>ayeze fmt</code></td></tr>
-              <tr><td>Analisar</td><td><code>cargo clippy</code></td><td><code>go vet</code></td><td><code>ayeze lint</code></td></tr>
+              <tr><td>Criar projecto</td><td><code>cargo new</code></td><td><code>go mod init</code></td><td><code>ayize new</code></td></tr>
+              <tr><td>Compilar</td><td><code>cargo build</code></td><td><code>go build</code></td><td><code>ayize build</code></td></tr>
+              <tr><td>Correr</td><td><code>cargo run</code></td><td><code>go run</code></td><td><code>ayize run</code></td></tr>
+              <tr><td>Testar</td><td><code>cargo test</code></td><td><code>go test</code></td><td><code>ayize test</code></td></tr>
+              <tr><td>Formatar</td><td><code>cargo fmt</code></td><td><code>go fmt</code></td><td><code>ayize fmt</code></td></tr>
+              <tr><td>Analisar</td><td><code>cargo clippy</code></td><td><code>go vet</code></td><td><code>ayize lint</code></td></tr>
             </tbody>
           </table>
         </div>
         <div class="callout tip">
           <span class="ico">💡</span>
           <div><p style="margin:0">A lição do Go é radical: <strong>uma só ferramenta, uma só forma de fazer</strong>.
-          Sem debates de formatação (o <code>fmt</code> é canónico), sem zoo de build systems. A Ayeze segue esse
+          Sem debates de formatação (o <code>fmt</code> é canónico), sem zoo de build systems. A Ayize segue esse
           princípio — convenção sobre configuração.</p></div>
         </div>
       </section>
 
       <!-- ========== 12.2 CLI ========== -->
       <section>
-        <h2 id="cli" data-short="12.2 · A CLI">12.2 — A CLI <code>ayeze</code></h2>
+        <h2 id="cli" data-short="12.2 · A CLI">12.2 — A CLI <code>ayize</code></h2>
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Binário real e funcional:</strong> <a href="../ayeze-lang/crates/ayeze-cli/src/main.rs" target="_blank"><code>ayeze-cli/</code></a>
-            (<a href="../ayeze-lang/crates/ayeze-cli/src/main.rs" target="_blank">main.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-cli/src/fmt.rs" target="_blank">fmt.rs</a>) implementa <strong>hoje</strong>
+            <strong>Binário real e funcional:</strong> <a href="../ayize-lang/crates/ayize-cli/src/main.rs" target="_blank"><code>ayize-cli/</code></a>
+            (<a href="../ayize-lang/crates/ayize-cli/src/main.rs" target="_blank">main.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-cli/src/fmt.rs" target="_blank">fmt.rs</a>) implementa <strong>hoje</strong>
             <code>run</code>, <code>check</code>, <code>fmt</code>, <code>new</code> e <code>test</code> sobre o
-            <code>ayeze-driver</code> — verificados na secção de validação. Sem ficheiro,
+            <code>ayize-driver</code> — verificados na secção de validação. Sem ficheiro,
             <code>run</code>/<code>check</code>/<code>fmt</code>/<code>test</code> descobrem o <strong>entrypoint</strong>
-            pelo <code>Ayeze.toml</code> (chave <code>entry</code>, default <code>src/main.az</code>) — tal como o
-            <code>cargo</code> usa o <code>Cargo.toml</code>. O <code>ayeze test</code> corre as funções
+            pelo <code>Ayize.toml</code> (chave <code>entry</code>, default <code>src/main.az</code>) — tal como o
+            <code>cargo</code> usa o <code>Cargo.toml</code>. O <code>ayize test</code> corre as funções
             <code>fn test_*()</code> (com o builtin <code>assert</code>) e devolve exit-code ≠ 0 em falha (pronto para
-            CI). <code>ayeze run --jit</code> (experimental, build com a feature <code>jit</code>) tenta o
+            CI). <code>ayize run --jit</code> (experimental, build com a feature <code>jit</code>) tenta o
             <strong>backend compilado</strong> (JIT LLVM do subset numérico) e cai no interpretador se o
             programa estiver fora do subset — ver <a href="../docs/ROADMAP.md" target="_blank">ROADMAP</a>.
             Os subcomandos abaixo (<code>build --target</code>, <code>lint</code>, <code>dataset</code>) são o
             design completo (roadmap).
           </div>
         </div>
-        <p>O <code>ayeze-cli</code> é um binário que despacha subcomandos. Em Rust, o <code>clap</code> torna isto
+        <p>O <code>ayize-cli</code> é um binário que despacha subcomandos. Em Rust, o <code>clap</code> torna isto
         declarativo:</p>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">main.rs — design completo da CLI (o repo implementa run/check/fmt/new)</span></div>
 <pre><code class="language-rust">use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
-#[command(name = "ayeze", version, about = "A toolchain da linguagem Ayeze")]
+#[command(name = "ayize", version, about = "A toolchain da linguagem Ayize")]
 struct Cli { #[command(subcommand)] cmd: Cmd }
 
 #[derive(Subcommand)]
@@ -128,7 +128,7 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
-enum DatasetOp { Load { nome: String } }          // ayeze dataset load wikitext
+enum DatasetOp { Load { nome: String } }          // ayize dataset load wikitext
 
 fn main() {
     match Cli::parse().cmd {
@@ -145,24 +145,24 @@ fn main() {
         </div>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">o fluxo de trabalho típico</span></div>
-<pre><code class="language-bash">ayeze new meu-llm           # cria o projecto (estrutura + Ayeze.toml)
+<pre><code class="language-bash">ayize new meu-llm           # cria o projecto (estrutura + Ayize.toml)
 cd meu-llm
-ayeze run                   # compila e corre (debug)
-ayeze test                  # corre os testes
-ayeze fmt                   # formata tudo
-ayeze lint --fix            # analisa e corrige o que puder
-ayeze build --release --target linux/amd64    # binário optimizado para Linux x86_64
-ayeze dataset load wikitext-103               # carrega o dataset em memória (Parte 16)</code></pre>
+ayize run                   # compila e corre (debug)
+ayize test                  # corre os testes
+ayize fmt                   # formata tudo
+ayize lint --fix            # analisa e corrige o que puder
+ayize build --release --target linux/amd64    # binário optimizado para Linux x86_64
+ayize dataset load wikitext-103               # carrega o dataset em memória (Parte 16)</code></pre>
         </div>
       </section>
 
       <!-- ========== 12.3 MANIFESTO ========== -->
       <section>
-        <h2 id="manifesto" data-short="12.3 · Ayeze.toml">12.3 — Estrutura e manifesto <code>Ayeze.toml</code></h2>
-        <p>Tal como o <code>Cargo.toml</code>, o <code>Ayeze.toml</code> descreve o projecto: metadados,
-        dependências e configuração. <code>ayeze new</code> gera tudo:</p>
+        <h2 id="manifesto" data-short="12.3 · Ayize.toml">12.3 — Estrutura e manifesto <code>Ayize.toml</code></h2>
+        <p>Tal como o <code>Cargo.toml</code>, o <code>Ayize.toml</code> descreve o projecto: metadados,
+        dependências e configuração. <code>ayize new</code> gera tudo:</p>
         <div class="ascii">meu-llm/
-├── Ayeze.toml          # manifesto do projecto
+├── Ayize.toml          # manifesto do projecto
 ├── src/
 │   ├── main.az         # ponto de entrada (fn main)
 │   └── lib.az          # biblioteca
@@ -170,7 +170,7 @@ ayeze dataset load wikitext-103               # carrega o dataset em memória (P
 │   └── basico_test.az
 └── .gitignore</div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">Ayeze.toml</span></div>
+          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">Ayize.toml</span></div>
 <pre><code class="language-toml">[package]
 name = "meu-llm"
 version = "0.1.0"
@@ -199,20 +199,20 @@ device  = "auto"             # auto = a HAL escolhe (GPU &gt; CPU)</code></pre>
 
       <!-- ========== 12.4 FMT ========== -->
       <section>
-        <h2 id="fmt" data-short="12.4 · Formatter">12.4 — <code>ayeze fmt</code>: o formatter canónico</h2>
+        <h2 id="fmt" data-short="12.4 · Formatter">12.4 — <code>ayize fmt</code>: o formatter canónico</h2>
         <p>O formatter pega no código e reescreve-o num estilo único e não-negociável. A genialidade do
         <code>gofmt</code> foi <strong>matar o debate</strong>: não há opções de estilo, há <em>o</em> estilo.
         Tecnicamente, é simples: parse-se o código para a AST (já temos o parser!) e <strong>reimprime-se</strong>
         a AST com regras fixas — um <em>pretty-printer</em>.</p>
         <div class="code-compare">
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">antes</span></div>
-<pre><code class="language-ayeze">fn  add(a:int,b:int)->int{
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">antes</span></div>
+<pre><code class="language-ayize">fn  add(a:int,b:int)->int{
 return a+b }</code></pre>
           </div>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">depois de ayeze fmt (saída REAL do formatter)</span></div>
-<pre><code class="language-ayeze">fn add(a: int, b: int) -> int {
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">depois de ayize fmt (saída REAL do formatter)</span></div>
+<pre><code class="language-ayize">fn add(a: int, b: int) -> int {
     return a + b
 }</code></pre>
           </div>
@@ -220,14 +220,14 @@ return a+b }</code></pre>
         <div class="callout tip">
           <span class="ico">🧹</span>
           <div><p style="margin:0">Como o formatter reusa o <em>nosso</em> parser, é impossível ele “formatar
-          para algo que não compila” — o output é sempre a reimpressão fiel de uma AST válida. <code>ayeze fmt
+          para algo que não compila” — o output é sempre a reimpressão fiel de uma AST válida. <code>ayize fmt
           --check</code> não altera nada e falha se algo não estiver formatado: perfeito para CI.</p></div>
         </div>
       </section>
 
       <!-- ========== 12.5 LINT ========== -->
       <section>
-        <h2 id="lint" data-short="12.5 · Linter">12.5 — <code>ayeze lint</code>: análise estática com auto-fix</h2>
+        <h2 id="lint" data-short="12.5 · Linter">12.5 — <code>ayize lint</code>: análise estática com auto-fix</h2>
         <p>O linter vai além do compilador: aponta código que <em>compila mas cheira mal</em>. Reutiliza os
         avisos da análise semântica (Parte 7) e acrescenta padrões suspeitos — e muitos têm <strong>auto-fix</strong>.</p>
         <div class="table-wrap">
@@ -242,7 +242,7 @@ return a+b }</code></pre>
             </tbody>
           </table>
         </div>
-        <div class="ascii">$ ayeze lint
+        <div class="ascii">$ ayize lint
 warning[L0042]: redundant tensor copy `w` in the training loop
   ┌─ train.az:14:18
   │
@@ -250,9 +250,9 @@ warning[L0042]: redundant tensor copy `w` in the training loop
   │              ^^^^^^^^^ this 340 MB copy runs on every iteration
   │
   = help: use `w` directly (it is only read), or move the copy out of the loop
-  = note: `ayeze lint --fix` does not fix this (it needs your decision)
+  = note: `ayize lint --fix` does not fix this (it needs your decision)
 
-3 warnings · 1 automatically fixable (run `ayeze lint --fix`)</div>
+3 warnings · 1 automatically fixable (run `ayize lint --fix`)</div>
         <div class="callout note">
           <span class="ico">🎯</span>
           <div><p style="margin:0">Repara no lint <code>redundant-clone</code>/<code>host-device-copy</code>: são
@@ -264,22 +264,22 @@ warning[L0042]: redundant tensor copy `w` in the training loop
 
       <!-- ========== 12.6 DATASET ========== -->
       <section>
-        <h2 id="dataset" data-short="12.6 · dataset load">12.6 — <code>ayeze dataset load</code></h2>
+        <h2 id="dataset" data-short="12.6 · dataset load">12.6 — <code>ayize dataset load</code></h2>
         <p>Um subcomando dedicado a um problema real do treino de LLMs: ter os dados prontos. O
-        <code>ayeze dataset load &lt;nome&gt;</code> descarrega (se preciso), descomprime, tokeniza opcionalmente, e
+        <code>ayize dataset load &lt;nome&gt;</code> descarrega (se preciso), descomprime, tokeniza opcionalmente, e
         <strong>carrega tudo em memória</strong> num formato pronto para o pré-treino — eliminando o passo de
         scripts ad-hoc que toda a gente reescreve.</p>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">terminal</span></div>
-<pre><code class="language-bash">$ ayeze dataset load wikitext-103
+<pre><code class="language-bash">$ ayize dataset load wikitext-103
   ↓ a descarregar wikitext-103 (181 MB) ........ ok
   ⊞ a descomprimir e a validar checksum ......... ok
   ⧉ a carregar em memória (mmap + cache) ........ ok
   ✓ 103M tokens prontos · acessível como `dataset.wikitext_103`</code></pre>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">e no código (Parte 16)</span></div>
-<pre><code class="language-ayeze">import dataset
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">e no código (Parte 16)</span></div>
+<pre><code class="language-ayize">import dataset
 let data = dataset.load("wikitext-103")      // em memória, instantâneo após o load
 for batch in data.batches(size: 32) {
     model.step(batch)
@@ -287,8 +287,8 @@ for batch in data.batches(size: 32) {
         </div>
         <div class="callout selfhost">
           <span class="ico">🔁</span>
-          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> a CLI <code>ayeze</code> é o candidato
-          natural a ser escrita <em>em Ayeze</em> (já temos a stdlib de I/O, http e o parser). Uma toolchain
+          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> a CLI <code>ayize</code> é o candidato
+          natural a ser escrita <em>em Ayize</em> (já temos a stdlib de I/O, http e o parser). Uma toolchain
           escrita na própria linguagem é mais um sinal de que ela é completa.</p></div>
         </div>
       </section>
@@ -296,10 +296,10 @@ for batch in data.batches(size: 32) {
       <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
       <section>
         <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
-        <p>A toolchain <code>ayeze</code> é um <strong>binário real</strong>. Aqui está a sua saída a correr
+        <p>A toolchain <code>ayize</code> é um <strong>binário real</strong>. Aqui está a sua saída a correr
         sobre os exemplos <code>.az</code> do repositório.</p>
         <div class="validation">
-          <header><span class="tag">verificado</span> O binário <code>ayeze</code> a funcionar</header>
+          <header><span class="tag">verificado</span> O binário <code>ayize</code> a funcionar</header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>6/6</b><span>testes do formatter</span></div>
@@ -308,27 +308,27 @@ for batch in data.batches(size: 32) {
               <div class="metric ok"><b>idempotente</b><span>fmt(fmt(x))=fmt(x)</span></div>
             </div>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário ayeze</span></div>
-<pre><code class="language-bash">$ ayeze run examples/fib.az
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário ayize</span></div>
+<pre><code class="language-bash">$ ayize run examples/fib.az
 Int(55)
 
-$ ayeze check examples/factorial.az
+$ ayize check examples/factorial.az
 ✓ examples/factorial.az: sem problemas
 
-$ ayeze check programa_com_erro.az
+$ ayize check programa_com_erro.az
 [E0425] error: name `foo` is not in scope        # exit 1
 
-$ ayeze fmt --check desformatado.az
-desformatado.az: não está formatado (corre `ayeze fmt ...`)   # exit 1
+$ ayize fmt --check desformatado.az
+desformatado.az: não está formatado (corre `ayize fmt ...`)   # exit 1
 
-$ ayeze fmt desformatado.az      # "fn  add(a:int,b:int)->int{return a+b}"  →
+$ ayize fmt desformatado.az      # "fn  add(a:int,b:int)->int{return a+b}"  →
 fn add(a: int, b: int) -> int {
     return a + b
 }</code></pre>
             </div>
             <p style="font-size:.9rem;color:var(--text-soft)">O <code>fmt</code> é o pretty-printer da AST (reusa o
             parser): a saída acima é o que ele produz de verdade — e é <strong>idempotente</strong> (formatar duas
-            vezes dá o mesmo). O <code>check</code> reusa o <code>ayeze-driver</code> (resolução de nomes + retornos).</p>
+            vezes dá o mesmo). O <code>check</code> reusa o <code>ayize-driver</code> (resolução de nomes + retornos).</p>
             <div class="callout warn">
               <span class="ico">🧭</span>
               <div><p style="margin:0"><strong>Roadmap honesto:</strong> <code>run</code>/<code>check</code>/<code>fmt</code>/<code>new</code>
@@ -346,7 +346,7 @@ fn add(a: int, b: int) -> int {
         <div class="decision">
           <header><span class="tag">Decisão 1</span> Toolchain única e integrada (convenção sobre configuração)</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd>Um só comando <code>ayeze</code> com tudo: build, run, test, fmt, lint, doc, dataset. Formatter <strong>canónico</strong> sem opções de estilo.</dd>
+            <dt>Decisão</dt><dd>Um só comando <code>ayize</code> com tudo: build, run, test, fmt, lint, doc, dataset. Formatter <strong>canónico</strong> sem opções de estilo.</dd>
             <dt>Alternativas</dt><dd>Ferramentas separadas (estilo C++): mais flexível, muito mais fricção e fragmentação.</dd>
             <dt>Razão</dt><dd>A fricção de adopção é o que mata linguagens novas. Uma ferramenta, uma forma de fazer — a lição do Go/Rust. O <code>fmt</code> canónico mata o debate de estilo.</dd>
             <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (gofmt, go tool) + <span class="badge-rust">Rust</span> (cargo)</span></dd>
@@ -355,9 +355,9 @@ fn add(a: int, b: int) -> int {
         <div class="decision">
           <header><span class="tag">Decisão 2</span> Linter com lints específicos de LLM + auto-fix</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd>O <code>ayeze lint</code> reusa os avisos da Parte 7 e acrescenta lints de domínio (cópias de tensores, transferências host↔device), com <code>--fix</code> automático onde é seguro.</dd>
+            <dt>Decisão</dt><dd>O <code>ayize lint</code> reusa os avisos da Parte 7 e acrescenta lints de domínio (cópias de tensores, transferências host↔device), com <code>--fix</code> automático onde é seguro.</dd>
             <dt>Alternativas</dt><dd>Linter genérico (não conhece tensores); sem linter (deixa bugs de performance passar).</dd>
-            <dt>Razão</dt><dd>Os erros caros em ML são de <em>performance</em> (cópias, transferências), invisíveis a linters genéricos. Como a Ayeze conhece tensores, pode avisar — diferencial real.</dd>
+            <dt>Razão</dt><dd>Os erros caros em ML são de <em>performance</em> (cópias, transferências), invisíveis a linters genéricos. Como a Ayize conhece tensores, pode avisar — diferencial real.</dd>
             <dt>Inspiração</dt><dd><span class="insp"><span class="badge-rust">clippy</span> (auto-fix) especializado para tensores</span></dd>
           </dl>
         </div>
@@ -369,27 +369,27 @@ fn add(a: int, b: int) -> int {
 
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 1</span> Mapeia os comandos <span class="ex-diff">● fácil</span></div>
-          <p>Para cada objectivo, qual o comando <code>ayeze</code>? (a) gerar binário Windows optimizado;
+          <p>Para cada objectivo, qual o comando <code>ayize</code>? (a) gerar binário Windows optimizado;
           (b) verificar formatação em CI sem alterar ficheiros; (c) corrigir automaticamente o que o linter
           conseguir.</p>
           <details class="solution">
             <summary>Ver gabarito</summary>
             <ul>
-              <li><strong>(a)</strong> <code>ayeze build --release --target windows/amd64</code></li>
-              <li><strong>(b)</strong> <code>ayeze fmt --check</code> (não altera; falha se algo estiver mal formatado)</li>
-              <li><strong>(c)</strong> <code>ayeze lint --fix</code></li>
+              <li><strong>(a)</strong> <code>ayize build --release --target windows/amd64</code></li>
+              <li><strong>(b)</strong> <code>ayize fmt --check</code> (não altera; falha se algo estiver mal formatado)</li>
+              <li><strong>(c)</strong> <code>ayize lint --fix</code></li>
             </ul>
           </details>
         </div>
 
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 2</span> Como funciona o <code>fmt</code>? <span class="ex-diff">●● médio</span></div>
-          <p>Explica, em duas frases, porque é que o <code>ayeze fmt</code> nunca pode produzir código que não
+          <p>Explica, em duas frases, porque é que o <code>ayize fmt</code> nunca pode produzir código que não
           compila — e que componente das partes anteriores ele reutiliza.</p>
           <details class="solution">
             <summary>Ver gabarito</summary>
             <p>O <code>fmt</code> primeiro <strong>parseia</strong> o código para a AST (reutiliza o
-            <code>ayeze-parser</code> da Parte 5) e depois <strong>reimprime</strong> essa AST com regras fixas
+            <code>ayize-parser</code> da Parte 5) e depois <strong>reimprime</strong> essa AST com regras fixas
             (um <em>pretty-printer</em>). Como o output é sempre a serialização de uma AST válida, é por
             construção sintaticamente correcto — se o input não parseava, o <code>fmt</code> recusa-se a formatar
             em vez de produzir lixo.</p>
@@ -397,16 +397,16 @@ fn add(a: int, b: int) -> int {
         </div>
 
         <div class="exercise">
-          <div class="ex-head"><span class="ex-tag">Ex 3</span> Um lint que só a Ayeze pode ter <span class="ex-diff">●●● desafio</span></div>
+          <div class="ex-head"><span class="ex-tag">Ex 3</span> Um lint que só a Ayize pode ter <span class="ex-diff">●●● desafio</span></div>
           <p>Propõe um lint de performance específico de LLMs (diferente dos do texto) que um linter de uma
-          linguagem genérica <em>não</em> conseguiria implementar. Porque é que a Ayeze consegue?</p>
+          linguagem genérica <em>não</em> conseguiria implementar. Porque é que a Ayize consegue?</p>
           <details class="solution">
             <summary>Ver resposta-modelo</summary>
             <p>Exemplo: <strong><code>matmul-shape-mismatch-warning</code></strong> — avisar quando as formas de
             dois tensores num <code>a @ b</code> tornam o matmul ineficiente (ex.: dimensão de contracção muito
             pequena, desperdiçando SIMD) ou exigem um <em>reshape</em> escondido. Ou
             <strong><code>recompute-in-loop</code></strong>: detectar que <code>softmax(scores)</code> é
-            recalculado quando podia ser <em>cached</em>. A Ayeze consegue porque <code>tensor</code> é um
+            recalculado quando podia ser <em>cached</em>. A Ayize consegue porque <code>tensor</code> é um
             <strong>tipo primitivo com forma conhecida</strong> e o <code>@</code> é um operador da linguagem — o
             linter tem acesso à semântica tensorial. Num linter genérico, tensores são objectos opacos de uma
             biblioteca; ele não vê formas nem operações para raciocinar sobre elas.</p>
@@ -428,7 +428,7 @@ fn add(a: int, b: int) -> int {
           </div>
 
           <div class="q">
-            <p>2. O que descreve o <code>Ayeze.toml</code>?</p>
+            <p>2. O que descreve o <code>Ayize.toml</code>?</p>
             <label class="opt" data-correct="true" data-why="Certo — metadados, dependências e configuração do projecto.">Metadados, dependências e configuração do projecto.</label>
             <label class="opt" data-correct="false" data-why="O código está em src/*.az.">O código-fonte do programa.</label>
             <label class="opt" data-correct="false" data-why="Isso é a AST/IR, interna ao compilador.">A árvore de sintaxe do programa.</label>
@@ -444,7 +444,7 @@ fn add(a: int, b: int) -> int {
           </div>
 
           <div class="q">
-            <p>4. O que torna os lints da Ayeze especiais para LLMs?</p>
+            <p>4. O que torna os lints da Ayize especiais para LLMs?</p>
             <label class="opt" data-correct="true" data-why="Certo — conhece tensores (tipo primitivo) e pode avisar de cópias/transferências caras.">Conhece tensores como tipo primitivo e avisa de cópias/transferências caras.</label>
             <label class="opt" data-correct="false" data-why="Velocidade do linter não é o ponto.">São mais rápidos a correr.</label>
             <label class="opt" data-correct="false" data-why="Não é por número — é por domínio.">Têm mais regras que qualquer outro.</label>
@@ -452,7 +452,7 @@ fn add(a: int, b: int) -> int {
           </div>
 
           <div class="q">
-            <p>5. O que faz o <code>ayeze dataset load</code>?</p>
+            <p>5. O que faz o <code>ayize dataset load</code>?</p>
             <label class="opt" data-correct="true" data-why="Certo — descarrega/prepara e carrega em memória para o pré-treino.">Descarrega, prepara e carrega o dataset em memória para o pré-treino.</label>
             <label class="opt" data-correct="false" data-why="Não treina — só prepara os dados.">Treina o modelo automaticamente.</label>
             <label class="opt" data-correct="false" data-why="Não é um formatter.">Formata o código.</label>
@@ -510,8 +510,8 @@ fn add(a: int, b: int) -> int {
         <h2 id="resumo" data-short="Resumo">Resumo</h2>
         <ul>
           <li>A <strong>toolchain única</strong> reduz a fricção de adopção — a lição central do Go e do Rust.</li>
-          <li>O comando <code>ayeze</code> integra <code>new</code>/<code>build</code>/<code>run</code>/<code>test</code>/<code>fmt</code>/<code>lint</code>/<code>doc</code>/<code>dataset</code>.</li>
-          <li>O <code>Ayeze.toml</code> é o manifesto; a secção de dependências é quase vazia (stdlib de baterias).</li>
+          <li>O comando <code>ayize</code> integra <code>new</code>/<code>build</code>/<code>run</code>/<code>test</code>/<code>fmt</code>/<code>lint</code>/<code>doc</code>/<code>dataset</code>.</li>
+          <li>O <code>Ayize.toml</code> é o manifesto; a secção de dependências é quase vazia (stdlib de baterias).</li>
           <li>O <code>fmt</code> é <strong>canónico</strong> (sem opções) e reimprime a AST — nunca gera código inválido.</li>
           <li>O <code>lint</code> reusa os avisos da Parte 7 e acrescenta lints <strong>específicos de LLM</strong> (cópias de tensores, transferências), com <code>--fix</code>.</li>
           <li><code>dataset load</code> elimina o passo de preparar dados, carregando-os em memória para o pré-treino.</li>
@@ -519,7 +519,7 @@ fn add(a: int, b: int) -> int {
 
         <div class="progress-check">
           <input type="checkbox" id="done" data-progress-check="parte-12">
-          <label for="done">✔ Toolchain <code>ayeze</code> assimilada</label>
+          <label for="done">✔ Toolchain <code>ayize</code> assimilada</label>
         </div>
       </section>
 
@@ -546,7 +546,7 @@ fn add(a: int, b: int) -> int {
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 12 de 16 · CLI ayeze + Ayeze.toml + fmt + lint + dataset load
+    Ayize Tutor · Parte 12 de 16 · CLI ayize + Ayize.toml + fmt + lint + dataset load
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

@@ -1,0 +1,23 @@
+[package]
+name = "ayize-cli"
+version = "0.1.0"
+edition = "2021"
+description = "A toolchain `ayize`: run, check, fmt, new (Parte 12)."
+
+[[bin]]
+name = "ayize"
+path = "src/main.rs"
+
+[features]
+default = []
+# Liga o backend JIT (LLVM via inkwell) ao `ayize run --jit`. Opcional — requer
+# LLVM 18 para compilar. Sem esta feature, `--jit` apenas avisa e interpreta.
+jit = ["dep:ayize-compiler", "ayize-compiler/llvm"]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+ayize-lexer = { path = "../ayize-lexer" }
+ayize-parser = { path = "../ayize-parser" }
+ayize-sema = { path = "../ayize-sema" }
+ayize-driver = { path = "../ayize-driver" }
+ayize-compiler = { path = "../ayize-compiler", optional = true }

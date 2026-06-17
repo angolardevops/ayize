@@ -1,62 +1,62 @@
 /* ==========================================================================
-   Ayeze Tutor — app.js
+   Ayize Tutor — app.js
    Tema, TOC partilhado, navegação, progresso, quizzes, copy-code,
-   linguagem Ayeze para Prism, init Mermaid.
+   linguagem Ayize para Prism, init Mermaid.
    ========================================================================== */
 
 /* ---- 1. Mapa do curso (fonte única de verdade da navegação) ----------- */
-const AYEZE_PARTS = [
+const AYIZE_PARTS = [
   { n: 0,  id: "index",    file: "../index.html",        title: "Início",                       ready: true  },
   { n: 1,  id: "parte-01", file: "parte-01.html",        title: "Fundamentos Teóricos",         ready: true,  time: "45 min" },
   { n: 2,  id: "parte-02", file: "parte-02.html",        title: "Ambiente de Desenvolvimento",  ready: true,  time: "45 min" },
-  { n: 3,  id: "parte-03", file: "parte-03.html",        title: "Arquitectura da Ayeze",        ready: true,  time: "50 min" },
+  { n: 3,  id: "parte-03", file: "parte-03.html",        title: "Arquitectura da Ayize",        ready: true,  time: "50 min" },
   { n: 4,  id: "parte-04", file: "parte-04.html",        title: "Lexer",                        ready: true,  time: "55 min" },
   { n: 5,  id: "parte-05", file: "parte-05.html",        title: "Parser & AST",                 ready: true,  time: "65 min" },
   { n: 6,  id: "parte-06", file: "parte-06.html",        title: "Sistema de Tipos",             ready: true,  time: "70 min" },
   { n: 7,  id: "parte-07", file: "parte-07.html",        title: "Análise Semântica",            ready: true,  time: "50 min" },
-  { n: 8,  id: "parte-08", file: "parte-08.html",        title: "Interpretador & Shell iayeze", ready: true,  time: "65 min" },
+  { n: 8,  id: "parte-08", file: "parte-08.html",        title: "Interpretador & Shell iayize", ready: true,  time: "65 min" },
   { n: 9,  id: "parte-09", file: "parte-09.html",        title: "Compilador (LLVM)",            ready: true,  time: "80 min" },
   { n: 10, id: "parte-10", file: "parte-10.html",        title: "Runtime: CPU/GPU/NPU & Memória",ready: true,  time: "85 min" },
   { n: 11, id: "parte-11", file: "parte-11.html",        title: "Bootstrap (self-hosting)",     ready: true,  time: "50 min" },
-  { n: 12, id: "parte-12", file: "parte-12.html",        title: "Toolchain ayeze",              ready: true,  time: "55 min" },
+  { n: 12, id: "parte-12", file: "parte-12.html",        title: "Toolchain ayize",              ready: true,  time: "55 min" },
   { n: 13, id: "parte-13", file: "parte-13.html",        title: "Plugin VSCode (LSP)",          ready: true,  time: "55 min" },
   { n: 14, id: "parte-14", file: "parte-14.html",        title: "Stdlib: Sistema & Rede",       ready: true,  time: "95 min" },
   { n: 15, id: "parte-15", file: "parte-15.html",        title: "Dados & Analytics",            ready: false, time: "80 min" },
   { n: 16, id: "parte-16", file: "parte-16.html",        title: "Especialização LLM",           ready: false, time: "70 min" },
 ];
 
-// Pasta/crate do projecto ayeze-lang/ em que cada parte mexe (realce de contexto).
-const AYEZE_CRATES = {
-  "parte-02": "ayeze-lang/ (workspace + todos os crates)",
-  "parte-04": "crates/ayeze-lexer/",
-  "parte-05": "crates/ayeze-parser/",
-  "parte-06": "crates/ayeze-typeck/",
-  "parte-07": "crates/ayeze-sema/",
-  "parte-08": "crates/ayeze-interp/ + crates/ayeze-repl/",
-  "parte-09": "crates/ayeze-compiler/",
-  "parte-10": "crates/ayeze-runtime/ + crates/ayeze-hal/",
+// Pasta/crate do projecto ayize-lang/ em que cada parte mexe (realce de contexto).
+const AYIZE_CRATES = {
+  "parte-02": "ayize-lang/ (workspace + todos os crates)",
+  "parte-04": "crates/ayize-lexer/",
+  "parte-05": "crates/ayize-parser/",
+  "parte-06": "crates/ayize-typeck/",
+  "parte-07": "crates/ayize-sema/",
+  "parte-08": "crates/ayize-interp/ + crates/ayize-repl/",
+  "parte-09": "crates/ayize-compiler/",
+  "parte-10": "crates/ayize-runtime/ + crates/ayize-hal/",
   "parte-11": "compiler/ (o compilador reescrito em .az)",
-  "parte-12": "crates/ayeze-cli/",
-  "parte-13": "crates/ayeze-lsp/ + tools/vscode-extension/",
-  "parte-14": "crates/ayeze-stdlib/ (io, net, http, tls, ssh, web, docs, sql, ebpf, netfilter, os)",
-  "parte-15": "crates/ayeze-stdlib/ (collections, dataframe, ndarray, pipeline)",
-  "parte-16": "crates/ayeze-stdlib/ (tensor, nn, optim, peft, trl, serve, dataset)",
+  "parte-12": "crates/ayize-cli/",
+  "parte-13": "crates/ayize-lsp/ + tools/vscode-extension/",
+  "parte-14": "crates/ayize-stdlib/ (io, net, http, tls, ssh, web, docs, sql, ebpf, netfilter, os)",
+  "parte-15": "crates/ayize-stdlib/ (collections, dataframe, ndarray, pipeline)",
+  "parte-16": "crates/ayize-stdlib/ (tensor, nn, optim, peft, trl, serve, dataset)",
 };
 
 const LS = {
-  theme: "ayeze.theme",
-  progress: "ayeze.progress",
+  theme: "ayize.theme",
+  progress: "ayize.progress",
 };
 
 /** Mostra, no topo da parte, em que pasta do projecto estamos a trabalhar. */
 function injectScopeBanner(currentId) {
-  const folder = AYEZE_CRATES[currentId];
+  const folder = AYIZE_CRATES[currentId];
   const head = document.querySelector(".part-head");
   if (!folder || !head) return;
   const div = document.createElement("div");
   div.className = "scope-banner";
   div.innerHTML = `<span class="sb-ico">📁</span> Nesta parte mexes em <code>${folder}</code>`
-    + ` <span class="sb-hint">· raiz do projecto: <code>ayeze-lang/</code></span>`;
+    + ` <span class="sb-hint">· raiz do projecto: <code>ayize-lang/</code></span>`;
   head.appendChild(div);
 }
 
@@ -95,7 +95,7 @@ function renderSidebar(currentId) {
   const indexHref = inPartes ? "../index.html" : "index.html";
   const partHref = (p) => inPartes ? `${p.id}.html` : `partes/${p.id}.html`;
 
-  const items = AYEZE_PARTS.filter(p => p.n > 0).map(p => {
+  const items = AYIZE_PARTS.filter(p => p.n > 0).map(p => {
     const active = p.id === currentId ? " active" : "";
     const done = progress[p.id] ? " done" : "";
     const href = p.ready ? partHref(p) : "#";
@@ -214,10 +214,10 @@ function initProgressCheck() {
   });
 }
 
-/* ---- 10. Linguagem Ayeze para o Prism -------------------------------- */
-function registerAyezePrism() {
+/* ---- 10. Linguagem Ayize para o Prism -------------------------------- */
+function registerAyizePrism() {
   if (typeof Prism === "undefined") return;
-  Prism.languages.ayeze = {
+  Prism.languages.ayize = {
     "comment": [{ pattern: /\/\/.*/, greedy: true }, { pattern: /\/\*[\s\S]*?\*\//, greedy: true }],
     "string-interpolation": {
       pattern: /"(?:[^"\\]|\\.)*"/, greedy: true,
@@ -238,10 +238,10 @@ function registerAyezePrism() {
     "punctuation": /[{}[\];(),.:]/
   };
   // resolver a auto-referência da interpolação
-  const interp = Prism.languages.ayeze["string-interpolation"].inside.interpolation.inside.expression;
-  interp.inside = Prism.languages.ayeze;
+  const interp = Prism.languages.ayize["string-interpolation"].inside.interpolation.inside.expression;
+  interp.inside = Prism.languages.ayize;
   // alias .az
-  Prism.languages.az = Prism.languages.ayeze;
+  Prism.languages.az = Prism.languages.ayize;
 }
 
 /* ---- 11. Mermaid ------------------------------------------------------ */
@@ -280,7 +280,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initCopyButtons();
   initQuizzes();
   initProgressCheck();
-  registerAyezePrism();
+  registerAyizePrism();
   if (typeof Prism !== "undefined") Prism.highlightAll();
   initMermaid();
 

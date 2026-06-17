@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 8 — Interpretador & Shell iayeze · Ayeze Tutor</title>
-  <meta name="description" content="O interpretador tree-walking da Ayeze e o shell interactivo iayeze ao estilo IPython: valores, environments com closures, defer, e um REPL rico com magics e introspecção.">
+  <title>Parte 8 — Interpretador & Shell iayize · Ayize Tutor</title>
+  <meta name="description" content="O interpretador tree-walking da Ayize e o shell interactivo iayize ao estilo IPython: valores, environments com closures, defer, e um REPL rico com magics e introspecção.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -26,18 +26,18 @@
 
       <div class="part-head">
         <span class="crumb">Curso · Parte 08 de 16</span>
-        <h1>Interpretador &amp; Shell <code>iayeze</code></h1>
+        <h1>Interpretador &amp; Shell <code>iayize</code></h1>
         <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
           Até agora analisámos código sem o correr. Agora damos-lhe <em>vida</em>: um interpretador
           <strong>tree-walking</strong> que executa a AST directamente — o modo rápido-de-iterar, estilo
-          Python — e o <strong><code>iayeze</code></strong>, um shell interactivo rico ao estilo do IPython,
+          Python — e o <strong><code>iayize</code></strong>, um shell interactivo rico ao estilo do IPython,
           a ferramenta que torna a prototipagem de modelos um prazer.
         </p>
         <div class="meta-row">
           <span>⏱ <strong>~65 min</strong></span>
           <span>🎚 Dificuldade: <strong>intermédia</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–7</strong></span>
-          <span>💻 Entregável: <strong><code>ayeze-interp</code> + <code>iayeze</code></strong></span>
+          <span>💻 Entregável: <strong><code>ayize-interp</code> + <code>iayize</code></strong></span>
         </div>
       </div>
 
@@ -49,8 +49,8 @@
             <p>Construir um avaliador <em>tree-walking</em>: definir os <strong>valores</strong> de runtime, o
             <strong>environment</strong> (escopo) com <code>Rc&lt;RefCell&gt;</code>, avaliar expressões e
             statements, suportar <strong>closures</strong> e <code>defer</code>. Depois, montar o
-            <strong><code>iayeze</code></strong> — REPL com histórico, autocomplete, introspecção (<code>x?</code>)
-            e <em>magics</em> (<code>%time</code>). É o primeiro momento em que a Ayeze <em>corre</em>.</p>
+            <strong><code>iayize</code></strong> — REPL com histórico, autocomplete, introspecção (<code>x?</code>)
+            e <em>magics</em> (<code>%time</code>). É o primeiro momento em que a Ayize <em>corre</em>.</p>
           </div>
         </div>
       </section>
@@ -103,18 +103,18 @@ flowchart TB
 
       <!-- ========== 8.2 IMPLEMENTAÇÃO ========== -->
       <section>
-        <h2 id="impl" data-short="8.2 · Implementação">8.2 — Implementação do <code>ayeze-interp</code></h2>
+        <h2 id="impl" data-short="8.2 · Implementação">8.2 — Implementação do <code>ayize-interp</code></h2>
 
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-interp/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-interp/</code></a> —
-            <a href="../ayeze-lang/crates/ayeze-interp/src/value.rs" target="_blank">value.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-interp/src/env.rs" target="_blank">env.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-interp/src/eval.rs" target="_blank">eval.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-interp/src/lib.rs" target="_blank">lib.rs</a>.
-            O interpretador <strong>corre programas Ayeze reais</strong> (factorial, soma de quadrados, defer). O
-            shell <code>iayeze</code> abaixo é conceptual (ainda não no repo).
+            <strong>Código completo e compilável</strong> em <a href="../ayize-lang/crates/ayize-interp/src/lib.rs" target="_blank"><code>ayize-lang/crates/ayize-interp/</code></a> —
+            <a href="../ayize-lang/crates/ayize-interp/src/value.rs" target="_blank">value.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-interp/src/env.rs" target="_blank">env.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-interp/src/eval.rs" target="_blank">eval.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-interp/src/lib.rs" target="_blank">lib.rs</a>.
+            O interpretador <strong>corre programas Ayize reais</strong> (factorial, soma de quadrados, defer). O
+            shell <code>iayize</code> abaixo é conceptual (ainda não no repo).
           </div>
         </div>
 
@@ -122,9 +122,9 @@ flowchart TB
         <p>Em tempo de execução, tudo é um <code>Value</code>. Note-se a closure, que guarda os parâmetros, o
         corpo, <em>e</em> o environment capturado.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-interp/src/value.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-interp/src/value.rs</span></div>
 <pre><code class="language-rust">use crate::env::Env;
-use ayeze_parser::ast::Block;
+use ayize_parser::ast::Block;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -192,12 +192,12 @@ impl std::fmt::Debug for Value {
             <em>no-struct-literal</em> ao parsear condições (a mesma solução do Rust).</p>
             <div class="repo-link">
               <span class="rl-ico">📦</span>
-              <div>Exemplo runnable: <a href="../ayeze-lang/examples/account.az" target="_blank"><code>examples/account.az</code></a> —
-              <code>ayeze run examples/account.az → Int(175)</code>.</div>
+              <div>Exemplo runnable: <a href="../ayize-lang/examples/account.az" target="_blank"><code>examples/account.az</code></a> —
+              <code>ayize run examples/account.az → Int(175)</code>.</div>
             </div>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">account.az — struct + método + self + mutação (saída real)</span></div>
-<pre><code class="language-ayeze">/// Uma conta bancária simples.
+              <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">account.az — struct + método + self + mutação (saída real)</span></div>
+<pre><code class="language-ayize">/// Uma conta bancária simples.
 type Account {
     owner: string
     balance: int
@@ -224,7 +224,7 @@ fn main() {
         <p>O <code>Rc&lt;RefCell&lt;…&gt;&gt;</code> é o idioma Rust para “partilhado e mutável” — necessário porque
         várias closures podem partilhar e modificar o mesmo escopo.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-interp/src/env.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-interp/src/env.rs</span></div>
 <pre><code class="language-rust">use crate::value::Value;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -284,10 +284,10 @@ pub fn assign(env: &amp;Env, name: &amp;str, v: Value) -> bool {
         de “saltar” para fora de blocos aninhados. A forma idiomática em Rust é um sinal de fluxo via
         <code>Result</code> — onde <code>Err</code> não é erro, é “estou a retornar”.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-interp/src/eval.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-interp/src/eval.rs</span></div>
 <pre><code class="language-rust">use crate::env::{assign, child, lookup, Env};
 use crate::value::Value;
-use ayeze_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
 use std::rc::Rc;
 
 /// Sinal de fluxo de controlo (não é um erro de verdade).
@@ -422,25 +422,25 @@ pub fn exec_block(block: &amp;Block, env: &amp;Env) -> Flow {
         </div>
       </section>
 
-      <!-- ========== 8.3 IAYEZE ========== -->
+      <!-- ========== 8.3 IAYIZE ========== -->
       <section>
-        <h2 id="iayeze" data-short="8.3 · Shell iayeze">8.3 — O shell <code>iayeze</code> (estilo IPython)</h2>
+        <h2 id="iayize" data-short="8.3 · Shell iayize">8.3 — O shell <code>iayize</code> (estilo IPython)</h2>
         <p>O REPL básico (<em>Read-Eval-Print Loop</em>) é um ciclo: lê uma linha, avalia-a, imprime o resultado,
-        repete. O <code>iayeze</code> é esse ciclo <strong>turbinado</strong> com as comodidades que tornam o
+        repete. O <code>iayize</code> é esse ciclo <strong>turbinado</strong> com as comodidades que tornam o
         IPython indispensável para data science.</p>
 
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">ayeze-repl/src/main.rs — conceptual (o crate do shell ainda não está no repo)</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">ayize-repl/src/main.rs — conceptual (o crate do shell ainda não está no repo)</span></div>
 <pre><code class="language-rust">use rustyline::Editor;   // edição de linha, histórico, atalhos
 
 fn main() {
-    let mut rl = Editor::&lt;AyezeHelper&gt;::new().unwrap();  // helper dá autocomplete
-    rl.load_history(".iayeze_history").ok();
+    let mut rl = Editor::&lt;AyizeHelper&gt;::new().unwrap();  // helper dá autocomplete
+    rl.load_history(".iayize_history").ok();
     let env = global_env();                              // environment persistente
     let mut last = Value::Nil;
 
     loop {
-        match rl.readline("iayeze&gt; ") {
+        match rl.readline("iayize&gt; ") {
             Ok(line) =&gt; {
                 rl.add_history_entry(&line);
                 if let Some(out) = run_line(&line, &env, &last) {
@@ -452,7 +452,7 @@ fn main() {
             Err(_) =&gt; break,                            // Ctrl-D sai
         }
     }
-    rl.save_history(".iayeze_history").ok();
+    rl.save_history(".iayize_history").ok();
 }
 
 /// Despacha magics (%...), introspecção (...?) ou avaliação normal.
@@ -462,8 +462,8 @@ fn run_line(line: &str, env: &Env, last: &Value) -> Option&lt;Value&gt; {
     if let Some(name) = line.strip_suffix('?')  { introspect(name, env); return None; } // x?
     if line == "_" { return Some(last.clone()); }
     // caminho normal: lexer -> parser -> (type-check leve) -> eval
-    let toks = ayeze_lexer::tokenize(line).ok()?;
-    let ast  = ayeze_parser::Parser::new(toks).parse_repl().ok()?;
+    let toks = ayize_lexer::tokenize(line).ok()?;
+    let ast  = ayize_parser::Parser::new(toks).parse_repl().ok()?;
     Some(eval_program(&ast, env))
 }</code></pre>
         </div>
@@ -473,7 +473,7 @@ fn run_line(line: &str, env: &Env, last: &Value) -> Option&lt;Value&gt; {
           <table>
             <thead><tr><th>Funcionalidade</th><th>Como a implementamos</th></tr></thead>
             <tbody>
-              <tr><td>Histórico (<kbd>↑</kbd>, <kbd>Ctrl+R</kbd>)</td><td>O <code>rustyline</code> dá-o de graça; guardamos em <code>.iayeze_history</code>.</td></tr>
+              <tr><td>Histórico (<kbd>↑</kbd>, <kbd>Ctrl+R</kbd>)</td><td>O <code>rustyline</code> dá-o de graça; guardamos em <code>.iayize_history</code>.</td></tr>
               <tr><td>Autocomplete (<kbd>Tab</kbd>)</td><td>Um <em>helper</em> consulta os nomes no environment + a stdlib + os campos do tipo (via type-checker da Parte 6).</td></tr>
               <tr><td>Introspecção (<code>x?</code>)</td><td>Mostra tipo, forma (para tensores), e doc — usando a informação de tipo já calculada.</td></tr>
               <tr><td><em>Magics</em> (<code>%time</code>)</td><td>Mede o tempo de avaliação à volta do <code>eval</code>; <code>%timeit</code> corre N vezes e tira média.</td></tr>
@@ -486,37 +486,37 @@ fn run_line(line: &str, env: &Env, last: &Value) -> Option&lt;Value&gt; {
         <div class="playground">
           <div class="pg-head">
             <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-            <span style="margin-left:.4rem">iayeze — sessão real</span>
+            <span style="margin-left:.4rem">iayize — sessão real</span>
             <span class="pg-spacer"></span>
             <button class="pg-run" disabled title="Execução WASM na Parte 16">▶ em breve</button>
           </div>
-<pre><code class="language-ayeze">iayeze&gt; let x = [1, 2, 3, 4]
-iayeze&gt; let sq = [n * n for n in x]
+<pre><code class="language-ayize">iayize&gt; let x = [1, 2, 3, 4]
+iayize&gt; let sq = [n * n for n in x]
    list&lt;int&gt; · [1, 4, 9, 16]
-iayeze&gt; sq?                          // introspecção
+iayize&gt; sq?                          // introspecção
    list&lt;int&gt; · 4 elementos · soma 30 · média 7.5
-iayeze&gt; %time sq |&gt; sum()
+iayize&gt; %time sq |&gt; sum()
    ⏱ 0.003 ms · resultado 30
-iayeze&gt; _ * 2                        // _ = último resultado (30)
+iayize&gt; _ * 2                        // _ = último resultado (30)
    int · 60</code></pre>
-          <div class="pg-foot">⚙ Esta é a experiência-alvo do <code>iayeze</code>; a execução no browser liga-se na Parte 16.</div>
+          <div class="pg-foot">⚙ Esta é a experiência-alvo do <code>iayize</code>; a execução no browser liga-se na Parte 16.</div>
         </div>
 
         <div class="callout selfhost">
           <span class="ico">🔁</span>
           <div><p style="margin:0"><strong>Auto-hospedagem:</strong> o interpretador é o primeiro candidato a ser
-          reescrito em Ayeze (Parte 11) — é mais simples que o compilador e dá um teste perfeito da linguagem a
-          correr-se a si própria. O <code>iayeze</code> em Ayeze será a prova viva de que a linguagem é usável.</p></div>
+          reescrito em Ayize (Parte 11) — é mais simples que o compilador e dá um teste perfeito da linguagem a
+          correr-se a si própria. O <code>iayize</code> em Ayize será a prova viva de que a linguagem é usável.</p></div>
         </div>
       </section>
 
       <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
       <section>
         <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar</h2>
-        <p>O grande marco: a Ayeze <strong>corre</strong>. Os testes do <code>ayeze-interp</code> executam
-        <strong>programas Ayeze reais</strong> de ponta a ponta (lexer → parser → avaliador). Números reais.</p>
+        <p>O grande marco: a Ayize <strong>corre</strong>. Os testes do <code>ayize-interp</code> executam
+        <strong>programas Ayize reais</strong> de ponta a ponta (lexer → parser → avaliador). Números reais.</p>
         <div class="validation">
-          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-interp</code></header>
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayize-interp</code></header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>42/42</b><span>testes a passar</span></div>
@@ -525,10 +525,10 @@ iayeze&gt; _ * 2                        // _ = último resultado (30)
               <div class="metric"><b>fac(5)=120</b><span>recursão real</span></div>
             </div>
 
-            <h4>1 · Correr programas Ayeze (saída real)</h4>
+            <h4>1 · Correr programas Ayize (saída real)</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-interp
+<pre><code class="language-bash">$ cargo test -p ayize-interp
 running 42 tests
 test tests::recursao_factorial ... ok             # fac(5) = 120
 test tests::defer_corre_em_lifo ... ok            # defer → [3, 2, 1]
@@ -557,13 +557,13 @@ test result: ok. 42 passed; 0 failed; 0 ignored</code></pre>
                 que o developer caçaria durante horas — o oposto do que prometemos. Agora <code>eval</code> devolve
                 <code>Result&lt;Value, RuntimeError&gt;</code> e cada falha tem <strong>código + causa</strong>:</p>
                 <div class="code-block">
-                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayeze`</span></div>
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayize`</span></div>
 <pre><code class="language-bash">$ cat div0.az
 fn main() {
     let batch_size = 0
     return 320 / batch_size
 }
-$ ayeze run div0.az
+$ ayize run div0.az
 error running 'div0.az': [E0501] division by zero: 320 / 0
   traceback (most recent call last):
     main (line 3)
@@ -610,7 +610,7 @@ $ echo $?
                   <code>Tipo.metodo</code>; em multi-ficheiro cada ficheiro resolve as suas próprias linhas. (Foi por
                   isto que a stack subiu de 256 para 512&nbsp;MB — cada frame guarda agora um pouco mais de estado.)</p>
                   <div class="code-block" style="margin-top:.5rem">
-                    <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayeze`</span></div>
+                    <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário `ayize`</span></div>
 <pre><code class="language-bash">$ cat trace.az
 fn divide(a, b) {
     return a / b
@@ -621,7 +621,7 @@ fn calcula(x) {
 fn main() {
     return calcula(10)
 }
-$ ayeze run trace.az
+$ ayize run trace.az
 error running 'trace.az': [E0501] division by zero: 10 / 0
   traceback (most recent call last):
     main (line 8)
@@ -637,10 +637,10 @@ error running 'trace.az': [E0501] division by zero: 10 / 0
                   de runtime (<code>Ok(v)</code>/<code>Err(e)</code>) e o <code>?</code> <strong>propaga</strong> o
                   <code>Err</code> até à fronteira da função (via um canal de controlo <code>Propagate</code>, capturado
                   no <code>call</code>). Exemplo runnable:
-                  <a href="../ayeze-lang/examples/result.az" target="_blank"><code>examples/result.az</code></a>.</p>
+                  <a href="../ayize-lang/examples/result.az" target="_blank"><code>examples/result.az</code></a>.</p>
                   <div class="code-block">
-                    <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">result.az — Ok/Err + ? (saída real)</span></div>
-<pre><code class="language-ayeze">fn parse_port(s) {
+                    <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">result.az — Ok/Err + ? (saída real)</span></div>
+<pre><code class="language-ayize">fn parse_port(s) {
     if s &lt; 0 { return Err("porta negativa") }
     return Ok(s)
 }
@@ -667,7 +667,7 @@ fn main() { return unwrap_or(setup(8080), 0 - 1) }   // → Int(8081)
               <div>
                 <p class="ct-title">Dois gaps reais apanhados ao testar</p>
                 <p><strong>(1)</strong> O parser não tinha <strong>atribuição</strong> (<code>x = e</code>) nem
-                <code>parse_program</code> — adicionados ao <code>ayeze-parser</code> (com <code>Stmt::Assign</code> na
+                <code>parse_program</code> — adicionados ao <code>ayize-parser</code> (com <code>Stmt::Assign</code> na
                 AST e o ramo no <code>resolver</code> da sema). <strong>(2)</strong> Os literais de string guardavam
                 as <strong>aspas</strong> (<code>"a"</code> em vez de <code>a</code>) → <code>unquote</code> no
                 <code>parse_prefix</code>. Ambos só apareceram porque <em>corremos programas a sério</em>.</p>
@@ -726,12 +726,12 @@ fn main() { return unwrap_or(setup(8080), 0 - 1) }   // → Int(8081)
 
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 1</span> Avalia na cabeça <span class="ex-diff">● fácil</span></div>
-          <p>Que <code>Value</code> resulta de cada linha do <code>iayeze</code>?</p>
+          <p>Que <code>Value</code> resulta de cada linha do <code>iayize</code>?</p>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">repl.az</span></div>
-<pre><code class="language-ayeze">iayeze&gt; let a = 3
-iayeze&gt; let f = fn(x) { return x + a }
-iayeze&gt; f(10)</code></pre>
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">repl.az</span></div>
+<pre><code class="language-ayize">iayize&gt; let a = 3
+iayize&gt; let f = fn(x) { return x + a }
+iayize&gt; f(10)</code></pre>
           </div>
           <details class="solution">
             <summary>Ver gabarito</summary>
@@ -746,8 +746,8 @@ iayeze&gt; f(10)</code></pre>
           <div class="ex-head"><span class="ex-tag">Ex 2</span> A ordem do <code>defer</code> <span class="ex-diff">●● médio</span></div>
           <p>Que imprime este bloco, e por que ordem?</p>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">defer.az</span></div>
-<pre><code class="language-ayeze">fn f() {
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">defer.az</span></div>
+<pre><code class="language-ayize">fn f() {
     defer print("A")
     defer print("B")
     print("C")
@@ -888,12 +888,12 @@ iayeze&gt; f(10)</code></pre>
           <li>Os <strong>valores</strong> de runtime vivem num <code>enum Value</code>; as <strong>closures</strong> guardam o environment capturado.</li>
           <li>O <strong>environment</strong> (<code>Rc&lt;RefCell&lt;Scope&gt;&gt;</code>) é uma cadeia de escopos; procurar um nome sobe a cadeia.</li>
           <li><code>return</code> usa um sinal de <strong>fluxo</strong>; <code>defer</code> empilha (LIFO) e corre ao sair do bloco.</li>
-          <li>O <strong><code>iayeze</code></strong> turbina o REPL com histórico, autocomplete, introspecção (<code>x?</code>), <em>magics</em> (<code>%time</code>) e <code>_</code>.</li>
+          <li>O <strong><code>iayize</code></strong> turbina o REPL com histórico, autocomplete, introspecção (<code>x?</code>), <em>magics</em> (<code>%time</code>) e <code>_</code>.</li>
         </ul>
 
         <div class="progress-check">
           <input type="checkbox" id="done" data-progress-check="parte-08">
-          <label for="done">✔ Interpretador e shell <code>iayeze</code> assimilados</label>
+          <label for="done">✔ Interpretador e shell <code>iayize</code> assimilados</label>
         </div>
       </section>
 
@@ -921,7 +921,7 @@ iayeze&gt; f(10)</code></pre>
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 8 de 16 · interpretador tree-walking + shell iayeze
+    Ayize Tutor · Parte 8 de 16 · interpretador tree-walking + shell iayize
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

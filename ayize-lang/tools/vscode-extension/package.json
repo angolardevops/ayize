@@ -1,0 +1,55 @@
+{
+  "name": "ayize",
+  "displayName": "Ayize Language",
+  "description": "Suporte para a linguagem Ayize (.az): syntax highlighting, language server (LSP), snippets.",
+  "version": "0.1.0",
+  "publisher": "ayize",
+  "license": "MIT",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages"],
+  "activationEvents": ["onLanguage:ayize"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "ayize",
+        "aliases": ["Ayize", "ayize"],
+        "extensions": [".az"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ayize",
+        "scopeName": "source.ayize",
+        "path": "./syntaxes/ayize.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      { "language": "ayize", "path": "./snippets/ayize.json" }
+    ],
+    "configuration": {
+      "title": "Ayize",
+      "properties": {
+        "ayize.lsp.path": {
+          "type": "string",
+          "default": "ayize-lsp",
+          "description": "Caminho para o executável do language server (no PATH por defeito)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.4.0"
+  }
+}

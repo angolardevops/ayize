@@ -1,0 +1,440 @@
+//! Formatter canónico da Ayize — um pretty-printer da AST.
+//!
+//! Reparse + reimpressão com regras fixas. Por construção, o output é sempre
+//! sintaticamente válido (é a serialização de uma AST). É idempotente.
+
+use ayize_parser::ast::{
+    BinOp, Block, Contract, Dim, Expr, Function, MethodSig, Stmt, Type, TypeDecl, UnOp,
+};
+use ayize_parser::Parser;
+
+const IND: &str = "    "; // 4 espaços
+
+/// Formata um programa-fonte. Erro se não parsear.
+pub fn format_program(src: &str) -> Result<String, String> {
+    let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lexing error: {e:?}"))?;
+    let prog = Parser::new(toks)
+        .parse_program()
+        .map_err(|e| format!("parsing error: {e:?}"))?;
+    let mut items: Vec<String> = prog.contracts.iter().map(fmt_contract).collect();
+    items.extend(prog.types.iter().map(fmt_type_decl));
+    items.extend(prog.functions.iter().map(fmt_function));
+    Ok(items.join("\n\n") + "\n")
+}
+
+/// Formata `contract Nome { fn metodo(self, ...) -> Ret ... }` (assinaturas).
+fn fmt_contract(c: &Contract) -> String {
+    let mut s = String::new();
+    if let Some(doc) = &c.doc {
+        for line in doc.lines() {
+            s.push_str(&format!("/// {line}\n"));
+        }
+    }
+    s.push_str(&format!("contract {} {{\n", c.name));
+    for m in &c.methods {
+        s.push_str(&format!("{IND}{}\n", fmt_method_sig(m)));
+    }
+    s.push('}');
+    s
+}
+
+fn fmt_method_sig(m: &MethodSig) -> String {
+    let params: Vec<String> = m
+        .params
+        .iter()
+        .map(|p| match &p.ty {
+            Some(t) => format!("{}: {}", p.name, fmt_type(t)),
+            None => p.name.clone(),
+        })
+        .collect();
+    let ret = match &m.ret {
+        Some(t) => format!(" -> {}", fmt_type(t)),
+        None => String::new(),
+    };
+    format!("fn {}({}){ret}", m.name, params.join(", "))
+}
+
+/// Formata uma declaração `type Nome { campos... métodos... }`.
+fn fmt_type_decl(t: &TypeDecl) -> String {
+    let mut s = String::new();
+    if let Some(doc) = &t.doc {
+        for line in doc.lines() {
+            s.push_str("/// ");
+            s.push_str(line);
+            s.push('\n');
+        }
+    }
+    let impls = if t.implements.is_empty() {
+        String::new()
+    } else {
+        format!(" : {}", t.implements.join(", "))
+    };
+    s.push_str(&format!("type {}{impls} {{\n", t.name));
+    for f in &t.fields {
+        match &f.ty {
+            Some(ty) => s.push_str(&format!("{IND}{}: {}\n", f.name, fmt_type(ty))),
+            None => s.push_str(&format!("{IND}{}\n", f.name)),
+        }
+    }
+    for m in &t.methods {
+        // indenta cada linha do método um nível.
+        for line in fmt_function(m).lines() {
+            s.push_str(&format!("{IND}{line}\n"));
+        }
+    }
+    s.push('}');
+    s
+}
+
+fn fmt_function(f: &Function) -> String {
+    let mut s = String::new();
+    // Preserva o doc-comment (`///`), uma linha de cada vez, antes da função.
+    if let Some(doc) = &f.doc {
+        for line in doc.lines() {
+            s.push_str("/// ");
+            s.push_str(line);
+            s.push('\n');
+        }
+    }
+    s.push_str("fn ");
+    s.push_str(&f.name);
+    s.push('(');
+    let params: Vec<String> = f
+        .params
+        .iter()
+        .map(|p| match &p.ty {
+            Some(t) => format!("{}: {}", p.name, fmt_type(t)),
+            None => p.name.clone(),
+        })
+        .collect();
+    s.push_str(&params.join(", "));
+    s.push(')');
+    if let Some(r) = &f.ret {
+        s.push_str(&format!(" -> {}", fmt_type(r)));
+    }
+    s.push_str(" {\n");
+    s.push_str(&fmt_block(&f.body, 1));
+    s.push('}');
+    s
+}
+
+fn fmt_block(b: &Block, depth: usize) -> String {
+    let mut out = String::new();
+    for stmt in b {
+        out.push_str(&IND.repeat(depth));
+        out.push_str(&fmt_stmt(&stmt.node, depth));
+        out.push('\n');
+    }
+    out
+}
+
+fn fmt_stmt(s: &Stmt, depth: usize) -> String {
+    match s {
+        Stmt::Let {
+            name,
+            mutable,
+            ty,
+            value,
+        } => {
+            let m = if *mutable { "mut " } else { "" };
+            let t = match ty {
+                Some(t) => format!(": {}", fmt_type(t)),
+                None => String::new(),
+            };
+            format!("let {m}{name}{t} = {}", fmt_expr(value, 0))
+        }
+        Stmt::LetTuple { names, value } => {
+            format!("let ({}) = {}", names.join(", "), fmt_expr(value, 0))
+        }
+        Stmt::Assign { name, value } => format!("{name} = {}", fmt_expr(value, 0)),
+        Stmt::SetField {
+            object,
+            field,
+            value,
+        } => {
+            format!("{}.{field} = {}", fmt_expr(object, 15), fmt_expr(value, 0))
+        }
+        Stmt::Return(Some(e)) => format!("return {}", fmt_expr(e, 0)),
+        Stmt::Return(None) => "return".to_string(),
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            let mut s = format!(
+                "if {} {{\n{}{}}}",
+                fmt_expr(cond, 0),
+                fmt_block(then_block, depth + 1),
+                IND.repeat(depth)
+            );
+            if let Some(eb) = else_block {
+                // else-if: bloco com um único `if`
+                if eb.len() == 1 {
+                    if let Stmt::If { .. } = &eb[0].node {
+                        s.push_str(&format!(" else {}", fmt_stmt(&eb[0].node, depth)));
+                        return s;
+                    }
+                }
+                s.push_str(&format!(
+                    " else {{\n{}{}}}",
+                    fmt_block(eb, depth + 1),
+                    IND.repeat(depth)
+                ));
+            }
+            s
+        }
+        Stmt::IfLet {
+            name,
+            expr,
+            then_block,
+            else_block,
+        } => {
+            let mut s = format!(
+                "if let {name} = {} {{\n{}{}}}",
+                fmt_expr(expr, 0),
+                fmt_block(then_block, depth + 1),
+                IND.repeat(depth)
+            );
+            if let Some(eb) = else_block {
+                s.push_str(&format!(
+                    " else {{\n{}{}}}",
+                    fmt_block(eb, depth + 1),
+                    IND.repeat(depth)
+                ));
+            }
+            s
+        }
+        Stmt::For { var, iter, body } => format!(
+            "for {var} in {} {{\n{}{}}}",
+            fmt_expr(iter, 0),
+            fmt_block(body, depth + 1),
+            IND.repeat(depth)
+        ),
+        Stmt::While { cond, body } => format!(
+            "while {} {{\n{}{}}}",
+            fmt_expr(cond, 0),
+            fmt_block(body, depth + 1),
+            IND.repeat(depth)
+        ),
+        Stmt::Loop { body } => format!(
+            "loop {{\n{}{}}}",
+            fmt_block(body, depth + 1),
+            IND.repeat(depth)
+        ),
+        Stmt::Break => "break".to_string(),
+        Stmt::Continue => "continue".to_string(),
+        Stmt::Defer(e) => format!("defer {}", fmt_expr(e, 0)),
+        Stmt::Spawn(e) => format!("spawn {}", fmt_expr(e, 0)),
+        Stmt::Expr(e) => fmt_expr(e, 0),
+    }
+}
+
+fn fmt_type(t: &Type) -> String {
+    match t {
+        Type::Named(n) => n.clone(),
+        Type::Tensor(inner, shape) => {
+            let base = format!("tensor<{}>", fmt_type(inner));
+            if shape.is_empty() {
+                base
+            } else {
+                let dims: Vec<String> = shape.iter().map(fmt_dim).collect();
+                format!("{base}[{}]", dims.join(", "))
+            }
+        }
+        Type::Chan(inner) => format!("chan<{}>", fmt_type(inner)),
+        Type::List(inner) => format!("list<{}>", fmt_type(inner)),
+        Type::Optional(inner) => format!("?{}", fmt_type(inner)),
+        Type::Dyn => "dyn".to_string(),
+    }
+}
+
+fn fmt_dim(d: &Dim) -> String {
+    match d {
+        Dim::Named(n) => n.clone(),
+        Dim::Lit(n) => n.to_string(),
+    }
+}
+
+/// Precedência para decidir parêntesis (igual à do parser).
+fn op_bp(op: &BinOp) -> u8 {
+    use BinOp::*;
+    match op {
+        Pipe => 1,
+        Or => 3,
+        And => 5,
+        Eq | Ne | Lt | Gt | Le | Ge => 7,
+        Add | Sub => 9,
+        Mul | Div | Mod | MatMul => 11,
+        Pow => 13,
+    }
+}
+
+fn op_sym(op: &BinOp) -> &'static str {
+    use BinOp::*;
+    match op {
+        Add => "+",
+        Sub => "-",
+        Mul => "*",
+        Div => "/",
+        Mod => "%",
+        MatMul => "@",
+        Pow => "**",
+        Eq => "==",
+        Ne => "!=",
+        Lt => "<",
+        Gt => ">",
+        Le => "<=",
+        Ge => ">=",
+        And => "&&",
+        Or => "||",
+        Pipe => "|>",
+    }
+}
+
+/// Re-escapa uma string para a reemitir como literal de código (inverso do
+/// `unescape` do parser) — garante que `fmt(fmt(x)) == fmt(x)` e o round-trip.
+fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn fmt_expr(e: &Expr, min_bp: u8) -> String {
+    match e {
+        Expr::Int(n) => n.to_string(),
+        Expr::Float(x) => x.to_string(),
+        Expr::Str(s) => format!("\"{}\"", escape(s)),
+        Expr::Interp(parts) => {
+            use ayize_parser::ast::InterpPart;
+            let mut out = String::from("\"");
+            for part in parts {
+                match part {
+                    InterpPart::Text(t) => out.push_str(&escape(t)),
+                    InterpPart::Expr(e) => {
+                        out.push_str("${");
+                        out.push_str(&fmt_expr(e, 0));
+                        out.push('}');
+                    }
+                }
+            }
+            out.push('"');
+            out
+        }
+        Expr::Bool(b) => b.to_string(),
+        Expr::Nil => "nil".to_string(),
+        Expr::Ident(n) => n.clone(),
+        Expr::Unary { op, expr } => {
+            let s = match op {
+                UnOp::Neg => "-",
+                UnOp::Not => "!",
+            };
+            format!("{s}{}", fmt_expr(expr, 14))
+        }
+        Expr::Binary { op, left, right } => {
+            let bp = op_bp(op);
+            let inner = format!(
+                "{} {} {}",
+                fmt_expr(left, bp),
+                op_sym(op),
+                fmt_expr(right, bp + 1)
+            );
+            if bp < min_bp {
+                format!("({inner})")
+            } else {
+                inner
+            }
+        }
+        Expr::Call { callee, args } => {
+            let a: Vec<String> = args.iter().map(|x| fmt_expr(x, 0)).collect();
+            format!("{}({})", fmt_expr(callee, 15), a.join(", "))
+        }
+        Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 15), fmt_expr(index, 0)),
+        Expr::List(items) => {
+            let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Expr::Tuple(items) => {
+            let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
+            format!("({})", parts.join(", "))
+        }
+        Expr::Map(pairs) => {
+            let parts: Vec<String> = pairs
+                .iter()
+                .map(|(k, v)| format!("{}: {}", fmt_expr(k, 0), fmt_expr(v, 0)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
+        Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
+        Expr::StructLit { name, fields } => {
+            let parts: Vec<String> = fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", fmt_expr(v, 0)))
+                .collect();
+            format!("{name} {{ {} }}", parts.join(", "))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formata_funcao_bagunçada() {
+        let entrada = "fn  add(a:int,b:int)->int{\nreturn a+b }";
+        let esperado = "fn add(a: int, b: int) -> int {\n    return a + b\n}\n";
+        assert_eq!(format_program(entrada).unwrap(), esperado);
+    }
+
+    #[test]
+    fn preserva_doc_comment_no_formatter() {
+        // o `///` da função sobrevive ao round-trip do formatter.
+        let out = format_program("/// Soma a e b.\nfn add(a,b){return a+b}").unwrap();
+        assert!(
+            out.starts_with("/// Soma a e b.\nfn add(a, b)"),
+            "veio: {out}"
+        );
+    }
+
+    #[test]
+    fn preserva_precedencia_sem_parens_extra() {
+        // 2 + 3 * 4 não deve ganhar parêntesis (mul liga mais que add)
+        let out = format_program("fn main(){return 2+3*4}").unwrap();
+        assert!(out.contains("return 2 + 3 * 4"));
+    }
+
+    #[test]
+    fn poe_parens_quando_necessario() {
+        // (2 + 3) * 4 precisa de manter os parêntesis
+        let out = format_program("fn main(){return (2+3)*4}").unwrap();
+        assert!(out.contains("(2 + 3) * 4"));
+    }
+
+    #[test]
+    fn formatter_e_idempotente() {
+        let src = "fn fib(n){if n<2{return n}\nreturn fib(n-1)+fib(n-2)}";
+        let uma = format_program(src).unwrap();
+        let duas = format_program(&uma).unwrap();
+        assert_eq!(uma, duas, "formatar duas vezes deve dar o mesmo");
+    }
+
+    #[test]
+    fn reescapa_strings_no_round_trip() {
+        // Os escapes sobrevivem: o parser desescapa, o formatter reescapa.
+        let src = "fn main(){print(\"a\\nb\\t\\\"c\\\"\")}";
+        let uma = format_program(src).unwrap();
+        assert!(uma.contains(r#""a\nb\t\"c\"""#), "veio: {uma}");
+        assert_eq!(uma, format_program(&uma).unwrap()); // idempotente
+    }
+}

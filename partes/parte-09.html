@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 9 — Compilador (LLVM) · Ayeze Tutor</title>
-  <meta name="description" content="O compilador da Ayeze: uma IR própria em SSA, geração de LLVM IR com inkwell, optimizações e SIMD para tensores, e cross-compilation para Linux, Windows e Mac.">
+  <title>Parte 9 — Compilador (LLVM) · Ayize Tutor</title>
+  <meta name="description" content="O compilador da Ayize: uma IR própria em SSA, geração de LLVM IR com inkwell, optimizações e SIMD para tensores, e cross-compilation para Linux, Windows e Mac.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -37,7 +37,7 @@
           <span>⏱ <strong>~80 min</strong></span>
           <span>🎚 Dificuldade: <strong>avançada</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–8 · LLVM 17</strong></span>
-          <span>💻 Entregável: <strong><code>ayeze-compiler</code> → binário nativo</strong></span>
+          <span>💻 Entregável: <strong><code>ayize-compiler</code> → binário nativo</strong></span>
         </div>
       </div>
 
@@ -83,8 +83,8 @@ flowchart LR
         possível. É a forma usada por LLVM, JVM, V8 — praticamente todos os compiladores modernos.</p>
         <div class="code-compare">
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">código normal</span></div>
-<pre><code class="language-ayeze">let x = 1
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">código normal</span></div>
+<pre><code class="language-ayize">let x = 1
 x = x + 2
 x = x * 3
 return x</code></pre>
@@ -108,11 +108,11 @@ ret x3</code></pre>
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Código completo e compilável</strong> em <a href="../ayeze-lang/crates/ayeze-compiler/src/lib.rs" target="_blank"><code>ayeze-lang/crates/ayeze-compiler/</code></a> —
-            <a href="../ayeze-lang/crates/ayeze-compiler/src/ir.rs" target="_blank">ir.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-compiler/src/lower.rs" target="_blank">lower.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-compiler/src/llvm.rs" target="_blank">llvm.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-compiler/src/lib.rs" target="_blank">lib.rs</a>.
+            <strong>Código completo e compilável</strong> em <a href="../ayize-lang/crates/ayize-compiler/src/lib.rs" target="_blank"><code>ayize-lang/crates/ayize-compiler/</code></a> —
+            <a href="../ayize-lang/crates/ayize-compiler/src/ir.rs" target="_blank">ir.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-compiler/src/lower.rs" target="_blank">lower.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-compiler/src/llvm.rs" target="_blank">llvm.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-compiler/src/lib.rs" target="_blank">lib.rs</a>.
             A IR é construída e <strong>avaliada</strong> sem depender do LLVM (sempre testável). E há agora um
             <strong>JIT LLVM real</strong> (<code>llvm.rs</code>, feature opcional <code>llvm</code>, via
             <code>inkwell</code>): compila um <strong>subset numérico</strong> (<code>int</code> + aritmética +
@@ -126,7 +126,7 @@ ret x3</code></pre>
         conceito e correr os testes). As instruções de control-flow (<code>Phi</code>, <code>Branch</code>) e de
         tensores (<code>MatMul</code>) são a evolução natural quando baixarmos <code>if</code>/<code>for</code> e o <code>@</code>.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-compiler/src/ir.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-compiler/src/ir.rs</span></div>
 <pre><code class="language-rust">use std::fmt;
 
 /// Um valor SSA = o índice da instrução que o produz.
@@ -163,9 +163,9 @@ impl IrFunction {
 // (impl Display imprime "%0 = const 2 / %2 = mul %0, %1 / ret %2" — ver ir.rs no repo)</code></pre>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-compiler/src/lower.rs — baixar a AST para IR</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-compiler/src/lower.rs — baixar a AST para IR</span></div>
 <pre><code class="language-rust">use crate::ir::{Inst, IrFunction, IrOp, ValueId};
-use ayeze_parser::ast::{BinOp, Expr};
+use ayize_parser::ast::{BinOp, Expr};
 
 /// Baixa uma expressão para IR, devolvendo o `ValueId` do resultado.
 pub fn lower_expr(e: &amp;Expr, f: &amp;mut IrFunction) -> Option&lt;ValueId&gt; {
@@ -199,7 +199,7 @@ pub fn lower_expr(e: &amp;Expr, f: &amp;mut IrFunction) -> Option&lt;ValueId&gt;
 use inkwell::OptimizationLevel;
 
 fn compile_add(ctx: &Context) {
-    let module  = ctx.create_module("ayeze");
+    let module  = ctx.create_module("ayize");
     let builder = ctx.create_builder();
     let i64t    = ctx.i64_type();
 
@@ -269,8 +269,8 @@ let v = builder.build_float_add(va, vb, "vadd").unwrap();
         <div class="callout selfhost">
           <span class="ico">🔁</span>
           <div><p style="margin:0"><strong>Auto-hospedagem:</strong> o compilador é a peça mais difícil de
-          reescrever em Ayeze (Parte 11) — precisa de bindings para o LLVM a partir da própria Ayeze (via a stdlib
-          de FFI). Mas é também o sinal máximo de maturidade: quando a Ayeze gerar o seu próprio binário, o
+          reescrever em Ayize (Parte 11) — precisa de bindings para o LLVM a partir da própria Ayize (via a stdlib
+          de FFI). Mas é também o sinal máximo de maturidade: quando a Ayize gerar o seu próprio binário, o
           bootstrap está completo.</p></div>
         </div>
       </section>
@@ -303,10 +303,10 @@ fn emit_for(triple_str: &str, cpu: &str, features: &str, module: &Module, out: &
         </div>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">a experiência do utilizador (Parte 12)</span></div>
-<pre><code class="language-bash">ayeze build --target linux/amd64      # x86_64-unknown-linux-gnu
-ayeze build --target windows/amd64    # x86_64-pc-windows-msvc
-ayeze build --target mac/arm64        # aarch64-apple-darwin
-ayeze build --target linux/arm64      # aarch64-unknown-linux-gnu
+<pre><code class="language-bash">ayize build --target linux/amd64      # x86_64-unknown-linux-gnu
+ayize build --target windows/amd64    # x86_64-pc-windows-msvc
+ayize build --target mac/arm64        # aarch64-apple-darwin
+ayize build --target linux/arm64      # aarch64-unknown-linux-gnu
 # resultado: UM binário estático por alvo, sem runtime externo</code></pre>
         </div>
 
@@ -324,7 +324,7 @@ ayeze build --target linux/arm64      # aarch64-unknown-linux-gnu
           <table>
             <thead><tr><th>Abordagem</th><th>“Um ficheiro”?</th><th>Velocidade</th><th>Preço</th><th>Quem usa</th></tr></thead>
             <tbody>
-              <tr><td><strong>Nativo por-alvo</strong> (default Ayeze)</td><td class="no">Não — um por (os, arch)</td><td class="yes">Máxima</td><td>Compilar N vezes</td><td class="badge-go">Go</td></tr>
+              <tr><td><strong>Nativo por-alvo</strong> (default Ayize)</td><td class="no">Não — um por (os, arch)</td><td class="yes">Máxima</td><td>Compilar N vezes</td><td class="badge-go">Go</td></tr>
               <tr><td><strong>Fat / universal binary</strong></td><td class="yes">Sim (várias “fatias”)</td><td class="yes">Máxima</td><td>Ficheiro maior; só os arch incluídos</td><td>macOS (universal)</td></tr>
               <tr><td><strong>Bytecode + VM</strong></td><td class="yes">Sim, mesmo bytecode</td><td class="no">Menor (JIT/interpreta)</td><td>Precisa da VM instalada</td><td>Java, .NET</td></tr>
             </tbody>
@@ -333,7 +333,7 @@ ayeze build --target linux/arm64      # aarch64-unknown-linux-gnu
         <div class="decision">
           <header><span class="tag">Decisão</span> Nativo por-alvo (default) + fat binary opcional; bytecode fica para o interpretador</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd><code>ayeze build --target …</code> produz um binário <strong>nativo estático</strong> por alvo (modelo Go). Um <code>--target universal</code> opcional empacota várias fatias num só ficheiro (modelo macOS). Para “escreve uma vez, corre em qualquer lado” a qualquer custo, existe o <strong>interpretador</strong> (Parte 8) — portável, mais lento.</dd>
+            <dt>Decisão</dt><dd><code>ayize build --target …</code> produz um binário <strong>nativo estático</strong> por alvo (modelo Go). Um <code>--target universal</code> opcional empacota várias fatias num só ficheiro (modelo macOS). Para “escreve uma vez, corre em qualquer lado” a qualquer custo, existe o <strong>interpretador</strong> (Parte 8) — portável, mais lento.</dd>
             <dt>Alternativas</dt><dd><strong>Só bytecode+VM</strong> para tudo: dá “um ficheiro universal”, mas <em>sacrifica a performance</em> — o oposto do Princípio 2.</dd>
             <dt>Razão</dt><dd>O Princípio 2 (rápida como Rust) é inegociável para o caminho compilado. Damos a portabilidade real onde ela importa (per-target trivial + fat binary), e mantemos o caminho “universal lento” no interpretador para quem o quiser. Honestidade &gt; marketing.</dd>
             <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (cross-compile trivial) + macOS (universal binaries)</span></dd>
@@ -347,7 +347,7 @@ ayeze build --target linux/arm64      # aarch64-unknown-linux-gnu
         <p>Duas verificações reais: a <strong>IR própria</strong> (testada sem LLVM) e o <strong>backend LLVM</strong>
         (compilado e executado por JIT com o LLVM 18 instalado nesta máquina).</p>
         <div class="validation">
-          <header><span class="tag">verificado</span> IR própria (<code>ayeze-compiler</code>) + backend LLVM 18</header>
+          <header><span class="tag">verificado</span> IR própria (<code>ayize-compiler</code>) + backend LLVM 18</header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>5/5</b><span>testes da IR a passar</span></div>
@@ -359,7 +359,7 @@ ayeze build --target linux/arm64      # aarch64-unknown-linux-gnu
             <h4>1 · IR própria (sem LLVM — sempre testável)</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-compiler
+<pre><code class="language-bash">$ cargo test -p ayize-compiler
 running 5 tests
 test tests::baixa_e_avalia_precedencia ... ok     # 2 + 3 * 4 = 14
 test tests::power_pela_ir ... ok                   # 2 ** 3 ** 2 = 512
@@ -423,8 +423,8 @@ entry:
           <div class="ex-head"><span class="ex-tag">Ex 1</span> Converte para SSA <span class="ex-diff">● fácil</span></div>
           <p>Reescreve em SSA (cada nome atribuído uma só vez):</p>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">in.az</span></div>
-<pre><code class="language-ayeze">let a = 10
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">in.az</span></div>
+<pre><code class="language-ayize">let a = 10
 let b = a + 5
 a = b * 2
 return a</code></pre>
@@ -448,8 +448,8 @@ ret a2</code></pre>
           <div class="ex-head"><span class="ex-tag">Ex 2</span> Onde entra o phi? <span class="ex-diff">●● médio</span></div>
           <p>Em que ponto deste código é necessário um nó phi, e o que ele escolhe?</p>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">phi.az</span></div>
-<pre><code class="language-ayeze">let x = 0
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">phi.az</span></div>
+<pre><code class="language-ayize">let x = 0
 if cond { x = 1 } else { x = 2 }
 return x</code></pre>
           </div>
@@ -471,7 +471,7 @@ return x</code></pre>
             <summary>Ver resposta-modelo</summary>
             <p>Invoco o <strong>Princípio 2 (rápida como Rust)</strong>, inegociável para o caminho compilado:
             um bytecode universal obriga a uma VM (interpretar/JIT), sacrificando a velocidade que é a razão de
-            ser da Ayeze para treino. A “necessidade real” do colega é <em>portabilidade/conveniência</em>, e
+            ser da Ayize para treino. A “necessidade real” do colega é <em>portabilidade/conveniência</em>, e
             satisfazemo-la de três formas sem matar a performance: (1) cross-compile trivial (<code>--target</code>)
             para gerar nativos para todos os alvos a partir de uma máquina; (2) <code>--target universal</code>
             (fat binary) para “um ficheiro” entre arquitecturas de um SO; (3) o <strong>interpretador</strong>
@@ -580,7 +580,7 @@ return x</code></pre>
           <li>Geramos <strong>LLVM IR</strong> com o <code>inkwell</code>: <code>Module</code> + <code>Builder</code>, uma instrução de cada vez.</li>
           <li>Os <strong>passes do LLVM</strong> (inlining, vectorização, LICM, LTO) dão velocidade; o <code>@</code> sobre tensores primitivos vira <strong>SIMD AVX-512</strong>.</li>
           <li>A <strong>cross-compilation</strong> é trivial via <em>target triple</em> (<code>--target os/arch</code>) → binário estático único por alvo.</li>
-          <li>“Um binário para qualquer arquitectura” exige <strong>fat binary</strong> ou <strong>VM</strong>; a Ayeze faz nativo por-alvo + fat opcional, e deixa o “universal lento” ao interpretador — performance é inegociável.</li>
+          <li>“Um binário para qualquer arquitectura” exige <strong>fat binary</strong> ou <strong>VM</strong>; a Ayize faz nativo por-alvo + fat opcional, e deixa o “universal lento” ao interpretador — performance é inegociável.</li>
         </ul>
 
         <div class="progress-check">
@@ -612,7 +612,7 @@ return x</code></pre>
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 9 de 16 · IR/SSA + LLVM (inkwell) + SIMD + cross-compilation
+    Ayize Tutor · Parte 9 de 16 · IR/SSA + LLVM (inkwell) + SIMD + cross-compilation
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

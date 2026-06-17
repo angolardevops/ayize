@@ -1,0 +1,508 @@
+//! nanoGPT — a montagem final do track de IA: junta tudo (tokenizer + embedding
+//! de token e posicional + atenção causal + MLP + head) num modelo que **treina**
+//! sobre texto e **gera** autoregressivamente. É o objetivo Raschka/Karpathy.
+//!
+//! Bloco transformer pre-norm (como o GPT-2 real) — LayerNorm treinável antes de
+//! cada sub-camada, o que estabiliza o treino em profundidade (Karpathy/Raschka):
+//!   x = tok_emb(ids) + pos_emb(0..seq)
+//!   x = x + causal_attention(ln1(x))           // residual, pre-norm
+//!   x = x + fc2(gelu(fc1(ln2(x))))             // MLP residual, pre-norm
+//!   logits = head(lnf(x))                       // norm final + [seq, vocab]
+
+use crate::autograd::{self as ag, Var};
+use crate::model::{multi_head_attention, Embedding, LayerNorm, Linear};
+use crate::random::Rng;
+
+pub struct Gpt {
+    tok: Embedding,
+    pos: Embedding,
+    ln1: LayerNorm,
+    ln2: LayerNorm,
+    lnf: LayerNorm,
+    fc1: Linear,
+    fc2: Linear,
+    head: Linear,
+    pub block_size: usize,
+    pub vocab: usize,
+    pub d: usize,
+    heads: usize,
+    /// Probabilidade de dropout residual (só aplicada em treino). 0 = desligado.
+    pub dropout: f32,
+}
+
+impl Gpt {
+    pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, rng: &mut Rng) -> Self {
+        Gpt {
+            tok: Embedding::new(vocab, d, rng),
+            pos: Embedding::new(block_size, d, rng),
+            ln1: LayerNorm::new(d),
+            ln2: LayerNorm::new(d),
+            lnf: LayerNorm::new(d),
+            fc1: Linear::new(d, hidden, rng),
+            fc2: Linear::new(hidden, d, rng),
+            head: Linear::new(d, vocab, rng),
+            block_size,
+            vocab,
+            d,
+            heads,
+            dropout: 0.0,
+        }
+    }
+
+    /// Forward de inferência: ids `[seq]` → logits `[seq, vocab]`. Sem dropout
+    /// (determinístico) — é o caminho usado por `generate`.
+    pub fn forward(&self, ids: &[usize]) -> Var {
+        let mut rng = Rng::new(0); // não usado em eval (dropout é identidade)
+        self.forward_impl(ids, false, &mut rng)
+    }
+
+    /// Forward de treino: aplica dropout residual com o `rng` fornecido. Usa-o no
+    /// ciclo de treino para regularizar; `generate`/`forward` ficam determinísticos.
+    pub fn forward_train(&self, ids: &[usize], rng: &mut Rng) -> Var {
+        self.forward_impl(ids, true, rng)
+    }
+
+    fn forward_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
+        self.head.forward(&self.features_impl(ids, training, rng))
+    }
+
+    /// A representação interna `[seq, d]` (saída da norm final, ANTES do head de
+    /// vocabulário). É o que uma cabeça de finetuning (ex.: classificação) usa por
+    /// cima do modelo-base — ver `Classifier`.
+    fn features_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
+        let positions: Vec<usize> = (0..ids.len()).collect();
+        let x = ag::add(&self.tok.forward(ids), &self.pos.forward(&positions));
+        // Atenção pre-norm + dropout residual.
+        let attn = multi_head_attention(&self.ln1.forward(&x), &self.ln1.forward(&x), &self.ln1.forward(&x), self.heads);
+        let x = ag::add(&x, &ag::dropout(&attn, self.dropout, training, rng));
+        // MLP pre-norm + dropout residual.
+        let mlp = self.fc2.forward(&ag::gelu(&self.fc1.forward(&self.ln2.forward(&x))));
+        let x = ag::add(&x, &ag::dropout(&mlp, self.dropout, training, rng));
+        // Norm final (a representação que a head — de vocab ou de finetuning — recebe).
+        self.lnf.forward(&x)
+    }
+
+    pub fn params(&self) -> Vec<Var> {
+        let mut p = self.tok.params();
+        for src in [
+            self.pos.params(),
+            self.ln1.params(),
+            self.ln2.params(),
+            self.lnf.params(),
+            self.fc1.params(),
+            self.fc2.params(),
+            self.head.params(),
+        ] {
+            p.extend(src);
+        }
+        p
+    }
+
+    /// O *state dict* completo (pesos nomeados) — para `checkpoint::save_state`.
+    pub fn state(&self) -> Vec<(String, crate::linalg::Tensor)> {
+        let mut s = self.tok.state("tok");
+        s.extend(self.pos.state("pos"));
+        s.extend(self.ln1.state("ln1"));
+        s.extend(self.ln2.state("ln2"));
+        s.extend(self.lnf.state("lnf"));
+        s.extend(self.fc1.state("fc1"));
+        s.extend(self.fc2.state("fc2"));
+        s.extend(self.head.state("head"));
+        s
+    }
+
+    /// Carrega os pesos de um *state dict* (de `checkpoint::load_state`).
+    pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>) {
+        self.tok.load_state(map, "tok");
+        self.pos.load_state(map, "pos");
+        self.ln1.load_state(map, "ln1");
+        self.ln2.load_state(map, "ln2");
+        self.lnf.load_state(map, "lnf");
+        self.fc1.load_state(map, "fc1");
+        self.fc2.load_state(map, "fc2");
+        self.head.load_state(map, "head");
+    }
+
+    /// Gera `n_new` tokens a partir de `prompt`, autoregressivamente. `temperature`
+    /// 0 = guloso (argmax); > 0 = amostragem (mais alto = mais aleatório).
+    pub fn generate(&self, prompt: &[usize], n_new: usize, temperature: f32, rng: &mut Rng) -> Vec<usize> {
+        let mut ids = prompt.to_vec();
+        for _ in 0..n_new {
+            let start = ids.len().saturating_sub(self.block_size);
+            let ctx = &ids[start..];
+            let logits = self.forward(ctx).value(); // [ctx, vocab]
+            let last = &logits.data[(ctx.len() - 1) * self.vocab..ctx.len() * self.vocab];
+            ids.push(sample(last, temperature, rng));
+        }
+        ids
+    }
+}
+
+/// Amostra um índice a partir de logits. `temperature <= 0` → guloso (argmax).
+fn sample(logits: &[f32], temperature: f32, rng: &mut Rng) -> usize {
+    if temperature <= 0.0 {
+        let mut best = 0;
+        for i in 1..logits.len() {
+            if logits[i] > logits[best] {
+                best = i;
+            }
+        }
+        return best;
+    }
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let exps: Vec<f32> = logits.iter().map(|x| ((x - max) / temperature).exp()).collect();
+    let sum: f32 = exps.iter().sum();
+    let r = rng.next_f64() as f32 * sum;
+    let mut acc = 0.0;
+    for (i, e) in exps.iter().enumerate() {
+        acc += e;
+        if r < acc {
+            return i;
+        }
+    }
+    logits.len() - 1
+}
+
+/// Treina o GPT a prever o próximo token de `ids` (uma sequência) por `steps`
+/// passos de Adam. Devolve (loss_inicial, loss_final). Conveniência para demos/testes.
+pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f32) -> (f32, f32) {
+    use crate::optim::Adam;
+    let inputs = &ids[..ids.len() - 1];
+    let targets: Vec<usize> = ids[1..].to_vec();
+    let mut opt = Adam::new(gpt.params(), lr);
+    let mut rng = Rng::new(1234); // dropout do treino (se gpt.dropout > 0)
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        let loss = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    (first, last)
+}
+
+/// Treina sobre um **lote** de sequências (mini-batch SGD). Por passo: soma as
+/// loss de cada sequência num único grafo, faz a média e propaga uma só vez —
+/// o gradiente é exactamente a média dos gradientes do lote, o que estabiliza o
+/// treino vs. uma sequência de cada vez. Devolve (loss_média_inicial, final).
+///
+/// Decisão de design: em vez de tensores 3D `[B, T, C]` com broadcasting (que
+/// exigiriam reescrever todo o autograd), acumulamos sobre o grafo do lote. O
+/// resultado é idêntico à média-sobre-lote e mantém o autograd 2D e simples — as
+/// sequências podem até ter comprimentos diferentes (sem padding).
+pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f32) -> (f32, f32) {
+    use crate::optim::Adam;
+    assert!(!batch.is_empty(), "E0411: training batch must not be empty");
+    let b = batch.len() as f32;
+    let mut opt = Adam::new(gpt.params(), lr);
+    let mut rng = Rng::new(1234);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        // soma as loss das sequências do lote num único grafo
+        let mut total: Option<Var> = None;
+        for ids in batch {
+            let inputs = &ids[..ids.len() - 1];
+            let targets: Vec<usize> = ids[1..].to_vec();
+            let ce = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
+            total = Some(match total {
+                None => ce,
+                Some(acc) => ag::add(&acc, &ce),
+            });
+        }
+        let loss = ag::scale(&total.expect("non-empty batch"), 1.0 / b); // média do lote
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    (first, last)
+}
+
+/// Finetune por INSTRUÇÃO (passo 9 da pipeline). Cada exemplo é `(prompt, resposta)`
+/// em ids; o modelo treina a prever o próximo token, mas a loss é **mascarada** para
+/// contar só as posições da resposta — aprende a *responder* à instrução em vez de
+/// apenas modelar o prompt. Devolve (loss_inicial, loss_final).
+pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], steps: usize, lr: f32) -> (f32, f32) {
+    use crate::optim::Adam;
+    assert!(!examples.is_empty(), "E0411: instruction set must not be empty");
+    let b = examples.len() as f32;
+    let mut opt = Adam::new(gpt.params(), lr);
+    let mut rng = Rng::new(1234);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        let mut total: Option<Var> = None;
+        for (prompt, response) in examples {
+            let mut full = prompt.clone();
+            full.extend_from_slice(response);
+            let inputs = &full[..full.len() - 1];
+            let targets: Vec<usize> = full[1..].to_vec();
+            // a posição i prevê full[i+1]; conta só quando esse alvo é da resposta.
+            let mask: Vec<bool> = (0..targets.len()).map(|i| i + 1 >= prompt.len()).collect();
+            let ce = ag::cross_entropy_masked(&gpt.forward_train(inputs, &mut rng), &targets, &mask);
+            total = Some(match total {
+                None => ce,
+                Some(acc) => ag::add(&acc, &ce),
+            });
+        }
+        let loss = ag::scale(&total.expect("non-empty instruction set"), 1.0 / b);
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    (first, last)
+}
+
+/// Um classificador de sequências (passo 8 da pipeline): o modelo-base como extrator
+/// de features + uma cabeça linear `[d -> num_classes]`. O finetune supervisionado
+/// treina a representação do ÚLTIMO token a prever o rótulo (estilo Raschka, cap. 6).
+pub struct Classifier {
+    body: Gpt,
+    head: Linear,
+    pub num_classes: usize,
+}
+
+impl Classifier {
+    pub fn new(
+        vocab: usize,
+        d: usize,
+        block_size: usize,
+        hidden: usize,
+        heads: usize,
+        num_classes: usize,
+        rng: &mut Rng,
+    ) -> Self {
+        let body = Gpt::new(vocab, d, block_size, hidden, heads, rng);
+        let head = Linear::new(d, num_classes, rng);
+        Classifier { body, head, num_classes }
+    }
+
+    /// Logits de classe por posição: `[seq, num_classes]`.
+    fn class_logits(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
+        self.head.forward(&self.body.features_impl(ids, training, rng))
+    }
+
+    /// A classe prevista: argmax dos logits do ÚLTIMO token.
+    pub fn predict(&self, ids: &[usize]) -> usize {
+        let mut rng = Rng::new(0);
+        let logits = self.class_logits(ids, false, &mut rng).value();
+        let c = self.num_classes;
+        let last = &logits.data[(ids.len() - 1) * c..ids.len() * c];
+        let mut best = 0;
+        for i in 1..c {
+            if last[i] > last[best] {
+                best = i;
+            }
+        }
+        best
+    }
+
+    fn params(&self) -> Vec<Var> {
+        let mut p = self.body.params();
+        p.extend(self.head.params());
+        p
+    }
+}
+
+/// Finetune supervisionado de classificação. Cada exemplo é `(ids, rótulo)`.
+/// Devolve (loss_inicial, loss_final, exatidão no conjunto de treino).
+pub fn finetune_classifier(clf: &Classifier, examples: &[(Vec<usize>, usize)], steps: usize, lr: f32) -> (f32, f32, f32) {
+    use crate::optim::Adam;
+    assert!(!examples.is_empty(), "E0411: classification set must not be empty");
+    let b = examples.len() as f32;
+    let mut opt = Adam::new(clf.params(), lr);
+    let mut rng = Rng::new(1234);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        let mut total: Option<Var> = None;
+        for (ids, label) in examples {
+            let logits = clf.class_logits(ids, true, &mut rng); // [seq, num_classes]
+            let targets = vec![*label; ids.len()];
+            // só o último token classifica (a sua representação vê toda a sequência).
+            let mut mask = vec![false; ids.len()];
+            *mask.last_mut().unwrap() = true;
+            let ce = ag::cross_entropy_masked(&logits, &targets, &mask);
+            total = Some(match total {
+                None => ce,
+                Some(acc) => ag::add(&acc, &ce),
+            });
+        }
+        let loss = ag::scale(&total.expect("non-empty classification set"), 1.0 / b);
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    let correct = examples.iter().filter(|(ids, label)| clf.predict(ids) == *label).count();
+    (first, last, correct as f32 / b)
+}
+
+/// Gera uma resposta de texto: tokeniza o `prompt` (char-level), gera `max_new`
+/// tokens (guloso) e descodifica APENAS o texto novo. É a ponte para o `serve`:
+/// `chat_completion_with(body, |p| chat_reply(&gpt, &tok, p, 32))`.
+pub fn chat_reply(gpt: &Gpt, tok: &crate::tokenizer::CharTokenizer, prompt: &str, max_new: usize) -> String {
+    let mut rng = Rng::new(0); // guloso (temp 0) → determinístico; rng não é usado
+    let ids = tok.encode(prompt);
+    let out = gpt.generate(&ids, max_new, 0.0, &mut rng);
+    tok.decode(&out[ids.len()..]) // só os tokens gerados
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nanogpt_treina_e_gera_a_sequencia() {
+        // memoriza "abcabcabcabc" (ids 0,1,2 repetidos) e gera a continuação.
+        let seq: Vec<usize> = (0..12).map(|i| i % 3).collect(); // [0,1,2,0,1,2,...]
+        let mut rng = Rng::new(3);
+        let gpt = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng); // 2 cabeças (d=16 → dh=8)
+
+        let (first, last) = train_next_token(&gpt, &seq, 600, 0.02);
+        assert!(last < first * 0.1, "GPT não treinou: {first} -> {last}");
+
+        // geração GULOSA a partir de "ab" deve continuar o padrão: c,a,b,c,a,...
+        let mut gen_rng = Rng::new(0);
+        let out = gpt.generate(&[0, 1], 6, 0.0, &mut gen_rng);
+        assert_eq!(out, vec![0, 1, 2, 0, 1, 2, 0, 1], "geração errada: {out:?}");
+    }
+
+    #[test]
+    fn nanogpt_treina_em_lote() {
+        // Mini-batch: aprende DUAS sequências distintas em simultâneo e gera cada
+        // uma corretamente. Prova que a média-sobre-lote funciona.
+        let s1 = vec![0, 1, 2, 0, 1, 2, 0, 1, 2];
+        let s2 = vec![2, 1, 0, 2, 1, 0, 2, 1, 0];
+        let mut rng = Rng::new(11);
+        let gpt = Gpt::new(3, 16, 9, 32, 2, &mut rng);
+
+        let (first, last) = train_batch(&gpt, &[s1, s2], 800, 0.02);
+        assert!(last < first * 0.2, "lote não treinou: {first} -> {last}");
+
+        let mut g = Rng::new(0);
+        assert_eq!(gpt.generate(&[0, 1], 4, 0.0, &mut g), vec![0, 1, 2, 0, 1, 2]);
+        assert_eq!(gpt.generate(&[2, 1], 4, 0.0, &mut g), vec![2, 1, 0, 2, 1, 0]);
+    }
+
+    #[test]
+    fn nanogpt_treina_com_dropout() {
+        // Com dropout > 0, o treino continua a convergir, e a geração (eval, sem
+        // dropout) recupera o padrão. Prova que train/eval estão bem separados.
+        let seq: Vec<usize> = (0..12).map(|i| i % 3).collect();
+        let mut rng = Rng::new(3);
+        let mut gpt = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng);
+        gpt.dropout = 0.1;
+
+        let (first, last) = train_next_token(&gpt, &seq, 700, 0.02);
+        assert!(last < first * 0.2, "GPT com dropout não treinou: {first} -> {last}");
+
+        // forward de inferência é determinístico (dropout off): duas chamadas iguais.
+        let a = gpt.forward(&[0, 1, 2]).value().data;
+        let b = gpt.forward(&[0, 1, 2]).value().data;
+        assert_eq!(a, b, "forward de inferência deve ser determinístico");
+    }
+
+    #[test]
+    fn nanogpt_responde_via_serve_openai() {
+        // ponte construir→treinar→SERVIR: o nanoGPT gera dentro de uma resposta
+        // OpenAI-compatível (chat_completion_with).
+        use crate::tokenizer::CharTokenizer;
+        let corpus = "ayize treina llms. ayize treina llms. ayize treina llms.";
+        let tok = CharTokenizer::from_text(corpus);
+        let ids = tok.encode(corpus);
+        let mut rng = Rng::new(7);
+        let gpt = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, &mut rng);
+        train_next_token(&gpt, &ids, 700, 0.02);
+
+        let body = r#"{"messages":[{"role":"user","content":"ayize "}]}"#;
+        let resp = crate::serve::chat_completion_with(body, |p| chat_reply(&gpt, &tok, p, 18));
+        // a resposta tem a forma OpenAI e o content é texto gerado pelo modelo.
+        let content = resp
+            .get("choices").and_then(|c| if let crate::json::Json::Array(a) = c { a.first() } else { None })
+            .and_then(|c0| c0.get("message")).and_then(|m| m.get("content"));
+        if let Some(crate::json::Json::Str(s)) = content {
+            assert!(s.contains("treina"), "esperava texto gerado, veio {s:?}");
+        } else {
+            panic!("sem content na resposta");
+        }
+    }
+
+    #[test]
+    fn safetensors_round_trip_preserva_a_inferencia() {
+        // treinar → gravar pesos em safetensors → carregar num modelo fresco →
+        // a inferência tem de ser IDÊNTICA. Fecha o eixo de interop.
+        use crate::checkpoint;
+        let seq: Vec<usize> = (0..9).map(|i| i % 3).collect();
+        let mut rng = Rng::new(5);
+        let trained = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng);
+        train_next_token(&trained, &seq, 300, 0.02);
+
+        // grava o state dict no formato safetensors (HF)
+        let bytes = checkpoint::save_state(&trained.state());
+
+        // modelo NOVO (pesos aleatórios diferentes) → carrega os pesos treinados
+        let mut rng2 = Rng::new(999);
+        let fresh = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng2);
+        let map = checkpoint::load_state(&bytes).unwrap();
+        fresh.load_state(&map);
+
+        // a inferência do modelo recarregado == a do treinado
+        let inputs = &seq[..seq.len() - 1];
+        assert_eq!(fresh.forward(inputs).value(), trained.forward(inputs).value());
+    }
+
+    #[test]
+    fn finetune_classifier_aprende_a_separar_classes() {
+        // Passo 8: duas classes distinguidas pelo 1º token. O classificador finetuna
+        // a representação do último token e atinge 100% de exatidão.
+        let exemplos: Vec<(Vec<usize>, usize)> = vec![
+            (vec![0, 2, 2], 0),
+            (vec![0, 3, 2], 0),
+            (vec![1, 2, 2], 1),
+            (vec![1, 3, 2], 1),
+        ];
+        let mut rng = Rng::new(7);
+        let clf = Classifier::new(4, 16, 3, 32, 2, 2, &mut rng);
+        let (first, last, acc) = finetune_classifier(&clf, &exemplos, 400, 0.02);
+        assert!(last < first, "classificador não treinou: {first} -> {last}");
+        assert_eq!(acc, 1.0, "exatidão {acc} (esperava 1.0)");
+        assert_eq!(clf.predict(&[1, 2, 2]), 1);
+        assert_eq!(clf.predict(&[0, 3, 2]), 0);
+    }
+
+    #[test]
+    fn finetune_instruction_aprende_a_responder() {
+        // Passo 9: dado o prompt [0,1], aprende a responder [2,3] (loss mascarada só
+        // na resposta). Depois de treinar, a geração gulosa produz a resposta.
+        let exemplos: Vec<(Vec<usize>, Vec<usize>)> = vec![(vec![0, 1], vec![2, 3])];
+        let mut rng = Rng::new(5);
+        let gpt = Gpt::new(4, 16, 8, 32, 2, &mut rng);
+        let (first, last) = finetune_instruction(&gpt, &exemplos, 500, 0.02);
+        assert!(last < first * 0.2, "instruction-tuning não treinou: {first} -> {last}");
+
+        let mut g = Rng::new(0);
+        let out = gpt.generate(&[0, 1], 2, 0.0, &mut g);
+        assert_eq!(out, vec![0, 1, 2, 3], "não aprendeu a responder: {out:?}");
+    }
+
+    #[test]
+    fn forward_tem_a_forma_certa() {
+        let mut rng = Rng::new(1);
+        let gpt = Gpt::new(5, 8, 4, 16, 2, &mut rng);
+        let logits = gpt.forward(&[1, 2, 3]).value();
+        assert_eq!(logits.shape, vec![3, 5]); // [seq, vocab]
+    }
+}

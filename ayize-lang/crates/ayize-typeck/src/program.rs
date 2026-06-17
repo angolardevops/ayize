@@ -1,0 +1,326 @@
+//! Verificação de tipos ao nível do PROGRAMA — gradual e sem falsos positivos.
+//!
+//! O interpretador é dinâmico e o sistema é gradual (`dyn`). Para apanhar erros de
+//! tipo *demonstráveis* em compile time sem inundar de falsos positivos, mapeamos
+//! **todos os identificadores para `Dyn`** (permissivo nos nomes) e deixamos a
+//! unificação reportar só conflitos entre tipos **concretos** — ex.: `1 + "x"`,
+//! `let t: int = nil`, `"a" - "b"`. Chamadas, campos e structs são `Dyn` (não se
+//! inferem aqui), por isso código dinâmico legítimo passa sem ruído.
+
+use crate::check::TypeEnv;
+use crate::infer::{Infer, TypeError};
+use crate::ty::{display_ty, Ty};
+use ayize_parser::ast::{Block, Expr, Function, Program, Stmt};
+use std::collections::HashSet;
+
+/// Um diagnóstico de tipo com código (estático) e mensagem.
+pub struct TypeDiag {
+    pub code: &'static str,
+    pub msg: String,
+}
+
+/// Verifica um programa inteiro e devolve os mismatches demonstráveis.
+pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
+    // 1) ambiente permissivo: todo o nome conhecido → Dyn (nunca "desconhecido").
+    let mut names = HashSet::new();
+    for f in &prog.functions {
+        collect_names_fn(f, &mut names);
+        names.insert(f.name.clone());
+    }
+    for t in &prog.types {
+        names.insert(t.name.clone());
+        for m in &t.methods {
+            collect_names_fn(m, &mut names);
+        }
+    }
+    for b in [
+        "print",
+        "Ok",
+        "Err",
+        "is_ok",
+        "is_err",
+        "unwrap_or",
+        "assert",
+        "self",
+        "nil",
+    ] {
+        names.insert(b.to_string());
+    }
+    let mut env = TypeEnv::new();
+    for n in &names {
+        env.define(n, Ty::Dyn);
+    }
+
+    // 2) percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
+    //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
+    //    `a @ b` com formas anotadas incompatíveis falha em compile time.
+    let mut out = Vec::new();
+    for f in &prog.functions {
+        check_block(&f.body, &fn_env(&env, &f.params), &mut out);
+    }
+    for t in &prog.types {
+        for m in &t.methods {
+            check_block(&m.body, &fn_env(&env, &m.params), &mut out);
+        }
+    }
+    out
+}
+
+/// Ambiente de uma função: o global (tudo `Dyn`) + os parâmetros com o seu tipo
+/// anotado por cima. Params sem anotação ficam `Dyn` (gradual).
+fn fn_env(global: &TypeEnv, params: &[ayize_parser::ast::Param]) -> TypeEnv {
+    let mut env = global.clone();
+    for p in params {
+        if let Some(t) = &p.ty {
+            env.define(&p.name, crate::check::ty_of_annotation(t));
+        }
+    }
+    env
+}
+
+fn collect_names_fn(f: &Function, names: &mut HashSet<String>) {
+    for p in &f.params {
+        names.insert(p.name.clone());
+    }
+    collect_names_block(&f.body, names);
+}
+
+fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
+    for s in b {
+        match &s.node {
+            Stmt::Let { name, value, .. } => {
+                names.insert(name.clone());
+                collect_names_expr(value, names);
+            }
+            Stmt::LetTuple { names: ns, value } => {
+                for n in ns {
+                    names.insert(n.clone());
+                }
+                collect_names_expr(value, names);
+            }
+            Stmt::Assign { name, value } => {
+                names.insert(name.clone());
+                collect_names_expr(value, names);
+            }
+            Stmt::SetField { object, value, .. } => {
+                collect_names_expr(object, names);
+                collect_names_expr(value, names);
+            }
+            Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
+                collect_names_expr(e, names)
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                collect_names_expr(cond, names);
+                collect_names_block(then_block, names);
+                if let Some(eb) = else_block {
+                    collect_names_block(eb, names);
+                }
+            }
+            Stmt::IfLet {
+                name,
+                expr,
+                then_block,
+                else_block,
+            } => {
+                names.insert(name.clone());
+                collect_names_expr(expr, names);
+                collect_names_block(then_block, names);
+                if let Some(eb) = else_block {
+                    collect_names_block(eb, names);
+                }
+            }
+            Stmt::For { var, iter, body } => {
+                names.insert(var.clone());
+                collect_names_expr(iter, names);
+                collect_names_block(body, names);
+            }
+            Stmt::While { cond, body } => {
+                collect_names_expr(cond, names);
+                collect_names_block(body, names);
+            }
+            Stmt::Loop { body } => collect_names_block(body, names),
+        }
+    }
+}
+
+fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
+    match e {
+        Expr::Ident(n) => {
+            names.insert(n.clone());
+        }
+        Expr::Unary { expr, .. } | Expr::Try { expr } => collect_names_expr(expr, names),
+        Expr::Binary { left, right, .. } => {
+            collect_names_expr(left, names);
+            collect_names_expr(right, names);
+        }
+        Expr::Call { callee, args } => {
+            collect_names_expr(callee, names);
+            for a in args {
+                collect_names_expr(a, names);
+            }
+        }
+        Expr::Index { base, index } => {
+            collect_names_expr(base, names);
+            collect_names_expr(index, names);
+        }
+        Expr::List(items) | Expr::Tuple(items) => {
+            for it in items {
+                collect_names_expr(it, names);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                collect_names_expr(k, names);
+                collect_names_expr(v, names);
+            }
+        }
+        Expr::Interp(parts) => {
+            for p in parts {
+                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                    collect_names_expr(e, names);
+                }
+            }
+        }
+        Expr::Field { base, .. } => collect_names_expr(base, names),
+        Expr::StructLit { name, fields } => {
+            names.insert(name.clone());
+            for (_, v) in fields {
+                collect_names_expr(v, names);
+            }
+        }
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+    }
+}
+
+fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
+    for s in b {
+        match &s.node {
+            // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
+            Stmt::Let { ty, value, .. } => {
+                let mut inf = Infer::new();
+                record(inf.check_let(ty.as_ref(), value, env), out);
+            }
+            // O valor de um destructuring é dinâmico (tuplo/lista) — sem anotação, só
+            // se verifica a expressão (a aridade é validada em runtime).
+            Stmt::LetTuple { value, .. } => check_one(value, env, out),
+            Stmt::Assign { value, .. } => check_one(value, env, out),
+            Stmt::SetField { object, value, .. } => {
+                check_one(object, env, out);
+                check_one(value, env, out);
+            }
+            Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
+                check_one(e, env, out)
+            }
+            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::If {
+                cond,
+                then_block,
+                else_block,
+            } => {
+                check_one(cond, env, out);
+                check_block(then_block, env, out);
+                if let Some(eb) = else_block {
+                    check_block(eb, env, out);
+                }
+            }
+            Stmt::IfLet {
+                expr,
+                then_block,
+                else_block,
+                ..
+            } => {
+                check_one(expr, env, out);
+                check_block(then_block, env, out);
+                if let Some(eb) = else_block {
+                    check_block(eb, env, out);
+                }
+            }
+            Stmt::For { iter, body, .. } => {
+                check_one(iter, env, out);
+                check_block(body, env, out);
+            }
+            Stmt::While { cond, body } => {
+                check_one(cond, env, out);
+                check_block(body, env, out);
+            }
+            Stmt::Loop { body } => check_block(body, env, out),
+        }
+    }
+}
+
+fn check_one(e: &Expr, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
+    let mut inf = Infer::new();
+    record(inf.check_expr(e, env), out);
+}
+
+/// Converte um erro de tipo num diagnóstico — ignorando `Unknown` (no modo gradual
+/// não deve acontecer, e seria um falso positivo de nome).
+fn record(r: Result<Ty, TypeError>, out: &mut Vec<TypeDiag>) {
+    match r {
+        Ok(_) => {}
+        Err(TypeError::Mismatch { expected, found }) => out.push(TypeDiag {
+            code: "E0510",
+            msg: format!(
+                "type mismatch: expected {}, found {}",
+                display_ty(&expected),
+                display_ty(&found)
+            ),
+        }),
+        Err(TypeError::ShapeMismatch { msg }) => out.push(TypeDiag { code: "E0513", msg }),
+        Err(TypeError::NotCallable(t)) => out.push(TypeDiag {
+            code: "E0530",
+            msg: format!("value of type {} is not callable", display_ty(&t)),
+        }),
+        // Unknown: nome não está no env — no modo gradual mapeamos tudo para Dyn,
+        // por isso isto não acontece; se acontecer, é ruído e ignora-se.
+        Err(TypeError::Unknown(_)) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ayize_parser::Parser;
+
+    fn diags(src: &str) -> Vec<TypeDiag> {
+        let toks = ayize_lexer::tokenize(src).unwrap();
+        let prog = Parser::new(toks).parse_program().unwrap();
+        check_program(&prog)
+    }
+
+    #[test]
+    fn soma_int_string_e_erro() {
+        let d = diags(r#"fn main() { return 1 + "x" }"#);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].code, "E0510");
+    }
+
+    #[test]
+    fn let_int_igual_nil_e_erro() {
+        let d = diags("fn main() { let t: int = nil return t }");
+        assert!(d.iter().any(|x| x.code == "E0510"), "esperava mismatch");
+    }
+
+    #[test]
+    fn codigo_dinamico_legitimo_nao_da_falsos_positivos() {
+        // fib: aritmética sobre parâmetros (Dyn) — sem ruído.
+        let d = diags(
+            "fn fib(n) { if n < 2 { return n } return fib(n - 1) + fib(n - 2) } fn main() { return fib(10) }",
+        );
+        assert!(d.is_empty(), "falsos positivos: {}", d.len());
+    }
+
+    #[test]
+    fn chamadas_e_campos_sao_permissivos() {
+        let d = diags(
+            "type P { x: int  fn get(self) { return self.x } } \
+             fn main() { let p = P { x: 1 } return p.get() + 5 }",
+        );
+        assert!(d.is_empty(), "falsos positivos: {}", d.len());
+    }
+}

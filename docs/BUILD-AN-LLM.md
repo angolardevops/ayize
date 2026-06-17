@@ -1,23 +1,23 @@
-# Constrói e treina um LLM em Ayeze
+# Constrói e treina um LLM em Ayize
 
 Um guia *aprender-fazendo* ao estilo de Sebastian Raschka
 (*Build a Large Language Model From Scratch*): vais **treinar um GPT real** e
 gerar texto — tudo em `.az`. No fim tens um modelo que aprende e completa texto.
 
-> **Âmbito honesto.** Em Ayeze, os internos do transformer (atenção causal
+> **Âmbito honesto.** Em Ayize, os internos do transformer (atenção causal
 > multi-head, LayerNorm, GELU, cross-entropy e o **autograd reverse-mode**) são a
 > biblioteca padrão, implementada e testada em Rust — vê
-> [`ayeze-lang/crates/ayeze-stdlib/src/`](../ayeze-lang/crates/ayeze-stdlib/src/)
+> [`ayize-lang/crates/ayize-stdlib/src/`](../ayize-lang/crates/ayize-stdlib/src/)
 > (`autograd.rs`, `gpt.rs`, `nn.rs`) e o capítulo 14 do curso em
 > [`../partes/`](../partes/). Aqui **compões e treinas** a partir de `.az`. É o
 > mesmo princípio do `nn.Module` do PyTorch: orquestras em alto nível, o motor faz
 > o resto.
 
-Pré-requisito: o `ayeze` instalado (ver [README](../README.md)).
+Pré-requisito: o `ayize` instalado (ver [README](../README.md)).
 
 ## A pipeline (figura do Raschka)
 
-A imagem-roteiro do livro tem 9 passos em 3 fases. O que o Ayeze já faz:
+A imagem-roteiro do livro tem 9 passos em 3 fases. O que o Ayize já faz:
 
 | Fase | Passo | Estado |
 |---|---|---|
@@ -40,11 +40,11 @@ Um LLM não vê texto, vê *ids* de tokens. O módulo `tokenizer` constrói um
 vocabulário ao nível do caractere a partir do teu corpus e converte nos dois
 sentidos (sem perdas):
 
-```ayeze
+```ayize
 import tokenizer
 
 fn main() {
-    let corpus = "ayeze treina llms. ayeze treina llms. ayeze treina llms."
+    let corpus = "ayize treina llms. ayize treina llms. ayize treina llms."
     let tok = tokenizer.char(corpus)
 
     let v = tok.vocab_size()
@@ -52,8 +52,8 @@ fn main() {
     print("vocab = ${v}, ${ids.len()} tokens")
 
     // round-trip: ids de volta a texto
-    let amostra = tok.encode("ayeze")
-    print("encode(ayeze) = ${amostra}")
+    let amostra = tok.encode("ayize")
+    print("encode(ayize) = ${amostra}")
     print("decode = ${tok.decode(amostra)}")
 }
 ```
@@ -68,7 +68,7 @@ a prever `ids[i+1]` a partir de `ids[0..i]`. (O par *(input, target)* é
 posicionais, bloco transformer com atenção causal multi-head + MLP (GELU) e
 ligações residuais, LayerNorm e a *head* de saída.
 
-```ayeze
+```ayize
 // gpt.new(vocab, d, block_size, hidden, heads, seed)
 let model = gpt.new(v, 32, ids.len(), 64, 4, 7)
 ```
@@ -85,7 +85,7 @@ let model = gpt.new(v, 32, ids.len(), 64, 4, 7)
 `model.train(ids, steps, lr)` corre o training loop real (zero-grad → forward →
 cross-entropy → backward → passo de Adam) e devolve a loss inicial e final:
 
-```ayeze
+```ayize
 let r = model.train(ids, 300, 0.02)
 print("treino: loss ${r["first"]} → ${r["last"]}")
 ```
@@ -99,23 +99,23 @@ Gera autoregressivamente a partir de um prompt. `temperature = 0` é guloso
 (determinístico, escolhe sempre o token mais provável); valores maiores introduzem
 variedade.
 
-```ayeze
-let prompt = tok.encode("ayeze ")
+```ayize
+let prompt = tok.encode("ayize ")
 let out = model.generate(prompt, 22, 0.0, 0)   // (prompt, n_novos, temperatura, seed)
 print("gerado = ${tok.decode(out)}")
 ```
 
 ## Programa completo
 
-Isto é [`ayeze-lang/examples/stdlib/nanogpt.az`](../ayeze-lang/examples/stdlib/nanogpt.az) —
+Isto é [`ayize-lang/examples/stdlib/nanogpt.az`](../ayize-lang/examples/stdlib/nanogpt.az) —
 treina ~300 passos (poucos segundos) e gera:
 
-```ayeze
+```ayize
 import gpt
 import tokenizer
 
 fn main() {
-    let corpus = "ayeze treina llms. ayeze treina llms. ayeze treina llms."
+    let corpus = "ayize treina llms. ayize treina llms. ayize treina llms."
 
     let tok = tokenizer.char(corpus)
     let v = tok.vocab_size()
@@ -126,21 +126,21 @@ fn main() {
     let r = model.train(ids, 300, 0.02)
     print("treino: loss ${r["first"]} → ${r["last"]}")
 
-    let prompt = tok.encode("ayeze ")
+    let prompt = tok.encode("ayize ")
     let out = model.generate(prompt, 22, 0.0, 0)
     print("gerado = ${tok.decode(out)}")
 }
 ```
 
 ```console
-$ ayeze run ayeze-lang/examples/stdlib/nanogpt.az
+$ ayize run ayize-lang/examples/stdlib/nanogpt.az
 vocab = 13, 56 tokens
-treino: loss 2.6951584815979004 → 0.00004596620419761166
-gerado = ayeze treina llms. ayeze tre
+treino: loss 2.66607666015625 → 0.00004830928810406476
+gerado = ayize treina llms. ayize tre
 ```
 
 Treinaste um LLM de ponta a ponta — tokenização, atenção, transformer, pré-treino
-e geração — a partir do Ayeze.
+e geração — a partir do Ayize.
 
 ## Passo 7 — Gravar e carregar pesos
 
@@ -148,7 +148,7 @@ e geração — a partir do Ayeze.
 Face); `model.load(path)` carrega-os para um modelo da **mesma arquitetura** (um
 mismatch de forma dá erro limpo, nunca corrupção silenciosa):
 
-```ayeze
+```ayize
 let m = gpt.new(3, 16, 9, 32, 2, 5)
 m.train(seq, 200, 0.02)
 m.save("model.safetensors")
@@ -157,14 +157,14 @@ let fresh = gpt.new(3, 16, 9, 32, 2, 999)   // pesos aleatórios diferentes
 fresh.load("model.safetensors")              // agora idêntico ao treinado
 ```
 
-Exemplo completo: [`ayeze-lang/examples/stdlib/weights.az`](../ayeze-lang/examples/stdlib/weights.az).
+Exemplo completo: [`ayize-lang/examples/stdlib/weights.az`](../ayize-lang/examples/stdlib/weights.az).
 (Carregar pesos de um GPT-2 *externo* precisa ainda de um mapeamento de nomes — no
 roteiro.)
 
 ## Stage 3 — Finetuning
 
 Depois de um modelo-base, o Stage 3 especializa-o. Ambos os modos correm em `.az`
-(exemplo completo: [`ayeze-lang/examples/stdlib/finetune.az`](../ayeze-lang/examples/stdlib/finetune.az)).
+(exemplo completo: [`ayize-lang/examples/stdlib/finetune.az`](../ayize-lang/examples/stdlib/finetune.az)).
 
 ### Passo 8 — Classificação
 
@@ -172,7 +172,7 @@ Depois de um modelo-base, o Stage 3 especializa-o. Ambos os modos correm em `.az
 `.finetune` treina a representação do **último token** a prever o rótulo (estilo
 Raschka, cap. 6) e devolve também a exatidão:
 
-```ayeze
+```ayize
 import gpt
 
 fn main() {
@@ -191,7 +191,7 @@ fn main() {
 mascarada** — só os tokens da resposta contam, por isso o modelo aprende a
 *responder*, não a repetir o prompt:
 
-```ayeze
+```ayize
 let model = gpt.new(4, 16, 8, 32, 2, 5)
 let pares = [([0, 1], [2, 3])]                          // prompt → resposta
 model.finetune_instructions(pares, 500, 0.02)
@@ -203,16 +203,16 @@ print("${model.generate([0, 1], 2, 0.0, 0)}")          // [0, 1, 2, 3]
 Os blocos que orquestraste são código real e testado (autograd verificado por
 *gradient checking*):
 
-- atenção causal multi-head, LayerNorm, GELU, embeddings — [`stdlib/src/nn.rs`](../ayeze-lang/crates/ayeze-stdlib/src/nn.rs) e [`model` no gpt.rs](../ayeze-lang/crates/ayeze-stdlib/src/gpt.rs)
-- diferenciação automática reverse-mode (grafo + `backward()`) — [`stdlib/src/autograd.rs`](../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs)
-- cross-entropy estável, Adam/SGD — [`autograd.rs`](../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs), [`optim.rs`](../ayeze-lang/crates/ayeze-stdlib/src/optim.rs)
-- tokenizer char + BPE — [`tokenizer.rs`](../ayeze-lang/crates/ayeze-stdlib/src/tokenizer.rs)
+- atenção causal multi-head, LayerNorm, GELU, embeddings — [`stdlib/src/nn.rs`](../ayize-lang/crates/ayize-stdlib/src/nn.rs) e [`model` no gpt.rs](../ayize-lang/crates/ayize-stdlib/src/gpt.rs)
+- diferenciação automática reverse-mode (grafo + `backward()`) — [`stdlib/src/autograd.rs`](../ayize-lang/crates/ayize-stdlib/src/autograd.rs)
+- cross-entropy estável, Adam/SGD — [`autograd.rs`](../ayize-lang/crates/ayize-stdlib/src/autograd.rs), [`optim.rs`](../ayize-lang/crates/ayize-stdlib/src/optim.rs)
+- tokenizer char + BPE — [`tokenizer.rs`](../ayize-lang/crates/ayize-stdlib/src/tokenizer.rs)
 
 O capítulo 14 do curso explica como cada um foi construído.
 
 ## A seguir
 
-- **Pesos externos.** `save`/`load` funcionam para modelos Ayeze; carregar um GPT-2
+- **Pesos externos.** `save`/`load` funcionam para modelos Ayize; carregar um GPT-2
   da Hugging Face precisa ainda de um mapeamento de nomes/layout — no roteiro.
 - **Escala.** Os treinos acima são demonstrações didáticas; treino a sério precisa do
   backend compilado (LLVM) e de aceleração GPU — o roteiro de longo prazo.

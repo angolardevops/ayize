@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 11 — Bootstrap (self-hosting) · Ayeze Tutor</title>
-  <meta name="description" content="O bootstrap da Ayeze: reescrever o compilador e o interpretador na própria Ayeze, a sequência de stages, a verificação por ponto fixo e a confiança no resultado.">
+  <title>Parte 11 — Bootstrap (self-hosting) · Ayize Tutor</title>
+  <meta name="description" content="O bootstrap da Ayize: reescrever o compilador e o interpretador na própria Ayize, a sequência de stages, a verificação por ponto fixo e a confiança no resultado.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -29,7 +29,7 @@
         <h1>Bootstrap (self-hosting)</h1>
         <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
           As Partes 4–10 construíram um compilador completo… em Rust. Agora damos o salto que define a maturidade
-          de uma linguagem: reescrever o compilador e o interpretador <strong>na própria Ayeze</strong>, até ela
+          de uma linguagem: reescrever o compilador e o interpretador <strong>na própria Ayize</strong>, até ela
           se compilar a si mesma e deixar de precisar do Rust. É o <em>self-hosting</em> — o rito de passagem que
           C, Go, Rust e Zig todos atravessaram.
         </p>
@@ -48,7 +48,7 @@
             <p class="ct-title">Objectivo desta parte</p>
             <p>Compreender o que é o <em>self-hosting</em> e porque importa; resolver o problema do
             <strong>ovo-e-galinha</strong> com uma <strong>sequência de stages</strong>; ver o lexer e o parser
-            reescritos em Ayeze; executar o procedimento de <strong>bootstrap</strong> e verificá-lo por
+            reescritos em Ayize; executar o procedimento de <strong>bootstrap</strong> e verificá-lo por
             <strong>ponto fixo</strong> (o compilador a produzir-se a si mesmo, byte a byte); e perceber a questão
             da <em>confiança</em> no resultado.</p>
           </div>
@@ -59,10 +59,10 @@
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>O que já corre hoje:</strong> o crate <a href="../ayeze-lang/crates/ayeze-driver/src/lib.rs" target="_blank"><code>ayeze-driver/</code></a>
+            <strong>O que já corre hoje:</strong> o crate <a href="../ayize-lang/crates/ayize-driver/src/lib.rs" target="_blank"><code>ayize-driver/</code></a>
             assembla todo o front-end + interpretador e <strong>corre ficheiros <code>.az</code> reais</strong>
-            (<a href="../ayeze-lang/examples/fib.az" target="_blank">examples/fib.az</a> →&nbsp;55,
-            <a href="../ayeze-lang/examples/factorial.az" target="_blank">examples/factorial.az</a> →&nbsp;720).
+            (<a href="../ayize-lang/examples/fib.az" target="_blank">examples/fib.az</a> →&nbsp;55,
+            <a href="../ayize-lang/examples/factorial.az" target="_blank">examples/factorial.az</a> →&nbsp;720).
             Isto é o <em>stage1 runner</em>. O self-compile completo (compilador em <code>.az</code>) é o objectivo
             conceptual desta parte — ver a nota de honestidade na validação.
           </div>
@@ -79,7 +79,7 @@
           <table>
             <thead><tr><th>Razão</th><th>O que ganhamos</th></tr></thead>
             <tbody>
-              <tr><td><strong>Sinal de maturidade</strong></td><td>Se a Ayeze consegue escrever o seu próprio compilador, consegue escrever qualquer coisa séria.</td></tr>
+              <tr><td><strong>Sinal de maturidade</strong></td><td>Se a Ayize consegue escrever o seu próprio compilador, consegue escrever qualquer coisa séria.</td></tr>
               <tr><td><strong>Dogfooding</strong></td><td>Os autores tornam-se utilizadores intensivos — todos os defeitos da linguagem aparecem depressa.</td></tr>
               <tr><td><strong>Independência</strong></td><td>Deixa de depender do Rust; a comunidade contribui sem aprender a linguagem-hospedeira.</td></tr>
               <tr><td><strong>Prova de desempenho</strong></td><td>Um compilador é exigente (parsing, estruturas, recursão) — bom benchmark da própria linguagem.</td></tr>
@@ -100,18 +100,18 @@
       <!-- ========== 11.2 OVO E GALINHA ========== -->
       <section>
         <h2 id="ovo-galinha" data-short="11.2 · Ovo e galinha">11.2 — O problema do ovo-e-galinha</h2>
-        <p>Se o compilador da Ayeze está escrito em Ayeze… o que o compila <em>a primeira vez</em>? Não há ainda
-        um compilador de Ayeze! A resposta é o <strong>bootstrap</strong>: usamos o compilador-em-Rust (Partes
-        4–10), o <strong>stage0</strong>, como “semente” para compilar a primeira versão do compilador-em-Ayeze.
-        A partir daí, a Ayeze toma conta de si própria.</p>
+        <p>Se o compilador da Ayize está escrito em Ayize… o que o compila <em>a primeira vez</em>? Não há ainda
+        um compilador de Ayize! A resposta é o <strong>bootstrap</strong>: usamos o compilador-em-Rust (Partes
+        4–10), o <strong>stage0</strong>, como “semente” para compilar a primeira versão do compilador-em-Ayize.
+        A partir daí, a Ayize toma conta de si própria.</p>
 
         <div class="diagram">
           <pre class="mermaid">
 flowchart TB
     s0["stage0: compilador em RUST<br/>(Partes 4–10) — a semente"]
-    src["compilador escrito em AYEZE<br/>(compiler.az)"]
-    s0 -->|compila compiler.az| s1["stage1: compilador em Ayeze<br/>(binário, gerado pelo Rust)"]
-    s1 -->|compila compiler.az| s2["stage2: compilador em Ayeze<br/>(gerado pela própria Ayeze)"]
+    src["compilador escrito em AYIZE<br/>(compiler.az)"]
+    s0 -->|compila compiler.az| s1["stage1: compilador em Ayize<br/>(binário, gerado pelo Rust)"]
+    s1 -->|compila compiler.az| s2["stage2: compilador em Ayize<br/>(gerado pela própria Ayize)"]
     s2 -->|compila compiler.az| s3["stage3"]
     s2 -. deve ser idêntico a .-> s3
     src -.-> s1
@@ -119,22 +119,22 @@ flowchart TB
     src -.-> s3
           </pre>
           <figcaption>A sequência de stages. O Rust (stage0) só é preciso para arrancar; a partir do stage1, é
-          sempre a Ayeze a compilar a Ayeze. O stage2 e o stage3 devem ser <strong>byte a byte iguais</strong>.</figcaption>
+          sempre a Ayize a compilar a Ayize. O stage2 e o stage3 devem ser <strong>byte a byte iguais</strong>.</figcaption>
         </div>
       </section>
 
-      <!-- ========== 11.3 EM AYEZE ========== -->
+      <!-- ========== 11.3 EM AYIZE ========== -->
       <section>
-        <h2 id="em-ayeze" data-short="11.3 · O compilador em .az">11.3 — O compilador, agora em Ayeze</h2>
-        <p>A reescrita é uma tradução fiel do que fizemos em Rust — mas agora vemos a Ayeze a expressar as suas
+        <h2 id="em-ayize" data-short="11.3 · O compilador em .az">11.3 — O compilador, agora em Ayize</h2>
+        <p>A reescrita é uma tradução fiel do que fizemos em Rust — mas agora vemos a Ayize a expressar as suas
         próprias estruturas. Estes são <strong>ficheiros completos</strong> no repositório (não excertos), em
-        <code>ayeze-lang/compiler/</code>.</p>
+        <code>ayize-lang/compiler/</code>.</p>
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
             <strong>Ficheiros <code>.az</code> completos:</strong>
-            <a href="../ayeze-lang/compiler/lexer.az" target="_blank"><code>ayeze-lang/compiler/lexer.az</code></a> ·
-            <a href="../ayeze-lang/compiler/parser.az" target="_blank"><code>ayeze-lang/compiler/parser.az</code></a>.
+            <a href="../ayize-lang/compiler/lexer.az" target="_blank"><code>ayize-lang/compiler/lexer.az</code></a> ·
+            <a href="../ayize-lang/compiler/parser.az" target="_blank"><code>ayize-lang/compiler/parser.az</code></a>.
             <strong>Importante:</strong> são o <em>design self-hosted</em> — <strong>ainda não correm</strong> no
             interpretador da Parte 8 (usam <code>type</code> com métodos, <code>match</code> com guardas e enums
             <code>Token.*</code>, fora do subconjunto actual). São o alvo do bootstrap, mostrados na íntegra.
@@ -143,8 +143,8 @@ flowchart TB
         <p>O lexer da Parte 4, reescrito em <code>.az</code> (à mão, ao estilo Go, já que o <code>logos</code> era
         específico de Rust) — ficheiro completo:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">ayeze-lang/compiler/lexer.az</span></div>
-<pre><code class="language-ayeze">// compiler/lexer.az — o lexer da Ayeze, escrito EM Ayeze (auto-hospedagem, Parte 11).
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">ayize-lang/compiler/lexer.az</span></div>
+<pre><code class="language-ayize">// compiler/lexer.az — o lexer da Ayize, escrito EM Ayize (auto-hospedagem, Parte 11).
 //
 // NOTA: design self-hosted. NÃO corre no interpretador actual (Parte 8), que ainda
 // não suporta `type` com métodos, `match` com guardas, nem enums `Token.*`.
@@ -287,10 +287,10 @@ type Lexer {
     }
 }</code></pre>
         </div>
-        <p>E o parser (Pratt) — ficheiro completo, tradução fiel do <code>ayeze-parser</code> em Rust:</p>
+        <p>E o parser (Pratt) — ficheiro completo, tradução fiel do <code>ayize-parser</code> em Rust:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">ayeze-lang/compiler/parser.az</span></div>
-<pre><code class="language-ayeze">// compiler/parser.az — o parser (Pratt) da Ayeze, escrito EM Ayeze (Parte 11).
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">ayize-lang/compiler/parser.az</span></div>
+<pre><code class="language-ayize">// compiler/parser.az — o parser (Pratt) da Ayize, escrito EM Ayize (Parte 11).
 //
 // NOTA: design self-hosted. Não corre no interpretador actual (Parte 8).
 
@@ -410,34 +410,34 @@ fn to_binop(t: Token) -> BinOp {
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">bootstrap.sh</span></div>
 <pre><code class="language-bash"># stage0 = o nosso compilador em Rust (Partes 4–10)
-cargo build --release -p ayeze-compiler        # produz ./ayezec-rust
+cargo build --release -p ayize-compiler        # produz ./ayizec-rust
 
-# stage1: o Rust compila o compilador-em-Ayeze
-./ayezec-rust  compiler/*.az  -o ayezec-stage1
+# stage1: o Rust compila o compilador-em-Ayize
+./ayizec-rust  compiler/*.az  -o ayizec-stage1
 
-# stage2: o stage1 (já em Ayeze!) compila o MESMO código-fonte
-./ayezec-stage1  compiler/*.az  -o ayezec-stage2
+# stage2: o stage1 (já em Ayize!) compila o MESMO código-fonte
+./ayizec-stage1  compiler/*.az  -o ayizec-stage2
 
 # stage3: e o stage2 compila-se outra vez
-./ayezec-stage2  compiler/*.az  -o ayezec-stage3
+./ayizec-stage2  compiler/*.az  -o ayizec-stage3
 
 # ✅ O TESTE DE OURO: stage2 e stage3 têm de ser idênticos byte a byte
-diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"</code></pre>
+diff ayizec-stage2 ayizec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"</code></pre>
         </div>
         <div class="callout tip">
           <span class="ico">🎯</span>
           <div>
             <p class="ct-title">Porque é que stage2 == stage3 prova que está correcto?</p>
-            <p>O <strong>stage1</strong> foi gerado pelo Rust; pode ter pequenas diferenças (o Rust e a Ayeze
-            podem emitir código ligeiramente diferente). Mas o <strong>stage2</strong> foi gerado pela Ayeze, a
-            partir do mesmo fonte — e o <strong>stage3</strong> também. Se a Ayeze é determinística e correcta,
+            <p>O <strong>stage1</strong> foi gerado pelo Rust; pode ter pequenas diferenças (o Rust e a Ayize
+            podem emitir código ligeiramente diferente). Mas o <strong>stage2</strong> foi gerado pela Ayize, a
+            partir do mesmo fonte — e o <strong>stage3</strong> também. Se a Ayize é determinística e correcta,
             compilar o mesmo fonte com o mesmo compilador dá o mesmo binário: <strong>stage2 == stage3</strong>.
             É um <em>ponto fixo</em> — a prova de que o compilador se reproduz a si próprio de forma estável.
             Qualquer diferença denuncia um bug.</p>
           </div>
         </div>
-        <p>A partir do stage2, o Rust deixa de ser necessário: arquivamo-lo como “semente histórica” e a Ayeze
-        passa a libertar-se em Ayeze.</p>
+        <p>A partir do stage2, o Rust deixa de ser necessário: arquivamo-lo como “semente histórica” e a Ayize
+        passa a libertar-se em Ayize.</p>
       </section>
 
       <!-- ========== 11.5 CONFIANÇA ========== -->
@@ -449,7 +449,7 @@ diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"
         <div class="callout warn">
           <span class="ico">🔐</span>
           <div>
-            <p class="ct-title">Como a Ayeze responde</p>
+            <p class="ct-title">Como a Ayize responde</p>
             <p><strong>Builds reprodutíveis:</strong> o ponto fixo (stage2 == stage3) é também uma defesa — se
             duas máquinas independentes obtêm binários idênticos a partir do mesmo fonte, há pouco espaço para um
             backdoor escondido. <strong>Stage0 auditável e arquivado:</strong> a semente em Rust fica versionada e
@@ -466,7 +466,7 @@ diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"
         juntos, a correr programas <code>.az</code> de verdade. É exactamente o <em>runner</em> de que o
         bootstrap precisa.</p>
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-driver</code> corre <code>.az</code> ponta-a-ponta</header>
+          <header><span class="tag">verificado</span> <code>ayize-driver</code> corre <code>.az</code> ponta-a-ponta</header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>50/50</b><span>testes do driver</span></div>
@@ -475,14 +475,14 @@ diff ayezec-stage2 ayezec-stage3 && echo "BOOTSTRAP OK: ponto fixo atingido ✓"
               <div class="metric ok"><b>351</b><span>testes no workspace</span></div>
             </div>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-driver/src/lib.rs — o runner real</span></div>
-<pre><code class="language-rust">use ayeze_parser::Parser;
-use ayeze_sema::{check_function, Diagnostic, Resolver};
-pub use ayeze_interp::Value;
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-driver/src/lib.rs — o runner real</span></div>
+<pre><code class="language-rust">use ayize_parser::Parser;
+use ayize_sema::{check_function, Diagnostic, Resolver};
+pub use ayize_interp::Value;
 
 /// Análise estática: resolução de nomes + retornos garantidos.
 pub fn analyse(src: &amp;str) -> Result&lt;Vec&lt;Diagnostic&gt;, DriverError&gt; {
-    let toks = ayeze_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
+    let toks = ayize_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
     let fns = Parser::new(toks).parse_program().map_err(|e| DriverError::Parse(format!("{e:?}")))?;
     let mut r = Resolver::new();
     r.resolve_program(&amp;fns);
@@ -493,14 +493,14 @@ pub fn analyse(src: &amp;str) -> Result&lt;Vec&lt;Diagnostic&gt;, DriverError&gt
 
 /// Corre um ficheiro .az do disco (lexer → parser → interpretador).
 pub fn run_file(path: &amp;str) -> std::io::Result&lt;Value&gt; {
-    Ok(ayeze_interp::run(&amp;std::fs::read_to_string(path)?))
+    Ok(ayize_interp::run(&amp;std::fs::read_to_string(path)?))
 }</code></pre>
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-driver
+<pre><code class="language-bash">$ cargo test -p ayize-driver
 test tests::programa_multi_ficheiro ... ok         # import de utils.az → utils.fn()
-test tests::assert_e_ayeze_test ... ok             # assert + `ayeze test` (fn test_*)
+test tests::assert_e_ayize_test ... ok             # assert + `ayize test` (fn test_*)
 test tests::corre_ficheiro_fib ... ok              # examples/fib.az → 55
 test tests::corre_fib_de_string ... ok
 test tests::corre_ficheiro_factorial ... ok        # examples/factorial.az → 720
@@ -573,7 +573,7 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
         <div class="decision">
           <header><span class="tag">Decisão 1</span> Self-hosting via stage0 em Rust, arquivado</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd>Manter o compilador-em-Rust como <strong>stage0</strong> (semente) versionado; reescrever o compilador em Ayeze e atingir o ponto fixo (stage2 == stage3).</dd>
+            <dt>Decisão</dt><dd>Manter o compilador-em-Rust como <strong>stage0</strong> (semente) versionado; reescrever o compilador em Ayize e atingir o ponto fixo (stage2 == stage3).</dd>
             <dt>Alternativas</dt><dd>Nunca auto-hospedar (linguagem parece imatura, comunidade tem de saber Rust); deitar fora o stage0 (perde-se a capacidade de re-bootstrap a partir do zero).</dd>
             <dt>Razão</dt><dd>O self-hosting é o sinal de maturidade e dá independência; manter o stage0 garante que qualquer pessoa pode refazer o bootstrap e auditar a cadeia (resposta ao "Trusting Trust").</dd>
             <dt>Inspiração</dt><dd><span class="insp">C, <span class="badge-go">Go</span> (1.5), <span class="badge-rust">rustc</span>, Zig</span></dd>
@@ -602,11 +602,11 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
             <summary>Ver gabarito</summary>
             <ul>
               <li><strong>stage0:</strong> escrito em <strong>Rust</strong>, compilado pelo <em>rustc</em>. É a semente.</li>
-              <li><strong>stage1:</strong> é o <code>compiler.az</code> (escrito em <strong>Ayeze</strong>) compilado pelo <strong>stage0 (Rust)</strong>.</li>
-              <li><strong>stage2:</strong> o <em>mesmo</em> <code>compiler.az</code> compilado pelo <strong>stage1 (já Ayeze)</strong>.</li>
+              <li><strong>stage1:</strong> é o <code>compiler.az</code> (escrito em <strong>Ayize</strong>) compilado pelo <strong>stage0 (Rust)</strong>.</li>
+              <li><strong>stage2:</strong> o <em>mesmo</em> <code>compiler.az</code> compilado pelo <strong>stage1 (já Ayize)</strong>.</li>
             </ul>
             <p>Subtileza: stage1 e stage2 têm o mesmo <em>código-fonte</em>; o que muda é <em>quem os compilou</em>.
-            Por isso stage2 (Ayeze→Ayeze) é o primeiro “verdadeiramente self-hosted”.</p>
+            Por isso stage2 (Ayize→Ayize) é o primeiro “verdadeiramente self-hosted”.</p>
           </details>
         </div>
 
@@ -616,10 +616,10 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
           onde começarias a investigar?</p>
           <details class="solution">
             <summary>Ver gabarito</summary>
-            <p>Diz que há um <strong>bug</strong> (ou não-determinismo) no compilador-em-Ayeze: compilar o mesmo
+            <p>Diz que há um <strong>bug</strong> (ou não-determinismo) no compilador-em-Ayize: compilar o mesmo
             fonte com o mesmo compilador devia dar o mesmo binário. Causas comuns: <strong>não-determinismo</strong>
             (iterar um <code>dict</code> sem ordem fixa, usar endereços de memória, timestamps no output), ou um
-            <strong>bug de codegen</strong> que só aparece quando a Ayeze compila certas construções. Começaria por
+            <strong>bug de codegen</strong> que só aparece quando a Ayize compila certas construções. Começaria por
             (1) eliminar fontes de não-determinismo (ordenar iterações, remover timestamps); (2) comparar a saída
             intermédia (LLVM IR) de stage2 vs stage3 para localizar a primeira divergência.</p>
           </details>
@@ -659,7 +659,7 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
 
           <div class="q">
             <p>2. Para que serve o stage0 (em Rust)?</p>
-            <label class="opt" data-correct="true" data-why="Certo — a semente que compila a primeira versão em Ayeze.">É a semente que compila a primeira versão do compilador-em-Ayeze.</label>
+            <label class="opt" data-correct="true" data-why="Certo — a semente que compila a primeira versão em Ayize.">É a semente que compila a primeira versão do compilador-em-Ayize.</label>
             <label class="opt" data-correct="false" data-why="É preciso só para arrancar, não para sempre.">É necessário para sempre, em cada compilação.</label>
             <label class="opt" data-correct="false" data-why="O runtime é outra coisa (Parte 10).">É o runtime da linguagem.</label>
             <p class="q-feedback"></p>
@@ -684,7 +684,7 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
           <div class="q">
             <p>5. Porque manter o stage0 em Rust arquivado?</p>
             <label class="opt" data-correct="true" data-why="Certo — permite refazer o bootstrap do zero e auditar a cadeia.">Para qualquer pessoa poder refazer o bootstrap do zero e auditar a cadeia.</label>
-            <label class="opt" data-correct="false" data-why="A Ayeze já não depende dele no dia-a-dia.">Porque a Ayeze precisa dele em cada build.</label>
+            <label class="opt" data-correct="false" data-why="A Ayize já não depende dele no dia-a-dia.">Porque a Ayize precisa dele em cada build.</label>
             <label class="opt" data-correct="false" data-why="Não é por nostalgia — é auditabilidade.">Apenas por razões históricas/nostalgia.</label>
             <p class="q-feedback"></p>
           </div>
@@ -739,9 +739,9 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
       <section>
         <h2 id="resumo" data-short="Resumo">Resumo</h2>
         <ul>
-          <li><strong>Self-hosting</strong> = o compilador da Ayeze escrito em Ayeze; é o sinal de maturidade que C, Go, Rust e Zig atravessaram.</li>
+          <li><strong>Self-hosting</strong> = o compilador da Ayize escrito em Ayize; é o sinal de maturidade que C, Go, Rust e Zig atravessaram.</li>
           <li>O <strong>ovo-e-galinha</strong> resolve-se com o <strong>stage0</strong> em Rust como semente.</li>
-          <li>Sequência: stage0 (Rust) → stage1 → stage2 → stage3; a partir do stage1 é sempre Ayeze a compilar Ayeze.</li>
+          <li>Sequência: stage0 (Rust) → stage1 → stage2 → stage3; a partir do stage1 é sempre Ayize a compilar Ayize.</li>
           <li>O teste de ouro é o <strong>ponto fixo</strong>: <code>stage2 == stage3</code> byte a byte.</li>
           <li><strong>Builds reprodutíveis</strong> + stage0 arquivado dão confiança e respondem ao "Trusting Trust".</li>
         </ul>
@@ -755,8 +755,8 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
       <!-- ========== PAGER ========== -->
       <section>
         <h2 id="proximo" data-short="Próximos passos">Próximos passos</h2>
-        <p>A Ayeze já se compila a si mesma — mas uma linguagem sem ferramentas não é adoptada. Na
-        <strong>Parte 12 — Toolchain <code>ayeze</code></strong> construímos o gestor de projecto estilo cargo:
+        <p>A Ayize já se compila a si mesma — mas uma linguagem sem ferramentas não é adoptada. Na
+        <strong>Parte 12 — Toolchain <code>ayize</code></strong> construímos o gestor de projecto estilo cargo:
         <code>new</code>, <code>build</code> (com <code>--target</code>), <code>run</code>, <code>test</code>,
         <code>fmt</code>, <code>lint</code> e <code>dataset load</code>.</p>
 
@@ -767,7 +767,7 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
           </a>
           <a class="next" href="parte-12.html">
             <span class="dir">Próxima →</span>
-            <span class="ptitle">Parte 12 — Toolchain ayeze</span>
+            <span class="ptitle">Parte 12 — Toolchain ayize</span>
           </a>
         </nav>
       </section>
@@ -776,7 +776,7 @@ test result: ok. 50 passed; 0 failed; 0 ignored</code></pre>
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 11 de 16 · self-hosting + bootstrap + ponto fixo + confiança
+    Ayize Tutor · Parte 11 de 16 · self-hosting + bootstrap + ponto fixo + confiança
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
