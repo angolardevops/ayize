@@ -11,7 +11,7 @@ pub use detect::{detect, Caps};
 #[cfg(feature = "gpu-wgpu")]
 pub mod wgpu_device;
 #[cfg(feature = "gpu-wgpu")]
-pub use wgpu_device::WgpuDevice;
+pub use wgpu_device::{DeviceTensor, WgpuDevice};
 
 /// Um dispositivo de computação. CPU, GPU ou NPU implementam isto.
 /// `Send + Sync` para poder viver num singleton global (`OnceLock`) — o padrão para
@@ -153,6 +153,24 @@ mod tests {
         let bc_res = gpu.matmul_into(&bb, &bc, 2, 2, 2);
         let abc = gpu.matmul_into(&ba, &bc_res, 2, 2, 2);
         let got = gpu.read(&abc, 4);
+        for (x, y) in got.iter().zip(&[19.0f32, 22.0, 43.0, 50.0]) {
+            assert!((x - y).abs() < 1e-3, "{x} vs {y}");
+        }
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn device_tensor_composavel_residente() {
+        // `DeviceTensor`: A @ B @ C com a API composável; os intermédios ficam na GPU.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let a = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        let b = gpu.tensor(&[5.0, 6.0, 7.0, 8.0], 2, 2);
+        let ident = gpu.tensor(&[1.0, 0.0, 0.0, 1.0], 2, 2);
+        // a.matmul(&b).matmul(&ident) — cada passo devolve um tensor residente.
+        let got = a.matmul(&b).matmul(&ident).to_vec();
         for (x, y) in got.iter().zip(&[19.0f32, 22.0, 43.0, 50.0]) {
             assert!((x - y).abs() < 1e-3, "{x} vs {y}");
         }
