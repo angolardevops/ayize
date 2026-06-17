@@ -178,10 +178,19 @@ ayeze/
 - **GPU (experimental):** um device GPU portável via `wgpu` (matmul num shader de
   compute) está no HAL atrás da feature opcional `gpu-wgpu` (fora do build base).
   Testado contra o CPU. Integrá-lo no treino e um backend CUDA são os próximos passos.
-- **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`, feature opcional
-  `llvm`) compila um subset numérico (`int` + aritmética + `if`/`else` + recursão) para
-  **código nativo** e corre por JIT; o resto cai no interpretador. Validado contra o
-  interpretador (fib, factorial).
+- **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
+  numérico (`int` + aritmética + `if`/`else` + recursão) para **código nativo** e corre
+  por JIT; o resto cai no interpretador. Validado contra o interpretador (fib, factorial).
+  Ligado ao CLI por `ayeze run --jit ficheiro.az` (modo híbrido). Requer build com a
+  feature `jit` **e LTO desligado** (interação LLVM-JIT × thin-LTO):
+  ```console
+  $ LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 \
+      CARGO_PROFILE_RELEASE_LTO=off \
+      cargo install --path crates/ayeze-cli --features jit
+  $ ayeze run --jit examples/fib.az
+  [compilado e executado via LLVM JIT]
+  Int(55)
+  ```
 - **Em falta / roteiro:** carregar pesos de modelos externos (ex.: GPT-2 da HF, com
   mapeamento de nomes); treino na GPU (autograd no device) + backend CUDA; backend
   compilado (LLVM/Cranelift). Plano detalhado e honesto em

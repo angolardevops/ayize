@@ -21,7 +21,13 @@ enum Cmd {
     /// Cria um novo projecto Ayeze.
     New { nome: String },
     /// Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayeze.toml.
-    Run { ficheiro: Option<String> },
+    Run {
+        ficheiro: Option<String>,
+        /// Tenta o backend compilado (JIT LLVM) para o subset numérico; cai no
+        /// interpretador se o programa estiver fora do subset. (Requer build `--features jit`.)
+        #[arg(long)]
+        jit: bool,
+    },
     /// Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr.
     Check { ficheiro: Option<String> },
     /// Formata um ficheiro .az (canónico). Com --check, só verifica.
@@ -42,7 +48,7 @@ fn main() -> ExitCode {
     std::panic::set_hook(Box::new(|_| {}));
     match Cli::parse().cmd {
         Cmd::New { nome } => cmd_new(&nome),
-        Cmd::Run { ficheiro } => with_entry(ficheiro, cmd_run),
+        Cmd::Run { ficheiro, jit } => with_entry(ficheiro, |p| cmd_run(p, jit)),
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Test { ficheiro } => with_entry(ficheiro, cmd_test),
@@ -130,7 +136,31 @@ fn manifest_entry(content: &str) -> Option<String> {
     None
 }
 
-fn cmd_run(path: &str) -> ExitCode {
+/// O resultado de tentar o caminho compilado (JIT).
+// Sem a feature `jit`, `Ran` nunca é construído (o JIT está desligado) — isso é
+// esperado, não um defeito.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+enum JitOutcome {
+    /// O JIT compilou e executou; o `main` devolveu este inteiro.
+    Ran(i64),
+    /// Fora do caminho compilado — cair no interpretador (com a razão).
+    Fallback(String),
+}
+
+#[cfg(feature = "jit")]
+fn try_jit(src: &str) -> JitOutcome {
+    match ayeze_compiler::llvm::jit_main(src) {
+        Some(n) => JitOutcome::Ran(n),
+        None => JitOutcome::Fallback("programa fora do subset compilável".to_string()),
+    }
+}
+
+#[cfg(not(feature = "jit"))]
+fn try_jit(_src: &str) -> JitOutcome {
+    JitOutcome::Fallback("binário sem suporte JIT (rebuild com `--features jit`)".to_string())
+}
+
+fn cmd_run(path: &str, jit: bool) -> ExitCode {
     let src = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -153,6 +183,19 @@ fn cmd_run(path: &str) -> ExitCode {
         Err(e) => {
             eprintln!("{e:?}");
             return ExitCode::FAILURE;
+        }
+    }
+    // Caminho compilado (opt-in): tenta o JIT; cai no interpretador se fora do subset.
+    if jit {
+        match try_jit(&src) {
+            JitOutcome::Ran(n) => {
+                eprintln!("[compilado e executado via LLVM JIT]");
+                println!("Int({n})");
+                return ExitCode::SUCCESS;
+            }
+            JitOutcome::Fallback(reason) => {
+                eprintln!("[jit: {reason} — a interpretar]");
+            }
         }
     }
     // Corre na stack grande do driver (limite H2), a partir do FICHEIRO — assim os
