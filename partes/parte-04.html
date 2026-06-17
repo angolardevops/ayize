@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 4 — Construção do Lexer · Ayeze Tutor</title>
-  <meta name="description" content="Construir o lexer da Ayeze: teoria de tokenização (regex, NFA/DFA, maximal munch) e implementação real em Rust com logos, incluindo spans de erro e a interpolação de strings.">
+  <title>Parte 4 — Construção do Lexer · Ayize Tutor</title>
+  <meta name="description" content="Construir o lexer da Ayize: teoria de tokenização (regex, NFA/DFA, maximal munch) e implementação real em Rust com logos, incluindo spans de erro e a interpolação de strings.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -36,7 +36,7 @@
           <span>⏱ <strong>~55 min</strong></span>
           <span>🎚 Dificuldade: <strong>prática</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–3 · Rust básico</strong></span>
-          <span>💻 Entregável: <strong><code>ayeze-lexer</code> a tokenizar <code>.az</code></strong></span>
+          <span>💻 Entregável: <strong><code>ayize-lexer</code> a tokenizar <code>.az</code></strong></span>
         </div>
       </div>
 
@@ -46,7 +46,7 @@
           <div>
             <p class="ct-title">Objectivo desta parte</p>
             <p>Perceber o que é tokenização e a teoria por trás (expressões regulares, autómatos finitos,
-            <em>maximal munch</em>), decidir a ferramenta, e implementar o <strong><code>ayeze-lexer</code></strong>
+            <em>maximal munch</em>), decidir a ferramenta, e implementar o <strong><code>ayize-lexer</code></strong>
             completo: o <em>enum</em> <code>Token</code> com todas as palavras-chave, literais e operadores da
             gramática da Parte 3, com <strong>spans</strong> para mensagens de erro precisas. No fim, tokenizamos
             o <code>tour.az</code> e vemos os tokens a sair.</p>
@@ -59,12 +59,12 @@
           <span class="rl-ico">📦</span>
           <div>
             <strong>Código completo e compilável:</strong> todo o código desta parte vive no repositório de
-            referência, em <a href="../ayeze-lang/crates/ayeze-lexer/src/token.rs" target="_blank"><code>ayeze-lang/crates/ayeze-lexer/</code></a>.
+            referência, em <a href="../ayize-lang/crates/ayize-lexer/src/token.rs" target="_blank"><code>ayize-lang/crates/ayize-lexer/</code></a>.
             Os blocos abaixo são o conteúdo <em>integral</em> desses ficheiros (sem elisões) —
-            <a href="../ayeze-lang/crates/ayeze-lexer/src/token.rs" target="_blank">token.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-lexer/src/lib.rs" target="_blank">lib.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-lexer/src/interp.rs" target="_blank">interp.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-lexer/benches/lexer_bench.rs" target="_blank">lexer_bench.rs</a>.
+            <a href="../ayize-lang/crates/ayize-lexer/src/token.rs" target="_blank">token.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-lexer/src/lib.rs" target="_blank">lib.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-lexer/src/interp.rs" target="_blank">interp.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-lexer/benches/lexer_bench.rs" target="_blank">lexer_bench.rs</a>.
           </div>
         </div>
       </section>
@@ -107,7 +107,7 @@ stateDiagram-v2
     EmIdent --> EmIdent: letra / dígito / _
     EmIdent --> [*]: outro → emite Ident
           </pre>
-          <figcaption>Um DFA minúsculo que distingue inteiros de identificadores. O lexer real da Ayeze é um
+          <figcaption>Um DFA minúsculo que distingue inteiros de identificadores. O lexer real da Ayize é um
           DFA muito maior, gerado automaticamente pelo <code>logos</code> a partir das nossas regex.</figcaption>
         </div>
 
@@ -151,12 +151,12 @@ stateDiagram-v2
 
       <!-- ========== 4.2 IMPLEMENTAÇÃO ========== -->
       <section>
-        <h2 id="impl" data-short="4.2 · Implementação">4.2 — Implementação do <code>ayeze-lexer</code></h2>
-        <p>Abrimos o crate <code>crates/ayeze-lexer</code> criado na Parte 2. Primeiro, a dependência:</p>
+        <h2 id="impl" data-short="4.2 · Implementação">4.2 — Implementação do <code>ayize-lexer</code></h2>
+        <p>Abrimos o crate <code>crates/ayize-lexer</code> criado na Parte 2. Primeiro, a dependência:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">crates/ayeze-lexer/Cargo.toml</span></div>
+          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">crates/ayize-lexer/Cargo.toml</span></div>
 <pre><code class="language-toml">[package]
-name = "ayeze-lexer"
+name = "ayize-lexer"
 version = "0.1.0"
 edition = "2021"
 
@@ -169,10 +169,10 @@ logos = { workspace = true }     # versão 0.14, herdada da raiz</code></pre>
         e <code>#[regex]</code> (padrão) dizem ao <code>logos</code> como reconhecê-lo. As <em>callbacks</em>
         convertem o texto casado num valor.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-lexer/src/token.rs</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-lexer/src/token.rs</span></div>
 <pre><code class="language-rust">use logos::Logos;
 
-/// Todos os tokens (o vocabulário léxico) da Ayeze. Gerado num DFA pelo `logos`.
+/// Todos os tokens (o vocabulário léxico) da Ayize. Gerado num DFA pelo `logos`.
 #[derive(Logos, Debug, Clone, PartialEq)]
 // O que ignorar entre tokens: espaços e comentários (não geram token).
 #[logos(skip r"[ \t\r\n\f]+")]
@@ -240,7 +240,7 @@ pub enum Token {
     #[token("|>")]  PipeOp,     // pipeline analítico (Partes 3/15)
 
     // ── Operadores simples ──
-    #[token("@")]  At,          // matmul — o operador-estrela da Ayeze
+    #[token("@")]  At,          // matmul — o operador-estrela da Ayize
     #[token("+")]  Plus,
     #[token("-")]  Minus,
     #[token("*")]  Star,
@@ -280,8 +280,8 @@ pub enum Token {
         (intervalo de bytes <code>start..end</code>) de cada token. O nosso <em>driver</em> emparelha cada token
         com o seu span, e convertemos para <code>linha:coluna</code> quando precisamos de reportar.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-lexer/src/lib.rs</span></div>
-<pre><code class="language-rust">//! Lexer da Ayeze — transforma código-fonte `.az` numa sequência de `(Token, Span)`.
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-lexer/src/lib.rs</span></div>
+<pre><code class="language-rust">//! Lexer da Ayize — transforma código-fonte `.az` numa sequência de `(Token, Span)`.
 
 mod token;
 mod interp;
@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn erro_aponta_a_posicao() {
-        // o caractere `#` não pertence ao léxico da Ayeze.
+        // o caractere `#` não pertence ao léxico da Ayize.
         let err = tokenize("let x = #").unwrap_err();
         assert_eq!(err.text, "#");
         let (l, c) = line_col("let x = #", err.span.start);
@@ -426,7 +426,7 @@ mod tests {
           aninhadas, fechando a exterior só na <code>"</code> ao nível de topo.</p></div>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-lexer/src/interp.rs — pós-processamento</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-lexer/src/interp.rs — pós-processamento</span></div>
 <pre><code class="language-rust">//! Pós-processamento da interpolação de strings `"... ${expr} ..."`.
 
 /// Um pedaço de uma string interpolada.
@@ -532,27 +532,27 @@ mod tests {
         nos ficheiros completos acima. Correm com:</p>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">correr</span></div>
-<pre><code class="language-bash">cargo test -p ayeze-lexer        # 12 testes (ver saída real na secção de validação)
-cargo bench -p ayeze-lexer       # throughput do lexer
-cargo clippy -p ayeze-lexer      # lints de qualidade/segurança</code></pre>
+<pre><code class="language-bash">cargo test -p ayize-lexer        # 12 testes (ver saída real na secção de validação)
+cargo bench -p ayize-lexer       # throughput do lexer
+cargo clippy -p ayize-lexer      # lints de qualidade/segurança</code></pre>
         </div>
         <div class="callout selfhost">
           <span class="ico">🔁</span>
           <div><p style="margin:0"><strong>Auto-hospedagem:</strong> este lexer em Rust é a fase 1. Na Parte 11
-          reescrevemo-lo em Ayeze — e como <code>logos</code> é específico do Rust, a versão <code>.az</code>
+          reescrevemo-lo em Ayize — e como <code>logos</code> é específico do Rust, a versão <code>.az</code>
           será um lexer escrito à mão (estilo Go), o que torna o Exercício 2 desta parte um ensaio para esse dia.</p></div>
         </div>
       </section>
 
       <!-- ========== COMPILAR, TESTAR & VALIDAR ========== -->
       <section>
-        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar a Ayeze</h2>
+        <h2 id="validar" data-short="Compilar, testar & validar">Compilar, testar &amp; validar a Ayize</h2>
         <p>Construir uma linguagem moderna não é só escrever código — é <strong>provar que funciona, é seguro e é
         rápido</strong>, a cada passo. Este ritual repete-se no fim de cada parte de implementação. Os números
         abaixo são <strong>reais</strong>, medidos neste crate do repositório de referência.</p>
 
         <div class="validation">
-          <header><span class="tag">verificado</span> Resultados reais do <code>ayeze-lexer</code></header>
+          <header><span class="tag">verificado</span> Resultados reais do <code>ayize-lexer</code></header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>12/12</b><span>unit tests a passar</span></div>
@@ -566,7 +566,7 @@ cargo clippy -p ayeze-lexer      # lints de qualidade/segurança</code></pre>
             <h4>1 · Compilar &amp; testar (<code>cargo test</code>)</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-lexer
+<pre><code class="language-bash">$ cargo test -p ayize-lexer
 running 12 tests
 test interp::tests::interpolacao_aninhada ... ok
 test interp::tests::uma_interpolacao ... ok
@@ -582,8 +582,8 @@ test result: ok. 12 passed; 0 failed; 0 ignored</code></pre>
             <h4>2 · Benchmark (<code>cargo bench</code>)</h4>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo bench -p ayeze-lexer
-== ayeze-lexer benchmark ==
+<pre><code class="language-bash">$ cargo bench -p ayize-lexer
+== ayize-lexer benchmark ==
 fonte:        624000 bytes, 180000 tokens
 por iteração: 5.975052ms
 throughput:   104.4 MB/s · 30.1 M tokens/s</code></pre>
@@ -612,7 +612,7 @@ use libfuzzer_sys::fuzz_target;
 // Invariante de segurança: tokenizar QUALQUER bytes nunca deve entrar em pânico.
 fuzz_target!(|data: &[u8]| {
     if let Ok(s) = std::str::from_utf8(data) {
-        let _ = ayeze_lexer::tokenize(s);   // pode dar Err, mas nunca panic/crash
+        let _ = ayize_lexer::tokenize(s);   // pode dar Err, mas nunca panic/crash
     }
 });</code></pre>
             </div>
@@ -643,19 +643,19 @@ perf stat ./target/release/deps/lexer_bench</code></pre>
 
             <h4>5 · FHS — onde o binário se instala</h4>
             <p>Uma linguagem séria respeita o <strong>Filesystem Hierarchy Standard</strong>: o utilizador sabe
-            onde tudo fica. A toolchain <code>ayeze</code> (Parte 12) instala assim:</p>
-            <div class="ascii">/usr/bin/ayeze              # o executável da toolchain (no PATH)
-/usr/bin/ayeze-lsp         # o language server (Parte 13)
-/usr/lib/ayeze/            # runtime, HAL e bibliotecas partilhadas
-/usr/lib/ayeze/std/        # a stdlib pré-compilada (Partes 14–16)
-/usr/share/ayeze/          # datasets e recursos (dataset load)
-/usr/share/doc/ayeze/      # documentação
-/etc/ayeze/                # configuração global (opcional)
-~/.ayeze/                  # cache, histórico do iayeze, config do utilizador</div>
+            onde tudo fica. A toolchain <code>ayize</code> (Parte 12) instala assim:</p>
+            <div class="ascii">/usr/bin/ayize              # o executável da toolchain (no PATH)
+/usr/bin/ayize-lsp         # o language server (Parte 13)
+/usr/lib/ayize/            # runtime, HAL e bibliotecas partilhadas
+/usr/lib/ayize/std/        # a stdlib pré-compilada (Partes 14–16)
+/usr/share/ayize/          # datasets e recursos (dataset load)
+/usr/share/doc/ayize/      # documentação
+/etc/ayize/                # configuração global (opcional)
+~/.ayize/                  # cache, histórico do iayize, config do utilizador</div>
             <div class="callout tip">
               <span class="ico">📏</span>
               <div><p style="margin:0">Em vez de despejar tudo num diretório próprio (anti-padrão de muitas
-              linguagens), seguir o FHS torna a Ayeze um cidadão de primeira no Linux — empacotável em
+              linguagens), seguir o FHS torna a Ayize um cidadão de primeira no Linux — empacotável em
               <code>.deb</code>/<code>.rpm</code>, auditável, e previsível para administradores de sistemas.</p></div>
             </div>
           </div>
@@ -665,7 +665,7 @@ perf stat ./target/release/deps/lexer_bench</code></pre>
           <span class="ico">🔁</span>
           <div><p style="margin:0">Este ritual (<strong>compilar → testar → benchmark → segurança → memória/CPU/I-O
           → FHS</strong>) repete-se no fim de cada parte de implementação. Nas partes iniciais valida o
-          <em>crate</em> (como aqui); nas finais valida a <strong>linguagem inteira</strong> (programas Ayeze vs
+          <em>crate</em> (como aqui); nas finais valida a <strong>linguagem inteira</strong> (programas Ayize vs
           Python/Rust, treino real). É o que separa um protótipo de uma linguagem adoptável.</p></div>
         </div>
       </section>
@@ -690,7 +690,7 @@ perf stat ./target/release/deps/lexer_bench</code></pre>
 
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 1</span> Adiciona um operador <span class="ex-diff">● fácil</span></div>
-          <p>A Ayeze vai precisar do operador de potência <code>**</code> (ex.: <code>x ** 2</code>). Adiciona-o
+          <p>A Ayize vai precisar do operador de potência <code>**</code> (ex.: <code>x ** 2</code>). Adiciona-o
           ao enum <code>Token</code> e escreve um teste que confirme que <code>2 ** 3</code> dá
           <code>[Int(2), Power, Int(3)]</code> — e <em>não</em> <code>[Int(2), Star, Star, Int(3)]</code>.
           Porque é que funciona sem mexer no <code>Star</code>?</p>
@@ -845,7 +845,7 @@ fn potencia() {
         <ul>
           <li>O <strong>lexer</strong> transforma texto em <strong>tokens</strong> (tipo + valor), deitando fora espaços e comentários.</li>
           <li>Cada token é uma <strong>regex</strong> que compila para um <strong>DFA</strong>; o <em>maximal munch</em> resolve operadores compostos (<code>-&gt;</code>, <code>&lt;-</code>, <code>..=</code>).</li>
-          <li>Implementámos o <code>Token</code> da Ayeze com <strong><code>logos</code></strong> — keywords antes de <code>Ident</code>, <code>Float</code>/<code>Int</code> resolvidos por comprimento.</li>
+          <li>Implementámos o <code>Token</code> da Ayize com <strong><code>logos</code></strong> — keywords antes de <code>Ident</code>, <code>Float</code>/<code>Int</code> resolvidos por comprimento.</li>
           <li>Os <strong>spans</strong> dão posição para erros precisos (<code>linha:coluna</code>).</li>
           <li>A <strong>interpolação <code>${}</code></strong> é recursiva → lexamos a string inteira e partimo-la num segundo passo (com contador de chavetas).</li>
           <li>3 testes verdes = o lexer está pronto para alimentar o parser.</li>
@@ -853,7 +853,7 @@ fn potencia() {
 
         <div class="progress-check">
           <input type="checkbox" id="done" data-progress-check="parte-04">
-          <label for="done">✔ Lexer da Ayeze implementado e testado</label>
+          <label for="done">✔ Lexer da Ayize implementado e testado</label>
         </div>
       </section>
 
@@ -867,7 +867,7 @@ fn potencia() {
         <nav class="pager">
           <a class="prev" href="parte-03.html">
             <span class="dir">← Anterior</span>
-            <span class="ptitle">Parte 3 — Arquitectura da Ayeze</span>
+            <span class="ptitle">Parte 3 — Arquitectura da Ayize</span>
           </a>
           <a class="next" href="parte-05.html">
             <span class="dir">Próxima →</span>
@@ -880,7 +880,7 @@ fn potencia() {
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 4 de 16 · teoria de tokenização + lexer real com logos
+    Ayize Tutor · Parte 4 de 16 · teoria de tokenização + lexer real com logos
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

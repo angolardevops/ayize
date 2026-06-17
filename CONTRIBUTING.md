@@ -1,13 +1,13 @@
-# Contribuir para o Ayeze
+# Contribuir para o Ayize
 
-Obrigado pelo interesse! O Ayeze é uma linguagem *LLM-native* com uma implementação
+Obrigado pelo interesse! O Ayize é uma linguagem *LLM-native* com uma implementação
 de referência em Rust. Issues e pull requests são bem-vindos.
 
 ## Começar
 
 ```console
-$ git clone https://github.com/angolardevops/ayeze.git
-$ cd ayeze/ayeze-lang
+$ git clone https://github.com/angolardevops/ayize.git
+$ cd ayize/ayize-lang
 $ cargo build
 $ cargo test
 ```
@@ -18,22 +18,22 @@ da linguagem em [docs/LANGUAGE.md](docs/LANGUAGE.md).
 ## Antes de submeter um PR
 
 A CI corre estas duas verificações — corre-as localmente primeiro (a partir de
-`ayeze-lang/`):
+`ayize-lang/`):
 
 ```console
 $ cargo test --workspace --all-targets
 $ cargo clippy --workspace --all-targets -- -D warnings   # a árvore mantém 0 avisos
 ```
 
-> **Features opcionais (GPU/JIT):** `gpu-wgpu` (em `ayeze-hal`) e `llvm`/`jit`
+> **Features opcionais (GPU/JIT):** `gpu-wgpu` (em `ayize-hal`) e `llvm`/`jit`
 > (backend compilado) são opcionais e fora do build base/CI. O backend JIT requer o
 > LLVM 18 e **LTO desligado** ao construir (o JIT do LLVM segfaulta com thin-LTO):
 > `LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 CARGO_PROFILE_RELEASE_LTO=off cargo install
-> --path crates/ayeze-cli --features jit`.
+> --path crates/ayize-cli --features jit`.
 
 > **Formatação:** o `cargo fmt` **não** está enforçado na CI por agora. Alguns
 > ficheiros têm alinhamento manual deliberado (ex.: o `enum Token` em
-> `crates/ayeze-lexer/src/token.rs`); correr `cargo fmt` no workspace inteiro
+> `crates/ayize-lexer/src/token.rs`); correr `cargo fmt` no workspace inteiro
 > reformata-os e gera ruído. Formata apenas os ficheiros que tocaste e segue o
 > estilo do código à volta. (Normalizar a formatação é um trabalho futuro.)
 
@@ -61,8 +61,8 @@ Qualquer contribuição deve respeitar os pilares da linguagem:
 ## Testes
 
 Cada funcionalidade nova traz um teste. Para código de linguagem, prefere um teste
-de integração no `ayeze-driver` que corra `.az` real (ver os testes em
-`crates/ayeze-driver/src/lib.rs`). Para a stdlib, um teste unitário no crate.
+de integração no `ayize-driver` que corra `.az` real (ver os testes em
+`crates/ayize-driver/src/lib.rs`). Para a stdlib, um teste unitário no crate.
 
 ## Código de conduta
 

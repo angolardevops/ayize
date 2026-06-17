@@ -1,0 +1,31 @@
+// Uso do módulo `tokenizer` da stdlib (API .az): texto ↔ ids — a porta para
+// treinar sobre texto (caminho para o nanoGPT). Implementação real e testada
+// (lossless, BPE) em crates/ayize-stdlib/src/tokenizer.rs (Rust).
+// CORRE: ayize run tokenizer.az
+
+import tokenizer
+
+fn main() {
+    let corpus = "ayize treina llms. ayize treina llms."
+
+    // tokenizer ao nível do caractere: vocab = caracteres únicos do corpus
+    let tok = tokenizer.char(corpus)
+    let v = tok.vocab_size()
+    print("vocab (char) = ${v}")
+
+    let ids = tok.encode("ayize")
+    print("encode(ayize):")
+    print(ids)
+    let de = tok.decode(ids)
+    let lossless = de == "ayize"
+    print("decode → ${de}  (lossless? ${lossless})")
+
+    // BPE: começa nos bytes e funde os pares mais frequentes até ao vocab alvo
+    let bpe = tokenizer.bpe(corpus, 300)
+    let vb = bpe.vocab_size()
+    print("vocab (bpe) = ${vb}")
+    let bids = bpe.encode("treina")
+    let bde = bpe.decode(bids)
+    let blossless = bde == "treina"
+    print("bpe decode → ${bde}  (lossless? ${blossless})")
+}

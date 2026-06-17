@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Parte 14 — Stdlib: Sistema & Rede · Ayeze Tutor</title>
-  <meta name="description" content="A biblioteca padrão da Ayeze (sistema & rede): I/O com with, sockets TCP/UDP, HTTP/HTTPS, TLS, SSH, web server tipo nginx, PDF/docs, SQL nativo, eBPF, netfilter e syscalls/namespaces/cgroups.">
+  <title>Parte 14 — Stdlib: Sistema & Rede · Ayize Tutor</title>
+  <meta name="description" content="A biblioteca padrão da Ayize (sistema & rede): I/O com with, sockets TCP/UDP, HTTP/HTTPS, TLS, SSH, web server tipo nginx, PDF/docs, SQL nativo, eBPF, netfilter e syscalls/namespaces/cgroups.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -14,7 +14,7 @@
 
   <header class="site-header">
     <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="../index.html"><span class="logo">az</span> Ayeze <span class="ext">.az</span></a>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
     <span class="spacer"></span>
     <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
   </header>
@@ -28,7 +28,7 @@
         <span class="crumb">Curso · Parte 14 de 16</span>
         <h1>Stdlib: Sistema &amp; Rede</h1>
         <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
-          A linguagem está completa — agora as <strong>baterias</strong>. Esta é a aposta que distingue a Ayeze:
+          A linguagem está completa — agora as <strong>baterias</strong>. Esta é a aposta que distingue a Ayize:
           uma biblioteca padrão que entrega de raiz I/O, rede, HTTP, TLS, SSH, um web server, geração de PDF,
           SQL, eBPF, netfilter e syscalls — para não dependeres de bibliotecas de terceiros, ao estilo do Go,
           mas com a ergonomia do <code>with</code> do Python.
@@ -37,7 +37,7 @@
           <span>⏱ <strong>~95 min</strong></span>
           <span>🎚 Dificuldade: <strong>aplicada</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–13</strong></span>
-          <span>💻 Entregável: <strong><code>ayeze-stdlib</code> (sistema & rede)</strong></span>
+          <span>💻 Entregável: <strong><code>ayize-stdlib</code> (sistema & rede)</strong></span>
         </div>
       </div>
 
@@ -49,7 +49,7 @@
             <p>Construir os módulos de sistema e rede da stdlib: <code>io</code> (ficheiros + <code>with</code>),
             <code>net</code> (sockets TCP/UDP), <code>http</code>/<code>tls</code>/<code>ssh</code>, <code>web</code>
             (server tipo nginx), <code>docs</code> (PDF), <code>sql</code>, <code>ebpf</code>, <code>netfilter</code>
-            e <code>os</code> (namespaces/cgroups/syscalls). Mostramos a <strong>API em Ayeze</strong> que o
+            e <code>os</code> (namespaces/cgroups/syscalls). Mostramos a <strong>API em Ayize</strong> que o
             utilizador vê, e as decisões por trás dela.</p>
           </div>
         </div>
@@ -69,7 +69,7 @@
           <span class="ico">🏗️</span>
           <div>
             <p class="ct-title">Estado: design (ainda não no repositório de referência)</p>
-            <p>O crate <code>ayeze-stdlib</code> existe e já tem <strong>módulos reais e testados</strong> —
+            <p>O crate <code>ayize-stdlib</code> existe e já tem <strong>módulos reais e testados</strong> —
             <code>json</code>, <code>io</code> e <code>flags</code> (ver a secção de validação). Os restantes
             (net, http, tls, ssh, web, sql, ebpf, os, serving) levam o prefixo <code>design ·</code>: mostram a
             <em>API/estrutura pretendidas</em> e o <em>path completo</em> onde vão viver, mas ainda não estão
@@ -89,48 +89,48 @@
           <pre class="mermaid">
 flowchart TB
     user["o teu programa .az<br/>import io"] --&gt; surf
-    subgraph stdlib["crate ayeze-stdlib"]
-      surf["SUPERFÍCIE (em Ayeze, .az)<br/>tipos, métodos, with, ergonomia<br/>az/io.az · az/sql.az · ..."]
+    subgraph stdlib["crate ayize-stdlib"]
+      surf["SUPERFÍCIE (em Ayize, .az)<br/>tipos, métodos, with, ergonomia<br/>az/io.az · az/sql.az · ..."]
       core["NÚCLEO (em Rust, .rs)<br/>fala com o SO/libs via FFI<br/>src/io.rs · src/sql.rs · ..."]
       surf --&gt;|extern fn| core
     end
     core --&gt;|syscalls / libs| so["Sistema Operativo · BLAS · drivers"]
           </pre>
-          <figcaption>Cada módulo da stdlib tem uma <strong>superfície em Ayeze</strong> (o que lês na API) e um
+          <figcaption>Cada módulo da stdlib tem uma <strong>superfície em Ayize</strong> (o que lês na API) e um
           <strong>núcleo em Rust</strong> (o mínimo que precisa de tocar no SO). A ponte entre os dois é a
           declaração <code>extern fn</code>.</figcaption>
         </div>
 
         <h3 id="layout" data-short="Layout do código">O layout do código</h3>
-        <div class="ascii">crates/ayeze-stdlib/
+        <div class="ascii">crates/ayize-stdlib/
 ├── src/                     # NÚCLEO — Rust, o irredutível (FFI ao SO/libs)
 │   ├── io.rs                #   abrir/ler/escrever ficheiros (syscalls)
 │   ├── net.rs               #   sockets (libc / Winsock)
 │   ├── sql.rs               #   drivers SQLite/Postgres/MySQL
 │   └── ...                  #   tls, ssh, ebpf, os, ...
-└── az/                      # SUPERFÍCIE — Ayeze, a ergonomia e os tipos
+└── az/                      # SUPERFÍCIE — Ayize, a ergonomia e os tipos
     ├── io.az                #   type File, with, lines(), ...
     ├── net.az               #   type Conn, listen_tcp(), ...
     ├── sql.az               #   type DB, query parametrizada, ...
     └── ...</div>
-        <p>A regra de divisão: <strong>tão pouco Rust quanto possível, tanto Ayeze quanto possível</strong>. O
+        <p>A regra de divisão: <strong>tão pouco Rust quanto possível, tanto Ayize quanto possível</strong>. O
         Rust só aparece onde é <em>inevitável</em> tocar no SO (uma syscall, um <code>dlopen</code> a uma lib);
-        toda a ergonomia (tipos, <code>with</code>, iteradores, erros) é escrita em Ayeze. Depois do bootstrap
-        (Parte 11), até parte do núcleo pode migrar para Ayeze com a stdlib de FFI.</p>
+        toda a ergonomia (tipos, <code>with</code>, iteradores, erros) é escrita em Ayize. Depois do bootstrap
+        (Parte 11), até parte do núcleo pode migrar para Ayize com a stdlib de FFI.</p>
 
         <h3 id="ffi" data-short="A ponte FFI">A ponte: <code>extern fn</code>, com <code>io.open</code> de exemplo</h3>
         <p>Vejamos os dois lados do <strong>mesmo</strong> <code>io.open</code> — o núcleo em Rust e a superfície
-        em Ayeze. Isto <em>é</em> o código-base da stdlib.</p>
+        em Ayize. Isto <em>é</em> o código-base da stdlib.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">design · ayeze-stdlib/src/io.rs — o NÚCLEO</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">design · ayize-stdlib/src/io.rs — o NÚCLEO</span></div>
 <pre><code class="language-rust">use std::fs::File;
 use std::os::raw::c_char;
 
-// Funções `extern "C"` que o runtime da Ayeze expõe como builtins.
+// Funções `extern "C"` que o runtime da Ayize expõe como builtins.
 // Recebem/devolvem tipos simples (handles inteiros, ponteiros) — a fronteira FFI.
 
 #[no_mangle]
-pub extern "C" fn ayeze_io_open(path: *const c_char) -> i64 {
+pub extern "C" fn ayize_io_open(path: *const c_char) -> i64 {
     let p = unsafe { std::ffi::CStr::from_ptr(path) }.to_string_lossy();
     match File::open(p.as_ref()) {
         Ok(f)  =&gt; register_handle(f),   // guarda o File numa tabela, devolve um id (int)
@@ -139,25 +139,25 @@ pub extern "C" fn ayeze_io_open(path: *const c_char) -> i64 {
 }
 
 #[no_mangle]
-pub extern "C" fn ayeze_io_close(handle: i64) { drop_handle(handle); }</code></pre>
+pub extern "C" fn ayize_io_close(handle: i64) { drop_handle(handle); }</code></pre>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/io.az — a SUPERFÍCIE</span></div>
-<pre><code class="language-ayeze">// `extern fn` declara uma função implementada no núcleo Rust (a ponte FFI).
-extern fn ayeze_io_open(path: string) -> int
-extern fn ayeze_io_close(handle: int)
-extern fn ayeze_io_readline(handle: int) -> ?string
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/io.az — a SUPERFÍCIE</span></div>
+<pre><code class="language-ayize">// `extern fn` declara uma função implementada no núcleo Rust (a ponte FFI).
+extern fn ayize_io_open(path: string) -> int
+extern fn ayize_io_close(handle: int)
+extern fn ayize_io_readline(handle: int) -> ?string
 
-// A partir daqui é tudo Ayeze: tipos, ergonomia, with, erros.
+// A partir daqui é tudo Ayize: tipos, ergonomia, with, erros.
 type File {
     handle: int
 
     fn lines(self) -> Lines { return Lines{ h: self.handle } }
-    fn close(self)          { ayeze_io_close(self.handle) }
+    fn close(self)          { ayize_io_close(self.handle) }
 }
 
 pub fn open(path: string) -> Result&lt;File, error&gt; {
-    let h = ayeze_io_open(path)
+    let h = ayize_io_open(path)
     if h &lt; 0 { return Err("não consegui abrir '${path}'") }   // -1 → Result::Err
     return Ok(File{ handle: h })
 }
@@ -166,7 +166,7 @@ pub fn open(path: string) -> Result&lt;File, error&gt; {
         <div class="callout note">
           <span class="ico">🧱</span>
           <div><p style="margin:0">Agora vê-se a costura completa: o <code>with f = io.open(...)</code> que usas
-          chama <code>open</code> (Ayeze), que chama <code>ayeze_io_open</code> (Rust), que chama a syscall. As
+          chama <code>open</code> (Ayize), que chama <code>ayize_io_open</code> (Rust), que chama a syscall. As
           próximas secções mostram a <strong>superfície</strong> de cada módulo (a API); o padrão de implementação
           é sempre este par núcleo+superfície.</p></div>
         </div>
@@ -180,16 +180,16 @@ pub fn open(path: string) -> Result&lt;File, error&gt; {
         <code>defer</code></strong> (Parte 10), e com paralelismo de Go por baixo.</p>
         <div class="code-compare">
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">com with (recomendado)</span></div>
-<pre><code class="language-ayeze">with f = io.open("dados.txt") {
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">com with (recomendado)</span></div>
+<pre><code class="language-ayize">with f = io.open("dados.txt") {
     for linha in f.lines() {
         print(linha)
     }
 }   // f.close() é GARANTIDO aqui, mesmo com erro/return</code></pre>
           </div>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">o que o compilador gera</span></div>
-<pre><code class="language-ayeze">let f = io.open("dados.txt")
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">o que o compilador gera</span></div>
+<pre><code class="language-ayize">let f = io.open("dados.txt")
 defer f.close()        // with → acquire + defer release
 for linha in f.lines() {
     print(linha)
@@ -197,8 +197,8 @@ for linha in f.lines() {
           </div>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">leitura/escrita + concorrência (estilo Go)</span></div>
-<pre><code class="language-ayeze">// ler tudo de uma vez
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">leitura/escrita + concorrência (estilo Go)</span></div>
+<pre><code class="language-ayize">// ler tudo de uma vez
 let texto = io.read_to_string("config.toml")?
 
 // escrever
@@ -225,8 +225,8 @@ for path in io.glob("logs/*.log") {
         <p>A base de tudo o que comunica. O módulo <code>net</code> dá sockets TCP e UDP, com a mesma filosofia:
         API simples, concorrência barata por baixo.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">um servidor TCP de eco, concorrente</span></div>
-<pre><code class="language-ayeze">import net
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">um servidor TCP de eco, concorrente</span></div>
+<pre><code class="language-ayize">import net
 
 fn main() {
     let listener = net.listen_tcp("0.0.0.0:9000")?
@@ -252,15 +252,15 @@ fn handle(conn: net.Conn) {
         </div>
         <h4>Código-base do <code>net</code></h4>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/net.az</span></div>
-<pre><code class="language-ayeze">// NÚCLEO (Rust, src/net.rs): sockets via libc / Winsock, expostos por extern.
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/net.az</span></div>
+<pre><code class="language-ayize">// NÚCLEO (Rust, src/net.rs): sockets via libc / Winsock, expostos por extern.
 extern fn net_listen_tcp(addr: string) -> int      // handle do listener (&lt;0 = erro)
 extern fn net_accept(listener: int) -> int         // handle da ligação (I/O não-bloqueante; parking da goroutine)
 extern fn net_write(conn: int, data: bytes) -> int
 extern fn net_read_line(conn: int) -> ?string
 extern fn net_close(conn: int)
 
-// SUPERFÍCIE (Ayeze): tipos e ergonomia.
+// SUPERFÍCIE (Ayize): tipos e ergonomia.
 type Conn {
     h: int
     fn write(self, s: string) -> Result&lt;int, error&gt; {
@@ -296,16 +296,16 @@ pub fn listen_tcp(addr: string) -> Result&lt;Listener, error&gt; {
         Cliente e servidor vêm na caixa.</p>
         <div class="code-compare">
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">cliente</span></div>
-<pre><code class="language-ayeze">import http
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">cliente</span></div>
+<pre><code class="language-ayize">import http
 let resp = http.get("https://api.exemplo.com/dados")?
 print(resp.status)        // 200
 let json = resp.json()?   // descodifica
 print(json["nome"])</code></pre>
           </div>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">servidor</span></div>
-<pre><code class="language-ayeze">import http
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">servidor</span></div>
+<pre><code class="language-ayize">import http
 let app = http.server()
 app.get("/saude", fn(req) { return http.ok("vivo") })
 app.post("/echo", fn(req) { return http.json(req.body) })
@@ -325,12 +325,12 @@ app.listen(":8080")       // HTTPS: .listen_tls(":443", cert, key)</code></pre>
           </div>
         </div>
         <h4>Código-base do <code>http</code></h4>
-        <p style="margin:.2rem 0 1rem;font-size:.92rem;color:var(--text-soft)">O HTTP é <strong>quase todo Ayeze</strong>,
+        <p style="margin:.2rem 0 1rem;font-size:.92rem;color:var(--text-soft)">O HTTP é <strong>quase todo Ayize</strong>,
         construído sobre o <code>net</code> e o <code>tls</code> — o único núcleo Rust próprio é o parser do
         cabeçalho (caminho quente).</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/http.az</span></div>
-<pre><code class="language-ayeze">import net
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/http.az</span></div>
+<pre><code class="language-ayize">import net
 import tls
 
 extern fn http_parse_request(raw: bytes) -> Request    // parser rápido em Rust (hot path)
@@ -371,8 +371,8 @@ pub fn get(url: string) -> Result&lt;Response, error&gt; { /* abre net/tls, envi
         <p>Útil para automação, deploy de treino remoto e gestão de frotas de GPUs. A API espelha a do HTTP em
         espírito: simples para o caso comum.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">executar um comando numa máquina remota</span></div>
-<pre><code class="language-ayeze">import ssh
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">executar um comando numa máquina remota</span></div>
+<pre><code class="language-ayize">import ssh
 with sess = ssh.connect("gpu-node-01", user: "treino", key: "~/.ssh/id_ed25519")? {
     let out = sess.run("nvidia-smi --query-gpu=utilization.gpu --format=csv")?
     print(out)
@@ -381,8 +381,8 @@ with sess = ssh.connect("gpu-node-01", user: "treino", key: "~/.ssh/id_ed25519")
         </div>
         <h4>Código-base do <code>ssh</code></h4>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/ssh.az</span></div>
-<pre><code class="language-ayeze">// NÚCLEO (src/ssh.rs): protocolo SSH sobre primitivas cripto AUDITADAS (como o tls).
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/ssh.az</span></div>
+<pre><code class="language-ayize">// NÚCLEO (src/ssh.rs): protocolo SSH sobre primitivas cripto AUDITADAS (como o tls).
 extern fn ssh_connect(host: string, user: string, key_path: string) -> int
 extern fn ssh_run(sess: int, cmd: string) -> int           // handle do resultado
 extern fn ssh_result(h: int) -> Result&lt;string, error&gt;
@@ -416,8 +416,8 @@ pub fn connect(host: string, user: string, key: string) -> Result&lt;Session, er
         estáticos, reverse-proxy e routing</strong> — o essencial do nginx, em código, ideal para servir um
         dashboard de treino ou uma demo de inferência.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">servir estáticos + proxy para a API de inferência</span></div>
-<pre><code class="language-ayeze">import web
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">servir estáticos + proxy para a API de inferência</span></div>
+<pre><code class="language-ayize">import web
 let srv = web.server()
 
 srv.static("/", dir: "./public")             // ficheiros estáticos (como nginx root)
@@ -431,16 +431,16 @@ srv.listen_tls(":443", cert: "fullchain.pem", key: "privkey.pem")</code></pre>
           <span class="ico">🌐</span>
           <div><p style="margin:0">“Minimalista” é deliberado: não competimos com o nginx em features exóticas —
           cobrimos os 90% dos casos (estáticos, proxy, TLS, gzip, rate-limit) sem um ficheiro de configuração
-          separado nem um processo externo. O teu servidor é parte do teu programa Ayeze.</p></div>
+          separado nem um processo externo. O teu servidor é parte do teu programa Ayize.</p></div>
         </div>
         <h4>Código-base do <code>web</code></h4>
         <p style="margin:.2rem 0 1rem;font-size:.92rem;color:var(--text-soft)">O <code>web</code> é
-        <strong>100% Ayeze</strong> — não tem núcleo Rust próprio: compõe-se sobre o <code>http</code>, o
+        <strong>100% Ayize</strong> — não tem núcleo Rust próprio: compõe-se sobre o <code>http</code>, o
         <code>net</code>, o <code>tls</code> e o <code>io</code>. Prova de que a stdlib se constrói em camadas
         sobre si mesma.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/web.az (sem extern!)</span></div>
-<pre><code class="language-ayeze">import http
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/web.az (sem extern!)</span></div>
+<pre><code class="language-ayize">import http
 import io
 
 type WebServer {
@@ -478,8 +478,8 @@ pub fn server() -> WebServer { return WebServer{ inner: http.server() } }</code>
         (servidores, via os respectivos protocolos de fio). O backend é escolhido pelo <em>esquema da URL</em> de
         ligação — trocar de base de dados é trocar uma string.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">os três backends, a mesma API</span></div>
-<pre><code class="language-ayeze">import sql
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">os três backends, a mesma API</span></div>
+<pre><code class="language-ayize">import sql
 
 // o esquema da URL decide o driver — o resto do código é idêntico
 let a = sql.open("sqlite://./treino.db")?                       // ficheiro local
@@ -492,8 +492,8 @@ let rows = a.query("SELECT id, loss FROM runs WHERE loss &lt; ?", [0.5])?</code>
         <p>Por baixo, cada backend é um <em>driver</em> que satisfaz o mesmo <strong>contrato</strong> (Parte 6) —
         e a stdlib escolhe o certo a partir do esquema. É o padrão de portabilidade aplicado a bases de dados:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/sql.az — o contrato e o dispatch</span></div>
-<pre><code class="language-ayeze">// Todo o driver (SQLite/Postgres/MySQL) satisfaz este contrato estrutural.
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/sql.az — o contrato e o dispatch</span></div>
+<pre><code class="language-ayize">// Todo o driver (SQLite/Postgres/MySQL) satisfaz este contrato estrutural.
 contract Driver {
     fn exec(self, sql: string, args: list&lt;dyn&gt;) -> Result&lt;int, error&gt;
     fn query(self, sql: string, args: list&lt;dyn&gt;) -> Result&lt;Rows, error&gt;
@@ -523,8 +523,8 @@ pub fn open(url: string) -> Result&lt;DB, error&gt; {
           da URL. Adicionar um 4º backend (ex.: <code>duckdb://</code>) é escrever mais um driver que satisfaz o contrato.</p></div>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">consultar — com queries parametrizadas (sem injecção)</span></div>
-<pre><code class="language-ayeze">import sql
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">consultar — com queries parametrizadas (sem injecção)</span></div>
+<pre><code class="language-ayize">import sql
 with db = sql.open("sqlite://./treino.db")? {   // troca para postgres:// sem mudar nada abaixo
     db.exec("CREATE TABLE IF NOT EXISTS runs (id int, loss float)")?
 
@@ -552,8 +552,8 @@ with db = sql.open("sqlite://./treino.db")? {   // troca para postgres:// sem mu
         <strong>netfilter/nftables</strong> programa o firewall.</p>
         <div class="code-compare">
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">eBPF: contar syscalls (observability)</span></div>
-<pre><code class="language-ayeze">import ebpf
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">eBPF: contar syscalls (observability)</span></div>
+<pre><code class="language-ayize">import ebpf
 // anexa um probe a uma syscall e agrega no kernel
 let prog = ebpf.kprobe("sys_enter_openat", fn(ctx) {
     ebpf.count(ctx.comm)      // conta por processo
@@ -564,8 +564,8 @@ for (proc, n) in prog.poll(every: 1s) {
 }</code></pre>
           </div>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">netfilter: firewall</span></div>
-<pre><code class="language-ayeze">import netfilter
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">netfilter: firewall</span></div>
+<pre><code class="language-ayize">import netfilter
 let fw = netfilter.table("inet", "filter")
 let chain = fw.chain("input", policy: "drop")
 chain.allow(port: 22, proto: "tcp")     // SSH
@@ -583,8 +583,8 @@ fw.apply()?                             // escreve as regras nftables</code></pr
         </div>
         <h4>Código-base do <code>ebpf</code> / <code>netfilter</code></h4>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/ebpf.az (Linux)</span></div>
-<pre><code class="language-ayeze">import os
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/ebpf.az (Linux)</span></div>
+<pre><code class="language-ayize">import os
 
 // NÚCLEO (src/ebpf.rs): a syscall bpf() — carrega/anexa programas no kernel.
 extern fn ebpf_load(bytecode: bytes) -> int            // verifica + carrega no kernel
@@ -615,8 +615,8 @@ pub fn kprobe(sym: string, body: fn) -> Program {
         <p>O módulo <code>os</code> dá acesso ao SO com uma <strong>API uniforme cross-platform</strong> onde faz
         sentido, e específica onde não há equivalente. Permite isolar e limitar processos — a base de contentores.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">isolar e limitar um processo de treino (Linux)</span></div>
-<pre><code class="language-ayeze">import os
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">isolar e limitar um processo de treino (Linux)</span></div>
+<pre><code class="language-ayize">import os
 
 // namespaces: isolar rede e PIDs (como um contentor leve)
 let ns = os.namespace(net: true, pid: true, mount: true)
@@ -646,13 +646,13 @@ flowchart TB
         <div class="callout selfhost">
           <span class="ico">🔁</span>
           <div><p style="margin:0"><strong>Auto-hospedagem:</strong> esta stdlib é escrita maioritariamente <em>em
-          Ayeze</em>, com pequenos núcleos de FFI/syscall onde é inevitável tocar no SO. É a prova final de que a
+          Ayize</em>, com pequenos núcleos de FFI/syscall onde é inevitável tocar no SO. É a prova final de que a
           linguagem é capaz de programação de sistemas — não só de alto nível.</p></div>
         </div>
         <h4>Código-base do <code>os</code></h4>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/os.az</span></div>
-<pre><code class="language-ayeze">// NÚCLEO (src/os.rs): mapeia cada chamada para a API NATIVA da plataforma —
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/os.az</span></div>
+<pre><code class="language-ayize">// NÚCLEO (src/os.rs): mapeia cada chamada para a API NATIVA da plataforma —
 // Linux (clone/cgroups), Windows (Job Objects), macOS (limites de processo).
 extern fn os_platform() -> string                          // "linux" | "windows" | "macos"
 extern fn os_make_namespace(net: bool, pid: bool, mnt: bool) -> int
@@ -686,8 +686,8 @@ pub fn spawn_in(ns: Namespace, cg: Cgroup, entry: fn) -> Result&lt;int, error&gt
         <p>Relatórios de treino, fichas de modelo, faturas — gerar documentos é uma necessidade recorrente. O
         módulo <code>docs</code> produz PDF (e outros formatos) a partir de uma API declarativa.</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">relatório de treino em PDF</span></div>
-<pre><code class="language-ayeze">import docs
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">relatório de treino em PDF</span></div>
+<pre><code class="language-ayize">import docs
 with pdf = docs.pdf("relatorio.pdf") {
     pdf.heading("Relatório de Treino — ${model.name}")
     pdf.paragraph("Época final: ${epoch} · loss: ${loss}")
@@ -697,9 +697,9 @@ with pdf = docs.pdf("relatorio.pdf") {
         </div>
         <h4>Código-base do <code>docs</code></h4>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">design · ayeze-stdlib/az/docs.az</span></div>
-<pre><code class="language-ayeze">// NÚCLEO (src/docs.rs): primitivas de baixo nível do formato PDF (escrever bytes,
-// posicionar texto, embeber fontes). A composição de alto nível é toda Ayeze.
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">design · ayize-stdlib/az/docs.az</span></div>
+<pre><code class="language-ayize">// NÚCLEO (src/docs.rs): primitivas de baixo nível do formato PDF (escrever bytes,
+// posicionar texto, embeber fontes). A composição de alto nível é toda Ayize.
 extern fn pdf_new(path: string) -> int
 extern fn pdf_text(doc: int, x: float, y: float, size: float, s: string)
 extern fn pdf_line(doc: int, x1: float, y1: float, x2: float, y2: float)
@@ -707,7 +707,7 @@ extern fn pdf_finish(doc: int)
 
 type Pdf {
     h: int
-    y: float                       // cursor vertical, gerido em Ayeze
+    y: float                       // cursor vertical, gerido em Ayize
 
     fn heading(self, s: string)   { pdf_text(self.h, 50, self.y, 20, s); self.y = self.y - 30 }
     fn paragraph(self, s: string) { pdf_text(self.h, 50, self.y, 11, s); self.y = self.y - 16 }
@@ -729,99 +729,99 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
           <span class="rl-ico">📦</span>
           <div>
             <strong>Módulos reais (compilam e testam):</strong>
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/json.rs" target="_blank">json.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/io.rs" target="_blank">io.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/flags.rs" target="_blank">flags.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/random.rs" target="_blank">random.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/hash.rs" target="_blank">hash.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/http.rs" target="_blank">http.rs</a> ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/serve.rs" target="_blank">serve.rs</a> (OpenAI-compat) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/safetensors.rs" target="_blank">safetensors.rs</a> (interop HF) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/csv.rs" target="_blank">csv.rs</a> (datasets — RFC 4180) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/regex.rs" target="_blank">regex.rs</a> (texto — NFA Thompson) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/os.rs" target="_blank">os.rs</a> (env/args/exec) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/fs.rs" target="_blank">fs.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/time.rs" target="_blank">time.rs</a> (duração/cronómetro) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/netsec.rs" target="_blank">netsec.rs</a> (anti-SSRF/limites) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/error.rs" target="_blank">error.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/context.rs" target="_blank">context.rs</a> (erros/cancelamento) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/complex.rs" target="_blank">complex.rs</a> (complexos/DFT — sinal/quântica) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/image.rs" target="_blank">image.rs</a> (PNG real/PPM — visão/multimodal) ·
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/linalg.rs" target="_blank">linalg.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/nn.rs" target="_blank">nn.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/autograd.rs" target="_blank">autograd.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/optim.rs" target="_blank">optim.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/model.rs" target="_blank">model.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/tokenizer.rs" target="_blank">tokenizer.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/gpt.rs" target="_blank">gpt.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/quant.rs" target="_blank">quant.rs</a> +
-            <a href="../ayeze-lang/crates/ayeze-stdlib/src/kvcache.rs" target="_blank">kvcache.rs</a> (treino/nanoGPT/int8/KV-cache — IA).
+            <a href="../ayize-lang/crates/ayize-stdlib/src/json.rs" target="_blank">json.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/io.rs" target="_blank">io.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/flags.rs" target="_blank">flags.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/random.rs" target="_blank">random.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/hash.rs" target="_blank">hash.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/http.rs" target="_blank">http.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/serve.rs" target="_blank">serve.rs</a> (OpenAI-compat) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/safetensors.rs" target="_blank">safetensors.rs</a> (interop HF) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/csv.rs" target="_blank">csv.rs</a> (datasets — RFC 4180) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/regex.rs" target="_blank">regex.rs</a> (texto — NFA Thompson) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/os.rs" target="_blank">os.rs</a> (env/args/exec) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/fs.rs" target="_blank">fs.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/path.rs" target="_blank">path.rs</a> (ficheiros/caminhos) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/time.rs" target="_blank">time.rs</a> (duração/cronómetro) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/crypto.rs" target="_blank">crypto.rs</a> (CSPRNG seguro) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/log.rs" target="_blank">log.rs</a> (logging estruturado) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/net.rs" target="_blank">net.rs</a> (sockets TCP/UDP) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/netsec.rs" target="_blank">netsec.rs</a> (anti-SSRF/limites) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/error.rs" target="_blank">error.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/context.rs" target="_blank">context.rs</a> (erros/cancelamento) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/complex.rs" target="_blank">complex.rs</a> (complexos/DFT — sinal/quântica) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/image.rs" target="_blank">image.rs</a> (PNG real/PPM — visão/multimodal) ·
+            <a href="../ayize-lang/crates/ayize-stdlib/src/linalg.rs" target="_blank">linalg.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/nn.rs" target="_blank">nn.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/autograd.rs" target="_blank">autograd.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/optim.rs" target="_blank">optim.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/model.rs" target="_blank">model.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/tokenizer.rs" target="_blank">tokenizer.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/gpt.rs" target="_blank">gpt.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/quant.rs" target="_blank">quant.rs</a> +
+            <a href="../ayize-lang/crates/ayize-stdlib/src/kvcache.rs" target="_blank">kvcache.rs</a> (treino/nanoGPT/int8/KV-cache — IA).
             <strong>Exemplos de uso (.az — a API da linguagem)</strong> em <code>examples/stdlib/</code>:
-            <a href="../ayeze-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/flags.az" target="_blank">flags.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/random.az" target="_blank">random.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/hash.az" target="_blank">hash.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/serve.az" target="_blank">serve.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/safetensors.az" target="_blank">safetensors.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/os.az" target="_blank">os.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/fs.az" target="_blank">fs.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/time.az" target="_blank">time.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/crypto.az" target="_blank">crypto.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/log.az" target="_blank">log.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/net.az" target="_blank">net.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/linalg.az" target="_blank">linalg.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/nn.az" target="_blank">nn.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/autograd.az" target="_blank">autograd.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/optim.az" target="_blank">optim.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/model.az" target="_blank">model.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/gpt.az" target="_blank">gpt.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/tokenizer.az" target="_blank">tokenizer.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/nanogpt.az" target="_blank">nanogpt.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/quant.az" target="_blank">quant.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/kvcache.az" target="_blank">kvcache.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/checkpoint.az" target="_blank">checkpoint.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/error.az" target="_blank">error.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/complex.az" target="_blank">complex.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/image.az" target="_blank">image.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/csv.az" target="_blank">csv.az</a> ·
-            <a href="../ayeze-lang/examples/stdlib/regex.az" target="_blank">regex.az</a>.
+            <a href="../ayize-lang/examples/stdlib/json.az" target="_blank">json.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/io.az" target="_blank">io.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/flags.az" target="_blank">flags.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/random.az" target="_blank">random.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/hash.az" target="_blank">hash.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/serve.az" target="_blank">serve.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/safetensors.az" target="_blank">safetensors.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/os.az" target="_blank">os.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/fs.az" target="_blank">fs.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/time.az" target="_blank">time.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/crypto.az" target="_blank">crypto.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/log.az" target="_blank">log.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/net.az" target="_blank">net.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/linalg.az" target="_blank">linalg.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/nn.az" target="_blank">nn.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/autograd.az" target="_blank">autograd.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/optim.az" target="_blank">optim.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/model.az" target="_blank">model.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/gpt.az" target="_blank">gpt.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/tokenizer.az" target="_blank">tokenizer.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/nanogpt.az" target="_blank">nanogpt.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/quant.az" target="_blank">quant.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/kvcache.az" target="_blank">kvcache.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/checkpoint.az" target="_blank">checkpoint.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/error.az" target="_blank">error.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/complex.az" target="_blank">complex.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/image.az" target="_blank">image.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/csv.az" target="_blank">csv.az</a> ·
+            <a href="../ayize-lang/examples/stdlib/regex.az" target="_blank">regex.az</a>.
             <strong>Tronco componível runnable</strong>:
-            <a href="../ayeze-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
-            (<code>ayeze run → Int(5050)</code>).
-            <br><strong>Verificação runnable (.rs)</strong> (<code>cargo run -p ayeze-stdlib --example …</code>):
+            <a href="../ayize-lang/examples/io_compose.az" target="_blank">io_compose.az</a>
+            (<code>ayize run → Int(5050)</code>).
+            <br><strong>Verificação runnable (.rs)</strong> (<code>cargo run -p ayize-stdlib --example …</code>):
             json_demo, random_demo, hash_demo,
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_demo.rs" target="_blank">serve_demo</a>,
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_run.rs" target="_blank">serve_run</a> (servidor p/ curl),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/safetensors_demo.rs" target="_blank">safetensors_demo</a> (round-trip de pesos),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/os_demo.rs" target="_blank">os_demo</a> (env/exec real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/time_demo.rs" target="_blank">time_demo</a> (cronómetro real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/crypto_demo.rs" target="_blank">crypto_demo</a> (CSPRNG vs random),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/log_demo.rs" target="_blank">log_demo</a> (texto vs JSON),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/net_demo.rs" target="_blank">net_demo</a> (eco TCP real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/linalg_demo.rs" target="_blank">linalg_demo</a> (matmul/softmax real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/nn_demo.rs" target="_blank">nn_demo</a> (Linear + atenção real),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/autograd_demo.rs" target="_blank">autograd_demo</a> (SGD baixa a loss),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/train_demo.rs" target="_blank">train_demo</a> (classificador: cross-entropy + Adam),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/xor_demo.rs" target="_blank">xor_demo</a> (MLP resolve XOR),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/gpt_demo.rs" target="_blank">gpt_demo</a> (mini-GPT: atenção causal + treino),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/tokenizer_demo.rs" target="_blank">tokenizer_demo</a> (BPE lossless),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/nanogpt_demo.rs" target="_blank">nanogpt_demo</a> (treina + GERA texto),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/batch_demo.rs" target="_blank">batch_demo</a> (mini-batch: 2 padrões num modelo),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/serve_gpt_demo.rs" target="_blank">serve_gpt_demo</a> (nanoGPT servido via OpenAI),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/quant_demo.rs" target="_blank">quant_demo</a> (int8 4× · int4 ~8× menos memória),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/kvcache_demo.rs" target="_blank">kvcache_demo</a> (geração O(n)),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/matmul_bench.rs" target="_blank">matmul_bench</a> (matmul paralelo 4×),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/checkpoint_demo.rs" target="_blank">checkpoint_demo</a> (safetensors round-trip),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/error_ctx_demo.rs" target="_blank">error_ctx_demo</a> (causa raiz + cancelamento),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/complex_demo.rs" target="_blank">complex_demo</a> (DFT + qubit Hadamard),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/image_demo.rs" target="_blank">image_demo</a> (PNG real + tensor de visão),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/csv_demo.rs" target="_blank">csv_demo</a> (ingestão de dataset + round-trip),
-            <a href="../ayeze-lang/crates/ayeze-stdlib/examples/regex_demo.rs" target="_blank">regex_demo</a> (validação/extração + anti-ReDoS).
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/serve_demo.rs" target="_blank">serve_demo</a>,
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/serve_run.rs" target="_blank">serve_run</a> (servidor p/ curl),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/safetensors_demo.rs" target="_blank">safetensors_demo</a> (round-trip de pesos),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/os_demo.rs" target="_blank">os_demo</a> (env/exec real),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/time_demo.rs" target="_blank">time_demo</a> (cronómetro real),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/crypto_demo.rs" target="_blank">crypto_demo</a> (CSPRNG vs random),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/log_demo.rs" target="_blank">log_demo</a> (texto vs JSON),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/net_demo.rs" target="_blank">net_demo</a> (eco TCP real),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/linalg_demo.rs" target="_blank">linalg_demo</a> (matmul/softmax real),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/nn_demo.rs" target="_blank">nn_demo</a> (Linear + atenção real),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/autograd_demo.rs" target="_blank">autograd_demo</a> (SGD baixa a loss),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/train_demo.rs" target="_blank">train_demo</a> (classificador: cross-entropy + Adam),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/xor_demo.rs" target="_blank">xor_demo</a> (MLP resolve XOR),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/gpt_demo.rs" target="_blank">gpt_demo</a> (mini-GPT: atenção causal + treino),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/tokenizer_demo.rs" target="_blank">tokenizer_demo</a> (BPE lossless),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/nanogpt_demo.rs" target="_blank">nanogpt_demo</a> (treina + GERA texto),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/batch_demo.rs" target="_blank">batch_demo</a> (mini-batch: 2 padrões num modelo),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/serve_gpt_demo.rs" target="_blank">serve_gpt_demo</a> (nanoGPT servido via OpenAI),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/quant_demo.rs" target="_blank">quant_demo</a> (int8 4× · int4 ~8× menos memória),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/kvcache_demo.rs" target="_blank">kvcache_demo</a> (geração O(n)),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/matmul_bench.rs" target="_blank">matmul_bench</a> (matmul paralelo 4×),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/checkpoint_demo.rs" target="_blank">checkpoint_demo</a> (safetensors round-trip),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/error_ctx_demo.rs" target="_blank">error_ctx_demo</a> (causa raiz + cancelamento),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/complex_demo.rs" target="_blank">complex_demo</a> (DFT + qubit Hadamard),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/image_demo.rs" target="_blank">image_demo</a> (PNG real + tensor de visão),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/csv_demo.rs" target="_blank">csv_demo</a> (ingestão de dataset + round-trip),
+            <a href="../ayize-lang/crates/ayize-stdlib/examples/regex_demo.rs" target="_blank">regex_demo</a> (validação/extração + anti-ReDoS).
           </div>
         </div>
 
@@ -836,7 +836,7 @@ pub fn pdf(path: string) -> Pdf { return Pdf{ h: pdf_new(path), y: 800.0 } }</co
             <code>(k, v)</code>) para os tipos da stdlib e de volta. Um módulo não-ligado dá um erro honesto
             (<code>E0426</code>), nunca um <code>import</code> silenciosamente ignorado.</p>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">ayeze run examples/stdlib/log.az — saída real</span></div>
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">ayize run examples/stdlib/log.az — saída real</span></div>
 <pre><code class="language-bash">INFO ts=... request path=/v1/chat/completions status=200 ms=42
 WARN ts=... slow upstream ms=1300
 ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
@@ -893,7 +893,7 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             (Stage 3 da pipeline Raschka)</strong> — <code>gpt.classifier(...).finetune</code> (classificação) e
             <code>model.finetune_instructions</code> (instrução, com loss mascarada na resposta). Ver
             <a href="../docs/BUILD-AN-LLM.md" target="_blank">docs/BUILD-AN-LLM.md</a> e
-            <a href="../ayeze-lang/examples/stdlib/finetune.az" target="_blank">examples/stdlib/finetune.az</a>.</p>
+            <a href="../ayize-lang/examples/stdlib/finetune.az" target="_blank">examples/stdlib/finetune.az</a>.</p>
           </div>
         </div>
 
@@ -901,7 +901,7 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
           <span class="ico">🎯</span>
           <div>
             <p class="ct-title">Correção do treino — determinismo e guarda de NaN (revisão Graydon)</p>
-            <p>Para um <em>trainer</em>, reprodutibilidade é <strong>correção</strong>, não luxo. O contrato da Ayeze:</p>
+            <p>Para um <em>trainer</em>, reprodutibilidade é <strong>correção</strong>, não luxo. O contrato da Ayize:</p>
             <ul style="margin:.3rem 0 .5rem 1.1rem">
               <li><strong>Determinístico</strong> dada a seed: <code>random.Rng(seed)</code> gera a mesma
               sequência; os <strong>mapas preservam a ordem de inserção</strong>; o <code>.az</code> corre
@@ -921,7 +921,7 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
         </div>
 
         <div class="validation">
-          <header><span class="tag">verificado</span> <code>ayeze-stdlib</code> — …/regex/netsec (32 módulos)</header>
+          <header><span class="tag">verificado</span> <code>ayize-stdlib</code> — …/regex/netsec (32 módulos)</header>
           <div class="vbody">
             <div class="metric-grid">
               <div class="metric ok"><b>163/163</b><span>testes a passar</span></div>
@@ -1074,7 +1074,7 @@ erro relativo de (x @ w):   int8 = 0.008   int4 = 0.143
                 <p style="margin-bottom:0">O <strong>int4</strong> permite correr modelos grandes em hardware modesto —
                 o lever de eficiência do llama.cpp. Refinamento futuro honesto: <em>mmap</em> de pesos (carga preguiçosa
                 sem cópia), que exige FFI a <code>libc</code> e código específico de plataforma — fica para quando a
-                Ayeze tiver a sua camada de FFI.</p>
+                Ayize tiver a sua camada de FFI.</p>
               </div>
             </div>
 
@@ -1106,11 +1106,11 @@ paralelo:   9 ms  (4x mais rápido)   ·  idêntico ao sequencial: true</code></
                 <div class="code-block">
                   <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">checkpoint_demo — saída real</span></div>
 <pre><code class="language-bash">pesos gravados: 27870 bytes safetensors  (sha256: bd5ebb61...)
-treinado:    "ayeze treina llms. ayeze t"
-recarregado: "ayeze treina llms. ayeze t"   ·  idêntico: true</code></pre>
+treinado:    "ayize treina llms. ayize t"
+recarregado: "ayize treina llms. ayize t"   ·  idêntico: true</code></pre>
                 </div>
                 <p style="margin-bottom:0">A mesma porta serve para carregar pesos de modelos <em>pré-treinados</em>
-                do ecossistema HF (o formato é o mesmo) e inferi-los na Ayeze.</p>
+                do ecossistema HF (o formato é o mesmo) e inferi-los na Ayize.</p>
               </div>
             </div>
 
@@ -1125,19 +1125,19 @@ recarregado: "ayeze treina llms. ayeze t"   ·  idêntico: true</code></pre>
                 <strong>gera</strong>:</p>
                 <div class="code-block">
                   <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">nanogpt_demo — saída real</span></div>
-<pre><code class="language-bash">corpus = "ayeze treina llms. ..."  (vocab 13 chars, 56 tokens)
-treino: loss 2.6952 -> 0.0000   # pre-norm com LayerNorm treinável
-prompt  = "ayeze "
-gerado  = "ayeze treina llms. ayeze trein"</code></pre>
+<pre><code class="language-bash">corpus = "ayize treina llms. ..."  (vocab 13 chars, 56 tokens)
+treino: loss 2.6661 -> 0.0000   # pre-norm com LayerNorm treinável
+prompt  = "ayize "
+gerado  = "ayize treina llms. ayize trein"</code></pre>
                 </div>
                 <p style="margin-bottom:0"><strong>Objetivo Raschka/Karpathy cumprido:</strong> um GPT construído e
-                treinado de raiz, nativamente na Ayeze — com <strong>atenção multi-head</strong> (cada cabeça
+                treinado de raiz, nativamente na Ayize — com <strong>atenção multi-head</strong> (cada cabeça
                 aprende um padrão; <code>slice_cols</code>/<code>concat_cols</code> diferenciáveis) e
                 <strong>LayerNorm pre-norm treinável</strong> (<code>ln1</code>/<code>ln2</code>/<code>lnf</code>;
                 backward analítico, gradient-checked) e <strong>dropout residual</strong> (regularização, só em
                 treino — a inferência fica determinística) — tudo a estabilizar e regularizar o treino em
                 profundidade. O dropout é a primeira op com modo <em>train</em>/<em>eval</em> explícito (sem estado
-                global escondido, fiel à filosofia da Ayeze). Treina ainda em <strong>mini-batch</strong>
+                global escondido, fiel à filosofia da Ayize). Treina ainda em <strong>mini-batch</strong>
                 (<code>train_batch</code>): a média-sobre-lote acumula o gradiente de várias sequências num só grafo
                 (sem tensores 3D nem padding) — um único modelo aprende vários padrões. Refinamento futuro: ligar
                 ao endpoint <code>serve</code> (OpenAI-compatível) da Parte 16.</p>
@@ -1233,7 +1233,7 @@ predições = [0, 0, 1, 1]  alvos = [0, 0, 1, 1]   ✓ aprendido</code></pre>
             <div class="callout danger">
               <span class="ico">🧠</span>
               <div>
-                <p class="ct-title">Track IA — <code>autograd</code>: a Ayeze <strong>treina</strong> (decisão fundadora Raschka/Karpathy)</p>
+                <p class="ct-title">Track IA — <code>autograd</code>: a Ayize <strong>treina</strong> (decisão fundadora Raschka/Karpathy)</p>
                 <p>O passo que faltava para "construir um LLM do zero": <strong>diferenciação automática</strong>
                 reverse-mode, estilo <em>micrograd</em> mas ao nível de tensor. Um <code>Var</code> é um tensor
                 diferenciável; <code>backward()</code> ordena o grafo topologicamente e propaga
@@ -1249,7 +1249,7 @@ predições = [0, 0, 1, 1]  alvos = [0, 0, 1, 1]   ✓ aprendido</code></pre>
 W aprendido = [0.80, 2.07]   (esperado ≈ [1, 2])</code></pre>
                 </div>
                 <p style="margin-bottom:0">A seguir: <code>cross-entropy</code> + <code>Adam</code> + autograd em
-                <code>nn</code> (Linear/attention treináveis) → <strong>micrograd → nanoGPT em Ayeze</strong>.</p>
+                <code>nn</code> (Linear/attention treináveis) → <strong>micrograd → nanoGPT em Ayize</strong>.</p>
               </div>
             </div>
 
@@ -1299,8 +1299,8 @@ matmul [2,3]@[2,2] -> "inner dimensions do not match: [2, 3] @ [2, 2] (3 vs 2)"<
                 <div class="code-block">
                   <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">net_demo — eco TCP real (saída real)</span></div>
 <pre><code class="language-bash">servidor TCP à escuta em 127.0.0.1:31027
-servidor recebeu de 127.0.0.1:49762: "ola ayeze"
-cliente recebeu de volta: "ola ayeze"</code></pre>
+servidor recebeu de 127.0.0.1:49762: "ola ayize"
+cliente recebeu de volta: "ola ayize"</code></pre>
                 </div>
               </div>
             </div>
@@ -1325,7 +1325,7 @@ json:  {"level":"info","ts":1718000000,"msg":"request","path":"/v1/chat/completi
               <span class="ico">🔐</span>
               <div>
                 <p class="ct-title">Hardening H5 (segurança): <code>crypto</code> seguro ≠ <code>random</code> reprodutível</p>
-                <p>Auditoria Graydon: usar um PRNG rápido para segredos é uma vulnerabilidade. A Ayeze separa os dois,
+                <p>Auditoria Graydon: usar um PRNG rápido para segredos é uma vulnerabilidade. A Ayize separa os dois,
                 e o <em>tipo de erro</em> também: o <code>random</code> (xoshiro) é <strong>reprodutível</strong> a
                 partir da seed — ótimo para simulação/ML, <strong>nunca</strong> para segredos. O <code>crypto</code>
                 lê do <strong>CSPRNG do sistema operativo</strong> (<code>/dev/urandom</code>) — <em>nunca inventamos
@@ -1351,8 +1351,8 @@ random seed 42:   1546998764402558742 == 1546998764402558742   # = (reprodutíve
                 <code>time</code>: <code>Duration</code>, relógio monotónico (<code>Stopwatch</code>) e hora UNIX — para timeouts,
                 benchmarks e observabilidade.</p>
                 <div class="code-block">
-                  <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">fs + path (API .az)</span></div>
-<pre><code class="language-ayeze">let p = path.join("modelos", "gpt.safetensors")  // "modelos/gpt.safetensors"
+                  <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">fs + path (API .az)</span></div>
+<pre><code class="language-ayize">let p = path.join("modelos", "gpt.safetensors")  // "modelos/gpt.safetensors"
 path.ext(p)          // ?string → "safetensors"
 fs.create_dir_all("saidas/checkpoints")?
 for f in fs.walk(".")? {                          // travessia recursiva
@@ -1360,9 +1360,9 @@ for f in fs.walk(".")? {                          // travessia recursiva
 }</code></pre>
                 </div>
                 <div class="code-block">
-                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">os_demo — saída real (cargo run -p ayeze-stdlib --example os_demo)</span></div>
-<pre><code class="language-bash">AYEZE_DEMO = Some("ligado")
-cwd        = …/ayeze-tutor/ayeze-lang
+                  <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">os_demo — saída real (cargo run -p ayize-stdlib --example os_demo)</span></div>
+<pre><code class="language-bash">AYIZE_DEMO = Some("ligado")
+cwd        = …/ayize-tutor/ayize-lang
 exec echo  -> code=0, ok=true
 stdout: olá do subprocesso
 exec false -> code=1, ok=false</code></pre>
@@ -1377,12 +1377,12 @@ exec false -> code=1, ok=false</code></pre>
                 <p>O que torna a stdlib do Go e do Rust componível não são os módulos — é um par de <em>interfaces</em>:
                 <code>io.Reader</code>/<code>io.Writer</code> (Go) e os <em>traits</em> <code>Read</code>/<code>Write</code>
                 (Rust). Sem elas, cada módulo reinventa o I/O e nada encaixa. Com elas, <code>copy</code> liga
-                <strong>qualquer</strong> fonte a <strong>qualquer</strong> destino. Agora que a Ayeze tem
+                <strong>qualquer</strong> fonte a <strong>qualquer</strong> destino. Agora que a Ayize tem
                 <code>contract</code> (Parte 7), o tronco existe nos <strong>dois</strong> níveis:</p>
                 <div class="code-compare">
                   <div class="code-block">
-                    <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">examples/io_compose.az — corre (Int(5050))</span></div>
-<pre><code class="language-ayeze">contract Reader { fn read(self) -&gt; ?int }
+                    <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">examples/io_compose.az — corre (Int(5050))</span></div>
+<pre><code class="language-ayize">contract Reader { fn read(self) -&gt; ?int }
 contract Writer { fn write(self, x) -&gt; int }
 
 // copia de QUALQUER Reader p/ QUALQUER Writer
@@ -1395,7 +1395,7 @@ fn copy(src, dst) {
 // Counter : Reader  →  copy  →  Sink : Writer  ⇒  5050</code></pre>
                   </div>
                   <div class="code-block">
-                    <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-stdlib/src/io.rs — o copy real (testado)</span></div>
+                    <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-stdlib/src/io.rs — o copy real (testado)</span></div>
 <pre><code class="language-rust">/// Qualquer Read → qualquer Write, em blocos, até ao EOF.
 pub fn copy&lt;R: Read, W: Write&gt;(src: &amp;mut R, dst: &amp;mut W)
     -&gt; std::io::Result&lt;u64&gt; {
@@ -1410,7 +1410,7 @@ pub fn copy&lt;R: Read, W: Write&gt;(src: &amp;mut R, dst: &amp;mut W)
 }</code></pre>
                   </div>
                 </div>
-                <p style="margin-bottom:0">A versão Ayeze é <em>duck-typed</em> em runtime (despacho de método) <em>e</em>
+                <p style="margin-bottom:0">A versão Ayize é <em>duck-typed</em> em runtime (despacho de método) <em>e</em>
                 verificada em compile time (<code>Counter : Reader</code> → <code>[E0560]</code> se faltar
                 <code>read</code>). A versão Rust opera sobre os <em>traits</em> <code>Read</code>/<code>Write</code> do
                 <code>std</code>. É a base sobre a qual <code>net</code>, <code>tls</code>, <code>gzip</code> e os
@@ -1418,7 +1418,7 @@ pub fn copy&lt;R: Read, W: Write&gt;(src: &amp;mut R, dst: &amp;mut W)
               </div>
             </div>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-stdlib/src/json.rs — excerto (parser, ficheiro completo no repo)</span></div>
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-stdlib/src/json.rs — excerto (parser, ficheiro completo no repo)</span></div>
 <pre><code class="language-rust">/// Um valor JSON (objecto preserva a ordem das chaves).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Json {
@@ -1438,7 +1438,7 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
               <div class="code-block">
                 <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">json.jq(v, 2) — saída real</span></div>
 <pre><code class="language-bash">{
-  "nome": "ayeze",
+  "nome": "ayize",
   "versao": 1,
   "llm": true,
   "tags": [
@@ -1452,7 +1452,7 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
                 <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">json.jq_color(v, 2) — no terminal</span></div>
 <pre><code class="language-bash"># mesmo layout, com cores ANSI (estilo `jq`):
 #   chaves  → ciano    "nome"
-#   strings → verde    "ayeze"
+#   strings → verde    "ayize"
 #   números → amarelo  1
 #   true/false/null → magenta</code></pre>
               </div>
@@ -1465,7 +1465,7 @@ pub fn jq_color(v: &amp;Json, indent: usize) -> String { /* ver repo */ }</code>
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real</span></div>
-<pre><code class="language-bash">$ cargo test -p ayeze-stdlib
+<pre><code class="language-bash">$ cargo test -p ayize-stdlib
 # json: primitivos, aninhado, round-trip, escapes, UTF-8, anti-DoS
 # io/fs/path/os/time/crypto/log/net: ficheiros, env, exec, sockets, CSPRNG, ...
 # linalg/autograd/nn/optim/model/gpt/tokenizer/quant/kvcache: o stack de IA
@@ -1499,21 +1499,21 @@ sha256("abc") = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
             <em>e</em> por <strong>curl real</strong>:</p>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">curl real contra o servidor (saída real)</span></div>
-<pre><code class="language-bash">$ ayeze-stdlib --example serve_run 127.0.0.1:8799 &amp;
+<pre><code class="language-bash">$ ayize-stdlib --example serve_run 127.0.0.1:8799 &amp;
 a servir API compatível com a OpenAI em http://127.0.0.1:8799
 
 $ curl -s :8799/v1/chat/completions -d '{"messages":[{"role":"user","content":"o que és?"}]}'
-{"id":"chatcmpl-ayeze-1","object":"chat.completion","model":"ayeze",
+{"id":"chatcmpl-ayize-1","object":"chat.completion","model":"ayize",
  "choices":[{"index":0,"message":{"role":"assistant",
-   "content":"(ayeze) recebi a tua mensagem: \"o que és?\""},"finish_reason":"stop"}],
+   "content":"(ayize) recebi a tua mensagem: \"o que és?\""},"finish_reason":"stop"}],
  "usage":{"prompt_tokens":3,"completion_tokens":8,"total_tokens":11}}
 
 $ curl -s :8799/v1/models
-{"object":"list","data":[{"id":"ayeze","object":"model"}]}</code></pre>
+{"object":"list","data":[{"id":"ayize","object":"model"}]}</code></pre>
             </div>
             <div class="callout tip">
               <span class="ico">🚀</span>
-              <div><p style="margin:0">É a tese de adopção em acção: um cliente da OpenAI aponta para a Ayeze e
+              <div><p style="margin:0">É a tese de adopção em acção: um cliente da OpenAI aponta para a Ayize e
               <strong>funciona</strong>. O <em>protocolo</em> (HTTP, formato <code>chat.completion</code>, streaming
               SSE com <code>data: [DONE]</code>) é real e testado; e o modelo já <strong>não é um stub</strong> —
               ver abaixo.</p></div>
@@ -1524,27 +1524,27 @@ $ curl -s :8799/v1/models
               <div>
                 <p class="ct-title">Construir → treinar → SERVIR: o nanoGPT ligado ao endpoint</p>
                 <p>O <code>serve</code> tem um gerador <strong>injetável</strong> (<code>chat_completion_with</code>):
-                deixa de devolver um eco e passa a <strong>gerar com o nanoGPT real</strong> (treinado na Ayeze). Um
+                deixa de devolver um eco e passa a <strong>gerar com o nanoGPT real</strong> (treinado na Ayize). Um
                 pedido <code>/v1/chat/completions</code> é tokenizado, gerado autoregressivamente e devolvido no
                 envelope OpenAI — o circuito inteiro, tudo na linguagem:</p>
                 <div class="code-block">
                   <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">serve_gpt_demo — saída real (content gerado pelo modelo)</span></div>
 <pre><code class="language-bash">POST /v1/chat/completions
-{"model":"ayeze","messages":[{"role":"user","content":"ayeze "}]}
+{"model":"ayize","messages":[{"role":"user","content":"ayize "}]}
 
-{ "object": "chat.completion", "model": "ayeze",
+{ "object": "chat.completion", "model": "ayize",
   "choices": [ { "message": {
     "role": "assistant",
-    "content": "treina llms. ayeze tre"   # ← gerado pelo nanoGPT
+    "content": "treina llms. ayize tre"   # ← gerado pelo nanoGPT
   }, "finish_reason": "stop" } ], ... }</code></pre>
                 </div>
                 <p style="margin-bottom:0">É a demonstração definitiva de "linguagem nativa de LLM": o mesmo
                 projeto <strong>constrói</strong> o modelo (autograd), <strong>treina-o</strong> (Adam + cross-entropy)
-                e <strong>serve-o</strong> (OpenAI-compat) — sem sair da Ayeze.</p>
+                e <strong>serve-o</strong> (OpenAI-compat) — sem sair da Ayize.</p>
               </div>
             </div>
             <h4 id="safetensors-real" data-short="Interop safetensors">Lever de interop nº 1: pesos <code>safetensors</code> (real)</h4>
-            <p>Para a Ayeze entrar no mercado de LLMs, tem de <strong>ler os pesos que já existem</strong>: milhões
+            <p>Para a Ayize entrar no mercado de LLMs, tem de <strong>ler os pesos que já existem</strong>: milhões
             de modelos no Hugging Face estão em <code>.safetensors</code>. O formato é deliberadamente simples — e
             implementámo-lo <strong>de raiz</strong> sobre o nosso <code>json</code>, sem dependências:</p>
             <div class="code-block">
@@ -1558,7 +1558,7 @@ $ curl -s :8799/v1/models
   offsets são RELATIVOS ao início da secção de dados (não ao ficheiro)</code></pre>
             </div>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayeze-stdlib/src/safetensors.rs — excerto (ficheiro completo no repo)</span></div>
+              <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">crates/ayize-stdlib/src/safetensors.rs — excerto (ficheiro completo no repo)</span></div>
 <pre><code class="language-rust">/// Serializa tensores para o formato safetensors.
 pub fn save(tensors: &amp;[TensorInfo]) -> Vec&lt;u8&gt; {
     // 1) concatena os dados, regista (start,end) de cada tensor no header JSON
@@ -1572,7 +1572,7 @@ pub fn load(bytes: &amp;[u8]) -> Result&lt;Vec&lt;TensorInfo&gt;, String&gt; {
             </div>
             <div class="code-block">
               <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">safetensors_demo — round-trip real (saída real)</span></div>
-<pre><code class="language-bash">$ cargo run -p ayeze-stdlib --example safetensors_demo
+<pre><code class="language-bash">$ cargo run -p ayize-stdlib --example safetensors_demo
 ficheiro safetensors: 171 bytes
 checksum sha256: 8617a8018b669abaa14f8ec2cf42206034ba26792241c10c1b3898e10ae95fee
 tensores carregados:
@@ -1633,16 +1633,16 @@ tensores carregados:
           <p>Reescreve este código com <code>with</code> usando <code>defer</code> explícito, e diz qual a vantagem
           do <code>with</code>:</p>
           <div class="code-block">
-            <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">in.az</span></div>
-<pre><code class="language-ayeze">with f = io.open("x") {
+            <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">in.az</span></div>
+<pre><code class="language-ayize">with f = io.open("x") {
     process(f)
 }</code></pre>
           </div>
           <details class="solution">
             <summary>Ver gabarito</summary>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">com defer</span></div>
-<pre><code class="language-ayeze">let f = io.open("x")
+              <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">com defer</span></div>
+<pre><code class="language-ayize">let f = io.open("x")
 defer f.close()
 process(f)</code></pre>
             </div>
@@ -1654,7 +1654,7 @@ process(f)</code></pre>
 
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 2</span> Apanha a injecção de SQL <span class="ex-diff">●● médio</span></div>
-          <p>Porque é que a API <code>sql</code> da Ayeze torna difícil escrever <code>"... WHERE nome = '" + input + "'"</code>?
+          <p>Porque é que a API <code>sql</code> da Ayize torna difícil escrever <code>"... WHERE nome = '" + input + "'"</code>?
           Que problema isso evita?</p>
           <details class="solution">
             <summary>Ver gabarito</summary>
@@ -1669,12 +1669,12 @@ process(f)</code></pre>
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 3</span> Portabilidade honesta <span class="ex-diff">●●● desafio</span></div>
           <p>Escreves um programa que usa <code>ebpf</code> e queres que corra em Linux e falhe graciosamente em
-          Mac. Como estruturarias o código, e o que a Ayeze faz quando chamas <code>ebpf.kprobe</code> em macOS?</p>
+          Mac. Como estruturarias o código, e o que a Ayize faz quando chamas <code>ebpf.kprobe</code> em macOS?</p>
           <details class="solution">
             <summary>Ver resposta-modelo</summary>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">ayeze</span><span class="cb-file">degradação graciosa</span></div>
-<pre><code class="language-ayeze">if os.platform() == "linux" {
+              <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">degradação graciosa</span></div>
+<pre><code class="language-ayize">if os.platform() == "linux" {
     let prog = ebpf.kprobe("sys_enter_openat", contar)
     prog.attach()?
 } else {
@@ -1695,7 +1695,7 @@ process(f)</code></pre>
           <h3 id="quiz">✅ Quiz de validação</h3>
 
           <div class="q">
-            <p>1. O <code>with</code> da Ayeze baixa para…</p>
+            <p>1. O <code>with</code> da Ayize baixa para…</p>
             <label class="opt" data-correct="true" data-why="Certo — acquire + defer release; é açúcar.">aquisição do recurso + <code>defer</code> para o libertar.</label>
             <label class="opt" data-correct="false" data-why="Não cria threads.">a criação de uma nova thread.</label>
             <label class="opt" data-correct="false" data-why="Não tem a ver com GC.">uma chamada ao garbage collector.</label>
@@ -1711,7 +1711,7 @@ process(f)</code></pre>
           </div>
 
           <div class="q">
-            <p>3. Como serve a Ayeze 10 000 ligações TCP em simultâneo?</p>
+            <p>3. Como serve a Ayize 10 000 ligações TCP em simultâneo?</p>
             <label class="opt" data-correct="true" data-why="Certo — uma goroutine por ligação sobre o scheduler M:N.">Uma goroutine por ligação (<code>spawn</code>), sobre o scheduler M:N.</label>
             <label class="opt" data-correct="false" data-why="Threads do SO não escalam a esse número.">Uma thread do SO por ligação.</label>
             <label class="opt" data-correct="false" data-why="Bloquear seria o oposto do que queremos.">Bloqueando até cada uma terminar.</label>
@@ -1727,7 +1727,7 @@ process(f)</code></pre>
           </div>
 
           <div class="q">
-            <p>5. O que faz a Ayeze quando usas eBPF em macOS?</p>
+            <p>5. O que faz a Ayize quando usas eBPF em macOS?</p>
             <label class="opt" data-correct="true" data-why="Certo — devolve um erro claro (portabilidade honesta).">Devolve um erro claro a dizer que eBPF é só Linux.</label>
             <label class="opt" data-correct="false" data-why="Falhar em silêncio é exactamente o que evitamos.">Faz nada, silenciosamente.</label>
             <label class="opt" data-correct="false" data-why="Não finge — é honesta sobre limites.">Finge que funcionou.</label>
@@ -1824,7 +1824,7 @@ process(f)</code></pre>
   </div>
 
   <footer class="site-footer">
-    Ayeze Tutor · Parte 14 de 16 · io/net/http/tls/ssh/web/sql/ebpf/netfilter/os/docs
+    Ayize Tutor · Parte 14 de 16 · io/net/http/tls/ssh/web/sql/ebpf/netfilter/os/docs
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

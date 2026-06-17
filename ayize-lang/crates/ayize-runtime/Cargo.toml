@@ -1,0 +1,8 @@
+[package]
+name = "ayize-runtime"
+version = "0.1.0"
+edition = "2021"
+description = "Runtime da Ayize: executor paralelo (Parte 10). O scheduler M:N work-stealing é referência."
+
+[dependencies]
+ayize-hal = { path = "../ayize-hal" }

@@ -1,0 +1,1031 @@
+//! O avaliador tree-walking.
+
+use crate::env::{assign, child, lookup, Env};
+use crate::value::{display, type_name, Value};
+use ayize_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Profundidade máxima de chamadas. Recursão infinita (ou patológica) passa a ser
+/// um erro limpo `[E0522]` em vez de um *stack overflow* que aborta o processo
+/// (hardening H2 — anti-DoS). O interpretador corre numa thread com stack grande
+/// (ver `ayize-driver`) para que este limite dispare ANTES do overflow do SO.
+pub const MAX_CALL_DEPTH: usize = 10_000;
+
+thread_local! {
+    static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Incrementa a profundidade ao entrar numa chamada; decrementa sempre ao sair
+/// (mesmo em erro/return), via `Drop`.
+struct DepthGuard;
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        CALL_DEPTH.with(|d| d.set(d.get().saturating_sub(1)));
+    }
+}
+
+thread_local! {
+    /// Pilha de frames de chamada activas: `(nome da função, última linha executada)`.
+    /// É fotografada na criação de um erro para formar o **traceback** — o utilizador
+    /// vê *onde* o erro aconteceu e *por que caminho* lá chegou, em vez de só a causa.
+    static FRAMES: RefCell<Vec<(Rc<str>, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Empilha um frame ao entrar numa closure; desempilha sempre ao sair (mesmo em
+/// erro/return), via `Drop`.
+struct FrameGuard;
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        FRAMES.with(|f| {
+            f.borrow_mut().pop();
+        });
+    }
+}
+
+/// Regista a linha que o frame no topo está a executar (chamado por `exec_block`
+/// antes de cada statement). Linha `0` ("desconhecida") não sobrescreve.
+fn set_current_line(line: u32) {
+    if line == 0 {
+        return;
+    }
+    FRAMES.with(|f| {
+        if let Some(top) = f.borrow_mut().last_mut() {
+            top.1 = line;
+        }
+    });
+}
+
+/// Fotografa a pilha de chamadas actual (do mais externo ao mais interno —
+/// "most recent call last") para anexar a um erro.
+fn snapshot_trace() -> Vec<(String, u32)> {
+    FRAMES.with(|f| {
+        f.borrow()
+            .iter()
+            .map(|(n, l)| (n.to_string(), *l))
+            .collect()
+    })
+}
+
+/// Sinal de fluxo de controlo (não é um erro de verdade). Propaga-se para cima
+/// através de `exec_block` até ao ciclo (Break/Continue) ou à função (Return).
+pub enum Flow {
+    Normal,
+    Return(Value),
+    Break,
+    Continue,
+}
+
+/// Erro de execução. Carrega um **código** (para o IDE/tutor) e uma **mensagem que
+/// aponta a causa raiz** — nunca uma falha silenciosa (pilar não-negociável da Ayize).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuntimeError {
+    pub code: String,
+    pub msg: String,
+    /// A pilha de chamadas no momento do erro: `(função, linha)`, do mais externo
+    /// ao mais interno. Vazia quando o erro ocorre fora de qualquer função (ex.:
+    /// testes que invocam o avaliador directamente, sem fonte associada).
+    pub trace: Vec<(String, u32)>,
+}
+
+impl std::fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{}] {}", self.code, self.msg)
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+
+/// Sinal de erro/controlo do avaliador. Distingue um **erro de execução** real de
+/// uma **propagação `?`** (um `Err` que o `?` faz subir até à função envolvente,
+/// que então retorna esse `Err`). É como o `?` do Rust funciona, em runtime.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Control {
+    /// Erro de execução com código + causa (não é uma falha silenciosa).
+    Error(RuntimeError),
+    /// `?` encontrou um `Err(v)`: desenrola até à fronteira da função.
+    Propagate(Value),
+}
+
+impl Control {
+    /// O código do erro (para testes/IDE). `Propagate` não tem código próprio.
+    pub fn code(&self) -> &str {
+        match self {
+            Control::Error(e) => &e.code,
+            Control::Propagate(_) => "E0524",
+        }
+    }
+
+    /// Mensagem legível (para o CLI/driver). A propagação não-apanhada é um bug.
+    pub fn into_message(self) -> String {
+        match self {
+            Control::Error(e) => {
+                let mut s = format!("[{}] {}", e.code, e.msg);
+                if e.trace.iter().any(|(_, l)| *l > 0) {
+                    s.push_str("\n  traceback (most recent call last):");
+                    for (name, line) in &e.trace {
+                        if *line > 0 {
+                            s.push_str(&format!("\n    {name} (line {line})"));
+                        } else {
+                            s.push_str(&format!("\n    {name}"));
+                        }
+                    }
+                }
+                s
+            }
+            Control::Propagate(v) => {
+                format!(
+                    "[E0524] error propagated out of the program: {}",
+                    crate::value::display(&v)
+                )
+            }
+        }
+    }
+}
+
+impl From<RuntimeError> for Control {
+    fn from(e: RuntimeError) -> Self {
+        Control::Error(e)
+    }
+}
+
+/// Constrói um `Control::Error` de forma concisa.
+fn rt(code: &str, msg: impl Into<String>) -> Control {
+    Control::Error(RuntimeError {
+        code: code.to_string(),
+        msg: msg.into(),
+        trace: snapshot_trace(),
+    })
+}
+
+/// Converte o erro (String) de uma função nativa de módulo num `Control::Error`.
+/// Se a mensagem começar com um código próprio (`E0549: ...`), respeita-o; senão
+/// usa o genérico `E0531` — evita a dupla-codificação `[E0531] E0549: ...`.
+fn native_err(m: String) -> Control {
+    if let Some((code, rest)) = m.split_once(": ") {
+        if code.len() >= 2 && code.starts_with('E') && code[1..].chars().all(|c| c.is_ascii_digit())
+        {
+            return rt(code, rest);
+        }
+    }
+    rt("E0531", m)
+}
+
+/// Resultado de avaliar uma expressão/bloco.
+pub type EvalResult<T> = Result<T, Control>;
+
+pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
+    match e {
+        Expr::Int(n) => Ok(Value::Int(*n)),
+        Expr::Float(f) => Ok(Value::Float(*f)),
+        Expr::Str(s) => Ok(Value::Str(Rc::new(s.clone()))),
+        Expr::Interp(parts) => {
+            use ayize_parser::ast::InterpPart;
+            let mut out = String::new();
+            for part in parts {
+                match part {
+                    InterpPart::Text(t) => out.push_str(t),
+                    InterpPart::Expr(e) => out.push_str(&display(&eval_expr(e, env)?)),
+                }
+            }
+            Ok(Value::Str(Rc::new(out)))
+        }
+        Expr::Bool(b) => Ok(Value::Bool(*b)),
+        Expr::Nil => Ok(Value::Nil),
+        // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
+        // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
+        Expr::Ident(n) => lookup(env, n)
+            .ok_or_else(|| rt("E0420", format!("name `{n}` is not defined at runtime"))),
+        Expr::Unary { op, expr } => {
+            let v = eval_expr(expr, env)?;
+            apply_unop(op, v)
+        }
+        Expr::Binary { op, left, right } => {
+            let l = eval_expr(left, env)?;
+            let r = eval_expr(right, env)?;
+            apply_binop(op, l, r)
+        }
+        Expr::Call { callee, args } => {
+            // Chamada de método: `receptor.metodo(args)` → despacha pelo tipo do
+            // receptor, com `self` ligado ao receptor.
+            if let Expr::Field { base, name } = callee.as_ref() {
+                let recv = eval_expr(base, env)?;
+                // Chamada a função de módulo: `log.info(...)` — NÃO injeta o módulo
+                // como `self`; despacha para a função nativa com só os args do user.
+                if let Value::Module { name: mname, items } = &recv {
+                    let mut argv = Vec::with_capacity(args.len());
+                    for a in args {
+                        argv.push(eval_expr(a, env)?);
+                    }
+                    return match items.get(name) {
+                        Some(f) => call(f.clone(), argv),
+                        None => Err(rt(
+                            "E0544",
+                            format!("module `{mname}` has no member `{name}`"),
+                        )),
+                    };
+                }
+                // Args do utilizador (sem o receptor).
+                let mut uargs = Vec::with_capacity(args.len());
+                for a in args {
+                    uargs.push(eval_expr(a, env)?);
+                }
+                // Métodos de objeto opaco da stdlib (ex.: `dt.millis()`).
+                if let Value::Object { type_name, data } = &recv {
+                    return match crate::modules::call_method(type_name, name, data, &uargs) {
+                        Some(r) => r.map_err(native_err),
+                        None => Err(rt("E0542", format!("`{type_name}` has no method `{name}`"))),
+                    };
+                }
+                // Métodos built-in sobre tipos nativos (ex.: `xs.len()`).
+                if let Some(r) = builtin_method(&recv, name, &uargs) {
+                    return r;
+                }
+                // Métodos de `type` (struct): despacha por "Tipo#metodo" com `self`.
+                let mut argv = Vec::with_capacity(uargs.len() + 1);
+                argv.push(recv.clone());
+                argv.extend(uargs);
+                return match &recv {
+                    Value::Struct { type_name: tn, .. } => {
+                        let key = format!("{tn}#{name}");
+                        match lookup(env, &key) {
+                            Some(m) => call(m, argv),
+                            None => Err(rt("E0542", format!("type `{tn}` has no method `{name}`"))),
+                        }
+                    }
+                    other => Err(rt(
+                        "E0543",
+                        format!("cannot call method `{name}` on {}", type_name(other)),
+                    )),
+                };
+            }
+            let f = eval_expr(callee, env)?;
+            let mut argv = Vec::with_capacity(args.len());
+            for a in args {
+                argv.push(eval_expr(a, env)?);
+            }
+            call(f, argv)
+        }
+        Expr::StructLit { name, fields } => {
+            let mut map = HashMap::with_capacity(fields.len());
+            for (fname, fexpr) in fields {
+                map.insert(fname.clone(), eval_expr(fexpr, env)?);
+            }
+            Ok(Value::Struct {
+                type_name: Rc::new(name.clone()),
+                fields: Rc::new(RefCell::new(map)),
+            })
+        }
+        Expr::List(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(eval_expr(item, env)?);
+            }
+            Ok(Value::List(Rc::new(RefCell::new(values))))
+        }
+        Expr::Tuple(items) => {
+            let mut values = Vec::with_capacity(items.len());
+            for item in items {
+                values.push(eval_expr(item, env)?);
+            }
+            Ok(Value::Tuple(Rc::new(values)))
+        }
+        Expr::Map(pairs) => {
+            let mut map: Vec<(String, Value)> = Vec::with_capacity(pairs.len());
+            for (kexpr, vexpr) in pairs {
+                let key = match eval_expr(kexpr, env)? {
+                    Value::Str(s) => (*s).clone(),
+                    other => {
+                        return Err(rt(
+                            "E0548",
+                            format!("map keys must be strings, got {}", type_name(&other)),
+                        ))
+                    }
+                };
+                let val = eval_expr(vexpr, env)?;
+                // chave repetida: a última prevalece (mantém a 1ª posição)
+                if let Some(slot) = map.iter_mut().find(|(k, _)| *k == key) {
+                    slot.1 = val;
+                } else {
+                    map.push((key, val));
+                }
+            }
+            Ok(Value::Map(Rc::new(RefCell::new(map))))
+        }
+        Expr::Index { base, index } => {
+            let b = eval_expr(base, env)?;
+            let i = eval_expr(index, env)?;
+            match (&b, &i) {
+                (Value::List(xs), Value::Int(idx)) => {
+                    let len = xs.borrow().len();
+                    if *idx < 0 || *idx as usize >= len {
+                        // Causa raiz: o índice exato e o tamanho real da lista.
+                        return Err(rt(
+                            "E0502",
+                            format!("index {idx} out of range: the list has {len} elements (valid indices: 0..{len})"),
+                        ));
+                    }
+                    Ok(xs.borrow()[*idx as usize].clone())
+                }
+                (Value::Tuple(xs), Value::Int(idx)) => {
+                    if *idx < 0 || *idx as usize >= xs.len() {
+                        return Err(rt(
+                            "E0502",
+                            format!("index {idx} out of range: the tuple has {} elements (valid indices: 0..{})", xs.len(), xs.len()),
+                        ));
+                    }
+                    Ok(xs[*idx as usize].clone())
+                }
+                (Value::Map(m), Value::Str(key)) => {
+                    let map = m.borrow();
+                    match map.iter().find(|(k, _)| k == key.as_str()) {
+                        Some((_, v)) => Ok(v.clone()),
+                        None => Err(rt("E0547", format!("key `{key}` not found in map"))),
+                    }
+                }
+                (Value::Map(_), other) => Err(rt(
+                    "E0503",
+                    format!(
+                        "map keys must be strings, but the index is {}",
+                        type_name(other)
+                    ),
+                )),
+                (Value::List(_) | Value::Tuple(_), other) => Err(rt(
+                    "E0503",
+                    format!("index must be an integer, but it is {}", type_name(other)),
+                )),
+                (other, _) => Err(rt(
+                    "E0503",
+                    format!(
+                        "only a list, tuple or map can be indexed, but this is {}",
+                        type_name(other)
+                    ),
+                )),
+            }
+        }
+        // Operador `?`: desempacota `Ok(v)` → `v`; `Err(e)` → propaga até à função.
+        // Aplicado a algo que não é Result, é um erro explícito (não silencioso).
+        Expr::Try { expr } => match eval_expr(expr, env)? {
+            Value::Result(true, v) => Ok((*v).clone()),
+            Value::Result(false, e) => Err(Control::Propagate((*e).clone())),
+            other => Err(rt(
+                "E0523",
+                format!(
+                    "`?` applied to a non-Result value (got {})",
+                    type_name(&other)
+                ),
+            )),
+        },
+        Expr::Field { base, name } => {
+            let b = eval_expr(base, env)?;
+            match &b {
+                Value::Struct {
+                    type_name: tn,
+                    fields,
+                } => fields
+                    .borrow()
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| rt("E0541", format!("struct `{tn}` has no field `{name}`"))),
+                Value::Module { name: mname, items } => items
+                    .get(name)
+                    .cloned()
+                    .ok_or_else(|| rt("E0544", format!("module `{mname}` has no member `{name}`"))),
+                other => Err(rt(
+                    "E0540",
+                    format!("cannot access field `{name}` on {}", type_name(other)),
+                )),
+            }
+        }
+    }
+}
+
+/// Métodos built-in sobre valores nativos (listas, strings, tuplos). Devolve
+/// `None` se `name` não for um método built-in do tipo de `recv` (segue para o
+/// despacho de métodos de `type`). `Some(Err)` se for o método certo com aridade
+/// errada.
+fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
+    // `.len()` — comum a listas, strings e tuplos.
+    if name == "len" {
+        if !args.is_empty() {
+            return Some(Err(rt("E0545", "`len` takes no arguments".to_string())));
+        }
+        return match recv {
+            Value::List(xs) => Some(Ok(Value::Int(xs.borrow().len() as i64))),
+            Value::Tuple(xs) => Some(Ok(Value::Int(xs.len() as i64))),
+            Value::Str(s) => Some(Ok(Value::Int(s.chars().count() as i64))),
+            Value::Map(m) => Some(Ok(Value::Int(m.borrow().len() as i64))),
+            _ => None,
+        };
+    }
+    // Métodos de string.
+    if let Value::Str(s) = recv {
+        return Some(str_method(s, name, args));
+    }
+    // Métodos de mapa.
+    if let Value::Map(m) = recv {
+        return Some(map_method(m, name, args));
+    }
+    None
+}
+
+/// Métodos built-in de mapa: `keys`/`has`/`get`. Erro (E0542) se desconhecido.
+fn map_method(
+    m: &Rc<RefCell<Vec<(String, Value)>>>,
+    name: &str,
+    args: &[Value],
+) -> EvalResult<Value> {
+    let key_arg = |i: usize| -> EvalResult<String> {
+        match args.get(i) {
+            Some(Value::Str(s)) => Ok((**s).clone()),
+            Some(other) => Err(rt(
+                "E0546",
+                format!("`{name}` expects a string key, got {}", type_name(other)),
+            )),
+            None => Err(rt("E0546", format!("`{name}` is missing a key argument"))),
+        }
+    };
+    match name {
+        "keys" => Ok(Value::List(Rc::new(RefCell::new(
+            m.borrow()
+                .iter()
+                .map(|(k, _)| Value::Str(Rc::new(k.clone())))
+                .collect(),
+        )))),
+        "has" => {
+            let k = key_arg(0)?;
+            Ok(Value::Bool(m.borrow().iter().any(|(kk, _)| *kk == k)))
+        }
+        // `get` devolve nil se a chave não existir (acesso seguro, vs `m[k]`).
+        "get" => {
+            let k = key_arg(0)?;
+            Ok(m.borrow()
+                .iter()
+                .find(|(kk, _)| *kk == k)
+                .map(|(_, v)| v.clone())
+                .unwrap_or(Value::Nil))
+        }
+        _ => Err(rt("E0542", format!("map has no method `{name}`"))),
+    }
+}
+
+/// Argumento de string posicional para um método built-in.
+fn str_arg(args: &[Value], i: usize, method: &str) -> EvalResult<String> {
+    match args.get(i) {
+        Some(Value::Str(s)) => Ok(s.to_string()),
+        Some(other) => Err(rt(
+            "E0546",
+            format!(
+                "`{method}` expects a string argument, got {}",
+                type_name(other)
+            ),
+        )),
+        None => Err(rt("E0546", format!("`{method}` is missing an argument"))),
+    }
+}
+
+/// Métodos built-in de string. Erro (E0542) se o método não existir.
+fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
+    let s_val = |x: String| Ok(Value::Str(Rc::new(x)));
+    match name {
+        "bytes" => Ok(Value::List(Rc::new(RefCell::new(
+            s.bytes().map(|b| Value::Int(b as i64)).collect(),
+        )))),
+        "upper" => s_val(s.to_uppercase()),
+        "lower" => s_val(s.to_lowercase()),
+        "trim" => s_val(s.trim().to_string()),
+        "contains" => Ok(Value::Bool(s.contains(&str_arg(args, 0, "contains")?))),
+        "starts_with" => Ok(Value::Bool(s.starts_with(&str_arg(
+            args,
+            0,
+            "starts_with",
+        )?))),
+        "ends_with" => Ok(Value::Bool(s.ends_with(&str_arg(args, 0, "ends_with")?))),
+        "replace" => s_val(s.replace(&str_arg(args, 0, "replace")?, &str_arg(args, 1, "replace")?)),
+        "split" => {
+            let sep = str_arg(args, 0, "split")?;
+            let parts: Vec<Value> = if sep.is_empty() {
+                s.chars()
+                    .map(|c| Value::Str(Rc::new(c.to_string())))
+                    .collect()
+            } else {
+                s.split(&sep)
+                    .map(|p| Value::Str(Rc::new(p.to_string())))
+                    .collect()
+            };
+            Ok(Value::List(Rc::new(RefCell::new(parts))))
+        }
+        _ => Err(rt("E0542", format!("string has no method `{name}`"))),
+    }
+}
+
+/// Chama uma closure ou função nativa.
+pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
+    // Limite de profundidade (H2): apanha recursão infinita/patológica como erro
+    // limpo, em vez de deixar a stack do SO transbordar e abortar o processo.
+    let depth = CALL_DEPTH.with(|d| {
+        let n = d.get() + 1;
+        d.set(n);
+        n
+    });
+    let _guard = DepthGuard;
+    if depth > MAX_CALL_DEPTH {
+        return Err(rt(
+            "E0522",
+            format!("recursion limit exceeded ({MAX_CALL_DEPTH}); possible infinite recursion"),
+        ));
+    }
+    match f {
+        Value::Closure {
+            name,
+            params,
+            body,
+            env,
+        } => {
+            let local = child(&env);
+            for (p, a) in params.iter().zip(args) {
+                local.borrow_mut().define(p, a);
+            }
+            // Empilha o frame (para o traceback); desempilha sempre ao sair.
+            FRAMES.with(|f| f.borrow_mut().push((name, 0)));
+            let _frame = FrameGuard;
+            match exec_block(&body, &local) {
+                Ok(Flow::Return(v)) => Ok(v),
+                // Normal/Break/Continue no topo de uma função produzem `nil`.
+                // (`break`/`continue` fora de ciclo são apanhados pela sema, E0451.)
+                Ok(_) => Ok(Value::Nil),
+                // O `?` desenrolou até aqui: a função retorna `Err(e)` (re-embrulha).
+                Err(Control::Propagate(e)) => Ok(Value::Result(false, Rc::new(e))),
+                Err(err) => Err(err),
+            }
+        }
+        Value::Native(nf) => Ok(nf(&args)),
+        Value::NativeFn(nf) => nf(&args).map_err(native_err),
+        other => Err(rt(
+            "E0530",
+            format!("cannot call a value of type {}", type_name(&other)),
+        )),
+    }
+}
+
+/// Corre os defers acumulados em ordem LIFO. Correm SEMPRE ao sair do bloco —
+/// inclusive quando o bloco termina com erro. Devolve o primeiro erro de um defer.
+fn run_defers(deferred: Vec<&Expr>, env: &Env) -> EvalResult<()> {
+    let mut first_err = None;
+    for e in deferred.into_iter().rev() {
+        if let Err(err) = eval_expr(e, env) {
+            first_err.get_or_insert(err);
+        }
+    }
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+/// Executa um statement. `Ok(None)` = continua; `Ok(Some(Flow::Return))` = sai do bloco.
+fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
+    match stmt {
+        Stmt::Let { name, value, .. } => {
+            let v = eval_expr(value, env)?;
+            env.borrow_mut().define(name, v);
+            Ok(None)
+        }
+        Stmt::LetTuple { names, value } => {
+            let v = eval_expr(value, env)?;
+            // Desempacota um tuplo ou lista; a aridade tem de bater com os nomes.
+            let items: Vec<Value> = match v {
+                Value::Tuple(items) => (*items).clone(),
+                Value::List(items) => items.borrow().clone(),
+                other => {
+                    return Err(rt(
+                        "E0551",
+                        format!(
+                            "cannot destructure a value of type {} (expected a tuple or list)",
+                            type_name(&other)
+                        ),
+                    ))
+                }
+            };
+            if items.len() != names.len() {
+                return Err(rt(
+                    "E0552",
+                    format!(
+                        "destructuring mismatch: {} names but the value has {} element(s)",
+                        names.len(),
+                        items.len()
+                    ),
+                ));
+            }
+            for (n, item) in names.iter().zip(items) {
+                env.borrow_mut().define(n, item);
+            }
+            Ok(None)
+        }
+        Stmt::Assign { name, value } => {
+            let v = eval_expr(value, env)?;
+            // Atribuir a um nome não declarado é um ERRO (não um no-op silencioso).
+            if !assign(env, name, v) {
+                return Err(rt(
+                    "E0426",
+                    format!(
+                        "cannot assign to `{name}`: it was not declared (use `let {name} = …`)"
+                    ),
+                ));
+            }
+            Ok(None)
+        }
+        Stmt::SetField {
+            object,
+            field,
+            value,
+        } => {
+            let obj = eval_expr(object, env)?;
+            let v = eval_expr(value, env)?;
+            match &obj {
+                Value::Struct {
+                    type_name: tn,
+                    fields,
+                } => {
+                    if !fields.borrow().contains_key(field) {
+                        return Err(rt("E0541", format!("struct `{tn}` has no field `{field}`")));
+                    }
+                    fields.borrow_mut().insert(field.clone(), v);
+                    Ok(None)
+                }
+                other => Err(rt(
+                    "E0540",
+                    format!("cannot set field `{field}` on {}", type_name(other)),
+                )),
+            }
+        }
+        Stmt::Expr(e) => {
+            eval_expr(e, env)?;
+            Ok(None)
+        }
+        Stmt::Spawn(e) => {
+            eval_expr(e, env)?; // no modo síncrono, corre imediatamente
+            Ok(None)
+        }
+        Stmt::Return(opt) => {
+            let v = match opt {
+                Some(e) => eval_expr(e, env)?,
+                None => Value::Nil,
+            };
+            Ok(Some(Flow::Return(v)))
+        }
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            let take = matches!(eval_expr(cond, env)?, Value::Bool(true));
+            let branch = if take {
+                Some(then_block)
+            } else {
+                else_block.as_ref()
+            };
+            match branch {
+                Some(b) => {
+                    let scope = child(env);
+                    match exec_block(b, &scope)? {
+                        Flow::Normal => Ok(None),
+                        // Return/Break/Continue sobem (o `if` é transparente ao fluxo).
+                        flow => Ok(Some(flow)),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+        Stmt::IfLet {
+            name,
+            expr,
+            then_block,
+            else_block,
+        } => {
+            // Desempacota um opcional: corre o then-block com `name` ligado ao valor
+            // só quando não é `nil`. Caso contrário, corre o else (se existir).
+            match eval_expr(expr, env)? {
+                Value::Nil => match else_block {
+                    Some(eb) => {
+                        let scope = child(env);
+                        match exec_block(eb, &scope)? {
+                            Flow::Normal => Ok(None),
+                            flow => Ok(Some(flow)),
+                        }
+                    }
+                    None => Ok(None),
+                },
+                v => {
+                    let scope = child(env);
+                    scope.borrow_mut().define(name, v); // `name` só existe no then-block
+                    match exec_block(then_block, &scope)? {
+                        Flow::Normal => Ok(None),
+                        flow => Ok(Some(flow)),
+                    }
+                }
+            }
+        }
+        Stmt::For { var, iter, body } => match eval_expr(iter, env)? {
+            Value::List(items) => {
+                let snapshot: Vec<Value> = items.borrow().clone();
+                for item in snapshot {
+                    let scope = child(env);
+                    scope.borrow_mut().define(var, item);
+                    match exec_block(body, &scope)? {
+                        Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                        Flow::Break => break,               // sai do `for`
+                        Flow::Continue | Flow::Normal => {} // próxima iteração
+                    }
+                }
+                Ok(None)
+            }
+            // `for k in mapa` itera as CHAVES (como em Python).
+            Value::Map(m) => {
+                let keys: Vec<Value> = m
+                    .borrow()
+                    .iter()
+                    .map(|(k, _)| Value::Str(Rc::new(k.clone())))
+                    .collect();
+                for key in keys {
+                    let scope = child(env);
+                    scope.borrow_mut().define(var, key);
+                    match exec_block(body, &scope)? {
+                        Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                        Flow::Break => break,
+                        Flow::Continue | Flow::Normal => {}
+                    }
+                }
+                Ok(None)
+            }
+            other => Err(rt(
+                "E0504",
+                format!(
+                    "`for` only iterates over lists and maps, but this is {}",
+                    type_name(&other)
+                ),
+            )),
+        },
+        Stmt::While { cond, body } => {
+            // O `while` re-avalia a condição a cada volta; tem de ser booleana.
+            while eval_cond(cond, env)? {
+                let scope = child(env);
+                match exec_block(body, &scope)? {
+                    Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                    Flow::Break => break,
+                    Flow::Continue | Flow::Normal => {}
+                }
+            }
+            Ok(None)
+        }
+        Stmt::Loop { body } => {
+            // Ciclo infinito: só sai com `break` (ou `return` a propagar).
+            loop {
+                let scope = child(env);
+                match exec_block(body, &scope)? {
+                    Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                    Flow::Break => break,
+                    Flow::Continue | Flow::Normal => {}
+                }
+            }
+            Ok(None)
+        }
+        // `break`/`continue` sobem até ao ciclo mais interno (ver For/While/Loop).
+        Stmt::Break => Ok(Some(Flow::Break)),
+        Stmt::Continue => Ok(Some(Flow::Continue)),
+        // `defer` é tratado no `exec_block` (precisa de empilhar para LIFO).
+        Stmt::Defer(_) => Ok(None),
+    }
+}
+
+/// Avalia uma condição garantindo que é booleana — senão, erro com causa raiz.
+fn eval_cond(cond: &Expr, env: &Env) -> EvalResult<bool> {
+    match eval_expr(cond, env)? {
+        Value::Bool(b) => Ok(b),
+        other => Err(rt(
+            "E0505",
+            format!(
+                "condition must be a boolean, but it is {}",
+                type_name(&other)
+            ),
+        )),
+    }
+}
+
+/// Executa um bloco, respeitando `return`, `if`, `for` e `defer`.
+pub fn exec_block(block: &Block, env: &Env) -> EvalResult<Flow> {
+    let mut deferred: Vec<&Expr> = Vec::new();
+    let mut result = Flow::Normal;
+
+    for sp in block {
+        set_current_line(sp.line); // regista a linha no frame actual (traceback)
+        let stmt = &sp.node;
+        if let Stmt::Defer(e) = stmt {
+            deferred.push(e); // empilha (LIFO); corre no fim
+            continue;
+        }
+        match exec_stmt(stmt, env) {
+            Ok(None) => {}
+            Ok(Some(flow)) => {
+                result = flow;
+                break; // sai, mas os defers ainda correm
+            }
+            Err(err) => {
+                // erro no meio do bloco: corre os defers e propaga.
+                run_defers(deferred, env)?;
+                return Err(err);
+            }
+        }
+    }
+
+    run_defers(deferred, env)?;
+    Ok(result)
+}
+
+fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
+    match (op, &v) {
+        // `-i64::MIN` transborda → erro explícito (não panic).
+        (UnOp::Neg, Value::Int(n)) => n
+            .checked_neg()
+            .map(Value::Int)
+            .ok_or_else(|| rt("E0521", format!("integer overflow: -({n})"))),
+        (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
+        (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+        (UnOp::Neg, other) => Err(rt(
+            "E0511",
+            format!("cannot negate (`-`) a value of type {}", type_name(other)),
+        )),
+        (UnOp::Not, other) => Err(rt(
+            "E0511",
+            format!("`!` expects a boolean, but received {}", type_name(other)),
+        )),
+    }
+}
+
+fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
+    use Value::*;
+    match (&l, &r) {
+        (Int(a), Int(b)) => int_binop(op, *a, *b),
+        (Float(a), Float(b)) => float_binop(op, *a, *b),
+        // Coerção numérica Int↔Float (em vez de devolver `Nil` em silêncio).
+        (Int(a), Float(b)) => float_binop(op, *a as f64, *b),
+        (Float(a), Int(b)) => float_binop(op, *a, *b as f64),
+        (Bool(a), Bool(b)) => bool_binop(op, *a, *b),
+        (Str(a), Str(b)) => str_binop(op, a, b),
+        // Tensores: `@` (matmul) e `+` (soma) despacham para a ponte do `linalg`.
+        (Object { type_name, .. }, Object { .. })
+            if type_name.as_str() == "Tensor" && matches!(op, BinOp::MatMul | BinOp::Add) =>
+        {
+            crate::modules::tensor_binop(matches!(op, BinOp::MatMul), &l, &r)
+                .map_err(|m| rt("E0510", m))
+        }
+        // `==`/`!=` estruturais para QUALQUER par (listas, tuplos, mapas, nil, tipos
+        // mistos) — usa a igualdade do `Value`. Tipos diferentes ⇒ `!=` (não erro).
+        _ if matches!(op, BinOp::Eq | BinOp::Ne) => {
+            let eq = l == r;
+            Ok(Value::Bool(if matches!(op, BinOp::Eq) { eq } else { !eq }))
+        }
+        _ => Err(rt(
+            "E0510",
+            format!(
+                "invalid operation `{}` between {} and {}",
+                op_sym(op),
+                type_name(&l),
+                type_name(&r)
+            ),
+        )),
+    }
+}
+
+fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
+    use BinOp::*;
+    use Value::*;
+    // Overflow de inteiros é um ERRO explícito (não um panic do Rust nem um
+    // wrap silencioso) — a classe de bug "Ariane 5" apanhada com causa raiz.
+    let overflow = |sym: &str| rt("E0521", format!("integer overflow: {a} {sym} {b}"));
+    Ok(match op {
+        Add => Int(a.checked_add(b).ok_or_else(|| overflow("+"))?),
+        Sub => Int(a.checked_sub(b).ok_or_else(|| overflow("-"))?),
+        Mul => Int(a.checked_mul(b).ok_or_else(|| overflow("*"))?),
+        // Falha silenciosa anterior: `a / 0 == 0`. Agora aponta a causa raiz.
+        // `checked_div` também apanha o overflow de `i64::MIN / -1`.
+        Div => {
+            if b == 0 {
+                return Err(rt("E0501", format!("division by zero: {a} / 0")));
+            }
+            Int(a.checked_div(b).ok_or_else(|| overflow("/"))?)
+        }
+        Mod => {
+            if b == 0 {
+                return Err(rt("E0501", format!("modulo by zero: {a} % 0")));
+            }
+            Int(a.checked_rem(b).ok_or_else(|| overflow("%"))?)
+        }
+        // Expoente negativo em inteiros dava `0` em silêncio; agora é explícito.
+        Pow => {
+            if b < 0 {
+                return Err(rt(
+                    "E0512",
+                    format!("negative exponent ({b}) in an integer power: use floats (e.g. {a}.0 ** {b}.0)"),
+                ));
+            }
+            let exp = u32::try_from(b).map_err(|_| overflow("**"))?;
+            Int(a.checked_pow(exp).ok_or_else(|| overflow("**"))?)
+        }
+        Eq => Bool(a == b),
+        Ne => Bool(a != b),
+        Lt => Bool(a < b),
+        Gt => Bool(a > b),
+        Le => Bool(a <= b),
+        Ge => Bool(a >= b),
+        _ => {
+            return Err(rt(
+                "E0510",
+                format!("invalid operation `{}` between integers", op_sym(op)),
+            ))
+        }
+    })
+}
+
+fn float_binop(op: &BinOp, a: f64, b: f64) -> EvalResult<Value> {
+    use BinOp::*;
+    use Value::*;
+    // Nota: a divisão de floats por 0.0 segue a norma IEEE-754 (±inf/NaN), que é
+    // um valor bem-definido — ao contrário da divisão inteira, que é um erro.
+    Ok(match op {
+        Add => Float(a + b),
+        Sub => Float(a - b),
+        Mul => Float(a * b),
+        Div => Float(a / b),
+        Pow => Float(a.powf(b)),
+        Eq => Bool(a == b),
+        Ne => Bool(a != b),
+        Lt => Bool(a < b),
+        Gt => Bool(a > b),
+        Le => Bool(a <= b),
+        Ge => Bool(a >= b),
+        _ => {
+            return Err(rt(
+                "E0510",
+                format!("invalid operation `{}` between floats", op_sym(op)),
+            ))
+        }
+    })
+}
+
+fn bool_binop(op: &BinOp, a: bool, b: bool) -> EvalResult<Value> {
+    use BinOp::*;
+    use Value::*;
+    Ok(match op {
+        And => Bool(a && b),
+        Or => Bool(a || b),
+        Eq => Bool(a == b),
+        Ne => Bool(a != b),
+        _ => {
+            return Err(rt(
+                "E0510",
+                format!("invalid operation `{}` between booleans", op_sym(op)),
+            ))
+        }
+    })
+}
+
+fn str_binop(op: &BinOp, a: &str, b: &str) -> EvalResult<Value> {
+    use BinOp::*;
+    use Value::*;
+    Ok(match op {
+        Add => Str(Rc::new(format!("{a}{b}"))),
+        Eq => Bool(a == b),
+        Ne => Bool(a != b),
+        _ => {
+            return Err(rt(
+                "E0510",
+                format!("invalid operation `{}` between strings", op_sym(op)),
+            ))
+        }
+    })
+}
+
+/// Símbolo textual de um operador binário (para mensagens de erro legíveis).
+fn op_sym(op: &BinOp) -> &'static str {
+    use BinOp::*;
+    match op {
+        Add => "+",
+        Sub => "-",
+        Mul => "*",
+        Div => "/",
+        Mod => "%",
+        MatMul => "@",
+        Pow => "**",
+        Eq => "==",
+        Ne => "!=",
+        Lt => "<",
+        Gt => ">",
+        Le => "<=",
+        Ge => ">=",
+        And => "&&",
+        Or => "||",
+        Pipe => "|>",
+    }
+}
