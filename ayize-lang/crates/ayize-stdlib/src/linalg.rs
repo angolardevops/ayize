@@ -19,21 +19,62 @@ const GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
 /// GPU; `None` (→ CPU) se só houver CPU. O device é um **singleton global** criado uma
 /// vez (`OnceLock`) — nunca corre `Drop` (statics não são destruídos), evitando o
 /// crash do `Drop` do wgpu ao sair de uma thread.
+/// O device GPU concreto (`WgpuDevice`), singleton global criado uma vez — nunca corre
+/// `Drop` (statics não são destruídos), evitando o crash do `Drop` do wgpu ao sair de
+/// uma thread. `None` se não houver adapter (→ CPU).
+#[cfg(feature = "gpu")]
+fn gpu_device() -> Option<&'static ayize_hal::WgpuDevice> {
+    use std::sync::OnceLock;
+    static GPU: OnceLock<Option<ayize_hal::WgpuDevice>> = OnceLock::new();
+    GPU.get_or_init(ayize_hal::WgpuDevice::try_new).as_ref()
+}
+
 #[cfg(feature = "gpu")]
 fn gpu_matmul(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Option<Vec<f32>> {
     use ayize_hal::Device;
-    use std::sync::OnceLock;
-    static GPU: OnceLock<Option<Box<dyn Device>>> = OnceLock::new();
-    let dev = GPU.get_or_init(|| {
-        let d = ayize_hal::best_device();
-        // só guardamos se for mesmo GPU; com CpuDevice deixamos o loop local (sem cópia).
-        if d.name().starts_with("gpu") {
-            Some(d)
-        } else {
-            None
+    gpu_device().map(|d| d.matmul(a, b, m, n, k))
+}
+
+/// `A0 @ A1 @ … @ An` mantendo os **intermédios residentes na GPU** (um só round-trip
+/// para toda a cadeia, em vez de um por matmul). As dimensões têm de encadear. Sem
+/// device GPU, cai num produto sequencial no CPU. Disponível com a feature `gpu`.
+#[cfg(feature = "gpu")]
+pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
+    if mats.is_empty() {
+        return Err("matmul_chain requires at least one matrix".into());
+    }
+    if mats.len() == 1 {
+        return Ok(mats[0].clone());
+    }
+    for (i, t) in mats.iter().enumerate() {
+        if t.shape.len() != 2 {
+            return Err(format!("matmul_chain: matrix {i} is not 2-D"));
         }
-    });
-    dev.as_ref().map(|d| d.matmul(a, b, m, n, k))
+    }
+    for (i, w) in mats.windows(2).enumerate() {
+        if w[0].shape[1] != w[1].shape[0] {
+            return Err(format!(
+                "matmul_chain: dimensions do not chain at {i}: [_, {}] @ [{}, _]",
+                w[0].shape[1], w[1].shape[0]
+            ));
+        }
+    }
+    let (m, cols) = (mats[0].shape[0], mats.last().unwrap().shape[1]);
+    match gpu_device() {
+        Some(dev) => {
+            let chain: Vec<(&[f32], usize, usize)> =
+                mats.iter().map(|t| (t.data.as_slice(), t.shape[0], t.shape[1])).collect();
+            Ok(Tensor { shape: vec![m, cols], data: dev.matmul_chain(&chain) })
+        }
+        None => {
+            // fallback CPU: produto sequencial.
+            let mut acc = mats[0].clone();
+            for t in &mats[1..] {
+                acc = matmul(&acc, t)?;
+            }
+            Ok(acc)
+        }
+    }
 }
 
 /// Um tensor denso row-major: forma + dados contíguos.
@@ -251,6 +292,22 @@ mod tests {
         assert_eq!(got.shape, vec![m, n]);
         for (x, y) in got.data.iter().zip(&cpu) {
             assert!((x - y).abs() < 1e-2, "gpu {x} vs cpu {y}");
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn matmul_chain_iguala_o_sequencial() {
+        // A(2×3) @ B(3×4) @ C(4×2) — a cadeia mantém o intermédio residente na GPU;
+        // o resultado tem de bater com o produto sequencial.
+        let a = Tensor { shape: vec![2, 3], data: (0..6).map(|i| i as f32 * 0.1).collect() };
+        let b = Tensor { shape: vec![3, 4], data: (0..12).map(|i| i as f32 * 0.2 - 1.0).collect() };
+        let c = Tensor { shape: vec![4, 2], data: (0..8).map(|i| i as f32 * 0.3).collect() };
+        let chained = matmul_chain(&[a.clone(), b.clone(), c.clone()]).unwrap();
+        let seq = matmul(&matmul(&a, &b).unwrap(), &c).unwrap();
+        assert_eq!(chained.shape, seq.shape);
+        for (x, y) in chained.data.iter().zip(&seq.data) {
+            assert!((x - y).abs() < 1e-3, "{x} vs {y}");
         }
     }
 

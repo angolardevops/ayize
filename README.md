@@ -178,10 +178,10 @@ ayize/
 - **GPU (experimental):** um device GPU portável via `wgpu` (matmul num shader de
   compute) está no HAL (feature `gpu-wgpu`). O `linalg::matmul` despacha para a GPU em
   matrizes grandes (feature `gpu` da stdlib) — e como o autograd passa por aí, o
-  **treino beneficia por arrasto**. Há já um **primitivo de tensores residentes**
-  (`upload`/`matmul_into`/`read`) que mantém intermédios na GPU entre matmuls (testado
-  com `A@B@C` encadeado). Falta usá-lo na stdlib/autograd (o ganho real) e um backend
-  CUDA — ver [docs/ROADMAP.md](docs/ROADMAP.md).
+  **treino beneficia por arrasto**. Há **tensores residentes** (`upload`/`matmul_into`/
+  `read`) e um consumidor na stdlib — `linalg::matmul_chain` multiplica uma cadeia de
+  matrizes com os intermédios na GPU (um só round-trip). Falta o autograd device-aware
+  (o ganho real de treino) e um backend CUDA — ver [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
   numérico (`int` **e `float`** + aritmética **verificada** + `if`/`else` + `while`/`loop`
   + mutação + recursão) para **código nativo** e corre por JIT; o resto (e o overflow) cai
