@@ -1,0 +1,26 @@
+// Uso do módulo `http` da stdlib (API .az): cliente HTTP SEGURO POR OMISSÃO.
+// Anti-SSRF (recusa alvos internos), timeouts e limite de corpo via `netsec`.
+// Implementação real e testada em crates/ayeze-stdlib/src/{http,netsec}.rs (Rust).
+// CORRE offline (a parte de segurança não precisa de rede): ayeze run http.az
+
+import http
+
+fn main() {
+    // Segurança por omissão: um pedido a um alvo INTERNO é recusado (anti-SSRF) —
+    // antes sequer de ligar. Devolve Err, que `is_err` apanha.
+    let interno = http.get("http://127.0.0.1:9/admin")
+    print("pedido a 127.0.0.1 recusado (SSRF)? ${is_err(interno)}")
+
+    let metadata = http.get("http://169.254.169.254/latest/meta-data/")
+    print("pedido a metadata da cloud recusado? ${is_err(metadata)}")
+
+    // https ainda não é suportado (precisa de TLS — roadmap); falha limpo.
+    let seguro = http.get("https://example.com/")
+    print("https recusado (TLS é roadmap)? ${is_err(seguro)}")
+
+    // Um GET externo REAL (precisa de rede). Devolve {status, body, ok}.
+    // Descomenta se tiveres rede:
+    //   let r = http.get("http://example.com/")?
+    //   print("status = ${r["status"]}")
+    print("(GET externo real: ver comentário — precisa de rede + http://)")
+}
