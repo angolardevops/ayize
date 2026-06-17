@@ -81,7 +81,10 @@ pub fn load_module(name: &str) -> Option<Value> {
             "linalg",
             &[("matrix", la_matrix), ("vector", la_vector), ("zeros", la_zeros)],
         )),
-        "http" => Some(module("http", &[("get", http_get), ("post", http_post)])),
+        "http" => Some(module(
+            "http",
+            &[("get", http_get), ("post", http_post), ("dispatch", http_dispatch), ("serve", http_serve)],
+        )),
         "nn" => Some(module(
             "nn",
             &[
@@ -790,6 +793,89 @@ fn http_post(args: &[Value]) -> Result<Value, String> {
         Ok((status, body)) => ok(http_response_value(status, body)),
         Err(e) => err(format!("http.post failed: {e}")),
     })
+}
+
+/// Constrói o mapa de pedido `{method, path, body}` e chama o handler `.az`.
+fn call_handler(handler: &Value, req: Value) -> Result<Value, String> {
+    if !matches!(handler, Value::Closure { .. }) {
+        return Err("E0531: handler must be a function".to_string());
+    }
+    // callback nativo → interpretador: corre a closure `.az` com o pedido.
+    crate::eval::call(handler.clone(), vec![req]).map_err(|c| c.into_message())
+}
+
+/// `http.dispatch(handler, req)` — corre o handler `.az` sobre um mapa de pedido e
+/// devolve a resposta. É a lógica pura de um servidor (request → response),
+/// testável sem sockets; o `http.serve` é o mesmo sobre TCP real.
+fn http_dispatch(args: &[Value]) -> Result<Value, String> {
+    let handler = args.first().ok_or("E0531: dispatch expects (handler, request)")?;
+    let req = args.get(1).ok_or("E0531: dispatch expects a request map")?.clone();
+    call_handler(handler, req)
+}
+
+/// `http.serve(addr, handler)` — servidor HTTP/1.1 REAL (bloqueante). Para cada
+/// pedido, corre o handler `.az` e devolve a resposta. Bloqueia (single-thread,
+/// por decisão): corre num programa dedicado e fala-lhe por `curl`.
+fn http_serve(args: &[Value]) -> Result<Value, String> {
+    use std::io::{Read, Write};
+    let addr = arg_str(args, 0, "serve")?;
+    let handler = args.get(1).ok_or("E0531: serve expects (addr, handler)")?.clone();
+    let listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("serve bind failed: {e}"))?;
+    for stream in listener.incoming() {
+        let mut s = match stream {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = s.read(&mut buf).unwrap_or(0);
+        let raw = String::from_utf8_lossy(&buf[..n]);
+        let parsed = ayeze_stdlib::http::parse_request(&raw);
+        let req = request_map(parsed.as_ref());
+        let (status, body) = match call_handler(&handler, req) {
+            Ok(resp) => response_parts(&resp),
+            Err(e) => (500, format!("handler error: {e}")),
+        };
+        let out = ayeze_stdlib::http::Response::text(status, body).to_http();
+        let _ = s.write_all(out.as_bytes());
+    }
+    Ok(Value::Nil)
+}
+
+/// Mapa `{method, path, body}` a partir de um pedido parseado.
+fn request_map(req: Option<&ayeze_stdlib::http::Request>) -> Value {
+    let (m, p, b) = match req {
+        Some(r) => (r.method.clone(), r.path.clone(), r.body.clone()),
+        None => (String::new(), String::new(), String::new()),
+    };
+    let map = vec![
+        ("method".to_string(), Value::Str(Rc::new(m))),
+        ("path".to_string(), Value::Str(Rc::new(p))),
+        ("body".to_string(), Value::Str(Rc::new(b))),
+    ];
+    Value::Map(Rc::new(std::cell::RefCell::new(map)))
+}
+
+/// Extrai `(status, body)` do mapa de resposta do handler. Tolerante: aceita um
+/// mapa `{status, body}` ou simplesmente uma string (→ 200).
+fn response_parts(resp: &Value) -> (u16, String) {
+    match resp {
+        Value::Str(s) => (200, (**s).clone()),
+        Value::Map(m) => {
+            let map = m.borrow();
+            let status = map
+                .iter()
+                .find(|(k, _)| k == "status")
+                .and_then(|(_, v)| if let Value::Int(n) = v { Some(*n as u16) } else { None })
+                .unwrap_or(200);
+            let body = map
+                .iter()
+                .find(|(k, _)| k == "body")
+                .map(|(_, v)| crate::value::display(v))
+                .unwrap_or_default();
+            (status, body)
+        }
+        other => (200, crate::value::display(other)),
+    }
 }
 
 // ── linalg (tensores como objetos de 1ª classe — o coração do track de IA) ───

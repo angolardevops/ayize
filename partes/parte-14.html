@@ -846,8 +846,9 @@ ERROR ts=... inference failed model=gpt reason=OOM</code></pre>
             <code>time</code>, <code>regex</code>, <code>random</code>, <code>csv</code>, <code>json</code>,
             <code>fs</code>, <code>io</code>, <code>os</code>, <code>linalg</code>, <code>nn</code> e <code>http</code>
             (nativas <strong>falíveis</strong> que devolvem <code>Ok/Err</code>, desempacotados com <code>?</code> — incl.
-            <strong>I/O real</strong> de ficheiros, ambiente, subprocessos, um <strong>cliente HTTP seguro por
-            omissão</strong> (anti-SSRF/timeouts via <code>netsec</code>), <strong>tensores</strong> de 1ª classe
+            <strong>I/O real</strong> de ficheiros, ambiente, subprocessos, um <strong>cliente e servidor HTTP</strong>
+            seguros por omissão (anti-SSRF/timeouts via <code>netsec</code>; <code>http.serve</code> chama um handler
+            <code>.az</code> — callback nativo→interpretador), <strong>tensores</strong> de 1ª classe
             (<code>a @ w</code>, <code>.shape()</code>, <code>relu</code>/<code>softmax</code>/<code>argmax</code>,
             mismatch a falhar limpo) e <strong>autograd + treino</strong> — <code>nn.param</code>/<code>nn.matmul</code>/<code>nn.mse</code>/<code>nn.backward</code>
             + <code>nn.sgd</code>/<code>nn.adam</code> + <code>nn.cross_entropy</code>, ou seja <em>a linguagem treina
