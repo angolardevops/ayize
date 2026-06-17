@@ -176,8 +176,10 @@ ayize/
   nanoGPT, tokenizer (char + BPE), Adam/SGD, safetensors (`save`/`load`), e
   **finetuning** (classificação + instrução).
 - **GPU (experimental):** um device GPU portável via `wgpu` (matmul num shader de
-  compute) está no HAL atrás da feature opcional `gpu-wgpu` (fora do build base).
-  Testado contra o CPU. Integrá-lo no treino e um backend CUDA são os próximos passos.
+  compute) está no HAL (feature `gpu-wgpu`). O `linalg::matmul` despacha para a GPU em
+  matrizes grandes (feature `gpu` da stdlib) — e como o autograd passa por aí, o
+  **treino beneficia por arrasto**. Testado contra o CPU. Falta manter os tensores
+  residentes no device (o ganho real) e um backend CUDA — ver [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
   numérico (`int` + aritmética + `if`/`else` + `while`/`loop` + mutação + recursão) para
   **código nativo** e corre por JIT; o resto cai no interpretador. Validado contra o

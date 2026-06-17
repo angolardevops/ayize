@@ -4,6 +4,37 @@
 //! É a contraparte em runtime dos tensores tipados com forma (`tensor<f32>[s,d]`,
 //! Parte 6): aqui a forma é verificada em runtime e o `matmul` reporta um
 //! *shape mismatch* com causa raiz — nunca um resultado errado em silêncio.
+//!
+//! Com a feature `gpu`, o `matmul` de matrizes grandes despacha para a GPU (via o
+//! HAL/wgpu); como `ag::matmul` (autograd) passa por aqui, o treino beneficia por
+//! arrasto. Nota: GPU e CPU podem diferir ao nível do ULP (a GPU pode usar FMA),
+//! por isso o determinismo é por-device (correr sempre na mesma classe de device).
+
+/// A partir de quantas multiplicações-acumulações (`m·n·k`) vale a pena pagar o
+/// custo de transferência para a GPU. Abaixo disto, o CPU é mais rápido.
+#[cfg(feature = "gpu")]
+const GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
+
+/// Despacho opcional do matmul para a GPU. Devolve `Some(dados)` se houver um device
+/// GPU; `None` (→ CPU) se só houver CPU. O device é um **singleton global** criado uma
+/// vez (`OnceLock`) — nunca corre `Drop` (statics não são destruídos), evitando o
+/// crash do `Drop` do wgpu ao sair de uma thread.
+#[cfg(feature = "gpu")]
+fn gpu_matmul(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Option<Vec<f32>> {
+    use ayize_hal::Device;
+    use std::sync::OnceLock;
+    static GPU: OnceLock<Option<Box<dyn Device>>> = OnceLock::new();
+    let dev = GPU.get_or_init(|| {
+        let d = ayize_hal::best_device();
+        // só guardamos se for mesmo GPU; com CpuDevice deixamos o loop local (sem cópia).
+        if d.name().starts_with("gpu") {
+            Some(d)
+        } else {
+            None
+        }
+    });
+    dev.as_ref().map(|d| d.matmul(a, b, m, n, k))
+}
 
 /// Um tensor denso row-major: forma + dados contíguos.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +79,13 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
         return Err(format!(
             "matmul: inner dimensions do not match: [{m}, {k}] @ [{k2}, {n}] ({k} vs {k2})"
         ));
+    }
+    // Caminho GPU (feature `gpu`): só para matrizes grandes e se houver device GPU.
+    #[cfg(feature = "gpu")]
+    if m * n * k >= GPU_MATMUL_THRESHOLD {
+        if let Some(data) = gpu_matmul(&a.data, &b.data, m, n, k) {
+            return Ok(Tensor { shape: vec![m, n], data });
+        }
     }
     let mut data = vec![0.0f32; m * n];
     for i in 0..m {
@@ -183,6 +221,37 @@ mod tests {
         let c = matmul(&a, &b).unwrap();
         assert_eq!(c.shape, vec![2, 2]);
         assert!(approx(&c.data, &[19.0, 22.0, 43.0, 50.0]));
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn matmul_gpu_bate_o_cpu() {
+        // 64×64×64 (≥ threshold) → caminho GPU quando há adapter (ex.: Lavapipe).
+        // O resultado tem de bater com a referência CPU (tolerância ULP, FMA da GPU).
+        let (m, k, n) = (64usize, 64usize, 64usize);
+        let a = Tensor {
+            shape: vec![m, k],
+            data: (0..m * k).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect(),
+        };
+        let b = Tensor {
+            shape: vec![k, n],
+            data: (0..k * n).map(|i| (i % 5) as f32 * 0.2 - 0.4).collect(),
+        };
+        let got = matmul(&a, &b).unwrap();
+        let mut cpu = vec![0.0f32; m * n];
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0.0f32;
+                for p in 0..k {
+                    acc += a.data[i * k + p] * b.data[p * n + j];
+                }
+                cpu[i * n + j] = acc;
+            }
+        }
+        assert_eq!(got.shape, vec![m, n]);
+        for (x, y) in got.data.iter().zip(&cpu) {
+            assert!((x - y).abs() < 1e-2, "gpu {x} vs cpu {y}");
+        }
     }
 
     #[test]
