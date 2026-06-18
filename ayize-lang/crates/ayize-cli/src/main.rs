@@ -46,6 +46,8 @@ enum Cmd {
         #[arg(long, default_value_t = 8099)]
         port: u16,
     },
+    /// Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`).
+    Completions { shell: String },
 }
 
 fn main() -> ExitCode {
@@ -61,6 +63,7 @@ fn main() -> ExitCode {
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Test { ficheiro } => with_entry(ficheiro, cmd_test),
         Cmd::Serve { what, port } => cmd_serve(&what, port),
+        Cmd::Completions { shell } => cmd_completions(&shell),
     }
 }
 
@@ -100,6 +103,75 @@ fn cmd_serve(what: &str, port: u16) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+/// `ayize completions <shell>` — imprime um script de auto-completar (bash/zsh/fish)
+/// no stdout, para ser carregado pelo shell. Sem dependências externas.
+fn cmd_completions(shell: &str) -> ExitCode {
+    let script = match shell {
+        "bash" => COMPLETIONS_BASH,
+        "zsh" => COMPLETIONS_ZSH,
+        "fish" => COMPLETIONS_FISH,
+        other => {
+            eprintln!("ayize completions: unsupported shell '{other}' (try bash, zsh or fish)");
+            return ExitCode::FAILURE;
+        }
+    };
+    print!("{script}");
+    ExitCode::SUCCESS
+}
+
+const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
+_ayize() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    local subs="new run check fmt test serve completions help"
+    if [ "$COMP_CWORD" -eq 1 ]; then
+        COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
+        return 0
+    fi
+    case "${COMP_WORDS[1]}" in
+        run)         COMPREPLY=( $(compgen -W "--jit" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        fmt)         COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        check|test)  COMPREPLY=( $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        serve)       COMPREPLY=( $(compgen -W "doc --port" -- "$cur") ) ;;
+        completions) COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") ) ;;
+    esac
+    return 0
+}
+complete -o default -F _ayize ayize
+"#;
+
+const COMPLETIONS_ZSH: &str = r#"#compdef ayize
+# ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
+local -a subs
+subs=('new:criar projecto' 'run:correr .az' 'check:analisar' 'fmt:formatar' 'test:correr testes' 'serve:servir doc' 'completions:gerar auto-completar')
+if (( CURRENT == 2 )); then
+    _describe 'comando' subs
+    return
+fi
+case ${words[2]} in
+    run)         _arguments '--jit[backend JIT]' '*:ficheiro:_files -g "*.az"' ;;
+    fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
+    check|test)  _arguments '*:ficheiro:_files -g "*.az"' ;;
+    serve)       _arguments '1:alvo:(doc)' '--port[porta]:porta:' ;;
+    completions) _arguments '1:shell:(bash zsh fish)' ;;
+esac
+"#;
+
+const COMPLETIONS_FISH: &str = r#"# ayize fish completion.  Ativar:  ayize completions fish > ~/.config/fish/completions/ayize.fish
+complete -c ayize -f
+complete -c ayize -n __fish_use_subcommand -a new         -d 'criar projecto'
+complete -c ayize -n __fish_use_subcommand -a run         -d 'correr .az'
+complete -c ayize -n __fish_use_subcommand -a check       -d 'analisar'
+complete -c ayize -n __fish_use_subcommand -a fmt         -d 'formatar'
+complete -c ayize -n __fish_use_subcommand -a test        -d 'correr testes'
+complete -c ayize -n __fish_use_subcommand -a serve       -d 'servir doc'
+complete -c ayize -n __fish_use_subcommand -a completions -d 'gerar auto-completar'
+complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
+complete -c ayize -n '__fish_seen_subcommand_from fmt' -l check -d 'so verifica'
+complete -c ayize -n '__fish_seen_subcommand_from serve' -a doc
+complete -c ayize -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'
+complete -c ayize -n '__fish_seen_subcommand_from run check test fmt' -a '(__fish_complete_suffix .az)'
+"#;
 
 fn cmd_test(path: &str) -> ExitCode {
     let results = match run_tests(path) {
