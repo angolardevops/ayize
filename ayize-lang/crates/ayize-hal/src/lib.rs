@@ -222,6 +222,25 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn device_tensor_gelu() {
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        // GELU (aprox. tanh): bate a fórmula no CPU. gelu(0)=0, gelu(grande)≈x, gelu(-grande)≈0.
+        let xs = [-3.0f32, -1.0, 0.0, 0.5, 1.0, 3.0];
+        let g = gpu.tensor(&xs, 1, xs.len()).gelu().to_vec();
+        let cpu = |x: f32| {
+            let inner = 0.7978846 * (x + 0.044715 * x * x * x);
+            0.5 * x * (1.0 + inner.tanh())
+        };
+        for (got, &x) in g.iter().zip(&xs) {
+            assert!((got - cpu(x)).abs() < 1e-4, "gelu({x}) {got} vs {}", cpu(x));
+        }
+    }
+
     #[test]
     fn detect_nao_entra_em_panico() {
         let _caps = detect(); // só tem de correr sem panic

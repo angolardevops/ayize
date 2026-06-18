@@ -64,6 +64,21 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 "#;
 
+// GELU elemento-a-elemento (aprox. tanh do GPT). `d.m` = nº de elementos. Bindings: a, out, dims.
+const GELU_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let i = g.x; if (i >= d.m) { return; }
+    let x = a[i];
+    let inner = 0.7978846 * (x + 0.044715 * x * x * x);
+    out[i] = 0.5 * x * (1.0 + tanh(inner));
+}
+"#;
+
 // Transposta: `inp` é rows×cols (d.m=rows, d.n=cols) → out é cols×rows. Bindings: inp, out, dims.
 const TRANSPOSE_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, pad: u32 };
@@ -127,6 +142,7 @@ pub struct WgpuDevice {
     tr_pipe: wgpu::ComputePipeline,
     sm_pipe: wgpu::ComputePipeline,
     ln_pipe: wgpu::ComputePipeline,
+    gelu_pipe: wgpu::ComputePipeline,
 }
 
 /// Constrói um pipeline de compute a partir de um shader WGSL (entry `main`).
@@ -176,6 +192,7 @@ impl WgpuDevice {
         let tr_pipe = make_pipe(&device, TRANSPOSE_WGSL, "transpose");
         let sm_pipe = make_pipe(&device, SOFTMAX_WGSL, "softmax");
         let ln_pipe = make_pipe(&device, LAYERNORM_WGSL, "layernorm");
+        let gelu_pipe = make_pipe(&device, GELU_WGSL, "gelu");
 
         Some(WgpuDevice {
             name: format!("gpu-wgpu({})", info.name),
@@ -187,6 +204,7 @@ impl WgpuDevice {
             tr_pipe,
             sm_pipe,
             ln_pipe,
+            gelu_pipe,
         })
     }
 
@@ -446,6 +464,31 @@ impl<'d> DeviceTensor<'d> {
         };
         let out = self.dev.dispatch(
             &self.dev.relu_pipe,
+            &[&self.buffer],
+            n,
+            dims,
+            (n as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// GELU elemento-a-elemento (aprox. tanh) → novo tensor residente.
+    pub fn gelu(&self) -> DeviceTensor<'d> {
+        let n = self.rows * self.cols;
+        let dims = Dims {
+            m: n as u32,
+            n: 0,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.gelu_pipe,
             &[&self.buffer],
             n,
             dims,

@@ -381,6 +381,11 @@ pub fn scale(a: &Var, s: f32) -> Var {
 /// Softmax por LINHA de `[r, c]` (estável). Jacobiano-vetor por linha:
 /// `dx_j = p_j · (g_j − Σ_k g_k p_k)`.
 pub fn softmax_rows(a: &Var) -> Var {
+    // Se a entrada já está na GPU, faz o softmax por linha lá e mantém o resultado lazy.
+    #[cfg(feature = "gpu")]
+    if let Some(out) = softmax_rows_resident(a) {
+        return out;
+    }
     let av = a.value();
     let (r, c) = (av.shape[0], av.shape[1]);
     let mut probs = vec![0.0f32; r * c];
@@ -414,6 +419,11 @@ pub fn softmax_rows(a: &Var) -> Var {
 pub fn gelu(a: &Var) -> Var {
     const C: f32 = 0.7978846; // sqrt(2/pi)
     const A: f32 = 0.044715;
+    // Se a entrada já está na GPU, faz o gelu lá e mantém o resultado lazy.
+    #[cfg(feature = "gpu")]
+    if let Some(out) = gelu_resident(a) {
+        return out;
+    }
     let av = a.value();
     let value: Vec<f32> = av.data.iter().map(|&x| {
         let inner = C * (x + A * x * x * x);
@@ -436,6 +446,82 @@ pub fn gelu(a: &Var) -> Var {
             accumulate(&ac, Tensor { shape: shape.clone(), data: grad });
         }),
     )
+}
+
+/// `softmax_rows` residente: só quando a entrada **já está na GPU**. O resultado fica lazy;
+/// o backward recalcula `probs` a partir do input (descarregado sob procura) e aplica o
+/// jacobiano-vetor por linha `dx_j = p_j·(g_j − Σ_k g_k p_k)`.
+#[cfg(feature = "gpu")]
+fn softmax_rows_resident(a: &Var) -> Option<Var> {
+    let sdt = {
+        let ab = a.0.borrow();
+        let adt = ab.dev.borrow();
+        adt.as_ref()?.softmax()
+    };
+    let (r, c) = (sdt.rows, sdt.cols);
+    let ac = a.clone();
+    Some(Var::from_resident(
+        vec![r, c],
+        sdt,
+        vec![a.clone()],
+        Box::new(move |g| {
+            let av = ac.value(); // download sob procura, só no backward
+            let mut probs = vec![0.0f32; r * c];
+            for i in 0..r {
+                let row = &av.data[i * c..(i + 1) * c];
+                let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
+                let sum: f32 = exps.iter().sum();
+                for j in 0..c {
+                    probs[i * c + j] = exps[j] / sum;
+                }
+            }
+            let mut grad = vec![0.0f32; r * c];
+            for i in 0..r {
+                let gp: f32 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
+                for j in 0..c {
+                    grad[i * c + j] = probs[i * c + j] * (g.data[i * c + j] - gp);
+                }
+            }
+            accumulate(&ac, Tensor { shape: vec![r, c], data: grad });
+        }),
+    ))
+}
+
+/// `gelu` residente: só quando a entrada **já está na GPU**. Resultado lazy; o backward
+/// descarrega `x` sob procura e calcula a derivada (aprox. tanh) no CPU.
+#[cfg(feature = "gpu")]
+fn gelu_resident(a: &Var) -> Option<Var> {
+    const C: f32 = 0.7978846; // sqrt(2/pi)
+    const A: f32 = 0.044715;
+    let gdt = {
+        let ab = a.0.borrow();
+        let adt = ab.dev.borrow();
+        adt.as_ref()?.gelu()
+    };
+    let shape = vec![gdt.rows, gdt.cols];
+    let ac = a.clone();
+    Some(Var::from_resident(
+        shape,
+        gdt,
+        vec![a.clone()],
+        Box::new(move |g| {
+            let xv = ac.value(); // download sob procura, só no backward
+            let grad: Vec<f32> = xv
+                .data
+                .iter()
+                .zip(&g.data)
+                .map(|(&x, &gi)| {
+                    let inner = C * (x + A * x * x * x);
+                    let t = inner.tanh();
+                    let dinner = C * (1.0 + 3.0 * A * x * x);
+                    let d = 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * dinner;
+                    gi * d
+                })
+                .collect();
+            accumulate(&ac, Tensor { shape: xv.shape.clone(), data: grad });
+        }),
+    ))
 }
 
 /// **LayerNorm** por linha de `[n, d]` com escala/desvio aprendíveis `gamma`/`beta`
@@ -865,6 +951,42 @@ mod tests {
         let rcpu = linalg::relu(&hcpu);
         for (got, want) in s.value().data.iter().zip(&rcpu.data) {
             assert!((got - 2.0 * want).abs() < 1e-1, "fwd {got} vs {}", 2.0 * want);
+        }
+        for v in [&x, &w] {
+            assert!(v.grad().data.iter().all(|g| g.is_finite()));
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn softmax_e_gelu_residentes() {
+        // gelu(x@w) e softmax(x@w) correm na GPU porque a entrada (matmul) já lá está,
+        // e ficam lazy. Forward == referência CPU; backward com gradientes finitos.
+        let n = 64usize;
+        let mk = |f: &dyn Fn(usize) -> f32| {
+            Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
+        };
+        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
+
+        let h = matmul(&x, &w); // lazy resident
+        let gelu_out = gelu(&h);
+        let sm_out = softmax_rows(&h);
+        assert!(gelu_out.0.borrow().value.borrow().is_none(), "gelu devia ficar lazy");
+        assert!(sm_out.0.borrow().value.borrow().is_none(), "softmax devia ficar lazy");
+
+        let l = add(&sum(&gelu_out), &sum(&sm_out));
+        backward(&l);
+
+        // referência CPU
+        let hcpu = linalg::matmul(&x.value(), &w.value()).unwrap();
+        let gcpu = gelu(&Var::new(hcpu.clone())).value();
+        let scpu = softmax_rows(&Var::new(hcpu)).value();
+        for (got, want) in gelu_out.value().data.iter().zip(&gcpu.data) {
+            assert!((got - want).abs() < 1e-2, "gelu {got} vs {want}");
+        }
+        for (got, want) in sm_out.value().data.iter().zip(&scpu.data) {
+            assert!((got - want).abs() < 1e-3, "softmax {got} vs {want}");
         }
         for v in [&x, &w] {
             assert!(v.grad().data.iter().all(|g| g.is_finite()));
