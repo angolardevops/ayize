@@ -2,7 +2,7 @@
 
 use crate::env::{assign, child, lookup, Env};
 use crate::value::{display, type_name, Value};
-use ayize_parser::ast::{BinOp, Block, Expr, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, Expr, Pattern, Stmt, UnOp};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -601,6 +601,27 @@ fn run_defers(deferred: Vec<&Expr>, env: &Env) -> EvalResult<()> {
     }
 }
 
+/// Casa um padrão com um valor. `Some(binding)` = casa, com `binding = Some(nome)` para um
+/// padrão de ligação e `None` para os restantes; `None` (externo) = não casa.
+fn pattern_match<'a>(pat: &'a Pattern, v: &Value) -> Option<Option<&'a str>> {
+    match pat {
+        Pattern::Wildcard => Some(None),
+        Pattern::Binding(name) => Some(Some(name)),
+        Pattern::Int(n) => match v {
+            Value::Int(m) if m == n => Some(None),
+            _ => None,
+        },
+        Pattern::Bool(b) => match v {
+            Value::Bool(m) if m == b => Some(None),
+            _ => None,
+        },
+        Pattern::Str(s) => match v {
+            Value::Str(m) if m.as_str() == s => Some(None),
+            _ => None,
+        },
+    }
+}
+
 /// Executa um statement. `Ok(None)` = continua; `Ok(Some(Flow::Return))` = sai do bloco.
 fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
     match stmt {
@@ -714,6 +735,25 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
                 None => Ok(None),
             }
+        }
+        // `match`: avalia o scrutinee e corre o 1º braço cujo padrão casa (num scope filho,
+        // com a ligação se for um padrão de nome). Nenhum braço a casar é ERRO — nada de
+        // falha silenciosa (pilar). Um padrão `_` ou de nome garante exaustividade.
+        Stmt::Match { scrutinee, arms } => {
+            let v = eval_expr(scrutinee, env)?;
+            for arm in arms {
+                if let Some(binding) = pattern_match(&arm.pattern, &v) {
+                    let scope = child(env);
+                    if let Some(name) = binding {
+                        scope.borrow_mut().define(name, v.clone());
+                    }
+                    return match exec_block(&arm.body, &scope)? {
+                        Flow::Normal => Ok(None),
+                        flow => Ok(Some(flow)),
+                    };
+                }
+            }
+            Err(rt("E0547", "no match arm matched the value (add a `_` arm)"))
         }
         Stmt::IfLet {
             name,

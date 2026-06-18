@@ -1,7 +1,7 @@
 //! Resolução de nomes com pilha de escopos + avisos de variáveis não usadas.
 
 use crate::diag::Diagnostic;
-use ayize_parser::ast::{Block, Expr, Function, Program, Stmt};
+use ayize_parser::ast::{Block, Expr, Function, Pattern, Program, Stmt};
 use std::collections::HashMap;
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
@@ -179,6 +179,19 @@ impl Resolver {
                 }
                 self.loop_depth -= 1;
                 self.end();
+            }
+            Stmt::Match { scrutinee, arms } => {
+                self.resolve_expr(scrutinee);
+                for arm in arms {
+                    self.begin();
+                    if let Pattern::Binding(name) = &arm.pattern {
+                        self.declare(name);
+                    }
+                    for s in &arm.body {
+                        self.resolve_stmt(&s.node);
+                    }
+                    self.end();
+                }
             }
             Stmt::While { cond, body } => {
                 self.resolve_expr(cond);
