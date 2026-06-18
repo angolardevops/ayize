@@ -214,6 +214,59 @@ pub fn transpose(a: &Tensor) -> Result<Tensor, String> {
     Ok(Tensor { shape: vec![c, r], data })
 }
 
+/// `G @ Bᵀ` — o gradiente `dA` do `matmul(A, B)` no backward. Com a feature `gpu` e um
+/// device disponível (e matriz grande), a transposta de `B` fica **residente na GPU** e
+/// encadeia direto no matmul: sem transpor no CPU nem trazer o intermédio de volta —
+/// primeiro passo do autograd device-aware. Sem GPU, é `matmul(G, transpose(B))`.
+pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
+    if g.shape.len() != 2 || b.shape.len() != 2 {
+        return Err("matmul_nt requires two 2-D tensors".into());
+    }
+    let (m, n) = (g.shape[0], g.shape[1]);
+    let (bk, bn) = (b.shape[0], b.shape[1]);
+    if n != bn {
+        return Err(format!(
+            "matmul_nt: inner dimensions do not match: [{m}, {n}] @ [{bk}, {bn}]ᵀ ({n} vs {bn})"
+        ));
+    }
+    #[cfg(feature = "gpu")]
+    if m * bk * n >= GPU_MATMUL_THRESHOLD {
+        if let Some(dev) = gpu_device() {
+            // Bᵀ ([n, bk]) fica residente; G @ Bᵀ = [m, bk].
+            let bt = dev.tensor(&b.data, bk, bn).transpose();
+            let out = dev.tensor(&g.data, m, n).matmul(&bt).to_vec();
+            return Ok(Tensor { shape: vec![m, bk], data: out });
+        }
+    }
+    matmul(g, &transpose(b)?)
+}
+
+/// `Aᵀ @ G` — o gradiente `dB` do `matmul(A, B)` no backward. Como `matmul_nt`, a
+/// transposta de `A` fica **residente na GPU** (feature `gpu`, matriz grande). Sem GPU,
+/// é `matmul(transpose(A), G)`.
+pub fn matmul_tn(a: &Tensor, g: &Tensor) -> Result<Tensor, String> {
+    if a.shape.len() != 2 || g.shape.len() != 2 {
+        return Err("matmul_tn requires two 2-D tensors".into());
+    }
+    let (am, ak) = (a.shape[0], a.shape[1]);
+    let (gm, gn) = (g.shape[0], g.shape[1]);
+    if am != gm {
+        return Err(format!(
+            "matmul_tn: outer dimensions do not match: [{am}, {ak}]ᵀ @ [{gm}, {gn}] ({am} vs {gm})"
+        ));
+    }
+    #[cfg(feature = "gpu")]
+    if ak * gn * am >= GPU_MATMUL_THRESHOLD {
+        if let Some(dev) = gpu_device() {
+            // Aᵀ ([ak, am]) fica residente; Aᵀ @ G = [ak, gn].
+            let at = dev.tensor(&a.data, am, ak).transpose();
+            let out = at.matmul(&dev.tensor(&g.data, gm, gn)).to_vec();
+            return Ok(Tensor { shape: vec![ak, gn], data: out });
+        }
+    }
+    matmul(&transpose(a)?, g)
+}
+
 /// Produto interno de dois vetores 1D do mesmo comprimento.
 pub fn dot(a: &Tensor, b: &Tensor) -> Result<f32, String> {
     if a.shape.len() != 1 || b.shape.len() != 1 || a.shape != b.shape {
@@ -262,6 +315,58 @@ mod tests {
         let c = matmul(&a, &b).unwrap();
         assert_eq!(c.shape, vec![2, 2]);
         assert!(approx(&c.data, &[19.0, 22.0, 43.0, 50.0]));
+    }
+
+    #[test]
+    fn matmul_nt_tn_corretos() {
+        // dA = G @ Bᵀ e dB = Aᵀ @ G — têm de bater com a forma explícita
+        // matmul(_, transpose(_)). (Caminho CPU; valida a matemática do helper.)
+        let g = Tensor::matrix(2, 3, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let b = Tensor::matrix(4, 3, (0..12).map(|i| i as f32).collect()).unwrap();
+        let nt = matmul_nt(&g, &b).unwrap();
+        let nt_ref = matmul(&g, &transpose(&b).unwrap()).unwrap();
+        assert_eq!((nt.shape.clone(), nt.data.clone()), (nt_ref.shape, nt_ref.data));
+
+        let a = Tensor::matrix(2, 5, (0..10).map(|i| i as f32).collect()).unwrap();
+        let tn = matmul_tn(&a, &g).unwrap();
+        let tn_ref = matmul(&transpose(&a).unwrap(), &g).unwrap();
+        assert_eq!((tn.shape.clone(), tn.data.clone()), (tn_ref.shape, tn_ref.data));
+    }
+
+    #[test]
+    fn matmul_nt_tn_shape_mismatch() {
+        let g = Tensor::matrix(2, 3, vec![0.0; 6]).unwrap();
+        let b = Tensor::matrix(4, 5, vec![0.0; 20]).unwrap(); // 3 ≠ 5
+        assert!(matmul_nt(&g, &b).is_err());
+        let a = Tensor::matrix(7, 5, vec![0.0; 35]).unwrap(); // 7 ≠ 2
+        assert!(matmul_tn(&a, &g).is_err());
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn matmul_nt_tn_gpu_bate_o_cpu() {
+        // Backward do matmul no device: a transposta fica residente na GPU e funde no
+        // matmul. 64×64×64 (≥ threshold) → caminho GPU quando há adapter (Lavapipe).
+        let n = 64usize;
+        let g = Tensor {
+            shape: vec![n, n],
+            data: (0..n * n).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect(),
+        };
+        let b = Tensor {
+            shape: vec![n, n],
+            data: (0..n * n).map(|i| (i % 5) as f32 * 0.2 - 0.4).collect(),
+        };
+        let nt = matmul_nt(&g, &b).unwrap();
+        let nt_ref = matmul(&g, &transpose(&b).unwrap()).unwrap();
+        assert_eq!(nt.shape, nt_ref.shape);
+        for (x, y) in nt.data.iter().zip(&nt_ref.data) {
+            assert!((x - y).abs() < 1e-2, "nt gpu {x} vs cpu {y}");
+        }
+        let tn = matmul_tn(&b, &g).unwrap();
+        let tn_ref = matmul(&transpose(&b).unwrap(), &g).unwrap();
+        for (x, y) in tn.data.iter().zip(&tn_ref.data) {
+            assert!((x - y).abs() < 1e-2, "tn gpu {x} vs cpu {y}");
+        }
     }
 
     #[cfg(feature = "gpu")]

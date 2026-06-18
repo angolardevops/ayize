@@ -106,10 +106,10 @@ pub fn matmul(a: &Var, b: &Var) -> Var {
         value,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
-            let bt = linalg::transpose(&bv).expect("autograd transpose");
-            let at = linalg::transpose(&av).expect("autograd transpose");
-            accumulate(&ac, linalg::matmul(g, &bt).expect("autograd dA"));
-            accumulate(&bc, linalg::matmul(&at, g).expect("autograd dB"));
+            // dA = G @ Bᵀ, dB = Aᵀ @ G — com a feature `gpu`, a transposta fica
+            // residente no device e funde no matmul (sem round-trip do intermédio).
+            accumulate(&ac, linalg::matmul_nt(g, &bv).expect("autograd dA"));
+            accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB"));
         }),
     )
 }
