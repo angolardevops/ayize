@@ -38,6 +38,14 @@ enum Cmd {
     },
     /// Corre as funções `fn test_*()` de um ficheiro .az.
     Test { ficheiro: Option<String> },
+    /// Serve a documentação oficial num browser (`ayize serve doc`).
+    Serve {
+        /// O que servir (atualmente: `doc`).
+        what: String,
+        /// Porta do servidor local (default 8099).
+        #[arg(long, default_value_t = 8099)]
+        port: u16,
+    },
 }
 
 fn main() -> ExitCode {
@@ -52,7 +60,45 @@ fn main() -> ExitCode {
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Test { ficheiro } => with_entry(ficheiro, cmd_test),
+        Cmd::Serve { what, port } => cmd_serve(&what, port),
     }
+}
+
+/// Documentação oficial, embebida no binário (servida por `ayize serve doc`).
+const DOC_HTML: &str = include_str!("../doc/index.html");
+
+/// `ayize serve doc` — serve a documentação num servidor HTTP local mínimo (sem
+/// dependências) e mantém-se a correr até Ctrl-C. O conteúdo está embebido no binário,
+/// por isso funciona em qualquer instalação (não precisa do repositório).
+fn cmd_serve(what: &str, port: u16) -> ExitCode {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    if what != "doc" {
+        eprintln!("ayize serve: only `doc` is supported (try `ayize serve doc`)");
+        return ExitCode::FAILURE;
+    }
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("ayize serve: cannot bind 127.0.0.1:{port}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        DOC_HTML.len(),
+        DOC_HTML
+    );
+    println!("Ayize docs em  http://127.0.0.1:{port}/   (Ctrl-C para parar)");
+    for stream in listener.incoming() {
+        let Ok(mut stream) = stream else { continue };
+        // lê e descarta o pedido (servimos sempre a mesma página).
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf);
+        let _ = stream.write_all(response.as_bytes());
+    }
+    ExitCode::SUCCESS
 }
 
 fn cmd_test(path: &str) -> ExitCode {
