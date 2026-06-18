@@ -40,6 +40,25 @@ pub fn load_module(name: &str) -> Option<Value> {
         "time" => Some(time_module()),
         "regex" => Some(module("regex", &[("new", regex_new)])),
         "random" => Some(module("random", &[("Rng", rng_new)])),
+        "math" => Some(module(
+            "math",
+            &[
+                ("sqrt", math_sqrt),
+                ("exp", math_exp),
+                ("ln", math_ln),
+                ("log10", math_log10),
+                ("sin", math_sin),
+                ("cos", math_cos),
+                ("tan", math_tan),
+                ("floor", math_floor),
+                ("ceil", math_ceil),
+                ("round", math_round),
+                ("abs", math_abs),
+                ("pow", math_pow),
+                ("min", math_min),
+                ("max", math_max),
+            ],
+        )),
         "csv" => Some(module(
             "csv",
             &[("parse", csv_parse), ("parse_with_header", csv_parse_with_header), ("write", csv_write)],
@@ -931,6 +950,60 @@ fn la_vector(args: &[Value]) -> Result<Value, String> {
 /// `linalg.num_threads()` — nº de workers que o paralelismo do runtime usa.
 fn la_num_threads(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(ayize_stdlib::linalg::num_threads() as i64))
+}
+
+// ── math: funções numéricas (aceitam int ou float; devolvem float, exceto floor/ceil/
+// round/abs que preservam inteiros úteis para indexar) ──────────────────────────────────
+fn math_sqrt(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "sqrt")?.sqrt()))
+}
+fn math_exp(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "exp")?.exp()))
+}
+fn math_ln(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "ln")?.ln()))
+}
+fn math_log10(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "log10")?.log10()))
+}
+fn math_sin(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "sin")?.sin()))
+}
+fn math_cos(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "cos")?.cos()))
+}
+fn math_tan(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "tan")?.tan()))
+}
+fn math_floor(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(as_float(a, 0, "floor")?.floor() as i64))
+}
+fn math_ceil(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(as_float(a, 0, "ceil")?.ceil() as i64))
+}
+fn math_round(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(as_float(a, 0, "round")?.round() as i64))
+}
+fn math_pow(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "pow")?.powf(as_float(a, 1, "pow")?)))
+}
+/// `abs` preserva o tipo: int → int, float → float.
+fn math_abs(a: &[Value]) -> Result<Value, String> {
+    match a.first() {
+        Some(Value::Int(n)) => Ok(Value::Int(n.abs())),
+        Some(Value::Float(x)) => Ok(Value::Float(x.abs())),
+        Some(other) => Err(format!("E0531: abs expects a number, got {}", crate::value::type_name(other))),
+        None => Err("E0531: abs is missing an argument".into()),
+    }
+}
+/// `min`/`max` comparam numericamente e devolvem o valor vencedor (tipo preservado).
+fn math_min(a: &[Value]) -> Result<Value, String> {
+    let (x, y) = (as_float(a, 0, "min")?, as_float(a, 1, "min")?);
+    Ok(if x <= y { a[0].clone() } else { a[1].clone() })
+}
+fn math_max(a: &[Value]) -> Result<Value, String> {
+    let (x, y) = (as_float(a, 0, "max")?, as_float(a, 1, "max")?);
+    Ok(if x >= y { a[0].clone() } else { a[1].clone() })
 }
 
 /// `linalg.randn(rows, cols, seed)` — tensor `rows×cols` com entradas ~N(0, 1/√cols)
