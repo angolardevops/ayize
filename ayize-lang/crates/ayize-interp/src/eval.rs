@@ -619,6 +619,9 @@ fn map_method(
                 .map(|(k, _)| Value::Str(Rc::new(k.clone())))
                 .collect(),
         )))),
+        "values" => Ok(Value::List(Rc::new(RefCell::new(
+            m.borrow().iter().map(|(_, v)| v.clone()).collect(),
+        )))),
         "has" => {
             let k = key_arg(0)?;
             Ok(Value::Bool(m.borrow().iter().any(|(kk, _)| *kk == k)))
@@ -696,6 +699,35 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
             Ok(x) => Value::Result(true, Rc::new(Value::Float(x))),
             Err(_) => Value::Result(false, Rc::new(Value::Str(Rc::new(format!("cannot parse `{s}` as float"))))),
         }),
+        // `index_of(sub)` → índice (em caracteres) da 1ª ocorrência, ou -1.
+        "index_of" => {
+            let sub = str_arg(args, 0, "index_of")?;
+            let pos = match s.find(&sub) {
+                Some(byte) => s[..byte].chars().count() as i64,
+                None => -1,
+            };
+            Ok(Value::Int(pos))
+        }
+        // `repeat(n)` → a string repetida `n` vezes.
+        "repeat" => {
+            let n = match args.first() {
+                Some(Value::Int(k)) if *k >= 0 => *k as usize,
+                _ => return Err(rt("E0546", "`repeat` expects a non-negative integer")),
+            };
+            s_val(s.repeat(n))
+        }
+        // `slice(start, end)` → substring por caracteres `[start, end)` (índices saturados).
+        "slice" => {
+            let chars: Vec<char> = s.chars().collect();
+            let idx = |i: usize| -> Result<usize, Control> {
+                match args.get(i) {
+                    Some(Value::Int(n)) if *n >= 0 => Ok((*n as usize).min(chars.len())),
+                    _ => Err(rt("E0546", "`slice` expects two non-negative integer indices")),
+                }
+            };
+            let (a, b) = (idx(0)?, idx(1)?);
+            s_val(if a < b { chars[a..b].iter().collect() } else { String::new() })
+        }
         _ => Err(rt("E0542", format!("string has no method `{name}`"))),
     }
 }

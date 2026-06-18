@@ -115,7 +115,11 @@ for x in xs { print("${x}") }
 let par = (1, "um")        // tuplo
 let mapa = { "a": 1, "b": 2 }
 print("${mapa["a"]}")      // 1
+print("${mapa.keys()}")    // [a, b]   (também .values(), .has(k), .get(k))
 ```
+
+Mais métodos de string: `index_of(sub)` (−1 se ausente), `repeat(n)`, `slice(start, end)`
+(por caracteres, índices saturados), além de `split`/`upper`/`lower`/`trim`/`replace`/…
 
 `len(x)` (ou `x.len()`) dá o tamanho de uma lista, string, tuplo ou mapa. Listas têm
 métodos que mutam/consultam:
