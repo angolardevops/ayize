@@ -231,6 +231,20 @@ mod tests {
     }
 
     #[test]
+    fn set_index_parse() {
+        // `xs[1] = 9` → Stmt::SetIndex; `xs[0] += 1` → SetIndex com Binary.
+        let toks = ayize_lexer::tokenize("xs[1] = 9").unwrap();
+        assert!(matches!(Parser::new(toks).parse_stmt().unwrap(), Stmt::SetIndex { .. }));
+        let toks = ayize_lexer::tokenize("xs[0] += 1").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::SetIndex { value, .. } => {
+                assert!(matches!(value, Expr::Binary { op: BinOp::Add, .. }))
+            }
+            other => panic!("esperava SetIndex, veio {other:?}"),
+        }
+    }
+
+    #[test]
     fn lambda_parse() {
         // `fn(x) => x + 1` — corpo conciso vira `{ return x + 1 }`.
         match pe("fn(x) => x + 1") {

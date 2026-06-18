@@ -142,6 +142,13 @@ pub enum Stmt {
         field: String,
         value: Expr,
     },
+    /// `base[indice] = valor` — atribuição a um elemento de lista (por índice) ou a uma
+    /// chave de mapa (insere se não existir).
+    SetIndex {
+        base: Expr,
+        index: Expr,
+        value: Expr,
+    },
     Return(Option<Expr>),
     If {
         cond: Expr,

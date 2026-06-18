@@ -271,7 +271,13 @@ impl Parser {
                             field: name,
                             value,
                         }),
-                        _ => Err(self.error("the left-hand side of '=' must be a name or a field")),
+                        Expr::Index { base, index } => Ok(Stmt::SetIndex {
+                            base: *base,
+                            index: *index,
+                            value,
+                        }),
+                        _ => Err(self
+                            .error("the left-hand side of '=' must be a name, a field, or an index")),
                     }
                 } else if let Some(op) = self.peek().and_then(compound_op) {
                     // Atribuição composta: `lhs += rhs` ≡ `lhs = lhs + rhs` (açúcar).
@@ -294,8 +300,20 @@ impl Parser {
                             };
                             Ok(Stmt::SetField { object: *base, field: name, value })
                         }
-                        _ => Err(self
-                            .error("the left-hand side of a compound assignment must be a name or a field")),
+                        Expr::Index { base, index } => {
+                            let value = Expr::Binary {
+                                op,
+                                left: Box::new(Expr::Index {
+                                    base: base.clone(),
+                                    index: index.clone(),
+                                }),
+                                right: Box::new(rhs),
+                            };
+                            Ok(Stmt::SetIndex { base: *base, index: *index, value })
+                        }
+                        _ => Err(self.error(
+                            "the left-hand side of a compound assignment must be a name, a field, or an index",
+                        )),
                     }
                 } else {
                     Ok(Stmt::Expr(e))

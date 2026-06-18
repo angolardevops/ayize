@@ -107,6 +107,11 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                 collect_names_expr(object, names);
                 collect_names_expr(value, names);
             }
+            Stmt::SetIndex { base, index, value } => {
+                collect_names_expr(base, names);
+                collect_names_expr(index, names);
+                collect_names_expr(value, names);
+            }
             Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
                 collect_names_expr(e, names)
             }
@@ -231,6 +236,11 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
             Stmt::Assign { value, .. } => check_one(value, env, out),
             Stmt::SetField { object, value, .. } => {
                 check_one(object, env, out);
+                check_one(value, env, out);
+            }
+            Stmt::SetIndex { base, index, value } => {
+                check_one(base, env, out);
+                check_one(index, env, out);
                 check_one(value, env, out);
             }
             Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {

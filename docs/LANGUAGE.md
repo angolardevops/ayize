@@ -118,6 +118,17 @@ print("${mapa["a"]}")      // 1
 print("${mapa.keys()}")    // [a, b]   (também .values(), .has(k), .get(k))
 ```
 
+Atribuição por índice muta a coleção: `xs[i] = v` (lista, índice válido) e `m[k] = v`
+(mapa, insere se nova). Funciona com atribuição composta:
+
+```ayize
+let mut m = { "a": 1 }
+m["a"] += 1                 // 2   (lê e escreve)
+m["b"] = 9                  // insere a chave nova
+let mut xs = [10, 20, 30]
+xs[1] = 99                  // [10, 99, 30]
+```
+
 Mais métodos de string: `index_of(sub)` (−1 se ausente), `repeat(n)`, `slice(start, end)`
 (por caracteres, índices saturados), além de `split`/`upper`/`lower`/`trim`/`replace`/…
 
