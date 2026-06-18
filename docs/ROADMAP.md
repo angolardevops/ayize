@@ -51,8 +51,11 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
      **métodos com `self`** (mutam o struct por referência, como o `Rc`), e structs como
      parâmetro. Structs com campos não-numéricos (ex.: `string`) caem no interpretador.
      Validado no CLI: `Conta{saldo}.deposita` compilado == interpretado (175).
-3. ⬜ **Análise de escape / mem2reg** — promover as allocas a registos SSA e reduzir
-   cópias (optimização; o LLVM já o faz com `-O`, falta ligá-lo).
+3. ✅ **Otimização (mem2reg + pipeline `O2`)** — antes do JIT, o módulo passa pelo pipeline
+   padrão do LLVM (`module.run_passes("default<O2>", …)`): o `mem2reg` promove as allocas das
+   variáveis a registos SSA (eliminando as cópias load/store do modelo de allocas) e seguem-se
+   `instcombine`/`gvn`/etc. → código nativo mais rápido. Os 21 testes do JIT (fib, factorial
+   iterativo, structs, float, overflow→fallback, …) continuam corretos **com O2 ligado**.
 4. ⬜ Dinâmico completo (closures, valores `Rc`) fica sempre com *fallback* ao
    interpretador — é o limite natural do caminho compilado.
 
