@@ -436,6 +436,10 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
             _ => None,
         };
     }
+    // Métodos de lista (mutam in-place, como o `Rc<RefCell>` permite).
+    if let Value::List(xs) = recv {
+        return Some(list_method(xs, name, args));
+    }
     // Métodos de string.
     if let Value::Str(s) = recv {
         return Some(str_method(s, name, args));
@@ -445,6 +449,35 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
         return Some(map_method(m, name, args));
     }
     None
+}
+
+/// Métodos built-in de lista: `push`/`pop`/`contains`/`get`. Erro (E0542) se desconhecido.
+fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> EvalResult<Value> {
+    match name {
+        "push" => {
+            let v = args
+                .first()
+                .cloned()
+                .ok_or_else(|| rt("E0546", "`push` is missing an argument"))?;
+            xs.borrow_mut().push(v);
+            Ok(Value::Nil)
+        }
+        // remove e devolve o último elemento; `nil` se a lista estiver vazia.
+        "pop" => Ok(xs.borrow_mut().pop().unwrap_or(Value::Nil)),
+        "contains" => {
+            let v = args.first().ok_or_else(|| rt("E0546", "`contains` is missing an argument"))?;
+            Ok(Value::Bool(xs.borrow().iter().any(|x| x == v)))
+        }
+        // acesso seguro por índice: `nil` se fora dos limites (vs `xs[i]`, que dá erro).
+        "get" => {
+            let i = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(rt("E0546", "`get` expects a non-negative integer index")),
+            };
+            Ok(xs.borrow().get(i).cloned().unwrap_or(Value::Nil))
+        }
+        _ => Err(rt("E0542", format!("list has no method `{name}`"))),
+    }
 }
 
 /// Métodos built-in de mapa: `keys`/`has`/`get`. Erro (E0542) se desconhecido.
