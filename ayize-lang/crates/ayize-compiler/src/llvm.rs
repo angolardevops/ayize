@@ -14,7 +14,7 @@
 //! zero e `MIN/-1`) acumulam num flag global; se disparar, `run_main` devolve `None` e o
 //! interpretador reporta `E0521`/`E0501`. O `float` usa `fadd`…`fdiv`/`fcmp` (sem guarda).
 
-use ayize_parser::ast::{BinOp, Block, Expr, Program, Stmt, Type, UnOp};
+use ayize_parser::ast::{BinOp, Block, Expr, Pattern, Program, Stmt, Type, UnOp};
 use ayize_parser::Parser;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
@@ -461,6 +461,70 @@ impl<'ctx> Codegen<'ctx> {
                 // e descarta o valor.
                 Stmt::Expr(e) => {
                     self.gen_expr(e, scope)?;
+                }
+                // `match` sobre um inteiro/bool com um catch-all (`_`/nome) → cadeia de
+                // comparações + saltos. Fora do subset (padrões string, sem catch-all,
+                // scrutinee não-inteiro) → fallback ao interpretador.
+                Stmt::Match { scrutinee, arms } => {
+                    let has_catchall = arms
+                        .iter()
+                        .any(|a| matches!(a.pattern, Pattern::Wildcard | Pattern::Binding(_)));
+                    let any_str = arms.iter().any(|a| matches!(a.pattern, Pattern::Str(_)));
+                    if !has_catchall || any_str {
+                        return None; // não dá para garantir exaustividade/strings no nativo
+                    }
+                    let scrut = match self.gen_expr(scrutinee, scope)? {
+                        Val::I(i) => i,
+                        _ => return None,
+                    };
+                    let after = self.ctx.append_basic_block(func, "match.after");
+                    let i64t = self.ctx.i64_type();
+                    let mut any_fallthrough = false; // algum braço chega a `after`?
+                    for arm in arms {
+                        // valor do padrão literal (int/bool); catch-all sai do loop.
+                        let lit = match &arm.pattern {
+                            Pattern::Int(n) => i64t.const_int(*n as u64, true),
+                            Pattern::Bool(b) => i64t.const_int(u64::from(*b), false),
+                            Pattern::Wildcard | Pattern::Binding(_) => {
+                                let mut body_scope = scope.clone();
+                                if let Pattern::Binding(name) = &arm.pattern {
+                                    let ptr = self.entry_alloca(func, name, false);
+                                    self.builder.build_store(ptr, scrut).ok()?;
+                                    body_scope.insert(name.clone(), (ptr, Slot::Scalar(false)));
+                                }
+                                let term =
+                                    self.gen_block(&arm.body, func, &mut body_scope, loops, ret_float)?;
+                                if !term {
+                                    self.builder.build_unconditional_branch(after).ok()?;
+                                    any_fallthrough = true;
+                                }
+                                break; // braços após o catch-all são inalcançáveis
+                            }
+                            Pattern::Str(_) => return None,
+                        };
+                        let c = self
+                            .builder
+                            .build_int_compare(IntPredicate::EQ, scrut, lit, "matcmp")
+                            .ok()?;
+                        let body_bb = self.ctx.append_basic_block(func, "match.arm");
+                        let next_bb = self.ctx.append_basic_block(func, "match.next");
+                        self.builder.build_conditional_branch(c, body_bb, next_bb).ok()?;
+                        self.builder.position_at_end(body_bb);
+                        let mut body_scope = scope.clone();
+                        let term = self.gen_block(&arm.body, func, &mut body_scope, loops, ret_float)?;
+                        if !term {
+                            self.builder.build_unconditional_branch(after).ok()?;
+                            any_fallthrough = true;
+                        }
+                        self.builder.position_at_end(next_bb);
+                    }
+                    if any_fallthrough {
+                        self.builder.position_at_end(after);
+                    } else {
+                        // todos os braços terminaram (return): `after` é inalcançável.
+                        unsafe { after.delete().ok()? };
+                        return Some(true);
+                    }
                 }
                 // `for i in start..end` (inteiros) → loop contador. Outros iteráveis
                 // (listas, etc.) ficam fora do subset → fallback ao interpretador.
@@ -1092,6 +1156,27 @@ mod tests {
         // `&&`/`||` curto-circuitam; `!` nega. Resultado bool = i64 0/1.
         let src = "fn main() -> int {\n  let a = 3 > 1 && 2 < 5\n  let b = 1 > 9 || 4 == 4\n  let c = !(1 > 9)\n  if a && b && c { return 1 }\n  return 0\n}";
         assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+    }
+
+    #[test]
+    fn jit_match_int() {
+        // match sobre inteiro com catch-all → cadeia de comparações no JIT.
+        let src = "fn classifica(n: int) -> int {\n  match n {\n    0 => return 100,\n    1 => return 200,\n    _ => return 999,\n  }\n}\nfn main() -> int { return classifica(1) + classifica(0) + classifica(7) }";
+        assert_eq!(jit_main(src), Some(JitValue::Int(200 + 100 + 999)));
+    }
+
+    #[test]
+    fn jit_match_binding_e_corpo() {
+        // padrão de ligação (`x`) + corpo com mutação; soma os casos.
+        let src = "fn f(n: int) -> int {\n  let mut r = 0\n  match n {\n    2 => { r = 20 },\n    x => { r = x * 2 },\n  }\n  return r\n}\nfn main() -> int { return f(2) + f(5) }";
+        assert_eq!(jit_main(src), Some(JitValue::Int(20 + 10)));
+    }
+
+    #[test]
+    fn jit_match_sem_catchall_cai_no_interp() {
+        // sem `_`/ligação não há garantia de exaustividade no nativo → fallback (None).
+        let src = "fn main() -> int { match 5 { 1 => return 1, 2 => return 2 } return 0 }";
+        assert_eq!(jit_main(src), None);
     }
 
     #[test]
