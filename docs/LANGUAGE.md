@@ -96,6 +96,15 @@ fn main() {
 }
 ```
 
+Métodos de string: `upper`/`lower`/`trim`, `contains`/`starts_with`/`ends_with`,
+`replace(de, para)`, `split(sep)` → lista, `chars()` → lista, e `to_int()`/`to_float()`
+que devolvem um **Result** (parse seguro, compõe com `?`). Listas têm `join(sep)` → string:
+
+```ayize
+let s = "a,b,c".split(",").map(fn(x) => x.upper()).join("-")   // "A-B-C"
+let n = unwrap_or("42".to_int(), 0)                            // 42  ("x".to_int() → Err)
+```
+
 ## Coleções
 
 ```ayize
