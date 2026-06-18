@@ -41,7 +41,18 @@ quatro pilares não-negociáveis:
 
 ## Instalar
 
-Precisas de [Rust](https://rustup.rs) (edição estável recente).
+**Rápido — binário pré-compilado (uma linha, sem Rust):**
+
+```console
+$ curl --proto '=https' --tlsv1.2 -sSf \
+    https://raw.githubusercontent.com/angolardevops/ayize-releases/main/install.sh | sh
+```
+
+Descarrega o binário `ayize` (Linux x86_64) para `~/.ayize/bin` e diz-te como o pôr no
+`PATH`. Depois: `ayize --help` · documentação interativa: `ayize serve doc`.
+
+**A partir da fonte** (outras plataformas, ou para ativar o JIT LLVM / GPU CUDA·wgpu) —
+precisas de [Rust](https://rustup.rs):
 
 ```console
 $ git clone https://github.com/angolardevops/ayize.git
