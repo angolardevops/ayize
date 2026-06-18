@@ -13,6 +13,10 @@ default = []
 # Liga o backend JIT (LLVM via inkwell) ao `ayize run --jit`. Opcional — requer
 # LLVM 18 para compilar. Sem esta feature, `--jit` apenas avisa e interpreta.
 jit = ["dep:ayize-compiler", "ayize-compiler/llvm"]
+# Aceleração GPU do treino/inferência (matmul na GPU). `gpu` = wgpu (portável);
+# `gpu-cuda` = CUDA (NVIDIA). `ayize run` despacha matmuls grandes para a GPU.
+gpu = ["ayize-driver/gpu"]
+gpu-cuda = ["ayize-driver/gpu-cuda"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

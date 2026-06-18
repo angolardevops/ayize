@@ -79,7 +79,13 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "linalg" => Some(module(
             "linalg",
-            &[("matrix", la_matrix), ("vector", la_vector), ("zeros", la_zeros), ("num_threads", la_num_threads)],
+            &[
+                ("matrix", la_matrix),
+                ("vector", la_vector),
+                ("zeros", la_zeros),
+                ("randn", la_randn),
+                ("num_threads", la_num_threads),
+            ],
         )),
         "http" => Some(module(
             "http",
@@ -925,6 +931,18 @@ fn la_vector(args: &[Value]) -> Result<Value, String> {
 /// `linalg.num_threads()` — nº de workers que o paralelismo do runtime usa.
 fn la_num_threads(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(ayize_stdlib::linalg::num_threads() as i64))
+}
+
+/// `linalg.randn(rows, cols, seed)` — tensor `rows×cols` com entradas ~N(0, 1/√cols)
+/// (init estável p/ matmul), **determinístico** pela `seed` (pilar: mesma seed → mesmos pesos).
+fn la_randn(args: &[Value]) -> Result<Value, String> {
+    let rows = need_count(args, "randn")?;
+    let cols = as_int(args.get(1).ok_or("E0531: randn expects cols")?, "randn")? as usize;
+    let seed = as_int(args.get(2).ok_or("E0531: randn expects a seed")?, "randn")? as u64;
+    let mut rng = ayize_stdlib::random::Rng::new(seed);
+    let std = 1.0 / (cols.max(1) as f64).sqrt();
+    let data: Vec<f32> = (0..rows * cols).map(|_| rng.normal(0.0, std) as f32).collect();
+    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape: vec![rows, cols], data }))
 }
 
 fn la_zeros(args: &[Value]) -> Result<Value, String> {
