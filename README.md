@@ -181,9 +181,10 @@ ayize/
   **treino beneficia por arrasto**. Há **tensores residentes** (`linalg::matmul_chain` e
   um `DeviceTensor` composável — `a.matmul(&b).matmul(&c)` fica na GPU). O **autograd já é
   device-aware nas duas pontas do `matmul`**: o backward funde a transposta residente na GPU,
-  e cada `Var` tem uma **cache residente** que evita re-enviar entradas já na GPU (`(A@B)@C`
-  reutiliza o intermédio). Falta o caminho *lazy* e estender às outras ops — o ganho pleno de
-  treino — plano faseado e backend CUDA em [docs/ROADMAP.md](docs/ROADMAP.md).
+  e cada `Var` pode reter o valor **só na GPU** (*lazy*): o resultado de um `matmul` grande
+  não volta ao CPU enquanto não for preciso, e entradas já residentes não são re-enviadas
+  (`(A@B)@C` mantém o intermédio na GPU). Falta estender a residência às outras ops — o ganho
+  pleno de treino — plano faseado e backend CUDA em [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
   numérico (`int` **e `float`**, **structs** com campos numéricos + métodos, aritmética
   **verificada**, `if`/`else`, `while`/`loop`, mutação, recursão) para **código nativo** e

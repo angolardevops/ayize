@@ -15,16 +15,22 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 struct Node {
-    value: Tensor,
+    /// Valor no CPU. `None` ⇒ o valor vive **só na GPU** (`dev`), descarregado sob procura
+    /// por `value()`. É o caminho **lazy**: o resultado de um `matmul` residente não volta
+    /// ao CPU enquanto não for preciso (ex.: alimenta outro `matmul`). Invariante: pelo
+    /// menos um de `value`/`dev` é `Some`.
+    value: RefCell<Option<Tensor>>,
+    /// Forma do valor — sempre disponível, **sem forçar download** (p/ inicializar grads
+    /// e decidir o threshold da GPU).
+    shape: Vec<usize>,
     grad: Tensor, // mesma forma que `value`, começa a zeros
     parents: Vec<Var>,
     /// Dado o gradiente DESTE nó, acumula nos gradientes dos pais.
     backward: Box<dyn Fn(&Tensor)>,
-    /// **Cache residente na GPU** do `value` (feature `gpu`): quando este nó é reutilizado
-    /// como entrada de outro `matmul`, o buffer já está na GPU e não é re-enviado. `None`
-    /// = ainda não residente. O `value` (CPU) continua a ser a fonte de verdade; esta
-    /// cache é invalidada em `set_value`. É o sub-passo 2 do autograd device-aware: um
-    /// `Var` passa a poder guardar um `DeviceTensor`.
+    /// **Valor residente na GPU** (feature `gpu`): quando este nó é entrada de outro
+    /// `matmul`, o buffer já está na GPU e não é re-enviado; e o resultado de um `matmul`
+    /// residente fica aqui sem descarregar (com `value = None`). Invalidado em `set_value`.
+    /// É o autograd device-aware: um `Var` guarda um `DeviceTensor`.
     #[cfg(feature = "gpu")]
     dev: RefCell<Option<ayize_hal::DeviceTensor<'static>>>,
 }
@@ -36,9 +42,11 @@ pub struct Var(Rc<RefCell<Node>>);
 impl Var {
     /// Uma folha (parâmetro ou entrada): valor sem pais.
     pub fn new(value: Tensor) -> Self {
-        let grad = Tensor::zeros(value.shape.clone());
+        let shape = value.shape.clone();
+        let grad = Tensor::zeros(shape.clone());
         Var(Rc::new(RefCell::new(Node {
-            value,
+            value: RefCell::new(Some(value)),
+            shape,
             grad,
             parents: Vec::new(),
             backward: Box::new(|_| {}),
@@ -47,9 +55,25 @@ impl Var {
         })))
     }
 
-    /// O valor (forward) deste nó.
+    /// O valor (forward) deste nó. Se viver só na GPU (caminho lazy), descarrega-o agora
+    /// e cacheia-o no CPU.
     pub fn value(&self) -> Tensor {
-        self.0.borrow().value.clone()
+        let node = self.0.borrow();
+        if let Some(v) = node.value.borrow().as_ref() {
+            return v.clone();
+        }
+        #[cfg(feature = "gpu")]
+        {
+            let t = {
+                let dt = node.dev.borrow();
+                let d = dt.as_ref().expect("Var sem valor no CPU nem na GPU");
+                Tensor { shape: vec![d.rows, d.cols], data: d.to_vec() }
+            };
+            *node.value.borrow_mut() = Some(t.clone());
+            t
+        }
+        #[cfg(not(feature = "gpu"))]
+        unreachable!("Var sem valor no CPU — impossível sem a feature gpu")
     }
 
     /// O gradiente acumulado (após `backward`).
@@ -57,9 +81,14 @@ impl Var {
         self.0.borrow().grad.clone()
     }
 
+    /// A forma do valor (sem forçar download).
+    pub fn shape(&self) -> Vec<usize> {
+        self.0.borrow().shape.clone()
+    }
+
     /// Zera o gradiente deste nó (antes de um novo passo).
     pub fn zero_grad(&self) {
-        let shape = self.0.borrow().value.shape.clone();
+        let shape = self.0.borrow().shape.clone();
         self.0.borrow_mut().grad = Tensor::zeros(shape);
     }
 
@@ -67,8 +96,9 @@ impl Var {
     /// in-place entre passos, mantendo o mesmo `Var` no grafo).
     pub fn set_value(&self, value: Tensor) {
         let mut n = self.0.borrow_mut();
-        n.value = value;
-        // a cache residente fica obsoleta — invalida-a (o próximo matmul re-envia).
+        n.shape = value.shape.clone();
+        *n.value.borrow_mut() = Some(value);
+        // o valor residente fica obsoleto — invalida-o (o próximo matmul re-envia).
         #[cfg(feature = "gpu")]
         {
             *n.dev.borrow_mut() = None;
@@ -76,14 +106,36 @@ impl Var {
     }
 
     fn from(value: Tensor, parents: Vec<Var>, backward: Box<dyn Fn(&Tensor)>) -> Var {
-        let grad = Tensor::zeros(value.shape.clone());
+        let shape = value.shape.clone();
+        let grad = Tensor::zeros(shape.clone());
         Var(Rc::new(RefCell::new(Node {
-            value,
+            value: RefCell::new(Some(value)),
+            shape,
             grad,
             parents,
             backward,
             #[cfg(feature = "gpu")]
             dev: RefCell::new(None),
+        })))
+    }
+
+    /// Constrói um nó cujo valor vive **só na GPU** (caminho lazy): `value = None`, o
+    /// `DeviceTensor` é a fonte de verdade até alguém chamar `value()`.
+    #[cfg(feature = "gpu")]
+    fn from_resident(
+        shape: Vec<usize>,
+        dev: ayize_hal::DeviceTensor<'static>,
+        parents: Vec<Var>,
+        backward: Box<dyn Fn(&Tensor)>,
+    ) -> Var {
+        let grad = Tensor::zeros(shape.clone());
+        Var(Rc::new(RefCell::new(Node {
+            value: RefCell::new(None),
+            shape,
+            grad,
+            parents,
+            backward,
+            dev: RefCell::new(Some(dev)),
         })))
     }
 }
@@ -120,17 +172,15 @@ pub fn add(a: &Var, b: &Var) -> Var {
 /// Produto de matrizes `[m,k] @ [k,n] -> [m,n]`.
 /// `dA = G @ Bᵀ`, `dB = Aᵀ @ G`.
 pub fn matmul(a: &Var, b: &Var) -> Var {
+    // Forward RESIDENTE e LAZY na GPU (feature `gpu`, matriz grande): reaproveita buffers já
+    // na GPU (sem re-upload) e devolve um resultado que vive SÓ na GPU (sem descarregar) —
+    // o próximo matmul usa-o direto; o download só acontece se alguém chamar `value()`.
+    #[cfg(feature = "gpu")]
+    if let Some(out) = matmul_resident(a, b) {
+        return out;
+    }
     let av = a.value();
     let bv = b.value();
-    // Forward RESIDENTE na GPU (feature `gpu`, matriz grande): reaproveita buffers já na
-    // GPU (sem re-upload) e deixa o resultado residente na cache do novo nó, para o
-    // próximo matmul o usar sem voltar a enviar.
-    #[cfg(feature = "gpu")]
-    if av.shape[0] * bv.shape[1] * av.shape[1] >= linalg::GPU_MATMUL_THRESHOLD {
-        if let Some(out) = matmul_resident(a, b, &av, &bv) {
-            return out;
-        }
-    }
     let value = linalg::matmul(&av, &bv).expect("autograd matmul shape invariant");
     let (ac, bc) = (a.clone(), b.clone());
     Var::from(
@@ -145,22 +195,32 @@ pub fn matmul(a: &Var, b: &Var) -> Var {
     )
 }
 
-/// Garante que `v` tem o seu `value` residente na GPU (faz upload uma só vez e mantém
-/// na cache do nó). 2-D apenas.
+/// Garante que `v` tem o seu valor residente na GPU (upload uma só vez; se já estiver
+/// residente, não faz nada). 2-D apenas.
 #[cfg(feature = "gpu")]
 fn ensure_resident(dev: &'static ayize_hal::WgpuDevice, v: &Var) {
     let node = v.0.borrow();
     if node.dev.borrow().is_none() {
-        let t = &node.value;
+        let vb = node.value.borrow();
+        let t = vb.as_ref().expect("ensure_resident: nó sem valor no CPU nem na GPU");
         let dt = dev.tensor(&t.data, t.shape[0], t.shape[1]);
         *node.dev.borrow_mut() = Some(dt);
     }
 }
 
-/// Matmul com forward residente na GPU. `None` se não houver device (→ caminho CPU).
+/// Matmul com forward residente e lazy na GPU. `None` se não houver device ou a matriz
+/// for pequena (→ caminho CPU).
 #[cfg(feature = "gpu")]
-fn matmul_resident(a: &Var, b: &Var, av: &Tensor, bv: &Tensor) -> Option<Var> {
+fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
     let dev = linalg::gpu_device()?;
+    let (sa, sb) = (a.shape(), b.shape());
+    if sa.len() != 2 || sb.len() != 2 {
+        return None;
+    }
+    let (m, k, n) = (sa[0], sa[1], sb[1]);
+    if m * n * k < linalg::GPU_MATMUL_THRESHOLD {
+        return None;
+    }
     ensure_resident(dev, a);
     ensure_resident(dev, b);
     // multiplica os dois buffers residentes → resultado residente (não depende dos
@@ -170,18 +230,20 @@ fn matmul_resident(a: &Var, b: &Var, av: &Tensor, bv: &Tensor) -> Option<Var> {
         let (adt, bdt) = (ab.dev.borrow(), bb.dev.borrow());
         adt.as_ref().unwrap().matmul(bdt.as_ref().unwrap())
     };
-    let value = Tensor { shape: vec![cdt.rows, cdt.cols], data: cdt.to_vec() };
+    let shape = vec![cdt.rows, cdt.cols];
     let (ac, bc) = (a.clone(), b.clone());
-    let (avc, bvc) = (av.clone(), bv.clone());
-    let out = Var::from(
-        value,
+    // O resultado fica SÓ na GPU (value=None). O backward descarrega as entradas sob
+    // procura (só quando corre), mantendo o forward sem cópias para o CPU.
+    let out = Var::from_resident(
+        shape,
+        cdt,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
-            accumulate(&ac, linalg::matmul_nt(g, &bvc).expect("autograd dA"));
-            accumulate(&bc, linalg::matmul_tn(&avc, g).expect("autograd dB"));
+            let (av, bv) = (ac.value(), bc.value());
+            accumulate(&ac, linalg::matmul_nt(g, &bv).expect("autograd dA"));
+            accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB"));
         }),
     );
-    *out.0.borrow().dev.borrow_mut() = Some(cdt); // resultado fica residente
     Some(out)
 }
 
@@ -675,9 +737,9 @@ mod tests {
     #[cfg(feature = "gpu")]
     #[test]
     fn matmul_residente_forward_e_backward() {
-        // Sub-passo 2: um `Var` guarda o resultado RESIDENTE na GPU. Em (A@B)@C com
-        // 64×64 (≥ threshold), o intermédio A@B é reutilizado sem voltar a ser enviado.
-        // O forward bate a referência CPU e o backward produz gradientes finitos/não-nulos.
+        // Sub-passo 2 (lazy): o resultado de um `matmul` grande vive SÓ na GPU (value=None)
+        // até alguém chamar `value()`. Em (A@B)@C com 64×64 (≥ threshold), o intermédio é
+        // reutilizado residente, sem round-trip. Forward == CPU; backward correto.
         let n = 64usize;
         let mk = |f: &dyn Fn(usize) -> f32| {
             Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
@@ -686,8 +748,15 @@ mod tests {
         let b = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
         let c = Var::new(mk(&|i| (i % 3) as f32 * 0.3 - 0.3));
 
-        let y = matmul(&matmul(&a, &b), &c);
-        let l = sum(&y);
+        let ab = matmul(&a, &b);
+        // LAZY: A@B não foi descarregado para o CPU — vive só na GPU.
+        assert!(ab.0.borrow().value.borrow().is_none(), "A@B devia ficar lazy na GPU");
+        assert!(ab.0.borrow().dev.borrow().is_some(), "A@B devia estar residente na GPU");
+
+        let y = matmul(&ab, &c);
+        assert!(y.0.borrow().value.borrow().is_none(), "(A@B)@C devia ficar lazy na GPU");
+
+        let l = sum(&y); // sum() chama value() → força o download (uma vez)
         backward(&l);
 
         // referência: o mesmo produto, caminho CPU puro.
