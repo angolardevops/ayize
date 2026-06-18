@@ -368,6 +368,34 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_tensor_ops_residentes() {
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        // add + relu residentes: relu((x)+(b)).
+        let x = gpu.tensor(&[1.0, -2.0, 3.0, -4.0], 2, 2);
+        let b = gpu.tensor(&[0.5, 0.5, 0.5, 0.5], 2, 2);
+        assert_eq!(x.add(&b).relu().to_vec(), vec![1.5, 0.0, 3.5, 0.0]);
+        // transposta 2×3 → 3×2.
+        let t = gpu.tensor(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3).transpose();
+        assert_eq!((t.rows, t.cols), (3, 2));
+        assert_eq!(t.to_vec(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+        // softmax por linha de [1,2,3].
+        let s = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).softmax().to_vec();
+        for (v, w) in s.iter().zip(&[0.09003057f32, 0.24472847, 0.66524096]) {
+            assert!((v - w).abs() < 1e-4, "softmax {v} vs {w}");
+        }
+        // gelu(0)=0; layernorm afim de [1,2,3] com gamma=1,beta=0 → x̂ ≈ [-1.2247,0,1.2247].
+        assert!(gpu.tensor(&[0.0], 1, 1).gelu().to_vec()[0].abs() < 1e-6);
+        let l = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).layernorm_affine(&[1.0, 1.0, 1.0], &[0.0, 0.0, 0.0], 1e-5).to_vec();
+        for (v, w) in l.iter().zip(&[-1.2247356f32, 0.0, 1.2247356]) {
+            assert!((v - w).abs() < 1e-3, "layernorm {v} vs {w}");
+        }
+    }
+
     #[test]
     fn detect_nao_entra_em_panico() {
         let _caps = detect(); // só tem de correr sem panic
