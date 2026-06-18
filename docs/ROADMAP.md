@@ -115,9 +115,13 @@ Milestones realistas:
           recalcula a partir do input descarregado sob procura (o gradiente analítico do
           `layernorm` é igual ao do caminho CPU). Resultado: **`matmul → ln → attn/mlp → add`
           corre forward+backward sem cópias por op** — o ganho real de treino. Validado == CPU.
-        - ⬜ Resta o `backward` de `matmul`/`layernorm` recalcular alguns valores no CPU sob
-          procura (download das entradas no backward) — uma otimização futura é mantê-los
-          também residentes; o forward já não toca o CPU. Contraparte do `tensor.to(device)`.
+        - 🟡 **Backward residente (a fechar):** o backward do `matmul` já **reutiliza os
+          buffers residentes das entradas** (não as re-descarrega; só sobe o gradiente `g`),
+          calculando `dA=G@Bᵀ`/`dB=Aᵀ@G` no device. Validado: os gradientes batem a referência
+          CPU. ⬜ Resta a **acumulação do gradiente no device** — hoje `dA`/`dB` (e os backwards
+          recompostos de `relu`/`gelu`/`softmax`/`layernorm`) descarregam para somar no `grad`
+          (CPU); o passo final é manter o `grad` residente e somar na GPU, fechando o
+          round-trip. Contraparte do `tensor.to(device)` do PyTorch.
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
