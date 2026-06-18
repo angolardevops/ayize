@@ -13,7 +13,7 @@
 /// A partir de quantas multiplicações-acumulações (`m·n·k`) vale a pena pagar o
 /// custo de transferência para a GPU. Abaixo disto, o CPU é mais rápido.
 #[cfg(feature = "gpu")]
-const GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
+pub(crate) const GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
 
 /// Despacho opcional do matmul para a GPU. Devolve `Some(dados)` se houver um device
 /// GPU; `None` (→ CPU) se só houver CPU. O device é um **singleton global** criado uma
@@ -23,7 +23,7 @@ const GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
 /// `Drop` (statics não são destruídos), evitando o crash do `Drop` do wgpu ao sair de
 /// uma thread. `None` se não houver adapter (→ CPU).
 #[cfg(feature = "gpu")]
-fn gpu_device() -> Option<&'static ayize_hal::WgpuDevice> {
+pub(crate) fn gpu_device() -> Option<&'static ayize_hal::WgpuDevice> {
     use std::sync::OnceLock;
     static GPU: OnceLock<Option<ayize_hal::WgpuDevice>> = OnceLock::new();
     GPU.get_or_init(ayize_hal::WgpuDevice::try_new).as_ref()
