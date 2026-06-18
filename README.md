@@ -185,9 +185,10 @@ ayize/
   não volta ao CPU enquanto não for preciso, e entradas já residentes não são re-enviadas. O
   `relu`, `add`, `gelu`, `softmax` e `layernorm` também correm residentes quando a entrada já
   está na GPU, por isso **um bloco transformer inteiro** (`matmul → ln → atenção/MLP → add`)
-  faz o forward na GPU **sem cópias por op**. No backward, o gradiente do `matmul` também flui
-  **residente** (device→device, sem voltar ao CPU). O passo seguinte é levar o backward
-  residente às ops elementwise e o backend CUDA — plano em [docs/ROADMAP.md](docs/ROADMAP.md).
+  faz o **forward e o backward** inteiramente na GPU **sem cópias por op** — todas as ops
+  (`matmul`, `relu`, `gelu`, `add`, `softmax`, `layernorm`) têm forward e backward residentes,
+  com o gradiente a fluir device→device. O passo seguinte é o backend CUDA — plano em
+  [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
   numérico (`int` **e `float`**, **structs** com campos numéricos + métodos, aritmética
   **verificada**, `if`/`else`, `while`/`loop`, mutação, recursão) para **código nativo** e

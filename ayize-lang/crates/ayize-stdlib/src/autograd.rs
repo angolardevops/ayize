@@ -115,7 +115,15 @@ impl Var {
     pub fn grad(&self) -> Tensor {
         let node = self.0.borrow();
         match &node.grad {
-            Some(g) => g.cpu(),
+            Some(g) => {
+                let mut t = g.cpu();
+                // um gradiente residente é 2-D (`[1, d]` p/ vetores como γ/β) — restaura a
+                // forma do nó (mesmo nº de elementos) p/ bater com o parâmetro.
+                if t.data.len() == node.shape.iter().product() {
+                    t.shape = node.shape.clone();
+                }
+                t
+            }
             None => Tensor::zeros(node.shape.clone()),
         }
     }
@@ -800,51 +808,94 @@ fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Option<Var>
     };
     let (n, d) = (ydt.rows, ydt.cols);
     let (xc, gc, bc) = (x.clone(), gamma.clone(), beta.clone());
-    let gv_data = gv.data.clone();
-    Some(Var::from_resident(
+    let gv_cpu = gv.data.clone();
+    let out = Var::from_resident(
         vec![n, d],
         ydt,
         vec![x.clone(), gamma.clone(), beta.clone()],
         Box::new(move |g| {
-            let xv = xc.value(); // download sob procura, só no backward
-            let mut xhat = vec![0.0f32; n * d];
-            let mut rstd = vec![0.0f32; n];
-            for i in 0..n {
-                let row = &xv.data[i * d..(i + 1) * d];
-                let mean = row.iter().sum::<f32>() / d as f32;
-                let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
-                let rs = 1.0 / (var + eps).sqrt();
-                rstd[i] = rs;
-                for j in 0..d {
-                    xhat[i * d + j] = (row[j] - mean) * rs;
-                }
-            }
-            let mut dx = vec![0.0f32; n * d];
-            let mut dgamma = vec![0.0f32; d];
-            let mut dbeta = vec![0.0f32; d];
-            for i in 0..n {
-                let go = &g.data[i * d..(i + 1) * d];
-                let h = &xhat[i * d..(i + 1) * d];
-                let mut sum_dxhat = 0.0f32;
-                let mut sum_dxhat_h = 0.0f32;
-                for j in 0..d {
-                    let dxhat = go[j] * gv_data[j];
-                    sum_dxhat += dxhat;
-                    sum_dxhat_h += dxhat * h[j];
-                    dgamma[j] += go[j] * h[j];
-                    dbeta[j] += go[j];
-                }
-                let (m1, m2) = (sum_dxhat / d as f32, sum_dxhat_h / d as f32);
-                for j in 0..d {
-                    let dxhat = go[j] * gv_data[j];
-                    dx[i * d + j] = rstd[i] * (dxhat - m1 - h[j] * m2);
-                }
-            }
-            accumulate(&xc, Tensor { shape: vec![n, d], data: dx });
-            accumulate(&gc, Tensor { shape: vec![d], data: dgamma });
-            accumulate(&bc, Tensor { shape: vec![d], data: dbeta });
+            // fallback CPU: download `x` sob procura e aplica o gradiente analítico.
+            layernorm_grads_cpu(&xc, &gc, &bc, &gv_cpu, g, n, d, eps);
         }),
-    ))
+    );
+    // backward no device: dx num shader por linha; dγ/dβ via `ones[1,n] @ (·)` (soma de
+    // colunas). O gradiente que chega (`g`) e as saídas ficam residentes.
+    let (xd, gd2, bd2) = (x.clone(), gamma.clone(), beta.clone());
+    let gv_dev = gv.data.clone();
+    out.0.borrow_mut().backward_dev = Some(Box::new(move |g| {
+        if xd.0.borrow().dev.borrow().is_none() {
+            let gcpu = Tensor { shape: vec![g.rows, g.cols], data: g.to_vec() };
+            layernorm_grads_cpu(&xd, &gd2, &bd2, &gv_dev, &gcpu, n, d, eps);
+            return;
+        }
+        let (dx, xhat) = {
+            let xb = xd.0.borrow();
+            let xres = xb.dev.borrow();
+            let xt = xres.as_ref().unwrap();
+            (g.ln_grad_x(xt, &gv_dev, eps), xt.ln_xhat(eps))
+        };
+        let prod = g.mul(&xhat);
+        let dev = linalg::gpu_device().expect("device");
+        let ones = dev.tensor(&vec![1.0f32; n], 1, n);
+        let dgamma = ones.matmul(&prod); // [1,n] @ [n,d] = [1,d]
+        let dbeta = ones.matmul(g); // soma das linhas de g por coluna → [1,d]
+        accumulate_dev(&xd, dx);
+        accumulate_dev(&gd2, dgamma);
+        accumulate_dev(&bd2, dbeta);
+    }));
+    Some(out)
+}
+
+/// Backward analítico do LayerNorm no CPU (fallback / caminho não-residente).
+#[cfg(feature = "gpu")]
+#[allow(clippy::too_many_arguments)]
+fn layernorm_grads_cpu(
+    xc: &Var,
+    gc: &Var,
+    bc: &Var,
+    gv_data: &[f32],
+    g: &Tensor,
+    n: usize,
+    d: usize,
+    eps: f32,
+) {
+    let xv = xc.value();
+    let mut xhat = vec![0.0f32; n * d];
+    let mut rstd = vec![0.0f32; n];
+    for i in 0..n {
+        let row = &xv.data[i * d..(i + 1) * d];
+        let mean = row.iter().sum::<f32>() / d as f32;
+        let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
+        let rs = 1.0 / (var + eps).sqrt();
+        rstd[i] = rs;
+        for j in 0..d {
+            xhat[i * d + j] = (row[j] - mean) * rs;
+        }
+    }
+    let mut dx = vec![0.0f32; n * d];
+    let mut dgamma = vec![0.0f32; d];
+    let mut dbeta = vec![0.0f32; d];
+    for i in 0..n {
+        let go = &g.data[i * d..(i + 1) * d];
+        let h = &xhat[i * d..(i + 1) * d];
+        let mut sum_dxhat = 0.0f32;
+        let mut sum_dxhat_h = 0.0f32;
+        for j in 0..d {
+            let dxhat = go[j] * gv_data[j];
+            sum_dxhat += dxhat;
+            sum_dxhat_h += dxhat * h[j];
+            dgamma[j] += go[j] * h[j];
+            dbeta[j] += go[j];
+        }
+        let (m1, m2) = (sum_dxhat / d as f32, sum_dxhat_h / d as f32);
+        for j in 0..d {
+            let dxhat = go[j] * gv_data[j];
+            dx[i * d + j] = rstd[i] * (dxhat - m1 - h[j] * m2);
+        }
+    }
+    accumulate(xc, Tensor { shape: vec![n, d], data: dx });
+    accumulate(gc, Tensor { shape: vec![d], data: dgamma });
+    accumulate(bc, Tensor { shape: vec![d], data: dbeta });
 }
 
 /// Fatia as colunas `[start, start+len)` de `[r, c]` → `[r, len]`. Para separar
@@ -1341,6 +1392,77 @@ mod tests {
         };
         rel(&x.grad(), &dx, "dX");
         rel(&w.grad(), &dw, "dW");
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn layernorm_backward_residente() {
+        // layernorm consumido por um matmul → o gradiente chega RESIDENTE e o backward_dev
+        // do layernorm corre no device (dx num shader; dγ/dβ via ones@·). Valida == CPU.
+        let n = 64usize;
+        let mk = |f: &dyn Fn(usize) -> f32| {
+            Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
+        };
+        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.1 - 0.2));
+        let w2 = Var::new(mk(&|i| (i % 3) as f32 * 0.2 - 0.2));
+        let gamma = Var::new(Tensor::vector((0..n).map(|j| 1.0 + (j % 3) as f32 * 0.1).collect()));
+        let beta = Var::new(Tensor::vector((0..n).map(|j| (j % 2) as f32 * 0.05).collect()));
+
+        let h = matmul(&x, &w);
+        let y = layernorm(&h, &gamma, &beta, 1e-5);
+        let z = matmul(&y, &w2);
+        let l = sum(&z);
+        backward(&l);
+
+        assert!(
+            matches!(h.0.borrow().grad, Some(Grad::Dev(_))),
+            "o gradiente de H devia ficar residente (layernorm backward_dev)"
+        );
+
+        // referência CPU.
+        let (xv, wv, w2v, gvv) = (x.value(), w.value(), w2.value(), gamma.value());
+        let hcpu = linalg::matmul(&xv, &wv).unwrap();
+        let eps = 1e-5f32;
+        let (mut xhat, mut rstd) = (vec![0.0f32; n * n], vec![0.0f32; n]);
+        for i in 0..n {
+            let row = &hcpu.data[i * n..(i + 1) * n];
+            let mean = row.iter().sum::<f32>() / n as f32;
+            let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / n as f32;
+            rstd[i] = 1.0 / (var + eps).sqrt();
+            for j in 0..n {
+                xhat[i * n + j] = (row[j] - mean) * rstd[i];
+            }
+        }
+        let dy = linalg::matmul(&Tensor { shape: vec![n, n], data: vec![1.0; n * n] }, &linalg::transpose(&w2v).unwrap()).unwrap();
+        let (mut dgamma, mut dbeta, mut dh) = (vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n * n]);
+        for i in 0..n {
+            let (go, h_) = (&dy.data[i * n..(i + 1) * n], &xhat[i * n..(i + 1) * n]);
+            let (mut s1, mut s2) = (0.0f32, 0.0f32);
+            for j in 0..n {
+                let dxhat = go[j] * gvv.data[j];
+                s1 += dxhat;
+                s2 += dxhat * h_[j];
+                dgamma[j] += go[j] * h_[j];
+                dbeta[j] += go[j];
+            }
+            let (m1, m2) = (s1 / n as f32, s2 / n as f32);
+            for j in 0..n {
+                dh[i * n + j] = rstd[i] * (go[j] * gvv.data[j] - m1 - h_[j] * m2);
+            }
+        }
+        let dh = Tensor { shape: vec![n, n], data: dh };
+        let dx = linalg::matmul(&dh, &linalg::transpose(&wv).unwrap()).unwrap();
+        let dw = linalg::matmul(&linalg::transpose(&xv).unwrap(), &dh).unwrap();
+        let rel = |got: &Tensor, want: &[f32], name: &str| {
+            for (a, b) in got.data.iter().zip(want) {
+                assert!((a - b).abs() <= 2e-2 * b.abs().max(1.0), "{name} {a} vs {b}");
+            }
+        };
+        rel(&x.grad(), &dx.data, "dX");
+        rel(&w.grad(), &dw.data, "dW");
+        rel(&gamma.grad(), &dgamma, "dgamma");
+        rel(&beta.grad(), &dbeta, "dbeta");
     }
 
     #[cfg(feature = "gpu")]

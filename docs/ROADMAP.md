@@ -122,13 +122,14 @@ Milestones realistas:
           device (`accumulate_dev`), sem download/upload por aresta. Validado: os gradientes
           batem a referência CPU **e** o intermédio fica `Grad::Dev`. As entradas continuam
           residentes do forward.
-        - 🟡 **`backward_dev` nas ops:** `relu`/`gelu` (`dx = g·f'(x)`), `add` (gradiente
-          identidade para os dois pais, com cópia residente) e `softmax` (recalcula `p` no
-          device e aplica o jacobiano-vetor) ganharam backward no device — quando o gradiente
-          chega residente (ex.: vindo de um `matmul`), propaga-se sem voltar ao CPU. Validado:
-          gradientes == CPU e os intermédios ficam `Grad::Dev`. ⬜ Falta só o `layernorm`
-          (backward analítico com `dγ`/`dβ` por redução de coluna). O caminho pesado (`matmul`)
-          é residente nas duas direções; resta a norma para o backward ser 100% no device.
+        - ✅ **Backward 100% no device:** `matmul`, `relu`, `gelu`, `add`, `softmax` e
+          `layernorm` têm todos `backward_dev` — quando o gradiente chega residente, propaga-se
+          device→device sem voltar ao CPU. O `layernorm` calcula `dx` num shader por linha e
+          `dγ`/`dβ` via `ones[1,n] @ (·)` (soma de colunas por `matmul`). Validado: todos os
+          gradientes batem a referência CPU e os intermédios ficam `Grad::Dev`. **Um passo de
+          treino de um bloco transformer corre forward+backward inteiramente na GPU**, sem
+          cópias por operação — o ganho real de treino. (Fallback CPU em cada op se o gradiente
+          ou a entrada não estiverem residentes.)
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
