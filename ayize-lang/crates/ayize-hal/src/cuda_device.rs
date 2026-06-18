@@ -94,6 +94,45 @@ extern "C" __global__ void vadd(const float* a, const float* b, float* out, int 
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = a[i] + b[i];
 }
+extern "C" __global__ void relu(const float* a, float* out, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = fmaxf(a[i], 0.0f);
+}
+extern "C" __global__ void gelu(const float* a, float* out, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) {
+        float x = a[i];
+        float inner = 0.7978846f * (x + 0.044715f * x * x * x);
+        out[i] = 0.5f * x * (1.0f + tanhf(inner));
+    }
+}
+extern "C" __global__ void transpose(const float* in, float* out, int m, int n) {
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+    int i = blockIdx.y * blockDim.y + threadIdx.y;
+    if (i < m && j < n) out[j * m + i] = in[i * n + j];
+}
+extern "C" __global__ void softmax(const float* a, float* out, int rows, int cols) {
+    int r = blockIdx.x * blockDim.x + threadIdx.x;
+    if (r >= rows) return;
+    int base = r * cols;
+    float mx = a[base];
+    for (int j = 1; j < cols; j++) mx = fmaxf(mx, a[base + j]);
+    float s = 0.0f;
+    for (int j = 0; j < cols; j++) { float e = expf(a[base + j] - mx); out[base + j] = e; s += e; }
+    for (int j = 0; j < cols; j++) out[base + j] /= s;
+}
+extern "C" __global__ void layernorm_affine(const float* x, const float* gamma, const float* beta, float* out, int rows, int cols, float eps) {
+    int r = blockIdx.x * blockDim.x + threadIdx.x;
+    if (r >= rows) return;
+    int base = r * cols; float nf = (float)cols;
+    float mean = 0.0f;
+    for (int j = 0; j < cols; j++) mean += x[base + j];
+    mean /= nf;
+    float v = 0.0f;
+    for (int j = 0; j < cols; j++) { float d = x[base + j] - mean; v += d * d; }
+    float rstd = rsqrtf(v / nf + eps);
+    for (int j = 0; j < cols; j++) out[base + j] = (x[base + j] - mean) * rstd * gamma[j] + beta[j];
+}
 "#;
 
 /// Um device CUDA pronto a usar (contexto + módulo com os kernels carregados).
@@ -104,6 +143,11 @@ pub struct CudaDevice {
     module: CUmodule,
     matmul_fn: CUfunction,
     add_fn: CUfunction,
+    relu_fn: CUfunction,
+    gelu_fn: CUfunction,
+    tr_fn: CUfunction,
+    sm_fn: CUfunction,
+    ln_fn: CUfunction,
 }
 
 // O contexto é tornado corrente por-thread em cada operação (`with_ctx`), por isso é seguro
@@ -176,12 +220,22 @@ impl CudaDevice {
             }
             let matmul_fn = get_function(module, "matmul")?;
             let add_fn = get_function(module, "vadd")?;
+            let relu_fn = get_function(module, "relu")?;
+            let gelu_fn = get_function(module, "gelu")?;
+            let tr_fn = get_function(module, "transpose")?;
+            let sm_fn = get_function(module, "softmax")?;
+            let ln_fn = get_function(module, "layernorm_affine")?;
             Some(CudaDevice {
                 name: format!("gpu-cuda({raw})"),
                 ctx,
                 module,
                 matmul_fn,
                 add_fn,
+                relu_fn,
+                gelu_fn,
+                tr_fn,
+                sm_fn,
+                ln_fn,
             })
         }
     }
@@ -258,6 +312,33 @@ impl CudaDevice {
         dout
     }
 
+    /// Lança um kernel (grid `gx×gy`, blocos `bx×by`) e sincroniza. `params` são ponteiros
+    /// para os argumentos, na ordem do kernel.
+    unsafe fn launch(
+        &self,
+        f: CUfunction,
+        params: &mut [*mut c_void],
+        gx: u32,
+        gy: u32,
+        bx: u32,
+        by: u32,
+    ) {
+        cuLaunchKernel(
+            f,
+            gx,
+            gy,
+            1,
+            bx,
+            by,
+            1,
+            0,
+            ptr::null_mut(),
+            params.as_mut_ptr(),
+            ptr::null_mut(),
+        );
+        cuCtxSynchronize();
+    }
+
     /// Carrega `data` para a GPU como um tensor **residente** `rows×cols`.
     pub fn tensor(&self, data: &[f32], rows: usize, cols: usize) -> CudaTensor<'_> {
         let buf = unsafe {
@@ -295,6 +376,172 @@ impl<'d> CudaTensor<'d> {
             buf,
             rows: self.rows,
             cols: other.cols,
+        }
+    }
+
+    /// Soma elemento-a-elemento (mesma forma) → novo tensor residente.
+    pub fn add(&self, other: &CudaTensor<'d>) -> CudaTensor<'d> {
+        let n = self.rows * self.cols;
+        let buf = unsafe {
+            self.dev.bind();
+            let o = self.dev.alloc(n);
+            let (mut a, mut b, mut od, mut ni) = (self.buf, other.buf, o, n as c_int);
+            let mut params = [
+                &mut a as *mut _ as *mut c_void,
+                &mut b as *mut _ as *mut c_void,
+                &mut od as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+            ];
+            self.dev.launch(
+                self.dev.add_fn,
+                &mut params,
+                (n as u32).div_ceil(256),
+                1,
+                256,
+                1,
+            );
+            o
+        };
+        CudaTensor {
+            dev: self.dev,
+            buf,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// ReLU elemento-a-elemento → residente.
+    pub fn relu(&self) -> CudaTensor<'d> {
+        self.elementwise(self.dev.relu_fn)
+    }
+
+    /// GELU (aprox. tanh) elemento-a-elemento → residente.
+    pub fn gelu(&self) -> CudaTensor<'d> {
+        self.elementwise(self.dev.gelu_fn)
+    }
+
+    /// Op elementwise de 1 entrada (`out[i] = f(self[i])`) → residente.
+    fn elementwise(&self, f: CUfunction) -> CudaTensor<'d> {
+        let n = self.rows * self.cols;
+        let buf = unsafe {
+            self.dev.bind();
+            let o = self.dev.alloc(n);
+            let (mut a, mut od, mut ni) = (self.buf, o, n as c_int);
+            let mut params = [
+                &mut a as *mut _ as *mut c_void,
+                &mut od as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+            ];
+            self.dev
+                .launch(f, &mut params, (n as u32).div_ceil(256), 1, 256, 1);
+            o
+        };
+        CudaTensor {
+            dev: self.dev,
+            buf,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// Transposta (`rows×cols` → `cols×rows`) → residente.
+    pub fn transpose(&self) -> CudaTensor<'d> {
+        let (m, n) = (self.rows, self.cols);
+        let buf = unsafe {
+            self.dev.bind();
+            let o = self.dev.alloc(m * n);
+            let (mut inp, mut od, mut mi, mut ni) = (self.buf, o, m as c_int, n as c_int);
+            let mut params = [
+                &mut inp as *mut _ as *mut c_void,
+                &mut od as *mut _ as *mut c_void,
+                &mut mi as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+            ];
+            self.dev.launch(
+                self.dev.tr_fn,
+                &mut params,
+                (n as u32).div_ceil(16),
+                (m as u32).div_ceil(16),
+                16,
+                16,
+            );
+            o
+        };
+        CudaTensor {
+            dev: self.dev,
+            buf,
+            rows: n,
+            cols: m,
+        }
+    }
+
+    /// Softmax por linha (estável) → residente (mesma forma).
+    pub fn softmax(&self) -> CudaTensor<'d> {
+        let (rows, cols) = (self.rows, self.cols);
+        let buf = unsafe {
+            self.dev.bind();
+            let o = self.dev.alloc(rows * cols);
+            let (mut a, mut od, mut ri, mut ci) = (self.buf, o, rows as c_int, cols as c_int);
+            let mut params = [
+                &mut a as *mut _ as *mut c_void,
+                &mut od as *mut _ as *mut c_void,
+                &mut ri as *mut _ as *mut c_void,
+                &mut ci as *mut _ as *mut c_void,
+            ];
+            self.dev.launch(
+                self.dev.sm_fn,
+                &mut params,
+                (rows as u32).div_ceil(256),
+                1,
+                256,
+                1,
+            );
+            o
+        };
+        CudaTensor {
+            dev: self.dev,
+            buf,
+            rows,
+            cols,
+        }
+    }
+
+    /// LayerNorm afim por linha: `y = gamma·x̂ + beta` (eps configurável) → residente.
+    /// `gamma`/`beta` são `[cols]`.
+    pub fn layernorm_affine(&self, gamma: &[f32], beta: &[f32], eps: f32) -> CudaTensor<'d> {
+        let (rows, cols) = (self.rows, self.cols);
+        let buf = unsafe {
+            self.dev.bind();
+            let (g, b) = (self.dev.upload(gamma), self.dev.upload(beta));
+            let o = self.dev.alloc(rows * cols);
+            let (mut x, mut gd, mut bd, mut od) = (self.buf, g, b, o);
+            let (mut ri, mut ci, mut e) = (rows as c_int, cols as c_int, eps);
+            let mut params = [
+                &mut x as *mut _ as *mut c_void,
+                &mut gd as *mut _ as *mut c_void,
+                &mut bd as *mut _ as *mut c_void,
+                &mut od as *mut _ as *mut c_void,
+                &mut ri as *mut _ as *mut c_void,
+                &mut ci as *mut _ as *mut c_void,
+                &mut e as *mut _ as *mut c_void,
+            ];
+            self.dev.launch(
+                self.dev.ln_fn,
+                &mut params,
+                (rows as u32).div_ceil(256),
+                1,
+                256,
+                1,
+            );
+            cuMemFree_v2(g);
+            cuMemFree_v2(b);
+            o
+        };
+        CudaTensor {
+            dev: self.dev,
+            buf,
+            rows,
+            cols,
         }
     }
 
