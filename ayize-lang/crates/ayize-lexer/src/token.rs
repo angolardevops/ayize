@@ -137,6 +137,12 @@ pub enum Token {
     #[token("/")]  Slash,
     #[token("%")]  Percent,
     #[token("=")]  Eq,
+    // Atribuição composta (`x += e` ≡ `x = x + e`) — açúcar resolvido no parser.
+    #[token("+=")] PlusEq,
+    #[token("-=")] MinusEq,
+    #[token("*=")] StarEq,
+    #[token("/=")] SlashEq,
+    #[token("%=")] PercentEq,
     #[token("<")]  Lt,
     #[token(">")]  Gt,
     #[token("!")]  Bang,
