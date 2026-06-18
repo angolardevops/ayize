@@ -193,6 +193,13 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         }
         Expr::Bool(b) => Ok(Value::Bool(*b)),
         Expr::Nil => Ok(Value::Nil),
+        // Função anónima: vira uma `Closure` que **captura o ambiente atual** (`env`).
+        Expr::Lambda { params, body } => Ok(Value::Closure {
+            name: Rc::from("<lambda>"),
+            params: params.clone(),
+            body: Rc::new(body.clone()),
+            env: env.clone(),
+        }),
         // `start..end` / `start..=end` → lista de inteiros (vazia se start >= end). O uso
         // típico é `for i in 0..n`, mas é um valor de pleno direito (`let r = 0..3`).
         Expr::Range { start, end, inclusive } => {
@@ -475,6 +482,35 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 _ => return Err(rt("E0546", "`get` expects a non-negative integer index")),
             };
             Ok(xs.borrow().get(i).cloned().unwrap_or(Value::Nil))
+        }
+        // `map(f)` — aplica `f` a cada elemento → nova lista. `f` é uma função/closure.
+        "map" => {
+            let f = args.first().cloned().ok_or_else(|| rt("E0546", "`map` needs a function"))?;
+            let items: Vec<Value> = xs.borrow().clone(); // snapshot (f não segura o borrow)
+            let mut out = Vec::with_capacity(items.len());
+            for x in items {
+                out.push(call(f.clone(), vec![x])?);
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        // `filter(f)` — mantém os elementos em que `f(x)` é `true`. `f` devolve um bool.
+        "filter" => {
+            let f = args.first().cloned().ok_or_else(|| rt("E0546", "`filter` needs a function"))?;
+            let items: Vec<Value> = xs.borrow().clone();
+            let mut out = Vec::new();
+            for x in items {
+                match call(f.clone(), vec![x.clone()])? {
+                    Value::Bool(true) => out.push(x),
+                    Value::Bool(false) => {}
+                    other => {
+                        return Err(rt(
+                            "E0546",
+                            format!("`filter` function must return a boolean, got {}", type_name(&other)),
+                        ))
+                    }
+                }
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
         }
         _ => Err(rt("E0542", format!("list has no method `{name}`"))),
     }

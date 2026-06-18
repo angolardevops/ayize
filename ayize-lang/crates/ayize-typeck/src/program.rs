@@ -178,6 +178,12 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(a, names);
             }
         }
+        Expr::Lambda { params, body } => {
+            for p in params {
+                names.insert(p.clone());
+            }
+            collect_names_block(body, names);
+        }
         Expr::Index { base, index } => {
             collect_names_expr(base, names);
             collect_names_expr(index, names);

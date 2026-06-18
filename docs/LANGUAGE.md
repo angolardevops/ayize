@@ -163,6 +163,23 @@ fn dobro(n: int) -> int { return n * 2 }
 Se uma função declara tipo de retorno, **todos os caminhos têm de retornar**
 (senão `E0317`, em compile time).
 
+### Funções anónimas (closures)
+
+`fn(params) => expr` (forma concisa) ou `fn(params) { ... }` (bloco, com `return`) é um
+**valor**: captura o ambiente onde é criada e pode ser passada, devolvida ou guardada.
+
+```ayize
+let base = 100
+let soma = fn(x) => x + base          // captura `base`
+print("${soma(5)}")                    // 105
+
+// ordem superior: map/filter recebem uma função
+let r = [1, 2, 3, 4, 5]
+    .filter(fn(x) => x % 2 == 0)
+    .map(fn(x) => x * x)
+print("${r}")                          // [4, 16]
+```
+
 ## Structs e métodos
 
 ```ayize
