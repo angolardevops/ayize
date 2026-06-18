@@ -115,13 +115,17 @@ Milestones realistas:
           recalcula a partir do input descarregado sob procura (o gradiente analítico do
           `layernorm` é igual ao do caminho CPU). Resultado: **`matmul → ln → attn/mlp → add`
           corre forward+backward sem cópias por op** — o ganho real de treino. Validado == CPU.
-        - 🟡 **Backward residente (a fechar):** o backward do `matmul` já **reutiliza os
-          buffers residentes das entradas** (não as re-descarrega; só sobe o gradiente `g`),
-          calculando `dA=G@Bᵀ`/`dB=Aᵀ@G` no device. Validado: os gradientes batem a referência
-          CPU. ⬜ Resta a **acumulação do gradiente no device** — hoje `dA`/`dB` (e os backwards
-          recompostos de `relu`/`gelu`/`softmax`/`layernorm`) descarregam para somar no `grad`
-          (CPU); o passo final é manter o `grad` residente e somar na GPU, fechando o
-          round-trip. Contraparte do `tensor.to(device)` do PyTorch.
+        - ✅ **Backward do `matmul` 100% no device:** o gradiente passou a poder viver
+          **residente** (`Grad::Dev`) e flui pela cadeia de `matmul`s **sem voltar ao CPU**.
+          Cada nó tem um `backward_dev` opcional (só o `matmul` o define); o driver prefere-o
+          quando o gradiente está residente. `dA=G@Bᵀ`/`dB=Aᵀ@G` calculam-se e acumulam-se no
+          device (`accumulate_dev`), sem download/upload por aresta. Validado: os gradientes
+          batem a referência CPU **e** o intermédio fica `Grad::Dev`. As entradas continuam
+          residentes do forward.
+        - ⬜ Resta levar o `backward_dev` às ops elementwise (`relu`/`gelu`/`softmax`/
+          `layernorm`) — hoje materializam o gradiente no CPU (o seu backward recompõe a partir
+          do input). É a contraparte do `tensor.to(device)` do PyTorch; o caminho pesado
+          (`matmul`) já é totalmente residente nas duas direções.
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
