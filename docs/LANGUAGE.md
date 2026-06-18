@@ -129,6 +129,15 @@ print("${xs.get(9)}")               // nil  (get: acesso seguro, nil fora dos li
 let ultimo = xs.pop()               // 4   (remove e devolve; nil se vazia)
 ```
 
+Mais métodos de lista (os transformadores devolvem uma **nova** lista — encadeáveis):
+`map(f)`, `filter(f)`, `sort()`, `reverse()`, `index_of(v)` (−1 se ausente), `sum()`,
+`join(sep)`.
+
+```ayize
+let r = [5, 3, 8, 1].filter(fn(x) => x > 2).sort().reverse()   // [8, 5, 3]
+print("${[1, 2, 3, 4].sum()}")                                  // 10
+```
+
 ## Controlo de fluxo
 
 ```ayize

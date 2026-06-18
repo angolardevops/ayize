@@ -458,7 +458,21 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
     None
 }
 
-/// Métodos built-in de lista: `push`/`pop`/`contains`/`get`. Erro (E0542) se desconhecido.
+/// Ordem total entre valores comparáveis (números entre si; strings entre si). `None` se
+/// os tipos não forem comparáveis. Usada pelo `sort`.
+fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
+    match (a, b) {
+        (Value::Int(x), Value::Int(y)) => Some(x.cmp(y)),
+        (Value::Float(x), Value::Float(y)) => x.partial_cmp(y),
+        (Value::Int(x), Value::Float(y)) => (*x as f64).partial_cmp(y),
+        (Value::Float(x), Value::Int(y)) => x.partial_cmp(&(*y as f64)),
+        (Value::Str(x), Value::Str(y)) => Some(x.cmp(y)),
+        _ => None,
+    }
+}
+
+/// Métodos built-in de lista: `push`/`pop`/`contains`/`get`/`sort`/`reverse`/… (E0542 se
+/// desconhecido).
 fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> EvalResult<Value> {
     match name {
         "push" => {
@@ -482,6 +496,51 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 _ => return Err(rt("E0546", "`get` expects a non-negative integer index")),
             };
             Ok(xs.borrow().get(i).cloned().unwrap_or(Value::Nil))
+        }
+        // `reverse()` → nova lista invertida.
+        "reverse" => {
+            let mut items: Vec<Value> = xs.borrow().clone();
+            items.reverse();
+            Ok(Value::List(Rc::new(RefCell::new(items))))
+        }
+        // `sort()` → nova lista ordenada (lista toda de números OU toda de strings).
+        "sort" => {
+            let mut items: Vec<Value> = xs.borrow().clone();
+            let all_num = items.iter().all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
+            let all_str = items.iter().all(|v| matches!(v, Value::Str(_)));
+            if !all_num && !all_str {
+                return Err(rt("E0546", "`sort` needs a list of all-numbers or all-strings"));
+            }
+            items.sort_by(|a, b| cmp_values(a, b).unwrap_or(std::cmp::Ordering::Equal));
+            Ok(Value::List(Rc::new(RefCell::new(items))))
+        }
+        // `index_of(v)` → índice da 1ª ocorrência, ou -1 se não existir.
+        "index_of" => {
+            let v = args.first().ok_or_else(|| rt("E0546", "`index_of` needs an argument"))?;
+            let pos = xs.borrow().iter().position(|x| x == v).map(|i| i as i64).unwrap_or(-1);
+            Ok(Value::Int(pos))
+        }
+        // `sum()` → soma dos números (int se todos int; senão float).
+        "sum" => {
+            let mut int_acc = 0i64;
+            let mut float_acc = 0f64;
+            let mut is_float = false;
+            for v in xs.borrow().iter() {
+                match v {
+                    Value::Int(n) => {
+                        int_acc += n;
+                        float_acc += *n as f64;
+                    }
+                    Value::Float(f) => {
+                        is_float = true;
+                        float_acc += f;
+                    }
+                    other => {
+                        return Err(rt("E0546", format!("`sum` needs numbers, found {}", type_name(other))))
+                    }
+                }
+            }
+            Ok(if is_float { Value::Float(float_acc) } else { Value::Int(int_acc) })
         }
         // `join(sep)` — junta uma lista de strings com o separador → string (inverso do split).
         "join" => {
