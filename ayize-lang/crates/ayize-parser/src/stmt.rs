@@ -4,6 +4,18 @@ use crate::ast::*;
 use crate::{ParseError, Parser};
 use ayize_lexer::Token;
 
+/// Mapeia um token de atribuição composta ao operador binário correspondente.
+fn compound_op(t: &Token) -> Option<BinOp> {
+    match t {
+        Token::PlusEq => Some(BinOp::Add),
+        Token::MinusEq => Some(BinOp::Sub),
+        Token::StarEq => Some(BinOp::Mul),
+        Token::SlashEq => Some(BinOp::Div),
+        Token::PercentEq => Some(BinOp::Mod),
+        _ => None,
+    }
+}
+
 impl Parser {
     /// `[/// doc]* fn nome(params) [-> tipo] { ... }`
     pub fn parse_function(&mut self) -> Result<Function, ParseError> {
@@ -199,6 +211,30 @@ impl Parser {
                             value,
                         }),
                         _ => Err(self.error("the left-hand side of '=' must be a name or a field")),
+                    }
+                } else if let Some(op) = self.peek().and_then(compound_op) {
+                    // Atribuição composta: `lhs += rhs` ≡ `lhs = lhs + rhs` (açúcar).
+                    self.advance();
+                    let rhs = self.parse_expr(0)?;
+                    match e {
+                        Expr::Ident(name) => {
+                            let value = Expr::Binary {
+                                op,
+                                left: Box::new(Expr::Ident(name.clone())),
+                                right: Box::new(rhs),
+                            };
+                            Ok(Stmt::Assign { name, value })
+                        }
+                        Expr::Field { base, name } => {
+                            let value = Expr::Binary {
+                                op,
+                                left: Box::new(Expr::Field { base: base.clone(), name: name.clone() }),
+                                right: Box::new(rhs),
+                            };
+                            Ok(Stmt::SetField { object: *base, field: name, value })
+                        }
+                        _ => Err(self
+                            .error("the left-hand side of a compound assignment must be a name or a field")),
                     }
                 } else {
                     Ok(Stmt::Expr(e))
