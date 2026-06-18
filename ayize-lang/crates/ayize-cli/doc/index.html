@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="pt">
+<html lang="pt-PT">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -10,26 +10,38 @@
   * { box-sizing:border-box; }
   body { margin:0; background:var(--bg); color:var(--fg);
          font:16px/1.65 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; }
-  .wrap { max-width:860px; margin:0 auto; padding:0 20px 80px; }
-  header { padding:48px 0 12px; }
-  h1 { font-size:2.4rem; margin:0; }
-  h1 .v { color:var(--mut); font-size:1rem; font-weight:400; }
-  .tag { color:var(--mut); margin:6px 0 0; }
+  .wrap { max-width:880px; margin:0 auto; padding:0 20px 80px; }
+  header { padding:44px 0 8px; }
+  h1 { font-size:2.5rem; margin:0; letter-spacing:-.5px; }
+  h1 .v { color:var(--mut); font-size:1rem; font-weight:400; letter-spacing:0; }
+  .tag { color:var(--mut); margin:8px 0 0; font-size:1.05rem; }
+  .pill { display:inline-block; background:#1f6feb22; color:var(--acc2); border:1px solid #1f6feb55;
+          border-radius:999px; padding:1px 10px; font-size:.78rem; margin:2px 4px 2px 0; }
+  /* instalação em destaque (estilo rustup) */
+  .hero-install { background:var(--card); border:1px solid var(--bd); border-radius:10px;
+                  padding:18px 20px; margin:22px 0 8px; }
+  .hero-install .lbl { color:var(--mut); font-size:.85rem; margin:0 0 8px; }
   nav { position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--bd);
-        padding:10px 0; margin-bottom:8px; font-size:.92rem; }
-  nav a { color:var(--acc2); text-decoration:none; margin-right:14px; white-space:nowrap; }
+        padding:10px 0; margin-bottom:8px; font-size:.92rem; z-index:5;
+        display:flex; flex-wrap:wrap; align-items:center; gap:4px 14px; }
+  nav a { color:var(--acc2); text-decoration:none; white-space:nowrap; }
   nav a:hover { text-decoration:underline; }
-  h2 { font-size:1.5rem; margin:40px 0 8px; padding-top:12px; border-top:1px solid var(--bd); color:var(--acc); }
+  .langsw { margin-left:auto; display:flex; gap:6px; }
+  .langsw button { background:transparent; color:var(--mut); border:1px solid var(--bd);
+                   border-radius:6px; padding:3px 9px; cursor:pointer; font-size:.82rem; }
+  .langsw button.on { color:var(--bg); background:var(--acc2); border-color:var(--acc2); font-weight:600; }
+  h2 { font-size:1.55rem; margin:42px 0 8px; padding-top:12px; border-top:1px solid var(--bd); color:var(--acc); }
   h3 { font-size:1.15rem; margin:24px 0 6px; color:var(--acc2); }
-  p, li { color:var(--fg); }
   code { background:var(--code); padding:1px 5px; border-radius:4px; font-size:.9em;
          font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#ffa657; }
-  pre { background:var(--code); border:1px solid var(--bd); border-radius:8px; padding:14px 16px;
-        overflow:auto; }
-  pre code { background:none; padding:0; color:#d2dae4; }
-  .card { background:var(--card); border:1px solid var(--bd); border-radius:8px; padding:14px 18px; margin:14px 0; }
-  .pill { display:inline-block; background:#1f6feb22; color:var(--acc2); border:1px solid #1f6feb55;
-          border-radius:999px; padding:1px 10px; font-size:.8rem; margin:2px 4px 2px 0; }
+  pre { background:var(--code); border:1px solid var(--bd); border-radius:8px; padding:14px 16px; overflow:auto; }
+  pre code { background:none; padding:0; color:#d2dae4; font-size:.88rem; }
+  /* syntax highlight tokens */
+  .t-comment { color:#6b7785; font-style:italic; }
+  .t-string  { color:#7ee787; }
+  .t-number  { color:#f0883e; }
+  .t-kw      { color:#ff7b9c; }
+  .t-shell   { color:#79c0ff; }
   footer { color:var(--mut); border-top:1px solid var(--bd); margin-top:48px; padding-top:16px; font-size:.9rem; }
   a { color:var(--acc2); }
 </style>
@@ -37,111 +49,104 @@
 <body>
 <div class="wrap">
 <header>
-  <h1>Ayize <span class="v">documentação</span></h1>
-  <p class="tag">Uma linguagem de programação <em>LLM-native</em> (<code>.az</code>) — legível,
-  segura e determinística, com bateria de IA incluída e treino na GPU.</p>
+  <h1>Ayize <span class="v">· documentação</span></h1>
+  <p class="tag" data-i18n="tagline">Uma linguagem de programação <em>LLM-native</em> (<code>.az</code>)
+     — legível, segura e determinística, com bateria de IA incluída e treino na GPU.</p>
   <p><span class="pill">interpretador</span><span class="pill">JIT LLVM</span>
      <span class="pill">GPU CUDA + wgpu</span><span class="pill">autograd</span>
-     <span class="pill">zero deps (só rustls)</span></p>
+     <span class="pill" data-i18n="pill-deps">zero dependências (só rustls)</span></p>
+
+  <div class="hero-install">
+    <p class="lbl" data-i18n="install-lbl">Instala numa linha (binário pré-compilado, sem precisar de Rust):</p>
+    <pre><code class="shell">curl --proto '=https' --tlsv1.2 -sSf \
+  https://raw.githubusercontent.com/angolardevops/ayize-releases/main/install.sh | sh</code></pre>
+  </div>
 </header>
 
 <nav>
-  <a href="#inicio">Início</a><a href="#linguagem">Linguagem</a><a href="#colecoes">Coleções</a>
-  <a href="#funcoes">Funções</a><a href="#erros">Erros</a><a href="#stdlib">Stdlib</a>
-  <a href="#treino">Treinar um LLM</a><a href="#gpu">GPU</a>
+  <a href="#inicio" data-i18n="nav-start">Início</a>
+  <a href="#linguagem" data-i18n="nav-lang">Linguagem</a>
+  <a href="#colecoes" data-i18n="nav-coll">Colecções</a>
+  <a href="#funcoes" data-i18n="nav-fn">Funções</a>
+  <a href="#erros" data-i18n="nav-err">Erros</a>
+  <a href="#stdlib">Stdlib</a>
+  <a href="#treino" data-i18n="nav-train">Treino</a>
+  <a href="#gpu">GPU</a>
+  <span class="langsw">
+    <button data-lang="pt-PT" class="on">PT</button>
+    <button data-lang="pt-BR">BR</button>
+    <button data-lang="en">EN</button>
+  </span>
 </nav>
 
-<h2 id="inicio">Início</h2>
-<p>Instala com uma linha (binário pré-compilado):</p>
-<pre><code>curl --proto '=https' --tlsv1.2 -sSf \
-  https://raw.githubusercontent.com/angolardevops/ayize-releases/main/install.sh | sh</code></pre>
-<p>O primeiro programa:</p>
+<h2 id="inicio" data-i18n="h-start">Primeiros passos</h2>
+<p data-i18n="p-start1">Depois de instalar (acima), confirma com <code>ayize --help</code>. O primeiro programa:</p>
 <pre><code>fn main() {
     print("Olá, Ayize!")
 }</code></pre>
-<pre><code>$ ayize run hello.az
+<pre><code class="shell">$ ayize run hello.az
 Olá, Ayize!</code></pre>
-<p>A toolchain (estilo cargo): <code>ayize new &lt;nome&gt;</code>, <code>ayize run [ficheiro]</code>,
-<code>ayize check</code>, <code>ayize fmt</code>, <code>ayize test</code>,
-<code>ayize serve doc</code> (esta página).</p>
+<p data-i18n="p-start2">A toolchain (estilo <code>cargo</code>): <code>ayize new &lt;nome&gt;</code>,
+<code>ayize run [ficheiro]</code>, <code>ayize check</code>, <code>ayize fmt</code>,
+<code>ayize test</code>, e <code>ayize serve doc</code> (esta página).</p>
 
-<h2 id="linguagem">A linguagem em 5 minutos</h2>
+<h2 id="linguagem" data-i18n="h-lang">A linguagem em 5 minutos</h2>
 <pre><code>// tipos: int, float, bool, string, list [T], tuplos, maps, structs (type)
 let x = 10               // imutável
 let mut y = 0            // mutável
 y += x * 2               // atribuição composta: += -= *= /= %=
 
-// controlo de fluxo
 if y > 0 { print("pos") } else if y == 0 { print("zero") } else { print("neg") }
-for i in 0..5 { print(i) }            // intervalo [0, 5)  (e 0..=5 inclui 5)
+for i in 0..5 { print(i) }            // intervalo [0, 5)  (0..=5 inclui 5)
 while y > 0 { y -= 1 }
 
-// match (despacha pelo valor)
-match x {
+match x {                             // despacha pelo valor
     0 => print("zero"),
     10 => print("dez"),
     n => print("outro: ${n}"),        // liga o valor
 }</code></pre>
 
-<h3>Strings</h3>
-<pre><code>let nome = "mundo"
-print("olá, ${nome}")                 // interpolação: ${expr}
-let partes = "a,b,c".split(",")       // ["a","b","c"]
-let junto = partes.map(fn(s) => s.upper()).join("-")   // "A-B-C"
-let n = unwrap_or("42".to_int(), 0)   // parse seguro (Result) → 42</code></pre>
-
-<h2 id="colecoes">Coleções</h2>
+<h2 id="colecoes" data-i18n="h-coll">Colecções e strings</h2>
 <pre><code>let xs = [3, 1, 2]
-print(xs[0])              // 3      (xs[-1] = último)
-xs[0] = 9                 // atribuição por índice
-print(len(xs))            // 3      (ou xs.len())
-print(3 in xs)            // pertença: in (listas/strings/mapas)
-
-// API funcional (encadeável; devolve nova lista)
+xs[0] = 9                 // atribuição por índice; xs[-1] = último
+print(3 in xs)            // pertença (listas/strings/mapas)
 let r = [5,3,8,1].filter(fn(v) => v > 2).sort().reverse()   // [8, 5, 3]
 print([1,2,3,4].sum())    // 10
 
-// mapas
 let m = { "a": 1, "b": 2 }
 m["c"] = 3
-for (k, v) in m { print("${k}=${v}") }    // destructuring de pares</code></pre>
+for (k, v) in m { print("${k}=${v}") }
 
-<h2 id="funcoes">Funções e closures</h2>
-<pre><code>fn soma(a, b) { return a + b }
-fn dobro(n: int) -> int { return n * 2 }   // tipos opcionais (gradual)
+let junto = "a,b,c".split(",").map(fn(s) => s.upper()).join("-")   // "A-B-C"</code></pre>
 
-// função anónima (closure) — captura o ambiente, é um valor
+<h2 id="funcoes" data-i18n="h-fn">Funções e closures</h2>
+<pre><code>fn dobro(n: int) -> int { return n * 2 }   // tipos opcionais (gradual)
+
 let base = 100
-let f = fn(x) => x + base
-print(f(5))                                // 105
+let f = fn(x) => x + base                   // closure: captura o ambiente
+print(f(5))                                 // 105
 
-// ordem superior
-fn aplica(g, v) { return g(v) }
-print(aplica(fn(x) => x * x, 7))           // 49</code></pre>
+fn aplica(g, v) { return g(v) }             // ordem superior
+print(aplica(fn(x) => x * x, 7))            // 49
 
-<h3>Structs e métodos</h3>
-<pre><code>type Conta {
+type Conta {                                // structs com métodos
     saldo: int
     fn deposita(self, x) { self.saldo += x  return self.saldo }
-}
-fn main() {
-    let mut c = Conta { saldo: 0 }
-    print(c.deposita(50))                  // 50
 }</code></pre>
 
-<h2 id="erros">Erros como valores</h2>
-<p>Sem exceções nem <code>null</code> solto: erros são <code>Result</code> (<code>Ok</code>/<code>Err</code>)
-com o operador <code>?</code>; opcionais (<code>?T</code>) usam-se com <code>if let</code>.
-O erro aponta sempre a causa raiz — <code>10 / 0</code> é <code>[E0501] division by zero</code>,
-nunca um <code>0</code> silencioso.</p>
+<h2 id="erros" data-i18n="h-err">Erros como valores</h2>
+<p data-i18n="p-err">Sem excepções nem <code>null</code> solto: erros são <code>Result</code>
+(<code>Ok</code>/<code>Err</code>) com o operador <code>?</code>; opcionais (<code>?T</code>) usam-se
+com <code>if let</code>. O erro aponta sempre a causa raiz — <code>10 / 0</code> é
+<code>[E0501] division by zero</code>, nunca um <code>0</code> silencioso.</p>
 <pre><code>fn parse_porta(s) {
     let n = s.to_int()?                     // propaga o erro
     if n &lt; 0 { return Err("porta negativa") }
     return Ok(n)
 }</code></pre>
 
-<h2 id="stdlib">Biblioteca padrão</h2>
-<p>Importa com <code>import nome</code> e usa por <code>nome.funcao(...)</code>:</p>
+<h2 id="stdlib">Stdlib</h2>
+<p data-i18n="p-stdlib">Importa com <code>import nome</code> e usa por <code>nome.funcao(...)</code>:</p>
 <p><span class="pill">log</span><span class="pill">crypto</span><span class="pill">hash</span>
 <span class="pill">path</span><span class="pill">time</span><span class="pill">regex</span>
 <span class="pill">random</span><span class="pill">math</span><span class="pill">csv</span>
@@ -149,39 +154,29 @@ nunca um <code>0</code> silencioso.</p>
 <span class="pill">os</span><span class="pill">linalg</span><span class="pill">nn</span>
 <span class="pill">tokenizer</span><span class="pill">gpt</span><span class="pill">http</span></p>
 <pre><code>import math
-import json
-fn main() {
-    print(math.sqrt(16.0))                       // 4
-    let d = json.parse("{\"lr\": 0.001}")?
-    print("lr = ${d["lr"]}")
-}</code></pre>
+print(math.sqrt(16.0))                       // 4</code></pre>
 
-<h2 id="treino">Pequenos projetos: treinar um modelo</h2>
-<p>A stack de IA é real e validada por <em>gradient checking</em>: tensores com autograd
-reverse-mode, atenção, transformer, Adam/SGD. Estes programas correm com <code>ayize run</code>.</p>
-
-<h3>1 · Regressão linear (o "Olá mundo" do treino)</h3>
+<h2 id="treino" data-i18n="h-train">Treinar um modelo</h2>
+<p data-i18n="p-train">A stack de IA é real e validada por <em>gradient checking</em>: tensores com
+autograd reverse-mode, atenção, transformer, Adam/SGD. Estes programas correm com <code>ayize run</code>.</p>
+<h3 data-i18n="h-train1">1 · Regressão linear (o "Olá mundo" do treino)</h3>
 <pre><code>import nn
 import linalg
 
 fn main() {
-    // aprender W tal que X @ W ≈ T  (y = 2x + 1)
     let x = nn.param(linalg.matrix(4, 2, [1.0,1.0, 1.0,2.0, 1.0,3.0, 1.0,4.0])?)
-    let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?
+    let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?     // y = 2x + 1
     let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)
     let opt = nn.sgd([w], 0.02)
-
     for step in 0..400 {
         opt.zero_grad()
-        let pred = nn.matmul(x, w)
-        let loss = nn.mse(pred, t)
+        let loss = nn.mse(nn.matmul(x, w), t)
         nn.backward(loss)
         opt.step()
     }
-    print("W ≈ ${w.value().to_list()}")          // ≈ [1, 2]
+    print("W ≈ ${w.value().to_list()}")                    // ≈ [1, 2]
 }</code></pre>
-
-<h3>2 · Classificador com cross-entropy + Adam</h3>
+<h3 data-i18n="h-train2">2 · Classificador (cross-entropy + Adam)</h3>
 <pre><code>import nn
 import linalg
 
@@ -192,38 +187,116 @@ fn main() {
     let opt = nn.adam([w], 0.1)
     for step in 0..80 {
         opt.zero_grad()
-        let logits = nn.matmul(x, w)
-        let loss = nn.cross_entropy(logits, alvos)
+        let loss = nn.cross_entropy(nn.matmul(x, w), alvos)
         nn.backward(loss)
         opt.step()
     }
-    print("treinado: ${w.value().to_list()}")
+    print("treinado")
 }</code></pre>
-
 <h3>3 · nanoGPT</h3>
-<p>O módulo <code>gpt</code> constrói um transformer (atenção causal multi-head, LayerNorm,
-GELU, MLP, residuais) que treina e gera texto. Vê
-<code>examples/stdlib/nanogpt.az</code> e o guia
-<a href="https://github.com/angolardevops/ayize/blob/main/docs/BUILD-AN-LLM.md">BUILD-AN-LLM.md</a>
-(estilo Sebastian Raschka, passo a passo).</p>
+<p data-i18n="p-train3">O módulo <code>gpt</code> constrói um transformer (atenção causal multi-head,
+LayerNorm, GELU, MLP, residuais) que treina e gera texto — ver <code>examples/stdlib/nanogpt.az</code>
+e o guia <code>docs/BUILD-AN-LLM.md</code> (estilo Sebastian Raschka).</p>
 
-<h2 id="gpu">Treino na GPU</h2>
-<p>Os <code>matmul</code> grandes despacham para a GPU automaticamente. O forward <em>e</em> o
-backward correm <strong>residentes no device</strong> (sem cópias por operação), em dois
-backends: <strong>CUDA</strong> nativo (NVIDIA, via FFI + NVRTC) e <strong>wgpu</strong>
-portável (Vulkan/Metal/DX). Compila o CLI com a feature respetiva:</p>
-<pre><code>$ cargo install --path crates/ayize-cli --features gpu-cuda --force   # NVIDIA
+<h2 id="gpu">GPU</h2>
+<p data-i18n="p-gpu">Os <code>matmul</code> grandes despacham para a GPU automaticamente. O forward
+<em>e</em> o backward correm <strong>residentes no device</strong> (sem cópias por operação), em dois
+backends: <strong>CUDA</strong> nativo (NVIDIA, via FFI + NVRTC) e <strong>wgpu</strong> portável
+(Vulkan/Metal/DX). Compila o CLI com a feature respectiva:</p>
+<pre><code class="shell">$ cargo install --path crates/ayize-cli --features gpu-cuda --force   # NVIDIA
 $ cargo install --path crates/ayize-cli --features gpu --force        # portável (wgpu)
 $ ayize run examples/stdlib/train_gpu.az                              # treina na GPU</code></pre>
-<p>O mesmo programa <code>.az</code> corre no CPU sem essas features — resultado idêntico
-(determinístico pela seed). O caminho compilado (JIT LLVM, feature <code>jit</code>) acelera
-o subset numérico do <code>.az</code> à volta do treino.</p>
 
 <footer>
-  Ayize — código em <a href="https://github.com/angolardevops/ayize">angolardevops/ayize</a> ·
-  referência completa em <code>docs/LANGUAGE.md</code> · roteiro em <code>docs/ROADMAP.md</code>.
-  Esta página é servida por <code>ayize serve doc</code>.
+  <span data-i18n="foot">Código em <a href="https://github.com/angolardevops/ayize">angolardevops/ayize</a> ·
+  referência completa em <code>docs/LANGUAGE.md</code> · servido por <code>ayize serve doc</code>.</span>
 </footer>
 </div>
+
+<script>
+// ── Syntax highlight (sem dependências; corre offline) ──────────────────────
+const KW = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|true|false|nil|self)\b/y;
+const TOK = [["comment", /\/\/[^\n]*/y], ["string", /"(?:[^"\\]|\\.)*"/y], ["number", /\b\d+(?:\.\d+)?\b/y], ["kw", KW]];
+function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function hl(src){
+  let out = "", i = 0;
+  outer: while (i < src.length) {
+    for (const [cls, re] of TOK) {
+      re.lastIndex = i;
+      const m = re.exec(src);
+      if (m && m.index === i) { out += '<span class="t-' + cls + '">' + esc(m[0]) + "</span>"; i = re.lastIndex; continue outer; }
+    }
+    out += esc(src[i]); i++;
+  }
+  return out;
+}
+document.querySelectorAll("pre code").forEach(c => {
+  // blocos de shell: realça só o prompt/comando; o resto é a linguagem .az
+  if (c.classList.contains("shell")) {
+    c.innerHTML = esc(c.textContent).replace(/^(\$ .*)$/gm, '<span class="t-shell">$1</span>');
+  } else {
+    c.innerHTML = hl(c.textContent);
+  }
+});
+
+// ── Troca de idioma (pt-PT default no HTML; pt-BR/EN por dicionário) ─────────
+const I18N = {
+  "tagline": {
+    "pt-BR": 'Uma linguagem de programação <em>LLM-native</em> (<code>.az</code>) — legível, segura e determinística, com bateria de IA incluída e treinamento na GPU.',
+    "en": 'An <em>LLM-native</em> programming language (<code>.az</code>) — readable, safe and deterministic, with AI batteries included and GPU training.' },
+  "pill-deps": { "pt-BR": "zero dependências (só rustls)", "en": "zero dependencies (rustls only)" },
+  "install-lbl": { "pt-BR": "Instale em uma linha (binário pré-compilado, sem precisar de Rust):", "en": "Install in one line (prebuilt binary, no Rust needed):" },
+  "nav-start": { "pt-BR": "Início", "en": "Start" },
+  "nav-lang": { "pt-BR": "Linguagem", "en": "Language" },
+  "nav-coll": { "pt-BR": "Coleções", "en": "Collections" },
+  "nav-fn": { "pt-BR": "Funções", "en": "Functions" },
+  "nav-err": { "pt-BR": "Erros", "en": "Errors" },
+  "nav-train": { "pt-BR": "Treino", "en": "Training" },
+  "h-start": { "pt-BR": "Primeiros passos", "en": "Getting started" },
+  "p-start1": {
+    "pt-BR": 'Depois de instalar (acima), confirme com <code>ayize --help</code>. O primeiro programa:',
+    "en": 'After installing (above), check with <code>ayize --help</code>. Your first program:' },
+  "p-start2": {
+    "pt-BR": 'A toolchain (estilo <code>cargo</code>): <code>ayize new &lt;nome&gt;</code>, <code>ayize run [arquivo]</code>, <code>ayize check</code>, <code>ayize fmt</code>, <code>ayize test</code>, e <code>ayize serve doc</code> (esta página).',
+    "en": 'The toolchain (cargo-style): <code>ayize new &lt;name&gt;</code>, <code>ayize run [file]</code>, <code>ayize check</code>, <code>ayize fmt</code>, <code>ayize test</code>, and <code>ayize serve doc</code> (this page).' },
+  "h-lang": { "pt-BR": "A linguagem em 5 minutos", "en": "The language in 5 minutes" },
+  "h-coll": { "pt-BR": "Coleções e strings", "en": "Collections and strings" },
+  "h-fn": { "pt-BR": "Funções e closures", "en": "Functions and closures" },
+  "h-err": { "pt-BR": "Erros como valores", "en": "Errors as values" },
+  "p-err": {
+    "pt-BR": 'Sem exceções nem <code>null</code> solto: erros são <code>Result</code> (<code>Ok</code>/<code>Err</code>) com o operador <code>?</code>; opcionais (<code>?T</code>) usam-se com <code>if let</code>. O erro aponta sempre a causa raiz — <code>10 / 0</code> é <code>[E0501] division by zero</code>, nunca um <code>0</code> silencioso.',
+    "en": 'No exceptions and no loose <code>null</code>: errors are a <code>Result</code> (<code>Ok</code>/<code>Err</code>) with the <code>?</code> operator; optionals (<code>?T</code>) are used with <code>if let</code>. Errors always point at the root cause — <code>10 / 0</code> is <code>[E0501] division by zero</code>, never a silent <code>0</code>.' },
+  "p-stdlib": {
+    "pt-BR": 'Importe com <code>import nome</code> e use por <code>nome.funcao(...)</code>:',
+    "en": 'Import with <code>import name</code> and use via <code>name.func(...)</code>:' },
+  "h-train": { "pt-BR": "Treinar um modelo", "en": "Train a model" },
+  "p-train": {
+    "pt-BR": 'A stack de IA é real e validada por <em>gradient checking</em>: tensores com autograd reverse-mode, atenção, transformer, Adam/SGD. Estes programas rodam com <code>ayize run</code>.',
+    "en": 'The AI stack is real and validated by <em>gradient checking</em>: tensors with reverse-mode autograd, attention, transformer, Adam/SGD. These programs run with <code>ayize run</code>.' },
+  "h-train1": { "pt-BR": '1 · Regressão linear (o "Olá mundo" do treino)', "en": '1 · Linear regression (the "hello world" of training)' },
+  "h-train2": { "pt-BR": "2 · Classificador (cross-entropy + Adam)", "en": "2 · Classifier (cross-entropy + Adam)" },
+  "p-train3": {
+    "pt-BR": 'O módulo <code>gpt</code> constrói um transformer (atenção causal multi-head, LayerNorm, GELU, MLP, residuais) que treina e gera texto — veja <code>examples/stdlib/nanogpt.az</code> e o guia <code>docs/BUILD-AN-LLM.md</code> (estilo Sebastian Raschka).',
+    "en": 'The <code>gpt</code> module builds a transformer (multi-head causal attention, LayerNorm, GELU, MLP, residuals) that trains and generates text — see <code>examples/stdlib/nanogpt.az</code> and the <code>docs/BUILD-AN-LLM.md</code> guide (Sebastian Raschka style).' },
+  "p-gpu": {
+    "pt-BR": 'Os <code>matmul</code> grandes despacham para a GPU automaticamente. O forward <em>e</em> o backward rodam <strong>residentes no device</strong> (sem cópias por operação), em dois backends: <strong>CUDA</strong> nativo (NVIDIA, via FFI + NVRTC) e <strong>wgpu</strong> portável (Vulkan/Metal/DX). Compile o CLI com a feature respectiva:',
+    "en": 'Large <code>matmul</code>s dispatch to the GPU automatically. Both forward <em>and</em> backward run <strong>resident on the device</strong> (no per-op copies), on two backends: native <strong>CUDA</strong> (NVIDIA, via FFI + NVRTC) and portable <strong>wgpu</strong> (Vulkan/Metal/DX). Build the CLI with the matching feature:' },
+  "foot": {
+    "pt-BR": 'Código em <a href="https://github.com/angolardevops/ayize">angolardevops/ayize</a> · referência completa em <code>docs/LANGUAGE.md</code> · servido por <code>ayize serve doc</code>.',
+    "en": 'Source at <a href="https://github.com/angolardevops/ayize">angolardevops/ayize</a> · full reference in <code>docs/LANGUAGE.md</code> · served by <code>ayize serve doc</code>.' }
+};
+// guarda o pt-PT original (o que está no HTML)
+const ORIG = {};
+document.querySelectorAll("[data-i18n]").forEach(el => ORIG[el.dataset.i18n] = el.innerHTML);
+function setLang(lang) {
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i18n]").forEach(el => {
+    const k = el.dataset.i18n;
+    el.innerHTML = (lang === "pt-PT") ? ORIG[k] : ((I18N[k] && I18N[k][lang]) || ORIG[k]);
+  });
+  document.querySelectorAll(".langsw button").forEach(b => b.classList.toggle("on", b.dataset.lang === lang));
+}
+document.querySelectorAll(".langsw button").forEach(b => b.addEventListener("click", () => setLang(b.dataset.lang)));
+</script>
 </body>
 </html>
