@@ -196,6 +196,32 @@ mod tests {
         assert_eq!(t.to_vec(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
     }
 
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn device_tensor_softmax_layernorm() {
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        // softmax por linha: 2 linhas iguais [1,2,3] → cada → ~[0.0900, 0.2447, 0.6652].
+        let s = gpu.tensor(&[1.0, 2.0, 3.0, 1.0, 2.0, 3.0], 2, 3).softmax().to_vec();
+        let want = [0.09003057, 0.24472847, 0.66524096];
+        for r in 0..2 {
+            let mut sum = 0.0;
+            for j in 0..3 {
+                let v = s[r * 3 + j];
+                sum += v;
+                assert!((v - want[j]).abs() < 1e-4, "softmax {v} vs {}", want[j]);
+            }
+            assert!((sum - 1.0).abs() < 1e-4); // cada linha soma 1
+        }
+        // layernorm de [1,2,3]: média 2, var 2/3 → (x-2)/sqrt(2/3+eps) ≈ [-1.2247, 0, 1.2247].
+        let l = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).layernorm().to_vec();
+        for (v, w) in l.iter().zip(&[-1.2247356f32, 0.0, 1.2247356]) {
+            assert!((v - w).abs() < 1e-3, "layernorm {v} vs {w}");
+        }
+    }
+
     #[test]
     fn detect_nao_entra_em_panico() {
         let _caps = detect(); // só tem de correr sem panic

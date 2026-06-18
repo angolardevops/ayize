@@ -78,6 +78,45 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 "#;
 
+// Softmax por LINHA (d.m=rows, d.n=cols): um thread por linha, estável (subtrai o máximo).
+const SOFTMAX_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let row = g.x; if (row >= d.m) { return; }
+    let base = row * d.n;
+    var mx = a[base];
+    for (var j: u32 = 1u; j < d.n; j = j + 1u) { mx = max(mx, a[base + j]); }
+    var sum = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { let e = exp(a[base + j] - mx); out[base + j] = e; sum = sum + e; }
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { out[base + j] = out[base + j] / sum; }
+}
+"#;
+
+// LayerNorm por LINHA (normaliza para média 0 / variância 1, eps fixo). Sem gamma/beta.
+const LAYERNORM_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let row = g.x; if (row >= d.m) { return; }
+    let base = row * d.n;
+    let nf = f32(d.n);
+    var mean = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { mean = mean + a[base + j]; }
+    mean = mean / nf;
+    var v = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { let dd = a[base + j] - mean; v = v + dd * dd; }
+    let inv = 1.0 / sqrt(v / nf + 0.00001);
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { out[base + j] = (a[base + j] - mean) * inv; }
+}
+"#;
+
 pub struct WgpuDevice {
     name: String,
     device: wgpu::Device,
@@ -86,6 +125,8 @@ pub struct WgpuDevice {
     add_pipe: wgpu::ComputePipeline,
     relu_pipe: wgpu::ComputePipeline,
     tr_pipe: wgpu::ComputePipeline,
+    sm_pipe: wgpu::ComputePipeline,
+    ln_pipe: wgpu::ComputePipeline,
 }
 
 /// Constrói um pipeline de compute a partir de um shader WGSL (entry `main`).
@@ -133,6 +174,8 @@ impl WgpuDevice {
         let add_pipe = make_pipe(&device, ADD_WGSL, "add");
         let relu_pipe = make_pipe(&device, RELU_WGSL, "relu");
         let tr_pipe = make_pipe(&device, TRANSPOSE_WGSL, "transpose");
+        let sm_pipe = make_pipe(&device, SOFTMAX_WGSL, "softmax");
+        let ln_pipe = make_pipe(&device, LAYERNORM_WGSL, "layernorm");
 
         Some(WgpuDevice {
             name: format!("gpu-wgpu({})", info.name),
@@ -142,6 +185,8 @@ impl WgpuDevice {
             add_pipe,
             relu_pipe,
             tr_pipe,
+            sm_pipe,
+            ln_pipe,
         })
     }
 
@@ -436,6 +481,54 @@ impl<'d> DeviceTensor<'d> {
             buffer: out,
             rows: self.cols,
             cols: self.rows,
+        }
+    }
+
+    /// Softmax por linha → novo tensor residente (mesma forma).
+    pub fn softmax(&self) -> DeviceTensor<'d> {
+        let dims = Dims {
+            m: self.rows as u32,
+            n: self.cols as u32,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.sm_pipe,
+            &[&self.buffer],
+            self.rows * self.cols,
+            dims,
+            (self.rows as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// LayerNorm por linha (média 0 / variância 1, eps fixo; sem gamma/beta) → residente.
+    pub fn layernorm(&self) -> DeviceTensor<'d> {
+        let dims = Dims {
+            m: self.rows as u32,
+            n: self.cols as u32,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.ln_pipe,
+            &[&self.buffer],
+            self.rows * self.cols,
+            dims,
+            (self.rows as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
         }
     }
 
