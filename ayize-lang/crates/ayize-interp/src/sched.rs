@@ -1,0 +1,359 @@
+//! Escalonador cooperativo **determinista** + canais — núcleo do CSP da Ayize
+//! (Sprint 0: spike/prova de conceito; Sprint 1 liga-o ao avaliador).
+//!
+//! Modelo: cada `spawn` corre numa OS-thread, mas um *token* (um `Mutex` com
+//! `Condvar`) garante que **só uma tarefa corre de cada vez**. A escolha da
+//! próxima tarefa é *round-robin* sobre os ids por ordem de criação → o
+//! escalonamento é **reprodutível** (alinhado com o determinismo da Ayize).
+//!
+//! "Share by communicating" (Pike): pelos canais só viajam **valores próprios**
+//! ([`OwnedValue`], que é `Send`), nunca `Rc` partilhado do interpretador.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+
+/// Subconjunto transferível de `Value` (sem `Rc`): atravessa canais/`spawn`.
+/// Tipos não-transferíveis (closures, objetos, tensores) ficam de fora na v1.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OwnedValue {
+    Nil,
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    List(Vec<OwnedValue>),
+    Tuple(Vec<OwnedValue>),
+    Map(Vec<(String, OwnedValue)>),
+}
+
+/// Em que é que uma tarefa está bloqueada (para decidir se já é executável).
+#[derive(Clone, Copy, PartialEq)]
+enum Wait {
+    None,
+    Recv(usize),
+    Send(usize),
+}
+
+struct Channel {
+    buf: VecDeque<OwnedValue>,
+    cap: usize, // capacidade do buffer (>=1 nesta v1)
+    closed: bool,
+}
+
+struct Sched {
+    current: usize,      // id da tarefa que detém o token
+    waiting: Vec<Wait>,  // estado de bloqueio por tarefa
+    finished: Vec<bool>, // tarefas terminadas
+    chans: Vec<Channel>, // canais (id = índice)
+    shutdown: bool,      // aborta tudo (ex.: deadlock)
+}
+
+/// O escalonador partilhado (via `Arc`) por todas as tarefas.
+pub struct Scheduler {
+    inner: Mutex<Sched>,
+    cv: Condvar,
+    handles: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// Contexto entregue a cada tarefa: o seu id e o escalonador.
+#[derive(Clone)]
+pub struct Ctx {
+    pub sched: Arc<Scheduler>,
+    pub id: usize,
+}
+
+impl Ctx {
+    pub fn chan(&self, cap: usize) -> usize {
+        self.sched.new_chan(cap)
+    }
+    pub fn send(&self, ch: usize, v: OwnedValue) -> bool {
+        self.sched.send(self.id, ch, v)
+    }
+    pub fn recv(&self, ch: usize) -> Option<OwnedValue> {
+        self.sched.recv(self.id, ch)
+    }
+    pub fn close(&self, ch: usize) {
+        self.sched.close(ch)
+    }
+    pub fn spawn<F>(&self, f: F)
+    where
+        F: FnOnce(Ctx) + Send + 'static,
+    {
+        Scheduler::spawn(&self.sched, f)
+    }
+}
+
+impl Scheduler {
+    /// Corre `main` como tarefa 0 na thread atual e conduz tudo até ao fim.
+    /// `Err` se houve deadlock.
+    pub fn run<F>(main: F) -> Result<(), String>
+    where
+        F: FnOnce(Ctx) + Send + 'static,
+    {
+        let sched = Arc::new(Scheduler {
+            inner: Mutex::new(Sched {
+                current: 0,
+                waiting: vec![Wait::None],
+                finished: vec![false],
+                chans: Vec::new(),
+                shutdown: false,
+            }),
+            cv: Condvar::new(),
+            handles: Mutex::new(Vec::new()),
+        });
+
+        // A tarefa 0 já detém o token (current == 0): corre já.
+        main(Ctx { sched: sched.clone(), id: 0 });
+        sched.finish(0);
+
+        // join de todas as filhas (incl. netas, em vagas sucessivas).
+        loop {
+            let hs = std::mem::take(&mut *sched.handles.lock().unwrap());
+            if hs.is_empty() {
+                break;
+            }
+            for h in hs {
+                let _ = h.join();
+            }
+        }
+
+        if sched.inner.lock().unwrap().shutdown {
+            Err("deadlock: todas as tarefas ficaram bloqueadas".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn new_chan(&self, cap: usize) -> usize {
+        let mut g = self.inner.lock().unwrap();
+        g.chans.push(Channel { buf: VecDeque::new(), cap: cap.max(1), closed: false });
+        g.chans.len() - 1
+    }
+
+    /// Cria uma tarefa (OS-thread que espera pelo token antes de correr).
+    pub fn spawn<F>(sched: &Arc<Scheduler>, f: F)
+    where
+        F: FnOnce(Ctx) + Send + 'static,
+    {
+        let id = {
+            let mut g = sched.inner.lock().unwrap();
+            g.waiting.push(Wait::None);
+            g.finished.push(false);
+            g.waiting.len() - 1
+        };
+        let s = sched.clone();
+        let handle = std::thread::spawn(move || {
+            {
+                let mut g = s.inner.lock().unwrap();
+                while g.current != id && !g.shutdown {
+                    g = s.cv.wait(g).unwrap();
+                }
+                if g.shutdown {
+                    return;
+                }
+            }
+            f(Ctx { sched: s.clone(), id });
+            s.finish(id);
+        });
+        sched.handles.lock().unwrap().push(handle);
+    }
+
+    fn send(&self, me: usize, ch: usize, v: OwnedValue) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        loop {
+            if g.shutdown || g.chans[ch].closed {
+                return false;
+            }
+            if g.chans[ch].buf.len() < g.chans[ch].cap {
+                g.chans[ch].buf.push_back(v);
+                self.cv.notify_all();
+                return true;
+            }
+            g.waiting[me] = Wait::Send(ch);
+            let (ng, ok) = self.switch(g, me);
+            g = ng;
+            if !ok {
+                return false;
+            }
+        }
+    }
+
+    fn recv(&self, me: usize, ch: usize) -> Option<OwnedValue> {
+        let mut g = self.inner.lock().unwrap();
+        loop {
+            if g.shutdown {
+                return None;
+            }
+            if let Some(v) = g.chans[ch].buf.pop_front() {
+                self.cv.notify_all();
+                return Some(v);
+            }
+            if g.chans[ch].closed {
+                return None;
+            }
+            g.waiting[me] = Wait::Recv(ch);
+            let (ng, ok) = self.switch(g, me);
+            g = ng;
+            if !ok {
+                return None;
+            }
+        }
+    }
+
+    fn close(&self, ch: usize) {
+        let mut g = self.inner.lock().unwrap();
+        g.chans[ch].closed = true;
+        self.cv.notify_all();
+    }
+
+    fn finish(&self, me: usize) {
+        let mut g = self.inner.lock().unwrap();
+        g.finished[me] = true;
+        match Self::pick_next(&g, me) {
+            Some(n) => g.current = n,
+            None => {
+                // nenhuma executável: se restam tarefas por terminar, é deadlock.
+                if g.finished.iter().any(|f| !f) {
+                    g.shutdown = true;
+                }
+                g.current = usize::MAX;
+            }
+        }
+        self.cv.notify_all();
+    }
+
+    /// Cede o token à próxima tarefa executável e espera até voltar a ser a nossa
+    /// vez. Recebe e devolve o guard (o `Condvar::wait` consome-o). `false` se
+    /// entretanto houve shutdown.
+    fn switch<'a>(
+        &'a self,
+        mut g: MutexGuard<'a, Sched>,
+        me: usize,
+    ) -> (MutexGuard<'a, Sched>, bool) {
+        match Self::pick_next(&g, me) {
+            Some(n) => g.current = n,
+            None => {
+                g.shutdown = true;
+                self.cv.notify_all();
+                return (g, false);
+            }
+        }
+        self.cv.notify_all();
+        while g.current != me && !g.shutdown {
+            g = self.cv.wait(g).unwrap();
+        }
+        if g.shutdown {
+            return (g, false);
+        }
+        g.waiting[me] = Wait::None;
+        (g, true)
+    }
+
+    /// Próxima tarefa executável a partir de `me+1` (round-robin determinista).
+    fn pick_next(g: &Sched, me: usize) -> Option<usize> {
+        let n = g.finished.len();
+        for step in 1..=n {
+            let t = (me + step) % n;
+            if t == me || g.finished[t] {
+                continue;
+            }
+            if Self::runnable(g, t) {
+                return Some(t);
+            }
+        }
+        None
+    }
+
+    fn runnable(g: &Sched, t: usize) -> bool {
+        match g.waiting[t] {
+            Wait::None => true,
+            Wait::Recv(ch) => !g.chans[ch].buf.is_empty() || g.chans[ch].closed,
+            Wait::Send(ch) => g.chans[ch].buf.len() < g.chans[ch].cap || g.chans[ch].closed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// producer→consumer: 1000 inteiros por um canal, ordem FIFO.
+    #[test]
+    fn produtor_consumidor() {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let o = out.clone();
+        Scheduler::run(move |ctx| {
+            let ch = ctx.chan(1);
+            let done = ctx.chan(1);
+            ctx.spawn(move |c| {
+                for i in 0..1000 {
+                    c.send(ch, OwnedValue::Int(i));
+                }
+                c.close(ch);
+            });
+            let o2 = o.clone();
+            ctx.spawn(move |c| {
+                while let Some(OwnedValue::Int(n)) = c.recv(ch) {
+                    o2.lock().unwrap().push(n);
+                }
+                c.send(done, OwnedValue::Bool(true));
+            });
+            ctx.recv(done);
+        })
+        .unwrap();
+        let got = out.lock().unwrap().clone();
+        assert_eq!(got, (0..1000).collect::<Vec<_>>());
+    }
+
+    /// fan-in com canal de capacidade 1 (força bloqueio/troca) — a ordem tem de
+    /// ser IDÊNTICA em todas as execuções (determinismo do escalonador).
+    fn fan_in_once() -> Vec<i64> {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let o = out.clone();
+        Scheduler::run(move |ctx| {
+            let ch = ctx.chan(1);
+            let done = ctx.chan(1);
+            for p in 0..3i64 {
+                ctx.spawn(move |c| {
+                    for k in 0..5 {
+                        c.send(ch, OwnedValue::Int(p * 100 + k));
+                    }
+                    c.send(done, OwnedValue::Int(p));
+                });
+            }
+            let o2 = o.clone();
+            ctx.spawn(move |c| {
+                for _ in 0..15 {
+                    if let Some(OwnedValue::Int(n)) = c.recv(ch) {
+                        o2.lock().unwrap().push(n);
+                    }
+                }
+            });
+            for _ in 0..3 {
+                ctx.recv(done);
+            }
+        })
+        .unwrap();
+        let v = out.lock().unwrap().clone();
+        v
+    }
+
+    #[test]
+    fn fan_in_determinista() {
+        let baseline = fan_in_once();
+        assert_eq!(baseline.len(), 15);
+        for _ in 0..100 {
+            assert_eq!(fan_in_once(), baseline, "escalonamento NAO determinista");
+        }
+    }
+
+    #[test]
+    fn deadlock_e_detectado() {
+        let r = Scheduler::run(|ctx| {
+            let ch = ctx.chan(1);
+            ctx.recv(ch);
+        });
+        assert!(r.is_err());
+    }
+}
