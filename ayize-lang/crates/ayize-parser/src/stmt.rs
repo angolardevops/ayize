@@ -179,11 +179,21 @@ impl Parser {
             Some(Token::Match) => self.parse_match(),
             Some(Token::For) => {
                 self.advance();
-                let var = self.ident()?;
+                // `for x in …` ou `for (a, b, …) in …` (destructuring).
+                let vars = if self.eat(&Token::LParen) {
+                    let mut vs = vec![self.ident()?];
+                    while self.eat(&Token::Comma) {
+                        vs.push(self.ident()?);
+                    }
+                    self.expect(Token::RParen)?;
+                    vs
+                } else {
+                    vec![self.ident()?]
+                };
                 self.expect(Token::In)?;
                 let iter = self.parse_cond_expr()?;
                 let body = self.parse_block()?;
-                Ok(Stmt::For { var, iter, body })
+                Ok(Stmt::For { vars, iter, body })
             }
             Some(Token::While) => {
                 self.advance();

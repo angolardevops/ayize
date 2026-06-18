@@ -542,14 +542,14 @@ mod tests {
     }
 
     #[test]
-    fn indice_negativo_e_erro() {
+    fn indice_negativo_conta_do_fim() {
+        // `-1` é o último elemento; um negativo fora dos limites continua a ser erro E0502.
         let g = load("fn at(xs, i) { return xs[i] }");
         let f = lookup(&g, "at").unwrap();
-        let xs = list(vec![Value::Int(1)]);
-        assert_eq!(
-            call(f, vec![xs, Value::Int(-1)]).unwrap_err().code(),
-            "E0502"
-        );
+        let xs = list(vec![Value::Int(10), Value::Int(20), Value::Int(30)]);
+        assert_eq!(call(f.clone(), vec![xs.clone(), Value::Int(-1)]).unwrap(), Value::Int(30));
+        assert_eq!(call(f.clone(), vec![xs.clone(), Value::Int(-3)]).unwrap(), Value::Int(10));
+        assert_eq!(call(f, vec![xs, Value::Int(-9)]).unwrap_err().code(), "E0502");
     }
 
     #[test]
