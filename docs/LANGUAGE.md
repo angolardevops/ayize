@@ -308,8 +308,11 @@ fn main() {
 }
 ```
 
-Módulos da stdlib: `log`, `crypto`, `hash`, `path`, `time`, `regex`, `random`,
+Módulos da stdlib: `log`, `crypto`, `hash`, `path`, `time`, `regex`, `random`, `math`,
 `csv`, `json`, `fs`, `io`, `os`, `linalg`, `nn`, `tokenizer`, `gpt`, `http`.
+
+`math` traz `sqrt`/`exp`/`ln`/`log10`/`sin`/`cos`/`tan`, `floor`/`ceil`/`round` (→ int),
+`abs` (preserva int/float), `pow(b, e)`, `min`/`max`. (`**` já é o operador de potência.)
 Exemplos em [`../ayize-lang/examples/stdlib/`](../ayize-lang/examples/stdlib/).
 
 ## Tensores e o operador `@`

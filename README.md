@@ -127,7 +127,8 @@ fn main() {
 ```
 
 Módulos disponíveis a partir de `.az`: `log`, `crypto`, `hash`, `path`, `time`,
-`regex`, `random`, `csv`, `json`, `fs`, `io`, `os`, `linalg` (tensores),
+`regex`, `random`, `math` (sqrt/exp/ln/sin/floor/abs/pow/min/max), `csv`, `json`,
+`fs`, `io`, `os`, `linalg` (tensores),
 `nn` (redes), `tokenizer` (char + BPE), `gpt` (nanoGPT), `http` (cliente/servidor
 com TLS real). Exemplos por módulo em [`ayize-lang/examples/stdlib/`](ayize-lang/examples/stdlib/).
 
