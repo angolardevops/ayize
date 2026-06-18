@@ -241,6 +241,23 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn device_tensor_layernorm_affine() {
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        // y = gamma·x̂ + beta. Linha [1,2,3]: x̂≈[-1.2247,0,1.2247]; gamma=[2,1,0.5], beta=[0.1,0,-0.1].
+        let y = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).layernorm_affine(&[2.0, 1.0, 0.5], &[0.1, 0.0, -0.1], 1e-5).to_vec();
+        let xhat = [-1.2247356f32, 0.0, 1.2247356];
+        let (gamma, beta) = ([2.0f32, 1.0, 0.5], [0.1f32, 0.0, -0.1]);
+        for j in 0..3 {
+            let want = xhat[j] * gamma[j] + beta[j];
+            assert!((y[j] - want).abs() < 2e-3, "ln_affine {} vs {want}", y[j]);
+        }
+    }
+
     #[test]
     fn detect_nao_entra_em_panico() {
         let _caps = detect(); // só tem de correr sem panic
