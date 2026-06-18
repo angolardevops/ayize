@@ -14,6 +14,7 @@ const BUILTINS: &[&str] = &[
     "is_err",
     "unwrap_or",
     "assert",
+    "len",
 ];
 
 struct Sym {
