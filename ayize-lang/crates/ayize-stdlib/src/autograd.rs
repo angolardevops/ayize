@@ -157,6 +157,11 @@ fn accumulate(v: &Var, contribution: Tensor) {
 
 /// Soma elemento-a-elemento (formas iguais). `d/da = d/db = 1`.
 pub fn add(a: &Var, b: &Var) -> Var {
+    // Residente na GPU se pelo menos uma entrada já lá estiver (não puxar p/ CPU só p/ somar).
+    #[cfg(feature = "gpu")]
+    if let Some(out) = add_resident(a, b) {
+        return out;
+    }
     let value = ewise_add(&a.value(), &b.value());
     let (ac, bc) = (a.clone(), b.clone());
     Var::from(
@@ -167,6 +172,36 @@ pub fn add(a: &Var, b: &Var) -> Var {
             accumulate(&bc, g.clone());
         }),
     )
+}
+
+/// `add` residente: soma dois buffers na GPU → resultado lazy. `None` se nenhuma entrada
+/// estiver residente ou as formas diferirem (→ caminho CPU). O backward (`d=1` para ambos)
+/// não precisa dos valores, por isso não descarrega nada.
+#[cfg(feature = "gpu")]
+fn add_resident(a: &Var, b: &Var) -> Option<Var> {
+    let dev = linalg::gpu_device()?;
+    let resident = a.0.borrow().dev.borrow().is_some() || b.0.borrow().dev.borrow().is_some();
+    if !resident || a.shape() != b.shape() {
+        return None;
+    }
+    ensure_resident(dev, a);
+    ensure_resident(dev, b);
+    let cdt = {
+        let (ab, bb) = (a.0.borrow(), b.0.borrow());
+        let (adt, bdt) = (ab.dev.borrow(), bb.dev.borrow());
+        adt.as_ref().unwrap().add(bdt.as_ref().unwrap())
+    };
+    let shape = vec![cdt.rows, cdt.cols];
+    let (ac, bc) = (a.clone(), b.clone());
+    Some(Var::from_resident(
+        shape,
+        cdt,
+        vec![a.clone(), b.clone()],
+        Box::new(move |g| {
+            accumulate(&ac, g.clone());
+            accumulate(&bc, g.clone());
+        }),
+    ))
 }
 
 /// Produto de matrizes `[m,k] @ [k,n] -> [m,n]`.
@@ -249,6 +284,11 @@ fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
 
 /// ReLU elemento-a-elemento. `d/dx = 1 se x>0, senão 0`.
 pub fn relu(a: &Var) -> Var {
+    // Se a entrada já está na GPU, faz o relu lá e mantém o resultado residente.
+    #[cfg(feature = "gpu")]
+    if let Some(out) = relu_resident(a) {
+        return out;
+    }
     let av = a.value();
     let value = linalg::relu(&av);
     let mask = Tensor {
@@ -261,6 +301,33 @@ pub fn relu(a: &Var) -> Var {
         vec![a.clone()],
         Box::new(move |g| accumulate(&ac, ewise_mul(g, &mask))),
     )
+}
+
+/// `relu` residente: só quando a entrada **já está na GPU** (senão `None` → CPU; não vale
+/// a pena subir só para um relu). O resultado fica lazy; o backward descarrega `x` sob
+/// procura para a máscara `(x>0)`.
+#[cfg(feature = "gpu")]
+fn relu_resident(a: &Var) -> Option<Var> {
+    let rdt = {
+        let ab = a.0.borrow();
+        let adt = ab.dev.borrow();
+        adt.as_ref()?.relu()
+    };
+    let shape = vec![rdt.rows, rdt.cols];
+    let ac = a.clone();
+    Some(Var::from_resident(
+        shape,
+        rdt,
+        vec![a.clone()],
+        Box::new(move |g| {
+            let xv = ac.value(); // download sob procura, só no backward
+            let mask = Tensor {
+                shape: xv.shape.clone(),
+                data: xv.data.iter().map(|x| if *x > 0.0 { 1.0 } else { 0.0 }).collect(),
+            };
+            accumulate(&ac, ewise_mul(g, &mask));
+        }),
+    ))
 }
 
 /// Soma um bias `[out]` a cada linha de `x` `[n, out]` (broadcast).
@@ -768,6 +835,39 @@ mod tests {
         for v in [&a, &b, &c] {
             assert!(v.grad().data.iter().all(|g| g.is_finite()));
             assert!(v.grad().data.iter().any(|g| g.abs() > 0.0));
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn relu_e_add_residentes_encadeiam() {
+        // matmul → relu → add tudo residente: relu/add só correm na GPU porque a entrada
+        // já lá está, e devolvem resultados lazy (value=None). Resultado == referência CPU.
+        let n = 64usize;
+        let mk = |f: &dyn Fn(usize) -> f32| {
+            Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
+        };
+        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
+
+        let h = matmul(&x, &w); // lazy resident
+        let r = relu(&h); // entrada residente → relu na GPU → lazy
+        assert!(r.0.borrow().value.borrow().is_none(), "relu devia ficar lazy");
+        assert!(r.0.borrow().dev.borrow().is_some(), "relu devia ficar residente");
+        let s = add(&r, &r); // ambos residentes → add na GPU → lazy
+        assert!(s.0.borrow().value.borrow().is_none(), "add devia ficar lazy");
+
+        let l = sum(&s);
+        backward(&l);
+
+        // referência CPU: s = 2 · relu(x@w)
+        let hcpu = linalg::matmul(&x.value(), &w.value()).unwrap();
+        let rcpu = linalg::relu(&hcpu);
+        for (got, want) in s.value().data.iter().zip(&rcpu.data) {
+            assert!((got - 2.0 * want).abs() < 1e-1, "fwd {got} vs {}", 2.0 * want);
+        }
+        for v in [&x, &w] {
+            assert!(v.grad().data.iter().all(|g| g.is_finite()));
         }
     }
 

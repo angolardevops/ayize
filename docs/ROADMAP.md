@@ -107,9 +107,13 @@ Milestones realistas:
         `value()` (ex.: a loss final), e o backward descarrega as entradas sob procura. O
         `value` (CPU), quando presente, é a fonte de verdade (invalidado em `set_value`).
         Validado: `(A@B)@C` mantém o intermédio **lazy** na GPU (`value=None`), forward == CPU
-        e backward com gradientes corretos. Falta: estender a residência às outras ops
-        (`relu`/`add`/`layernorm`/…) → forward+backward **sem cópias por op** = o ganho pleno
-        de treino. É a contraparte do `tensor.to(device)` do PyTorch.
+        e backward com gradientes corretos.
+        - ✅ **`relu` e `add` residentes:** quando a entrada já está na GPU, correm lá (shaders
+          do `DeviceTensor`) e devolvem resultados lazy. Regra: nunca puxar ao CPU só para uma
+          op elementwise. `matmul → relu → add` fica **toda residente** (validado == CPU).
+        - ⬜ Falta `layernorm`/`gelu`/`softmax` residentes (shaders já existem no `DeviceTensor`,
+          falta ligá-los ao autograd com o backward) → forward+backward **sem cópias por op**
+          = o ganho pleno de treino. É a contraparte do `tensor.to(device)` do PyTorch.
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
