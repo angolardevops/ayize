@@ -51,6 +51,10 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
      **métodos com `self`** (mutam o struct por referência, como o `Rc`), e structs como
      parâmetro. Structs com campos não-numéricos (ex.: `string`) caem no interpretador.
      Validado no CLI: `Conta{saldo}.deposita` compilado == interpretado (175).
+   - ✅ **booleanos** `&&`/`||` (com **curto-circuito** via basic blocks + phi) e `!` —
+     fiéis ao interpretador (o lado direito de `&&`/`||` só corre se necessário, por isso o
+     flag de overflow não dispara à toa). Validado: `x != 0 && (10/x) > 1` com `x=0` não
+     avalia a divisão.
 3. ✅ **Otimização (mem2reg + pipeline `O2`)** — antes do JIT, o módulo passa pelo pipeline
    padrão do LLVM (`module.run_passes("default<O2>", …)`): o `mem2reg` promove as allocas das
    variáveis a registos SSA (eliminando as cópias load/store do modelo de allocas) e seguem-se

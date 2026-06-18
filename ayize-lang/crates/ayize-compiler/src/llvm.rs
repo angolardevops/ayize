@@ -543,6 +543,41 @@ impl<'ctx> Codegen<'ctx> {
         }
     }
 
+    /// `and`/`or` com **curto-circuito** (basic blocks + phi), como o interpretador: o lado
+    /// direito só corre se o esquerdo não decidir o resultado. Devolve `Val::I` (0/1).
+    fn gen_logical(
+        &self,
+        op: &BinOp,
+        left: &Expr,
+        right: &Expr,
+        scope: &Scope<'ctx>,
+    ) -> Option<Val<'ctx>> {
+        let func = self.builder.get_insert_block()?.get_parent()?;
+        let lhs = self.gen_cond(left, scope)?; // i1
+        let entry = self.builder.get_insert_block()?;
+        let rhs_bb = self.ctx.append_basic_block(func, "logic_rhs");
+        let cont_bb = self.ctx.append_basic_block(func, "logic_cont");
+        // and: se lhs for falso → resultado falso (salta o rhs); or: se lhs for verdadeiro
+        // → resultado verdadeiro (salta o rhs).
+        match op {
+            BinOp::And => self.builder.build_conditional_branch(lhs, rhs_bb, cont_bb).ok()?,
+            BinOp::Or => self.builder.build_conditional_branch(lhs, cont_bb, rhs_bb).ok()?,
+            _ => return None,
+        };
+        self.builder.position_at_end(rhs_bb);
+        let rhs = self.gen_cond(right, scope)?; // i1 (pode gerar os seus próprios blocos)
+        let rhs_end = self.builder.get_insert_block()?;
+        self.builder.build_unconditional_branch(cont_bb).ok()?;
+
+        self.builder.position_at_end(cont_bb);
+        let i1 = self.ctx.bool_type();
+        let short = i1.const_int(u64::from(matches!(op, BinOp::Or)), false); // and→0, or→1
+        let phi = self.builder.build_phi(i1, "logic").ok()?;
+        phi.add_incoming(&[(&short, entry), (&rhs, rhs_end)]);
+        let r = phi.as_basic_value().into_int_value();
+        Some(Val::I(self.builder.build_int_z_extend(r, self.ctx.i64_type(), "zext").ok()?))
+    }
+
     fn gen_expr(&self, e: &Expr, scope: &Scope<'ctx>) -> Option<Val<'ctx>> {
         match e {
             Expr::Int(n) => Some(Val::I(self.ctx.i64_type().const_int(*n as u64, true))),
@@ -565,14 +600,22 @@ impl<'ctx> Codegen<'ctx> {
                 // struct: o "valor" é o próprio ponteiro (referência).
                 (ptr, Slot::Struct(idx)) => Some(Val::S(ptr, idx)),
             },
-            Expr::Unary {
-                op: UnOp::Neg,
-                expr,
-            } => match self.gen_expr(expr, scope)? {
+            Expr::Unary { op: UnOp::Neg, expr } => match self.gen_expr(expr, scope)? {
                 Val::I(i) => Some(Val::I(self.builder.build_int_neg(i, "neg").ok()?)),
                 Val::F(f) => Some(Val::F(self.builder.build_float_neg(f, "fneg").ok()?)),
                 Val::S(..) => None,
             },
+            // `not e`: negação booleana → i64 0/1 (a representação de bool no subset).
+            Expr::Unary { op: UnOp::Not, expr } => {
+                let c = self.gen_cond(expr, scope)?;
+                let n = self.builder.build_not(c, "not").ok()?;
+                Some(Val::I(self.builder.build_int_z_extend(n, self.ctx.i64_type(), "zext").ok()?))
+            }
+            // `and`/`or` curto-circuitam (como o interpretador): o lado direito só é avaliado
+            // se necessário — preserva a semântica (e o flag de overflow não dispara à toa).
+            Expr::Binary { op: op @ (BinOp::And | BinOp::Or), left, right } => {
+                self.gen_logical(op, left, right, scope)
+            }
             Expr::Binary { op, left, right } => {
                 let a = self.gen_expr(left, scope)?;
                 let b = self.gen_expr(right, scope)?;
@@ -995,5 +1038,20 @@ mod tests {
     #[test]
     fn fora_do_subset_devolve_none() {
         assert_eq!(jit_main("fn main() { return \"x\" }"), None);
+    }
+
+    #[test]
+    fn jit_and_or_not() {
+        // `&&`/`||` curto-circuitam; `!` nega. Resultado bool = i64 0/1.
+        let src = "fn main() -> int {\n  let a = 3 > 1 && 2 < 5\n  let b = 1 > 9 || 4 == 4\n  let c = !(1 > 9)\n  if a && b && c { return 1 }\n  return 0\n}";
+        assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+    }
+
+    #[test]
+    fn jit_and_curto_circuito_evita_overflow() {
+        // O lado direito (10/0, que dispararia E0501) NÃO é avaliado porque o esquerdo é
+        // falso — curto-circuito fiel ao interpretador. main devolve 7.
+        let src = "fn main() -> int {\n  let x = 0\n  if x != 0 && (10 / x) > 1 { return 1 }\n  return 7\n}";
+        assert_eq!(jit_main(src), Some(JitValue::Int(7)));
     }
 }
