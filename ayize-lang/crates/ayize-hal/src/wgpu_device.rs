@@ -79,6 +79,39 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 "#;
 
+// Backward do ReLU: out = g · (x>0). Bindings: g, x, out, dims (`d.m` = nº de elementos).
+const RELU_BWD_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> g: array<f32>;
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x; if (i >= d.m) { return; }
+    out[i] = select(0.0, g[i], x[i] > 0.0);
+}
+"#;
+
+// Backward do GELU: out = g · gelu'(x) (derivada da aprox. tanh). Bindings: g, x, out, dims.
+const GELU_BWD_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> g: array<f32>;
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x; if (i >= d.m) { return; }
+    let xx = x[i];
+    let inner = 0.7978846 * (xx + 0.044715 * xx * xx * xx);
+    let t = tanh(inner);
+    let dinner = 0.7978846 * (1.0 + 3.0 * 0.044715 * xx * xx);
+    let deriv = 0.5 * (1.0 + t) + 0.5 * xx * (1.0 - t * t) * dinner;
+    out[i] = g[i] * deriv;
+}
+"#;
+
 // Transposta: `inp` é rows×cols (d.m=rows, d.n=cols) → out é cols×rows. Bindings: inp, out, dims.
 const TRANSPOSE_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, pad: u32 };
@@ -171,6 +204,8 @@ pub struct WgpuDevice {
     ln_pipe: wgpu::ComputePipeline,
     ln_aff_pipe: wgpu::ComputePipeline,
     gelu_pipe: wgpu::ComputePipeline,
+    relu_bwd_pipe: wgpu::ComputePipeline,
+    gelu_bwd_pipe: wgpu::ComputePipeline,
 }
 
 /// Constrói um pipeline de compute a partir de um shader WGSL (entry `main`).
@@ -222,6 +257,8 @@ impl WgpuDevice {
         let ln_pipe = make_pipe(&device, LAYERNORM_WGSL, "layernorm");
         let ln_aff_pipe = make_pipe(&device, LAYERNORM_AFFINE_WGSL, "layernorm_affine");
         let gelu_pipe = make_pipe(&device, GELU_WGSL, "gelu");
+        let relu_bwd_pipe = make_pipe(&device, RELU_BWD_WGSL, "relu_bwd");
+        let gelu_bwd_pipe = make_pipe(&device, GELU_BWD_WGSL, "gelu_bwd");
 
         Some(WgpuDevice {
             name: format!("gpu-wgpu({})", info.name),
@@ -235,6 +272,8 @@ impl WgpuDevice {
             ln_pipe,
             ln_aff_pipe,
             gelu_pipe,
+            relu_bwd_pipe,
+            gelu_bwd_pipe,
         })
     }
 
@@ -520,6 +559,45 @@ impl<'d> DeviceTensor<'d> {
         let out = self.dev.dispatch(
             &self.dev.gelu_pipe,
             &[&self.buffer],
+            n,
+            dims,
+            (n as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// Backward do ReLU: `self` (= gradiente) `· (x>0)` → residente. `x` é a entrada.
+    pub fn relu_grad(&self, x: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+        self.elementwise_grad(&self.dev.relu_bwd_pipe, x)
+    }
+
+    /// Backward do GELU: `self` (= gradiente) `· gelu'(x)` → residente. `x` é a entrada.
+    pub fn gelu_grad(&self, x: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+        self.elementwise_grad(&self.dev.gelu_bwd_pipe, x)
+    }
+
+    /// Backward elementwise de 2 entradas (gradiente `self`, entrada `x`) → residente.
+    fn elementwise_grad(
+        &self,
+        pipe: &wgpu::ComputePipeline,
+        x: &DeviceTensor<'d>,
+    ) -> DeviceTensor<'d> {
+        let n = self.rows * self.cols;
+        let dims = Dims {
+            m: n as u32,
+            n: 0,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            pipe,
+            &[&self.buffer, &x.buffer],
             n,
             dims,
             (n as u32).div_ceil(64),
