@@ -140,8 +140,10 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                     collect_names_block(eb, names);
                 }
             }
-            Stmt::For { var, iter, body } => {
-                names.insert(var.clone());
+            Stmt::For { vars, iter, body } => {
+                for v in vars {
+                    names.insert(v.clone());
+                }
                 collect_names_expr(iter, names);
                 collect_names_block(body, names);
             }

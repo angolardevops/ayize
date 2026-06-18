@@ -109,7 +109,9 @@ let n = unwrap_or("42".to_int(), 0)                            // 42  ("x".to_in
 
 ```ayize
 let xs = [10, 20, 30]
-print("${xs[1]}")          // 20  (indexação)
+print("${xs[1]}")          // 20  (indexação; xs[-1] = último = 30)
+print("${"ayize"[0]}")     // a   (strings também se indexam, por carácter)
+print("${3 in xs}")        // true (operador `in`: pertença em lista/string/mapa)
 for x in xs { print("${x}") }
 
 let par = (1, "um")        // tuplo
@@ -171,6 +173,8 @@ if let v = talvez_valor() {
 
 for x in xs { ... }            // itera uma lista
 for i in 0..n { ... }          // intervalo [0, n)  (e 0..=n inclui n)
+for (a, b) in pares { ... }    // destructuring de tuplos/pares
+for (k, v) in mapa { ... }     // itera um mapa como pares (chave, valor)
 while cond { ... }             // repete enquanto verdadeiro
 loop { ... break }             // repete para sempre; sai com break
 // break / continue só dentro de ciclos (senão E0451)

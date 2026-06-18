@@ -343,23 +343,32 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             match (&b, &i) {
                 (Value::List(xs), Value::Int(idx)) => {
                     let len = xs.borrow().len();
-                    if *idx < 0 || *idx as usize >= len {
-                        // Causa raiz: o índice exato e o tamanho real da lista.
-                        return Err(rt(
+                    match norm_index(*idx, len) {
+                        // negativos contam do fim (`-1` = último).
+                        Some(i) => Ok(xs.borrow()[i].clone()),
+                        None => Err(rt(
                             "E0502",
-                            format!("index {idx} out of range: the list has {len} elements (valid indices: 0..{len})"),
-                        ));
+                            format!("index {idx} out of range: the list has {len} elements"),
+                        )),
                     }
-                    Ok(xs.borrow()[*idx as usize].clone())
                 }
-                (Value::Tuple(xs), Value::Int(idx)) => {
-                    if *idx < 0 || *idx as usize >= xs.len() {
-                        return Err(rt(
+                (Value::Tuple(xs), Value::Int(idx)) => match norm_index(*idx, xs.len()) {
+                    Some(i) => Ok(xs[i].clone()),
+                    None => Err(rt(
+                        "E0502",
+                        format!("index {idx} out of range: the tuple has {} elements", xs.len()),
+                    )),
+                },
+                // indexar uma string → o carácter nessa posição (string de 1 char).
+                (Value::Str(s), Value::Int(idx)) => {
+                    let chars: Vec<char> = s.chars().collect();
+                    match norm_index(*idx, chars.len()) {
+                        Some(i) => Ok(Value::Str(Rc::new(chars[i].to_string()))),
+                        None => Err(rt(
                             "E0502",
-                            format!("index {idx} out of range: the tuple has {} elements (valid indices: 0..{})", xs.len(), xs.len()),
-                        ));
+                            format!("index {idx} out of range: the string has {} characters", chars.len()),
+                        )),
                     }
-                    Ok(xs[*idx as usize].clone())
                 }
                 (Value::Map(m), Value::Str(key)) => {
                     let map = m.borrow();
@@ -382,7 +391,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 (other, _) => Err(rt(
                     "E0503",
                     format!(
-                        "only a list, tuple or map can be indexed, but this is {}",
+                        "only a list, tuple, map or string can be indexed, but this is {}",
                         type_name(other)
                     ),
                 )),
@@ -622,7 +631,8 @@ fn map_method(
         "values" => Ok(Value::List(Rc::new(RefCell::new(
             m.borrow().iter().map(|(_, v)| v.clone()).collect(),
         )))),
-        "has" => {
+        // `has`/`contains` — pertença de uma chave (contains permite `k in mapa`).
+        "has" | "contains" => {
             let k = key_arg(0)?;
             Ok(Value::Bool(m.borrow().iter().any(|(kk, _)| *kk == k)))
         }
@@ -796,6 +806,45 @@ fn run_defers(deferred: Vec<&Expr>, env: &Env) -> EvalResult<()> {
     }
 }
 
+/// Liga um item de iteração às variáveis do `for`: 1 nome → o item inteiro; vários nomes →
+/// destructuring de um tuplo/lista com a aridade exata (senão E0504).
+fn bind_vars(scope: &Env, vars: &[String], item: Value) -> EvalResult<()> {
+    if vars.len() == 1 {
+        scope.borrow_mut().define(&vars[0], item);
+        return Ok(());
+    }
+    let parts: Vec<Value> = match item {
+        Value::Tuple(xs) => (*xs).clone(),
+        Value::List(xs) => xs.borrow().clone(),
+        other => {
+            return Err(rt(
+                "E0504",
+                format!("cannot destructure {} into {} names", type_name(&other), vars.len()),
+            ))
+        }
+    };
+    if parts.len() != vars.len() {
+        return Err(rt(
+            "E0504",
+            format!("destructuring expected {} values, got {}", vars.len(), parts.len()),
+        ));
+    }
+    for (name, v) in vars.iter().zip(parts) {
+        scope.borrow_mut().define(name, v);
+    }
+    Ok(())
+}
+
+/// Normaliza um índice (suporta negativos: `-1` = último). `None` se ficar fora dos limites.
+fn norm_index(idx: i64, len: usize) -> Option<usize> {
+    let i = if idx < 0 { idx + len as i64 } else { idx };
+    if i < 0 || i as usize >= len {
+        None
+    } else {
+        Some(i as usize)
+    }
+}
+
 /// Casa um padrão com um valor. `Some(binding)` = casa, com `binding = Some(nome)` para um
 /// padrão de ligação e `None` para os restantes; `None` (externo) = não casa.
 fn pattern_match<'a>(pat: &'a Pattern, v: &Value) -> Option<Option<&'a str>> {
@@ -902,14 +951,16 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             match (b, i) {
                 (Value::List(xs), Value::Int(idx)) => {
                     let len = xs.borrow().len();
-                    if idx < 0 || idx as usize >= len {
-                        return Err(rt(
+                    match norm_index(idx, len) {
+                        Some(i) => {
+                            xs.borrow_mut()[i] = v;
+                            Ok(None)
+                        }
+                        None => Err(rt(
                             "E0502",
                             format!("index {idx} out of range: the list has {len} elements"),
-                        ));
+                        )),
                     }
-                    xs.borrow_mut()[idx as usize] = v;
-                    Ok(None)
                 }
                 (Value::Map(m), Value::Str(key)) => {
                     let mut map = m.borrow_mut();
@@ -1011,46 +1062,41 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
             }
         }
-        Stmt::For { var, iter, body } => match eval_expr(iter, env)? {
-            Value::List(items) => {
-                let snapshot: Vec<Value> = items.borrow().clone();
-                for item in snapshot {
-                    let scope = child(env);
-                    scope.borrow_mut().define(var, item);
-                    match exec_block(body, &scope)? {
-                        Flow::Return(v) => return Ok(Some(Flow::Return(v))),
-                        Flow::Break => break,               // sai do `for`
-                        Flow::Continue | Flow::Normal => {} // próxima iteração
-                    }
-                }
-                Ok(None)
-            }
-            // `for k in mapa` itera as CHAVES (como em Python).
-            Value::Map(m) => {
-                let keys: Vec<Value> = m
+        Stmt::For { vars, iter, body } => {
+            // Itens a iterar: lista → elementos; mapa → a chave (1 var, como Python) ou o par
+            // `(chave, valor)` (com destructuring `for (k, v) in m`).
+            let items: Vec<Value> = match eval_expr(iter, env)? {
+                Value::List(xs) => xs.borrow().clone(),
+                Value::Map(m) => m
                     .borrow()
                     .iter()
-                    .map(|(k, _)| Value::Str(Rc::new(k.clone())))
-                    .collect();
-                for key in keys {
-                    let scope = child(env);
-                    scope.borrow_mut().define(var, key);
-                    match exec_block(body, &scope)? {
-                        Flow::Return(v) => return Ok(Some(Flow::Return(v))),
-                        Flow::Break => break,
-                        Flow::Continue | Flow::Normal => {}
-                    }
+                    .map(|(k, v)| {
+                        let key = Value::Str(Rc::new(k.clone()));
+                        if vars.len() == 1 {
+                            key
+                        } else {
+                            Value::Tuple(Rc::new(vec![key, v.clone()]))
+                        }
+                    })
+                    .collect(),
+                other => {
+                    return Err(rt(
+                        "E0504",
+                        format!("`for` only iterates over lists and maps, but this is {}", type_name(&other)),
+                    ))
                 }
-                Ok(None)
+            };
+            for item in items {
+                let scope = child(env);
+                bind_vars(&scope, vars, item)?;
+                match exec_block(body, &scope)? {
+                    Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                    Flow::Break => break,
+                    Flow::Continue | Flow::Normal => {}
+                }
             }
-            other => Err(rt(
-                "E0504",
-                format!(
-                    "`for` only iterates over lists and maps, but this is {}",
-                    type_name(&other)
-                ),
-            )),
-        },
+            Ok(None)
+        }
         Stmt::While { cond, body } => {
             // O `while` re-avalia a condição a cada volta; tem de ser booleana.
             while eval_cond(cond, env)? {

@@ -175,10 +175,12 @@ impl Resolver {
                     self.resolve_block(eb);
                 }
             }
-            Stmt::For { var, iter, body } => {
+            Stmt::For { vars, iter, body } => {
                 self.resolve_expr(iter);
                 self.begin();
-                self.declare(var);
+                for v in vars {
+                    self.declare(v);
+                }
                 self.loop_depth += 1;
                 for s in body {
                     self.resolve_stmt(&s.node);

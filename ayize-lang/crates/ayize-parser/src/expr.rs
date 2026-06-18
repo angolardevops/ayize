@@ -13,7 +13,7 @@ fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
         DotDot | DotDotEq => (3, 4),               // `..`/`..=` (range) — bem fraco
         OrOr => (5, 6),
         AndAnd => (7, 8),
-        EqEq | NotEq | Lt | Gt | Le | Ge => (9, 10),
+        EqEq | NotEq | Lt | Gt | Le | Ge | In => (9, 10), // `in` = pertença (membership)
         Plus | Minus => (11, 12),
         Star | Slash | Percent | At => (13, 14),   // @ junto a * e /
         Power => (16, 15),                          // **  — mais forte e à direita
@@ -93,7 +93,13 @@ impl Parser {
             let _ = l_bp;
             self.advance(); // consome o operador
             let right = self.parse_expr(r_bp)?;
-            left = if matches!(tok, Token::DotDot | Token::DotDotEq) {
+            left = if matches!(tok, Token::In) {
+                // `a in b` ≡ `b.contains(a)` (listas/strings/mapas têm `contains`).
+                Expr::Call {
+                    callee: Box::new(Expr::Field { base: Box::new(right), name: "contains".into() }),
+                    args: vec![left],
+                }
+            } else if matches!(tok, Token::DotDot | Token::DotDotEq) {
                 Expr::Range {
                     start: Box::new(left),
                     end: Box::new(right),
