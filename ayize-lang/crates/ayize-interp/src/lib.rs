@@ -3,6 +3,7 @@
 pub mod env;
 pub mod eval;
 pub mod modules;
+pub mod sched;
 pub mod value;
 
 pub use env::{assign, child, global, lookup, Env};
