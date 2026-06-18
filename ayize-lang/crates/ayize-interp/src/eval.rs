@@ -483,6 +483,27 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             };
             Ok(xs.borrow().get(i).cloned().unwrap_or(Value::Nil))
         }
+        // `join(sep)` — junta uma lista de strings com o separador → string (inverso do split).
+        "join" => {
+            let sep = match args.first() {
+                Some(Value::Str(s)) => s.to_string(),
+                _ => return Err(rt("E0546", "`join` expects a string separator")),
+            };
+            let borrow = xs.borrow();
+            let mut parts = Vec::with_capacity(borrow.len());
+            for x in borrow.iter() {
+                match x {
+                    Value::Str(s) => parts.push(s.to_string()),
+                    other => {
+                        return Err(rt(
+                            "E0546",
+                            format!("`join` needs a list of strings, found {}", type_name(other)),
+                        ))
+                    }
+                }
+            }
+            Ok(Value::Str(Rc::new(parts.join(&sep))))
+        }
         // `map(f)` — aplica `f` a cada elemento → nova lista. `f` é uma função/closure.
         "map" => {
             let f = args.first().cloned().ok_or_else(|| rt("E0546", "`map` needs a function"))?;
@@ -602,6 +623,20 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
             };
             Ok(Value::List(Rc::new(RefCell::new(parts))))
         }
+        // `chars()` → lista de strings de 1 carácter.
+        "chars" => Ok(Value::List(Rc::new(RefCell::new(
+            s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect(),
+        )))),
+        // `to_int()`/`to_float()` → Result (parse seguro; compõe com `?`). Espaços nas pontas
+        // são ignorados.
+        "to_int" => Ok(match s.trim().parse::<i64>() {
+            Ok(n) => Value::Result(true, Rc::new(Value::Int(n))),
+            Err(_) => Value::Result(false, Rc::new(Value::Str(Rc::new(format!("cannot parse `{s}` as int"))))),
+        }),
+        "to_float" => Ok(match s.trim().parse::<f64>() {
+            Ok(x) => Value::Result(true, Rc::new(Value::Float(x))),
+            Err(_) => Value::Result(false, Rc::new(Value::Str(Rc::new(format!("cannot parse `{s}` as float"))))),
+        }),
         _ => Err(rt("E0542", format!("string has no method `{name}`"))),
     }
 }
