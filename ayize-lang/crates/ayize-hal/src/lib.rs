@@ -396,6 +396,69 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_tensor_backward_residente() {
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let g = [1.0f32, -2.0, 3.0, -4.0];
+        let x = [0.5f32, -0.5, 2.0, -1.0];
+        let (gt, xt) = (gpu.tensor(&g, 2, 2), gpu.tensor(&x, 2, 2));
+        // relu_grad = g·(x>0)
+        let r = gt.relu_grad(&xt).to_vec();
+        for i in 0..4 {
+            assert!((r[i] - if x[i] > 0.0 { g[i] } else { 0.0 }).abs() < 1e-6);
+        }
+        // mul (Hadamard)
+        let m = gt.mul(&xt).to_vec();
+        for i in 0..4 {
+            assert!((m[i] - g[i] * x[i]).abs() < 1e-6);
+        }
+        // copy
+        assert_eq!(gt.copy().to_vec(), g.to_vec());
+        // softmax_grad: p=[0.2,0.3,0.5], g=[1,0,-1] → p_j(g_j − Σ g p)
+        let p = [0.2f32, 0.3, 0.5];
+        let gg = [1.0f32, 0.0, -1.0];
+        let out = gpu.tensor(&gg, 1, 3).softmax_grad(&gpu.tensor(&p, 1, 3)).to_vec();
+        let dot: f32 = (0..3).map(|j| gg[j] * p[j]).sum();
+        for j in 0..3 {
+            assert!((out[j] - p[j] * (gg[j] - dot)).abs() < 1e-5);
+        }
+        // ln_grad_x: bate o backward analítico do CPU (dγ/dβ por ones@· validados via ln_xhat+mul+matmul).
+        let xv = [1.0f32, 2.0, 3.0, 4.0, 5.0, 7.0];
+        let gv = [0.1f32, -0.2, 0.3, 0.0, 0.5, -0.1];
+        let gamma = [1.0f32, 0.5, 2.0];
+        let eps = 1e-5f32;
+        let dx = gpu.tensor(&gv, 2, 3).ln_grad_x(&gpu.tensor(&xv, 2, 3), &gamma, eps).to_vec();
+        // referência CPU
+        let mut want = [0.0f32; 6];
+        for i in 0..2 {
+            let row = &xv[i * 3..i * 3 + 3];
+            let mean = row.iter().sum::<f32>() / 3.0;
+            let var = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / 3.0;
+            let rstd = 1.0 / (var + eps).sqrt();
+            let (mut m1, mut m2) = (0.0f32, 0.0f32);
+            for j in 0..3 {
+                let xh = (row[j] - mean) * rstd;
+                let dxh = gv[i * 3 + j] * gamma[j];
+                m1 += dxh;
+                m2 += dxh * xh;
+            }
+            m1 /= 3.0;
+            m2 /= 3.0;
+            for j in 0..3 {
+                let xh = (row[j] - mean) * rstd;
+                let dxh = gv[i * 3 + j] * gamma[j];
+                want[i * 3 + j] = rstd * (dxh - m1 - xh * m2);
+            }
+        }
+        for i in 0..6 {
+            assert!((dx[i] - want[i]).abs() < 1e-4, "ln dx {} vs {}", dx[i], want[i]);
+        }
+    }
+
     #[test]
     fn detect_nao_entra_em_panico() {
         let _caps = detect(); // só tem de correr sem panic
