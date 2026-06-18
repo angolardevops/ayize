@@ -8,6 +8,9 @@ description = "Hardware Abstraction Layer da Ayize: Device + CpuDevice, e um dev
 default = []
 # Backend GPU portável (Vulkan/Metal/DX/GL) via wgpu — opcional, fora do build base.
 gpu-wgpu = ["dep:wgpu", "dep:pollster", "dep:bytemuck"]
+# Backend CUDA (NVIDIA) — FFI direto à driver API + NVRTC do sistema, SEM dependências de
+# terceiros (fiel ao pilar). Liga libcuda/libnvrtc via build.rs. Precisa do toolkit CUDA.
+gpu-cuda = []
 
 [dependencies]
 wgpu = { version = "22", optional = true }

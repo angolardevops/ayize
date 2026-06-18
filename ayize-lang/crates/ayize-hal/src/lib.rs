@@ -13,6 +13,11 @@ pub mod wgpu_device;
 #[cfg(feature = "gpu-wgpu")]
 pub use wgpu_device::{DeviceTensor, WgpuDevice};
 
+#[cfg(feature = "gpu-cuda")]
+pub mod cuda_device;
+#[cfg(feature = "gpu-cuda")]
+pub use cuda_device::CudaDevice;
+
 /// Um dispositivo de computação. CPU, GPU ou NPU implementam isto.
 /// `Send + Sync` para poder viver num singleton global (`OnceLock`) — o padrão para
 /// um contexto GPU partilhado, sem recriar o device a cada chamada nem correr o
@@ -71,6 +76,12 @@ impl Device for CpuDevice {
 /// Com `gpu-wgpu`, tenta primeiro a GPU; se não houver adapter, cai no CPU.
 /// (O backend CUDA entraria aqui também, quando implementado — ver ROADMAP.)
 pub fn best_device() -> Box<dyn Device> {
+    // CUDA (NVIDIA) primeiro — performance máxima quando disponível.
+    #[cfg(feature = "gpu-cuda")]
+    if let Some(gpu) = cuda_device::CudaDevice::try_new() {
+        return Box::new(gpu);
+    }
+    // Depois o wgpu portável (Vulkan/Metal/DX) ou um adapter por software.
     #[cfg(feature = "gpu-wgpu")]
     if let Some(gpu) = wgpu_device::WgpuDevice::try_new() {
         return Box::new(gpu);
@@ -307,6 +318,35 @@ mod tests {
             let want = xhat[j] * gamma[j] + beta[j];
             assert!((y[j] - want).abs() < 2e-3, "ln_affine {} vs {want}", y[j]);
         }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_matmul_e_add_iguais_ao_cpu() {
+        // O backend CUDA (FFI + NVRTC) tem de bater com o CPU. Corre na GPU NVIDIA real;
+        // se não houver driver/GPU, o teste é saltado.
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let cpu = CpuDevice::new(&detect());
+        let (m, k, n) = (17usize, 23usize, 13usize); // não-múltiplos do bloco (testa as bordas)
+        let a: Vec<f32> = (0..m * k).map(|i| (i % 9) as f32 * 0.3 - 1.0).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| (i % 7) as f32 * 0.2 - 0.5).collect();
+        let g = gpu.matmul(&a, &b, m, n, k);
+        let c = cpu.matmul(&a, &b, m, n, k);
+        assert_eq!(g.len(), c.len());
+        for (x, y) in g.iter().zip(&c) {
+            assert!((x - y).abs() < 1e-3, "cuda matmul {x} vs cpu {y}");
+        }
+        // add elemento-a-elemento.
+        let va: Vec<f32> = (0..100).map(|i| i as f32).collect();
+        let vb: Vec<f32> = (0..100).map(|i| (i * 2) as f32).collect();
+        let s = gpu.add(&va, &vb);
+        for i in 0..100 {
+            assert!((s[i] - (va[i] + vb[i])).abs() < 1e-5);
+        }
+        assert!(gpu.name().starts_with("gpu-cuda("));
     }
 
     #[test]
