@@ -204,7 +204,7 @@ impl Parser {
     /// Um literal de string, com interpolação `${...}`. Sem `${}`, é um `Expr::Str`
     /// simples; caso contrário, parte-se em fragmentos de texto + sub-expressões
     /// (cada uma re-lexada e parseada aqui), produzindo um `Expr::Interp`.
-    fn parse_string(&mut self, raw: &str) -> Result<Expr, ParseError> {
+    pub(crate) fn parse_string(&mut self, raw: &str) -> Result<Expr, ParseError> {
         use ayize_lexer::{split_interpolation, StrPart};
         let raw_parts = split_interpolation(raw);
         // Caminho rápido: nenhuma interpolação → string literal pura.
