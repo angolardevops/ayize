@@ -66,12 +66,14 @@
             (<a href="../ayize-lang/crates/ayize-hal/src/lib.rs" target="_blank">lib.rs</a> ·
             <a href="../ayize-lang/crates/ayize-hal/src/detect.rs" target="_blank">detect.rs</a>) e o executor paralelo em
             <a href="../ayize-lang/crates/ayize-runtime/src/lib.rs" target="_blank"><code>ayize-runtime/</code></a>.
-            O <code>CpuDevice</code> (matmul real) e o paralelismo são testados. Há agora também um
-            <strong>device GPU real e portável</strong> (<code>WgpuDevice</code>, via <code>wgpu</code>) atrás da feature
-            opcional <code>gpu-wgpu</code>: a matmul corre num shader de compute (WGSL) e é testada contra o CPU —
-            até num adapter por software (Lavapipe), o que a torna validável sem hardware. O scheduler M:N
-            work-stealing (crossbeam) e o backend CUDA/NPU continuam design de produção (ver
-            <a href="../docs/ROADMAP.md" target="_blank">ROADMAP</a>).
+            O <code>CpuDevice</code> (matmul real) e o paralelismo são testados. Há agora <strong>dois backends GPU
+            reais</strong>: <code>WgpuDevice</code> (portável — Vulkan/Metal/DX, via <code>wgpu</code>, feature
+            <code>gpu-wgpu</code>; testável até num adapter por software, Lavapipe) e <code>CudaDevice</code>
+            (NVIDIA, feature <code>gpu-cuda</code>) por <strong>FFI direto à driver API + NVRTC</strong> (kernels CUDA C
+            compilados em runtime), <strong>sem dependências de terceiros</strong>. Ambos têm tensores residentes com
+            forward <em>e</em> backward na GPU, por isso o <strong>autograd treina um bloco transformer inteiro no device</strong>
+            (validado contra o CPU; em CUDA, numa RTX 2000 Ada real). O scheduler M:N work-stealing (crossbeam) e o
+            backend NPU continuam design de produção (ver <a href="../docs/ROADMAP.md" target="_blank">ROADMAP</a>).
           </div>
         </div>
         <p>Uma <em>thread</em> do sistema operativo é cara: ~1–8&nbsp;MB de stack, e o SO faz a troca de contexto.
