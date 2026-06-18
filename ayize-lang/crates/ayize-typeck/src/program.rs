@@ -41,6 +41,7 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
         "is_err",
         "unwrap_or",
         "assert",
+        "len",
         "self",
         "nil",
     ] {

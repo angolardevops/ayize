@@ -52,6 +52,23 @@ fn define_builtins(g: &Env) {
     b.define("is_err", Value::Native(ayize_is_err));
     b.define("unwrap_or", Value::Native(ayize_unwrap_or));
     b.define("assert", Value::NativeFn(ayize_assert)); // falha o teste/programa se falso
+    b.define("len", Value::NativeFn(ayize_len)); // tamanho de lista/string/tuplo/mapa
+}
+
+/// `len(x)` — número de elementos de uma lista/tuplo/mapa, ou de caracteres de uma string.
+/// Erro (E0545) noutros tipos: nada de "tamanho" silencioso.
+fn ayize_len(args: &[Value]) -> Result<Value, String> {
+    match args.first() {
+        Some(Value::List(xs)) => Ok(Value::Int(xs.borrow().len() as i64)),
+        Some(Value::Tuple(xs)) => Ok(Value::Int(xs.len() as i64)),
+        Some(Value::Str(s)) => Ok(Value::Int(s.chars().count() as i64)),
+        Some(Value::Map(m)) => Ok(Value::Int(m.borrow().len() as i64)),
+        Some(other) => Err(format!(
+            "E0545: len expects a list, string, tuple or map, got {}",
+            value::type_name(other)
+        )),
+        None => Err("E0545: len is missing an argument".to_string()),
+    }
 }
 
 /// `assert(cond, [msg])` — falha (erro `E0550`) se `cond` não for `true`. A base
