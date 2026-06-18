@@ -95,10 +95,14 @@ Milestones realistas:
         (shaders WGSL próprios, todos residentes e encadeáveis) — **todas as ops de um
         forward de transformer**. O forward de uma camada (`relu(x@w + b)`) e o backward
         de matmul (transposta) correm no device. (layernorm sem gamma/beta por agora.)
-     2. ⬜ `Var` passa a poder guardar um `DeviceTensor` (não só um `Tensor` CPU); `value()`
-        e `accumulate()` ficam device-aware (download só nas fronteiras).
-     3. ⬜ As closures de `backward` operam no device; tensores residentes ao longo de todo
-        o forward+backward → **sem cópias por operação** = o ganho real de treino.
+     2. 🟡 **Backward do `matmul` no device (1ª fatia):** `linalg::matmul_nt` (G@Bᵀ) e
+        `matmul_tn` (Aᵀ@G) — os dois gradientes do `matmul` — fundem a transposta com o
+        produto **residente na GPU** (a transposta nunca volta ao CPU). `ag::matmul` usa-os
+        no backward. Validado: os *gradient checks* do autograd passam no caminho `gpu`, e
+        `matmul_nt/tn` batem a referência CPU. Falta a residência **entre** ops (já a seguir).
+     3. ⬜ `Var` passa a poder guardar um `DeviceTensor` (não só um `Tensor` CPU); `value()`
+        e `accumulate()` ficam device-aware → tensores residentes ao longo de todo o
+        forward+backward, **sem cópias por operação** = o ganho real de treino.
      É um rewrite dedicado (a contraparte do `tensor.to(device)` do PyTorch).
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
