@@ -192,6 +192,11 @@ ayize/
   dependências de terceiros** — feature `gpu-cuda`). O autograd é **agnóstico ao backend**: o
   mesmo treino corre em qualquer um (`cargo … --features gpu` ou `--features gpu-cuda`), com
   CUDA a ter prioridade quando presente. Plano e detalhes em [docs/ROADMAP.md](docs/ROADMAP.md).
+  Treino end-to-end na GPU a partir de `.az` (matmuls grandes despacham para o device):
+  ```console
+  $ cargo install --path crates/ayize-cli --features gpu-cuda   # ou --features gpu (wgpu)
+  $ ayize run examples/stdlib/train_gpu.az                       # loss desce, treino na GPU
+  ```
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
   numérico (`int` **e `float`**, **structs** com campos numéricos + métodos, aritmética
   **verificada**, `if`/`else`, `while`/`loop`, mutação, recursão) para **código nativo** e

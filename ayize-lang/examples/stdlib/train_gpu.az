@@ -1,0 +1,42 @@
+// Treino end-to-end — e na GPU.
+//
+// Um MLP de 1 camada aprende `y = X @ W_true` por descida do gradiente. Os matmuls são
+// 128×64×128 = 1 048 576 ≥ 2^18, logo **despacham para a GPU** quando o binário é compilado
+// com aceleração:
+//
+//   cargo install --path crates/ayize-cli --features gpu        # wgpu (Vulkan/Metal/DX)
+//   cargo install --path crates/ayize-cli --features gpu-cuda   # CUDA (NVIDIA)
+//   ayize run examples/stdlib/train_gpu.az
+//
+// Sem essas features corre no CPU — o MESMO programa, mesmo resultado (determinístico pela
+// seed). O forward (X@W) e o backward (dW = Xᵀ@G) correm residentes no device.
+
+import linalg
+import nn
+
+fn main() {
+    let x_t = linalg.randn(128, 128, 1)          // entradas  [128, 128]
+    let w_true = linalg.randn(128, 64, 2)        // pesos "verdadeiros" [128, 64]
+    let target = x_t.matmul(w_true)              // alvo = X @ W_true   [128, 64]
+
+    let x = nn.param(x_t)                         // entrada (folha, não treinada)
+    let w = nn.param(linalg.randn(128, 64, 3))   // pesos a aprender (init aleatório)
+    let opt = nn.sgd([w], 8.0)                    // SGD, lr = 8.0
+
+    print("treino (matmul 128×64×128 → device se compilado com --features gpu[-cuda])")
+    let mut step = 0
+    while step < 200 {
+        opt.zero_grad()
+        let pred = nn.matmul(x, w)               // forward  (X @ W) na GPU
+        let loss = nn.mse(pred, target)          // erro quadrático médio
+        nn.backward(loss)                         // backward (dW = Xᵀ @ G) na GPU
+        opt.step()                                // W -= lr · dW
+        if step % 40 == 0 {
+            print("step ${step}: loss = ${loss.value().to_list()}")
+        }
+        step = step + 1
+    }
+
+    let final_loss = nn.mse(nn.matmul(x, w), target)
+    print("final: loss = ${final_loss.value().to_list()}")   // → ~0 (aprendeu W_true)
+}
