@@ -243,6 +243,36 @@ mod tests {
 
     #[cfg(feature = "gpu-wgpu")]
     #[test]
+    fn device_tensor_relu_gelu_grad() {
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let xs = [-2.0f32, -0.5, 0.0, 0.7, 3.0];
+        let gs = [1.0f32, 2.0, -1.0, 0.5, -3.0]; // gradiente a montante
+        let (gt, xt) = (gpu.tensor(&gs, 1, 5), gpu.tensor(&xs, 1, 5));
+        // relu_grad = g·(x>0)
+        let r = gt.relu_grad(&xt).to_vec();
+        for i in 0..5 {
+            let want = if xs[i] > 0.0 { gs[i] } else { 0.0 };
+            assert!((r[i] - want).abs() < 1e-5, "relu_grad {} vs {want}", r[i]);
+        }
+        // gelu_grad = g·gelu'(x)
+        let gg = gt.gelu_grad(&xt).to_vec();
+        let dgelu = |x: f32| {
+            let inner = 0.7978846 * (x + 0.044715 * x * x * x);
+            let t = inner.tanh();
+            let dinner = 0.7978846 * (1.0 + 3.0 * 0.044715 * x * x);
+            0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * dinner
+        };
+        for i in 0..5 {
+            let want = gs[i] * dgelu(xs[i]);
+            assert!((gg[i] - want).abs() < 1e-4, "gelu_grad {} vs {want}", gg[i]);
+        }
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
     fn device_tensor_layernorm_affine() {
         let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
             eprintln!("sem adapter wgpu — teste saltado");

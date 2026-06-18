@@ -22,9 +22,13 @@ enum Grad {
     Dev(ayize_hal::DeviceTensor<'static>),
 }
 
+/// Um tensor residente na GPU com tempo de vida do device singleton.
+#[cfg(feature = "gpu")]
+type DevT = ayize_hal::DeviceTensor<'static>;
+
 /// Backward que opera com o gradiente residente na GPU (só o `matmul` o define).
 #[cfg(feature = "gpu")]
-type DevBackward = Box<dyn Fn(&ayize_hal::DeviceTensor<'static>)>;
+type DevBackward = Box<dyn Fn(&DevT)>;
 
 impl Grad {
     /// Materializa no CPU (descarrega se estiver na GPU).
@@ -398,9 +402,48 @@ pub fn relu(a: &Var) -> Var {
     )
 }
 
+/// Derivada do ReLU: `1` se `x>0`, senão `0`.
+#[cfg(feature = "gpu")]
+fn relu_deriv(x: f32) -> f32 {
+    if x > 0.0 {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// Liga ao nó residente `out` um `backward_dev` elementwise `dx = g · f'(x)`: corre no
+/// device se a entrada continuar residente (`dev_op`), senão materializa no CPU (`cpu_deriv`).
+#[cfg(feature = "gpu")]
+fn set_ewise_backward_dev(
+    out: &Var,
+    input: &Var,
+    dev_op: fn(&DevT, &DevT) -> DevT,
+    cpu_deriv: fn(f32) -> f32,
+) {
+    let xc = input.clone();
+    out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
+        if xc.0.borrow().dev.borrow().is_some() {
+            let dx = {
+                let xb = xc.0.borrow();
+                let xdt = xb.dev.borrow();
+                dev_op(gd, xdt.as_ref().unwrap())
+            };
+            accumulate_dev(&xc, dx);
+        } else {
+            let xv = xc.value();
+            let g = Tensor { shape: vec![gd.rows, gd.cols], data: gd.to_vec() };
+            let deriv = Tensor {
+                shape: xv.shape.clone(),
+                data: xv.data.iter().map(|&x| cpu_deriv(x)).collect(),
+            };
+            accumulate(&xc, ewise_mul(&g, &deriv));
+        }
+    }));
+}
+
 /// `relu` residente: só quando a entrada **já está na GPU** (senão `None` → CPU; não vale
-/// a pena subir só para um relu). O resultado fica lazy; o backward descarrega `x` sob
-/// procura para a máscara `(x>0)`.
+/// a pena subir só para um relu). Resultado lazy; o backward corre no device (`dx = g·(x>0)`).
 #[cfg(feature = "gpu")]
 fn relu_resident(a: &Var) -> Option<Var> {
     let rdt = {
@@ -410,19 +453,21 @@ fn relu_resident(a: &Var) -> Option<Var> {
     };
     let shape = vec![rdt.rows, rdt.cols];
     let ac = a.clone();
-    Some(Var::from_resident(
+    let out = Var::from_resident(
         shape,
         rdt,
         vec![a.clone()],
         Box::new(move |g| {
-            let xv = ac.value(); // download sob procura, só no backward
+            let xv = ac.value(); // fallback CPU: download sob procura
             let mask = Tensor {
                 shape: xv.shape.clone(),
                 data: xv.data.iter().map(|x| if *x > 0.0 { 1.0 } else { 0.0 }).collect(),
             };
             accumulate(&ac, ewise_mul(g, &mask));
         }),
-    ))
+    );
+    set_ewise_backward_dev(&out, a, |gd, x| gd.relu_grad(x), relu_deriv);
+    Some(out)
 }
 
 /// Soma um bias `[out]` a cada linha de `x` `[n, out]` (broadcast).
@@ -583,12 +628,21 @@ fn softmax_rows_resident(a: &Var) -> Option<Var> {
     ))
 }
 
-/// `gelu` residente: só quando a entrada **já está na GPU**. Resultado lazy; o backward
-/// descarrega `x` sob procura e calcula a derivada (aprox. tanh) no CPU.
+/// Derivada da aprox. tanh do GELU.
 #[cfg(feature = "gpu")]
-fn gelu_resident(a: &Var) -> Option<Var> {
+fn gelu_deriv(x: f32) -> f32 {
     const C: f32 = 0.7978846; // sqrt(2/pi)
     const A: f32 = 0.044715;
+    let inner = C * (x + A * x * x * x);
+    let t = inner.tanh();
+    let dinner = C * (1.0 + 3.0 * A * x * x);
+    0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * dinner
+}
+
+/// `gelu` residente: só quando a entrada **já está na GPU**. Resultado lazy; o backward
+/// corre no device (`dx = g · gelu'(x)`), com fallback CPU se a entrada já não estiver lá.
+#[cfg(feature = "gpu")]
+fn gelu_resident(a: &Var) -> Option<Var> {
     let gdt = {
         let ab = a.0.borrow();
         let adt = ab.dev.borrow();
@@ -596,27 +650,19 @@ fn gelu_resident(a: &Var) -> Option<Var> {
     };
     let shape = vec![gdt.rows, gdt.cols];
     let ac = a.clone();
-    Some(Var::from_resident(
+    let out = Var::from_resident(
         shape,
         gdt,
         vec![a.clone()],
         Box::new(move |g| {
-            let xv = ac.value(); // download sob procura, só no backward
-            let grad: Vec<f32> = xv
-                .data
-                .iter()
-                .zip(&g.data)
-                .map(|(&x, &gi)| {
-                    let inner = C * (x + A * x * x * x);
-                    let t = inner.tanh();
-                    let dinner = C * (1.0 + 3.0 * A * x * x);
-                    let d = 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * dinner;
-                    gi * d
-                })
-                .collect();
+            let xv = ac.value(); // fallback CPU: download sob procura
+            let grad: Vec<f32> =
+                xv.data.iter().zip(&g.data).map(|(&x, &gi)| gi * gelu_deriv(x)).collect();
             accumulate(&ac, Tensor { shape: xv.shape.clone(), data: grad });
         }),
-    ))
+    );
+    set_ewise_backward_dev(&out, a, |gd, x| gd.gelu_grad(x), gelu_deriv);
+    Some(out)
 }
 
 /// **LayerNorm** por linha de `[n, d]` com escala/desvio aprendíveis `gamma`/`beta`
@@ -1181,6 +1227,52 @@ mod tests {
             assert!(v.grad().data.iter().all(|g| g.is_finite()));
             assert!(v.grad().data.iter().any(|g| g.abs() > 0.0));
         }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn gelu_backward_residente() {
+        // gelu entre dois matmuls: o gradiente chega ao gelu RESIDENTE (do backward_dev do
+        // 2º matmul) → o backward_dev do gelu corre no device e propaga residente. Valida
+        // contra a referência CPU e confirma que o grad de H ficou Grad::Dev.
+        let n = 64usize;
+        let mk = |f: &dyn Fn(usize) -> f32| {
+            Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
+        };
+        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
+        let w2 = Var::new(mk(&|i| (i % 3) as f32 * 0.2 - 0.2));
+
+        let h = matmul(&x, &w);
+        let g = gelu(&h);
+        let y = matmul(&g, &w2);
+        let l = sum(&y);
+        backward(&l);
+
+        // H recebeu o gradiente via o backward_dev do gelu → residente na GPU.
+        assert!(
+            matches!(h.0.borrow().grad, Some(Grad::Dev(_))),
+            "o gradiente de H devia ficar residente (gelu backward_dev)"
+        );
+
+        // referência CPU dos gradientes. dY=1; dG=dY@W2ᵀ; dH=dG·gelu'(H); dX=dH@Wᵀ; dW=Xᵀ@dH.
+        let (xv, wv, w2v) = (x.value(), w.value(), w2.value());
+        let hcpu = linalg::matmul(&xv, &wv).unwrap();
+        let dy = Tensor { shape: vec![n, n], data: vec![1.0; n * n] };
+        let dg = linalg::matmul(&dy, &linalg::transpose(&w2v).unwrap()).unwrap();
+        let dh = Tensor {
+            shape: vec![n, n],
+            data: hcpu.data.iter().zip(&dg.data).map(|(&hh, &gg)| gg * gelu_deriv(hh)).collect(),
+        };
+        let dx = linalg::matmul(&dh, &linalg::transpose(&wv).unwrap()).unwrap();
+        let dw = linalg::matmul(&linalg::transpose(&xv).unwrap(), &dh).unwrap();
+        let rel = |got: &Tensor, want: &Tensor, name: &str| {
+            for (a, b) in got.data.iter().zip(&want.data) {
+                assert!((a - b).abs() <= 1e-2 * b.abs().max(1.0), "{name} {a} vs {b}");
+            }
+        };
+        rel(&x.grad(), &dx, "dX");
+        rel(&w.grad(), &dw, "dW");
     }
 
     #[cfg(feature = "gpu")]
