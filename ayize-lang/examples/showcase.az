@@ -1,0 +1,79 @@
+// Showcase — junta as principais features da Ayize num só programa, ponta a ponta.
+//
+//   structs+métodos · closures + map/filter/sort · match · for-range · coleções
+//   (lista/mapa, índice negativo, atribuição por índice, `in`) · strings (split/join/to_int)
+//   · erros como valores (Result + `?`) · módulo math · um mini-treino (gradiente).
+//
+// Corre com:  ayize run examples/showcase.az
+
+import math
+import nn
+import linalg
+
+// ── structs + métodos ───────────────────────────────────────────────────────
+type Stats {
+    n: int
+    media: float
+    fn descreve(self) { return "n=${self.n}, média=${self.media}" }
+}
+
+// ── erros como valores: parse seguro de uma linha "nome=nota" ────────────────
+fn parse_nota(linha) {
+    let partes = linha.split("=")
+    let nota = partes[1].to_int()?            // `?` propaga se não for inteiro
+    if nota < 0 { return Err("nota negativa") }
+    return Ok(nota)
+}
+
+fn main() {
+    // ── coleções + closures: parse, filtra, ordena, junta ───────────────────
+    let linhas = ["ana=8", "rui=5", "zix=lixo", "eva=9", "ze=3"]
+    let mut notas = []
+    for linha in linhas {
+        let r = parse_nota(linha)
+        if is_ok(r) {
+            notas.push(unwrap_or(r, 0))
+        } else {
+            print("ignorei linha inválida: ${linha}")
+        }
+    }
+    let aprovados = notas.filter(fn(x) => x >= 5).sort().reverse()
+    print("aprovados (desc): ${aprovados}")          // [9, 8, 5]
+    print("máximo: ${aprovados[0]}, mínimo: ${aprovados[-1]}")
+
+    // ── math + struct ───────────────────────────────────────────────────────
+    let total = notas.sum()
+    let media = total / len(notas)                   // int (divisão inteira)
+    let st = Stats { n: len(notas), media: media * 1.0 }
+    print(st.descreve())
+    print("desvio aprox: ${math.sqrt(2.0)}")
+
+    // ── mapa: contagem + iteração com destructuring + `in` ──────────────────
+    let mut contagem = {}
+    for n in notas {
+        let mut chave = "rep"          // a Ayize não tem if-expressão; usa-se if-statement
+        if n >= 5 { chave = "ok" }
+        contagem[chave] = unwrap_or_zero(contagem, chave) + 1
+    }
+    for (k, v) in contagem { print("${k}: ${v}") }
+    print("tem 'ok'? ${"ok" in contagem}")
+
+    // ── mini-treino: regressão linear y = 2x + 1 (matmul na GPU se compilado) ─
+    let x = nn.param(linalg.matrix(4, 2, [1.0,1.0, 1.0,2.0, 1.0,3.0, 1.0,4.0])?)
+    let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?
+    let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)
+    let opt = nn.sgd([w], 0.02)
+    for step in 0..400 {
+        opt.zero_grad()
+        let loss = nn.mse(nn.matmul(x, w), t)
+        nn.backward(loss)
+        opt.step()
+    }
+    print("W aprendido ≈ ${w.value().to_list()}")    // ≈ [1, 2]
+}
+
+// helper: valor de uma chave do mapa, ou 0 se ausente (map.get devolve nil).
+fn unwrap_or_zero(m, k) {
+    if k in m { return m[k] }
+    return 0
+}
