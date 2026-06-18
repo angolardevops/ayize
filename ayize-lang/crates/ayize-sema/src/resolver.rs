@@ -217,6 +217,10 @@ impl Resolver {
                 self.resolve_expr(left);
                 self.resolve_expr(right);
             }
+            Expr::Range { start, end, .. } => {
+                self.resolve_expr(start);
+                self.resolve_expr(end);
+            }
             Expr::Call { callee, args } => {
                 self.resolve_expr(callee);
                 for a in args {

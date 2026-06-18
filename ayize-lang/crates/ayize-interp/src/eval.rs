@@ -193,6 +193,23 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         }
         Expr::Bool(b) => Ok(Value::Bool(*b)),
         Expr::Nil => Ok(Value::Nil),
+        // `start..end` / `start..=end` → lista de inteiros (vazia se start >= end). O uso
+        // típico é `for i in 0..n`, mas é um valor de pleno direito (`let r = 0..3`).
+        Expr::Range { start, end, inclusive } => {
+            let lo = match eval_expr(start, env)? {
+                Value::Int(n) => n,
+                _ => return Err(rt("E0531", "range bounds must be integers")),
+            };
+            let mut hi = match eval_expr(end, env)? {
+                Value::Int(n) => n,
+                _ => return Err(rt("E0531", "range bounds must be integers")),
+            };
+            if *inclusive {
+                hi += 1;
+            }
+            let items: Vec<Value> = (lo..hi).map(Value::Int).collect();
+            Ok(Value::List(Rc::new(RefCell::new(items))))
+        }
         // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
         // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
         Expr::Ident(n) => lookup(env, n)

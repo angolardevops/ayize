@@ -1,25 +1,23 @@
-// Uso do módulo `autograd` da stdlib (API .az): diferenciação automática — a base
-// do TREINO. NOTA: design da superfície; a implementação real e testada (validada
-// por gradient checking) está em crates/ayize-stdlib/src/autograd.rs (Rust).
-//
-// É o micrograd → nanoGPT em Ayize: um `Var` é um tensor diferenciável; backward()
-// preenche os gradientes; o optimizer dá o passo.
+// Autograd em ação (API real e executável): regressão linear por descida do gradiente.
+// É o micrograd → nanoGPT em Ayize: um `Var` (via `nn.param`) é um tensor diferenciável;
+// `nn.backward` preenche os gradientes; o optimizer dá o passo. Corre com `ayize run`.
 
-import autograd as ag
+import nn
 import linalg
 
 fn main() {
-    // aprender W tal que X @ W ≈ T (regressão linear), por descida do gradiente
-    let x = ag.var(linalg.matrix(4, 2, [1.0,1.0, 1.0,2.0, 1.0,3.0, 1.0,4.0])?)
-    let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?   // y = 2x + 1
-    let mut w = ag.var(linalg.matrix(2, 1, [0.0, 0.0])?)
+    // aprender W tal que X @ W ≈ T (regressão linear): y = 2x + 1
+    let x = nn.param(linalg.matrix(4, 2, [1.0,1.0, 1.0,2.0, 1.0,3.0, 1.0,4.0])?)
+    let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?
+    let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)
+    let opt = nn.sgd([w], 0.02)
 
-    for step in 0..100 {
-        w.zero_grad()
-        let pred = ag.matmul(x, w)
-        let loss = ag.mse(pred, t)
-        ag.backward(loss)                       // preenche w.grad
-        w = ag.sgd_step(w, 0.02)                // W -= lr * dW
+    for step in 0..400 {
+        opt.zero_grad()
+        let pred = nn.matmul(x, w)
+        let loss = nn.mse(pred, t)
+        nn.backward(loss)                       // preenche w.grad
+        opt.step()                              // W -= lr * dW
     }
-    print("W aprendido = ${w.value()}")         // ≈ [1, 2]
+    print("W aprendido = ${w.value().to_list()}")   // ≈ [1, 2]
 }

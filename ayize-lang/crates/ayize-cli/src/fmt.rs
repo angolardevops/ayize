@@ -354,6 +354,10 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 inner
             }
         }
+        Expr::Range { start, end, inclusive } => {
+            let op = if *inclusive { "..=" } else { ".." };
+            format!("{}{op}{}", fmt_expr(start, 4), fmt_expr(end, 4))
+        }
         Expr::Call { callee, args } => {
             let a: Vec<String> = args.iter().map(|x| fmt_expr(x, 0)).collect();
             format!("{}({})", fmt_expr(callee, 15), a.join(", "))
