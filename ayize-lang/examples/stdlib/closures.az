@@ -1,0 +1,32 @@
+// Funções anónimas (closures) e funções de ordem superior.
+//
+// Uma `fn(params) => expr` (ou `fn(params) { ... }`) é um valor: captura o ambiente onde é
+// criada e pode ser passada, devolvida ou guardada. `map`/`filter` recebem uma destas.
+
+fn apply(f, v) {           // função de ordem superior: recebe outra função
+    return f(v)
+}
+
+fn main() {
+    // map / filter encadeados
+    let pares_ao_quadrado = [1, 2, 3, 4, 5]
+        .filter(fn(x) => x % 2 == 0)
+        .map(fn(x) => x * x)
+    print("${pares_ao_quadrado}")             // [4, 16]
+
+    // captura de ambiente: a closure "lembra-se" de `base`
+    let base = 100
+    let soma_base = fn(x) => x + base
+    print("${soma_base(5)}")                  // 105
+
+    // passar uma lambda a uma função
+    print("${apply(fn(x) => x + 1, 41)}")     // 42
+
+    // corpo em bloco (com `return`)
+    let fatorial = fn(n) {
+        let mut acc = 1
+        for i in 1..=n { acc *= i }
+        return acc
+    }
+    print("${fatorial(5)}")                   // 120
+}

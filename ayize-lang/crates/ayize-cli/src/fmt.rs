@@ -386,6 +386,17 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let a: Vec<String> = args.iter().map(|x| fmt_expr(x, 0)).collect();
             format!("{}({})", fmt_expr(callee, 15), a.join(", "))
         }
+        Expr::Lambda { params, body } => {
+            let ps = params.join(", ");
+            // corpo = um único `return e` → forma concisa `fn(p) => e`.
+            match body.as_slice() {
+                [only] => match &only.node {
+                    Stmt::Return(Some(e)) => format!("fn({ps}) => {}", fmt_expr(e, 0)),
+                    _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
+                },
+                _ => format!("fn({ps}) {{\n{}}}", fmt_block(body, 1)),
+            }
+        }
         Expr::Index { base, index } => format!("{}[{}]", fmt_expr(base, 15), fmt_expr(index, 0)),
         Expr::List(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();

@@ -110,6 +110,35 @@ impl Parser {
         Ok(left)
     }
 
+    /// `fn(params) { ... }` ou `fn(params) => expr` — função anónima. O `fn` já foi
+    /// consumido. Tipos de parâmetro/retorno são opcionais e ignorados (a Ayize é gradual).
+    fn parse_lambda(&mut self) -> Result<Expr, ParseError> {
+        self.expect(Token::LParen)?;
+        let mut params = Vec::new();
+        while self.peek() != Some(&Token::RParen) {
+            params.push(self.ident()?);
+            if self.eat(&Token::Colon) {
+                let _ = self.parse_type()?; // anotação ignorada
+            }
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::RParen)?;
+        if self.eat(&Token::Arrow) {
+            let _ = self.parse_type()?; // tipo de retorno ignorado
+        }
+        let body = if self.eat(&Token::FatArrow) {
+            // `=> expr` ≡ `{ return expr }`
+            let line = self.cur_line();
+            let e = self.parse_expr(0)?;
+            vec![Spanned { line, node: Stmt::Return(Some(e)) }]
+        } else {
+            self.parse_block()?
+        };
+        Ok(Expr::Lambda { params, body })
+    }
+
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
         match self.advance() {
             Some(Token::Int(n)) => Ok(Expr::Int(n)),
@@ -126,6 +155,8 @@ impl Parser {
                     Ok(Expr::Ident(s))
                 }
             }
+            // Função anónima: `fn(params) { ... }` ou `fn(params) => expr`.
+            Some(Token::Fn) => self.parse_lambda(),
             Some(Token::Minus) => Ok(Expr::Unary {
                 op: UnOp::Neg,
                 expr: Box::new(self.parse_expr(13)?),
