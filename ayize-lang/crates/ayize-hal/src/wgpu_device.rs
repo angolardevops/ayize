@@ -132,6 +132,33 @@ fn main(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 "#;
 
+// LayerNorm AFIM por linha: y = gamma·x̂ + beta, com eps configurável (passado em d.k via
+// bitcast). gamma/beta são [d.n] (broadcast por linha). Bindings: x, gamma, beta, out, dims.
+const LAYERNORM_AFFINE_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> x: array<f32>;
+@group(0) @binding(1) var<storage, read> gamma: array<f32>;
+@group(0) @binding(2) var<storage, read> beta: array<f32>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let row = g.x; if (row >= d.m) { return; }
+    let base = row * d.n;
+    let nf = f32(d.n);
+    let eps = bitcast<f32>(d.k);
+    var mean = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { mean = mean + x[base + j]; }
+    mean = mean / nf;
+    var v = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { let dd = x[base + j] - mean; v = v + dd * dd; }
+    let rstd = 1.0 / sqrt(v / nf + eps);
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) {
+        out[base + j] = (x[base + j] - mean) * rstd * gamma[j] + beta[j];
+    }
+}
+"#;
+
 pub struct WgpuDevice {
     name: String,
     device: wgpu::Device,
@@ -142,6 +169,7 @@ pub struct WgpuDevice {
     tr_pipe: wgpu::ComputePipeline,
     sm_pipe: wgpu::ComputePipeline,
     ln_pipe: wgpu::ComputePipeline,
+    ln_aff_pipe: wgpu::ComputePipeline,
     gelu_pipe: wgpu::ComputePipeline,
 }
 
@@ -192,6 +220,7 @@ impl WgpuDevice {
         let tr_pipe = make_pipe(&device, TRANSPOSE_WGSL, "transpose");
         let sm_pipe = make_pipe(&device, SOFTMAX_WGSL, "softmax");
         let ln_pipe = make_pipe(&device, LAYERNORM_WGSL, "layernorm");
+        let ln_aff_pipe = make_pipe(&device, LAYERNORM_AFFINE_WGSL, "layernorm_affine");
         let gelu_pipe = make_pipe(&device, GELU_WGSL, "gelu");
 
         Some(WgpuDevice {
@@ -204,6 +233,7 @@ impl WgpuDevice {
             tr_pipe,
             sm_pipe,
             ln_pipe,
+            ln_aff_pipe,
             gelu_pipe,
         })
     }
@@ -493,6 +523,33 @@ impl<'d> DeviceTensor<'d> {
             n,
             dims,
             (n as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// LayerNorm AFIM por linha: `y = gamma·x̂ + beta` (`x̂` normalizado, eps configurável).
+    /// `gamma`/`beta` são `[cols]`. Tudo num shader → resultado residente.
+    pub fn layernorm_affine(&self, gamma: &[f32], beta: &[f32], eps: f32) -> DeviceTensor<'d> {
+        let gbuf = self.dev.upload(gamma);
+        let bbuf = self.dev.upload(beta);
+        let dims = Dims {
+            m: self.rows as u32,
+            n: self.cols as u32,
+            k: eps.to_bits(), // eps via bitcast no shader
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.ln_aff_pipe,
+            &[&self.buffer, &gbuf, &bbuf],
+            self.rows * self.cols,
+            dims,
+            (self.rows as u32).div_ceil(64),
             1,
         );
         DeviceTensor {
