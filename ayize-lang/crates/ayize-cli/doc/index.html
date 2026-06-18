@@ -500,7 +500,15 @@ fn main() {
 <!-- ───────────────────────── GPU ───────────────────────── -->
 <h2 id="gpu">GPU</h2>
 <p data-i18n="gpu-1"></p>
-<pre><code class="shell">$ ayize run train_gpu.az    # com um binário com GPU, os matmul grandes correm na placa</code></pre>
+<p data-i18n="gpu-2"></p>
+<pre><code class="shell"># NVIDIA (CUDA)
+curl --proto '=https' --tlsv1.2 -sSf \
+  https://raw.githubusercontent.com/angolardevops/ayize-releases/main/install.sh | AYIZE_GPU=cuda sh
+
+# portável (wgpu: Vulkan/Metal/DX)
+curl --proto '=https' --tlsv1.2 -sSf \
+  https://raw.githubusercontent.com/angolardevops/ayize-releases/main/install.sh | AYIZE_GPU=wgpu sh</code></pre>
+<pre><code class="shell">$ ayize run train_gpu.az    # com uma variante GPU, os matmul grandes correm na placa</code></pre>
 
 <!-- ───────────────────────── APÊNDICE A ───────────────────────── -->
 <h2 id="apx-kw" data-i18n="h-apx-kw"></h2>
@@ -663,7 +671,8 @@ const PT = {
 "llm-ft-p":"<code>gpt.classifier</code> é o modelo-base mais uma cabeça linear. <code>.finetune</code> treina a representação do último token a prever o rótulo e devolve também a exatidão:",
 "llm-save":"Para guardar e recarregar pesos usa-se <code>model.save(\"m.safetensors\")</code> e <code>model.load(...)</code> (formato safetensors, o mesmo da Hugging Face). Um mismatch de forma dá erro limpo, nunca corrupção silenciosa.",
 
-"gpu-1":"Os <code>matmul</code> grandes despacham para a GPU automaticamente — o <em>forward</em> e o <em>backward</em> correm residentes no dispositivo (sem cópias por operação), em dois backends: CUDA nativo (NVIDIA) e wgpu portável (Vulkan/Metal/DX). Basta correr o programa com um binário com aceleração GPU:",
+"gpu-1":"Os <code>matmul</code> grandes despacham para a GPU automaticamente — o <em>forward</em> e o <em>backward</em> correm residentes no dispositivo (sem cópias por operação), em dois backends: CUDA nativo (NVIDIA) e wgpu portável (Vulkan/Metal/DX). Basta correr o programa com uma variante GPU:",
+"gpu-2":"Para obteres uma variante com GPU não precisas de compilar nada — instala-a com a variável <code>AYIZE_GPU</code> (Linux x86_64):",
 
 "h-apx-kw":"Apêndice A — Palavras-chave e statements",
 "apx-kw-1":"As palavras-chave activas da linguagem e o que cada uma faz:",
@@ -792,7 +801,8 @@ const BR = {
 "llm-ft-p":"<code>gpt.classifier</code> é o modelo-base mais uma cabeça linear. <code>.finetune</code> treina a representação do último token a prever o rótulo e retorna também a acurácia:",
 "llm-save":"Para salvar e recarregar pesos usa-se <code>model.save(\"m.safetensors\")</code> e <code>model.load(...)</code> (formato safetensors, o mesmo da Hugging Face). Um mismatch de forma dá erro limpo, nunca corrupção silenciosa.",
 
-"gpu-1":"Os <code>matmul</code> grandes despacham para a GPU automaticamente — o <em>forward</em> e o <em>backward</em> rodam residentes no dispositivo (sem cópias por operação), em dois backends: CUDA nativo (NVIDIA) e wgpu portável (Vulkan/Metal/DX). Basta rodar o programa com um binário com aceleração GPU:",
+"gpu-1":"Os <code>matmul</code> grandes despacham para a GPU automaticamente — o <em>forward</em> e o <em>backward</em> rodam residentes no dispositivo (sem cópias por operação), em dois backends: CUDA nativo (NVIDIA) e wgpu portável (Vulkan/Metal/DX). Basta rodar o programa com uma variante GPU:",
+"gpu-2":"Para obter uma variante com GPU você não precisa compilar nada — instale-a com a variável <code>AYIZE_GPU</code> (Linux x86_64):",
 
 "h-apx-kw":"Apêndice A — Palavras-chave e statements",
 "apx-kw-1":"As palavras-chave ativas da linguagem e o que cada uma faz:",
@@ -921,7 +931,8 @@ const EN = {
 "llm-ft-p":"<code>gpt.classifier</code> is the base model plus a linear head. <code>.finetune</code> trains the last token's representation to predict the label and also returns the accuracy:",
 "llm-save":"To save and reload weights, use <code>model.save(\"m.safetensors\")</code> and <code>model.load(...)</code> (safetensors format, the same as Hugging Face). A shape mismatch gives a clean error, never silent corruption.",
 
-"gpu-1":"Large <code>matmul</code> operations dispatch to the GPU automatically — the <em>forward</em> and <em>backward</em> run resident on the device (no copies per operation), on two backends: native CUDA (NVIDIA) and portable wgpu (Vulkan/Metal/DX). Just run the program with a GPU-accelerated binary:",
+"gpu-1":"Large <code>matmul</code> operations dispatch to the GPU automatically — the <em>forward</em> and <em>backward</em> run resident on the device (no copies per operation), on two backends: native CUDA (NVIDIA) and portable wgpu (Vulkan/Metal/DX). Just run the program with a GPU variant:",
+"gpu-2":"To get a GPU variant you don't need to compile anything — install it with the <code>AYIZE_GPU</code> variable (Linux x86_64):",
 
 "h-apx-kw":"Appendix A — Keywords and statements",
 "apx-kw-1":"The language's active keywords and what each one does:",
