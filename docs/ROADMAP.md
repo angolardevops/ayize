@@ -135,8 +135,10 @@ Milestones realistas:
 5. 🟡 **Backend CUDA** (`gpu-cuda`) — `CudaDevice` na mesma trait `Device`, por **FFI direto
    à driver API + NVRTC** (compila os kernels CUDA C em runtime), **sem dependências de
    terceiros**. `matmul` e `add` validados contra o CPU numa **RTX 2000 Ada real**.
-   `best_device()` tenta CUDA → wgpu → CPU. ⬜ Falta o equivalente ao `DeviceTensor`/autograd
-   residente em CUDA (tensores e ops residentes) — o mesmo trabalho já feito para o wgpu.
+   `best_device()` tenta CUDA → wgpu → CPU. 🟡 `CudaTensor` **residente** (contraparte do
+   `DeviceTensor`): `dev.tensor()`, `matmul` encadeável (`a.matmul(&b).matmul(&c)` fica na GPU),
+   `to_vec`, buffer libertado no `Drop`. Testado na RTX real (cadeia residente == CPU). ⬜ Falta
+   estender as ops (add/relu/gelu/softmax/layernorm) e ligar ao autograd, como no wgpu.
 6. ⬜ **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayize).
    Nota: GPU e CPU podem diferir ao nível do ULP (FMA da GPU), por isso o determinismo
    é **por-classe-de-device** (correr sempre no mesmo tipo).

@@ -16,7 +16,7 @@ pub use wgpu_device::{DeviceTensor, WgpuDevice};
 #[cfg(feature = "gpu-cuda")]
 pub mod cuda_device;
 #[cfg(feature = "gpu-cuda")]
-pub use cuda_device::CudaDevice;
+pub use cuda_device::{CudaDevice, CudaTensor};
 
 /// Um dispositivo de computação. CPU, GPU ou NPU implementam isto.
 /// `Send + Sync` para poder viver num singleton global (`OnceLock`) — o padrão para
@@ -347,6 +347,25 @@ mod tests {
             assert!((s[i] - (va[i] + vb[i])).abs() < 1e-5);
         }
         assert!(gpu.name().starts_with("gpu-cuda("));
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_tensor_residente_encadeado() {
+        // CudaTensor: A @ B @ C com os intermédios RESIDENTES na GPU (sem download entre ops).
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let a = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        let b = gpu.tensor(&[5.0, 6.0, 7.0, 8.0], 2, 2);
+        let ident = gpu.tensor(&[1.0, 0.0, 0.0, 1.0], 2, 2);
+        // a.matmul(&b).matmul(&ident) — cada passo devolve um tensor residente.
+        let got = a.matmul(&b).matmul(&ident).to_vec();
+        // [[1,2],[3,4]] @ [[5,6],[7,8]] = [[19,22],[43,50]]; @ I mantém-se.
+        for (x, y) in got.iter().zip(&[19.0f32, 22.0, 43.0, 50.0]) {
+            assert!((x - y).abs() < 1e-3, "{x} vs {y}");
+        }
     }
 
     #[test]

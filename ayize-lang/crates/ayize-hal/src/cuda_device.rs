@@ -218,6 +218,102 @@ impl CudaDevice {
         );
         out
     }
+
+    /// `a` (m×k) @ `b` (k×n) → buffer de saída **residente** (m×n), na GPU. Os buffers de
+    /// entrada não são libertados (pertencem ao chamador). Base dos tensores residentes.
+    unsafe fn matmul_into(
+        &self,
+        a: CUdeviceptr,
+        b: CUdeviceptr,
+        m: usize,
+        n: usize,
+        k: usize,
+    ) -> CUdeviceptr {
+        self.bind();
+        let (mut da, mut db, mut dout) = (a, b, self.alloc(m * n));
+        let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
+        let mut params = [
+            &mut da as *mut _ as *mut c_void,
+            &mut db as *mut _ as *mut c_void,
+            &mut dout as *mut _ as *mut c_void,
+            &mut mi as *mut _ as *mut c_void,
+            &mut ni as *mut _ as *mut c_void,
+            &mut ki as *mut _ as *mut c_void,
+        ];
+        let (bx, by) = (16u32, 16u32);
+        cuLaunchKernel(
+            self.matmul_fn,
+            (n as u32).div_ceil(bx),
+            (m as u32).div_ceil(by),
+            1,
+            bx,
+            by,
+            1,
+            0,
+            ptr::null_mut(),
+            params.as_mut_ptr(),
+            ptr::null_mut(),
+        );
+        cuCtxSynchronize();
+        dout
+    }
+
+    /// Carrega `data` para a GPU como um tensor **residente** `rows×cols`.
+    pub fn tensor(&self, data: &[f32], rows: usize, cols: usize) -> CudaTensor<'_> {
+        let buf = unsafe {
+            self.bind();
+            self.upload(data)
+        };
+        CudaTensor {
+            dev: self,
+            buf,
+            rows,
+            cols,
+        }
+    }
+}
+
+/// Um tensor que vive na GPU NVIDIA (buffer CUDA). As operações produzem novos tensores
+/// **residentes** — só se volta ao CPU com `to_vec()`. Contraparte CUDA do `DeviceTensor`
+/// do wgpu. O buffer é libertado no `Drop` (`cuMemFree`).
+pub struct CudaTensor<'d> {
+    dev: &'d CudaDevice,
+    buf: CUdeviceptr,
+    pub rows: usize,
+    pub cols: usize,
+}
+
+impl<'d> CudaTensor<'d> {
+    /// `self` (rows×cols) @ `other` (cols×other.cols) → novo tensor residente.
+    pub fn matmul(&self, other: &CudaTensor<'d>) -> CudaTensor<'d> {
+        let buf = unsafe {
+            self.dev
+                .matmul_into(self.buf, other.buf, self.rows, other.cols, self.cols)
+        };
+        CudaTensor {
+            dev: self.dev,
+            buf,
+            rows: self.rows,
+            cols: other.cols,
+        }
+    }
+
+    /// Traz os valores de volta para o CPU (row-major).
+    pub fn to_vec(&self) -> Vec<f32> {
+        unsafe {
+            self.dev.bind();
+            self.dev.download(self.buf, self.rows * self.cols)
+        }
+    }
+}
+
+impl Drop for CudaTensor<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.dev.bind();
+            cuMemFree_v2(self.buf);
+        }
+    }
 }
 
 /// Obtém uma função (kernel) do módulo por nome.
@@ -273,31 +369,8 @@ impl Device for CudaDevice {
     fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
         unsafe {
             self.bind();
-            let (mut da, mut db, mut dout) = (self.upload(a), self.upload(b), self.alloc(m * n));
-            let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
-            let mut params = [
-                &mut da as *mut _ as *mut c_void,
-                &mut db as *mut _ as *mut c_void,
-                &mut dout as *mut _ as *mut c_void,
-                &mut mi as *mut _ as *mut c_void,
-                &mut ni as *mut _ as *mut c_void,
-                &mut ki as *mut _ as *mut c_void,
-            ];
-            let (bx, by) = (16u32, 16u32);
-            cuLaunchKernel(
-                self.matmul_fn,
-                (n as u32).div_ceil(bx),
-                (m as u32).div_ceil(by),
-                1,
-                bx,
-                by,
-                1,
-                0,
-                ptr::null_mut(),
-                params.as_mut_ptr(),
-                ptr::null_mut(),
-            );
-            cuCtxSynchronize();
+            let (da, db) = (self.upload(a), self.upload(b));
+            let dout = self.matmul_into(da, db, m, n, k);
             let out = self.download(dout, m * n);
             cuMemFree_v2(da);
             cuMemFree_v2(db);
