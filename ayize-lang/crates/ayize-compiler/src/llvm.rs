@@ -20,6 +20,7 @@ use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
+use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
 use inkwell::types::StructType;
 use inkwell::values::{BasicMetadataValueEnum, FloatValue, FunctionValue, IntValue, PointerValue};
@@ -822,6 +823,13 @@ impl<'ctx> Codegen<'ctx> {
         self.module.set_triple(&triple);
         self.module
             .set_data_layout(&tm.get_target_data().get_data_layout());
+        // Otimização: corre o pipeline padrão do LLVM (`mem2reg` promove as allocas das
+        // variáveis a registos SSA, + instcombine/gvn/…) antes do JIT — código nativo mais
+        // rápido, sem as cópias load/store que o modelo de allocas gera. Se falhar, cai no
+        // interpretador (None) em vez de correr um módulo num estado inconsistente.
+        self.module
+            .run_passes("default<O2>", &tm, PassBuilderOptions::create())
+            .ok()?;
         let engine = self
             .module
             .create_jit_execution_engine(OptimizationLevel::None)
