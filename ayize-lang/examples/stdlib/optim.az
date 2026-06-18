@@ -1,23 +1,22 @@
-// Uso de `autograd` + `optim` (API .az): o ciclo de treino completo de um
-// classificador/LM — cross-entropy + Adam. NOTA: design da superfície; a
-// implementação real e testada está em crates/ayize-stdlib/src/{autograd,optim}.rs.
+// Ciclo de treino completo (API real e executável): um classificador/LM com
+// cross-entropy + Adam. É o loop de um modelo de linguagem em miniatura. Corre com
+// `ayize run examples/stdlib/optim.az`.
 
-import autograd as ag
-import optim
+import nn
 import linalg
 
 fn main() {
-    let x = ag.var(linalg.matrix(4, 2, [1.0,-2.0, 1.0,-1.0, 1.0,1.0, 1.0,2.0])?)
+    let x = nn.param(linalg.matrix(4, 2, [1.0,-2.0, 1.0,-1.0, 1.0,1.0, 1.0,2.0])?)
     let targets = [0, 0, 1, 1]                       // 2 classes
-    let w = ag.var(linalg.matrix(2, 2, [0.0, 0.0, 0.0, 0.0])?)
+    let w = nn.param(linalg.matrix(2, 2, [0.0, 0.0, 0.0, 0.0])?)
 
-    let opt = optim.Adam([w], 0.1)                   // Adam: o padrão p/ Transformers
+    let opt = nn.adam([w], 0.1)                       // Adam: o padrão p/ Transformers
     for step in 0..80 {
         opt.zero_grad()
-        let logits = ag.matmul(x, w)
-        let loss = ag.cross_entropy(logits, targets) // loss de um modelo de linguagem
-        ag.backward(loss)
+        let logits = nn.matmul(x, w)
+        let loss = nn.cross_entropy(logits, targets)  // loss de um modelo de linguagem
+        nn.backward(loss)
         opt.step()
     }
-    print("treinado; W = ${w.value()}")
+    print("treinado; W = ${w.value().to_list()}")
 }

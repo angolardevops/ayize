@@ -10,12 +10,13 @@ fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
     use Token::*;
     Some(match tok {
         PipeOp => (1, 2),                          // |>  — o mais fraco
-        OrOr => (3, 4),
-        AndAnd => (5, 6),
-        EqEq | NotEq | Lt | Gt | Le | Ge => (7, 8),
-        Plus | Minus => (9, 10),
-        Star | Slash | Percent | At => (11, 12),   // @ junto a * e /
-        Power => (14, 13),                          // **  — mais forte e à direita
+        DotDot | DotDotEq => (3, 4),               // `..`/`..=` (range) — bem fraco
+        OrOr => (5, 6),
+        AndAnd => (7, 8),
+        EqEq | NotEq | Lt | Gt | Le | Ge => (9, 10),
+        Plus | Minus => (11, 12),
+        Star | Slash | Percent | At => (13, 14),   // @ junto a * e /
+        Power => (16, 15),                          // **  — mais forte e à direita
         _ => return None,
     })
 }
@@ -92,10 +93,18 @@ impl Parser {
             let _ = l_bp;
             self.advance(); // consome o operador
             let right = self.parse_expr(r_bp)?;
-            left = Expr::Binary {
-                op: to_binop(&tok),
-                left: Box::new(left),
-                right: Box::new(right),
+            left = if matches!(tok, Token::DotDot | Token::DotDotEq) {
+                Expr::Range {
+                    start: Box::new(left),
+                    end: Box::new(right),
+                    inclusive: matches!(tok, Token::DotDotEq),
+                }
+            } else {
+                Expr::Binary {
+                    op: to_binop(&tok),
+                    left: Box::new(left),
+                    right: Box::new(right),
+                }
             };
         }
         Ok(left)

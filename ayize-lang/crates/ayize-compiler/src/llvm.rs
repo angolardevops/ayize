@@ -462,6 +462,53 @@ impl<'ctx> Codegen<'ctx> {
                 Stmt::Expr(e) => {
                     self.gen_expr(e, scope)?;
                 }
+                // `for i in start..end` (inteiros) → loop contador. Outros iteráveis
+                // (listas, etc.) ficam fora do subset → fallback ao interpretador.
+                Stmt::For { var, iter, body } => {
+                    let Expr::Range { start, end, inclusive } = iter else {
+                        return None;
+                    };
+                    let start_v = match self.gen_expr(start, scope)? {
+                        Val::I(i) => i,
+                        _ => return None,
+                    };
+                    let end_v = match self.gen_expr(end, scope)? {
+                        Val::I(i) => i,
+                        _ => return None,
+                    };
+                    let i_ptr = self.entry_alloca(func, var, false);
+                    self.builder.build_store(i_ptr, start_v).ok()?;
+                    let head = self.ctx.append_basic_block(func, "for.head");
+                    let body_bb = self.ctx.append_basic_block(func, "for.body");
+                    let incr = self.ctx.append_basic_block(func, "for.incr");
+                    let exit = self.ctx.append_basic_block(func, "for.exit");
+                    self.builder.build_unconditional_branch(head).ok()?;
+
+                    self.builder.position_at_end(head);
+                    let i64t = self.ctx.i64_type();
+                    let cur = self.builder.build_load(i64t, i_ptr, "i").ok()?.into_int_value();
+                    let pred = if *inclusive { IntPredicate::SLE } else { IntPredicate::SLT };
+                    let c = self.builder.build_int_compare(pred, cur, end_v, "forcmp").ok()?;
+                    self.builder.build_conditional_branch(c, body_bb, exit).ok()?;
+
+                    self.builder.position_at_end(body_bb);
+                    let mut body_scope = scope.clone();
+                    body_scope.insert(var.clone(), (i_ptr, Slot::Scalar(false)));
+                    loops.push((incr, exit)); // `continue` → incremento; `break` → saída
+                    let term = self.gen_block(body, func, &mut body_scope, loops, ret_float)?;
+                    loops.pop();
+                    if !term {
+                        self.builder.build_unconditional_branch(incr).ok()?;
+                    }
+
+                    self.builder.position_at_end(incr);
+                    let cur2 = self.builder.build_load(i64t, i_ptr, "i").ok()?.into_int_value();
+                    let nxt =
+                        self.builder.build_int_add(cur2, i64t.const_int(1, false), "inext").ok()?;
+                    self.builder.build_store(i_ptr, nxt).ok()?;
+                    self.builder.build_unconditional_branch(head).ok()?;
+                    self.builder.position_at_end(exit);
+                }
                 _ => return None,
             }
         }
@@ -1045,6 +1092,21 @@ mod tests {
         // `&&`/`||` curto-circuitam; `!` nega. Resultado bool = i64 0/1.
         let src = "fn main() -> int {\n  let a = 3 > 1 && 2 < 5\n  let b = 1 > 9 || 4 == 4\n  let c = !(1 > 9)\n  if a && b && c { return 1 }\n  return 0\n}";
         assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+    }
+
+    #[test]
+    fn jit_for_range() {
+        // `for i in 0..10` soma 45; `for j in 1..=5` soma 15 → 60. Compila para um loop
+        // contador (não cai no interpretador).
+        let src = "fn main() -> int {\n  let mut s = 0\n  for i in 0..10 { s = s + i }\n  for j in 1..=5 { s = s + j }\n  return s\n}";
+        assert_eq!(jit_main(src), Some(JitValue::Int(60)));
+    }
+
+    #[test]
+    fn jit_for_range_break_continue() {
+        // break/continue dentro do for-range: soma os pares de 0..10, pára em i>=6 → 0+2+4 = 6.
+        let src = "fn main() -> int {\n  let mut s = 0\n  for i in 0..10 {\n    if i >= 6 { break }\n    if i % 2 != 0 { continue }\n    s = s + i\n  }\n  return s\n}";
+        assert_eq!(jit_main(src), Some(JitValue::Int(6)));
     }
 
     #[test]

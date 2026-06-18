@@ -24,6 +24,13 @@ pub enum Expr {
     /// O literal `nil` — o valor de um opcional ausente. O seu tipo é `?T`
     /// (Optional de uma variável fresca); nunca unifica com um tipo concreto não-opcional.
     Nil,
+    /// Um intervalo de inteiros `start..end` (`inclusive=false`) ou `start..=end`
+    /// (`inclusive=true`). Materializa-se numa lista de `int`s; o uso típico é `for i in 0..n`.
+    Range {
+        start: Box<Expr>,
+        end: Box<Expr>,
+        inclusive: bool,
+    },
     Ident(String),
     Unary {
         op: UnOp,

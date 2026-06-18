@@ -158,6 +158,10 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
             collect_names_expr(left, names);
             collect_names_expr(right, names);
         }
+        Expr::Range { start, end, .. } => {
+            collect_names_expr(start, names);
+            collect_names_expr(end, names);
+        }
         Expr::Call { callee, args } => {
             collect_names_expr(callee, names);
             for a in args {
