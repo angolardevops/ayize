@@ -91,9 +91,10 @@ Milestones realistas:
      no HAL — `dev.tensor(data, r, c)` e `a.matmul(&b).matmul(&c).to_vec()`; cada passo
      devolve um tensor que fica na GPU. É o bloco sobre o qual o autograd vai assentar.
    - 🟡 **autograd device-aware** (o passo GRANDE, faseado):
-     1. ✅ `DeviceTensor` ganhou `add`/`relu`/`transpose` (shaders WGSL próprios) — o
-        forward de uma camada (`relu(x@w + b)`) e o backward de matmul (precisa de
-        transposta) já correm residentes. ⬜ falta `softmax`/`layernorm` (reduções).
+     1. ✅ `DeviceTensor` tem `matmul`/`add`/`relu`/`transpose`/`softmax`/`layernorm`
+        (shaders WGSL próprios, todos residentes e encadeáveis) — **todas as ops de um
+        forward de transformer**. O forward de uma camada (`relu(x@w + b)`) e o backward
+        de matmul (transposta) correm no device. (layernorm sem gamma/beta por agora.)
      2. ⬜ `Var` passa a poder guardar um `DeviceTensor` (não só um `Tensor` CPU); `value()`
         e `accumulate()` ficam device-aware (download só nas fronteiras).
      3. ⬜ As closures de `backward` operam no device; tensores residentes ao longo de todo
