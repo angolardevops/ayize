@@ -137,8 +137,11 @@ Milestones realistas:
    terceiros**. `matmul` e `add` validados contra o CPU numa **RTX 2000 Ada real**.
    `best_device()` tenta CUDA → wgpu → CPU. 🟡 `CudaTensor` **residente** (contraparte do
    `DeviceTensor`): `dev.tensor()`, `matmul` encadeável (`a.matmul(&b).matmul(&c)` fica na GPU),
-   `to_vec`, buffer libertado no `Drop`. Testado na RTX real (cadeia residente == CPU). ⬜ Falta
-   estender as ops (add/relu/gelu/softmax/layernorm) e ligar ao autograd, como no wgpu.
+   `to_vec`, buffer libertado no `Drop`. Testado na RTX real (cadeia residente == CPU).
+   `CudaTensor` tem `matmul`/`add`/`relu`/`gelu`/`transpose`/`softmax`/`layernorm_affine` —
+   **paridade de forward** com o `DeviceTensor` do wgpu (kernels CUDA C via NVRTC, validados
+   na RTX real). ⬜ Falta o backward das ops em CUDA e ligar o autograd ao device CUDA (hoje o
+   autograd usa o `DeviceTensor` do wgpu — que na RTX corre por Vulkan).
 6. ⬜ **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayize).
    Nota: GPU e CPU podem diferir ao nível do ULP (FMA da GPU), por isso o determinismo
    é **por-classe-de-device** (correr sempre no mesmo tipo).
