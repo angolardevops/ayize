@@ -18,16 +18,16 @@ use std::rc::Rc;
 /// — assim o gradiente flui pela cadeia de `matmul`s sem voltar ao CPU.
 enum Grad {
     Cpu(Tensor),
-    #[cfg(feature = "gpu")]
-    Dev(ayize_hal::DeviceTensor<'static>),
+    #[cfg(feature = "gpu-resident")]
+    Dev(linalg::GpuTensor),
 }
 
 /// Um tensor residente na GPU com tempo de vida do device singleton.
-#[cfg(feature = "gpu")]
-type DevT = ayize_hal::DeviceTensor<'static>;
+#[cfg(feature = "gpu-resident")]
+type DevT = linalg::GpuTensor;
 
 /// Backward que opera com o gradiente residente na GPU (só o `matmul` o define).
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 type DevBackward = Box<dyn Fn(&DevT)>;
 
 impl Grad {
@@ -35,7 +35,7 @@ impl Grad {
     fn cpu(&self) -> Tensor {
         match self {
             Grad::Cpu(t) => t.clone(),
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-resident")]
             Grad::Dev(d) => Tensor { shape: vec![d.rows, d.cols], data: d.to_vec() },
         }
     }
@@ -59,14 +59,14 @@ struct Node {
     /// Backward que opera com o gradiente **residente na GPU** (feature `gpu`): só o `matmul`
     /// o define. O driver prefere-o quando o gradiente deste nó está residente, mantendo o
     /// gradiente no device ao longo da cadeia (sem download/upload por aresta).
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     backward_dev: Option<DevBackward>,
     /// **Valor residente na GPU** (feature `gpu`): quando este nó é entrada de outro
     /// `matmul`, o buffer já está na GPU e não é re-enviado; e o resultado de um `matmul`
     /// residente fica aqui sem descarregar (com `value = None`). Invalidado em `set_value`.
     /// É o autograd device-aware: um `Var` guarda um `DeviceTensor`.
-    #[cfg(feature = "gpu")]
-    dev: RefCell<Option<ayize_hal::DeviceTensor<'static>>>,
+    #[cfg(feature = "gpu-resident")]
+    dev: RefCell<Option<linalg::GpuTensor>>,
 }
 
 /// Um nó diferenciável do grafo (partilhado e mutável).
@@ -83,9 +83,9 @@ impl Var {
             grad: None,
             parents: Vec::new(),
             backward: Box::new(|_| {}),
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-resident")]
             backward_dev: None,
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-resident")]
             dev: RefCell::new(None),
         })))
     }
@@ -97,7 +97,7 @@ impl Var {
         if let Some(v) = node.value.borrow().as_ref() {
             return v.clone();
         }
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "gpu-resident")]
         {
             let t = {
                 let dt = node.dev.borrow();
@@ -107,7 +107,7 @@ impl Var {
             *node.value.borrow_mut() = Some(t.clone());
             t
         }
-        #[cfg(not(feature = "gpu"))]
+        #[cfg(not(feature = "gpu-resident"))]
         unreachable!("Var sem valor no CPU — impossível sem a feature gpu")
     }
 
@@ -145,7 +145,7 @@ impl Var {
         n.shape = value.shape.clone();
         *n.value.borrow_mut() = Some(value);
         // o valor residente fica obsoleto — invalida-o (o próximo matmul re-envia).
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "gpu-resident")]
         {
             *n.dev.borrow_mut() = None;
         }
@@ -159,19 +159,19 @@ impl Var {
             grad: None,
             parents,
             backward,
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-resident")]
             backward_dev: None,
-            #[cfg(feature = "gpu")]
+            #[cfg(feature = "gpu-resident")]
             dev: RefCell::new(None),
         })))
     }
 
     /// Constrói um nó cujo valor vive **só na GPU** (caminho lazy): `value = None`, o
     /// `DeviceTensor` é a fonte de verdade até alguém chamar `value()`.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     fn from_resident(
         shape: Vec<usize>,
-        dev: ayize_hal::DeviceTensor<'static>,
+        dev: linalg::GpuTensor,
         parents: Vec<Var>,
         backward: Box<dyn Fn(&Tensor)>,
     ) -> Var {
@@ -201,7 +201,7 @@ fn accumulate(v: &Var, contribution: Tensor) {
     node.grad = Some(match node.grad.take() {
         None => Grad::Cpu(contribution),
         Some(Grad::Cpu(t)) => Grad::Cpu(ewise_add(&t, &contribution)),
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "gpu-resident")]
         Some(Grad::Dev(d)) => {
             let dt = Tensor { shape: vec![d.rows, d.cols], data: d.to_vec() };
             Grad::Cpu(ewise_add(&dt, &contribution))
@@ -211,8 +211,8 @@ fn accumulate(v: &Var, contribution: Tensor) {
 
 /// `dst.grad += contribution` com a contribuição **residente na GPU** — fica no device
 /// (sem download). Se já houver um gradiente CPU, mistura-se baixando a contribuição.
-#[cfg(feature = "gpu")]
-fn accumulate_dev(v: &Var, contribution: ayize_hal::DeviceTensor<'static>) {
+#[cfg(feature = "gpu-resident")]
+fn accumulate_dev(v: &Var, contribution: linalg::GpuTensor) {
     let mut node = v.0.borrow_mut();
     node.grad = Some(match node.grad.take() {
         None => Grad::Dev(contribution),
@@ -229,7 +229,7 @@ fn accumulate_dev(v: &Var, contribution: ayize_hal::DeviceTensor<'static>) {
 /// Soma elemento-a-elemento (formas iguais). `d/da = d/db = 1`.
 pub fn add(a: &Var, b: &Var) -> Var {
     // Residente na GPU se pelo menos uma entrada já lá estiver (não puxar p/ CPU só p/ somar).
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if let Some(out) = add_resident(a, b) {
         return out;
     }
@@ -248,7 +248,7 @@ pub fn add(a: &Var, b: &Var) -> Var {
 /// `add` residente: soma dois buffers na GPU → resultado lazy. `None` se nenhuma entrada
 /// estiver residente ou as formas diferirem (→ caminho CPU). O backward (`d=1` para ambos)
 /// não precisa dos valores, por isso não descarrega nada.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn add_resident(a: &Var, b: &Var) -> Option<Var> {
     let dev = linalg::gpu_device()?;
     let resident = a.0.borrow().dev.borrow().is_some() || b.0.borrow().dev.borrow().is_some();
@@ -288,7 +288,7 @@ pub fn matmul(a: &Var, b: &Var) -> Var {
     // Forward RESIDENTE e LAZY na GPU (feature `gpu`, matriz grande): reaproveita buffers já
     // na GPU (sem re-upload) e devolve um resultado que vive SÓ na GPU (sem descarregar) —
     // o próximo matmul usa-o direto; o download só acontece se alguém chamar `value()`.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if let Some(out) = matmul_resident(a, b) {
         return out;
     }
@@ -312,8 +312,8 @@ pub fn matmul(a: &Var, b: &Var) -> Var {
 /// as entradas continuam residentes (do forward), e `dA = gd@Bᵀ` / `dB = Aᵀ@gd` são
 /// acumulados **no device** (`accumulate_dev`) — sem qualquer download/upload. `false` se
 /// alguma entrada já não estiver na GPU (→ o chamador faz fallback CPU).
-#[cfg(feature = "gpu")]
-fn matmul_grads(a: &Var, b: &Var, gd: &ayize_hal::DeviceTensor<'static>) -> bool {
+#[cfg(feature = "gpu-resident")]
+fn matmul_grads(a: &Var, b: &Var, gd: &linalg::GpuTensor) -> bool {
     let (da, db) = {
         let (ab, bb) = (a.0.borrow(), b.0.borrow());
         let (adt, bdt) = (ab.dev.borrow(), bb.dev.borrow());
@@ -329,8 +329,8 @@ fn matmul_grads(a: &Var, b: &Var, gd: &ayize_hal::DeviceTensor<'static>) -> bool
 
 /// Garante que `v` tem o seu valor residente na GPU (upload uma só vez; se já estiver
 /// residente, não faz nada). 2-D apenas.
-#[cfg(feature = "gpu")]
-fn ensure_resident(dev: &'static ayize_hal::WgpuDevice, v: &Var) {
+#[cfg(feature = "gpu-resident")]
+fn ensure_resident(dev: &'static linalg::GpuDev, v: &Var) {
     let node = v.0.borrow();
     if node.dev.borrow().is_none() {
         let vb = node.value.borrow();
@@ -342,7 +342,7 @@ fn ensure_resident(dev: &'static ayize_hal::WgpuDevice, v: &Var) {
 
 /// Matmul com forward residente e lazy na GPU. `None` se não houver device ou a matriz
 /// for pequena (→ caminho CPU).
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
     let dev = linalg::gpu_device()?;
     let (sa, sb) = (a.shape(), b.shape());
@@ -399,7 +399,7 @@ fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
 /// ReLU elemento-a-elemento. `d/dx = 1 se x>0, senão 0`.
 pub fn relu(a: &Var) -> Var {
     // Se a entrada já está na GPU, faz o relu lá e mantém o resultado residente.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if let Some(out) = relu_resident(a) {
         return out;
     }
@@ -418,7 +418,7 @@ pub fn relu(a: &Var) -> Var {
 }
 
 /// Derivada do ReLU: `1` se `x>0`, senão `0`.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn relu_deriv(x: f32) -> f32 {
     if x > 0.0 {
         1.0
@@ -429,7 +429,7 @@ fn relu_deriv(x: f32) -> f32 {
 
 /// Liga ao nó residente `out` um `backward_dev` elementwise `dx = g · f'(x)`: corre no
 /// device se a entrada continuar residente (`dev_op`), senão materializa no CPU (`cpu_deriv`).
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn set_ewise_backward_dev(
     out: &Var,
     input: &Var,
@@ -459,7 +459,7 @@ fn set_ewise_backward_dev(
 
 /// `relu` residente: só quando a entrada **já está na GPU** (senão `None` → CPU; não vale
 /// a pena subir só para um relu). Resultado lazy; o backward corre no device (`dx = g·(x>0)`).
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn relu_resident(a: &Var) -> Option<Var> {
     let rdt = {
         let ab = a.0.borrow();
@@ -537,7 +537,7 @@ pub fn scale(a: &Var, s: f32) -> Var {
 /// `dx_j = p_j · (g_j − Σ_k g_k p_k)`.
 pub fn softmax_rows(a: &Var) -> Var {
     // Se a entrada já está na GPU, faz o softmax por linha lá e mantém o resultado lazy.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if let Some(out) = softmax_rows_resident(a) {
         return out;
     }
@@ -575,7 +575,7 @@ pub fn gelu(a: &Var) -> Var {
     const C: f32 = 0.7978846; // sqrt(2/pi)
     const A: f32 = 0.044715;
     // Se a entrada já está na GPU, faz o gelu lá e mantém o resultado lazy.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if let Some(out) = gelu_resident(a) {
         return out;
     }
@@ -606,7 +606,7 @@ pub fn gelu(a: &Var) -> Var {
 /// `softmax_rows` residente: só quando a entrada **já está na GPU**. O resultado fica lazy;
 /// o backward recalcula `probs` a partir do input (descarregado sob procura) e aplica o
 /// jacobiano-vetor por linha `dx_j = p_j·(g_j − Σ_k g_k p_k)`.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn softmax_rows_resident(a: &Var) -> Option<Var> {
     let sdt = {
         let ab = a.0.borrow();
@@ -665,7 +665,7 @@ fn softmax_rows_resident(a: &Var) -> Option<Var> {
 }
 
 /// Fallback CPU do backward do softmax por linha (recalcula `probs` a partir do input).
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn softmax_rows_grad_cpu(a: &Var, g: &Tensor, r: usize, c: usize) {
     let av = a.value();
     let mut probs = vec![0.0f32; r * c];
@@ -689,7 +689,7 @@ fn softmax_rows_grad_cpu(a: &Var, g: &Tensor, r: usize, c: usize) {
 }
 
 /// Derivada da aprox. tanh do GELU.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn gelu_deriv(x: f32) -> f32 {
     const C: f32 = 0.7978846; // sqrt(2/pi)
     const A: f32 = 0.044715;
@@ -701,7 +701,7 @@ fn gelu_deriv(x: f32) -> f32 {
 
 /// `gelu` residente: só quando a entrada **já está na GPU**. Resultado lazy; o backward
 /// corre no device (`dx = g · gelu'(x)`), com fallback CPU se a entrada já não estiver lá.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn gelu_resident(a: &Var) -> Option<Var> {
     let gdt = {
         let ab = a.0.borrow();
@@ -736,7 +736,7 @@ fn gelu_resident(a: &Var) -> Option<Var> {
 /// `dx_j = rstd·(dx̂_j − mean(dx̂) − x̂_j·mean(dx̂·x̂))` onde `dx̂_j = g_j·γ_j`.
 pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
     // Se x já está na GPU, faz o layernorm afim lá (normalize + γ/β num shader) → lazy.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if let Some(out) = layernorm_resident(x, gamma, beta, eps) {
         return out;
     }
@@ -797,7 +797,7 @@ pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
 /// `layernorm` residente: só quando `x` já está na GPU. O forward (normalize + γ/β) corre
 /// num único shader → resultado lazy. O backward recalcula `x̂`/`rstd` a partir de `x`
 /// (descarregado sob procura) e aplica o gradiente analítico — igual ao caminho CPU.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Option<Var> {
     let gv = gamma.value();
     let bv = beta.value();
@@ -847,7 +847,7 @@ fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Option<Var>
 }
 
 /// Backward analítico do LayerNorm no CPU (fallback / caminho não-residente).
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 #[allow(clippy::too_many_arguments)]
 fn layernorm_grads_cpu(
     xc: &Var,
@@ -1162,7 +1162,7 @@ pub fn backward(loss: &Var) {
     // materializa o gradiente no CPU e usa o backward normal.
     for v in topo.iter().rev() {
         let node = v.0.borrow();
-        #[cfg(feature = "gpu")]
+        #[cfg(feature = "gpu-resident")]
         if let (Some(bw), Some(Grad::Dev(gd))) = (node.backward_dev.as_ref(), node.grad.as_ref()) {
             bw(gd);
             continue;
@@ -1208,7 +1208,7 @@ mod tests {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < tol)
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn matmul_residente_forward_e_backward() {
         // Sub-passo 2 (lazy): o resultado de um `matmul` grande vive SÓ na GPU (value=None)
@@ -1263,7 +1263,7 @@ mod tests {
         rel(&c.grad(), &dc, "dC");
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn relu_e_add_residentes_encadeiam() {
         // matmul → relu → add tudo residente: relu/add só correm na GPU porque a entrada
@@ -1296,7 +1296,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn layernorm_residente() {
         // layernorm(x@w) com γ/β não-triviais corre na GPU (entrada residente) num único
@@ -1332,7 +1332,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn add_softmax_backward_residente() {
         // add e softmax com o gradiente a chegar RESIDENTE (consumidos por um matmul a
@@ -1394,7 +1394,7 @@ mod tests {
         rel(&w.grad(), &dw, "dW");
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn layernorm_backward_residente() {
         // layernorm consumido por um matmul → o gradiente chega RESIDENTE e o backward_dev
@@ -1465,7 +1465,7 @@ mod tests {
         rel(&beta.grad(), &dbeta, "dbeta");
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn gelu_backward_residente() {
         // gelu entre dois matmuls: o gradiente chega ao gelu RESIDENTE (do backward_dev do
@@ -1511,7 +1511,7 @@ mod tests {
         rel(&w.grad(), &dw, "dW");
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn softmax_e_gelu_residentes() {
         // gelu(x@w) e softmax(x@w) correm na GPU porque a entrada (matmul) já lá está,

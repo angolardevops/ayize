@@ -12,24 +12,32 @@
 
 /// A partir de quantas multiplicações-acumulações (`m·n·k`) vale a pena pagar o
 /// custo de transferência para a GPU. Abaixo disto, o CPU é mais rápido.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 pub(crate) const GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
 
-/// Despacho opcional do matmul para a GPU. Devolve `Some(dados)` se houver um device
-/// GPU; `None` (→ CPU) se só houver CPU. O device é um **singleton global** criado uma
-/// vez (`OnceLock`) — nunca corre `Drop` (statics não são destruídos), evitando o
-/// crash do `Drop` do wgpu ao sair de uma thread.
-/// O device GPU concreto (`WgpuDevice`), singleton global criado uma vez — nunca corre
-/// `Drop` (statics não são destruídos), evitando o crash do `Drop` do wgpu ao sair de
-/// uma thread. `None` se não houver adapter (→ CPU).
-#[cfg(feature = "gpu")]
-pub(crate) fn gpu_device() -> Option<&'static ayize_hal::WgpuDevice> {
+// Tipos do device/tensor residente, **escolhidos por backend** (CUDA tem prioridade se as
+// duas features estiverem ligadas). O resto do código residente (autograd incl.) usa estes
+// aliases e fica agnóstico ao backend — as APIs dos dois tensores são idênticas.
+#[cfg(feature = "gpu-cuda")]
+pub(crate) type GpuDev = ayize_hal::CudaDevice;
+#[cfg(feature = "gpu-cuda")]
+pub(crate) type GpuTensor = ayize_hal::CudaTensor<'static>;
+#[cfg(all(feature = "gpu", not(feature = "gpu-cuda")))]
+pub(crate) type GpuDev = ayize_hal::WgpuDevice;
+#[cfg(all(feature = "gpu", not(feature = "gpu-cuda")))]
+pub(crate) type GpuTensor = ayize_hal::DeviceTensor<'static>;
+
+/// O device GPU concreto, singleton global criado uma vez (`OnceLock`) — nunca corre
+/// `Drop` (statics não são destruídos), evitando o crash do `Drop` do wgpu ao sair de uma
+/// thread. `None` se não houver GPU/adapter (→ CPU). O tipo é o backend escolhido (`GpuDev`).
+#[cfg(feature = "gpu-resident")]
+pub(crate) fn gpu_device() -> Option<&'static GpuDev> {
     use std::sync::OnceLock;
-    static GPU: OnceLock<Option<ayize_hal::WgpuDevice>> = OnceLock::new();
-    GPU.get_or_init(ayize_hal::WgpuDevice::try_new).as_ref()
+    static GPU: OnceLock<Option<GpuDev>> = OnceLock::new();
+    GPU.get_or_init(GpuDev::try_new).as_ref()
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 fn gpu_matmul(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Option<Vec<f32>> {
     use ayize_hal::Device;
     gpu_device().map(|d| d.matmul(a, b, m, n, k))
@@ -38,7 +46,7 @@ fn gpu_matmul(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Option<Vec<
 /// `A0 @ A1 @ … @ An` mantendo os **intermédios residentes na GPU** (um só round-trip
 /// para toda a cadeia, em vez de um por matmul). As dimensões têm de encadear. Sem
 /// device GPU, cai num produto sequencial no CPU. Disponível com a feature `gpu`.
-#[cfg(feature = "gpu")]
+#[cfg(feature = "gpu-resident")]
 pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
     if mats.is_empty() {
         return Err("matmul_chain requires at least one matrix".into());
@@ -62,9 +70,13 @@ pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
     let (m, cols) = (mats[0].shape[0], mats.last().unwrap().shape[1]);
     match gpu_device() {
         Some(dev) => {
-            let chain: Vec<(&[f32], usize, usize)> =
-                mats.iter().map(|t| (t.data.as_slice(), t.shape[0], t.shape[1])).collect();
-            Ok(Tensor { shape: vec![m, cols], data: dev.matmul_chain(&chain) })
+            // Intermédios RESIDENTES no device (um round-trip para toda a cadeia). Agnóstico
+            // ao backend: usa o `GpuTensor` (wgpu ou CUDA).
+            let mut acc: GpuTensor = dev.tensor(&mats[0].data, mats[0].shape[0], mats[0].shape[1]);
+            for t in &mats[1..] {
+                acc = acc.matmul(&dev.tensor(&t.data, t.shape[0], t.shape[1]));
+            }
+            Ok(Tensor { shape: vec![m, cols], data: acc.to_vec() })
         }
         None => {
             // fallback CPU: produto sequencial.
@@ -122,7 +134,7 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
         ));
     }
     // Caminho GPU (feature `gpu`): só para matrizes grandes e se houver device GPU.
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if m * n * k >= GPU_MATMUL_THRESHOLD {
         if let Some(data) = gpu_matmul(&a.data, &b.data, m, n, k) {
             return Ok(Tensor { shape: vec![m, n], data });
@@ -229,7 +241,7 @@ pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
             "matmul_nt: inner dimensions do not match: [{m}, {n}] @ [{bk}, {bn}]ᵀ ({n} vs {bn})"
         ));
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if m * bk * n >= GPU_MATMUL_THRESHOLD {
         if let Some(dev) = gpu_device() {
             // Bᵀ ([n, bk]) fica residente; G @ Bᵀ = [m, bk].
@@ -255,7 +267,7 @@ pub fn matmul_tn(a: &Tensor, g: &Tensor) -> Result<Tensor, String> {
             "matmul_tn: outer dimensions do not match: [{am}, {ak}]ᵀ @ [{gm}, {gn}] ({am} vs {gm})"
         ));
     }
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     if ak * gn * am >= GPU_MATMUL_THRESHOLD {
         if let Some(dev) = gpu_device() {
             // Aᵀ ([ak, am]) fica residente; Aᵀ @ G = [ak, gn].
@@ -342,7 +354,7 @@ mod tests {
         assert!(matmul_tn(&a, &g).is_err());
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn matmul_nt_tn_gpu_bate_o_cpu() {
         // Backward do matmul no device: a transposta fica residente na GPU e funde no
@@ -369,7 +381,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn matmul_gpu_bate_o_cpu() {
         // 64×64×64 (≥ threshold) → caminho GPU quando há adapter (ex.: Lavapipe).
@@ -400,7 +412,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(feature = "gpu-resident")]
     #[test]
     fn matmul_chain_iguala_o_sequencial() {
         // A(2×3) @ B(3×4) @ C(4×2) — a cadeia mantém o intermédio residente na GPU;

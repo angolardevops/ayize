@@ -7,8 +7,15 @@ description = "Biblioteca padrão da Ayize (Partes 14–16). Módulos reais (jso
 [features]
 default = []
 # Despacha o matmul de tensores (e, por arrasto, o autograd/treino) para a GPU via
-# o HAL (wgpu) quando a matriz é grande. Opcional — fora do build base.
-gpu = ["dep:ayize-hal", "ayize-hal/gpu-wgpu"]
+# o HAL quando a matriz é grande. Opcional — fora do build base.
+#   `gpu`      → backend wgpu (portável, Vulkan/Metal/DX).
+#   `gpu-cuda` → backend CUDA (NVIDIA, kernels nativos via NVRTC).
+# Ambos ativam o código residente do autograd (`gpu-resident`); os tipos do tensor/device
+# residente são escolhidos por `cfg` (CUDA tem prioridade se as duas estiverem ligadas).
+gpu = ["dep:ayize-hal", "ayize-hal/gpu-wgpu", "gpu-resident"]
+gpu-cuda = ["dep:ayize-hal", "ayize-hal/gpu-cuda", "gpu-resident"]
+# Marcador interno: liga o caminho residente do autograd (independente do backend).
+gpu-resident = []
 
 # A ÚNICA dependência de terceiros do projeto: TLS. Cripto NÃO se faz à mão —
 # `rustls` (puro-Rust, vetado) é a forma responsável de ter HTTPS seguro.
