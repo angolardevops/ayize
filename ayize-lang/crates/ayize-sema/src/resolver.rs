@@ -241,6 +241,17 @@ impl Resolver {
                     self.resolve_expr(a);
                 }
             }
+            // Lambda: novo escopo com os parâmetros; o corpo vê o exterior (captura).
+            Expr::Lambda { params, body } => {
+                self.begin();
+                for p in params {
+                    self.declare(p);
+                }
+                for s in body {
+                    self.resolve_stmt(&s.node);
+                }
+                self.end();
+            }
             Expr::Index { base, index } => {
                 self.resolve_expr(base);
                 self.resolve_expr(index);

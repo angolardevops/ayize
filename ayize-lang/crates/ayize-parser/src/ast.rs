@@ -45,6 +45,12 @@ pub enum Expr {
         callee: Box<Expr>,
         args: Vec<Expr>,
     },
+    /// Função anónima (closure): `fn(params) { ... }` ou `fn(params) => expr`. Captura o
+    /// ambiente onde é definida. A forma `=> expr` é açúcar para `{ return expr }`.
+    Lambda {
+        params: Vec<String>,
+        body: Block,
+    },
     Index {
         base: Box<Expr>,
         index: Box<Expr>,

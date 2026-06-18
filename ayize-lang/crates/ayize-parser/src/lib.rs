@@ -231,6 +231,21 @@ mod tests {
     }
 
     #[test]
+    fn lambda_parse() {
+        // `fn(x) => x + 1` — corpo conciso vira `{ return x + 1 }`.
+        match pe("fn(x) => x + 1") {
+            Expr::Lambda { params, body } => {
+                assert_eq!(params, vec!["x".to_string()]);
+                assert_eq!(body.len(), 1);
+                assert!(matches!(body[0].node, Stmt::Return(Some(_))));
+            }
+            other => panic!("esperava lambda, veio {other:?}"),
+        }
+        // bloco: `fn(a, b) { return a }`
+        assert!(matches!(pe("fn(a, b) { return a }"), Expr::Lambda { .. }));
+    }
+
+    #[test]
     fn compound_assign_desugars() {
         // `x += 1` ≡ `x = x + 1` (Assign com um Binary Add).
         let toks = ayize_lexer::tokenize("x += 1").unwrap();
