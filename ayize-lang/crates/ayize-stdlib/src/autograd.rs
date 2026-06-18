@@ -230,6 +230,35 @@ pub fn matmul(a: &Var, b: &Var) -> Var {
     )
 }
 
+/// Backward do `matmul` **com as entradas residentes** (sem as re-descarregar): só sobe o
+/// gradiente `g` e calcula `dA = G@Bᵀ`, `dB = Aᵀ@G` no device (transpostas residentes).
+/// Devolve `false` se alguma entrada já não estiver na GPU (→ fallback CPU). As contribuições
+/// `dA`/`dB` ainda são descarregadas para acumular no `grad` (CPU) — o passo seguinte é manter
+/// também o gradiente residente.
+#[cfg(feature = "gpu")]
+fn matmul_backward_resident(a: &Var, b: &Var, g: &Tensor) -> bool {
+    let Some(dev) = linalg::gpu_device() else {
+        return false;
+    };
+    let (da, db) = {
+        let (ab, bb) = (a.0.borrow(), b.0.borrow());
+        let (adt, bdt) = (ab.dev.borrow(), bb.dev.borrow());
+        let (Some(at), Some(bt)) = (adt.as_ref(), bdt.as_ref()) else {
+            return false;
+        };
+        let gdt = dev.tensor(&g.data, g.shape[0], g.shape[1]); // sobe `g` uma vez
+        let da = gdt.matmul(&bt.transpose()); // G @ Bᵀ
+        let db = at.transpose().matmul(&gdt); // Aᵀ @ G
+        (
+            Tensor { shape: vec![da.rows, da.cols], data: da.to_vec() },
+            Tensor { shape: vec![db.rows, db.cols], data: db.to_vec() },
+        )
+    };
+    accumulate(a, da);
+    accumulate(b, db);
+    true
+}
+
 /// Garante que `v` tem o seu valor residente na GPU (upload uma só vez; se já estiver
 /// residente, não faz nada). 2-D apenas.
 #[cfg(feature = "gpu")]
@@ -274,6 +303,11 @@ fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
         cdt,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
+            // Backward residente: as entradas continuam na GPU (do forward), por isso NÃO se
+            // re-descarregam — só o gradiente `g` sobe. Senão, fallback CPU via value().
+            if matmul_backward_resident(&ac, &bc, g) {
+                return;
+            }
             let (av, bv) = (ac.value(), bc.value());
             accumulate(&ac, linalg::matmul_nt(g, &bv).expect("autograd dA"));
             accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB"));
@@ -980,14 +1014,26 @@ mod tests {
 
         // referência: o mesmo produto, caminho CPU puro.
         let (av, bv, cv) = (a.value(), b.value(), c.value());
-        let r = linalg::matmul(&linalg::matmul(&av, &bv).unwrap(), &cv).unwrap();
+        let ab_cpu = linalg::matmul(&av, &bv).unwrap();
+        let r = linalg::matmul(&ab_cpu, &cv).unwrap();
         for (x, want) in y.value().data.iter().zip(&r.data) {
             assert!((x - want).abs() < 1e-1, "fwd residente {x} vs cpu {want}");
         }
-        for v in [&a, &b, &c] {
-            assert!(v.grad().data.iter().all(|g| g.is_finite()));
-            assert!(v.grad().data.iter().any(|g| g.abs() > 0.0));
-        }
+        // referência dos GRADIENTES (l = sum(Y), dY = 1): valida o backward residente.
+        let n2 = r.shape[0] * r.shape[1];
+        let dy = Tensor { shape: r.shape.clone(), data: vec![1.0; n2] };
+        let dc = linalg::matmul(&linalg::transpose(&ab_cpu).unwrap(), &dy).unwrap();
+        let dab = linalg::matmul(&dy, &linalg::transpose(&cv).unwrap()).unwrap();
+        let da = linalg::matmul(&dab, &linalg::transpose(&bv).unwrap()).unwrap();
+        let db = linalg::matmul(&linalg::transpose(&av).unwrap(), &dab).unwrap();
+        let rel = |got: &Tensor, want: &Tensor, name: &str| {
+            for (x, w) in got.data.iter().zip(&want.data) {
+                assert!((x - w).abs() <= 1e-2 * w.abs().max(1.0), "{name} {x} vs {w}");
+            }
+        };
+        rel(&a.grad(), &da, "dA");
+        rel(&b.grad(), &db, "dB");
+        rel(&c.grad(), &dc, "dC");
     }
 
     #[cfg(feature = "gpu")]
