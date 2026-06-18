@@ -528,7 +528,11 @@ impl<'ctx> Codegen<'ctx> {
                 }
                 // `for i in start..end` (inteiros) → loop contador. Outros iteráveis
                 // (listas, etc.) ficam fora do subset → fallback ao interpretador.
-                Stmt::For { var, iter, body } => {
+                Stmt::For { vars, iter, body } => {
+                    // só `for i in start..end` (uma variável) entra no subset.
+                    let [var] = vars.as_slice() else {
+                        return None;
+                    };
                     let Expr::Range { start, end, inclusive } = iter else {
                         return None;
                     };

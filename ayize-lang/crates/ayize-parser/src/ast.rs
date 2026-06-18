@@ -164,8 +164,10 @@ pub enum Stmt {
         then_block: Block,
         else_block: Option<Block>,
     },
+    /// `for x in it { ... }` ou `for (a, b) in it { ... }` (destructuring de tuplos/pares;
+    /// iterar um mapa dá pares `(chave, valor)`).
     For {
-        var: String,
+        vars: Vec<String>,
         iter: Expr,
         body: Block,
     },

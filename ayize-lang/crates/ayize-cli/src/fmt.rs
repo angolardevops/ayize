@@ -218,12 +218,19 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             }
             s
         }
-        Stmt::For { var, iter, body } => format!(
-            "for {var} in {} {{\n{}{}}}",
-            fmt_expr(iter, 0),
-            fmt_block(body, depth + 1),
-            IND.repeat(depth)
-        ),
+        Stmt::For { vars, iter, body } => {
+            let pat = if vars.len() == 1 {
+                vars[0].clone()
+            } else {
+                format!("({})", vars.join(", "))
+            };
+            format!(
+                "for {pat} in {} {{\n{}{}}}",
+                fmt_expr(iter, 0),
+                fmt_block(body, depth + 1),
+                IND.repeat(depth)
+            )
+        }
         Stmt::While { cond, body } => format!(
             "while {} {{\n{}{}}}",
             fmt_expr(cond, 0),
