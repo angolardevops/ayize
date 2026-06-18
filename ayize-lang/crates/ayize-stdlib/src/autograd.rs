@@ -14,6 +14,29 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+/// O gradiente acumulado de um nó. Pode viver no CPU ou (com `gpu`) **residente na GPU**
+/// — assim o gradiente flui pela cadeia de `matmul`s sem voltar ao CPU.
+enum Grad {
+    Cpu(Tensor),
+    #[cfg(feature = "gpu")]
+    Dev(ayize_hal::DeviceTensor<'static>),
+}
+
+/// Backward que opera com o gradiente residente na GPU (só o `matmul` o define).
+#[cfg(feature = "gpu")]
+type DevBackward = Box<dyn Fn(&ayize_hal::DeviceTensor<'static>)>;
+
+impl Grad {
+    /// Materializa no CPU (descarrega se estiver na GPU).
+    fn cpu(&self) -> Tensor {
+        match self {
+            Grad::Cpu(t) => t.clone(),
+            #[cfg(feature = "gpu")]
+            Grad::Dev(d) => Tensor { shape: vec![d.rows, d.cols], data: d.to_vec() },
+        }
+    }
+}
+
 struct Node {
     /// Valor no CPU. `None` ⇒ o valor vive **só na GPU** (`dev`), descarregado sob procura
     /// por `value()`. É o caminho **lazy**: o resultado de um `matmul` residente não volta
@@ -23,10 +46,17 @@ struct Node {
     /// Forma do valor — sempre disponível, **sem forçar download** (p/ inicializar grads
     /// e decidir o threshold da GPU).
     shape: Vec<usize>,
-    grad: Tensor, // mesma forma que `value`, começa a zeros
+    /// Gradiente acumulado. `None` = ainda zero (evita criar um tensor de zeros à toa, e
+    /// deixa a 1ª contribuição definir o lado — CPU ou device — sem mistura).
+    grad: Option<Grad>,
     parents: Vec<Var>,
-    /// Dado o gradiente DESTE nó, acumula nos gradientes dos pais.
+    /// Dado o gradiente DESTE nó (no CPU), acumula nos gradientes dos pais.
     backward: Box<dyn Fn(&Tensor)>,
+    /// Backward que opera com o gradiente **residente na GPU** (feature `gpu`): só o `matmul`
+    /// o define. O driver prefere-o quando o gradiente deste nó está residente, mantendo o
+    /// gradiente no device ao longo da cadeia (sem download/upload por aresta).
+    #[cfg(feature = "gpu")]
+    backward_dev: Option<DevBackward>,
     /// **Valor residente na GPU** (feature `gpu`): quando este nó é entrada de outro
     /// `matmul`, o buffer já está na GPU e não é re-enviado; e o resultado de um `matmul`
     /// residente fica aqui sem descarregar (com `value = None`). Invalidado em `set_value`.
@@ -43,13 +73,14 @@ impl Var {
     /// Uma folha (parâmetro ou entrada): valor sem pais.
     pub fn new(value: Tensor) -> Self {
         let shape = value.shape.clone();
-        let grad = Tensor::zeros(shape.clone());
         Var(Rc::new(RefCell::new(Node {
             value: RefCell::new(Some(value)),
             shape,
-            grad,
+            grad: None,
             parents: Vec::new(),
             backward: Box::new(|_| {}),
+            #[cfg(feature = "gpu")]
+            backward_dev: None,
             #[cfg(feature = "gpu")]
             dev: RefCell::new(None),
         })))
@@ -76,9 +107,13 @@ impl Var {
         unreachable!("Var sem valor no CPU — impossível sem a feature gpu")
     }
 
-    /// O gradiente acumulado (após `backward`).
+    /// O gradiente acumulado (após `backward`). Materializa no CPU (descarrega se residente).
     pub fn grad(&self) -> Tensor {
-        self.0.borrow().grad.clone()
+        let node = self.0.borrow();
+        match &node.grad {
+            Some(g) => g.cpu(),
+            None => Tensor::zeros(node.shape.clone()),
+        }
     }
 
     /// A forma do valor (sem forçar download).
@@ -88,8 +123,7 @@ impl Var {
 
     /// Zera o gradiente deste nó (antes de um novo passo).
     pub fn zero_grad(&self) {
-        let shape = self.0.borrow().shape.clone();
-        self.0.borrow_mut().grad = Tensor::zeros(shape);
+        self.0.borrow_mut().grad = None;
     }
 
     /// Substitui o valor deste nó (usado pelo optimizer para atualizar parâmetros
@@ -107,13 +141,14 @@ impl Var {
 
     fn from(value: Tensor, parents: Vec<Var>, backward: Box<dyn Fn(&Tensor)>) -> Var {
         let shape = value.shape.clone();
-        let grad = Tensor::zeros(shape.clone());
         Var(Rc::new(RefCell::new(Node {
             value: RefCell::new(Some(value)),
             shape,
-            grad,
+            grad: None,
             parents,
             backward,
+            #[cfg(feature = "gpu")]
+            backward_dev: None,
             #[cfg(feature = "gpu")]
             dev: RefCell::new(None),
         })))
@@ -128,13 +163,13 @@ impl Var {
         parents: Vec<Var>,
         backward: Box<dyn Fn(&Tensor)>,
     ) -> Var {
-        let grad = Tensor::zeros(shape.clone());
         Var(Rc::new(RefCell::new(Node {
             value: RefCell::new(None),
             shape,
-            grad,
+            grad: None,
             parents,
             backward,
+            backward_dev: None,
             dev: RefCell::new(Some(dev)),
         })))
     }
@@ -147,10 +182,34 @@ fn ewise_add(a: &Tensor, b: &Tensor) -> Tensor {
 fn ewise_mul(a: &Tensor, b: &Tensor) -> Tensor {
     Tensor { shape: a.shape.clone(), data: a.data.iter().zip(&b.data).map(|(x, y)| x * y).collect() }
 }
-/// `dst.grad += contribution`
+/// `dst.grad += contribution` (contribuição no CPU). A 1ª contribuição define o gradiente;
+/// se já houver um residente na GPU, mistura-se baixando-o para o CPU.
 fn accumulate(v: &Var, contribution: Tensor) {
-    let new = ewise_add(&v.0.borrow().grad, &contribution);
-    v.0.borrow_mut().grad = new;
+    let mut node = v.0.borrow_mut();
+    node.grad = Some(match node.grad.take() {
+        None => Grad::Cpu(contribution),
+        Some(Grad::Cpu(t)) => Grad::Cpu(ewise_add(&t, &contribution)),
+        #[cfg(feature = "gpu")]
+        Some(Grad::Dev(d)) => {
+            let dt = Tensor { shape: vec![d.rows, d.cols], data: d.to_vec() };
+            Grad::Cpu(ewise_add(&dt, &contribution))
+        }
+    });
+}
+
+/// `dst.grad += contribution` com a contribuição **residente na GPU** — fica no device
+/// (sem download). Se já houver um gradiente CPU, mistura-se baixando a contribuição.
+#[cfg(feature = "gpu")]
+fn accumulate_dev(v: &Var, contribution: ayize_hal::DeviceTensor<'static>) {
+    let mut node = v.0.borrow_mut();
+    node.grad = Some(match node.grad.take() {
+        None => Grad::Dev(contribution),
+        Some(Grad::Dev(d)) => Grad::Dev(d.add(&contribution)),
+        Some(Grad::Cpu(t)) => {
+            let c = Tensor { shape: vec![contribution.rows, contribution.cols], data: contribution.to_vec() };
+            Grad::Cpu(ewise_add(&t, &c))
+        }
+    });
 }
 
 // ── Operações diferenciáveis ───────────────────────────────────────────────
@@ -230,32 +289,22 @@ pub fn matmul(a: &Var, b: &Var) -> Var {
     )
 }
 
-/// Backward do `matmul` **com as entradas residentes** (sem as re-descarregar): só sobe o
-/// gradiente `g` e calcula `dA = G@Bᵀ`, `dB = Aᵀ@G` no device (transpostas residentes).
-/// Devolve `false` se alguma entrada já não estiver na GPU (→ fallback CPU). As contribuições
-/// `dA`/`dB` ainda são descarregadas para acumular no `grad` (CPU) — o passo seguinte é manter
-/// também o gradiente residente.
+/// Backward do `matmul` **inteiramente no device**: o gradiente `gd` já está residente,
+/// as entradas continuam residentes (do forward), e `dA = gd@Bᵀ` / `dB = Aᵀ@gd` são
+/// acumulados **no device** (`accumulate_dev`) — sem qualquer download/upload. `false` se
+/// alguma entrada já não estiver na GPU (→ o chamador faz fallback CPU).
 #[cfg(feature = "gpu")]
-fn matmul_backward_resident(a: &Var, b: &Var, g: &Tensor) -> bool {
-    let Some(dev) = linalg::gpu_device() else {
-        return false;
-    };
+fn matmul_grads(a: &Var, b: &Var, gd: &ayize_hal::DeviceTensor<'static>) -> bool {
     let (da, db) = {
         let (ab, bb) = (a.0.borrow(), b.0.borrow());
         let (adt, bdt) = (ab.dev.borrow(), bb.dev.borrow());
         let (Some(at), Some(bt)) = (adt.as_ref(), bdt.as_ref()) else {
             return false;
         };
-        let gdt = dev.tensor(&g.data, g.shape[0], g.shape[1]); // sobe `g` uma vez
-        let da = gdt.matmul(&bt.transpose()); // G @ Bᵀ
-        let db = at.transpose().matmul(&gdt); // Aᵀ @ G
-        (
-            Tensor { shape: vec![da.rows, da.cols], data: da.to_vec() },
-            Tensor { shape: vec![db.rows, db.cols], data: db.to_vec() },
-        )
+        (gd.matmul(&bt.transpose()), at.transpose().matmul(gd)) // dA, dB
     };
-    accumulate(a, da);
-    accumulate(b, db);
+    accumulate_dev(a, da);
+    accumulate_dev(b, db);
     true
 }
 
@@ -296,23 +345,35 @@ fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
     };
     let shape = vec![cdt.rows, cdt.cols];
     let (ac, bc) = (a.clone(), b.clone());
-    // O resultado fica SÓ na GPU (value=None). O backward descarrega as entradas sob
-    // procura (só quando corre), mantendo o forward sem cópias para o CPU.
+    // O resultado fica SÓ na GPU (value=None). backward (CPU): sobe o gradiente e usa o
+    // caminho device (entradas residentes). backward_dev: o gradiente JÁ está no device →
+    // tudo residente, sem download/upload — o driver prefere-o quando o grad é residente.
     let out = Var::from_resident(
         shape,
         cdt,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
-            // Backward residente: as entradas continuam na GPU (do forward), por isso NÃO se
-            // re-descarregam — só o gradiente `g` sobe. Senão, fallback CPU via value().
-            if matmul_backward_resident(&ac, &bc, g) {
-                return;
+            if let Some(dev) = linalg::gpu_device() {
+                let gd = dev.tensor(&g.data, g.shape[0], g.shape[1]);
+                if matmul_grads(&ac, &bc, &gd) {
+                    return;
+                }
             }
             let (av, bv) = (ac.value(), bc.value());
             accumulate(&ac, linalg::matmul_nt(g, &bv).expect("autograd dA"));
             accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB"));
         }),
     );
+    let (ad, bd) = (a.clone(), b.clone());
+    out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
+        if !matmul_grads(&ad, &bd, gd) {
+            // fallback: entradas já não residentes → trata o gradiente como CPU.
+            let g = Tensor { shape: vec![gd.rows, gd.cols], data: gd.to_vec() };
+            let (av, bv) = (ad.value(), bd.value());
+            accumulate(&ad, linalg::matmul_nt(&g, &bv).expect("autograd dA"));
+            accumulate(&bd, linalg::matmul_tn(&av, &g).expect("autograd dB"));
+        }
+    }));
     Some(out)
 }
 
@@ -945,12 +1006,23 @@ pub fn backward(loss: &Var) {
     build_topo(loss, &mut seen, &mut topo);
 
     // 2) semente: d(loss)/d(loss) = 1
-    loss.0.borrow_mut().grad = Tensor::vector(vec![1.0]);
+    loss.0.borrow_mut().grad = Some(Grad::Cpu(Tensor::vector(vec![1.0])));
 
-    // 3) propaga em ordem inversa
+    // 3) propaga em ordem inversa. Se o gradiente do nó está residente na GPU e há um
+    // `backward_dev`, usa-o → o gradiente flui no device sem voltar ao CPU. Senão,
+    // materializa o gradiente no CPU e usa o backward normal.
     for v in topo.iter().rev() {
         let node = v.0.borrow();
-        (node.backward)(&node.grad);
+        #[cfg(feature = "gpu")]
+        if let (Some(bw), Some(Grad::Dev(gd))) = (node.backward_dev.as_ref(), node.grad.as_ref()) {
+            bw(gd);
+            continue;
+        }
+        let g = match &node.grad {
+            Some(gr) => gr.cpu(),
+            None => Tensor::zeros(node.shape.clone()),
+        };
+        (node.backward)(&g);
     }
 }
 
@@ -1011,6 +1083,12 @@ mod tests {
 
         let l = sum(&y); // sum() chama value() → força o download (uma vez)
         backward(&l);
+
+        // o gradiente do intermédio A@B fluiu device→device: ficou RESIDENTE (Grad::Dev).
+        assert!(
+            matches!(ab.0.borrow().grad, Some(Grad::Dev(_))),
+            "o gradiente de A@B devia ter ficado residente na GPU"
+        );
 
         // referência: o mesmo produto, caminho CPU puro.
         let (av, bv, cv) = (a.value(), b.value(), c.value());
