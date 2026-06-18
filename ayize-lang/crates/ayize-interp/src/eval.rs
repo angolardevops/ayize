@@ -893,6 +893,38 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 )),
             }
         }
+        // `base[indice] = valor` — atribui a um elemento de lista (índice válido) ou a uma
+        // chave de mapa (insere se nova). Tuplos são imutáveis (erro).
+        Stmt::SetIndex { base, index, value } => {
+            let b = eval_expr(base, env)?;
+            let i = eval_expr(index, env)?;
+            let v = eval_expr(value, env)?;
+            match (b, i) {
+                (Value::List(xs), Value::Int(idx)) => {
+                    let len = xs.borrow().len();
+                    if idx < 0 || idx as usize >= len {
+                        return Err(rt(
+                            "E0502",
+                            format!("index {idx} out of range: the list has {len} elements"),
+                        ));
+                    }
+                    xs.borrow_mut()[idx as usize] = v;
+                    Ok(None)
+                }
+                (Value::Map(m), Value::Str(key)) => {
+                    let mut map = m.borrow_mut();
+                    match map.iter_mut().find(|(k, _)| k.as_str() == key.as_str()) {
+                        Some((_, slot)) => *slot = v,
+                        None => map.push(((*key).clone(), v)),
+                    }
+                    Ok(None)
+                }
+                (b, i) => Err(rt(
+                    "E0540",
+                    format!("cannot index-assign `{}[{}]`", type_name(&b), type_name(&i)),
+                )),
+            }
+        }
         Stmt::Expr(e) => {
             eval_expr(e, env)?;
             Ok(None)

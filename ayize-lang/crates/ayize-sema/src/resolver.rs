@@ -139,6 +139,11 @@ impl Resolver {
                 self.resolve_expr(object); // o campo não é um nome livre; o objecto é que tem de existir
                 self.resolve_expr(value);
             }
+            Stmt::SetIndex { base, index, value } => {
+                self.resolve_expr(base);
+                self.resolve_expr(index);
+                self.resolve_expr(value);
+            }
             Stmt::Return(Some(e)) => self.resolve_expr(e),
             Stmt::Return(None) => {}
             Stmt::If {

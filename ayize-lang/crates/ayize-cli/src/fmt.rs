@@ -165,6 +165,9 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         } => {
             format!("{}.{field} = {}", fmt_expr(object, 15), fmt_expr(value, 0))
         }
+        Stmt::SetIndex { base, index, value } => {
+            format!("{}[{}] = {}", fmt_expr(base, 15), fmt_expr(index, 0), fmt_expr(value, 0))
+        }
         Stmt::Return(Some(e)) => format!("return {}", fmt_expr(e, 0)),
         Stmt::Return(None) => "return".to_string(),
         Stmt::If {
