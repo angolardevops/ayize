@@ -130,6 +130,74 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+// Produto elemento-a-elemento (Hadamard): out = a · b. `d.m` = nº de elementos.
+const MUL_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let i = g.x; if (i >= d.m) { return; }
+    out[i] = a[i] * b[i];
+}
+"#;
+
+// x̂ por linha (normalizado, eps configurável em d.k via bitcast). Bindings: x, out, dims.
+const LN_XHAT_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> x: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let row = g.x; if (row >= d.m) { return; }
+    let base = row * d.n; let nf = f32(d.n); let eps = bitcast<f32>(d.k);
+    var mean = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { mean = mean + x[base + j]; }
+    mean = mean / nf;
+    var v = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { let dd = x[base + j] - mean; v = v + dd * dd; }
+    let rstd = 1.0 / sqrt(v / nf + eps);
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { out[base + j] = (x[base + j] - mean) * rstd; }
+}
+"#;
+
+// Backward do LayerNorm (dx) por linha: dx̂_j = g_j·γ_j; dx_j = rstd·(dx̂_j − mean(dx̂) −
+// x̂_j·mean(dx̂·x̂)). Bindings: g, x, gamma, out, dims (eps em d.k). γ é [d.n].
+const LN_BWD_DX_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> g: array<f32>;
+@group(0) @binding(1) var<storage, read> x: array<f32>;
+@group(0) @binding(2) var<storage, read> gamma: array<f32>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let row = gid.x; if (row >= d.m) { return; }
+    let base = row * d.n; let nf = f32(d.n); let eps = bitcast<f32>(d.k);
+    var mean = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { mean = mean + x[base + j]; }
+    mean = mean / nf;
+    var v = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { let dd = x[base + j] - mean; v = v + dd * dd; }
+    let rstd = 1.0 / sqrt(v / nf + eps);
+    var m1 = 0.0; var m2 = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) {
+        let xh = (x[base + j] - mean) * rstd;
+        let dxh = g[base + j] * gamma[j];
+        m1 = m1 + dxh; m2 = m2 + dxh * xh;
+    }
+    m1 = m1 / nf; m2 = m2 / nf;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) {
+        let xh = (x[base + j] - mean) * rstd;
+        let dxh = g[base + j] * gamma[j];
+        out[base + j] = rstd * (dxh - m1 - xh * m2);
+    }
+}
+"#;
+
 // Transposta: `inp` é rows×cols (d.m=rows, d.n=cols) → out é cols×rows. Bindings: inp, out, dims.
 const TRANSPOSE_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, pad: u32 };
@@ -225,6 +293,9 @@ pub struct WgpuDevice {
     relu_bwd_pipe: wgpu::ComputePipeline,
     gelu_bwd_pipe: wgpu::ComputePipeline,
     sm_bwd_pipe: wgpu::ComputePipeline,
+    mul_pipe: wgpu::ComputePipeline,
+    ln_xhat_pipe: wgpu::ComputePipeline,
+    ln_bwd_dx_pipe: wgpu::ComputePipeline,
 }
 
 /// Constrói um pipeline de compute a partir de um shader WGSL (entry `main`).
@@ -279,6 +350,9 @@ impl WgpuDevice {
         let relu_bwd_pipe = make_pipe(&device, RELU_BWD_WGSL, "relu_bwd");
         let gelu_bwd_pipe = make_pipe(&device, GELU_BWD_WGSL, "gelu_bwd");
         let sm_bwd_pipe = make_pipe(&device, SOFTMAX_BWD_WGSL, "softmax_bwd");
+        let mul_pipe = make_pipe(&device, MUL_WGSL, "mul");
+        let ln_xhat_pipe = make_pipe(&device, LN_XHAT_WGSL, "ln_xhat");
+        let ln_bwd_dx_pipe = make_pipe(&device, LN_BWD_DX_WGSL, "ln_bwd_dx");
 
         Some(WgpuDevice {
             name: format!("gpu-wgpu({})", info.name),
@@ -295,6 +369,9 @@ impl WgpuDevice {
             relu_bwd_pipe,
             gelu_bwd_pipe,
             sm_bwd_pipe,
+            mul_pipe,
+            ln_xhat_pipe,
+            ln_bwd_dx_pipe,
         })
     }
 
@@ -615,6 +692,81 @@ impl<'d> DeviceTensor<'d> {
         let out = self.dev.dispatch(
             &self.dev.sm_bwd_pipe,
             &[&self.buffer, &p.buffer],
+            self.rows * self.cols,
+            dims,
+            (self.rows as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// Produto elemento-a-elemento (Hadamard) `self · other` (mesma forma) → residente.
+    pub fn mul(&self, other: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+        let n = self.rows * self.cols;
+        let dims = Dims {
+            m: n as u32,
+            n: 0,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.mul_pipe,
+            &[&self.buffer, &other.buffer],
+            n,
+            dims,
+            (n as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// `x̂` por linha (normalizado, eps configurável) → residente. `self` é a entrada `x`.
+    pub fn ln_xhat(&self, eps: f32) -> DeviceTensor<'d> {
+        let dims = Dims {
+            m: self.rows as u32,
+            n: self.cols as u32,
+            k: eps.to_bits(),
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.ln_xhat_pipe,
+            &[&self.buffer],
+            self.rows * self.cols,
+            dims,
+            (self.rows as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// Backward (dx) do LayerNorm por linha. `self` = gradiente `g`; `x` = entrada;
+    /// `gamma` = escala `[cols]`; `eps` configurável → `dx` residente.
+    pub fn ln_grad_x(&self, x: &DeviceTensor<'d>, gamma: &[f32], eps: f32) -> DeviceTensor<'d> {
+        let gbuf = self.dev.upload(gamma);
+        let dims = Dims {
+            m: self.rows as u32,
+            n: self.cols as u32,
+            k: eps.to_bits(),
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.ln_bwd_dx_pipe,
+            &[&self.buffer, &x.buffer, &gbuf],
             self.rows * self.cols,
             dims,
             (self.rows as u32).div_ceil(64),
