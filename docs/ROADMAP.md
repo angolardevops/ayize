@@ -130,10 +130,13 @@ Milestones realistas:
           treino de um bloco transformer corre forward+backward inteiramente na GPU**, sem
           cópias por operação — o ganho real de treino. (Fallback CPU em cada op se o gradiente
           ou a entrada não estiverem residentes.)
-4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
-5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
-   toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no
-   ambiente de dev actual).
+4. ✅ **Restantes ops no device** — softmax, layernorm, gelu, e o `backward` de todas
+   (ver acima). Forward+backward de um bloco transformer correm 100% na GPU.
+5. 🟡 **Backend CUDA** (`gpu-cuda`) — `CudaDevice` na mesma trait `Device`, por **FFI direto
+   à driver API + NVRTC** (compila os kernels CUDA C em runtime), **sem dependências de
+   terceiros**. `matmul` e `add` validados contra o CPU numa **RTX 2000 Ada real**.
+   `best_device()` tenta CUDA → wgpu → CPU. ⬜ Falta o equivalente ao `DeviceTensor`/autograd
+   residente em CUDA (tensores e ops residentes) — o mesmo trabalho já feito para o wgpu.
 6. ⬜ **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayize).
    Nota: GPU e CPU podem diferir ao nível do ULP (FMA da GPU), por isso o determinismo
    é **por-classe-de-device** (correr sempre no mesmo tipo).
