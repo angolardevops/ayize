@@ -141,9 +141,13 @@ Milestones realistas:
    `CudaTensor` tem **paridade total (forward + backward)** com o `DeviceTensor` do wgpu:
    `matmul`/`add`/`relu`/`gelu`/`transpose`/`softmax`/`layernorm_affine` (forward) e
    `mul`/`copy`/`relu_grad`/`gelu_grad`/`softmax_grad`/`ln_xhat`/`ln_grad_x` (backward) —
-   kernels CUDA C via NVRTC, todos validados na RTX real contra a referência CPU. ⬜ Falta
-   ligar o autograd ao device CUDA (hoje usa o `DeviceTensor` do wgpu — que na RTX corre por
-   Vulkan). Próximo: abstrair o tensor residente (trait) p/ o autograd escolher CUDA ou wgpu.
+   kernels CUDA C via NVRTC, todos validados na RTX real contra a referência CPU.
+   ✅ **Autograd ligado ao CUDA:** o tensor/device residente é escolhido por `cfg`
+   (`GpuTensor`/`GpuDev`, CUDA tem prioridade) — o autograd e o `linalg` ficam **agnósticos
+   ao backend** (as APIs dos dois tensores são idênticas). `cargo test --features gpu-cuda`
+   corre **todo o forward+backward residente do autograd na RTX via CUDA** (177 testes, ==CPU);
+   `--features gpu` corre o mesmo via wgpu/Vulkan. Feature interna `gpu-resident` liga o
+   caminho; `best_device()` e os aliases preferem CUDA quando presente.
 6. ⬜ **Determinismo** — reduções em GPU têm de ser reproduzíveis (pilar da Ayize).
    Nota: GPU e CPU podem diferir ao nível do ULP (FMA da GPU), por isso o determinismo
    é **por-classe-de-device** (correr sempre no mesmo tipo).

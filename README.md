@@ -187,8 +187,11 @@ ayize/
   está na GPU, por isso **um bloco transformer inteiro** (`matmul → ln → atenção/MLP → add`)
   faz o **forward e o backward** inteiramente na GPU **sem cópias por op** — todas as ops
   (`matmul`, `relu`, `gelu`, `add`, `softmax`, `layernorm`) têm forward e backward residentes,
-  com o gradiente a fluir device→device. O passo seguinte é o backend CUDA — plano em
-  [docs/ROADMAP.md](docs/ROADMAP.md).
+  com o gradiente a fluir device→device. Há **dois backends GPU**: `wgpu` (portável,
+  Vulkan/Metal/DX — feature `gpu`) e **CUDA** (NVIDIA, kernels nativos via NVRTC, **sem
+  dependências de terceiros** — feature `gpu-cuda`). O autograd é **agnóstico ao backend**: o
+  mesmo treino corre em qualquer um (`cargo … --features gpu` ou `--features gpu-cuda`), com
+  CUDA a ter prioridade quando presente. Plano e detalhes em [docs/ROADMAP.md](docs/ROADMAP.md).
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
   numérico (`int` **e `float`**, **structs** com campos numéricos + métodos, aritmética
   **verificada**, `if`/`else`, `while`/`loop`, mutação, recursão) para **código nativo** e
