@@ -37,11 +37,71 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+// Soma elemento-a-elemento (`d.m` = nº de elementos). Bindings: a, b, out, dims.
+const ADD_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let i = g.x; if (i >= d.m) { return; }
+    out[i] = a[i] + b[i];
+}
+"#;
+
+// ReLU elemento-a-elemento (`d.m` = nº de elementos). Bindings: a, out, dims.
+const RELU_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let i = g.x; if (i >= d.m) { return; }
+    out[i] = max(a[i], 0.0);
+}
+"#;
+
+// Transposta: `inp` é rows×cols (d.m=rows, d.n=cols) → out é cols×rows. Bindings: inp, out, dims.
+const TRANSPOSE_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> inp: array<f32>;
+@group(0) @binding(1) var<storage, read_write> out: array<f32>;
+@group(0) @binding(2) var<uniform> d: Dims;
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    let i = g.y; let j = g.x;
+    if (i >= d.m || j >= d.n) { return; }
+    out[j * d.m + i] = inp[i * d.n + j];
+}
+"#;
+
 pub struct WgpuDevice {
     name: String,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::ComputePipeline,
+    pipeline: wgpu::ComputePipeline, // matmul
+    add_pipe: wgpu::ComputePipeline,
+    relu_pipe: wgpu::ComputePipeline,
+    tr_pipe: wgpu::ComputePipeline,
+}
+
+/// Constrói um pipeline de compute a partir de um shader WGSL (entry `main`).
+fn make_pipe(device: &wgpu::Device, src: &str, label: &str) -> wgpu::ComputePipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(src.into()),
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: None,
+        module: &shader,
+        entry_point: "main",
+        compilation_options: Default::default(),
+        cache: None,
+    })
 }
 
 impl WgpuDevice {
@@ -69,24 +129,19 @@ impl WgpuDevice {
         ))
         .ok()?;
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("matmul"),
-            source: wgpu::ShaderSource::Wgsl(MATMUL_WGSL.into()),
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("matmul-pipeline"),
-            layout: None,
-            module: &shader,
-            entry_point: "main",
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let pipeline = make_pipe(&device, MATMUL_WGSL, "matmul");
+        let add_pipe = make_pipe(&device, ADD_WGSL, "add");
+        let relu_pipe = make_pipe(&device, RELU_WGSL, "relu");
+        let tr_pipe = make_pipe(&device, TRANSPOSE_WGSL, "transpose");
 
         Some(WgpuDevice {
             name: format!("gpu-wgpu({})", info.name),
             device,
             queue,
             pipeline,
+            add_pipe,
+            relu_pipe,
+            tr_pipe,
         })
     }
 
@@ -221,6 +276,64 @@ impl WgpuDevice {
             cols,
         }
     }
+
+    /// Despacho genérico: `inputs` nos bindings `0..k`, a saída (`out_len` floats) em `k`
+    /// e o uniform `dims` em `k+1`. Devolve o buffer de saída, RESIDENTE na GPU.
+    fn dispatch(
+        &self,
+        pipe: &wgpu::ComputePipeline,
+        inputs: &[&wgpu::Buffer],
+        out_len: usize,
+        dims: Dims,
+        gx: u32,
+        gy: u32,
+    ) -> wgpu::Buffer {
+        let dev = &self.device;
+        let out = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("out"),
+            size: (out_len * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let mut entries: Vec<wgpu::BindGroupEntry> = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, b)| wgpu::BindGroupEntry {
+                binding: i as u32,
+                resource: b.as_entire_binding(),
+            })
+            .collect();
+        entries.push(wgpu::BindGroupEntry {
+            binding: inputs.len() as u32,
+            resource: out.as_entire_binding(),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: inputs.len() as u32 + 1,
+            resource: buf_dims.as_entire_binding(),
+        });
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("binds"),
+            layout: &pipe.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: None,
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(gx, gy, 1);
+        }
+        self.queue.submit(Some(enc.finish()));
+        out
+    }
 }
 
 /// Um tensor que vive na GPU. As operações (`matmul`) produzem novos tensores
@@ -249,6 +362,80 @@ impl<'d> DeviceTensor<'d> {
             buffer: out,
             rows: self.rows,
             cols: other.cols,
+        }
+    }
+
+    /// Soma elemento-a-elemento (mesma forma) → novo tensor residente.
+    pub fn add(&self, other: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+        let n = self.rows * self.cols;
+        let dims = Dims {
+            m: n as u32,
+            n: 0,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.add_pipe,
+            &[&self.buffer, &other.buffer],
+            n,
+            dims,
+            (n as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// ReLU elemento-a-elemento → novo tensor residente.
+    pub fn relu(&self) -> DeviceTensor<'d> {
+        let n = self.rows * self.cols;
+        let dims = Dims {
+            m: n as u32,
+            n: 0,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.relu_pipe,
+            &[&self.buffer],
+            n,
+            dims,
+            (n as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// Transposta (`rows×cols` → `cols×rows`) → novo tensor residente.
+    pub fn transpose(&self) -> DeviceTensor<'d> {
+        let dims = Dims {
+            m: self.rows as u32,
+            n: self.cols as u32,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.tr_pipe,
+            &[&self.buffer],
+            self.rows * self.cols,
+            dims,
+            (self.cols as u32).div_ceil(8),
+            (self.rows as u32).div_ceil(8),
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.cols,
+            cols: self.rows,
         }
     }
 

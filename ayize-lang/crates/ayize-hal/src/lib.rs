@@ -176,6 +176,26 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn device_tensor_add_relu_transpose() {
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        // forward de uma "camada": relu(x + b) no device, tudo residente.
+        let x = gpu.tensor(&[1.0, -2.0, 3.0, -4.0], 2, 2);
+        let bias = gpu.tensor(&[0.5, 0.5, 0.5, 0.5], 2, 2);
+        let y = x.add(&bias).relu().to_vec();
+        // (1.5, -1.5, 3.5, -3.5) → relu → (1.5, 0, 3.5, 0)
+        assert_eq!(y, vec![1.5, 0.0, 3.5, 0.0]);
+        // transposta de uma matriz não-quadrada (2×3 → 3×2).
+        let m = gpu.tensor(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3);
+        let t = m.transpose();
+        assert_eq!((t.rows, t.cols), (3, 2));
+        assert_eq!(t.to_vec(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+    }
+
     #[test]
     fn detect_nao_entra_em_panico() {
         let _caps = detect(); // só tem de correr sem panic
