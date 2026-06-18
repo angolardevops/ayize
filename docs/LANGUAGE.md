@@ -73,7 +73,8 @@ Reatribuir a um nome não declarado é um **erro** (`E0426`), não um no-op sile
 ```text
 aritméticos   + - * / %   ** (potência)
 comparação    == != < > <= >=
-lógicos       && ||  ! (not)
+lógicos       && ||  ! (not)   (&& e || curto-circuitam)
+atribuição    =   += -= *= /= %=   (composta: x += e ≡ x = x + e)
 pipe          |>          (encadeia: x |> f |> g)
 tensor        @           (multiplicação de matrizes — ver Tensores)
 propagação    ?           (sufixo, em Result — ver Erros)
@@ -107,6 +108,18 @@ let mapa = { "a": 1, "b": 2 }
 print("${mapa["a"]}")      // 1
 ```
 
+`len(x)` (ou `x.len()`) dá o tamanho de uma lista, string, tuplo ou mapa. Listas têm
+métodos que mutam/consultam:
+
+```ayize
+let mut xs = []
+for i in 0..3 { xs.push(i * i) }   // [0, 1, 4]   (push muta a lista)
+print("${len(xs)}")                 // 3
+print("${xs.contains(4)}")          // true
+print("${xs.get(9)}")               // nil  (get: acesso seguro, nil fora dos limites)
+let ultimo = xs.pop()               // 4   (remove e devolve; nil se vazia)
+```
+
 ## Controlo de fluxo
 
 ```ayize
@@ -124,9 +137,18 @@ if let v = talvez_valor() {
 }
 
 for x in xs { ... }            // itera uma lista
+for i in 0..n { ... }          // intervalo [0, n)  (e 0..=n inclui n)
 while cond { ... }             // repete enquanto verdadeiro
 loop { ... break }             // repete para sempre; sai com break
 // break / continue só dentro de ciclos (senão E0451)
+
+// match: despacha pelo valor. Padrões: literais (int/string/bool), `_` (curinga),
+// ou um nome (liga o valor). Sem braço a casar é erro E0547 (usa `_`).
+match n {
+    0 => print("zero"),
+    1 => print("um"),
+    x => print("outro: ${x}"),   // `x` liga o valor
+}
 ```
 
 ## Funções
