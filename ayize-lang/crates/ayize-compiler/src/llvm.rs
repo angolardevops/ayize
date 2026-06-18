@@ -1095,6 +1095,13 @@ mod tests {
     }
 
     #[test]
+    fn jit_compound_assign() {
+        // `+=` e `*=` no JIT (açúcar → Assign + binop). (1+2+3+4+5)=15, depois *2 = 30.
+        let src = "fn main() -> int {\n  let mut s = 0\n  for i in 1..=5 { s += i }\n  s *= 2\n  return s\n}";
+        assert_eq!(jit_main(src), Some(JitValue::Int(30)));
+    }
+
+    #[test]
     fn jit_for_range() {
         // `for i in 0..10` soma 45; `for j in 1..=5` soma 15 → 60. Compila para um loop
         // contador (não cai no interpretador).
