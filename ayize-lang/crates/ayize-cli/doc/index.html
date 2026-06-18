@@ -67,6 +67,7 @@
   <a href="#install" data-i18n="nav-install">Instalação</a>
   <a href="#start" data-i18n="nav-start">Primeiros passos</a>
   <a href="#project" data-i18n="nav-project">Criar um projecto</a>
+  <a href="#validate" data-i18n="nav-validate">Validar a instalação</a>
   <h4 data-i18n="toc-lang">Linguagem</h4>
   <a href="#types" data-i18n="nav-types">Valores e tipos</a>
   <a href="#vars" data-i18n="nav-vars">Variáveis e operadores</a>
@@ -163,6 +164,15 @@ name = "pomar"
 version = "0.1.0"
 edition = "2026"
 entry = "src/main.az"</code></pre>
+
+<!-- ───────────────────────── VALIDAR ───────────────────────── -->
+<h2 id="validate" data-i18n="h-validate"></h2>
+<p data-i18n="validate-1"></p>
+<pre><code class="shell">$ ayize --version
+ayize 0.1.1
+$ ayize new demo && cd demo && ayize run
+Olá, Ayize!</code></pre>
+<ol data-i18n="validate-list"></ol>
 
 <!-- ───────────────────────── TIPOS ───────────────────────── -->
 <h2 id="types" data-i18n="h-types"></h2>
@@ -569,6 +579,10 @@ const PT = {
 "tagline":"Uma linguagem de programação <em>LLM-native</em> (<code>.az</code>): legível, segura e determinística, com bateria de IA incluída e treino na GPU.",
 "pill-deps":"zero dependências",
 "install-lbl":"Instala numa linha (binário pronto a usar, não precisas de mais nada):",
+"nav-validate":"Validar a instalação",
+"h-validate":"Validar a instalação",
+"validate-1":"Depois de instalares, corre estes passos para confirmar que está tudo a funcionar:",
+"validate-list":"<li>Versão: <code>ayize --version</code> deve mostrar <code>ayize 0.1.1</code>.</li><li>Programa: <code>ayize new demo &amp;&amp; cd demo &amp;&amp; ayize run</code> deve imprimir <code>Olá, Ayize!</code>.</li><li>Treino: cria um ficheiro com o exemplo de <a href=\"#ai\">regressão linear</a> e corre-o — deve dar <code>W ≈ [1, 2]</code>.</li><li>LLM: corre o <a href=\"#llm\">programa completo do nanoGPT</a> — a loss cai para perto de zero e gera texto.</li><li>GPU (variante CUDA/wgpu): instala com <code>AYIZE_GPU</code>; os <code>matmul</code> grandes passam a correr na placa (a loss desce na mesma).</li>",
 
 "h-intro":"O que é o Ayize",
 "intro-1":"O <strong>Ayize</strong> é uma linguagem de programação de propósito geral pensada para a era dos modelos de linguagem. Os programas vivem em ficheiros <code>.az</code> e correm com um único comando: <code>ayize run</code>. A sintaxe é deliberadamente simples e legível — para humanos <em>e</em> para LLMs — e a biblioteca padrão traz, de origem, o que é preciso para construir e treinar redes neuronais: tensores, autograd, atenção, transformers e otimizadores.",
@@ -699,6 +713,10 @@ const BR = {
 "tagline":"Uma linguagem de programação <em>LLM-native</em> (<code>.az</code>): legível, segura e determinística, com bateria de IA incluída e treinamento na GPU.",
 "pill-deps":"zero dependências",
 "install-lbl":"Instala em uma linha (binário pronto para usar, você não precisa de mais nada):",
+"nav-validate":"Validar a instalação",
+"h-validate":"Validar a instalação",
+"validate-1":"Depois de instalar, rode estes passos para confirmar que está tudo funcionando:",
+"validate-list":"<li>Versão: <code>ayize --version</code> deve mostrar <code>ayize 0.1.1</code>.</li><li>Programa: <code>ayize new demo &amp;&amp; cd demo &amp;&amp; ayize run</code> deve imprimir <code>Olá, Ayize!</code>.</li><li>Treinamento: crie um arquivo com o exemplo de <a href=\"#ai\">regressão linear</a> e rode-o — deve dar <code>W ≈ [1, 2]</code>.</li><li>LLM: rode o <a href=\"#llm\">programa completo do nanoGPT</a> — a loss cai para perto de zero e gera texto.</li><li>GPU (variante CUDA/wgpu): instale com <code>AYIZE_GPU</code>; os <code>matmul</code> grandes passam a rodar na placa (a loss desce do mesmo jeito).</li>",
 
 "h-intro":"O que é o Ayize",
 "intro-1":"O <strong>Ayize</strong> é uma linguagem de programação de propósito geral pensada para a era dos modelos de linguagem. Os programas vivem em arquivos <code>.az</code> e rodam com um único comando: <code>ayize run</code>. A sintaxe é deliberadamente simples e legível — para humanos <em>e</em> para LLMs — e a biblioteca padrão traz, de fábrica, o que é preciso para construir e treinar redes neurais: tensores, autograd, atenção, transformers e otimizadores.",
@@ -829,6 +847,10 @@ const EN = {
 "tagline":"An <em>LLM-native</em> programming language (<code>.az</code>): readable, safe and deterministic, with AI batteries built in and GPU training.",
 "pill-deps":"zero dependencies",
 "install-lbl":"Install in one line (ready-to-use binary, you need nothing else):",
+"nav-validate":"Validate your install",
+"h-validate":"Validate your install",
+"validate-1":"After installing, run these steps to confirm everything works:",
+"validate-list":"<li>Version: <code>ayize --version</code> should show <code>ayize 0.1.1</code>.</li><li>Program: <code>ayize new demo &amp;&amp; cd demo &amp;&amp; ayize run</code> should print <code>Olá, Ayize!</code>.</li><li>Training: create a file with the <a href=\"#ai\">linear regression</a> example and run it — it should give <code>W ≈ [1, 2]</code>.</li><li>LLM: run the <a href=\"#llm\">complete nanoGPT program</a> — the loss drops close to zero and generates text.</li><li>GPU (CUDA/wgpu variant): install with <code>AYIZE_GPU</code>; large <code>matmul</code>s then run on the device (loss still decreases).</li>",
 
 "h-intro":"What is Ayize",
 "intro-1":"<strong>Ayize</strong> is a general-purpose programming language designed for the era of language models. Programs live in <code>.az</code> files and run with a single command: <code>ayize run</code>. The syntax is deliberately simple and readable — for humans <em>and</em> for LLMs — and the standard library ships, out of the box, with what you need to build and train neural networks: tensors, autograd, attention, transformers and optimizers.",
