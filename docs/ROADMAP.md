@@ -122,12 +122,13 @@ Milestones realistas:
           device (`accumulate_dev`), sem download/upload por aresta. Validado: os gradientes
           batem a referência CPU **e** o intermédio fica `Grad::Dev`. As entradas continuam
           residentes do forward.
-        - 🟡 **`backward_dev` nas ativações:** `relu` e `gelu` ganharam backward no device
-          (`dx = g · f'(x)` em shaders próprios) — quando o gradiente chega residente (ex.:
-          vindo de um `matmul`), propaga-se sem voltar ao CPU. Validado: gradientes == CPU e o
-          intermédio fica `Grad::Dev`. ⬜ Falta `add`/`softmax`/`layernorm`. É a contraparte
-          do `tensor.to(device)` do PyTorch; o caminho pesado (`matmul`) já é residente nas
-          duas direções.
+        - 🟡 **`backward_dev` nas ops:** `relu`/`gelu` (`dx = g·f'(x)`), `add` (gradiente
+          identidade para os dois pais, com cópia residente) e `softmax` (recalcula `p` no
+          device e aplica o jacobiano-vetor) ganharam backward no device — quando o gradiente
+          chega residente (ex.: vindo de um `matmul`), propaga-se sem voltar ao CPU. Validado:
+          gradientes == CPU e os intermédios ficam `Grad::Dev`. ⬜ Falta só o `layernorm`
+          (backward analítico com `dγ`/`dβ` por redução de coluna). O caminho pesado (`matmul`)
+          é residente nas duas direções; resta a norma para o backward ser 100% no device.
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no

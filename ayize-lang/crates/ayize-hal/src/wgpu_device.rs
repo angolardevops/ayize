@@ -112,6 +112,24 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+// Backward do softmax por LINHA: out_j = p_j·(g_j − Σ_k g_k p_k). Bindings: g, p, out, dims
+// (`d.m` = nº de linhas, `d.n` = nº de colunas). Um thread por linha.
+const SOFTMAX_BWD_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> g: array<f32>;
+@group(0) @binding(1) var<storage, read> p: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let row = gid.x; if (row >= d.m) { return; }
+    let base = row * d.n;
+    var dot = 0.0;
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { dot = dot + g[base + j] * p[base + j]; }
+    for (var j: u32 = 0u; j < d.n; j = j + 1u) { out[base + j] = p[base + j] * (g[base + j] - dot); }
+}
+"#;
+
 // Transposta: `inp` é rows×cols (d.m=rows, d.n=cols) → out é cols×rows. Bindings: inp, out, dims.
 const TRANSPOSE_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, pad: u32 };
@@ -206,6 +224,7 @@ pub struct WgpuDevice {
     gelu_pipe: wgpu::ComputePipeline,
     relu_bwd_pipe: wgpu::ComputePipeline,
     gelu_bwd_pipe: wgpu::ComputePipeline,
+    sm_bwd_pipe: wgpu::ComputePipeline,
 }
 
 /// Constrói um pipeline de compute a partir de um shader WGSL (entry `main`).
@@ -259,6 +278,7 @@ impl WgpuDevice {
         let gelu_pipe = make_pipe(&device, GELU_WGSL, "gelu");
         let relu_bwd_pipe = make_pipe(&device, RELU_BWD_WGSL, "relu_bwd");
         let gelu_bwd_pipe = make_pipe(&device, GELU_BWD_WGSL, "gelu_bwd");
+        let sm_bwd_pipe = make_pipe(&device, SOFTMAX_BWD_WGSL, "softmax_bwd");
 
         Some(WgpuDevice {
             name: format!("gpu-wgpu({})", info.name),
@@ -274,6 +294,7 @@ impl WgpuDevice {
             gelu_pipe,
             relu_bwd_pipe,
             gelu_bwd_pipe,
+            sm_bwd_pipe,
         })
     }
 
@@ -580,6 +601,57 @@ impl<'d> DeviceTensor<'d> {
     /// Backward do GELU: `self` (= gradiente) `· gelu'(x)` → residente. `x` é a entrada.
     pub fn gelu_grad(&self, x: &DeviceTensor<'d>) -> DeviceTensor<'d> {
         self.elementwise_grad(&self.dev.gelu_bwd_pipe, x)
+    }
+
+    /// Backward do softmax por linha: `self` (= gradiente) e `p` (= saída do softmax) →
+    /// `out_j = p_j·(g_j − Σ_k g_k p_k)` residente.
+    pub fn softmax_grad(&self, p: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+        let dims = Dims {
+            m: self.rows as u32,
+            n: self.cols as u32,
+            k: 0,
+            _pad: 0,
+        };
+        let out = self.dev.dispatch(
+            &self.dev.sm_bwd_pipe,
+            &[&self.buffer, &p.buffer],
+            self.rows * self.cols,
+            dims,
+            (self.rows as u32).div_ceil(64),
+            1,
+        );
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
+    }
+
+    /// Cópia residente do buffer (buffer-to-buffer na GPU, sem passar pelo CPU). Útil para
+    /// dar o mesmo gradiente a dois pais (ex.: backward do `add`).
+    pub fn copy(&self) -> DeviceTensor<'d> {
+        let bytes = (self.rows * self.cols * std::mem::size_of::<f32>()) as u64;
+        let out = self.dev.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("copy"),
+            size: bytes,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .dev
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        enc.copy_buffer_to_buffer(&self.buffer, 0, &out, 0, bytes);
+        self.dev.queue.submit(Some(enc.finish()));
+        DeviceTensor {
+            dev: self.dev,
+            buffer: out,
+            rows: self.rows,
+            cols: self.cols,
+        }
     }
 
     /// Backward elementwise de 2 entradas (gradiente `self`, entrada `x`) → residente.
