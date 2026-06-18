@@ -273,6 +273,27 @@ mod tests {
 
     #[cfg(feature = "gpu-wgpu")]
     #[test]
+    fn device_tensor_softmax_grad_e_copy() {
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        // softmax_grad por linha: out_j = p_j·(g_j − Σ g_k p_k).
+        let p = [0.2f32, 0.3, 0.5]; // 1 linha (já normalizada)
+        let g = [1.0f32, 0.0, -1.0];
+        let out = gpu.tensor(&g, 1, 3).softmax_grad(&gpu.tensor(&p, 1, 3)).to_vec();
+        let dot: f32 = (0..3).map(|j| g[j] * p[j]).sum();
+        for j in 0..3 {
+            let want = p[j] * (g[j] - dot);
+            assert!((out[j] - want).abs() < 1e-5, "softmax_grad {} vs {want}", out[j]);
+        }
+        // copy: duplica o buffer na GPU (mesmos valores, buffer independente).
+        let src = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2);
+        assert_eq!(src.copy().to_vec(), vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
     fn device_tensor_layernorm_affine() {
         let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
             eprintln!("sem adapter wgpu — teste saltado");

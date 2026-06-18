@@ -256,7 +256,7 @@ fn add_resident(a: &Var, b: &Var) -> Option<Var> {
     };
     let shape = vec![cdt.rows, cdt.cols];
     let (ac, bc) = (a.clone(), b.clone());
-    Some(Var::from_resident(
+    let out = Var::from_resident(
         shape,
         cdt,
         vec![a.clone(), b.clone()],
@@ -264,7 +264,14 @@ fn add_resident(a: &Var, b: &Var) -> Option<Var> {
             accumulate(&ac, g.clone());
             accumulate(&bc, g.clone());
         }),
-    ))
+    );
+    // backward no device: `add` propaga o gradiente identidade aos dois pais (cópia residente).
+    let (ad, bd) = (a.clone(), b.clone());
+    out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
+        accumulate_dev(&ad, gd.copy());
+        accumulate_dev(&bd, gd.copy());
+    }));
+    Some(out)
 }
 
 /// Produto de matrizes `[m,k] @ [k,n] -> [m,n]`.
@@ -600,12 +607,12 @@ fn softmax_rows_resident(a: &Var) -> Option<Var> {
     };
     let (r, c) = (sdt.rows, sdt.cols);
     let ac = a.clone();
-    Some(Var::from_resident(
+    let out = Var::from_resident(
         vec![r, c],
         sdt,
         vec![a.clone()],
         Box::new(move |g| {
-            let av = ac.value(); // download sob procura, só no backward
+            let av = ac.value(); // fallback CPU: download sob procura
             let mut probs = vec![0.0f32; r * c];
             for i in 0..r {
                 let row = &av.data[i * c..(i + 1) * c];
@@ -625,7 +632,52 @@ fn softmax_rows_resident(a: &Var) -> Option<Var> {
             }
             accumulate(&ac, Tensor { shape: vec![r, c], data: grad });
         }),
-    ))
+    );
+    // backward no device: recalcula p = softmax(x) residente e aplica o jacobiano-vetor.
+    let ad = a.clone();
+    out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
+        let p = {
+            let xb = ad.0.borrow();
+            let xdt = xb.dev.borrow();
+            match xdt.as_ref() {
+                Some(xt) => xt.softmax(),
+                None => {
+                    // entrada já não residente → fallback CPU
+                    drop(xdt);
+                    drop(xb);
+                    let g = Tensor { shape: vec![gd.rows, gd.cols], data: gd.to_vec() };
+                    softmax_rows_grad_cpu(&ad, &g, gd.rows, gd.cols);
+                    return;
+                }
+            }
+        };
+        accumulate_dev(&ad, gd.softmax_grad(&p));
+    }));
+    Some(out)
+}
+
+/// Fallback CPU do backward do softmax por linha (recalcula `probs` a partir do input).
+#[cfg(feature = "gpu")]
+fn softmax_rows_grad_cpu(a: &Var, g: &Tensor, r: usize, c: usize) {
+    let av = a.value();
+    let mut probs = vec![0.0f32; r * c];
+    for i in 0..r {
+        let row = &av.data[i * c..(i + 1) * c];
+        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f32 = exps.iter().sum();
+        for j in 0..c {
+            probs[i * c + j] = exps[j] / sum;
+        }
+    }
+    let mut grad = vec![0.0f32; r * c];
+    for i in 0..r {
+        let gp: f32 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
+        for j in 0..c {
+            grad[i * c + j] = probs[i * c + j] * (g.data[i * c + j] - gp);
+        }
+    }
+    accumulate(a, Tensor { shape: vec![r, c], data: grad });
 }
 
 /// Derivada da aprox. tanh do GELU.
@@ -1227,6 +1279,68 @@ mod tests {
             assert!(v.grad().data.iter().all(|g| g.is_finite()));
             assert!(v.grad().data.iter().any(|g| g.abs() > 0.0));
         }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn add_softmax_backward_residente() {
+        // add e softmax com o gradiente a chegar RESIDENTE (consumidos por um matmul a
+        // jusante). Os seus backward_dev correm no device; o grad de H fica Grad::Dev.
+        let n = 64usize;
+        let mk = |f: &dyn Fn(usize) -> f32| {
+            Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
+        };
+        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.05 - 0.15));
+        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.05 - 0.1));
+        let w2 = Var::new(mk(&|i| (i % 3) as f32 * 0.2 - 0.2));
+
+        let h = matmul(&x, &w);
+        let a2 = add(&h, &h); // add residente (= 2H)
+        let s = softmax_rows(&a2); // softmax residente
+        let y = matmul(&s, &w2);
+        let l = sum(&y);
+        backward(&l);
+
+        assert!(
+            matches!(h.0.borrow().grad, Some(Grad::Dev(_))),
+            "o gradiente de H devia ficar residente (add/softmax backward_dev)"
+        );
+
+        // referência CPU. H=X@W; A2=2H; S=softmax(A2); Y=S@W2; dS=1@W2ᵀ;
+        // dA2=S·(dS−Σ dS·S) por linha; dH=2·dA2; dX=dH@Wᵀ; dW=Xᵀ@dH.
+        let (xv, wv, w2v) = (x.value(), w.value(), w2.value());
+        let hcpu = linalg::matmul(&xv, &wv).unwrap();
+        let a2cpu = linalg::scale(&hcpu, 2.0);
+        let mut s_cpu = vec![0.0f32; n * n];
+        for i in 0..n {
+            let row = &a2cpu.data[i * n..(i + 1) * n];
+            let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let ex: Vec<f32> = row.iter().map(|v| (v - mx).exp()).collect();
+            let sm: f32 = ex.iter().sum();
+            for j in 0..n {
+                s_cpu[i * n + j] = ex[j] / sm;
+            }
+        }
+        let scpu = Tensor { shape: vec![n, n], data: s_cpu };
+        let dy = Tensor { shape: vec![n, n], data: vec![1.0; n * n] };
+        let ds = linalg::matmul(&dy, &linalg::transpose(&w2v).unwrap()).unwrap();
+        let mut da2 = vec![0.0f32; n * n];
+        for i in 0..n {
+            let dot: f32 = (0..n).map(|j| ds.data[i * n + j] * scpu.data[i * n + j]).sum();
+            for j in 0..n {
+                da2[i * n + j] = scpu.data[i * n + j] * (ds.data[i * n + j] - dot);
+            }
+        }
+        let dh = Tensor { shape: vec![n, n], data: da2.iter().map(|v| 2.0 * v).collect() };
+        let dx = linalg::matmul(&dh, &linalg::transpose(&wv).unwrap()).unwrap();
+        let dw = linalg::matmul(&linalg::transpose(&xv).unwrap(), &dh).unwrap();
+        let rel = |got: &Tensor, want: &Tensor, name: &str| {
+            for (a, b) in got.data.iter().zip(&want.data) {
+                assert!((a - b).abs() <= 2e-2 * b.abs().max(1.0), "{name} {a} vs {b}");
+            }
+        };
+        rel(&x.grad(), &dx, "dX");
+        rel(&w.grad(), &dw, "dW");
     }
 
     #[cfg(feature = "gpu")]
