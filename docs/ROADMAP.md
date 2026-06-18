@@ -55,6 +55,9 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
      fiéis ao interpretador (o lado direito de `&&`/`||` só corre se necessário, por isso o
      flag de overflow não dispara à toa). Validado: `x != 0 && (10/x) > 1` com `x=0` não
      avalia a divisão.
+   - ✅ **`match`** (inteiros/bool com catch-all `_`/ligação) → cadeia de comparações + saltos
+     no JIT; padrões string, scrutinee não-inteiro ou sem catch-all caem no interpretador.
+     Validado: `match n { 0=>…, 1=>…, _=>… }` compilado; sem `_` → fallback.
    - ✅ **`for i in start..end`** (e `..=`): a linguagem ganhou intervalos (`Expr::Range`,
      parser/sema/typeck/fmt/interp); no JIT compilam para um **loop contador** (com
      `break`/`continue`). Validado: soma de `0..10` = 45; pares com break/continue. (No
