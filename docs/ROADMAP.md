@@ -108,16 +108,16 @@ Milestones realistas:
         `value` (CPU), quando presente, é a fonte de verdade (invalidado em `set_value`).
         Validado: `(A@B)@C` mantém o intermédio **lazy** na GPU (`value=None`), forward == CPU
         e backward com gradientes corretos.
-        - ✅ **`relu`, `add`, `gelu`, `softmax` residentes:** quando a entrada já está na GPU,
-          correm lá (shaders do `DeviceTensor`; o `gelu` ganhou shader próprio) e devolvem
-          resultados lazy. Regra: nunca puxar ao CPU só para uma op elementwise. O backward
-          recalcula a partir do input descarregado sob procura. `matmul → relu/gelu/softmax →
-          add` fica **toda residente** (validado == CPU).
-        - ⬜ Falta `layernorm` residente — o shader existe no `DeviceTensor` mas é sem
-          `gamma`/`beta`, enquanto o `ag::layernorm` é com escala/desvio aprendíveis; precisa
-          de ligar a parte normalizadora ao device + aplicar `gamma`/`beta` e o backward.
-          É o último passo para um bloco transformer correr forward+backward **sem cópias por
-          op** = o ganho pleno de treino. Contraparte do `tensor.to(device)` do PyTorch.
+        - ✅ **Todas as ops do bloco transformer residentes:** `relu`, `add`, `gelu`, `softmax`
+          e `layernorm` correm na GPU quando a entrada já lá está (shaders próprios no
+          `DeviceTensor` — `gelu` e `layernorm` afim com `γ`/`β`/`eps` ganharam shader) e
+          devolvem resultados lazy. Regra: nunca puxar ao CPU só para uma op. O backward
+          recalcula a partir do input descarregado sob procura (o gradiente analítico do
+          `layernorm` é igual ao do caminho CPU). Resultado: **`matmul → ln → attn/mlp → add`
+          corre forward+backward sem cópias por op** — o ganho real de treino. Validado == CPU.
+        - ⬜ Resta o `backward` de `matmul`/`layernorm` recalcular alguns valores no CPU sob
+          procura (download das entradas no backward) — uma otimização futura é mantê-los
+          também residentes; o forward já não toca o CPU. Contraparte do `tensor.to(device)`.
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no

@@ -534,6 +534,11 @@ fn gelu_resident(a: &Var) -> Option<Var> {
 /// `dβ_j = Σ_i g_ij`, `dγ_j = Σ_i g_ij·x̂_ij`, e por linha
 /// `dx_j = rstd·(dx̂_j − mean(dx̂) − x̂_j·mean(dx̂·x̂))` onde `dx̂_j = g_j·γ_j`.
 pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
+    // Se x já está na GPU, faz o layernorm afim lá (normalize + γ/β num shader) → lazy.
+    #[cfg(feature = "gpu")]
+    if let Some(out) = layernorm_resident(x, gamma, beta, eps) {
+        return out;
+    }
     let xv = x.value();
     let gv = gamma.value();
     let bv = beta.value();
@@ -586,6 +591,67 @@ pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
             accumulate(&bc, Tensor { shape: vec![d], data: dbeta });
         }),
     )
+}
+
+/// `layernorm` residente: só quando `x` já está na GPU. O forward (normalize + γ/β) corre
+/// num único shader → resultado lazy. O backward recalcula `x̂`/`rstd` a partir de `x`
+/// (descarregado sob procura) e aplica o gradiente analítico — igual ao caminho CPU.
+#[cfg(feature = "gpu")]
+fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Option<Var> {
+    let gv = gamma.value();
+    let bv = beta.value();
+    let ydt = {
+        let xb = x.0.borrow();
+        let xdt = xb.dev.borrow();
+        xdt.as_ref()?.layernorm_affine(&gv.data, &bv.data, eps)
+    };
+    let (n, d) = (ydt.rows, ydt.cols);
+    let (xc, gc, bc) = (x.clone(), gamma.clone(), beta.clone());
+    let gv_data = gv.data.clone();
+    Some(Var::from_resident(
+        vec![n, d],
+        ydt,
+        vec![x.clone(), gamma.clone(), beta.clone()],
+        Box::new(move |g| {
+            let xv = xc.value(); // download sob procura, só no backward
+            let mut xhat = vec![0.0f32; n * d];
+            let mut rstd = vec![0.0f32; n];
+            for i in 0..n {
+                let row = &xv.data[i * d..(i + 1) * d];
+                let mean = row.iter().sum::<f32>() / d as f32;
+                let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
+                let rs = 1.0 / (var + eps).sqrt();
+                rstd[i] = rs;
+                for j in 0..d {
+                    xhat[i * d + j] = (row[j] - mean) * rs;
+                }
+            }
+            let mut dx = vec![0.0f32; n * d];
+            let mut dgamma = vec![0.0f32; d];
+            let mut dbeta = vec![0.0f32; d];
+            for i in 0..n {
+                let go = &g.data[i * d..(i + 1) * d];
+                let h = &xhat[i * d..(i + 1) * d];
+                let mut sum_dxhat = 0.0f32;
+                let mut sum_dxhat_h = 0.0f32;
+                for j in 0..d {
+                    let dxhat = go[j] * gv_data[j];
+                    sum_dxhat += dxhat;
+                    sum_dxhat_h += dxhat * h[j];
+                    dgamma[j] += go[j] * h[j];
+                    dbeta[j] += go[j];
+                }
+                let (m1, m2) = (sum_dxhat / d as f32, sum_dxhat_h / d as f32);
+                for j in 0..d {
+                    let dxhat = go[j] * gv_data[j];
+                    dx[i * d + j] = rstd[i] * (dxhat - m1 - h[j] * m2);
+                }
+            }
+            accumulate(&xc, Tensor { shape: vec![n, d], data: dx });
+            accumulate(&gc, Tensor { shape: vec![d], data: dgamma });
+            accumulate(&bc, Tensor { shape: vec![d], data: dbeta });
+        }),
+    ))
 }
 
 /// Fatia as colunas `[start, start+len)` de `[r, c]` → `[r, len]`. Para separar
@@ -954,6 +1020,42 @@ mod tests {
         }
         for v in [&x, &w] {
             assert!(v.grad().data.iter().all(|g| g.is_finite()));
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn layernorm_residente() {
+        // layernorm(x@w) com γ/β não-triviais corre na GPU (entrada residente) num único
+        // shader afim → lazy. Forward == referência CPU; backward com gradientes finitos.
+        let n = 64usize;
+        let mk = |f: &dyn Fn(usize) -> f32| {
+            Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
+        };
+        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
+        let gamma = Var::new(Tensor::vector((0..n).map(|j| 1.0 + (j % 3) as f32 * 0.1).collect()));
+        let beta = Var::new(Tensor::vector((0..n).map(|j| (j % 2) as f32 * 0.05).collect()));
+
+        let h = matmul(&x, &w); // lazy resident
+        let y = layernorm(&h, &gamma, &beta, 1e-5);
+        assert!(y.0.borrow().value.borrow().is_none(), "layernorm devia ficar lazy");
+        assert!(y.0.borrow().dev.borrow().is_some(), "layernorm devia ficar residente");
+
+        let l = sum(&y);
+        backward(&l);
+
+        // referência CPU (mesmas entradas → o matmul 64³ também usa a GPU, isola o layernorm).
+        let hcpu = linalg::matmul(&x.value(), &w.value()).unwrap();
+        let ycpu =
+            layernorm(&Var::new(hcpu), &Var::new(gamma.value()), &Var::new(beta.value()), 1e-5)
+                .value();
+        for (got, want) in y.value().data.iter().zip(&ycpu.data) {
+            assert!((got - want).abs() < 5e-3, "ln {got} vs {want}");
+        }
+        for v in [&x, &w, &gamma, &beta] {
+            assert!(v.grad().data.iter().all(|g| g.is_finite()));
+            assert!(v.grad().data.iter().any(|g| g.abs() > 0.0));
         }
     }
 
