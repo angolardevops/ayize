@@ -100,10 +100,15 @@ Milestones realistas:
         produto **residente na GPU** (a transposta nunca volta ao CPU). `ag::matmul` usa-os
         no backward. Validado: os *gradient checks* do autograd passam no caminho `gpu`, e
         `matmul_nt/tn` batem a referência CPU. Falta a residência **entre** ops (já a seguir).
-     3. ⬜ `Var` passa a poder guardar um `DeviceTensor` (não só um `Tensor` CPU); `value()`
-        e `accumulate()` ficam device-aware → tensores residentes ao longo de todo o
-        forward+backward, **sem cópias por operação** = o ganho real de treino.
-     É um rewrite dedicado (a contraparte do `tensor.to(device)` do PyTorch).
+     3. 🟡 **`Var` guarda um `DeviceTensor` (1ª fatia):** cada nó do autograd tem uma
+        **cache residente** do seu valor na GPU. No forward de um `matmul` grande, as
+        entradas já residentes **não são re-enviadas** e o resultado fica residente para o
+        próximo `matmul` o usar direto. O `value` (CPU) continua a ser a fonte de verdade
+        (invalidada em `set_value`). Validado: `(A@B)@C` reutiliza o intermédio residente,
+        forward == CPU e backward com gradientes corretos. Falta: caminho **lazy** (não
+        descarregar o resultado para o CPU enquanto não for preciso) e estender a residência
+        às outras ops (`relu`/`add`/…) → forward+backward **sem cópias por op** = o ganho
+        pleno de treino. É a contraparte do `tensor.to(device)` do PyTorch.
 4. ⬜ **Restantes ops no device** — softmax, layernorm, etc., e o `backward`.
 5. ⬜ **Backend CUDA** (`gpu-cuda`) — encaixa na mesma trait `Device`. Precisa do
    toolkit CUDA + GPU NVIDIA para implementar e testar o kernel (não disponíveis no

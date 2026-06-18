@@ -20,6 +20,13 @@ struct Node {
     parents: Vec<Var>,
     /// Dado o gradiente DESTE nó, acumula nos gradientes dos pais.
     backward: Box<dyn Fn(&Tensor)>,
+    /// **Cache residente na GPU** do `value` (feature `gpu`): quando este nó é reutilizado
+    /// como entrada de outro `matmul`, o buffer já está na GPU e não é re-enviado. `None`
+    /// = ainda não residente. O `value` (CPU) continua a ser a fonte de verdade; esta
+    /// cache é invalidada em `set_value`. É o sub-passo 2 do autograd device-aware: um
+    /// `Var` passa a poder guardar um `DeviceTensor`.
+    #[cfg(feature = "gpu")]
+    dev: RefCell<Option<ayize_hal::DeviceTensor<'static>>>,
 }
 
 /// Um nó diferenciável do grafo (partilhado e mutável).
@@ -35,6 +42,8 @@ impl Var {
             grad,
             parents: Vec::new(),
             backward: Box::new(|_| {}),
+            #[cfg(feature = "gpu")]
+            dev: RefCell::new(None),
         })))
     }
 
@@ -57,12 +66,25 @@ impl Var {
     /// Substitui o valor deste nó (usado pelo optimizer para atualizar parâmetros
     /// in-place entre passos, mantendo o mesmo `Var` no grafo).
     pub fn set_value(&self, value: Tensor) {
-        self.0.borrow_mut().value = value;
+        let mut n = self.0.borrow_mut();
+        n.value = value;
+        // a cache residente fica obsoleta — invalida-a (o próximo matmul re-envia).
+        #[cfg(feature = "gpu")]
+        {
+            *n.dev.borrow_mut() = None;
+        }
     }
 
     fn from(value: Tensor, parents: Vec<Var>, backward: Box<dyn Fn(&Tensor)>) -> Var {
         let grad = Tensor::zeros(value.shape.clone());
-        Var(Rc::new(RefCell::new(Node { value, grad, parents, backward })))
+        Var(Rc::new(RefCell::new(Node {
+            value,
+            grad,
+            parents,
+            backward,
+            #[cfg(feature = "gpu")]
+            dev: RefCell::new(None),
+        })))
     }
 }
 
@@ -100,6 +122,15 @@ pub fn add(a: &Var, b: &Var) -> Var {
 pub fn matmul(a: &Var, b: &Var) -> Var {
     let av = a.value();
     let bv = b.value();
+    // Forward RESIDENTE na GPU (feature `gpu`, matriz grande): reaproveita buffers já na
+    // GPU (sem re-upload) e deixa o resultado residente na cache do novo nó, para o
+    // próximo matmul o usar sem voltar a enviar.
+    #[cfg(feature = "gpu")]
+    if av.shape[0] * bv.shape[1] * av.shape[1] >= linalg::GPU_MATMUL_THRESHOLD {
+        if let Some(out) = matmul_resident(a, b, &av, &bv) {
+            return out;
+        }
+    }
     let value = linalg::matmul(&av, &bv).expect("autograd matmul shape invariant");
     let (ac, bc) = (a.clone(), b.clone());
     Var::from(
@@ -112,6 +143,46 @@ pub fn matmul(a: &Var, b: &Var) -> Var {
             accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB"));
         }),
     )
+}
+
+/// Garante que `v` tem o seu `value` residente na GPU (faz upload uma só vez e mantém
+/// na cache do nó). 2-D apenas.
+#[cfg(feature = "gpu")]
+fn ensure_resident(dev: &'static ayize_hal::WgpuDevice, v: &Var) {
+    let node = v.0.borrow();
+    if node.dev.borrow().is_none() {
+        let t = &node.value;
+        let dt = dev.tensor(&t.data, t.shape[0], t.shape[1]);
+        *node.dev.borrow_mut() = Some(dt);
+    }
+}
+
+/// Matmul com forward residente na GPU. `None` se não houver device (→ caminho CPU).
+#[cfg(feature = "gpu")]
+fn matmul_resident(a: &Var, b: &Var, av: &Tensor, bv: &Tensor) -> Option<Var> {
+    let dev = linalg::gpu_device()?;
+    ensure_resident(dev, a);
+    ensure_resident(dev, b);
+    // multiplica os dois buffers residentes → resultado residente (não depende dos
+    // empréstimos das entradas: `matmul` devolve um DeviceTensor novo).
+    let cdt = {
+        let (ab, bb) = (a.0.borrow(), b.0.borrow());
+        let (adt, bdt) = (ab.dev.borrow(), bb.dev.borrow());
+        adt.as_ref().unwrap().matmul(bdt.as_ref().unwrap())
+    };
+    let value = Tensor { shape: vec![cdt.rows, cdt.cols], data: cdt.to_vec() };
+    let (ac, bc) = (a.clone(), b.clone());
+    let (avc, bvc) = (av.clone(), bv.clone());
+    let out = Var::from(
+        value,
+        vec![a.clone(), b.clone()],
+        Box::new(move |g| {
+            accumulate(&ac, linalg::matmul_nt(g, &bvc).expect("autograd dA"));
+            accumulate(&bc, linalg::matmul_tn(&avc, g).expect("autograd dB"));
+        }),
+    );
+    *out.0.borrow().dev.borrow_mut() = Some(cdt); // resultado fica residente
+    Some(out)
 }
 
 /// ReLU elemento-a-elemento. `d/dx = 1 se x>0, senão 0`.
@@ -599,6 +670,36 @@ mod tests {
 
     fn close(a: &[f32], b: &[f32], tol: f32) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < tol)
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn matmul_residente_forward_e_backward() {
+        // Sub-passo 2: um `Var` guarda o resultado RESIDENTE na GPU. Em (A@B)@C com
+        // 64×64 (≥ threshold), o intermédio A@B é reutilizado sem voltar a ser enviado.
+        // O forward bate a referência CPU e o backward produz gradientes finitos/não-nulos.
+        let n = 64usize;
+        let mk = |f: &dyn Fn(usize) -> f32| {
+            Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
+        };
+        let a = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
+        let b = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
+        let c = Var::new(mk(&|i| (i % 3) as f32 * 0.3 - 0.3));
+
+        let y = matmul(&matmul(&a, &b), &c);
+        let l = sum(&y);
+        backward(&l);
+
+        // referência: o mesmo produto, caminho CPU puro.
+        let (av, bv, cv) = (a.value(), b.value(), c.value());
+        let r = linalg::matmul(&linalg::matmul(&av, &bv).unwrap(), &cv).unwrap();
+        for (x, want) in y.value().data.iter().zip(&r.data) {
+            assert!((x - want).abs() < 1e-1, "fwd residente {x} vs cpu {want}");
+        }
+        for v in [&a, &b, &c] {
+            assert!(v.grad().data.iter().all(|g| g.is_finite()));
+            assert!(v.grad().data.iter().any(|g| g.abs() > 0.0));
+        }
     }
 
     #[test]
