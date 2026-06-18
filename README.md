@@ -46,10 +46,13 @@ Precisas de [Rust](https://rustup.rs) (edição estável recente).
 ```console
 $ git clone https://github.com/angolardevops/ayize.git
 $ cd ayize/ayize-lang
-$ cargo install --path crates/ayize-cli
+$ cargo install --path crates/ayize-cli --force
 ```
 
 Isto instala o binário `ayize`. Confirma com `ayize --help`.
+
+> **Reinstalar:** usa sempre `--force`. Como a versão se mantém em `0.1.0`, sem `--force` o
+> `cargo install` considera-o "já instalado" e **mantém o binário antigo** (mesmo com código novo).
 
 ## Primeiro projecto
 
@@ -194,7 +197,7 @@ ayize/
   CUDA a ter prioridade quando presente. Plano e detalhes em [docs/ROADMAP.md](docs/ROADMAP.md).
   Treino end-to-end na GPU a partir de `.az` (matmuls grandes despacham para o device):
   ```console
-  $ cargo install --path crates/ayize-cli --features gpu-cuda   # ou --features gpu (wgpu)
+  $ cargo install --path crates/ayize-cli --features gpu-cuda --force   # ou --features gpu (wgpu)
   $ ayize run examples/stdlib/train_gpu.az                       # loss desce, treino na GPU
   ```
 - **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
@@ -208,7 +211,7 @@ ayize/
   ```console
   $ LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 \
       CARGO_PROFILE_RELEASE_LTO=off \
-      cargo install --path crates/ayize-cli --features jit
+      cargo install --path crates/ayize-cli --features jit --force
   $ ayize run --jit examples/fib.az
   [compilado e executado via LLVM JIT]
   Int(55)
