@@ -113,9 +113,70 @@ impl Parser {
         }
     }
 
+    /// `match expr { padrão => corpo, ... }`. O corpo é um bloco `{ … }` ou um único
+    /// statement; vírgula opcional entre braços.
+    fn parse_match(&mut self) -> Result<Stmt, ParseError> {
+        self.advance(); // 'match'
+        let scrutinee = self.parse_cond_expr()?; // sem literais de struct na cabeça
+        self.expect(Token::LBrace)?;
+        let mut arms = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let pattern = self.parse_pattern()?;
+            self.expect(Token::FatArrow)?;
+            let body = if self.peek() == Some(&Token::LBrace) {
+                self.parse_block()?
+            } else {
+                let line = self.cur_line();
+                let node = self.parse_stmt()?;
+                vec![Spanned { line, node }]
+            };
+            arms.push(MatchArm { pattern, body });
+            self.eat(&Token::Comma); // vírgula opcional
+        }
+        self.expect(Token::RBrace)?;
+        Ok(Stmt::Match { scrutinee, arms })
+    }
+
+    fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
+        match self.peek().cloned() {
+            Some(Token::Int(n)) => {
+                self.advance();
+                Ok(Pattern::Int(n))
+            }
+            Some(Token::Minus) => {
+                self.advance();
+                match self.advance() {
+                    Some(Token::Int(n)) => Ok(Pattern::Int(-n)),
+                    _ => Err(self.error("expected an integer after '-' in a pattern")),
+                }
+            }
+            Some(Token::True) => {
+                self.advance();
+                Ok(Pattern::Bool(true))
+            }
+            Some(Token::False) => {
+                self.advance();
+                Ok(Pattern::Bool(false))
+            }
+            Some(Token::Str(s)) => {
+                self.advance();
+                match self.parse_string(&s)? {
+                    Expr::Str(text) => Ok(Pattern::Str(text)),
+                    _ => Err(self.error("string patterns cannot use interpolation")),
+                }
+            }
+            Some(Token::Ident(name)) => {
+                self.advance();
+                Ok(if name == "_" { Pattern::Wildcard } else { Pattern::Binding(name) })
+            }
+            _ => Err(self.error("expected a pattern (literal, name, or `_`)")),
+        }
+    }
+
     pub fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
         match self.peek() {
             Some(Token::If) => self.parse_if(),
+            Some(Token::Match) => self.parse_match(),
             Some(Token::For) => {
                 self.advance();
                 let var = self.ident()?;

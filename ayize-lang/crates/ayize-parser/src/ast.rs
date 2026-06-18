@@ -169,9 +169,34 @@ pub enum Stmt {
     Break,
     /// `continue` — salta para a próxima iteração do ciclo mais interno.
     Continue,
+    /// `match expr { padrão => corpo, ... }` — despacha pelo valor. Os padrões são
+    /// literais (`int`/`string`/`bool`), `_` (curinga) ou um nome (liga o valor).
+    Match {
+        scrutinee: Expr,
+        arms: Vec<MatchArm>,
+    },
     Defer(Expr),
     Spawn(Expr),
     Expr(Expr),
+}
+
+/// Um braço de `match`: um padrão e o corpo a executar quando ele casa.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Block,
+}
+
+/// Um padrão de `match`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pattern {
+    Int(i64),
+    Str(String),
+    Bool(bool),
+    /// `_` — casa com qualquer valor, sem ligar nada.
+    Wildcard,
+    /// Um nome — casa com qualquer valor e **liga-o** a esse nome no corpo do braço.
+    Binding(String),
 }
 
 /// Uma dimensão de um tensor na anotação de tipo: simbólica (`s`, `d`, `k` — uma

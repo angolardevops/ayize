@@ -4,8 +4,19 @@
 //! sintaticamente válido (é a serialização de uma AST). É idempotente.
 
 use ayize_parser::ast::{
-    BinOp, Block, Contract, Dim, Expr, Function, MethodSig, Stmt, Type, TypeDecl, UnOp,
+    BinOp, Block, Contract, Dim, Expr, Function, MethodSig, Pattern, Stmt, Type, TypeDecl, UnOp,
 };
+
+/// Formata um padrão de `match`.
+fn fmt_pattern(p: &Pattern) -> String {
+    match p {
+        Pattern::Int(n) => n.to_string(),
+        Pattern::Str(s) => format!("{s:?}"),
+        Pattern::Bool(b) => b.to_string(),
+        Pattern::Wildcard => "_".to_string(),
+        Pattern::Binding(name) => name.clone(),
+    }
+}
 use ayize_parser::Parser;
 
 const IND: &str = "    "; // 4 espaços
@@ -221,6 +232,19 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             fmt_block(body, depth + 1),
             IND.repeat(depth)
         ),
+        Stmt::Match { scrutinee, arms } => {
+            let mut s = format!("match {} {{\n", fmt_expr(scrutinee, 0));
+            for arm in arms {
+                s.push_str(&IND.repeat(depth + 1));
+                s.push_str(&format!("{} => {{\n", fmt_pattern(&arm.pattern)));
+                s.push_str(&fmt_block(&arm.body, depth + 2));
+                s.push_str(&IND.repeat(depth + 1));
+                s.push_str("}\n");
+            }
+            s.push_str(&IND.repeat(depth));
+            s.push('}');
+            s
+        }
         Stmt::Break => "break".to_string(),
         Stmt::Continue => "continue".to_string(),
         Stmt::Defer(e) => format!("defer {}", fmt_expr(e, 0)),

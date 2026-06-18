@@ -217,6 +217,33 @@ mod tests {
     }
 
     #[test]
+    fn match_parse() {
+        let toks = ayize_lexer::tokenize("match n { 1 => print(1), \"a\" => print(2), _ => print(0) }").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::Match { arms, .. } => {
+                assert_eq!(arms.len(), 3);
+                assert!(matches!(arms[0].pattern, Pattern::Int(1)));
+                assert!(matches!(&arms[1].pattern, Pattern::Str(s) if s == "a"));
+                assert!(matches!(arms[2].pattern, Pattern::Wildcard));
+            }
+            other => panic!("esperava match, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn compound_assign_desugars() {
+        // `x += 1` ≡ `x = x + 1` (Assign com um Binary Add).
+        let toks = ayize_lexer::tokenize("x += 1").unwrap();
+        match Parser::new(toks).parse_stmt().unwrap() {
+            Stmt::Assign { name, value } => {
+                assert_eq!(name, "x");
+                assert!(matches!(value, Expr::Binary { op: BinOp::Add, .. }));
+            }
+            other => panic!("esperava Assign, veio {other:?}"),
+        }
+    }
+
+    #[test]
     fn bracket_type_e_acucar_de_list() {
         // `[T]` é exactamente `list<T>` (mesma AST).
         assert_eq!(pt("[Int]"), pt("list<Int>"));

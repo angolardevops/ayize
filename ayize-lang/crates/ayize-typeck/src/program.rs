@@ -144,6 +144,15 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                 collect_names_block(body, names);
             }
             Stmt::Loop { body } => collect_names_block(body, names),
+            Stmt::Match { scrutinee, arms } => {
+                collect_names_expr(scrutinee, names);
+                for arm in arms {
+                    if let ayize_parser::ast::Pattern::Binding(n) = &arm.pattern {
+                        names.insert(n.clone());
+                    }
+                    collect_names_block(&arm.body, names);
+                }
+            }
         }
     }
 }
@@ -253,6 +262,12 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 check_block(body, env, out);
             }
             Stmt::Loop { body } => check_block(body, env, out),
+            Stmt::Match { scrutinee, arms } => {
+                check_one(scrutinee, env, out);
+                for arm in arms {
+                    check_block(&arm.body, env, out);
+                }
+            }
         }
     }
 }
