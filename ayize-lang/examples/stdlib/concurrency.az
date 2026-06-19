@@ -1,0 +1,60 @@
+// Concorrência CSP na Ayize (estilo Go/Pike): `spawn`, canais e `<-`.
+//
+// Modelo cooperativo DETERMINISTA: só uma tarefa corre de cada vez, por isso a
+// saída é reprodutível. Pelos canais viajam só dados ("share by communicating").
+//
+// Corre com:  ayize run examples/stdlib/concurrency.az
+
+// ── 1. ping: uma goroutine envia, a main recebe ──────────────────────────────
+fn responde(c) {
+    c <- 42
+}
+
+// ── 2. produtor → consumidor com canal com buffer ────────────────────────────
+fn produtor(c, n) {
+    for i in 0..n {
+        c <- i * i          // 0, 1, 4, 9, ...
+    }
+    close(c)                // sinaliza o fim
+}
+
+// ── 3. worker pool: vários workers consomem do mesmo canal de trabalho ────────
+fn worker(jobs, results) {
+    loop {
+        let j = <- jobs
+        if j == nil { return }   // canal de trabalho fechado → termina
+        results <- j * 2
+    }
+}
+
+fn main() {
+    // 1) ping
+    let p = chan()
+    spawn responde(p)
+    print("ping: ${<- p}")                       // 42
+
+    // 2) produtor/consumidor: drena até o canal fechar
+    let c = chan(2)
+    spawn produtor(c, 5)
+    let mut soma = 0
+    loop {
+        let v = <- c
+        if v == nil { break }
+        soma += v
+    }
+    print("soma dos quadrados: ${soma}")         // 0+1+4+9+16 = 30
+
+    // 3) worker pool com 3 workers
+    let jobs = chan(1)
+    let results = chan(1)
+    spawn worker(jobs, results)
+    spawn worker(jobs, results)
+    spawn worker(jobs, results)
+    let n = 6
+    for i in 1..n + 1 {
+        jobs <- i              // alimenta enquanto NÃO drena (intercala com os recv)
+        print("dobro: ${<- results}")
+    }
+    close(jobs)                // os 3 workers terminam ao ver o canal fechado
+    print("feito")
+}

@@ -25,6 +25,9 @@ pub enum OwnedValue {
     List(Vec<OwnedValue>),
     Tuple(Vec<OwnedValue>),
     Map(Vec<(String, OwnedValue)>),
+    /// Um canal viaja como o seu **id** — o `Scheduler` é partilhado por todas as
+    /// tarefas, por isso o id continua válido na tarefa de destino.
+    Chan(usize),
 }
 
 /// Em que é que uma tarefa está bloqueada (para decidir se já é executável).
@@ -76,6 +79,11 @@ impl Ctx {
     pub fn close(&self, ch: usize) {
         self.sched.close(ch)
     }
+    /// `true` se o escalonador abortou (deadlock) — distingue um `send`/`recv` que
+    /// falhou por deadlock de um que falhou por o canal estar fechado.
+    pub fn is_shutdown(&self) -> bool {
+        self.sched.inner.lock().unwrap().shutdown
+    }
     pub fn spawn<F>(&self, f: F)
     where
         F: FnOnce(Ctx) + Send + 'static,
@@ -85,11 +93,12 @@ impl Ctx {
 }
 
 impl Scheduler {
-    /// Corre `main` como tarefa 0 na thread atual e conduz tudo até ao fim.
-    /// `Err` se houve deadlock.
-    pub fn run<F>(main: F) -> Result<(), String>
+    /// Corre `main` como tarefa 0 **na thread atual** (por isso `main` não precisa
+    /// de ser `Send` e pode devolver um valor com `Rc`). Conduz as tarefas filhas
+    /// até ao fim. `Err` apenas se a **própria `main`** deadlockou.
+    pub fn run<F, R>(main: F) -> Result<R, String>
     where
-        F: FnOnce(Ctx) + Send + 'static,
+        F: FnOnce(Ctx) -> R,
     {
         let sched = Arc::new(Scheduler {
             inner: Mutex::new(Sched {
@@ -104,7 +113,9 @@ impl Scheduler {
         });
 
         // A tarefa 0 já detém o token (current == 0): corre já.
-        main(Ctx { sched: sched.clone(), id: 0 });
+        let r = main(Ctx { sched: sched.clone(), id: 0 });
+        // deadlock que afetou a própria main (vs. limpeza das filhas após main sair)
+        let main_deadlocked = sched.inner.lock().unwrap().shutdown;
         sched.finish(0);
 
         // join de todas as filhas (incl. netas, em vagas sucessivas).
@@ -118,10 +129,10 @@ impl Scheduler {
             }
         }
 
-        if sched.inner.lock().unwrap().shutdown {
-            Err("deadlock: todas as tarefas ficaram bloqueadas".into())
+        if main_deadlocked {
+            Err("deadlock: a tarefa principal ficou bloqueada sem progresso".into())
         } else {
-            Ok(())
+            Ok(r)
         }
     }
 

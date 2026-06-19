@@ -171,6 +171,22 @@ impl Parser {
                 op: UnOp::Not,
                 expr: Box::new(self.parse_expr(13)?),
             }),
+            // `<- c` — recebe de um canal (prefixo, liga forte ao operando).
+            Some(Token::ChanOp) => Ok(Expr::Recv(Box::new(self.parse_expr(13)?))),
+            // `chan` ou `chan(capacidade)` — cria um canal.
+            Some(Token::Chan) => {
+                if self.eat(&Token::LParen) {
+                    if self.eat(&Token::RParen) {
+                        Ok(Expr::MakeChan(None))
+                    } else {
+                        let cap = self.parse_expr(0)?;
+                        self.expect(Token::RParen)?;
+                        Ok(Expr::MakeChan(Some(Box::new(cap))))
+                    }
+                } else {
+                    Ok(Expr::MakeChan(None))
+                }
+            }
             Some(Token::LParen) => {
                 // dentro de `(...)` os literais de struct são permitidos de novo.
                 let saved = self.no_struct_literal;

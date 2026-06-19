@@ -15,6 +15,7 @@ const BUILTINS: &[&str] = &[
     "unwrap_or",
     "assert",
     "len",
+    "close",
 ];
 
 struct Sym {
@@ -226,6 +227,10 @@ impl Resolver {
                 }
             }
             Stmt::Defer(e) | Stmt::Spawn(e) => self.resolve_expr(e),
+            Stmt::Send { chan, value } => {
+                self.resolve_expr(chan);
+                self.resolve_expr(value);
+            }
             Stmt::Expr(e) => self.resolve_expr(e),
         }
     }
@@ -283,6 +288,12 @@ impl Resolver {
             }
             Expr::Field { base, .. } => self.resolve_expr(base),
             Expr::Try { expr } => self.resolve_expr(expr),
+            Expr::Recv(e) => self.resolve_expr(e),
+            Expr::MakeChan(cap) => {
+                if let Some(c) = cap {
+                    self.resolve_expr(c);
+                }
+            }
             Expr::StructLit { fields, .. } => {
                 // o nome do tipo não é um valor; só resolvemos os valores dos campos.
                 for (_, v) in fields {
