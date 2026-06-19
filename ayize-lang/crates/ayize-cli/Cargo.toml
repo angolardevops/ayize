@@ -1,6 +1,6 @@
 [package]
 name = "ayize-cli"
-version = "0.1.21"
+version = "0.1.22"
 edition = "2021"
 description = "A toolchain `ayize`: run, check, fmt, new (Parte 12)."
 
@@ -17,6 +17,7 @@ jit = ["dep:ayize-compiler", "ayize-compiler/llvm"]
 # `gpu-cuda` = CUDA (NVIDIA). `ayize run` despacha matmuls grandes para a GPU.
 gpu = ["ayize-driver/gpu"]
 gpu-cuda = ["ayize-driver/gpu-cuda"]
+parquet = ["ayize-driver/parquet"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

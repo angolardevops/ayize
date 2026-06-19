@@ -1,6 +1,6 @@
 [package]
 name = "ayize-stdlib"
-version = "0.1.21"
+version = "0.1.22"
 edition = "2021"
 description = "Biblioteca padrão da Ayize (Partes 14–16). Módulos reais (json, io, flags) + design para o resto."
 
@@ -16,6 +16,9 @@ gpu = ["dep:ayize-hal", "ayize-hal/gpu-wgpu", "gpu-resident"]
 gpu-cuda = ["dep:ayize-hal", "ayize-hal/gpu-cuda", "gpu-resident"]
 # Marcador interno: liga o caminho residente do autograd (independente do backend).
 gpu-resident = []
+# Interop Arrow/Parquet para o `Frame` (McKinney). Fora do build base (deps pesadas);
+# liga com `--features parquet`. Exceção à regra "só rustls", aprovada só para isto.
+parquet = ["dep:arrow", "dep:parquet"]
 
 # A ÚNICA dependência de terceiros do projeto: TLS. Cripto NÃO se faz à mão —
 # `rustls` (puro-Rust, vetado) é a forma responsável de ter HTTPS seguro.
@@ -24,3 +27,6 @@ gpu-resident = []
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8"
 ayize-hal = { path = "../ayize-hal", optional = true }
+# Interop colunar (feature `parquet`). default-features=false p/ evitar arrastar tudo.
+arrow = { version = "53", optional = true, default-features = false }
+parquet = { version = "53", optional = true, default-features = false, features = ["arrow", "snap"] }

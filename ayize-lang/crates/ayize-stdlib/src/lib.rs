@@ -7,6 +7,8 @@
 
 pub mod autograd;
 pub mod checkpoint;
+#[cfg(feature = "parquet")]
+pub mod arrow_io;
 pub mod codes;
 pub mod complex;
 pub mod context;
