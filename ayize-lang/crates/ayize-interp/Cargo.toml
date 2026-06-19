@@ -1,6 +1,6 @@
 [package]
 name = "ayize-interp"
-version = "0.1.21"
+version = "0.1.22"
 edition = "2021"
 description = "Interpretador tree-walking da Ayize (Parte 8)."
 
@@ -9,6 +9,7 @@ default = []
 # Propaga a aceleração GPU da stdlib (matmul/treino na GPU). Opcional.
 gpu = ["ayize-stdlib/gpu"]
 gpu-cuda = ["ayize-stdlib/gpu-cuda"]
+parquet = ["ayize-stdlib/parquet"]
 
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }

@@ -12,6 +12,7 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.22 (R11b) | 2026-06-19 | 9.3 | 10.0 | 10.0 | **10.0** | 8.5 | 10.0 |
 | 0.1.21 (R11a) | 2026-06-19 | 9.3 | **10.0** | **10.0** | 9.0 | 8.5 | 10.0 |
 | 0.1.20 (R10) | 2026-06-19 | 9.3 | **9.6** | **9.7** | 9.0 | 8.5 | 10.0 |
 | 0.1.19 (R9) | 2026-06-19 | 9.3 | 9.0 | 9.4 | 9.0 | **8.5** | 10.0 |
@@ -25,6 +26,23 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.22 — 2026-06-19 (Sprint R11b: Arrow/Parquet + frontend lazy)
+
+**Foco:** o último ponto do McKinney — interop Arrow/Parquet + idioma lazy.
+
+### ✅ Corrigido
+- **Arrow/Parquet** — `arrow_io.rs` (feature `parquet`): `Frame`↔`RecordBatch` tipado
+  (Int64/Float64/Boolean/Utf8 + nulls), `data.read_parquet`/`frame.write_parquet`
+  (lê todos os row-groups). Dependência adicionada como **exceção única** à regra
+  "só rustls" (aprovada). Feature opt-in (como gpu/jit); base dá E0610 claro.
+- **Frontend lazy** — `Lazy`/`LazyOp` (`frame.rs`): `df.lazy().filter(…).group_by(…)
+  .sort(…).collect()` (estilo Polars), encadeável e imutável; `collect()` materializa.
+
+**Score:** McKinney **9.0 → 10.0** ✅ (*"on ergonomics specifically, I have nothing left to ask for"*).
+Restos (boxed storage, pushdown/fusão) são o tier de PERFORMANCE, que ele excluiu do grau de ergonomia.
 
 ---
 

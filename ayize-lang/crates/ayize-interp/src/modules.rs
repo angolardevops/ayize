@@ -112,7 +112,11 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "data" => Some(module(
             "data",
-            &[("read_csv", data_read_csv), ("from_csv", data_from_csv)],
+            &[
+                ("read_csv", data_read_csv),
+                ("from_csv", data_from_csv),
+                ("read_parquet", data_read_parquet),
+            ],
         )),
         "http" => Some(module(
             "http",
@@ -178,6 +182,9 @@ pub fn call_method(
         "Column" => data
             .downcast_ref::<Vec<ayize_stdlib::frame::Cell>>()
             .map(|c| column_method(c, method, args)),
+        "Lazy" => {
+            data.downcast_ref::<ayize_stdlib::frame::Lazy>().map(|l| lazy_method(l, method, args))
+        }
         "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
@@ -1237,6 +1244,24 @@ fn data_from_csv(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Frame", Frame::from_csv_rows(rows)?))
 }
 
+/// `data.read_parquet(path)` → Frame. Requer a feature `parquet` (Arrow); sem ela,
+/// erro claro a dizer como recompilar.
+fn data_read_parquet(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "read_parquet")?;
+    #[cfg(feature = "parquet")]
+    {
+        return Ok(obj("Frame", ayize_stdlib::arrow_io::read_parquet(&path)?));
+    }
+    #[cfg(not(feature = "parquet"))]
+    {
+        let _ = path;
+        Err(crate::codes::err(
+            Code::E0610,
+            "parquet not compiled in (rebuild with `--features parquet`)",
+        ))
+    }
+}
+
 /// Lê uma lista de strings de um argumento `List`.
 fn arg_str_list(args: &[Value], i: usize, what: &str) -> Result<Vec<String>, String> {
     match args.get(i) {
@@ -1309,6 +1334,22 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
         }
         "fillna" => Ok(frame_val(f.fillna(value_to_cell(args.first().unwrap_or(&Value::Nil))))),
         "dropna" => Ok(frame_val(f.dropna())),
+        "write_parquet" => {
+            let path = arg_str(args, 0, "write_parquet")?;
+            #[cfg(feature = "parquet")]
+            {
+                ayize_stdlib::arrow_io::write_parquet(f, &path)?;
+                return Ok(Value::Nil);
+            }
+            #[cfg(not(feature = "parquet"))]
+            {
+                let _ = path;
+                Err(crate::codes::err(
+                    Code::E0610,
+                    "parquet not compiled in (rebuild with `--features parquet`)",
+                ))
+            }
+        }
         "with_column" => {
             let name = arg_str(args, 0, "with_column")?;
             let col = match args.get(1) {
@@ -1338,6 +1379,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             let col = f.column(&arg_str(args, 0, method)?)?;
             Ok(cell_to_value(&frame::agg_column(col, method)?))
         }
+        "lazy" => Ok(obj("Lazy", frame::Lazy { frame: f.clone(), ops: Vec::new() })),
         "to_rows" => {
             let n = f.nrows();
             let mut rows = Vec::with_capacity(n);
@@ -1421,6 +1463,48 @@ fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
             .collect(),
         Some(Value::List(rows)) => rows.borrow().iter().map(pair).collect(),
         _ => Err(crate::codes::err(Code::E0533, "group_by expects {col: op} or [[col, op], …]")),
+    }
+}
+
+/// Métodos de um `Lazy`: cada transformação acrescenta uma operação adiada e devolve
+/// um novo `Lazy`; `collect()` materializa o `Frame`.
+fn lazy_method(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, String> {
+    use frame::LazyOp;
+    let lz = |op: LazyOp| obj("Lazy", l.with(op));
+    match method {
+        "select" => Ok(lz(LazyOp::Select(arg_str_list(args, 0, "select")?))),
+        "filter" => Ok(lz(LazyOp::Filter(mask_from(args.first())?))),
+        "group_by" => Ok(lz(LazyOp::GroupBy(keys_from(args.first())?, aggs_from(args.get(1))?))),
+        "sort" => Ok(lz(LazyOp::Sort(
+            arg_str(args, 0, "sort")?,
+            matches!(args.get(1), Some(Value::Bool(true))),
+        ))),
+        "head" => {
+            let n = match args.first() {
+                None => 5,
+                Some(Value::Int(k)) if *k >= 0 => *k as usize,
+                _ => return Err("E0534: head expects a non-negative count".to_string()),
+            };
+            Ok(lz(LazyOp::Head(n)))
+        }
+        "dropna" => Ok(lz(LazyOp::Dropna)),
+        "fillna" => Ok(lz(LazyOp::Fillna(value_to_cell(args.first().unwrap_or(&Value::Nil))))),
+        "rename" => {
+            Ok(lz(LazyOp::Rename(arg_str(args, 0, "rename")?, arg_str(args, 1, "rename")?)))
+        }
+        "with_column" => {
+            let name = arg_str(args, 0, "with_column")?;
+            let col = match args.get(1) {
+                Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
+                    data.downcast_ref::<Vec<Cell>>().ok_or("E0531: bad Column")?.clone()
+                }
+                Some(Value::List(xs)) => xs.borrow().iter().map(value_to_cell).collect(),
+                _ => return Err("E0533: with_column expects (name, Column|list)".to_string()),
+            };
+            Ok(lz(LazyOp::WithColumn(name, col)))
+        }
+        "collect" => Ok(obj("Frame", l.collect()?)),
+        _ => Err(format!("Lazy has no method `{method}`")),
     }
 }
 
