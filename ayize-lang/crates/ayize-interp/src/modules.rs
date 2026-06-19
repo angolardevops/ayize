@@ -141,6 +141,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "dlpack",
             &[("capsule", dlpack_capsule), ("from_capsule", dlpack_import), ("describe", dlpack_describe)],
         )),
+        "onnx" => Some(module("onnx", &[("info", onnx_info), ("load", onnx_load)])),
         "dataset" => Some(module(
             "dataset",
             &[
@@ -868,6 +869,68 @@ fn gguf_tensor(args: &[Value]) -> Result<Value, String> {
     let (shape, data) =
         ayize_stdlib::gguf::read_tensor_f32(&mut r, &h, &name)?;
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape, data }))
+}
+
+// ── onnx: ler modelos (grafo + pesos) — Parte 16, interop ────────────────────
+fn str_v(s: &str) -> Value {
+    Value::Str(Rc::new(s.to_string()))
+}
+fn list_v(xs: Vec<Value>) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(xs)))
+}
+fn map_v(pairs: Vec<(String, Value)>) -> Value {
+    Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+}
+
+/// `onnx.info(path)` → `{ir_version, producer, nodes:[…], initializers:[…]}`.
+fn onnx_info(args: &[Value]) -> Result<Value, String> {
+    let bytes = std::fs::read(arg_str(args, 0, "info")?)
+        .map_err(|e| crate::codes::err(Code::E0536, format!("could not read: {e}")))?;
+    let m = ayize_stdlib::onnx::parse(&bytes)?;
+    let nodes = m
+        .nodes
+        .iter()
+        .map(|n| {
+            map_v(vec![
+                ("op_type".into(), str_v(&n.op_type)),
+                ("name".into(), str_v(&n.name)),
+                ("inputs".into(), list_v(n.inputs.iter().map(|s| str_v(s)).collect())),
+                ("outputs".into(), list_v(n.outputs.iter().map(|s| str_v(s)).collect())),
+            ])
+        })
+        .collect();
+    let inits = m
+        .initializers
+        .iter()
+        .map(|t| {
+            map_v(vec![
+                ("name".into(), str_v(&t.name)),
+                ("shape".into(), list_v(t.dims.iter().map(|d| Value::Int(*d as i64)).collect())),
+                ("dtype".into(), Value::Int(t.data_type as i64)),
+            ])
+        })
+        .collect();
+    Ok(map_v(vec![
+        ("ir_version".into(), Value::Int(m.ir_version)),
+        ("producer".into(), str_v(&m.producer)),
+        ("nodes".into(), list_v(nodes)),
+        ("initializers".into(), list_v(inits)),
+    ]))
+}
+
+/// `onnx.load(path, name)` → o initializer FLOAT como `Tensor`.
+fn onnx_load(args: &[Value]) -> Result<Value, String> {
+    let bytes = std::fs::read(arg_str(args, 0, "load")?)
+        .map_err(|e| crate::codes::err(Code::E0536, format!("could not read: {e}")))?;
+    let name = arg_str(args, 1, "load")?;
+    let m = ayize_stdlib::onnx::parse(&bytes)?;
+    let t = m
+        .initializer(&name)
+        .ok_or_else(|| crate::codes::err(Code::E0563, format!("initializer `{name}` not found")))?;
+    if t.data_type != 1 {
+        return Err(crate::codes::err(Code::E0563, format!("initializer `{name}` is not FLOAT (dtype {})", t.data_type)));
+    }
+    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape: t.dims.clone(), data: t.data.clone() }))
 }
 
 // ── dataset: carregar dados para treino (Parte 16) ───────────────────────────
