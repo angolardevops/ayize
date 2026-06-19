@@ -1148,6 +1148,19 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
             let axes = arg_shape(args.first(), "permute")?;
             tensor(linalg::permute(t, &axes))
         }
+        // Slice `[start, end)` ao longo de um eixo; batched matmul; var/std globais.
+        "slice" => {
+            let axis = as_int(args.first().ok_or("E0533: slice expects an axis")?, "slice axis")?;
+            let start = as_int(args.get(1).ok_or("E0533: slice expects start")?, "slice start")?;
+            let end = as_int(args.get(2).ok_or("E0533: slice expects end")?, "slice end")?;
+            if axis < 0 || start < 0 || end < 0 {
+                return Err("E0534: slice axis/start/end must be non-negative".to_string());
+            }
+            tensor(linalg::slice(t, axis as usize, start as usize, end as usize))
+        }
+        "bmm" => tensor(linalg::bmm(t, arg_tensor(args, 0, "bmm")?)),
+        "var" => Ok(Value::Float(linalg::var_all(t) as f64)),
+        "std" => Ok(Value::Float(linalg::var_all(t).sqrt() as f64)),
         "ndim" => Ok(Value::Int(t.shape.len() as i64)),
         "transpose" => tensor(linalg::transpose(t)),
         "dot" => linalg::dot(t, arg_tensor(args, 0, "dot")?).map(|x| Value::Float(x as f64)),
