@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Ayize — Construir uma Linguagem de Programação para LLMs, do Zero</title>
+  <meta name="description" content="Tutor passo a passo para construir a Ayize (.az): uma linguagem compilada, especializada em LLMs, combinando o melhor de Rust e Go.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body data-part="index">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="index.html">
+      <span class="logo">az</span> Ayize <span class="ext">.az</span>
+    </a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content" style="max-width:1100px">
+
+      <section class="hero">
+        <span class="eyebrow">tutor · do zero ao self-hosting · 16 partes · baterias incluídas</span>
+        <h1>Constrói a <span class="grad">Ayize</span>,<br>uma linguagem para <span class="grad">LLMs</span></h1>
+        <p class="lede">
+          Um curso prático que te leva de <em>zero conhecimento sobre design de linguagens</em>
+          até um compilador completo, com runtime concorrente, toolchain e bibliotecas de tensores.
+          A Ayize combina a performance e o <code>async/defer</code> do Rust com as
+          <em>goroutines</em> e a simplicidade do Go — compilada para CPUs Intel/AMD modernos,
+          com aceleração em GPU/NPU, <strong>biblioteca padrão "baterias incluídas"</strong>
+          (rede, HTTP, TLS, SSH, web server, PDF) e especializada para treinar redes neuronais.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-primary" href="partes/parte-01.html">Começar pela Parte 1 →</a>
+          <a class="btn" href="#roadmap">Ver o roadmap</a>
+          <a class="btn" href="#filosofia">Porquê a Ayize?</a>
+        </div>
+        <div class="hero-stats">
+          <div class="stat"><b>16</b><span>partes guiadas</span></div>
+          <div class="stat"><b>.az</b><span>extensão de ficheiro</span></div>
+          <div class="stat"><b>Rust</b><span>linguagem hospedeira</span></div>
+          <div class="stat"><b>LLVM</b><span>backend nativo</span></div>
+          <div class="stat"><b>1</b><span>lib de terceiros (só TLS, vetada)</span></div>
+        </div>
+      </section>
+
+      <section id="filosofia" class="lead-section">
+        <h2>O que vamos construir</h2>
+        <p>
+          A Ayize é uma linguagem <strong>compilada e híbrida</strong>: tem um interpretador
+          (para prototipagem rápida, estilo Python) <em>e</em> um compilador LLVM (para binários
+          nativos de alto desempenho). É <strong>gradualmente tipada</strong> — estática por
+          defeito, dinâmica quando pedires com <code>dyn</code> — e organiza a abstracção à volta
+          de <strong>contratos</strong> (interfaces estruturais ao estilo Go), não de classes.
+        </p>
+
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">hello.az</span></div>
+<pre><code class="language-ayize">// Um Transformer em poucas linhas — tensores são tipos primários
+import nn
+import dataset
+
+contract Layer {
+    fn forward(self, x: tensor&lt;f32&gt;) -> tensor&lt;f32&gt;
+}
+
+type Attention {
+    qkv: nn.Linear
+    proj: nn.Linear
+
+    fn forward(self, x: tensor&lt;f32&gt;) -> tensor&lt;f32&gt; {
+        let q, k, v = self.qkv(x).split(3)
+        let scores = (q @ k.transpose()) / sqrt(k.dim(-1))   // @ = matmul nativo
+        return self.proj(softmax(scores) @ v)
+    }
+}
+
+async fn main() {
+    defer print("treino terminado")
+    let data = await dataset.load("wikitext-103")
+    let model = build_transformer(layers: 12, dim: 768)
+
+    for batch in data.batches(size: 32) {
+        let loss = model.step(batch)        // corre em SIMD AVX-512 no CPU
+        spawn log_metrics(loss)             // goroutine — não bloqueia o treino
+    }
+}</code></pre>
+        </div>
+
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Especialização desde o início, não no fim</p>
+            <p>Os tensores não são uma biblioteca colada por cima — são um <em>tipo primitivo</em>
+            (<code>tensor&lt;T&gt;</code>) com um operador dedicado (<code>@</code>). Decidir isto na
+            Parte&nbsp;3 molda o lexer, o parser, o sistema de tipos e o backend. É por isso que o
+            curso trata LLMs como requisito de design, não como extra.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="roadmap" class="lead-section">
+        <h2>Roadmap — 16 partes</h2>
+        <p>Cada parte é <strong>teoria → comparação Rust/Go → decisão técnica → implementação → exercícios</strong>.
+        Produzimos uma de cada vez para validares o estilo antes de avançar.</p>
+
+        <div class="roadmap">
+          <a class="rm-card is-ready" href="partes/parte-01.html">
+            <span class="rm-num">Parte 01</span>
+            <span class="rm-title">Fundamentos Teóricos</span>
+            <p class="rm-desc">O que é uma linguagem: sintaxe vs semântica, compilado vs interpretado, o que a torna rápida, e porquê uma linguagem para LLMs.</p>
+            <span class="rm-time">⏱ ~45 min</span>
+          </a>
+          <a class="rm-card is-ready" href="partes/parte-02.html">
+            <span class="rm-num">Parte 02</span>
+            <span class="rm-title">Ambiente de Desenvolvimento</span>
+            <p class="rm-desc">Rust, LLVM, toolchains de GPU/NPU, deteção de SIMD no CPU, o shell <code>iayize</code> e o workspace completo do <code>ayize-lang</code> — já com a stdlib de baterias.</p>
+            <span class="rm-time">⏱ ~45 min</span>
+          </a>
+          <a class="rm-card is-ready" href="partes/parte-03.html"><span class="rm-num">Parte 03</span><span class="rm-title">Arquitectura da Ayize</span><p class="rm-desc">Filosofia, a sintaxe <code>.az</code> definitiva (gramática EBNF), o pipeline de compilação e as 4 decisões arquitecturais fundadoras.</p><span class="rm-time">⏱ ~50 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-04.html"><span class="rm-num">Parte 04</span><span class="rm-title">Lexer</span><p class="rm-desc">De código-fonte a tokens com <code>logos</code>; DFA e expressões regulares, spans de erro e a interpolação <code>${}</code>.</p><span class="rm-time">⏱ ~55 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-05.html"><span class="rm-num">Parte 05</span><span class="rm-title">Parser & AST</span><p class="rm-desc">Recursive descent + Pratt parsing para precedência (incluindo o <code>@</code>), e a árvore de sintaxe abstracta da Ayize.</p><span class="rm-time">⏱ ~65 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-06.html"><span class="rm-num">Parte 06</span><span class="rm-title">Sistema de Tipos</span><p class="rm-desc">Estático + dinâmico + inferência (Hindley-Milner adaptado), contratos estruturais e <strong>diagnósticos que apontam a causa raiz</strong>.</p><span class="rm-time">⏱ ~70 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-07.html"><span class="rm-num">Parte 07</span><span class="rm-title">Análise Semântica</span><p class="rm-desc">Resolução de nomes e escopos, uso-antes-de-definir, retornos garantidos, exaustividade de <code>match</code> e avisos de código morto.</p><span class="rm-time">⏱ ~50 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-08.html"><span class="rm-num">Parte 08</span><span class="rm-title">Interpretador & Shell <code>iayize</code></span><p class="rm-desc">Tree-walking, environments com closures, <code>defer</code>, modo dinâmico estilo Python e um REPL rico ao estilo IPython (histórico, autocomplete, introspecção, <em>magics</em>).</p><span class="rm-time">⏱ ~65 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-09.html"><span class="rm-num">Parte 09</span><span class="rm-title">Compilador (LLVM)</span><p class="rm-desc">IR próprio (SSA), <code>inkwell</code>, optimizações, SIMD para tensores, e <strong>cross-compilation</strong> (Linux/Windows/Mac × arch) com binário estático único.</p><span class="rm-time">⏱ ~80 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-10.html"><span class="rm-num">Parte 10</span><span class="rm-title">Runtime: CPU / GPU / NPU & Memória</span><p class="rm-desc">Scheduler M:N com work-stealing, async/await, <code>defer</code>, gestão de memória híbrida, SIMD AVX-512, e a HAL para CUDA/ROCm/NPU.</p><span class="rm-time">⏱ ~85 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-11.html"><span class="rm-num">Parte 11</span><span class="rm-title">Bootstrap (self-hosting)</span><p class="rm-desc">🔁 Reescrevemos o compilador <em>e</em> o interpretador da Ayize na própria Ayize; a partir daqui a linguagem deixa de depender do Rust e compila-se a si mesma.</p><span class="rm-time">⏱ ~50 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-12.html"><span class="rm-num">Parte 12</span><span class="rm-title">Toolchain <code>ayize</code></span><p class="rm-desc">Gestor de projecto estilo cargo, linter, formatter, <code>build --target</code> (cross-compile) e <code>dataset load</code>.</p><span class="rm-time">⏱ ~55 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-13.html"><span class="rm-num">Parte 13</span><span class="rm-title">Plugin VSCode (LSP)</span><p class="rm-desc">Language Server (highlight, autocomplete, go-to-definition, erros inline), TextMate grammar, e a extensão publicável no Marketplace.</p><span class="rm-time">⏱ ~55 min</span></a>
+          <a class="rm-card is-ready" href="partes/parte-14.html"><span class="rm-num">Parte 14</span><span class="rm-title">Stdlib — Sistema & Rede</span><p class="rm-desc">I/O <code>with</code>, ficheiros, TCP/sockets, HTTP/HTTPS, TLS, SSH, web server tipo nginx, PDF/docs, <strong>SQL nativo</strong>, <strong>eBPF</strong>, <strong>netfilter</strong>, <strong>namespaces/cgroups/syscalls</strong> — e ainda o <strong>serving (API compatível com OpenAI + streaming SSE/WebSocket, gRPC)</strong>, observabilidade (log/tracing/metrics) e DX (testing/bench, flags, time, fs). Sem libs de terceiros, exceto <strong>TLS</strong> (rustls — cripto não se faz à mão).</p><span class="rm-time">⏱ ~95 min</span></a>
+          <span class="rm-card is-soon"><span class="rm-num">Parte 15</span><span class="rm-title">Dados & Analytics</span><p class="rm-desc">Colecções + <em>comprehensions</em>, <strong>DataFrame</strong> (pandas) e <strong>ndarray</strong> (numpy), pipeline <code>|&gt;</code>; mais o <strong>científico base</strong> (random com seed, math, linalg, stats, regex) e <strong>interop de dados</strong> (Arrow/Parquet, JSON/YAML/TOML, <strong>dlpack zero-copy</strong>).</p><span class="rm-time">⏱ ~85 min</span></span>
+          <span class="rm-card is-soon"><span class="rm-num">Parte 16</span><span class="rm-title">Especialização LLM</span><p class="rm-desc">Equivalentes nativos de <strong>PyTorch, Transformers, Datasets, PEFT (LoRA/QLoRA), vLLM, DeepSpeed, TRL</strong>; <strong>interop de pesos</strong> (safetensors/GGUF/ONNX, ler pickle), <strong>treino distribuído</strong> (collective/allreduce, checkpoint), <code>dataset load</code> e treinar um Transformer.</p><span class="rm-time">⏱ ~90 min</span></span>
+        </div>
+      </section>
+
+      <section class="lead-section">
+        <h2>Decisões fundadoras (confirmadas)</h2>
+        <p>Estas escolhas atravessam todas as partes. Cada uma é justificada com alternativas e trade-offs no capítulo onde se aplica.</p>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Dimensão</th><th>Decisão Ayize</th><th>Inspiração</th><th>Alternativa rejeitada</th></tr></thead>
+            <tbody>
+              <tr><td>Anotação de tipo</td><td><code>x: int</code></td><td class="badge-rust">Rust</td><td>Hungarian / sufixo Go (<code>x int</code>)</td></tr>
+              <tr><td>Backend de código</td><td>LLVM via <code>inkwell</code></td><td class="badge-rust">Rust/Swift</td><td>Cranelift, backend próprio</td></tr>
+              <tr><td>Concorrência</td><td>Scheduler M:N + <code>async/await</code></td><td class="badge-go">Go</td><td>Só async (Rust), só threads</td></tr>
+              <tr><td>Memória</td><td>Ownership simplificado + GC opcional</td><td class="badge-rust">Rust</td><td>GC puro, manual</td></tr>
+              <tr><td>Abstracção</td><td>Contratos estruturais</td><td class="badge-go">Go</td><td>Classes/herança, traits nominais</td></tr>
+              <tr><td>Tipagem dinâmica</td><td>Keyword <code>dyn</code></td><td class="badge-python">Python</td><td>Tipo <code>any</code>, flag global</td></tr>
+              <tr><td>Multiplicação matricial</td><td>Operador <code>@</code></td><td class="badge-python">NumPy</td><td><code>*</code> sobrecarregado, <code>matmul()</code></td></tr>
+              <tr><td>Biblioteca padrão</td><td>"Baterias incluídas" (rede, HTTP, TLS, SSH, web server, PDF)</td><td class="badge-go">Go</td><td>Stdlib mínima + ecossistema de terceiros</td></tr>
+              <tr><td>Dados &amp; sistema na stdlib</td><td>SQL nativo, eBPF, netfilter/nftables de raiz</td><td class="badge-go">Go</td><td>Depender de drivers/bindings externos</td></tr>
+              <tr><td>Colecções &amp; comprehensions</td><td><code>list</code>/<code>set</code>/<code>dict</code> + compreensões nativas</td><td class="badge-python">Python</td><td>Só via stdlib/genéricos verbosos</td></tr>
+              <tr><td>Analytics</td><td><code>DataFrame</code> + <code>ndarray</code> + pipeline <code>|&gt;</code></td><td class="badge-python">pandas / NumPy</td><td>Bibliotecas externas (como em Python)</td></tr>
+              <tr><td>Pipeline legível</td><td>Statement <code>pipeline { … }</code> (açúcar p/ <code>|&gt;</code>)</td><td>SQL / dplyr</td><td>Só o operador <code>|&gt;</code></td></tr>
+              <tr><td>Compilação multi-plataforma</td><td><code>ayize build --target</code> (Linux/Windows/Mac × arch); binário estático único; <em>fat binary</em> opcional</td><td class="badge-go">Go</td><td>Binário só para a máquina actual; depender de VM</td></tr>
+              <tr><td>Primitivas de SO</td><td>Namespaces, cgroups e syscalls nativos (Linux/Win/Mac)</td><td class="badge-go">Go</td><td>FFI a libs de C externas</td></tr>
+              <tr><td>Datasets LLM</td><td>Subcomando <code>ayize dataset load</code> → tudo em memória p/ pré-treino</td><td class="badge-python">HF Datasets</td><td>Scripts ad-hoc de carregamento</td></tr>
+              <tr><td>Stack LLM</td><td>Equivalentes nativos de PyTorch, Transformers, Datasets, PEFT, vLLM, DeepSpeed, TRL</td><td class="badge-python">ecossistema PyTorch</td><td>Reinventar APIs do zero</td></tr>
+              <tr><td>Diagnósticos de erro</td><td>Mensagens que apontam a <strong>causa raiz</strong> — span + label + ajuda + cadeia "causado por"</td><td class="badge-rust">Rust / Elm</td><td>Erros crípticos que obrigam a investigar</td></tr>
+              <tr><td>Interop primeiro (adopção)</td><td>safetensors/GGUF/ONNX, Arrow/Parquet, <strong>dlpack zero-copy</strong>, ler pickle</td><td class="badge-python">HF / PyTorch / Arrow</td><td>Formato próprio que isola do ecossistema</td></tr>
+              <tr><td>Serving de LLM nativo</td><td>API compatível com a <strong>OpenAI</strong> + streaming SSE/WebSocket, de raiz</td><td class="badge-python">OpenAI / vLLM</td><td>Depender de um servidor externo</td></tr>
+              <tr><td>Reprodutibilidade científica</td><td><code>random</code> com <strong>seed</strong> determinística, checkpoints, testing/bench embutidos</td><td class="badge-python">NumPy</td><td>Não-determinismo silencioso</td></tr>
+              <tr><td>Backends de hardware</td><td>HAL única: CPU (SIMD), GPU (CUDA/ROCm), NPU</td><td class="badge-python">Mojo</td><td>Só CPU, ou amarrar a um vendor</td></tr>
+              <tr><td>Shell interactivo</td><td><code>iayize</code> — REPL rico estilo IPython</td><td class="badge-python">IPython</td><td>REPL básico linha-a-linha</td></tr>
+              <tr><td>Gestão de recursos</td><td><code>with</code> (escopo) + <code>defer</code>, com paralelismo</td><td class="badge-python">Python</td><td>Só <code>defer</code>, ou só RAII</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="lead-section">
+        <h2>Como usar este tutor</h2>
+        <ul>
+          <li><strong>Lê por ordem.</strong> Cada parte assume a anterior. A teoria vem sempre antes do código.</li>
+          <li><strong>Faz os exercícios.</strong> O gabarito está escondido — tenta primeiro, depois clica para revelar.</li>
+          <li><strong>Marca o progresso.</strong> No fim de cada parte há uma caixa “conceito assimilado” (guardada no teu browser).</li>
+          <li><strong>Tema e atalhos.</strong> Botão <span class="kbd">◐</span> no topo ou tecla <span class="kbd">t</span> alternam claro/escuro.</li>
+          <li><strong>Playground.</strong> Aparece desde já com exemplos; a execução real (WASM) liga-se na Parte&nbsp;14, quando a Ayize já compila.</li>
+        </ul>
+        <div class="cta-row" style="justify-content:flex-start;margin-top:1.5rem">
+          <a class="btn btn-primary" href="partes/parte-01.html">Iniciar Parte 1 — Fundamentos →</a>
+          <a class="btn" href="partes/revisao.html">★ Revisão & Mapa do projecto</a>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayize Tutor · construído como material didáctico aberto · linguagem hospedeira: Rust · backend: LLVM
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+  <script src="assets/js/app.js"></script>
+</body>
+</html>
