@@ -102,23 +102,23 @@ impl Image {
                 pos += 1;
             }
             if start == pos {
-                return Err("E0570: truncated PPM header".to_string());
+                return Err("E0600: truncated PPM header".to_string());
             }
             Ok(String::from_utf8_lossy(&bytes[start..pos]).into_owned())
         };
         if token()? != "P6" {
-            return Err("E0571: not a P6 (binary RGB) PPM".to_string());
+            return Err("E0601: not a P6 (binary RGB) PPM".to_string());
         }
-        let width: usize = token()?.parse().map_err(|_| "E0572: invalid width".to_string())?;
-        let height: usize = token()?.parse().map_err(|_| "E0573: invalid height".to_string())?;
-        let maxval: usize = token()?.parse().map_err(|_| "E0574: invalid maxval".to_string())?;
+        let width: usize = token()?.parse().map_err(|_| "E0602: invalid width".to_string())?;
+        let height: usize = token()?.parse().map_err(|_| "E0603: invalid height".to_string())?;
+        let maxval: usize = token()?.parse().map_err(|_| "E0604: invalid maxval".to_string())?;
         if maxval != 255 {
-            return Err("E0575: only 8-bit PPM (maxval 255) is supported".to_string());
+            return Err("E0605: only 8-bit PPM (maxval 255) is supported".to_string());
         }
         pos += 1; // único whitespace a separar o cabeçalho dos dados binários
         let need = width * height * 3;
         if bytes.len() < pos + need {
-            return Err("E0576: PPM pixel data truncated".to_string());
+            return Err("E0606: PPM pixel data truncated".to_string());
         }
         let pixels = bytes[pos..pos + need].chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         Ok(Image { width, height, pixels })

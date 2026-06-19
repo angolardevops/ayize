@@ -1,5 +1,6 @@
 //! Interpretador tree-walking da Ayize (Parte 8).
 
+pub mod codes;
 pub mod conc;
 pub mod env;
 pub mod eval;
