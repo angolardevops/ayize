@@ -1,0 +1,169 @@
+# Arquitetura da Ayize — especificação
+
+A definição arquitetural da linguagem e da sua biblioteca padrão. Para a *referência da
+linguagem* ver [`LANGUAGE.md`](LANGUAGE.md); para o *estado do backend nativo/GPU* ver
+[`ROADMAP.md`](ROADMAP.md); para a *taxonomia de erros* ver [`ERRORS.md`](ERRORS.md). Este
+documento é a fonte de verdade sobre **como o sistema está estruturado** e **que invariantes
+mantém** — e é honesto sobre a fronteira entre o que está implementado e o que é roteiro.
+
+## 1. Princípios de design
+
+1. **Sem dependências de terceiros.** A stdlib é construída de raiz. As únicas exceções,
+   *opcionais* e ligadas por *feature*, são: `rustls` (TLS) e Arrow/Parquet (formato de
+   ficheiro). Tudo o resto — JSON/TOML/YAML, protobuf (ONNX), GGUF, autograd, HTTP — é
+   parser/algoritmo próprio.
+2. **Erros como valores.** Não há exceções. As funções devolvem `Result` (valor) com um
+   código `E0xxx` (ver `ERRORS.md`); o operador `?` propaga. Nada falha em silêncio — uma
+   loss `NaN`/`Inf`, um shape inválido ou um overflow são **erros**, não corrupção.
+3. **Tipagem gradual.** As anotações são opcionais; o `ayize-typeck` verifica o que está
+   anotado e trata o resto como `dyn`. A correção de runtime nunca depende do typechecker.
+4. **Correção verificável.** O autograd é *gradient-checked* contra diferenças finitas; o
+   treino reproduz a curva de loss byte-a-byte com *seed* fixa; os parsers de input hostil
+   têm testes de *fuzz* (sem pânico) e limites de profundidade/alocação.
+5. **Núcleo vs. produção.** Onde o item completo é infraestrutura de escala (backend LLVM,
+   GPU, transporte de rede), implementa-se e testa-se o **núcleo/algoritmo**; o *runtime*
+   de produção fica documentado como integração. Ver §10.
+
+## 2. Grafo de crates
+
+```
+ayize-lexer   → tokens (logos)
+ayize-parser  → AST (Pratt parser; expr.rs/stmt.rs/ast.rs)
+ayize-sema    → resolução de nomes/escopos (resolver.rs)
+ayize-typeck  → tipos graduais (check.rs/infer.rs/program.rs)
+ayize-interp  → o avaliador tree-walking (eval.rs), valores (value.rs),
+                a cola da stdlib (modules.rs), concorrência (conc.rs/sched.rs)
+ayize-stdlib  → a biblioteca padrão (~45 módulos Rust, sem deps)
+ayize-cli     → o binário `ayize` (run/fmt/repl/test) + formatter (fmt.rs)
+ayize-driver  → orquestração de execução de programas
+ayize-runtime → paralelismo de CPU (work-stealing)
+ayize-hal     → camada de abstração de hardware (CPU-only hoje; GPU é design)
+ayize-compiler→ IR mínimo de demonstração (sem backend LLVM — ver ROADMAP)
+ayize-lsp     → Language Server (diagnostics, hover, completion)
+```
+
+A dependência flui da esquerda para a direita: `interp` consome o AST do `parser`, a
+resolução do `sema` e os tipos do `typeck`, e expõe a `stdlib` via `modules.rs`.
+
+## 3. Pipeline de execução
+
+```
+source (.az) → tokenize → parse → resolve (sema) → typecheck (gradual) → eval (tree-walk)
+```
+
+O `eval` é um interpretador *tree-walking* determinístico. Não há, hoje, backend nativo: o
+`ayize-compiler` é uma demonstração de *lowering*; a geração de LLVM IR mostrada no curso é
+referência (ver `ROADMAP.md`).
+
+## 4. Modelo de valores (`ayize-interp/src/value.rs`)
+
+`Value` é o tipo central do runtime:
+
+| Variante | Notas |
+|---|---|
+| `Int(i64)`, `Float(f64)`, `Bool`, `Str(Rc<String>)`, `Nil` | escalares |
+| `List(Rc<RefCell<Vec<Value>>>)` | lista mutável partilhada |
+| `Set(Rc<RefCell<Vec<Value>>>)` | conjunto **first-class** (literal `set{…}`, único por igualdade) |
+| `Tuple(Rc<Vec<Value>>)` | tuplo imutável |
+| `Map(Rc<RefCell<Vec<(String, Value)>>>)` | mapa com ordem de inserção |
+| `Struct{type_name, fields}` | instância de `type` |
+| `Result(bool, Rc<Value>)` | `Ok`/`Err` como valor |
+| `Closure{…}`, `Native`, `NativeFn` | funções (de utilizador / nativas) |
+| `Object{type_name, data: Rc<dyn Any>}` | handle **opaco** da stdlib (Tensor, Var, Gpt, Frame, DlCapsule, …) |
+| `Channel(id)`, `Enum{…}`, `EnumCtor{…}`, `Module{…}` | canais, tipos-soma, módulos |
+
+O `Object` é a *escape hatch* para tipos que o núcleo não precisa de compreender; os tipos
+que o núcleo **manipula** (itera, compara, conta, imprime) são variantes próprias (`Set` é
+o exemplo: foi promovido de `Object` a variante).
+
+## 5. Sistema de tipos (`ayize-typeck`)
+
+Gradual. `Type` (sintaxe) → `Ty` (interno). Conhece os primitivos (`int`/`float`/`bool`/
+`string`/`char`), `list<T>`, `set<T>` (tratado como `dyn`), `tensor<T>[dims]`, `chan<T>`,
+`?T` (optional) e `dyn`. O `Ty::Dyn` unifica com qualquer coisa — é o que torna a tipagem
+gradual: sem anotação, não há erro estático.
+
+## 6. Modelo de erros
+
+- Códigos `E0xxx` por família (parse `E05xx`, runtime, IO `E0536`, …) — catálogo em
+  `ERRORS.md`.
+- As funções da stdlib devolvem `Result<Value, String>` onde a `String` traz o código; a
+  fronteira converte-a num erro de runtime com *traceback*.
+- Os erros de parse de config (`json`/`toml`/`yaml`) trazem `linha:coluna`.
+
+## 7. Concorrência (CSP)
+
+Modelo estilo Go: `spawn`, `chan<T>`, `<-` (send/recv), `select`, `close`, `for v in c`. O
+escalonador é cooperativo (`sched.rs`); a fronteira `Value`↔`OwnedValue` (`conc.rs`) move
+valores entre tarefas. "Não comunicar partilhando memória; partilhar memória comunicando."
+
+## 8. Catálogo da stdlib por domínio
+
+### Sistema & rede (Parte 14)
+`io` · `fs` · `os` · `path` · `net` · `http` · `netsec` (eBPF/netfilter) · `crypto` · `hash`
+· `serve` (endpoint compatível com OpenAI) · `log` · `image` · `time` · `context` · `flags`
+· `error` · `regex`.
+
+### Dados & analytics (Parte 15)
+- **`frame`** — DataFrame colunar: `from_csv`, `select`, `filter`, `group_by` (multi-chave),
+  `join` (inner/left/right/outer), `pivot`, `fillna`/`dropna`, modo `lazy` (estilo Polars).
+- **`linalg`** — `Tensor` n-dimensional: `arange`/`zeros`/`ones`/`full`/`reshape`/`permute`,
+  *broadcasting* (regras NumPy), *ufuncs*, reduções por eixo, `@` (matmul), `bmm`.
+- **`stats`** — `mean`/`median`/`var`/`std`/`quantile` (R-7)/`corr` (Pearson).
+- **interop** — `json`/`toml`/`yaml` (árvore `Json` partilhada, com `Int(i64)` exacto e
+  guardas NaN/Inf; erros com `linha:coluna`; *fuzz*-testados), `csv`, `arrow_io`
+  (Arrow/Parquet, opcional), `complex`, `random` (com *seed*), **`dlpack`** (ABI C de
+  interop zero-copy).
+
+### IA / ML (Parte 16)
+- **motor** — `autograd` (reverse-mode, *gradient-checked*), `nn`/`model` (Linear,
+  LayerNorm, Embedding, atenção causal multi-head, **LoRA**, `seq_logprob`, **`dpo_loss`**),
+  `optim` (SGD/Adam).
+- **modelos** — `gpt` (nanoGPT: treina + gera; LoRA via `enable_lora`), `tokenizer`
+  (char/BPE), `dataset` (text/lines/jsonl/split).
+- **pesos** — `safetensors`, `checkpoint`, `quant` (Q4), **`gguf`** (ler F32/F16 + dequant
+  Q8_0/Q4_0/Q4_1/Q5_0/Q5_1; dims revertidas de ggml para row-major), **`onnx`** (parser de
+  protobuf próprio: grafo + pesos), `kvcache`.
+- **escala** (núcleos) — **`dist`** (all_reduce/all_gather/broadcast; data-parallel ≡
+  full-batch), **`vllm`** (KV-cache paginado + continuous batching), **`zero`**
+  (sharding do optimizador estilo DeepSpeed; ZeRO-1 ≡ Adam, 1/N memória).
+
+## 9. A pilha de IA (camadas)
+
+```
+autograd (Var, backward, gradient-checked)
+  └─ nn / model (camadas treináveis: Linear, LayerNorm, atenção, LoRA, dpo_loss)
+       └─ gpt (embedding + blocos pre-norm + head)  ──→ train() / generate()
+            └─ interop: safetensors / gguf / onnx / dlpack
+            └─ especialização: LoRA (PEFT), dpo_loss (TRL)
+            └─ escala (núcleos): dist / vllm / zero
+```
+
+O caminho **sem LoRA** é byte-idêntico ao original (o nanoGPT reproduz a mesma geração); a
+LoRA é opt-in e congela a base.
+
+## 10. Fronteira núcleo vs. produção (honesto)
+
+Implementado e testado é o **algoritmo**; o *runtime* de produção é integração:
+
+| Domínio | Núcleo (implementado + testado) | Produção (roteiro) |
+|---|---|---|
+| Execução | interpretador tree-walking | backend LLVM nativo (`ayize-compiler`) |
+| Numérico | CPU `f32` | kernels GPU/NPU (`ayize-hal`) |
+| Distribuído | colectivas (`dist`), data-parallel ≡ full-batch | transporte NCCL/MPI/sockets |
+| Serving | KV-cache paginado + escalonador (`vllm`) | kernels de atenção GPU sobre os blocos |
+| ZeRO | sharding + modelo de memória (`zero`) | scatter/gather entre nós |
+| ONNX | leitor (grafo + pesos) | execução completa de todos os ops |
+| GGUF | F32/F16 + quants de bloco lineares | K-quants (Q2_K…Q6_K) |
+| Config | JSON/TOML/YAML | YAML avançado (âncoras, escalares de bloco, multi-doc) |
+
+## 11. Invariantes mantidos
+
+- **Sem deps** (exceto rustls/parquet opcionais).
+- **Sem pânico em input não-confiável**: `gguf`/`toml`/`yaml`/`json`/`onnx` têm *fuzz* +
+  limites de profundidade (`MAX_DEPTH`) e de alocação (caps; aritmética `checked_*`).
+- **Inteiros lossless**: JSON/TOML/YAML preservam `i64` (variante `Json::Int`); floats
+  redondos mantêm o ponto; NaN/Inf → sentinela válida do formato.
+- **Reprodutibilidade**: *seeds* explícitos; o treino é determinístico.
+- **Correção numérica**: cada op do autograd (incl. `dpo_loss`) é *gradient-checked*.
+- **CI verde + clippy 0** em cada release.
