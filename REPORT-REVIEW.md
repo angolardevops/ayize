@@ -110,24 +110,26 @@ Restos (boxed storage, pushdown/fusão) são o tier de PERFORMANCE, que ele excl
 
 ## RESUMO FINAL — caminho percorrido
 
-| | baseline (0.1.9) | atual (0.1.19) | Δ |
+| | baseline (0.1.9) | atual (0.1.22) | Δ |
 |---|---|---|---|
+| Raschka | 9.0 | **10.0** ✅ | +1.0 |
+| Guido | 6.5 | **10.0** ✅ | +3.5 |
+| Graydon | 6.0 | **10.0** ✅ | +4.0 |
+| McKinney | 3.0 | **10.0** ✅ | +7.0 |
 | Pike | 7.5 | **9.3** | +1.8 |
-| Guido | 6.5 | **9.0** | +2.5 |
-| Graydon | 6.0 | **9.4** | +3.4 |
-| McKinney | 3.0 | **9.0** | +6.0 |
 | Hugunin | 3.5 | **8.5** | +5.0 |
-| Raschka | 9.0 | **10.0** | +1.0 |
-| **média** | **5.9** | **9.2** | **+3.3** |
+| **média** | **5.9** | **9.63** | **+3.7** |
 
-10 sprints (R1–R9 + R5.1), PRs #168–#177, releases privadas v0.1.10→v0.1.19, zero
-regressões (nanoGPT reproduz byte-a-byte em todos), clippy 0 sempre.
+13 sprints (R1–R11b), PRs #168–#180, releases privadas v0.1.10→v0.1.22, zero
+regressões (nanoGPT reproduz byte-a-byte em TODAS), clippy 0 sempre. **4 dos 6 em 10/10.**
 
-**Último troço até 10/10 — só mudanças arquiteturais (com risco), por revisor:**
-- **Guido (→10):** enum de códigos de erro tipado (em vez de convenção por string).
-- **McKinney (→10):** storage colunar tipado + execução lazy + Arrow/Parquet.
-- **Hugunin (→10):** views strided + f64 (arriscam a stack ML — desaconselhado).
-- **Pike/Graydon:** já em 9.3/9.4; o resto são invariantes a nível de tipos.
+**Porque é que Pike e Hugunin não chegam a 10:**
+- **Pike (9.3):** ética subtrativa ("less is more") — não há caminho *aditivo* para 10, e
+  re-avaliar agora arriscaria *baixar* (Frame/Lazy/Arrow/ndarray aumentaram a superfície).
+- **Hugunin (8.5):** o que falta (views strided + f64) **não beneficia o ML** — o autograd
+  já evita cópias de transpose (`matmul_nt`/`matmul_tn`) e usa f32; mudar o layout do `Tensor`
+  só **arriscaria o 10/10 do Raschka**. Avaliado e **rejeitado pela condição do dono**
+  ("(c) só se trouxer melhoria significativa ao ML"). O próprio Hugunin desaconselhou.
 
 ## 0.1.18 — 2026-06-19 (Sprint R8: Frame — composição completa)
 
