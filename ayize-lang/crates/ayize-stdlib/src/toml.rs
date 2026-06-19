@@ -138,6 +138,15 @@ impl P<'_> {
         self.b.get(self.pos).copied()
     }
 
+    /// Erro com a posição (`linha:coluna`) calculada a partir do offset atual — para
+    /// que o utilizador saiba ONDE falhou no ficheiro de config.
+    fn err(&self, msg: impl std::fmt::Display) -> String {
+        let upto = &self.b[..self.pos.min(self.b.len())];
+        let line = upto.iter().filter(|&&c| c == b'\n').count() + 1;
+        let col = upto.len() - upto.iter().rposition(|&c| c == b'\n').map(|i| i + 1).unwrap_or(0) + 1;
+        format!("{}: {msg} at line {line}:{col}", Code::E0563.as_str())
+    }
+
     /// Salta espaços/tabs (não newlines).
     fn skip_inline_ws(&mut self) {
         while matches!(self.peek(), Some(b' ' | b'\t')) {
@@ -170,7 +179,7 @@ impl P<'_> {
         }
         match self.peek() {
             None | Some(b'\n') | Some(b'\r') => Ok(()),
-            Some(c) => Err(e(format!("unexpected `{}` at end of line", c as char))),
+            Some(c) => Err(self.err(format!("unexpected `{}` at end of line", c as char))),
         }
     }
 
@@ -179,7 +188,7 @@ impl P<'_> {
             self.pos += 1;
             Ok(())
         } else {
-            Err(e(format!("expected `{}`", c as char)))
+            Err(self.err(format!("expected `{}`", c as char)))
         }
     }
 
@@ -194,7 +203,7 @@ impl P<'_> {
                     self.pos += 1;
                 }
                 if self.pos == start {
-                    return Err(e("expected a key"));
+                    return Err(self.err("expected a key"));
                 }
                 Ok(String::from_utf8_lossy(&self.b[start..self.pos]).into_owned())
             }
@@ -230,7 +239,7 @@ impl P<'_> {
                 }
                 out.push(c);
             }
-            return Err(e("unterminated literal string"));
+            return Err(self.err("unterminated literal string"));
         }
         // basic string: com escapes.
         while let Some(c) = self.peek() {
@@ -238,7 +247,7 @@ impl P<'_> {
             match c {
                 b'"' => return Ok(String::from_utf8_lossy(&out).into_owned()),
                 b'\\' => {
-                    let esc = self.peek().ok_or_else(|| e("bad escape"))?;
+                    let esc = self.peek().ok_or_else(|| self.err("bad escape"))?;
                     self.pos += 1;
                     match esc {
                         b'n' => out.push(b'\n'),
@@ -252,12 +261,12 @@ impl P<'_> {
                 _ => out.push(c),
             }
         }
-        Err(e("unterminated string"))
+        Err(self.err("unterminated string"))
     }
 
     fn value(&mut self, depth: usize) -> Result<Json, String> {
         if depth > MAX_DEPTH {
-            return Err(e("nesting too deep"));
+            return Err(self.err("nesting too deep"));
         }
         self.skip_inline_ws();
         match self.peek() {
@@ -266,7 +275,7 @@ impl P<'_> {
             Some(b'{') => self.inline_table(depth),
             Some(b't') | Some(b'f') => self.boolean(),
             Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() => self.number(),
-            _ => Err(e("expected a value")),
+            _ => Err(self.err("expected a value")),
         }
     }
 
@@ -278,7 +287,7 @@ impl P<'_> {
             self.pos += 5;
             Ok(Json::Bool(false))
         } else {
-            Err(e("invalid value"))
+            Err(self.err("invalid value"))
         }
     }
 
@@ -305,13 +314,13 @@ impl P<'_> {
         }
         let raw: String = String::from_utf8_lossy(&self.b[start..self.pos]).replace('_', "");
         if is_float {
-            raw.parse::<f64>().map(Json::Num).map_err(|_| e(format!("invalid float `{raw}`")))
+            raw.parse::<f64>().map(Json::Num).map_err(|_| self.err(format!("invalid float `{raw}`")))
         } else {
             // inteiro exacto (preserva i64 grande); só cai para float se transbordar i64.
             raw.parse::<i64>()
                 .map(Json::Int)
                 .or_else(|_| raw.parse::<f64>().map(Json::Num))
-                .map_err(|_| e(format!("invalid number `{raw}`")))
+                .map_err(|_| self.err(format!("invalid number `{raw}`")))
         }
     }
 
@@ -332,7 +341,7 @@ impl P<'_> {
                     self.pos += 1;
                     return Ok(Json::Array(items));
                 }
-                _ => return Err(e("expected `,` or `]` in array")),
+                _ => return Err(self.err("expected `,` or `]` in array")),
             }
         }
     }
@@ -358,7 +367,7 @@ impl P<'_> {
                     self.pos += 1;
                     return Ok(Json::Object(pairs));
                 }
-                _ => return Err(e("expected `,` or `}` in inline table")),
+                _ => return Err(self.err("expected `,` or `}` in inline table")),
             }
         }
     }
