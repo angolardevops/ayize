@@ -14,12 +14,15 @@ Do básico ao avançado. Todos os exemplos correm com `ayize run`. Para a teoria
 - [Funções](#funções)
 - [Structs e métodos](#structs-e-métodos)
 - [Contratos](#contratos)
+- [Tipos-soma (enum)](#tipos-soma-enum)
 - [Erros como valores](#erros-como-valores)
+- [Concorrência](#concorrência)
 - [Destructuring](#destructuring)
 - [defer](#defer)
 - [Módulos](#módulos)
 - [Tensores e o operador `@`](#tensores-e-o-operador-)
 - [Tipagem gradual](#tipagem-gradual)
+- [REPL](#repl)
 - [Testes](#testes)
 
 ## Programa mínimo
@@ -254,6 +257,45 @@ type User : Stringer {
 }
 ```
 
+## Tipos-soma (enum)
+
+Um `enum` é um tipo cujo valor é **uma de várias variantes**, cada uma com (ou sem)
+campos. As variantes constroem-se pelo nome e destruturam-se com `match`.
+
+```ayize
+enum Shape {
+    Circle(float),
+    Rect(float, float),
+    Empty
+}
+
+fn area(s) {
+    match s {
+        Circle(r)  => { return 3.14159 * r * r }
+        Rect(w, h) => { return w * h }   // liga w e h aos campos
+        Empty      => { return 0.0 }     // variante nulária
+    }
+}
+
+fn main() {
+    return area(Rect(3.0, 4.0))   // 12
+}
+```
+
+Os padrões de construtor também funcionam com o `Result` embutido — `Ok(v)` e `Err(e)`
+destruturam-se diretamente:
+
+```ayize
+match parse(linha) {
+    Ok(n)  => print("ok: ${n}"),
+    Err(e) => print("erro: ${e}"),
+}
+```
+
+Convenção: variantes/construtores são **PascalCase** (`Circle`, `Empty`); um nome
+**snake_case** num padrão é uma ligação. Se nenhum braço casar (e não houver `_`),
+é erro (`E0547`) — nunca um resultado errado em silêncio.
+
 ## Erros como valores
 
 Não há exceções. Um `Result` é `Ok(v)` ou `Err(e)`. O operador sufixo `?`
@@ -276,6 +318,50 @@ fn main() {
 ```
 
 Builtins de erro: `Ok`, `Err`, `is_ok`, `is_err`, `unwrap_or`, `assert`.
+
+## Concorrência
+
+A Ayize tem concorrência **CSP** (estilo Go) na linguagem, com um escalonador
+**cooperativo e determinista**: só uma tarefa corre de cada vez e a ordem é
+reprodutível. Pelos canais viajam **dados** (não memória partilhada) — *"share by
+communicating"*.
+
+- `chan()` / `chan(n)` — cria um canal (opcionalmente com buffer `n`).
+- `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente.
+- `c <- v` — envia `v` para o canal `c` (bloqueia se cheio).
+- `<- c` — recebe do canal `c` (bloqueia até haver valor; `nil` se fechado).
+- `close(c)` — fecha o canal.
+- `for v in c` — itera o canal como um **stream**, até fechar.
+
+```ayize
+fn produtor(c, n) {
+    for i in 0..n { c <- i * i }
+    close(c)
+}
+
+fn main() {
+    let c = chan(2)
+    spawn produtor(c, 5)
+    let mut soma = 0
+    for v in c { soma += v }    // stream até fechar
+    return soma                  // 0+1+4+9+16 = 30
+}
+```
+
+`select` espera pelo **primeiro canal pronto** (escolha determinista, pela ordem dos
+casos). Com `default`, não bloqueia (sondagem):
+
+```ayize
+select {
+    case v = <- a:  print("a: ${v}"),
+    case b <- x:    print("enviei para b"),
+    default:        print("nada pronto"),
+}
+```
+
+Só tipos de **dados** (int/float/bool/string/nil/lista/tuplo/mapa/canal) atravessam um
+canal — enviar uma closure ou struct é erro (`E0571`). Um *deadlock* (todas as tarefas
+bloqueadas) é detetado e reportado (`E0576`), nunca pendura.
 
 ## Destructuring
 
@@ -343,6 +429,23 @@ anotação para `dyn` e só reporta conflitos entre tipos **concretos** demonstr
 (ex.: `1 + "x"` → `E0510`; `let t: int = nil` → `E0510`). Código dinâmico legítimo
 passa sem ruído. Anotar parâmetros ativa verificações mais fortes (ex.: shape-check
 de tensores).
+
+## REPL
+
+`ayize repl` abre um *read-eval-print loop* interativo, com estado persistente entre
+linhas. Declarações (`let`/`fn`/`type`/`enum`/`import`) acumulam; uma expressão é
+avaliada e o resultado impresso. Entrada multilinha continua enquanto houver chavetas
+por fechar. `:help`, `:quit` (ou Ctrl-D).
+
+```console
+$ ayize repl
+ayize> let x = 21
+ayize> fn dobro(n) { return n * 2 }
+ayize> dobro(x)
+42
+```
+
+Um erro não derruba a sessão — mostra-se e o estado mantém-se.
 
 ## Testes
 
