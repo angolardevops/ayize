@@ -59,7 +59,7 @@ pub fn format_text(r: &Record) -> String {
 pub fn format_json(r: &Record) -> String {
     let mut obj = vec![
         ("level".to_string(), Json::Str(r.level.as_str().to_string())),
-        ("ts".to_string(), Json::Num(r.ts as f64)),
+        ("ts".to_string(), Json::Int(r.ts as i64)),
         ("msg".to_string(), Json::Str(r.msg.clone())),
     ];
     for (k, v) in &r.fields {
