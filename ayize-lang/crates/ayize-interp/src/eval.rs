@@ -2,7 +2,7 @@
 
 use crate::env::{assign, child, lookup, Env};
 use crate::value::{display, type_name, Value};
-use ayize_parser::ast::{BinOp, Block, Expr, Pattern, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, Expr, Pattern, SelectOp, Stmt, UnOp};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -1022,6 +1022,51 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             let v = eval_expr(value, env)?;
             crate::conc::send(&c, &v).map_err(native_err)?;
             Ok(None)
+        }
+        Stmt::Select { cases, default } => {
+            // Avalia canais + valores de envio UMA vez, em ordem de fonte (como em Go).
+            let mut inputs = Vec::with_capacity(cases.len());
+            for case in cases {
+                match &case.op {
+                    SelectOp::Recv { chan, .. } => {
+                        let c = eval_expr(chan, env)?;
+                        inputs.push(crate::conc::SelCaseInput { is_send: false, chan: c, value: None });
+                    }
+                    SelectOp::Send { chan, value } => {
+                        let c = eval_expr(chan, env)?;
+                        let v = eval_expr(value, env)?;
+                        inputs.push(crate::conc::SelCaseInput {
+                            is_send: true,
+                            chan: c,
+                            value: Some(v),
+                        });
+                    }
+                }
+            }
+            let (pick, binding) =
+                crate::conc::select(&inputs, default.is_some()).map_err(native_err)?;
+            let (body, recv_var) = match pick {
+                Some(i) => {
+                    let case = &cases[i];
+                    let var = match &case.op {
+                        SelectOp::Recv { var, .. } => var.as_ref(),
+                        SelectOp::Send { .. } => None,
+                    };
+                    (&case.body, var)
+                }
+                None => match default {
+                    Some(b) => (b, None),
+                    None => return Ok(None),
+                },
+            };
+            let scope = child(env);
+            if let Some(name) = recv_var {
+                scope.borrow_mut().define(name, binding.unwrap_or(Value::Nil));
+            }
+            match exec_block(body, &scope)? {
+                Flow::Normal => Ok(None),
+                flow => Ok(Some(flow)),
+            }
         }
         Stmt::Return(opt) => {
             let v = match opt {

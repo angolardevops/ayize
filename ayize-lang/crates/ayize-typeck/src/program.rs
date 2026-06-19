@@ -10,7 +10,7 @@
 use crate::check::TypeEnv;
 use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, Ty};
-use ayize_parser::ast::{Block, Expr, Function, Program, Stmt};
+use ayize_parser::ast::{Block, Expr, Function, Program, SelectOp, Stmt};
 use std::collections::HashSet;
 
 /// Um diagnóstico de tipo com código (estático) e mensagem.
@@ -119,6 +119,26 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
             Stmt::Send { chan, value } => {
                 collect_names_expr(chan, names);
                 collect_names_expr(value, names);
+            }
+            Stmt::Select { cases, default } => {
+                for c in cases {
+                    match &c.op {
+                        SelectOp::Recv { var, chan } => {
+                            collect_names_expr(chan, names);
+                            if let Some(v) = var {
+                                names.insert(v.clone());
+                            }
+                        }
+                        SelectOp::Send { chan, value } => {
+                            collect_names_expr(chan, names);
+                            collect_names_expr(value, names);
+                        }
+                    }
+                    collect_names_block(&c.body, names);
+                }
+                if let Some(b) = default {
+                    collect_names_block(b, names);
+                }
             }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
             Stmt::If {
@@ -263,6 +283,21 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
             Stmt::Send { chan, value } => {
                 check_one(chan, env, out);
                 check_one(value, env, out);
+            }
+            Stmt::Select { cases, default } => {
+                for c in cases {
+                    match &c.op {
+                        SelectOp::Recv { chan, .. } => check_one(chan, env, out),
+                        SelectOp::Send { chan, value } => {
+                            check_one(chan, env, out);
+                            check_one(value, env, out);
+                        }
+                    }
+                    check_block(&c.body, env, out);
+                }
+                if let Some(b) = default {
+                    check_block(b, env, out);
+                }
             }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
             Stmt::If {

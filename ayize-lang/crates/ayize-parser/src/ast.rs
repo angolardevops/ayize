@@ -201,7 +201,29 @@ pub enum Stmt {
         chan: Expr,
         value: Expr,
     },
+    /// `select { case ...: ... default: ... }` — espera no primeiro canal pronto
+    /// (escolha determinista pela ordem de fonte). Com `default`, não bloqueia.
+    Select {
+        cases: Vec<SelectCase>,
+        default: Option<Block>,
+    },
     Expr(Expr),
+}
+
+/// Um caso de `select`: uma operação de canal e o corpo a correr se for escolhida.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectCase {
+    pub op: SelectOp,
+    pub body: Block,
+}
+
+/// A operação de um caso de `select`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SelectOp {
+    /// `case v = <- c:` (liga `v`) ou `case <- c:` (descarta).
+    Recv { var: Option<String>, chan: Expr },
+    /// `case c <- x:`.
+    Send { chan: Expr, value: Expr },
 }
 
 /// Um braço de `match`: um padrão e o corpo a executar quando ele casa.

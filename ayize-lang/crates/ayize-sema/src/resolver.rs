@@ -1,7 +1,7 @@
 //! Resolução de nomes com pilha de escopos + avisos de variáveis não usadas.
 
 use crate::diag::Diagnostic;
-use ayize_parser::ast::{Block, Expr, Function, Pattern, Program, Stmt};
+use ayize_parser::ast::{Block, Expr, Function, Pattern, Program, SelectOp, Stmt};
 use std::collections::HashMap;
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
@@ -230,6 +230,34 @@ impl Resolver {
             Stmt::Send { chan, value } => {
                 self.resolve_expr(chan);
                 self.resolve_expr(value);
+            }
+            Stmt::Select { cases, default } => {
+                for c in cases {
+                    self.begin();
+                    match &c.op {
+                        SelectOp::Recv { var, chan } => {
+                            self.resolve_expr(chan);
+                            if let Some(v) = var {
+                                self.declare(v);
+                            }
+                        }
+                        SelectOp::Send { chan, value } => {
+                            self.resolve_expr(chan);
+                            self.resolve_expr(value);
+                        }
+                    }
+                    for s in &c.body {
+                        self.resolve_stmt(&s.node);
+                    }
+                    self.end();
+                }
+                if let Some(b) = default {
+                    self.begin();
+                    for s in b {
+                        self.resolve_stmt(&s.node);
+                    }
+                    self.end();
+                }
             }
             Stmt::Expr(e) => self.resolve_expr(e),
         }

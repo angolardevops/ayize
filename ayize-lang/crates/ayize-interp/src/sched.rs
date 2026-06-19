@@ -31,11 +31,40 @@ pub enum OwnedValue {
 }
 
 /// Em que é que uma tarefa está bloqueada (para decidir se já é executável).
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Wait {
     None,
     Recv(usize),
     Send(usize),
+    /// Bloqueada num `select`: executável se QUALQUER das operações estiver pronta.
+    Select(Vec<SelWait>),
+}
+
+/// A "forma" de uma operação de `select`, para avaliar prontidão (sem o valor).
+#[derive(Clone, PartialEq)]
+enum SelWait {
+    Recv(usize),
+    Send(usize),
+}
+
+/// Uma operação pedida a um `select`.
+pub enum SelOp {
+    Recv(usize),
+    Send(usize, OwnedValue),
+}
+
+/// O resultado de um `select`.
+pub enum SelResult {
+    /// Nenhum caso pronto → correr o `default`.
+    Default,
+    /// Recv do caso `i`: `Some(v)` ou `None` (canal fechado → `nil`).
+    Recv(usize, Option<OwnedValue>),
+    /// Send do caso `i` concluído.
+    Sent(usize),
+    /// Send do caso `i` num canal fechado (erro a jusante).
+    SendClosed(usize),
+    /// O escalonador abortou (deadlock).
+    Aborted,
 }
 
 struct Channel {
@@ -94,6 +123,9 @@ impl Ctx {
     /// falhou por deadlock de um que falhou por o canal estar fechado.
     pub fn is_shutdown(&self) -> bool {
         self.sched.inner.lock().unwrap().shutdown
+    }
+    pub fn select(&self, ops: Vec<SelOp>, has_default: bool) -> SelResult {
+        self.sched.do_select(self.id, ops, has_default)
     }
     pub fn spawn<F>(&self, f: F)
     where
@@ -290,10 +322,65 @@ impl Scheduler {
     }
 
     fn runnable(g: &Sched, t: usize) -> bool {
-        match g.waiting[t] {
+        match &g.waiting[t] {
             Wait::None => true,
-            Wait::Recv(ch) => !g.chans[ch].buf.is_empty() || g.chans[ch].closed,
-            Wait::Send(ch) => g.chans[ch].buf.len() < g.chans[ch].cap || g.chans[ch].closed,
+            Wait::Recv(ch) => !g.chans[*ch].buf.is_empty() || g.chans[*ch].closed,
+            Wait::Send(ch) => g.chans[*ch].buf.len() < g.chans[*ch].cap || g.chans[*ch].closed,
+            Wait::Select(ops) => ops.iter().any(|o| match o {
+                SelWait::Recv(ch) => !g.chans[*ch].buf.is_empty() || g.chans[*ch].closed,
+                SelWait::Send(ch) => g.chans[*ch].buf.len() < g.chans[*ch].cap || g.chans[*ch].closed,
+            }),
+        }
+    }
+
+    /// `select`: corre a 1ª operação pronta (ordem de fonte → determinista). Com
+    /// `has_default`, devolve `Default` se nenhuma estiver pronta (não bloqueia);
+    /// senão, bloqueia até alguma ficar pronta.
+    fn do_select(&self, me: usize, ops: Vec<SelOp>, has_default: bool) -> SelResult {
+        let mut g = self.inner.lock().unwrap();
+        loop {
+            if g.shutdown {
+                return SelResult::Aborted;
+            }
+            for (i, op) in ops.iter().enumerate() {
+                match op {
+                    SelOp::Recv(ch) => {
+                        if let Some(v) = g.chans[*ch].buf.pop_front() {
+                            self.cv.notify_all();
+                            return SelResult::Recv(i, Some(v));
+                        }
+                        if g.chans[*ch].closed {
+                            return SelResult::Recv(i, None);
+                        }
+                    }
+                    SelOp::Send(ch, v) => {
+                        if g.chans[*ch].closed {
+                            return SelResult::SendClosed(i);
+                        }
+                        if g.chans[*ch].buf.len() < g.chans[*ch].cap {
+                            g.chans[*ch].buf.push_back(v.clone());
+                            self.cv.notify_all();
+                            return SelResult::Sent(i);
+                        }
+                    }
+                }
+            }
+            if has_default {
+                return SelResult::Default;
+            }
+            g.waiting[me] = Wait::Select(
+                ops.iter()
+                    .map(|o| match o {
+                        SelOp::Recv(ch) => SelWait::Recv(*ch),
+                        SelOp::Send(ch, _) => SelWait::Send(*ch),
+                    })
+                    .collect(),
+            );
+            let (ng, ok) = self.switch(g, me);
+            g = ng;
+            if !ok {
+                return SelResult::Aborted;
+            }
         }
     }
 }

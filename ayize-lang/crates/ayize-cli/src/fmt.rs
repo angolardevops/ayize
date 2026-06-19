@@ -4,7 +4,8 @@
 //! sintaticamente válido (é a serialização de uma AST). É idempotente.
 
 use ayize_parser::ast::{
-    BinOp, Block, Contract, Dim, Expr, Function, MethodSig, Pattern, Stmt, Type, TypeDecl, UnOp,
+    BinOp, Block, Contract, Dim, Expr, Function, MethodSig, Pattern, SelectOp, Stmt, Type,
+    TypeDecl, UnOp,
 };
 
 /// Formata um padrão de `match`.
@@ -248,6 +249,35 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
                 s.push_str(&IND.repeat(depth + 1));
                 s.push_str(&format!("{} => {{\n", fmt_pattern(&arm.pattern)));
                 s.push_str(&fmt_block(&arm.body, depth + 2));
+                s.push_str(&IND.repeat(depth + 1));
+                s.push_str("}\n");
+            }
+            s.push_str(&IND.repeat(depth));
+            s.push('}');
+            s
+        }
+        Stmt::Select { cases, default } => {
+            let mut s = String::from("select {\n");
+            for c in cases {
+                s.push_str(&IND.repeat(depth + 1));
+                let op = match &c.op {
+                    SelectOp::Recv { var: Some(v), chan } => {
+                        format!("case {v} = <- {}:", fmt_expr(chan, 0))
+                    }
+                    SelectOp::Recv { var: None, chan } => format!("case <- {}:", fmt_expr(chan, 0)),
+                    SelectOp::Send { chan, value } => {
+                        format!("case {} <- {}:", fmt_expr(chan, 0), fmt_expr(value, 0))
+                    }
+                };
+                s.push_str(&format!("{op} {{\n"));
+                s.push_str(&fmt_block(&c.body, depth + 2));
+                s.push_str(&IND.repeat(depth + 1));
+                s.push_str("}\n");
+            }
+            if let Some(b) = default {
+                s.push_str(&IND.repeat(depth + 1));
+                s.push_str("default: {\n");
+                s.push_str(&fmt_block(b, depth + 2));
                 s.push_str(&IND.repeat(depth + 1));
                 s.push_str("}\n");
             }
