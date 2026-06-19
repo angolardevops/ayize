@@ -3,7 +3,7 @@
 //! "share by communicating") e o arranque do programa dentro do escalonador.
 //! (Sprint 1 do épico de concorrência.)
 
-use crate::sched::{Ctx, OwnedValue, Scheduler};
+use crate::sched::{Ctx, OwnedValue, Scheduler, SelOp, SelResult};
 use crate::value::{type_name, Value};
 use crate::Env;
 use ayize_parser::ast::Program;
@@ -132,6 +132,40 @@ pub fn recv(chan: &Value) -> Result<Value, String> {
 
 const DEADLOCK: &str = "E0576: deadlock — every task is blocked (no send can make progress)";
 
+/// Uma operação de `select` já avaliada (canal + valor de envio, se for um send).
+pub struct SelCaseInput {
+    pub is_send: bool,
+    pub chan: Value,
+    pub value: Option<Value>,
+}
+
+/// Executa um `select`. Devolve `(escolha, ligação)`: escolha `None` → correr o
+/// `default`; `Some(i)` → correr o caso `i`, com `ligação` = o valor recebido (recv)
+/// ou `None` (send).
+pub fn select(
+    cases: &[SelCaseInput],
+    has_default: bool,
+) -> Result<(Option<usize>, Option<Value>), String> {
+    let mut ops = Vec::with_capacity(cases.len());
+    for c in cases {
+        let id = chan_id(&c.chan)?;
+        if c.is_send {
+            let v = c.value.as_ref().ok_or("E0578: select send case without a value")?;
+            ops.push(SelOp::Send(id, to_owned(v)?));
+        } else {
+            ops.push(SelOp::Recv(id));
+        }
+    }
+    match with_ctx(|e| e.ctx.select(ops, has_default))? {
+        SelResult::Default => Ok((None, None)),
+        SelResult::Recv(i, Some(ov)) => Ok((Some(i), Some(from_owned(ov)))),
+        SelResult::Recv(i, None) => Ok((Some(i), Some(Value::Nil))),
+        SelResult::Sent(i) => Ok((Some(i), None)),
+        SelResult::SendClosed(_) => Err("E0572: send on a closed channel".into()),
+        SelResult::Aborted => Err(DEADLOCK.into()),
+    }
+}
+
 /// `spawn f(args)`: corre a função de topo `f` numa nova tarefa cooperativa, que
 /// reconstrói o seu próprio environment a partir do `Program` partilhado.
 pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
@@ -234,5 +268,41 @@ mod tests {
     fn non_transferable_value_is_rejected() {
         // enviar uma closure por um canal não pode devolver um valor errado em silêncio.
         assert!(crate::try_run("fn w(c){ c <- fn(x)=>x } fn main(){ let c=chan(1)  spawn w(c)  return <- c }").is_err());
+    }
+
+    #[test]
+    fn select_recv_from_two_channels() {
+        let src = "fn p(c,v){ c <- v } \
+                   fn main(){ let a=chan(1)  let b=chan(1)  spawn p(a,10)  spawn p(b,20) \
+                              let mut t=0  for _ in 0..2 { \
+                                select { case x = <- a: { t += x } case y = <- b: { t += y } } } \
+                              return t }";
+        assert_eq!(run_int(src), 30);
+    }
+
+    #[test]
+    fn select_default_is_non_blocking() {
+        let src = "fn main(){ let c=chan(1)  let mut r=0 \
+                   select { case v = <- c: { r = v } default: { r = 0 - 1 } }  return r }";
+        assert_eq!(run_int(src), -1);
+    }
+
+    #[test]
+    fn select_send_case() {
+        let src = "fn main(){ let c=chan(1)  select { case c <- 42: {} default: {} }  return <- c }";
+        assert_eq!(run_int(src), 42);
+    }
+
+    #[test]
+    fn select_is_deterministic() {
+        let src = "fn p(c,v){ c <- v } \
+                   fn main(){ let a=chan(1)  let b=chan(1)  spawn p(a,1)  spawn p(b,2) \
+                              let mut s=0  for _ in 0..2 { \
+                                select { case x = <- a: { s = s*10 + x } case y = <- b: { s = s*10 + y } } } \
+                              return s }";
+        let base = run_int(src);
+        for _ in 0..50 {
+            assert_eq!(run_int(src), base, "select scheduling is NOT deterministic");
+        }
     }
 }

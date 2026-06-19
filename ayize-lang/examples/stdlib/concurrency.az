@@ -56,5 +56,20 @@ fn main() {
         print("dobro: ${<- results}")
     }
     close(jobs)                // os 3 workers terminam ao ver o canal fechado
+
+    // 4) select: espera no PRIMEIRO canal pronto (escolha determinista, ordem de
+    //    fonte). Com `default`, não bloqueia — útil para sondar sem esperar.
+    let r = chan(1)
+    spawn responde(r)                            // envia 42 (de cima)
+    let pronto = chan(1)
+    select {
+        case v = <- r:      { print("select recebeu ${v}") }   // este
+        case x = <- pronto: { print("nunca: ${x}") }
+    }
+    select {
+        case v = <- pronto: { print("nunca: ${v}") }
+        default:            { print("select sem bloquear (default)") }
+    }
+
     print("feito")
 }

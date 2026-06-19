@@ -137,6 +137,77 @@ impl Parser {
         Ok(Stmt::Match { scrutinee, arms })
     }
 
+    /// `select { case <op>: <corpo> ... default: <corpo> }`. `case`/`default` são
+    /// contextuais (não palavras reservadas globais).
+    fn parse_select(&mut self) -> Result<Stmt, ParseError> {
+        self.advance(); // 'select'
+        self.expect(Token::LBrace)?;
+        let mut cases = Vec::new();
+        let mut default = None;
+        loop {
+            match self.peek() {
+                Some(Token::RBrace) | None => break,
+                Some(Token::Ident(s)) if s == "default" => {
+                    self.advance();
+                    self.expect(Token::Colon)?;
+                    default = Some(self.parse_select_body()?);
+                }
+                Some(Token::Ident(s)) if s == "case" => {
+                    self.advance();
+                    let op = self.parse_select_op()?;
+                    self.expect(Token::Colon)?;
+                    let body = self.parse_select_body()?;
+                    cases.push(SelectCase { op, body });
+                }
+                _ => return Err(self.error("expected `case`, `default`, or `}` in `select`")),
+            }
+        }
+        self.expect(Token::RBrace)?;
+        Ok(Stmt::Select { cases, default })
+    }
+
+    /// A operação de um caso: `<- c`, `v = <- c`, ou `c <- x`.
+    fn parse_select_op(&mut self) -> Result<SelectOp, ParseError> {
+        if self.eat(&Token::ChanOp) {
+            let chan = self.parse_expr(0)?;
+            return Ok(SelectOp::Recv { var: None, chan });
+        }
+        let lhs = self.parse_expr(0)?;
+        if self.eat(&Token::Eq) {
+            self.expect(Token::ChanOp)?;
+            let chan = self.parse_expr(0)?;
+            match lhs {
+                Expr::Ident(name) => Ok(SelectOp::Recv { var: Some(name), chan }),
+                _ => Err(self.error("a `select` recv binds a name: `case v = <- c:`")),
+            }
+        } else if self.eat(&Token::ChanOp) {
+            let value = self.parse_expr(0)?;
+            Ok(SelectOp::Send { chan: lhs, value })
+        } else {
+            Err(self.error("expected `<-` in a `select` case (`<- c`, `v = <- c`, or `c <- x`)"))
+        }
+    }
+
+    /// Corpo de um caso: um bloco `{...}` ou statements até ao próximo `case`/`default`/`}`.
+    fn parse_select_body(&mut self) -> Result<Block, ParseError> {
+        if self.peek() == Some(&Token::LBrace) {
+            return self.parse_block();
+        }
+        let mut body = Vec::new();
+        loop {
+            match self.peek() {
+                Some(Token::RBrace) | None => break,
+                Some(Token::Ident(s)) if s == "case" || s == "default" => break,
+                _ => {
+                    let line = self.cur_line();
+                    let node = self.parse_stmt()?;
+                    body.push(Spanned { line, node });
+                }
+            }
+        }
+        Ok(body)
+    }
+
     fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
         match self.peek().cloned() {
             Some(Token::Int(n)) => {
@@ -177,6 +248,7 @@ impl Parser {
         match self.peek() {
             Some(Token::If) => self.parse_if(),
             Some(Token::Match) => self.parse_match(),
+            Some(Token::Select) => self.parse_select(),
             Some(Token::For) => {
                 self.advance();
                 // `for x in …` ou `for (a, b, …) in …` (destructuring).
