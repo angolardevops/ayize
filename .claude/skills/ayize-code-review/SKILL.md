@@ -19,19 +19,23 @@ Reviews Ayize code through six expert lenses, then synthesises a single prioriti
 | Rob Pike | `ayize-pike` | simplicity, orthogonality, CSP concurrency, the formatter |
 | Guido van Rossum | `ayize-guido` | readability, "one obvious way", error messages, the REPL |
 | Graydon Hoare | `ayize-graydon` | safety, correctness, no silent failure, soundness, races/hangs |
-| Wes McKinney | `ayize-mckinney` | data ergonomics, columnar/vectorized, csv/json/io |
-| Jim Hugunin | `ayize-hugunin` | n-d arrays, broadcasting, the `@`/tensor core, numerics |
-| Sebastian Raschka | `ayize-raschka` | ML/DL correctness, training loop, reproducibility, doc honesty |
+| Wes McKinney | `ayize-mckinney` | data ergonomics — the `frame` DataFrame, `linalg` ndarray, config interop (json/toml/yaml) |
+| Jim Hugunin | `ayize-hugunin` | n-d arrays, broadcasting, the `@`/tensor core, gguf dequant + LoRA numerics |
+| Sebastian Raschka | `ayize-raschka` | ML/DL correctness, training loop, LoRA/DPO, reproducibility, doc honesty |
+
+The architecture map (crate graph, value model, stdlib catalog by domain, the núcleo-vs-produção
+boundary) is in [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) — point reviewers at it so
+their context matches the current surface (data/AI/scale stack, not just the old concurrency core).
 
 ## How to run it
 
 1. **Scope.** Decide the target:
-   - a **diff** (default): `cd ayize-tutor && git --no-pager diff main...HEAD` (or a PR);
-   - a **subsystem** (e.g. `crates/ayize-interp/src/sched.rs` + `conc.rs`);
-   - the **whole language** (point each reviewer at their area from the table).
+   - a **diff** (default): `cd ayize-tutor && git --no-pager diff main...HEAD` (or a PR; for a multi-PR arc use `git --no-pager diff HEAD~N`);
+   - a **subsystem** — e.g. the data layer (`frame.rs` + `linalg.rs` + `stats.rs` + `json/toml/yaml.rs`), the AI stack (`autograd/nn/model/gpt.rs`), the weight/interop readers (`gguf/onnx/safetensors/dlpack.rs`), the scale cores (`dist/vllm/zero.rs`), or the concurrency core (`sched.rs` + `conc.rs`);
+   - the **whole language** (point each reviewer at their area from the table + `docs/ARCHITECTURE.md`).
    State the scope to every reviewer so they don't wander.
 
-2. **Dispatch in parallel.** Spawn the six reviewer agents at once (one message, multiple Agent tool calls), each with: the scope, the file paths in its lens, and the instruction to read the *real* code before judging and to return its findings list + Panel verdict + score. Prefer a structured schema:
+2. **Dispatch in parallel.** Spawn the six reviewer agents at once (one message, multiple Agent tool calls), each with: the scope, the file paths in its lens, and the instruction to read the *real* code before judging and to return its findings list + Panel verdict + score. **If the `ayize-*` agent types are not registered in the harness, fall back to `general-purpose` subagents with the persona body from `.claude/agents/ayize-<name>.md` prepended to the prompt** — same six lenses, same instructions. Prefer a structured schema:
    `{ reviewer, score_out_of_10, findings: [{severity, area, issue, take, suggestion}], verdict }`.
    Reviewers must run read-only (Read/Grep/Glob/Bash); they never edit.
 
