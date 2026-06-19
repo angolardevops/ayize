@@ -88,7 +88,7 @@ impl Parser {
 
     /// Parseia uma expressão de condição/iterador: o `{` seguinte é o bloco, NÃO um
     /// literal de struct (desambigua `if cond {` de `Nome {`).
-    fn parse_cond_expr(&mut self) -> Result<Expr, ParseError> {
+    pub(crate) fn parse_cond_expr(&mut self) -> Result<Expr, ParseError> {
         self.no_struct_literal = true;
         let e = self.parse_expr(0);
         self.no_struct_literal = false;
@@ -96,7 +96,7 @@ impl Parser {
     }
 
     /// O `else` opcional (com encadeamento `else if`), partilhado por `if` e `if let`.
-    fn parse_else(&mut self) -> Result<Option<Block>, ParseError> {
+    pub(crate) fn parse_else(&mut self) -> Result<Option<Block>, ParseError> {
         if self.eat(&Token::Else) {
             if self.peek() == Some(&Token::If) {
                 // else if → bloco com um único `if` (anotado com a sua linha)
@@ -118,6 +118,14 @@ impl Parser {
     fn parse_match(&mut self) -> Result<Stmt, ParseError> {
         self.advance(); // 'match'
         let scrutinee = self.parse_cond_expr()?; // sem literais de struct na cabeça
+        let arms = self.parse_match_arms()?;
+        Ok(Stmt::Match { scrutinee, arms })
+    }
+
+    /// Os braços de um `match`: `{ padrão => corpo, ... }` (vírgula opcional). O corpo
+    /// é um bloco `{ … }` ou um único statement. Partilhado por `match`-statement e
+    /// `match`-expressão.
+    pub fn parse_match_arms(&mut self) -> Result<Vec<MatchArm>, ParseError> {
         self.expect(Token::LBrace)?;
         let mut arms = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
@@ -134,7 +142,7 @@ impl Parser {
             self.eat(&Token::Comma); // vírgula opcional
         }
         self.expect(Token::RBrace)?;
-        Ok(Stmt::Match { scrutinee, arms })
+        Ok(arms)
     }
 
     /// `select { case <op>: <corpo> ... default: <corpo> }`. `case`/`default` são

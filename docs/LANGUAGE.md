@@ -191,6 +191,23 @@ match n {
 }
 ```
 
+`if` e `match` também são **expressões** — produzem um valor (o da última expressão de
+cada ramo). Útil para inicializações sem variável mutável:
+
+```ayize
+let sinal = if n > 0 { "pos" } else if n < 0 { "neg" } else { "zero" }
+let area  = match forma {
+    Circle(r)  => 3.14159 * r * r
+    Rect(w, h) => w * h
+    Empty      => 0.0
+}
+// um ramo pode ter statements antes do valor final:
+let y = if pronto { let t = calcula()  t + 1 } else { 0 }
+```
+
+Num ramo usado como expressão **não** se pode `return`/`break`/`continue` (erro
+`E0580`); para isso, usa `if`/`match` como statement.
+
 ## Funções
 
 ```ayize

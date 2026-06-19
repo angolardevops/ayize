@@ -130,6 +130,11 @@ fn fmt_type_decl(t: &TypeDecl) -> String {
     s
 }
 
+/// Formata os statements de um bloco em linha (para `if`/`match`-expressão).
+fn fmt_block_inline(b: &Block) -> String {
+    b.iter().map(|s| fmt_stmt(&s.node, 0)).collect::<Vec<_>>().join("\n")
+}
+
 fn fmt_function(f: &Function) -> String {
     let mut s = String::new();
     // Preserva o doc-comment (`///`), uma linha de cada vez, antes da função.
@@ -493,6 +498,20 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             Some(c) => format!("chan({})", fmt_expr(c, 0)),
             None => "chan()".to_string(),
         },
+        Expr::If { cond, then_block, else_block } => {
+            let mut s = format!("if {} {{ {} }}", fmt_expr(cond, 0), fmt_block_inline(then_block));
+            if let Some(eb) = else_block {
+                s.push_str(&format!(" else {{ {} }}", fmt_block_inline(eb)));
+            }
+            s
+        }
+        Expr::Match { scrutinee, arms } => {
+            let parts: Vec<String> = arms
+                .iter()
+                .map(|a| format!("{} => {{ {} }}", fmt_pattern(&a.pattern), fmt_block_inline(&a.body)))
+                .collect();
+            format!("match {} {{ {} }}", fmt_expr(scrutinee, 0), parts.join(", "))
+        }
         Expr::StructLit { name, fields } => {
             let parts: Vec<String> = fields
                 .iter()

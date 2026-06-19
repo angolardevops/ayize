@@ -82,6 +82,18 @@ pub enum Expr {
     MakeChan(Option<Box<Expr>>),
     /// Recebe de um canal: `<- c` (bloqueia até haver valor; `nil` se fechado).
     Recv(Box<Expr>),
+    /// `if` como expressão: `let x = if c { a } else { b }`. O valor de cada ramo é
+    /// o da sua última expressão; sem `else` e condição falsa → `nil`.
+    If {
+        cond: Box<Expr>,
+        then_block: Block,
+        else_block: Option<Block>,
+    },
+    /// `match` como expressão: `let y = match v { p => e, ... }`.
+    Match {
+        scrutinee: Box<Expr>,
+        arms: Vec<MatchArm>,
+    },
 }
 
 /// Um fragmento de uma string interpolada.

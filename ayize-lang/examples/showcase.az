@@ -51,8 +51,7 @@ fn main() {
     // ── mapa: contagem + iteração com destructuring + `in` ──────────────────
     let mut contagem = {}
     for n in notas {
-        let mut chave = "rep"          // a Ayize não tem if-expressão; usa-se if-statement
-        if n >= 5 { chave = "ok" }
+        let chave = if n >= 5 { "ok" } else { "rep" }    // `if` como expressão
         contagem[chave] = unwrap_or_zero(contagem, chave) + 1
     }
     for (k, v) in contagem { print("${k}: ${v}") }
