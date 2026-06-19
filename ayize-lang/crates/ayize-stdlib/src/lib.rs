@@ -38,6 +38,7 @@ pub mod quant;
 pub mod random;
 pub mod regex;
 pub mod safetensors;
+pub mod stats;
 pub mod serve;
 pub mod time;
 pub mod tokenizer;
