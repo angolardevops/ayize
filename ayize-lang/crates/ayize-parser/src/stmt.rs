@@ -271,6 +271,11 @@ impl Parser {
             }
             _ => {
                 let e = self.parse_expr(0)?;
+                // Envio para canal: `c <- v`.
+                if self.eat(&Token::ChanOp) {
+                    let value = self.parse_expr(0)?;
+                    return Ok(Stmt::Send { chan: e, value });
+                }
                 // Atribuição: `nome = valor` ou `objecto.campo = valor`.
                 if self.eat(&Token::Eq) {
                     let value = self.parse_expr(0)?;

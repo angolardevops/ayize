@@ -1,5 +1,6 @@
 //! Interpretador tree-walking da Ayize (Parte 8).
 
+pub mod conc;
 pub mod env;
 pub mod eval;
 pub mod modules;
@@ -44,7 +45,7 @@ fn ayize_unwrap_or(args: &[Value]) -> Value {
 
 /// Regista os nativos embutidos no environment global. Os nomes têm de constar
 /// dos BUILTINS do `ayize-sema` (senão a análise reporta-os como fora de scope).
-fn define_builtins(g: &Env) {
+pub(crate) fn define_builtins(g: &Env) {
     let mut b = g.borrow_mut();
     b.define("print", Value::Native(ayize_print));
     b.define("Ok", Value::Native(ayize_ok));
@@ -54,6 +55,19 @@ fn define_builtins(g: &Env) {
     b.define("unwrap_or", Value::Native(ayize_unwrap_or));
     b.define("assert", Value::NativeFn(ayize_assert)); // falha o teste/programa se falso
     b.define("len", Value::NativeFn(ayize_len)); // tamanho de lista/string/tuplo/mapa
+    b.define("close", Value::NativeFn(ayize_close)); // fecha um canal de concorrência
+}
+
+/// `close(c)` — fecha um canal: os `recv` pendentes/futuros devolvem `nil`; `send`
+/// num canal fechado é erro (`E0572`).
+fn ayize_close(args: &[Value]) -> Result<Value, String> {
+    match args.first() {
+        Some(c) => {
+            conc::close(c)?;
+            Ok(Value::Nil)
+        }
+        None => Err("E0577: close expects a channel argument".to_string()),
+    }
 }
 
 /// `len(x)` — número de elementos de uma lista/tuplo/mapa, ou de caracteres de uma string.
@@ -95,7 +109,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Faz o parse de uma string para um `Program`, com erro legível (linha:coluna).
-fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String> {
+pub(crate) fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
         let (l, c) = ayize_lexer::line_col(src, e.span.start);
         format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
@@ -112,8 +126,8 @@ fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String> {
 /// Define os `import`s, funções e métodos de um `prog` num environment. `base`, se
 /// presente, é a directoria para resolver imports de **ficheiros `.az` do utilizador**
 /// (não-stdlib); `visited` deteta importações circulares.
-fn define_program_into(
-    prog: ayize_parser::ast::Program,
+pub(crate) fn define_program_into(
+    prog: &ayize_parser::ast::Program,
     env: &Env,
     base: Option<&Path>,
     visited: &mut HashSet<PathBuf>,
@@ -130,25 +144,25 @@ fn define_program_into(
             ));
         }
     }
-    for f in prog.functions {
+    for f in &prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let cl = Value::Closure {
             name: Rc::from(f.name.as_str()),
             params,
-            body: Rc::new(f.body),
+            body: Rc::new(f.body.clone()),
             env: env.clone(),
         };
         env.borrow_mut().define(&f.name, cl);
     }
     // Métodos de cada `type` ficam no env sob a chave "Tipo#metodo" (ver o despacho
     // de `obj.metodo(...)` em eval::eval_expr).
-    for t in prog.types {
-        for m in t.methods {
+    for t in &prog.types {
+        for m in &t.methods {
             let params = m.params.iter().map(|p| p.name.clone()).collect();
             let cl = Value::Closure {
                 name: Rc::from(format!("{}.{}", t.name, m.name).as_str()),
                 params,
-                body: Rc::new(m.body),
+                body: Rc::new(m.body.clone()),
                 env: env.clone(),
             };
             env.borrow_mut()
@@ -185,7 +199,7 @@ fn load_user_module(
     let menv = global();
     define_builtins(&menv);
     let mod_base = canon.parent().map(|p| p.to_path_buf());
-    define_program_into(prog, &menv, mod_base.as_deref(), visited)?;
+    define_program_into(&prog, &menv, mod_base.as_deref(), visited)?;
     visited.remove(&canon); // permite diamantes (mesmo módulo via dois caminhos)
 
     // expõe as funções de topo como itens do módulo.
@@ -209,7 +223,7 @@ fn try_load_base(src: &str, base: Option<&Path>) -> Result<Env, String> {
     let g = global();
     define_builtins(&g); // print, Ok, Err, is_ok, is_err, unwrap_or
     let mut visited = HashSet::new();
-    define_program_into(prog, &g, base, &mut visited)?;
+    define_program_into(&prog, &g, base, &mut visited)?;
     Ok(g)
 }
 
@@ -218,7 +232,7 @@ pub fn try_load(src: &str) -> Result<Env, String> {
     try_load_base(src, None)
 }
 
-fn run_loaded(g: Env) -> Result<Value, String> {
+pub(crate) fn run_loaded(g: Env) -> Result<Value, String> {
     let main = lookup(&g, "main").ok_or_else(|| "missing the `fn main` function".to_string())?;
     call(main, vec![]).map_err(|e| e.into_message())
 }
@@ -227,7 +241,7 @@ fn run_loaded(g: Env) -> Result<Value, String> {
 /// Um erro de execução (ex.: divisão por zero) volta como `String` legível com o
 /// código e a causa raiz — em vez de produzir um resultado errado em silêncio.
 pub fn try_run(src: &str) -> Result<Value, String> {
-    run_loaded(try_load(src)?)
+    conc::run_program(src, None)
 }
 
 /// Corre um ficheiro `.az` resolvendo `import`s locais relativos à sua directoria.
@@ -235,7 +249,7 @@ pub fn try_run_file(path: &Path) -> Result<Value, String> {
     let src = std::fs::read_to_string(path)
         .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
-    run_loaded(try_load_base(&src, Some(base))?)
+    conc::run_program(&src, Some(base))
 }
 
 /// O resultado de um teste: `(nome, Ok(()) se passou | Err(mensagem) se falhou)`.

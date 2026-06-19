@@ -259,6 +259,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         Stmt::Continue => "continue".to_string(),
         Stmt::Defer(e) => format!("defer {}", fmt_expr(e, 0)),
         Stmt::Spawn(e) => format!("spawn {}", fmt_expr(e, 0)),
+        Stmt::Send { chan, value } => format!("{} <- {}", fmt_expr(chan, 0), fmt_expr(value, 0)),
         Stmt::Expr(e) => fmt_expr(e, 0),
     }
 }
@@ -425,6 +426,11 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         }
         Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
         Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
+        Expr::Recv(e) => format!("<- {}", fmt_expr(e, 13)),
+        Expr::MakeChan(cap) => match cap {
+            Some(c) => format!("chan({})", fmt_expr(c, 0)),
+            None => "chan()".to_string(),
+        },
         Expr::StructLit { name, fields } => {
             let parts: Vec<String> = fields
                 .iter()

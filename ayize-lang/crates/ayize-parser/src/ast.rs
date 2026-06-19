@@ -78,6 +78,10 @@ pub enum Expr {
         name: String,
         fields: Vec<(String, Expr)>,
     },
+    /// Cria um canal: `chan()` ou `chan(capacidade)`.
+    MakeChan(Option<Box<Expr>>),
+    /// Recebe de um canal: `<- c` (bloqueia até haver valor; `nil` se fechado).
+    Recv(Box<Expr>),
 }
 
 /// Um fragmento de uma string interpolada.
@@ -192,6 +196,11 @@ pub enum Stmt {
     },
     Defer(Expr),
     Spawn(Expr),
+    /// Envia para um canal: `c <- v` (bloqueia se o canal estiver cheio).
+    Send {
+        chan: Expr,
+        value: Expr,
+    },
     Expr(Expr),
 }
 
