@@ -1,4 +1,5 @@
 //! Interpretador tree-walking da Ayize (Parte 8).
+use crate::codes::{err, Code};
 
 pub mod codes;
 pub mod conc;
@@ -68,7 +69,7 @@ fn ayize_close(args: &[Value]) -> Result<Value, String> {
             conc::close(c)?;
             Ok(Value::Nil)
         }
-        None => Err("E0577: close expects a channel argument".to_string()),
+        None => Err(err(Code::E0577, "close expects a channel argument")),
     }
 }
 
@@ -81,7 +82,7 @@ fn ayize_recv_ok(args: &[Value]) -> Result<Value, String> {
             Some(v) => Ok(Value::Tuple(Rc::new(vec![v, Value::Bool(true)]))),
             None => Ok(Value::Tuple(Rc::new(vec![Value::Nil, Value::Bool(false)]))),
         },
-        None => Err("E0582: recv_ok expects a channel argument".to_string()),
+        None => Err(err(Code::E0582, "recv_ok expects a channel argument")),
     }
 }
 
@@ -93,11 +94,10 @@ fn ayize_len(args: &[Value]) -> Result<Value, String> {
         Some(Value::Tuple(xs)) => Ok(Value::Int(xs.len() as i64)),
         Some(Value::Str(s)) => Ok(Value::Int(s.chars().count() as i64)),
         Some(Value::Map(m)) => Ok(Value::Int(m.borrow().len() as i64)),
-        Some(other) => Err(format!(
-            "E0545: len expects a list, string, tuple or map, got {}",
+        Some(other) => Err(format!("{}: len expects a list, string, tuple or map, got {}", Code::E0545.as_str(),
             value::type_name(other)
         )),
-        None => Err("E0545: len is missing an argument".to_string()),
+        None => Err(err(Code::E0545, "len is missing an argument")),
     }
 }
 
@@ -111,10 +111,9 @@ fn ayize_assert(args: &[Value]) -> Result<Value, String> {
                 Some(Value::Str(s)) => format!(": {s}"),
                 _ => String::new(),
             };
-            Err(format!("E0550: assertion failed{msg}"))
+            Err(format!("{}: assertion failed{msg}", Code::E0550.as_str()))
         }
-        other => Err(format!(
-            "E0550: assert expects a boolean, got {}",
+        other => Err(format!("{}: assert expects a boolean, got {}", Code::E0550.as_str(),
             other.map(value::type_name).unwrap_or("nothing")
         )),
     }
@@ -154,8 +153,7 @@ pub(crate) fn define_program_into(
             let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
             env.borrow_mut().define(module, m);
         } else {
-            return Err(format!(
-                "E0426: unknown module `{module}` (a stdlib module, or run from a file for local `.az` imports)"
+            return Err(format!("{}: unknown module `{module}` (a stdlib module, or run from a file for local `.az` imports)", Code::E0426.as_str()
             ));
         }
     }
@@ -211,13 +209,12 @@ fn load_user_module(
 ) -> Result<Value, String> {
     let path = base.join(format!("{name}.az"));
     let canon = path.canonicalize().map_err(|_| {
-        format!(
-            "E0426: module `{name}`: file `{}` not found",
+        format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
             path.display()
         )
     })?;
     if !visited.insert(canon.clone()) {
-        return Err(format!("E0427: circular import of module `{name}`"));
+        return Err(format!("{}: circular import of module `{name}`", Code::E0427.as_str()));
     }
     let src = std::fs::read_to_string(&canon)
         .map_err(|e| format!("could not read `{}`: {e}", canon.display()))?;

@@ -6,6 +6,7 @@
 //! offsets relativos ao início da secção de dados.
 
 use crate::json::{self, Json};
+use crate::codes::{err, Code};
 
 /// Um tensor: nome, dtype (ex.: "F32", "I64"), forma e os bytes em bruto.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,7 +51,7 @@ pub fn save(tensors: &[TensorInfo]) -> Vec<u8> {
 /// Carrega tensores de bytes no formato safetensors.
 pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
     if bytes.len() < 8 {
-        return Err("E0563: safetensors file too short".into());
+        return Err(err(Code::E0563, "safetensors file too short"));
     }
     let mut len_buf = [0u8; 8];
     len_buf.copy_from_slice(&bytes[0..8]);
@@ -58,7 +59,7 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
     // Subtração segura: somar `8 + header_len` poderia transbordar usize com um
     // header_len malicioso/corrompido e causar panic. Comparamos contra o resto.
     if header_len > bytes.len() - 8 {
-        return Err("E0563: truncated safetensors header".into());
+        return Err(err(Code::E0563, "truncated safetensors header"));
     }
 
     let header_str =
@@ -68,7 +69,7 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
 
     let pairs = match header {
         Json::Object(p) => p,
-        _ => return Err("E0563: the header is not a JSON object".into()),
+        _ => return Err(err(Code::E0563, "the header is not a JSON object")),
     };
 
     let mut out = Vec::new();
@@ -78,24 +79,24 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
         }
         let dtype = match info.get("dtype") {
             Some(Json::Str(s)) => s.clone(),
-            _ => return Err(format!("E0563: '{name}': missing 'dtype'")),
+            _ => return Err(format!("{}: '{name}': missing 'dtype'", Code::E0563.as_str())),
         };
         let shape = match info.get("shape") {
             Some(Json::Array(a)) => a
                 .iter()
                 .filter_map(|x| if let Json::Num(n) = x { Some(*n as usize) } else { None })
                 .collect(),
-            _ => return Err(format!("E0563: '{name}': missing 'shape'")),
+            _ => return Err(format!("{}: '{name}': missing 'shape'", Code::E0563.as_str())),
         };
         let (start, end) = match info.get("data_offsets") {
             Some(Json::Array(a)) if a.len() == 2 => {
                 let g = |j: &Json| if let Json::Num(n) = j { *n as usize } else { 0 };
                 (g(&a[0]), g(&a[1]))
             }
-            _ => return Err(format!("E0563: '{name}': invalid 'data_offsets'")),
+            _ => return Err(format!("{}: '{name}': invalid 'data_offsets'", Code::E0563.as_str())),
         };
         if start > end || end > data.len() {
-            return Err(format!("E0563: '{name}': offsets out of bounds"));
+            return Err(format!("{}: '{name}': offsets out of bounds", Code::E0563.as_str()));
         }
         out.push(TensorInfo {
             name,

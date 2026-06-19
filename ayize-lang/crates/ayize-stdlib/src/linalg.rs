@@ -9,6 +9,7 @@
 //! HAL/wgpu); como `ag::matmul` (autograd) passa por aqui, o treino beneficia por
 //! arrasto. Nota: GPU e CPU podem diferir ao nível do ULP (a GPU pode usar FMA),
 //! por isso o determinismo é por-device (correr sempre na mesma classe de device).
+use crate::codes::{err, Code};
 
 /// A partir de quantas multiplicações-acumulações (`m·n·k`) vale a pena pagar o
 /// custo de transferência para a GPU. Abaixo disto, o CPU é mais rápido.
@@ -49,7 +50,7 @@ fn gpu_matmul(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Option<Vec<
 #[cfg(feature = "gpu-resident")]
 pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
     if mats.is_empty() {
-        return Err("E0562: matmul_chain requires at least one matrix".into());
+        return Err(err(Code::E0562, "matmul_chain requires at least one matrix"));
     }
     if mats.len() == 1 {
         return Ok(mats[0].clone());
@@ -124,7 +125,7 @@ impl Tensor {
 /// `[m,k] @ [k,n] -> [m,n]`. Verifica as dimensões internas (erro com causa raiz).
 pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     if a.shape.len() != 2 || b.shape.len() != 2 {
-        return Err("E0562: matmul requires two 2-D tensors".into());
+        return Err(err(Code::E0562, "matmul requires two 2-D tensors"));
     }
     let (m, k) = (a.shape[0], a.shape[1]);
     let (k2, n) = (b.shape[0], b.shape[1]);
@@ -164,7 +165,7 @@ pub fn num_threads() -> usize {
 /// matrizes grandes, sem dependências externas (a HAL acrescenta GPU/NPU/BLAS).
 pub fn matmul_parallel(a: &Tensor, b: &Tensor, threads: usize) -> Result<Tensor, String> {
     if a.shape.len() != 2 || b.shape.len() != 2 {
-        return Err("E0562: matmul requires two 2-D tensors".into());
+        return Err(err(Code::E0562, "matmul requires two 2-D tensors"));
     }
     let (m, k) = (a.shape[0], a.shape[1]);
     let (k2, n) = (b.shape[0], b.shape[1]);
@@ -214,7 +215,7 @@ pub fn scale(a: &Tensor, s: f32) -> Tensor {
 /// Transposta de uma matriz 2D.
 pub fn transpose(a: &Tensor) -> Result<Tensor, String> {
     if a.shape.len() != 2 {
-        return Err("E0562: transpose requires a 2-D tensor".into());
+        return Err(err(Code::E0562, "transpose requires a 2-D tensor"));
     }
     let (r, c) = (a.shape[0], a.shape[1]);
     let mut data = vec![0.0f32; r * c];
@@ -232,7 +233,7 @@ pub fn transpose(a: &Tensor) -> Result<Tensor, String> {
 /// primeiro passo do autograd device-aware. Sem GPU, é `matmul(G, transpose(B))`.
 pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     if g.shape.len() != 2 || b.shape.len() != 2 {
-        return Err("E0562: matmul_nt requires two 2-D tensors".into());
+        return Err(err(Code::E0562, "matmul_nt requires two 2-D tensors"));
     }
     let (m, n) = (g.shape[0], g.shape[1]);
     let (bk, bn) = (b.shape[0], b.shape[1]);
@@ -258,7 +259,7 @@ pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
 /// é `matmul(transpose(A), G)`.
 pub fn matmul_tn(a: &Tensor, g: &Tensor) -> Result<Tensor, String> {
     if a.shape.len() != 2 || g.shape.len() != 2 {
-        return Err("E0562: matmul_tn requires two 2-D tensors".into());
+        return Err(err(Code::E0562, "matmul_tn requires two 2-D tensors"));
     }
     let (am, ak) = (a.shape[0], a.shape[1]);
     let (gm, gn) = (g.shape[0], g.shape[1]);
@@ -340,8 +341,7 @@ pub fn broadcast_shape(a: &[usize], b: &[usize]) -> Result<Vec<usize>, String> {
         } else if da == 1 {
             db
         } else {
-            return Err(format!(
-                "E0562: shapes {a:?} and {b:?} are not broadcastable (axis {i}: {da} vs {db})"
+            return Err(format!("{}: shapes {a:?} and {b:?} are not broadcastable (axis {i}: {da} vs {db})", Code::E0562.as_str()
             ));
         };
     }
@@ -409,8 +409,7 @@ pub fn reduce(
         }
         Some(ax) => {
             if ax >= a.shape.len() {
-                return Err(format!(
-                    "E0562: axis {ax} out of range for a {}-D tensor",
+                return Err(format!("{}: axis {ax} out of range for a {}-D tensor", Code::E0562.as_str(),
                     a.shape.len()
                 ));
             }
@@ -466,8 +465,7 @@ pub fn reduce(
 pub fn reshape(a: &Tensor, shape: Vec<usize>) -> Result<Tensor, String> {
     let n: usize = shape.iter().product();
     if n != a.data.len() {
-        return Err(format!(
-            "E0562: cannot reshape {} elements into {shape:?}",
+        return Err(format!("{}: cannot reshape {} elements into {shape:?}", Code::E0562.as_str(),
             a.data.len()
         ));
     }
@@ -478,12 +476,12 @@ pub fn reshape(a: &Tensor, shape: Vec<usize>) -> Result<Tensor, String> {
 pub fn permute(a: &Tensor, axes: &[usize]) -> Result<Tensor, String> {
     let nd = a.shape.len();
     if axes.len() != nd {
-        return Err(format!("E0562: permute needs {nd} axes, got {}", axes.len()));
+        return Err(format!("{}: permute needs {nd} axes, got {}", Code::E0562.as_str(), axes.len()));
     }
     let mut seen = vec![false; nd];
     for &ax in axes {
         if ax >= nd || seen[ax] {
-            return Err(format!("E0562: invalid permutation {axes:?} for {nd}-D tensor"));
+            return Err(format!("{}: invalid permutation {axes:?} for {nd}-D tensor", Code::E0562.as_str()));
         }
         seen[ax] = true;
     }
@@ -520,11 +518,10 @@ pub fn arange(n: usize, start: f32, step: f32) -> Tensor {
 /// Sub-região `[start, end)` ao longo de um eixo (cópia). Os outros eixos ficam inteiros.
 pub fn slice(a: &Tensor, axis: usize, start: usize, end: usize) -> Result<Tensor, String> {
     if axis >= a.shape.len() {
-        return Err(format!("E0562: axis {axis} out of range for a {}-D tensor", a.shape.len()));
+        return Err(format!("{}: axis {axis} out of range for a {}-D tensor", Code::E0562.as_str(), a.shape.len()));
     }
     if start > end || end > a.shape[axis] {
-        return Err(format!(
-            "E0562: slice [{start},{end}) out of range for axis {axis} (len {})",
+        return Err(format!("{}: slice [{start},{end}) out of range for axis {axis} (len {})", Code::E0562.as_str(),
             a.shape[axis]
         ));
     }
@@ -554,17 +551,17 @@ pub fn slice(a: &Tensor, axis: usize, start: usize, end: usize) -> Result<Tensor
 /// (que têm de coincidir). `[..B.., m, k] @ [..B.., k, n] -> [..B.., m, n]`.
 pub fn bmm(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     if a.shape.len() < 2 || b.shape.len() < 2 {
-        return Err("E0562: bmm needs tensors of rank >= 2".to_string());
+        return Err(err(Code::E0562, "bmm needs tensors of rank >= 2"));
     }
     let (am, ak) = (a.shape[a.shape.len() - 2], a.shape[a.shape.len() - 1]);
     let (bk, bn) = (b.shape[b.shape.len() - 2], b.shape[b.shape.len() - 1]);
     if ak != bk {
-        return Err(format!("E0562: bmm inner dims differ ({ak} vs {bk})"));
+        return Err(format!("{}: bmm inner dims differ ({ak} vs {bk})", Code::E0562.as_str()));
     }
     let abatch = &a.shape[..a.shape.len() - 2];
     let bbatch = &b.shape[..b.shape.len() - 2];
     if abatch != bbatch {
-        return Err(format!("E0562: bmm batch dims differ ({abatch:?} vs {bbatch:?})"));
+        return Err(format!("{}: bmm batch dims differ ({abatch:?} vs {bbatch:?})", Code::E0562.as_str()));
     }
     let batch: usize = abatch.iter().product::<usize>().max(1);
     let mut out_shape = abatch.to_vec();

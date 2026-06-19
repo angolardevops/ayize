@@ -196,7 +196,10 @@ impl Scheduler {
         }
 
         if main_deadlocked {
-            Err("deadlock: a tarefa principal ficou bloqueada sem progresso".into())
+            Err(crate::codes::err(
+                crate::codes::Code::E0576,
+                "the main task is blocked with no progress",
+            ))
         } else {
             Ok(r)
         }

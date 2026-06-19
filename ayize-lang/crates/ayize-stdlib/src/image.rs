@@ -3,6 +3,7 @@
 //! visualizador abre) via blocos DEFLATE *stored* + CRC-32 + Adler-32, faz I/O
 //! PPM (P6) para round-trip, e converte para tensor normalizado (`to_tensor`) —
 //! a ponte para `nn`/`autograd`, base de modelos multimodais.
+use crate::codes::{err, Code};
 
 /// Uma imagem RGB de 8 bits por canal, em ordem row-major (`y*width + x`).
 #[derive(Clone, Debug, PartialEq)]
@@ -102,23 +103,23 @@ impl Image {
                 pos += 1;
             }
             if start == pos {
-                return Err("E0600: truncated PPM header".to_string());
+                return Err(err(Code::E0600, "truncated PPM header"));
             }
             Ok(String::from_utf8_lossy(&bytes[start..pos]).into_owned())
         };
         if token()? != "P6" {
-            return Err("E0601: not a P6 (binary RGB) PPM".to_string());
+            return Err(err(Code::E0601, "not a P6 (binary RGB) PPM"));
         }
-        let width: usize = token()?.parse().map_err(|_| "E0602: invalid width".to_string())?;
-        let height: usize = token()?.parse().map_err(|_| "E0603: invalid height".to_string())?;
-        let maxval: usize = token()?.parse().map_err(|_| "E0604: invalid maxval".to_string())?;
+        let width: usize = token()?.parse().map_err(|_| err(Code::E0602, "invalid width"))?;
+        let height: usize = token()?.parse().map_err(|_| err(Code::E0603, "invalid height"))?;
+        let maxval: usize = token()?.parse().map_err(|_| err(Code::E0604, "invalid maxval"))?;
         if maxval != 255 {
-            return Err("E0605: only 8-bit PPM (maxval 255) is supported".to_string());
+            return Err(err(Code::E0605, "only 8-bit PPM (maxval 255) is supported"));
         }
         pos += 1; // único whitespace a separar o cabeçalho dos dados binários
         let need = width * height * 3;
         if bytes.len() < pos + need {
-            return Err("E0606: PPM pixel data truncated".to_string());
+            return Err(err(Code::E0606, "PPM pixel data truncated"));
         }
         let pixels = bytes[pos..pos + need].chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
         Ok(Image { width, height, pixels })

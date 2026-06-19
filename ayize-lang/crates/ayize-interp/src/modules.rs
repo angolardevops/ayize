@@ -4,6 +4,7 @@
 //! Cada função nativa converte os `Value` do interpretador para os tipos Rust da
 //! stdlib, chama a implementação real e testada, e converte o resultado de volta.
 //! É o mecanismo que fará a superfície migrar de Rust para `.az` ao longo do tempo.
+use crate::codes::Code;
 
 use crate::value::Value;
 use std::collections::HashMap;
@@ -192,8 +193,7 @@ pub fn call_method(
 pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, String> {
     use ayize_stdlib::linalg;
     let (Value::Object { data: ld, .. }, Value::Object { data: rd, .. }) = (l, r) else {
-        return Err(format!(
-            "E0510: tensor operator needs two tensors, got {} and {}",
+        return Err(format!("{}: tensor operator needs two tensors, got {} and {}", Code::E0510.as_str(),
             crate::value::type_name(l),
             crate::value::type_name(r)
         ));
@@ -201,7 +201,7 @@ pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, S
     let (Some(a), Some(b)) =
         (ld.downcast_ref::<linalg::Tensor>(), rd.downcast_ref::<linalg::Tensor>())
     else {
-        return Err("E0510: tensor operator needs two tensors".to_string());
+        return Err(crate::codes::err(Code::E0510, "tensor operator needs two tensors"));
     };
     // `@` = matmul (2-D); `+` = soma elemento-a-elemento COM broadcasting (n-d).
     let out = if op_is_matmul {
@@ -229,14 +229,14 @@ fn module(name: &str, items: &[(&str, NativeFnPtr)]) -> Value {
 fn as_str<'a>(v: &'a Value, what: &str) -> Result<&'a str, String> {
     match v {
         Value::Str(s) => Ok(s.as_str()),
-        other => Err(format!("E0531: expected a string for {what}, got {}", crate::value::type_name(other))),
+        other => Err(format!("{}: expected a string for {what}, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     }
 }
 
 fn as_int(v: &Value, what: &str) -> Result<i64, String> {
     match v {
         Value::Int(n) => Ok(*n),
-        other => Err(format!("E0531: expected an integer for {what}, got {}", crate::value::type_name(other))),
+        other => Err(format!("{}: expected an integer for {what}, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     }
 }
 
@@ -245,8 +245,8 @@ fn as_float(args: &[Value], i: usize, what: &str) -> Result<f64, String> {
     match args.get(i) {
         Some(Value::Float(x)) => Ok(*x),
         Some(Value::Int(n)) => Ok(*n as f64),
-        Some(other) => Err(format!("E0531: expected a number for {what}, got {}", crate::value::type_name(other))),
-        None => Err(format!("E0533: {what} is missing an argument")),
+        Some(other) => Err(format!("{}: expected a number for {what}, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
+        None => Err(format!("{}: {what} is missing an argument", Code::E0533.as_str())),
     }
 }
 
@@ -270,12 +270,12 @@ fn as_fields(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
                     Value::Tuple(t) if t.len() == 2 => {
                         out.push((as_str(&t[0], "field key")?.to_string(), as_str(&t[1], "field value")?.to_string()));
                     }
-                    _ => return Err("E0531: log fields must be a list of (key, value) string tuples".to_string()),
+                    _ => return Err(crate::codes::err(Code::E0531, "log fields must be a list of (key, value) string tuples")),
                 }
             }
             Ok(out)
         }
-        other => Err(format!("E0531: log fields must be a list, got {}", crate::value::type_name(other))),
+        other => Err(format!("{}: log fields must be a list, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     }
 }
 
@@ -283,7 +283,7 @@ fn as_fields(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
 
 fn emit(level: ayize_stdlib::log::Level, args: &[Value]) -> Result<Value, String> {
     if args.is_empty() {
-        return Err("E0533: log expects a message".to_string());
+        return Err(crate::codes::err(Code::E0533, "log expects a message"));
     }
     let msg = as_str(&args[0], "log message")?;
     let fields = as_fields(args.get(1))?;
@@ -305,9 +305,9 @@ fn log_error(args: &[Value]) -> Result<Value, String> {
 // ── crypto (CSPRNG do SO) — funções falíveis → devolvem Ok/Err da Ayize ──────
 
 fn need_count(args: &[Value], what: &str) -> Result<usize, String> {
-    let n = as_int(args.first().ok_or_else(|| format!("E0533: {what} expects a count"))?, what)?;
+    let n = as_int(args.first().ok_or_else(|| format!("{}: {what} expects a count", Code::E0533.as_str()))?, what)?;
     if n < 0 {
-        return Err(format!("E0534: {what} count must be non-negative"));
+        return Err(format!("{}: {what} count must be non-negative", Code::E0534.as_str()));
     }
     Ok(n as usize)
 }
@@ -358,14 +358,14 @@ fn as_bytes(v: Option<&Value>) -> Result<Vec<u8>, String> {
             for item in xs.borrow().iter() {
                 let n = as_int(item, "byte")?;
                 if !(0..=255).contains(&n) {
-                    return Err(format!("E0534: byte out of range (0..=255): {n}"));
+                    return Err(format!("{}: byte out of range (0..=255): {n}", Code::E0534.as_str()));
                 }
                 out.push(n as u8);
             }
             Ok(out)
         }
-        Some(other) => Err(format!("E0531: expected a byte list, got {}", crate::value::type_name(other))),
-        None => Err("E0531: expected a byte list argument".to_string()),
+        Some(other) => Err(format!("{}: expected a byte list, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
+        None => Err(crate::codes::err(Code::E0531, "expected a byte list argument")),
     }
 }
 
@@ -385,7 +385,7 @@ fn hash_sha256(args: &[Value]) -> Result<Value, String> {
 // ── path (manipulação de caminhos, puro) ─────────────────────────────────────
 
 fn arg_str(args: &[Value], i: usize, method: &str) -> Result<String, String> {
-    Ok(as_str(args.get(i).ok_or_else(|| format!("E0533: {method} is missing an argument"))?, method)?.to_string())
+    Ok(as_str(args.get(i).ok_or_else(|| format!("{}: {method} is missing an argument", Code::E0533.as_str()))?, method)?.to_string())
 }
 
 /// `Option<String>` da stdlib → `Str` ou `nil` na Ayize.
@@ -467,8 +467,8 @@ fn arg_duration(args: &[Value], i: usize, method: &str) -> Result<ayize_stdlib::
         Some(Value::Object { data, .. }) => data
             .downcast_ref::<ayize_stdlib::time::Duration>()
             .copied()
-            .ok_or_else(|| format!("E0531: `{method}` expects a Duration")),
-        _ => Err(format!("E0531: `{method}` expects a Duration argument")),
+            .ok_or_else(|| format!("{}: `{method}` expects a Duration", Code::E0531.as_str())),
+        _ => Err(format!("{}: `{method}` expects a Duration argument", Code::E0531.as_str())),
     }
 }
 
@@ -497,8 +497,8 @@ fn instant_method(i: &ayize_stdlib::time::Instant, method: &str, args: &[Value])
             Some(Value::Object { data, .. }) => data
                 .downcast_ref::<ayize_stdlib::time::Instant>()
                 .map(|earlier| obj("Duration", i.since(*earlier)))
-                .ok_or_else(|| "E0531: `since` expects an Instant".to_string()),
-            _ => Err("E0531: `since` expects an Instant argument".to_string()),
+                .ok_or_else(|| crate::codes::err(Code::E0531, "`since` expects an Instant")),
+            _ => Err(crate::codes::err(Code::E0531, "`since` expects an Instant argument")),
         },
         _ => Err(format!("Instant has no method `{method}`")),
     }
@@ -530,7 +530,7 @@ fn regex_method(re: &ayize_stdlib::regex::Regex, method: &str, args: &[Value]) -
 
 /// `random.Rng(seed)` — cria um gerador com seed determinística (reprodutível).
 fn rng_new(args: &[Value]) -> Result<Value, String> {
-    let seed = as_int(args.first().ok_or("E0533: Rng expects a seed")?, "Rng")? as u64;
+    let seed = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "Rng expects a seed"))?, "Rng")? as u64;
     Ok(obj("Rng", std::cell::RefCell::new(ayize_stdlib::random::Rng::new(seed))))
 }
 
@@ -546,8 +546,8 @@ fn rng_method(
         "uniform" => Ok(Value::Float(r.uniform(as_float(args, 0, "uniform")?, as_float(args, 1, "uniform")?))),
         "normal" => Ok(Value::Float(r.normal(as_float(args, 0, "normal")?, as_float(args, 1, "normal")?))),
         "range" => {
-            let lo = as_int(args.first().ok_or("E0533: range expects lo")?, "range")?;
-            let hi = as_int(args.get(1).ok_or("E0533: range expects hi")?, "range")?;
+            let lo = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "range expects lo"))?, "range")?;
+            let hi = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "range expects hi"))?, "range")?;
             Ok(Value::Int(r.range(lo, hi)))
         }
         "shuffle" => match args.first() {
@@ -555,7 +555,7 @@ fn rng_method(
                 r.shuffle(&mut xs.borrow_mut());
                 Ok(Value::Nil)
             }
-            _ => Err("E0533: shuffle expects a list".to_string()),
+            _ => Err(crate::codes::err(Code::E0533, "shuffle expects a list")),
         },
         _ => Err(format!("Rng has no method `{method}`")),
     }
@@ -579,12 +579,12 @@ fn rows_to_value(rows: Vec<Vec<String>>) -> Value {
 /// Lista de listas de strings → `Vec<Vec<String>>` (para `csv.write`).
 fn value_to_rows(v: Option<&Value>) -> Result<Vec<Vec<String>>, String> {
     let Some(Value::List(rows)) = v else {
-        return Err("E0533: write expects a list of rows".to_string());
+        return Err(crate::codes::err(Code::E0533, "write expects a list of rows"));
     };
     let mut out = Vec::new();
     for row in rows.borrow().iter() {
         let Value::List(cells) = row else {
-            return Err("E0531: each row must be a list of strings".to_string());
+            return Err(crate::codes::err(Code::E0531, "each row must be a list of strings"));
         };
         let mut r = Vec::new();
         for cell in cells.borrow().iter() {
@@ -668,7 +668,7 @@ fn value_to_json(v: &Value) -> Result<Json, String> {
         Value::Map(m) => Json::Object(
             m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
         ),
-        other => return Err(format!("E0535: {} cannot be serialized to JSON", crate::value::type_name(other))),
+        other => return Err(format!("{}: {} cannot be serialized to JSON", Code::E0535.as_str(), crate::value::type_name(other))),
     })
 }
 
@@ -681,16 +681,16 @@ fn json_parse(args: &[Value]) -> Result<Value, String> {
 }
 
 fn json_to_string(args: &[Value]) -> Result<Value, String> {
-    let j = value_to_json(args.first().ok_or("E0533: to_string expects a value")?)?;
+    let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a value"))?)?;
     Ok(Value::Str(Rc::new(ayize_stdlib::json::to_string(&j))))
 }
 
 fn json_jq(args: &[Value]) -> Result<Value, String> {
-    let j = value_to_json(args.first().ok_or("E0533: jq expects a value")?)?;
+    let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "jq expects a value"))?)?;
     let indent = match args.get(1) {
         Some(Value::Int(n)) if *n >= 0 => *n as usize,
         None => 2,
-        _ => return Err("E0534: jq indent must be a non-negative integer".to_string()),
+        _ => return Err(crate::codes::err(Code::E0534, "jq indent must be a non-negative integer")),
     };
     Ok(Value::Str(Rc::new(ayize_stdlib::json::jq(&j, indent))))
 }
@@ -802,7 +802,7 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
             }
             v
         }
-        Some(other) => return Err(format!("E0531: exec args must be a list, got {}", crate::value::type_name(other))),
+        Some(other) => return Err(format!("{}: exec args must be a list, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
     let refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
     Ok(match ayize_stdlib::os::exec(&cmd, &refs) {
@@ -851,7 +851,7 @@ fn http_post(args: &[Value]) -> Result<Value, String> {
 /// Constrói o mapa de pedido `{method, path, body}` e chama o handler `.az`.
 fn call_handler(handler: &Value, req: Value) -> Result<Value, String> {
     if !matches!(handler, Value::Closure { .. }) {
-        return Err("E0531: handler must be a function".to_string());
+        return Err(crate::codes::err(Code::E0531, "handler must be a function"));
     }
     // callback nativo → interpretador: corre a closure `.az` com o pedido.
     crate::eval::call(handler.clone(), vec![req]).map_err(|c| c.into_message())
@@ -861,8 +861,8 @@ fn call_handler(handler: &Value, req: Value) -> Result<Value, String> {
 /// devolve a resposta. É a lógica pura de um servidor (request → response),
 /// testável sem sockets; o `http.serve` é o mesmo sobre TCP real.
 fn http_dispatch(args: &[Value]) -> Result<Value, String> {
-    let handler = args.first().ok_or("E0533: dispatch expects (handler, request)")?;
-    let req = args.get(1).ok_or("E0533: dispatch expects a request map")?.clone();
+    let handler = args.first().ok_or_else(|| crate::codes::err(Code::E0533, "dispatch expects (handler, request)"))?;
+    let req = args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "dispatch expects a request map"))?.clone();
     call_handler(handler, req)
 }
 
@@ -872,7 +872,7 @@ fn http_dispatch(args: &[Value]) -> Result<Value, String> {
 fn http_serve(args: &[Value]) -> Result<Value, String> {
     use std::io::{Read, Write};
     let addr = arg_str(args, 0, "serve")?;
-    let handler = args.get(1).ok_or("E0533: serve expects (addr, handler)")?.clone();
+    let handler = args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "serve expects (addr, handler)"))?.clone();
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("serve bind failed: {e}"))?;
     for stream in listener.incoming() {
         let mut s = match stream {
@@ -942,18 +942,18 @@ fn as_f32_list(v: Option<&Value>, what: &str) -> Result<Vec<f32>, String> {
                 out.push(match item {
                     Value::Int(n) => *n as f32,
                     Value::Float(x) => *x as f32,
-                    other => return Err(format!("E0531: {what} must be numbers, got {}", crate::value::type_name(other))),
+                    other => return Err(format!("{}: {what} must be numbers, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
                 });
             }
             Ok(out)
         }
-        _ => Err(format!("E0533: {what} expects a list of numbers")),
+        _ => Err(format!("{}: {what} expects a list of numbers", Code::E0533.as_str())),
     }
 }
 
 fn la_matrix(args: &[Value]) -> Result<Value, String> {
     let rows = need_count(args, "matrix")?;
-    let cols = as_int(args.get(1).ok_or("E0533: matrix expects cols")?, "matrix")? as usize;
+    let cols = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "matrix expects cols"))?, "matrix")? as usize;
     let data = as_f32_list(args.get(2), "matrix data")?;
     Ok(match ayize_stdlib::linalg::Tensor::matrix(rows, cols, data) {
         Ok(t) => ok(obj("Tensor", t)),
@@ -1010,8 +1010,8 @@ fn math_abs(a: &[Value]) -> Result<Value, String> {
     match a.first() {
         Some(Value::Int(n)) => Ok(Value::Int(n.abs())),
         Some(Value::Float(x)) => Ok(Value::Float(x.abs())),
-        Some(other) => Err(format!("E0531: abs expects a number, got {}", crate::value::type_name(other))),
-        None => Err("E0533: abs is missing an argument".into()),
+        Some(other) => Err(format!("{}: abs expects a number, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
+        None => Err(crate::codes::err(Code::E0533, "abs is missing an argument")),
     }
 }
 /// `min`/`max` comparam numericamente e devolvem o valor vencedor (tipo preservado).
@@ -1028,8 +1028,8 @@ fn math_max(a: &[Value]) -> Result<Value, String> {
 /// (init estável p/ matmul), **determinístico** pela `seed` (pilar: mesma seed → mesmos pesos).
 fn la_randn(args: &[Value]) -> Result<Value, String> {
     let rows = need_count(args, "randn")?;
-    let cols = as_int(args.get(1).ok_or("E0533: randn expects cols")?, "randn")? as usize;
-    let seed = as_int(args.get(2).ok_or("E0533: randn expects a seed")?, "randn")? as u64;
+    let cols = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "randn expects cols"))?, "randn")? as usize;
+    let seed = as_int(args.get(2).ok_or_else(|| crate::codes::err(Code::E0533, "randn expects a seed"))?, "randn")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     let std = 1.0 / (cols.max(1) as f64).sqrt();
     let data: Vec<f32> = (0..rows * cols).map(|_| rng.normal(0.0, std) as f32).collect();
@@ -1043,13 +1043,13 @@ fn la_zeros(args: &[Value]) -> Result<Value, String> {
             for item in xs.borrow().iter() {
                 let n = as_int(item, "zeros dim")?;
                 if n < 0 {
-                    return Err("E0534: zeros dims must be non-negative".to_string());
+                    return Err(crate::codes::err(Code::E0534, "zeros dims must be non-negative"));
                 }
                 s.push(n as usize);
             }
             s
         }
-        _ => return Err("E0533: zeros expects a shape list".to_string()),
+        _ => return Err(crate::codes::err(Code::E0533, "zeros expects a shape list")),
     };
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::zeros(shape)))
 }
@@ -1062,13 +1062,13 @@ fn arg_shape(v: Option<&Value>, what: &str) -> Result<Vec<usize>, String> {
             for item in xs.borrow().iter() {
                 let n = as_int(item, what)?;
                 if n < 0 {
-                    return Err(format!("E0534: {what} dims must be non-negative"));
+                    return Err(format!("{}: {what} dims must be non-negative", Code::E0534.as_str()));
                 }
                 s.push(n as usize);
             }
             Ok(s)
         }
-        _ => Err(format!("E0533: {what} expects a shape list")),
+        _ => Err(format!("{}: {what} expects a shape list", Code::E0533.as_str())),
     }
 }
 
@@ -1094,8 +1094,8 @@ fn arg_tensor<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a ayize
     match args.get(i) {
         Some(Value::Object { data, .. }) => data
             .downcast_ref::<ayize_stdlib::linalg::Tensor>()
-            .ok_or_else(|| format!("E0531: `{method}` expects a tensor argument")),
-        _ => Err(format!("E0531: `{method}` expects a tensor argument")),
+            .ok_or_else(|| format!("{}: `{method}` expects a tensor argument", Code::E0531.as_str())),
+        _ => Err(format!("{}: `{method}` expects a tensor argument", Code::E0531.as_str())),
     }
 }
 
@@ -1115,7 +1115,7 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
             let threads = match args.get(1) {
                 Some(Value::Int(n)) if *n >= 1 => *n as usize,
                 None => linalg::num_threads(),
-                _ => return Err("E0534: matmul_parallel threads must be a positive integer".to_string()),
+                _ => return Err(crate::codes::err(Code::E0534, "matmul_parallel threads must be a positive integer")),
             };
             tensor(linalg::matmul_parallel(t, other, threads))
         }
@@ -1150,11 +1150,11 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
         }
         // Slice `[start, end)` ao longo de um eixo; batched matmul; var/std globais.
         "slice" => {
-            let axis = as_int(args.first().ok_or("E0533: slice expects an axis")?, "slice axis")?;
-            let start = as_int(args.get(1).ok_or("E0533: slice expects start")?, "slice start")?;
-            let end = as_int(args.get(2).ok_or("E0533: slice expects end")?, "slice end")?;
+            let axis = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "slice expects an axis"))?, "slice axis")?;
+            let start = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "slice expects start"))?, "slice start")?;
+            let end = as_int(args.get(2).ok_or_else(|| crate::codes::err(Code::E0533, "slice expects end"))?, "slice end")?;
             if axis < 0 || start < 0 || end < 0 {
-                return Err("E0534: slice axis/start/end must be non-negative".to_string());
+                return Err(crate::codes::err(Code::E0534, "slice axis/start/end must be non-negative"));
             }
             tensor(linalg::slice(t, axis as usize, start as usize, end as usize))
         }
@@ -1184,7 +1184,7 @@ fn reduce_method(
     let axis = match args.first() {
         None => None,
         Some(Value::Int(n)) if *n >= 0 => Some(*n as usize),
-        _ => return Err("E0534: axis must be a non-negative integer".to_string()),
+        _ => return Err(crate::codes::err(Code::E0534, "axis must be a non-negative integer")),
     };
     let r = ayize_stdlib::linalg::reduce(t, axis, false, init, f, mean)?;
     if axis.is_none() {
@@ -1226,7 +1226,7 @@ fn cells_list(col: &[Cell]) -> Value {
 fn data_read_csv(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "read_csv")?;
     let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("E0536: could not read '{path}': {e}"))?;
+        .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
     let rows = ayize_stdlib::csv::parse(&text)?;
     Ok(obj("Frame", Frame::from_csv_rows(rows)?))
 }
@@ -1245,10 +1245,10 @@ fn arg_str_list(args: &[Value], i: usize, what: &str) -> Result<Vec<String>, Str
             .iter()
             .map(|v| match v {
                 Value::Str(s) => Ok((**s).clone()),
-                _ => Err(format!("E0531: {what} expects a list of strings")),
+                _ => Err(format!("{}: {what} expects a list of strings", Code::E0531.as_str())),
             })
             .collect(),
-        _ => Err(format!("E0533: {what} expects a list of column names")),
+        _ => Err(format!("{}: {what} expects a list of column names", Code::E0533.as_str())),
     }
 }
 
@@ -1273,7 +1273,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             let n = match args.first() {
                 None => 5,
                 Some(Value::Int(k)) if *k >= 0 => *k as usize,
-                _ => return Err("E0534: head expects a non-negative count".to_string()),
+                _ => return Err(crate::codes::err(Code::E0534, "head expects a non-negative count")),
             };
             Ok(frame_val(f.head(n)))
         }
@@ -1296,7 +1296,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
                 Some(Value::Str(s)) => (**s).clone(),
                 _ => {
                     return Err(
-                        "E0531: join `how` must be a string (inner/left/right/outer)".to_string()
+                        crate::codes::err(Code::E0531, "join `how` must be a string (inner/left/right/outer)")
                     )
                 }
             };
@@ -1313,10 +1313,10 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             let name = arg_str(args, 0, "with_column")?;
             let col = match args.get(1) {
                 Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
-                    data.downcast_ref::<Vec<Cell>>().ok_or("E0531: bad Column")?.clone()
+                    data.downcast_ref::<Vec<Cell>>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?.clone()
                 }
                 Some(Value::List(xs)) => xs.borrow().iter().map(value_to_cell).collect(),
-                _ => return Err("E0533: with_column expects (name, Column|list)".to_string()),
+                _ => return Err(crate::codes::err(Code::E0533, "with_column expects (name, Column|list)")),
             };
             f.with_column(&name, col).map(frame_val)
         }
@@ -1330,7 +1330,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             let agg = match args.get(3) {
                 None => "sum".to_string(),
                 Some(Value::Str(s)) => (**s).clone(),
-                _ => return Err("E0531: pivot agg must be a string".to_string()),
+                _ => return Err(crate::codes::err(Code::E0531, "pivot agg must be a string")),
             };
             f.pivot(&index, &columns, &values, &agg).map(frame_val)
         }
@@ -1361,8 +1361,8 @@ fn arg_frame<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a Frame,
     match args.get(i) {
         Some(Value::Object { data, .. }) => data
             .downcast_ref::<Frame>()
-            .ok_or_else(|| format!("E0531: {method} expects a Frame argument")),
-        _ => Err(format!("E0533: {method} expects a Frame argument")),
+            .ok_or_else(|| format!("{}: {method} expects a Frame argument", Code::E0531.as_str())),
+        _ => Err(format!("{}: {method} expects a Frame argument", Code::E0533.as_str())),
     }
 }
 
@@ -1370,13 +1370,13 @@ fn arg_frame<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a Frame,
 fn mask_from(v: Option<&Value>) -> Result<Vec<bool>, String> {
     match v {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
-            let col = data.downcast_ref::<Vec<Cell>>().ok_or("E0531: bad Column")?;
+            let col = data.downcast_ref::<Vec<Cell>>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
             Ok(col.iter().map(|c| matches!(c, Cell::Bool(true))).collect())
         }
         Some(Value::List(xs)) => {
             Ok(xs.borrow().iter().map(|v| matches!(v, Value::Bool(true))).collect())
         }
-        _ => Err("E0533: filter expects a boolean Column or list".to_string()),
+        _ => Err(crate::codes::err(Code::E0533, "filter expects a boolean Column or list")),
     }
 }
 
@@ -1389,10 +1389,10 @@ fn keys_from(v: Option<&Value>) -> Result<Vec<String>, String> {
             .iter()
             .map(|v| match v {
                 Value::Str(s) => Ok((**s).clone()),
-                _ => Err("E0531: group_by keys must be strings".to_string()),
+                _ => Err(crate::codes::err(Code::E0531, "group_by keys must be strings")),
             })
             .collect(),
-        _ => Err("E0533: group_by expects a key column (or a list of them)".to_string()),
+        _ => Err(crate::codes::err(Code::E0533, "group_by expects a key column (or a list of them)")),
     }
 }
 
@@ -1403,11 +1403,11 @@ fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
         let items: Vec<Value> = match t {
             Value::List(xs) => xs.borrow().clone(),
             Value::Tuple(xs) => (**xs).clone(),
-            _ => return Err("E0531: each agg must be a [col, op] pair".to_string()),
+            _ => return Err(crate::codes::err(Code::E0531, "each agg must be a [col, op] pair")),
         };
         match (items.first(), items.get(1)) {
             (Some(Value::Str(c)), Some(Value::Str(op))) => Ok(((**c).clone(), (**op).clone())),
-            _ => Err("E0531: each agg must be [col, op] with string entries".to_string()),
+            _ => Err(crate::codes::err(Code::E0531, "each agg must be [col, op] with string entries")),
         }
     };
     match v {
@@ -1416,11 +1416,11 @@ fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
             .iter()
             .map(|(k, v)| match v {
                 Value::Str(op) => Ok((k.clone(), (**op).clone())),
-                _ => Err("E0531: agg op must be a string (sum/mean/min/max/count)".to_string()),
+                _ => Err(crate::codes::err(Code::E0531, "agg op must be a string (sum/mean/min/max/count)")),
             })
             .collect(),
         Some(Value::List(rows)) => rows.borrow().iter().map(pair).collect(),
-        _ => Err("E0533: group_by expects {col: op} or [[col, op], …]".to_string()),
+        _ => Err(crate::codes::err(Code::E0533, "group_by expects {col: op} or [[col, op], …]")),
     }
 }
 
@@ -1448,10 +1448,9 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
     let arith = |f: fn(f64, f64) -> f64| -> Result<Value, String> {
         match args.first() {
             Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
-                let other = data.downcast_ref::<Vec<Cell>>().ok_or("E0531: bad Column")?;
+                let other = data.downcast_ref::<Vec<Cell>>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
                 if other.len() != c.len() {
-                    return Err(format!(
-                        "E0562: column length mismatch: {} vs {}",
+                    return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
                         c.len(),
                         other.len()
                     ));
@@ -1509,9 +1508,9 @@ fn tok_char(args: &[Value]) -> Result<Value, String> {
 
 fn tok_bpe(args: &[Value]) -> Result<Value, String> {
     let text = arg_str(args, 0, "bpe")?;
-    let vocab = as_int(args.get(1).ok_or("E0533: bpe expects (text, vocab_size)")?, "bpe vocab")?;
+    let vocab = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "bpe expects (text, vocab_size)"))?, "bpe vocab")?;
     if vocab < 256 {
-        return Err("E0534: bpe vocab_size must be >= 256".to_string());
+        return Err(crate::codes::err(Code::E0534, "bpe vocab_size must be >= 256"));
     }
     Ok(obj("Bpe", ayize_stdlib::tokenizer::Bpe::train(&text, vocab as usize)))
 }
@@ -1524,13 +1523,13 @@ fn arg_ids(args: &[Value], i: usize, method: &str) -> Result<Vec<usize>, String>
             for item in xs.borrow().iter() {
                 let n = as_int(item, "id")?;
                 if n < 0 {
-                    return Err(format!("E0534: `{method}` ids must be >= 0"));
+                    return Err(format!("{}: `{method}` ids must be >= 0", Code::E0534.as_str()));
                 }
                 out.push(n as usize);
             }
             Ok(out)
         }
-        _ => Err(format!("E0533: `{method}` expects a list of ids")),
+        _ => Err(format!("{}: `{method}` expects a list of ids", Code::E0533.as_str())),
     }
 }
 
@@ -1563,15 +1562,15 @@ fn bpe_method(t: &ayize_stdlib::tokenizer::Bpe, method: &str, args: &[Value]) ->
 
 fn gpt_new(args: &[Value]) -> Result<Value, String> {
     let dim = |i: usize, what: &str| -> Result<usize, String> {
-        let n = as_int(args.get(i).ok_or_else(|| format!("E0533: gpt.new missing {what}"))?, what)?;
+        let n = as_int(args.get(i).ok_or_else(|| format!("{}: gpt.new missing {what}", Code::E0533.as_str()))?, what)?;
         if n <= 0 {
-            return Err(format!("E0534: gpt.new {what} must be > 0"));
+            return Err(format!("{}: gpt.new {what} must be > 0", Code::E0534.as_str()));
         }
         Ok(n as usize)
     };
     let (vocab, d, block, hidden, heads) =
         (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
-    let seed = as_int(args.get(5).ok_or("E0533: gpt.new expects a seed")?, "seed")? as u64;
+    let seed = as_int(args.get(5).ok_or_else(|| crate::codes::err(Code::E0533, "gpt.new expects a seed"))?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, &mut rng)))
 }
@@ -1581,7 +1580,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .train(ids, steps, lr) → {first, last} (a loss inicial e final)
         "train" => {
             let ids = arg_ids(args, 0, "train")?;
-            let steps = as_int(args.get(1).ok_or("E0533: train expects steps")?, "steps")?.max(0) as usize;
+            let steps = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "train expects steps"))?, "steps")?.max(0) as usize;
             let lr = as_float(args, 2, "train")? as f32;
             let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
             let map = vec![
@@ -1593,9 +1592,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
         "generate" => {
             let prompt = arg_ids(args, 0, "generate")?;
-            let n_new = as_int(args.get(1).ok_or("E0533: generate expects n_new")?, "n_new")?.max(0) as usize;
+            let n_new = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects n_new"))?, "n_new")?.max(0) as usize;
             let temp = as_float(args, 2, "generate")? as f32;
-            let seed = as_int(args.get(3).ok_or("E0533: generate expects a seed")?, "seed")? as u64;
+            let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
             let mut rng = ayize_stdlib::random::Rng::new(seed);
             let out = g.generate(&prompt, n_new, temp, &mut rng);
             Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
@@ -1604,26 +1603,25 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         "save" => {
             let path = arg_str(args, 0, "save")?;
             let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
-            std::fs::write(&path, bytes).map_err(|e| format!("E0536: could not write '{path}': {e}"))?;
+            std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
             Ok(Value::Nil)
         }
         // .load(path) → carrega pesos safetensors PARA ESTE modelo. A arquitetura tem
         // de bater (validação de shape: mismatch → erro limpo, nunca corrupção silenciosa).
         "load" => {
             let path = arg_str(args, 0, "load")?;
-            let bytes = std::fs::read(&path).map_err(|e| format!("E0536: could not read '{path}': {e}"))?;
-            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("E0563: {e}"))?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
             // valida nomes e formas contra a arquitetura ACTUAL antes de aplicar.
             for (name, expected) in g.state() {
                 match map.get(&name) {
                     Some(loaded) if loaded.shape != expected.shape => {
-                        return Err(format!(
-                            "E0562: shape mismatch for `{name}`: file has {:?}, model expects {:?}",
+                        return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(),
                             loaded.shape, expected.shape
                         ));
                     }
                     Some(_) => {}
-                    None => return Err(format!("E0562: weights file is missing tensor `{name}`")),
+                    None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
                 }
             }
             g.load_state(&map);
@@ -1632,8 +1630,8 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .finetune_instructions([(prompt_ids, response_ids), ...], steps, lr) → {first, last}
         // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
         "finetune_instructions" => {
-            let examples = instruction_examples(args.first().ok_or("E0533: finetune_instructions expects examples")?)?;
-            let steps = as_int(args.get(1).ok_or("E0533: finetune_instructions expects steps")?, "steps")?.max(0) as usize;
+            let examples = instruction_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune_instructions expects examples"))?)?;
+            let steps = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "finetune_instructions expects steps"))?, "steps")?.max(0) as usize;
             let lr = as_float(args, 2, "finetune_instructions")? as f32;
             let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
             Ok(loss_map(first, last))
@@ -1658,13 +1656,13 @@ fn ids_of(v: &Value, what: &str) -> Result<Vec<usize>, String> {
             for it in xs.borrow().iter() {
                 let n = as_int(it, what)?;
                 if n < 0 {
-                    return Err(format!("E0534: {what} ids must be >= 0"));
+                    return Err(format!("{}: {what} ids must be >= 0", Code::E0534.as_str()));
                 }
                 out.push(n as usize);
             }
             Ok(out)
         }
-        _ => Err(format!("E0533: {what} expects a list of ids")),
+        _ => Err(format!("{}: {what} expects a list of ids", Code::E0533.as_str())),
     }
 }
 
@@ -1677,26 +1675,26 @@ type InstructionPairs = Vec<(Vec<usize>, Vec<usize>)>;
 fn classifier_examples(v: &Value) -> Result<LabeledExamples, String> {
     let outer = match v {
         Value::List(xs) => xs,
-        _ => return Err("E0533: finetune expects a list of (ids, label) tuples".to_string()),
+        _ => return Err(crate::codes::err(Code::E0533, "finetune expects a list of (ids, label) tuples")),
     };
     let mut out = Vec::new();
     for item in outer.borrow().iter() {
         let pair = match item {
             Value::Tuple(t) if t.len() == 2 => t,
-            _ => return Err("E0531: each classification example must be a (ids, label) tuple".to_string()),
+            _ => return Err(crate::codes::err(Code::E0531, "each classification example must be a (ids, label) tuple")),
         };
         let ids = ids_of(&pair[0], "example")?;
         if ids.is_empty() {
-            return Err("E0534: example ids must not be empty".to_string());
+            return Err(crate::codes::err(Code::E0534, "example ids must not be empty"));
         }
         let label = as_int(&pair[1], "label")?;
         if label < 0 {
-            return Err("E0534: label must be >= 0".to_string());
+            return Err(crate::codes::err(Code::E0534, "label must be >= 0"));
         }
         out.push((ids, label as usize));
     }
     if out.is_empty() {
-        return Err("E0534: classification set must not be empty".to_string());
+        return Err(crate::codes::err(Code::E0534, "classification set must not be empty"));
     }
     Ok(out)
 }
@@ -1705,23 +1703,23 @@ fn classifier_examples(v: &Value) -> Result<LabeledExamples, String> {
 fn instruction_examples(v: &Value) -> Result<InstructionPairs, String> {
     let outer = match v {
         Value::List(xs) => xs,
-        _ => return Err("E0533: finetune_instructions expects a list of (prompt, response) tuples".to_string()),
+        _ => return Err(crate::codes::err(Code::E0533, "finetune_instructions expects a list of (prompt, response) tuples")),
     };
     let mut out = Vec::new();
     for item in outer.borrow().iter() {
         let pair = match item {
             Value::Tuple(t) if t.len() == 2 => t,
-            _ => return Err("E0531: each instruction example must be a (prompt, response) tuple".to_string()),
+            _ => return Err(crate::codes::err(Code::E0531, "each instruction example must be a (prompt, response) tuple")),
         };
         let prompt = ids_of(&pair[0], "prompt")?;
         let response = ids_of(&pair[1], "response")?;
         if prompt.is_empty() || response.is_empty() {
-            return Err("E0534: prompt and response must not be empty".to_string());
+            return Err(crate::codes::err(Code::E0534, "prompt and response must not be empty"));
         }
         out.push((prompt, response));
     }
     if out.is_empty() {
-        return Err("E0534: instruction set must not be empty".to_string());
+        return Err(crate::codes::err(Code::E0534, "instruction set must not be empty"));
     }
     Ok(out)
 }
@@ -1730,9 +1728,9 @@ fn instruction_examples(v: &Value) -> Result<InstructionPairs, String> {
 /// classificador (modelo-base + cabeça linear) para finetuning supervisionado.
 fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
     let dim = |i: usize, what: &str| -> Result<usize, String> {
-        let n = as_int(args.get(i).ok_or_else(|| format!("E0533: gpt.classifier missing {what}"))?, what)?;
+        let n = as_int(args.get(i).ok_or_else(|| format!("{}: gpt.classifier missing {what}", Code::E0533.as_str()))?, what)?;
         if n <= 0 {
-            return Err(format!("E0534: gpt.classifier {what} must be > 0"));
+            return Err(format!("{}: gpt.classifier {what} must be > 0", Code::E0534.as_str()));
         }
         Ok(n as usize)
     };
@@ -1744,7 +1742,7 @@ fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
         dim(4, "heads")?,
         dim(5, "num_classes")?,
     );
-    let seed = as_int(args.get(6).ok_or("E0533: gpt.classifier expects a seed")?, "seed")? as u64;
+    let seed = as_int(args.get(6).ok_or_else(|| crate::codes::err(Code::E0533, "gpt.classifier expects a seed"))?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     Ok(obj("Classifier", ayize_stdlib::gpt::Classifier::new(vocab, d, block, hidden, heads, nc, &mut rng)))
 }
@@ -1753,8 +1751,8 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
     match method {
         // .finetune([(ids, label), ...], steps, lr) → {first, last, accuracy}
         "finetune" => {
-            let examples = classifier_examples(args.first().ok_or("E0533: finetune expects examples")?)?;
-            let steps = as_int(args.get(1).ok_or("E0533: finetune expects steps")?, "steps")?.max(0) as usize;
+            let examples = classifier_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune expects examples"))?)?;
+            let steps = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "finetune expects steps"))?, "steps")?.max(0) as usize;
             let lr = as_float(args, 2, "finetune")? as f32;
             let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
@@ -1767,7 +1765,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
         "predict" => {
             let ids = arg_ids(args, 0, "predict")?;
             if ids.is_empty() {
-                return Err("E0533: predict expects a non-empty list of ids".to_string());
+                return Err(crate::codes::err(Code::E0533, "predict expects a non-empty list of ids"));
             }
             Ok(Value::Int(clf.predict(&ids) as i64))
         }
@@ -1783,9 +1781,9 @@ use ayize_stdlib::autograd::{self as ag, Var};
 fn arg_var<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a Var, String> {
     match args.get(i) {
         Some(Value::Object { data, .. }) => {
-            data.downcast_ref::<Var>().ok_or_else(|| format!("E0531: `{method}` expects a Var (autograd node)"))
+            data.downcast_ref::<Var>().ok_or_else(|| format!("{}: `{method}` expects a Var (autograd node)", Code::E0531.as_str()))
         }
-        _ => Err(format!("E0531: `{method}` expects a Var argument")),
+        _ => Err(format!("{}: `{method}` expects a Var argument", Code::E0531.as_str())),
     }
 }
 
@@ -1822,13 +1820,13 @@ fn nn_cross_entropy(args: &[Value]) -> Result<Value, String> {
             for item in xs.borrow().iter() {
                 let n = as_int(item, "cross_entropy target")?;
                 if n < 0 {
-                    return Err("E0534: cross_entropy targets must be >= 0".to_string());
+                    return Err(crate::codes::err(Code::E0534, "cross_entropy targets must be >= 0"));
                 }
                 t.push(n as usize);
             }
             t
         }
-        _ => return Err("E0533: cross_entropy expects a list of target indices".to_string()),
+        _ => return Err(crate::codes::err(Code::E0533, "cross_entropy expects a list of target indices")),
     };
     Ok(obj("Var", ag::cross_entropy(logits, &targets)))
 }
@@ -1838,7 +1836,7 @@ fn nn_backward(args: &[Value]) -> Result<Value, String> {
     // em vez de propagar gradientes corrompidos em silêncio por todo o modelo.
     if !loss.value().data.iter().all(|x| x.is_finite()) {
         return Err(
-            "E0549: non-finite loss (NaN/Inf) — training diverged (try a smaller learning rate)".to_string(),
+            crate::codes::err(Code::E0549, "non-finite loss (NaN/Inf) — training diverged (try a smaller learning rate)"),
         );
     }
     ag::backward(loss);
@@ -1854,12 +1852,12 @@ fn arg_param_list(args: &[Value], what: &str) -> Result<Vec<Var>, String> {
                     Value::Object { data, .. } if data.downcast_ref::<Var>().is_some() => {
                         p.push(data.downcast_ref::<Var>().unwrap().clone());
                     }
-                    _ => return Err(format!("E0531: {what} params must be a list of Var")),
+                    _ => return Err(format!("{}: {what} params must be a list of Var", Code::E0531.as_str())),
                 }
             }
             Ok(p)
         }
-        _ => Err(format!("E0533: {what} expects a list of params")),
+        _ => Err(format!("{}: {what} expects a list of params", Code::E0533.as_str())),
     }
 }
 
