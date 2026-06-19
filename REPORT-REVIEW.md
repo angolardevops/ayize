@@ -12,6 +12,7 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.19 (R9) | 2026-06-19 | 9.3 | 9.0 | 9.4 | 9.0 | **8.5** | 10.0 |
 | 0.1.18 (R8) | 2026-06-19 | 9.3 | 9.0 | 9.4 | **9.0** | 7.5 | 10.0 |
 | 0.1.17 (R7) | 2026-06-19 | 9.3 | 9.0 | 9.4 | **7.0** | 7.5 | 10.0 |
 | 0.1.16 (R6) | 2026-06-19 | 9.3 | 9.0 | 9.4 | 3.0 | **7.5** | 10.0 |
@@ -24,6 +25,46 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
 
 ---
+
+## 0.1.19 — 2026-06-19 (Sprint R9: numérico n-d — slicing + batched matmul)
+
+**Foco:** fechar os itens *aditivos* do Hugunin sem mexer no layout do `Tensor` (ML).
+
+### ✅ Corrigido
+- **`slice(axis, start, end)`** — sub-região por eixo (cópia). Hugunin: *FIXED*.
+- **`bmm(other)`** — batched matmul (`[..B..,m,k]@[..B..,k,n]`). Hugunin: *FIXED*.
+- **`var()`/`std()`** — variância/desvio populacional. Hugunin: *FIXED*.
+
+**Score:** Hugunin **7.5 → 8.5**.
+
+### ⛔ Deliberadamente NÃO feito (o próprio Hugunin concorda)
+- **Views strided O(1)** e **f64/dtypes** exigiriam mudar o layout do `Tensor` de que
+  depende a stack de ML gradient-checked (Raschka 10/10). Hugunin: *"trading a 10/10
+  differentiable core for a prettier getitem would be a rookie move… 8.5 is the right
+  number, I'd rather see it sit here honestly than rush a layout rewrite."*
+
+---
+
+## RESUMO FINAL — caminho percorrido
+
+| | baseline (0.1.9) | atual (0.1.19) | Δ |
+|---|---|---|---|
+| Pike | 7.5 | **9.3** | +1.8 |
+| Guido | 6.5 | **9.0** | +2.5 |
+| Graydon | 6.0 | **9.4** | +3.4 |
+| McKinney | 3.0 | **9.0** | +6.0 |
+| Hugunin | 3.5 | **8.5** | +5.0 |
+| Raschka | 9.0 | **10.0** | +1.0 |
+| **média** | **5.9** | **9.2** | **+3.3** |
+
+10 sprints (R1–R9 + R5.1), PRs #168–#177, releases privadas v0.1.10→v0.1.19, zero
+regressões (nanoGPT reproduz byte-a-byte em todos), clippy 0 sempre.
+
+**Último troço até 10/10 — só mudanças arquiteturais (com risco), por revisor:**
+- **Guido (→10):** enum de códigos de erro tipado (em vez de convenção por string).
+- **McKinney (→10):** storage colunar tipado + execução lazy + Arrow/Parquet.
+- **Hugunin (→10):** views strided + f64 (arriscam a stack ML — desaconselhado).
+- **Pike/Graydon:** já em 9.3/9.4; o resto são invariantes a nível de tipos.
 
 ## 0.1.18 — 2026-06-19 (Sprint R8: Frame — composição completa)
 
