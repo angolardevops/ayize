@@ -311,12 +311,287 @@ pub fn argmax(a: &Tensor) -> usize {
     best
 }
 
+// ── Núcleo n-d (R6): strides, broadcasting, ufuncs, reduções por eixo ──
+//
+// O `Tensor` já guarda uma forma de rank arbitrário; estas funções dão-lhe a
+// **álgebra n-d** que faltava (Hugunin): broadcasting estilo NumPy, ufuncs
+// elemento-a-elemento, reduções por eixo, reshape e permute. O caminho 2-D do ML
+// (`matmul`, `@`) fica intacto.
+
+/// Strides row-major (contíguo) de uma forma.
+fn strides_of(shape: &[usize]) -> Vec<usize> {
+    let mut s = vec![1usize; shape.len()];
+    for i in (0..shape.len().saturating_sub(1)).rev() {
+        s[i] = s[i + 1] * shape[i + 1];
+    }
+    s
+}
+
+/// Forma do broadcasting de duas formas (regras NumPy: alinha à direita; cada dim
+/// tem de ser igual, ou uma delas 1). Erro se forem incompatíveis.
+pub fn broadcast_shape(a: &[usize], b: &[usize]) -> Result<Vec<usize>, String> {
+    let n = a.len().max(b.len());
+    let mut out = vec![0usize; n];
+    for i in 0..n {
+        let da = if i + a.len() < n { 1 } else { a[i + a.len() - n] };
+        let db = if i + b.len() < n { 1 } else { b[i + b.len() - n] };
+        out[i] = if da == db || db == 1 {
+            da
+        } else if da == 1 {
+            db
+        } else {
+            return Err(format!(
+                "E0562: shapes {a:?} and {b:?} are not broadcastable (axis {i}: {da} vs {db})"
+            ));
+        };
+    }
+    Ok(out)
+}
+
+/// Offset de um `coord` (na forma já difundida) dentro de um tensor `t` (com
+/// broadcasting: dims de tamanho 1 contribuem 0).
+fn bcast_offset(coord: &[usize], tshape: &[usize], tstr: &[usize]) -> usize {
+    let lead = coord.len() - tshape.len();
+    let mut o = 0;
+    for j in 0..tshape.len() {
+        let c = if tshape[j] == 1 { 0 } else { coord[lead + j] };
+        o += c * tstr[j];
+    }
+    o
+}
+
+/// Operação binária elemento-a-elemento **com broadcasting**.
+pub fn ewise(a: &Tensor, b: &Tensor, f: impl Fn(f32, f32) -> f32) -> Result<Tensor, String> {
+    let shape = broadcast_shape(&a.shape, &b.shape)?;
+    let n: usize = shape.iter().product();
+    let st = strides_of(&shape);
+    let (sa, sb) = (strides_of(&a.shape), strides_of(&b.shape));
+    let nd = shape.len();
+    let mut data = Vec::with_capacity(n);
+    let mut coord = vec![0usize; nd];
+    for lin in 0..n {
+        for (d, c) in coord.iter_mut().enumerate() {
+            *c = (lin / st[d]) % shape[d];
+        }
+        let oa = bcast_offset(&coord, &a.shape, &sa);
+        let ob = bcast_offset(&coord, &b.shape, &sb);
+        data.push(f(a.data[oa], b.data[ob]));
+    }
+    Ok(Tensor { shape, data })
+}
+
+/// Ufunc: aplica `f` a cada elemento (mantém a forma).
+pub fn map_unary(a: &Tensor, f: impl Fn(f32) -> f32) -> Tensor {
+    Tensor { shape: a.shape.clone(), data: a.data.iter().map(|x| f(*x)).collect() }
+}
+
+/// Redução ao longo de um eixo (`Some(ax)`) ou de tudo (`None`). `mean` divide pela
+/// contagem; `keepdims` mantém o eixo reduzido com tamanho 1.
+pub fn reduce(
+    a: &Tensor,
+    axis: Option<usize>,
+    keepdims: bool,
+    init: f32,
+    f: impl Fn(f32, f32) -> f32,
+    mean: bool,
+) -> Result<Tensor, String> {
+    match axis {
+        None => {
+            let mut acc = init;
+            for &x in &a.data {
+                acc = f(acc, x);
+            }
+            if mean && !a.data.is_empty() {
+                acc /= a.data.len() as f32;
+            }
+            let shape = if keepdims { vec![1; a.shape.len()] } else { vec![] };
+            Ok(Tensor { shape, data: vec![acc] })
+        }
+        Some(ax) => {
+            if ax >= a.shape.len() {
+                return Err(format!(
+                    "E0562: axis {ax} out of range for a {}-D tensor",
+                    a.shape.len()
+                ));
+            }
+            let st = strides_of(&a.shape);
+            let axis_len = a.shape[ax];
+            let mut out_shape = a.shape.clone();
+            if keepdims {
+                out_shape[ax] = 1;
+            } else {
+                out_shape.remove(ax);
+            }
+            let out_n: usize = out_shape.iter().product::<usize>().max(1);
+            let out_st = strides_of(&out_shape);
+            let nd = a.shape.len();
+            let mut acc = vec![init; out_n];
+            let mut coord = vec![0usize; nd];
+            for lin in 0..a.data.len() {
+                for (d, c) in coord.iter_mut().enumerate() {
+                    *c = (lin / st[d]) % a.shape[d];
+                }
+                let oidx = if keepdims {
+                    let mut o = 0;
+                    for d in 0..nd {
+                        let cd = if d == ax { 0 } else { coord[d] };
+                        o += cd * out_st[d];
+                    }
+                    o
+                } else {
+                    let mut o = 0;
+                    let mut k = 0;
+                    for (d, &cd) in coord.iter().enumerate() {
+                        if d == ax {
+                            continue;
+                        }
+                        o += cd * out_st[k];
+                        k += 1;
+                    }
+                    o
+                };
+                acc[oidx] = f(acc[oidx], a.data[lin]);
+            }
+            if mean && axis_len > 0 {
+                for v in &mut acc {
+                    *v /= axis_len as f32;
+                }
+            }
+            Ok(Tensor { shape: out_shape, data: acc })
+        }
+    }
+}
+
+/// Nova forma com os mesmos dados (mesmo nº de elementos).
+pub fn reshape(a: &Tensor, shape: Vec<usize>) -> Result<Tensor, String> {
+    let n: usize = shape.iter().product();
+    if n != a.data.len() {
+        return Err(format!(
+            "E0562: cannot reshape {} elements into {shape:?}",
+            a.data.len()
+        ));
+    }
+    Ok(Tensor { shape, data: a.data.clone() })
+}
+
+/// Permuta os eixos (generaliza `transpose` para n-d).
+pub fn permute(a: &Tensor, axes: &[usize]) -> Result<Tensor, String> {
+    let nd = a.shape.len();
+    if axes.len() != nd {
+        return Err(format!("E0562: permute needs {nd} axes, got {}", axes.len()));
+    }
+    let mut seen = vec![false; nd];
+    for &ax in axes {
+        if ax >= nd || seen[ax] {
+            return Err(format!("E0562: invalid permutation {axes:?} for {nd}-D tensor"));
+        }
+        seen[ax] = true;
+    }
+    let st = strides_of(&a.shape);
+    let new_shape: Vec<usize> = axes.iter().map(|&ax| a.shape[ax]).collect();
+    let new_st = strides_of(&new_shape);
+    let n = a.data.len();
+    let mut data = vec![0f32; n];
+    let mut newc = vec![0usize; nd];
+    for (lin, slot) in data.iter_mut().enumerate() {
+        for (d, c) in newc.iter_mut().enumerate() {
+            *c = (lin / new_st[d]) % new_shape[d];
+        }
+        let mut old_off = 0;
+        for i in 0..nd {
+            old_off += newc[i] * st[axes[i]];
+        }
+        *slot = a.data[old_off];
+    }
+    Ok(Tensor { shape: new_shape, data })
+}
+
+/// Tensor preenchido com `v`.
+pub fn full(shape: Vec<usize>, v: f32) -> Tensor {
+    let n = shape.iter().product();
+    Tensor { shape, data: vec![v; n] }
+}
+
+/// Vetor `[start, start+step, …)` com `n` elementos.
+pub fn arange(n: usize, start: f32, step: f32) -> Tensor {
+    Tensor { shape: vec![n], data: (0..n).map(|i| start + step * i as f32).collect() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn approx(a: &[f32], b: &[f32]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    // ── n-d (R6) ──
+
+    #[test]
+    fn broadcasting_2x3_mais_2x1() {
+        let m = Tensor { shape: vec![2, 3], data: vec![0., 1., 2., 3., 4., 5.] };
+        let col = Tensor { shape: vec![2, 1], data: vec![10., 20.] };
+        let r = ewise(&m, &col, |x, y| x + y).unwrap();
+        assert_eq!(r.shape, vec![2, 3]);
+        assert!(approx(&r.data, &[10., 11., 12., 23., 24., 25.]));
+    }
+
+    #[test]
+    fn broadcasting_linha_e_coluna() {
+        // [3,1] + [1,4] -> [3,4] (outer sum)
+        let a = Tensor { shape: vec![3, 1], data: vec![0., 10., 20.] };
+        let b = Tensor { shape: vec![1, 4], data: vec![1., 2., 3., 4.] };
+        let r = ewise(&a, &b, |x, y| x + y).unwrap();
+        assert_eq!(r.shape, vec![3, 4]);
+        assert!(approx(&r.data, &[1., 2., 3., 4., 11., 12., 13., 14., 21., 22., 23., 24.]));
+    }
+
+    #[test]
+    fn broadcasting_incompativel_e_erro() {
+        let a = Tensor { shape: vec![2, 3], data: vec![0.; 6] };
+        let b = Tensor { shape: vec![2, 4], data: vec![0.; 8] };
+        assert!(ewise(&a, &b, |x, y| x + y).is_err());
+    }
+
+    #[test]
+    fn reducao_por_eixo() {
+        let m = Tensor { shape: vec![2, 3], data: vec![1., 2., 3., 4., 5., 6.] };
+        let s0 = reduce(&m, Some(0), false, 0.0, |a, b| a + b, false).unwrap();
+        assert_eq!(s0.shape, vec![3]);
+        assert!(approx(&s0.data, &[5., 7., 9.]));
+        let s1 = reduce(&m, Some(1), false, 0.0, |a, b| a + b, false).unwrap();
+        assert_eq!(s1.shape, vec![2]);
+        assert!(approx(&s1.data, &[6., 15.]));
+        // mean de tudo
+        let all = reduce(&m, None, false, 0.0, |a, b| a + b, true).unwrap();
+        assert!(approx(&all.data, &[3.5]));
+    }
+
+    #[test]
+    fn reshape_e_permute() {
+        let a = arange(6, 0.0, 1.0);
+        let m = reshape(&a, vec![2, 3]).unwrap();
+        assert_eq!(m.shape, vec![2, 3]);
+        let t = permute(&m, &[1, 0]).unwrap();
+        assert_eq!(t.shape, vec![3, 2]);
+        // [[0,1,2],[3,4,5]]^T = [[0,3],[1,4],[2,5]]
+        assert!(approx(&t.data, &[0., 3., 1., 4., 2., 5.]));
+        assert!(reshape(&a, vec![4, 2]).is_err()); // 6 != 8
+    }
+
+    #[test]
+    fn ufunc_mantem_forma() {
+        let m = Tensor { shape: vec![2, 2], data: vec![0., 1., 2., 3.] };
+        let e = map_unary(&m, |x| x.exp());
+        assert_eq!(e.shape, vec![2, 2]);
+        assert!((e.data[0] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn matmul_3d_continua_a_rejeitar() {
+        // o caminho 2-D do ML não foi alterado: `@` rejeita rank != 2.
+        let a = Tensor { shape: vec![2, 2, 2], data: vec![0.; 8] };
+        assert!(matmul(&a, &a).is_err());
     }
 
     #[test]
