@@ -142,6 +142,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("capsule", dlpack_capsule), ("from_capsule", dlpack_import), ("describe", dlpack_describe)],
         )),
         "onnx" => Some(module("onnx", &[("info", onnx_info), ("load", onnx_load)])),
+        "vllm" => Some(module("vllm", &[("simulate", vllm_simulate)])),
         "dist" => Some(module(
             "dist",
             &[
@@ -879,6 +880,46 @@ fn gguf_tensor(args: &[Value]) -> Result<Value, String> {
     let (shape, data) =
         ayize_stdlib::gguf::read_tensor_f32(&mut r, &h, &name)?;
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape, data }))
+}
+
+// ── vllm: KV-cache paginado + continuous batching (Parte 16) ─────────────────
+fn pair_ints(row: &Value) -> Result<(usize, usize), String> {
+    let items: Vec<Value> = match row {
+        Value::List(xs) => xs.borrow().clone(),
+        Value::Tuple(xs) => (**xs).clone(),
+        _ => return Err(crate::codes::err(Code::E0533, "each request must be [prompt_len, gen_len]")),
+    };
+    let plen = as_int(items.first().unwrap_or(&Value::Int(0)), "prompt_len")?.max(0) as usize;
+    let glen = as_int(items.get(1).unwrap_or(&Value::Int(1)), "gen_len")?.max(1) as usize;
+    Ok((plen, glen))
+}
+
+/// `vllm.simulate(num_blocks, block_size, requests)` — `requests` = lista de
+/// `[prompt_len, gen_len]` → `{completed, steps, peak_concurrent, peak_blocks_used}`.
+fn vllm_simulate(args: &[Value]) -> Result<Value, String> {
+    let num_blocks = as_int(
+        args.first().ok_or_else(|| crate::codes::err(Code::E0533, "simulate expects num_blocks"))?,
+        "num_blocks",
+    )?
+    .max(0) as usize;
+    let block_size = as_int(
+        args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "simulate expects block_size"))?,
+        "block_size",
+    )?
+    .max(1) as usize;
+    let reqs: Vec<(usize, usize)> = match args.get(2) {
+        Some(Value::List(outer)) => {
+            outer.borrow().iter().map(pair_ints).collect::<Result<Vec<_>, String>>()?
+        }
+        _ => return Err(crate::codes::err(Code::E0533, "simulate expects a list of [prompt_len, gen_len]")),
+    };
+    let s = ayize_stdlib::vllm::simulate(num_blocks, block_size, &reqs);
+    Ok(map_v(vec![
+        ("completed".into(), Value::Int(s.completed as i64)),
+        ("steps".into(), Value::Int(s.steps as i64)),
+        ("peak_concurrent".into(), Value::Int(s.peak_concurrent as i64)),
+        ("peak_blocks_used".into(), Value::Int(s.peak_blocks_used as i64)),
+    ]))
 }
 
 // ── dist: colectivas de treino distribuído (Parte 16) ────────────────────────
