@@ -222,19 +222,54 @@ fn main() {
       </section>
 
       <section>
-        <h2 id="roteiro">Roteiro: serving &amp; escala</h2>
-        <p>A peça de <strong>serving</strong> (endpoint compatível com OpenAI, <em>streaming</em> SSE/WebSocket) vem
-        da Parte 14 (<code>serve</code>). O que fica como design assumido desta parte — porque é infraestrutura de
-        escala, não ergonomia da linguagem — são os equivalentes de <strong>vLLM</strong> (KV-cache paginado, batching
-        contínuo), <strong>DeepSpeed</strong>/<strong>treino distribuído</strong> (collective/allreduce, ZeRO) e
-        <strong>TRL</strong> (RLHF/DPO). O <code>kvcache</code> base já existe; o resto está honestamente assinalado
-        como roteiro.</p>
+        <h2 id="escala">Especialização &amp; escala</h2>
+        <p>Além do treino base, a Ayize traz os <strong>núcleos</strong> da pilha de especialização — o algoritmo
+        que importa de cada ferramenta, com o transporte/runtime de produção (rede, kernels GPU) como integração:</p>
+        <ul>
+          <li><strong>TRL / DPO</strong> — <code>nn.seq_logprob</code> + <code>nn.dpo_loss</code>: a loss de
+          preferência diferenciável (gradient-checked), para afinar por preferências.</li>
+          <li><strong>ONNX</strong> — <code>onnx.info</code>/<code>onnx.load</code>: lê o grafo e os pesos de
+          modelos ONNX (parser de protobuf próprio).</li>
+          <li><strong>Distribuído</strong> — <code>dist.all_reduce</code>/<code>all_gather</code>/<code>broadcast</code>:
+          as colectivas do data-parallel (data-parallel ≡ full-batch, provado).</li>
+          <li><strong>vLLM</strong> — <code>vllm.simulate</code>: KV-cache paginado (PagedAttention) + continuous
+          batching, que serve mais sequências do que cabem em simultâneo.</li>
+          <li><strong>DeepSpeed / ZeRO</strong> — <code>zero.partition</code>/<code>zero.memory</code>: sharding do
+          estado do optimizador (ZeRO-1 idêntico ao Adam, 1/N da memória).</li>
+        </ul>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">escala.az — saída real</span></div>
+<pre><code class="language-python">import dist
+import vllm
+import zero
+
+fn main() {
+    // data-parallel: média dos gradientes de 3 workers (all-reduce).
+    print(dist.all_reduce([[1.0, 2.0], [3.0, 2.0], [2.0, 2.0]], "mean"))  // [2, 2]
+
+    // vLLM: 8 pedidos num orçamento de 6 blocos → todos completam (continuous batching).
+    let s = vllm.simulate(6, 2, [[3,4],[3,5],[3,6],[3,4],[3,5],[3,6],[3,4],[3,5]])
+    print(s)   // {completed: 8, peak_concurrent: 2, ...}
+
+    // ZeRO: memória de estado por worker (8 workers, 1M params) por estágio.
+    print("z0=${zero.memory(1000000, 8, 0)} z3=${zero.memory(1000000, 8, 3)}")  // 16MB → 2MB
+}</code></pre>
+        </div>
+        <div class="callout warn">
+          <span class="ico">🚧</span>
+          <div><p class="ct-title">Núcleo vs. produção</p>
+          <p>Implementados e testados são os <em>algoritmos</em>: a loss DPO, o leitor ONNX, as colectivas, o
+          alocador paginado + escalonador, o sharding ZeRO. O que fica para integração é o <em>runtime</em> de
+          produção — o transporte de rede (NCCL/MPI/sockets) das colectivas e do sharding, os kernels de atenção
+          GPU sobre os blocos paginados, e a execução completa do grafo ONNX. Os K-quants do GGUF também ficam.</p></div>
+        </div>
         <div class="callout tip">
           <span class="ico">🏁</span>
           <div><p class="ct-title">Onde estás</p>
-          <p>Tens a pilha completa para treinar um LLM pequeno em Ayize: dados → tokenizer → Transformer → treino →
-          geração → pesos → LoRA. Da Parte 1 (porquê uma linguagem nova) à Parte 16 (treinar um LLM), o curso fecha
-          o ciclo: uma linguagem LLM-nativa, construída de raiz.</p></div>
+          <p>Tens a pilha completa para treinar e especializar um LLM em Ayize: dados → tokenizer → Transformer →
+          treino → geração → pesos (safetensors/GGUF) → LoRA → DPO, com os núcleos de distribuído, paginação e ZeRO.
+          Da Parte 1 (porquê uma linguagem nova) à Parte 16 (treinar um LLM), o curso fecha o ciclo: uma linguagem
+          LLM-nativa, construída de raiz.</p></div>
         </div>
       </section>
 
