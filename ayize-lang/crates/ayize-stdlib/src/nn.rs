@@ -26,7 +26,7 @@ impl Linear {
 /// Soma um vetor de bias `[out]` a cada linha de uma matriz `[n, out]`.
 fn add_bias(m: &mut Tensor, b: &Tensor) -> Result<(), String> {
     if m.shape.len() != 2 {
-        return Err("add_bias: expected a 2-D tensor".into());
+        return Err("E0562: add_bias: expected a 2-D tensor".into());
     }
     let (n, out) = (m.shape[0], m.shape[1]);
     if b.shape != vec![out] {
@@ -48,7 +48,7 @@ pub fn relu(x: &Tensor) -> Tensor {
 /// Softmax por LINHA de uma matriz `[r, c]` (estável). Base da atenção.
 pub fn softmax_rows(m: &Tensor) -> Result<Tensor, String> {
     if m.shape.len() != 2 {
-        return Err("softmax_rows: expected a 2-D tensor".into());
+        return Err("E0562: softmax_rows: expected a 2-D tensor".into());
     }
     let (r, c) = (m.shape[0], m.shape[1]);
     let mut data = vec![0.0f32; r * c];
@@ -68,7 +68,7 @@ pub fn softmax_rows(m: &Tensor) -> Result<Tensor, String> {
 /// `x`: `[n, d]`; `gamma`, `beta`: `[d]`.
 pub fn layernorm(x: &Tensor, gamma: &Tensor, beta: &Tensor, eps: f32) -> Result<Tensor, String> {
     if x.shape.len() != 2 {
-        return Err("layernorm: expected a 2-D tensor".into());
+        return Err("E0562: layernorm: expected a 2-D tensor".into());
     }
     let (n, d) = (x.shape[0], x.shape[1]);
     if gamma.shape != vec![d] || beta.shape != vec![d] {
@@ -91,7 +91,7 @@ pub fn layernorm(x: &Tensor, gamma: &Tensor, beta: &Tensor, eps: f32) -> Result<
 /// `q`, `k`, `v`: `[s, d]` → resultado `[s, d]`.
 pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor) -> Result<Tensor, String> {
     if q.shape.len() != 2 {
-        return Err("attention: q must be 2-D [s, d]".into());
+        return Err("E0562: attention: q must be 2-D [s, d]".into());
     }
     let d = q.shape[1];
     let kt = linalg::transpose(k)?; // [d, s]
