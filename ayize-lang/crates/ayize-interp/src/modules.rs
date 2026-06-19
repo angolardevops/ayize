@@ -102,6 +102,9 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("matrix", la_matrix),
                 ("vector", la_vector),
                 ("zeros", la_zeros),
+                ("ones", la_ones),
+                ("full", la_full),
+                ("arange", la_arange),
                 ("randn", la_randn),
                 ("num_threads", la_num_threads),
             ],
@@ -190,7 +193,12 @@ pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, S
     else {
         return Err("E0510: tensor operator needs two tensors".to_string());
     };
-    let out = if op_is_matmul { linalg::matmul(a, b) } else { linalg::add(a, b) };
+    // `@` = matmul (2-D); `+` = soma elemento-a-elemento COM broadcasting (n-d).
+    let out = if op_is_matmul {
+        linalg::matmul(a, b)
+    } else {
+        linalg::ewise(a, b, |x, y| x + y)
+    };
     out.map(|t| obj("Tensor", t))
 }
 
@@ -1036,6 +1044,41 @@ fn la_zeros(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::zeros(shape)))
 }
 
+/// Lê uma forma (lista de inteiros >= 0) de um argumento.
+fn arg_shape(v: Option<&Value>, what: &str) -> Result<Vec<usize>, String> {
+    match v {
+        Some(Value::List(xs)) => {
+            let mut s = Vec::new();
+            for item in xs.borrow().iter() {
+                let n = as_int(item, what)?;
+                if n < 0 {
+                    return Err(format!("E0534: {what} dims must be non-negative"));
+                }
+                s.push(n as usize);
+            }
+            Ok(s)
+        }
+        _ => Err(format!("E0533: {what} expects a shape list")),
+    }
+}
+
+fn la_ones(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Tensor", ayize_stdlib::linalg::full(arg_shape(args.first(), "ones")?, 1.0)))
+}
+
+fn la_full(args: &[Value]) -> Result<Value, String> {
+    let shape = arg_shape(args.first(), "full")?;
+    let v = as_float(args, 1, "full value")? as f32;
+    Ok(obj("Tensor", ayize_stdlib::linalg::full(shape, v)))
+}
+
+fn la_arange(args: &[Value]) -> Result<Value, String> {
+    let n = need_count(args, "arange")?;
+    let start = args.get(1).map(|_| as_float(args, 1, "arange start")).transpose()?.unwrap_or(0.0) as f32;
+    let step = args.get(2).map(|_| as_float(args, 2, "arange step")).transpose()?.unwrap_or(1.0) as f32;
+    Ok(obj("Tensor", ayize_stdlib::linalg::arange(n, start, step)))
+}
+
 /// Extrai um `&Tensor` de um argumento `Value::Object`.
 fn arg_tensor<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a ayize_stdlib::linalg::Tensor, String> {
     match args.get(i) {
@@ -1066,8 +1109,36 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
             };
             tensor(linalg::matmul_parallel(t, other, threads))
         }
-        "add" => tensor(linalg::add(t, arg_tensor(args, 0, "add")?)),
+        // Elemento-a-elemento COM broadcasting (n-d) — `add`/`sub`/`mul`/`div`.
+        "add" => tensor(linalg::ewise(t, arg_tensor(args, 0, "add")?, |x, y| x + y)),
+        "sub" => tensor(linalg::ewise(t, arg_tensor(args, 0, "sub")?, |x, y| x - y)),
+        "mul" => tensor(linalg::ewise(t, arg_tensor(args, 0, "mul")?, |x, y| x * y)),
+        "div" => tensor(linalg::ewise(t, arg_tensor(args, 0, "div")?, |x, y| x / y)),
         "scale" => Ok(obj("Tensor", linalg::scale(t, as_float(args, 0, "scale")? as f32))),
+        // Ufuncs (n-d, mantêm a forma).
+        "exp" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.exp()))),
+        "log" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.ln()))),
+        "sqrt" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.sqrt()))),
+        "abs" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.abs()))),
+        "sin" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.sin()))),
+        "cos" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.cos()))),
+        "neg" => Ok(obj("Tensor", linalg::map_unary(t, |x| -x))),
+        "pow" => {
+            let p = as_float(args, 0, "pow")? as f32;
+            Ok(obj("Tensor", linalg::map_unary(t, |x| x.powf(p))))
+        }
+        // Reduções por eixo (sem argumento = reduz tudo → escalar).
+        "sum" => reduce_method(t, args, 0.0, |a, b| a + b, false),
+        "mean" => reduce_method(t, args, 0.0, |a, b| a + b, true),
+        "max" => reduce_method(t, args, f32::NEG_INFINITY, f32::max, false),
+        "min" => reduce_method(t, args, f32::INFINITY, f32::min, false),
+        // Forma (n-d): reshape e permute (generaliza transpose).
+        "reshape" => tensor(linalg::reshape(t, arg_shape(args.first(), "reshape")?)),
+        "permute" => {
+            let axes = arg_shape(args.first(), "permute")?;
+            tensor(linalg::permute(t, &axes))
+        }
+        "ndim" => Ok(Value::Int(t.shape.len() as i64)),
         "transpose" => tensor(linalg::transpose(t)),
         "dot" => linalg::dot(t, arg_tensor(args, 0, "dot")?).map(|x| Value::Float(x as f64)),
         "relu" => Ok(obj("Tensor", linalg::relu(t))),
@@ -1075,6 +1146,28 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
         "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
         "is_finite" => Ok(Value::Bool(t.data.iter().all(|x| x.is_finite()))),
         _ => Err(format!("Tensor has no method `{method}`")),
+    }
+}
+
+/// Redução por eixo: sem argumento reduz tudo e devolve um `Float`; com um eixo
+/// (`Int >= 0`) devolve um `Tensor` com esse eixo removido.
+fn reduce_method(
+    t: &ayize_stdlib::linalg::Tensor,
+    args: &[Value],
+    init: f32,
+    f: impl Fn(f32, f32) -> f32,
+    mean: bool,
+) -> Result<Value, String> {
+    let axis = match args.first() {
+        None => None,
+        Some(Value::Int(n)) if *n >= 0 => Some(*n as usize),
+        _ => return Err("E0534: axis must be a non-negative integer".to_string()),
+    };
+    let r = ayize_stdlib::linalg::reduce(t, axis, false, init, f, mean)?;
+    if axis.is_none() {
+        Ok(Value::Float(r.data[0] as f64))
+    } else {
+        Ok(obj("Tensor", r))
     }
 }
 

@@ -12,6 +12,7 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.16 (R6) | 2026-06-19 | 9.3 | 9.0 | 9.4 | 3.0 | **7.5** | 10.0 |
 | 0.1.15 (R5.1) | 2026-06-19 | **9.3** | **9.0** | **9.4** | 3.0 | 3.5 | 10.0 |
 | 0.1.14 (R5) | 2026-06-19 | 8.5 | **8.0** | 9.0 | 3.0 | 3.5 | 10.0 |
 | 0.1.13 (R4) | 2026-06-19 | **8.5** | 7.5 | **9.0** | 3.0 | 3.5 | 10.0 |
@@ -19,6 +20,29 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.16 — 2026-06-19 (Sprint R6: núcleo numérico n-d)
+
+**Foco:** dar ao `Tensor` uma álgebra n-d real (Hugunin), sem tocar na stack de ML.
+
+### ✅ Corrigido (BLOCKERs)
+- **Array n-d real** — `linalg.rs`: motor de strides/coordenadas (`strides_of`); `ewise`,
+  `map_unary`, `reduce`, `reshape`, `permute` operam em rank arbitrário. O `@`/matmul
+  fica 2-D (intencional, testado). Hugunin: *FIXED*.
+- **Broadcasting** — `broadcast_shape` (regras NumPy align-right) + `bcast_offset`; o
+  operador `+` e `.add/.sub/.mul/.div` difundem. Hugunin: *FIXED* (verificado à mão).
+- **Vocabulário numérico** — ufuncs `exp/log/sqrt/abs/sin/cos/neg/pow`; reduções por eixo
+  `sum/mean/max/min` (eixo opcional → escalar ou tensor); `linalg.ones/full/arange`;
+  `reshape/permute/ndim`. Hugunin: *FIXED*.
+
+**Score:** Hugunin **3.5 → 7.5**. nanoGPT reproduz byte-a-byte (ML intacto); 174 testes stdlib.
+Exemplo: `examples/stdlib/ndarray.az`.
+
+### ⏭️ Caminho p/ Hugunin 10 (R6.1)
+- Views strided O(1) (transpose/reshape/slice sem cópia); slicing/indexação por eixo;
+  f64/dtypes; matmul em lote; SIMD nos kernels n-d.
 
 ---
 

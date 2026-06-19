@@ -1,0 +1,28 @@
+// Arrays n-dimensionais (R6): broadcasting, ufuncs e reduções por eixo.
+// O mesmo `Tensor` que treina o GPT serve agora de array numérico geral.
+import linalg
+
+fn main() {
+    // Construção + reshape: um vetor 0..6 vira uma matriz 2x3.
+    let m = linalg.arange(6, 0.0, 1.0).reshape([2, 3])
+    print("m = ${m.to_list()}  shape ${m.shape()}  ndim ${m.ndim()}")
+
+    // Broadcasting: somar uma coluna [2,1] a uma matriz [2,3].
+    let col = linalg.full([2, 1], 100.0)
+    print("m + col (broadcast) = ${m.add(col).to_list()}")
+
+    // Broadcasting linha x coluna -> produto externo de somas [3,1]+[1,4].
+    let r = linalg.arange(3, 0.0, 10.0).reshape([3, 1])
+    let c = linalg.arange(4, 1.0, 1.0).reshape([1, 4])
+    print("outer = ${r.add(c).to_list()}  shape ${r.add(c).shape()}")
+
+    // Reduções por eixo (sem argumento = reduz tudo).
+    print("sum axis0 = ${m.sum(0).to_list()}")   // [3, 5, 7]
+    print("sum axis1 = ${m.sum(1).to_list()}")   // [3, 12]
+    print("mean tudo = ${m.mean()}")             // 2.5
+    print("max tudo  = ${m.max()}")              // 5
+
+    // Ufuncs (mantêm a forma) + permute (transpor n-d).
+    print("sqrt = ${linalg.full([3], 9.0).sqrt().to_list()}")  // [3, 3, 3]
+    print("m^T shape = ${m.permute([1, 0]).shape()}")          // [3, 2]
+}
