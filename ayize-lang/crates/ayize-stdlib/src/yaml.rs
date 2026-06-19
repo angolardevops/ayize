@@ -14,6 +14,10 @@ fn e(msg: impl std::fmt::Display) -> String {
     format!("{}: {msg}", Code::E0563.as_str())
 }
 
+/// Profundidade máxima do estilo *flow* (`[…]`/`{…}`) — barreira anti-DoS para input
+/// não confiável (o aninhamento por blocos já é limitado pelo nº de linhas).
+const MAX_DEPTH: usize = 256;
+
 #[derive(Clone)]
 struct Line {
     indent: usize,
@@ -174,7 +178,7 @@ fn parse_scalar(s: &str) -> Result<Json, String> {
         Some(b'[') | Some(b'{') => {
             let mut f = Flow { b: s.as_bytes(), pos: 0 };
             f.skip_ws();
-            let v = f.value()?;
+            let v = f.value(0)?;
             Ok(v)
         }
         Some(b'"') | Some(b'\'') => Ok(Json::Str(unquote(s))),
@@ -241,11 +245,14 @@ impl Flow<'_> {
             self.pos += 1;
         }
     }
-    fn value(&mut self) -> Result<Json, String> {
+    fn value(&mut self, depth: usize) -> Result<Json, String> {
+        if depth > MAX_DEPTH {
+            return Err(e("nesting too deep"));
+        }
         self.skip_ws();
         match self.b.get(self.pos) {
-            Some(b'[') => self.seq(),
-            Some(b'{') => self.map(),
+            Some(b'[') => self.seq(depth),
+            Some(b'{') => self.map(depth),
             Some(b'"') | Some(b'\'') => Ok(Json::Str(self.quoted())),
             _ => {
                 let start = self.pos;
@@ -272,7 +279,7 @@ impl Flow<'_> {
         }
         unquote(std::str::from_utf8(&self.b[start..self.pos]).unwrap_or(""))
     }
-    fn seq(&mut self) -> Result<Json, String> {
+    fn seq(&mut self, depth: usize) -> Result<Json, String> {
         self.pos += 1; // [
         let mut items = Vec::new();
         loop {
@@ -281,7 +288,7 @@ impl Flow<'_> {
                 self.pos += 1;
                 return Ok(Json::Array(items));
             }
-            items.push(self.value()?);
+            items.push(self.value(depth + 1)?);
             self.skip_ws();
             match self.b.get(self.pos) {
                 Some(b',') => self.pos += 1,
@@ -293,7 +300,7 @@ impl Flow<'_> {
             }
         }
     }
-    fn map(&mut self) -> Result<Json, String> {
+    fn map(&mut self, depth: usize) -> Result<Json, String> {
         self.pos += 1; // {
         let mut pairs = Vec::new();
         loop {
@@ -302,7 +309,7 @@ impl Flow<'_> {
                 self.pos += 1;
                 return Ok(Json::Object(pairs));
             }
-            let k = match self.value()? {
+            let k = match self.value(depth + 1)? {
                 Json::Str(s) => s,
                 other => crate::json::to_string(&other),
             };
@@ -311,7 +318,7 @@ impl Flow<'_> {
                 return Err(e("expected `:` in flow map"));
             }
             self.pos += 1;
-            let v = self.value()?;
+            let v = self.value(depth + 1)?;
             pairs.push((k, v));
             self.skip_ws();
             match self.b.get(self.pos) {
@@ -415,7 +422,11 @@ fn scalar(v: &Json) -> String {
         Json::Null => "null".to_string(),
         Json::Bool(b) => b.to_string(),
         Json::Num(n) => {
-            if n.fract() == 0.0 && n.is_finite() && n.abs() < 9.007e15 {
+            if n.is_nan() {
+                ".nan".to_string() // sentinelas válidas do YAML 1.1
+            } else if n.is_infinite() {
+                if *n < 0.0 { "-.inf".to_string() } else { ".inf".to_string() }
+            } else if n.fract() == 0.0 && n.abs() < 9.007e15 {
                 format!("{}", *n as i64)
             } else {
                 n.to_string()
@@ -487,6 +498,28 @@ server:
         let s = to_string(&j).unwrap();
         let j2 = parse(&s).unwrap();
         assert_eq!(j, j2);
+    }
+
+    #[test]
+    fn flow_aninhamento_profundo_e_recusado() {
+        let deep = format!("x: {}{}", "[".repeat(400), "]".repeat(400));
+        assert!(parse(&deep).is_err());
+    }
+
+    #[test]
+    fn utf8_preservado() {
+        let j = parse("nome: \"café — ação\"\n").unwrap();
+        assert_eq!(j.get("nome"), Some(&Json::Str("café — ação".into())));
+    }
+
+    #[test]
+    fn nan_inf_emitem_sentinelas_validas() {
+        let j = Json::Object(vec![
+            ("a".into(), Json::Num(f64::INFINITY)),
+            ("c".into(), Json::Num(f64::NAN)),
+        ]);
+        let s = to_string(&j).unwrap();
+        assert!(s.contains("a: .inf") && s.contains("c: .nan"), "saiu: {s}");
     }
 
     #[test]
