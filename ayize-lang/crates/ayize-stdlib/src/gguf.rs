@@ -214,8 +214,125 @@ fn f16_to_f32(h: u16) -> f32 {
     }
 }
 
-/// Carrega um tensor **F32/F16** pelo nome (forma + dados em f32). Erro para tipos
-/// quantizados (reconhecidos pelo cabeçalho, mas a desquantização fica no roteiro).
+/// Tamanho do bloco dos quants ggml (Q4_0/Q4_1/Q5_0/Q5_1/Q8_0): 32 valores por bloco.
+const QK: usize = 32;
+
+fn f16_at(raw: &[u8], off: usize) -> f32 {
+    f16_to_f32(u16::from_le_bytes([raw[off], raw[off + 1]]))
+}
+
+/// Bytes em bruto que `n` elementos ocupam, segundo o tipo ggml. `None` = tipo cujo
+/// layout não desempacotamos (ex.: K-quants Q2_K…Q6_K — no roteiro).
+fn type_raw_bytes(dtype: u32, n: usize) -> Option<usize> {
+    let blocks = || n / QK;
+    Some(match dtype {
+        0 => n * 4,             // F32
+        1 => n * 2,             // F16
+        8 => blocks() * (2 + QK), // Q8_0: d(f16) + 32×i8
+        2 => blocks() * (2 + QK / 2), // Q4_0: d(f16) + 16×(2 nibbles)
+        3 => blocks() * (2 + 2 + QK / 2), // Q4_1: d,m(f16) + nibbles
+        6 => blocks() * (2 + 4 + QK / 2), // Q5_0: d(f16) + qh(u32) + nibbles
+        7 => blocks() * (2 + 2 + 4 + QK / 2), // Q5_1: d,m(f16) + qh(u32) + nibbles
+        _ => return None,
+    })
+}
+
+/// Desquantiza `raw` (já com o nº exato de bytes) para `n` floats, segundo o tipo ggml.
+/// Implementa F32, F16 e os quants de bloco lineares Q8_0/Q4_0/Q4_1/Q5_0/Q5_1.
+fn dequantize(dtype: u32, raw: &[u8], n: usize) -> Result<Vec<f32>, String> {
+    let mut out = Vec::with_capacity(n);
+    match dtype {
+        0 => out.extend(raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))),
+        1 => out.extend(raw.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))),
+        8 => {
+            // Q8_0: por bloco, d(f16) + 32 int8 → d·q
+            for blk in raw.chunks_exact(2 + QK) {
+                let d = f16_at(blk, 0);
+                for &q in &blk[2..] {
+                    out.push(d * (q as i8 as f32));
+                }
+            }
+        }
+        2 => {
+            // Q4_0: d(f16) + 16 bytes; nibble baixo → 1ª metade, alto → 2ª; (q-8)·d
+            for blk in raw.chunks_exact(2 + QK / 2) {
+                let d = f16_at(blk, 0);
+                let qs = &blk[2..];
+                let mut lo = [0.0f32; QK / 2];
+                let mut hi = [0.0f32; QK / 2];
+                for (j, &b) in qs.iter().enumerate() {
+                    lo[j] = ((b & 0x0F) as f32 - 8.0) * d;
+                    hi[j] = ((b >> 4) as f32 - 8.0) * d;
+                }
+                out.extend_from_slice(&lo);
+                out.extend_from_slice(&hi);
+            }
+        }
+        3 => {
+            // Q4_1: d,m(f16) + nibbles; q·d + m
+            for blk in raw.chunks_exact(2 + 2 + QK / 2) {
+                let d = f16_at(blk, 0);
+                let m = f16_at(blk, 2);
+                let qs = &blk[4..];
+                let mut lo = [0.0f32; QK / 2];
+                let mut hi = [0.0f32; QK / 2];
+                for (j, &b) in qs.iter().enumerate() {
+                    lo[j] = (b & 0x0F) as f32 * d + m;
+                    hi[j] = (b >> 4) as f32 * d + m;
+                }
+                out.extend_from_slice(&lo);
+                out.extend_from_slice(&hi);
+            }
+        }
+        6 => {
+            // Q5_0: d(f16) + qh(u32) + nibbles; 5º bit vem de qh; (q-16)·d
+            for blk in raw.chunks_exact(2 + 4 + QK / 2) {
+                let d = f16_at(blk, 0);
+                let qh = u32::from_le_bytes([blk[2], blk[3], blk[4], blk[5]]);
+                let qs = &blk[6..];
+                let mut lo = [0.0f32; QK / 2];
+                let mut hi = [0.0f32; QK / 2];
+                for j in 0..QK / 2 {
+                    let xh0 = ((qh >> j) << 4) & 0x10;
+                    let xh1 = (qh >> (j + 12)) & 0x10;
+                    let x0 = ((qs[j] & 0x0F) as u32 | xh0) as i32 - 16;
+                    let x1 = ((qs[j] >> 4) as u32 | xh1) as i32 - 16;
+                    lo[j] = x0 as f32 * d;
+                    hi[j] = x1 as f32 * d;
+                }
+                out.extend_from_slice(&lo);
+                out.extend_from_slice(&hi);
+            }
+        }
+        7 => {
+            // Q5_1: d,m(f16) + qh(u32) + nibbles; q·d + m
+            for blk in raw.chunks_exact(2 + 2 + 4 + QK / 2) {
+                let d = f16_at(blk, 0);
+                let m = f16_at(blk, 2);
+                let qh = u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]);
+                let qs = &blk[8..];
+                let mut lo = [0.0f32; QK / 2];
+                let mut hi = [0.0f32; QK / 2];
+                for j in 0..QK / 2 {
+                    let xh0 = ((qh >> j) << 4) & 0x10;
+                    let xh1 = (qh >> (j + 12)) & 0x10;
+                    let x0 = (qs[j] & 0x0F) as u32 | xh0;
+                    let x1 = (qs[j] >> 4) as u32 | xh1;
+                    lo[j] = x0 as f32 * d + m;
+                    hi[j] = x1 as f32 * d + m;
+                }
+                out.extend_from_slice(&lo);
+                out.extend_from_slice(&hi);
+            }
+        }
+        other => return Err(fmt(format!("desquantização de {} não implementada", dtype_name(other)))),
+    }
+    Ok(out)
+}
+
+/// Carrega um tensor pelo nome (forma + dados em f32), desquantizando se preciso.
+/// Suporta F32, F16 e os quants de bloco Q8_0/Q4_0/Q4_1/Q5_0/Q5_1. Os K-quants
+/// (Q2_K…Q6_K) são reconhecidos no cabeçalho mas ainda não desempacotados.
 pub fn read_tensor_f32(
     r: &mut (impl Read + Seek),
     header: &Header,
@@ -227,25 +344,19 @@ pub fn read_tensor_f32(
         .find(|t| t.name == name)
         .ok_or_else(|| fmt(format!("tensor `{name}` não existe no GGUF")))?;
     let n: usize = t.shape.iter().product::<usize>().max(if t.shape.is_empty() { 0 } else { 1 });
+    let raw_bytes = type_raw_bytes(t.dtype, n).ok_or_else(|| {
+        fmt(format!(
+            "tensor `{name}` é {} — desquantização ainda não suportada (K-quants no roteiro)",
+            dtype_name(t.dtype)
+        ))
+    })?;
+    if t.dtype >= 2 && !n.is_multiple_of(QK) {
+        return Err(fmt(format!("tensor `{name}`: nº de elementos ({n}) não é múltiplo de {QK}")));
+    }
     r.seek(SeekFrom::Start(header.data_start + t.offset)).map_err(io)?;
-    let data = match t.dtype {
-        0 => {
-            let mut buf = vec![0u8; n * 4];
-            r.read_exact(&mut buf).map_err(io)?;
-            buf.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
-        }
-        1 => {
-            let mut buf = vec![0u8; n * 2];
-            r.read_exact(&mut buf).map_err(io)?;
-            buf.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]]))).collect()
-        }
-        other => {
-            return Err(fmt(format!(
-                "tensor `{name}` é {} — só F32/F16 são lidos (desquantização no roteiro)",
-                dtype_name(other)
-            )))
-        }
-    };
+    let mut buf = vec![0u8; raw_bytes];
+    r.read_exact(&mut buf).map_err(io)?;
+    let data = dequantize(t.dtype, &buf, n)?;
     Ok((t.shape.clone(), data))
 }
 
@@ -307,6 +418,39 @@ mod tests {
     fn magic_invalido_e_erro() {
         let mut c = Cursor::new(vec![0u8; 32]);
         assert!(read_header(&mut c).is_err());
+    }
+
+    #[test]
+    fn dequant_q8_0() {
+        // d = 0.5 (f16 0x3800); valor = d·q
+        let mut raw = vec![0x00u8, 0x38];
+        let qs: Vec<i8> = (0..32).map(|i| i as i8 - 4).collect();
+        raw.extend(qs.iter().map(|q| *q as u8));
+        let out = dequantize(8, &raw, 32).unwrap();
+        for (i, q) in qs.iter().enumerate() {
+            assert!((out[i] - 0.5 * (*q as f32)).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn dequant_q4_0() {
+        // d = 0.5; cada byte 0x80 → nibble baixo 0 →(0-8)·d=-4; nibble alto 8 →(8-8)·d=0
+        let mut raw = vec![0x00u8, 0x38];
+        raw.extend(vec![0x80u8; 16]);
+        let out = dequantize(2, &raw, 32).unwrap();
+        assert_eq!(out.len(), 32);
+        for v in &out[..16] {
+            assert!((v - (-4.0)).abs() < 1e-4);
+        }
+        for v in &out[16..] {
+            assert!(v.abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn kquant_nao_suportado() {
+        assert!(type_raw_bytes(12, 256).is_none()); // Q4_K → roteiro
+        assert!(type_raw_bytes(8, 64) == Some(2 * (2 + 32))); // Q8_0: 2 blocos
     }
 
     #[test]
