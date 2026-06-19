@@ -142,12 +142,27 @@ fn main() {
 model.load("modelo.safetensors")     // restaura para inferência/continuação
 </code></pre>
         </div>
+        <p>Para interoperar com o ecossistema <em>llama.cpp</em>, há também um leitor <strong>GGUF</strong>:
+        <code>gguf.info(path)</code> dá o cabeçalho (versão, metadata, lista de tensores com forma e tipo) e
+        <code>gguf.load(path, name)</code> carrega um tensor F32/F16 como <code>Tensor</code>.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">gguf.az — saída real</span></div>
+<pre><code class="language-python">import gguf
+
+fn main() {
+    let info = gguf.info("modelo.gguf")
+    let ts = info["tensors"]
+    print(ts)        // [{name: w, shape: [2, 2], dtype: f32}, ...]
+    let w = gguf.load("modelo.gguf", "w")   // F32/F16 -> Tensor
+    print(w.shape())
+}</code></pre>
+        </div>
         <div class="callout warn">
           <span class="ico">🚧</span>
           <div><p class="ct-title">Roteiro de interop</p>
-          <p>safetensors (ler/escrever) e a quantização (<code>quant</code>, Q4) já estão prontos. Ler
-          <strong>GGUF</strong>/<strong>ONNX</strong> e <em>pickle</em> legado estão no roteiro desta parte — ainda
-          não implementados.</p></div>
+          <p>Prontos: safetensors (ler/escrever), quantização (<code>quant</code>, Q4) e leitura GGUF
+          (cabeçalho + tensores F32/F16). No roteiro: <strong>desquantizar</strong> os blocos GGUF quantizados
+          (Q4_K…), <strong>ONNX</strong> e <em>pickle</em> legado.</p></div>
         </div>
       </section>
 
@@ -176,9 +191,29 @@ impl LoraLinear {
     pub fn params(&self) -> Vec&lt;Var&gt; { vec![self.a.clone(), self.b.clone()] } // só os adaptadores
 }</code></pre>
         </div>
-        <p>O teste de unidade confirma o que importa: treinar os adaptadores faz a loss descer, enquanto os pesos da
-        base <strong>não mudam</strong> (ficam congelados). A integração ao nível do <code>gpt</code> (envolver as
-        <code>Linear</code> da atenção/MLP em <code>LoraLinear</code>) é o passo seguinte da especialização.</p>
+        <p>E está exposto ao nível da linguagem: <code>model.lora(rank)</code> ativa o PEFT sobre um GPT —
+        congela a base e faz com que o <code>train</code> seguinte afine <strong>só os adaptadores</strong>.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">lora.az — saída real</span></div>
+<pre><code class="language-python">import gpt
+import tokenizer
+
+fn main() {
+    let tok = tokenizer.char("ayize treina llms. ayize treina llms.")
+    let ids = tok.encode("ayize treina llms. ayize treina llms.")
+    let model = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)
+    model.train(ids, 60, 0.02)        // pré-treino normal
+
+    model.lora(4)                     // ATIVA LoRA (rank 4) — a base congela
+    let r = model.train(ids, 60, 0.05) // afina SÓ os adaptadores
+    let lf = r["last"]
+    print("finetune LoRA, loss final = ${lf}")  // continua a descer, base intacta
+}</code></pre>
+        </div>
+        <p>O teste de unidade confirma o essencial: depois de <code>model.lora(...)</code>, <code>params()</code> passa
+        a ter só os adaptadores e o treino faz a loss descer, enquanto o <em>state dict</em> da base fica
+        <strong>byte-a-byte inalterado</strong>. (O caminho sem LoRA é o mesmo de sempre — o nanoGPT reproduz
+        idêntico.)</p>
       </section>
 
       <section>
