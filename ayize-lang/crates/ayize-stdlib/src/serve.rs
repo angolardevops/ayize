@@ -14,8 +14,8 @@ fn generate(prompt: &str) -> String {
 
 /// Monta a resposta `chat.completion` (formato OpenAI) a partir do prompt+conteúdo.
 fn build_completion(prompt: &str, content: String) -> Json {
-    let n_prompt = prompt.split_whitespace().count() as f64;
-    let n_completion = content.split_whitespace().count() as f64;
+    let n_prompt = prompt.split_whitespace().count() as i64;
+    let n_completion = content.split_whitespace().count() as i64;
     Json::Object(vec![
         ("id".into(), Json::Str("chatcmpl-ayize-1".into())),
         ("object".into(), Json::Str("chat.completion".into())),
@@ -23,7 +23,7 @@ fn build_completion(prompt: &str, content: String) -> Json {
         (
             "choices".into(),
             Json::Array(vec![Json::Object(vec![
-                ("index".into(), Json::Num(0.0)),
+                ("index".into(), Json::Int(0)),
                 (
                     "message".into(),
                     Json::Object(vec![
@@ -37,9 +37,9 @@ fn build_completion(prompt: &str, content: String) -> Json {
         (
             "usage".into(),
             Json::Object(vec![
-                ("prompt_tokens".into(), Json::Num(n_prompt)),
-                ("completion_tokens".into(), Json::Num(n_completion)),
-                ("total_tokens".into(), Json::Num(n_prompt + n_completion)),
+                ("prompt_tokens".into(), Json::Int(n_prompt)),
+                ("completion_tokens".into(), Json::Int(n_completion)),
+                ("total_tokens".into(), Json::Int(n_prompt + n_completion)),
             ]),
         ),
     ])
