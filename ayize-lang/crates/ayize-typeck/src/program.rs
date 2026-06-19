@@ -14,6 +14,7 @@ use ayize_parser::ast::{Block, Expr, Function, Program, SelectOp, Stmt};
 use std::collections::HashSet;
 
 /// Um diagnóstico de tipo com código (estático) e mensagem.
+#[derive(Debug, Clone)]
 pub struct TypeDiag {
     pub code: &'static str,
     pub msg: String,
@@ -285,46 +286,55 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
 }
 
 fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
+    // Escopo próprio do bloco: os `let` deste bloco ficam visíveis aos statements
+    // SEGUINTES (o tipo flui entre linhas), sem vazar para o bloco exterior.
+    let mut scope = env.clone();
     for s in b {
         match &s.node {
             // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
-            Stmt::Let { ty, value, .. } => {
+            Stmt::Let { name, ty, value, .. } => {
                 let mut inf = Infer::new();
-                record(inf.check_let(ty.as_ref(), value, env), out);
+                record(inf.check_let(ty.as_ref(), value, &scope), out);
+                // Propaga o tipo para os statements seguintes. Conservador (sem falsos
+                // positivos no modo gradual): só anotações EXPLÍCITas — `let s: string = t`
+                // depois de `let t: int = 5` passa a ser apanhado (E0510).
+                if let Some(a) = ty {
+                    scope.define(name, crate::check::ty_of_annotation(a));
+                }
             }
             // O valor de um destructuring é dinâmico (tuplo/lista) — sem anotação, só
             // se verifica a expressão (a aridade é validada em runtime).
-            Stmt::LetTuple { value, .. } => check_one(value, env, out),
-            Stmt::Assign { value, .. } => check_one(value, env, out),
+            Stmt::LetTuple { value, .. } => check_one(value, &scope, out),
+            Stmt::Assign { value, .. } => check_one(value, &scope, out),
             Stmt::SetField { object, value, .. } => {
-                check_one(object, env, out);
-                check_one(value, env, out);
+                check_one(object, &scope, out);
+                check_one(value, &scope, out);
             }
             Stmt::SetIndex { base, index, value } => {
-                check_one(base, env, out);
-                check_one(index, env, out);
-                check_one(value, env, out);
+                check_one(base, &scope, out);
+                check_one(index, &scope, out);
+                check_one(value, &scope, out);
             }
             Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
-                check_one(e, env, out)
+                check_one(e, &scope, out)
             }
             Stmt::Send { chan, value } => {
-                check_one(chan, env, out);
-                check_one(value, env, out);
+                check_one(chan, &scope, out);
+                check_one(value, &scope, out);
             }
             Stmt::Select { cases, default } => {
                 for c in cases {
                     match &c.op {
-                        SelectOp::Recv { chan, .. } => check_one(chan, env, out),
+                        SelectOp::Recv { chan, .. } => check_one(chan, &scope, out),
                         SelectOp::Send { chan, value } => {
-                            check_one(chan, env, out);
-                            check_one(value, env, out);
+                            check_one(chan, &scope, out);
+                            check_one(value, &scope, out);
                         }
                     }
-                    check_block(&c.body, env, out);
+                    check_block(&c.body, &scope, out);
                 }
                 if let Some(b) = default {
-                    check_block(b, env, out);
+                    check_block(b, &scope, out);
                 }
             }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
@@ -333,10 +343,10 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 then_block,
                 else_block,
             } => {
-                check_one(cond, env, out);
-                check_block(then_block, env, out);
+                check_one(cond, &scope, out);
+                check_block(then_block, &scope, out);
                 if let Some(eb) = else_block {
-                    check_block(eb, env, out);
+                    check_block(eb, &scope, out);
                 }
             }
             Stmt::IfLet {
@@ -345,25 +355,25 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 else_block,
                 ..
             } => {
-                check_one(expr, env, out);
-                check_block(then_block, env, out);
+                check_one(expr, &scope, out);
+                check_block(then_block, &scope, out);
                 if let Some(eb) = else_block {
-                    check_block(eb, env, out);
+                    check_block(eb, &scope, out);
                 }
             }
             Stmt::For { iter, body, .. } => {
-                check_one(iter, env, out);
-                check_block(body, env, out);
+                check_one(iter, &scope, out);
+                check_block(body, &scope, out);
             }
             Stmt::While { cond, body } => {
-                check_one(cond, env, out);
-                check_block(body, env, out);
+                check_one(cond, &scope, out);
+                check_block(body, &scope, out);
             }
-            Stmt::Loop { body } => check_block(body, env, out),
+            Stmt::Loop { body } => check_block(body, &scope, out),
             Stmt::Match { scrutinee, arms } => {
-                check_one(scrutinee, env, out);
+                check_one(scrutinee, &scope, out);
                 for arm in arms {
-                    check_block(&arm.body, env, out);
+                    check_block(&arm.body, &scope, out);
                 }
             }
         }
@@ -389,6 +399,7 @@ fn record(r: Result<Ty, TypeError>, out: &mut Vec<TypeDiag>) {
             ),
         }),
         Err(TypeError::ShapeMismatch { msg }) => out.push(TypeDiag { code: "E0513", msg }),
+        Err(TypeError::Infinite { msg }) => out.push(TypeDiag { code: "E0514", msg }),
         Err(TypeError::NotCallable(t)) => out.push(TypeDiag {
             code: "E0530",
             msg: format!("value of type {} is not callable", display_ty(&t)),
