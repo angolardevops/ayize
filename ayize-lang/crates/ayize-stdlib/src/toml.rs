@@ -517,6 +517,30 @@ mod tests {
     }
 
     #[test]
+    fn fuzz_nao_entra_em_panico() {
+        // Nunca deve entrar em pânico (só Ok/Err) — bytes aleatórios + truncagens.
+        let mut seed: u64 = 0xC0FFEE;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed >> 1
+        };
+        for _ in 0..3000 {
+            let len = (next() % 80) as usize;
+            // alfabeto enviesado para os tokens do TOML (=[]{}.#"'\n etc.)
+            let alpha = b"abc=[]{}.,#\"'\n\t 0123_-:";
+            let bytes: Vec<u8> = (0..len).map(|_| alpha[(next() as usize) % alpha.len()]).collect();
+            let s = String::from_utf8(bytes).unwrap();
+            let _ = parse(&s);
+        }
+        let valid = "title=\"x\"\nport=8080\n[s]\nhost=\"h\"\nports=[80,443]\n[[i]]\nn=1\n";
+        for i in 0..=valid.len() {
+            if valid.is_char_boundary(i) {
+                let _ = parse(&valid[..i]);
+            }
+        }
+    }
+
+    #[test]
     fn erro_semantico_aponta_a_linha_e_coluna() {
         // duplicate key reporta a posição da CHAVE (linha 2, coluna 1), não o fim da linha.
         let err = parse("a = 1\na = 2").unwrap_err();
