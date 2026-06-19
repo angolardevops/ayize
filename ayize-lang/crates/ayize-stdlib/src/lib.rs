@@ -19,6 +19,7 @@ pub mod flags;
 pub mod frame;
 pub mod fs;
 pub mod gguf;
+pub mod toml;
 pub mod gpt;
 pub mod hash;
 pub mod http;
