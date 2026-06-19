@@ -252,6 +252,71 @@ pub fn try_run_file(path: &Path) -> Result<Value, String> {
     conc::run_program(&src, Some(base))
 }
 
+/// Constrói o environment do REPL: global com os nativos (sem correr `main`).
+pub fn repl_env() -> Env {
+    let g = global();
+    define_builtins(&g);
+    g
+}
+
+/// `true` se o buffer ainda tem chavetas/parênteses/parênteses rectos por fechar
+/// (o REPL continua a ler linhas até estar equilibrado).
+pub fn needs_more(src: &str) -> bool {
+    use ayize_lexer::Token;
+    let Ok(toks) = ayize_lexer::tokenize(src) else {
+        return false; // erro de lexing → deixa o eval reportá-lo, não pendures à espera
+    };
+    let mut depth = 0i32;
+    for (t, _) in &toks {
+        match t {
+            Token::LBrace | Token::LParen | Token::LBracket => depth += 1,
+            Token::RBrace | Token::RParen | Token::RBracket => depth -= 1,
+            _ => {}
+        }
+    }
+    depth > 0
+}
+
+/// Avalia uma entrada do REPL no environment persistente `g`. Declarações de topo
+/// (`fn`/`type`/`import`) registam-se em `g`; os statements/expressões executam-se.
+/// Devolve o valor da última expressão (para imprimir), ou `None`.
+pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Value>, String> {
+    use ayize_parser::ast::{Spanned, Stmt};
+    // 1) Declaração(ões) de topo: `fn`, `type`, `import`.
+    if let Ok(prog) = parse_src(input) {
+        if !prog.functions.is_empty() || !prog.types.is_empty() || !prog.imports.is_empty() {
+            let mut visited = HashSet::new();
+            define_program_into(&prog, g, base, &mut visited)?;
+            return Ok(None);
+        }
+    }
+    // 2) Statements / expressão, executados no environment persistente.
+    let toks = ayize_lexer::tokenize(input).map_err(|e| {
+        let (l, c) = ayize_lexer::line_col(input, e.span.start);
+        format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
+    })?;
+    let mut p = Parser::new(toks).with_src(input);
+    let mut last = None;
+    while !p.at_end() {
+        let stmt = p.parse_stmt().map_err(|e| {
+            let (l, c) = ayize_lexer::line_col(input, e.span.start);
+            format!("syntax error at {l}:{c}: {}", e.msg)
+        })?;
+        match stmt {
+            Stmt::Expr(e) => {
+                let v = eval_expr(&e, g).map_err(|c| c.into_message())?;
+                last = if matches!(v, Value::Nil) { None } else { Some(v) };
+            }
+            other => {
+                let block = vec![Spanned { line: 1, node: other }];
+                exec_block(&block, g).map_err(|c| c.into_message())?;
+                last = None;
+            }
+        }
+    }
+    Ok(last)
+}
+
 /// O resultado de um teste: `(nome, Ok(()) se passou | Err(mensagem) se falhou)`.
 pub type TestOutcome = (String, Result<(), String>);
 
@@ -289,6 +354,44 @@ pub fn load(src: &str) -> Env {
 /// Corre um programa (versão de conveniência que entra em pânico em erro — testes).
 pub fn run(src: &str) -> Value {
     try_run(src).expect("invalid Ayize program")
+}
+
+#[cfg(test)]
+mod repl_tests {
+    use super::*;
+
+    #[test]
+    fn persiste_e_avalia() {
+        let g = repl_env();
+        assert_eq!(repl_eval(&g, "let x = 21", None).unwrap(), None);
+        assert_eq!(repl_eval(&g, "fn dobro(n) { return n * 2 }", None).unwrap(), None);
+        assert_eq!(repl_eval(&g, "dobro(x)", None).unwrap(), Some(Value::Int(42)));
+        assert_eq!(repl_eval(&g, "2 + 3 * 4", None).unwrap(), Some(Value::Int(14)));
+    }
+
+    #[test]
+    fn erro_nao_envenena_o_estado() {
+        let g = repl_env();
+        repl_eval(&g, "let x = 99", None).unwrap();
+        assert!(repl_eval(&g, "y + 1", None).is_err());
+        assert_eq!(repl_eval(&g, "x", None).unwrap(), Some(Value::Int(99)));
+    }
+
+    #[test]
+    fn statement_devolve_none() {
+        let g = repl_env();
+        assert_eq!(repl_eval(&g, "let mut s = 0", None).unwrap(), None);
+        assert_eq!(repl_eval(&g, "for i in 0..5 { s += i }", None).unwrap(), None);
+        assert_eq!(repl_eval(&g, "s", None).unwrap(), Some(Value::Int(10)));
+    }
+
+    #[test]
+    fn needs_more_deteta_desequilibrio() {
+        assert!(needs_more("fn f() {"));
+        assert!(!needs_more("fn f() {}"));
+        assert!(needs_more("foo(1, "));
+        assert!(!needs_more("foo(1, 2)"));
+    }
 }
 
 #[cfg(test)]

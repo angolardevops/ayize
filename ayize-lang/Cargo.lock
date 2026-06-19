@@ -88,6 +88,7 @@ version = "0.1.4"
 dependencies = [
  "ayize-compiler",
  "ayize-driver",
+ "ayize-interp",
  "ayize-lexer",
  "ayize-parser",
  "ayize-sema",
