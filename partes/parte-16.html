@@ -75,7 +75,9 @@
         <p>O <code>tokenizer</code> converte texto em ids (<code>char</code> ao nível do caractere, ou <code>bpe</code>
         treinado por <em>byte-pair encoding</em>). O <code>dataset</code> carrega dados para treino:
         <code>dataset.text(path)</code>, <code>dataset.lines(path)</code>, <code>dataset.jsonl(path)</code> (um JSON
-        por linha) e <code>dataset.split(lista, frac)</code> para separar treino/validação.</p>
+        por linha) e <code>dataset.split(lista, frac, [seed])</code> para separar treino/validação. <strong>Sem
+        <code>seed</code> o corte é contíguo (não baralha)</strong> — passa um <code>seed</code> se os dados
+        estiverem ordenados (por classe/tempo), senão treino e validação ficam com distribuições disjuntas.</p>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">dados.az</span></div>
 <pre><code class="language-python">import dataset
@@ -156,7 +158,7 @@ fn main() {
     let info = gguf.info("modelo.gguf")
     let ts = info["tensors"]
     print(ts)        // [{name: w, shape: [2, 2], dtype: f32}, ...]
-    let w = gguf.load("modelo.gguf", "w")   // F32/F16 -> Tensor
+    let w = gguf.load("modelo.gguf", "w")   // F32/F16/Q8_0..Q5_1 -> Tensor
     print(w.shape())
 }</code></pre>
         </div>

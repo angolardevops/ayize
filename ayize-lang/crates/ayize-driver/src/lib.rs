@@ -532,7 +532,7 @@ mod tests {
             Value::Int(2)
         );
         assert_eq!(
-            run_str("fn main() { return {\"a\": 1}.has(\"a\") }").unwrap(),
+            run_str("fn main() { return {\"a\": 1}.contains(\"a\") }").unwrap(),
             Value::Bool(true)
         );
         assert_eq!(
