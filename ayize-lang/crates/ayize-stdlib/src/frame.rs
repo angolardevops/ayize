@@ -443,51 +443,125 @@ pub fn col_ewise(a: &[Cell], b: &[Cell], f: impl Fn(f64, f64) -> f64) -> Vec<Cel
         .collect()
 }
 
-/// Uma operação adiada de um `Lazy` (frontend lazy estilo Polars).
+/// O lado direito de uma expressão `with_column` lazy: outra coluna (por nome) ou um
+/// escalar. Diferido (resolvido em `collect` contra o frame intermédio).
+#[derive(Clone)]
+pub enum WcArg {
+    Col(String),
+    Scalar(Cell),
+}
+
+/// Uma operação adiada de um `Lazy` (frontend lazy estilo Polars). `Filter` e
+/// `WithColumn` guardam uma **expressão por nome de coluna** (não dados pré-calculados),
+/// para serem avaliados em `collect` contra o frame INTERMÉDIO — correto mesmo depois de
+/// `sort`/`head`/`group_by` (ao contrário de uma máscara/coluna capturada da origem).
 #[derive(Clone)]
 pub enum LazyOp {
     Select(Vec<String>),
-    Filter(Vec<bool>),
+    /// `coluna op valor` (op ∈ gt/lt/ge/le/eq/ne) → predicado adiado.
+    Filter { col: String, op: String, val: Cell },
     GroupBy(Vec<String>, Vec<(String, String)>),
     Sort(String, bool),
     Head(usize),
     Dropna,
     Fillna(Cell),
     Rename(String, String),
-    WithColumn(String, Vec<Cell>),
+    /// `nome = esquerda op direita` (op ∈ +/-/*//) → coluna derivada adiada.
+    WithColumn { name: String, left: String, op: String, right: WcArg },
 }
 
-/// Frame **lazy**: acumula transformações e só as executa em `collect()`. Permite o
-/// idioma `df.lazy().filter(...).group_by(...).collect()` (estilo Polars), abrindo a
-/// porta a otimizações futuras (pushdown/fusão) sem mudar a API.
+/// Predicado de uma célula contra um valor (mesma semântica do `Column::gt/...`: nulos
+/// e tipos incomparáveis → `false`).
+fn pred(cell: &Cell, op: &str, val: &Cell) -> bool {
+    use std::cmp::Ordering;
+    match op {
+        "eq" => cell == val,
+        "ne" => cell != val,
+        _ => {
+            let ord = match (cell.as_f64(), val.as_f64()) {
+                (Some(a), Some(b)) => a.partial_cmp(&b),
+                _ => match (cell, val) {
+                    (Cell::Str(a), Cell::Str(b)) => Some(a.cmp(b)),
+                    _ => None,
+                },
+            };
+            match ord {
+                Some(Ordering::Greater) => matches!(op, "gt" | "ge"),
+                Some(Ordering::Less) => matches!(op, "lt" | "le"),
+                Some(Ordering::Equal) => matches!(op, "ge" | "le"),
+                None => false,
+            }
+        }
+    }
+}
+
+/// Coluna derivada `esquerda op direita` (aritmética; não-numérico → `Null`).
+fn derive(f: &Frame, left: &str, op: &str, right: &WcArg) -> Result<Vec<Cell>, String> {
+    let lc = f.column(left)?;
+    let opf: fn(f64, f64) -> f64 = match op {
+        "+" => |a, b| a + b,
+        "-" => |a, b| a - b,
+        "*" => |a, b| a * b,
+        "/" => |a, b| a / b,
+        _ => return Err(format!("E0533: unknown with_column op `{op}` (use + - * /)")),
+    };
+    match right {
+        WcArg::Col(r) => Ok(col_ewise(lc, f.column(r)?, opf)),
+        WcArg::Scalar(s) => {
+            let sv = s.as_f64();
+            Ok(lc.iter()
+                .map(|c| match (c.as_f64(), sv) {
+                    (Some(a), Some(b)) => Cell::Float(opf(a, b)),
+                    _ => Cell::Null,
+                })
+                .collect())
+        }
+    }
+}
+
+/// Frame **lazy**: acumula transformações e só as executa em `collect()`. A fonte é
+/// partilhada por `Rc` (encadear não copia o frame), e `filter`/`with_column` são
+/// expressões adiadas resolvidas contra o intermédio — composição correta.
 #[derive(Clone)]
 pub struct Lazy {
-    pub frame: Frame,
+    pub frame: std::rc::Rc<Frame>,
     pub ops: Vec<LazyOp>,
 }
 
 impl Lazy {
-    /// Acrescenta uma operação (devolve um novo `Lazy` — encadeável).
+    /// Cria um `Lazy` a partir de um frame (a fonte passa a ser partilhada por `Rc`).
+    pub fn new(frame: Frame) -> Lazy {
+        Lazy { frame: std::rc::Rc::new(frame), ops: Vec::new() }
+    }
+
+    /// Acrescenta uma operação (devolve um novo `Lazy` — encadeável; só bumpa o `Rc`).
     pub fn with(&self, op: LazyOp) -> Lazy {
         let mut ops = self.ops.clone();
         ops.push(op);
-        Lazy { frame: self.frame.clone(), ops }
+        Lazy { frame: std::rc::Rc::clone(&self.frame), ops }
     }
 
-    /// Materializa: aplica todas as operações por ordem ao frame de origem.
+    /// Materializa: aplica as operações por ordem. `filter`/`with_column` avaliam a sua
+    /// expressão contra o frame INTERMÉDIO (não a origem) — correto após sort/head/etc.
     pub fn collect(&self) -> Result<Frame, String> {
-        let mut f = self.frame.clone();
+        let mut f = (*self.frame).clone();
         for op in &self.ops {
             f = match op {
                 LazyOp::Select(c) => f.select(c)?,
-                LazyOp::Filter(m) => f.filter(m)?,
+                LazyOp::Filter { col, op, val } => {
+                    let mask: Vec<bool> = f.column(col)?.iter().map(|c| pred(c, op, val)).collect();
+                    f.filter(&mask)?
+                }
                 LazyOp::GroupBy(k, a) => f.group_by(k, a)?,
                 LazyOp::Sort(b, d) => f.sort(b, *d)?,
                 LazyOp::Head(n) => f.head(*n),
                 LazyOp::Dropna => f.dropna(),
                 LazyOp::Fillna(c) => f.fillna(c.clone()),
                 LazyOp::Rename(o, n) => f.rename(o, n)?,
-                LazyOp::WithColumn(n, c) => f.with_column(n, c.clone())?,
+                LazyOp::WithColumn { name, left, op, right } => {
+                    let col = derive(&f, left, op, right)?;
+                    f.with_column(name, col)?
+                }
             };
         }
         Ok(f)
@@ -645,14 +719,58 @@ mod tests {
     fn lazy_difere_e_materializa() {
         let f = frame(); // cat: a,b,a,b ; preco: 10,20,30,null
         // lazy: filtra preço>=20 e ordena desc — só corre no collect.
-        let mask: Vec<bool> =
-            f.column("preco").unwrap().iter().map(|c| c.as_f64().map(|v| v >= 20.0).unwrap_or(false)).collect();
-        let lz = Lazy { frame: f.clone(), ops: vec![] }
-            .with(LazyOp::Filter(mask))
+        let lz = Lazy::new(f.clone())
+            .with(LazyOp::Filter { col: "preco".into(), op: "ge".into(), val: Cell::Int(20) })
             .with(LazyOp::Sort("preco".into(), true));
         let out = lz.collect().unwrap();
         assert_eq!(out.nrows(), 2); // 20 e 30 (10 fora, null fora)
         assert_eq!(out.column("preco").unwrap()[0], Cell::Int(30)); // desc
+    }
+
+    #[test]
+    fn lazy_filter_apos_sort_e_correto() {
+        // Regressão do bug: o predicado é avaliado contra o INTERMÉDIO, por isso
+        // sort→filter dá o resultado certo (e não linhas desalinhadas da origem).
+        let f = frame(); // preco: 10,20,30,null
+        let out = Lazy::new(f.clone())
+            .with(LazyOp::Sort("preco".into(), true)) // 30,20,10,null
+            .with(LazyOp::Filter { col: "preco".into(), op: "ge".into(), val: Cell::Int(20) })
+            .collect()
+            .unwrap();
+        assert_eq!(out.nrows(), 2);
+        assert_eq!(out.column("preco").unwrap()[0], Cell::Int(30));
+        assert_eq!(out.column("preco").unwrap()[1], Cell::Int(20));
+    }
+
+    #[test]
+    fn lazy_filter_apos_head_nao_rebenta() {
+        // Antes: máscara da origem (4) aplicada a head(2) → erro de comprimento.
+        // Agora: o predicado avalia contra o head(2). 30,20 ficam; ambos >=20.
+        let f = frame();
+        let out = Lazy::new(f.clone())
+            .with(LazyOp::Sort("preco".into(), true)) // 30,20,10,null
+            .with(LazyOp::Head(2)) // 30,20
+            .with(LazyOp::Filter { col: "preco".into(), op: "ge".into(), val: Cell::Int(25) })
+            .collect()
+            .unwrap();
+        assert_eq!(out.nrows(), 1); // só 30 >= 25
+        assert_eq!(out.column("preco").unwrap()[0], Cell::Int(30));
+    }
+
+    #[test]
+    fn lazy_with_column_derivada() {
+        let f = frame(); // preco: 10,20,30,null
+        let out = Lazy::new(f.clone())
+            .with(LazyOp::WithColumn {
+                name: "dobro".into(),
+                left: "preco".into(),
+                op: "*".into(),
+                right: WcArg::Scalar(Cell::Int(2)),
+            })
+            .collect()
+            .unwrap();
+        assert_eq!(out.column("dobro").unwrap()[0], Cell::Float(20.0));
+        assert_eq!(out.column("dobro").unwrap()[3], Cell::Null); // null * 2 = null
     }
 
     #[test]
