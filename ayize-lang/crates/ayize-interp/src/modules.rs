@@ -228,7 +228,7 @@ fn as_float(args: &[Value], i: usize, what: &str) -> Result<f64, String> {
         Some(Value::Float(x)) => Ok(*x),
         Some(Value::Int(n)) => Ok(*n as f64),
         Some(other) => Err(format!("E0531: expected a number for {what}, got {}", crate::value::type_name(other))),
-        None => Err(format!("E0531: {what} is missing an argument")),
+        None => Err(format!("E0533: {what} is missing an argument")),
     }
 }
 
@@ -265,7 +265,7 @@ fn as_fields(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
 
 fn emit(level: ayize_stdlib::log::Level, args: &[Value]) -> Result<Value, String> {
     if args.is_empty() {
-        return Err("E0531: log expects a message".to_string());
+        return Err("E0533: log expects a message".to_string());
     }
     let msg = as_str(&args[0], "log message")?;
     let fields = as_fields(args.get(1))?;
@@ -287,9 +287,9 @@ fn log_error(args: &[Value]) -> Result<Value, String> {
 // ── crypto (CSPRNG do SO) — funções falíveis → devolvem Ok/Err da Ayize ──────
 
 fn need_count(args: &[Value], what: &str) -> Result<usize, String> {
-    let n = as_int(args.first().ok_or_else(|| format!("E0531: {what} expects a count"))?, what)?;
+    let n = as_int(args.first().ok_or_else(|| format!("E0533: {what} expects a count"))?, what)?;
     if n < 0 {
-        return Err(format!("E0531: {what} count must be non-negative"));
+        return Err(format!("E0534: {what} count must be non-negative"));
     }
     Ok(n as usize)
 }
@@ -340,7 +340,7 @@ fn as_bytes(v: Option<&Value>) -> Result<Vec<u8>, String> {
             for item in xs.borrow().iter() {
                 let n = as_int(item, "byte")?;
                 if !(0..=255).contains(&n) {
-                    return Err(format!("E0531: byte out of range (0..=255): {n}"));
+                    return Err(format!("E0534: byte out of range (0..=255): {n}"));
                 }
                 out.push(n as u8);
             }
@@ -367,7 +367,7 @@ fn hash_sha256(args: &[Value]) -> Result<Value, String> {
 // ── path (manipulação de caminhos, puro) ─────────────────────────────────────
 
 fn arg_str(args: &[Value], i: usize, method: &str) -> Result<String, String> {
-    Ok(as_str(args.get(i).ok_or_else(|| format!("E0531: {method} is missing an argument"))?, method)?.to_string())
+    Ok(as_str(args.get(i).ok_or_else(|| format!("E0533: {method} is missing an argument"))?, method)?.to_string())
 }
 
 /// `Option<String>` da stdlib → `Str` ou `nil` na Ayize.
@@ -512,7 +512,7 @@ fn regex_method(re: &ayize_stdlib::regex::Regex, method: &str, args: &[Value]) -
 
 /// `random.Rng(seed)` — cria um gerador com seed determinística (reprodutível).
 fn rng_new(args: &[Value]) -> Result<Value, String> {
-    let seed = as_int(args.first().ok_or("E0531: Rng expects a seed")?, "Rng")? as u64;
+    let seed = as_int(args.first().ok_or("E0533: Rng expects a seed")?, "Rng")? as u64;
     Ok(obj("Rng", std::cell::RefCell::new(ayize_stdlib::random::Rng::new(seed))))
 }
 
@@ -528,8 +528,8 @@ fn rng_method(
         "uniform" => Ok(Value::Float(r.uniform(as_float(args, 0, "uniform")?, as_float(args, 1, "uniform")?))),
         "normal" => Ok(Value::Float(r.normal(as_float(args, 0, "normal")?, as_float(args, 1, "normal")?))),
         "range" => {
-            let lo = as_int(args.first().ok_or("E0531: range expects lo")?, "range")?;
-            let hi = as_int(args.get(1).ok_or("E0531: range expects hi")?, "range")?;
+            let lo = as_int(args.first().ok_or("E0533: range expects lo")?, "range")?;
+            let hi = as_int(args.get(1).ok_or("E0533: range expects hi")?, "range")?;
             Ok(Value::Int(r.range(lo, hi)))
         }
         "shuffle" => match args.first() {
@@ -537,7 +537,7 @@ fn rng_method(
                 r.shuffle(&mut xs.borrow_mut());
                 Ok(Value::Nil)
             }
-            _ => Err("E0531: shuffle expects a list".to_string()),
+            _ => Err("E0533: shuffle expects a list".to_string()),
         },
         _ => Err(format!("Rng has no method `{method}`")),
     }
@@ -561,7 +561,7 @@ fn rows_to_value(rows: Vec<Vec<String>>) -> Value {
 /// Lista de listas de strings → `Vec<Vec<String>>` (para `csv.write`).
 fn value_to_rows(v: Option<&Value>) -> Result<Vec<Vec<String>>, String> {
     let Some(Value::List(rows)) = v else {
-        return Err("E0531: write expects a list of rows".to_string());
+        return Err("E0533: write expects a list of rows".to_string());
     };
     let mut out = Vec::new();
     for row in rows.borrow().iter() {
@@ -650,7 +650,7 @@ fn value_to_json(v: &Value) -> Result<Json, String> {
         Value::Map(m) => Json::Object(
             m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
         ),
-        other => return Err(format!("E0531: {} cannot be serialized to JSON", crate::value::type_name(other))),
+        other => return Err(format!("E0535: {} cannot be serialized to JSON", crate::value::type_name(other))),
     })
 }
 
@@ -663,16 +663,16 @@ fn json_parse(args: &[Value]) -> Result<Value, String> {
 }
 
 fn json_to_string(args: &[Value]) -> Result<Value, String> {
-    let j = value_to_json(args.first().ok_or("E0531: to_string expects a value")?)?;
+    let j = value_to_json(args.first().ok_or("E0533: to_string expects a value")?)?;
     Ok(Value::Str(Rc::new(ayize_stdlib::json::to_string(&j))))
 }
 
 fn json_jq(args: &[Value]) -> Result<Value, String> {
-    let j = value_to_json(args.first().ok_or("E0531: jq expects a value")?)?;
+    let j = value_to_json(args.first().ok_or("E0533: jq expects a value")?)?;
     let indent = match args.get(1) {
         Some(Value::Int(n)) if *n >= 0 => *n as usize,
         None => 2,
-        _ => return Err("E0531: jq indent must be a non-negative integer".to_string()),
+        _ => return Err("E0534: jq indent must be a non-negative integer".to_string()),
     };
     Ok(Value::Str(Rc::new(ayize_stdlib::json::jq(&j, indent))))
 }
@@ -843,8 +843,8 @@ fn call_handler(handler: &Value, req: Value) -> Result<Value, String> {
 /// devolve a resposta. É a lógica pura de um servidor (request → response),
 /// testável sem sockets; o `http.serve` é o mesmo sobre TCP real.
 fn http_dispatch(args: &[Value]) -> Result<Value, String> {
-    let handler = args.first().ok_or("E0531: dispatch expects (handler, request)")?;
-    let req = args.get(1).ok_or("E0531: dispatch expects a request map")?.clone();
+    let handler = args.first().ok_or("E0533: dispatch expects (handler, request)")?;
+    let req = args.get(1).ok_or("E0533: dispatch expects a request map")?.clone();
     call_handler(handler, req)
 }
 
@@ -854,7 +854,7 @@ fn http_dispatch(args: &[Value]) -> Result<Value, String> {
 fn http_serve(args: &[Value]) -> Result<Value, String> {
     use std::io::{Read, Write};
     let addr = arg_str(args, 0, "serve")?;
-    let handler = args.get(1).ok_or("E0531: serve expects (addr, handler)")?.clone();
+    let handler = args.get(1).ok_or("E0533: serve expects (addr, handler)")?.clone();
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("serve bind failed: {e}"))?;
     for stream in listener.incoming() {
         let mut s = match stream {
@@ -929,13 +929,13 @@ fn as_f32_list(v: Option<&Value>, what: &str) -> Result<Vec<f32>, String> {
             }
             Ok(out)
         }
-        _ => Err(format!("E0531: {what} expects a list of numbers")),
+        _ => Err(format!("E0533: {what} expects a list of numbers")),
     }
 }
 
 fn la_matrix(args: &[Value]) -> Result<Value, String> {
     let rows = need_count(args, "matrix")?;
-    let cols = as_int(args.get(1).ok_or("E0531: matrix expects cols")?, "matrix")? as usize;
+    let cols = as_int(args.get(1).ok_or("E0533: matrix expects cols")?, "matrix")? as usize;
     let data = as_f32_list(args.get(2), "matrix data")?;
     Ok(match ayize_stdlib::linalg::Tensor::matrix(rows, cols, data) {
         Ok(t) => ok(obj("Tensor", t)),
@@ -993,7 +993,7 @@ fn math_abs(a: &[Value]) -> Result<Value, String> {
         Some(Value::Int(n)) => Ok(Value::Int(n.abs())),
         Some(Value::Float(x)) => Ok(Value::Float(x.abs())),
         Some(other) => Err(format!("E0531: abs expects a number, got {}", crate::value::type_name(other))),
-        None => Err("E0531: abs is missing an argument".into()),
+        None => Err("E0533: abs is missing an argument".into()),
     }
 }
 /// `min`/`max` comparam numericamente e devolvem o valor vencedor (tipo preservado).
@@ -1010,8 +1010,8 @@ fn math_max(a: &[Value]) -> Result<Value, String> {
 /// (init estável p/ matmul), **determinístico** pela `seed` (pilar: mesma seed → mesmos pesos).
 fn la_randn(args: &[Value]) -> Result<Value, String> {
     let rows = need_count(args, "randn")?;
-    let cols = as_int(args.get(1).ok_or("E0531: randn expects cols")?, "randn")? as usize;
-    let seed = as_int(args.get(2).ok_or("E0531: randn expects a seed")?, "randn")? as u64;
+    let cols = as_int(args.get(1).ok_or("E0533: randn expects cols")?, "randn")? as usize;
+    let seed = as_int(args.get(2).ok_or("E0533: randn expects a seed")?, "randn")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     let std = 1.0 / (cols.max(1) as f64).sqrt();
     let data: Vec<f32> = (0..rows * cols).map(|_| rng.normal(0.0, std) as f32).collect();
@@ -1025,13 +1025,13 @@ fn la_zeros(args: &[Value]) -> Result<Value, String> {
             for item in xs.borrow().iter() {
                 let n = as_int(item, "zeros dim")?;
                 if n < 0 {
-                    return Err("E0531: zeros dims must be non-negative".to_string());
+                    return Err("E0534: zeros dims must be non-negative".to_string());
                 }
                 s.push(n as usize);
             }
             s
         }
-        _ => return Err("E0531: zeros expects a shape list".to_string()),
+        _ => return Err("E0533: zeros expects a shape list".to_string()),
     };
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::zeros(shape)))
 }
@@ -1062,7 +1062,7 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
             let threads = match args.get(1) {
                 Some(Value::Int(n)) if *n >= 1 => *n as usize,
                 None => linalg::num_threads(),
-                _ => return Err("E0531: matmul_parallel threads must be a positive integer".to_string()),
+                _ => return Err("E0534: matmul_parallel threads must be a positive integer".to_string()),
             };
             tensor(linalg::matmul_parallel(t, other, threads))
         }
@@ -1092,9 +1092,9 @@ fn tok_char(args: &[Value]) -> Result<Value, String> {
 
 fn tok_bpe(args: &[Value]) -> Result<Value, String> {
     let text = arg_str(args, 0, "bpe")?;
-    let vocab = as_int(args.get(1).ok_or("E0531: bpe expects (text, vocab_size)")?, "bpe vocab")?;
+    let vocab = as_int(args.get(1).ok_or("E0533: bpe expects (text, vocab_size)")?, "bpe vocab")?;
     if vocab < 256 {
-        return Err("E0531: bpe vocab_size must be >= 256".to_string());
+        return Err("E0534: bpe vocab_size must be >= 256".to_string());
     }
     Ok(obj("Bpe", ayize_stdlib::tokenizer::Bpe::train(&text, vocab as usize)))
 }
@@ -1107,13 +1107,13 @@ fn arg_ids(args: &[Value], i: usize, method: &str) -> Result<Vec<usize>, String>
             for item in xs.borrow().iter() {
                 let n = as_int(item, "id")?;
                 if n < 0 {
-                    return Err(format!("E0531: `{method}` ids must be >= 0"));
+                    return Err(format!("E0534: `{method}` ids must be >= 0"));
                 }
                 out.push(n as usize);
             }
             Ok(out)
         }
-        _ => Err(format!("E0531: `{method}` expects a list of ids")),
+        _ => Err(format!("E0533: `{method}` expects a list of ids")),
     }
 }
 
@@ -1146,15 +1146,15 @@ fn bpe_method(t: &ayize_stdlib::tokenizer::Bpe, method: &str, args: &[Value]) ->
 
 fn gpt_new(args: &[Value]) -> Result<Value, String> {
     let dim = |i: usize, what: &str| -> Result<usize, String> {
-        let n = as_int(args.get(i).ok_or_else(|| format!("E0531: gpt.new missing {what}"))?, what)?;
+        let n = as_int(args.get(i).ok_or_else(|| format!("E0533: gpt.new missing {what}"))?, what)?;
         if n <= 0 {
-            return Err(format!("E0531: gpt.new {what} must be > 0"));
+            return Err(format!("E0534: gpt.new {what} must be > 0"));
         }
         Ok(n as usize)
     };
     let (vocab, d, block, hidden, heads) =
         (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
-    let seed = as_int(args.get(5).ok_or("E0531: gpt.new expects a seed")?, "seed")? as u64;
+    let seed = as_int(args.get(5).ok_or("E0533: gpt.new expects a seed")?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, &mut rng)))
 }
@@ -1164,7 +1164,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .train(ids, steps, lr) → {first, last} (a loss inicial e final)
         "train" => {
             let ids = arg_ids(args, 0, "train")?;
-            let steps = as_int(args.get(1).ok_or("E0531: train expects steps")?, "steps")?.max(0) as usize;
+            let steps = as_int(args.get(1).ok_or("E0533: train expects steps")?, "steps")?.max(0) as usize;
             let lr = as_float(args, 2, "train")? as f32;
             let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
             let map = vec![
@@ -1176,9 +1176,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
         "generate" => {
             let prompt = arg_ids(args, 0, "generate")?;
-            let n_new = as_int(args.get(1).ok_or("E0531: generate expects n_new")?, "n_new")?.max(0) as usize;
+            let n_new = as_int(args.get(1).ok_or("E0533: generate expects n_new")?, "n_new")?.max(0) as usize;
             let temp = as_float(args, 2, "generate")? as f32;
-            let seed = as_int(args.get(3).ok_or("E0531: generate expects a seed")?, "seed")? as u64;
+            let seed = as_int(args.get(3).ok_or("E0533: generate expects a seed")?, "seed")? as u64;
             let mut rng = ayize_stdlib::random::Rng::new(seed);
             let out = g.generate(&prompt, n_new, temp, &mut rng);
             Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
@@ -1187,26 +1187,26 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         "save" => {
             let path = arg_str(args, 0, "save")?;
             let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
-            std::fs::write(&path, bytes).map_err(|e| format!("E0531: could not write '{path}': {e}"))?;
+            std::fs::write(&path, bytes).map_err(|e| format!("E0536: could not write '{path}': {e}"))?;
             Ok(Value::Nil)
         }
         // .load(path) → carrega pesos safetensors PARA ESTE modelo. A arquitetura tem
         // de bater (validação de shape: mismatch → erro limpo, nunca corrupção silenciosa).
         "load" => {
             let path = arg_str(args, 0, "load")?;
-            let bytes = std::fs::read(&path).map_err(|e| format!("E0531: could not read '{path}': {e}"))?;
-            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("E0531: {e}"))?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("E0536: could not read '{path}': {e}"))?;
+            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("E0563: {e}"))?;
             // valida nomes e formas contra a arquitetura ACTUAL antes de aplicar.
             for (name, expected) in g.state() {
                 match map.get(&name) {
                     Some(loaded) if loaded.shape != expected.shape => {
                         return Err(format!(
-                            "E0531: shape mismatch for `{name}`: file has {:?}, model expects {:?}",
+                            "E0562: shape mismatch for `{name}`: file has {:?}, model expects {:?}",
                             loaded.shape, expected.shape
                         ));
                     }
                     Some(_) => {}
-                    None => return Err(format!("E0531: weights file is missing tensor `{name}`")),
+                    None => return Err(format!("E0562: weights file is missing tensor `{name}`")),
                 }
             }
             g.load_state(&map);
@@ -1215,8 +1215,8 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .finetune_instructions([(prompt_ids, response_ids), ...], steps, lr) → {first, last}
         // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
         "finetune_instructions" => {
-            let examples = instruction_examples(args.first().ok_or("E0531: finetune_instructions expects examples")?)?;
-            let steps = as_int(args.get(1).ok_or("E0531: finetune_instructions expects steps")?, "steps")?.max(0) as usize;
+            let examples = instruction_examples(args.first().ok_or("E0533: finetune_instructions expects examples")?)?;
+            let steps = as_int(args.get(1).ok_or("E0533: finetune_instructions expects steps")?, "steps")?.max(0) as usize;
             let lr = as_float(args, 2, "finetune_instructions")? as f32;
             let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
             Ok(loss_map(first, last))
@@ -1241,13 +1241,13 @@ fn ids_of(v: &Value, what: &str) -> Result<Vec<usize>, String> {
             for it in xs.borrow().iter() {
                 let n = as_int(it, what)?;
                 if n < 0 {
-                    return Err(format!("E0531: {what} ids must be >= 0"));
+                    return Err(format!("E0534: {what} ids must be >= 0"));
                 }
                 out.push(n as usize);
             }
             Ok(out)
         }
-        _ => Err(format!("E0531: {what} expects a list of ids")),
+        _ => Err(format!("E0533: {what} expects a list of ids")),
     }
 }
 
@@ -1260,7 +1260,7 @@ type InstructionPairs = Vec<(Vec<usize>, Vec<usize>)>;
 fn classifier_examples(v: &Value) -> Result<LabeledExamples, String> {
     let outer = match v {
         Value::List(xs) => xs,
-        _ => return Err("E0531: finetune expects a list of (ids, label) tuples".to_string()),
+        _ => return Err("E0533: finetune expects a list of (ids, label) tuples".to_string()),
     };
     let mut out = Vec::new();
     for item in outer.borrow().iter() {
@@ -1270,16 +1270,16 @@ fn classifier_examples(v: &Value) -> Result<LabeledExamples, String> {
         };
         let ids = ids_of(&pair[0], "example")?;
         if ids.is_empty() {
-            return Err("E0531: example ids must not be empty".to_string());
+            return Err("E0534: example ids must not be empty".to_string());
         }
         let label = as_int(&pair[1], "label")?;
         if label < 0 {
-            return Err("E0531: label must be >= 0".to_string());
+            return Err("E0534: label must be >= 0".to_string());
         }
         out.push((ids, label as usize));
     }
     if out.is_empty() {
-        return Err("E0531: classification set must not be empty".to_string());
+        return Err("E0534: classification set must not be empty".to_string());
     }
     Ok(out)
 }
@@ -1288,7 +1288,7 @@ fn classifier_examples(v: &Value) -> Result<LabeledExamples, String> {
 fn instruction_examples(v: &Value) -> Result<InstructionPairs, String> {
     let outer = match v {
         Value::List(xs) => xs,
-        _ => return Err("E0531: finetune_instructions expects a list of (prompt, response) tuples".to_string()),
+        _ => return Err("E0533: finetune_instructions expects a list of (prompt, response) tuples".to_string()),
     };
     let mut out = Vec::new();
     for item in outer.borrow().iter() {
@@ -1299,12 +1299,12 @@ fn instruction_examples(v: &Value) -> Result<InstructionPairs, String> {
         let prompt = ids_of(&pair[0], "prompt")?;
         let response = ids_of(&pair[1], "response")?;
         if prompt.is_empty() || response.is_empty() {
-            return Err("E0531: prompt and response must not be empty".to_string());
+            return Err("E0534: prompt and response must not be empty".to_string());
         }
         out.push((prompt, response));
     }
     if out.is_empty() {
-        return Err("E0531: instruction set must not be empty".to_string());
+        return Err("E0534: instruction set must not be empty".to_string());
     }
     Ok(out)
 }
@@ -1313,9 +1313,9 @@ fn instruction_examples(v: &Value) -> Result<InstructionPairs, String> {
 /// classificador (modelo-base + cabeça linear) para finetuning supervisionado.
 fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
     let dim = |i: usize, what: &str| -> Result<usize, String> {
-        let n = as_int(args.get(i).ok_or_else(|| format!("E0531: gpt.classifier missing {what}"))?, what)?;
+        let n = as_int(args.get(i).ok_or_else(|| format!("E0533: gpt.classifier missing {what}"))?, what)?;
         if n <= 0 {
-            return Err(format!("E0531: gpt.classifier {what} must be > 0"));
+            return Err(format!("E0534: gpt.classifier {what} must be > 0"));
         }
         Ok(n as usize)
     };
@@ -1327,7 +1327,7 @@ fn gpt_classifier_new(args: &[Value]) -> Result<Value, String> {
         dim(4, "heads")?,
         dim(5, "num_classes")?,
     );
-    let seed = as_int(args.get(6).ok_or("E0531: gpt.classifier expects a seed")?, "seed")? as u64;
+    let seed = as_int(args.get(6).ok_or("E0533: gpt.classifier expects a seed")?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     Ok(obj("Classifier", ayize_stdlib::gpt::Classifier::new(vocab, d, block, hidden, heads, nc, &mut rng)))
 }
@@ -1336,8 +1336,8 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
     match method {
         // .finetune([(ids, label), ...], steps, lr) → {first, last, accuracy}
         "finetune" => {
-            let examples = classifier_examples(args.first().ok_or("E0531: finetune expects examples")?)?;
-            let steps = as_int(args.get(1).ok_or("E0531: finetune expects steps")?, "steps")?.max(0) as usize;
+            let examples = classifier_examples(args.first().ok_or("E0533: finetune expects examples")?)?;
+            let steps = as_int(args.get(1).ok_or("E0533: finetune expects steps")?, "steps")?.max(0) as usize;
             let lr = as_float(args, 2, "finetune")? as f32;
             let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
@@ -1350,7 +1350,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
         "predict" => {
             let ids = arg_ids(args, 0, "predict")?;
             if ids.is_empty() {
-                return Err("E0531: predict expects a non-empty list of ids".to_string());
+                return Err("E0533: predict expects a non-empty list of ids".to_string());
             }
             Ok(Value::Int(clf.predict(&ids) as i64))
         }
@@ -1405,13 +1405,13 @@ fn nn_cross_entropy(args: &[Value]) -> Result<Value, String> {
             for item in xs.borrow().iter() {
                 let n = as_int(item, "cross_entropy target")?;
                 if n < 0 {
-                    return Err("E0531: cross_entropy targets must be >= 0".to_string());
+                    return Err("E0534: cross_entropy targets must be >= 0".to_string());
                 }
                 t.push(n as usize);
             }
             t
         }
-        _ => return Err("E0531: cross_entropy expects a list of target indices".to_string()),
+        _ => return Err("E0533: cross_entropy expects a list of target indices".to_string()),
     };
     Ok(obj("Var", ag::cross_entropy(logits, &targets)))
 }
@@ -1442,7 +1442,7 @@ fn arg_param_list(args: &[Value], what: &str) -> Result<Vec<Var>, String> {
             }
             Ok(p)
         }
-        _ => Err(format!("E0531: {what} expects a list of params")),
+        _ => Err(format!("E0533: {what} expects a list of params")),
     }
 }
 

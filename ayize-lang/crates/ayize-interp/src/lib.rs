@@ -610,6 +610,18 @@ mod r4_concurrency_tests {
     }
 
     #[test]
+    fn select_send_em_canal_unbuffered_faz_rendezvous() {
+        // R5.1: um `case c <- v` num canal unbuffered completa o rendezvous (espera o
+        // recetor), igual a `c <- v` — sem assimetria. O valor 42 chega ao `done`.
+        let src = "fn recetor(c, done) { let v = <- c  done <- v } \
+                   fn main() { let c = chan() let done = chan(1) \
+                   spawn recetor(c, done) \
+                   select { case c <- 42: { } } \
+                   return <- done }";
+        assert_eq!(try_run(src).unwrap(), Value::Int(42));
+    }
+
+    #[test]
     fn recv_ok_distingue_fechado_de_nil_valor() {
         // Envia `nil` como VALOR e depois fecha. `recv_ok` devolve (nil,true) para o
         // valor e (nil,false) para o fecho — distinção que o `<- c` sozinho não faz.
