@@ -10,6 +10,10 @@ use std::io::{Read, Seek, SeekFrom};
 
 const MAGIC: u32 = 0x4655_4747; // "GGUF" em little-endian
 
+/// Tecto da capacidade pré-alocada a partir de contagens não confiáveis (o Vec cresce
+/// conforme lê de facto) — evita reservar memória enorme a partir de um count forjado.
+const PREALLOC_CAP: usize = 4096;
+
 /// Um valor de metadata GGUF (subconjunto representável; arrays achatam recursivamente).
 #[derive(Debug, Clone, PartialEq)]
 pub enum GVal {
@@ -106,7 +110,9 @@ fn rd_value(r: &mut impl Read, ty: u32) -> Result<GVal, String> {
             if count > 16 * 1024 * 1024 {
                 return Err(fmt("implausible metadata array length (corrupt file?)"));
             }
-            let mut out = Vec::with_capacity(count);
+            // Capacidade limitada: um `count` forjado não reserva memória à cabeça;
+            // o Vec cresce à medida que cada elemento é de facto lido (erra no EOF).
+            let mut out = Vec::with_capacity(count.min(PREALLOC_CAP));
             for _ in 0..count {
                 out.push(rd_value(r, elem)?);
             }
@@ -152,14 +158,14 @@ pub fn read_header(r: &mut (impl Read + Seek)) -> Result<Header, String> {
         return Err(fmt("implausible tensor/metadata counts (corrupt file?)"));
     }
 
-    let mut metadata = Vec::with_capacity(n_meta);
+    let mut metadata = Vec::with_capacity(n_meta.min(PREALLOC_CAP));
     for _ in 0..n_meta {
         let key = rd_string(r)?;
         let ty = rd_u32(r)?;
         metadata.push((key, rd_value(r, ty)?));
     }
 
-    let mut tensors = Vec::with_capacity(n_tensors);
+    let mut tensors = Vec::with_capacity(n_tensors.min(PREALLOC_CAP));
     for _ in 0..n_tensors {
         let name = rd_string(r)?;
         let n_dims = rd_u32(r)? as usize;
@@ -439,6 +445,34 @@ mod tests {
         let cols = shape[1];
         assert_eq!(data[cols], 4.0); // (linha 1, coluna 0) = 1*cols+0
         assert_eq!(data[cols + 2], 6.0); // (linha 1, coluna 2) = 1*cols+2
+    }
+
+    #[test]
+    fn fuzz_truncagem_e_bytes_nao_entram_em_panico() {
+        // Truncar um GGUF válido em todos os prefixos → read_header nunca entra em pânico.
+        let valid = tiny_gguf();
+        for i in 0..=valid.len() {
+            let mut c = Cursor::new(valid[..i].to_vec());
+            let _ = read_header(&mut c);
+        }
+        // E bytes aleatórios (com o magic correto, para chegar mais fundo no parser).
+        let mut seed: u64 = 0xF00DBA11;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed >> 1
+        };
+        for _ in 0..2000 {
+            let len = (next() % 200) as usize;
+            let mut bytes = MAGIC.to_le_bytes().to_vec();
+            bytes.extend((0..len).map(|_| next() as u8));
+            let mut c = Cursor::new(bytes);
+            if let Ok(h) = read_header(&mut c) {
+                // se o header passar, tentar ler cada tensor também não entra em pânico
+                for t in h.tensors.clone() {
+                    let _ = read_tensor_f32(&mut c, &h, &t.name);
+                }
+            }
+        }
     }
 
     #[test]

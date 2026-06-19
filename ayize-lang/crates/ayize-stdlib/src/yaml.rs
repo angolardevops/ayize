@@ -511,6 +511,29 @@ server:
     }
 
     #[test]
+    fn fuzz_nao_entra_em_panico() {
+        // Nunca deve entrar em pânico (só Ok/Err) — bytes aleatórios + truncagens.
+        let mut seed: u64 = 0xBADF00D;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed >> 1
+        };
+        for _ in 0..3000 {
+            let len = (next() % 80) as usize;
+            let alpha = b"abc:-[]{} ,#\"'\n\t0123";
+            let bytes: Vec<u8> = (0..len).map(|_| alpha[(next() as usize) % alpha.len()]).collect();
+            let s = String::from_utf8(bytes).unwrap();
+            let _ = parse(&s);
+        }
+        let valid = "title: x\nport: 8080\nserver:\n  host: h\n  ports: [80, 443]\nitems:\n  - n: 1\n";
+        for i in 0..=valid.len() {
+            if valid.is_char_boundary(i) {
+                let _ = parse(&valid[..i]);
+            }
+        }
+    }
+
+    #[test]
     fn flow_aninhamento_profundo_e_recusado() {
         let deep = format!("x: {}{}", "[".repeat(400), "]".repeat(400));
         assert!(parse(&deep).is_err());

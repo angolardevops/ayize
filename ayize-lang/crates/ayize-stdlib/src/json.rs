@@ -40,7 +40,7 @@ pub fn parse(src: &str) -> Result<Json, String> {
     let v = p.value()?;
     p.skip_ws();
     if p.pos != p.bytes.len() {
-        return Err(format!("{}: trailing garbage after JSON value at position {}", Code::E0563.as_str(), p.pos));
+        return Err(p.err("trailing garbage after JSON value"));
     }
     Ok(v)
 }
@@ -212,6 +212,19 @@ impl Parser<'_> {
         self.bytes.get(self.pos).copied()
     }
 
+    /// `linha:coluna` (1-based) do offset atual — formato consistente com toml/yaml.
+    fn loc(&self) -> String {
+        let upto = &self.bytes[..self.pos.min(self.bytes.len())];
+        let line = upto.iter().filter(|&&c| c == b'\n').count() + 1;
+        let col = upto.len() - upto.iter().rposition(|&c| c == b'\n').map(|i| i + 1).unwrap_or(0) + 1;
+        format!("{line}:{col}")
+    }
+
+    /// Erro com `at line L:C`.
+    fn err(&self, msg: impl std::fmt::Display) -> String {
+        format!("{}: {msg} at line {}", Code::E0563.as_str(), self.loc())
+    }
+
     fn value(&mut self) -> Result<Json, String> {
         self.skip_ws();
         match self.peek() {
@@ -221,7 +234,7 @@ impl Parser<'_> {
             Some(b't') | Some(b'f') => self.boolean(),
             Some(b'n') => self.null(),
             Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
-            other => Err(format!("{}: unexpected token: {other:?} at position {}", Code::E0563.as_str(), self.pos)),
+            other => Err(self.err(format!("unexpected token: {other:?}"))),
         }
     }
 
@@ -250,7 +263,7 @@ impl Parser<'_> {
             let key = self.string()?;
             self.skip_ws();
             if self.peek() != Some(b':') {
-                return Err(format!("{}: expected ':' at position {}", Code::E0563.as_str(), self.pos));
+                return Err(self.err("expected ':'"));
             }
             self.pos += 1;
             let val = self.value()?;
@@ -262,7 +275,7 @@ impl Parser<'_> {
                     self.pos += 1;
                     return Ok(Json::Object(pairs));
                 }
-                _ => return Err(format!("{}: expected ',' or '}}' at position {}", Code::E0563.as_str(), self.pos)),
+                _ => return Err(self.err("expected ',' or '}'")),
             }
         }
     }
@@ -285,14 +298,14 @@ impl Parser<'_> {
                     self.pos += 1;
                     return Ok(Json::Array(items));
                 }
-                _ => return Err(format!("{}: expected ',' or ']' at position {}", Code::E0563.as_str(), self.pos)),
+                _ => return Err(self.err("expected ',' or ']'")),
             }
         }
     }
 
     fn string(&mut self) -> Result<String, String> {
         if self.peek() != Some(b'"') {
-            return Err(format!("{}: expected '\"' at position {}", Code::E0563.as_str(), self.pos));
+            return Err(self.err("expected '\"'"));
         }
         self.pos += 1;
         // Acumulamos BYTES (não `c as char`) para preservar UTF-8 multi-byte (ex.: "olá").
@@ -352,7 +365,7 @@ impl Parser<'_> {
             self.pos += 5;
             Ok(Json::Bool(false))
         } else {
-            Err(format!("{}: invalid boolean at position {}", Code::E0563.as_str(), self.pos))
+            Err(self.err("invalid boolean"))
         }
     }
 
@@ -361,7 +374,7 @@ impl Parser<'_> {
             self.pos += 4;
             Ok(Json::Null)
         } else {
-            Err(format!("{}: expected 'null' at position {}", Code::E0563.as_str(), self.pos))
+            Err(self.err("expected 'null'"))
         }
     }
 }
@@ -369,6 +382,62 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LCG determinista (sem deps, sem Date/rand) para os testes de propriedade.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 >> 1
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    fn gen_json(r: &mut Lcg, depth: u32) -> Json {
+        // Em profundidade, força folhas (evita árvores gigantes).
+        let kind = if depth >= 4 { r.below(4) } else { r.below(6) };
+        match kind {
+            0 => Json::Null,
+            1 => Json::Bool(r.below(2) == 0),
+            2 => Json::Int(r.next() as i64), // qualquer i64 (incl. > 2^53)
+            3 => Json::Num((r.next() as i64 as f64) / 7.0), // float finito não-redondo
+            4 => Json::Array((0..r.below(4)).map(|_| gen_json(r, depth + 1)).collect()),
+            _ => Json::Object(
+                (0..r.below(4)).map(|i| (format!("k{i}"), gen_json(r, depth + 1))).collect(),
+            ),
+        }
+    }
+
+    #[test]
+    fn property_round_trip_aleatorio() {
+        // parse(to_string(x)) == x para 500 árvores aleatórias (int/float/null/bool/str/…).
+        let mut r = Lcg(0x9E3779B97F4A7C15);
+        for _ in 0..500 {
+            let v = gen_json(&mut r, 0);
+            let s = to_string(&v);
+            assert_eq!(parse(&s).unwrap(), v, "round-trip falhou para {s}");
+        }
+    }
+
+    #[test]
+    fn fuzz_bytes_arbitrarios_nao_entram_em_panico() {
+        // O parser nunca deve entrar em pânico — só Ok/Err — para QUALQUER input.
+        let mut r = Lcg(0x1234_5678);
+        for _ in 0..3000 {
+            let len = r.below(64) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| r.below(256) as u8).collect();
+            if let Ok(s) = std::str::from_utf8(&bytes) {
+                let _ = parse(s); // não deve entrar em pânico
+            }
+        }
+        // E truncar um JSON válido em todos os prefixos também não entra em pânico.
+        let valid = r#"{"a":[1,2.5,{"b":true,"c":null}],"d":"hi"}"#;
+        for i in 0..=valid.len() {
+            let _ = parse(&valid[..i]);
+        }
+    }
 
     #[test]
     fn aninhamento_profundo_e_erro_nao_crash() {
