@@ -68,6 +68,15 @@ pub fn load_module(name: &str) -> Option<Value> {
             "json",
             &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq)],
         )),
+        "toml" => Some(module(
+            "toml",
+            &[
+                ("parse", toml_parse),
+                ("to_string", toml_to_string),
+                ("read", toml_read),
+                ("write", toml_write),
+            ],
+        )),
         "fs" => Some(module(
             "fs",
             &[
@@ -917,6 +926,45 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
 fn json_to_string(args: &[Value]) -> Result<Value, String> {
     let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a value"))?)?;
     Ok(Value::Str(Rc::new(ayize_stdlib::json::to_string(&j))))
+}
+
+// ── toml: configuração (Parte 15) — reutiliza a árvore Json ──────────────────
+/// `toml.parse(str)` → `Result<map>` (Ok com a tabela, Err com a mensagem).
+fn toml_parse(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "parse")?;
+    Ok(match ayize_stdlib::toml::parse(&text) {
+        Ok(j) => ok(json_to_value(j)),
+        Err(e) => err(e),
+    })
+}
+
+/// `toml.read(path)` → `Result<map>` (lê o ficheiro e parseia).
+fn toml_read(args: &[Value]) -> Result<Value, String> {
+    let text = read_file(&arg_str(args, 0, "read")?, "read")?;
+    Ok(match ayize_stdlib::toml::parse(&text) {
+        Ok(j) => ok(json_to_value(j)),
+        Err(e) => err(e),
+    })
+}
+
+/// `toml.to_string(map)` → texto TOML.
+fn toml_to_string(args: &[Value]) -> Result<Value, String> {
+    let j = value_to_json(
+        args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a table"))?,
+    )?;
+    Ok(Value::Str(Rc::new(ayize_stdlib::toml::to_string(&j)?)))
+}
+
+/// `toml.write(path, map)` → escreve o TOML no ficheiro. Devolve nil.
+fn toml_write(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "write")?;
+    let j = value_to_json(
+        args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "write expects (path, table)"))?,
+    )?;
+    let s = ayize_stdlib::toml::to_string(&j)?;
+    ayize_stdlib::io::write(&path, &s)
+        .map_err(|e| crate::codes::err(Code::E0536, format!("could not write '{path}': {e}")))?;
+    Ok(Value::Nil)
 }
 
 fn json_jq(args: &[Value]) -> Result<Value, String> {
