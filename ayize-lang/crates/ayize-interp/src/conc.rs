@@ -185,21 +185,43 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        // Resolve o nome AGORA, no pai: `spawn engano(c)` falha de imediato e com a
+        // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
+        // num deadlock genérico (que mascararia o nome errado).
+        if !program.functions.iter().any(|f| f.name == name) {
+            return Err(format!(
+                "E0575: unknown function `{name}` in spawn (spawn needs a top-level function)"
+            ));
+        }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
-            if let Ok(env) = build_env(&program, base.as_deref()) {
-                if let Some(f) = crate::lookup(&env, &name) {
-                    let vals: Vec<Value> = owned.into_iter().map(from_owned).collect();
-                    // Erro numa goroutine não derruba o processo, mas tem de ser
-                    // VISÍVEL (não mascarado por um deadlock a jusante).
-                    if let Err(e) = crate::call(f, vals) {
-                        eprintln!("error in spawned `{name}`: {}", e.into_message());
+            // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
+            // (nunca mascarado por um deadlock a jusante — pilar).
+            match build_env(&program, base.as_deref()) {
+                Ok(env) => match crate::lookup(&env, &name) {
+                    Some(f) => {
+                        let vals: Vec<Value> = owned.into_iter().map(from_owned).collect();
+                        match crate::call(f, vals) {
+                            // Erro de controlo directo.
+                            Err(e) => eprintln!("error in spawned `{name}`: {}", e.into_message()),
+                            // Um `?` que se propagou até ao topo da tarefa volta como
+                            // `Result(false, e)`; não-tratado é também um erro a mostrar
+                            // (não pode cair em silêncio).
+                            Ok(Value::Result(false, inner)) => eprintln!(
+                                "error in spawned `{name}`: uncaught Err({})",
+                                crate::value::display(&inner)
+                            ),
+                            Ok(_) => {}
+                        }
                     }
-                }
+                    None => eprintln!("error in spawned `{name}`: function not found at run"),
+                },
+                Err(e) => eprintln!("error in spawned `{name}`: could not build env: {e}"),
             }
             clear_exec();
         });
-    })
+        Ok(())
+    })?
 }
 
 // ── arranque ──

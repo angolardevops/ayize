@@ -442,26 +442,47 @@ impl Parser {
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
         let mut prog = Program::default();
         while self.peek().is_some() {
-            if self.peek() == Some(&Token::Import) {
-                // `import nome` ou `import pacote.modulo` — guarda o módulo (1º segmento).
-                self.advance();
-                let module = self.ident()?;
-                while self.eat(&Token::Dot) {
-                    self.ident()?;
-                }
-                prog.imports.push(module);
-                continue;
-            }
-            // doc-comments precedem uma função, um `type` ou um `contract`.
-            let doc = self.collect_doc();
-            match self.peek() {
-                Some(Token::Type) => prog.types.push(self.parse_type_decl(doc)?),
-                Some(Token::Contract) => prog.contracts.push(self.parse_contract(doc)?),
-                Some(Token::Enum) => prog.enums.push(self.parse_enum(doc)?),
-                _ => prog.functions.push(self.parse_function_with_doc(doc)?),
-            }
+            self.parse_item_into(&mut prog)?;
         }
         Ok(prog)
+    }
+
+    /// O próximo token inicia uma **declaração de topo** (`import`/`type`/`contract`/
+    /// `enum`/`fn`)? Usado pelo REPL para distinguir declarações de statements e
+    /// processar entradas mistas na ordem certa (sem descartar nada — pilar).
+    pub fn at_decl(&self) -> bool {
+        matches!(
+            self.peek(),
+            Some(Token::Import)
+                | Some(Token::Type)
+                | Some(Token::Contract)
+                | Some(Token::Enum)
+                | Some(Token::Fn)
+        )
+    }
+
+    /// Lê **uma** declaração de topo e acumula-a em `prog`. (Extraído de
+    /// `parse_program` para o REPL poder intercalar declarações e statements.)
+    pub fn parse_item_into(&mut self, prog: &mut Program) -> Result<(), ParseError> {
+        if self.peek() == Some(&Token::Import) {
+            // `import nome` ou `import pacote.modulo` — guarda o módulo (1º segmento).
+            self.advance();
+            let module = self.ident()?;
+            while self.eat(&Token::Dot) {
+                self.ident()?;
+            }
+            prog.imports.push(module);
+            return Ok(());
+        }
+        // doc-comments precedem uma função, um `type` ou um `contract`.
+        let doc = self.collect_doc();
+        match self.peek() {
+            Some(Token::Type) => prog.types.push(self.parse_type_decl(doc)?),
+            Some(Token::Contract) => prog.contracts.push(self.parse_contract(doc)?),
+            Some(Token::Enum) => prog.enums.push(self.parse_enum(doc)?),
+            _ => prog.functions.push(self.parse_function_with_doc(doc)?),
+        }
+        Ok(())
     }
 
     /// `enum Nome { Variante, Variante(Tipo, ...), ... }` (vírgula opcional entre variantes).

@@ -790,6 +790,20 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             body,
             env,
         } => {
+            // Aridade: chamar com nº de argumentos errado é ERRO, não silêncio.
+            // (`zip` truncava, deixando params por ligar ou args caídos — pilar
+            // "nunca falhar em silêncio".)
+            if params.len() != args.len() {
+                let who = if name.is_empty() { "<lambda>" } else { &name };
+                return Err(rt(
+                    "E0581",
+                    format!(
+                        "`{who}` expects {} argument(s), got {}",
+                        params.len(),
+                        args.len()
+                    ),
+                ));
+            }
             let local = child(&env);
             for (p, a) in params.iter().zip(args) {
                 local.borrow_mut().define(p, a);
@@ -1127,7 +1141,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             then_block,
             else_block,
         } => {
-            let take = matches!(eval_expr(cond, env)?, Value::Bool(true));
+            let take = eval_cond(cond, env)?;
             let branch = if take {
                 Some(then_block)
             } else {
@@ -1385,7 +1399,7 @@ fn eval_if_value(
     else_block: &Option<Block>,
     env: &Env,
 ) -> EvalResult<Value> {
-    if matches!(eval_expr(cond, env)?, Value::Bool(true)) {
+    if eval_cond(cond, env)? {
         eval_block_value(then_block, env)
     } else if let Some(eb) = else_block {
         eval_block_value(eb, env)

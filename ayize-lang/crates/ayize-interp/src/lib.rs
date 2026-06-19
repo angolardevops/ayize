@@ -295,23 +295,30 @@ pub fn needs_more(src: &str) -> bool {
 /// (`fn`/`type`/`import`) registam-se em `g`; os statements/expressões executam-se.
 /// Devolve o valor da última expressão (para imprimir), ou `None`.
 pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Value>, String> {
-    use ayize_parser::ast::{Spanned, Stmt};
-    // 1) Declaração(ões) de topo: `fn`, `type`, `import`.
-    if let Ok(prog) = parse_src(input) {
-        if !prog.functions.is_empty() || !prog.types.is_empty() || !prog.imports.is_empty() {
-            let mut visited = HashSet::new();
-            define_program_into(&prog, g, base, &mut visited)?;
-            return Ok(None);
-        }
-    }
-    // 2) Statements / expressão, executados no environment persistente.
+    use ayize_parser::ast::{Program, Spanned, Stmt};
+    // Processa a entrada **item-a-item, na ordem**: declarações (`fn`/`type`/`enum`/
+    // `import`) registam-se em `g`; statements/expressões executam-se. Intercalar os
+    // dois é suportado e NADA é descartado (ex.: `fn dobro(n){...}` seguido de
+    // `dobro(21)` define e depois imprime — pilar "nunca falhar em silêncio").
     let toks = ayize_lexer::tokenize(input).map_err(|e| {
         let (l, c) = ayize_lexer::line_col(input, e.span.start);
         format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
     })?;
     let mut p = Parser::new(toks).with_src(input);
+    let mut visited = HashSet::new();
     let mut last = None;
     while !p.at_end() {
+        if p.at_decl() {
+            // Uma declaração de topo: parse + regista (e limpa o eco anterior).
+            let mut prog = Program::default();
+            p.parse_item_into(&mut prog).map_err(|e| {
+                let (l, c) = ayize_lexer::line_col(input, e.span.start);
+                format!("syntax error at {l}:{c}: {}", e.msg)
+            })?;
+            define_program_into(&prog, g, base, &mut visited)?;
+            last = None;
+            continue;
+        }
         let stmt = p.parse_stmt().map_err(|e| {
             let (l, c) = ayize_lexer::line_col(input, e.span.start);
             format!("syntax error at {l}:{c}: {}", e.msg)
@@ -508,6 +515,66 @@ mod repl_tests {
         assert!(!needs_more("fn f() {}"));
         assert!(needs_more("foo(1, "));
         assert!(!needs_more("foo(1, 2)"));
+    }
+
+    #[test]
+    fn entrada_mista_declaracao_e_statement_nao_descarta() {
+        // R1: colar uma declaração SEGUIDA de um statement, num só input, executa
+        // ambos na ordem — o `dobro(21)` não pode ser descartado em silêncio.
+        let g = repl_env();
+        let out = repl_eval(&g, "fn dobro(n) { return n * 2 }\ndobro(21)", None).unwrap();
+        assert_eq!(out, Some(Value::Int(42)));
+    }
+
+    #[test]
+    fn declaracoes_e_statements_intercalados() {
+        let g = repl_env();
+        let out = repl_eval(
+            &g,
+            "let base = 10\nfn add(n) { return n + base }\nadd(5)",
+            None,
+        )
+        .unwrap();
+        assert_eq!(out, Some(Value::Int(15)));
+    }
+}
+
+#[cfg(test)]
+mod r1_safety_tests {
+    use super::*;
+
+    #[test]
+    fn aridade_de_funcao_e_erro_nao_silencio() {
+        // Poucos args: E0581 (antes, `zip` deixava `b` por ligar em silêncio).
+        let e = try_run("fn f(a, b) { return a } fn main() { return f(1) }").unwrap_err();
+        assert!(e.contains("E0581"), "esperava E0581, veio: {e}");
+        // Args a mais: também erro.
+        let e2 = try_run("fn g(a) { return a } fn main() { return g(1, 2) }").unwrap_err();
+        assert!(e2.contains("E0581"), "esperava E0581, veio: {e2}");
+        // Aridade certa continua a funcionar.
+        assert_eq!(
+            try_run("fn f(a, b) { return a + b } fn main() { return f(2, 3) }").unwrap(),
+            Value::Int(5)
+        );
+    }
+
+    #[test]
+    fn if_com_condicao_nao_bool_e_erro() {
+        // R1: `if 5 { ... }` deixava de coagir para `false` em silêncio → E0505,
+        // consistente com o `while`.
+        let e = try_run("fn main() { if 5 { return 1 } return 0 }").unwrap_err();
+        assert!(e.contains("E0505"), "esperava E0505, veio: {e}");
+        // if-expressão idem.
+        let e2 = try_run("fn main() { let x = if 5 { 1 } else { 0 } return x }").unwrap_err();
+        assert!(e2.contains("E0505"), "esperava E0505, veio: {e2}");
+    }
+
+    #[test]
+    fn spawn_de_funcao_inexistente_falha_de_imediato_nao_deadlock() {
+        // R1: nome errado no `spawn` resolve-se no pai (E0575), em vez de a tarefa
+        // não-correr e mascarar a causa num deadlock a jusante.
+        let e = try_run("fn main() { let c = chan() spawn naoexiste(c) }").unwrap_err();
+        assert!(e.contains("E0575"), "esperava E0575, veio: {e}");
     }
 }
 
