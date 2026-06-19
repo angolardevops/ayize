@@ -307,8 +307,9 @@ impl P<'_> {
         if is_float {
             raw.parse::<f64>().map(Json::Num).map_err(|_| e(format!("invalid float `{raw}`")))
         } else {
+            // inteiro exacto (preserva i64 grande); só cai para float se transbordar i64.
             raw.parse::<i64>()
-                .map(|n| Json::Num(n as f64))
+                .map(Json::Int)
                 .or_else(|_| raw.parse::<f64>().map(Json::Num))
                 .map_err(|_| e(format!("invalid number `{raw}`")))
         }
@@ -422,15 +423,16 @@ fn key_repr(k: &str) -> String {
 fn scalar(v: &Json) -> Result<String, String> {
     Ok(match v {
         Json::Bool(b) => b.to_string(),
+        Json::Int(n) => n.to_string(),
         Json::Num(n) => {
             if n.is_nan() {
                 "nan".to_string() // sentinelas válidas do TOML (n.to_string() daria "NaN")
             } else if n.is_infinite() {
                 if *n < 0.0 { "-inf".to_string() } else { "inf".to_string() }
-            } else if n.fract() == 0.0 && n.abs() < 9.007e15 {
-                format!("{}", *n as i64)
             } else {
-                n.to_string()
+                // garante o ponto decimal para um float redondo não ser relido como int
+                let s = n.to_string();
+                if s.contains(['.', 'e', 'E', 'n', 'i']) { s } else { format!("{s}.0") }
             }
         }
         Json::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")),
@@ -466,7 +468,7 @@ mod tests {
         "#;
         let j = parse(src).unwrap();
         assert_eq!(j.get("title"), Some(&Json::Str("Ayize".into())));
-        assert_eq!(j.get("port"), Some(&Json::Num(8080.0)));
+        assert_eq!(j.get("port"), Some(&Json::Int(8080)));
         assert_eq!(j.get("debug"), Some(&Json::Bool(true)));
         let server = j.get("server").unwrap();
         assert_eq!(server.get("host"), Some(&Json::Str("localhost".into())));

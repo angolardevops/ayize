@@ -194,7 +194,7 @@ fn plain_scalar(s: &str) -> Json {
         "false" | "False" | "FALSE" => Json::Bool(false),
         _ => {
             if let Ok(n) = s.parse::<i64>() {
-                Json::Num(n as f64)
+                Json::Int(n)
             } else if let Ok(f) = s.parse::<f64>() {
                 Json::Num(f)
             } else {
@@ -421,22 +421,23 @@ fn scalar(v: &Json) -> String {
     match v {
         Json::Null => "null".to_string(),
         Json::Bool(b) => b.to_string(),
+        Json::Int(n) => n.to_string(),
         Json::Num(n) => {
             if n.is_nan() {
                 ".nan".to_string() // sentinelas válidas do YAML 1.1
             } else if n.is_infinite() {
                 if *n < 0.0 { "-.inf".to_string() } else { ".inf".to_string() }
-            } else if n.fract() == 0.0 && n.abs() < 9.007e15 {
-                format!("{}", *n as i64)
             } else {
-                n.to_string()
+                // mantém o ponto para um float redondo não voltar a ler como int
+                let s = n.to_string();
+                if s.contains(['.', 'e', 'E', 'n', 'i']) { s } else { format!("{s}.0") }
             }
         }
         Json::Str(s) => {
             // cita quando ambíguo (vazio, parece número/bool, ou tem caracteres especiais)
             let needs = s.is_empty()
                 || s != s.trim()
-                || matches!(plain_scalar(s), Json::Null | Json::Bool(_) | Json::Num(_))
+                || matches!(plain_scalar(s), Json::Null | Json::Bool(_) | Json::Int(_) | Json::Num(_))
                 || s.contains([':', '#', '\n', '"', '\'', '[', ']', '{', '}', ',']);
             if needs {
                 format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
@@ -468,13 +469,13 @@ server:
 ";
         let j = parse(src).unwrap();
         assert_eq!(j.get("title"), Some(&Json::Str("Ayize".into())));
-        assert_eq!(j.get("port"), Some(&Json::Num(8080.0)));
+        assert_eq!(j.get("port"), Some(&Json::Int(8080)));
         assert_eq!(j.get("debug"), Some(&Json::Bool(true)));
         assert_eq!(j.get("empty"), Some(&Json::Null));
         assert_eq!(j.get("tags"), Some(&Json::Array(vec![Json::Str("a".into()), Json::Str("b".into())])));
         let server = j.get("server").unwrap();
         assert_eq!(server.get("host"), Some(&Json::Str("localhost".into())));
-        assert_eq!(server.get("ports"), Some(&Json::Array(vec![Json::Num(80.0), Json::Num(443.0)])));
+        assert_eq!(server.get("ports"), Some(&Json::Array(vec![Json::Int(80), Json::Int(443)])));
     }
 
     #[test]
@@ -485,7 +486,7 @@ server:
             Some(Json::Array(items)) => {
                 assert_eq!(items.len(), 2);
                 assert_eq!(items[0].get("name"), Some(&Json::Str("a".into())));
-                assert_eq!(items[1].get("qty"), Some(&Json::Num(2.0)));
+                assert_eq!(items[1].get("qty"), Some(&Json::Int(2)));
             }
             other => panic!("esperava lista de mapas, veio {other:?}"),
         }

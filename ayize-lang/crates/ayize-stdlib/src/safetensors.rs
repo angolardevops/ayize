@@ -30,11 +30,11 @@ pub fn save(tensors: &[TensorInfo]) -> Vec<u8> {
             ("dtype".into(), Json::Str(t.dtype.clone())),
             (
                 "shape".into(),
-                Json::Array(t.shape.iter().map(|&d| Json::Num(d as f64)).collect()),
+                Json::Array(t.shape.iter().map(|&d| Json::Int(d as i64)).collect()),
             ),
             (
                 "data_offsets".into(),
-                Json::Array(vec![Json::Num(start as f64), Json::Num(end as f64)]),
+                Json::Array(vec![Json::Int(start as i64), Json::Int(end as i64)]),
             ),
         ]);
         header.push((t.name.clone(), entry));
@@ -81,17 +81,21 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
             Some(Json::Str(s)) => s.clone(),
             _ => return Err(format!("{}: '{name}': missing 'dtype'", Code::E0563.as_str())),
         };
+        // Aceita inteiros (Json::Int) e, por robustez, floats redondos (Json::Num).
+        let as_usize = |j: &Json| -> Option<usize> {
+            match j {
+                Json::Int(n) => Some(*n as usize),
+                Json::Num(n) => Some(*n as usize),
+                _ => None,
+            }
+        };
         let shape = match info.get("shape") {
-            Some(Json::Array(a)) => a
-                .iter()
-                .filter_map(|x| if let Json::Num(n) = x { Some(*n as usize) } else { None })
-                .collect(),
+            Some(Json::Array(a)) => a.iter().filter_map(&as_usize).collect(),
             _ => return Err(format!("{}: '{name}': missing 'shape'", Code::E0563.as_str())),
         };
         let (start, end) = match info.get("data_offsets") {
             Some(Json::Array(a)) if a.len() == 2 => {
-                let g = |j: &Json| if let Json::Num(n) = j { *n as usize } else { 0 };
-                (g(&a[0]), g(&a[1]))
+                (as_usize(&a[0]).unwrap_or(0), as_usize(&a[1]).unwrap_or(0))
             }
             _ => return Err(format!("{}: '{name}': invalid 'data_offsets'", Code::E0563.as_str())),
         };

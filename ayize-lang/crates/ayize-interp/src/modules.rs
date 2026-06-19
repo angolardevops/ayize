@@ -688,14 +688,8 @@ fn json_to_value(j: Json) -> Value {
     match j {
         Json::Null => Value::Nil,
         Json::Bool(b) => Value::Bool(b),
-        Json::Num(n) => {
-            // inteiro exacto → Int (ergonómico); senão Float.
-            if n.fract() == 0.0 && n.is_finite() && n.abs() < 9.007e15 {
-                Value::Int(n as i64)
-            } else {
-                Value::Float(n)
-            }
-        }
+        Json::Int(n) => Value::Int(n), // inteiro exacto, sem adivinhar
+        Json::Num(n) => Value::Float(n),
         Json::Str(s) => Value::Str(Rc::new(s)),
         Json::Array(items) => Value::List(Rc::new(std::cell::RefCell::new(
             items.into_iter().map(json_to_value).collect(),
@@ -712,7 +706,7 @@ fn value_to_json(v: &Value) -> Result<Json, String> {
     Ok(match v {
         Value::Nil => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
-        Value::Int(n) => Json::Num(*n as f64),
+        Value::Int(n) => Json::Int(*n),
         Value::Float(x) => Json::Num(*x),
         Value::Str(s) => Json::Str((**s).clone()),
         Value::List(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
