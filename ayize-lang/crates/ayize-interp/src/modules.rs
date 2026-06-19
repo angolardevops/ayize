@@ -191,6 +191,8 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("softmax_rows", nn_softmax_rows),
                 ("mse", nn_mse),
                 ("cross_entropy", nn_cross_entropy),
+                ("seq_logprob", nn_seq_logprob),
+                ("dpo_loss", nn_dpo_loss),
                 ("backward", nn_backward),
                 ("sgd", nn_sgd),
                 ("adam", nn_adam),
@@ -2463,6 +2465,37 @@ fn nn_cross_entropy(args: &[Value]) -> Result<Value, String> {
     };
     Ok(obj("Var", ag::cross_entropy(logits, &targets)))
 }
+
+/// `nn.seq_logprob(logits, targets)` → log-prob da sequência (Var) = -(n·cross_entropy).
+fn nn_seq_logprob(args: &[Value]) -> Result<Value, String> {
+    let logits = arg_var(args, 0, "seq_logprob")?;
+    let targets: Vec<usize> = match args.get(1) {
+        Some(Value::List(xs)) => {
+            let mut t = Vec::new();
+            for item in xs.borrow().iter() {
+                let n = as_int(item, "seq_logprob target")?;
+                if n < 0 {
+                    return Err(crate::codes::err(Code::E0534, "seq_logprob targets must be >= 0"));
+                }
+                t.push(n as usize);
+            }
+            t
+        }
+        _ => return Err(crate::codes::err(Code::E0533, "seq_logprob expects a list of target indices")),
+    };
+    Ok(obj("Var", ag::seq_logprob(logits, &targets)))
+}
+
+/// `nn.dpo_loss(policy_chosen, policy_rejected, ref_chosen, ref_rejected, beta)` → loss DPO (Var).
+fn nn_dpo_loss(args: &[Value]) -> Result<Value, String> {
+    let pc = arg_var(args, 0, "dpo_loss")?;
+    let pr = arg_var(args, 1, "dpo_loss")?;
+    let ref_c = as_float(args, 2, "dpo_loss ref_chosen")? as f32;
+    let ref_r = as_float(args, 3, "dpo_loss ref_rejected")? as f32;
+    let beta = as_float(args, 4, "dpo_loss beta")? as f32;
+    Ok(obj("Var", ag::dpo_loss(pc, pr, ref_c, ref_r, beta)))
+}
+
 fn nn_backward(args: &[Value]) -> Result<Value, String> {
     let loss = arg_var(args, 0, "backward")?;
     // Guarda de correção (Graydon): uma loss NaN/Inf é divergência — FALHA aqui,
