@@ -227,9 +227,6 @@ pub fn call_method(
         "Lazy" => {
             data.downcast_ref::<ayize_stdlib::frame::Lazy>().map(|l| lazy_method(l, method, args))
         }
-        "Set" => data
-            .downcast_ref::<std::cell::RefCell<Vec<Value>>>()
-            .map(|s| set_method(s, method, args)),
         "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
@@ -710,6 +707,7 @@ fn value_to_json(v: &Value) -> Result<Json, String> {
         Value::Float(x) => Json::Num(*x),
         Value::Str(s) => Json::Str((**s).clone()),
         Value::List(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
+        Value::Set(xs) => Json::Array(xs.borrow().iter().map(value_to_json).collect::<Result<_, _>>()?),
         Value::Tuple(xs) => Json::Array(xs.iter().map(value_to_json).collect::<Result<_, _>>()?),
         Value::Map(m) => Json::Object(
             m.borrow().iter().map(|(k, v)| Ok((k.clone(), value_to_json(v)?))).collect::<Result<_, String>>()?,
@@ -726,28 +724,22 @@ fn json_parse(args: &[Value]) -> Result<Value, String> {
     })
 }
 
-// ── set: conjunto nativo (literal `set{...}`), valor Object "Set" ────────────
+// ── set: conjunto nativo first-class (`Value::Set`), literal `set{...}` ───────
 fn make_set(items: Vec<Value>) -> Value {
-    Value::Object {
-        type_name: Rc::new("Set".to_string()),
-        data: Rc::new(std::cell::RefCell::new(items)),
-    }
+    Value::Set(Rc::new(std::cell::RefCell::new(items)))
 }
 
 /// Extrai os elementos de um argumento que tem de ser um conjunto.
 fn arg_set_elems(args: &[Value], i: usize, method: &str) -> Result<Vec<Value>, String> {
     match args.get(i) {
-        Some(Value::Object { type_name, data }) if type_name.as_str() == "Set" => Ok(data
-            .downcast_ref::<std::cell::RefCell<Vec<Value>>>()
-            .map(|s| s.borrow().clone())
-            .unwrap_or_default()),
+        Some(Value::Set(s)) => Ok(s.borrow().clone()),
         _ => Err(crate::codes::err(Code::E0533, format!("{method} expects a set argument"))),
     }
 }
 
-/// Métodos do conjunto: add/has/contains/remove/len/size/is_empty/to_list/clear e as
-/// operações union/inter(sect)/diff(erence). Pertença/igualdade usam a igualdade de valores.
-fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, args: &[Value]) -> Result<Value, String> {
+/// Métodos do conjunto: add/contains/remove/clear/len/is_empty/to_list e as operações
+/// union/inter/diff. Pertença/igualdade usam a igualdade de valores.
+pub(crate) fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, args: &[Value]) -> Result<Value, String> {
     let need = |m: &str| -> Result<Value, String> {
         args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0546, format!("`{m}` is missing an argument")))
     };
