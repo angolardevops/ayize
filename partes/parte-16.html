@@ -132,7 +132,8 @@ fn main() {
 
       <section>
         <h2 id="geracao">Geração &amp; interop de pesos</h2>
-        <p><code>generate(prompt, n, temperatura, top_k)</code> gera autoregressivamente (temperatura 0 = guloso). Os
+        <p><code>generate(prompt, n, temperatura, seed)</code> gera autoregressivamente (temperatura 0 = guloso,
+        determinístico; o <code>seed</code> torna a amostragem com temperatura&gt;0 reprodutível). Os
         pesos guardam-se e carregam-se em <strong>safetensors</strong> — o formato padrão, seguro (sem
         <em>pickle</em> arbitrário) — para retomar treino ou servir inferência.</p>
         <div class="code-block">
@@ -144,7 +145,9 @@ model.load("modelo.safetensors")     // restaura para inferência/continuação
         </div>
         <p>Para interoperar com o ecossistema <em>llama.cpp</em>, há também um leitor <strong>GGUF</strong>:
         <code>gguf.info(path)</code> dá o cabeçalho (versão, metadata, lista de tensores com forma e tipo) e
-        <code>gguf.load(path, name)</code> carrega um tensor F32/F16 como <code>Tensor</code>.</p>
+        <code>gguf.load(path, name)</code> carrega um tensor como <code>Tensor</code>, desquantizando F32/F16 e os
+        blocos lineares <strong>Q8_0/Q4_0/Q4_1/Q5_0/Q5_1</strong> (as dimensões são revertidas de ggml para
+        row-major).</p>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">gguf.az — saída real</span></div>
 <pre><code class="language-python">import gguf
@@ -161,8 +164,8 @@ fn main() {
           <span class="ico">🚧</span>
           <div><p class="ct-title">Roteiro de interop</p>
           <p>Prontos: safetensors (ler/escrever), quantização (<code>quant</code>, Q4) e leitura GGUF
-          (cabeçalho + tensores F32/F16). No roteiro: <strong>desquantizar</strong> os blocos GGUF quantizados
-          (Q4_K…), <strong>ONNX</strong> e <em>pickle</em> legado.</p></div>
+          (cabeçalho + tensores F32/F16 e os quants de bloco Q8_0/Q4_0/Q4_1/Q5_0/Q5_1). No roteiro: os
+          <strong>K-quants</strong> (Q2_K…Q6_K), <strong>ONNX</strong> e <em>pickle</em> legado.</p></div>
         </div>
       </section>
 
