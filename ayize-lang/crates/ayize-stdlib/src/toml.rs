@@ -13,6 +13,10 @@ fn e(msg: impl std::fmt::Display) -> String {
     format!("{}: {msg}", Code::E0563.as_str())
 }
 
+/// Profundidade máxima de aninhamento (arrays/tabelas inline) — barreira anti-DoS para
+/// input não confiável, à imagem do `MAX_JSON_DEPTH` do `json.rs`.
+const MAX_DEPTH: usize = 256;
+
 /// Faz o parse de TOML para um `Json::Object` (ordem de inserção preservada).
 pub fn parse(src: &str) -> Result<Json, String> {
     let mut p = P { b: src.as_bytes(), pos: 0 };
@@ -61,7 +65,7 @@ pub fn parse(src: &str) -> Result<Json, String> {
             p.skip_inline_ws();
             p.expect(b'=')?;
             p.skip_inline_ws();
-            let val = p.value()?;
+            let val = p.value(0)?;
             p.skip_to_eol()?;
             let tbl = table_mut(&mut root, &path, aot)?;
             insert(tbl, key, val)?;
@@ -215,15 +219,16 @@ impl P<'_> {
     fn string(&mut self) -> Result<String, String> {
         let quote = self.peek().unwrap();
         self.pos += 1;
-        let mut out = String::new();
+        // Acumula BYTES (não `char`s): `c as char` partiria UTF-8 multibyte em mojibake.
+        let mut out: Vec<u8> = Vec::new();
         if quote == b'\'' {
             // literal string: sem escapes.
             while let Some(c) = self.peek() {
                 self.pos += 1;
                 if c == b'\'' {
-                    return Ok(out);
+                    return Ok(String::from_utf8_lossy(&out).into_owned());
                 }
-                out.push(c as char);
+                out.push(c);
             }
             return Err(e("unterminated literal string"));
         }
@@ -231,31 +236,34 @@ impl P<'_> {
         while let Some(c) = self.peek() {
             self.pos += 1;
             match c {
-                b'"' => return Ok(out),
+                b'"' => return Ok(String::from_utf8_lossy(&out).into_owned()),
                 b'\\' => {
                     let esc = self.peek().ok_or_else(|| e("bad escape"))?;
                     self.pos += 1;
-                    out.push(match esc {
-                        b'n' => '\n',
-                        b't' => '\t',
-                        b'r' => '\r',
-                        b'"' => '"',
-                        b'\\' => '\\',
-                        other => other as char,
-                    });
+                    match esc {
+                        b'n' => out.push(b'\n'),
+                        b't' => out.push(b'\t'),
+                        b'r' => out.push(b'\r'),
+                        b'"' => out.push(b'"'),
+                        b'\\' => out.push(b'\\'),
+                        other => out.push(other),
+                    }
                 }
-                _ => out.push(c as char),
+                _ => out.push(c),
             }
         }
         Err(e("unterminated string"))
     }
 
-    fn value(&mut self) -> Result<Json, String> {
+    fn value(&mut self, depth: usize) -> Result<Json, String> {
+        if depth > MAX_DEPTH {
+            return Err(e("nesting too deep"));
+        }
         self.skip_inline_ws();
         match self.peek() {
             Some(b'"') | Some(b'\'') => Ok(Json::Str(self.string()?)),
-            Some(b'[') => self.array(),
-            Some(b'{') => self.inline_table(),
+            Some(b'[') => self.array(depth),
+            Some(b'{') => self.inline_table(depth),
             Some(b't') | Some(b'f') => self.boolean(),
             Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() => self.number(),
             _ => Err(e("expected a value")),
@@ -306,7 +314,7 @@ impl P<'_> {
         }
     }
 
-    fn array(&mut self) -> Result<Json, String> {
+    fn array(&mut self, depth: usize) -> Result<Json, String> {
         self.pos += 1; // [
         let mut items = Vec::new();
         loop {
@@ -315,7 +323,7 @@ impl P<'_> {
                 self.pos += 1;
                 return Ok(Json::Array(items));
             }
-            items.push(self.value()?);
+            items.push(self.value(depth + 1)?);
             self.skip_ws_nl();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -328,7 +336,7 @@ impl P<'_> {
         }
     }
 
-    fn inline_table(&mut self) -> Result<Json, String> {
+    fn inline_table(&mut self, depth: usize) -> Result<Json, String> {
         self.pos += 1; // {
         let mut pairs = Vec::new();
         loop {
@@ -340,7 +348,7 @@ impl P<'_> {
             let k = self.key()?;
             self.skip_inline_ws();
             self.expect(b'=')?;
-            let v = self.value()?;
+            let v = self.value(depth + 1)?;
             pairs.push((k, v));
             self.skip_ws_nl();
             match self.peek() {
@@ -415,7 +423,11 @@ fn scalar(v: &Json) -> Result<String, String> {
     Ok(match v {
         Json::Bool(b) => b.to_string(),
         Json::Num(n) => {
-            if n.fract() == 0.0 && n.is_finite() && n.abs() < 9.007e15 {
+            if n.is_nan() {
+                "nan".to_string() // sentinelas válidas do TOML (n.to_string() daria "NaN")
+            } else if n.is_infinite() {
+                if *n < 0.0 { "-inf".to_string() } else { "inf".to_string() }
+            } else if n.fract() == 0.0 && n.abs() < 9.007e15 {
                 format!("{}", *n as i64)
             } else {
                 n.to_string()
@@ -482,6 +494,31 @@ mod tests {
         let s = to_string(&j).unwrap();
         let j2 = parse(&s).unwrap();
         assert_eq!(j, j2); // parse(to_string(parse(x))) == parse(x)
+    }
+
+    #[test]
+    fn aninhamento_profundo_e_recusado() {
+        // input hostil: 400 arrays aninhados → erro limpo, não stack overflow.
+        let deep = format!("x = {}{}", "[".repeat(400), "]".repeat(400));
+        assert!(parse(&deep).is_err());
+    }
+
+    #[test]
+    fn utf8_preservado_nas_strings() {
+        let j = parse("nome = \"café — ação\"\n").unwrap();
+        assert_eq!(j.get("nome"), Some(&Json::Str("café — ação".into())));
+    }
+
+    #[test]
+    fn nan_inf_emitem_sentinelas_validas() {
+        let j = Json::Object(vec![
+            ("a".into(), Json::Num(f64::INFINITY)),
+            ("b".into(), Json::Num(f64::NEG_INFINITY)),
+            ("c".into(), Json::Num(f64::NAN)),
+        ]);
+        let s = to_string(&j).unwrap();
+        assert!(s.contains("a = inf") && s.contains("b = -inf") && s.contains("c = nan"), "saiu: {s}");
+        assert!(!s.contains("NaN") && !s.contains("Inf"));
     }
 
     #[test]
