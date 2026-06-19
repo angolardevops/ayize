@@ -80,7 +80,18 @@ impl Infer {
             Expr::Unary { op, expr } => {
                 let t = self.check_expr(expr, env)?;
                 match op {
-                    UnOp::Neg => Ok(t),
+                    // `-x` só faz sentido em numéricos. `-true`/`-"s"` é erro (o runtime
+                    // também o rejeita). Var/Dyn ficam permissivos (gradual, sem falsos +).
+                    UnOp::Neg => {
+                        let r = self.resolve(&t);
+                        match r {
+                            Ty::Int | Ty::Float | Ty::Dyn | Ty::Var(_) | Ty::Tensor(..) => Ok(r),
+                            other => Err(TypeError::Mismatch {
+                                expected: Ty::Float,
+                                found: other,
+                            }),
+                        }
+                    }
                     UnOp::Not => {
                         self.unify(&t, &Ty::Bool)?;
                         Ok(Ty::Bool)
@@ -104,10 +115,25 @@ impl Infer {
                         let shape = crate::shape::matmul_shape(&lt_r, &rt_r)?;
                         Ok(Ty::Tensor(Box::new(self.resolve(&elem)), shape))
                     }
-                    // Aritmética: ambos os lados iguais; resultado do mesmo tipo.
-                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow => {
+                    // `+`: numéricos OU concatenação de strings (como o runtime). Só
+                    // `bool + bool` é que é erro.
+                    BinOp::Add => {
                         self.unify(&lt, &rt)?;
-                        Ok(self.resolve(&lt))
+                        let r = self.resolve(&lt);
+                        if matches!(r, Ty::Bool) {
+                            return Err(TypeError::Mismatch { expected: Ty::Int, found: r });
+                        }
+                        Ok(r)
+                    }
+                    // `-`/`*`/`/`/`%`/`**`: só numéricos. `"a" - "b"` e `true * false`
+                    // são erro (o runtime também os rejeita). Var/Dyn ficam permissivos.
+                    BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow => {
+                        self.unify(&lt, &rt)?;
+                        let r = self.resolve(&lt);
+                        if matches!(r, Ty::Bool | Ty::Str) {
+                            return Err(TypeError::Mismatch { expected: Ty::Int, found: r });
+                        }
+                        Ok(r)
                     }
                     // Comparações devolvem bool.
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {

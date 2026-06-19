@@ -9,6 +9,9 @@ pub enum TypeError {
     NotCallable(Ty),
     /// Formas de tensor incompatíveis (ex.: `[2,3] @ [4,5]`). `msg` aponta a causa raiz.
     ShapeMismatch { msg: String },
+    /// Tipo infinito: uma variável tentaria conter-se a si mesma (`T = List<T>`).
+    /// O occurs-check apanha isto em vez de a substituição entrar em recursão sem fim.
+    Infinite { msg: String },
 }
 
 /// Estado da inferência: a tabela de substituições das variáveis de tipo.
@@ -39,6 +42,19 @@ impl Infer {
         }
     }
 
+    /// `var` ocorre dentro de `ty`? (occurs-check, com `resolve` para seguir ligações).
+    fn occurs(&self, var: u32, ty: &Ty) -> bool {
+        match self.resolve(ty) {
+            Ty::Var(j) => j == var,
+            Ty::List(x) | Ty::Set(x) | Ty::Chan(x) | Ty::Optional(x) => self.occurs(var, &x),
+            Ty::Tensor(x, _) => self.occurs(var, &x),
+            Ty::Dict(k, v) | Ty::Result(k, v) => self.occurs(var, &k) || self.occurs(var, &v),
+            Ty::Tuple(xs) => xs.iter().any(|t| self.occurs(var, t)),
+            Ty::Func(ps, r) => ps.iter().any(|t| self.occurs(var, t)) || self.occurs(var, &r),
+            _ => false,
+        }
+    }
+
     /// O coração: força `a` e `b` a serem o mesmo tipo.
     pub fn unify(&mut self, a: &Ty, b: &Ty) -> Result<(), TypeError> {
         let (a, b) = (self.resolve(a), self.resolve(b));
@@ -49,8 +65,15 @@ impl Infer {
             // Dois iguais concretos: nada a fazer.
             (x, y) if x == y => Ok(()),
 
-            // Uma variável livre liga-se ao outro tipo.
+            // Uma variável livre liga-se ao outro tipo — mas só depois do occurs-check:
+            // ligar `T` a algo que contém `T` criaria um tipo infinito e faria o
+            // `resolve` recorrer sem fim (stack overflow). Apanha-se como erro.
             (Ty::Var(i), other) | (other, Ty::Var(i)) => {
+                if self.occurs(*i, other) {
+                    return Err(TypeError::Infinite {
+                        msg: format!("cannot construct an infinite type (T{i} occurs within itself)"),
+                    });
+                }
                 self.subst[*i as usize] = Some(other.clone());
                 Ok(())
             }

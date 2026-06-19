@@ -58,6 +58,52 @@ mod tests {
         assert!(matches!(check("x + 1"), Err(TypeError::Unknown(_))));
     }
 
+    // ─── R3: soundness ───
+
+    #[test]
+    fn negar_nao_numerico_e_erro() {
+        // `-true` / `-"s"` deixam de passar (antes devolviam o próprio tipo).
+        assert!(matches!(check("-true"), Err(TypeError::Mismatch { .. })));
+        assert!(matches!(check("-\"s\""), Err(TypeError::Mismatch { .. })));
+        // numéricos continuam ok.
+        assert_eq!(check("-5").unwrap(), Ty::Int);
+        assert_eq!(check("-3.0").unwrap(), Ty::Float);
+    }
+
+    #[test]
+    fn aritmetica_em_nao_numerico_e_erro() {
+        assert!(matches!(check("true + false"), Err(TypeError::Mismatch { .. })));
+        assert!(matches!(check("\"a\" - \"b\""), Err(TypeError::Mismatch { .. })));
+        // `+` em strings é concatenação válida — NÃO é falso positivo.
+        assert_eq!(check("\"a\" + \"b\"").unwrap(), Ty::Str);
+    }
+
+    #[test]
+    fn occurs_check_apanha_tipo_infinito() {
+        // unify(T, List<T>) criaria um tipo infinito → erro, não stack overflow.
+        let mut inf = Infer::new();
+        let v = inf.fresh();
+        let list_of_v = Ty::List(Box::new(v.clone()));
+        assert!(matches!(
+            inf.unify(&v, &list_of_v),
+            Err(TypeError::Infinite { .. })
+        ));
+    }
+
+    #[test]
+    fn tipo_flui_entre_statements() {
+        // `let t: int = 5  let s: string = t` — o tipo de `t` flui para a 2ª linha,
+        // que passa a ser apanhada (E0510), em vez de cada statement esquecer o anterior.
+        let src = "fn main() { let t: int = 5  let s: string = t }";
+        let toks = ayize_lexer::tokenize(src).unwrap();
+        let prog = Parser::new(toks).parse_program().unwrap();
+        let diags = check_program(&prog);
+        assert!(
+            diags.iter().any(|d| d.code == "E0510"),
+            "esperava E0510 (mismatch entre linhas), veio: {diags:?}"
+        );
+    }
+
     // Verifica um `let nome [: tipo] = valor` (usa o parser de statements).
     fn check_let(s: &str) -> Result<Ty, TypeError> {
         let toks = ayize_lexer::tokenize(s).unwrap();
