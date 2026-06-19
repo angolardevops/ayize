@@ -345,6 +345,7 @@ fn fmt_type(t: &Type) -> String {
         }
         Type::Chan(inner) => format!("chan<{}>", fmt_type(inner)),
         Type::List(inner) => format!("list<{}>", fmt_type(inner)),
+        Type::Set(inner) => format!("set<{}>", fmt_type(inner)),
         Type::Optional(inner) => format!("?{}", fmt_type(inner)),
         Type::Dyn => "dyn".to_string(),
     }
@@ -479,6 +480,10 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::List(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("[{}]", parts.join(", "))
+        }
+        Expr::SetLit(items) => {
+            let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
+            format!("set{{{}}}", parts.join(", "))
         }
         Expr::ListComp { expr, var, iter, cond } => {
             let base = format!("[{} for {} in {}", fmt_expr(expr, 0), var, fmt_expr(iter, 0));

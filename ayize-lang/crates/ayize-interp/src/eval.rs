@@ -314,6 +314,21 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             }
             Ok(Value::List(Rc::new(RefCell::new(values))))
         }
+        // `set{e1, e2, ...}` — conjunto: elementos únicos (por igualdade), ordem de
+        // inserção. Valor opaco (Object "Set") com métodos add/has/union/… (ver modules).
+        Expr::SetLit(items) => {
+            let mut values: Vec<Value> = Vec::new();
+            for item in items {
+                let v = eval_expr(item, env)?;
+                if !values.iter().any(|e| e == &v) {
+                    values.push(v);
+                }
+            }
+            Ok(Value::Object {
+                type_name: Rc::new("Set".to_string()),
+                data: Rc::new(RefCell::new(values)),
+            })
+        }
         // `[expr for var in iter (if cond)?]` — produz uma lista nova.
         Expr::ListComp { expr, var, iter, cond } => {
             let items = comp_items(iter, env)?;
@@ -1331,9 +1346,14 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                         }
                     })
                     .collect(),
+                Value::Object { ref type_name, ref data } if type_name.as_str() == "Set" => {
+                    data.downcast_ref::<RefCell<Vec<Value>>>()
+                        .map(|s| s.borrow().clone())
+                        .unwrap_or_default()
+                }
                 other => {
                     return Err(rt(Code::E0504,
-                        format!("`for` only iterates over lists and maps, but this is {}", type_name(&other)),
+                        format!("`for` only iterates over lists, maps and sets, but this is {}", type_name(&other)),
                     ))
                 }
             };
@@ -1510,9 +1530,12 @@ fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
         Value::List(xs) => Ok(xs.borrow().clone()),
         Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect()),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect()),
+        Value::Object { type_name, data } if type_name.as_str() == "Set" => {
+            Ok(data.downcast_ref::<RefCell<Vec<Value>>>().map(|s| s.borrow().clone()).unwrap_or_default())
+        }
         other => Err(rt(
             Code::E0504,
-            format!("comprehension iterates lists, maps, strings or ranges, not {}", type_name(&other)),
+            format!("comprehension iterates lists, maps, strings, sets or ranges, not {}", type_name(&other)),
         )),
     }
 }

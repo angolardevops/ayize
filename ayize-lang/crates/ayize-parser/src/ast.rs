@@ -57,6 +57,9 @@ pub enum Expr {
     },
     /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
     List(Vec<Expr>),
+    /// Literal de conjunto: `set{e1, e2, ...}` (a keyword `set` desambigua do mapa
+    /// `{...}`). Elementos únicos (por igualdade); a ordem é a de inserção.
+    SetLit(Vec<Expr>),
     /// List comprehension: `[expr for var in iter (if cond)?]`. Avalia `expr` para
     /// cada `var` de `iter` (cujos elementos passam o `cond`, se presente).
     ListComp {
@@ -286,6 +289,7 @@ pub enum Type {
     Tensor(Box<Type>, Vec<Dim>),
     Chan(Box<Type>),
     List(Box<Type>),
+    Set(Box<Type>),
     Optional(Box<Type>),
     Dyn,
 }
