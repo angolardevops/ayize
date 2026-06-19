@@ -261,6 +261,14 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(it, names);
             }
         }
+        Expr::ListComp { expr, var, iter, cond } => {
+            names.insert(var.clone());
+            collect_names_expr(iter, names);
+            if let Some(c) = cond {
+                collect_names_expr(c, names);
+            }
+            collect_names_expr(expr, names);
+        }
         Expr::Map(pairs) => {
             for (k, v) in pairs {
                 collect_names_expr(k, names);

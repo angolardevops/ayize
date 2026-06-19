@@ -480,6 +480,13 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("[{}]", parts.join(", "))
         }
+        Expr::ListComp { expr, var, iter, cond } => {
+            let base = format!("[{} for {} in {}", fmt_expr(expr, 0), var, fmt_expr(iter, 0));
+            match cond {
+                Some(c) => format!("{base} if {}]", fmt_expr(c, 0)),
+                None => format!("{base}]"),
+            }
+        }
         Expr::Tuple(items) => {
             let parts: Vec<String> = items.iter().map(|e| fmt_expr(e, 0)).collect();
             format!("({})", parts.join(", "))

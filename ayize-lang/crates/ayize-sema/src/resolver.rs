@@ -319,6 +319,18 @@ impl Resolver {
                     self.resolve_expr(it);
                 }
             }
+            // Comprehension: `iter` resolve-se no escopo exterior; depois um novo escopo
+            // com `var` ligado, onde `cond` e `expr` se resolvem.
+            Expr::ListComp { expr, var, iter, cond } => {
+                self.resolve_expr(iter);
+                self.begin();
+                self.declare(var);
+                if let Some(c) = cond {
+                    self.resolve_expr(c);
+                }
+                self.resolve_expr(expr);
+                self.end();
+            }
             Expr::Map(pairs) => {
                 for (k, v) in pairs {
                     self.resolve_expr(k);
