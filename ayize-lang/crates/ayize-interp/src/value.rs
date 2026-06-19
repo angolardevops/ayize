@@ -53,6 +53,9 @@ pub enum Value {
         type_name: Rc<String>,
         data: Rc<dyn std::any::Any>,
     },
+    /// Um canal de concorrência: guarda o **id** no `Scheduler` partilhado. Criado
+    /// por `chan()`, usado com `c <- v` (send) e `<- c` (recv).
+    Channel(usize),
 }
 
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
@@ -73,6 +76,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Native(_) | Value::NativeFn(_) => "native function",
         Value::Module { .. } => "module",
         Value::Object { .. } => "object",
+        Value::Channel(_) => "channel",
     }
 }
 
@@ -117,6 +121,7 @@ pub fn display(v: &Value) -> String {
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         Value::Module { name, .. } => format!("<module {name}>"),
         Value::Object { type_name, .. } => format!("<{type_name}>"),
+        Value::Channel(id) => format!("<channel {id}>"),
     }
 }
 
@@ -143,6 +148,7 @@ impl PartialEq for Value {
                 },
             ) => ta == tb && *fa.borrow() == *fb.borrow(),
             (Result(oa, a), Result(ob, b)) => oa == ob && a == b,
+            (Channel(a), Channel(b)) => a == b,
             _ => false, // closures e nativas nunca são iguais
         }
     }
@@ -167,6 +173,7 @@ impl std::fmt::Debug for Value {
             Native(_) | NativeFn(_) => write!(f, "<native>"),
             Module { name, .. } => write!(f, "<module {name}>"),
             Object { type_name, .. } => write!(f, "<{type_name}>"),
+            Channel(id) => write!(f, "<channel {id}>"),
         }
     }
 }

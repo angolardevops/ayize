@@ -42,6 +42,7 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
         "unwrap_or",
         "assert",
         "len",
+        "close",
         "self",
         "nil",
     ] {
@@ -115,6 +116,10 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
             Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
                 collect_names_expr(e, names)
             }
+            Stmt::Send { chan, value } => {
+                collect_names_expr(chan, names);
+                collect_names_expr(value, names);
+            }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
             Stmt::If {
                 cond,
@@ -170,7 +175,14 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
         Expr::Ident(n) => {
             names.insert(n.clone());
         }
-        Expr::Unary { expr, .. } | Expr::Try { expr } => collect_names_expr(expr, names),
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) => {
+            collect_names_expr(expr, names)
+        }
+        Expr::MakeChan(cap) => {
+            if let Some(c) = cap {
+                collect_names_expr(c, names);
+            }
+        }
         Expr::Binary { left, right, .. } => {
             collect_names_expr(left, names);
             collect_names_expr(right, names);
@@ -247,6 +259,10 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
             }
             Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
                 check_one(e, env, out)
+            }
+            Stmt::Send { chan, value } => {
+                check_one(chan, env, out);
+                check_one(value, env, out);
             }
             Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
             Stmt::If {

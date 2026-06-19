@@ -410,6 +410,26 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 ),
             )),
         },
+        // ── concorrência ──
+        Expr::MakeChan(cap) => {
+            let n = match cap {
+                Some(e) => match eval_expr(e, env)? {
+                    Value::Int(n) if n >= 0 => n as usize,
+                    other => {
+                        return Err(rt(
+                            "E0574",
+                            format!("channel capacity must be a non-negative integer, got {}", type_name(&other)),
+                        ))
+                    }
+                },
+                None => 1,
+            };
+            crate::conc::make_chan(n).map_err(native_err)
+        }
+        Expr::Recv(e) => {
+            let ch = eval_expr(e, env)?;
+            crate::conc::recv(&ch).map_err(native_err)
+        }
         Expr::Field { base, name } => {
             let b = eval_expr(base, env)?;
             match &b {
@@ -981,7 +1001,26 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             Ok(None)
         }
         Stmt::Spawn(e) => {
-            eval_expr(e, env)?; // no modo síncrono, corre imediatamente
+            // `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente.
+            if let Expr::Call { callee, args } = e {
+                if let Expr::Ident(name) = callee.as_ref() {
+                    let mut argv = Vec::with_capacity(args.len());
+                    for a in args {
+                        argv.push(eval_expr(a, env)?);
+                    }
+                    crate::conc::spawn(name, &argv).map_err(native_err)?;
+                    return Ok(None);
+                }
+            }
+            Err(rt(
+                "E0575",
+                "spawn expects a call to a top-level function, e.g. `spawn worker(c)`",
+            ))
+        }
+        Stmt::Send { chan, value } => {
+            let c = eval_expr(chan, env)?;
+            let v = eval_expr(value, env)?;
+            crate::conc::send(&c, &v).map_err(native_err)?;
             Ok(None)
         }
         Stmt::Return(opt) => {
