@@ -554,6 +554,59 @@ mod repl_tests {
 }
 
 #[cfg(test)]
+mod p15_lang_tests {
+    use super::*;
+
+    fn list_ints(src: &str) -> Vec<i64> {
+        match try_run(src).unwrap() {
+            Value::List(xs) => xs
+                .borrow()
+                .iter()
+                .map(|v| match v {
+                    Value::Int(n) => *n,
+                    other => panic!("esperava int, veio {other:?}"),
+                })
+                .collect(),
+            other => panic!("esperava lista, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pipe_injeta_primeiro_argumento() {
+        assert_eq!(try_run("fn d(n){return n*2} fn main(){return 21 |> d}").unwrap(), Value::Int(42));
+        assert_eq!(
+            try_run("fn s(a,b){return a+b} fn main(){return 10 |> s(5)}").unwrap(),
+            Value::Int(15)
+        );
+        assert_eq!(
+            try_run("fn d(n){return n*2} fn s(a,b){return a+b} fn main(){return 3 |> d |> s(1)}")
+                .unwrap(),
+            Value::Int(7)
+        );
+        assert_eq!(try_run("fn main(){return [1,2,3,4] |> len}").unwrap(), Value::Int(4));
+    }
+
+    #[test]
+    fn comprehension_de_lista() {
+        assert_eq!(list_ints("fn main(){return [x*x for x in 0..5]}"), vec![0, 1, 4, 9, 16]);
+        assert_eq!(list_ints("fn main(){return [x for x in 0..10 if x % 2 == 0]}"), vec![0, 2, 4, 6, 8]);
+        assert_eq!(
+            list_ints("fn main(){let xs=[1,2,3,4,5] return [n*10 for n in xs if n > 2]}"),
+            vec![30, 40, 50]
+        );
+        assert_eq!(list_ints("fn main(){return []}"), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn comprehension_mais_pipe() {
+        assert_eq!(
+            list_ints("fn main(){let w=[\"ab\",\"cde\",\"f\"] return [s |> len for s in w]}"),
+            vec![2, 3, 1]
+        );
+    }
+}
+
+#[cfg(test)]
 mod r7_data_tests {
     use super::*;
 

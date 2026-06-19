@@ -253,11 +253,41 @@ impl Parser {
                 // dos `[...]` os literais de struct voltam a ser permitidos.
                 let saved = self.no_struct_literal;
                 self.no_struct_literal = false;
-                let mut items = Vec::new();
-                while self.peek() != Some(&Token::RBracket) {
-                    items.push(self.parse_expr(0)?);
-                    if !self.eat(&Token::Comma) {
-                        break;
+                // Lista vazia.
+                if self.peek() == Some(&Token::RBracket) {
+                    self.advance();
+                    self.no_struct_literal = saved;
+                    return Ok(Expr::List(Vec::new()));
+                }
+                let first = self.parse_expr(0)?;
+                // Comprehension: `[expr for var in iter (if cond)?]`.
+                if self.peek() == Some(&Token::For) {
+                    self.advance();
+                    let var = self.ident()?;
+                    self.expect(Token::In)?;
+                    let iter = self.parse_expr(0)?;
+                    let cond = if self.eat(&Token::If) {
+                        Some(Box::new(self.parse_expr(0)?))
+                    } else {
+                        None
+                    };
+                    self.no_struct_literal = saved;
+                    self.expect(Token::RBracket)?;
+                    return Ok(Expr::ListComp {
+                        expr: Box::new(first),
+                        var,
+                        iter: Box::new(iter),
+                        cond,
+                    });
+                }
+                // Literal de lista normal `[e1, e2, ...]` (vírgula final opcional).
+                let mut items = vec![first];
+                if self.eat(&Token::Comma) {
+                    while self.peek() != Some(&Token::RBracket) {
+                        items.push(self.parse_expr(0)?);
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
                     }
                 }
                 self.no_struct_literal = saved;

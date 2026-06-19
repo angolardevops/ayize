@@ -57,6 +57,14 @@ pub enum Expr {
     },
     /// Literal de lista: `[e1, e2, ...]` (vírgula final opcional).
     List(Vec<Expr>),
+    /// List comprehension: `[expr for var in iter (if cond)?]`. Avalia `expr` para
+    /// cada `var` de `iter` (cujos elementos passam o `cond`, se presente).
+    ListComp {
+        expr: Box<Expr>,
+        var: String,
+        iter: Box<Expr>,
+        cond: Option<Box<Expr>>,
+    },
     /// Literal de tuplo: `(e1, e2, ...)` — heterogéneo, tamanho fixo. `()` é o
     /// tuplo vazio; `(e)` é só agrupamento (não um tuplo).
     Tuple(Vec<Expr>),

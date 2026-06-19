@@ -228,6 +228,12 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             apply_unop(op, v)
         }
         Expr::Binary { op, left, right } => {
+            // `|>` (pipe) injeta o lado esquerdo como 1.º argumento do direito:
+            // `x |> f` = `f(x)`, `x |> f(a, b)` = `f(x, a, b)`. Tratado aqui (não em
+            // `apply_binop`) porque depende da FORMA da expressão direita, não do valor.
+            if matches!(op, BinOp::Pipe) {
+                return eval_pipe(left, right, env);
+            }
             let l = eval_expr(left, env)?;
             let r = eval_expr(right, env)?;
             apply_binop(op, l, r)
@@ -307,6 +313,22 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 values.push(eval_expr(item, env)?);
             }
             Ok(Value::List(Rc::new(RefCell::new(values))))
+        }
+        // `[expr for var in iter (if cond)?]` — produz uma lista nova.
+        Expr::ListComp { expr, var, iter, cond } => {
+            let items = comp_items(iter, env)?;
+            let mut out = Vec::new();
+            for item in items {
+                let scope = child(env);
+                scope.borrow_mut().define(var, item);
+                if let Some(c) = cond {
+                    if !eval_cond(c, &scope)? {
+                        continue;
+                    }
+                }
+                out.push(eval_expr(expr, &scope)?);
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
         }
         Expr::Tuple(items) => {
             let mut values = Vec::with_capacity(items.len());
@@ -1465,6 +1487,56 @@ fn eval_match_value(scrutinee: &Expr, arms: &[MatchArm], env: &Env) -> EvalResul
         }
     }
     Err(rt(Code::E0547, "no match arm matched the value (add a `_` arm)"))
+}
+
+/// Os elementos que uma comprehension itera: um `range` literal (preguiçoso →
+/// materializado), uma lista (elementos), um mapa (chaves) ou uma string (carateres).
+fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
+    if let Expr::Range { start, end, inclusive } = iter {
+        let lo = match eval_expr(start, env)? {
+            Value::Int(n) => n,
+            other => return Err(rt(Code::E0531, format!("range start must be an integer, got {}", type_name(&other)))),
+        };
+        let mut hi = match eval_expr(end, env)? {
+            Value::Int(n) => n,
+            other => return Err(rt(Code::E0531, format!("range end must be an integer, got {}", type_name(&other)))),
+        };
+        if *inclusive {
+            hi += 1;
+        }
+        return Ok((lo..hi).map(Value::Int).collect());
+    }
+    match eval_expr(iter, env)? {
+        Value::List(xs) => Ok(xs.borrow().clone()),
+        Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect()),
+        Value::Str(s) => Ok(s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect()),
+        other => Err(rt(
+            Code::E0504,
+            format!("comprehension iterates lists, maps, strings or ranges, not {}", type_name(&other)),
+        )),
+    }
+}
+
+/// Avalia `left |> right` (pipe-first): o valor da esquerda é o 1.º argumento.
+/// `x |> f` → `f(x)`; `x |> f(a, b)` → `f(x, a, b)` (incl. `x |> mod.fn(a)` se
+/// `mod.fn` resolver para um chamável). Erra (E0530) se a direita não for chamável.
+fn eval_pipe(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
+    let lv = eval_expr(left, env)?;
+    match right {
+        Expr::Call { callee, args } => {
+            let mut argv = Vec::with_capacity(args.len() + 1);
+            argv.push(lv);
+            for a in args {
+                argv.push(eval_expr(a, env)?);
+            }
+            let f = eval_expr(callee, env)?;
+            call(f, argv)
+        }
+        other => {
+            let f = eval_expr(other, env)?;
+            call(f, vec![lv])
+        }
+    }
 }
 
 fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
