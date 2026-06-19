@@ -42,20 +42,21 @@ pub fn parse(src: &str) -> Result<Json, String> {
             }
             p.skip_to_eol()?;
             if keys.is_empty() {
-                return Err(e("empty table header"));
+                return Err(p.err("empty table header"));
             }
+            let at = p.loc();
             if is_aot {
                 // garante o array no pai e empurra uma nova tabela vazia.
                 let (parent, last) = keys.split_at(keys.len() - 1);
-                let obj = table_mut(&mut root, parent, false)?;
+                let obj = table_mut(&mut root, parent, false, &at)?;
                 let arr = get_or_insert(obj, &last[0], Json::Array(Vec::new()));
                 match arr {
                     Json::Array(items) => items.push(Json::Object(Vec::new())),
-                    _ => return Err(e(format!("`{}` is not an array of tables", last[0]))),
+                    _ => return Err(p.err(format!("`{}` is not an array of tables", last[0]))),
                 }
             } else {
                 // cria a tabela (e os pais) se não existir.
-                table_mut(&mut root, &keys, false)?;
+                table_mut(&mut root, &keys, false, &at)?;
             }
             path = keys;
             aot = is_aot;
@@ -67,16 +68,17 @@ pub fn parse(src: &str) -> Result<Json, String> {
             p.skip_inline_ws();
             let val = p.value(0)?;
             p.skip_to_eol()?;
-            let tbl = table_mut(&mut root, &path, aot)?;
-            insert(tbl, key, val)?;
+            let at = p.loc();
+            let tbl = table_mut(&mut root, &path, aot, &at)?;
+            insert(tbl, key, val, &at)?;
         }
     }
     Ok(Json::Object(root))
 }
 
-fn insert(tbl: &mut Vec<(String, Json)>, key: String, val: Json) -> Result<(), String> {
+fn insert(tbl: &mut Vec<(String, Json)>, key: String, val: Json, at: &str) -> Result<(), String> {
     if tbl.iter().any(|(k, _)| *k == key) {
-        return Err(e(format!("duplicate key `{key}`")));
+        return Err(format!("{}: duplicate key `{key}` at line {at}", Code::E0563.as_str()));
     }
     tbl.push((key, val));
     Ok(())
@@ -97,7 +99,9 @@ fn table_mut<'a>(
     root: &'a mut Vec<(String, Json)>,
     path: &[String],
     aot: bool,
+    at: &str,
 ) -> Result<&'a mut Vec<(String, Json)>, String> {
+    let conflict = |key: &str, what: &str| format!("{}: `{key}` is not {what} at line {at}", Code::E0563.as_str());
     let mut cur = root;
     for (i, key) in path.iter().enumerate() {
         let last = i + 1 == path.len();
@@ -106,9 +110,9 @@ fn table_mut<'a>(
             match entry {
                 Json::Array(items) => match items.last_mut() {
                     Some(Json::Object(p)) => return Ok(p),
-                    _ => return Err(e(format!("`{key}` is not an array of tables"))),
+                    _ => return Err(conflict(key, "an array of tables")),
                 },
-                _ => return Err(e(format!("`{key}` is not an array of tables"))),
+                _ => return Err(conflict(key, "an array of tables")),
             }
         }
         let entry = get_or_insert(cur, key, Json::Object(Vec::new()));
@@ -117,9 +121,9 @@ fn table_mut<'a>(
             // descer para a última tabela de um array de tabelas
             Json::Array(items) => match items.last_mut() {
                 Some(Json::Object(p)) => p,
-                _ => return Err(e(format!("`{key}` is not a table"))),
+                _ => return Err(conflict(key, "a table")),
             },
-            _ => return Err(e(format!("`{key}` is not a table"))),
+            _ => return Err(conflict(key, "a table")),
         };
     }
     Ok(cur)
@@ -138,13 +142,17 @@ impl P<'_> {
         self.b.get(self.pos).copied()
     }
 
-    /// Erro com a posição (`linha:coluna`) calculada a partir do offset atual — para
-    /// que o utilizador saiba ONDE falhou no ficheiro de config.
-    fn err(&self, msg: impl std::fmt::Display) -> String {
+    /// `linha:coluna` do offset atual (1-based).
+    fn loc(&self) -> String {
         let upto = &self.b[..self.pos.min(self.b.len())];
         let line = upto.iter().filter(|&&c| c == b'\n').count() + 1;
         let col = upto.len() - upto.iter().rposition(|&c| c == b'\n').map(|i| i + 1).unwrap_or(0) + 1;
-        format!("{}: {msg} at line {line}:{col}", Code::E0563.as_str())
+        format!("{line}:{col}")
+    }
+
+    /// Erro com a posição (`linha:coluna`) — para o utilizador saber ONDE falhou.
+    fn err(&self, msg: impl std::fmt::Display) -> String {
+        format!("{}: {msg} at line {}", Code::E0563.as_str(), self.loc())
     }
 
     /// Salta espaços/tabs (não newlines).
