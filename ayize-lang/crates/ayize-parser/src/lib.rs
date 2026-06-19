@@ -64,6 +64,12 @@ impl Parser {
         self.toks.get(self.pos).map(|(t, _)| t)
     }
 
+    /// `true` se já não há mais tokens (usado pelo REPL para parsear vários
+    /// statements seguidos).
+    pub fn at_end(&self) -> bool {
+        self.peek().is_none()
+    }
+
     fn advance(&mut self) -> Option<Token> {
         let t = self.toks.get(self.pos).map(|(t, _)| t.clone());
         if t.is_some() {
