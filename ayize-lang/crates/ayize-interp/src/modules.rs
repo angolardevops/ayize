@@ -774,7 +774,7 @@ pub(crate) fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, ar
             let v = need(method)?;
             Ok(Value::Bool(cell.borrow().iter().any(|e| e == &v)))
         }
-        "len" => Ok(Value::Int(cell.borrow().len() as i64)),
+        // `len` é tratado pelo builtin partilhado (como List/Map), não aqui.
         "is_empty" => Ok(Value::Bool(cell.borrow().is_empty())),
         "to_list" => Ok(Value::List(Rc::new(std::cell::RefCell::new(cell.borrow().clone())))),
         // operações de conjunto (devolvem um NOVO conjunto):

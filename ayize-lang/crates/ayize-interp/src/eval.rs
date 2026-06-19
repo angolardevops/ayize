@@ -754,8 +754,9 @@ fn map_method(
         "values" => Ok(Value::List(Rc::new(RefCell::new(
             m.borrow().iter().map(|(_, v)| v.clone()).collect(),
         )))),
-        // `has`/`contains` — pertença de uma chave (contains permite `k in mapa`).
-        "has" | "contains" => {
+        // `contains` — pertença de uma chave (também via `k in mapa`). Uma só grafia,
+        // consistente com `set.contains`.
+        "contains" => {
             let k = key_arg(0)?;
             Ok(Value::Bool(m.borrow().iter().any(|(kk, _)| *kk == k)))
         }

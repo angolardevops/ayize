@@ -1,9 +1,10 @@
 //! Leitor **GGUF** (o formato do llama.cpp/ggml) — Parte 16, interop de pesos.
 //!
 //! Lê o cabeçalho (versão, metadata KV, infos dos tensores) de qualquer GGUF, e carrega
-//! os dados de tensores **F32/F16** (o caso de interop em plena precisão). Tipos
-//! quantizados (Q4_K, …) são reconhecidos no cabeçalho (nome/forma/dtype) mas a sua
-//! desquantização por blocos fica no roteiro. Sem dependências — parser binário próprio.
+//! os dados de tensores **F32/F16** e dos quants de bloco lineares **Q8_0/Q4_0/Q4_1/
+//! Q5_0/Q5_1** (desquantizados para f32). Os K-quants (Q2_K…Q6_K) são reconhecidos no
+//! cabeçalho mas a sua desquantização fica no roteiro. As dimensões são revertidas de
+//! ggml (ne[0]-fastest) para row-major. Sem dependências — parser binário próprio.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -433,6 +434,11 @@ mod tests {
         let (shape, data) = read_tensor_f32(&mut c, &h, "w").unwrap();
         assert_eq!(shape, vec![2, 3]);
         assert_eq!(data, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        // Sensível ao LAYOUT: lê via shape (cols=shape[1]) — se as dims viessem trocadas
+        // ([3,2]), estes índices apontariam para valores diferentes e o teste falharia.
+        let cols = shape[1];
+        assert_eq!(data[cols], 4.0); // (linha 1, coluna 0) = 1*cols+0
+        assert_eq!(data[cols + 2], 6.0); // (linha 1, coluna 2) = 1*cols+2
     }
 
     #[test]
