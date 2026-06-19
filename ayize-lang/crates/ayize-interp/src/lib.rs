@@ -586,6 +586,37 @@ mod r7_data_tests {
     }
 
     #[test]
+    fn frame_left_join_e_multi_chave() {
+        // left join preserva linhas sem match (4 linhas); group_by multi-chave.
+        let lj = "import data \
+            fn main() { \
+              let df = data.from_csv(\"r,v\\nn,1\\ns,2\\nn,3\\ns,4\\n\") \
+              let m = data.from_csv(\"r,meta\\nn,9\\n\") \
+              return df.join(m, \"r\", \"left\").nrows() }";
+        assert_eq!(try_run(lj).unwrap(), Value::Int(4));
+        let mk = "import data \
+            fn main() { \
+              let df = data.from_csv(\"a,b,v\\nx,p,1\\nx,p,3\\nx,q,9\\n\") \
+              return df.group_by([\"a\",\"b\"], {\"v\":\"sum\"}).nrows() }";
+        assert_eq!(try_run(mk).unwrap(), Value::Int(2));
+    }
+
+    #[test]
+    fn frame_sort_dropna_colcol() {
+        let s = "import data \
+            fn main() { \
+              let df = data.from_csv(\"v\\n3\\n1\\n2\\n\") \
+              return df.sort(\"v\", false).col(\"v\").to_list() }";
+        match try_run(s).unwrap() {
+            Value::List(xs) => assert_eq!(
+                *xs.borrow(),
+                vec![Value::Int(1), Value::Int(2), Value::Int(3)]
+            ),
+            other => panic!("esperava lista, veio {other:?}"),
+        }
+    }
+
+    #[test]
     fn frame_filter_por_mascara() {
         let src = "import data \
             fn main() { \

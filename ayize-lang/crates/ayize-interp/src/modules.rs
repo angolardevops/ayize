@@ -1271,14 +1271,55 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             f.filter(&mask).map(frame_val)
         }
         "group_by" => {
-            let key = arg_str(args, 0, "group_by")?;
+            let keys = keys_from(args.first())?;
             let aggs = aggs_from(args.get(1))?;
-            f.group_by(&key, &aggs).map(frame_val)
+            f.group_by(&keys, &aggs).map(frame_val)
         }
         "join" => {
             let other = arg_frame(args, 0, "join")?;
             let on = arg_str(args, 1, "join")?;
-            f.join(other, &on).map(frame_val)
+            let how = match args.get(2) {
+                None => "inner".to_string(),
+                Some(Value::Str(s)) => (**s).clone(),
+                _ => {
+                    return Err(
+                        "E0531: join `how` must be a string (inner/left/right/outer)".to_string()
+                    )
+                }
+            };
+            f.join(other, &on, &how).map(frame_val)
+        }
+        "sort" => {
+            let by = arg_str(args, 0, "sort")?;
+            let desc = matches!(args.get(1), Some(Value::Bool(true)));
+            f.sort(&by, desc).map(frame_val)
+        }
+        "fillna" => Ok(frame_val(f.fillna(value_to_cell(args.first().unwrap_or(&Value::Nil))))),
+        "dropna" => Ok(frame_val(f.dropna())),
+        "with_column" => {
+            let name = arg_str(args, 0, "with_column")?;
+            let col = match args.get(1) {
+                Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
+                    data.downcast_ref::<Vec<Cell>>().ok_or("E0531: bad Column")?.clone()
+                }
+                Some(Value::List(xs)) => xs.borrow().iter().map(value_to_cell).collect(),
+                _ => return Err("E0533: with_column expects (name, Column|list)".to_string()),
+            };
+            f.with_column(&name, col).map(frame_val)
+        }
+        "rename" => {
+            f.rename(&arg_str(args, 0, "rename")?, &arg_str(args, 1, "rename")?).map(frame_val)
+        }
+        "pivot" => {
+            let index = arg_str(args, 0, "pivot")?;
+            let columns = arg_str(args, 1, "pivot")?;
+            let values = arg_str(args, 2, "pivot")?;
+            let agg = match args.get(3) {
+                None => "sum".to_string(),
+                Some(Value::Str(s)) => (**s).clone(),
+                _ => return Err("E0531: pivot agg must be a string".to_string()),
+            };
+            f.pivot(&index, &columns, &values, &agg).map(frame_val)
         }
         "sum" | "mean" | "min" | "max" | "count" => {
             let col = f.column(&arg_str(args, 0, method)?)?;
@@ -1326,8 +1367,36 @@ fn mask_from(v: Option<&Value>) -> Result<Vec<bool>, String> {
     }
 }
 
-/// Agregações a partir de um `Map` `{coluna: operação}`.
+/// Chaves de group_by: aceita uma string (1 coluna) ou uma lista de strings (várias).
+fn keys_from(v: Option<&Value>) -> Result<Vec<String>, String> {
+    match v {
+        Some(Value::Str(s)) => Ok(vec![(**s).clone()]),
+        Some(Value::List(xs)) => xs
+            .borrow()
+            .iter()
+            .map(|v| match v {
+                Value::Str(s) => Ok((**s).clone()),
+                _ => Err("E0531: group_by keys must be strings".to_string()),
+            })
+            .collect(),
+        _ => Err("E0533: group_by expects a key column (or a list of them)".to_string()),
+    }
+}
+
+/// Agregações: um `Map` `{coluna: operação}` (conciso) OU uma lista de pares
+/// `[[coluna, operação], …]` (permite várias agregações sobre a MESMA coluna).
 fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
+    let pair = |t: &Value| -> Result<(String, String), String> {
+        let items: Vec<Value> = match t {
+            Value::List(xs) => xs.borrow().clone(),
+            Value::Tuple(xs) => (**xs).clone(),
+            _ => return Err("E0531: each agg must be a [col, op] pair".to_string()),
+        };
+        match (items.first(), items.get(1)) {
+            (Some(Value::Str(c)), Some(Value::Str(op))) => Ok(((**c).clone(), (**op).clone())),
+            _ => Err("E0531: each agg must be [col, op] with string entries".to_string()),
+        }
+    };
     match v {
         Some(Value::Map(m)) => m
             .borrow()
@@ -1337,7 +1406,8 @@ fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
                 _ => Err("E0531: agg op must be a string (sum/mean/min/max/count)".to_string()),
             })
             .collect(),
-        _ => Err("E0533: group_by expects an aggregations map {col: op}".to_string()),
+        Some(Value::List(rows)) => rows.borrow().iter().map(pair).collect(),
+        _ => Err("E0533: group_by expects {col: op} or [[col, op], …]".to_string()),
     }
 }
 
@@ -1361,16 +1431,32 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
             .collect();
         Ok(column(out))
     };
+    // Aritmética: aceita outra `Column` (elemento-a-elemento) OU um escalar.
     let arith = |f: fn(f64, f64) -> f64| -> Result<Value, String> {
-        let s = value_to_cell(args.first().unwrap_or(&Value::Nil)).as_f64();
-        let out = c
-            .iter()
-            .map(|cell| match (cell.as_f64(), s) {
-                (Some(a), Some(b)) => Cell::Float(f(a, b)),
-                _ => Cell::Null,
-            })
-            .collect();
-        Ok(column(out))
+        match args.first() {
+            Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
+                let other = data.downcast_ref::<Vec<Cell>>().ok_or("E0531: bad Column")?;
+                if other.len() != c.len() {
+                    return Err(format!(
+                        "E0562: column length mismatch: {} vs {}",
+                        c.len(),
+                        other.len()
+                    ));
+                }
+                Ok(column(frame::col_ewise(c, other, f)))
+            }
+            other => {
+                let s = value_to_cell(other.unwrap_or(&Value::Nil)).as_f64();
+                let out = c
+                    .iter()
+                    .map(|cell| match (cell.as_f64(), s) {
+                        (Some(a), Some(b)) => Cell::Float(f(a, b)),
+                        _ => Cell::Null,
+                    })
+                    .collect();
+                Ok(column(out))
+            }
+        }
     };
     match method {
         "to_list" => Ok(cells_list(c)),
