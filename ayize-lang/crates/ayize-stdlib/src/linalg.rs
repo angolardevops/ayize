@@ -49,7 +49,7 @@ fn gpu_matmul(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Option<Vec<
 #[cfg(feature = "gpu-resident")]
 pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
     if mats.is_empty() {
-        return Err("matmul_chain requires at least one matrix".into());
+        return Err("E0562: matmul_chain requires at least one matrix".into());
     }
     if mats.len() == 1 {
         return Ok(mats[0].clone());
@@ -124,7 +124,7 @@ impl Tensor {
 /// `[m,k] @ [k,n] -> [m,n]`. Verifica as dimensões internas (erro com causa raiz).
 pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     if a.shape.len() != 2 || b.shape.len() != 2 {
-        return Err("matmul requires two 2-D tensors".into());
+        return Err("E0562: matmul requires two 2-D tensors".into());
     }
     let (m, k) = (a.shape[0], a.shape[1]);
     let (k2, n) = (b.shape[0], b.shape[1]);
@@ -164,7 +164,7 @@ pub fn num_threads() -> usize {
 /// matrizes grandes, sem dependências externas (a HAL acrescenta GPU/NPU/BLAS).
 pub fn matmul_parallel(a: &Tensor, b: &Tensor, threads: usize) -> Result<Tensor, String> {
     if a.shape.len() != 2 || b.shape.len() != 2 {
-        return Err("matmul requires two 2-D tensors".into());
+        return Err("E0562: matmul requires two 2-D tensors".into());
     }
     let (m, k) = (a.shape[0], a.shape[1]);
     let (k2, n) = (b.shape[0], b.shape[1]);
@@ -214,7 +214,7 @@ pub fn scale(a: &Tensor, s: f32) -> Tensor {
 /// Transposta de uma matriz 2D.
 pub fn transpose(a: &Tensor) -> Result<Tensor, String> {
     if a.shape.len() != 2 {
-        return Err("transpose requires a 2-D tensor".into());
+        return Err("E0562: transpose requires a 2-D tensor".into());
     }
     let (r, c) = (a.shape[0], a.shape[1]);
     let mut data = vec![0.0f32; r * c];
@@ -232,7 +232,7 @@ pub fn transpose(a: &Tensor) -> Result<Tensor, String> {
 /// primeiro passo do autograd device-aware. Sem GPU, é `matmul(G, transpose(B))`.
 pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     if g.shape.len() != 2 || b.shape.len() != 2 {
-        return Err("matmul_nt requires two 2-D tensors".into());
+        return Err("E0562: matmul_nt requires two 2-D tensors".into());
     }
     let (m, n) = (g.shape[0], g.shape[1]);
     let (bk, bn) = (b.shape[0], b.shape[1]);
@@ -258,7 +258,7 @@ pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
 /// é `matmul(transpose(A), G)`.
 pub fn matmul_tn(a: &Tensor, g: &Tensor) -> Result<Tensor, String> {
     if a.shape.len() != 2 || g.shape.len() != 2 {
-        return Err("matmul_tn requires two 2-D tensors".into());
+        return Err("E0562: matmul_tn requires two 2-D tensors".into());
     }
     let (am, ak) = (a.shape[0], a.shape[1]);
     let (gm, gn) = (g.shape[0], g.shape[1]);

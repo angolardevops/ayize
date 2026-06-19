@@ -12,11 +12,34 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.14 (R5) | 2026-06-19 | 8.5 | **8.0** | 9.0 | 3.0 | 3.5 | 10.0 |
 | 0.1.13 (R4) | 2026-06-19 | **8.5** | 7.5 | **9.0** | 3.0 | 3.5 | 10.0 |
 | 0.1.12 (R3) | 2026-06-19 | 7.5 | 7.5 | **8.5** | 3.0 | 3.5 | 10.0 |
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.14 — 2026-06-19 (Sprint R5: ergonomia "one obvious way")
+
+**Foco:** consistência de acesso, APIs fluentes, taxonomia de erros (Guido).
+
+### ✅ Corrigido
+- **`.get`/`[]` unificado** — `list.get` aceita negativos (conta do fim, como `[]`) e
+  devolve `nil` fora dos limites. Regra única: `[]`=estrito (erro), `.get`=suave (nil),
+  negativos em ambos. Guido: *FIXED*.
+- **Métodos fluentes de Result** — `r.unwrap_or(x)`, `r.is_ok()`, `r.is_err()` (lêem
+  da esquerda p/ a direita; funções-livres mantidas como alias). Guido: *FIXED*.
+- **Taxonomia E0531 (parcial)** — erros de shape de tensor → **E0562** (linalg/nn);
+  parse → **E0563** (json/safetensors, todos os caminhos); HTTP → **E0564** (http).
+  Nenhum caminho de parse/http cai já em E0531. Guido: *PARTIAL*.
+
+**Score:** Guido **7.5 → 8.0**.
+
+### ⏭️ Aberto (Guido → 9+)
+- Drenar o `modules.rs` (84× `E0531`) em códigos por causa (aridade/tipo/shape/io/
+  serialize/tokenizer/model). Objetivo testável: nenhuma causa distinta partilha E0531.
 
 ---
 

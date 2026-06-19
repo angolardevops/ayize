@@ -556,6 +556,46 @@ mod repl_tests {
 }
 
 #[cfg(test)]
+mod r5_ergonomics_tests {
+    use super::*;
+
+    #[test]
+    fn get_unificado_negativo_e_fora_limites() {
+        // `.get` = suave: negativos contam do fim (igual a `[]`), fora dos limites → nil.
+        assert_eq!(
+            try_run("fn main() { return [10,20,30].get(-1) }").unwrap(),
+            Value::Int(30)
+        );
+        assert_eq!(
+            try_run("fn main() { return [10,20,30].get(99) }").unwrap(),
+            Value::Nil
+        );
+        // `[]` continua estrito (erro fora dos limites).
+        assert!(try_run("fn main() { return [1,2,3][99] }").is_err());
+    }
+
+    #[test]
+    fn result_metodos_fluentes() {
+        assert_eq!(
+            try_run("fn main() { return Ok(7).unwrap_or(0) }").unwrap(),
+            Value::Int(7)
+        );
+        assert_eq!(
+            try_run("fn main() { return Err(\"x\").unwrap_or(-1) }").unwrap(),
+            Value::Int(-1)
+        );
+        assert_eq!(
+            try_run("fn main() { return Ok(1).is_ok() }").unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            try_run("fn main() { return Err(\"e\").is_err() }").unwrap(),
+            Value::Bool(true)
+        );
+    }
+}
+
+#[cfg(test)]
 mod r4_concurrency_tests {
     use super::*;
 

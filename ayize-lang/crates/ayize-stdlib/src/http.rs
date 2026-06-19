@@ -69,7 +69,7 @@ pub fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
     } else if let Some(r) = url.strip_prefix("http://") {
         (false, r)
     } else {
-        return Err("URL must start with http:// or https://".to_string());
+        return Err("E0564: URL must start with http:// or https://".to_string());
     };
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
@@ -80,7 +80,7 @@ pub fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
         None => (authority.to_string(), if tls { 443 } else { 80 }),
     };
     if host.is_empty() {
-        return Err("empty host in URL".to_string());
+        return Err("E0564: empty host in URL".to_string());
     }
     Ok((tls, host, port, path.to_string()))
 }
@@ -168,7 +168,7 @@ fn request(
         }
         buf.extend_from_slice(&chunk[..n]);
         if buf.len() > limits.max_body_bytes {
-            return Err(format!("response exceeds max body size ({} bytes)", limits.max_body_bytes));
+            return Err(format!("E0564: response exceeds max body size ({} bytes)", limits.max_body_bytes));
         }
     }
     parse_response(&buf)
