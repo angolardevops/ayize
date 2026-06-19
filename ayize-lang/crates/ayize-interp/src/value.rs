@@ -135,7 +135,16 @@ pub fn display(v: &Value) -> String {
         Value::Closure { .. } => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         Value::Module { name, .. } => format!("<module {name}>"),
-        Value::Object { type_name, .. } => format!("<{type_name}>"),
+        Value::Object { type_name, data } => {
+            // O conjunto imprime-se como `set{a, b, c}` (não como `<Set>` opaco).
+            if type_name.as_str() == "Set" {
+                if let Some(s) = data.downcast_ref::<std::cell::RefCell<Vec<Value>>>() {
+                    let items: Vec<String> = s.borrow().iter().map(display).collect();
+                    return format!("set{{{}}}", items.join(", "));
+                }
+            }
+            format!("<{type_name}>")
+        }
         Value::Channel(id) => format!("<channel {id}>"),
         Value::Enum { variant, payload, .. } => {
             if payload.is_empty() {
@@ -177,6 +186,22 @@ impl PartialEq for Value {
                 Enum { enum_name: ea, variant: va, payload: pa },
                 Enum { enum_name: eb, variant: vb, payload: pb },
             ) => ea == eb && va == vb && pa == pb,
+            // Dois conjuntos são iguais se contêm os mesmos elementos (sem ordem).
+            (
+                Object { type_name: ta, data: da },
+                Object { type_name: tb, data: db },
+            ) if ta.as_str() == "Set" && tb.as_str() == "Set" => {
+                match (
+                    da.downcast_ref::<std::cell::RefCell<Vec<Value>>>(),
+                    db.downcast_ref::<std::cell::RefCell<Vec<Value>>>(),
+                ) {
+                    (Some(a), Some(b)) => {
+                        let (a, b) = (a.borrow(), b.borrow());
+                        a.len() == b.len() && a.iter().all(|x| b.contains(x))
+                    }
+                    _ => false,
+                }
+            }
             _ => false, // closures e nativas nunca são iguais
         }
     }

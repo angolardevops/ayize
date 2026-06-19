@@ -94,7 +94,10 @@ fn ayize_len(args: &[Value]) -> Result<Value, String> {
         Some(Value::Tuple(xs)) => Ok(Value::Int(xs.len() as i64)),
         Some(Value::Str(s)) => Ok(Value::Int(s.chars().count() as i64)),
         Some(Value::Map(m)) => Ok(Value::Int(m.borrow().len() as i64)),
-        Some(other) => Err(format!("{}: len expects a list, string, tuple or map, got {}", Code::E0545.as_str(),
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Set" => Ok(Value::Int(
+            data.downcast_ref::<std::cell::RefCell<Vec<Value>>>().map(|s| s.borrow().len()).unwrap_or(0) as i64,
+        )),
+        Some(other) => Err(format!("{}: len expects a list, string, tuple, map or set, got {}", Code::E0545.as_str(),
             value::type_name(other)
         )),
         None => Err(err(Code::E0545, "len is missing an argument")),
@@ -643,6 +646,30 @@ mod r7_data_tests {
             Value::Bool(true)
         );
         assert_eq!(try_run("fn main() { return [].min() }").unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn set_nativo() {
+        // literal + dedup + len
+        assert_eq!(try_run("fn main(){ return len(set{1,2,2,3,1}) }").unwrap(), Value::Int(3));
+        // pertença (`in` ≡ contains) e has
+        assert_eq!(try_run("fn main(){ return 2 in set{1,2,3} }").unwrap(), Value::Bool(true));
+        assert_eq!(try_run("fn main(){ return set{1,2,3}.has(9) }").unwrap(), Value::Bool(false));
+        // add devolve true só se novo; remove devolve true se existia
+        assert_eq!(try_run("fn main(){ let s=set{1} return s.add(1) }").unwrap(), Value::Bool(false));
+        assert_eq!(try_run("fn main(){ let s=set{1,2} return s.remove(2) }").unwrap(), Value::Bool(true));
+        // operações de conjunto (via len para um valor escalar)
+        assert_eq!(try_run("fn main(){ return len(set{1,2,3}.union(set{3,4})) }").unwrap(), Value::Int(4));
+        assert_eq!(try_run("fn main(){ return len(set{1,2,3}.inter(set{2,3,9})) }").unwrap(), Value::Int(2));
+        assert_eq!(try_run("fn main(){ return len(set{1,2,3}.diff(set{2,3})) }").unwrap(), Value::Int(1));
+        // igualdade independente da ordem
+        assert_eq!(try_run("fn main(){ return set{1,2,3} == set{3,2,1} }").unwrap(), Value::Bool(true));
+        assert_eq!(try_run("fn main(){ return set{1,2} == set{1,2,3} }").unwrap(), Value::Bool(false));
+        // iteração (for-in): a dedup deixa {5,7}, cuja soma é 12
+        assert_eq!(
+            try_run("fn main(){ let t=0 for x in set{5,5,7} { t = t + x } return t }").unwrap(),
+            Value::Int(12)
+        );
     }
 
     #[test]
