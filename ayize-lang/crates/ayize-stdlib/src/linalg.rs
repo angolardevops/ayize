@@ -517,6 +517,84 @@ pub fn arange(n: usize, start: f32, step: f32) -> Tensor {
     Tensor { shape: vec![n], data: (0..n).map(|i| start + step * i as f32).collect() }
 }
 
+/// Sub-região `[start, end)` ao longo de um eixo (cópia). Os outros eixos ficam inteiros.
+pub fn slice(a: &Tensor, axis: usize, start: usize, end: usize) -> Result<Tensor, String> {
+    if axis >= a.shape.len() {
+        return Err(format!("E0562: axis {axis} out of range for a {}-D tensor", a.shape.len()));
+    }
+    if start > end || end > a.shape[axis] {
+        return Err(format!(
+            "E0562: slice [{start},{end}) out of range for axis {axis} (len {})",
+            a.shape[axis]
+        ));
+    }
+    let mut out_shape = a.shape.clone();
+    out_shape[axis] = end - start;
+    let st = strides_of(&a.shape);
+    let out_st = strides_of(&out_shape);
+    let n: usize = out_shape.iter().product();
+    let nd = a.shape.len();
+    let mut data = vec![0f32; n];
+    let mut coord = vec![0usize; nd];
+    for (lin, slot) in data.iter_mut().enumerate() {
+        for (d, c) in coord.iter_mut().enumerate() {
+            *c = (lin / out_st[d]) % out_shape[d];
+        }
+        let mut src = 0;
+        for d in 0..nd {
+            let c = if d == axis { coord[d] + start } else { coord[d] };
+            src += c * st[d];
+        }
+        *slot = a.data[src];
+    }
+    Ok(Tensor { shape: out_shape, data })
+}
+
+/// Matmul **em lote**: trata os 2 últimos eixos como matriz e itera os eixos de lote
+/// (que têm de coincidir). `[..B.., m, k] @ [..B.., k, n] -> [..B.., m, n]`.
+pub fn bmm(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
+    if a.shape.len() < 2 || b.shape.len() < 2 {
+        return Err("E0562: bmm needs tensors of rank >= 2".to_string());
+    }
+    let (am, ak) = (a.shape[a.shape.len() - 2], a.shape[a.shape.len() - 1]);
+    let (bk, bn) = (b.shape[b.shape.len() - 2], b.shape[b.shape.len() - 1]);
+    if ak != bk {
+        return Err(format!("E0562: bmm inner dims differ ({ak} vs {bk})"));
+    }
+    let abatch = &a.shape[..a.shape.len() - 2];
+    let bbatch = &b.shape[..b.shape.len() - 2];
+    if abatch != bbatch {
+        return Err(format!("E0562: bmm batch dims differ ({abatch:?} vs {bbatch:?})"));
+    }
+    let batch: usize = abatch.iter().product::<usize>().max(1);
+    let mut out_shape = abatch.to_vec();
+    out_shape.push(am);
+    out_shape.push(bn);
+    let mut data = vec![0f32; batch * am * bn];
+    for bi in 0..batch {
+        let (a_off, b_off, o_off) = (bi * am * ak, bi * bk * bn, bi * am * bn);
+        for i in 0..am {
+            for j in 0..bn {
+                let mut acc = 0.0f32;
+                for p in 0..ak {
+                    acc += a.data[a_off + i * ak + p] * b.data[b_off + p * bn + j];
+                }
+                data[o_off + i * bn + j] = acc;
+            }
+        }
+    }
+    Ok(Tensor { shape: out_shape, data })
+}
+
+/// Variância da população sobre todos os elementos (média dos desvios ao quadrado).
+pub fn var_all(a: &Tensor) -> f32 {
+    if a.data.is_empty() {
+        return 0.0;
+    }
+    let mean = a.data.iter().sum::<f32>() / a.data.len() as f32;
+    a.data.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / a.data.len() as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -585,6 +663,33 @@ mod tests {
         let e = map_unary(&m, |x| x.exp());
         assert_eq!(e.shape, vec![2, 2]);
         assert!((e.data[0] - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn slice_por_eixo() {
+        let m = reshape(&arange(12, 0.0, 1.0), vec![3, 4]).unwrap();
+        let s = slice(&m, 1, 1, 3).unwrap(); // colunas 1..3
+        assert_eq!(s.shape, vec![3, 2]);
+        assert!(approx(&s.data, &[1., 2., 5., 6., 9., 10.]));
+        assert!(slice(&m, 1, 2, 9).is_err()); // fora dos limites
+    }
+
+    #[test]
+    fn bmm_em_lote() {
+        // 2 lotes de 2x2 @ identidade-ish
+        let a = reshape(&arange(8, 1.0, 1.0), vec![2, 2, 2]).unwrap();
+        let b = full(vec![2, 2, 2], 1.0);
+        let c = bmm(&a, &b).unwrap();
+        assert_eq!(c.shape, vec![2, 2, 2]);
+        assert!(approx(&c.data, &[3., 3., 7., 7., 11., 11., 15., 15.]));
+        // dims de lote diferentes → erro
+        assert!(bmm(&a, &full(vec![3, 2, 2], 1.0)).is_err());
+    }
+
+    #[test]
+    fn var_populacional() {
+        let v = arange(5, 1.0, 1.0); // [1,2,3,4,5], média 3
+        assert!((var_all(&v) - 2.0).abs() < 1e-5);
     }
 
     #[test]
