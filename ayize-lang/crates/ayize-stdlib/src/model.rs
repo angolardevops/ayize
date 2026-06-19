@@ -308,6 +308,53 @@ mod tests {
     }
 
     #[test]
+    fn gradcheck_lora_adapter() {
+        use crate::autograd as ag;
+        // loss = sum(delta(x)), delta = scaling·(x·A·B). Confirma ∂loss/∂A e ∂loss/∂B
+        // por diferenças finitas centrais — fecha a malha do gradient-checking no LoRA.
+        let x = Tensor::matrix(2, 3, vec![0.5, -1.0, 1.0, 0.2, -0.3, 0.8]).unwrap();
+        let a0 = vec![0.3, -0.2, 0.1, 0.4, -0.5, 0.2]; // [in=3, r=2]
+        let b0 = vec![0.7, -0.1, 0.2, 0.5]; // [r=2, out=2]
+
+        // Constrói um adaptador com A/B conhecidos (scaling = alpha/rank = 4/2 = 2).
+        fn mk(ad: &[f32], bd: &[f32]) -> LoraAdapter {
+            let mut l = LoraAdapter::new(3, 2, 2, 4.0, &mut Rng::new(0));
+            l.a = Var::new(Tensor::matrix(3, 2, ad.to_vec()).unwrap());
+            l.b = Var::new(Tensor::matrix(2, 2, bd.to_vec()).unwrap());
+            l
+        }
+        let x_t = x.clone();
+        let loss_of = |ad: &[f32], bd: &[f32]| -> f32 {
+            ag::sum(&mk(ad, bd).delta(&Var::new(x_t.clone()))).value().data[0]
+        };
+
+        let l = mk(&a0, &b0);
+        ag::backward(&ag::sum(&l.delta(&Var::new(x.clone()))));
+        let (ga, gb) = (l.a.grad().data, l.b.grad().data);
+
+        let eps = 1e-3;
+        let num = |params: &[f32], which_a: bool| -> Vec<f32> {
+            (0..params.len())
+                .map(|i| {
+                    let (mut up, mut dn) = (params.to_vec(), params.to_vec());
+                    up[i] += eps;
+                    dn[i] -= eps;
+                    let (lu, ld) = if which_a {
+                        (loss_of(&up, &b0), loss_of(&dn, &b0))
+                    } else {
+                        (loss_of(&a0, &up), loss_of(&a0, &dn))
+                    };
+                    (lu - ld) / (2.0 * eps)
+                })
+                .collect()
+        };
+        let na = num(&a0, true);
+        let nb = num(&b0, false);
+        assert!(ga.iter().zip(&na).all(|(a, b)| (a - b).abs() < 1e-2), "dA {ga:?} vs {na:?}");
+        assert!(gb.iter().zip(&nb).all(|(a, b)| (a - b).abs() < 1e-2), "dB {gb:?} vs {nb:?}");
+    }
+
+    #[test]
     fn causal_attention_so_ve_o_passado() {
         // Com q=k=0, os scores são 0; após a máscara causal + softmax por linha,
         // a posição i atribui peso uniforme a 0..=i (e 0 ao futuro). Logo a saída

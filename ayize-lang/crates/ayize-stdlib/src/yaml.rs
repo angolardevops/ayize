@@ -10,8 +10,9 @@ use crate::codes::Code;
 use crate::json::Json;
 use std::fmt::Write as _;
 
-fn e(msg: impl std::fmt::Display) -> String {
-    format!("{}: {msg}", Code::E0563.as_str())
+/// Erro com o nº de linha do source (1-based) — para localizar o problema no config.
+fn e_at(line: usize, msg: impl std::fmt::Display) -> String {
+    format!("{}: {msg} at line {line}", Code::E0563.as_str())
 }
 
 /// Profundidade máxima do estilo *flow* (`[…]`/`{…}`) — barreira anti-DoS para input
@@ -22,15 +23,16 @@ const MAX_DEPTH: usize = 256;
 struct Line {
     indent: usize,
     text: String,
+    line: usize, // nº de linha no source (1-based), para erros
 }
 
 /// Lê as linhas significativas: calcula a indentação, retira comentários e ignora linhas
 /// vazias e marcadores de documento (`---`/`...`).
 fn lex(src: &str) -> Result<Vec<Line>, String> {
     let mut out = Vec::new();
-    for raw in src.lines() {
+    for (idx, raw) in src.lines().enumerate() {
         if raw.contains('\t') && raw.trim_start_matches(' ').starts_with('\t') {
-            return Err(e("tabs are not allowed for indentation"));
+            return Err(e_at(idx + 1, "tabs are not allowed for indentation"));
         }
         let indent = raw.len() - raw.trim_start().len();
         let stripped = strip_comment(&raw[indent..]);
@@ -38,7 +40,7 @@ fn lex(src: &str) -> Result<Vec<Line>, String> {
         if text.is_empty() || text == "---" || text == "..." {
             continue;
         }
-        out.push(Line { indent, text });
+        out.push(Line { indent, text, line: idx + 1 });
     }
     Ok(out)
 }
@@ -115,7 +117,9 @@ fn parse_map(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json
     let mut pairs: Vec<(String, Json)> = Vec::new();
     while *i < lines.len() && lines[*i].indent == indent && !is_seq_item(&lines[*i].text) {
         let text = lines[*i].text.clone();
-        let colon = map_colon(&text).ok_or_else(|| e(format!("expected `key: value`, got `{text}`")))?;
+        let ln = lines[*i].line;
+        let colon =
+            map_colon(&text).ok_or_else(|| e_at(ln, format!("expected `key: value`, got `{text}`")))?;
         let key = parse_key(text[..colon].trim());
         let rest = text[colon + 1..].trim().to_string();
         *i += 1;
@@ -127,7 +131,7 @@ fn parse_map(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json
                 Json::Null
             }
         } else {
-            parse_scalar(&rest)?
+            parse_scalar(&rest, ln)?
         };
         pairs.push((key, val));
     }
@@ -138,6 +142,7 @@ fn parse_seq(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json
     let mut items = Vec::new();
     while *i < lines.len() && lines[*i].indent == indent && is_seq_item(&lines[*i].text) {
         let text = lines[*i].text.clone();
+        let ln = lines[*i].line;
         // conteúdo a seguir ao `-` (e espaços)
         let after = text[1..].trim_start();
         let content_col = indent + (text.len() - after.len());
@@ -153,11 +158,11 @@ fn parse_seq(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json
         } else if map_colon(after).is_some() {
             // `- chave: valor` (mapa inline): reescreve a linha como início de mapa na
             // coluna do conteúdo e deixa o parse_map consumir as chaves seguintes.
-            lines[*i] = Line { indent: content_col, text: after.to_string() };
+            lines[*i] = Line { indent: content_col, text: after.to_string(), line: ln };
             items.push(parse_map(lines, i, content_col)?);
         } else {
             *i += 1;
-            items.push(parse_scalar(after)?);
+            items.push(parse_scalar(after, ln)?);
         }
     }
     Ok(Json::Array(items))
@@ -172,11 +177,11 @@ fn parse_key(s: &str) -> String {
     s.to_string()
 }
 
-fn parse_scalar(s: &str) -> Result<Json, String> {
+fn parse_scalar(s: &str, line: usize) -> Result<Json, String> {
     let s = s.trim();
     match s.as_bytes().first() {
         Some(b'[') | Some(b'{') => {
-            let mut f = Flow { b: s.as_bytes(), pos: 0 };
+            let mut f = Flow { b: s.as_bytes(), pos: 0, line };
             f.skip_ws();
             let v = f.value(0)?;
             Ok(v)
@@ -237,6 +242,7 @@ fn unquote(s: &str) -> String {
 struct Flow<'a> {
     b: &'a [u8],
     pos: usize,
+    line: usize,
 }
 
 impl Flow<'_> {
@@ -247,7 +253,7 @@ impl Flow<'_> {
     }
     fn value(&mut self, depth: usize) -> Result<Json, String> {
         if depth > MAX_DEPTH {
-            return Err(e("nesting too deep"));
+            return Err(e_at(self.line, "nesting too deep"));
         }
         self.skip_ws();
         match self.b.get(self.pos) {
@@ -296,7 +302,7 @@ impl Flow<'_> {
                     self.pos += 1;
                     return Ok(Json::Array(items));
                 }
-                _ => return Err(e("expected `,` or `]` in flow sequence")),
+                _ => return Err(e_at(self.line, "expected `,` or `]` in flow sequence")),
             }
         }
     }
@@ -315,7 +321,7 @@ impl Flow<'_> {
             };
             self.skip_ws();
             if self.b.get(self.pos) != Some(&b':') {
-                return Err(e("expected `:` in flow map"));
+                return Err(e_at(self.line, "expected `:` in flow map"));
             }
             self.pos += 1;
             let v = self.value(depth + 1)?;
@@ -327,7 +333,7 @@ impl Flow<'_> {
                     self.pos += 1;
                     return Ok(Json::Object(pairs));
                 }
-                _ => return Err(e("expected `,` or `}` in flow map")),
+                _ => return Err(e_at(self.line, "expected `,` or `}` in flow map")),
             }
         }
     }
