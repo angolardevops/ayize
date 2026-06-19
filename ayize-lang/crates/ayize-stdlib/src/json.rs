@@ -9,6 +9,9 @@ use crate::codes::{err, Code};
 pub enum Json {
     Null,
     Bool(bool),
+    /// Inteiro exacto (preserva i64 > 2^53, e distingue `1` de `1.0`). Os literais sem
+    /// ponto/expoente parseiam para aqui; com ponto/expoente vão para `Num`.
+    Int(i64),
     Num(f64),
     Str(String),
     Array(Vec<Json>),
@@ -53,6 +56,9 @@ fn write_json(v: &Json, out: &mut String) {
     match v {
         Json::Null => out.push_str("null"),
         Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Json::Int(n) => {
+            let _ = write!(out, "{n}");
+        }
         Json::Num(n) => {
             let _ = write!(out, "{n}");
         }
@@ -120,6 +126,7 @@ fn jq_impl(v: &Json, indent: usize, depth: usize, color: bool) -> String {
     match v {
         Json::Null => paint(color, C_LIT, "null"),
         Json::Bool(b) => paint(color, C_LIT, if *b { "true" } else { "false" }),
+        Json::Int(n) => paint(color, C_NUM, &n.to_string()),
         Json::Num(n) => paint(color, C_NUM, &n.to_string()),
         Json::Str(s) => paint(color, C_STR, &quoted(s)),
         Json::Array(items) => {
@@ -314,6 +321,12 @@ impl Parser<'_> {
             }
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap();
+        // Sem ponto/expoente → inteiro exacto; senão float.
+        if !text.contains(['.', 'e', 'E']) {
+            if let Ok(i) = text.parse::<i64>() {
+                return Ok(Json::Int(i));
+            }
+        }
         text.parse::<f64>()
             .map(Json::Num)
             .map_err(|_| format!("invalid number: {text}"))
@@ -360,7 +373,7 @@ mod tests {
     fn parse_primitivos() {
         assert_eq!(parse("true").unwrap(), Json::Bool(true));
         assert_eq!(parse("null").unwrap(), Json::Null);
-        assert_eq!(parse("42").unwrap(), Json::Num(42.0));
+        assert_eq!(parse("42").unwrap(), Json::Int(42));
         assert_eq!(parse("-3.5").unwrap(), Json::Num(-3.5));
         assert_eq!(parse("\"olá\"").unwrap(), Json::Str("olá".into()));
     }
@@ -369,7 +382,7 @@ mod tests {
     fn parse_objecto_aninhado() {
         let v = parse(r#"{"nome":"ayize","versao":1,"tags":["llm",true,null]}"#).unwrap();
         assert_eq!(v.get("nome"), Some(&Json::Str("ayize".into())));
-        assert_eq!(v.get("versao"), Some(&Json::Num(1.0)));
+        assert_eq!(v.get("versao"), Some(&Json::Int(1)));
         if let Some(Json::Array(a)) = v.get("tags") {
             assert_eq!(a.len(), 3);
             assert_eq!(a[1], Json::Bool(true));
@@ -382,8 +395,8 @@ mod tests {
     #[test]
     fn ignora_espacos() {
         let v = parse("  {  \"a\" : 1 , \"b\" : 2 }  ").unwrap();
-        assert_eq!(v.get("a"), Some(&Json::Num(1.0)));
-        assert_eq!(v.get("b"), Some(&Json::Num(2.0)));
+        assert_eq!(v.get("a"), Some(&Json::Int(1)));
+        assert_eq!(v.get("b"), Some(&Json::Int(2)));
     }
 
     #[test]

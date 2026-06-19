@@ -1,6 +1,6 @@
 [package]
 name = "ayize-stdlib"
-version = "0.1.35"
+version = "0.1.36"
 edition = "2021"
 description = "Biblioteca padrão da Ayize (Partes 14–16). Módulos reais (json, io, flags) + design para o resto."
 
