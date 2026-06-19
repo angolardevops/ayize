@@ -443,6 +443,57 @@ pub fn col_ewise(a: &[Cell], b: &[Cell], f: impl Fn(f64, f64) -> f64) -> Vec<Cel
         .collect()
 }
 
+/// Uma operação adiada de um `Lazy` (frontend lazy estilo Polars).
+#[derive(Clone)]
+pub enum LazyOp {
+    Select(Vec<String>),
+    Filter(Vec<bool>),
+    GroupBy(Vec<String>, Vec<(String, String)>),
+    Sort(String, bool),
+    Head(usize),
+    Dropna,
+    Fillna(Cell),
+    Rename(String, String),
+    WithColumn(String, Vec<Cell>),
+}
+
+/// Frame **lazy**: acumula transformações e só as executa em `collect()`. Permite o
+/// idioma `df.lazy().filter(...).group_by(...).collect()` (estilo Polars), abrindo a
+/// porta a otimizações futuras (pushdown/fusão) sem mudar a API.
+#[derive(Clone)]
+pub struct Lazy {
+    pub frame: Frame,
+    pub ops: Vec<LazyOp>,
+}
+
+impl Lazy {
+    /// Acrescenta uma operação (devolve um novo `Lazy` — encadeável).
+    pub fn with(&self, op: LazyOp) -> Lazy {
+        let mut ops = self.ops.clone();
+        ops.push(op);
+        Lazy { frame: self.frame.clone(), ops }
+    }
+
+    /// Materializa: aplica todas as operações por ordem ao frame de origem.
+    pub fn collect(&self) -> Result<Frame, String> {
+        let mut f = self.frame.clone();
+        for op in &self.ops {
+            f = match op {
+                LazyOp::Select(c) => f.select(c)?,
+                LazyOp::Filter(m) => f.filter(m)?,
+                LazyOp::GroupBy(k, a) => f.group_by(k, a)?,
+                LazyOp::Sort(b, d) => f.sort(b, *d)?,
+                LazyOp::Head(n) => f.head(*n),
+                LazyOp::Dropna => f.dropna(),
+                LazyOp::Fillna(c) => f.fillna(c.clone()),
+                LazyOp::Rename(o, n) => f.rename(o, n)?,
+                LazyOp::WithColumn(n, c) => f.with_column(n, c.clone())?,
+            };
+        }
+        Ok(f)
+    }
+}
+
 /// Agrega as linhas `rows` de uma coluna segundo `op`.
 fn aggregate(col: &[Cell], rows: &[usize], op: &str) -> Cell {
     if op == "count" {
@@ -588,6 +639,20 @@ mod tests {
         assert_eq!(oj.nrows(), 3); // a, b, c
         assert_eq!(oj.column("w").unwrap()[0], Cell::Null); // 'a' não tem w
         assert_eq!(oj.column("v").unwrap()[2], Cell::Null); // 'c' não tem v
+    }
+
+    #[test]
+    fn lazy_difere_e_materializa() {
+        let f = frame(); // cat: a,b,a,b ; preco: 10,20,30,null
+        // lazy: filtra preço>=20 e ordena desc — só corre no collect.
+        let mask: Vec<bool> =
+            f.column("preco").unwrap().iter().map(|c| c.as_f64().map(|v| v >= 20.0).unwrap_or(false)).collect();
+        let lz = Lazy { frame: f.clone(), ops: vec![] }
+            .with(LazyOp::Filter(mask))
+            .with(LazyOp::Sort("preco".into(), true));
+        let out = lz.collect().unwrap();
+        assert_eq!(out.nrows(), 2); // 20 e 30 (10 fora, null fora)
+        assert_eq!(out.column("preco").unwrap()[0], Cell::Int(30)); // desc
     }
 
     #[test]
