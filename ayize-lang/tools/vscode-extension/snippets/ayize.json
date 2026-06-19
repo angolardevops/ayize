@@ -28,5 +28,30 @@
     "prefix": "type",
     "body": ["type ${1:Nome} {", "\t${2:campo}: ${3:tipo}", "}"],
     "description": "Declara um tipo (struct)"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": ["enum ${1:Nome} {", "\t${2:Variante}(${3:tipo}),", "\t${4:Vazio}", "}"],
+    "description": "Declara um tipo-soma (enum)"
+  },
+  "Match": {
+    "prefix": "match",
+    "body": ["match ${1:valor} {", "\t${2:Ok}(${3:v}) => { $4 }", "\t${5:_} => { $6 }", "}"],
+    "description": "Despacha por padrão (com construtores)"
+  },
+  "Canal": {
+    "prefix": "chan",
+    "body": ["let ${1:c} = chan(${2:1})"],
+    "description": "Cria um canal de concorrência"
+  },
+  "Spawn": {
+    "prefix": "spawn",
+    "body": ["spawn ${1:worker}(${2:c})"],
+    "description": "Corre uma função numa tarefa concorrente"
+  },
+  "Select": {
+    "prefix": "select",
+    "body": ["select {", "\tcase ${1:v} = <- ${2:a}: { $3 }", "\tdefault: { $4 }", "}"],
+    "description": "Espera no primeiro canal pronto"
   }
 }
