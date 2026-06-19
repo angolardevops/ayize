@@ -118,6 +118,20 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("read_parquet", data_read_parquet),
             ],
         )),
+        "stats" => Some(module(
+            "stats",
+            &[
+                ("sum", st_sum),
+                ("mean", st_mean),
+                ("median", st_median),
+                ("min", st_min),
+                ("max", st_max),
+                ("var", st_var),
+                ("std", st_std),
+                ("quantile", st_quantile),
+                ("corr", st_corr),
+            ],
+        )),
         "http" => Some(module(
             "http",
             &[("get", http_get), ("post", http_post), ("dispatch", http_dispatch), ("serve", http_serve)],
@@ -956,6 +970,64 @@ fn as_f32_list(v: Option<&Value>, what: &str) -> Result<Vec<f32>, String> {
         }
         _ => Err(format!("{}: {what} expects a list of numbers", Code::E0533.as_str())),
     }
+}
+
+/// Lista de números → `Vec<f64>` (para o módulo `stats`).
+fn as_f64_list(v: Option<&Value>, what: &str) -> Result<Vec<f64>, String> {
+    match v {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::with_capacity(xs.borrow().len());
+            for item in xs.borrow().iter() {
+                out.push(match item {
+                    Value::Int(n) => *n as f64,
+                    Value::Float(x) => *x,
+                    other => {
+                        return Err(crate::codes::err(Code::E0531, format!("{what} must be numbers, got {}", crate::value::type_name(other))))
+                    }
+                });
+            }
+            Ok(out)
+        }
+        _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a list of numbers"))),
+    }
+}
+
+/// `Option<f64>` de uma estatística → `Float`, ou `nil` se vazio/indefinido.
+fn stat_val(o: Option<f64>) -> Value {
+    o.map(Value::Float).unwrap_or(Value::Nil)
+}
+
+fn st_sum(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(ayize_stdlib::stats::sum(&as_f64_list(args.first(), "sum")?)))
+}
+fn st_mean(args: &[Value]) -> Result<Value, String> {
+    Ok(stat_val(ayize_stdlib::stats::mean(&as_f64_list(args.first(), "mean")?)))
+}
+fn st_median(args: &[Value]) -> Result<Value, String> {
+    Ok(stat_val(ayize_stdlib::stats::median(&as_f64_list(args.first(), "median")?)))
+}
+fn st_min(args: &[Value]) -> Result<Value, String> {
+    Ok(stat_val(ayize_stdlib::stats::min(&as_f64_list(args.first(), "min")?)))
+}
+fn st_max(args: &[Value]) -> Result<Value, String> {
+    Ok(stat_val(ayize_stdlib::stats::max(&as_f64_list(args.first(), "max")?)))
+}
+fn st_var(args: &[Value]) -> Result<Value, String> {
+    let sample = matches!(args.get(1), Some(Value::Bool(true)));
+    Ok(stat_val(ayize_stdlib::stats::variance(&as_f64_list(args.first(), "var")?, sample)))
+}
+fn st_std(args: &[Value]) -> Result<Value, String> {
+    let sample = matches!(args.get(1), Some(Value::Bool(true)));
+    Ok(stat_val(ayize_stdlib::stats::std(&as_f64_list(args.first(), "std")?, sample)))
+}
+fn st_quantile(args: &[Value]) -> Result<Value, String> {
+    let q = as_float(args, 1, "quantile q")?;
+    Ok(stat_val(ayize_stdlib::stats::quantile(&as_f64_list(args.first(), "quantile")?, q)))
+}
+fn st_corr(args: &[Value]) -> Result<Value, String> {
+    let xs = as_f64_list(args.first(), "corr xs")?;
+    let ys = as_f64_list(args.get(1), "corr ys")?;
+    Ok(stat_val(ayize_stdlib::stats::correlation(&xs, &ys)))
 }
 
 fn la_matrix(args: &[Value]) -> Result<Value, String> {

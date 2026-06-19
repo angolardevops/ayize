@@ -604,6 +604,25 @@ mod p15_lang_tests {
             vec![2, 3, 1]
         );
     }
+
+    #[test]
+    fn stats_modulo() {
+        assert_eq!(
+            try_run("import stats fn main(){return stats.mean([1,2,3,4,5])}").unwrap(),
+            Value::Float(3.0)
+        );
+        assert_eq!(
+            try_run("import stats fn main(){return stats.median([1,2,3,4])}").unwrap(),
+            Value::Float(2.5)
+        );
+        // pipe para função de módulo + comprehension
+        assert_eq!(
+            try_run("import stats fn main(){return [x*x for x in 1..6] |> stats.mean}").unwrap(),
+            Value::Float(11.0)
+        );
+        // vazio → nil
+        assert_eq!(try_run("import stats fn main(){return stats.mean([])}").unwrap(), Value::Nil);
+    }
 }
 
 #[cfg(test)]
