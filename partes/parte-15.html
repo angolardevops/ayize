@@ -81,6 +81,34 @@
       </section>
 
       <section>
+        <h2 id="set">Conjuntos (<code>set</code>)</h2>
+        <p>O <strong>conjunto</strong> é uma colecção de elementos <strong>únicos</strong>, com o literal
+        <code>set{...}</code> (a palavra-chave <code>set</code> desambigua-o do mapa <code>{...}</code>). Os duplicados
+        somem na construção, a pertença testa-se com <code>in</code>, e há as operações clássicas
+        <code>union</code>/<code>inter</code>/<code>diff</code>.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">set.az — saída real</span></div>
+<pre><code class="language-python">fn main() {
+    let a = set{1, 2, 2, 3, 1}     // dedup → set{1, 2, 3}
+    a.add(4)
+    print("4 in a = ${4 in a}  len=${len(a)}")   // 4 in a = true  len=4
+
+    let b = set{3, 4, 5}
+    print(a.union(b))   // set{1, 2, 3, 4, 5}
+    print(a.inter(b))   // set{3, 4}
+    print(a.diff(b))    // set{1, 2}
+
+    // tirar duplicados de uma lista: lista → set → lista
+    print(set{1, 1, 2, 3, 3}.to_list())   // [1, 2, 3]
+    print(set{1, 2, 3} == set{3, 2, 1})   // true (igualdade sem ordem)
+}</code></pre>
+        </div>
+        <p>Os conjuntos iteram-se (<code>for x in s</code>, comprehensions), têm <code>len</code>, <code>has</code>/
+        <code>contains</code>, <code>add</code>/<code>remove</code>/<code>clear</code> e <code>to_list</code>. A anotação
+        de tipo é <code>set&lt;T&gt;</code>.</p>
+      </section>
+
+      <section>
         <h2 id="pipe">O operador pipe <code>|&gt;</code></h2>
         <p>O <code>|&gt;</code> injeta o valor da esquerda como <strong>primeiro argumento</strong> da direita —
         <code>x |&gt; f</code> é <code>f(x)</code> e <code>x |&gt; f(a)</code> é <code>f(x, a)</code>. Transforma
@@ -213,9 +241,9 @@ fn main() {
         <div class="callout warn">
           <span class="ico">🚧</span>
           <div><p class="ct-title">Roteiro (ainda não implementado)</p>
-          <p>YAML/TOML, <code>set</code> nativo e <code>dlpack</code> (interop zero-copy de tensores) estão no roteiro
+          <p>YAML/TOML e <code>dlpack</code> (interop zero-copy de tensores) estão no roteiro
           desta parte mas ainda não estão na stdlib — esta página assinala honestamente o que já corre vs o que é
-          design. JSON, Arrow/Parquet, ndarray e DataFrame já estão prontos e testados.</p></div>
+          design. Comprehensions, <code>set</code>, JSON, Arrow/Parquet, ndarray e DataFrame já estão prontos e testados.</p></div>
         </div>
       </section>
 
