@@ -137,6 +137,10 @@ pub fn load_module(name: &str) -> Option<Value> {
             ],
         )),
         "gguf" => Some(module("gguf", &[("info", gguf_info), ("load", gguf_tensor)])),
+        "dlpack" => Some(module(
+            "dlpack",
+            &[("capsule", dlpack_capsule), ("from_capsule", dlpack_import), ("describe", dlpack_describe)],
+        )),
         "dataset" => Some(module(
             "dataset",
             &[
@@ -1471,6 +1475,39 @@ fn la_arange(args: &[Value]) -> Result<Value, String> {
 }
 
 /// Extrai um `&Tensor` de um argumento `Value::Object`.
+// ── dlpack: interop zero-copy de tensores (Parte 15) ─────────────────────────
+/// `dlpack.capsule(tensor)` → um capsule DLPack opaco (o handle de interop FFI).
+fn dlpack_capsule(args: &[Value]) -> Result<Value, String> {
+    let t = arg_tensor(args, 0, "capsule")?;
+    Ok(obj("DlCapsule", ayize_stdlib::dlpack::Capsule::from_tensor(t)))
+}
+
+/// `dlpack.import(capsule)` → reimporta o capsule para um `Tensor`.
+fn dlpack_import(args: &[Value]) -> Result<Value, String> {
+    match args.first() {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "DlCapsule" => {
+            let cap = data
+                .downcast_ref::<ayize_stdlib::dlpack::Capsule>()
+                .ok_or_else(|| crate::codes::err(Code::E0531, "from_capsule: corrupt capsule"))?;
+            Ok(obj("Tensor", cap.to_tensor()))
+        }
+        _ => Err(crate::codes::err(Code::E0531, "from_capsule expects a DLPack capsule")),
+    }
+}
+
+/// `dlpack.describe(tensor)` → `{shape, dtype, device}` (a vista DLPack, sem copiar dados).
+fn dlpack_describe(args: &[Value]) -> Result<Value, String> {
+    let t = arg_tensor(args, 0, "describe")?;
+    let (shape, dtype, device) = ayize_stdlib::dlpack::Capsule::from_tensor(t).describe();
+    let shape_list = shape.into_iter().map(|d| Value::Int(d as i64)).collect();
+    let map = vec![
+        ("shape".to_string(), Value::List(Rc::new(std::cell::RefCell::new(shape_list)))),
+        ("dtype".to_string(), Value::Str(Rc::new(dtype))),
+        ("device".to_string(), Value::Str(Rc::new(device))),
+    ];
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+}
+
 fn arg_tensor<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a ayize_stdlib::linalg::Tensor, String> {
     match args.get(i) {
         Some(Value::Object { data, .. }) => data
