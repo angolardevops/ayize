@@ -12,6 +12,7 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.21 (R11a) | 2026-06-19 | 9.3 | **10.0** | **10.0** | 9.0 | 8.5 | 10.0 |
 | 0.1.20 (R10) | 2026-06-19 | 9.3 | **9.6** | **9.7** | 9.0 | 8.5 | 10.0 |
 | 0.1.19 (R9) | 2026-06-19 | 9.3 | 9.0 | 9.4 | 9.0 | **8.5** | 10.0 |
 | 0.1.18 (R8) | 2026-06-19 | 9.3 | 9.0 | 9.4 | **9.0** | 7.5 | 10.0 |
@@ -24,6 +25,26 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.21 — 2026-06-19 (Sprint R11a: tipagem de erros na ORIGEM — fim-a-fim)
+
+**Foco:** o último ponto do Guido e do Graydon — códigos tipados também onde são
+*emitidos* (não só validados na ingestão).
+
+### ✅ Corrigido
+- **`Code` movido para o crate base** (`ayize-stdlib/src/codes.rs`) + helper `err(Code, msg)`;
+  o interp re-exporta. Assim **interp e stdlib** emitem códigos tipados.
+- **TODOS os sítios de emissão convertidos** (stdlib + `modules.rs`/`conc.rs`/`lib.rs`):
+  literais → `err(Code::X, …)`; `format!("E…")` → `format!("{}: …", Code::X.as_str(), …)`;
+  `ok_or` → `ok_or_else(|| err(Code::X, …))`; `const DEADLOCK` → `fn deadlock()` tipada.
+  Um código inexistente/typo é agora **erro de compilação** em todo o lado.
+- Varridas as últimas 3 linhas (E0524 display + msg de deadlock da `main` que estava em
+  **português** → inglês, conforme a regra de erros em inglês).
+
+**Scores:** Guido **9.6 → 10.0** ✅, Graydon **9.7 → 10.0** ✅. (432 testes, clippy 0, determinismo intacto.)
+Único resto: `assert!` E0410–E0412 (panics Rust de debug, categoria separada por design).
 
 ---
 

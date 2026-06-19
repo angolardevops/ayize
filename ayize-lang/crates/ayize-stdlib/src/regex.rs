@@ -10,6 +10,7 @@
 //! (o `(a+)+$` que paralisa motores ingénuos corre aqui em tempo polinomial).
 
 use std::collections::BTreeSet;
+use crate::codes::{err, Code};
 
 /// O nó de um padrão compilado.
 #[derive(Debug, Clone)]
@@ -39,7 +40,7 @@ impl Regex {
         let mut p = PatParser { chars: &chars, pos: 0 };
         let root = p.parse_alt()?;
         if p.pos != chars.len() {
-            return Err(format!("E0590: unexpected '{}' in regex", chars[p.pos]));
+            return Err(format!("{}: unexpected '{}' in regex", Code::E0590.as_str(), chars[p.pos]));
         }
         Ok(Regex { root })
     }
@@ -273,7 +274,7 @@ impl PatParser<'_> {
                 self.pos += 1;
                 let inner = self.parse_alt()?;
                 if self.peek() != Some(')') {
-                    return Err("E0591: unbalanced '(' in regex".to_string());
+                    return Err(err(Code::E0591, "unbalanced '(' in regex"));
                 }
                 self.pos += 1;
                 Ok(inner)
@@ -298,17 +299,17 @@ impl PatParser<'_> {
                         self.pos += 1;
                         Ok(Node::Char(c)) // escape: o carácter literal
                     }
-                    None => Err("E0592: trailing '\\' in regex".to_string()),
+                    None => Err(err(Code::E0592, "trailing '\\' in regex")),
                 }
             }
             Some(')') | Some('*') | Some('+') | Some('?') | Some('|') => {
-                Err(format!("E0593: unexpected '{}' in regex", self.peek().unwrap()))
+                Err(format!("{}: unexpected '{}' in regex", Code::E0593.as_str(), self.peek().unwrap()))
             }
             Some(c) => {
                 self.pos += 1;
                 Ok(Node::Char(c))
             }
-            None => Err("E0594: unexpected end of regex".to_string()),
+            None => Err(err(Code::E0594, "unexpected end of regex")),
         }
     }
 
@@ -327,21 +328,21 @@ impl PatParser<'_> {
             // carácter (com escape) e intervalo opcional `a-z`
             let lo = if c == '\\' {
                 self.pos += 1;
-                self.peek().ok_or_else(|| "E0595: trailing '\\' in class".to_string())?
+                self.peek().ok_or_else(|| err(Code::E0595, "trailing '\\' in class"))?
             } else {
                 c
             };
             self.pos += 1;
             if self.peek() == Some('-') && self.chars.get(self.pos + 1) != Some(&']') {
                 self.pos += 1; // consome '-'
-                let hi = self.peek().ok_or_else(|| "E0596: bad range in class".to_string())?;
+                let hi = self.peek().ok_or_else(|| err(Code::E0596, "bad range in class"))?;
                 self.pos += 1;
                 ranges.push((lo, hi));
             } else {
                 ranges.push((lo, lo));
             }
         }
-        Err("E0597: unbalanced '[' in regex".to_string())
+        Err(err(Code::E0597, "unbalanced '[' in regex"))
     }
 }
 

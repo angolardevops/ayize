@@ -114,7 +114,7 @@ impl Control {
     pub fn code(&self) -> &str {
         match self {
             Control::Error(e) => &e.code,
-            Control::Propagate(_) => "E0524",
+            Control::Propagate(_) => Code::E0524.as_str(),
         }
     }
 
@@ -137,7 +137,8 @@ impl Control {
             }
             Control::Propagate(v) => {
                 format!(
-                    "[E0524] error propagated out of the program: {}",
+                    "[{}] error propagated out of the program: {}",
+                    Code::E0524.as_str(),
                     crate::value::display(&v)
                 )
             }
