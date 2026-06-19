@@ -1,0 +1,106 @@
+# Ayize — Code-review report (painel de autores)
+
+Registo **vivo** das revisões de código do Ayize pelo painel de autores
+(Pike · Guido · Graydon · McKinney · Hugunin · Raschka). Atualizado **a cada
+revisão**, por **versão + data**, com a entrada mais recente no topo. A revisão é
+conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
+`agents/ayize-*.md`.
+
+**Objetivo:** levar todos os revisores a **10/10** (ver o plano de sprints no fim).
+
+## Histórico de scores
+
+| Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
+|---|---|---|---|---|---|---|---|
+| 0.1.10 (R1) | 2026-06-19 | 7.5 | **7.5** | **7.0** | 3.0 | 3.5 | 9.0 |
+| 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.10 — 2026-06-19 (Sprint R1: sem falhas silenciosas)
+
+**Foco:** eliminar as falhas silenciosas convergentes (pilar *"nunca falhar em
+silêncio"*). Re-review por Graydon e Guido confirmou os fixes.
+
+### ✅ Corrigido (verificado pelo painel)
+1. **Aridade de closures** — `eval.rs` `call()`: `if params.len() != args.len()` → **E0581**
+   antes do `zip` (apanha args a menos *e* a mais). Graydon: *FIXED*.
+2. **`if` não-bool** — `Stmt::If` e `eval_if_value` passam por `eval_cond` → **E0505**,
+   consistente com o `while`. Graydon: *FIXED*.
+3. **Erros de goroutine** — `conc.rs` `spawn`: nome resolvido **eager no pai** (E0575 imediato,
+   nada de deadlock a mascarar); falhas de `build_env`/`lookup` e `?` propagado agora **visíveis**
+   (stderr). Graydon: *FIXED* (handling = "surface, não engolir"; canal estruturado de resultado fica p/ depois).
+4. **REPL descartava statements** — `repl_eval` reescrito item-a-item em ordem (novos
+   `parser::at_decl()`/`parse_item_into()`); declarações e statements intercalam-se, nada cai.
+   Guido: *FIXED* (BLOCKER fechado). Testes: `r1_safety_tests` + 2 testes de REPL misto.
+
+**Scores:** Graydon **6 → 7**, Guido **6.5 → 7.5**. (Pike/McKinney/Hugunin/Raschka inalterados — fora do âmbito R1.)
+
+### ⏭️ Continua aberto (próximos sprints)
+- **Type-check (R3):** sem occurs-check (`infer.rs:53` — `T = List<T>` → stack overflow); `Infer`
+  fresco por statement (sem fluxo entre linhas); `-true` faz typecheck (`check.rs:80`). (Graydon, MAJOR×3)
+- **Scheduler (R4):** `sched.rs` usa `lock().unwrap()` em ~15 sítios → uma task em pânico envenena o
+  mutex e aborta o processo; `g.chans[ch]` sem bounds-check no mesmo raio. (Graydon, MAJOR)
+- **Diagnóstico (R2):** E0547 sobrecarregado (map-miss vs match não-exaustivo → split p/ E0548);
+  E0531 catch-all. (Guido, MAJOR/MINOR)
+- **Ergonomia (R5):** `.get`/`[]`/índice-negativo inconsistentes (4 comportamentos); `unwrap_or`
+  função-livre em vez de método. (Guido, MAJOR/MINOR)
+- **Concorrência (R4):** `<-` de canal fechado → `nil` (falta value-or-closed). (Pike, MAJOR)
+
+---
+
+## 0.1.9 — 2026-06-19 (baseline)
+
+**Veredicto do painel:** núcleo correcto e o motor de IA é excelente; o tema
+convergente é que o pilar *"nunca falhar em silêncio"* está violado em vários
+pontos (apontado independentemente por Graydon, Guido e Pike).
+
+### 🔴 Bugs (falha silenciosa — agir primeiro)
+1. **Closures sem verificação de aridade** — `eval.rs` `call()`, `params.iter().zip(args)`
+   trunca; `f(1)` numa função de 2 args deixa o 2.º por ligar, sem erro. (Graydon, MAJOR)
+2. **`if` com condição não-bool → `false` em silêncio** — `Stmt::If`/`eval_if_value`;
+   o `while` já usa `eval_cond` (E0505). Inconsistente; fix existe. (Graydon, MAJOR)
+3. **Erros de goroutine perdidos/mascarados** — `conc.rs`: `build_env`/`lookup` falham em
+   silêncio → deadlock E0576 mascara a causa; `?` propagado vira `Ok(Result(false))` e é
+   descartado. (Graydon, MAJOR)
+4. **REPL descarta statements após declaração** — `lib.rs` `repl_eval` faz `return Ok(None)`;
+   colar `fn ...\nf()` perde o `f()`. (Guido, BLOCKER)
+5. **`<- c` de canal fechado → `nil`** colide com `nil`-valor (`recv` vs `recv_opt`); falta
+   forma *value-or-closed* (comma-ok). (Pike, MAJOR)
+
+### 🟠 Diagnóstico & honestidade
+- **E0547 sobrecarregado** (map-miss + match não-exaustivo). (Guido, MAJOR)
+- **E0531 catch-all** — quase toda a stdlib funila para lá; usar `(code,msg)` estruturado. (Guido, MINOR)
+- **`CpuDevice` chama-se `avx2`/`avx512` mas corre loops escalares.** (Hugunin, MAJOR)
+- **`BUILD-AN-LLM.md` aponta para `nn.rs`**; as layers reais estão em `model.rs`/`autograd.rs`. (Raschka, MINOR)
+- **`-true` faz typecheck; `dims_match` Named-vs-Lit sempre `true`** (shape-check anunciado quase nunca dispara). (Graydon/Hugunin, MINOR)
+
+### 🟡 Type-check (capacidade)
+- `Infer` fresco por statement → sem fluxo entre linhas; sem occurs-check. (Graydon)
+
+### 🗺️ Roadmap (opiniões de design, não bugs)
+- **Dados** (McKinney, 3/10): falta `Frame` colunar, `group_by`, `join`, `reduce`/`mean`.
+- **Numérico** (Hugunin, 3.5/10): `Tensor` é matriz 2-D; sem n-d, broadcasting, ufuncs, views, SIMD.
+- **Canais** (Pike): sem canal *unbuffered* verdadeiro (`chan()` faz buffer 1).
+
+### 🟢 Bom (manter)
+Autograd gradient-checked + nanoGPT reproduz byte-a-byte (Raschka 9); fronteira
+`OwnedValue` (Pike); escalonador determinista (testes 100×); formatador idempotente
+(Pike ~9); tracebacks + mensagens de erro + aritmética verificada (Guido).
+
+---
+
+## Plano de sprints → 10/10
+
+| Sprint | Foco | Levanta |
+|---|---|---|
+| **R1** | Sem falhas silenciosas: aridade, `if`→`eval_cond`, erros de goroutine, REPL | Graydon, Guido |
+| **R2** | Diagnóstico & honestidade: split E0547, erros estruturados, `cpu(scalar)`, doc-fix | Guido, Raschka, Hugunin |
+| **R3** | Soundness de tipos: fluxo entre statements, occurs-check, ops numéricas constrangidas | Graydon |
+| **R4** | Polish de concorrência: canal unbuffered, recv value-or-closed, dedup `select` | Pike, Graydon |
+| **R5** | Ergonomia "one obvious way": `unwrap_or`/`is_ok` métodos, `.get`/`[]` consistente, `reduce`/agg | Guido, McKinney |
+| **R6** | Núcleo numérico: arrays n-d (strides/views), broadcasting, ufuncs, reduções por eixo, SIMD | Hugunin |
+| **R7** | Dados: `Frame` colunar, colunas tipadas, `group_by`, `join` | McKinney |
+
+Cada sprint termina com: testes + clippy 0, re-review dos revisores afectados,
+atualização deste ficheiro (nova entrada por versão/data) e release privada.
