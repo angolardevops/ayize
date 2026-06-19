@@ -59,6 +59,17 @@ pub struct Scheduler {
     handles: Mutex<Vec<JoinHandle<()>>>,
 }
 
+/// Liberta o token no fim de uma tarefa — mesmo em caso de pânico (via `Drop`).
+struct FinishGuard {
+    sched: Arc<Scheduler>,
+    id: usize,
+}
+impl Drop for FinishGuard {
+    fn drop(&mut self) {
+        self.sched.finish(self.id);
+    }
+}
+
 /// Contexto entregue a cada tarefa: o seu id e o escalonador.
 #[derive(Clone)]
 pub struct Ctx {
@@ -164,8 +175,10 @@ impl Scheduler {
                     return;
                 }
             }
+            // Garante `finish(id)` mesmo se `f` entrar em pânico (um bug do
+            // interpretador não pode deixar o token preso → evita um hang).
+            let _fin = FinishGuard { sched: s.clone(), id };
             f(Ctx { sched: s.clone(), id });
-            s.finish(id);
         });
         sched.handles.lock().unwrap().push(handle);
     }
