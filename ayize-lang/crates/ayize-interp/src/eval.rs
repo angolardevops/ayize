@@ -525,6 +525,35 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
 
 /// Métodos built-in de lista: `push`/`pop`/`contains`/`get`/`sort`/`reverse`/… (E0542 se
 /// desconhecido).
+/// Agregação numérica de uma lista (`min`/`max`/`mean`). Lista vazia → `nil`.
+/// `min`/`max` preservam `int` se a lista for toda de inteiros; `mean` é sempre float.
+fn list_aggregate(xs: &Rc<RefCell<Vec<Value>>>, op: &str) -> EvalResult<Value> {
+    let b = xs.borrow();
+    let mut all_int = true;
+    let mut nums: Vec<f64> = Vec::with_capacity(b.len());
+    for v in b.iter() {
+        match v {
+            Value::Int(n) => nums.push(*n as f64),
+            Value::Float(f) => {
+                all_int = false;
+                nums.push(*f);
+            }
+            other => {
+                return Err(rt("E0546", format!("`{op}` needs numbers, found {}", type_name(other))))
+            }
+        }
+    }
+    if nums.is_empty() {
+        return Ok(Value::Nil);
+    }
+    let r = match op {
+        "min" => nums.iter().copied().fold(f64::INFINITY, f64::min),
+        "max" => nums.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        _ => nums.iter().sum::<f64>() / nums.len() as f64, // mean
+    };
+    Ok(if all_int && op != "mean" { Value::Int(r as i64) } else { Value::Float(r) })
+}
+
 fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> EvalResult<Value> {
     match name {
         "push" => {
@@ -628,6 +657,28 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             }
             Ok(Value::List(Rc::new(RefCell::new(out))))
         }
+        // `reduce(f, init)` — a terceira perna do banco (a par de `map`/`filter`):
+        // dobra a lista da esquerda p/ a direita, `acc = f(acc, x)`.
+        "reduce" => {
+            let f = args.first().cloned().ok_or_else(|| rt("E0546", "`reduce` needs a function"))?;
+            let mut acc = args.get(1).cloned().ok_or_else(|| {
+                rt("E0533", "`reduce` needs an initial value: reduce(f, init)")
+            })?;
+            let items: Vec<Value> = xs.borrow().clone();
+            for x in items {
+                acc = call(f.clone(), vec![acc, x])?;
+            }
+            Ok(acc)
+        }
+        // Agregações numéricas comuns (números; lista vazia → nil p/ min/max/mean).
+        "min" | "max" | "mean" => list_aggregate(xs, name),
+        // `any`/`all` sobre uma lista de booleanos.
+        "any" => Ok(Value::Bool(
+            xs.borrow().iter().any(|v| matches!(v, Value::Bool(true))),
+        )),
+        "all" => Ok(Value::Bool(
+            xs.borrow().iter().all(|v| matches!(v, Value::Bool(true))),
+        )),
         // `filter(f)` — mantém os elementos em que `f(x)` é `true`. `f` devolve um bool.
         "filter" => {
             let f = args.first().cloned().ok_or_else(|| rt("E0546", "`filter` needs a function"))?;

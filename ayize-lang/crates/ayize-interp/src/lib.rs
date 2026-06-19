@@ -556,6 +556,47 @@ mod repl_tests {
 }
 
 #[cfg(test)]
+mod r7_data_tests {
+    use super::*;
+
+    #[test]
+    fn lista_reduce_e_agregacoes() {
+        assert_eq!(
+            try_run("fn main() { return [1,2,3,4].reduce(fn(a,b){return a+b}, 0) }").unwrap(),
+            Value::Int(10)
+        );
+        assert_eq!(try_run("fn main() { return [3,1,4].min() }").unwrap(), Value::Int(1));
+        assert_eq!(try_run("fn main() { return [3,1,4].max() }").unwrap(), Value::Int(4));
+        assert_eq!(try_run("fn main() { return [1,2,3,4].mean() }").unwrap(), Value::Float(2.5));
+        assert_eq!(
+            try_run("fn main() { return [true, false, true].any() }").unwrap(),
+            Value::Bool(true)
+        );
+        assert_eq!(try_run("fn main() { return [].min() }").unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn frame_from_csv_inferencia_e_agg_ignora_null() {
+        // CSV → inferência de tipos → agregação global; o null (linha "b,") é ignorado.
+        let g = "import data \
+            fn main() { \
+              let df = data.from_csv(\"k,v\\na,10\\nb,20\\na,30\\nb,\\n\") \
+              return df.mean(\"v\") }";
+        assert_eq!(try_run(g).unwrap(), Value::Float(20.0)); // (10+20+30)/3, null ignorado
+    }
+
+    #[test]
+    fn frame_filter_por_mascara() {
+        let src = "import data \
+            fn main() { \
+              let df = data.from_csv(\"k,v\\na,10\\nb,20\\nc,30\\n\") \
+              let m = df.col(\"v\").gt(15) \
+              return df.filter(m).nrows() }";
+        assert_eq!(try_run(src).unwrap(), Value::Int(2));
+    }
+}
+
+#[cfg(test)]
 mod r5_ergonomics_tests {
     use super::*;
 

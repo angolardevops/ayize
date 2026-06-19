@@ -109,6 +109,10 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("num_threads", la_num_threads),
             ],
         )),
+        "data" => Some(module(
+            "data",
+            &[("read_csv", data_read_csv), ("from_csv", data_from_csv)],
+        )),
         "http" => Some(module(
             "http",
             &[("get", http_get), ("post", http_post), ("dispatch", http_dispatch), ("serve", http_serve)],
@@ -167,6 +171,12 @@ pub fn call_method(
             .downcast_ref::<ayize_stdlib::tokenizer::CharTokenizer>()
             .map(|t| char_tok_method(t, method, args)),
         "Bpe" => data.downcast_ref::<ayize_stdlib::tokenizer::Bpe>().map(|t| bpe_method(t, method, args)),
+        "Frame" => {
+            data.downcast_ref::<ayize_stdlib::frame::Frame>().map(|f| frame_method(f, method, args))
+        }
+        "Column" => data
+            .downcast_ref::<Vec<ayize_stdlib::frame::Cell>>()
+            .map(|c| column_method(c, method, args)),
         "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
@@ -1168,6 +1178,221 @@ fn reduce_method(
         Ok(Value::Float(r.data[0] as f64))
     } else {
         Ok(obj("Tensor", r))
+    }
+}
+
+// ── Frame colunar (R7) — mini-DataFrame ─────────────────────────────────────
+
+use ayize_stdlib::frame::{self, Cell, Frame};
+
+fn cell_to_value(c: &Cell) -> Value {
+    match c {
+        Cell::Null => Value::Nil,
+        Cell::Int(i) => Value::Int(*i),
+        Cell::Float(f) => Value::Float(*f),
+        Cell::Str(s) => Value::Str(Rc::new(s.clone())),
+        Cell::Bool(b) => Value::Bool(*b),
+    }
+}
+
+fn value_to_cell(v: &Value) -> Cell {
+    match v {
+        Value::Nil => Cell::Null,
+        Value::Int(i) => Cell::Int(*i),
+        Value::Float(f) => Cell::Float(*f),
+        Value::Str(s) => Cell::Str((**s).clone()),
+        Value::Bool(b) => Cell::Bool(*b),
+        _ => Cell::Null,
+    }
+}
+
+fn cells_list(col: &[Cell]) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(col.iter().map(cell_to_value).collect())))
+}
+
+fn data_read_csv(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "read_csv")?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("E0536: could not read '{path}': {e}"))?;
+    let rows = ayize_stdlib::csv::parse(&text)?;
+    Ok(obj("Frame", Frame::from_csv_rows(rows)?))
+}
+
+fn data_from_csv(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "from_csv")?;
+    let rows = ayize_stdlib::csv::parse(&text)?;
+    Ok(obj("Frame", Frame::from_csv_rows(rows)?))
+}
+
+/// Lê uma lista de strings de um argumento `List`.
+fn arg_str_list(args: &[Value], i: usize, what: &str) -> Result<Vec<String>, String> {
+    match args.get(i) {
+        Some(Value::List(xs)) => xs
+            .borrow()
+            .iter()
+            .map(|v| match v {
+                Value::Str(s) => Ok((**s).clone()),
+                _ => Err(format!("E0531: {what} expects a list of strings")),
+            })
+            .collect(),
+        _ => Err(format!("E0533: {what} expects a list of column names")),
+    }
+}
+
+fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
+    let frame_val = |fr: Frame| obj("Frame", fr);
+    match method {
+        "shape" => Ok(Value::List(Rc::new(std::cell::RefCell::new(vec![
+            Value::Int(f.nrows() as i64),
+            Value::Int(f.ncols() as i64),
+        ])))),
+        "nrows" => Ok(Value::Int(f.nrows() as i64)),
+        "ncols" => Ok(Value::Int(f.ncols() as i64)),
+        "columns" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            f.names.iter().map(|n| Value::Str(Rc::new(n.clone()))).collect(),
+        )))),
+        "schema" => {
+            let pairs: Vec<(String, Value)> =
+                f.schema().into_iter().map(|(n, t)| (n, Value::Str(Rc::new(t)))).collect();
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
+        }
+        "head" => {
+            let n = match args.first() {
+                None => 5,
+                Some(Value::Int(k)) if *k >= 0 => *k as usize,
+                _ => return Err("E0534: head expects a non-negative count".to_string()),
+            };
+            Ok(frame_val(f.head(n)))
+        }
+        "select" => f.select(&arg_str_list(args, 0, "select")?).map(frame_val),
+        "col" => Ok(obj("Column", f.column(&arg_str(args, 0, "col")?)?.clone())),
+        "filter" => {
+            let mask = mask_from(args.first())?;
+            f.filter(&mask).map(frame_val)
+        }
+        "group_by" => {
+            let key = arg_str(args, 0, "group_by")?;
+            let aggs = aggs_from(args.get(1))?;
+            f.group_by(&key, &aggs).map(frame_val)
+        }
+        "join" => {
+            let other = arg_frame(args, 0, "join")?;
+            let on = arg_str(args, 1, "join")?;
+            f.join(other, &on).map(frame_val)
+        }
+        "sum" | "mean" | "min" | "max" | "count" => {
+            let col = f.column(&arg_str(args, 0, method)?)?;
+            Ok(cell_to_value(&frame::agg_column(col, method)?))
+        }
+        "to_rows" => {
+            let n = f.nrows();
+            let mut rows = Vec::with_capacity(n);
+            for r in 0..n {
+                let pairs: Vec<(String, Value)> = f
+                    .names
+                    .iter()
+                    .enumerate()
+                    .map(|(c, name)| (name.clone(), cell_to_value(&f.cols[c][r])))
+                    .collect();
+                rows.push(Value::Map(Rc::new(std::cell::RefCell::new(pairs))));
+            }
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+        }
+        _ => Err(format!("Frame has no method `{method}`")),
+    }
+}
+
+/// Extrai um `&Frame` de um argumento.
+fn arg_frame<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a Frame, String> {
+    match args.get(i) {
+        Some(Value::Object { data, .. }) => data
+            .downcast_ref::<Frame>()
+            .ok_or_else(|| format!("E0531: {method} expects a Frame argument")),
+        _ => Err(format!("E0533: {method} expects a Frame argument")),
+    }
+}
+
+/// Máscara booleana a partir de uma `Column` (de Bool) ou de uma `List` de Bool.
+fn mask_from(v: Option<&Value>) -> Result<Vec<bool>, String> {
+    match v {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
+            let col = data.downcast_ref::<Vec<Cell>>().ok_or("E0531: bad Column")?;
+            Ok(col.iter().map(|c| matches!(c, Cell::Bool(true))).collect())
+        }
+        Some(Value::List(xs)) => {
+            Ok(xs.borrow().iter().map(|v| matches!(v, Value::Bool(true))).collect())
+        }
+        _ => Err("E0533: filter expects a boolean Column or list".to_string()),
+    }
+}
+
+/// Agregações a partir de um `Map` `{coluna: operação}`.
+fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
+    match v {
+        Some(Value::Map(m)) => m
+            .borrow()
+            .iter()
+            .map(|(k, v)| match v {
+                Value::Str(op) => Ok((k.clone(), (**op).clone())),
+                _ => Err("E0531: agg op must be a string (sum/mean/min/max/count)".to_string()),
+            })
+            .collect(),
+        _ => Err("E0533: group_by expects an aggregations map {col: op}".to_string()),
+    }
+}
+
+fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
+    let column = |v: Vec<Cell>| obj("Column", v);
+    // comparação de cada célula a um escalar → Column de Bool
+    let cmp = |f: fn(std::cmp::Ordering) -> bool| -> Result<Value, String> {
+        let s = value_to_cell(args.first().unwrap_or(&Value::Nil));
+        let out = c
+            .iter()
+            .map(|cell| {
+                let ord = match (cell.as_f64(), s.as_f64()) {
+                    (Some(a), Some(b)) => a.partial_cmp(&b),
+                    _ => match (cell, &s) {
+                        (Cell::Str(a), Cell::Str(b)) => Some(a.cmp(b)),
+                        _ => None,
+                    },
+                };
+                Cell::Bool(ord.map(f).unwrap_or(false))
+            })
+            .collect();
+        Ok(column(out))
+    };
+    let arith = |f: fn(f64, f64) -> f64| -> Result<Value, String> {
+        let s = value_to_cell(args.first().unwrap_or(&Value::Nil)).as_f64();
+        let out = c
+            .iter()
+            .map(|cell| match (cell.as_f64(), s) {
+                (Some(a), Some(b)) => Cell::Float(f(a, b)),
+                _ => Cell::Null,
+            })
+            .collect();
+        Ok(column(out))
+    };
+    match method {
+        "to_list" => Ok(cells_list(c)),
+        "len" => Ok(Value::Int(c.len() as i64)),
+        "gt" => cmp(|o| o == std::cmp::Ordering::Greater),
+        "lt" => cmp(|o| o == std::cmp::Ordering::Less),
+        "ge" => cmp(|o| o != std::cmp::Ordering::Less),
+        "le" => cmp(|o| o != std::cmp::Ordering::Greater),
+        "eq" => {
+            let s = value_to_cell(args.first().unwrap_or(&Value::Nil));
+            Ok(column(c.iter().map(|cell| Cell::Bool(*cell == s)).collect()))
+        }
+        "ne" => {
+            let s = value_to_cell(args.first().unwrap_or(&Value::Nil));
+            Ok(column(c.iter().map(|cell| Cell::Bool(*cell != s)).collect()))
+        }
+        "add" => arith(|a, b| a + b),
+        "sub" => arith(|a, b| a - b),
+        "mul" => arith(|a, b| a * b),
+        "div" => arith(|a, b| a / b),
+        "sum" | "mean" | "min" | "max" | "count" => Ok(cell_to_value(&frame::agg_column(c, method)?)),
+        _ => Err(format!("Column has no method `{method}`")),
     }
 }
 
