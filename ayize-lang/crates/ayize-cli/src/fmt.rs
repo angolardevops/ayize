@@ -4,8 +4,8 @@
 //! sintaticamente válido (é a serialização de uma AST). É idempotente.
 
 use ayize_parser::ast::{
-    BinOp, Block, Contract, Dim, Expr, Function, MethodSig, Pattern, SelectOp, Stmt, Type,
-    TypeDecl, UnOp,
+    BinOp, Block, Contract, Dim, EnumDecl, Expr, Function, MethodSig, Pattern, SelectOp, Stmt,
+    Type, TypeDecl, UnOp,
 };
 
 /// Formata um padrão de `match`.
@@ -16,6 +16,14 @@ fn fmt_pattern(p: &Pattern) -> String {
         Pattern::Bool(b) => b.to_string(),
         Pattern::Wildcard => "_".to_string(),
         Pattern::Binding(name) => name.clone(),
+        Pattern::Ctor(name, args) => {
+            if args.is_empty() {
+                name.clone()
+            } else {
+                let parts: Vec<String> = args.iter().map(fmt_pattern).collect();
+                format!("{name}({})", parts.join(", "))
+            }
+        }
     }
 }
 use ayize_parser::Parser;
@@ -29,9 +37,33 @@ pub fn format_program(src: &str) -> Result<String, String> {
         .parse_program()
         .map_err(|e| format!("parsing error: {e:?}"))?;
     let mut items: Vec<String> = prog.contracts.iter().map(fmt_contract).collect();
+    items.extend(prog.enums.iter().map(fmt_enum_decl));
     items.extend(prog.types.iter().map(fmt_type_decl));
     items.extend(prog.functions.iter().map(fmt_function));
     Ok(items.join("\n\n") + "\n")
+}
+
+/// Formata `enum Nome { Variante, Variante(Tipo, ...), ... }`.
+fn fmt_enum_decl(e: &EnumDecl) -> String {
+    let mut s = String::new();
+    if let Some(doc) = &e.doc {
+        for line in doc.lines() {
+            s.push_str("/// ");
+            s.push_str(line);
+            s.push('\n');
+        }
+    }
+    s.push_str(&format!("enum {} {{\n", e.name));
+    for v in &e.variants {
+        if v.fields.is_empty() {
+            s.push_str(&format!("{IND}{}\n", v.name));
+        } else {
+            let fs: Vec<String> = v.fields.iter().map(fmt_type).collect();
+            s.push_str(&format!("{IND}{}({})\n", v.name, fs.join(", ")));
+        }
+    }
+    s.push('}');
+    s
 }
 
 /// Formata `contract Nome { fn metodo(self, ...) -> Ret ... }` (assinaturas).

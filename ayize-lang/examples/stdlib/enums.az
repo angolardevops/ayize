@@ -1,0 +1,49 @@
+// Tipos-soma (enum) e match de construtores.
+//
+//   enum agrupa variantes (com ou sem campos); match destrutura-as e liga os
+//   campos. O Result embutido (Ok/Err) também casa por construtor.
+//
+// Corre com:  ayize run examples/stdlib/enums.az
+
+enum Shape {
+    Circle(float),
+    Rect(float, float),
+    Empty
+}
+
+fn area(s) {
+    match s {
+        Circle(r)  => { return 3.14159 * r * r }
+        Rect(w, h) => { return w * h }
+        Empty      => { return 0.0 }
+    }
+}
+
+// Erros como valores: o `?` propaga, e agora o match destrutura Ok/Err.
+fn parse_idade(linha) {
+    let n = linha.to_int()?            // Err se não for inteiro
+    if n < 0 { return Err("idade negativa") }
+    return Ok(n)
+}
+
+fn classifica(linha) {
+    match parse_idade(linha) {
+        Ok(n)  => {
+            if n >= 18 { return "adulto: ${n}" }
+            return "menor: ${n}"
+        }
+        Err(e) => { return "inválido (${e})" }
+    }
+}
+
+fn main() {
+    let formas = [Circle(2.0), Rect(3.0, 4.0), Empty]
+    for f in formas {
+        print("área = ${area(f)}")        // 12.566 / 12 / 0
+    }
+
+    for linha in ["20", "7", "-3", "abc"] {
+        print(classifica(linha))
+    }
+    // adulto: 20 · menor: 7 · inválido (idade negativa) · inválido (...)
+}

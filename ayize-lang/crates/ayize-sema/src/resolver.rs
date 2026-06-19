@@ -58,6 +58,19 @@ impl Resolver {
             .insert(name.to_string(), Sym { used: false });
     }
 
+    /// Declara as ligações de um padrão (incl. as dos campos de um construtor).
+    fn declare_pattern(&mut self, pat: &Pattern) {
+        match pat {
+            Pattern::Binding(name) => self.declare(name),
+            Pattern::Ctor(_, args) => {
+                for a in args {
+                    self.declare_pattern(a);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn use_name(&mut self, name: &str) {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(sym) = scope.get_mut(name) {
@@ -84,6 +97,12 @@ impl Resolver {
         }
         for f in &prog.functions {
             self.declare(&f.name);
+        }
+        // Variantes de `enum` (`Circle`, `Empty`) — construtores/valores globais.
+        for e in &prog.enums {
+            for v in &e.variants {
+                self.declare(&v.name);
+            }
         }
         for f in &prog.functions {
             self.resolve_fn_body(f);
@@ -193,9 +212,7 @@ impl Resolver {
                 self.resolve_expr(scrutinee);
                 for arm in arms {
                     self.begin();
-                    if let Pattern::Binding(name) = &arm.pattern {
-                        self.declare(name);
-                    }
+                    self.declare_pattern(&arm.pattern);
                     for s in &arm.body {
                         self.resolve_stmt(&s.node);
                     }
