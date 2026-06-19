@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 16 — Especialização LLM · Ayize Tutor</title>
+  <meta name="description" content="Especialização LLM na Ayize: autograd e nn nativos (estilo PyTorch), tokenizer, dataset load, construir e treinar um Transformer, geração, interop de pesos (safetensors) e PEFT/LoRA.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-16">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 16 de 16</span>
+        <h1>Especialização LLM</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          O destino da Ayize: treinar e servir modelos de linguagem <strong>de dentro da linguagem</strong>.
+          Esta parte usa tudo o resto — o autograd <em>gradient-checked</em>, o <code>nn</code>, o
+          <code>tokenizer</code>, o <code>dataset</code> e o <code>ndarray</code> da Parte 15 — para construir,
+          <strong>treinar</strong> e gerar com um Transformer real, guardar/carregar pesos (safetensors) e
+          afinar com <strong>LoRA</strong>. Tudo o que se mostra a correr está implementado e testado.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~90 min</strong></span>
+          <span>🎚 Dificuldade: <strong>avançada</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–15</strong></span>
+          <span>💻 Entregável: <strong>treinar um Transformer em <code>.az</code></strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Perceber a pilha de IA da Ayize e treinar um nanoGPT do início ao fim em <code>.az</code>: texto →
+            <code>tokenizer</code> → <code>dataset</code> → modelo (embedding + atenção causal multi-head + MLP +
+            LayerNorm) → treino (Adam) → geração autoregressiva → guardar pesos → PEFT com LoRA.</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="motor">O motor: autograd + nn</h2>
+        <p>Por baixo está um <strong>autograd reverse-mode</strong> (em <code>ayize-stdlib/src/autograd.rs</code>),
+        validado por <em>gradient checking</em> numérico em todas as operações: matmul, transpose, ReLU, GELU,
+        LayerNorm, <code>softmax</code> por linha, embedding, <em>cross-entropy</em> estável e atenção causal. Em cima
+        dele, o <code>nn</code>/<code>model</code> dá camadas treináveis (<code>Linear</code>, <code>LayerNorm</code>,
+        <code>Embedding</code>) e o <code>optim</code> dá <code>SGD</code> e <code>Adam</code>. É o equivalente nativo
+        a PyTorch — orquestras em alto nível, o motor faz os gradientes.</p>
+        <div class="callout tip">
+          <span class="ico">✅</span>
+          <div><p class="ct-title">Correção garantida</p>
+          <p>O ciclo de treino reproduz a sua curva de loss <strong>byte-a-byte</strong> com <em>seed</em> fixa, e os
+          gradientes batem certo contra diferenças finitas — não é uma demonstração, é um motor diferenciável real.</p></div>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="tokenizer-dataset">Tokenizer &amp; dataset load</h2>
+        <p>O <code>tokenizer</code> converte texto em ids (<code>char</code> ao nível do caractere, ou <code>bpe</code>
+        treinado por <em>byte-pair encoding</em>). O <code>dataset</code> carrega dados para treino:
+        <code>dataset.text(path)</code>, <code>dataset.lines(path)</code>, <code>dataset.jsonl(path)</code> (um JSON
+        por linha) e <code>dataset.split(lista, frac)</code> para separar treino/validação.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">dados.az</span></div>
+<pre><code class="language-python">import dataset
+import tokenizer
+
+fn main() {
+    let corpus = dataset.text("corpus.txt")   // lê o ficheiro
+    let tok = tokenizer.char(corpus)          // alfabeto -> ids
+    let ids = tok.encode(corpus)
+    print("vocab=${tok.vocab_size()} tokens=${ids.len()}")
+
+    // instruções em JSONL → registos:
+    let exemplos = dataset.jsonl("instrucoes.jsonl")
+    let (treino, val) = dataset.split(exemplos, 0.9)
+}</code></pre>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="treinar">Construir e treinar um Transformer</h2>
+        <p>O <code>gpt.new(vocab, d_model, ctx, d_ff, heads, seed)</code> constrói um nanoGPT (embedding de tokens +
+        posicional, blocos pre-norm com atenção causal multi-head e MLP, <em>head</em> de linguagem). O método
+        <code>train(ids, passos, lr)</code> corre o ciclo de treino com Adam e devolve a primeira/última loss.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">nanogpt.az — saída real (corre em segundos)</span></div>
+<pre><code class="language-python">import dataset
+import gpt
+import tokenizer
+
+fn main() {
+    let corpus = dataset.text("corpus.txt")   // "ayize treina llms. ..."
+    let tok = tokenizer.char(corpus)
+    let ids = tok.encode(corpus)
+    // vocab=13 tokens=56
+
+    let model = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)
+    let r = model.train(ids, 200, 0.02)
+    let lf = r["last"]
+    print("loss final = ${lf}")               // loss final = 0.00006878...
+
+    let out = model.generate(tok.encode("ayize "), 20, 0.0, 0)
+    print("gerado = ${tok.decode(out)}")       // gerado = ayize treina llms. ayize t
+}</code></pre>
+        </div>
+        <div class="callout note">
+          <span class="ico">📚</span>
+          <div><p class="ct-title">Memorizou ≠ generalizou</p>
+          <p>Com um corpus minúsculo, a loss a cair para perto de zero significa que o modelo <strong>memorizou</strong>
+          o padrão — é uma demonstração didática do ciclo de treino, não um modelo com capacidade de generalização
+          (para isso: muito mais dados, parâmetros e regularização). O capítulo
+          <code>docs/BUILD-AN-LLM.md</code> aprofunda passo a passo.</p></div>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="geracao">Geração &amp; interop de pesos</h2>
+        <p><code>generate(prompt, n, temperatura, top_k)</code> gera autoregressivamente (temperatura 0 = guloso). Os
+        pesos guardam-se e carregam-se em <strong>safetensors</strong> — o formato padrão, seguro (sem
+        <em>pickle</em> arbitrário) — para retomar treino ou servir inferência.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">pesos.az</span></div>
+<pre><code class="language-python">model.save("modelo.safetensors")     // grava o state dict tipado
+// ... mais tarde, ou noutro processo:
+model.load("modelo.safetensors")     // restaura para inferência/continuação
+</code></pre>
+        </div>
+        <div class="callout warn">
+          <span class="ico">🚧</span>
+          <div><p class="ct-title">Roteiro de interop</p>
+          <p>safetensors (ler/escrever) e a quantização (<code>quant</code>, Q4) já estão prontos. Ler
+          <strong>GGUF</strong>/<strong>ONNX</strong> e <em>pickle</em> legado estão no roteiro desta parte — ainda
+          não implementados.</p></div>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="peft">PEFT — afinar com LoRA</h2>
+        <p>Para afinar um modelo grande sem treinar todos os pesos, a Ayize tem <strong>LoRA</strong> (Low-Rank
+        Adaptation): cada <code>Linear</code> fica <strong>congelada</strong> e ganha um atalho de baixa dimensão
+        <code>ΔW = scaling · (A · B)</code>, onde só <code>A</code> (<code>[in, r]</code>) e <code>B</code>
+        (<code>[r, out]</code>) treinam. Com <code>r</code> pequeno, afina-se com uma fração ínfima dos parâmetros;
+        <code>B</code> arranca a zero, por isso o modelo começa idêntico à base.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">ayize-stdlib/src/model.rs — o bloco LoRA (testado)</span></div>
+<pre><code class="language-rust">pub struct LoraLinear {
+    pub base: Linear,  // congelada (NÃO entra em params())
+    pub a: Var,        // [in, r]  — treinável
+    pub b: Var,        // [r, out] — treinável (init 0 → ΔW inicial = 0)
+    pub scaling: f32,  // alpha / r
+}
+
+impl LoraLinear {
+    pub fn forward(&self, x: &Var) -> Var {
+        let base = self.base.forward(x);
+        let lora = ag::matmul(&ag::matmul(x, &self.a), &self.b);
+        ag::add(&base, &ag::scale(&lora, self.scaling))  // y = base(x) + scaling·(x·A·B)
+    }
+    pub fn params(&self) -> Vec&lt;Var&gt; { vec![self.a.clone(), self.b.clone()] } // só os adaptadores
+}</code></pre>
+        </div>
+        <p>O teste de unidade confirma o que importa: treinar os adaptadores faz a loss descer, enquanto os pesos da
+        base <strong>não mudam</strong> (ficam congelados). A integração ao nível do <code>gpt</code> (envolver as
+        <code>Linear</code> da atenção/MLP em <code>LoraLinear</code>) é o passo seguinte da especialização.</p>
+      </section>
+
+      <section>
+        <h2 id="roteiro">Roteiro: serving &amp; escala</h2>
+        <p>A peça de <strong>serving</strong> (endpoint compatível com OpenAI, <em>streaming</em> SSE/WebSocket) vem
+        da Parte 14 (<code>serve</code>). O que fica como design assumido desta parte — porque é infraestrutura de
+        escala, não ergonomia da linguagem — são os equivalentes de <strong>vLLM</strong> (KV-cache paginado, batching
+        contínuo), <strong>DeepSpeed</strong>/<strong>treino distribuído</strong> (collective/allreduce, ZeRO) e
+        <strong>TRL</strong> (RLHF/DPO). O <code>kvcache</code> base já existe; o resto está honestamente assinalado
+        como roteiro.</p>
+        <div class="callout tip">
+          <span class="ico">🏁</span>
+          <div><p class="ct-title">Onde estás</p>
+          <p>Tens a pilha completa para treinar um LLM pequeno em Ayize: dados → tokenizer → Transformer → treino →
+          geração → pesos → LoRA. Da Parte 1 (porquê uma linguagem nova) à Parte 16 (treinar um LLM), o curso fecha
+          o ciclo: uma linguagem LLM-nativa, construída de raiz.</p></div>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="fecho">Fecho do curso</h2>
+        <p>Esta é a última parte. Da arquitetura ao lexer, parser, tipos, interpretador, compilador, runtime,
+        bootstrap, toolchain, LSP, stdlib de sistema/rede, dados &amp; analytics e agora a especialização LLM — a
+        Ayize está completa como linguagem e como plataforma de IA. Revê o todo na página de revisão.</p>
+        <nav class="part-nav">
+          <a class="prev" href="parte-15.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 15 — Dados &amp; Analytics</span>
+          </a>
+          <a class="next" href="revisao.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Revisão do curso</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayize Tutor · Parte 16 de 16 · autograd/nn/tokenizer/dataset/gpt/safetensors/LoRA
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="pt" data-theme="light">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Parte 15 — Dados &amp; Analytics · Ayize Tutor</title>
+  <meta name="description" content="Dados & Analytics na Ayize: colecções e comprehensions, o operador pipe |>, ndarray (estilo numpy), DataFrame (estilo pandas), o científico base (stats/math/linalg/random/regex) e interop de dados (Arrow/Parquet, JSON).">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../assets/css/style.css">
+</head>
+<body data-part="parte-15">
+
+  <header class="site-header">
+    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
+    <a class="brand" href="../index.html"><span class="logo">az</span> Ayize <span class="ext">.az</span></a>
+    <span class="spacer"></span>
+    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+
+    <main class="content">
+
+      <div class="part-head">
+        <span class="crumb">Curso · Parte 15 de 16</span>
+        <h1>Dados &amp; Analytics</h1>
+        <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
+          A Ayize foi desenhada para <strong>dados</strong>. Esta parte entrega a camada analítica de raiz:
+          colecções com <em>comprehensions</em>, o operador <code>|&gt;</code> para pipelines legíveis,
+          um <strong>ndarray</strong> n-dimensional (estilo numpy), um <strong>DataFrame</strong> colunar
+          (estilo pandas), o científico base (<code>stats</code>/<code>math</code>/<code>linalg</code>/<code>random</code>)
+          e <strong>interop</strong> com o ecossistema (Arrow/Parquet, JSON). Tudo sem libs de terceiros — a única
+          exceção, aprovada, é o Arrow/Parquet (formato de ficheiro), opcional.
+        </p>
+        <div class="meta-row">
+          <span>⏱ <strong>~85 min</strong></span>
+          <span>🎚 Dificuldade: <strong>aplicada</strong></span>
+          <span>🛠 Pré-requisitos: <strong>Partes 1–14</strong></span>
+          <span>💻 Entregável: <strong><code>ndarray</code> + <code>DataFrame</code> + científico</strong></span>
+        </div>
+      </div>
+
+      <section>
+        <div class="callout note">
+          <span class="ico">🎯</span>
+          <div>
+            <p class="ct-title">Objectivo desta parte</p>
+            <p>Aprender a fazer <em>data wrangling</em> e computação numérica em Ayize: comprehensions e
+            pipelines, álgebra n-dimensional com broadcasting, ler/limpar/agregar/juntar tabelas, estatística
+            descritiva e exportar para Parquet. Todos os exemplos abaixo <strong>correm de verdade</strong> no
+            interpretador <code>ayize</code> (saídas reais incluídas).</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="comprehensions">Colecções &amp; comprehensions</h2>
+        <p>As colecções nativas são <code>list</code> e <code>map</code> (dicionário, ordem preservada). Sobre
+        elas, a Ayize tem <strong>list comprehensions</strong> ao estilo Python — <code>[expr for var in iter]</code>,
+        com filtro opcional <code>if</code> — que iteram <em>ranges</em>, listas, mapas (chaves) ou strings (carateres).</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">comprehensions.az</span></div>
+<pre><code class="language-python">fn main() {
+    let quadrados = [x*x for x in 1..6]              // [1, 4, 9, 16, 25]
+    let pares     = [n for n in 0..10 if n % 2 == 0] // [0, 2, 4, 6, 8]
+    let nomes     = ["ana", "bo", "carla"]
+    let curtos    = [n for n in nomes if len(n) &lt;= 3]   // ["ana", "bo"]
+    print(quadrados)
+    print(pares)
+    print(curtos)
+}</code></pre>
+        </div>
+        <p>Listas têm os verbos funcionais habituais — <code>map</code>, <code>filter</code>, <code>reduce(f, init)</code>,
+        <code>sort</code>, <code>min</code>/<code>max</code>/<code>mean</code>, <code>any</code>/<code>all</code> — e os
+        mapas têm <code>keys</code>/<code>values</code>/<code>has</code>/<code>get</code>. A regra de acesso é uma só:
+        <code>xs[i]</code> é <em>estrito</em> (erro fora dos limites) e <code>xs.get(i)</code> é <em>suave</em>
+        (devolve <code>nil</code>); índices negativos contam do fim em ambos.</p>
+      </section>
+
+      <section>
+        <h2 id="pipe">O operador pipe <code>|&gt;</code></h2>
+        <p>O <code>|&gt;</code> injeta o valor da esquerda como <strong>primeiro argumento</strong> da direita —
+        <code>x |&gt; f</code> é <code>f(x)</code> e <code>x |&gt; f(a)</code> é <code>f(x, a)</code>. Transforma
+        cadeias aninhadas (lê-se de dentro para fora) numa sequência linear da esquerda para a direita.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">pipe.az</span></div>
+<pre><code class="language-python">import stats
+
+fn dobro(n) { return n * 2 }
+fn soma(a, b) { return a + b }
+
+fn main() {
+    print(3 |&gt; dobro |&gt; soma(1))        // soma(dobro(3), 1) = 7
+    print([x*x for x in 1..6] |&gt; stats.mean)   // 11  (média de [1,4,9,16,25])
+}</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">💡</span>
+          <div><p class="ct-title">Pipelines de dados</p>
+          <p>O <code>|&gt;</code> combina com funções de módulo (<code>x |&gt; stats.mean</code>) e com os métodos do
+          DataFrame — é a espinha dos pipelines analíticos legíveis.</p></div>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="ndarray">ndarray — álgebra n-dimensional</h2>
+        <p>O <code>Tensor</code> da Ayize é um array <strong>n-dimensional</strong> contíguo (o mesmo que treina os
+        modelos da Parte 16). Constrói-se com <code>linalg.zeros/ones/full/arange</code>, muda de forma com
+        <code>reshape</code>/<code>permute</code>, e tem <strong>broadcasting</strong> (regras NumPy), <em>ufuncs</em>
+        (<code>exp/log/sqrt/abs/sin/cos/pow</code>), reduções por eixo (<code>sum/mean/max/min</code>),
+        <code>slice</code>, <code>@</code> (matmul 2-D) e <code>bmm</code> (matmul em lote).</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">ndarray.az — saída real</span></div>
+<pre><code class="language-python">import linalg
+
+fn main() {
+    let m = linalg.arange(6, 0.0, 1.0).reshape([2, 3])   // [[0,1,2],[3,4,5]]
+    let col = linalg.full([2, 1], 10.0)
+    print(m.add(col).to_list())   // broadcasting 2x3 + 2x1 -> [10,11,12,13,14,15]
+    print(m.sum(0).to_list())     // soma eixo 0 -> [3, 5, 7]
+    print(m.mean())               // 2.5
+    print(m.permute([1, 0]).shape())  // transpor -> [3, 2]
+}</code></pre>
+        </div>
+        <p style="color:var(--text-faint);font-size:.9rem">Nota: o <code>@</code> exige rank 2 (matmul clássico); para
+        lotes <code>[B,m,k] @ [B,k,n]</code> usa-se <code>a.bmm(b)</code>. O elemento é <code>f32</code> (o suficiente
+        para ML e numérico geral).</p>
+      </section>
+
+      <section>
+        <h2 id="dataframe">DataFrame — tabelas colunares</h2>
+        <p>O <code>Frame</code> é um DataFrame <strong>colunar</strong> com colunas tipadas e suporte a valores em
+        falta. A ingestão de CSV <strong>infere o tipo</strong> de cada coluna (e <code>""</code>/<code>NA</code> viram
+        <code>null</code>). Daí em diante tens <code>select</code>, <code>filter</code> (por máscara booleana),
+        <code>group_by</code> (multi-chave), <code>join</code> (inner/left/right/outer), <code>sort</code>,
+        <code>fillna</code>/<code>dropna</code>, <code>pivot</code>, <code>with_column</code> e agregações.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">dataframe.az — saída real</span></div>
+<pre><code class="language-python">import data
+
+fn main() {
+    let df = data.from_csv("regiao,valor\nnorte,100\nsul,200\nnorte,50\n")
+    print(df.schema())                      // {regiao: string, valor: int}
+
+    // receita média por região (split-apply-combine):
+    let g = df.group_by("regiao", {"valor": "mean"})
+    print(g.to_rows())   // [{regiao: norte, mean_valor: 75}, {regiao: sul, mean_valor: 200}]
+}</code></pre>
+        </div>
+        <p>O mesmo, em <strong>modo lazy</strong> (<code>.lazy()</code> … <code>.collect()</code>, estilo Polars): as
+        operações ficam diferidas e só correm no <code>collect</code> — as expressões de <code>filter</code>/
+        <code>with_column</code> são avaliadas contra o frame intermédio, por isso compõem corretamente após um
+        <code>sort</code>.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">lazy.az — saída real</span></div>
+<pre><code class="language-python">import data
+
+fn main() {
+    let df = data.from_csv("regiao,valor\nnorte,100\nsul,200\nnorte,50\n")
+    let out = df.lazy()
+        .filter("valor", "gt", 80)
+        .sort("valor", true)
+        .collect()
+    print(out.to_rows())   // [{regiao: sul, valor: 200}, {regiao: norte, valor: 100}]
+}</code></pre>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="cientifico">Científico base</h2>
+        <p>O módulo <code>stats</code> dá a estatística descritiva — <code>sum</code>, <code>mean</code>,
+        <code>median</code>, <code>var</code>/<code>std</code> (populacional ou amostral), <code>quantile</code>,
+        <code>min</code>/<code>max</code> e <code>corr</code> (Pearson). Juntam-se a <code>math</code> (funções
+        numéricas), <code>random</code> (com <em>seed</em> reprodutível), <code>linalg</code> (tensores) e
+        <code>regex</code>.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">stats.az — saída real</span></div>
+<pre><code class="language-python">import stats
+
+fn main() {
+    let xs = [2, 4, 4, 4, 5, 5, 7, 9]
+    print(stats.mean(xs))            // 5
+    print(stats.std(xs))             // 2
+    print(stats.quantile(xs, 0.75))  // 5.5
+
+    let a = [1, 2, 3, 4]
+    let b = [2, 4, 6, 8]
+    print(stats.corr(a, b))          // 1.0 (perfeitamente correlacionado)
+}</code></pre>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="interop">Interop de dados</h2>
+        <p>Para falar com o resto do mundo, o <code>Frame</code> faz ponte para <strong>Arrow/Parquet</strong> (com
+        tipos e <em>null bitmaps</em> preservados), e o <code>json</code> serializa/parseia. O Arrow/Parquet é a única
+        exceção à regra "só <code>rustls</code>" — é uma dependência <strong>opcional</strong> (como a GPU/JIT), ligada
+        com <code>--features parquet</code>.</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">parquet.az (compilado com --features parquet)</span></div>
+<pre><code class="language-python">import data
+
+fn main() {
+    let df = data.from_csv("k,v\na,1\nb,2\n")
+    df.write_parquet("dados.parquet")          // escreve com schema tipado
+    let back = data.read_parquet("dados.parquet")
+    print(back.schema())                       // tipos preservados no round-trip
+}</code></pre>
+        </div>
+        <div class="callout warn">
+          <span class="ico">🚧</span>
+          <div><p class="ct-title">Roteiro (ainda não implementado)</p>
+          <p>YAML/TOML, <code>set</code> nativo e <code>dlpack</code> (interop zero-copy de tensores) estão no roteiro
+          desta parte mas ainda não estão na stdlib — esta página assinala honestamente o que já corre vs o que é
+          design. JSON, Arrow/Parquet, ndarray e DataFrame já estão prontos e testados.</p></div>
+        </div>
+      </section>
+
+      <section>
+        <h2 id="fecho">Fecho</h2>
+        <p>A camada de dados está de pé: comprehensions e <code>|&gt;</code> para a ergonomia, <code>ndarray</code> e
+        <code>DataFrame</code> para a substância, <code>stats</code> e interop para fechar o ciclo. Na
+        <strong>Parte 16 — Especialização LLM</strong> usamos isto tudo para carregar datasets, construir e
+        <strong>treinar um Transformer</strong>, e afiná-lo com LoRA.</p>
+        <nav class="part-nav">
+          <a class="prev" href="parte-14.html">
+            <span class="dir">← Anterior</span>
+            <span class="ptitle">Parte 14 — Stdlib: Sistema &amp; Rede</span>
+          </a>
+          <a class="next" href="parte-16.html">
+            <span class="dir">Próxima →</span>
+            <span class="ptitle">Parte 16 — Especialização LLM</span>
+          </a>
+        </nav>
+      </section>
+
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    Ayize Tutor · Parte 15 de 16 · comprehensions/pipe/ndarray/DataFrame/stats/Arrow
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
+  <script src="../assets/js/app.js"></script>
+</body>
+</html>
