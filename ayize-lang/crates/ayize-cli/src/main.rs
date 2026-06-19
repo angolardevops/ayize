@@ -48,6 +48,8 @@ enum Cmd {
     },
     /// Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`).
     Completions { shell: String },
+    /// Abre um REPL interativo (read-eval-print) com estado persistente.
+    Repl,
 }
 
 fn main() -> ExitCode {
@@ -64,7 +66,69 @@ fn main() -> ExitCode {
         Cmd::Test { ficheiro } => with_entry(ficheiro, cmd_test),
         Cmd::Serve { what, port } => cmd_serve(&what, port),
         Cmd::Completions { shell } => cmd_completions(&shell),
+        Cmd::Repl => cmd_repl(),
     }
+}
+
+/// `ayize repl` — loop interativo read-eval-print. O estado (variáveis, funções,
+/// imports) persiste entre linhas. Entrada multilinha: continua a ler enquanto
+/// houver chavetas/parênteses por fechar.
+fn cmd_repl() -> ExitCode {
+    use std::io::{BufRead, Write};
+
+    let g = ayize_interp::repl_env();
+    let base = std::env::current_dir().ok();
+    println!(
+        "Ayize {} — REPL.  Escreve uma expressão ou statement.  :help · :quit",
+        env!("CARGO_PKG_VERSION")
+    );
+    let stdin = std::io::stdin();
+    let mut reader = stdin.lock();
+    let mut buffer = String::new();
+    loop {
+        print!("{}", if buffer.is_empty() { "ayize> " } else { "  ...  " });
+        let _ = std::io::stdout().flush();
+
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) => {
+                println!();
+                break; // EOF (Ctrl-D)
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+
+        if buffer.is_empty() {
+            match line.trim() {
+                ":quit" | ":q" | ":exit" => break,
+                ":help" => {
+                    println!("  Escreve código Ayize. Exemplos:");
+                    println!("    let x = 21        define uma variável (persiste)");
+                    println!("    fn dobro(n) {{ return n * 2 }}   define uma função");
+                    println!("    dobro(x)          avalia e imprime o resultado");
+                    println!("    import math       importa um módulo da stdlib");
+                    println!("  :help  esta ajuda   ·   :quit  sair   (ou Ctrl-D)");
+                    continue;
+                }
+                "" => continue,
+                _ => {}
+            }
+        }
+
+        buffer.push_str(&line);
+        if ayize_interp::needs_more(&buffer) {
+            continue; // faltam chavetas/parênteses — lê mais
+        }
+
+        let input = std::mem::take(&mut buffer);
+        match ayize_interp::repl_eval(&g, &input, base.as_deref()) {
+            Ok(Some(v)) => println!("{}", ayize_interp::value::display(&v)),
+            Ok(None) => {}
+            Err(e) => eprintln!("{e}"),
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// Documentação oficial, embebida no binário (servida por `ayize serve doc`).
@@ -123,7 +187,7 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new run check fmt test serve completions help"
+    local subs="new run repl check fmt test serve completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
@@ -143,7 +207,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'run:correr .az' 'check:analisar' 'fmt:formatar' 'test:correr testes' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'run:correr .az' 'repl:REPL interativo' 'check:analisar' 'fmt:formatar' 'test:correr testes' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -161,6 +225,7 @@ const COMPLETIONS_FISH: &str = r#"# ayize fish completion.  Ativar:  ayize compl
 complete -c ayize -f
 complete -c ayize -n __fish_use_subcommand -a new         -d 'criar projecto'
 complete -c ayize -n __fish_use_subcommand -a run         -d 'correr .az'
+complete -c ayize -n __fish_use_subcommand -a repl        -d 'REPL interativo'
 complete -c ayize -n __fish_use_subcommand -a check       -d 'analisar'
 complete -c ayize -n __fish_use_subcommand -a fmt         -d 'formatar'
 complete -c ayize -n __fish_use_subcommand -a test        -d 'correr testes'
