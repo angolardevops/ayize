@@ -2,6 +2,7 @@
 //! entrada para datasets tabulares: lê/escreve campos com aspas, vírgulas e quebras
 //! de linha embutidas, e aspas escapadas (`""`). É a peça entre "ficheiros em disco"
 //! e os tensores do track de IA.
+use crate::codes::{err, Code};
 
 /// Faz o parse de um documento CSV em linhas de campos (`Vec<Vec<String>>`).
 /// Conforme o RFC 4180: campos entre aspas podem conter `,`, `\n` e `""` (aspas
@@ -58,7 +59,7 @@ pub fn parse(input: &str) -> Result<Vec<Vec<String>>, String> {
         }
     }
     if in_quotes {
-        return Err("E0563: unterminated quoted field in CSV".to_string());
+        return Err(err(Code::E0563, "unterminated quoted field in CSV"));
     }
     // emite a última linha se houver conteúdo pendente (sem newline final)
     if any || !field.is_empty() || !row.is_empty() {
@@ -99,7 +100,7 @@ pub fn write(rows: &[Vec<String>]) -> String {
 pub fn parse_with_header(input: &str) -> Result<(Vec<String>, Vec<Vec<(String, String)>>), String> {
     let rows = parse(input)?;
     let mut it = rows.into_iter();
-    let header = it.next().ok_or_else(|| "E0581: empty CSV (no header)".to_string())?;
+    let header = it.next().ok_or_else(|| err(Code::E0581, "empty CSV (no header)"))?;
     let records = it
         .map(|row| header.iter().cloned().zip(row).collect::<Vec<_>>())
         .collect();

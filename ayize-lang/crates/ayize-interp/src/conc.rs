@@ -2,6 +2,7 @@
 //! contexto de execução por-thread, as conversões `Value`↔`OwnedValue` (a fronteira
 //! "share by communicating") e o arranque do programa dentro do escalonador.
 //! (Sprint 1 do épico de concorrência.)
+use crate::codes::{err, Code};
 
 use crate::sched::{Ctx, OwnedValue, Scheduler, SelOp, SelResult};
 use crate::value::{type_name, Value};
@@ -34,7 +35,7 @@ fn clear_exec() {
 fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
     EXEC.with(|e| {
         e.borrow().as_ref().map(f).ok_or_else(|| {
-            "E0570: spawn/chan/`<-` need a running program (use `ayize run`)".to_string()
+            err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)")
         })
     })
 }
@@ -62,9 +63,8 @@ pub fn to_owned(v: &Value) -> Result<OwnedValue, String> {
         ),
         Value::Channel(id) => OwnedValue::Chan(*id),
         other => {
-            return Err(format!(
-                "E0571: a value of type {} cannot cross a channel \
-                 (only int/float/bool/string/nil/list/tuple/map/channel)",
+            return Err(format!("{}: a value of type {} cannot cross a channel \
+                 (only int/float/bool/string/nil/list/tuple/map/channel)", Code::E0571.as_str(),
                 type_name(other)
             ))
         }
@@ -93,7 +93,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
 fn chan_id(v: &Value) -> Result<usize, String> {
     match v {
         Value::Channel(id) => Ok(*id),
-        other => Err(format!("E0573: expected a channel, got {}", type_name(other))),
+        other => Err(format!("{}: expected a channel, got {}", Code::E0573.as_str(), type_name(other))),
     }
 }
 
@@ -114,9 +114,9 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
     if with_ctx(|e| e.ctx.send(id, ov))? {
         Ok(())
     } else if with_ctx(|e| e.ctx.is_shutdown())? {
-        Err(DEADLOCK.into())
+        Err(deadlock())
     } else {
-        Err("E0572: send on a closed channel".into())
+        Err(err(Code::E0572, "send on a closed channel"))
     }
 }
 
@@ -125,7 +125,7 @@ pub fn recv(chan: &Value) -> Result<Value, String> {
     match with_ctx(|e| e.ctx.recv(id))? {
         Some(o) => Ok(from_owned(o)),
         // canal fechado → `nil`; mas se foi o escalonador a abortar, é deadlock.
-        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(DEADLOCK.into()),
+        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(deadlock()),
         None => Ok(Value::Nil),
     }
 }
@@ -136,12 +136,12 @@ pub fn recv_opt(chan: &Value) -> Result<Option<Value>, String> {
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
         Some(o) => Ok(Some(from_owned(o))),
-        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(DEADLOCK.into()),
+        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(deadlock()),
         None => Ok(None),
     }
 }
 
-const DEADLOCK: &str = "E0576: deadlock — every task is blocked (no send can make progress)";
+fn deadlock() -> String { err(Code::E0576, "deadlock — every task is blocked (no send can make progress)") }
 
 /// Uma operação de `select` já avaliada (canal + valor de envio, se for um send).
 pub struct SelCaseInput {
@@ -161,7 +161,7 @@ pub fn select(
     for c in cases {
         let id = chan_id(&c.chan)?;
         if c.is_send {
-            let v = c.value.as_ref().ok_or("E0578: select send case without a value")?;
+            let v = c.value.as_ref().ok_or_else(|| err(Code::E0578, "select send case without a value"))?;
             ops.push(SelOp::Send(id, to_owned(v)?));
         } else {
             ops.push(SelOp::Recv(id));
@@ -172,8 +172,8 @@ pub fn select(
         SelResult::Recv(i, Some(ov)) => Ok((Some(i), Some(from_owned(ov)))),
         SelResult::Recv(i, None) => Ok((Some(i), Some(Value::Nil))),
         SelResult::Sent(i) => Ok((Some(i), None)),
-        SelResult::SendClosed(_) => Err("E0572: send on a closed channel".into()),
-        SelResult::Aborted => Err(DEADLOCK.into()),
+        SelResult::SendClosed(_) => Err(err(Code::E0572, "send on a closed channel")),
+        SelResult::Aborted => Err(deadlock()),
     }
 }
 
@@ -189,8 +189,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
         // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
         // num deadlock genérico (que mascararia o nome errado).
         if !program.functions.iter().any(|f| f.name == name) {
-            return Err(format!(
-                "E0575: unknown function `{name}` in spawn (spawn needs a top-level function)"
+            return Err(format!("{}: unknown function `{name}` in spawn (spawn needs a top-level function)", Code::E0575.as_str()
             ));
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {

@@ -2,6 +2,7 @@
 //! configs, APIs e datasets falam JSON. Preserva a ordem das chaves dos objectos.
 
 use std::fmt::Write as _;
+use crate::codes::{err, Code};
 
 /// Um valor JSON.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +37,7 @@ pub fn parse(src: &str) -> Result<Json, String> {
     let v = p.value()?;
     p.skip_ws();
     if p.pos != p.bytes.len() {
-        return Err(format!("E0563: trailing garbage after JSON value at position {}", p.pos));
+        return Err(format!("{}: trailing garbage after JSON value at position {}", Code::E0563.as_str(), p.pos));
     }
     Ok(v)
 }
@@ -201,7 +202,7 @@ impl Parser<'_> {
             Some(b't') | Some(b'f') => self.boolean(),
             Some(b'n') => self.null(),
             Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
-            other => Err(format!("E0563: unexpected token: {other:?} at position {}", self.pos)),
+            other => Err(format!("{}: unexpected token: {other:?} at position {}", Code::E0563.as_str(), self.pos)),
         }
     }
 
@@ -210,7 +211,7 @@ impl Parser<'_> {
     fn nested(&mut self, f: fn(&mut Self) -> Result<Json, String>) -> Result<Json, String> {
         self.depth += 1;
         if self.depth > MAX_JSON_DEPTH {
-            return Err(format!("E0563: JSON nesting too deep (> {MAX_JSON_DEPTH}); possible DoS"));
+            return Err(format!("{}: JSON nesting too deep (> {MAX_JSON_DEPTH}); possible DoS", Code::E0563.as_str()));
         }
         let r = f(self);
         self.depth -= 1;
@@ -230,7 +231,7 @@ impl Parser<'_> {
             let key = self.string()?;
             self.skip_ws();
             if self.peek() != Some(b':') {
-                return Err(format!("E0563: expected ':' at position {}", self.pos));
+                return Err(format!("{}: expected ':' at position {}", Code::E0563.as_str(), self.pos));
             }
             self.pos += 1;
             let val = self.value()?;
@@ -242,7 +243,7 @@ impl Parser<'_> {
                     self.pos += 1;
                     return Ok(Json::Object(pairs));
                 }
-                _ => return Err(format!("E0563: expected ',' or '}}' at position {}", self.pos)),
+                _ => return Err(format!("{}: expected ',' or '}}' at position {}", Code::E0563.as_str(), self.pos)),
             }
         }
     }
@@ -265,14 +266,14 @@ impl Parser<'_> {
                     self.pos += 1;
                     return Ok(Json::Array(items));
                 }
-                _ => return Err(format!("E0563: expected ',' or ']' at position {}", self.pos)),
+                _ => return Err(format!("{}: expected ',' or ']' at position {}", Code::E0563.as_str(), self.pos)),
             }
         }
     }
 
     fn string(&mut self) -> Result<String, String> {
         if self.peek() != Some(b'"') {
-            return Err(format!("E0563: expected '\"' at position {}", self.pos));
+            return Err(format!("{}: expected '\"' at position {}", Code::E0563.as_str(), self.pos));
         }
         self.pos += 1;
         // Acumulamos BYTES (não `c as char`) para preservar UTF-8 multi-byte (ex.: "olá").
@@ -291,13 +292,13 @@ impl Parser<'_> {
                         b'n' => buf.push(b'\n'),
                         b't' => buf.push(b'\t'),
                         b'r' => buf.push(b'\r'),
-                        other => return Err(format!("E0563: invalid escape: {other:?}")),
+                        other => return Err(format!("{}: invalid escape: {other:?}", Code::E0563.as_str())),
                     }
                 }
                 _ => buf.push(c),
             }
         }
-        Err("E0563: unterminated string".into())
+        Err(err(Code::E0563, "unterminated string"))
     }
 
     fn number(&mut self) -> Result<Json, String> {
@@ -326,7 +327,7 @@ impl Parser<'_> {
             self.pos += 5;
             Ok(Json::Bool(false))
         } else {
-            Err(format!("E0563: invalid boolean at position {}", self.pos))
+            Err(format!("{}: invalid boolean at position {}", Code::E0563.as_str(), self.pos))
         }
     }
 
@@ -335,7 +336,7 @@ impl Parser<'_> {
             self.pos += 4;
             Ok(Json::Null)
         } else {
-            Err(format!("E0563: expected 'null' at position {}", self.pos))
+            Err(format!("{}: expected 'null' at position {}", Code::E0563.as_str(), self.pos))
         }
     }
 }

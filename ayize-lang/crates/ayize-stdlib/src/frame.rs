@@ -6,6 +6,7 @@
 //! e operações vetorizadas por coluna.
 
 use std::collections::HashMap;
+use crate::codes::{err, Code};
 
 /// Uma célula tipada (com `Null` para valor em falta).
 #[derive(Clone, Debug, PartialEq)]
@@ -111,7 +112,7 @@ impl Frame {
         self.names
             .iter()
             .position(|n| n == name)
-            .ok_or_else(|| format!("E0553: no column `{name}` in frame"))
+            .ok_or_else(|| format!("{}: no column `{name}` in frame", Code::E0553.as_str()))
     }
     pub fn column(&self, name: &str) -> Result<&Vec<Cell>, String> {
         Ok(&self.cols[self.col_idx(name)?])
@@ -120,7 +121,7 @@ impl Frame {
     /// Constrói a partir das linhas de um CSV (1ª linha = cabeçalho), inferindo tipos.
     pub fn from_csv_rows(rows: Vec<Vec<String>>) -> Result<Frame, String> {
         let mut it = rows.into_iter();
-        let header = it.next().ok_or("E0563: empty CSV (no header row)")?;
+        let header = it.next().ok_or_else(|| err(Code::E0563, "empty CSV (no header row)"))?;
         let body: Vec<Vec<String>> = it.collect();
         let ncols = header.len();
         let mut raw: Vec<Vec<String>> = vec![Vec::with_capacity(body.len()); ncols];
@@ -154,8 +155,7 @@ impl Frame {
     /// Mantém as linhas onde `mask[r]` é verdadeiro.
     pub fn filter(&self, mask: &[bool]) -> Result<Frame, String> {
         if mask.len() != self.nrows() {
-            return Err(format!(
-                "E0562: mask length {} != row count {}",
+            return Err(format!("{}: mask length {} != row count {}", Code::E0562.as_str(),
                 mask.len(),
                 self.nrows()
             ));
@@ -184,13 +184,13 @@ impl Frame {
     /// de 1ª aparição); colunas-chave + uma coluna por agregação (`op_coluna`).
     pub fn group_by(&self, keys: &[String], aggs: &[(String, String)]) -> Result<Frame, String> {
         if keys.is_empty() {
-            return Err("E0533: group_by needs at least one key column".to_string());
+            return Err(err(Code::E0533, "group_by needs at least one key column"));
         }
         let key_idx: Vec<usize> = keys.iter().map(|k| self.col_idx(k)).collect::<Result<_, _>>()?;
         for (col, op) in aggs {
             self.col_idx(col)?;
             if !matches!(op.as_str(), "sum" | "mean" | "min" | "max" | "count") {
-                return Err(format!("E0533: unknown aggregation `{op}` (use sum/mean/min/max/count)"));
+                return Err(format!("{}: unknown aggregation `{op}` (use sum/mean/min/max/count)", Code::E0533.as_str()));
             }
         }
         let mut order: Vec<String> = Vec::new();
@@ -227,7 +227,7 @@ impl Frame {
     /// outer). As colunas da direita (exceto `on`) são acrescentadas; conflitos `_r`.
     pub fn join(&self, other: &Frame, on: &str, how: &str) -> Result<Frame, String> {
         if !matches!(how, "inner" | "left" | "right" | "outer") {
-            return Err(format!("E0533: unknown join type `{how}` (use inner/left/right/outer)"));
+            return Err(format!("{}: unknown join type `{how}` (use inner/left/right/outer)", Code::E0533.as_str()));
         }
         let lk = self.column(on)?;
         let rk = other.column(on)?;
@@ -298,8 +298,7 @@ impl Frame {
     /// existir). É como se anexa uma série derivada (`df.col("a").add(df.col("b"))`).
     pub fn with_column(&self, name: &str, col: Vec<Cell>) -> Result<Frame, String> {
         if self.nrows() != 0 && col.len() != self.nrows() {
-            return Err(format!(
-                "E0562: new column has {} rows, frame has {}",
+            return Err(format!("{}: new column has {} rows, frame has {}", Code::E0562.as_str(),
                 col.len(),
                 self.nrows()
             ));
@@ -331,7 +330,7 @@ impl Frame {
         let ci = self.col_idx(columns)?;
         let vcol = self.column(values)?;
         if !matches!(agg, "sum" | "mean" | "min" | "max" | "count") {
-            return Err(format!("E0533: unknown aggregation `{agg}` (use sum/mean/min/max/count)"));
+            return Err(format!("{}: unknown aggregation `{agg}` (use sum/mean/min/max/count)", Code::E0533.as_str()));
         }
         let mut idx_order: Vec<String> = Vec::new();
         let mut col_order: Vec<String> = Vec::new();
@@ -468,7 +467,7 @@ pub fn agg_column(col: &[Cell], op: &str) -> Result<Cell, String> {
     let all: Vec<usize> = (0..col.len()).collect();
     match op {
         "sum" | "mean" | "min" | "max" | "count" => Ok(aggregate(col, &all, op)),
-        _ => Err(format!("E0533: unknown aggregation `{op}`")),
+        _ => Err(format!("{}: unknown aggregation `{op}`", Code::E0533.as_str())),
     }
 }
 

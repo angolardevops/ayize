@@ -1,0 +1,131 @@
+//! Conjunto **fechado e tipado** dos códigos de erro de runtime da Ayize.
+//!
+//! Vive no crate base (`ayize-stdlib`) para que **tanto o interpretador como a
+//! stdlib** possam emitir os códigos de forma tipada na ORIGEM (`err(Code::E0533, …)`),
+//! e não como strings validadas só na ingestão. Cada variante = **UMA causa**
+//! (documentada); o conjunto é fechado, por isso um código inexistente ou um typo
+//! passa a ser um **erro de compilação**.
+
+/// Define o enum `Code` + `as_str`/`from_code`/`doc` a partir de `(variante, "doc")`.
+macro_rules! define_codes {
+    ($(($variant:ident, $doc:literal)),* $(,)?) => {
+        /// Código de erro de runtime (conjunto fechado; uma causa por variante).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Code { $(#[doc = $doc] $variant),* }
+
+        impl Code {
+            /// O código textual (`"E0547"`), tal como aparece ao utilizador.
+            pub fn as_str(self) -> &'static str {
+                match self { $(Code::$variant => stringify!($variant)),* }
+            }
+            /// A causa única deste código (uma frase).
+            pub fn doc(self) -> &'static str {
+                match self { $(Code::$variant => $doc),* }
+            }
+            /// Reconhece um código textual (validação de códigos vindos de strings).
+            pub fn from_code(s: &str) -> Option<Code> {
+                match s { $(s if s == stringify!($variant) => Some(Code::$variant),)* _ => None }
+            }
+        }
+    };
+}
+
+define_codes! {
+    (E0420, "name is not defined at runtime"),
+    (E0426, "unknown module / cannot assign to an undeclared name"),
+    (E0427, "circular import of a module"),
+    (E0501, "division or modulo by zero"),
+    (E0502, "index out of range for a list, tuple or string"),
+    (E0503, "a map index must be a string"),
+    (E0504, "cannot destructure a value into the given number of names"),
+    (E0505, "a condition must be a boolean"),
+    (E0510, "invalid operation between two values of these types"),
+    (E0511, "unary operator applied to the wrong type (`-`/`!`)"),
+    (E0512, "negative exponent in an integer power (use floats)"),
+    (E0521, "integer overflow"),
+    (E0522, "recursion limit exceeded (possible infinite recursion)"),
+    (E0523, "`?` used on a value that is not a Result"),
+    (E0524, "an error propagated out of the program"),
+    (E0530, "value is not callable"),
+    (E0531, "wrong argument TYPE for a native function"),
+    (E0533, "missing argument for a native function (arity)"),
+    (E0534, "argument out of the valid range/domain"),
+    (E0535, "value cannot be serialized to JSON"),
+    (E0536, "file I/O read/write error"),
+    (E0540, "cannot access a field on a value of this type"),
+    (E0541, "struct has no such field"),
+    (E0542, "type has no such method"),
+    (E0543, "cannot call a method on a value of this type"),
+    (E0544, "module has no such member"),
+    (E0545, "`len` used on an unsupported type or with arguments"),
+    (E0546, "invalid argument to a list/collection method"),
+    (E0547, "non-exhaustive match: no arm matched (add a `_` arm)"),
+    (E0548, "map keys must be strings"),
+    (E0549, "non-finite loss (NaN/Inf): training diverged"),
+    (E0550, "assertion failed"),
+    (E0551, "cannot destructure a value that is not a tuple/list"),
+    (E0552, "destructuring arity mismatch"),
+    (E0553, "key or column not found in a map/frame (lookup miss)"),
+    (E0562, "tensor/frame shape mismatch"),
+    (E0563, "parse/format error (CSV/JSON/safetensors)"),
+    (E0564, "invalid HTTP request (URL/host/body)"),
+    (E0570, "a concurrency op needs a running program (use `ayize run`)"),
+    (E0571, "value cannot cross a channel (not transferable)"),
+    (E0572, "send on a closed channel"),
+    (E0573, "expected a channel"),
+    (E0574, "invalid channel capacity"),
+    (E0575, "unknown function in `spawn`"),
+    (E0576, "deadlock: every task is blocked"),
+    (E0577, "`close` expects a channel argument"),
+    (E0578, "a `select` send case has no value"),
+    (E0579, "enum constructor arity mismatch"),
+    (E0580, "return/break/continue inside an expression branch of if/match"),
+    (E0581, "wrong number of arguments to a function (arity)"),
+    (E0582, "`recv_ok` expects a channel argument"),
+    (E0600, "image: truncated PPM header"),
+    (E0601, "image: not a P6 (binary RGB) PPM"),
+    (E0602, "image: invalid width"),
+    (E0603, "image: invalid height"),
+    (E0604, "image: invalid maxval"),
+    (E0605, "image: only 8-bit PPM (maxval 255) is supported"),
+    (E0606, "image: PPM pixel data truncated"),
+    (E0610, "parquet/arrow interop error"),
+    (E0590, "regex: unexpected character"),
+    (E0591, "regex: unbalanced `(`"),
+    (E0592, "regex: trailing `\\`"),
+    (E0593, "regex: unexpected token"),
+    (E0594, "regex: unexpected end"),
+    (E0595, "regex: trailing `\\` in class"),
+    (E0596, "regex: bad range in class"),
+    (E0597, "regex: unbalanced `[`"),
+}
+
+/// Constrói a string de erro de uma função nativa **com o código tipado na origem**:
+/// `err(Code::E0533, "msg")` → `"E0533: msg"`. Um typo no código passa a ser erro de
+/// compilação; `native_err` (no interp) volta a reconhecê-lo via `Code::from_code`.
+pub fn err(code: Code, msg: impl Into<String>) -> String {
+    format!("{}: {}", code.as_str(), msg.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{err, Code};
+
+    #[test]
+    fn err_prefixa_o_codigo() {
+        assert_eq!(err(Code::E0533, "missing arg"), "E0533: missing arg");
+    }
+
+    #[test]
+    fn round_trip() {
+        for c in [Code::E0501, Code::E0547, Code::E0576, Code::E0582, Code::E0531] {
+            assert_eq!(Code::from_code(c.as_str()), Some(c));
+        }
+    }
+
+    #[test]
+    fn unknown_code_is_none() {
+        assert_eq!(Code::from_code("E9999"), None);
+        assert_eq!(Code::from_code("nonsense"), None);
+    }
+}

@@ -7,6 +7,7 @@
 
 pub mod autograd;
 pub mod checkpoint;
+pub mod codes;
 pub mod complex;
 pub mod context;
 pub mod crypto;
