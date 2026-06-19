@@ -266,13 +266,28 @@ fn main() {
     // port=8080 host=localhost ports=[80, 443]
 }</code></pre>
         </div>
-        <div class="callout warn">
-          <span class="ico">🚧</span>
-          <div><p class="ct-title">Roteiro (ainda não implementado)</p>
-          <p>Falta apenas o <code>dlpack</code> (interop zero-copy de tensores com PyTorch/JAX); âncoras YAML,
-          escalares de bloco (<code>|</code>/<code>&gt;</code>) e multi-documento também ficam no roteiro. Tudo o
-          resto desta parte — comprehensions, <code>set</code>, pipe, JSON, <strong>TOML</strong>, <strong>YAML</strong>,
-          Arrow/Parquet, <code>stats</code>, ndarray e DataFrame — já está pronto e testado.</p></div>
+        <p>Para interop <strong>zero-copy</strong> de tensores com PyTorch/JAX, há o <code>dlpack</code> — o protocolo
+        C-ABI padrão. <code>dlpack.capsule(tensor)</code> exporta para um capsule (o handle que <code>torch.from_dlpack</code>
+        consumiria sem cópia), <code>dlpack.from_capsule</code> reimporta, e <code>dlpack.describe</code> dá a vista
+        (forma/dtype/device).</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">dlpack.az — saída real</span></div>
+<pre><code class="language-python">import linalg
+import dlpack
+
+fn main() {
+    let t = linalg.arange(6, 1.0, 1.0).reshape([2, 3])
+    print(dlpack.describe(t))               // {shape: [2, 3], dtype: float32, device: cpu}
+    let cap = dlpack.capsule(t)             // exporta (handle FFI zero-copy)
+    print(dlpack.from_capsule(cap).shape()) // [2, 3] (round-trip pelo ABI)
+}</code></pre>
+        </div>
+        <div class="callout tip">
+          <span class="ico">✅</span>
+          <div><p class="ct-title">Parte 15 completa</p>
+          <p>Comprehensions, <code>set</code>, pipe, JSON, TOML, YAML, Arrow/Parquet, <code>stats</code>, ndarray,
+          DataFrame e <code>dlpack</code> — tudo pronto e testado. Fica no roteiro apenas o YAML avançado (âncoras,
+          escalares de bloco <code>|</code>/<code>&gt;</code>, multi-documento).</p></div>
         </div>
       </section>
 
