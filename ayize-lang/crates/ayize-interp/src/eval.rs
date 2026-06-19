@@ -315,7 +315,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             Ok(Value::List(Rc::new(RefCell::new(values))))
         }
         // `set{e1, e2, ...}` — conjunto: elementos únicos (por igualdade), ordem de
-        // inserção. Valor opaco (Object "Set") com métodos add/has/union/… (ver modules).
+        // inserção. `Value::Set` first-class (métodos add/contains/union/… em modules).
         Expr::SetLit(items) => {
             let mut values: Vec<Value> = Vec::new();
             for item in items {
@@ -324,10 +324,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     values.push(v);
                 }
             }
-            Ok(Value::Object {
-                type_name: Rc::new("Set".to_string()),
-                data: Rc::new(RefCell::new(values)),
-            })
+            Ok(Value::Set(Rc::new(RefCell::new(values))))
         }
         // `[expr for var in iter (if cond)?]` — produz uma lista nova.
         Expr::ListComp { expr, var, iter, cond } => {
@@ -503,6 +500,7 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
         }
         return match recv {
             Value::List(xs) => Some(Ok(Value::Int(xs.borrow().len() as i64))),
+            Value::Set(s) => Some(Ok(Value::Int(s.borrow().len() as i64))),
             Value::Tuple(xs) => Some(Ok(Value::Int(xs.len() as i64))),
             Value::Str(s) => Some(Ok(Value::Int(s.chars().count() as i64))),
             Value::Map(m) => Some(Ok(Value::Int(m.borrow().len() as i64))),
@@ -512,6 +510,10 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
     // Métodos de lista (mutam in-place, como o `Rc<RefCell>` permite).
     if let Value::List(xs) = recv {
         return Some(list_method(xs, name, args));
+    }
+    // Métodos de conjunto (add/contains/remove/union/inter/diff — ver modules::set_method).
+    if let Value::Set(s) = recv {
+        return Some(crate::modules::set_method(s, name, args).map_err(native_err));
     }
     // Métodos de string.
     if let Value::Str(s) = recv {
@@ -1346,11 +1348,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                         }
                     })
                     .collect(),
-                Value::Object { ref type_name, ref data } if type_name.as_str() == "Set" => {
-                    data.downcast_ref::<RefCell<Vec<Value>>>()
-                        .map(|s| s.borrow().clone())
-                        .unwrap_or_default()
-                }
+                Value::Set(s) => s.borrow().clone(),
                 other => {
                     return Err(rt(Code::E0504,
                         format!("`for` only iterates over lists, maps and sets, but this is {}", type_name(&other)),
@@ -1530,9 +1528,7 @@ fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
         Value::List(xs) => Ok(xs.borrow().clone()),
         Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect()),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect()),
-        Value::Object { type_name, data } if type_name.as_str() == "Set" => {
-            Ok(data.downcast_ref::<RefCell<Vec<Value>>>().map(|s| s.borrow().clone()).unwrap_or_default())
-        }
+        Value::Set(s) => Ok(s.borrow().clone()),
         other => Err(rt(
             Code::E0504,
             format!("comprehension iterates lists, maps, strings, sets or ranges, not {}", type_name(&other)),
