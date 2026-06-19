@@ -36,6 +36,9 @@ enum Wait {
     None,
     Recv(usize),
     Send(usize),
+    /// Enviou num canal **unbuffered** (cap 0) e espera que a mensagem seja recebida
+    /// (rendezvous): executável quando o buffer voltar a esvaziar (ou fechar/shutdown).
+    Rendezvous(usize),
     /// Bloqueada num `select`: executável se QUALQUER das operações estiver pronta.
     Select(Vec<SelWait>),
 }
@@ -69,8 +72,28 @@ pub enum SelResult {
 
 struct Channel {
     buf: VecDeque<OwnedValue>,
-    cap: usize, // capacidade do buffer (>=1 nesta v1)
+    cap: usize, // capacidade do buffer; 0 = unbuffered (rendezvous)
     closed: bool,
+}
+
+impl Channel {
+    /// Capacidade de aceitação de um `send`: um canal unbuffered (cap 0) aceita 1
+    /// mensagem de cada vez (que o emissor espera ser recebida — ver `Wait::Rendezvous`).
+    fn accept_cap(&self) -> usize {
+        if self.cap == 0 {
+            1
+        } else {
+            self.cap
+        }
+    }
+    /// Há algo para receber (ou o canal fechou)?
+    fn recv_ready(&self) -> bool {
+        !self.buf.is_empty() || self.closed
+    }
+    /// Há espaço para enviar (ou o canal fechou → o `send` falha, mas não bloqueia)?
+    fn send_ready(&self) -> bool {
+        self.buf.len() < self.accept_cap() || self.closed
+    }
 }
 
 struct Sched {
@@ -122,7 +145,7 @@ impl Ctx {
     /// `true` se o escalonador abortou (deadlock) — distingue um `send`/`recv` que
     /// falhou por deadlock de um que falhou por o canal estar fechado.
     pub fn is_shutdown(&self) -> bool {
-        self.sched.inner.lock().unwrap().shutdown
+        self.sched.lock().shutdown
     }
     pub fn select(&self, ops: Vec<SelOp>, has_default: bool) -> SelResult {
         self.sched.do_select(self.id, ops, has_default)
@@ -158,12 +181,12 @@ impl Scheduler {
         // A tarefa 0 já detém o token (current == 0): corre já.
         let r = main(Ctx { sched: sched.clone(), id: 0 });
         // deadlock que afetou a própria main (vs. limpeza das filhas após main sair)
-        let main_deadlocked = sched.inner.lock().unwrap().shutdown;
+        let main_deadlocked = sched.lock().shutdown;
         sched.finish(0);
 
         // join de todas as filhas (incl. netas, em vagas sucessivas).
         loop {
-            let hs = std::mem::take(&mut *sched.handles.lock().unwrap());
+            let hs = std::mem::take(&mut *sched.handles.lock().unwrap_or_else(|e| e.into_inner()));
             if hs.is_empty() {
                 break;
             }
@@ -179,9 +202,17 @@ impl Scheduler {
         }
     }
 
+    /// Adquire o lock do estado, **recuperando** se estiver envenenado por um pânico
+    /// de outra tarefa. Uma tarefa em pânico não deve abortar o processo inteiro: o
+    /// cleanup (`FinishGuard`) tem de conseguir libertar o token na mesma.
+    fn lock(&self) -> MutexGuard<'_, Sched> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn new_chan(&self, cap: usize) -> usize {
-        let mut g = self.inner.lock().unwrap();
-        g.chans.push(Channel { buf: VecDeque::new(), cap: cap.max(1), closed: false });
+        let mut g = self.lock();
+        // cap 0 = unbuffered (rendezvous); >0 = buffer dessa dimensão.
+        g.chans.push(Channel { buf: VecDeque::new(), cap, closed: false });
         g.chans.len() - 1
     }
 
@@ -191,7 +222,7 @@ impl Scheduler {
         F: FnOnce(Ctx) + Send + 'static,
     {
         let id = {
-            let mut g = sched.inner.lock().unwrap();
+            let mut g = sched.lock();
             g.waiting.push(Wait::None);
             g.finished.push(false);
             g.waiting.len() - 1
@@ -199,9 +230,9 @@ impl Scheduler {
         let s = sched.clone();
         let handle = std::thread::spawn(move || {
             {
-                let mut g = s.inner.lock().unwrap();
+                let mut g = s.lock();
                 while g.current != id && !g.shutdown {
-                    g = s.cv.wait(g).unwrap();
+                    g = s.cv.wait(g).unwrap_or_else(|e| e.into_inner());
                 }
                 if g.shutdown {
                     return;
@@ -212,18 +243,36 @@ impl Scheduler {
             let _fin = FinishGuard { sched: s.clone(), id };
             f(Ctx { sched: s.clone(), id });
         });
-        sched.handles.lock().unwrap().push(handle);
+        sched.handles.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
     }
 
     fn send(&self, me: usize, ch: usize, v: OwnedValue) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock();
         loop {
             if g.shutdown || g.chans[ch].closed {
                 return false;
             }
-            if g.chans[ch].buf.len() < g.chans[ch].cap {
+            if g.chans[ch].buf.len() < g.chans[ch].accept_cap() {
                 g.chans[ch].buf.push_back(v);
                 self.cv.notify_all();
+                // Canal **unbuffered** (rendezvous): o `send` só conclui quando a
+                // mensagem é recebida — espera que o buffer esvazie (ou feche/aborte).
+                if g.chans[ch].cap == 0 {
+                    loop {
+                        if g.shutdown {
+                            return false;
+                        }
+                        if g.chans[ch].buf.is_empty() || g.chans[ch].closed {
+                            return true;
+                        }
+                        g.waiting[me] = Wait::Rendezvous(ch);
+                        let (ng, ok) = self.switch(g, me);
+                        g = ng;
+                        if !ok {
+                            return false;
+                        }
+                    }
+                }
                 return true;
             }
             g.waiting[me] = Wait::Send(ch);
@@ -236,7 +285,7 @@ impl Scheduler {
     }
 
     fn recv(&self, me: usize, ch: usize) -> Option<OwnedValue> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock();
         loop {
             if g.shutdown {
                 return None;
@@ -258,13 +307,13 @@ impl Scheduler {
     }
 
     fn close(&self, ch: usize) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock();
         g.chans[ch].closed = true;
         self.cv.notify_all();
     }
 
     fn finish(&self, me: usize) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock();
         g.finished[me] = true;
         match Self::pick_next(&g, me) {
             Some(n) => g.current = n,
@@ -297,7 +346,7 @@ impl Scheduler {
         }
         self.cv.notify_all();
         while g.current != me && !g.shutdown {
-            g = self.cv.wait(g).unwrap();
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         if g.shutdown {
             return (g, false);
@@ -322,13 +371,17 @@ impl Scheduler {
     }
 
     fn runnable(g: &Sched, t: usize) -> bool {
+        // Prontidão de recv/send está centralizada em `Channel::recv_ready`/`send_ready`
+        // (uma só verdade, partilhada com `do_select`).
         match &g.waiting[t] {
             Wait::None => true,
-            Wait::Recv(ch) => !g.chans[*ch].buf.is_empty() || g.chans[*ch].closed,
-            Wait::Send(ch) => g.chans[*ch].buf.len() < g.chans[*ch].cap || g.chans[*ch].closed,
+            Wait::Recv(ch) => g.chans[*ch].recv_ready(),
+            Wait::Send(ch) => g.chans[*ch].send_ready(),
+            // Rendezvous: executável quando a mensagem foi recebida (buf vazio) ou fechou.
+            Wait::Rendezvous(ch) => g.chans[*ch].buf.is_empty() || g.chans[*ch].closed,
             Wait::Select(ops) => ops.iter().any(|o| match o {
-                SelWait::Recv(ch) => !g.chans[*ch].buf.is_empty() || g.chans[*ch].closed,
-                SelWait::Send(ch) => g.chans[*ch].buf.len() < g.chans[*ch].cap || g.chans[*ch].closed,
+                SelWait::Recv(ch) => g.chans[*ch].recv_ready(),
+                SelWait::Send(ch) => g.chans[*ch].send_ready(),
             }),
         }
     }
@@ -337,7 +390,7 @@ impl Scheduler {
     /// `has_default`, devolve `Default` se nenhuma estiver pronta (não bloqueia);
     /// senão, bloqueia até alguma ficar pronta.
     fn do_select(&self, me: usize, ops: Vec<SelOp>, has_default: bool) -> SelResult {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock();
         loop {
             if g.shutdown {
                 return SelResult::Aborted;
@@ -357,7 +410,9 @@ impl Scheduler {
                         if g.chans[*ch].closed {
                             return SelResult::SendClosed(i);
                         }
-                        if g.chans[*ch].buf.len() < g.chans[*ch].cap {
+                        // Nota: dentro de `select`, um send em canal unbuffered deposita
+                        // sem esperar o encontro (sem o rendezvous completo de `<-`).
+                        if g.chans[*ch].buf.len() < g.chans[*ch].accept_cap() {
                             g.chans[*ch].buf.push_back(v.clone());
                             self.cv.notify_all();
                             return SelResult::Sent(i);
