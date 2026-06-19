@@ -412,6 +412,16 @@ mod expr_tests {
     }
 
     #[test]
+    fn nested_if_match_in_branch_tail() {
+        // um if/match-statement na cauda de um ramo produz o seu valor (estilo Rust).
+        assert_eq!(
+            int(r#"fn main(){ return if true { match 5 { 5 => 50  _ => 0 } } else { 1 } }"#),
+            50
+        );
+        assert_eq!(int("fn main(){ return if true { if false { 1 } else { 2 } } else { 3 } }"), 2);
+    }
+
+    #[test]
     fn control_flow_in_expr_branch_is_an_error() {
         // E0580 — `return`/`break` num ramo de if/match-expressão.
         assert!(try_run("fn main(){ let x = if true { return 5 } else { 0 }  return x }").is_err());
