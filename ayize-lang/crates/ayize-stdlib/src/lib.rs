@@ -43,6 +43,7 @@ pub mod regex;
 pub mod safetensors;
 pub mod stats;
 pub mod serve;
+pub mod dist;
 pub mod dlpack;
 pub mod onnx;
 pub mod time;
