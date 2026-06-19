@@ -118,6 +118,15 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("read_parquet", data_read_parquet),
             ],
         )),
+        "dataset" => Some(module(
+            "dataset",
+            &[
+                ("text", ds_text),
+                ("lines", ds_lines),
+                ("jsonl", ds_jsonl),
+                ("split", ds_split),
+            ],
+        )),
         "stats" => Some(module(
             "stats",
             &[
@@ -699,6 +708,58 @@ fn json_parse(args: &[Value]) -> Result<Value, String> {
         Ok(j) => ok(json_to_value(j)),
         Err(e) => err(e),
     })
+}
+
+// ── dataset: carregar dados para treino (Parte 16) ───────────────────────────
+fn read_file(path: &str, what: &str) -> Result<String, String> {
+    ayize_stdlib::io::read_to_string(path)
+        .map_err(|e| crate::codes::err(Code::E0536, format!("{what}: could not read '{path}': {e}")))
+}
+
+/// `dataset.text(path)` → conteúdo do ficheiro (para tokenizar e treinar).
+fn ds_text(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(read_file(&arg_str(args, 0, "text")?, "text")?)))
+}
+
+/// `dataset.lines(path)` → lista de linhas (sem o `\n`).
+fn ds_lines(args: &[Value]) -> Result<Value, String> {
+    let text = read_file(&arg_str(args, 0, "lines")?, "lines")?;
+    let lines = text.lines().map(|l| Value::Str(Rc::new(l.to_string()))).collect();
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(lines))))
+}
+
+/// `dataset.jsonl(path)` → lista de valores (uma linha JSON por registo; ignora vazias).
+fn ds_jsonl(args: &[Value]) -> Result<Value, String> {
+    let text = read_file(&arg_str(args, 0, "jsonl")?, "jsonl")?;
+    let mut out = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match ayize_stdlib::json::parse(line) {
+            Ok(j) => out.push(json_to_value(j)),
+            Err(e) => return Err(crate::codes::err(Code::E0563, format!("jsonl line {}: {e}", i + 1))),
+        }
+    }
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(out))))
+}
+
+/// `dataset.split(list, frac)` → `(treino, validação)`: as primeiras `frac` (0..1) das
+/// linhas para treino, o resto para validação (determinista — sem baralhar).
+fn ds_split(args: &[Value]) -> Result<Value, String> {
+    let items: Vec<Value> = match args.first() {
+        Some(Value::List(xs)) => xs.borrow().clone(),
+        _ => return Err(crate::codes::err(Code::E0533, "split expects a list")),
+    };
+    let frac = as_float(args, 1, "split frac")?;
+    if !(0.0..=1.0).contains(&frac) {
+        return Err(crate::codes::err(Code::E0534, "split frac must be in [0, 1]"));
+    }
+    let cut = (items.len() as f64 * frac).round() as usize;
+    let cut = cut.min(items.len());
+    let (train, val) = items.split_at(cut);
+    let list = |s: &[Value]| Value::List(Rc::new(std::cell::RefCell::new(s.to_vec())));
+    Ok(Value::Tuple(Rc::new(vec![list(train), list(val)])))
 }
 
 fn json_to_string(args: &[Value]) -> Result<Value, String> {

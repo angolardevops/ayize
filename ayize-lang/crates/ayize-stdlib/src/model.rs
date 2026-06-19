@@ -49,6 +49,48 @@ impl Linear {
     }
 }
 
+/// **LoRA** (Low-Rank Adaptation, PEFT — Parte 16): adapta uma `Linear` **congelada**
+/// com `ΔW = scaling · (A · B)`, onde `A` é `[in, r]` e `B` é `[r, out]` com `r` pequeno.
+/// Só `A`/`B` são treináveis (a base não entra em `params()` → fica congelada), por isso
+/// afina-se um modelo grande com uma fração ínfima dos parâmetros. `B` arranca a zero →
+/// `ΔW` inicial nulo (init padrão do LoRA: o modelo começa idêntico à base).
+pub struct LoraLinear {
+    pub base: Linear,
+    pub a: Var, // [in, r]
+    pub b: Var, // [r, out]
+    pub scaling: f32,
+}
+
+impl LoraLinear {
+    pub fn new(base: Linear, in_dim: usize, out_dim: usize, rank: usize, alpha: f32, rng: &mut Rng) -> Self {
+        let k = 1.0 / (in_dim as f32).sqrt();
+        let a: Vec<f32> = (0..in_dim * rank).map(|_| rng.uniform(-k as f64, k as f64) as f32).collect();
+        LoraLinear {
+            base,
+            a: Var::new(Tensor::matrix(in_dim, rank, a).expect("lora a")),
+            b: Var::new(Tensor::zeros(vec![rank, out_dim])),
+            scaling: alpha / rank as f32,
+        }
+    }
+
+    pub fn forward(&self, x: &Var) -> Var {
+        let base = self.base.forward(x);
+        // ΔY = scaling · ((x · A) · B) — o "atalho" de baixa dimensão.
+        let lora = ag::matmul(&ag::matmul(x, &self.a), &self.b);
+        ag::add(&base, &ag::scale(&lora, self.scaling))
+    }
+
+    /// **Só os adaptadores** são treináveis (a base fica congelada).
+    pub fn params(&self) -> Vec<Var> {
+        vec![self.a.clone(), self.b.clone()]
+    }
+
+    /// Nº de parâmetros treináveis (A + B) — tipicamente << base.
+    pub fn trainable(&self) -> usize {
+        self.a.value().data.len() + self.b.value().data.len()
+    }
+}
+
 /// **LayerNorm** treinável sobre `d` features: `gamma` (escala, init 1) e `beta`
 /// (desvio, init 0), ambos `[d]`. Normaliza cada linha e aplica `gamma·x̂ + beta`.
 /// É o que estabiliza transformers profundos (pre-norm: normalizar antes de cada
@@ -197,6 +239,45 @@ mod tests {
         assert_eq!(lin.params().len(), 2); // w, b
         let x = Var::new(Tensor::matrix(1, 3, vec![1.0, 2.0, 3.0]).unwrap());
         assert_eq!(lin.forward(&x).value().shape, vec![1, 2]);
+    }
+
+    #[test]
+    fn lora_so_treina_adaptadores_e_base_fica_congelada() {
+        use crate::autograd as ag;
+        use crate::optim::Sgd;
+        let mut rng = Rng::new(7);
+        let base = Linear::new(4, 3, &mut rng);
+        let lora = LoraLinear::new(base, 4, 3, 2, 4.0, &mut rng);
+
+        // Só A e B são treináveis; A+B << base (4*3+3=15 base vs 4*2+2*3=14 — aqui
+        // o exemplo é pequeno, mas params() exclui mesmo a base).
+        assert_eq!(lora.params().len(), 2); // só A, B
+        let x = Var::new(Tensor::matrix(1, 4, vec![1.0, 0.5, -0.5, 2.0]).unwrap());
+
+        // B começa a zero → ΔW = 0 → a saída inicial é IGUAL à da base.
+        let base_out = lora.base.forward(&x).value();
+        let lora_out0 = lora.forward(&x).value();
+        assert!(base_out.data.iter().zip(&lora_out0.data).all(|(a, b)| (a - b).abs() < 1e-6));
+
+        // A base congelada: guarda os seus pesos antes de treinar.
+        let w_before = lora.base.w.value().data.clone();
+
+        // Treina os adaptadores para fitar um alvo (mse) — a loss tem de descer.
+        let target = Tensor::matrix(1, 3, vec![1.0, -1.0, 0.5]).unwrap();
+        let opt = Sgd::new(lora.params(), 0.1);
+        let loss0 = ag::mse(&lora.forward(&x), &target).value().data[0];
+        for _ in 0..50 {
+            opt.zero_grad();
+            let loss = ag::mse(&lora.forward(&x), &target);
+            ag::backward(&loss);
+            opt.step();
+        }
+        let loss1 = ag::mse(&lora.forward(&x), &target).value().data[0];
+        assert!(loss1 < loss0 * 0.5, "loss não desceu: {loss0} -> {loss1}");
+
+        // A base NÃO mudou (congelada) — o treino só mexeu em A/B.
+        let w_after = lora.base.w.value().data.clone();
+        assert_eq!(w_before, w_after, "a base do LoRA devia ficar congelada");
     }
 
     #[test]
