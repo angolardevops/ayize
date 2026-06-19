@@ -30,17 +30,21 @@ pub trait Device: Send + Sync {
     fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32>;
 }
 
-/// O device de CPU — sempre disponível. O nome reflecte o melhor SIMD detectado.
+/// O device de CPU — sempre disponível. Os kernels (`add`/`matmul`) são **escalares**,
+/// por isso o nome diz `cpu(scalar)` — honesto. As ISAs detectadas (`avx2`/`avx512`)
+/// são anotadas como *disponíveis mas ainda não usadas*: kernels SIMD são trabalho
+/// futuro, e o nome não deve afirmar uma aceleração que não acontece.
 pub struct CpuDevice {
     name: String,
 }
 
 impl CpuDevice {
     pub fn new(caps: &Caps) -> Self {
+        // O kernel é escalar — o nome reflecte o que CORRE, não o que o CPU suporta.
         let name = if caps.avx512 {
-            "cpu(avx512)"
+            "cpu(scalar; avx512 available, unused)"
         } else if caps.avx2 {
-            "cpu(avx2)"
+            "cpu(scalar; avx2 available, unused)"
         } else {
             "cpu(scalar)"
         };

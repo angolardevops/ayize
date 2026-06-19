@@ -539,9 +539,9 @@ mod tests {
             run_str("fn main() { return {\"a\": 1}.get(\"x\") }").unwrap(),
             Value::Nil
         );
-        // chave em falta com [] é erro
+        // chave em falta com [] é erro (E0553, distinto do E0547 de `match`)
         let bad = "fn main() { let m = {\"a\": 1}  return m[\"x\"] }";
-        assert!(run_str_display(bad).unwrap_err().contains("E0547"));
+        assert!(run_str_display(bad).unwrap_err().contains("E0553"));
         // for-in itera as chaves (ordem de inserção)
         let it = "fn main() { let m = {\"x\": 1, \"y\": 2}  let mut s = \"\"  for k in m { s = s + k }  return s }";
         assert_eq!(run_str(it).unwrap(), Value::Str(Rc::new("xy".to_string())));

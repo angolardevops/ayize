@@ -8,7 +8,9 @@ gerar texto — tudo em `.az`. No fim tens um modelo que aprende e completa text
 > multi-head, LayerNorm, GELU, cross-entropy e o **autograd reverse-mode**) são a
 > biblioteca padrão, implementada e testada em Rust — vê
 > [`ayize-lang/crates/ayize-stdlib/src/`](../ayize-lang/crates/ayize-stdlib/src/)
-> (`autograd.rs`, `gpt.rs`, `nn.rs`) e o capítulo 14 do curso em
+> (`model.rs` — atenção causal multi-head, Linear/LayerNorm/Embedding treináveis;
+> `autograd.rs` — GELU, cross-entropy, embedding e o motor de gradientes;
+> `gpt.rs` — o modelo + treino/geração) e o capítulo 14 do curso em
 > [`../partes/`](../partes/). Aqui **compões e treinas** a partir de `.az`. É o
 > mesmo princípio do `nn.Module` do PyTorch: orquestras em alto nível, o motor faz
 > o resto.
@@ -90,8 +92,10 @@ let r = model.train(ids, 300, 0.02)
 print("treino: loss ${r["first"]} → ${r["last"]}")
 ```
 
-A loss a cair de ~2.7 para perto de zero é o sinal de que o modelo memorizou o
-padrão do corpus.
+A loss a cair de ~2.7 para perto de zero é o sinal de que o modelo **memorizou**
+(não *generalizou*) este corpus minúsculo — é uma demonstração didática do ciclo
+de treino, não um modelo de linguagem com capacidade de generalização. Para
+generalizar é preciso muito mais dados, parâmetros e regularização.
 
 ## Passo 4 — Avaliação e geração
 
@@ -203,7 +207,7 @@ print("${model.generate([0, 1], 2, 0.0, 0)}")          // [0, 1, 2, 3]
 Os blocos que orquestraste são código real e testado (autograd verificado por
 *gradient checking*):
 
-- atenção causal multi-head, LayerNorm, GELU, embeddings — [`stdlib/src/nn.rs`](../ayize-lang/crates/ayize-stdlib/src/nn.rs) e [`model` no gpt.rs](../ayize-lang/crates/ayize-stdlib/src/gpt.rs)
+- atenção causal multi-head, Linear/LayerNorm/Embedding treináveis — [`stdlib/src/model.rs`](../ayize-lang/crates/ayize-stdlib/src/model.rs); GELU, cross-entropy, embedding e o autograd — [`stdlib/src/autograd.rs`](../ayize-lang/crates/ayize-stdlib/src/autograd.rs); o modelo + treino/geração — [`stdlib/src/gpt.rs`](../ayize-lang/crates/ayize-stdlib/src/gpt.rs)
 - diferenciação automática reverse-mode (grafo + `backward()`) — [`stdlib/src/autograd.rs`](../ayize-lang/crates/ayize-stdlib/src/autograd.rs)
 - cross-entropy estável, Adam/SGD — [`autograd.rs`](../ayize-lang/crates/ayize-stdlib/src/autograd.rs), [`optim.rs`](../ayize-lang/crates/ayize-stdlib/src/optim.rs)
 - tokenizer char + BPE — [`tokenizer.rs`](../ayize-lang/crates/ayize-stdlib/src/tokenizer.rs)

@@ -469,8 +469,10 @@ mod enum_tests {
 
     #[test]
     fn non_exhaustive_match_is_an_error() {
-        // sem `_` nem cobrir B → E0547 (nunca falha em silêncio)
-        assert!(try_run("enum E { A, B } fn main() { match B { A => { return 1 } } }").is_err());
+        // sem `_` nem cobrir B → E0547 (nunca falha em silêncio). Fixa o CÓDIGO, não
+        // só "deu erro": E0547 é exclusivo de match não-exaustivo (map-miss é E0553).
+        let e = try_run("enum E { A, B } fn main() { match B { A => { return 1 } } }").unwrap_err();
+        assert!(e.contains("E0547"), "esperava E0547, veio: {e}");
     }
 
     #[test]
