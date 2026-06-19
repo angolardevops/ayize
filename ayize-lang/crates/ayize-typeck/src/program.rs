@@ -217,6 +217,20 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
                 collect_names_expr(c, names);
             }
         }
+        Expr::If { cond, then_block, else_block } => {
+            collect_names_expr(cond, names);
+            collect_names_block(then_block, names);
+            if let Some(eb) = else_block {
+                collect_names_block(eb, names);
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            collect_names_expr(scrutinee, names);
+            for arm in arms {
+                collect_pattern_names(&arm.pattern, names);
+                collect_names_block(&arm.body, names);
+            }
+        }
         Expr::Binary { left, right, .. } => {
             collect_names_expr(left, names);
             collect_names_expr(right, names);

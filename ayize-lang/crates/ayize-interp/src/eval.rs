@@ -2,7 +2,7 @@
 
 use crate::env::{assign, child, lookup, Env};
 use crate::value::{display, type_name, Value};
-use ayize_parser::ast::{BinOp, Block, Expr, Pattern, SelectOp, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, Expr, Pattern, SelectOp, Spanned, Stmt, UnOp};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -429,6 +429,29 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Recv(e) => {
             let ch = eval_expr(e, env)?;
             crate::conc::recv(&ch).map_err(native_err)
+        }
+        // `if`/`match` como expressões (produzem valor).
+        Expr::If { cond, then_block, else_block } => {
+            if matches!(eval_expr(cond, env)?, Value::Bool(true)) {
+                eval_block_value(then_block, env)
+            } else if let Some(eb) = else_block {
+                eval_block_value(eb, env)
+            } else {
+                Ok(Value::Nil)
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            let v = eval_expr(scrutinee, env)?;
+            for arm in arms {
+                if let Some(binds) = pattern_match(&arm.pattern, &v) {
+                    let scope = child(env);
+                    for (name, val) in binds {
+                        scope.borrow_mut().define(&name, val);
+                    }
+                    return eval_block_value(&arm.body, &scope);
+                }
+            }
+            Err(rt("E0547", "no match arm matched the value (add a `_` arm)"))
         }
         Expr::Field { base, name } => {
             let b = eval_expr(base, env)?;
@@ -1310,7 +1333,7 @@ fn eval_cond(cond: &Expr, env: &Env) -> EvalResult<bool> {
 }
 
 /// Executa um bloco, respeitando `return`, `if`, `for` e `defer`.
-pub fn exec_block(block: &Block, env: &Env) -> EvalResult<Flow> {
+pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
     let mut deferred: Vec<&Expr> = Vec::new();
     let mut result = Flow::Normal;
 
@@ -1337,6 +1360,33 @@ pub fn exec_block(block: &Block, env: &Env) -> EvalResult<Flow> {
 
     run_defers(deferred, env)?;
     Ok(result)
+}
+
+/// Mensagem partilhada: controlo de fluxo num ramo de `if`/`match`-expressão.
+const EXPR_FLOW: &str =
+    "an `if`/`match` used as an expression cannot return/break/continue from a branch";
+
+/// Avalia um bloco como **expressão**: o valor é o da última expressão (ou `nil` se
+/// vazio / não terminar numa expressão). `return`/`break`/`continue` num ramo-expressão
+/// são erro (E0580) — para esses casos, usa `if`/`match` como statement.
+fn eval_block_value(block: &Block, env: &Env) -> EvalResult<Value> {
+    let scope = child(env);
+    let Some((last, init)) = block.split_last() else {
+        return Ok(Value::Nil);
+    };
+    if !init.is_empty() {
+        match exec_block(init, &scope)? {
+            Flow::Normal => {}
+            _ => return Err(rt("E0580", EXPR_FLOW)),
+        }
+    }
+    match &last.node {
+        Stmt::Expr(e) => eval_expr(e, &scope),
+        other => match exec_stmt(other, &scope)? {
+            None => Ok(Value::Nil),
+            Some(_) => Err(rt("E0580", EXPR_FLOW)),
+        },
+    }
 }
 
 fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {

@@ -171,6 +171,20 @@ impl Parser {
                 op: UnOp::Not,
                 expr: Box::new(self.parse_expr(13)?),
             }),
+            // `if`/`match` em posição de EXPRESSÃO: produzem valor (o da última
+            // expressão de cada ramo). Em posição de statement, são tratados pelo
+            // parse_stmt (Stmt::If/Stmt::Match).
+            Some(Token::If) => {
+                let cond = self.parse_cond_expr()?;
+                let then_block = self.parse_block()?;
+                let else_block = self.parse_else()?;
+                Ok(Expr::If { cond: Box::new(cond), then_block, else_block })
+            }
+            Some(Token::Match) => {
+                let scrutinee = self.parse_cond_expr()?;
+                let arms = self.parse_match_arms()?;
+                Ok(Expr::Match { scrutinee: Box::new(scrutinee), arms })
+            }
             // `<- c` — recebe de um canal (prefixo, liga forte ao operando).
             Some(Token::ChanOp) => Ok(Expr::Recv(Box::new(self.parse_expr(13)?))),
             // `chan` ou `chan(capacidade)` — cria um canal.
