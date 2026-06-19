@@ -1,5 +1,6 @@
 //! O avaliador tree-walking.
 
+use crate::codes::Code;
 use crate::env::{assign, child, lookup, Env};
 use crate::value::{display, type_name, Value};
 use ayize_parser::ast::{BinOp, Block, Expr, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
@@ -151,25 +152,25 @@ impl From<RuntimeError> for Control {
 }
 
 /// Constrói um `Control::Error` de forma concisa.
-fn rt(code: &str, msg: impl Into<String>) -> Control {
+fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
     Control::Error(RuntimeError {
-        code: code.to_string(),
+        code: code.as_str().to_string(),
         msg: msg.into(),
         trace: snapshot_trace(),
     })
 }
 
 /// Converte o erro (String) de uma função nativa de módulo num `Control::Error`.
-/// Se a mensagem começar com um código próprio (`E0549: ...`), respeita-o; senão
-/// usa o genérico `E0531` — evita a dupla-codificação `[E0531] E0549: ...`.
+/// Se a mensagem começar com um código **válido** (`E0549: ...`, reconhecido pelo
+/// enum `Code`), respeita-o; senão usa o genérico `E0531`. A validação garante que
+/// nenhum código fora da taxonomia escapa (um código inventado cai em E0531).
 fn native_err(m: String) -> Control {
     if let Some((code, rest)) = m.split_once(": ") {
-        if code.len() >= 2 && code.starts_with('E') && code[1..].chars().all(|c| c.is_ascii_digit())
-        {
-            return rt(code, rest);
+        if let Some(c) = crate::codes::Code::from_code(code) {
+            return rt(c, rest);
         }
     }
-    rt("E0531", m)
+    rt(crate::codes::Code::E0531, m)
 }
 
 /// Resultado de avaliar uma expressão/bloco.
@@ -205,11 +206,11 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Range { start, end, inclusive } => {
             let lo = match eval_expr(start, env)? {
                 Value::Int(n) => n,
-                _ => return Err(rt("E0531", "range bounds must be integers")),
+                _ => return Err(rt(Code::E0531, "range bounds must be integers")),
             };
             let mut hi = match eval_expr(end, env)? {
                 Value::Int(n) => n,
-                _ => return Err(rt("E0531", "range bounds must be integers")),
+                _ => return Err(rt(Code::E0531, "range bounds must be integers")),
             };
             if *inclusive {
                 hi += 1;
@@ -220,7 +221,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
         // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
         Expr::Ident(n) => lookup(env, n)
-            .ok_or_else(|| rt("E0420", format!("name `{n}` is not defined at runtime"))),
+            .ok_or_else(|| rt(Code::E0420, format!("name `{n}` is not defined at runtime"))),
         Expr::Unary { op, expr } => {
             let v = eval_expr(expr, env)?;
             apply_unop(op, v)
@@ -244,8 +245,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     }
                     return match items.get(name) {
                         Some(f) => call(f.clone(), argv),
-                        None => Err(rt(
-                            "E0544",
+                        None => Err(rt(Code::E0544,
                             format!("module `{mname}` has no member `{name}`"),
                         )),
                     };
@@ -259,7 +259,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 if let Value::Object { type_name, data } = &recv {
                     return match crate::modules::call_method(type_name, name, data, &uargs) {
                         Some(r) => r.map_err(native_err),
-                        None => Err(rt("E0542", format!("`{type_name}` has no method `{name}`"))),
+                        None => Err(rt(Code::E0542, format!("`{type_name}` has no method `{name}`"))),
                     };
                 }
                 // Métodos built-in sobre tipos nativos (ex.: `xs.len()`).
@@ -275,11 +275,10 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                         let key = format!("{tn}#{name}");
                         match lookup(env, &key) {
                             Some(m) => call(m, argv),
-                            None => Err(rt("E0542", format!("type `{tn}` has no method `{name}`"))),
+                            None => Err(rt(Code::E0542, format!("type `{tn}` has no method `{name}`"))),
                         }
                     }
-                    other => Err(rt(
-                        "E0543",
+                    other => Err(rt(Code::E0543,
                         format!("cannot call method `{name}` on {}", type_name(other)),
                     )),
                 };
@@ -321,8 +320,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 let key = match eval_expr(kexpr, env)? {
                     Value::Str(s) => (*s).clone(),
                     other => {
-                        return Err(rt(
-                            "E0548",
+                        return Err(rt(Code::E0548,
                             format!("map keys must be strings, got {}", type_name(&other)),
                         ))
                     }
@@ -346,16 +344,14 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     match norm_index(*idx, len) {
                         // negativos contam do fim (`-1` = último).
                         Some(i) => Ok(xs.borrow()[i].clone()),
-                        None => Err(rt(
-                            "E0502",
+                        None => Err(rt(Code::E0502,
                             format!("index {idx} out of range: the list has {len} elements"),
                         )),
                     }
                 }
                 (Value::Tuple(xs), Value::Int(idx)) => match norm_index(*idx, xs.len()) {
                     Some(i) => Ok(xs[i].clone()),
-                    None => Err(rt(
-                        "E0502",
+                    None => Err(rt(Code::E0502,
                         format!("index {idx} out of range: the tuple has {} elements", xs.len()),
                     )),
                 },
@@ -364,8 +360,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     let chars: Vec<char> = s.chars().collect();
                     match norm_index(*idx, chars.len()) {
                         Some(i) => Ok(Value::Str(Rc::new(chars[i].to_string()))),
-                        None => Err(rt(
-                            "E0502",
+                        None => Err(rt(Code::E0502,
                             format!("index {idx} out of range: the string has {} characters", chars.len()),
                         )),
                     }
@@ -377,22 +372,19 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                         // Código próprio (E0553): chave em falta num mapa é um erro
                         // distinto de "nenhum braço de `match` casou" (E0547). Um código,
                         // uma causa — o tutor/IDE conseguem mapear cada um ao seu fix.
-                        None => Err(rt("E0553", format!("key `{key}` not found in map"))),
+                        None => Err(rt(Code::E0553, format!("key `{key}` not found in map"))),
                     }
                 }
-                (Value::Map(_), other) => Err(rt(
-                    "E0503",
+                (Value::Map(_), other) => Err(rt(Code::E0503,
                     format!(
                         "map keys must be strings, but the index is {}",
                         type_name(other)
                     ),
                 )),
-                (Value::List(_) | Value::Tuple(_), other) => Err(rt(
-                    "E0503",
+                (Value::List(_) | Value::Tuple(_), other) => Err(rt(Code::E0503,
                     format!("index must be an integer, but it is {}", type_name(other)),
                 )),
-                (other, _) => Err(rt(
-                    "E0503",
+                (other, _) => Err(rt(Code::E0503,
                     format!(
                         "only a list, tuple, map or string can be indexed, but this is {}",
                         type_name(other)
@@ -405,8 +397,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Try { expr } => match eval_expr(expr, env)? {
             Value::Result(true, v) => Ok((*v).clone()),
             Value::Result(false, e) => Err(Control::Propagate((*e).clone())),
-            other => Err(rt(
-                "E0523",
+            other => Err(rt(Code::E0523,
                 format!(
                     "`?` applied to a non-Result value (got {})",
                     type_name(&other)
@@ -419,8 +410,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 Some(e) => match eval_expr(e, env)? {
                     Value::Int(n) if n >= 0 => n as usize,
                     other => {
-                        return Err(rt(
-                            "E0574",
+                        return Err(rt(Code::E0574,
                             format!("channel capacity must be a non-negative integer, got {}", type_name(&other)),
                         ))
                     }
@@ -450,13 +440,12 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     .borrow()
                     .get(name)
                     .cloned()
-                    .ok_or_else(|| rt("E0541", format!("struct `{tn}` has no field `{name}`"))),
+                    .ok_or_else(|| rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
                 Value::Module { name: mname, items } => items
                     .get(name)
                     .cloned()
-                    .ok_or_else(|| rt("E0544", format!("module `{mname}` has no member `{name}`"))),
-                other => Err(rt(
-                    "E0540",
+                    .ok_or_else(|| rt(Code::E0544, format!("module `{mname}` has no member `{name}`"))),
+                other => Err(rt(Code::E0540,
                     format!("cannot access field `{name}` on {}", type_name(other)),
                 )),
             }
@@ -472,7 +461,7 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
     // `.len()` — comum a listas, strings e tuplos.
     if name == "len" {
         if !args.is_empty() {
-            return Some(Err(rt("E0545", "`len` takes no arguments".to_string())));
+            return Some(Err(rt(Code::E0545, "`len` takes no arguments".to_string())));
         }
         return match recv {
             Value::List(xs) => Some(Ok(Value::Int(xs.borrow().len() as i64))),
@@ -539,7 +528,7 @@ fn list_aggregate(xs: &Rc<RefCell<Vec<Value>>>, op: &str) -> EvalResult<Value> {
                 nums.push(*f);
             }
             other => {
-                return Err(rt("E0546", format!("`{op}` needs numbers, found {}", type_name(other))))
+                return Err(rt(Code::E0546, format!("`{op}` needs numbers, found {}", type_name(other))))
             }
         }
     }
@@ -560,14 +549,14 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             let v = args
                 .first()
                 .cloned()
-                .ok_or_else(|| rt("E0546", "`push` is missing an argument"))?;
+                .ok_or_else(|| rt(Code::E0546, "`push` is missing an argument"))?;
             xs.borrow_mut().push(v);
             Ok(Value::Nil)
         }
         // remove e devolve o último elemento; `nil` se a lista estiver vazia.
         "pop" => Ok(xs.borrow_mut().pop().unwrap_or(Value::Nil)),
         "contains" => {
-            let v = args.first().ok_or_else(|| rt("E0546", "`contains` is missing an argument"))?;
+            let v = args.first().ok_or_else(|| rt(Code::E0546, "`contains` is missing an argument"))?;
             Ok(Value::Bool(xs.borrow().iter().any(|x| x == v)))
         }
         // Acesso SEGURO por índice: `nil` fora dos limites (vs `xs[i]`, que dá erro).
@@ -576,7 +565,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         "get" => {
             let i = match args.first() {
                 Some(Value::Int(n)) => *n,
-                _ => return Err(rt("E0546", "`get` expects an integer index")),
+                _ => return Err(rt(Code::E0546, "`get` expects an integer index")),
             };
             let b = xs.borrow();
             Ok(norm_index(i, b.len()).map(|k| b[k].clone()).unwrap_or(Value::Nil))
@@ -593,14 +582,14 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             let all_num = items.iter().all(|v| matches!(v, Value::Int(_) | Value::Float(_)));
             let all_str = items.iter().all(|v| matches!(v, Value::Str(_)));
             if !all_num && !all_str {
-                return Err(rt("E0546", "`sort` needs a list of all-numbers or all-strings"));
+                return Err(rt(Code::E0546, "`sort` needs a list of all-numbers or all-strings"));
             }
             items.sort_by(|a, b| cmp_values(a, b).unwrap_or(std::cmp::Ordering::Equal));
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
         // `index_of(v)` → índice da 1ª ocorrência, ou -1 se não existir.
         "index_of" => {
-            let v = args.first().ok_or_else(|| rt("E0546", "`index_of` needs an argument"))?;
+            let v = args.first().ok_or_else(|| rt(Code::E0546, "`index_of` needs an argument"))?;
             let pos = xs.borrow().iter().position(|x| x == v).map(|i| i as i64).unwrap_or(-1);
             Ok(Value::Int(pos))
         }
@@ -620,7 +609,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                         float_acc += f;
                     }
                     other => {
-                        return Err(rt("E0546", format!("`sum` needs numbers, found {}", type_name(other))))
+                        return Err(rt(Code::E0546, format!("`sum` needs numbers, found {}", type_name(other))))
                     }
                 }
             }
@@ -630,7 +619,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         "join" => {
             let sep = match args.first() {
                 Some(Value::Str(s)) => s.to_string(),
-                _ => return Err(rt("E0546", "`join` expects a string separator")),
+                _ => return Err(rt(Code::E0546, "`join` expects a string separator")),
             };
             let borrow = xs.borrow();
             let mut parts = Vec::with_capacity(borrow.len());
@@ -638,8 +627,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 match x {
                     Value::Str(s) => parts.push(s.to_string()),
                     other => {
-                        return Err(rt(
-                            "E0546",
+                        return Err(rt(Code::E0546,
                             format!("`join` needs a list of strings, found {}", type_name(other)),
                         ))
                     }
@@ -649,7 +637,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         }
         // `map(f)` — aplica `f` a cada elemento → nova lista. `f` é uma função/closure.
         "map" => {
-            let f = args.first().cloned().ok_or_else(|| rt("E0546", "`map` needs a function"))?;
+            let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`map` needs a function"))?;
             let items: Vec<Value> = xs.borrow().clone(); // snapshot (f não segura o borrow)
             let mut out = Vec::with_capacity(items.len());
             for x in items {
@@ -660,9 +648,9 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         // `reduce(f, init)` — a terceira perna do banco (a par de `map`/`filter`):
         // dobra a lista da esquerda p/ a direita, `acc = f(acc, x)`.
         "reduce" => {
-            let f = args.first().cloned().ok_or_else(|| rt("E0546", "`reduce` needs a function"))?;
+            let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`reduce` needs a function"))?;
             let mut acc = args.get(1).cloned().ok_or_else(|| {
-                rt("E0533", "`reduce` needs an initial value: reduce(f, init)")
+                rt(Code::E0533, "`reduce` needs an initial value: reduce(f, init)")
             })?;
             let items: Vec<Value> = xs.borrow().clone();
             for x in items {
@@ -681,7 +669,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         )),
         // `filter(f)` — mantém os elementos em que `f(x)` é `true`. `f` devolve um bool.
         "filter" => {
-            let f = args.first().cloned().ok_or_else(|| rt("E0546", "`filter` needs a function"))?;
+            let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`filter` needs a function"))?;
             let items: Vec<Value> = xs.borrow().clone();
             let mut out = Vec::new();
             for x in items {
@@ -689,8 +677,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                     Value::Bool(true) => out.push(x),
                     Value::Bool(false) => {}
                     other => {
-                        return Err(rt(
-                            "E0546",
+                        return Err(rt(Code::E0546,
                             format!("`filter` function must return a boolean, got {}", type_name(&other)),
                         ))
                     }
@@ -698,7 +685,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             }
             Ok(Value::List(Rc::new(RefCell::new(out))))
         }
-        _ => Err(rt("E0542", format!("list has no method `{name}`"))),
+        _ => Err(rt(Code::E0542, format!("list has no method `{name}`"))),
     }
 }
 
@@ -711,11 +698,10 @@ fn map_method(
     let key_arg = |i: usize| -> EvalResult<String> {
         match args.get(i) {
             Some(Value::Str(s)) => Ok((**s).clone()),
-            Some(other) => Err(rt(
-                "E0546",
+            Some(other) => Err(rt(Code::E0546,
                 format!("`{name}` expects a string key, got {}", type_name(other)),
             )),
-            None => Err(rt("E0546", format!("`{name}` is missing a key argument"))),
+            None => Err(rt(Code::E0546, format!("`{name}` is missing a key argument"))),
         }
     };
     match name {
@@ -742,7 +728,7 @@ fn map_method(
                 .map(|(_, v)| v.clone())
                 .unwrap_or(Value::Nil))
         }
-        _ => Err(rt("E0542", format!("map has no method `{name}`"))),
+        _ => Err(rt(Code::E0542, format!("map has no method `{name}`"))),
     }
 }
 
@@ -750,14 +736,13 @@ fn map_method(
 fn str_arg(args: &[Value], i: usize, method: &str) -> EvalResult<String> {
     match args.get(i) {
         Some(Value::Str(s)) => Ok(s.to_string()),
-        Some(other) => Err(rt(
-            "E0546",
+        Some(other) => Err(rt(Code::E0546,
             format!(
                 "`{method}` expects a string argument, got {}",
                 type_name(other)
             ),
         )),
-        None => Err(rt("E0546", format!("`{method}` is missing an argument"))),
+        None => Err(rt(Code::E0546, format!("`{method}` is missing an argument"))),
     }
 }
 
@@ -819,7 +804,7 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
         "repeat" => {
             let n = match args.first() {
                 Some(Value::Int(k)) if *k >= 0 => *k as usize,
-                _ => return Err(rt("E0546", "`repeat` expects a non-negative integer")),
+                _ => return Err(rt(Code::E0546, "`repeat` expects a non-negative integer")),
             };
             s_val(s.repeat(n))
         }
@@ -829,13 +814,13 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
             let idx = |i: usize| -> Result<usize, Control> {
                 match args.get(i) {
                     Some(Value::Int(n)) if *n >= 0 => Ok((*n as usize).min(chars.len())),
-                    _ => Err(rt("E0546", "`slice` expects two non-negative integer indices")),
+                    _ => Err(rt(Code::E0546, "`slice` expects two non-negative integer indices")),
                 }
             };
             let (a, b) = (idx(0)?, idx(1)?);
             s_val(if a < b { chars[a..b].iter().collect() } else { String::new() })
         }
-        _ => Err(rt("E0542", format!("string has no method `{name}`"))),
+        _ => Err(rt(Code::E0542, format!("string has no method `{name}`"))),
     }
 }
 
@@ -850,8 +835,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     });
     let _guard = DepthGuard;
     if depth > MAX_CALL_DEPTH {
-        return Err(rt(
-            "E0522",
+        return Err(rt(Code::E0522,
             format!("recursion limit exceeded ({MAX_CALL_DEPTH}); possible infinite recursion"),
         ));
     }
@@ -867,8 +851,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             // "nunca falhar em silêncio".)
             if params.len() != args.len() {
                 let who = if name.is_empty() { "<lambda>" } else { &name };
-                return Err(rt(
-                    "E0581",
+                return Err(rt(Code::E0581,
                     format!(
                         "`{who}` expects {} argument(s), got {}",
                         params.len(),
@@ -898,8 +881,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
         // Construtor de variante com campos: `Circle(2.0)` → Value::Enum.
         Value::EnumCtor { enum_name, variant, arity } => {
             if args.len() != arity {
-                return Err(rt(
-                    "E0579",
+                return Err(rt(Code::E0579,
                     format!(
                         "enum constructor `{variant}` expects {arity} field(s), got {}",
                         args.len()
@@ -908,8 +890,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             }
             Ok(Value::Enum { enum_name, variant, payload: Rc::new(args) })
         }
-        other => Err(rt(
-            "E0530",
+        other => Err(rt(Code::E0530,
             format!("cannot call a value of type {}", type_name(&other)),
         )),
     }
@@ -941,15 +922,13 @@ fn bind_vars(scope: &Env, vars: &[String], item: Value) -> EvalResult<()> {
         Value::Tuple(xs) => (*xs).clone(),
         Value::List(xs) => xs.borrow().clone(),
         other => {
-            return Err(rt(
-                "E0504",
+            return Err(rt(Code::E0504,
                 format!("cannot destructure {} into {} names", type_name(&other), vars.len()),
             ))
         }
     };
     if parts.len() != vars.len() {
-        return Err(rt(
-            "E0504",
+        return Err(rt(Code::E0504,
             format!("destructuring expected {} values, got {}", vars.len(), parts.len()),
         ));
     }
@@ -1034,8 +1013,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 Value::Tuple(items) => (*items).clone(),
                 Value::List(items) => items.borrow().clone(),
                 other => {
-                    return Err(rt(
-                        "E0551",
+                    return Err(rt(Code::E0551,
                         format!(
                             "cannot destructure a value of type {} (expected a tuple or list)",
                             type_name(&other)
@@ -1044,8 +1022,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
             };
             if items.len() != names.len() {
-                return Err(rt(
-                    "E0552",
+                return Err(rt(Code::E0552,
                     format!(
                         "destructuring mismatch: {} names but the value has {} element(s)",
                         names.len(),
@@ -1062,8 +1039,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             let v = eval_expr(value, env)?;
             // Atribuir a um nome não declarado é um ERRO (não um no-op silencioso).
             if !assign(env, name, v) {
-                return Err(rt(
-                    "E0426",
+                return Err(rt(Code::E0426,
                     format!(
                         "cannot assign to `{name}`: it was not declared (use `let {name} = …`)"
                     ),
@@ -1084,13 +1060,12 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     fields,
                 } => {
                     if !fields.borrow().contains_key(field) {
-                        return Err(rt("E0541", format!("struct `{tn}` has no field `{field}`")));
+                        return Err(rt(Code::E0541, format!("struct `{tn}` has no field `{field}`")));
                     }
                     fields.borrow_mut().insert(field.clone(), v);
                     Ok(None)
                 }
-                other => Err(rt(
-                    "E0540",
+                other => Err(rt(Code::E0540,
                     format!("cannot set field `{field}` on {}", type_name(other)),
                 )),
             }
@@ -1109,8 +1084,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                             xs.borrow_mut()[i] = v;
                             Ok(None)
                         }
-                        None => Err(rt(
-                            "E0502",
+                        None => Err(rt(Code::E0502,
                             format!("index {idx} out of range: the list has {len} elements"),
                         )),
                     }
@@ -1123,8 +1097,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     }
                     Ok(None)
                 }
-                (b, i) => Err(rt(
-                    "E0540",
+                (b, i) => Err(rt(Code::E0540,
                     format!("cannot index-assign `{}[{}]`", type_name(&b), type_name(&i)),
                 )),
             }
@@ -1145,8 +1118,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     return Ok(None);
                 }
             }
-            Err(rt(
-                "E0575",
+            Err(rt(Code::E0575,
                 "spawn expects a call to a top-level function, e.g. `spawn worker(c)`",
             ))
         }
@@ -1248,7 +1220,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     };
                 }
             }
-            Err(rt("E0547", "no match arm matched the value (add a `_` arm)"))
+            Err(rt(Code::E0547, "no match arm matched the value (add a `_` arm)"))
         }
         Stmt::IfLet {
             name,
@@ -1285,11 +1257,11 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             if let Expr::Range { start, end, inclusive } = iter {
                 let lo = match eval_expr(start, env)? {
                     Value::Int(n) => n,
-                    other => return Err(rt("E0531", format!("range start must be an integer, got {}", type_name(&other)))),
+                    other => return Err(rt(Code::E0531, format!("range start must be an integer, got {}", type_name(&other)))),
                 };
                 let mut hi = match eval_expr(end, env)? {
                     Value::Int(n) => n,
-                    other => return Err(rt("E0531", format!("range end must be an integer, got {}", type_name(&other)))),
+                    other => return Err(rt(Code::E0531, format!("range end must be an integer, got {}", type_name(&other)))),
                 };
                 if *inclusive {
                     hi += 1;
@@ -1337,8 +1309,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     })
                     .collect(),
                 other => {
-                    return Err(rt(
-                        "E0504",
+                    return Err(rt(Code::E0504,
                         format!("`for` only iterates over lists and maps, but this is {}", type_name(&other)),
                     ))
                 }
@@ -1390,8 +1361,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
 fn eval_cond(cond: &Expr, env: &Env) -> EvalResult<bool> {
     match eval_expr(cond, env)? {
         Value::Bool(b) => Ok(b),
-        other => Err(rt(
-            "E0505",
+        other => Err(rt(Code::E0505,
             format!(
                 "condition must be a boolean, but it is {}",
                 type_name(&other)
@@ -1445,7 +1415,7 @@ fn eval_block_value(block: &Block, env: &Env) -> EvalResult<Value> {
     if !init.is_empty() {
         match exec_block(init, &scope)? {
             Flow::Normal => {}
-            _ => return Err(rt("E0580", EXPR_FLOW)),
+            _ => return Err(rt(Code::E0580, EXPR_FLOW)),
         }
     }
     match &last.node {
@@ -1458,7 +1428,7 @@ fn eval_block_value(block: &Block, env: &Env) -> EvalResult<Value> {
         Stmt::Match { scrutinee, arms } => eval_match_value(scrutinee, arms, &scope),
         other => match exec_stmt(other, &scope)? {
             None => Ok(Value::Nil),
-            Some(_) => Err(rt("E0580", EXPR_FLOW)),
+            Some(_) => Err(rt(Code::E0580, EXPR_FLOW)),
         },
     }
 }
@@ -1493,7 +1463,7 @@ fn eval_match_value(scrutinee: &Expr, arms: &[MatchArm], env: &Env) -> EvalResul
             return eval_block_value(&arm.body, &scope);
         }
     }
-    Err(rt("E0547", "no match arm matched the value (add a `_` arm)"))
+    Err(rt(Code::E0547, "no match arm matched the value (add a `_` arm)"))
 }
 
 fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
@@ -1502,15 +1472,13 @@ fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
         (UnOp::Neg, Value::Int(n)) => n
             .checked_neg()
             .map(Value::Int)
-            .ok_or_else(|| rt("E0521", format!("integer overflow: -({n})"))),
+            .ok_or_else(|| rt(Code::E0521, format!("integer overflow: -({n})"))),
         (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-        (UnOp::Neg, other) => Err(rt(
-            "E0511",
+        (UnOp::Neg, other) => Err(rt(Code::E0511,
             format!("cannot negate (`-`) a value of type {}", type_name(other)),
         )),
-        (UnOp::Not, other) => Err(rt(
-            "E0511",
+        (UnOp::Not, other) => Err(rt(Code::E0511,
             format!("`!` expects a boolean, but received {}", type_name(other)),
         )),
     }
@@ -1531,7 +1499,7 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
             if type_name.as_str() == "Tensor" && matches!(op, BinOp::MatMul | BinOp::Add) =>
         {
             crate::modules::tensor_binop(matches!(op, BinOp::MatMul), &l, &r)
-                .map_err(|m| rt("E0510", m))
+                .map_err(|m| rt(Code::E0510, m))
         }
         // `==`/`!=` estruturais para QUALQUER par (listas, tuplos, mapas, nil, tipos
         // mistos) — usa a igualdade do `Value`. Tipos diferentes ⇒ `!=` (não erro).
@@ -1539,8 +1507,7 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
             let eq = l == r;
             Ok(Value::Bool(if matches!(op, BinOp::Eq) { eq } else { !eq }))
         }
-        _ => Err(rt(
-            "E0510",
+        _ => Err(rt(Code::E0510,
             format!(
                 "invalid operation `{}` between {} and {}",
                 op_sym(op),
@@ -1556,7 +1523,7 @@ fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
     use Value::*;
     // Overflow de inteiros é um ERRO explícito (não um panic do Rust nem um
     // wrap silencioso) — a classe de bug "Ariane 5" apanhada com causa raiz.
-    let overflow = |sym: &str| rt("E0521", format!("integer overflow: {a} {sym} {b}"));
+    let overflow = |sym: &str| rt(Code::E0521, format!("integer overflow: {a} {sym} {b}"));
     Ok(match op {
         Add => Int(a.checked_add(b).ok_or_else(|| overflow("+"))?),
         Sub => Int(a.checked_sub(b).ok_or_else(|| overflow("-"))?),
@@ -1565,21 +1532,20 @@ fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
         // `checked_div` também apanha o overflow de `i64::MIN / -1`.
         Div => {
             if b == 0 {
-                return Err(rt("E0501", format!("division by zero: {a} / 0")));
+                return Err(rt(Code::E0501, format!("division by zero: {a} / 0")));
             }
             Int(a.checked_div(b).ok_or_else(|| overflow("/"))?)
         }
         Mod => {
             if b == 0 {
-                return Err(rt("E0501", format!("modulo by zero: {a} % 0")));
+                return Err(rt(Code::E0501, format!("modulo by zero: {a} % 0")));
             }
             Int(a.checked_rem(b).ok_or_else(|| overflow("%"))?)
         }
         // Expoente negativo em inteiros dava `0` em silêncio; agora é explícito.
         Pow => {
             if b < 0 {
-                return Err(rt(
-                    "E0512",
+                return Err(rt(Code::E0512,
                     format!("negative exponent ({b}) in an integer power: use floats (e.g. {a}.0 ** {b}.0)"),
                 ));
             }
@@ -1593,8 +1559,7 @@ fn int_binop(op: &BinOp, a: i64, b: i64) -> EvalResult<Value> {
         Le => Bool(a <= b),
         Ge => Bool(a >= b),
         _ => {
-            return Err(rt(
-                "E0510",
+            return Err(rt(Code::E0510,
                 format!("invalid operation `{}` between integers", op_sym(op)),
             ))
         }
@@ -1619,8 +1584,7 @@ fn float_binop(op: &BinOp, a: f64, b: f64) -> EvalResult<Value> {
         Le => Bool(a <= b),
         Ge => Bool(a >= b),
         _ => {
-            return Err(rt(
-                "E0510",
+            return Err(rt(Code::E0510,
                 format!("invalid operation `{}` between floats", op_sym(op)),
             ))
         }
@@ -1636,8 +1600,7 @@ fn bool_binop(op: &BinOp, a: bool, b: bool) -> EvalResult<Value> {
         Eq => Bool(a == b),
         Ne => Bool(a != b),
         _ => {
-            return Err(rt(
-                "E0510",
+            return Err(rt(Code::E0510,
                 format!("invalid operation `{}` between booleans", op_sym(op)),
             ))
         }
@@ -1652,8 +1615,7 @@ fn str_binop(op: &BinOp, a: &str, b: &str) -> EvalResult<Value> {
         Eq => Bool(a == b),
         Ne => Bool(a != b),
         _ => {
-            return Err(rt(
-                "E0510",
+            return Err(rt(Code::E0510,
                 format!("invalid operation `{}` between strings", op_sym(op)),
             ))
         }

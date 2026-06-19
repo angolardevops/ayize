@@ -58,7 +58,7 @@ pub fn parse(input: &str) -> Result<Vec<Vec<String>>, String> {
         }
     }
     if in_quotes {
-        return Err("E0580: unterminated quoted field in CSV".to_string());
+        return Err("E0563: unterminated quoted field in CSV".to_string());
     }
     // emite a última linha se houver conteúdo pendente (sem newline final)
     if any || !field.is_empty() || !row.is_empty() {

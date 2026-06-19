@@ -417,6 +417,18 @@ impl Scheduler {
     /// senão, bloqueia até alguma ficar pronta.
     fn do_select(&self, me: usize, ops: Vec<SelOp>, has_default: bool) -> SelResult {
         let mut g = self.lock();
+        // Invariante (consistente com `send`/`recv`/`close`): todos os ids de canal são
+        // válidos — cunhados por `new_chan`, viajam como `OwnedValue::Chan`. Tornamo-la
+        // explícita para que nenhum `g.chans[ch]` abaixo possa indexar fora de limites.
+        for op in &ops {
+            let ch = match op {
+                SelOp::Recv(ch) | SelOp::Send(ch, _) => *ch,
+            };
+            debug_assert!(ch < g.chans.len(), "select on invalid channel id {ch}");
+            if ch >= g.chans.len() {
+                return SelResult::Aborted;
+            }
+        }
         loop {
             if g.shutdown {
                 return SelResult::Aborted;
