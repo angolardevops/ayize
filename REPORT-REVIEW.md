@@ -12,9 +12,35 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.12 (R3) | 2026-06-19 | 7.5 | 7.5 | **8.5** | 3.0 | 3.5 | 10.0 |
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.12 — 2026-06-19 (Sprint R3: soundness de tipos)
+
+**Foco:** fechar as 3 falhas de soundness do type-checker (Graydon).
+
+### ✅ Corrigido (verificado, sem falsos positivos)
+- **occurs-check** — `infer.rs`: `unify` faz occurs-check antes de ligar uma `Var`;
+  `T = List<T>` → **E0514** (`Infinite`) em vez de stack overflow. Cobre todos os
+  construtores aninhados. Graydon: *FIXED*.
+- **Fluxo de tipos entre statements** — `program.rs`: `check_block` propaga `let`
+  **anotados** para os statements seguintes (`let s: string = t` após `let t: int = 5`
+  → **E0510**). Conservador (só anotações explícitas) = sound, sem falsos positivos.
+  Graydon: *FIXED*.
+- **Constraints numéricos** — `check.rs`: `-true`/`-"s"` → erro; `true+false` e `"a"-"b"`
+  → erro; `"a"+"b"` (concat) continua ok. Validado contra a semântica real do runtime
+  (`bool_binop`/`str_binop`) → subconjunto estrito, zero falsos positivos. Graydon: *FIXED*.
+
+**Score:** Graydon **7 → 8.5**. Exemplos (nanogpt/showcase/...) continuam a passar `check` limpos.
+
+### ⏭️ Aberto
+- **R4:** lock-poison do scheduler (`sched.rs` ~16×`lock().unwrap()` → abort do processo);
+  `<-` value-or-closed; canal unbuffered. (Graydon HIGH + Pike) — levanta ambos p/ ~9+.
+- `let` não-anotado ainda não propaga tipo (falso-negativo, não unsound).
 
 ---
 
