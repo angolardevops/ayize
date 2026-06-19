@@ -142,6 +142,14 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("capsule", dlpack_capsule), ("from_capsule", dlpack_import), ("describe", dlpack_describe)],
         )),
         "onnx" => Some(module("onnx", &[("info", onnx_info), ("load", onnx_load)])),
+        "dist" => Some(module(
+            "dist",
+            &[
+                ("all_reduce", dist_all_reduce),
+                ("all_gather", dist_all_gather),
+                ("broadcast", dist_broadcast),
+            ],
+        )),
         "dataset" => Some(module(
             "dataset",
             &[
@@ -869,6 +877,48 @@ fn gguf_tensor(args: &[Value]) -> Result<Value, String> {
     let (shape, data) =
         ayize_stdlib::gguf::read_tensor_f32(&mut r, &h, &name)?;
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape, data }))
+}
+
+// ── dist: colectivas de treino distribuído (Parte 16) ────────────────────────
+/// Extrai uma lista-de-listas de números (os shards) de um argumento.
+fn arg_shards(args: &[Value], what: &str) -> Result<Vec<Vec<f32>>, String> {
+    match args.first() {
+        Some(Value::List(outer)) => outer
+            .borrow()
+            .iter()
+            .map(|row| as_f32_list(Some(row), what))
+            .collect::<Result<Vec<_>, _>>(),
+        _ => Err(crate::codes::err(Code::E0531, format!("{what} expects a list of lists"))),
+    }
+}
+
+fn f32_list_value(v: Vec<f32>) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(
+        v.into_iter().map(|x| Value::Float(x as f64)).collect(),
+    )))
+}
+
+/// `dist.all_reduce(shards, op)` → o buffer reduzido (op = sum/mean/max/min).
+fn dist_all_reduce(args: &[Value]) -> Result<Value, String> {
+    let shards = arg_shards(args, "all_reduce")?;
+    let op = ayize_stdlib::dist::Op::parse(&arg_str(args, 1, "all_reduce")?)?;
+    Ok(f32_list_value(ayize_stdlib::dist::all_reduce(&shards, op)?))
+}
+
+/// `dist.all_gather(shards)` → a concatenação de todos os buffers.
+fn dist_all_gather(args: &[Value]) -> Result<Value, String> {
+    Ok(f32_list_value(ayize_stdlib::dist::all_gather(&arg_shards(args, "all_gather")?)))
+}
+
+/// `dist.broadcast(shards, root)` → o buffer do `root`, para todos.
+fn dist_broadcast(args: &[Value]) -> Result<Value, String> {
+    let shards = arg_shards(args, "broadcast")?;
+    let root = as_int(
+        args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "broadcast expects (shards, root)"))?,
+        "root",
+    )?
+    .max(0) as usize;
+    Ok(f32_list_value(ayize_stdlib::dist::broadcast(&shards, root)?))
 }
 
 // ── onnx: ler modelos (grafo + pesos) — Parte 16, interop ────────────────────
