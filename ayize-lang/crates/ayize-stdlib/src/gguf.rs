@@ -80,7 +80,7 @@ fn rd_u64(r: &mut impl Read) -> Result<u64, String> {
 fn rd_string(r: &mut impl Read) -> Result<String, String> {
     let n = rd_u64(r)? as usize;
     if n > 64 * 1024 * 1024 {
-        return Err(fmt("string length absurda (ficheiro corrupto?)"));
+        return Err(fmt("implausible string length (corrupt file?)"));
     }
     let mut buf = vec![0u8; n];
     r.read_exact(&mut buf).map_err(io)?;
@@ -103,7 +103,7 @@ fn rd_value(r: &mut impl Read, ty: u32) -> Result<GVal, String> {
             let elem = rd_u32(r)?;
             let count = rd_u64(r)? as usize;
             if count > 16 * 1024 * 1024 {
-                return Err(fmt("array de metadata absurdo"));
+                return Err(fmt("implausible metadata array length (corrupt file?)"));
             }
             let mut out = Vec::with_capacity(count);
             for _ in 0..count {
@@ -114,7 +114,7 @@ fn rd_value(r: &mut impl Read, ty: u32) -> Result<GVal, String> {
         10 => GVal::U64(rd_u64(r)?),
         11 => GVal::I64(rd_u64(r)? as i64),
         12 => GVal::F64(f64::from_bits(rd_u64(r)?)),
-        other => return Err(fmt(format!("tipo de metadata GGUF desconhecido: {other}"))),
+        other => return Err(fmt(format!("unknown GGUF metadata type: {other}"))),
     })
 }
 
@@ -130,7 +130,7 @@ fn rd_u16(r: &mut impl Read) -> Result<u16, String> {
 }
 
 fn io(e: std::io::Error) -> String {
-    fmt(format!("erro de leitura GGUF: {e}"))
+    fmt(format!("GGUF read error: {e}"))
 }
 fn fmt(m: impl Into<String>) -> String {
     format!("E0563: {}", m.into()) // parse/format (consistente com a taxonomia)
@@ -139,16 +139,16 @@ fn fmt(m: impl Into<String>) -> String {
 /// Lê o cabeçalho completo de um `Read + Seek` (ficheiro ou `Cursor`).
 pub fn read_header(r: &mut (impl Read + Seek)) -> Result<Header, String> {
     if rd_u32(r)? != MAGIC {
-        return Err(fmt("não é um ficheiro GGUF (magic inválido)"));
+        return Err(fmt("not a GGUF file: bad magic"));
     }
     let version = rd_u32(r)?;
     if !(2..=3).contains(&version) {
-        return Err(fmt(format!("versão GGUF não suportada: {version}")));
+        return Err(fmt(format!("unsupported GGUF version {version} (this build reads v2/v3)")));
     }
     let n_tensors = rd_u64(r)? as usize;
     let n_meta = rd_u64(r)? as usize;
     if n_tensors > 1_000_000 || n_meta > 1_000_000 {
-        return Err(fmt("contagens absurdas (ficheiro corrupto?)"));
+        return Err(fmt("implausible tensor/metadata counts (corrupt file?)"));
     }
 
     let mut metadata = Vec::with_capacity(n_meta);
@@ -163,12 +163,16 @@ pub fn read_header(r: &mut (impl Read + Seek)) -> Result<Header, String> {
         let name = rd_string(r)?;
         let n_dims = rd_u32(r)? as usize;
         if n_dims > 8 {
-            return Err(fmt("tensor com demasiadas dimensões"));
+            return Err(fmt("tensor has too many dimensions (max 8)"));
         }
         let mut shape = Vec::with_capacity(n_dims);
         for _ in 0..n_dims {
             shape.push(rd_u64(r)? as usize);
         }
+        // O ggml guarda `ne[]` com a dimensão mais rápida primeiro (ne[0] = colunas);
+        // invertemos para a convenção row-major do nosso Tensor (shape[0] = linhas).
+        // Sem isto, qualquer peso não-quadrado vinha transposto.
+        shape.reverse();
         let dtype = rd_u32(r)?;
         let offset = rd_u64(r)?;
         tensors.push(TensorInfo { name, shape, dtype, offset });
@@ -222,19 +226,20 @@ fn f16_at(raw: &[u8], off: usize) -> f32 {
 }
 
 /// Bytes em bruto que `n` elementos ocupam, segundo o tipo ggml. `None` = tipo cujo
-/// layout não desempacotamos (ex.: K-quants Q2_K…Q6_K — no roteiro).
+/// layout não desempacotamos (K-quants Q2_K…Q6_K) **ou** overflow no cálculo (shape de
+/// input não confiável) — em ambos os casos a leitura é recusada com segurança.
 fn type_raw_bytes(dtype: u32, n: usize) -> Option<usize> {
-    let blocks = || n / QK;
-    Some(match dtype {
-        0 => n * 4,             // F32
-        1 => n * 2,             // F16
-        8 => blocks() * (2 + QK), // Q8_0: d(f16) + 32×i8
-        2 => blocks() * (2 + QK / 2), // Q4_0: d(f16) + 16×(2 nibbles)
-        3 => blocks() * (2 + 2 + QK / 2), // Q4_1: d,m(f16) + nibbles
-        6 => blocks() * (2 + 4 + QK / 2), // Q5_0: d(f16) + qh(u32) + nibbles
-        7 => blocks() * (2 + 2 + 4 + QK / 2), // Q5_1: d,m(f16) + qh(u32) + nibbles
-        _ => return None,
-    })
+    let blocks = n / QK;
+    match dtype {
+        0 => n.checked_mul(4),                  // F32
+        1 => n.checked_mul(2),                  // F16
+        8 => blocks.checked_mul(2 + QK),        // Q8_0: d(f16) + 32×i8
+        2 => blocks.checked_mul(2 + QK / 2),    // Q4_0: d(f16) + 16×(2 nibbles)
+        3 => blocks.checked_mul(2 + 2 + QK / 2), // Q4_1: d,m(f16) + nibbles
+        6 => blocks.checked_mul(2 + 4 + QK / 2), // Q5_0: d(f16) + qh(u32) + nibbles
+        7 => blocks.checked_mul(2 + 2 + 4 + QK / 2), // Q5_1: d,m(f16) + qh(u32) + nibbles
+        _ => None,
+    }
 }
 
 /// Desquantiza `raw` (já com o nº exato de bytes) para `n` floats, segundo o tipo ggml.
@@ -325,7 +330,7 @@ fn dequantize(dtype: u32, raw: &[u8], n: usize) -> Result<Vec<f32>, String> {
                 out.extend_from_slice(&hi);
             }
         }
-        other => return Err(fmt(format!("desquantização de {} não implementada", dtype_name(other)))),
+        other => return Err(fmt(format!("dequantization of {} not implemented", dtype_name(other)))),
     }
     Ok(out)
 }
@@ -342,18 +347,32 @@ pub fn read_tensor_f32(
         .tensors
         .iter()
         .find(|t| t.name == name)
-        .ok_or_else(|| fmt(format!("tensor `{name}` não existe no GGUF")))?;
-    let n: usize = t.shape.iter().product::<usize>().max(if t.shape.is_empty() { 0 } else { 1 });
+        .ok_or_else(|| fmt(format!("tensor `{name}` not found in GGUF")))?;
+    // Nº de elementos com multiplicação verificada (shape vem de bytes não confiáveis).
+    let mut n: usize = 1;
+    for &d in &t.shape {
+        n = n.checked_mul(d).ok_or_else(|| fmt(format!("tensor `{name}`: shape overflow")))?;
+    }
     let raw_bytes = type_raw_bytes(t.dtype, n).ok_or_else(|| {
         fmt(format!(
-            "tensor `{name}` é {} — desquantização ainda não suportada (K-quants no roteiro)",
+            "tensor `{name}` is {} — dequantization not supported (K-quants are on the roadmap)",
             dtype_name(t.dtype)
         ))
     })?;
     if t.dtype >= 2 && !n.is_multiple_of(QK) {
-        return Err(fmt(format!("tensor `{name}`: nº de elementos ({n}) não é múltiplo de {QK}")));
+        return Err(fmt(format!("tensor `{name}`: element count ({n}) is not a multiple of {QK}")));
     }
-    r.seek(SeekFrom::Start(header.data_start + t.offset)).map_err(io)?;
+    // Cap de segurança: nunca alocar/ler mais do que resta no ficheiro (evita OOM/DoS
+    // a partir de um shape forjado) e detetar offsets fora dos limites.
+    let end = r.seek(SeekFrom::End(0)).map_err(io)?;
+    let start = header
+        .data_start
+        .checked_add(t.offset)
+        .ok_or_else(|| fmt(format!("tensor `{name}`: offset overflow")))?;
+    if start > end || raw_bytes as u64 > end - start {
+        return Err(fmt(format!("tensor `{name}` extends past end of file")));
+    }
+    r.seek(SeekFrom::Start(start)).map_err(io)?;
     let mut buf = vec![0u8; raw_bytes];
     r.read_exact(&mut buf).map_err(io)?;
     let data = dequantize(t.dtype, &buf, n)?;
@@ -380,19 +399,20 @@ mod tests {
         put_str(&mut b, "general.name");
         b.extend_from_slice(&8u32.to_le_bytes());
         put_str(&mut b, "tiny");
-        // tensor: "w" dims [2,2] type 0 (f32) offset 0
+        // tensor "w": RETANGULAR para apanhar o transpose. Em row-major queremos
+        // shape [2, 3] (2 linhas, 3 colunas); o ggml guarda ne = [3, 2] (coluna primeiro).
         put_str(&mut b, "w");
         b.extend_from_slice(&2u32.to_le_bytes()); // n_dims
-        b.extend_from_slice(&2u64.to_le_bytes());
-        b.extend_from_slice(&2u64.to_le_bytes());
+        b.extend_from_slice(&3u64.to_le_bytes()); // ne[0] = 3 (mais rápida)
+        b.extend_from_slice(&2u64.to_le_bytes()); // ne[1] = 2
         b.extend_from_slice(&0u32.to_le_bytes()); // f32
         b.extend_from_slice(&0u64.to_le_bytes()); // offset
                                                   // padding até alinhar a 32
         while b.len() % 32 != 0 {
             b.push(0);
         }
-        // dados: 4 floats
-        for v in [1.0f32, 2.0, 3.0, 4.0] {
+        // dados: 6 floats
+        for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] {
             b.extend_from_slice(&v.to_le_bytes());
         }
         b
@@ -407,11 +427,12 @@ mod tests {
         assert_eq!(h.meta("general.name"), Some(&GVal::Str("tiny".into())));
         assert_eq!(h.tensors.len(), 1);
         assert_eq!(h.tensors[0].name, "w");
-        assert_eq!(h.tensors[0].shape, vec![2, 2]);
+        // ne = [3, 2] no ficheiro → shape row-major [2, 3] (dims invertidas).
+        assert_eq!(h.tensors[0].shape, vec![2, 3]);
         assert_eq!(dtype_name(h.tensors[0].dtype), "f32");
         let (shape, data) = read_tensor_f32(&mut c, &h, "w").unwrap();
-        assert_eq!(shape, vec![2, 2]);
-        assert_eq!(data, vec![1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(shape, vec![2, 3]);
+        assert_eq!(data, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     }
 
     #[test]
