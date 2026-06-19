@@ -12,12 +12,35 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.15 (R5.1) | 2026-06-19 | **9.3** | **9.0** | **9.4** | 3.0 | 3.5 | 10.0 |
 | 0.1.14 (R5) | 2026-06-19 | 8.5 | **8.0** | 9.0 | 3.0 | 3.5 | 10.0 |
 | 0.1.13 (R4) | 2026-06-19 | **8.5** | 7.5 | **9.0** | 3.0 | 3.5 | 10.0 |
 | 0.1.12 (R3) | 2026-06-19 | 7.5 | 7.5 | **8.5** | 3.0 | 3.5 | 10.0 |
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.15 — 2026-06-19 (Sprint R5.1: polish — concorrência + taxonomia E0531)
+
+**Foco:** fechar os MINOR/LOW de Pike/Graydon e terminar a taxonomia do Guido.
+
+### ✅ Corrigido
+- **`select`-send rendezvous** — em canal unbuffered completa o encontro (igual a `c <- v`);
+  loop extraído p/ **`rendezvous_wait`** partilhado por `send` e `do_select` (fonte única).
+  Pike: *FIXED*. Teste `select_send_em_canal_unbuffered_faz_rendezvous`.
+- **Bounds-guards** — `send`/`recv`/`close` rejeitam id de canal inválido (caminho seguro,
+  sem panic/abort). Graydon: *FIXED*.
+- **Taxonomia E0531 completa** — `modules.rs` drenado: E0531=tipo-de-arg, E0533=falta-de-arg,
+  E0534=domínio/intervalo, E0535=não-serializável, E0536=io, E0562=shape, E0563=parse, E0564=HTTP.
+  Nenhuma causa distinta partilha E0531. Guido: *FIXED*.
+
+**Scores:** Pike **8.5 → 9.3**, Guido **8.0 → 9.0**, Graydon **9.0 → 9.4**.
+
+### ⏭️ Restam só as construções grandes
+- **R6 (Hugunin 3.5):** arrays n-d (strides/views), broadcasting, ufuncs, reduções por eixo.
+- **R7 (McKinney 3.0):** `Frame` colunar, colunas tipadas, `group_by`, `join`.
 
 ---
 

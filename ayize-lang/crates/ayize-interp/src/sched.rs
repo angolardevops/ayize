@@ -248,6 +248,12 @@ impl Scheduler {
 
     fn send(&self, me: usize, ch: usize, v: OwnedValue) -> bool {
         let mut g = self.lock();
+        // Defensivo: um id de canal inválido (impossível a partir de código do
+        // utilizador — viajam como `OwnedValue::Chan` cunhados por `new_chan`) não
+        // entra em pânico/abort; falha como um canal fechado.
+        if ch >= g.chans.len() {
+            return false;
+        }
         loop {
             if g.shutdown || g.chans[ch].closed {
                 return false;
@@ -258,20 +264,8 @@ impl Scheduler {
                 // Canal **unbuffered** (rendezvous): o `send` só conclui quando a
                 // mensagem é recebida — espera que o buffer esvazie (ou feche/aborte).
                 if g.chans[ch].cap == 0 {
-                    loop {
-                        if g.shutdown {
-                            return false;
-                        }
-                        if g.chans[ch].buf.is_empty() || g.chans[ch].closed {
-                            return true;
-                        }
-                        g.waiting[me] = Wait::Rendezvous(ch);
-                        let (ng, ok) = self.switch(g, me);
-                        g = ng;
-                        if !ok {
-                            return false;
-                        }
-                    }
+                    let (_g, ok) = self.rendezvous_wait(g, me, ch);
+                    return ok;
                 }
                 return true;
             }
@@ -286,6 +280,9 @@ impl Scheduler {
 
     fn recv(&self, me: usize, ch: usize) -> Option<OwnedValue> {
         let mut g = self.lock();
+        if ch >= g.chans.len() {
+            return None; // canal inválido → como fechado (defensivo, ver `send`)
+        }
         loop {
             if g.shutdown {
                 return None;
@@ -308,6 +305,9 @@ impl Scheduler {
 
     fn close(&self, ch: usize) {
         let mut g = self.lock();
+        if ch >= g.chans.len() {
+            return; // canal inválido → no-op (defensivo, ver `send`)
+        }
         g.chans[ch].closed = true;
         self.cv.notify_all();
     }
@@ -326,6 +326,32 @@ impl Scheduler {
             }
         }
         self.cv.notify_all();
+    }
+
+    /// Após depositar numa fila **unbuffered** (cap 0), completa o rendezvous:
+    /// bloqueia em `Wait::Rendezvous(ch)` até a mensagem ser recebida (buffer vazio)
+    /// ou o canal fechar. `false` se o escalonador abortou (deadlock/shutdown).
+    /// Fonte única de verdade partilhada por `send` e por `do_select` (sem divergência).
+    fn rendezvous_wait<'a>(
+        &'a self,
+        mut g: MutexGuard<'a, Sched>,
+        me: usize,
+        ch: usize,
+    ) -> (MutexGuard<'a, Sched>, bool) {
+        loop {
+            if g.shutdown {
+                return (g, false);
+            }
+            if g.chans[ch].buf.is_empty() || g.chans[ch].closed {
+                return (g, true);
+            }
+            g.waiting[me] = Wait::Rendezvous(ch);
+            let (ng, ok) = self.switch(g, me);
+            g = ng;
+            if !ok {
+                return (g, false);
+            }
+        }
     }
 
     /// Cede o token à próxima tarefa executável e espera até voltar a ser a nossa
@@ -410,11 +436,16 @@ impl Scheduler {
                         if g.chans[*ch].closed {
                             return SelResult::SendClosed(i);
                         }
-                        // Nota: dentro de `select`, um send em canal unbuffered deposita
-                        // sem esperar o encontro (sem o rendezvous completo de `<-`).
                         if g.chans[*ch].buf.len() < g.chans[*ch].accept_cap() {
                             g.chans[*ch].buf.push_back(v.clone());
                             self.cv.notify_all();
+                            // Canal unbuffered: completa o **rendezvous** também dentro
+                            // do `select` (espera a receção), igual ao `c <- v` — mesma
+                            // função (`rendezvous_wait`), sem assimetria de semântica.
+                            if g.chans[*ch].cap == 0 {
+                                let (_g, ok) = self.rendezvous_wait(g, me, *ch);
+                                return if ok { SelResult::Sent(i) } else { SelResult::Aborted };
+                            }
                             return SelResult::Sent(i);
                         }
                     }
