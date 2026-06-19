@@ -20,6 +20,7 @@ pub mod frame;
 pub mod fs;
 pub mod gguf;
 pub mod toml;
+pub mod yaml;
 pub mod gpt;
 pub mod hash;
 pub mod http;

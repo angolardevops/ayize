@@ -77,6 +77,15 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("write", toml_write),
             ],
         )),
+        "yaml" => Some(module(
+            "yaml",
+            &[
+                ("parse", yaml_parse),
+                ("to_string", yaml_to_string),
+                ("read", yaml_read),
+                ("write", yaml_write),
+            ],
+        )),
         "fs" => Some(module(
             "fs",
             &[
@@ -962,6 +971,45 @@ fn toml_write(args: &[Value]) -> Result<Value, String> {
         args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "write expects (path, table)"))?,
     )?;
     let s = ayize_stdlib::toml::to_string(&j)?;
+    ayize_stdlib::io::write(&path, &s)
+        .map_err(|e| crate::codes::err(Code::E0536, format!("could not write '{path}': {e}")))?;
+    Ok(Value::Nil)
+}
+
+// ── yaml: configuração (Parte 15) — reutiliza a árvore Json ──────────────────
+/// `yaml.parse(str)` → `Result<valor>`.
+fn yaml_parse(args: &[Value]) -> Result<Value, String> {
+    let text = arg_str(args, 0, "parse")?;
+    Ok(match ayize_stdlib::yaml::parse(&text) {
+        Ok(j) => ok(json_to_value(j)),
+        Err(e) => err(e),
+    })
+}
+
+/// `yaml.read(path)` → `Result<valor>`.
+fn yaml_read(args: &[Value]) -> Result<Value, String> {
+    let text = read_file(&arg_str(args, 0, "read")?, "read")?;
+    Ok(match ayize_stdlib::yaml::parse(&text) {
+        Ok(j) => ok(json_to_value(j)),
+        Err(e) => err(e),
+    })
+}
+
+/// `yaml.to_string(value)` → texto YAML.
+fn yaml_to_string(args: &[Value]) -> Result<Value, String> {
+    let j = value_to_json(
+        args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a value"))?,
+    )?;
+    Ok(Value::Str(Rc::new(ayize_stdlib::yaml::to_string(&j)?)))
+}
+
+/// `yaml.write(path, value)` → escreve o YAML no ficheiro. Devolve nil.
+fn yaml_write(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "write")?;
+    let j = value_to_json(
+        args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "write expects (path, value)"))?,
+    )?;
+    let s = ayize_stdlib::yaml::to_string(&j)?;
     ayize_stdlib::io::write(&path, &s)
         .map_err(|e| crate::codes::err(Code::E0536, format!("could not write '{path}': {e}")))?;
     Ok(Value::Nil)
