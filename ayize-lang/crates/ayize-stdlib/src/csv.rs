@@ -100,7 +100,7 @@ pub fn write(rows: &[Vec<String>]) -> String {
 pub fn parse_with_header(input: &str) -> Result<(Vec<String>, Vec<Vec<(String, String)>>), String> {
     let rows = parse(input)?;
     let mut it = rows.into_iter();
-    let header = it.next().ok_or_else(|| err(Code::E0581, "empty CSV (no header)"))?;
+    let header = it.next().ok_or_else(|| err(Code::E0563, "empty CSV (no header)"))?;
     let records = it
         .map(|row| header.iter().cloned().zip(row).collect::<Vec<_>>())
         .collect();

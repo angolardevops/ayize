@@ -21,13 +21,36 @@ fn map_err(e: impl std::fmt::Display) -> String {
     err(Code::E0610, e.to_string())
 }
 
-/// Tipo Arrow de uma coluna de `Cell` (pelo tipo inferido; `null`/desconhecido → Utf8).
+/// Erro de I/O de ficheiro (abrir/criar) — código próprio (E0536), distinto do interop.
+fn io_err(e: impl std::fmt::Display) -> String {
+    err(Code::E0536, e.to_string())
+}
+
+/// Tipo Arrow de uma coluna, varrendo a coluna INTEIRA (não só a 1ª célula) para não
+/// perder dados: int+float → Float64 (a via float aceita ints); qualquer não-numérico
+/// (ou mistura com bool) → Utf8 (stringifica). Tudo-bool → Boolean; vazia/só-null → Utf8.
 fn arrow_type(col: &[Cell]) -> DataType {
-    match crate::frame::dtype(col) {
-        "int" => DataType::Int64,
-        "float" => DataType::Float64,
-        "bool" => DataType::Boolean,
-        _ => DataType::Utf8,
+    let (mut has_int, mut has_float, mut has_bool, mut has_str) = (false, false, false, false);
+    for c in col {
+        match c {
+            Cell::Int(_) => has_int = true,
+            Cell::Float(_) => has_float = true,
+            Cell::Bool(_) => has_bool = true,
+            Cell::Str(_) => has_str = true,
+            Cell::Null => {}
+        }
+    }
+    let numeric = has_int || has_float;
+    if has_str || (has_bool && numeric) {
+        DataType::Utf8 // misto/heterogéneo → texto (sem perda)
+    } else if has_bool {
+        DataType::Boolean
+    } else if has_float {
+        DataType::Float64 // promove int→float quando há floats (a via float aceita ints)
+    } else if has_int {
+        DataType::Int64
+    } else {
+        DataType::Utf8 // vazia ou só-null
     }
 }
 
@@ -115,29 +138,27 @@ pub fn batch_to_frame(b: &RecordBatch) -> Frame {
 /// Escreve o `Frame` num ficheiro Parquet.
 pub fn write_parquet(f: &Frame, path: &str) -> Result<(), String> {
     let batch = frame_to_batch(f)?;
-    let file = File::create(path).map_err(map_err)?;
+    let file = File::create(path).map_err(io_err)?;
     let mut writer = ArrowWriter::try_new(file, batch.schema(), None).map_err(map_err)?;
     writer.write(&batch).map_err(map_err)?;
     writer.close().map_err(map_err)?;
     Ok(())
 }
 
-/// Lê um `Frame` de um ficheiro Parquet (concatena todos os row-groups).
+/// Lê um `Frame` de um ficheiro Parquet (concatena todos os row-groups). Os nomes das
+/// colunas vêm do SCHEMA (não do 1.º batch), por isso um ficheiro vazio (zero row-groups)
+/// devolve um frame de 0 linhas com as colunas certas — não um frame 0×0 sem schema.
 pub fn read_parquet(path: &str) -> Result<Frame, String> {
-    let file = File::open(path).map_err(map_err)?;
-    let reader = ParquetRecordBatchReaderBuilder::try_new(file).map_err(map_err)?.build().map_err(map_err)?;
-    let mut names: Vec<String> = Vec::new();
-    let mut cols: Vec<Vec<Cell>> = Vec::new();
+    let file = File::open(path).map_err(io_err)?;
+    let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(map_err)?;
+    let schema = builder.schema().clone();
+    let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+    let mut cols: Vec<Vec<Cell>> = vec![Vec::new(); names.len()];
+    let reader = builder.build().map_err(map_err)?;
     for batch in reader {
         let batch = batch.map_err(map_err)?;
-        let f = batch_to_frame(&batch);
-        if cols.is_empty() {
-            names = f.names;
-            cols = f.cols;
-        } else {
-            for (dst, src) in cols.iter_mut().zip(f.cols) {
-                dst.extend(src);
-            }
+        for (i, col) in cols.iter_mut().enumerate() {
+            col.extend(from_array(batch.column(i)));
         }
     }
     Ok(Frame { names, cols })
@@ -164,6 +185,36 @@ mod tests {
         assert_eq!(g.column("n").unwrap()[0], Cell::Int(1)); // int preservado
         assert_eq!(g.column("x").unwrap()[1], Cell::Null); // null preservado
         assert_eq!(g.column("ok").unwrap()[0], Cell::Str("true".into())); // CSV infere string
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn coluna_heterogenea_int_float_nao_perde_dados() {
+        // Regressão: uma coluna [Int(1), Float(2.5)] (1ª célula Int) era escrita como
+        // Int64 e o 2.5 caía para null. Agora arrow_type varre tudo → Float64 (sem perda).
+        let f = Frame {
+            names: vec!["c".into()],
+            cols: vec![vec![Cell::Int(1), Cell::Float(2.5)]],
+        };
+        let path = std::env::temp_dir().join("ayize_het.parquet");
+        let p = path.to_str().unwrap();
+        write_parquet(&f, p).unwrap();
+        let g = read_parquet(p).unwrap();
+        assert_eq!(g.column("c").unwrap()[0], Cell::Float(1.0));
+        assert_eq!(g.column("c").unwrap()[1], Cell::Float(2.5)); // preservado!
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn parquet_vazio_mantem_colunas() {
+        // Ficheiro com schema mas 0 linhas → frame de 0 linhas COM as colunas, não 0×0.
+        let f = Frame { names: vec!["a".into(), "b".into()], cols: vec![vec![], vec![]] };
+        let path = std::env::temp_dir().join("ayize_empty.parquet");
+        let p = path.to_str().unwrap();
+        write_parquet(&f, p).unwrap();
+        let g = read_parquet(p).unwrap();
+        assert_eq!(g.names, vec!["a", "b"]);
+        assert_eq!(g.nrows(), 0);
         let _ = std::fs::remove_file(p);
     }
 }
