@@ -33,15 +33,11 @@ fn main() {
     spawn responde(p)
     print("ping: ${<- p}")                       // 42
 
-    // 2) produtor/consumidor: drena até o canal fechar
+    // 2) produtor/consumidor: `for v in c` itera o stream até o canal fechar
     let c = chan(2)
     spawn produtor(c, 5)
     let mut soma = 0
-    loop {
-        let v = <- c
-        if v == nil { break }
-        soma += v
-    }
+    for v in c { soma += v }                     // canal como stream
     print("soma dos quadrados: ${soma}")         // 0+1+4+9+16 = 30
 
     // 3) worker pool com 3 workers
