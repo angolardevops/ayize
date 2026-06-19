@@ -804,6 +804,19 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
         }
         Value::Native(nf) => Ok(nf(&args)),
         Value::NativeFn(nf) => nf(&args).map_err(native_err),
+        // Construtor de variante com campos: `Circle(2.0)` → Value::Enum.
+        Value::EnumCtor { enum_name, variant, arity } => {
+            if args.len() != arity {
+                return Err(rt(
+                    "E0579",
+                    format!(
+                        "enum constructor `{variant}` expects {arity} field(s), got {}",
+                        args.len()
+                    ),
+                ));
+            }
+            Ok(Value::Enum { enum_name, variant, payload: Rc::new(args) })
+        }
         other => Err(rt(
             "E0530",
             format!("cannot call a value of type {}", type_name(&other)),
@@ -867,23 +880,52 @@ fn norm_index(idx: i64, len: usize) -> Option<usize> {
 
 /// Casa um padrão com um valor. `Some(binding)` = casa, com `binding = Some(nome)` para um
 /// padrão de ligação e `None` para os restantes; `None` (externo) = não casa.
-fn pattern_match<'a>(pat: &'a Pattern, v: &Value) -> Option<Option<&'a str>> {
+/// Casa um padrão com um valor. Devolve `None` se não casa, ou `Some(bindings)` com
+/// os pares `(nome, valor)` a ligar no corpo do braço (vários, para construtores).
+fn pattern_match(pat: &Pattern, v: &Value) -> Option<Vec<(String, Value)>> {
     match pat {
-        Pattern::Wildcard => Some(None),
-        Pattern::Binding(name) => Some(Some(name)),
+        Pattern::Wildcard => Some(Vec::new()),
+        Pattern::Binding(name) => Some(vec![(name.clone(), v.clone())]),
         Pattern::Int(n) => match v {
-            Value::Int(m) if m == n => Some(None),
+            Value::Int(m) if m == n => Some(Vec::new()),
             _ => None,
         },
         Pattern::Bool(b) => match v {
-            Value::Bool(m) if m == b => Some(None),
+            Value::Bool(m) if m == b => Some(Vec::new()),
             _ => None,
         },
         Pattern::Str(s) => match v {
-            Value::Str(m) if m.as_str() == s => Some(None),
+            Value::Str(m) if m.as_str() == s => Some(Vec::new()),
             _ => None,
         },
+        Pattern::Ctor(name, args) => match_ctor(name, args, v),
     }
+}
+
+/// Casa um padrão de construtor: `Ok(p)`/`Err(p)` (o `Result` embutido) ou uma
+/// variante de `enum` (`Variant(p, ...)` / `Variant`).
+fn match_ctor(name: &str, args: &[Pattern], v: &Value) -> Option<Vec<(String, Value)>> {
+    // Result embutido.
+    match (name, v) {
+        ("Ok", Value::Result(true, inner)) if args.len() == 1 => {
+            return pattern_match(&args[0], inner);
+        }
+        ("Err", Value::Result(false, inner)) if args.len() == 1 => {
+            return pattern_match(&args[0], inner);
+        }
+        _ => {}
+    }
+    // Variante de enum.
+    if let Value::Enum { variant, payload, .. } = v {
+        if variant.as_str() == name && payload.len() == args.len() {
+            let mut binds = Vec::new();
+            for (p, val) in args.iter().zip(payload.iter()) {
+                binds.extend(pattern_match(p, val)?);
+            }
+            return Some(binds);
+        }
+    }
+    None
 }
 
 /// Executa um statement. `Ok(None)` = continua; `Ok(Some(Flow::Return))` = sai do bloco.
@@ -1104,10 +1146,10 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::Match { scrutinee, arms } => {
             let v = eval_expr(scrutinee, env)?;
             for arm in arms {
-                if let Some(binding) = pattern_match(&arm.pattern, &v) {
+                if let Some(binds) = pattern_match(&arm.pattern, &v) {
                     let scope = child(env);
-                    if let Some(name) = binding {
-                        scope.borrow_mut().define(name, v.clone());
+                    for (name, val) in binds {
+                        scope.borrow_mut().define(&name, val);
                     }
                     return match exec_block(&arm.body, &scope)? {
                         Flow::Normal => Ok(None),

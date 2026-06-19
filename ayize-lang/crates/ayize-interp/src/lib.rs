@@ -169,6 +169,20 @@ pub(crate) fn define_program_into(
                 .define(&format!("{}#{}", t.name, m.name), cl);
         }
     }
+    // Variantes de cada `enum`: nulárias → o valor directamente; com campos → um
+    // construtor chamável. Ficam no env pelo nome da variante (`Circle`, `Empty`).
+    for e in &prog.enums {
+        let ename = Rc::new(e.name.clone());
+        for v in &e.variants {
+            let variant = Rc::new(v.name.clone());
+            let val = if v.fields.is_empty() {
+                Value::Enum { enum_name: ename.clone(), variant, payload: Rc::new(Vec::new()) }
+            } else {
+                Value::EnumCtor { enum_name: ename.clone(), variant, arity: v.fields.len() }
+            };
+            env.borrow_mut().define(&v.name, val);
+        }
+    }
     Ok(())
 }
 
@@ -354,6 +368,51 @@ pub fn load(src: &str) -> Env {
 /// Corre um programa (versão de conveniência que entra em pânico em erro — testes).
 pub fn run(src: &str) -> Value {
     try_run(src).expect("invalid Ayize program")
+}
+
+#[cfg(test)]
+mod enum_tests {
+    use super::*;
+
+    fn int(src: &str) -> i64 {
+        match try_run(src).unwrap() {
+            Value::Int(n) => n,
+            v => panic!("expected int, got {v:?}"),
+        }
+    }
+
+    #[test]
+    fn enum_construct_and_match() {
+        let src = "enum Shape { Circle(int), Rect(int, int), Empty } \
+                   fn area(s) { match s { \
+                       Circle(r) => { return r * r } \
+                       Rect(w, h) => { return w * h } \
+                       Empty => { return 0 } } } \
+                   fn main() { return area(Rect(3, 4)) + area(Circle(2)) + area(Empty) }";
+        assert_eq!(int(src), 16); // Rect 12 + Circle 4 + Empty 0
+    }
+
+    #[test]
+    fn ok_err_constructor_patterns() {
+        let src = r#"fn parse(n) { if n < 0 { return Err("neg") } return Ok(n * 2) }
+                     fn main() { match parse(21) { Ok(v) => { return v } Err(e) => { return 0 - 1 } } }"#;
+        assert_eq!(int(src), 42);
+        let src2 = r#"fn parse(n) { if n < 0 { return Err("neg") } return Ok(n * 2) }
+                      fn main() { match parse(0 - 5) { Ok(v) => { return v } Err(e) => { return 0 - 7 } } }"#;
+        assert_eq!(int(src2), -7);
+    }
+
+    #[test]
+    fn non_exhaustive_match_is_an_error() {
+        // sem `_` nem cobrir B → E0547 (nunca falha em silêncio)
+        assert!(try_run("enum E { A, B } fn main() { match B { A => { return 1 } } }").is_err());
+    }
+
+    #[test]
+    fn wrong_arity_construction_errors() {
+        // Pair tem aridade 2; chamar com 1 → E0579
+        assert!(try_run("enum E { Pair(int, int) } fn main() { return Pair(1) }").is_err());
+    }
 }
 
 #[cfg(test)]

@@ -56,6 +56,19 @@ pub enum Value {
     /// Um canal de concorrência: guarda o **id** no `Scheduler` partilhado. Criado
     /// por `chan()`, usado com `c <- v` (send) e `<- c` (recv).
     Channel(usize),
+    /// Um valor de um `enum` (tipo-soma): a variante + os seus campos.
+    Enum {
+        enum_name: Rc<String>,
+        variant: Rc<String>,
+        payload: Rc<Vec<Value>>,
+    },
+    /// Um construtor de variante com campos (`Circle`) — chamável: `Circle(2.0)`.
+    /// As variantes nulárias (`Empty`) resolvem diretamente para `Value::Enum`.
+    EnumCtor {
+        enum_name: Rc<String>,
+        variant: Rc<String>,
+        arity: usize,
+    },
 }
 
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
@@ -77,6 +90,8 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Module { .. } => "module",
         Value::Object { .. } => "object",
         Value::Channel(_) => "channel",
+        Value::Enum { .. } => "enum",
+        Value::EnumCtor { .. } => "enum constructor",
     }
 }
 
@@ -122,6 +137,15 @@ pub fn display(v: &Value) -> String {
         Value::Module { name, .. } => format!("<module {name}>"),
         Value::Object { type_name, .. } => format!("<{type_name}>"),
         Value::Channel(id) => format!("<channel {id}>"),
+        Value::Enum { variant, payload, .. } => {
+            if payload.is_empty() {
+                variant.to_string()
+            } else {
+                let parts: Vec<String> = payload.iter().map(display).collect();
+                format!("{variant}({})", parts.join(", "))
+            }
+        }
+        Value::EnumCtor { variant, .. } => format!("<ctor {variant}>"),
     }
 }
 
@@ -149,6 +173,10 @@ impl PartialEq for Value {
             ) => ta == tb && *fa.borrow() == *fb.borrow(),
             (Result(oa, a), Result(ob, b)) => oa == ob && a == b,
             (Channel(a), Channel(b)) => a == b,
+            (
+                Enum { enum_name: ea, variant: va, payload: pa },
+                Enum { enum_name: eb, variant: vb, payload: pb },
+            ) => ea == eb && va == vb && pa == pb,
             _ => false, // closures e nativas nunca são iguais
         }
     }
@@ -174,6 +202,8 @@ impl std::fmt::Debug for Value {
             Module { name, .. } => write!(f, "<module {name}>"),
             Object { type_name, .. } => write!(f, "<{type_name}>"),
             Channel(id) => write!(f, "<channel {id}>"),
+            Enum { variant, payload, .. } => write!(f, "Enum({variant}, {payload:?})"),
+            EnumCtor { variant, .. } => write!(f, "<ctor {variant}>"),
         }
     }
 }
