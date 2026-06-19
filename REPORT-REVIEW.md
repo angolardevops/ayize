@@ -12,6 +12,7 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.17 (R7) | 2026-06-19 | 9.3 | 9.0 | 9.4 | **7.0** | 7.5 | 10.0 |
 | 0.1.16 (R6) | 2026-06-19 | 9.3 | 9.0 | 9.4 | 3.0 | **7.5** | 10.0 |
 | 0.1.15 (R5.1) | 2026-06-19 | **9.3** | **9.0** | **9.4** | 3.0 | 3.5 | 10.0 |
 | 0.1.14 (R5) | 2026-06-19 | 8.5 | **8.0** | 9.0 | 3.0 | 3.5 | 10.0 |
@@ -20,6 +21,31 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.17 — 2026-06-19 (Sprint R7: Frame colunar — mini-DataFrame)
+
+**Foco:** dar à Ayize uma camada de dados tabular real (McKinney).
+
+### ✅ Corrigido (todos os BLOCKERs)
+- **Frame colunar + colunas tipadas + nulls** — `frame.rs`: `Frame{names, cols:Vec<Vec<Cell>>}`,
+  `Cell` (Null/Int/Float/Str/Bool), `infer_column` (inferência por coluna; `""`/`NA`/`null`→Null;
+  parse falha → coluna vira string, não perde a linha). `data.from_csv`/`read_csv`. McKinney: *FIXED*.
+- **group_by + join** — split-apply-combine (`group_by(key, {col:op})`, ops sum/mean/min/max/count,
+  nulls ignorados); inner `join(other, on)`. McKinney: *FIXED*.
+- **Vetorizado por coluna** — `df.col("v").gt(15)` → máscara → `df.filter(mask)`; `add/sub/mul/div`
+  escalar. McKinney: *FIXED*.
+- **reduce/agregações** — listas: `reduce(f, init)`, `min/max/mean/any/all`; Frame/Column:
+  `sum/mean/min/max/count`. McKinney: *FIXED*.
+
+**Score:** McKinney **3 → 7**. Exemplo `examples/stdlib/dataframe.az`. O one-liner
+`vendas.group_by("regiao", {"valor":"mean"})` substitui ~12 linhas de loop manual.
+
+### ⏭️ Caminho p/ McKinney 9–10 (R7.1)
+- left/outer join (inner-only deixa cair linhas em silêncio); group_by multi-chave;
+  `sort_values`; múltiplas aggs por coluna (lista de pares); `fillna`/`dropna`;
+  aritmética coluna-a-coluna; pivot; layout de array tipado; Arrow.
 
 ---
 
