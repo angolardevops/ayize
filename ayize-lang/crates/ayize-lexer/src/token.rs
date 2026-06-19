@@ -72,6 +72,7 @@ pub enum Token {
     #[token("match")]    Match,
     #[token("defer")]    Defer,
     #[token("spawn")]    Spawn,
+    #[token("select")]   Select,
     #[token("contract")] Contract,
     #[token("type")]     Type,
     #[token("import")]   Import,
