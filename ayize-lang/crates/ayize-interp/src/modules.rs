@@ -1857,6 +1857,29 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
 
 fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
+        // .lora(rank, [alpha=rank], [seed=0]) → ativa PEFT/LoRA: congela a base e passa
+        // a treinar SÓ os adaptadores. Daqui em diante, `.train(...)` afina só os
+        // adaptadores. Devolve `true` (LoRA ativo).
+        "lora" => {
+            let rank = as_int(
+                args.first().ok_or_else(|| crate::codes::err(Code::E0533, "lora expects a rank"))?,
+                "lora rank",
+            )?;
+            if rank <= 0 {
+                return Err(crate::codes::err(Code::E0534, "lora rank must be > 0"));
+            }
+            let alpha = match args.get(1) {
+                Some(_) => as_float(args, 1, "lora alpha")? as f32,
+                None => rank as f32,
+            };
+            let seed = match args.get(2) {
+                Some(Value::Int(s)) if *s >= 0 => *s as u64,
+                _ => 0,
+            };
+            let mut rng = ayize_stdlib::random::Rng::new(seed);
+            g.enable_lora(rank as usize, alpha, &mut rng);
+            Ok(Value::Bool(g.lora_active()))
+        }
         // .train(ids, steps, lr) → {first, last} (a loss inicial e final)
         "train" => {
             let ids = arg_ids(args, 0, "train")?;

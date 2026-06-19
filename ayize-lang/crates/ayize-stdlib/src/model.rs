@@ -91,6 +91,33 @@ impl LoraLinear {
     }
 }
 
+/// Adaptador LoRA **sem dono da base** (só `A`/`B`): para envolver `Linear` já
+/// existentes (ex.: as do `Gpt`) sem as mover. `delta(x) = scaling · ((x·A)·B)` soma-se
+/// à saída da base; `params()` dá só `A`/`B` (a base fica congelada por fora).
+pub struct LoraAdapter {
+    pub a: Var, // [in, r]
+    pub b: Var, // [r, out]
+    pub scaling: f32,
+}
+
+impl LoraAdapter {
+    pub fn new(in_dim: usize, out_dim: usize, rank: usize, alpha: f32, rng: &mut Rng) -> Self {
+        let k = 1.0 / (in_dim as f32).sqrt();
+        let a: Vec<f32> = (0..in_dim * rank).map(|_| rng.uniform(-k as f64, k as f64) as f32).collect();
+        LoraAdapter {
+            a: Var::new(Tensor::matrix(in_dim, rank, a).expect("lora a")),
+            b: Var::new(Tensor::zeros(vec![rank, out_dim])), // B=0 → ΔW inicial = 0
+            scaling: alpha / rank as f32,
+        }
+    }
+    pub fn delta(&self, x: &Var) -> Var {
+        ag::scale(&ag::matmul(&ag::matmul(x, &self.a), &self.b), self.scaling)
+    }
+    pub fn params(&self) -> Vec<Var> {
+        vec![self.a.clone(), self.b.clone()]
+    }
+}
+
 /// **LayerNorm** treinável sobre `d` features: `gamma` (escala, init 1) e `beta`
 /// (desvio, init 0), ambos `[d]`. Normaliza cada linha e aplica `gamma·x̂ + beta`.
 /// É o que estabiliza transformers profundos (pre-norm: normalizar antes de cada

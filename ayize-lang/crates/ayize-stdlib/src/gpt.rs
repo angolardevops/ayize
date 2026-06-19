@@ -10,7 +10,8 @@
 //!   logits = head(lnf(x))                       // norm final + [seq, vocab]
 
 use crate::autograd::{self as ag, Var};
-use crate::model::{multi_head_attention, Embedding, LayerNorm, Linear};
+use crate::model::{multi_head_attention, Embedding, LayerNorm, Linear, LoraAdapter};
+use std::cell::RefCell;
 use crate::random::Rng;
 
 pub struct Gpt {
@@ -28,6 +29,16 @@ pub struct Gpt {
     heads: usize,
     /// Probabilidade de dropout residual (só aplicada em treino). 0 = desligado.
     pub dropout: f32,
+    /// Adaptadores LoRA (opt-in via `enable_lora`). `None` = modelo normal (caminho
+    /// byte-idêntico ao de antes). `Some` = a base congela e só os adaptadores treinam.
+    lora: RefCell<Option<GptLora>>,
+}
+
+/// Adaptadores LoRA das `Linear` treináveis do GPT (fc1/fc2/head).
+struct GptLora {
+    fc1: LoraAdapter,
+    fc2: LoraAdapter,
+    head: LoraAdapter,
 }
 
 impl Gpt {
@@ -46,6 +57,35 @@ impl Gpt {
             d,
             heads,
             dropout: 0.0,
+            lora: RefCell::new(None),
+        }
+    }
+
+    /// Ativa LoRA (PEFT): cria adaptadores de rank `rank` (escala `alpha`) sobre
+    /// fc1/fc2/head e **congela a base** — a partir daqui, `params()` devolve só os
+    /// adaptadores, por isso o `train` afina só uma fração ínfima dos pesos.
+    pub fn enable_lora(&self, rank: usize, alpha: f32, rng: &mut Rng) {
+        let hidden = self.fc1.w.value().shape[1]; // fc1: [d, hidden]
+        let lora = GptLora {
+            fc1: LoraAdapter::new(self.d, hidden, rank, alpha, rng),
+            fc2: LoraAdapter::new(hidden, self.d, rank, alpha, rng),
+            head: LoraAdapter::new(self.d, self.vocab, rank, alpha, rng),
+        };
+        *self.lora.borrow_mut() = Some(lora);
+    }
+
+    /// `true` se LoRA está ativo.
+    pub fn lora_active(&self) -> bool {
+        self.lora.borrow().is_some()
+    }
+
+    /// Forward de uma `Linear` com o atalho LoRA somado, se ativo (`select` escolhe
+    /// qual adaptador). Sem LoRA, é exatamente `base.forward(x)` — caminho inalterado.
+    fn lin_fwd(&self, base: &Linear, x: &Var, select: fn(&GptLora) -> &LoraAdapter) -> Var {
+        let y = base.forward(x);
+        match &*self.lora.borrow() {
+            Some(l) => ag::add(&y, &select(l).delta(x)),
+            None => y,
         }
     }
 
@@ -63,7 +103,7 @@ impl Gpt {
     }
 
     fn forward_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
-        self.head.forward(&self.features_impl(ids, training, rng))
+        self.lin_fwd(&self.head, &self.features_impl(ids, training, rng), |l| &l.head)
     }
 
     /// A representação interna `[seq, d]` (saída da norm final, ANTES do head de
@@ -75,14 +115,22 @@ impl Gpt {
         // Atenção pre-norm + dropout residual.
         let attn = multi_head_attention(&self.ln1.forward(&x), &self.ln1.forward(&x), &self.ln1.forward(&x), self.heads);
         let x = ag::add(&x, &ag::dropout(&attn, self.dropout, training, rng));
-        // MLP pre-norm + dropout residual.
-        let mlp = self.fc2.forward(&ag::gelu(&self.fc1.forward(&self.ln2.forward(&x))));
+        // MLP pre-norm + dropout residual (com atalho LoRA em fc1/fc2 se ativo).
+        let h = self.lin_fwd(&self.fc1, &self.ln2.forward(&x), |l| &l.fc1);
+        let mlp = self.lin_fwd(&self.fc2, &ag::gelu(&h), |l| &l.fc2);
         let x = ag::add(&x, &ag::dropout(&mlp, self.dropout, training, rng));
         // Norm final (a representação que a head — de vocab ou de finetuning — recebe).
         self.lnf.forward(&x)
     }
 
     pub fn params(&self) -> Vec<Var> {
+        // Com LoRA ativo, treinam-se SÓ os adaptadores (a base fica congelada).
+        if let Some(l) = &*self.lora.borrow() {
+            let mut p = l.fc1.params();
+            p.extend(l.fc2.params());
+            p.extend(l.head.params());
+            return p;
+        }
         let mut p = self.tok.params();
         for src in [
             self.pos.params(),
@@ -504,5 +552,30 @@ mod tests {
         let gpt = Gpt::new(5, 8, 4, 16, 2, &mut rng);
         let logits = gpt.forward(&[1, 2, 3]).value();
         assert_eq!(logits.shape, vec![3, 5]); // [seq, vocab]
+    }
+
+    #[test]
+    fn lora_no_gpt_congela_base_e_treina_adaptadores() {
+        let mut rng = Rng::new(7);
+        let gpt = Gpt::new(8, 16, 6, 32, 2, &mut rng);
+        let full = gpt.params().len();
+        let before = gpt.state(); // pesos da base (sem adaptadores)
+
+        gpt.enable_lora(4, 4.0, &mut rng);
+        assert!(gpt.lora_active());
+        // Com LoRA, params() = só os 3 pares A/B (fc1/fc2/head) = 6 Vars << base.
+        assert_eq!(gpt.params().len(), 6);
+        assert!(6 < full);
+
+        // Afina só os adaptadores — a loss desce.
+        let ids = vec![0, 1, 2, 3, 4, 5];
+        let (f, l) = train_next_token(&gpt, &ids, 30, 0.05);
+        assert!(l < f, "loss não desceu no finetune LoRA: {f} -> {l}");
+
+        // A base ficou CONGELADA: o state dict é idêntico antes/depois.
+        let after = gpt.state();
+        for ((n1, t1), (_n2, t2)) in before.iter().zip(&after) {
+            assert_eq!(t1.data, t2.data, "a base `{n1}` mudou — devia estar congelada");
+        }
     }
 }
