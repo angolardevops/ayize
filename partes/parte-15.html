@@ -238,12 +238,26 @@ fn main() {
     print(back.schema())                       // tipos preservados no round-trip
 }</code></pre>
         </div>
+        <p>Para <strong>configuração</strong>, há o módulo <code>toml</code>: <code>toml.parse(str)</code>/
+        <code>toml.read(path)</code> dão a tabela (um mapa) e <code>toml.to_string(map)</code>/
+        <code>toml.write(path, map)</code> serializam de volta. Os inteiros mantêm-se inteiros no round-trip
+        (<code>port = 8080</code>, não <code>8080.0</code>).</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">toml.az — saída real</span></div>
+<pre><code class="language-python">import toml
+
+fn main() {
+    let cfg = toml.parse("title = \"Ayize\"\nport = 8080\n\n[server]\nhost = \"localhost\"\n")?
+    let server = cfg["server"]
+    print("port=${cfg["port"]} host=${server["host"]}")   // port=8080 host=localhost
+}</code></pre>
+        </div>
         <div class="callout warn">
           <span class="ico">🚧</span>
           <div><p class="ct-title">Roteiro (ainda não implementado)</p>
-          <p>YAML/TOML e <code>dlpack</code> (interop zero-copy de tensores) estão no roteiro
-          desta parte mas ainda não estão na stdlib — esta página assinala honestamente o que já corre vs o que é
-          design. Comprehensions, <code>set</code>, JSON, Arrow/Parquet, ndarray e DataFrame já estão prontos e testados.</p></div>
+          <p>YAML e <code>dlpack</code> (interop zero-copy de tensores) estão no roteiro desta parte mas ainda não
+          estão na stdlib — esta página assinala honestamente o que já corre vs o que é design. Comprehensions,
+          <code>set</code>, JSON, <strong>TOML</strong>, Arrow/Parquet, ndarray e DataFrame já estão prontos e testados.</p></div>
         </div>
       </section>
 
