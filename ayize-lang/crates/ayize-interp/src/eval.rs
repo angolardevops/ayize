@@ -2,7 +2,7 @@
 
 use crate::env::{assign, child, lookup, Env};
 use crate::value::{display, type_name, Value};
-use ayize_parser::ast::{BinOp, Block, Expr, Pattern, SelectOp, Spanned, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, Expr, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -432,27 +432,9 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         }
         // `if`/`match` como expressões (produzem valor).
         Expr::If { cond, then_block, else_block } => {
-            if matches!(eval_expr(cond, env)?, Value::Bool(true)) {
-                eval_block_value(then_block, env)
-            } else if let Some(eb) = else_block {
-                eval_block_value(eb, env)
-            } else {
-                Ok(Value::Nil)
-            }
+            eval_if_value(cond, then_block, else_block, env)
         }
-        Expr::Match { scrutinee, arms } => {
-            let v = eval_expr(scrutinee, env)?;
-            for arm in arms {
-                if let Some(binds) = pattern_match(&arm.pattern, &v) {
-                    let scope = child(env);
-                    for (name, val) in binds {
-                        scope.borrow_mut().define(&name, val);
-                    }
-                    return eval_block_value(&arm.body, &scope);
-                }
-            }
-            Err(rt("E0547", "no match arm matched the value (add a `_` arm)"))
-        }
+        Expr::Match { scrutinee, arms } => eval_match_value(scrutinee, arms, env),
         Expr::Field { base, name } => {
             let b = eval_expr(base, env)?;
             match &b {
@@ -1382,11 +1364,50 @@ fn eval_block_value(block: &Block, env: &Env) -> EvalResult<Value> {
     }
     match &last.node {
         Stmt::Expr(e) => eval_expr(e, &scope),
+        // Um `if`/`match`-statement na CAUDA do bloco produz o valor do ramo escolhido
+        // (estilo Rust) — permite `if c { match ... }` como expressão.
+        Stmt::If { cond, then_block, else_block } => {
+            eval_if_value(cond, then_block, else_block, &scope)
+        }
+        Stmt::Match { scrutinee, arms } => eval_match_value(scrutinee, arms, &scope),
         other => match exec_stmt(other, &scope)? {
             None => Ok(Value::Nil),
             Some(_) => Err(rt("E0580", EXPR_FLOW)),
         },
     }
+}
+
+/// Avalia um `if` como expressão (valor do ramo, ou `nil` sem `else`). Partilhado
+/// pelo `Expr::If` e pelo `if`-statement na cauda de um bloco-expressão.
+fn eval_if_value(
+    cond: &Expr,
+    then_block: &Block,
+    else_block: &Option<Block>,
+    env: &Env,
+) -> EvalResult<Value> {
+    if matches!(eval_expr(cond, env)?, Value::Bool(true)) {
+        eval_block_value(then_block, env)
+    } else if let Some(eb) = else_block {
+        eval_block_value(eb, env)
+    } else {
+        Ok(Value::Nil)
+    }
+}
+
+/// Avalia um `match` como expressão (valor do ramo que casa). Sem braço a casar →
+/// E0547. Partilhado pelo `Expr::Match` e pelo `match`-statement na cauda.
+fn eval_match_value(scrutinee: &Expr, arms: &[MatchArm], env: &Env) -> EvalResult<Value> {
+    let v = eval_expr(scrutinee, env)?;
+    for arm in arms {
+        if let Some(binds) = pattern_match(&arm.pattern, &v) {
+            let scope = child(env);
+            for (name, val) in binds {
+                scope.borrow_mut().define(&name, val);
+            }
+            return eval_block_value(&arm.body, &scope);
+        }
+    }
+    Err(rt("E0547", "no match arm matched the value (add a `_` arm)"))
 }
 
 fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
