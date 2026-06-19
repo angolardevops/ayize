@@ -371,6 +371,54 @@ pub fn run(src: &str) -> Value {
 }
 
 #[cfg(test)]
+mod expr_tests {
+    use super::*;
+
+    fn int(src: &str) -> i64 {
+        match try_run(src).unwrap() {
+            Value::Int(n) => n,
+            v => panic!("expected int, got {v:?}"),
+        }
+    }
+
+    #[test]
+    fn if_expression() {
+        assert_eq!(int("fn main(){ return if true { 1 } else { 2 } }"), 1);
+        assert_eq!(int("fn main(){ return if false { 1 } else { 2 } }"), 2);
+        assert_eq!(
+            int("fn main(){ let n=7  return if n>0 { 10 } else if n<0 { 20 } else { 30 } }"),
+            10
+        );
+    }
+
+    #[test]
+    fn if_expr_block_with_trailing_value() {
+        assert_eq!(int("fn main(){ return if true { let t = 20  t + 1 } else { 0 } }"), 21);
+    }
+
+    #[test]
+    fn if_expr_no_else_is_nil() {
+        assert_eq!(try_run("fn main(){ return if false { 1 } }").unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn match_expression() {
+        let src = "enum E { A(int), B } \
+                   fn main(){ return match A(5) { A(n) => n * n  B => 0 } }";
+        assert_eq!(int(src), 25);
+        let src2 = r#"fn p(n){ if n < 0 { return Err("x") }  return Ok(n) }
+                      fn main(){ return match p(9) { Ok(v) => v  Err(e) => 0 - 1 } }"#;
+        assert_eq!(int(src2), 9);
+    }
+
+    #[test]
+    fn control_flow_in_expr_branch_is_an_error() {
+        // E0580 — `return`/`break` num ramo de if/match-expressão.
+        assert!(try_run("fn main(){ let x = if true { return 5 } else { 0 }  return x }").is_err());
+    }
+}
+
+#[cfg(test)]
 mod enum_tests {
     use super::*;
 

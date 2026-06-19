@@ -339,6 +339,24 @@ impl Resolver {
                     self.resolve_expr(c);
                 }
             }
+            Expr::If { cond, then_block, else_block } => {
+                self.resolve_expr(cond);
+                self.resolve_block(then_block);
+                if let Some(eb) = else_block {
+                    self.resolve_block(eb);
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                self.resolve_expr(scrutinee);
+                for arm in arms {
+                    self.begin();
+                    self.declare_pattern(&arm.pattern);
+                    for s in &arm.body {
+                        self.resolve_stmt(&s.node);
+                    }
+                    self.end();
+                }
+            }
             Expr::StructLit { fields, .. } => {
                 // o nome do tipo não é um valor; só resolvemos os valores dos campos.
                 for (_, v) in fields {
