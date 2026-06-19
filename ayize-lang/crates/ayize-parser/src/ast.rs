@@ -243,6 +243,9 @@ pub enum Pattern {
     Wildcard,
     /// Um nome — casa com qualquer valor e **liga-o** a esse nome no corpo do braço.
     Binding(String),
+    /// Padrão de construtor: `Ok(x)`, `Err(e)`, ou uma variante de `enum`
+    /// (`Circle(r)`, `Empty`). Casa pela identidade do construtor e liga os campos.
+    Ctor(String, Vec<Pattern>),
 }
 
 /// Uma dimensão de um tensor na anotação de tipo: simbólica (`s`, `d`, `k` — uma
@@ -320,6 +323,22 @@ pub struct Program {
     pub functions: Vec<Function>,
     pub types: Vec<TypeDecl>,
     pub contracts: Vec<Contract>,
+    pub enums: Vec<EnumDecl>,
+}
+
+/// Declaração de um `enum` (tipo-soma): `enum Shape { Circle(float), Empty }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumDecl {
+    pub name: String,
+    pub variants: Vec<EnumVariant>,
+    pub doc: Option<String>,
+}
+
+/// Uma variante de `enum`: um nome e os tipos dos seus campos (vazio = nulária).
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnumVariant {
+    pub name: String,
+    pub fields: Vec<Type>,
 }
 
 /// Uma função: nome, parâmetros, retorno opcional, corpo e doc-comment.

@@ -180,13 +180,27 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
             Stmt::Match { scrutinee, arms } => {
                 collect_names_expr(scrutinee, names);
                 for arm in arms {
-                    if let ayize_parser::ast::Pattern::Binding(n) = &arm.pattern {
-                        names.insert(n.clone());
-                    }
+                    collect_pattern_names(&arm.pattern, names);
                     collect_names_block(&arm.body, names);
                 }
             }
         }
+    }
+}
+
+/// Recolhe as ligações de um padrão (incl. os campos de um construtor).
+fn collect_pattern_names(pat: &ayize_parser::ast::Pattern, names: &mut HashSet<String>) {
+    use ayize_parser::ast::Pattern;
+    match pat {
+        Pattern::Binding(n) => {
+            names.insert(n.clone());
+        }
+        Pattern::Ctor(_, args) => {
+            for a in args {
+                collect_pattern_names(a, names);
+            }
+        }
+        _ => {}
     }
 }
 

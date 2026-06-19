@@ -238,9 +238,30 @@ impl Parser {
             }
             Some(Token::Ident(name)) => {
                 self.advance();
-                Ok(if name == "_" { Pattern::Wildcard } else { Pattern::Binding(name) })
+                if name == "_" {
+                    return Ok(Pattern::Wildcard);
+                }
+                // Construtor com campos: `Ok(x)`, `Rect(w, h)`.
+                if self.peek() == Some(&Token::LParen) {
+                    self.advance();
+                    let mut args = Vec::new();
+                    while self.peek() != Some(&Token::RParen) {
+                        args.push(self.parse_pattern()?);
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(Token::RParen)?;
+                    return Ok(Pattern::Ctor(name, args));
+                }
+                // PascalCase sem `(` → construtor nulário (`Empty`); senão, binding.
+                if name.chars().next().is_some_and(char::is_uppercase) {
+                    Ok(Pattern::Ctor(name, Vec::new()))
+                } else {
+                    Ok(Pattern::Binding(name))
+                }
             }
-            _ => Err(self.error("expected a pattern (literal, name, or `_`)")),
+            _ => Err(self.error("expected a pattern (literal, constructor, name, or `_`)")),
         }
     }
 
@@ -428,10 +449,36 @@ impl Parser {
             match self.peek() {
                 Some(Token::Type) => prog.types.push(self.parse_type_decl(doc)?),
                 Some(Token::Contract) => prog.contracts.push(self.parse_contract(doc)?),
+                Some(Token::Enum) => prog.enums.push(self.parse_enum(doc)?),
                 _ => prog.functions.push(self.parse_function_with_doc(doc)?),
             }
         }
         Ok(prog)
+    }
+
+    /// `enum Nome { Variante, Variante(Tipo, ...), ... }` (vírgula opcional entre variantes).
+    fn parse_enum(&mut self, doc: Option<String>) -> Result<EnumDecl, ParseError> {
+        self.expect(Token::Enum)?;
+        let name = self.ident()?;
+        self.expect(Token::LBrace)?;
+        let mut variants = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let vname = self.ident()?;
+            let mut fields = Vec::new();
+            if self.eat(&Token::LParen) {
+                while self.peek() != Some(&Token::RParen) {
+                    fields.push(self.parse_type()?);
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Token::RParen)?;
+            }
+            variants.push(EnumVariant { name: vname, fields });
+            self.eat(&Token::Comma); // separador opcional
+        }
+        self.expect(Token::RBrace)?;
+        Ok(EnumDecl { name, variants, doc })
     }
 
     /// `contract Nome { fn metodo(self, ...) [-> Tipo] ... }` (assinaturas, sem corpo).
