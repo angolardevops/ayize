@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-cli"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-compiler",
  "ayize-driver",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-compiler"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-driver"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-interp",
  "ayize-lexer",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-hal"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "bytemuck",
  "pollster",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-interp"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
@@ -134,14 +134,14 @@ dependencies = [
 
 [[package]]
 name = "ayize-lexer"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "logos",
 ]
 
 [[package]]
 name = "ayize-lsp"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
@@ -150,21 +150,21 @@ dependencies = [
 
 [[package]]
 name = "ayize-parser"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-lexer",
 ]
 
 [[package]]
 name = "ayize-runtime"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-hal",
 ]
 
 [[package]]
 name = "ayize-sema"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
@@ -172,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-stdlib"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-hal",
  "rustls",
@@ -181,7 +181,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-typeck"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
