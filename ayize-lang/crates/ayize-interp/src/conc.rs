@@ -130,6 +130,17 @@ pub fn recv(chan: &Value) -> Result<Value, String> {
     }
 }
 
+/// Como `recv`, mas distingue "canal fechado" (`None`) de "recebeu um valor" (mesmo
+/// que esse valor seja `nil`). Usado por `for v in canal` (stream até fechar).
+pub fn recv_opt(chan: &Value) -> Result<Option<Value>, String> {
+    let id = chan_id(chan)?;
+    match with_ctx(|e| e.ctx.recv(id))? {
+        Some(o) => Ok(Some(from_owned(o))),
+        None if with_ctx(|e| e.ctx.is_shutdown())? => Err(DEADLOCK.into()),
+        None => Ok(None),
+    }
+}
+
 const DEADLOCK: &str = "E0576: deadlock — every task is blocked (no send can make progress)";
 
 /// Uma operação de `select` já avaliada (canal + valor de envio, se for um send).
@@ -291,6 +302,27 @@ mod tests {
     fn select_send_case() {
         let src = "fn main(){ let c=chan(1)  select { case c <- 42: {} default: {} }  return <- c }";
         assert_eq!(run_int(src), 42);
+    }
+
+    #[test]
+    fn for_over_channel_streams_until_closed() {
+        let src = "fn gen(c, n){ for i in 0..n { c <- i * i }  close(c) } \
+                   fn main(){ let c=chan(2)  spawn gen(c, 5)  let mut t=0  for v in c { t += v }  return t }";
+        assert_eq!(run_int(src), 30);
+    }
+
+    #[test]
+    fn for_over_channel_passes_nil_as_a_value() {
+        // `nil` é um valor que flui; só `close` termina a iteração.
+        let src = "fn gen(c){ c <- 1  c <- nil  c <- 3  close(c) } \
+                   fn main(){ let c=chan(3)  spawn gen(c)  let mut n=0  for v in c { n += 1 }  return n }";
+        assert_eq!(run_int(src), 3);
+    }
+
+    #[test]
+    fn lazy_range_sums() {
+        assert_eq!(run_int("fn main(){ let mut s=0  for i in 0..100 { s += i }  return s }"), 4950);
+        assert_eq!(run_int("fn main(){ let mut s=0  for i in 1..=5 { s += i }  return s }"), 15);
     }
 
     #[test]
