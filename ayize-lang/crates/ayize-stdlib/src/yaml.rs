@@ -73,17 +73,20 @@ pub fn parse(src: &str) -> Result<Json, String> {
     }
     let mut i = 0;
     let base = lines[0].indent;
-    parse_node(&mut lines, &mut i, base)
+    parse_node(&mut lines, &mut i, base, 0)
 }
 
-fn parse_node(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json, String> {
+fn parse_node(lines: &mut Vec<Line>, i: &mut usize, indent: usize, depth: usize) -> Result<Json, String> {
+    if depth > MAX_DEPTH {
+        return Err(e_at(lines.get(*i).map(|l| l.line).unwrap_or(0), "nesting too deep"));
+    }
     if *i >= lines.len() {
         return Ok(Json::Null);
     }
     if is_seq_item(&lines[*i].text) {
-        parse_seq(lines, i, indent)
+        parse_seq(lines, i, indent, depth)
     } else {
-        parse_map(lines, i, indent)
+        parse_map(lines, i, indent, depth)
     }
 }
 
@@ -113,7 +116,7 @@ fn map_colon(s: &str) -> Option<usize> {
     None
 }
 
-fn parse_map(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json, String> {
+fn parse_map(lines: &mut Vec<Line>, i: &mut usize, indent: usize, depth: usize) -> Result<Json, String> {
     let mut pairs: Vec<(String, Json)> = Vec::new();
     while *i < lines.len() && lines[*i].indent == indent && !is_seq_item(&lines[*i].text) {
         let text = lines[*i].text.clone();
@@ -126,7 +129,7 @@ fn parse_map(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json
         let val = if rest.is_empty() {
             // bloco aninhado (indentação maior) ou nulo
             if *i < lines.len() && lines[*i].indent > indent {
-                parse_node(lines, i, lines[*i].indent)?
+                parse_node(lines, i, lines[*i].indent, depth + 1)?
             } else {
                 Json::Null
             }
@@ -138,7 +141,7 @@ fn parse_map(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json
     Ok(Json::Object(pairs))
 }
 
-fn parse_seq(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json, String> {
+fn parse_seq(lines: &mut Vec<Line>, i: &mut usize, indent: usize, depth: usize) -> Result<Json, String> {
     let mut items = Vec::new();
     while *i < lines.len() && lines[*i].indent == indent && is_seq_item(&lines[*i].text) {
         let text = lines[*i].text.clone();
@@ -150,7 +153,7 @@ fn parse_seq(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json
             // item é um bloco aninhado (linhas mais indentadas) ou nulo
             *i += 1;
             let item = if *i < lines.len() && lines[*i].indent > indent {
-                parse_node(lines, i, lines[*i].indent)?
+                parse_node(lines, i, lines[*i].indent, depth + 1)?
             } else {
                 Json::Null
             };
@@ -159,7 +162,7 @@ fn parse_seq(lines: &mut Vec<Line>, i: &mut usize, indent: usize) -> Result<Json
             // `- chave: valor` (mapa inline): reescreve a linha como início de mapa na
             // coluna do conteúdo e deixa o parse_map consumir as chaves seguintes.
             lines[*i] = Line { indent: content_col, text: after.to_string(), line: ln };
-            items.push(parse_map(lines, i, content_col)?);
+            items.push(parse_map(lines, i, content_col, depth + 1)?);
         } else {
             *i += 1;
             items.push(parse_scalar(after, ln)?);
@@ -511,6 +514,19 @@ server:
     fn flow_aninhamento_profundo_e_recusado() {
         let deep = format!("x: {}{}", "[".repeat(400), "]".repeat(400));
         assert!(parse(&deep).is_err());
+    }
+
+    #[test]
+    fn bloco_aninhamento_profundo_e_recusado() {
+        // 400 mapas aninhados por indentação → erro limpo, não stack overflow.
+        let mut s = String::new();
+        for i in 0..400 {
+            s.push_str(&" ".repeat(i));
+            s.push_str("k:\n");
+        }
+        s.push_str(&" ".repeat(400));
+        s.push_str("v: 1\n");
+        assert!(parse(&s).is_err());
     }
 
     #[test]

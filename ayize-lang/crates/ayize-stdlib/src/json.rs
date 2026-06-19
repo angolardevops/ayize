@@ -52,6 +52,20 @@ pub fn to_string(v: &Json) -> String {
     out
 }
 
+/// Representa um `Num` (float) em JSON: NaN/Inf não existem em JSON → `null`; um float
+/// redondo mantém o ponto (`1.0`, não `1`) para não voltar a ler como inteiro (`Json::Int`).
+fn num_repr(n: f64) -> String {
+    if !n.is_finite() {
+        return "null".to_string();
+    }
+    let s = n.to_string();
+    if s.contains(['.', 'e', 'E']) {
+        s
+    } else {
+        format!("{s}.0")
+    }
+}
+
 fn write_json(v: &Json, out: &mut String) {
     match v {
         Json::Null => out.push_str("null"),
@@ -59,9 +73,7 @@ fn write_json(v: &Json, out: &mut String) {
         Json::Int(n) => {
             let _ = write!(out, "{n}");
         }
-        Json::Num(n) => {
-            let _ = write!(out, "{n}");
-        }
+        Json::Num(n) => out.push_str(&num_repr(*n)),
         Json::Str(s) => write_escaped(s, out),
         Json::Array(items) => {
             out.push('[');
@@ -127,7 +139,7 @@ fn jq_impl(v: &Json, indent: usize, depth: usize, color: bool) -> String {
         Json::Null => paint(color, C_LIT, "null"),
         Json::Bool(b) => paint(color, C_LIT, if *b { "true" } else { "false" }),
         Json::Int(n) => paint(color, C_NUM, &n.to_string()),
-        Json::Num(n) => paint(color, C_NUM, &n.to_string()),
+        Json::Num(n) => paint(color, C_NUM, &num_repr(*n)),
         Json::Str(s) => paint(color, C_STR, &quoted(s)),
         Json::Array(items) => {
             if items.is_empty() {
@@ -367,6 +379,15 @@ mod tests {
         // aninhamento moderado (10) continua a parsear bem.
         let ok = "[".repeat(10) + "1" + &"]".repeat(10);
         assert!(parse(&ok).is_ok());
+    }
+
+    #[test]
+    fn float_mantem_ponto_e_nao_finito_vira_null() {
+        assert_eq!(to_string(&Json::Num(1.0)), "1.0"); // não colapsa para "1"
+        assert_eq!(parse("1.0").unwrap(), Json::Num(1.0)); // mantém-se float
+        assert_eq!(parse("1").unwrap(), Json::Int(1)); // inteiro continua Int
+        assert_eq!(to_string(&Json::Num(f64::NAN)), "null"); // NaN/Inf -> null (JSON válido)
+        assert_eq!(to_string(&Json::Num(f64::INFINITY)), "null");
     }
 
     #[test]
