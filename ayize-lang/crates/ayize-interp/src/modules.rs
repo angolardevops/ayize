@@ -209,6 +209,9 @@ pub fn call_method(
         "Lazy" => {
             data.downcast_ref::<ayize_stdlib::frame::Lazy>().map(|l| lazy_method(l, method, args))
         }
+        "Set" => data
+            .downcast_ref::<std::cell::RefCell<Vec<Value>>>()
+            .map(|s| set_method(s, method, args)),
         "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
@@ -709,6 +712,94 @@ fn json_parse(args: &[Value]) -> Result<Value, String> {
         Ok(j) => ok(json_to_value(j)),
         Err(e) => err(e),
     })
+}
+
+// ── set: conjunto nativo (literal `set{...}`), valor Object "Set" ────────────
+fn make_set(items: Vec<Value>) -> Value {
+    Value::Object {
+        type_name: Rc::new("Set".to_string()),
+        data: Rc::new(std::cell::RefCell::new(items)),
+    }
+}
+
+/// Extrai os elementos de um argumento que tem de ser um conjunto.
+fn arg_set_elems(args: &[Value], i: usize, method: &str) -> Result<Vec<Value>, String> {
+    match args.get(i) {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Set" => Ok(data
+            .downcast_ref::<std::cell::RefCell<Vec<Value>>>()
+            .map(|s| s.borrow().clone())
+            .unwrap_or_default()),
+        _ => Err(crate::codes::err(Code::E0533, format!("{method} expects a set argument"))),
+    }
+}
+
+/// Métodos do conjunto: add/has/contains/remove/len/size/is_empty/to_list/clear e as
+/// operações union/inter(sect)/diff(erence). Pertença/igualdade usam a igualdade de valores.
+fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, args: &[Value]) -> Result<Value, String> {
+    let need = |m: &str| -> Result<Value, String> {
+        args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0546, format!("`{m}` is missing an argument")))
+    };
+    match method {
+        // muta o próprio conjunto:
+        "add" => {
+            let v = need("add")?;
+            let mut s = cell.borrow_mut();
+            if s.iter().any(|e| e == &v) {
+                Ok(Value::Bool(false))
+            } else {
+                s.push(v);
+                Ok(Value::Bool(true))
+            }
+        }
+        "remove" | "discard" => {
+            let v = need(method)?;
+            let mut s = cell.borrow_mut();
+            if let Some(i) = s.iter().position(|e| e == &v) {
+                s.remove(i);
+                Ok(Value::Bool(true))
+            } else {
+                Ok(Value::Bool(false))
+            }
+        }
+        "clear" => {
+            cell.borrow_mut().clear();
+            Ok(Value::Nil)
+        }
+        // consultas:
+        "has" | "contains" => {
+            let v = need(method)?;
+            Ok(Value::Bool(cell.borrow().iter().any(|e| e == &v)))
+        }
+        "len" | "size" => Ok(Value::Int(cell.borrow().len() as i64)),
+        "is_empty" => Ok(Value::Bool(cell.borrow().is_empty())),
+        "to_list" => Ok(Value::List(Rc::new(std::cell::RefCell::new(cell.borrow().clone())))),
+        // operações de conjunto (devolvem um NOVO conjunto):
+        "union" => {
+            let mut out = cell.borrow().clone();
+            for v in arg_set_elems(args, 0, "union")? {
+                if !out.iter().any(|e| e == &v) {
+                    out.push(v);
+                }
+            }
+            Ok(make_set(out))
+        }
+        "inter" | "intersect" => {
+            let other = arg_set_elems(args, 0, method)?;
+            let out: Vec<Value> =
+                cell.borrow().iter().filter(|e| other.iter().any(|o| o == *e)).cloned().collect();
+            Ok(make_set(out))
+        }
+        "diff" | "difference" => {
+            let other = arg_set_elems(args, 0, method)?;
+            let out: Vec<Value> =
+                cell.borrow().iter().filter(|e| !other.iter().any(|o| o == *e)).cloned().collect();
+            Ok(make_set(out))
+        }
+        other => Err(crate::codes::err(
+            Code::E0542,
+            format!("set has no method `{other}` (try add/has/remove/len/to_list/union/inter/diff)"),
+        )),
+    }
 }
 
 // ── gguf: ler pesos no formato do llama.cpp (Parte 16, interop) ──────────────

@@ -294,6 +294,22 @@ impl Parser {
                 self.expect(Token::RBracket)?;
                 Ok(Expr::List(items))
             }
+            // Literal de conjunto `set{e1, e2, ...}` (a keyword desambigua do mapa).
+            Some(Token::Set) => {
+                self.expect(Token::LBrace)?;
+                let saved = self.no_struct_literal;
+                self.no_struct_literal = false;
+                let mut items = Vec::new();
+                while self.peek() != Some(&Token::RBrace) {
+                    items.push(self.parse_expr(0)?);
+                    if !self.eat(&Token::Comma) {
+                        break;
+                    }
+                }
+                self.no_struct_literal = saved;
+                self.expect(Token::RBrace)?;
+                Ok(Expr::SetLit(items))
+            }
             other => Err(self.error(&format!("expected an expression, found {:?}", other))),
         }
     }

@@ -184,6 +184,12 @@ impl Parser {
                 self.expect(Token::Gt)?;
                 Ok(Type::List(Box::new(t)))
             }
+            Some(Token::Set) => {
+                self.expect(Token::Lt)?;
+                let t = self.parse_type()?;
+                self.expect(Token::Gt)?;
+                Ok(Type::Set(Box::new(t)))
+            }
             // Açúcar sintático `[T]` para `list<T>` — simétrico com o literal de
             // lista `[1, 2, 3]` (como em Swift). Mais leve que `list<T>`.
             Some(Token::LBracket) => {

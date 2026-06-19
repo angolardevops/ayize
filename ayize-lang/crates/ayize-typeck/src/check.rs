@@ -20,6 +20,8 @@ pub fn ty_of_annotation(t: &Type) -> Ty {
         Type::Tensor(inner, shape) => Ty::Tensor(Box::new(ty_of_annotation(inner)), shape.clone()),
         Type::Chan(inner) => Ty::Chan(Box::new(ty_of_annotation(inner))),
         Type::List(inner) => Ty::List(Box::new(ty_of_annotation(inner))),
+        // `set<T>` é verificado dinamicamente (valor opaco) — tratado como gradual.
+        Type::Set(_) => Ty::Dyn,
         Type::Optional(inner) => Ty::Optional(Box::new(ty_of_annotation(inner))),
         Type::Dyn => Ty::Dyn,
     }
