@@ -56,6 +56,7 @@ pub(crate) fn define_builtins(g: &Env) {
     b.define("assert", Value::NativeFn(ayize_assert)); // falha o teste/programa se falso
     b.define("len", Value::NativeFn(ayize_len)); // tamanho de lista/string/tuplo/mapa
     b.define("close", Value::NativeFn(ayize_close)); // fecha um canal de concorrência
+    b.define("recv_ok", Value::NativeFn(ayize_recv_ok)); // recv honesto: (valor, ok)
 }
 
 /// `close(c)` — fecha um canal: os `recv` pendentes/futuros devolvem `nil`; `send`
@@ -67,6 +68,19 @@ fn ayize_close(args: &[Value]) -> Result<Value, String> {
             Ok(Value::Nil)
         }
         None => Err("E0577: close expects a channel argument".to_string()),
+    }
+}
+
+/// `recv_ok(c)` → `(valor, ok)`: a forma **honesta** (estilo comma-ok do Go) de
+/// receber. `ok == false` significa "canal fechado", distinguindo-o sem ambiguidade
+/// de um `nil` recebido como valor (que `<- c` sozinho não consegue distinguir).
+fn ayize_recv_ok(args: &[Value]) -> Result<Value, String> {
+    match args.first() {
+        Some(c) => match conc::recv_opt(c)? {
+            Some(v) => Ok(Value::Tuple(Rc::new(vec![v, Value::Bool(true)]))),
+            None => Ok(Value::Tuple(Rc::new(vec![Value::Nil, Value::Bool(false)]))),
+        },
+        None => Err("E0582: recv_ok expects a channel argument".to_string()),
     }
 }
 
@@ -538,6 +552,32 @@ mod repl_tests {
         )
         .unwrap();
         assert_eq!(out, Some(Value::Int(15)));
+    }
+}
+
+#[cfg(test)]
+mod r4_concurrency_tests {
+    use super::*;
+
+    #[test]
+    fn chan_unbuffered_faz_rendezvous() {
+        // `chan()` é unbuffered: o produtor bloqueia em cada `<-` até o consumidor
+        // receber. Soma 0+1+2+3+4 = 10, sem perder nem duplicar mensagens.
+        let src = "fn prod(c) { for i in 0..5 { c <- i } close(c) } \
+                   fn main() { let c = chan() spawn prod(c) \
+                   let mut s = 0 for v in c { s = s + v } return s }";
+        assert_eq!(try_run(src).unwrap(), Value::Int(10));
+    }
+
+    #[test]
+    fn recv_ok_distingue_fechado_de_nil_valor() {
+        // Envia `nil` como VALOR e depois fecha. `recv_ok` devolve (nil,true) para o
+        // valor e (nil,false) para o fecho — distinção que o `<- c` sozinho não faz.
+        let src = "fn prod(c) { c <- nil close(c) } \
+                   fn main() { let c = chan(1) spawn prod(c) \
+                   let (v1, ok1) = recv_ok(c) let (v2, ok2) = recv_ok(c) \
+                   if ok1 && !ok2 { return 1 } return 0 }";
+        assert_eq!(try_run(src).unwrap(), Value::Int(1));
     }
 }
 
