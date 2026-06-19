@@ -526,7 +526,7 @@ mod tests {
         // literal + indexação por chave
         let idx = "fn main() { let m = {\"a\": \"1\", \"b\": \"2\"}  return m[\"b\"] }";
         assert_eq!(run_str(idx).unwrap(), Value::Str(Rc::new("2".to_string())));
-        // .len / .has / .get(missing) = nil
+        // .len / .contains / .get(missing) = nil
         assert_eq!(
             run_str("fn main() { return {\"a\": 1, \"b\": 2}.len() }").unwrap(),
             Value::Int(2)

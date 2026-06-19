@@ -29,6 +29,9 @@ pub fn parse(src: &str) -> Result<Json, String> {
         if p.eof() {
             break;
         }
+        // Localização do INÍCIO do statement (a chave/header) — para os erros apontarem
+        // a coluna certa, não o fim da linha.
+        let at = p.loc();
         if p.peek() == Some(b'[') {
             p.pos += 1;
             let is_aot = p.peek() == Some(b'[');
@@ -44,7 +47,6 @@ pub fn parse(src: &str) -> Result<Json, String> {
             if keys.is_empty() {
                 return Err(p.err("empty table header"));
             }
-            let at = p.loc();
             if is_aot {
                 // garante o array no pai e empurra uma nova tabela vazia.
                 let (parent, last) = keys.split_at(keys.len() - 1);
@@ -68,7 +70,6 @@ pub fn parse(src: &str) -> Result<Json, String> {
             p.skip_inline_ws();
             let val = p.value(0)?;
             p.skip_to_eol()?;
-            let at = p.loc();
             let tbl = table_mut(&mut root, &path, aot, &at)?;
             insert(tbl, key, val, &at)?;
         }
@@ -513,6 +514,13 @@ mod tests {
         let s = to_string(&j).unwrap();
         let j2 = parse(&s).unwrap();
         assert_eq!(j, j2); // parse(to_string(parse(x))) == parse(x)
+    }
+
+    #[test]
+    fn erro_semantico_aponta_a_linha_e_coluna() {
+        // duplicate key reporta a posição da CHAVE (linha 2, coluna 1), não o fim da linha.
+        let err = parse("a = 1\na = 2").unwrap_err();
+        assert!(err.contains("duplicate key `a` at line 2:1"), "veio: {err}");
     }
 
     #[test]
