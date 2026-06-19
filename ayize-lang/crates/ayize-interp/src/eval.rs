@@ -374,7 +374,10 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     let map = m.borrow();
                     match map.iter().find(|(k, _)| k == key.as_str()) {
                         Some((_, v)) => Ok(v.clone()),
-                        None => Err(rt("E0547", format!("key `{key}` not found in map"))),
+                        // Código próprio (E0553): chave em falta num mapa é um erro
+                        // distinto de "nenhum braço de `match` casou" (E0547). Um código,
+                        // uma causa — o tutor/IDE conseguem mapear cada um ao seu fix.
+                        None => Err(rt("E0553", format!("key `{key}` not found in map"))),
                     }
                 }
                 (Value::Map(_), other) => Err(rt(

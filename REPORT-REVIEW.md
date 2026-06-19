@@ -12,8 +12,34 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
-| 0.1.10 (R1) | 2026-06-19 | 7.5 | **7.5** | **7.0** | 3.0 | 3.5 | 9.0 |
+| 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
+| 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.11 — 2026-06-19 (Sprint R2: diagnóstico & honestidade)
+
+**Foco:** códigos de erro distintos e honestidade docs↔código.
+
+### ✅ Corrigido
+- **E0547 split** — map-key-miss passa a **E0553** (`eval.rs`); E0547 fica exclusivo de
+  `match` não-exaustivo. Testes fixam ambos os códigos. Guido: *FIXED*.
+- **`BUILD-AN-LLM.md` honesto** — referências apontam para `model.rs`/`autograd.rs`/`gpt.rs`
+  (layers reais), já não `nn.rs`; secção de treino diz explicitamente **memorizou ≠ generalizou**.
+  Raschka: *FIXED* (ambos os itens).
+- **`CpuDevice` honesto** — nome passa a `cpu(scalar; avxN available, unused)`: reflecte o
+  kernel (escalar), não o ISA detectado. (Hugunin, honestidade)
+
+**Scores:** Raschka **9 → 10** ✅ (1.º a chegar a 10). Guido mantém 7.5 (segura até E0531 +
+unificação de indexação — R5). Hugunin honestidade-fix aplicada mas score move só com arrays n-d (R6).
+
+### ⏭️ Aberto (próximos)
+- **R3 (Graydon → ~9):** occurs-check, fluxo de tipos entre statements, `-true`.
+- **R4 (Pike/Graydon → ~9):** canal unbuffered, `<-` value-or-closed, lock-poison recovery.
+- **R5 (Guido → ~9):** E0531 taxonomia, `.get`/`[]` unificado, `unwrap_or` método.
+- **R6 (Hugunin → ~9):** arrays n-d, broadcasting, ufuncs, reduções por eixo, SIMD.
+- **R7 (McKinney → ~9):** `Frame` colunar, `group_by`, `join`.
 
 ---
 
