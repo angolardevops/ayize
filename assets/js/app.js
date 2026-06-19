@@ -21,8 +21,8 @@ const AYIZE_PARTS = [
   { n: 12, id: "parte-12", file: "parte-12.html",        title: "Toolchain ayize",              ready: true,  time: "55 min" },
   { n: 13, id: "parte-13", file: "parte-13.html",        title: "Plugin VSCode (LSP)",          ready: true,  time: "55 min" },
   { n: 14, id: "parte-14", file: "parte-14.html",        title: "Stdlib: Sistema & Rede",       ready: true,  time: "95 min" },
-  { n: 15, id: "parte-15", file: "parte-15.html",        title: "Dados & Analytics",            ready: false, time: "80 min" },
-  { n: 16, id: "parte-16", file: "parte-16.html",        title: "Especialização LLM",           ready: false, time: "70 min" },
+  { n: 15, id: "parte-15", file: "parte-15.html",        title: "Dados & Analytics",            ready: true,  time: "85 min" },
+  { n: 16, id: "parte-16", file: "parte-16.html",        title: "Especialização LLM",           ready: true,  time: "90 min" },
 ];
 
 // Pasta/crate do projecto ayize-lang/ em que cada parte mexe (realce de contexto).
