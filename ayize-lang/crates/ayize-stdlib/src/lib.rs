@@ -22,6 +22,7 @@ pub mod gguf;
 pub mod toml;
 pub mod vllm;
 pub mod yaml;
+pub mod zero;
 pub mod gpt;
 pub mod hash;
 pub mod http;
