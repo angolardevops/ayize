@@ -12,10 +12,36 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.13 (R4) | 2026-06-19 | **8.5** | 7.5 | **9.0** | 3.0 | 3.5 | 10.0 |
 | 0.1.12 (R3) | 2026-06-19 | 7.5 | 7.5 | **8.5** | 3.0 | 3.5 | 10.0 |
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.13 — 2026-06-19 (Sprint R4: polish de concorrência)
+
+**Foco:** lock-poison (Graydon HIGH), canal unbuffered e closed/nil (Pike MAJOR×2).
+
+### ✅ Corrigido
+- **Lock-poison** — `sched.rs`: helper `lock()` recupera de mutex envenenado
+  (`unwrap_or_else(|e| e.into_inner())`); ambos os `cv.wait` e o mutex `handles` idem.
+  `FinishGuard::drop`→`finish`→`lock()` sobrevive a um pânico (token libertado, sem
+  abort do processo). Graydon: *FIXED* (e neutraliza o `chans[ch]` como abort).
+- **Canal unbuffered** — `chan()` passa a **rendezvous** (cap 0 por omissão); `send`
+  bloqueia (`Wait::Rendezvous`) até a mensagem ser recebida; `chan(n)` p/ buffer. Pike: *FIXED*.
+- **`recv_ok(c)`** — recv honesto value-or-closed `(valor, ok)` (estilo comma-ok),
+  atómico, distingue `nil`-valor de canal fechado. Pike: *FIXED*.
+- **Dedup de prontidão** — `Channel::recv_ready()/send_ready()` partilhados por
+  `runnable` e `do_select`. Pike NIT: *FIXED*.
+
+**Scores:** Pike **7.5 → 8.5**, Graydon **8.5 → 9.0**. Determinismo (100×) intacto; exemplos OK.
+
+### ⏭️ Aberto (caminho p/ 9.5+ de Pike/Graydon)
+- `select`-send em canal unbuffered não faz rendezvous completo (assimetria com `<-`). (Pike/Graydon MINOR)
+- `chans[ch]`/índices: panic-not-error (já não é abort). (Graydon LOW)
+- `let` não-anotado não propaga tipo. (Graydon LOW)
 
 ---
 

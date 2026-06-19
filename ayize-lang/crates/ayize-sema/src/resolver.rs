@@ -16,6 +16,7 @@ const BUILTINS: &[&str] = &[
     "assert",
     "len",
     "close",
+    "recv_ok",
 ];
 
 struct Sym {

@@ -425,7 +425,9 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                         ))
                     }
                 },
-                None => 1,
+                // Sem argumento → canal **unbuffered** (rendezvous): `c <- v` espera
+                // por um recetor. É a primitiva CSP honesta; usa `chan(n)` p/ buffer.
+                None => 0,
             };
             crate::conc::make_chan(n).map_err(native_err)
         }
