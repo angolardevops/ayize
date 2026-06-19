@@ -12,6 +12,7 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.20 (R10) | 2026-06-19 | 9.3 | **9.6** | **9.7** | 9.0 | 8.5 | 10.0 |
 | 0.1.19 (R9) | 2026-06-19 | 9.3 | 9.0 | 9.4 | 9.0 | **8.5** | 10.0 |
 | 0.1.18 (R8) | 2026-06-19 | 9.3 | 9.0 | 9.4 | **9.0** | 7.5 | 10.0 |
 | 0.1.17 (R7) | 2026-06-19 | 9.3 | 9.0 | 9.4 | **7.0** | 7.5 | 10.0 |
@@ -23,6 +24,29 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.20 — 2026-06-19 (Sprint R10: códigos de erro tipados + guard do select)
+
+**Foco:** o último ponto do Guido (enum tipado) e o último LOW do Graydon (guard).
+
+### ✅ Corrigido
+- **Enum `Code` tipado** — `codes.rs`: conjunto FECHADO via macro `define_codes!`, uma
+  causa documentada por variante; `rt()` passa a receber `Code` (typo/código inexistente
+  = erro de compilação); `native_err` valida códigos da stdlib via `Code::from_code`
+  (inventado → E0531, nunca passa em silêncio). Guido: *FIXED*.
+- **Colisões reais expostas e resolvidas** — image/PPM E0570–E0576 (colidiam com conc) →
+  E0600–E0606; CSV E0580 (colidia com expr-flow) → E0563.
+- **Guard do `do_select`** — bounds-check explícito de todos os ids de canal (consistente
+  com send/recv/close); último caminho de indexação sem guard fechado. Graydon: *FIXED*.
+
+**Scores:** Guido **9.0 → 9.6**, Graydon **9.4 → 9.7**.
+
+### ⏭️ Último troço (R11): tipagem na ORIGEM
+- A stdlib ainda *emite* códigos como strings (`"E0533: …"`), validadas na ingestão mas
+  não tipadas onde são escritas. Mover `Code` p/ um crate partilhado + native fns emitirem
+  `Code` leva Guido e Graydon a 10 (refactor seguro, mas grande).
 
 ---
 
