@@ -26,6 +26,16 @@ impl Cell {
             _ => None,
         }
     }
+    /// Texto legível (ex.: para nomes de colunas num `pivot`).
+    pub fn display(&self) -> String {
+        match self {
+            Cell::Null => "null".into(),
+            Cell::Int(i) => i.to_string(),
+            Cell::Float(f) => f.to_string(),
+            Cell::Str(s) => s.clone(),
+            Cell::Bool(b) => b.to_string(),
+        }
+    }
     /// Chave estável (string) para agrupar/juntar.
     pub fn key(&self) -> String {
         match self {
@@ -164,80 +174,274 @@ impl Frame {
         Frame { names: self.names.clone(), cols }
     }
 
-    /// `group_by(key).agg([(coluna, op)])` — split-apply-combine. `op` ∈
-    /// {sum, mean, min, max, count}. Resultado: uma linha por grupo (ordem de 1ª
-    /// aparição), com a coluna-chave + uma coluna por agregação (`op_coluna`).
-    pub fn group_by(&self, key: &str, aggs: &[(String, String)]) -> Result<Frame, String> {
-        let kcol = self.column(key)?;
-        // grupos por ordem de 1ª aparição
-        let mut order: Vec<String> = Vec::new();
-        let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
-        for (r, cell) in kcol.iter().enumerate() {
-            let k = cell.key();
-            groups.entry(k.clone()).or_insert_with(|| {
-                order.push(k.clone());
-                Vec::new()
-            });
-            groups.get_mut(&k).unwrap().push(r);
+    /// Chave composta de uma linha sobre várias colunas (para group_by multi-chave).
+    fn row_key(&self, key_idx: &[usize], r: usize) -> String {
+        key_idx.iter().map(|&ci| self.cols[ci][r].key()).collect::<Vec<_>>().join("\u{1}")
+    }
+
+    /// `group_by([keys], [(coluna, op)])` — split-apply-combine sobre uma ou mais
+    /// colunas-chave. `op` ∈ {sum, mean, min, max, count}. Uma linha por grupo (ordem
+    /// de 1ª aparição); colunas-chave + uma coluna por agregação (`op_coluna`).
+    pub fn group_by(&self, keys: &[String], aggs: &[(String, String)]) -> Result<Frame, String> {
+        if keys.is_empty() {
+            return Err("E0533: group_by needs at least one key column".to_string());
         }
-        // valida as agregações
+        let key_idx: Vec<usize> = keys.iter().map(|k| self.col_idx(k)).collect::<Result<_, _>>()?;
         for (col, op) in aggs {
             self.col_idx(col)?;
             if !matches!(op.as_str(), "sum" | "mean" | "min" | "max" | "count") {
                 return Err(format!("E0533: unknown aggregation `{op}` (use sum/mean/min/max/count)"));
             }
         }
-        // coluna-chave de saída + uma por agregação
-        let mut out_names = vec![key.to_string()];
-        let mut out_cols: Vec<Vec<Cell>> = vec![Vec::new()];
+        let mut order: Vec<String> = Vec::new();
+        let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+        for r in 0..self.nrows() {
+            let k = self.row_key(&key_idx, r);
+            groups.entry(k.clone()).or_insert_with(|| {
+                order.push(k.clone());
+                Vec::new()
+            });
+            groups.get_mut(&k).unwrap().push(r);
+        }
+        let mut out_names: Vec<String> = keys.to_vec();
+        let mut out_cols: Vec<Vec<Cell>> = vec![Vec::new(); keys.len()];
         for (col, op) in aggs {
             out_names.push(format!("{op}_{col}"));
             out_cols.push(Vec::new());
         }
         for gk in &order {
             let rows = &groups[gk];
-            out_cols[0].push(kcol[rows[0]].clone());
+            for (ki, &ci) in key_idx.iter().enumerate() {
+                out_cols[ki].push(self.cols[ci][rows[0]].clone());
+            }
             for (i, (col, op)) in aggs.iter().enumerate() {
                 let c = self.column(col)?;
-                out_cols[i + 1].push(aggregate(c, rows, op));
+                out_cols[keys.len() + i].push(aggregate(c, rows, op));
             }
         }
         Ok(Frame { names: out_names, cols: out_cols })
     }
 
-    /// Inner join em `on` (igualdade da chave). As colunas da direita (exceto `on`)
-    /// são acrescentadas; nomes em conflito ganham o sufixo `_r`.
-    pub fn join(&self, other: &Frame, on: &str) -> Result<Frame, String> {
+    /// Join em `on`. `how` ∈ {"inner", "left", "right", "outer"}. Linhas sem
+    /// correspondência ficam com `Null` no lado em falta (não se perdem em left/right/
+    /// outer). As colunas da direita (exceto `on`) são acrescentadas; conflitos `_r`.
+    pub fn join(&self, other: &Frame, on: &str, how: &str) -> Result<Frame, String> {
+        if !matches!(how, "inner" | "left" | "right" | "outer") {
+            return Err(format!("E0533: unknown join type `{how}` (use inner/left/right/outer)"));
+        }
         let lk = self.column(on)?;
         let rk = other.column(on)?;
         let r_on = other.col_idx(on)?;
-        // índice da direita: chave → linhas
         let mut ridx: HashMap<String, Vec<usize>> = HashMap::new();
         for (r, cell) in rk.iter().enumerate() {
             ridx.entry(cell.key()).or_default().push(r);
         }
-        // colunas da direita a trazer (todas menos `on`)
         let r_extra: Vec<usize> = (0..other.ncols()).filter(|&c| c != r_on).collect();
         let mut names = self.names.clone();
         for &c in &r_extra {
-            let nm = &other.names[c];
-            names.push(if self.names.iter().any(|n| n == nm) { format!("{nm}_r") } else { nm.clone() });
+            let base = &other.names[c];
+            // Garante nome ÚNICO (conflito → `_r`, depois `_r2`, `_r3`, …) — nunca
+            // duas colunas com o mesmo nome (que `col()` resolveria em silêncio à 1ª).
+            let mut cand =
+                if names.contains(base) { format!("{base}_r") } else { base.clone() };
+            let mut k = 2;
+            while names.contains(&cand) {
+                cand = format!("{base}_r{k}");
+                k += 1;
+            }
+            names.push(cand);
         }
         let mut cols: Vec<Vec<Cell>> = vec![Vec::new(); names.len()];
+        let on_idx = self.col_idx(on)?;
+        // Emite uma linha. `lr`=linha esquerda (ou None); `rr`=linha direita (ou None).
+        // Pelo menos um é Some. A coluna-chave preenche-se a partir do lado presente.
+        let emit = |lr: Option<usize>, rr: Option<usize>, cols: &mut Vec<Vec<Cell>>| {
+            for (c, src) in self.cols.iter().enumerate() {
+                let cell = match lr {
+                    Some(lr) => src[lr].clone(),
+                    // sem linha esquerda: a chave vem da direita; resto Null.
+                    None if c == on_idx => rr.map(|rr| rk[rr].clone()).unwrap_or(Cell::Null),
+                    None => Cell::Null,
+                };
+                cols[c].push(cell);
+            }
+            for (j, &c) in r_extra.iter().enumerate() {
+                cols[self.ncols() + j]
+                    .push(rr.map(|rr| other.cols[c][rr].clone()).unwrap_or(Cell::Null));
+            }
+        };
+        let mut matched_r = vec![false; other.nrows()];
         for (lr, cell) in lk.iter().enumerate() {
-            if let Some(matches) = ridx.get(&cell.key()) {
-                for &rr in matches {
-                    for (c, src) in self.cols.iter().enumerate() {
-                        cols[c].push(src[lr].clone());
+            match ridx.get(&cell.key()) {
+                Some(rows) => {
+                    for &rr in rows {
+                        matched_r[rr] = true;
+                        emit(Some(lr), Some(rr), &mut cols);
                     }
-                    for (j, &c) in r_extra.iter().enumerate() {
-                        cols[self.ncols() + j].push(other.cols[c][rr].clone());
-                    }
+                }
+                None if matches!(how, "left" | "outer") => emit(Some(lr), None, &mut cols),
+                None => {}
+            }
+        }
+        // right/outer: acrescenta as linhas da direita que não casaram.
+        if matches!(how, "right" | "outer") {
+            for (rr, &m) in matched_r.iter().enumerate() {
+                if !m {
+                    emit(None, Some(rr), &mut cols);
                 }
             }
         }
         Ok(Frame { names, cols })
     }
+
+    /// Devolve um novo Frame com a coluna `name` acrescentada (ou substituída se já
+    /// existir). É como se anexa uma série derivada (`df.col("a").add(df.col("b"))`).
+    pub fn with_column(&self, name: &str, col: Vec<Cell>) -> Result<Frame, String> {
+        if self.nrows() != 0 && col.len() != self.nrows() {
+            return Err(format!(
+                "E0562: new column has {} rows, frame has {}",
+                col.len(),
+                self.nrows()
+            ));
+        }
+        let mut f = self.clone();
+        match f.col_idx(name) {
+            Ok(i) => f.cols[i] = col,
+            Err(_) => {
+                f.names.push(name.to_string());
+                f.cols.push(col);
+            }
+        }
+        Ok(f)
+    }
+
+    /// Renomeia uma coluna.
+    pub fn rename(&self, old: &str, new: &str) -> Result<Frame, String> {
+        let i = self.col_idx(old)?;
+        let mut f = self.clone();
+        f.names[i] = new.to_string();
+        Ok(f)
+    }
+
+    /// `pivot(index, columns, values, agg)` — long→wide. Uma linha por valor distinto
+    /// de `index`, uma coluna por valor distinto de `columns`, célula = `agg` dos
+    /// `values` que casam (op ∈ sum/mean/min/max/count). Pares ausentes → `Null`.
+    pub fn pivot(&self, index: &str, columns: &str, values: &str, agg: &str) -> Result<Frame, String> {
+        let ii = self.col_idx(index)?;
+        let ci = self.col_idx(columns)?;
+        let vcol = self.column(values)?;
+        if !matches!(agg, "sum" | "mean" | "min" | "max" | "count") {
+            return Err(format!("E0533: unknown aggregation `{agg}` (use sum/mean/min/max/count)"));
+        }
+        let mut idx_order: Vec<String> = Vec::new();
+        let mut col_order: Vec<String> = Vec::new();
+        let mut idx_cell: HashMap<String, Cell> = HashMap::new();
+        let mut col_cell: HashMap<String, Cell> = HashMap::new();
+        let mut groups: HashMap<(String, String), Vec<usize>> = HashMap::new();
+        for r in 0..self.nrows() {
+            let ik = self.cols[ii][r].key();
+            let ck = self.cols[ci][r].key();
+            if idx_cell.insert(ik.clone(), self.cols[ii][r].clone()).is_none() {
+                idx_order.push(ik.clone());
+            }
+            if col_cell.insert(ck.clone(), self.cols[ci][r].clone()).is_none() {
+                col_order.push(ck.clone());
+            }
+            groups.entry((ik, ck)).or_default().push(r);
+        }
+        let mut names = vec![index.to_string()];
+        for ck in &col_order {
+            names.push(col_cell[ck].display());
+        }
+        let mut cols: Vec<Vec<Cell>> = vec![Vec::new(); names.len()];
+        for ik in &idx_order {
+            cols[0].push(idx_cell[ik].clone());
+            for (j, ck) in col_order.iter().enumerate() {
+                let cell = match groups.get(&(ik.clone(), ck.clone())) {
+                    Some(rows) => aggregate(vcol, rows, agg),
+                    None => Cell::Null,
+                };
+                cols[j + 1].push(cell);
+            }
+        }
+        Ok(Frame { names, cols })
+    }
+
+    /// Ordena as linhas por uma coluna (`desc` para descendente). Nulos vão para o fim.
+    pub fn sort(&self, by: &str, desc: bool) -> Result<Frame, String> {
+        let col = self.column(by)?;
+        let mut order: Vec<usize> = (0..self.nrows()).collect();
+        order.sort_by(|&a, &b| {
+            use std::cmp::Ordering;
+            // Nulos sempre no fim, independentemente de `desc`.
+            match (&col[a], &col[b]) {
+                (Cell::Null, Cell::Null) => Ordering::Equal,
+                (Cell::Null, _) => Ordering::Greater,
+                (_, Cell::Null) => Ordering::Less,
+                _ => {
+                    let o = cmp_cell(&col[a], &col[b]);
+                    if desc {
+                        o.reverse()
+                    } else {
+                        o
+                    }
+                }
+            }
+        });
+        let cols = self.cols.iter().map(|c| order.iter().map(|&r| c[r].clone()).collect()).collect();
+        Ok(Frame { names: self.names.clone(), cols })
+    }
+
+    /// Substitui `Null` por `fill` em todas as colunas.
+    pub fn fillna(&self, fill: Cell) -> Frame {
+        let cols = self
+            .cols
+            .iter()
+            .map(|c| c.iter().map(|x| if *x == Cell::Null { fill.clone() } else { x.clone() }).collect())
+            .collect();
+        Frame { names: self.names.clone(), cols }
+    }
+
+    /// Remove as linhas que tenham algum `Null`.
+    pub fn dropna(&self) -> Frame {
+        let keep: Vec<bool> =
+            (0..self.nrows()).map(|r| self.cols.iter().all(|c| c[r] != Cell::Null)).collect();
+        let cols = self
+            .cols
+            .iter()
+            .map(|c| c.iter().zip(&keep).filter(|(_, &k)| k).map(|(v, _)| v.clone()).collect())
+            .collect();
+        Frame { names: self.names.clone(), cols }
+    }
+}
+
+/// Ordem total entre células (numérico entre si, string entre si; `Null` por último).
+fn cmp_cell(a: &Cell, b: &Cell) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Cell::Null, Cell::Null) => Ordering::Equal,
+        (Cell::Null, _) => Ordering::Greater, // nulos no fim
+        (_, Cell::Null) => Ordering::Less,
+        _ => match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+            _ => match (a, b) {
+                (Cell::Str(x), Cell::Str(y)) => x.cmp(y),
+                _ => Ordering::Equal,
+            },
+        },
+    }
+}
+
+/// Operação elemento-a-elemento entre duas colunas (mesmo comprimento). Não-numérico
+/// ou comprimentos diferentes → `Null` nessa posição.
+pub fn col_ewise(a: &[Cell], b: &[Cell], f: impl Fn(f64, f64) -> f64) -> Vec<Cell> {
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| match (x.as_f64(), y.as_f64()) {
+            (Some(p), Some(q)) => Cell::Float(f(p, q)),
+            _ => Cell::Null,
+        })
+        .collect()
 }
 
 /// Agrega as linhas `rows` de uma coluna segundo `op`.
@@ -295,7 +499,7 @@ mod tests {
     #[test]
     fn group_by_mean() {
         let f = frame();
-        let g = f.group_by("cat", &[("preco".into(), "mean".into())]).unwrap();
+        let g = f.group_by(&["cat".into()], &[("preco".into(), "mean".into())]).unwrap();
         // a: (10+30)/2 = 20 ; b: 20 (o nulo é ignorado)
         assert_eq!(g.names, vec!["cat".to_string(), "mean_preco".to_string()]);
         assert_eq!(g.column("cat").unwrap()[0], Cell::Str("a".into()));
@@ -322,7 +526,7 @@ mod tests {
             vec!["b".to_string(), "sul".to_string()],
         ])
         .unwrap();
-        let j = left.join(&right, "cat").unwrap();
+        let j = left.join(&right, "cat", "inner").unwrap();
         assert_eq!(j.nrows(), 4); // cada linha esquerda casa 1 direita
         assert!(j.names.contains(&"regiao".to_string()));
     }
@@ -331,5 +535,86 @@ mod tests {
     fn agg_count_ignora_nulos() {
         let f = frame();
         assert_eq!(agg_column(f.column("preco").unwrap(), "count").unwrap(), Cell::Int(3));
+    }
+
+    #[test]
+    fn left_join_preserva_linhas_sem_match() {
+        let left = frame(); // cats: a,b,a,b
+        let right = Frame::from_csv_rows(vec![
+            vec!["cat".to_string(), "regiao".to_string()],
+            vec!["a".to_string(), "norte".to_string()],
+        ])
+        .unwrap();
+        let j = left.join(&right, "cat", "left").unwrap();
+        assert_eq!(j.nrows(), 4); // nenhuma linha esquerda se perde
+        // as linhas 'b' ficam com regiao = Null
+        let reg = j.column("regiao").unwrap();
+        assert_eq!(reg[1], Cell::Null);
+    }
+
+    #[test]
+    fn group_by_multi_chave() {
+        let f = Frame::from_csv_rows(vec![
+            vec!["a".to_string(), "b".to_string(), "v".to_string()],
+            vec!["x".to_string(), "p".to_string(), "1".to_string()],
+            vec!["x".to_string(), "p".to_string(), "3".to_string()],
+            vec!["x".to_string(), "q".to_string(), "10".to_string()],
+        ])
+        .unwrap();
+        let g = f.group_by(&["a".into(), "b".into()], &[("v".into(), "sum".into())]).unwrap();
+        assert_eq!(g.nrows(), 2); // (x,p) e (x,q)
+        assert_eq!(g.column("sum_v").unwrap()[0], Cell::Float(4.0));
+    }
+
+    #[test]
+    fn with_column_rename_e_outer_join() {
+        let f = frame();
+        let derived: Vec<Cell> = f.column("preco").unwrap().clone();
+        let f2 = f.with_column("preco2", derived).unwrap().rename("cat", "categoria").unwrap();
+        assert_eq!(f2.names, vec!["categoria", "preco", "preco2"]);
+        // outer join: chaves só à esquerda e só à direita aparecem ambas.
+        let l = Frame::from_csv_rows(vec![
+            vec!["k".into(), "v".into()],
+            vec!["a".into(), "1".into()],
+            vec!["b".into(), "2".into()],
+        ])
+        .unwrap();
+        let r = Frame::from_csv_rows(vec![
+            vec!["k".into(), "w".into()],
+            vec!["b".into(), "20".into()],
+            vec!["c".into(), "30".into()],
+        ])
+        .unwrap();
+        let oj = l.join(&r, "k", "outer").unwrap();
+        assert_eq!(oj.nrows(), 3); // a, b, c
+        assert_eq!(oj.column("w").unwrap()[0], Cell::Null); // 'a' não tem w
+        assert_eq!(oj.column("v").unwrap()[2], Cell::Null); // 'c' não tem v
+    }
+
+    #[test]
+    fn pivot_long_para_wide() {
+        let f = Frame::from_csv_rows(vec![
+            vec!["reg".into(), "prod".into(), "v".into()],
+            vec!["n".into(), "a".into(), "10".into()],
+            vec!["n".into(), "b".into(), "20".into()],
+            vec!["s".into(), "a".into(), "30".into()],
+            vec!["n".into(), "a".into(), "5".into()],
+        ])
+        .unwrap();
+        let p = f.pivot("reg", "prod", "v", "sum").unwrap();
+        assert_eq!(p.names, vec!["reg", "a", "b"]);
+        assert_eq!(p.column("a").unwrap()[0], Cell::Float(15.0)); // n: 10+5
+        assert_eq!(p.column("b").unwrap()[1], Cell::Null); // s não tem b
+    }
+
+    #[test]
+    fn sort_e_fillna_e_dropna() {
+        let f = frame(); // preco: 10,20,30,null
+        let s = f.sort("preco", true).unwrap(); // desc, null no fim
+        assert_eq!(s.column("preco").unwrap()[0], Cell::Int(30));
+        assert_eq!(s.column("preco").unwrap()[3], Cell::Null);
+        let filled = f.fillna(Cell::Int(0));
+        assert_eq!(filled.column("preco").unwrap()[3], Cell::Int(0));
+        assert_eq!(f.dropna().nrows(), 3);
     }
 }
