@@ -729,7 +729,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
     }
 }
 
-/// Métodos built-in de mapa: `keys`/`has`/`get`. Erro (E0542) se desconhecido.
+/// Métodos built-in de mapa: `keys`/`values`/`contains`/`get`. Erro (E0542) se desconhecido.
 fn map_method(
     m: &Rc<RefCell<Vec<(String, Value)>>>,
     name: &str,
