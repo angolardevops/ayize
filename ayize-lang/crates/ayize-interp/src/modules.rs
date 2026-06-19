@@ -769,7 +769,7 @@ fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, args: &[Value
                 Ok(Value::Bool(true))
             }
         }
-        "remove" | "discard" => {
+        "remove" => {
             let v = need(method)?;
             let mut s = cell.borrow_mut();
             if let Some(i) = s.iter().position(|e| e == &v) {
@@ -784,11 +784,11 @@ fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, args: &[Value
             Ok(Value::Nil)
         }
         // consultas:
-        "has" | "contains" => {
+        "contains" => {
             let v = need(method)?;
             Ok(Value::Bool(cell.borrow().iter().any(|e| e == &v)))
         }
-        "len" | "size" => Ok(Value::Int(cell.borrow().len() as i64)),
+        "len" => Ok(Value::Int(cell.borrow().len() as i64)),
         "is_empty" => Ok(Value::Bool(cell.borrow().is_empty())),
         "to_list" => Ok(Value::List(Rc::new(std::cell::RefCell::new(cell.borrow().clone())))),
         // operações de conjunto (devolvem um NOVO conjunto):
@@ -801,13 +801,13 @@ fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, args: &[Value
             }
             Ok(make_set(out))
         }
-        "inter" | "intersect" => {
+        "inter" => {
             let other = arg_set_elems(args, 0, method)?;
             let out: Vec<Value> =
                 cell.borrow().iter().filter(|e| other.iter().any(|o| o == *e)).cloned().collect();
             Ok(make_set(out))
         }
-        "diff" | "difference" => {
+        "diff" => {
             let other = arg_set_elems(args, 0, method)?;
             let out: Vec<Value> =
                 cell.borrow().iter().filter(|e| !other.iter().any(|o| o == *e)).cloned().collect();
@@ -815,7 +815,7 @@ fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, args: &[Value
         }
         other => Err(crate::codes::err(
             Code::E0542,
-            format!("set has no method `{other}` (try add/has/remove/len/to_list/union/inter/diff)"),
+            format!("set has no method `{other}` (try add/remove/clear/contains/len/is_empty/to_list/union/inter/diff)"),
         )),
     }
 }
@@ -914,16 +914,23 @@ fn ds_jsonl(args: &[Value]) -> Result<Value, String> {
     Ok(Value::List(Rc::new(std::cell::RefCell::new(out))))
 }
 
-/// `dataset.split(list, frac)` → `(treino, validação)`: as primeiras `frac` (0..1) das
-/// linhas para treino, o resto para validação (determinista — sem baralhar).
+/// `dataset.split(list, frac, [seed])` → `(treino, validação)`: as primeiras `frac` (0..1)
+/// para treino, o resto para validação. Sem `seed`, o corte é determinista e **não baralha**
+/// (cuidado com dados ordenados!); com `seed`, baralha de forma reprodutível antes de cortar.
 fn ds_split(args: &[Value]) -> Result<Value, String> {
-    let items: Vec<Value> = match args.first() {
+    let mut items: Vec<Value> = match args.first() {
         Some(Value::List(xs)) => xs.borrow().clone(),
         _ => return Err(crate::codes::err(Code::E0533, "split expects a list")),
     };
     let frac = as_float(args, 1, "split frac")?;
     if !(0.0..=1.0).contains(&frac) {
         return Err(crate::codes::err(Code::E0534, "split frac must be in [0, 1]"));
+    }
+    // `seed` opcional: baralha de forma reprodutível ANTES de cortar — recomendado para
+    // dados ordenados (por classe/tempo), senão treino e validação ficam com distribuições
+    // disjuntas (o erro clássico do split contíguo).
+    if let Some(Value::Int(s)) = args.get(2) {
+        ayize_stdlib::random::Rng::new(*s as u64).shuffle(&mut items);
     }
     let cut = (items.len() as f64 * frac).round() as usize;
     let cut = cut.min(items.len());

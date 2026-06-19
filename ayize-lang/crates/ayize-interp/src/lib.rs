@@ -654,7 +654,7 @@ mod r7_data_tests {
         assert_eq!(try_run("fn main(){ return len(set{1,2,2,3,1}) }").unwrap(), Value::Int(3));
         // pertença (`in` ≡ contains) e has
         assert_eq!(try_run("fn main(){ return 2 in set{1,2,3} }").unwrap(), Value::Bool(true));
-        assert_eq!(try_run("fn main(){ return set{1,2,3}.has(9) }").unwrap(), Value::Bool(false));
+        assert_eq!(try_run("fn main(){ return set{1,2,3}.contains(9) }").unwrap(), Value::Bool(false));
         // add devolve true só se novo; remove devolve true se existia
         assert_eq!(try_run("fn main(){ let s=set{1} return s.add(1) }").unwrap(), Value::Bool(false));
         assert_eq!(try_run("fn main(){ let s=set{1,2} return s.remove(2) }").unwrap(), Value::Bool(true));
