@@ -494,6 +494,19 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
     if let Value::Map(m) = recv {
         return Some(map_method(m, name, args));
     }
+    // Métodos de Result: a forma fluente (`r.unwrap_or(x)`, `r.is_ok()`), a ler da
+    // esquerda p/ a direita como o resto da linguagem (os builtins-livres mantêm-se).
+    if let Value::Result(ok, inner) = recv {
+        match name {
+            "unwrap_or" => {
+                let default = args.first().cloned().unwrap_or(Value::Nil);
+                return Some(Ok(if *ok { (**inner).clone() } else { default }));
+            }
+            "is_ok" => return Some(Ok(Value::Bool(*ok))),
+            "is_err" => return Some(Ok(Value::Bool(!*ok))),
+            _ => {}
+        }
+    }
     None
 }
 
@@ -528,13 +541,16 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             let v = args.first().ok_or_else(|| rt("E0546", "`contains` is missing an argument"))?;
             Ok(Value::Bool(xs.borrow().iter().any(|x| x == v)))
         }
-        // acesso seguro por índice: `nil` se fora dos limites (vs `xs[i]`, que dá erro).
+        // Acesso SEGURO por índice: `nil` fora dos limites (vs `xs[i]`, que dá erro).
+        // Regra única: `.get` = suave (nil); `[]` = estrito (erro). Negativos contam
+        // do fim em AMBOS (`.get(-1)` = último, igual a `xs[-1]`).
         "get" => {
             let i = match args.first() {
-                Some(Value::Int(n)) if *n >= 0 => *n as usize,
-                _ => return Err(rt("E0546", "`get` expects a non-negative integer index")),
+                Some(Value::Int(n)) => *n,
+                _ => return Err(rt("E0546", "`get` expects an integer index")),
             };
-            Ok(xs.borrow().get(i).cloned().unwrap_or(Value::Nil))
+            let b = xs.borrow();
+            Ok(norm_index(i, b.len()).map(|k| b[k].clone()).unwrap_or(Value::Nil))
         }
         // `reverse()` → nova lista invertida.
         "reverse" => {
