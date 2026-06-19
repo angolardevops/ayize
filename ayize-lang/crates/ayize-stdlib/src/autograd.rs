@@ -1095,6 +1095,45 @@ pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
     )
 }
 
+/// Log-probabilidade da SEQUÊNCIA: soma dos `log p(target_i)` = `-(n · cross_entropy)`.
+/// Diferenciável — é o que o DPO/RLHF precisa do modelo de política (Parte 16, TRL).
+pub fn seq_logprob(logits: &Var, targets: &[usize]) -> Var {
+    scale(&cross_entropy(logits, targets), -(targets.len() as f32))
+}
+
+/// **DPO** (Direct Preference Optimization, TRL — Parte 16): dado o log-prob da resposta
+/// preferida (`chosen`) e rejeitada (`rejected`) sob a **política** (Vars, treináveis) e
+/// sob a **referência** (constantes, modelo congelado), devolve a loss
+/// `-log σ(β·((πc-πr) - (refc-refr)))`. Minimizá-la empurra a política a preferir
+/// `chosen` sobre `rejected` mais do que a referência. Primitiva autograd dedicada
+/// (forward + backward), à imagem do `cross_entropy`.
+pub fn dpo_loss(
+    policy_chosen: &Var,
+    policy_rejected: &Var,
+    ref_chosen: f32,
+    ref_rejected: f32,
+    beta: f32,
+) -> Var {
+    let pc = policy_chosen.value().data[0];
+    let pr = policy_rejected.value().data[0];
+    let margin = beta * ((pc - ref_chosen) - (pr - ref_rejected));
+    // loss = -log σ(margin) = softplus(-margin), em forma numericamente estável.
+    let z = -margin;
+    let loss = z.max(0.0) + (1.0 + (-z.abs()).exp()).ln();
+    let sig = 1.0 / (1.0 + (-margin).exp()); // σ(margin)
+    let (cv, rv) = (policy_chosen.clone(), policy_rejected.clone());
+    Var::from(
+        Tensor::vector(vec![loss]),
+        vec![policy_chosen.clone(), policy_rejected.clone()],
+        Box::new(move |g| {
+            // dloss/dmargin = σ(margin) - 1 ; dmargin/dπc = β, dmargin/dπr = -β.
+            let d = g.data[0] * (sig - 1.0);
+            accumulate(&cv, Tensor::vector(vec![d * beta]));
+            accumulate(&rv, Tensor::vector(vec![d * (-beta)]));
+        }),
+    )
+}
+
 /// Como `cross_entropy`, mas só as posições com `mask[i] == true` contribuem para a
 /// loss e para o gradiente (as outras dão gradiente zero). A média é sobre o número
 /// de posições mascaradas. É a base do *instruction-tuning*: mascara-se o prompt e
@@ -1605,6 +1644,46 @@ mod tests {
         backward(&l);
         let numeric = numeric_grad(&w0, &loss_of);
         assert!(close(&w.grad().data, &numeric, 1e-2), "{:?} vs {:?}", w.grad().data, numeric);
+    }
+
+    #[test]
+    fn gradcheck_dpo_loss() {
+        // loss = dpo_loss(πc, πr, refc, refr, β) — grad analítico vs numérico em πc/πr.
+        let (rc, rr, beta) = (0.1f32, -0.05f32, 0.5f32);
+        let p0 = vec![0.3f32, -0.2f32]; // [πc, πr]
+        let loss_of = |p: &[f32]| -> f32 {
+            let pc = Var::new(Tensor::vector(vec![p[0]]));
+            let pr = Var::new(Tensor::vector(vec![p[1]]));
+            dpo_loss(&pc, &pr, rc, rr, beta).value().data[0]
+        };
+        let pc = Var::new(Tensor::vector(vec![p0[0]]));
+        let pr = Var::new(Tensor::vector(vec![p0[1]]));
+        backward(&dpo_loss(&pc, &pr, rc, rr, beta));
+        let analytic = vec![pc.grad().data[0], pr.grad().data[0]];
+        let numeric = numeric_grad(&p0, &loss_of);
+        assert!(close(&analytic, &numeric, 1e-3), "{analytic:?} vs {numeric:?}");
+    }
+
+    #[test]
+    fn dpo_prefere_o_chosen() {
+        // Subir o log-prob do `chosen` (πc) baixa a loss; subir o do `rejected` sobe-a.
+        let l = |pc: f32, pr: f32| {
+            dpo_loss(&Var::new(Tensor::vector(vec![pc])), &Var::new(Tensor::vector(vec![pr])), 0.0, 0.0, 1.0)
+                .value()
+                .data[0]
+        };
+        assert!(l(1.0, 0.0) < l(0.0, 0.0)); // mais πc → menos loss
+        assert!(l(0.0, 1.0) > l(0.0, 0.0)); // mais πr → mais loss
+    }
+
+    #[test]
+    fn seq_logprob_e_soma_dos_logs() {
+        // seq_logprob = -(n · cross_entropy) = soma dos log p(target).
+        let logits = Var::new(Tensor::matrix(2, 3, vec![0.0; 6]).unwrap());
+        let targets = [0usize, 1usize];
+        let lp = seq_logprob(&logits, &targets).value().data[0];
+        // logits zero → softmax uniforme (1/3) → log(1/3) por token, soma = 2·ln(1/3).
+        assert!((lp - 2.0 * (1.0f32 / 3.0).ln()).abs() < 1e-5);
     }
 
     #[test]
