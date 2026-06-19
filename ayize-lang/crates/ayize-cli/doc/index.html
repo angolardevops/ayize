@@ -68,6 +68,7 @@
   <a href="#start" data-i18n="nav-start">Primeiros passos</a>
   <a href="#project" data-i18n="nav-project">Criar um projecto</a>
   <a href="#validate" data-i18n="nav-validate">Validar a instalação</a>
+  <a href="#repl" data-i18n="nav-repl">REPL interativo</a>
   <h4 data-i18n="toc-lang">Linguagem</h4>
   <a href="#types" data-i18n="nav-types">Valores e tipos</a>
   <a href="#vars" data-i18n="nav-vars">Variáveis e operadores</a>
@@ -175,6 +176,19 @@ ayize 0.1.1
 $ ayize new demo && cd demo && ayize run
 Olá, Ayize!</code></pre>
 <ol data-i18n="validate-list"></ol>
+
+<!-- ───────────────────────── REPL ───────────────────────── -->
+<h2 id="repl" data-i18n="h-repl"></h2>
+<p data-i18n="repl-1"></p>
+<pre><code class="shell">$ ayize repl
+ayize&gt; let x = 21
+ayize&gt; x * 2
+42
+ayize&gt; fn dobro(n) { return n + n }
+ayize&gt; dobro(x)
+42
+ayize&gt; :quit</code></pre>
+<p data-i18n="repl-2"></p>
 
 <!-- ───────────────────────── TIPOS ───────────────────────── -->
 <h2 id="types" data-i18n="h-types"></h2>
@@ -629,6 +643,10 @@ const PT = {
 "nav-validate":"Validar a instalação",
 "h-validate":"Validar a instalação",
 "validate-1":"Depois de instalares, corre estes passos para confirmar que está tudo a funcionar:",
+"nav-repl":"REPL interativo",
+"h-repl":"REPL — explorar de forma interativa",
+"repl-1":"O comando <code>ayize repl</code> abre um <em>read-eval-print loop</em>: escreves uma linha, ela corre, o valor aparece. O estado <strong>persiste</strong> entre linhas (variáveis, funções, tipos, <code>import</code>), e um erro <strong>não derruba</strong> a sessão. É ideal para experimentar uma ideia antes de a pôr num ficheiro.",
+"repl-2":"Linhas incompletas (com <code>{</code>, <code>(</code> ou <code>[</code> por fechar) continuam na linha seguinte. <code>:help</code> mostra a ajuda; <code>:quit</code> (ou <kbd>Ctrl-D</kbd>) sai.",
 "validate-list":"<li>Versão: <code>ayize --version</code> deve mostrar <code>ayize 0.1.1</code>.</li><li>Programa: <code>ayize new demo &amp;&amp; cd demo &amp;&amp; ayize run</code> deve imprimir <code>Olá, Ayize!</code>.</li><li>Treino: cria um ficheiro com o exemplo de <a href=\"#ai\">regressão linear</a> e corre-o — deve dar <code>W ≈ [1, 2]</code>.</li><li>LLM: corre o <a href=\"#llm\">programa completo do nanoGPT</a> — a loss cai para perto de zero e gera texto.</li><li>GPU (variante CUDA/wgpu): instala com <code>AYIZE_GPU</code>; os <code>matmul</code> grandes passam a correr na placa (a loss desce na mesma).</li>",
 
 "h-intro":"O que é o Ayize",
@@ -773,6 +791,10 @@ const BR = {
 "nav-validate":"Validar a instalação",
 "h-validate":"Validar a instalação",
 "validate-1":"Depois de instalar, rode estes passos para confirmar que está tudo funcionando:",
+"nav-repl":"REPL interativo",
+"h-repl":"REPL — explorar de forma interativa",
+"repl-1":"O comando <code>ayize repl</code> abre um <em>read-eval-print loop</em>: você escreve uma linha, ela roda, o valor aparece. O estado <strong>persiste</strong> entre linhas (variáveis, funções, tipos, <code>import</code>), e um erro <strong>não derruba</strong> a sessão. É ideal para experimentar uma ideia antes de colocá-la num arquivo.",
+"repl-2":"Linhas incompletas (com <code>{</code>, <code>(</code> ou <code>[</code> em aberto) continuam na linha seguinte. <code>:help</code> mostra a ajuda; <code>:quit</code> (ou <kbd>Ctrl-D</kbd>) sai.",
 "validate-list":"<li>Versão: <code>ayize --version</code> deve mostrar <code>ayize 0.1.1</code>.</li><li>Programa: <code>ayize new demo &amp;&amp; cd demo &amp;&amp; ayize run</code> deve imprimir <code>Olá, Ayize!</code>.</li><li>Treinamento: crie um arquivo com o exemplo de <a href=\"#ai\">regressão linear</a> e rode-o — deve dar <code>W ≈ [1, 2]</code>.</li><li>LLM: rode o <a href=\"#llm\">programa completo do nanoGPT</a> — a loss cai para perto de zero e gera texto.</li><li>GPU (variante CUDA/wgpu): instale com <code>AYIZE_GPU</code>; os <code>matmul</code> grandes passam a rodar na placa (a loss desce do mesmo jeito).</li>",
 
 "h-intro":"O que é o Ayize",
@@ -917,6 +939,10 @@ const EN = {
 "nav-validate":"Validate your install",
 "h-validate":"Validate your install",
 "validate-1":"After installing, run these steps to confirm everything works:",
+"nav-repl":"Interactive REPL",
+"h-repl":"REPL — explore interactively",
+"repl-1":"The <code>ayize repl</code> command opens a <em>read-eval-print loop</em>: you type a line, it runs, the value shows up. State <strong>persists</strong> across lines (variables, functions, types, <code>import</code>), and an error <strong>does not crash</strong> the session. Great for trying an idea before putting it in a file.",
+"repl-2":"Incomplete lines (with an open <code>{</code>, <code>(</code> or <code>[</code>) continue on the next line. <code>:help</code> shows help; <code>:quit</code> (or <kbd>Ctrl-D</kbd>) exits.",
 "validate-list":"<li>Version: <code>ayize --version</code> should show <code>ayize 0.1.1</code>.</li><li>Program: <code>ayize new demo &amp;&amp; cd demo &amp;&amp; ayize run</code> should print <code>Olá, Ayize!</code>.</li><li>Training: create a file with the <a href=\"#ai\">linear regression</a> example and run it — it should give <code>W ≈ [1, 2]</code>.</li><li>LLM: run the <a href=\"#llm\">complete nanoGPT program</a> — the loss drops close to zero and generates text.</li><li>GPU (CUDA/wgpu variant): install with <code>AYIZE_GPU</code>; large <code>matmul</code>s then run on the device (loss still decreases).</li>",
 
 "h-intro":"What is Ayize",
