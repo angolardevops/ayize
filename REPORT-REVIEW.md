@@ -12,6 +12,7 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.18 (R8) | 2026-06-19 | 9.3 | 9.0 | 9.4 | **9.0** | 7.5 | 10.0 |
 | 0.1.17 (R7) | 2026-06-19 | 9.3 | 9.0 | 9.4 | **7.0** | 7.5 | 10.0 |
 | 0.1.16 (R6) | 2026-06-19 | 9.3 | 9.0 | 9.4 | 3.0 | **7.5** | 10.0 |
 | 0.1.15 (R5.1) | 2026-06-19 | **9.3** | **9.0** | **9.4** | 3.0 | 3.5 | 10.0 |
@@ -21,6 +22,25 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.18 — 2026-06-19 (Sprint R8: Frame — composição completa)
+
+**Foco:** fechar os gaps do Frame (McKinney): joins, group_by, reshape, derivar colunas.
+
+### ✅ Corrigido
+- **Join completo** — `join(other, on, how)` com `how` ∈ inner/left/right/outer (lados em
+  falta → Null; nomes únicos garantidos). McKinney: *FIXED*.
+- **group_by multi-chave** — `group_by([k1,k2], …)`; aggs como `{col:op}` OU `[[col,op],…]`
+  (várias aggs/coluna). McKinney: *FIXED*.
+- **with_column / rename** — anexa série derivada (`df.col("a").add(df.col("b"))`); renomeia.
+  McKinney: *FIXED* (o "most-wanted").
+- **sort / fillna / dropna / pivot** — ordenação (nulos no fim), preenchimento/remoção de
+  nulos, reshape long→wide. Aritmética coluna-a-coluna (`col_ewise`). McKinney: *FIXED*.
+
+**Score:** McKinney **7 → 9.0** (todos os "path to 9" entregues). 10 testes frame + 5 de linguagem.
+Resta só o tier de escala (storage colunar tipado, execução lazy, Arrow/Parquet).
 
 ---
 
