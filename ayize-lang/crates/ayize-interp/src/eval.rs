@@ -1189,9 +1189,49 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             }
         }
         Stmt::For { vars, iter, body } => {
-            // Itens a iterar: lista → elementos; mapa → a chave (1 var, como Python) ou o par
-            // `(chave, valor)` (com destructuring `for (k, v) in m`).
-            let items: Vec<Value> = match eval_expr(iter, env)? {
+            // Caso 1 — intervalo literal `for i in a..b`: contador PREGUIÇOSO (não
+            // materializa a lista; permite `for i in 0..1000000` sem alocar).
+            if let Expr::Range { start, end, inclusive } = iter {
+                let lo = match eval_expr(start, env)? {
+                    Value::Int(n) => n,
+                    other => return Err(rt("E0531", format!("range start must be an integer, got {}", type_name(&other)))),
+                };
+                let mut hi = match eval_expr(end, env)? {
+                    Value::Int(n) => n,
+                    other => return Err(rt("E0531", format!("range end must be an integer, got {}", type_name(&other)))),
+                };
+                if *inclusive {
+                    hi += 1;
+                }
+                let mut i = lo;
+                while i < hi {
+                    let scope = child(env);
+                    bind_vars(&scope, vars, Value::Int(i))?;
+                    match exec_block(body, &scope)? {
+                        Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                        Flow::Break => break,
+                        Flow::Continue | Flow::Normal => {}
+                    }
+                    i += 1;
+                }
+                return Ok(None);
+            }
+            // Caso 2 — canal como STREAM: recebe até o canal fechar.
+            let iterable = eval_expr(iter, env)?;
+            if let Value::Channel(_) = &iterable {
+                while let Some(v) = crate::conc::recv_opt(&iterable).map_err(native_err)? {
+                    let scope = child(env);
+                    bind_vars(&scope, vars, v)?;
+                    match exec_block(body, &scope)? {
+                        Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
+                        Flow::Break => break,
+                        Flow::Continue | Flow::Normal => {}
+                    }
+                }
+                return Ok(None);
+            }
+            // Caso 3 — lista → elementos; mapa → a chave (1 var) ou o par `(chave, valor)`.
+            let items: Vec<Value> = match iterable {
                 Value::List(xs) => xs.borrow().clone(),
                 Value::Map(m) => m
                     .borrow()
