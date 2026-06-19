@@ -1294,14 +1294,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
                 f.schema().into_iter().map(|(n, t)| (n, Value::Str(Rc::new(t)))).collect();
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
         }
-        "head" => {
-            let n = match args.first() {
-                None => 5,
-                Some(Value::Int(k)) if *k >= 0 => *k as usize,
-                _ => return Err(crate::codes::err(Code::E0534, "head expects a non-negative count")),
-            };
-            Ok(frame_val(f.head(n)))
-        }
+        "head" => Ok(frame_val(f.head(head_count(args)?))),
         "select" => f.select(&arg_str_list(args, 0, "select")?).map(frame_val),
         "col" => Ok(obj("Column", f.column(&arg_str(args, 0, "col")?)?.clone())),
         "filter" => {
@@ -1379,7 +1372,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             let col = f.column(&arg_str(args, 0, method)?)?;
             Ok(cell_to_value(&frame::agg_column(col, method)?))
         }
-        "lazy" => Ok(obj("Lazy", frame::Lazy { frame: f.clone(), ops: Vec::new() })),
+        "lazy" => Ok(obj("Lazy", frame::Lazy::new(f.clone()))),
         "to_rows" => {
             let n = f.nrows();
             let mut rows = Vec::with_capacity(n);
@@ -1469,42 +1462,51 @@ fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
 /// Métodos de um `Lazy`: cada transformação acrescenta uma operação adiada e devolve
 /// um novo `Lazy`; `collect()` materializa o `Frame`.
 fn lazy_method(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, String> {
-    use frame::LazyOp;
+    use frame::{LazyOp, WcArg};
     let lz = |op: LazyOp| obj("Lazy", l.with(op));
     match method {
         "select" => Ok(lz(LazyOp::Select(arg_str_list(args, 0, "select")?))),
-        "filter" => Ok(lz(LazyOp::Filter(mask_from(args.first())?))),
+        // Predicado DIFERIDO por nome: `filter(coluna, op, valor)`, avaliado contra o
+        // frame intermédio em collect() — correto após sort/head/group_by.
+        "filter" => Ok(lz(LazyOp::Filter {
+            col: arg_str(args, 0, "filter")?,
+            op: arg_str(args, 1, "filter")?,
+            val: value_to_cell(args.get(2).unwrap_or(&Value::Nil)),
+        })),
         "group_by" => Ok(lz(LazyOp::GroupBy(keys_from(args.first())?, aggs_from(args.get(1))?))),
         "sort" => Ok(lz(LazyOp::Sort(
             arg_str(args, 0, "sort")?,
             matches!(args.get(1), Some(Value::Bool(true))),
         ))),
-        "head" => {
-            let n = match args.first() {
-                None => 5,
-                Some(Value::Int(k)) if *k >= 0 => *k as usize,
-                _ => return Err("E0534: head expects a non-negative count".to_string()),
-            };
-            Ok(lz(LazyOp::Head(n)))
-        }
+        "head" => Ok(lz(LazyOp::Head(head_count(args)?))),
         "dropna" => Ok(lz(LazyOp::Dropna)),
         "fillna" => Ok(lz(LazyOp::Fillna(value_to_cell(args.first().unwrap_or(&Value::Nil))))),
         "rename" => {
             Ok(lz(LazyOp::Rename(arg_str(args, 0, "rename")?, arg_str(args, 1, "rename")?)))
         }
+        // Coluna derivada DIFERIDA: `with_column(nome, esquerda, op, direita)`.
+        // `direita` string → nome de coluna; senão → escalar.
         "with_column" => {
             let name = arg_str(args, 0, "with_column")?;
-            let col = match args.get(1) {
-                Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
-                    data.downcast_ref::<Vec<Cell>>().ok_or("E0531: bad Column")?.clone()
-                }
-                Some(Value::List(xs)) => xs.borrow().iter().map(value_to_cell).collect(),
-                _ => return Err("E0533: with_column expects (name, Column|list)".to_string()),
+            let left = arg_str(args, 1, "with_column")?;
+            let op = arg_str(args, 2, "with_column")?;
+            let right = match args.get(3) {
+                Some(Value::Str(s)) => WcArg::Col((**s).clone()),
+                other => WcArg::Scalar(value_to_cell(other.unwrap_or(&Value::Nil))),
             };
-            Ok(lz(LazyOp::WithColumn(name, col)))
+            Ok(lz(LazyOp::WithColumn { name, left, op, right }))
         }
         "collect" => Ok(obj("Frame", l.collect()?)),
-        _ => Err(format!("Lazy has no method `{method}`")),
+        _ => Err(crate::codes::err(Code::E0542, format!("Lazy has no method `{method}`"))),
+    }
+}
+
+/// Conta para `head` (sem argumento → 5). Partilhado por `frame_method`/`lazy_method`.
+fn head_count(args: &[Value]) -> Result<usize, String> {
+    match args.first() {
+        None => Ok(5),
+        Some(Value::Int(k)) if *k >= 0 => Ok(*k as usize),
+        _ => Err(crate::codes::err(Code::E0534, "head expects a non-negative count")),
     }
 }
 
