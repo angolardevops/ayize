@@ -94,9 +94,7 @@ fn ayize_len(args: &[Value]) -> Result<Value, String> {
         Some(Value::Tuple(xs)) => Ok(Value::Int(xs.len() as i64)),
         Some(Value::Str(s)) => Ok(Value::Int(s.chars().count() as i64)),
         Some(Value::Map(m)) => Ok(Value::Int(m.borrow().len() as i64)),
-        Some(Value::Object { type_name, data }) if type_name.as_str() == "Set" => Ok(Value::Int(
-            data.downcast_ref::<std::cell::RefCell<Vec<Value>>>().map(|s| s.borrow().len()).unwrap_or(0) as i64,
-        )),
+        Some(Value::Set(s)) => Ok(Value::Int(s.borrow().len() as i64)),
         Some(other) => Err(format!("{}: len expects a list, string, tuple, map or set, got {}", Code::E0545.as_str(),
             value::type_name(other)
         )),

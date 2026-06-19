@@ -14,6 +14,9 @@ pub enum Value {
     Str(Rc<String>),
     Nil,
     List(Rc<RefCell<Vec<Value>>>),
+    /// Conjunto de elementos únicos (por igualdade), ordem de inserção preservada.
+    /// Literal `set{...}`; partilhado e mutável (interior mutability).
+    Set(Rc<RefCell<Vec<Value>>>),
     /// Tuplo imutável de tamanho fixo: `(a, b, ...)`. Heterogéneo.
     Tuple(Rc<Vec<Value>>),
     /// Mapa de chaves string → valores, com ordem de inserção preservada (como os
@@ -81,6 +84,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Str(_) => "string",
         Value::Nil => "nil",
         Value::List(_) => "list",
+        Value::Set(_) => "set",
         Value::Tuple(_) => "tuple",
         Value::Map(_) => "map",
         Value::Struct { .. } => "struct",
@@ -135,16 +139,11 @@ pub fn display(v: &Value) -> String {
         Value::Closure { .. } => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         Value::Module { name, .. } => format!("<module {name}>"),
-        Value::Object { type_name, data } => {
-            // O conjunto imprime-se como `set{a, b, c}` (não como `<Set>` opaco).
-            if type_name.as_str() == "Set" {
-                if let Some(s) = data.downcast_ref::<std::cell::RefCell<Vec<Value>>>() {
-                    let items: Vec<String> = s.borrow().iter().map(display).collect();
-                    return format!("set{{{}}}", items.join(", "));
-                }
-            }
-            format!("<{type_name}>")
+        Value::Set(s) => {
+            let items: Vec<String> = s.borrow().iter().map(display).collect();
+            format!("set{{{}}}", items.join(", "))
         }
+        Value::Object { type_name, .. } => format!("<{type_name}>"),
         Value::Channel(id) => format!("<channel {id}>"),
         Value::Enum { variant, payload, .. } => {
             if payload.is_empty() {
@@ -187,20 +186,9 @@ impl PartialEq for Value {
                 Enum { enum_name: eb, variant: vb, payload: pb },
             ) => ea == eb && va == vb && pa == pb,
             // Dois conjuntos são iguais se contêm os mesmos elementos (sem ordem).
-            (
-                Object { type_name: ta, data: da },
-                Object { type_name: tb, data: db },
-            ) if ta.as_str() == "Set" && tb.as_str() == "Set" => {
-                match (
-                    da.downcast_ref::<std::cell::RefCell<Vec<Value>>>(),
-                    db.downcast_ref::<std::cell::RefCell<Vec<Value>>>(),
-                ) {
-                    (Some(a), Some(b)) => {
-                        let (a, b) = (a.borrow(), b.borrow());
-                        a.len() == b.len() && a.iter().all(|x| b.contains(x))
-                    }
-                    _ => false,
-                }
+            (Set(a), Set(b)) => {
+                let (a, b) = (a.borrow(), b.borrow());
+                a.len() == b.len() && a.iter().all(|x| b.contains(x))
             }
             _ => false, // closures e nativas nunca são iguais
         }
@@ -217,6 +205,7 @@ impl std::fmt::Debug for Value {
             Str(s) => write!(f, "Str({s:?})"),
             Nil => write!(f, "Nil"),
             List(xs) => write!(f, "List({:?})", xs.borrow()),
+            Set(xs) => write!(f, "Set({:?})", xs.borrow()),
             Tuple(xs) => write!(f, "Tuple({xs:?})"),
             Map(m) => write!(f, "Map({:?})", m.borrow()),
             Struct { type_name, fields } => write!(f, "Struct({type_name}, {:?})", fields.borrow()),
