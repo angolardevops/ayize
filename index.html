@@ -1,211 +1,394 @@
-<!DOCTYPE html>
-<html lang="pt" data-theme="light">
+<!doctype html>
+<html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ayize — Construir uma Linguagem de Programação para LLMs, do Zero</title>
-  <meta name="description" content="Tutor passo a passo para construir a Ayize (.az): uma linguagem compilada, especializada em LLMs, combinando o melhor de Rust e Go.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="assets/css/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Ayize — Technical / Contributor Documentation (private)</title>
+<style>
+  :root { --bg:#0d1117; --fg:#e6edf3; --mut:#9da7b3; --acc:#7ee787; --acc2:#79c0ff;
+          --card:#161b22; --bd:#30363d; --code:#0b0f14; --warn:#f0883e; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg);
+         font:16px/1.7 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif; }
+  .layout { display:flex; max-width:1180px; margin:0 auto; }
+  aside { width:240px; flex:none; position:sticky; top:0; align-self:flex-start; height:100vh;
+          overflow:auto; border-right:1px solid var(--bd); padding:22px 14px 40px; }
+  aside h4 { color:var(--mut); font-size:.72rem; text-transform:uppercase; letter-spacing:.08em; margin:18px 0 6px; }
+  aside a { display:block; color:var(--fg); text-decoration:none; font-size:.9rem; padding:2px 0; }
+  aside a:hover { color:var(--acc2); }
+  main { flex:1; min-width:0; padding:0 28px 90px; }
+  .wrap { max-width:840px; }
+  header { padding:34px 0 8px; }
+  h1 { font-size:2.2rem; margin:0; letter-spacing:-.5px; }
+  h1 .v { color:var(--mut); font-size:1rem; font-weight:400; }
+  .tag { color:var(--mut); margin:8px 0 0; }
+  .topbar { position:sticky; top:0; background:var(--bg); border-bottom:1px solid var(--bd);
+            padding:9px 0; margin-bottom:4px; z-index:5; display:flex; align-items:center; }
+  .langsw { margin-left:auto; display:flex; gap:6px; }
+  .langsw button { background:transparent; color:var(--mut); border:1px solid var(--bd);
+                   border-radius:6px; padding:3px 9px; cursor:pointer; font-size:.82rem; }
+  .langsw button.on { color:var(--bg); background:var(--acc2); border-color:var(--acc2); font-weight:600; }
+  .private { background:#f0883e1a; border:1px solid #f0883e55; color:var(--warn);
+             border-radius:8px; padding:10px 14px; margin:18px 0; font-size:.9rem; }
+  h2 { font-size:1.55rem; margin:46px 0 10px; padding-top:14px; border-top:1px solid var(--bd); color:var(--acc); }
+  h3 { font-size:1.12rem; margin:24px 0 6px; color:var(--acc2); }
+  p, li { color:var(--fg); }
+  code { background:var(--code); padding:1px 5px; border-radius:4px; font-size:.9em;
+         font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; color:#ffa657; }
+  pre { background:var(--code); border:1px solid var(--bd); border-radius:8px; padding:14px 16px; overflow:auto; }
+  pre code { background:none; padding:0; color:#d2dae4; font-size:.86rem; }
+  .t-comment { color:#6b7785; font-style:italic; }
+  .t-string { color:#7ee787; } .t-number { color:#f0883e; } .t-kw { color:#ff7b9c; } .t-shell { color:#79c0ff; }
+  table { border-collapse:collapse; width:100%; margin:10px 0; font-size:.9rem; }
+  th, td { border:1px solid var(--bd); padding:6px 10px; text-align:left; vertical-align:top; }
+  th { background:var(--card); color:var(--acc2); }
+  td code { white-space:nowrap; }
+  .note { background:#1f6feb14; border-left:3px solid var(--acc2); padding:10px 14px; border-radius:0 6px 6px 0; margin:14px 0; }
+  a { color:var(--acc2); }
+  @media (max-width:880px){ aside{display:none;} main{padding:0 18px 80px;} }
+</style>
 </head>
-<body data-part="index">
+<body>
+<div class="layout">
+<aside>
+  <h4 data-i18n="toc-1">Project</h4>
+  <a href="#overview" data-i18n="nav-overview">Overview</a>
+  <a href="#arch" data-i18n="nav-arch">Architecture</a>
+  <a href="#codemap" data-i18n="nav-codemap">Code map (crates)</a>
+  <a href="#status" data-i18n="nav-status">Status &amp; roadmap</a>
+  <h4 data-i18n="toc-2">Contributing</h4>
+  <a href="#env" data-i18n="nav-env">Dev environment</a>
+  <a href="#build" data-i18n="nav-build">Build &amp; test</a>
+  <a href="#features" data-i18n="nav-features">Optional features</a>
+  <a href="#editor" data-i18n="nav-editor">Editor extension</a>
+  <a href="#workflow" data-i18n="nav-workflow">Workflow</a>
+  <h4 data-i18n="toc-3">More</h4>
+  <a href="curso.html" data-i18n="nav-course">Tutor course (16 parts)</a>
+</aside>
+<main>
+<div class="topbar">
+  <span class="langsw">
+    <button data-lang="en" class="on">EN</button>
+    <button data-lang="pt-AO">PT-AO</button>
+    <button data-lang="pt-BR">PT-BR</button>
+  </span>
+</div>
+<div class="wrap">
+<header>
+  <h1>Ayize <span class="v">· technical documentation</span></h1>
+  <p class="tag" data-i18n="tagline"></p>
+  <div class="private" data-i18n="private"></div>
+</header>
 
-  <header class="site-header">
-    <button class="header-btn menu-toggle" data-menu-toggle aria-label="Menu">☰</button>
-    <a class="brand" href="index.html">
-      <span class="logo">az</span> Ayize <span class="ext">.az</span>
-    </a>
-    <span class="spacer"></span>
-    <button class="header-btn" data-theme-toggle aria-label="Alternar tema" title="Alternar tema (t)">◐</button>
-  </header>
+<h2 id="overview" data-i18n="h-overview"></h2>
+<p data-i18n="overview-1"></p>
+<p data-i18n="overview-2"></p>
 
-  <div class="layout">
-    <nav class="sidebar" data-toc aria-label="Índice do curso"></nav>
+<h2 id="arch" data-i18n="h-arch"></h2>
+<p data-i18n="arch-1"></p>
+<pre><code class="shell">source (.az)
+  └─ ayize-lexer    →  tokens
+       └─ ayize-parser   →  AST
+            └─ ayize-sema     →  name/return/dead-code checks
+            └─ ayize-typeck   →  gradual type inference
+                 └─ ayize-interp  →  tree-walking evaluator  ── ayize-stdlib (json, nn, gpt, …)
+                       ├─ ayize-compiler  →  optional LLVM JIT (numeric subset)
+                       ├─ ayize-hal       →  CPU / GPU devices (wgpu, CUDA)
+                       └─ (sched)         →  cooperative CSP runtime (spawn/chan/select)
+  ayize-driver  →  glues the front-end + interpreter, runs files
+  ayize-cli     →  the `ayize` binary (run/check/fmt/test/new/repl/serve/completions)
+  ayize-lsp     →  language server (diagnostics) over JSON-RPC/stdio</code></pre>
+<p data-i18n="arch-2"></p>
 
-    <main class="content" style="max-width:1100px">
+<h2 id="codemap" data-i18n="h-codemap"></h2>
+<p data-i18n="codemap-1"></p>
+<div data-i18n="codemap-table"></div>
 
-      <section class="hero">
-        <span class="eyebrow">tutor · do zero ao self-hosting · 16 partes · baterias incluídas</span>
-        <h1>Constrói a <span class="grad">Ayize</span>,<br>uma linguagem para <span class="grad">LLMs</span></h1>
-        <p class="lede">
-          Um curso prático que te leva de <em>zero conhecimento sobre design de linguagens</em>
-          até um compilador completo, com runtime concorrente, toolchain e bibliotecas de tensores.
-          A Ayize combina a performance e o <code>async/defer</code> do Rust com as
-          <em>goroutines</em> e a simplicidade do Go — compilada para CPUs Intel/AMD modernos,
-          com aceleração em GPU/NPU, <strong>biblioteca padrão "baterias incluídas"</strong>
-          (rede, HTTP, TLS, SSH, web server, PDF) e especializada para treinar redes neuronais.
-        </p>
-        <div class="cta-row">
-          <a class="btn btn-primary" href="partes/parte-01.html">Começar pela Parte 1 →</a>
-          <a class="btn" href="#roadmap">Ver o roadmap</a>
-          <a class="btn" href="#filosofia">Porquê a Ayize?</a>
-        </div>
-        <div class="hero-stats">
-          <div class="stat"><b>16</b><span>partes guiadas</span></div>
-          <div class="stat"><b>.az</b><span>extensão de ficheiro</span></div>
-          <div class="stat"><b>Rust</b><span>linguagem hospedeira</span></div>
-          <div class="stat"><b>LLVM</b><span>backend nativo</span></div>
-          <div class="stat"><b>1</b><span>lib de terceiros (só TLS, vetada)</span></div>
-        </div>
-      </section>
+<h2 id="status" data-i18n="h-status"></h2>
+<h3 data-i18n="h-status-done"></h3>
+<ul data-i18n="status-done"></ul>
+<h3 data-i18n="h-status-todo"></h3>
+<ul data-i18n="status-todo"></ul>
 
-      <section id="filosofia" class="lead-section">
-        <h2>O que vamos construir</h2>
-        <p>
-          A Ayize é uma linguagem <strong>compilada e híbrida</strong>: tem um interpretador
-          (para prototipagem rápida, estilo Python) <em>e</em> um compilador LLVM (para binários
-          nativos de alto desempenho). É <strong>gradualmente tipada</strong> — estática por
-          defeito, dinâmica quando pedires com <code>dyn</code> — e organiza a abstracção à volta
-          de <strong>contratos</strong> (interfaces estruturais ao estilo Go), não de classes.
-        </p>
+<h2 id="env" data-i18n="h-env"></h2>
+<p data-i18n="env-1"></p>
+<h3 data-i18n="h-env-common"></h3>
+<p data-i18n="env-common-1"></p>
+<pre><code class="shell"># Rust toolchain (rustup) — the only thing strictly required to build the core
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+rustup default stable        # the workspace builds on stable Rust</code></pre>
 
-        <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">hello.az</span></div>
-<pre><code class="language-ayize">// Um Transformer em poucas linhas — tensores são tipos primários
-import nn
-import dataset
+<h3>Ubuntu / Debian</h3>
+<p data-i18n="env-ubuntu"></p>
+<pre><code class="shell"># base: compiler, linker, git
+sudo apt update
+sudo apt install -y build-essential pkg-config git curl
 
-contract Layer {
-    fn forward(self, x: tensor&lt;f32&gt;) -> tensor&lt;f32&gt;
+# OPTIONAL — JIT backend (feature `jit`): needs LLVM 18 exactly
+sudo apt install -y llvm-18 llvm-18-dev libpolly-18-dev
+export LLVM_SYS_181_PREFIX=/usr/lib/llvm-18      # add to ~/.bashrc
+
+# OPTIONAL — GPU via wgpu (feature `gpu`): Vulkan loader + a driver
+sudo apt install -y libvulkan1 vulkan-tools mesa-vulkan-drivers
+# (software adapter for testing without a GPU: mesa-vulkan-drivers ships lavapipe)
+
+# OPTIONAL — GPU via CUDA (feature `gpu-cuda`): NVIDIA toolkit (nvcc + libnvrtc) + driver
+sudo apt install -y nvidia-cuda-toolkit        # or NVIDIA's official CUDA repo
+
+# OPTIONAL — build the VS Code extension (.vsix)
+sudo apt install -y nodejs npm
+
+# OPTIONAL — lint the installer scripts
+sudo apt install -y shellcheck</code></pre>
+
+<h3>Fedora</h3>
+<p data-i18n="env-fedora"></p>
+<pre><code class="shell"># base
+sudo dnf groupinstall -y "Development Tools"
+sudo dnf install -y pkgconf-pkg-config git curl
+
+# OPTIONAL — JIT (feature `jit`): LLVM 18
+sudo dnf install -y llvm18 llvm18-devel clang18
+export LLVM_SYS_181_PREFIX="$(llvm-config-18 --prefix)"   # add to ~/.bashrc
+
+# OPTIONAL — GPU wgpu (feature `gpu`): Vulkan
+sudo dnf install -y vulkan-loader vulkan-tools mesa-vulkan-drivers vulkan-headers
+
+# OPTIONAL — GPU CUDA (feature `gpu-cuda`): NVIDIA CUDA repo
+sudo dnf install -y cuda-toolkit               # from developer.nvidia.com CUDA repo
+
+# OPTIONAL — VS Code extension / installer lint
+sudo dnf install -y nodejs npm ShellCheck</code></pre>
+
+<h3>Manjaro / Arch</h3>
+<p data-i18n="env-arch"></p>
+<pre><code class="shell"># base
+sudo pacman -Syu --needed base-devel git curl pkgconf
+
+# OPTIONAL — JIT (feature `jit`): LLVM. Arch ships the latest LLVM; the `jit`
+# feature needs LLVM 18. If `pacman` LLVM is not 18, install llvm18 from the AUR
+# (e.g. `yay -S llvm18`) or skip `jit`.
+sudo pacman -S --needed llvm clang
+export LLVM_SYS_181_PREFIX="$(llvm-config --prefix)"      # only if it reports 18.x
+
+# OPTIONAL — GPU wgpu (feature `gpu`): Vulkan loader + tools + a driver
+sudo pacman -S --needed vulkan-icd-loader vulkan-tools
+# driver per GPU: vulkan-radeon (AMD) · nvidia-utils (NVIDIA) · vulkan-intel (Intel)
+
+# OPTIONAL — GPU CUDA (feature `gpu-cuda`)
+sudo pacman -S --needed cuda                    # plus the `nvidia` driver
+
+# OPTIONAL — VS Code extension / installer lint
+sudo pacman -S --needed nodejs npm shellcheck</code></pre>
+
+<p class="note" data-i18n="env-note"></p>
+
+<h2 id="build" data-i18n="h-build"></h2>
+<p data-i18n="build-1"></p>
+<pre><code class="shell"># from the workspace root: ayize-tutor/ayize-lang/
+cargo build                       # debug build of the whole workspace
+cargo build --release -p ayize-cli   # the `ayize` binary (portable, no jit/gpu)
+
+# checks that MUST pass before every PR
+cargo test --workspace            # ~437 tests
+cargo clippy --workspace --all-targets   # must be 0 warnings (CI uses -D warnings)
+
+# run a program / the examples
+./target/release/ayize run examples/stdlib/concurrency.az
+./target/release/ayize repl
+
+# install the binary locally
+cargo install --path crates/ayize-cli --force   # → ~/.cargo/bin/ayize</code></pre>
+<p class="note" data-i18n="build-note"></p>
+
+<h2 id="features" data-i18n="h-features"></h2>
+<p data-i18n="features-1"></p>
+<div data-i18n="features-table"></div>
+<pre><code class="shell"># JIT — note: requires LTO OFF (the LLVM JIT segfaults under thin-LTO)
+CARGO_PROFILE_RELEASE_LTO=off cargo build --release -p ayize-cli --features jit
+
+# GPU — portable (wgpu) or NVIDIA (CUDA)
+cargo build --release -p ayize-cli --features gpu
+cargo build --release -p ayize-cli --features gpu-cuda
+
+# run the stdlib test-suite on the GPU backend
+cargo test -p ayize-stdlib --features gpu        # wgpu (works via lavapipe too)
+cargo test -p ayize-stdlib --features gpu-cuda   # CUDA (needs an NVIDIA GPU + toolkit)</code></pre>
+
+<h2 id="editor" data-i18n="h-editor"></h2>
+<p data-i18n="editor-1"></p>
+<pre><code class="shell"># from tools/vscode-extension/
+npm install
+npm run compile                   # tsc → out/extension.js
+npx @vscode/vsce package -o ayize-vscode.vsix
+code --install-extension ayize-vscode.vsix --force   # or codium / cursor / antigravity</code></pre>
+<p data-i18n="editor-2"></p>
+
+<h2 id="workflow" data-i18n="h-workflow"></h2>
+<ul data-i18n="workflow-list"></ul>
+<p class="note" data-i18n="workflow-note"></p>
+
+<footer style="color:var(--mut);border-top:1px solid var(--bd);margin-top:48px;padding-top:16px;font-size:.9rem">
+  <span data-i18n="foot"></span>
+</footer>
+</div>
+</main>
+</div>
+
+<script>
+const KW = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|chan|true|false|nil|self)\b/y;
+const TOK = [["comment", /\/\/[^\n]*|#[^\n]*/y], ["string", /"(?:[^"\\]|\\.)*"/y], ["number", /\b\d+(?:\.\d+)?\b/y], ["kw", KW]];
+function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+function hl(src){ let o="",i=0; outer: while(i<src.length){ for(const[c,re]of TOK){ re.lastIndex=i; const m=re.exec(src); if(m&&m.index===i){ o+='<span class="t-'+c+'">'+esc(m[0])+"</span>"; i=re.lastIndex; continue outer; } } o+=esc(src[i]); i++; } return o; }
+function highlightAll(){ document.querySelectorAll("pre code").forEach(c=>{ if(c.dataset.hl) return; c.dataset.hl="1";
+  if(c.classList.contains("shell")) c.innerHTML=esc(c.textContent).replace(/(^|\n)(#[^\n]*)/g,'$1<span class="t-comment">$2</span>').replace(/(\$ [^\n]*)/g,'<span class="t-shell">$1</span>');
+  else c.innerHTML=hl(c.textContent); }); }
+
+const EN = {
+"toc-1":"Project","toc-2":"Contributing","toc-3":"More",
+"nav-overview":"Overview","nav-arch":"Architecture","nav-codemap":"Code map (crates)","nav-status":"Status & roadmap",
+"nav-env":"Dev environment","nav-build":"Build & test","nav-features":"Optional features","nav-editor":"Editor extension",
+"nav-workflow":"Workflow","nav-course":"Tutor course (16 parts)",
+"tagline":"Technical and contributor reference: the full code map, project status, and how to set up a development environment to build and contribute to the Ayize language.",
+"private":"PRIVATE — internal documentation for the private repository <code>angolardevops/ayize</code>. Do not publish this page. (The public end-user docs live at <code>ayize serve doc</code> and the GitHub Page.)",
+"h-overview":"Overview",
+"overview-1":"<strong>Ayize</strong> is an LLM-native programming language (<code>.az</code>) implemented in Rust as a Cargo workspace under <code>ayize-lang/</code>. The user-facing language reference is the embedded doc (<code>ayize serve doc</code>); this page is the <em>engineering</em> reference — how the implementation is laid out, what is done, and how to build it.",
+"overview-2":"The repository also contains a 16-part HTML tutor (<code>partes/</code>) that explains how each piece was built from scratch — see the <a href=\"curso.html\">course landing</a>.",
+"h-arch":"Architecture",
+"arch-1":"The pipeline is a classic front-end (lexer → parser → semantic analysis → gradual type-check) feeding a tree-walking interpreter, with optional accelerators (an LLVM JIT for a numeric subset, and GPU devices) and a cooperative concurrency runtime:",
+"arch-2":"Values are reference-counted (<code>Rc&lt;RefCell&gt;</code>), so the interpreter is single-threaded; concurrency is <strong>cooperative</strong> (one task runs at a time, deterministic order) and data crosses channels by value — never shared <code>Rc</code>.",
+"h-codemap":"Code map (crates)",
+"codemap-1":"Each crate has a single responsibility. They live in <code>ayize-lang/crates/</code>.",
+"codemap-table":"<table><tr><th>Crate</th><th>Responsibility</th></tr><tr><td><code>ayize-lexer</code></td><td>Tokeniser (logos). Tokens + spans for precise error positions.</td></tr><tr><td><code>ayize-parser</code></td><td>Recursive-descent + Pratt parser; the AST (<code>ast.rs</code>). Statements in <code>stmt.rs</code>, expressions in <code>expr.rs</code>.</td></tr><tr><td><code>ayize-sema</code></td><td>Name resolution, return-path checks, dead-code, break/continue scoping. Error codes (E04xx).</td></tr><tr><td><code>ayize-typeck</code></td><td>Gradual type inference (unification); only flags demonstrable conflicts (E05xx).</td></tr><tr><td><code>ayize-interp</code></td><td>The tree-walking evaluator. <code>value.rs</code> (Value enum), <code>eval.rs</code> (eval/exec), <code>env.rs</code> (scopes), <code>modules.rs</code> (stdlib bridge), <code>sched.rs</code> (cooperative scheduler), <code>conc.rs</code> (concurrency glue), <code>lib.rs</code> (run/REPL).</td></tr><tr><td><code>ayize-stdlib</code></td><td>The Rust standard library: json/csv/fs/io/os/path/time/regex/random/crypto/hash/http/log + AI (linalg, autograd, nn, gpt, tokenizer, optim, safetensors).</td></tr><tr><td><code>ayize-compiler</code></td><td>Own SSA IR + optional LLVM JIT (inkwell, feature <code>llvm</code>) for a numeric subset; falls back to the interpreter.</td></tr><tr><td><code>ayize-hal</code></td><td>Hardware abstraction: <code>CpuDevice</code> + optional GPU (<code>WgpuDevice</code>, <code>CudaDevice</code>) behind cfg features.</td></tr><tr><td><code>ayize-driver</code></td><td>Glues the front-end + interpreter; runs files/strings, resolves local imports, runs tests.</td></tr><tr><td><code>ayize-cli</code></td><td>The <code>ayize</code> binary: run/check/fmt/test/new/repl/serve/completions; the embedded HTML doc; the hand-rolled formatter (<code>fmt.rs</code>).</td></tr><tr><td><code>ayize-lsp</code></td><td>Analysis engine + a hand-rolled LSP server (<code>main.rs</code>, JSON-RPC over stdio, zero deps).</td></tr><tr><td><code>ayize-runtime</code></td><td>Reference design for an M:N work-stealing executor (Part 10).</td></tr></table>",
+"h-status":"Status & roadmap",
+"h-status-done":"Done",
+"status-done":"<li><strong>Front-end</strong>: lexer, parser, semantic analysis, gradual type-check.</li><li><strong>Language</strong>: values/collections, closures, structs + <code>contract</code> (structural interfaces), <code>defer</code>, errors-as-values (<code>Result</code> + <code>?</code>), pattern <code>match</code> with constructor patterns (<code>Ok(n)</code>/<code>Err(e)</code>), <code>enum</code> (sum types), <code>if</code>/<code>match</code> as expressions.</li><li><strong>Concurrency (CSP)</strong>: cooperative deterministic scheduler — <code>spawn</code>, <code>chan</code>, <code>&lt;-</code>, <code>select</code>, <code>close</code>, <code>for v in c</code> (streams). Deadlock detection.</li><li><strong>Stdlib</strong>: 18 importable modules + AI (reverse-mode autograd, transformer/GPT, tokenizer, optimisers) validated by gradient checking.</li><li><strong>Accelerators</strong>: LLVM JIT (numeric subset, feature <code>jit</code>); GPU via wgpu and CUDA (features <code>gpu</code>/<code>gpu-cuda</code>) with device-resident forward+backward.</li><li><strong>Tooling</strong>: <code>ayize</code> CLI, REPL, formatter, <code>ayize serve doc</code> (trilingual), <code>ayize-lsp</code>, VS Code extension, single-binary install (<code>install.sh</code> updater + <code>AYIZE_GPU</code>).</li>",
+"h-status-todo":"Roadmap / not yet done",
+"status-todo":"<li>Multi-platform release binaries (currently Linux x86_64 only; macOS/ARM on the roadmap).</li><li>Loading <strong>external</strong> GPT-2 weights (safetensors save/load works for Ayize models; needs a name/layout mapping).</li><li>LLVM backend beyond the numeric subset; ahead-of-time compilation.</li><li>True CPU parallelism (concurrency is cooperative by design; parallelism is the JIT/GPU's job).</li><li><code>enum</code> variants with named (struct) fields; <code>if let</code> as an expression.</li><li>Deliberate non-goals: ownership/borrow checking, macros, heavy generics.</li>",
+"h-env":"Development environment",
+"env-1":"Only the <strong>Rust toolchain</strong> is required to build the core language. LLVM, CUDA, Vulkan, Node and ShellCheck are <em>optional</em> — needed only for the corresponding optional feature or tool. Pick what you intend to work on.",
+"h-env-common":"Common (all distros)",
+"env-common-1":"Install Rust via rustup; the workspace builds on stable Rust. You also need a C toolchain and <code>git</code> (covered per-distro below).",
+"env-ubuntu":"Base build needs <code>build-essential</code>. The blocks marked OPTIONAL are only for the matching feature.",
+"env-fedora":"Use the <em>Development Tools</em> group for the base build. Confirm the LLVM prefix with <code>llvm-config-18 --prefix</code>.",
+"env-arch":"Arch/Manjaro ship rolling packages — note the LLVM version caveat below for the <code>jit</code> feature.",
+"env-note":"The <code>jit</code> feature needs <strong>LLVM 18 exactly</strong> (inkwell <code>llvm18-0</code>). If your distro's LLVM is a different major version, install LLVM 18 alongside and point <code>LLVM_SYS_181_PREFIX</code> at it — or simply don't enable <code>jit</code> (the default build doesn't). CUDA needs <code>libcuda</code>/<code>libnvrtc</code> at runtime; wgpu needs Vulkan drivers (Lavapipe works for testing without a physical GPU).",
+"h-build":"Build & test",
+"build-1":"All commands run from the workspace root <code>ayize-tutor/ayize-lang/</code>.",
+"build-note":"Before every PR: <code>cargo test --workspace</code> and <code>cargo clippy --workspace --all-targets</code> must be clean (CI runs clippy with <code>-D warnings</code>). Do <strong>not</strong> run a global <code>cargo fmt</code> — several stdlib files use deliberate manual alignment; format only the files you touched.",
+"h-features":"Optional features (Cargo)",
+"features-1":"The default build is portable (no LLVM/GPU). Opt into accelerators with Cargo features:",
+"features-table":"<table><tr><th>Feature</th><th>Needs</th><th>What it enables</th></tr><tr><td><code>jit</code></td><td>LLVM 18 + <code>CARGO_PROFILE_RELEASE_LTO=off</code></td><td><code>ayize run --jit</code>: LLVM JIT for the numeric subset (falls back to the interpreter).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td>Large <code>matmul</code> on the GPU, portable (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>CUDA toolkit + NVIDIA GPU</td><td>Large <code>matmul</code> on NVIDIA, native CUDA + NVRTC.</td></tr></table>",
+"h-editor":"Editor extension",
+"editor-1":"The VS Code / Cursor / Antigravity extension (TextMate grammar + snippets + optional LSP client) lives in <code>tools/vscode-extension/</code>. Build the <code>.vsix</code>:",
+"editor-2":"Diagnostics need the <code>ayize-lsp</code> binary on the <code>PATH</code>; without it the extension still provides syntax highlighting and snippets.",
+"h-workflow":"Workflow",
+"workflow-list":"<li>One closed topic = one branch + one squash-merged PR to <code>main</code>; then back to <code>main</code>.</li><li>CI gates: <code>clippy</code> (0 warnings) and the test suite must pass.</li><li>All <strong>error messages in English</strong> (the tutor prose may be Portuguese).</li><li>Pillars: an error points to its root cause (never a silent failure); the tutor code must match the real source; never hand-roll crypto.</li><li>The only third-party runtime dependency allowed is <code>rustls</code> (TLS). The CLI also uses <code>clap</code>; the optional features pull <code>inkwell</code>/<code>wgpu</code>.</li><li>Releases: binaries are published to the public <code>angolardevops/ayize-releases</code> repo (the code repo stays private).</li>",
+"workflow-note":"This page is part of the private repo. Keep it private — the public-facing reference is <code>ayize serve doc</code> and the GitHub Page.",
+"foot":"Ayize — internal engineering docs · code at <code>angolardevops/ayize</code> (private) · user docs via <code>ayize serve doc</code>."
+};
+const AO = {
+"toc-1":"Projecto","toc-2":"Contribuir","toc-3":"Mais",
+"nav-overview":"Visão geral","nav-arch":"Arquitectura","nav-codemap":"Mapa do código (crates)","nav-status":"Estado & roadmap",
+"nav-env":"Ambiente de desenvolvimento","nav-build":"Compilar & testar","nav-features":"Features opcionais","nav-editor":"Extensão do editor",
+"nav-workflow":"Fluxo de trabalho","nav-course":"Curso do tutor (16 partes)",
+"tagline":"Referência técnica e para contribuidores: o mapa completo do código, o estado do projecto e como configurar um ambiente de desenvolvimento para compilar e contribuir para a linguagem Ayize.",
+"private":"PRIVADO — documentação interna do repositório privado <code>angolardevops/ayize</code>. Não publique esta página. (A documentação pública para o utilizador final está em <code>ayize serve doc</code> e na GitHub Page.)",
+"h-overview":"Visão geral",
+"overview-1":"<strong>Ayize</strong> é uma linguagem de programação nativa para LLM (<code>.az</code>) implementada em Rust como um workspace Cargo em <code>ayize-lang/</code>. A referência da linguagem virada para o utilizador é a documentação embebida (<code>ayize serve doc</code>); esta página é a referência de <em>engenharia</em> — como a implementação está organizada, o que está feito e como compilá-la.",
+"overview-2":"O repositório também contém um tutor HTML de 16 partes (<code>partes/</code>) que explica como cada peça foi construída de raiz — veja a <a href=\"curso.html\">página inicial do curso</a>.",
+"h-arch":"Arquitectura",
+"arch-1":"O pipeline é um front-end clássico (lexer → parser → análise semântica → verificação gradual de tipos) que alimenta um interpretador tree-walking, com aceleradores opcionais (um JIT LLVM para um subconjunto numérico, e dispositivos GPU) e um runtime de concorrência cooperativa:",
+"arch-2":"Os valores têm contagem de referências (<code>Rc&lt;RefCell&gt;</code>), pelo que o interpretador é single-threaded; a concorrência é <strong>cooperativa</strong> (uma tarefa corre de cada vez, em ordem determinística) e os dados atravessam os canais por valor — nunca partilhando <code>Rc</code>.",
+"h-codemap":"Mapa do código (crates)",
+"codemap-1":"Cada crate tem uma única responsabilidade. Vivem em <code>ayize-lang/crates/</code>.",
+"codemap-table":"<table><tr><th>Crate</th><th>Responsabilidade</th></tr><tr><td><code>ayize-lexer</code></td><td>Tokenizador (logos). Tokens + spans para posições de erro precisas.</td></tr><tr><td><code>ayize-parser</code></td><td>Parser de descida recursiva + Pratt; a AST (<code>ast.rs</code>). Instruções em <code>stmt.rs</code>, expressões em <code>expr.rs</code>.</td></tr><tr><td><code>ayize-sema</code></td><td>Resolução de nomes, verificação de caminhos de retorno, código morto, escopo de break/continue. Códigos de erro (E04xx).</td></tr><tr><td><code>ayize-typeck</code></td><td>Inferência gradual de tipos (unificação); apenas assinala conflitos demonstráveis (E05xx).</td></tr><tr><td><code>ayize-interp</code></td><td>O avaliador tree-walking. <code>value.rs</code> (enum Value), <code>eval.rs</code> (eval/exec), <code>env.rs</code> (escopos), <code>modules.rs</code> (ponte para a stdlib), <code>sched.rs</code> (escalonador cooperativo), <code>conc.rs</code> (cola de concorrência), <code>lib.rs</code> (run/REPL).</td></tr><tr><td><code>ayize-stdlib</code></td><td>A biblioteca padrão em Rust: json/csv/fs/io/os/path/time/regex/random/crypto/hash/http/log + IA (linalg, autograd, nn, gpt, tokenizer, optim, safetensors).</td></tr><tr><td><code>ayize-compiler</code></td><td>IR SSA próprio + JIT LLVM opcional (inkwell, feature <code>llvm</code>) para um subconjunto numérico; recai no interpretador.</td></tr><tr><td><code>ayize-hal</code></td><td>Abstracção de hardware: <code>CpuDevice</code> + GPU opcional (<code>WgpuDevice</code>, <code>CudaDevice</code>) por trás de features cfg.</td></tr><tr><td><code>ayize-driver</code></td><td>Cola o front-end + interpretador; corre ficheiros/strings, resolve imports locais, corre testes.</td></tr><tr><td><code>ayize-cli</code></td><td>O binário <code>ayize</code>: run/check/fmt/test/new/repl/serve/completions; a documentação HTML embebida; o formatador feito à mão (<code>fmt.rs</code>).</td></tr><tr><td><code>ayize-lsp</code></td><td>Motor de análise + um servidor LSP feito à mão (<code>main.rs</code>, JSON-RPC sobre stdio, zero dependências).</td></tr><tr><td><code>ayize-runtime</code></td><td>Design de referência para um executor M:N work-stealing (Parte 10).</td></tr></table>",
+"h-status":"Estado & roadmap",
+"h-status-done":"Feito",
+"status-done":"<li><strong>Front-end</strong>: lexer, parser, análise semântica, verificação gradual de tipos.</li><li><strong>Linguagem</strong>: valores/colecções, closures, structs + <code>contract</code> (interfaces estruturais), <code>defer</code>, erros-como-valores (<code>Result</code> + <code>?</code>), <code>match</code> de padrões com padrões de construtor (<code>Ok(n)</code>/<code>Err(e)</code>), <code>enum</code> (tipos soma), <code>if</code>/<code>match</code> como expressões.</li><li><strong>Concorrência (CSP)</strong>: escalonador cooperativo determinístico — <code>spawn</code>, <code>chan</code>, <code>&lt;-</code>, <code>select</code>, <code>close</code>, <code>for v in c</code> (streams). Detecção de deadlock.</li><li><strong>Stdlib</strong>: 18 módulos importáveis + IA (autograd em modo reverso, transformer/GPT, tokenizador, optimizadores) validados por verificação de gradientes.</li><li><strong>Aceleradores</strong>: JIT LLVM (subconjunto numérico, feature <code>jit</code>); GPU via wgpu e CUDA (features <code>gpu</code>/<code>gpu-cuda</code>) com forward+backward residentes no dispositivo.</li><li><strong>Ferramentas</strong>: CLI <code>ayize</code>, REPL, formatador, <code>ayize serve doc</code> (trilingue), <code>ayize-lsp</code>, extensão VS Code, instalação de binário único (actualizador <code>install.sh</code> + <code>AYIZE_GPU</code>).</li>",
+"h-status-todo":"Roadmap / por fazer",
+"status-todo":"<li>Binários de release multi-plataforma (actualmente apenas Linux x86_64; macOS/ARM no roadmap).</li><li>Carregamento de pesos GPT-2 <strong>externos</strong> (o save/load de safetensors funciona para modelos Ayize; falta um mapeamento de nomes/layout).</li><li>Backend LLVM para além do subconjunto numérico; compilação ahead-of-time.</li><li>Verdadeiro paralelismo de CPU (a concorrência é cooperativa por design; o paralelismo é função do JIT/GPU).</li><li>Variantes de <code>enum</code> com campos (struct) nomeados; <code>if let</code> como expressão.</li><li>Não-objectivos deliberados: verificação de ownership/borrow, macros, generics pesados.</li>",
+"h-env":"Ambiente de desenvolvimento",
+"env-1":"Apenas a <strong>toolchain Rust</strong> é necessária para compilar o núcleo da linguagem. LLVM, CUDA, Vulkan, Node e ShellCheck são <em>opcionais</em> — necessários apenas para a feature ou ferramenta opcional correspondente. Escolha aquilo em que tenciona trabalhar.",
+"h-env-common":"Comum (todas as distros)",
+"env-common-1":"Instale o Rust via rustup; o workspace compila em Rust stable. Também precisa de uma toolchain C e do <code>git</code> (coberto por distro abaixo).",
+"env-ubuntu":"A compilação base precisa de <code>build-essential</code>. Os blocos marcados como OPCIONAL são apenas para a feature correspondente.",
+"env-fedora":"Use o grupo <em>Development Tools</em> para a compilação base. Confirme o prefixo do LLVM com <code>llvm-config-18 --prefix</code>.",
+"env-arch":"Arch/Manjaro entregam pacotes rolling — note a ressalva sobre a versão do LLVM abaixo para a feature <code>jit</code>.",
+"env-note":"A feature <code>jit</code> precisa de <strong>LLVM 18 exactamente</strong> (inkwell <code>llvm18-0</code>). Se o LLVM da sua distro for uma versão major diferente, instale o LLVM 18 ao lado e aponte <code>LLVM_SYS_181_PREFIX</code> para ele — ou simplesmente não active o <code>jit</code> (a compilação por omissão não o faz). O CUDA precisa de <code>libcuda</code>/<code>libnvrtc</code> em runtime; o wgpu precisa de drivers Vulkan (o Lavapipe funciona para testar sem uma GPU física).",
+"h-build":"Compilar & testar",
+"build-1":"Todos os comandos correm a partir da raiz do workspace <code>ayize-tutor/ayize-lang/</code>.",
+"build-note":"Antes de cada PR: <code>cargo test --workspace</code> e <code>cargo clippy --workspace --all-targets</code> têm de estar limpos (o CI corre o clippy com <code>-D warnings</code>). <strong>Não</strong> corra um <code>cargo fmt</code> global — vários ficheiros da stdlib usam alinhamento manual deliberado; formate apenas os ficheiros que tocou.",
+"h-features":"Features opcionais (Cargo)",
+"features-1":"A compilação por omissão é portável (sem LLVM/GPU). Opte por aceleradores com features Cargo:",
+"features-table":"<table><tr><th>Feature</th><th>Precisa de</th><th>O que activa</th></tr><tr><td><code>jit</code></td><td>LLVM 18 + <code>CARGO_PROFILE_RELEASE_LTO=off</code></td><td><code>ayize run --jit</code>: JIT LLVM para o subconjunto numérico (recai no interpretador).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td><code>matmul</code> grande na GPU, portável (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>Toolkit CUDA + GPU NVIDIA</td><td><code>matmul</code> grande em NVIDIA, CUDA nativo + NVRTC.</td></tr></table>",
+"h-editor":"Extensão do editor",
+"editor-1":"A extensão para VS Code / Cursor / Antigravity (gramática TextMate + snippets + cliente LSP opcional) vive em <code>tools/vscode-extension/</code>. Compile o <code>.vsix</code>:",
+"editor-2":"Os diagnósticos precisam do binário <code>ayize-lsp</code> no <code>PATH</code>; sem ele a extensão continua a fornecer realce de sintaxe e snippets.",
+"h-workflow":"Fluxo de trabalho",
+"workflow-list":"<li>Um tópico fechado = uma branch + um PR squash-merged para <code>main</code>; depois de volta a <code>main</code>.</li><li>Portões de CI: <code>clippy</code> (0 avisos) e a suíte de testes têm de passar.</li><li>Todas as <strong>mensagens de erro em inglês</strong> (a prosa do tutor pode ser em português).</li><li>Pilares: um erro aponta para a sua causa raiz (nunca uma falha silenciosa); o código do tutor tem de corresponder à fonte real; nunca implemente cripto à mão.</li><li>A única dependência de runtime de terceiros permitida é <code>rustls</code> (TLS). A CLI também usa <code>clap</code>; as features opcionais puxam <code>inkwell</code>/<code>wgpu</code>.</li><li>Releases: os binários são publicados no repositório público <code>angolardevops/ayize-releases</code> (o repositório do código permanece privado).</li>",
+"workflow-note":"Esta página faz parte do repositório privado. Mantenha-a privada — a referência virada para o público é <code>ayize serve doc</code> e a GitHub Page.",
+"foot":"Ayize — documentação interna de engenharia · código em <code>angolardevops/ayize</code> (privado) · documentação do utilizador via <code>ayize serve doc</code>."
+};
+const BR = {
+"toc-1":"Projeto","toc-2":"Contribuir","toc-3":"Mais",
+"nav-overview":"Visão geral","nav-arch":"Arquitetura","nav-codemap":"Mapa do código (crates)","nav-status":"Status & roadmap",
+"nav-env":"Ambiente de desenvolvimento","nav-build":"Compilar & testar","nav-features":"Features opcionais","nav-editor":"Extensão do editor",
+"nav-workflow":"Fluxo de trabalho","nav-course":"Curso do tutor (16 partes)",
+"tagline":"Referência técnica e para contribuidores: o mapa completo do código, o status do projeto e como configurar um ambiente de desenvolvimento para compilar e contribuir com a linguagem Ayize.",
+"private":"PRIVADO — documentação interna do repositório privado <code>angolardevops/ayize</code>. Não publique esta página. (A documentação pública para o usuário final fica em <code>ayize serve doc</code> e na GitHub Page.)",
+"h-overview":"Visão geral",
+"overview-1":"<strong>Ayize</strong> é uma linguagem de programação nativa para LLM (<code>.az</code>) implementada em Rust como um workspace do Cargo em <code>ayize-lang/</code>. A referência da linguagem voltada ao usuário é a documentação embutida (<code>ayize serve doc</code>); esta página é a referência de <em>engenharia</em> — como a implementação está organizada, o que está pronto e como compilá-la.",
+"overview-2":"O repositório também contém um tutor em HTML de 16 partes (<code>partes/</code>) que explica como cada peça foi construída do zero — veja a <a href=\"curso.html\">página inicial do curso</a>.",
+"h-arch":"Arquitetura",
+"arch-1":"O pipeline é um front-end clássico (lexer → parser → análise semântica → verificação gradual de tipos) que alimenta um interpretador tree-walking, com aceleradores opcionais (um JIT LLVM para um subconjunto numérico e dispositivos GPU) e um runtime de concorrência cooperativa:",
+"arch-2":"Os valores são contados por referência (<code>Rc&lt;RefCell&gt;</code>), então o interpretador é single-thread; a concorrência é <strong>cooperativa</strong> (uma tarefa executa por vez, em ordem determinística) e os dados atravessam os canais por valor — nunca compartilham <code>Rc</code>.",
+"h-codemap":"Mapa do código (crates)",
+"codemap-1":"Cada crate tem uma única responsabilidade. Elas ficam em <code>ayize-lang/crates/</code>.",
+"codemap-table":"<table><tr><th>Crate</th><th>Responsabilidade</th></tr><tr><td><code>ayize-lexer</code></td><td>Tokenizador (logos). Tokens + spans para posições de erro precisas.</td></tr><tr><td><code>ayize-parser</code></td><td>Parser recursive-descent + Pratt; a AST (<code>ast.rs</code>). Statements em <code>stmt.rs</code>, expressões em <code>expr.rs</code>.</td></tr><tr><td><code>ayize-sema</code></td><td>Resolução de nomes, verificação de caminhos de retorno, código morto, escopo de break/continue. Códigos de erro (E04xx).</td></tr><tr><td><code>ayize-typeck</code></td><td>Inferência gradual de tipos (unificação); só sinaliza conflitos demonstráveis (E05xx).</td></tr><tr><td><code>ayize-interp</code></td><td>O avaliador tree-walking. <code>value.rs</code> (enum Value), <code>eval.rs</code> (eval/exec), <code>env.rs</code> (escopos), <code>modules.rs</code> (ponte com a stdlib), <code>sched.rs</code> (escalonador cooperativo), <code>conc.rs</code> (cola de concorrência), <code>lib.rs</code> (run/REPL).</td></tr><tr><td><code>ayize-stdlib</code></td><td>A biblioteca padrão em Rust: json/csv/fs/io/os/path/time/regex/random/crypto/hash/http/log + IA (linalg, autograd, nn, gpt, tokenizer, optim, safetensors).</td></tr><tr><td><code>ayize-compiler</code></td><td>IR SSA própria + JIT LLVM opcional (inkwell, feature <code>llvm</code>) para um subconjunto numérico; faz fallback para o interpretador.</td></tr><tr><td><code>ayize-hal</code></td><td>Abstração de hardware: <code>CpuDevice</code> + GPU opcional (<code>WgpuDevice</code>, <code>CudaDevice</code>) atrás de features cfg.</td></tr><tr><td><code>ayize-driver</code></td><td>Cola o front-end + interpretador; executa arquivos/strings, resolve imports locais, executa testes.</td></tr><tr><td><code>ayize-cli</code></td><td>O binário <code>ayize</code>: run/check/fmt/test/new/repl/serve/completions; a documentação HTML embutida; o formatador feito à mão (<code>fmt.rs</code>).</td></tr><tr><td><code>ayize-lsp</code></td><td>Motor de análise + um servidor LSP feito à mão (<code>main.rs</code>, JSON-RPC sobre stdio, zero dependências).</td></tr><tr><td><code>ayize-runtime</code></td><td>Design de referência para um executor work-stealing M:N (Parte 10).</td></tr></table>",
+"h-status":"Status & roadmap",
+"h-status-done":"Pronto",
+"status-done":"<li><strong>Front-end</strong>: lexer, parser, análise semântica, verificação gradual de tipos.</li><li><strong>Linguagem</strong>: valores/coleções, closures, structs + <code>contract</code> (interfaces estruturais), <code>defer</code>, erros-como-valores (<code>Result</code> + <code>?</code>), <code>match</code> de padrões com padrões de construtor (<code>Ok(n)</code>/<code>Err(e)</code>), <code>enum</code> (tipos soma), <code>if</code>/<code>match</code> como expressões.</li><li><strong>Concorrência (CSP)</strong>: escalonador cooperativo determinístico — <code>spawn</code>, <code>chan</code>, <code>&lt;-</code>, <code>select</code>, <code>close</code>, <code>for v in c</code> (streams). Detecção de deadlock.</li><li><strong>Stdlib</strong>: 18 módulos importáveis + IA (autograd em modo reverso, transformer/GPT, tokenizer, otimizadores) validados por gradient checking.</li><li><strong>Aceleradores</strong>: JIT LLVM (subconjunto numérico, feature <code>jit</code>); GPU via wgpu e CUDA (features <code>gpu</code>/<code>gpu-cuda</code>) com forward+backward residentes no dispositivo.</li><li><strong>Ferramental</strong>: CLI <code>ayize</code>, REPL, formatador, <code>ayize serve doc</code> (trilíngue), <code>ayize-lsp</code>, extensão do VS Code, instalação em binário único (atualizador <code>install.sh</code> + <code>AYIZE_GPU</code>).</li>",
+"h-status-todo":"Roadmap / a fazer",
+"status-todo":"<li>Binários de release multiplataforma (atualmente só Linux x86_64; macOS/ARM no roadmap).</li><li>Carregar pesos <strong>externos</strong> do GPT-2 (o save/load em safetensors funciona para modelos Ayize; precisa de um mapeamento de nomes/layout).</li><li>Backend LLVM além do subconjunto numérico; compilação ahead-of-time.</li><li>Paralelismo real de CPU (a concorrência é cooperativa por design; o paralelismo é trabalho do JIT/GPU).</li><li>Variantes de <code>enum</code> com campos nomeados (struct); <code>if let</code> como expressão.</li><li>Não-objetivos deliberados: verificação de ownership/borrow, macros, generics pesados.</li>",
+"h-env":"Ambiente de desenvolvimento",
+"env-1":"Apenas a <strong>toolchain do Rust</strong> é necessária para compilar o núcleo da linguagem. LLVM, CUDA, Vulkan, Node e ShellCheck são <em>opcionais</em> — necessários apenas para a feature ou ferramenta opcional correspondente. Escolha aquilo em que você pretende trabalhar.",
+"h-env-common":"Comum (todas as distros)",
+"env-common-1":"Instale o Rust via rustup; o workspace compila no Rust stable. Você também precisa de uma toolchain C e do <code>git</code> (cobertos por distro abaixo).",
+"env-ubuntu":"A compilação base precisa do <code>build-essential</code>. Os blocos marcados como OPTIONAL são apenas para a feature correspondente.",
+"env-fedora":"Use o grupo <em>Development Tools</em> para a compilação base. Confirme o prefixo do LLVM com <code>llvm-config-18 --prefix</code>.",
+"env-arch":"Arch/Manjaro distribuem pacotes rolling — veja a ressalva sobre a versão do LLVM abaixo para a feature <code>jit</code>.",
+"env-note":"A feature <code>jit</code> precisa do <strong>LLVM 18 exatamente</strong> (inkwell <code>llvm18-0</code>). Se o LLVM da sua distro for de uma versão maior diferente, instale o LLVM 18 ao lado e aponte <code>LLVM_SYS_181_PREFIX</code> para ele — ou simplesmente não habilite o <code>jit</code> (a compilação padrão não habilita). CUDA precisa de <code>libcuda</code>/<code>libnvrtc</code> em tempo de execução; o wgpu precisa de drivers Vulkan (Lavapipe funciona para testar sem uma GPU física).",
+"h-build":"Compilar & testar",
+"build-1":"Todos os comandos são executados a partir da raiz do workspace <code>ayize-tutor/ayize-lang/</code>.",
+"build-note":"Antes de cada PR: <code>cargo test --workspace</code> e <code>cargo clippy --workspace --all-targets</code> devem estar limpos (a CI roda o clippy com <code>-D warnings</code>). <strong>Não</strong> rode um <code>cargo fmt</code> global — vários arquivos da stdlib usam alinhamento manual deliberado; formate apenas os arquivos que você tocou.",
+"h-features":"Features opcionais (Cargo)",
+"features-1":"A compilação padrão é portátil (sem LLVM/GPU). Habilite os aceleradores com features do Cargo:",
+"features-table":"<table><tr><th>Feature</th><th>Precisa de</th><th>O que habilita</th></tr><tr><td><code>jit</code></td><td>LLVM 18 + <code>CARGO_PROFILE_RELEASE_LTO=off</code></td><td><code>ayize run --jit</code>: JIT LLVM para o subconjunto numérico (faz fallback para o interpretador).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td><code>matmul</code> grande na GPU, portátil (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>Toolkit CUDA + GPU NVIDIA</td><td><code>matmul</code> grande em NVIDIA, CUDA nativo + NVRTC.</td></tr></table>",
+"h-editor":"Extensão do editor",
+"editor-1":"A extensão para VS Code / Cursor / Antigravity (gramática TextMate + snippets + cliente LSP opcional) fica em <code>tools/vscode-extension/</code>. Compile o <code>.vsix</code>:",
+"editor-2":"Os diagnósticos precisam do binário <code>ayize-lsp</code> no <code>PATH</code>; sem ele, a extensão ainda fornece realce de sintaxe e snippets.",
+"h-workflow":"Fluxo de trabalho",
+"workflow-list":"<li>Um tópico fechado = uma branch + um PR com squash-merge para a <code>main</code>; depois de volta para a <code>main</code>.</li><li>Gates da CI: <code>clippy</code> (0 warnings) e a suíte de testes devem passar.</li><li>Todas as <strong>mensagens de erro em inglês</strong> (o texto do tutor pode ser em português).</li><li>Pilares: um erro aponta para sua causa raiz (nunca uma falha silenciosa); o código do tutor deve corresponder ao código-fonte real; nunca implemente criptografia à mão.</li><li>A única dependência de runtime de terceiros permitida é <code>rustls</code> (TLS). A CLI também usa <code>clap</code>; as features opcionais puxam <code>inkwell</code>/<code>wgpu</code>.</li><li>Releases: os binários são publicados no repositório público <code>angolardevops/ayize-releases</code> (o repositório de código permanece privado).</li>",
+"workflow-note":"Esta página faz parte do repositório privado. Mantenha-a privada — a referência voltada ao público é <code>ayize serve doc</code> e a GitHub Page.",
+"foot":"Ayize — documentação interna de engenharia · código em <code>angolardevops/ayize</code> (privado) · documentação do usuário via <code>ayize serve doc</code>."
+};
+
+const DICTS = { "en": EN, "pt-AO": AO, "pt-BR": BR };
+function setLang(lang){
+  const d = DICTS[lang] || EN;
+  document.documentElement.lang = lang;
+  document.querySelectorAll("[data-i18n]").forEach(el => {
+    const k = el.dataset.i18n;
+    const v = (d[k] !== undefined) ? d[k] : EN[k];
+    if (v !== undefined) el.innerHTML = v;
+  });
+  document.querySelectorAll(".langsw button").forEach(b => b.classList.toggle("on", b.dataset.lang === lang));
 }
-
-type Attention {
-    qkv: nn.Linear
-    proj: nn.Linear
-
-    fn forward(self, x: tensor&lt;f32&gt;) -> tensor&lt;f32&gt; {
-        let q, k, v = self.qkv(x).split(3)
-        let scores = (q @ k.transpose()) / sqrt(k.dim(-1))   // @ = matmul nativo
-        return self.proj(softmax(scores) @ v)
-    }
-}
-
-async fn main() {
-    defer print("treino terminado")
-    let data = await dataset.load("wikitext-103")
-    let model = build_transformer(layers: 12, dim: 768)
-
-    for batch in data.batches(size: 32) {
-        let loss = model.step(batch)        // corre em SIMD AVX-512 no CPU
-        spawn log_metrics(loss)             // goroutine — não bloqueia o treino
-    }
-}</code></pre>
-        </div>
-
-        <div class="callout note">
-          <span class="ico">🎯</span>
-          <div>
-            <p class="ct-title">Especialização desde o início, não no fim</p>
-            <p>Os tensores não são uma biblioteca colada por cima — são um <em>tipo primitivo</em>
-            (<code>tensor&lt;T&gt;</code>) com um operador dedicado (<code>@</code>). Decidir isto na
-            Parte&nbsp;3 molda o lexer, o parser, o sistema de tipos e o backend. É por isso que o
-            curso trata LLMs como requisito de design, não como extra.</p>
-          </div>
-        </div>
-      </section>
-
-      <section id="roadmap" class="lead-section">
-        <h2>Roadmap — 16 partes</h2>
-        <p>Cada parte é <strong>teoria → comparação Rust/Go → decisão técnica → implementação → exercícios</strong>.
-        Produzimos uma de cada vez para validares o estilo antes de avançar.</p>
-
-        <div class="roadmap">
-          <a class="rm-card is-ready" href="partes/parte-01.html">
-            <span class="rm-num">Parte 01</span>
-            <span class="rm-title">Fundamentos Teóricos</span>
-            <p class="rm-desc">O que é uma linguagem: sintaxe vs semântica, compilado vs interpretado, o que a torna rápida, e porquê uma linguagem para LLMs.</p>
-            <span class="rm-time">⏱ ~45 min</span>
-          </a>
-          <a class="rm-card is-ready" href="partes/parte-02.html">
-            <span class="rm-num">Parte 02</span>
-            <span class="rm-title">Ambiente de Desenvolvimento</span>
-            <p class="rm-desc">Rust, LLVM, toolchains de GPU/NPU, deteção de SIMD no CPU, o shell <code>iayize</code> e o workspace completo do <code>ayize-lang</code> — já com a stdlib de baterias.</p>
-            <span class="rm-time">⏱ ~45 min</span>
-          </a>
-          <a class="rm-card is-ready" href="partes/parte-03.html"><span class="rm-num">Parte 03</span><span class="rm-title">Arquitectura da Ayize</span><p class="rm-desc">Filosofia, a sintaxe <code>.az</code> definitiva (gramática EBNF), o pipeline de compilação e as 4 decisões arquitecturais fundadoras.</p><span class="rm-time">⏱ ~50 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-04.html"><span class="rm-num">Parte 04</span><span class="rm-title">Lexer</span><p class="rm-desc">De código-fonte a tokens com <code>logos</code>; DFA e expressões regulares, spans de erro e a interpolação <code>${}</code>.</p><span class="rm-time">⏱ ~55 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-05.html"><span class="rm-num">Parte 05</span><span class="rm-title">Parser & AST</span><p class="rm-desc">Recursive descent + Pratt parsing para precedência (incluindo o <code>@</code>), e a árvore de sintaxe abstracta da Ayize.</p><span class="rm-time">⏱ ~65 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-06.html"><span class="rm-num">Parte 06</span><span class="rm-title">Sistema de Tipos</span><p class="rm-desc">Estático + dinâmico + inferência (Hindley-Milner adaptado), contratos estruturais e <strong>diagnósticos que apontam a causa raiz</strong>.</p><span class="rm-time">⏱ ~70 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-07.html"><span class="rm-num">Parte 07</span><span class="rm-title">Análise Semântica</span><p class="rm-desc">Resolução de nomes e escopos, uso-antes-de-definir, retornos garantidos, exaustividade de <code>match</code> e avisos de código morto.</p><span class="rm-time">⏱ ~50 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-08.html"><span class="rm-num">Parte 08</span><span class="rm-title">Interpretador & Shell <code>iayize</code></span><p class="rm-desc">Tree-walking, environments com closures, <code>defer</code>, modo dinâmico estilo Python e um REPL rico ao estilo IPython (histórico, autocomplete, introspecção, <em>magics</em>).</p><span class="rm-time">⏱ ~65 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-09.html"><span class="rm-num">Parte 09</span><span class="rm-title">Compilador (LLVM)</span><p class="rm-desc">IR próprio (SSA), <code>inkwell</code>, optimizações, SIMD para tensores, e <strong>cross-compilation</strong> (Linux/Windows/Mac × arch) com binário estático único.</p><span class="rm-time">⏱ ~80 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-10.html"><span class="rm-num">Parte 10</span><span class="rm-title">Runtime: CPU / GPU / NPU & Memória</span><p class="rm-desc">Scheduler M:N com work-stealing, async/await, <code>defer</code>, gestão de memória híbrida, SIMD AVX-512, e a HAL para CUDA/ROCm/NPU.</p><span class="rm-time">⏱ ~85 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-11.html"><span class="rm-num">Parte 11</span><span class="rm-title">Bootstrap (self-hosting)</span><p class="rm-desc">🔁 Reescrevemos o compilador <em>e</em> o interpretador da Ayize na própria Ayize; a partir daqui a linguagem deixa de depender do Rust e compila-se a si mesma.</p><span class="rm-time">⏱ ~50 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-12.html"><span class="rm-num">Parte 12</span><span class="rm-title">Toolchain <code>ayize</code></span><p class="rm-desc">Gestor de projecto estilo cargo, linter, formatter, <code>build --target</code> (cross-compile) e <code>dataset load</code>.</p><span class="rm-time">⏱ ~55 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-13.html"><span class="rm-num">Parte 13</span><span class="rm-title">Plugin VSCode (LSP)</span><p class="rm-desc">Language Server (highlight, autocomplete, go-to-definition, erros inline), TextMate grammar, e a extensão publicável no Marketplace.</p><span class="rm-time">⏱ ~55 min</span></a>
-          <a class="rm-card is-ready" href="partes/parte-14.html"><span class="rm-num">Parte 14</span><span class="rm-title">Stdlib — Sistema & Rede</span><p class="rm-desc">I/O <code>with</code>, ficheiros, TCP/sockets, HTTP/HTTPS, TLS, SSH, web server tipo nginx, PDF/docs, <strong>SQL nativo</strong>, <strong>eBPF</strong>, <strong>netfilter</strong>, <strong>namespaces/cgroups/syscalls</strong> — e ainda o <strong>serving (API compatível com OpenAI + streaming SSE/WebSocket, gRPC)</strong>, observabilidade (log/tracing/metrics) e DX (testing/bench, flags, time, fs). Sem libs de terceiros, exceto <strong>TLS</strong> (rustls — cripto não se faz à mão).</p><span class="rm-time">⏱ ~95 min</span></a>
-          <span class="rm-card is-soon"><span class="rm-num">Parte 15</span><span class="rm-title">Dados & Analytics</span><p class="rm-desc">Colecções + <em>comprehensions</em>, <strong>DataFrame</strong> (pandas) e <strong>ndarray</strong> (numpy), pipeline <code>|&gt;</code>; mais o <strong>científico base</strong> (random com seed, math, linalg, stats, regex) e <strong>interop de dados</strong> (Arrow/Parquet, JSON/YAML/TOML, <strong>dlpack zero-copy</strong>).</p><span class="rm-time">⏱ ~85 min</span></span>
-          <span class="rm-card is-soon"><span class="rm-num">Parte 16</span><span class="rm-title">Especialização LLM</span><p class="rm-desc">Equivalentes nativos de <strong>PyTorch, Transformers, Datasets, PEFT (LoRA/QLoRA), vLLM, DeepSpeed, TRL</strong>; <strong>interop de pesos</strong> (safetensors/GGUF/ONNX, ler pickle), <strong>treino distribuído</strong> (collective/allreduce, checkpoint), <code>dataset load</code> e treinar um Transformer.</p><span class="rm-time">⏱ ~90 min</span></span>
-        </div>
-      </section>
-
-      <section class="lead-section">
-        <h2>Decisões fundadoras (confirmadas)</h2>
-        <p>Estas escolhas atravessam todas as partes. Cada uma é justificada com alternativas e trade-offs no capítulo onde se aplica.</p>
-        <div class="table-wrap">
-          <table>
-            <thead><tr><th>Dimensão</th><th>Decisão Ayize</th><th>Inspiração</th><th>Alternativa rejeitada</th></tr></thead>
-            <tbody>
-              <tr><td>Anotação de tipo</td><td><code>x: int</code></td><td class="badge-rust">Rust</td><td>Hungarian / sufixo Go (<code>x int</code>)</td></tr>
-              <tr><td>Backend de código</td><td>LLVM via <code>inkwell</code></td><td class="badge-rust">Rust/Swift</td><td>Cranelift, backend próprio</td></tr>
-              <tr><td>Concorrência</td><td>Scheduler M:N + <code>async/await</code></td><td class="badge-go">Go</td><td>Só async (Rust), só threads</td></tr>
-              <tr><td>Memória</td><td>Ownership simplificado + GC opcional</td><td class="badge-rust">Rust</td><td>GC puro, manual</td></tr>
-              <tr><td>Abstracção</td><td>Contratos estruturais</td><td class="badge-go">Go</td><td>Classes/herança, traits nominais</td></tr>
-              <tr><td>Tipagem dinâmica</td><td>Keyword <code>dyn</code></td><td class="badge-python">Python</td><td>Tipo <code>any</code>, flag global</td></tr>
-              <tr><td>Multiplicação matricial</td><td>Operador <code>@</code></td><td class="badge-python">NumPy</td><td><code>*</code> sobrecarregado, <code>matmul()</code></td></tr>
-              <tr><td>Biblioteca padrão</td><td>"Baterias incluídas" (rede, HTTP, TLS, SSH, web server, PDF)</td><td class="badge-go">Go</td><td>Stdlib mínima + ecossistema de terceiros</td></tr>
-              <tr><td>Dados &amp; sistema na stdlib</td><td>SQL nativo, eBPF, netfilter/nftables de raiz</td><td class="badge-go">Go</td><td>Depender de drivers/bindings externos</td></tr>
-              <tr><td>Colecções &amp; comprehensions</td><td><code>list</code>/<code>set</code>/<code>dict</code> + compreensões nativas</td><td class="badge-python">Python</td><td>Só via stdlib/genéricos verbosos</td></tr>
-              <tr><td>Analytics</td><td><code>DataFrame</code> + <code>ndarray</code> + pipeline <code>|&gt;</code></td><td class="badge-python">pandas / NumPy</td><td>Bibliotecas externas (como em Python)</td></tr>
-              <tr><td>Pipeline legível</td><td>Statement <code>pipeline { … }</code> (açúcar p/ <code>|&gt;</code>)</td><td>SQL / dplyr</td><td>Só o operador <code>|&gt;</code></td></tr>
-              <tr><td>Compilação multi-plataforma</td><td><code>ayize build --target</code> (Linux/Windows/Mac × arch); binário estático único; <em>fat binary</em> opcional</td><td class="badge-go">Go</td><td>Binário só para a máquina actual; depender de VM</td></tr>
-              <tr><td>Primitivas de SO</td><td>Namespaces, cgroups e syscalls nativos (Linux/Win/Mac)</td><td class="badge-go">Go</td><td>FFI a libs de C externas</td></tr>
-              <tr><td>Datasets LLM</td><td>Subcomando <code>ayize dataset load</code> → tudo em memória p/ pré-treino</td><td class="badge-python">HF Datasets</td><td>Scripts ad-hoc de carregamento</td></tr>
-              <tr><td>Stack LLM</td><td>Equivalentes nativos de PyTorch, Transformers, Datasets, PEFT, vLLM, DeepSpeed, TRL</td><td class="badge-python">ecossistema PyTorch</td><td>Reinventar APIs do zero</td></tr>
-              <tr><td>Diagnósticos de erro</td><td>Mensagens que apontam a <strong>causa raiz</strong> — span + label + ajuda + cadeia "causado por"</td><td class="badge-rust">Rust / Elm</td><td>Erros crípticos que obrigam a investigar</td></tr>
-              <tr><td>Interop primeiro (adopção)</td><td>safetensors/GGUF/ONNX, Arrow/Parquet, <strong>dlpack zero-copy</strong>, ler pickle</td><td class="badge-python">HF / PyTorch / Arrow</td><td>Formato próprio que isola do ecossistema</td></tr>
-              <tr><td>Serving de LLM nativo</td><td>API compatível com a <strong>OpenAI</strong> + streaming SSE/WebSocket, de raiz</td><td class="badge-python">OpenAI / vLLM</td><td>Depender de um servidor externo</td></tr>
-              <tr><td>Reprodutibilidade científica</td><td><code>random</code> com <strong>seed</strong> determinística, checkpoints, testing/bench embutidos</td><td class="badge-python">NumPy</td><td>Não-determinismo silencioso</td></tr>
-              <tr><td>Backends de hardware</td><td>HAL única: CPU (SIMD), GPU (CUDA/ROCm), NPU</td><td class="badge-python">Mojo</td><td>Só CPU, ou amarrar a um vendor</td></tr>
-              <tr><td>Shell interactivo</td><td><code>iayize</code> — REPL rico estilo IPython</td><td class="badge-python">IPython</td><td>REPL básico linha-a-linha</td></tr>
-              <tr><td>Gestão de recursos</td><td><code>with</code> (escopo) + <code>defer</code>, com paralelismo</td><td class="badge-python">Python</td><td>Só <code>defer</code>, ou só RAII</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="lead-section">
-        <h2>Como usar este tutor</h2>
-        <ul>
-          <li><strong>Lê por ordem.</strong> Cada parte assume a anterior. A teoria vem sempre antes do código.</li>
-          <li><strong>Faz os exercícios.</strong> O gabarito está escondido — tenta primeiro, depois clica para revelar.</li>
-          <li><strong>Marca o progresso.</strong> No fim de cada parte há uma caixa “conceito assimilado” (guardada no teu browser).</li>
-          <li><strong>Tema e atalhos.</strong> Botão <span class="kbd">◐</span> no topo ou tecla <span class="kbd">t</span> alternam claro/escuro.</li>
-          <li><strong>Playground.</strong> Aparece desde já com exemplos; a execução real (WASM) liga-se na Parte&nbsp;14, quando a Ayize já compila.</li>
-        </ul>
-        <div class="cta-row" style="justify-content:flex-start;margin-top:1.5rem">
-          <a class="btn btn-primary" href="partes/parte-01.html">Iniciar Parte 1 — Fundamentos →</a>
-          <a class="btn" href="partes/revisao.html">★ Revisão & Mapa do projecto</a>
-        </div>
-      </section>
-
-    </main>
-  </div>
-
-  <footer class="site-footer">
-    Ayize Tutor · construído como material didáctico aberto · linguagem hospedeira: Rust · backend: LLVM
-  </footer>
-
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-clike.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-rust.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-go.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-python.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-bash.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-toml.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
-  <script src="assets/js/app.js"></script>
+document.querySelectorAll(".langsw button").forEach(b => b.addEventListener("click", () => setLang(b.dataset.lang)));
+setLang("en");
+highlightAll();
+</script>
 </body>
 </html>
