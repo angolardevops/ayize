@@ -1,6 +1,6 @@
 [package]
 name = "ayize-parser"
-version = "0.1.42"
+version = "0.1.43"
 edition = "2021"
 description = "Parser (recursive descent + Pratt) e AST da linguagem Ayize (Parte 5 do tutor)."
 
