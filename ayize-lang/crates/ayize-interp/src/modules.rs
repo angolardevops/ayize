@@ -118,6 +118,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("read_parquet", data_read_parquet),
             ],
         )),
+        "gguf" => Some(module("gguf", &[("info", gguf_info), ("load", gguf_tensor)])),
         "dataset" => Some(module(
             "dataset",
             &[
@@ -708,6 +709,66 @@ fn json_parse(args: &[Value]) -> Result<Value, String> {
         Ok(j) => ok(json_to_value(j)),
         Err(e) => err(e),
     })
+}
+
+// ── gguf: ler pesos no formato do llama.cpp (Parte 16, interop) ──────────────
+fn gval_to_value(g: &ayize_stdlib::gguf::GVal) -> Value {
+    use ayize_stdlib::gguf::GVal;
+    match g {
+        GVal::U64(n) => Value::Int(*n as i64),
+        GVal::I64(n) => Value::Int(*n),
+        GVal::F64(f) => Value::Float(*f),
+        GVal::Bool(b) => Value::Bool(*b),
+        GVal::Str(s) => Value::Str(Rc::new(s.clone())),
+        GVal::Arr(xs) => {
+            Value::List(Rc::new(std::cell::RefCell::new(xs.iter().map(gval_to_value).collect())))
+        }
+    }
+}
+
+fn open_gguf(path: &str) -> Result<std::io::BufReader<std::fs::File>, String> {
+    std::fs::File::open(path)
+        .map(std::io::BufReader::new)
+        .map_err(|e| crate::codes::err(Code::E0536, format!("could not read '{path}': {e}")))
+}
+
+/// `gguf.info(path)` → `{version, metadata: {…}, tensors: [{name, shape, dtype}, …]}`.
+fn gguf_info(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "info")?;
+    let mut r = open_gguf(&path)?;
+    let h = ayize_stdlib::gguf::read_header(&mut r)?;
+    let meta: Vec<(String, Value)> =
+        h.metadata.iter().map(|(k, v)| (k.clone(), gval_to_value(v))).collect();
+    let tensors: Vec<Value> = h
+        .tensors
+        .iter()
+        .map(|t| {
+            let shape = t.shape.iter().map(|d| Value::Int(*d as i64)).collect::<Vec<_>>();
+            let pairs = vec![
+                ("name".to_string(), Value::Str(Rc::new(t.name.clone()))),
+                ("shape".to_string(), Value::List(Rc::new(std::cell::RefCell::new(shape)))),
+                ("dtype".to_string(), Value::Str(Rc::new(ayize_stdlib::gguf::dtype_name(t.dtype)))),
+            ];
+            Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+        })
+        .collect();
+    let out = vec![
+        ("version".to_string(), Value::Int(h.version as i64)),
+        ("metadata".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(meta)))),
+        ("tensors".to_string(), Value::List(Rc::new(std::cell::RefCell::new(tensors)))),
+    ];
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(out))))
+}
+
+/// `gguf.tensor(path, name)` → o tensor (F32/F16) como `Tensor`.
+fn gguf_tensor(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "load")?;
+    let name = arg_str(args, 1, "load")?;
+    let mut r = open_gguf(&path)?;
+    let h = ayize_stdlib::gguf::read_header(&mut r)?;
+    let (shape, data) =
+        ayize_stdlib::gguf::read_tensor_f32(&mut r, &h, &name)?;
+    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape, data }))
 }
 
 // ── dataset: carregar dados para treino (Parte 16) ───────────────────────────
