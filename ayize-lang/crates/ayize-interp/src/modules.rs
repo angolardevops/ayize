@@ -143,6 +143,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "onnx" => Some(module("onnx", &[("info", onnx_info), ("load", onnx_load)])),
         "vllm" => Some(module("vllm", &[("simulate", vllm_simulate)])),
+        "zero" => Some(module("zero", &[("partition", zero_partition), ("memory", zero_memory)])),
         "dist" => Some(module(
             "dist",
             &[
@@ -880,6 +881,30 @@ fn gguf_tensor(args: &[Value]) -> Result<Value, String> {
     let (shape, data) =
         ayize_stdlib::gguf::read_tensor_f32(&mut r, &h, &name)?;
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape, data }))
+}
+
+// ── zero: sharding do optimizador estilo DeepSpeed/ZeRO (Parte 16) ───────────
+/// `zero.partition(n, workers)` → `[[start, len], …]` (os shards balanceados).
+fn zero_partition(args: &[Value]) -> Result<Value, String> {
+    let n = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "partition expects n"))?, "n")?
+        .max(0) as usize;
+    let w = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "partition expects workers"))?, "workers")?
+        .max(1) as usize;
+    let shards = ayize_stdlib::zero::partition(n, w)
+        .into_iter()
+        .map(|(s, l)| list_v(vec![Value::Int(s as i64), Value::Int(l as i64)]))
+        .collect();
+    Ok(list_v(shards))
+}
+
+/// `zero.memory(n_params, workers, stage)` → bytes de estado por worker (estágio 0–3).
+fn zero_memory(args: &[Value]) -> Result<Value, String> {
+    let n = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "memory expects n_params"))?, "n_params")?
+        .max(0) as usize;
+    let w = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "memory expects workers"))?, "workers")?
+        .max(1) as usize;
+    let stage = as_int(args.get(2).unwrap_or(&Value::Int(0)), "stage")?.clamp(0, 3) as u8;
+    Ok(Value::Int(ayize_stdlib::zero::optimizer_memory(n, w, stage) as i64))
 }
 
 // ── vllm: KV-cache paginado + continuous batching (Parte 16) ─────────────────
