@@ -5,6 +5,7 @@
 //! vice-versa via `read`) — partilhando o buffer sem cópia. Aqui, sem Python no processo,
 //! validamos o ABI por um round-trip em processo (export → import). Sem dependências.
 
+use crate::codes::Code;
 use crate::linalg::Tensor;
 use std::os::raw::c_void;
 
@@ -91,19 +92,40 @@ pub fn to_managed(shape: &[usize], data: &[f32]) -> *mut DLManagedTensor {
     }))
 }
 
-/// Lê (copia) a forma + dados f32 de uma `*mut DLManagedTensor`. Assume f32 contíguo
-/// (lanes 1). Não consome o capsule.
+/// Lê (copia) a forma + dados f32 de uma `*mut DLManagedTensor`. **Valida** que é
+/// f32 (code 2, bits 32, lanes 1), CPU e **contíguo row-major** — recusa (Err) um capsule
+/// estrangeiro fora deste contrato (ex.: f16, CUDA, ou uma vista transposta/não-contígua),
+/// em vez de devolver dados errados. Não consome o capsule.
 ///
 /// # Safety
 /// `p` tem de apontar para um `DLManagedTensor` válido produzido por um produtor DLPack.
-pub unsafe fn read(p: *const DLManagedTensor) -> (Vec<usize>, Vec<f32>) {
+pub unsafe fn read(p: *const DLManagedTensor) -> Result<(Vec<usize>, Vec<f32>), String> {
     let t = &(*p).dl_tensor;
+    if t.dtype.code != 2 || t.dtype.bits != 32 || t.dtype.lanes != 1 {
+        return Err(format!("{}: DLPack tensor is not f32 (only float32 is supported)", Code::E0531.as_str()));
+    }
+    if t.device.device_type != 1 {
+        return Err(format!("{}: DLPack tensor is not on CPU (only kDLCPU is supported)", Code::E0531.as_str()));
+    }
     let ndim = t.ndim.max(0) as usize;
     let shape: Vec<usize> = (0..ndim).map(|i| (*t.shape.add(i)).max(0) as usize).collect();
+    // contíguo row-major: stride[i] == produto das dims seguintes (se houver strides).
+    if !t.strides.is_null() {
+        let mut expect = 1i64;
+        for i in (0..ndim).rev() {
+            if *t.strides.add(i) != expect {
+                return Err(format!(
+                    "{}: DLPack tensor is not row-major contiguous (strided views unsupported)",
+                    Code::E0531.as_str()
+                ));
+            }
+            expect *= shape[i] as i64;
+        }
+    }
     let n: usize = shape.iter().product::<usize>().max(1);
     let base = (t.data as *const u8).add(t.byte_offset as usize) as *const f32;
     let data: Vec<f32> = (0..n).map(|i| *base.add(i)).collect();
-    (shape, data)
+    Ok((shape, data))
 }
 
 /// Invoca o `deleter` de um capsule (liberta os recursos do produtor).
@@ -137,9 +159,10 @@ impl Capsule {
         }
     }
     /// Importa de volta para um `Tensor` (copia; não consome — o capsule continua válido).
-    pub fn to_tensor(&self) -> Tensor {
-        let (shape, data) = unsafe { read(self.ptr) };
-        Tensor { shape, data }
+    /// Erra se o capsule não for f32/CPU/contíguo (ver `read`).
+    pub fn to_tensor(&self) -> Result<Tensor, String> {
+        let (shape, data) = unsafe { read(self.ptr) }?;
+        Ok(Tensor { shape, data })
     }
 }
 
@@ -180,11 +203,11 @@ mod tests {
         assert_eq!(shape, vec![2, 3]);
         assert_eq!(dtype, "float32");
         assert_eq!(device, "cpu");
-        let back = cap.to_tensor();
+        let back = cap.to_tensor().unwrap();
         assert_eq!(back.shape, t.shape);
         assert_eq!(back.data, t.data);
         // importar duas vezes é seguro (copia; não consome).
-        assert_eq!(cap.to_tensor().data, t.data);
+        assert_eq!(cap.to_tensor().unwrap().data, t.data);
     }
 
     #[test]
@@ -201,7 +224,7 @@ mod tests {
     fn raw_to_managed_e_read_e_release() {
         let m = to_managed(&[4], &[10.0, 20.0, 30.0, 40.0]);
         unsafe {
-            let (s, d) = read(m);
+            let (s, d) = read(m).unwrap();
             assert_eq!(s, vec![4]);
             assert_eq!(d, vec![10.0, 20.0, 30.0, 40.0]);
             release(m); // não pode entrar em pânico / double-free

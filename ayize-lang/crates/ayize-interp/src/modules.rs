@@ -139,7 +139,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         "gguf" => Some(module("gguf", &[("info", gguf_info), ("load", gguf_tensor)])),
         "dlpack" => Some(module(
             "dlpack",
-            &[("capsule", dlpack_capsule), ("from_capsule", dlpack_import), ("describe", dlpack_describe)],
+            &[("capsule", dlpack_capsule), ("from_capsule", dlpack_from_capsule), ("describe", dlpack_describe)],
         )),
         "onnx" => Some(module("onnx", &[("info", onnx_info), ("load", onnx_load)])),
         "vllm" => Some(module("vllm", &[("simulate", vllm_simulate)])),
@@ -304,6 +304,17 @@ fn as_int(v: &Value, what: &str) -> Result<i64, String> {
         Value::Int(n) => Ok(*n),
         other => Err(format!("{}: expected an integer for {what}, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     }
+}
+
+/// Um argumento inteiro que tem de ser **≥ 0** (contagem/índice): erra (E0534) em vez de
+/// silenciar um negativo com `.max(0)`.
+fn req_count(args: &[Value], i: usize, what: &str) -> Result<usize, String> {
+    let v = args.get(i).ok_or_else(|| crate::codes::err(Code::E0533, format!("missing {what}")))?;
+    let n = as_int(v, what)?;
+    if n < 0 {
+        return Err(crate::codes::err(Code::E0534, format!("{what} must be >= 0")));
+    }
+    Ok(n as usize)
 }
 
 /// Aceita `Int` ou `Float` como `f64` (conveniência para args numéricos).
@@ -886,10 +897,11 @@ fn gguf_tensor(args: &[Value]) -> Result<Value, String> {
 // ── zero: sharding do optimizador estilo DeepSpeed/ZeRO (Parte 16) ───────────
 /// `zero.partition(n, workers)` → `[[start, len], …]` (os shards balanceados).
 fn zero_partition(args: &[Value]) -> Result<Value, String> {
-    let n = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "partition expects n"))?, "n")?
-        .max(0) as usize;
-    let w = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "partition expects workers"))?, "workers")?
-        .max(1) as usize;
+    let n = req_count(args, 0, "n")?;
+    let w = req_count(args, 1, "workers")?;
+    if w == 0 {
+        return Err(crate::codes::err(Code::E0534, "workers must be >= 1"));
+    }
     let shards = ayize_stdlib::zero::partition(n, w)
         .into_iter()
         .map(|(s, l)| list_v(vec![Value::Int(s as i64), Value::Int(l as i64)]))
@@ -899,12 +911,16 @@ fn zero_partition(args: &[Value]) -> Result<Value, String> {
 
 /// `zero.memory(n_params, workers, stage)` → bytes de estado por worker (estágio 0–3).
 fn zero_memory(args: &[Value]) -> Result<Value, String> {
-    let n = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "memory expects n_params"))?, "n_params")?
-        .max(0) as usize;
-    let w = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "memory expects workers"))?, "workers")?
-        .max(1) as usize;
-    let stage = as_int(args.get(2).unwrap_or(&Value::Int(0)), "stage")?.clamp(0, 3) as u8;
-    Ok(Value::Int(ayize_stdlib::zero::optimizer_memory(n, w, stage) as i64))
+    let n = req_count(args, 0, "n_params")?;
+    let w = req_count(args, 1, "workers")?;
+    if w == 0 {
+        return Err(crate::codes::err(Code::E0534, "workers must be >= 1"));
+    }
+    let stage = as_int(args.get(2).unwrap_or(&Value::Int(0)), "stage")?;
+    if !(0..=3).contains(&stage) {
+        return Err(crate::codes::err(Code::E0534, "ZeRO stage must be 0, 1, 2 or 3"));
+    }
+    Ok(Value::Int(ayize_stdlib::zero::optimizer_memory(n, w, stage as u8) as i64))
 }
 
 // ── vllm: KV-cache paginado + continuous batching (Parte 16) ─────────────────
@@ -914,24 +930,25 @@ fn pair_ints(row: &Value) -> Result<(usize, usize), String> {
         Value::Tuple(xs) => (**xs).clone(),
         _ => return Err(crate::codes::err(Code::E0533, "each request must be [prompt_len, gen_len]")),
     };
-    let plen = as_int(items.first().unwrap_or(&Value::Int(0)), "prompt_len")?.max(0) as usize;
-    let glen = as_int(items.get(1).unwrap_or(&Value::Int(1)), "gen_len")?.max(1) as usize;
-    Ok((plen, glen))
+    if items.len() != 2 {
+        return Err(crate::codes::err(Code::E0534, "each request must be exactly [prompt_len, gen_len]"));
+    }
+    let plen = req_count(&items, 0, "prompt_len")?;
+    let glen = as_int(&items[1], "gen_len")?;
+    if glen < 1 {
+        return Err(crate::codes::err(Code::E0534, "gen_len must be >= 1"));
+    }
+    Ok((plen, glen as usize))
 }
 
 /// `vllm.simulate(num_blocks, block_size, requests)` — `requests` = lista de
 /// `[prompt_len, gen_len]` → `{completed, steps, peak_concurrent, peak_blocks_used}`.
 fn vllm_simulate(args: &[Value]) -> Result<Value, String> {
-    let num_blocks = as_int(
-        args.first().ok_or_else(|| crate::codes::err(Code::E0533, "simulate expects num_blocks"))?,
-        "num_blocks",
-    )?
-    .max(0) as usize;
-    let block_size = as_int(
-        args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "simulate expects block_size"))?,
-        "block_size",
-    )?
-    .max(1) as usize;
+    let num_blocks = req_count(args, 0, "num_blocks")?;
+    let block_size = req_count(args, 1, "block_size")?;
+    if block_size == 0 {
+        return Err(crate::codes::err(Code::E0534, "block_size must be >= 1"));
+    }
     let reqs: Vec<(usize, usize)> = match args.get(2) {
         Some(Value::List(outer)) => {
             outer.borrow().iter().map(pair_ints).collect::<Result<Vec<_>, String>>()?
@@ -981,11 +998,7 @@ fn dist_all_gather(args: &[Value]) -> Result<Value, String> {
 /// `dist.broadcast(shards, root)` → o buffer do `root`, para todos.
 fn dist_broadcast(args: &[Value]) -> Result<Value, String> {
     let shards = arg_shards(args, "broadcast")?;
-    let root = as_int(
-        args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "broadcast expects (shards, root)"))?,
-        "root",
-    )?
-    .max(0) as usize;
+    let root = req_count(args, 1, "root")?; // negativo → erro (não shard 0)
     Ok(f32_list_value(ayize_stdlib::dist::broadcast(&shards, root)?))
 }
 
@@ -1663,14 +1676,15 @@ fn dlpack_capsule(args: &[Value]) -> Result<Value, String> {
     Ok(obj("DlCapsule", ayize_stdlib::dlpack::Capsule::from_tensor(t)))
 }
 
-/// `dlpack.import(capsule)` → reimporta o capsule para um `Tensor`.
-fn dlpack_import(args: &[Value]) -> Result<Value, String> {
+/// `dlpack.from_capsule(capsule)` → reimporta o capsule para um `Tensor` (valida
+/// dtype/device/contiguidade; erra se não for f32/CPU/contíguo).
+fn dlpack_from_capsule(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "DlCapsule" => {
             let cap = data
                 .downcast_ref::<ayize_stdlib::dlpack::Capsule>()
                 .ok_or_else(|| crate::codes::err(Code::E0531, "from_capsule: corrupt capsule"))?;
-            Ok(obj("Tensor", cap.to_tensor()))
+            Ok(obj("Tensor", cap.to_tensor()?))
         }
         _ => Err(crate::codes::err(Code::E0531, "from_capsule expects a DLPack capsule")),
     }
@@ -1680,13 +1694,11 @@ fn dlpack_import(args: &[Value]) -> Result<Value, String> {
 fn dlpack_describe(args: &[Value]) -> Result<Value, String> {
     let t = arg_tensor(args, 0, "describe")?;
     let (shape, dtype, device) = ayize_stdlib::dlpack::Capsule::from_tensor(t).describe();
-    let shape_list = shape.into_iter().map(|d| Value::Int(d as i64)).collect();
-    let map = vec![
-        ("shape".to_string(), Value::List(Rc::new(std::cell::RefCell::new(shape_list)))),
-        ("dtype".to_string(), Value::Str(Rc::new(dtype))),
-        ("device".to_string(), Value::Str(Rc::new(device))),
-    ];
-    Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+    Ok(map_v(vec![
+        ("shape".into(), list_v(shape.into_iter().map(|d| Value::Int(d as i64)).collect())),
+        ("dtype".into(), str_v(&dtype)),
+        ("device".into(), str_v(&device)),
+    ]))
 }
 
 fn arg_tensor<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a ayize_stdlib::linalg::Tensor, String> {
@@ -2513,6 +2525,26 @@ fn nn_softmax_rows(args: &[Value]) -> Result<Value, String> {
 fn nn_mse(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::mse(arg_var(args, 0, "mse")?, arg_tensor(args, 1, "mse")?)))
 }
+/// Valida que `logits` é 2-D `[seq, vocab]`, não-vazio, e que cada target está em `[0, vocab)`
+/// — evita pânicos de índice nas primitivas autograd a partir de input de script.
+fn check_logits_targets(logits: &Var, targets: &[usize], what: &str) -> Result<(), String> {
+    let lv = logits.value();
+    if lv.shape.len() != 2 {
+        return Err(crate::codes::err(Code::E0531, format!("{what}: logits must be 2-D [seq, vocab]")));
+    }
+    let (seq, vocab) = (lv.shape[0], lv.shape[1]);
+    if seq == 0 || targets.is_empty() {
+        return Err(crate::codes::err(Code::E0534, format!("{what}: empty sequence")));
+    }
+    if targets.len() != seq {
+        return Err(crate::codes::err(Code::E0534, format!("{what}: targets length {} != seq {seq}", targets.len())));
+    }
+    if let Some(&t) = targets.iter().find(|&&t| t >= vocab) {
+        return Err(crate::codes::err(Code::E0534, format!("{what}: target {t} out of vocab range [0, {vocab})")));
+    }
+    Ok(())
+}
+
 fn nn_cross_entropy(args: &[Value]) -> Result<Value, String> {
     let logits = arg_var(args, 0, "cross_entropy")?;
     let targets: Vec<usize> = match args.get(1) {
@@ -2529,6 +2561,7 @@ fn nn_cross_entropy(args: &[Value]) -> Result<Value, String> {
         }
         _ => return Err(crate::codes::err(Code::E0533, "cross_entropy expects a list of target indices")),
     };
+    check_logits_targets(logits, &targets, "cross_entropy")?;
     Ok(obj("Var", ag::cross_entropy(logits, &targets)))
 }
 
@@ -2549,6 +2582,7 @@ fn nn_seq_logprob(args: &[Value]) -> Result<Value, String> {
         }
         _ => return Err(crate::codes::err(Code::E0533, "seq_logprob expects a list of target indices")),
     };
+    check_logits_targets(logits, &targets, "seq_logprob")?;
     Ok(obj("Var", ag::seq_logprob(logits, &targets)))
 }
 
@@ -2559,6 +2593,9 @@ fn nn_dpo_loss(args: &[Value]) -> Result<Value, String> {
     let ref_c = as_float(args, 2, "dpo_loss ref_chosen")? as f32;
     let ref_r = as_float(args, 3, "dpo_loss ref_rejected")? as f32;
     let beta = as_float(args, 4, "dpo_loss beta")? as f32;
+    if pc.value().data.is_empty() || pr.value().data.is_empty() {
+        return Err(crate::codes::err(Code::E0531, "dpo_loss expects scalar log-prob Vars (use nn.seq_logprob)"));
+    }
     Ok(obj("Var", ag::dpo_loss(pc, pr, ref_c, ref_r, beta)))
 }
 
