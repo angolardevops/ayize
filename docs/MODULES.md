@@ -132,8 +132,10 @@ Números complexos e DFT/IDFT (base de sinal e de computação quântica).
 |---|---|
 | `complex.new(re: float, im: float) -> Complex` | constrói `re + im·i` |
 | `complex.i() -> Complex` | unidade imaginária |
-| `complex.dft(xs: list[Complex]) -> list[Complex]` | transformada discreta de Fourier |
-| `complex.idft(xs: list[Complex]) -> list[Complex]` | DFT inversa |
+| `complex.dft(xs: list[Complex]) -> list[Complex]` | transformada discreta de Fourier (O(n²)) |
+| `complex.idft(xs: list[Complex]) -> list[Complex]` | DFT inversa (O(n²)) |
+| `complex.fft(xs: list[Complex]) -> list[Complex]` | **FFT** O(n log n) — qualquer `n` (radix-2 / Bluestein) |
+| `complex.ifft(xs: list[Complex]) -> list[Complex]` | FFT inversa (`ifft(fft(x)) == x`) |
 
 **`Complex`** — `re() -> float`, `im() -> float`, `abs() -> float`,
 `scale(s: float)`, `conj()`, `exp()`, `add(o: Complex)`, `mul(o: Complex)`.
@@ -175,6 +177,8 @@ Operações (as falíveis devolvem `Result`):
 | `m.lu() -> Result<(Matrix, Matrix, Matrix)>` | `(L, U, P)` com `P·A = L·U` |
 | `m.qr() -> Result<(Matrix, Matrix)>` | `(Q, R)` por Householder; `Q` ortogonal |
 | `m.cholesky() -> Result<Matrix>` | `L` inferior com `A = L·Lᵀ` (A SPD); erra se não-SPD |
+| `m.eig_symmetric() -> Result<(list[float], Matrix)>` | `(λ, V)` para A simétrica (Jacobi); `A·V = V·diag(λ)` |
+| `m.svd() -> Result<(Matrix, list[float], Matrix)>` | `(U, σ, V)` com `A = U·Σ·Vᵀ` (Jacobi unilateral) |
 
 Exemplo: [`examples/stdlib/sci.az`](../ayize-lang/examples/stdlib/sci.az).
 

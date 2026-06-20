@@ -101,6 +101,113 @@ pub fn idft(spec: &[Complex]) -> Vec<Complex> {
         .collect()
 }
 
+use std::f64::consts::PI;
+
+/// FFT (Cooley–Tukey) — O(n log n), o mesmo resultado da `dft` mas rápido. Funciona
+/// para **qualquer** `n`: radix-2 iterativo quando `n` é potência de 2; Bluestein
+/// (via convolução) caso contrário.
+pub fn fft(x: &[Complex]) -> Vec<Complex> {
+    transform(x, false)
+}
+
+/// FFT inversa (normalizada por `1/n`). `ifft(fft(x)) == x` (até erro numérico).
+pub fn ifft(x: &[Complex]) -> Vec<Complex> {
+    transform(x, true)
+}
+
+fn transform(x: &[Complex], inverse: bool) -> Vec<Complex> {
+    let n = x.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut out =
+        if n.is_power_of_two() { radix2(x, inverse) } else { bluestein(x, inverse) };
+    if inverse {
+        let s = 1.0 / n as f64;
+        for c in &mut out {
+            *c = c.scale(s);
+        }
+    }
+    out
+}
+
+/// FFT iterativa radix-2 (n potência de 2). NÃO normaliza (o `transform` trata disso).
+fn radix2(x: &[Complex], inverse: bool) -> Vec<Complex> {
+    let n = x.len();
+    let mut a = x.to_vec();
+    // permutação por inversão de bits
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            a.swap(i, j);
+        }
+    }
+    let mut len = 2usize;
+    while len <= n {
+        let sign = if inverse { 1.0 } else { -1.0 };
+        let ang = sign * 2.0 * PI / len as f64;
+        let wlen = Complex::new(ang.cos(), ang.sin());
+        let mut i = 0usize;
+        while i < n {
+            let mut w = Complex::new(1.0, 0.0);
+            for k in 0..len / 2 {
+                let u = a[i + k];
+                let v = a[i + k + len / 2] * w;
+                a[i + k] = u + v;
+                a[i + k + len / 2] = u - v;
+                w = w * wlen;
+            }
+            i += len;
+        }
+        len <<= 1;
+    }
+    a
+}
+
+/// Algoritmo de Bluestein: reduz uma DFT de tamanho arbitrário a uma convolução
+/// (calculada por FFTs radix-2 de tamanho `m ≥ 2n−1`). NÃO normaliza.
+// Índices acedem a `chirp`/`av`/`bv` em simultâneo: o laço indexado é mais claro.
+#[allow(clippy::needless_range_loop)]
+fn bluestein(x: &[Complex], inverse: bool) -> Vec<Complex> {
+    let n = x.len();
+    let sign = if inverse { 1.0 } else { -1.0 };
+    // chirp_j = exp(sign·i·π·j²/n); j² mod 2n preserva a precisão para n grande
+    let mut chirp = vec![Complex::new(0.0, 0.0); n];
+    for j in 0..n {
+        let jj = ((j as u128 * j as u128) % (2 * n as u128)) as f64;
+        let ang = sign * PI * jj / n as f64;
+        chirp[j] = Complex::new(ang.cos(), ang.sin());
+    }
+    let m = (2 * n - 1).next_power_of_two();
+    let mut av = vec![Complex::new(0.0, 0.0); m];
+    let mut bv = vec![Complex::new(0.0, 0.0); m];
+    for j in 0..n {
+        av[j] = x[j] * chirp[j];
+    }
+    bv[0] = chirp[0].conj();
+    for j in 1..n {
+        let conj = chirp[j].conj();
+        bv[j] = conj;
+        bv[m - j] = conj;
+    }
+    // convolução circular = ifft(fft(a)·fft(b))
+    let fa = radix2(&av, false);
+    let fb = radix2(&bv, false);
+    let fc: Vec<Complex> = fa.iter().zip(&fb).map(|(p, q)| *p * *q).collect();
+    let mut conv = radix2(&fc, true);
+    let invm = 1.0 / m as f64;
+    for c in &mut conv {
+        *c = c.scale(invm);
+    }
+    (0..n).map(|k| conv[k] * chirp[k]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +242,21 @@ mod tests {
         assert!(cclose(spec[0], Complex::new(4.0, 0.0)));
         for s in &spec[1..] {
             assert!(cclose(*s, Complex::new(0.0, 0.0)));
+        }
+    }
+
+    #[test]
+    fn fft_iguala_dft_e_round_trip() {
+        for n in [1usize, 2, 4, 5, 6, 7, 8, 12, 16] {
+            let x: Vec<Complex> =
+                (0..n).map(|i| Complex::new((i as f64 * 0.7).sin(), (i as f64 * 0.3).cos())).collect();
+            // fft == dft
+            let f = fft(&x);
+            let d = dft(&x);
+            assert!(f.iter().zip(&d).all(|(a, b)| cclose(*a, *b)), "fft≠dft em n={n}");
+            // ifft(fft(x)) == x
+            let back = ifft(&f);
+            assert!(x.iter().zip(&back).all(|(a, b)| cclose(*a, *b)), "round-trip falhou em n={n}");
         }
     }
 

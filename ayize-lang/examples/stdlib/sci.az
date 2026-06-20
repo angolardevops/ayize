@@ -4,6 +4,7 @@
 // CORRE: ayize run sci.az
 
 import sci
+import complex
 
 // erro de Frobenius entre duas listas-de-linhas (para mostrar as identidades)
 fn fro(linhas) -> float {
@@ -36,7 +37,21 @@ fn main() {
     let l = spd.cholesky()?
     print("Cholesky: L·Lᵀ reconstrói A? norma(L·Lᵀ) = ${l.matmul(l.transpose())?.norm()}")
 
-    // 5) Erros como valores: matriz não positiva-definida → Err (não corrupção)
+    // 5) Eigendecomposição de uma matriz simétrica: A·V = V·diag(λ)
+    let sym = sci.matrix(3, 3, [2.0, 1.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 2.0])?
+    let (lambdas, _vecs) = sym.eig_symmetric()?
+    print("eigenvalues = ${lambdas}  (esperado 2±√2 e 2)")
+
+    // 6) SVD: A = U·Σ·Vᵀ (valores singulares de uma matriz retangular)
+    let (_u, sigma, _v) = sci.matrix(2, 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])?.svd()?
+    print("singular values = ${sigma}")
+
+    // 7) FFT O(n log n) — round-trip ifft(fft(x)) = x (n arbitrário via Bluestein)
+    let sinal = [complex.new(1.0, 0.0), complex.new(2.0, 0.0), complex.new(3.0, 0.0)]
+    let volta = complex.ifft(complex.fft(sinal))
+    print("FFT round-trip: x[0] = ${volta[0].re()} (esperado 1)")
+
+    // 8) Erros como valores: matriz não positiva-definida → Err (não corrupção)
     let naoSpd = sci.matrix(2, 2, [1.0, 2.0, 2.0, 1.0])?
     match naoSpd.cholesky() {
         Ok(_)  => print("inesperado")

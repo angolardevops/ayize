@@ -359,6 +359,173 @@ impl Matrix {
         }
         Ok((q, r))
     }
+
+    /// Eigendecomposição de uma matriz **simétrica** via rotações de Jacobi cíclicas:
+    /// `A·V = V·diag(λ)`. Devolve `(λ, V)` com os valores próprios `λ` (decrescentes)
+    /// e as colunas de `V` os vetores próprios ortonormais. Erra se não-simétrica.
+    pub fn eig_symmetric(&self) -> Result<(Vec<f64>, Matrix), String> {
+        let n = self.require_square("eig_symmetric")?;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                if (self.at(i, j) - self.at(j, i)).abs() > 1e-9 * (1.0 + self.at(i, j).abs()) {
+                    return Err("eig_symmetric: matrix must be symmetric".into());
+                }
+            }
+        }
+        let mut a = self.clone();
+        let mut v = Matrix::identity(n);
+        for _sweep in 0..100 {
+            let mut off = 0.0;
+            for p in 0..n {
+                for q in (p + 1)..n {
+                    off += a.at(p, q) * a.at(p, q);
+                }
+            }
+            if off.sqrt() < 1e-15 {
+                break;
+            }
+            for p in 0..n {
+                for q in (p + 1)..n {
+                    let apq = a.at(p, q);
+                    if apq.abs() < 1e-300 {
+                        continue;
+                    }
+                    let theta = (a.at(q, q) - a.at(p, p)) / (2.0 * apq);
+                    let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
+                    let c = 1.0 / (t * t + 1.0).sqrt();
+                    let s = t * c;
+                    // A := Jᵀ·A·J  (rotaciona colunas p,q e depois linhas p,q)
+                    for k in 0..n {
+                        let akp = a.at(k, p);
+                        let akq = a.at(k, q);
+                        a.set(k, p, c * akp - s * akq);
+                        a.set(k, q, s * akp + c * akq);
+                    }
+                    for k in 0..n {
+                        let apk = a.at(p, k);
+                        let aqk = a.at(q, k);
+                        a.set(p, k, c * apk - s * aqk);
+                        a.set(q, k, s * apk + c * aqk);
+                    }
+                    // V := V·J
+                    for k in 0..n {
+                        let vkp = v.at(k, p);
+                        let vkq = v.at(k, q);
+                        v.set(k, p, c * vkp - s * vkq);
+                        v.set(k, q, s * vkp + c * vkq);
+                    }
+                }
+            }
+        }
+        let vals: Vec<f64> = (0..n).map(|i| a.at(i, i)).collect();
+        Ok(reorder_desc(vals, &v))
+    }
+
+    /// SVD por Jacobi unilateral: `A = U·Σ·Vᵀ`. Devolve `(U, σ, V)` com
+    /// `k = min(m,n)` valores singulares `σ ≥ 0` decrescentes; `U` é `m×k`, `V` é
+    /// `n×k`, ambas com colunas ortonormais.
+    pub fn svd(&self) -> Result<(Matrix, Vec<f64>, Matrix), String> {
+        let (m, n) = (self.rows, self.cols);
+        if m == 0 || n == 0 {
+            return Err("svd: empty matrix".into());
+        }
+        // trabalha com a forma "alta" (linhas ≥ colunas); se não, transpõe e troca.
+        let transposed = m < n;
+        let mut u = if transposed { self.transpose() } else { self.clone() };
+        let (mm, nn) = (u.rows, u.cols); // mm >= nn
+        let mut v = Matrix::identity(nn);
+        let eps = 1e-15;
+        for _sweep in 0..80 {
+            let mut changed = false;
+            for i in 0..nn {
+                for j in (i + 1)..nn {
+                    let mut alpha = 0.0;
+                    let mut beta = 0.0;
+                    let mut gamma = 0.0;
+                    for r in 0..mm {
+                        let ui = u.at(r, i);
+                        let uj = u.at(r, j);
+                        alpha += ui * ui;
+                        beta += uj * uj;
+                        gamma += ui * uj;
+                    }
+                    if gamma.abs() <= eps * (alpha * beta).sqrt() {
+                        continue;
+                    }
+                    changed = true;
+                    let zeta = (beta - alpha) / (2.0 * gamma);
+                    let t = zeta.signum() / (zeta.abs() + (1.0 + zeta * zeta).sqrt());
+                    let c = 1.0 / (1.0 + t * t).sqrt();
+                    let s = c * t;
+                    for r in 0..mm {
+                        let ui = u.at(r, i);
+                        let uj = u.at(r, j);
+                        u.set(r, i, c * ui - s * uj);
+                        u.set(r, j, s * ui + c * uj);
+                    }
+                    for r in 0..nn {
+                        let vi = v.at(r, i);
+                        let vj = v.at(r, j);
+                        v.set(r, i, c * vi - s * vj);
+                        v.set(r, j, s * vi + c * vj);
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        // σ_i = ‖coluna i de U‖; normaliza U para colunas ortonormais.
+        let mut sigma = vec![0.0; nn];
+        for i in 0..nn {
+            let mut norm = 0.0;
+            for r in 0..mm {
+                norm += u.at(r, i) * u.at(r, i);
+            }
+            sigma[i] = norm.sqrt();
+            if sigma[i] > 1e-300 {
+                for r in 0..mm {
+                    let val = u.at(r, i) / sigma[i];
+                    u.set(r, i, val);
+                }
+            }
+        }
+        // ordena por σ decrescente (reordena U e V juntos)
+        let mut idx: Vec<usize> = (0..nn).collect();
+        idx.sort_by(|&a, &b| sigma[b].partial_cmp(&sigma[a]).unwrap());
+        let s_sorted: Vec<f64> = idx.iter().map(|&i| sigma[i]).collect();
+        let mut u_s = Matrix::zeros(mm, nn);
+        let mut v_s = Matrix::zeros(nn, nn);
+        for (newc, &oldc) in idx.iter().enumerate() {
+            for r in 0..mm {
+                u_s.set(r, newc, u.at(r, oldc));
+            }
+            for r in 0..nn {
+                v_s.set(r, newc, v.at(r, oldc));
+            }
+        }
+        // Aᵀ = Ũ Σ Ṽᵀ  ⇒  A = Ṽ Σ Ũᵀ, logo U↔V trocam.
+        if transposed {
+            Ok((v_s, s_sorted, u_s))
+        } else {
+            Ok((u_s, s_sorted, v_s))
+        }
+    }
+}
+
+/// Ordena valores por ordem decrescente e reordena as colunas de `v` em conjunto.
+fn reorder_desc(vals: Vec<f64>, v: &Matrix) -> (Vec<f64>, Matrix) {
+    let n = vals.len();
+    let mut idx: Vec<usize> = (0..n).collect();
+    idx.sort_by(|&i, &j| vals[j].partial_cmp(&vals[i]).unwrap());
+    let sorted: Vec<f64> = idx.iter().map(|&i| vals[i]).collect();
+    let mut vs = Matrix::zeros(v.rows, n);
+    for (newc, &oldc) in idx.iter().enumerate() {
+        for r in 0..v.rows {
+            vs.set(r, newc, v.at(r, oldc));
+        }
+    }
+    (sorted, vs)
 }
 
 #[cfg(test)]
@@ -438,6 +605,57 @@ mod tests {
         let pa = p.matmul(&a).unwrap();
         let lu = l.matmul(&u).unwrap();
         assert!(fro_diff(&pa, &lu) < 1e-12, "P·A ≠ L·U");
+    }
+
+    fn diag(s: &[f64], rows: usize, cols: usize) -> Matrix {
+        let mut m = Matrix::zeros(rows, cols);
+        for (i, &v) in s.iter().enumerate() {
+            m.set(i, i, v);
+        }
+        m
+    }
+
+    #[test]
+    fn eig_simetrico_reconstroi() {
+        let a = Matrix::new(3, 3, vec![2.0, 1.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 2.0]).unwrap();
+        let (vals, v) = a.eig_symmetric().unwrap();
+        // A = V·diag(λ)·Vᵀ
+        let recon = v.matmul(&diag(&vals, 3, 3)).unwrap().matmul(&v.transpose()).unwrap();
+        assert!(fro_diff(&recon, &a) < 1e-9, "V·Λ·Vᵀ ≠ A");
+        // par próprio: A·v_i ≈ λ_i·v_i
+        for i in 0..3 {
+            let vi: Vec<f64> = (0..3).map(|r| v.at(r, i)).collect();
+            let av = a.matvec(&vi).unwrap();
+            for r in 0..3 {
+                assert!((av[r] - vals[i] * vi[r]).abs() < 1e-9, "par próprio {i}");
+            }
+        }
+        // não-simétrica → erro
+        assert!(Matrix::new(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap().eig_symmetric().is_err());
+    }
+
+    #[test]
+    fn svd_reconstroi_quadrada_e_retangular() {
+        for (r, c, data) in [
+            (3usize, 3usize, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0]),
+            (4, 2, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]),
+            (2, 4, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]),
+        ] {
+            let a = Matrix::new(r, c, data).unwrap();
+            let (u, s, v) = a.svd().unwrap();
+            let k = r.min(c);
+            assert_eq!(s.len(), k);
+            // σ decrescentes e ≥ 0
+            for w in s.windows(2) {
+                assert!(w[0] >= w[1] - 1e-12 && w[1] >= -1e-12);
+            }
+            // U Σ Vᵀ ≈ A
+            let recon = u.matmul(&diag(&s, k, k)).unwrap().matmul(&v.transpose()).unwrap();
+            assert!(fro_diff(&recon, &a) < 1e-9, "U·Σ·Vᵀ ≠ A ({r}x{c})");
+            // colunas de U e V ortonormais
+            assert!(fro_diff(&u.transpose().matmul(&u).unwrap(), &Matrix::identity(k)) < 1e-9);
+            assert!(fro_diff(&v.transpose().matmul(&v).unwrap(), &Matrix::identity(k)) < 1e-9);
+        }
     }
 
     #[test]
