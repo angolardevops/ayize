@@ -250,6 +250,28 @@ pub fn load_module(name: &str) -> Option<Value> {
         "llama" => Some(module("llama", &[("new", llama_new)])),
         "bpe" => Some(module("bpe", &[("from_file", hf_bpe_from_file)])),
         "spm" => Some(module("spm", &[("from_file", spm_from_file)])),
+        "sample" => Some(module(
+            "sample",
+            &[
+                ("argmax", sample_argmax),
+                ("softmax", sample_softmax),
+                ("top_k", sample_top_k),
+                ("top_p", sample_top_p),
+                ("multinomial", sample_multinomial),
+                ("repetition_penalty", sample_rep_penalty),
+            ],
+        )),
+        "uuid" => Some(module(
+            "uuid",
+            &[
+                ("v4", uuid_v4),
+                ("v7", uuid_v7),
+                ("nil", uuid_nil),
+                ("parse", uuid_parse),
+                ("is_valid", uuid_is_valid),
+                ("version", uuid_version),
+            ],
+        )),
         "nn" => Some(module(
             "nn",
             &[
@@ -3179,6 +3201,84 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
 /// (HuggingFace). Devolve um objeto `Bpe` com `.encode`/`.decode`/`.vocab_size`.
 /// `spm.from_file(path)` → carrega um tokenizer SentencePiece de um `tokenizer.model`
 /// (Llama-1/2, Mistral). Devolve um objeto `Spm` com `.encode`/`.decode`/`.vocab_size`.
+// ── sample (estratégias de descodificação de LLMs) ───────────────────────────
+fn sample_argmax(args: &[Value]) -> Result<Value, String> {
+    let logits = as_f64_list(args.first(), "argmax logits")?;
+    if logits.is_empty() {
+        return Err(format!("{}: argmax: logits vazios", Code::E0534.as_str()));
+    }
+    Ok(Value::Int(ayize_stdlib::sample::argmax(&logits) as i64))
+}
+fn sample_softmax(args: &[Value]) -> Result<Value, String> {
+    let logits = as_f64_list(args.first(), "softmax logits")?;
+    let temp = match args.get(1) {
+        Some(_) => as_float(args, 1, "softmax temperature")?,
+        None => 1.0,
+    };
+    Ok(list_v(ayize_stdlib::sample::softmax(&logits, temp).into_iter().map(Value::Float).collect()))
+}
+fn sample_top_k(args: &[Value]) -> Result<Value, String> {
+    let logits = as_f64_list(args.first(), "top_k logits")?;
+    let k = req_count(args, 1, "top_k k")?;
+    let temp = as_float(args, 2, "top_k temperature")?;
+    let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "top_k expects a seed"))?, "seed")? as u64;
+    let mut rng = ayize_stdlib::random::Rng::new(seed);
+    Ok(Value::Int(ayize_stdlib::sample::top_k(&logits, k, temp, &mut rng) as i64))
+}
+fn sample_top_p(args: &[Value]) -> Result<Value, String> {
+    let logits = as_f64_list(args.first(), "top_p logits")?;
+    let p = as_float(args, 1, "top_p p")?;
+    let temp = as_float(args, 2, "top_p temperature")?;
+    let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "top_p expects a seed"))?, "seed")? as u64;
+    let mut rng = ayize_stdlib::random::Rng::new(seed);
+    Ok(Value::Int(ayize_stdlib::sample::top_p(&logits, p, temp, &mut rng) as i64))
+}
+fn sample_multinomial(args: &[Value]) -> Result<Value, String> {
+    let probs = as_f64_list(args.first(), "multinomial probs")?;
+    let seed = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "multinomial expects a seed"))?, "seed")? as u64;
+    let mut rng = ayize_stdlib::random::Rng::new(seed);
+    Ok(Value::Int(ayize_stdlib::sample::multinomial(&probs, &mut rng) as i64))
+}
+fn sample_rep_penalty(args: &[Value]) -> Result<Value, String> {
+    let logits = as_f64_list(args.first(), "repetition_penalty logits")?;
+    let prev = arg_ids(args, 1, "repetition_penalty")?;
+    let penalty = as_float(args, 2, "repetition_penalty")?;
+    Ok(list_v(ayize_stdlib::sample::repetition_penalty(&logits, &prev, penalty).into_iter().map(Value::Float).collect()))
+}
+
+// ── uuid (RFC 9562, inspirado no google/uuid do Go) ──────────────────────────
+fn uuid_v4(_args: &[Value]) -> Result<Value, String> {
+    ayize_stdlib::uuid::v4()
+        .map(|s| Value::Str(Rc::new(s)))
+        .map_err(|e| format!("{}: uuid.v4: {e}", Code::E0531.as_str()))
+}
+fn uuid_v7(_args: &[Value]) -> Result<Value, String> {
+    ayize_stdlib::uuid::v7()
+        .map(|s| Value::Str(Rc::new(s)))
+        .map_err(|e| format!("{}: uuid.v7: {e}", Code::E0531.as_str()))
+}
+fn uuid_nil(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::uuid::nil())))
+}
+fn uuid_parse(args: &[Value]) -> Result<Value, String> {
+    let s = arg_str(args, 0, "parse")?;
+    // devolve um Result da linguagem (Ok(canónico) / Err(motivo)).
+    Ok(match ayize_stdlib::uuid::parse(&s) {
+        Ok(c) => ok(Value::Str(Rc::new(c))),
+        Err(e) => err(e),
+    })
+}
+fn uuid_is_valid(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Bool(ayize_stdlib::uuid::is_valid(&arg_str(args, 0, "is_valid")?)))
+}
+fn uuid_version(args: &[Value]) -> Result<Value, String> {
+    let s = arg_str(args, 0, "version")?;
+    Ok(match ayize_stdlib::uuid::version(&s) {
+        Ok(v) => ok(Value::Int(v)),
+        Err(e) => err(e),
+    })
+}
+
 fn spm_from_file(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "from_file")?;
     let bytes = std::fs::read(&path)
