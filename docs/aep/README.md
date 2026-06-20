@@ -15,6 +15,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [1](AEP-0001.md) | O processo AEP e a governação | Process | Active |
 | [2](AEP-0002.md) | Suite de conformância executável | Process | Active |
 | [3](AEP-0003.md) | Breadth numérica f64 (lstsq/pinv/rank/cond/normas) | Standards Track | Final |
+| [4](AEP-0004.md) | Arquivo citável (DOI Zenodo) e relatório técnico | Process | Accepted |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o
