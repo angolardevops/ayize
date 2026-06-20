@@ -252,6 +252,8 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("add_bias", nn_add_bias),
                 ("relu", nn_relu),
                 ("gelu", nn_gelu),
+                ("rms_norm", nn_rms_norm),
+                ("rope", nn_rope),
                 ("softmax_rows", nn_softmax_rows),
                 ("mse", nn_mse),
                 ("cross_entropy", nn_cross_entropy),
@@ -3380,6 +3382,17 @@ fn nn_relu(args: &[Value]) -> Result<Value, String> {
 }
 fn nn_gelu(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::gelu(arg_var(args, 0, "gelu")?)))
+}
+fn nn_rms_norm(args: &[Value]) -> Result<Value, String> {
+    let x = arg_var(args, 0, "rms_norm")?;
+    let gamma = arg_var(args, 1, "rms_norm")?;
+    let eps = args.get(2).map(|_| as_float(args, 2, "rms_norm eps")).transpose()?.unwrap_or(1e-5);
+    Ok(obj("Var", ag::rms_norm(x, gamma, eps)))
+}
+fn nn_rope(args: &[Value]) -> Result<Value, String> {
+    let x = arg_var(args, 0, "rope")?;
+    let base = args.get(1).map(|_| as_float(args, 1, "rope base")).transpose()?.unwrap_or(10000.0);
+    Ok(obj("Var", ag::rope(x, base)))
 }
 fn nn_softmax_rows(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::softmax_rows(arg_var(args, 0, "softmax_rows")?)))

@@ -470,6 +470,8 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.param(t: Tensor) -> Var` | embrulha um tensor como folha treinável |
 | `nn.matmul(a: Var, b: Var) -> Var` · `nn.add(a, b)` · `nn.add_bias(a, bias)` | operações diferenciáveis |
 | `nn.relu(x) -> Var` · `nn.gelu(x)` · `nn.softmax_rows(x)` | activações |
+| `nn.rms_norm(x: Var, gamma: Var, eps?: float = 1e-5) -> Var` | RMSNorm (Llama/Mistral) |
+| `nn.rope(x: Var, base?: float = 10000) -> Var` | RoPE — posição rotativa (preserva a norma) |
 | `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio |
 | `nn.cross_entropy(logits: Var, targets: list[int]) -> Result<Var>` | entropia cruzada |
 | `nn.seq_logprob(logits, targets) -> Result<Var>` | log-probabilidade da sequência |
