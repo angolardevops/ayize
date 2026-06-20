@@ -126,7 +126,11 @@ Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
 
 | Função | Descrição |
 |---|---|
-| `time.unix_secs() -> int` | segundos desde a época UNIX |
+| `time.unix_secs() -> int` · `time.unix_millis() -> int` | tempo UNIX (segundos / milissegundos) |
+| `time.sleep(secs: number) -> nil` | suspende a execução |
+| `time.civil(unix: int) -> map` | decompõe em `{year, month, day, hour, minute, second, weekday}` (UTC) |
+| `time.timestamp(y, mo, d, [h, mi, s]) -> int` | compõe um timestamp UNIX (UTC) |
+| `time.iso8601(unix: int) -> string` | formata como `YYYY-MM-DDTHH:MM:SSZ` |
 | `time.Duration.from_secs/from_millis/from_micros/from_nanos(n: int) -> Duration` | constrói uma duração |
 | `time.Stopwatch.start() -> Stopwatch` | inicia um cronómetro |
 | `time.Instant.now() -> Instant` | captura o instante actual |
@@ -216,6 +220,9 @@ Leitura/escrita de texto em ficheiros. Todas devolvem **`Result`**.
 | `io.read_to_string(path: string) -> Result<string>` | lê o ficheiro inteiro como texto |
 | `io.write(path: string, content: string) -> Result<nil>` | escreve texto |
 | `io.read_lines(path: string) -> Result<list[string]>` | lê como lista de linhas |
+| `io.read_bytes(path) -> Result<list[int]>` · `io.write_bytes(path, bytes) -> Result<nil>` | I/O binário |
+| `io.append(path, content: string) -> Result<nil>` | acrescenta ao fim do ficheiro |
+| `io.read_line() -> Result<string?>` | lê uma linha do stdin (nil em EOF) |
 
 ### `fs`
 Consultas ao sistema de ficheiros e operações sobre directorias.
@@ -250,6 +257,7 @@ Variáveis de ambiente, argumentos, directoria actual e subprocessos.
 | `os.args() -> list[string]` | argumentos do processo |
 | `os.cwd() -> Result<string>` | directoria de trabalho actual |
 | `os.exec(cmd: string, args?: list[string]) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}` |
+| `os.exit(code?: int) -> nunca` | termina o processo (0 = sucesso) |
 
 ### `flags`
 Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.

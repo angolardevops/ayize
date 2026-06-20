@@ -152,7 +152,15 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "io" => Some(module(
             "io",
-            &[("read_to_string", io_read_to_string), ("write", io_write), ("read_lines", io_read_lines)],
+            &[
+                ("read_to_string", io_read_to_string),
+                ("write", io_write),
+                ("read_lines", io_read_lines),
+                ("read_bytes", io_read_bytes),
+                ("write_bytes", io_write_bytes),
+                ("append", io_append),
+                ("read_line", io_read_line),
+            ],
         )),
         "os" => Some(module(
             "os",
@@ -163,6 +171,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("args", os_args),
                 ("cwd", os_cwd),
                 ("exec", os_exec),
+                ("exit", os_exit),
             ],
         )),
         "linalg" => Some(module(
@@ -632,6 +641,11 @@ fn path_is_absolute(args: &[Value]) -> Result<Value, String> {
 fn time_module() -> Value {
     let mut items: HashMap<String, Value> = HashMap::new();
     items.insert("unix_secs".to_string(), Value::NativeFn(time_unix_secs));
+    items.insert("unix_millis".to_string(), Value::NativeFn(time_unix_millis));
+    items.insert("sleep".to_string(), Value::NativeFn(time_sleep));
+    items.insert("civil".to_string(), Value::NativeFn(time_civil));
+    items.insert("timestamp".to_string(), Value::NativeFn(time_timestamp));
+    items.insert("iso8601".to_string(), Value::NativeFn(time_iso8601));
     items.insert(
         "Duration".to_string(),
         module(
@@ -651,6 +665,43 @@ fn time_module() -> Value {
 
 fn time_unix_secs(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(ayize_stdlib::time::unix_secs() as i64))
+}
+fn time_unix_millis(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(ayize_stdlib::time::unix_millis() as i64))
+}
+fn time_sleep(args: &[Value]) -> Result<Value, String> {
+    ayize_stdlib::time::sleep(as_float(args, 0, "sleep")?);
+    Ok(Value::Nil)
+}
+fn time_civil(args: &[Value]) -> Result<Value, String> {
+    let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "civil expects a unix timestamp"))?, "civil")?;
+    let (y, mo, d, h, mi, s, wd) = ayize_stdlib::time::civil(unix);
+    let entries = vec![
+        ("year".to_string(), Value::Int(y)),
+        ("month".to_string(), Value::Int(mo as i64)),
+        ("day".to_string(), Value::Int(d as i64)),
+        ("hour".to_string(), Value::Int(h as i64)),
+        ("minute".to_string(), Value::Int(mi as i64)),
+        ("second".to_string(), Value::Int(s as i64)),
+        ("weekday".to_string(), Value::Int(wd as i64)),
+    ];
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(entries))))
+}
+fn time_timestamp(args: &[Value]) -> Result<Value, String> {
+    let g = |i: usize, what: &str| -> Result<i64, String> {
+        as_int(args.get(i).ok_or_else(|| crate::codes::err(Code::E0533, format!("timestamp expects {what}")))?, what)
+    };
+    let ts = ayize_stdlib::time::timestamp(
+        g(0, "year")?, g(1, "month")? as u32, g(2, "day")? as u32,
+        args.get(3).map(|_| g(3, "hour")).transpose()?.unwrap_or(0) as u32,
+        args.get(4).map(|_| g(4, "minute")).transpose()?.unwrap_or(0) as u32,
+        args.get(5).map(|_| g(5, "second")).transpose()?.unwrap_or(0) as u32,
+    );
+    Ok(Value::Int(ts))
+}
+fn time_iso8601(args: &[Value]) -> Result<Value, String> {
+    let unix = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "iso8601 expects a unix timestamp"))?, "iso8601")?;
+    Ok(Value::Str(Rc::new(ayize_stdlib::time::iso8601(unix))))
 }
 
 fn dur_from_secs(args: &[Value]) -> Result<Value, String> {
@@ -1918,6 +1969,32 @@ fn io_read_lines(args: &[Value]) -> Result<Value, String> {
         Err(e) => err(format!("read_lines failed: {e}")),
     })
 }
+fn io_read_bytes(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::io::read_bytes(&arg_str(args, 0, "read_bytes")?) {
+        Ok(b) => ok(byte_array_value(&b)),
+        Err(e) => err(format!("read_bytes failed: {e}")),
+    })
+}
+fn io_write_bytes(args: &[Value]) -> Result<Value, String> {
+    let data = as_bytes(args.get(1))?;
+    Ok(match ayize_stdlib::io::write_bytes(&arg_str(args, 0, "write_bytes")?, &data) {
+        Ok(()) => ok(Value::Nil),
+        Err(e) => err(format!("write_bytes failed: {e}")),
+    })
+}
+fn io_append(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::io::append(&arg_str(args, 0, "append")?, &arg_str(args, 1, "append")?) {
+        Ok(()) => ok(Value::Nil),
+        Err(e) => err(format!("append failed: {e}")),
+    })
+}
+fn io_read_line(_args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::io::read_line() {
+        Ok(Some(line)) => ok(Value::Str(Rc::new(line))),
+        Ok(None) => ok(Value::Nil), // EOF
+        Err(e) => err(format!("read_line failed: {e}")),
+    })
+}
 
 // ── os (ambiente, argumentos, subprocessos) ──────────────────────────────────
 
@@ -1971,6 +2048,16 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
         }
         Err(e) => err(format!("exec failed to launch `{cmd}`: {e}")),
     })
+}
+
+/// `os.exit(code)` — termina o processo com o código de saída dado (0 = sucesso).
+fn os_exit(args: &[Value]) -> Result<Value, String> {
+    let code = match args.first() {
+        None => 0,
+        Some(Value::Int(n)) => *n as i32,
+        Some(other) => return Err(format!("{}: exit expects an integer code, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
+    };
+    std::process::exit(code);
 }
 
 // ── http (cliente seguro por omissão — anti-SSRF + timeouts + limites) ───────

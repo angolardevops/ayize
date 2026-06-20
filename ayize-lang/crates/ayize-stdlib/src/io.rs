@@ -22,6 +22,32 @@ pub fn read_lines(path: &str) -> std::io::Result<Vec<String>> {
     Ok(read_to_string(path)?.lines().map(|l| l.to_string()).collect())
 }
 
+/// Lê um ficheiro inteiro como bytes (para conteúdo binário: imagens, pesos, …).
+pub fn read_bytes(path: &str) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
+/// Escreve bytes num ficheiro (cria/trunca).
+pub fn write_bytes(path: &str, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
+}
+
+/// Acrescenta texto ao fim de um ficheiro (cria se não existir).
+pub fn append(path: &str, content: &str) -> std::io::Result<()> {
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    f.write_all(content.as_bytes())
+}
+
+/// Lê uma linha do stdin (sem o `\n` final). `None` em EOF.
+pub fn read_line() -> std::io::Result<Option<String>> {
+    let mut line = String::new();
+    let n = std::io::stdin().read_line(&mut line)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    Ok(Some(line.trim_end_matches(['\n', '\r']).to_string()))
+}
+
 /// Copia tudo de um `Reader` para um `Writer`, em blocos, até ao EOF; devolve o
 /// número de bytes copiados. É o tronco componível: qualquer fonte → qualquer
 /// destino (ficheiro, socket, buffer...) sem código específico para cada par.
