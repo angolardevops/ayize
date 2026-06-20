@@ -133,7 +133,10 @@ Referência completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
 | [docs/LANGUAGE.md](docs/LANGUAGE.md) | referência da linguagem |
 | [docs/MODULES.md](docs/MODULES.md) | apêndice: todos os módulos *builtin* e as suas funções |
 | [docs/PACKAGES.md](docs/PACKAGES.md) | criar um módulo do zero, `ayize add`, usar |
+| [docs/SPEC.md](docs/SPEC.md) | especificação formal (gramática EBNF, semântica, tipos graduais) |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | arquitetura interna (crates, modelo de valores) |
+| [docs/REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md) | contrato de determinismo + validação numérica |
+| [docs/PAPER.md](docs/PAPER.md) | relatório técnico citável |
 | [docs/ERRORS.md](docs/ERRORS.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/BUILD-AN-LLM.md](docs/BUILD-AN-LLM.md) | códigos de erro · roadmap · construir um LLM |
 
 ## Biblioteca padrão
@@ -252,6 +255,12 @@ Issues e PRs são bem-vindos — ver [CONTRIBUTING.md](CONTRIBUTING.md) e o
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Antes de submeter: `cargo test` e
 `cargo clippy --workspace --all-targets -- -D warnings` (a árvore mantém 0 avisos),
 a partir de `ayize-lang/`. A CI corre as duas em cada PR.
+
+## Citar
+
+Se usares o Ayize em trabalho académico, cita-o via [CITATION.cff](CITATION.cff)
+(o GitHub mostra um botão *"Cite this repository"*). Descrição técnica citável em
+[docs/PAPER.md](docs/PAPER.md); especificação formal em [docs/SPEC.md](docs/SPEC.md).
 
 ## Licença
 

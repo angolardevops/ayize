@@ -1,0 +1,222 @@
+# Especificação da linguagem Ayize
+
+Especificação **normativa** do Ayize: a gramática léxica e sintática (EBNF), a
+semântica operacional do núcleo, e o sistema de tipos gradual com o enunciado da
+*gradual guarantee*. É a fonte de verdade que separa a **linguagem** da sua
+*implementação de referência* ([`ARCHITECTURE.md`](ARCHITECTURE.md)). Onde esta spec e
+a implementação divergirem, **a spec é a norma** e a divergência é um *bug*.
+
+Convenções: `EBNF` com `{X}` = zero-ou-mais, `[X]` = opcional, `|` = alternativa,
+`'x'` = terminal literal. Os juízos de semântica usam a forma small-step `e → e'`.
+Versão da spec: **1.0** (corresponde à linguagem da série 0.1.x).
+
+---
+
+## 1. Estrutura léxica
+
+```ebnf
+program      = { item } ;
+comment      = line_comment | block_comment | doc_comment ;
+line_comment = '//' { ¬newline } ;
+block_comment= '/*' { any } '*/' ;          (* não-aninhado *)
+doc_comment  = '///' { ¬newline } ;          (* anexa-se ao item seguinte *)
+
+ident        = (letter | '_') { letter | digit | '_' } ;
+int_lit      = digit { digit | '_' } ;
+float_lit    = digit { digit } '.' digit { digit } [ exponent ] ;
+string_lit   = '"' { string_char | interpolation } '"' ;
+interpolation= '${' expr '}' ;               (* interpolação de expressões *)
+bool_lit     = 'true' | 'false' ;
+nil_lit      = 'nil' ;
+```
+
+**Palavras-chave reservadas.** `fn let mut if else for in while loop break continue
+return match defer spawn select contract enum type import extern pipeline with is
+true false nil tensor chan dyn list set dict`. Uma palavra-chave pode, ainda assim,
+ser usada como **nome de membro** depois de `.` (ex.: `args.set(...)`).
+
+**Operadores e pontuação.** `-> <- => == != <= >= && || ..= .. :: |> ** @ + - * / %
+= += -= *= < > ! . , ; : ( ) { } [ ]`.
+
+---
+
+## 2. Gramática sintática
+
+```ebnf
+item        = fn_decl | type_decl | enum_decl | import_decl | contract_decl ;
+
+import_decl = 'import' ident [ 'as' ident ] ;
+fn_decl     = [ doc_comment ] 'fn' ident '(' [ params ] ')' [ '->' type ] block ;
+params      = param { ',' param } ;
+param       = [ 'mut' ] ident [ ':' type ] ;
+type_decl   = 'type' ident '{' { field | method } '}' ;
+field       = ident ':' type ;
+method      = fn_decl ;
+enum_decl   = 'enum' ident '{' variant { ',' variant } '}' ;
+variant     = ident [ '(' type { ',' type } ')' ] ;
+
+type        = ident [ '<' type { ',' type } '>' ]   (* genéricos: parseados, graduais *)
+            | '[' type ']'                            (* lista *)
+            | '?' type                                (* opcional *)
+            | 'dyn' ;
+
+block       = '{' { stmt } '}' ;
+stmt        = let_stmt | assign_stmt | expr_stmt | return_stmt
+            | if_stmt | while_stmt | loop_stmt | for_stmt | match_stmt
+            | 'break' | 'continue' | 'defer' expr | spawn_stmt | select_stmt ;
+
+let_stmt    = 'let' [ 'mut' ] pattern [ ':' type ] '=' expr ;
+assign_stmt = lvalue ( '=' | '+=' | '-=' | '*=' ) expr ;
+return_stmt = 'return' [ expr ] ;
+for_stmt    = 'for' pattern 'in' expr block ;
+while_stmt  = 'while' expr block ;
+loop_stmt   = 'loop' block ;
+if_stmt     = 'if' expr block [ 'else' ( if_stmt | block ) ] ;
+match_stmt  = 'match' expr '{' { match_arm } '}' ;
+match_arm   = pattern '=>' ( expr | block ) [ ',' ] ;
+pattern     = '_' | ident | literal | tuple_pat | ctor_pat ;
+tuple_pat   = '(' pattern { ',' pattern } ')' ;
+ctor_pat    = ident [ '(' pattern { ',' pattern } ')' ] ;   (* Ok(x), Variante(a,b) *)
+```
+
+### Expressões (precedência, da menor para a maior)
+
+```ebnf
+expr        = pipe ;
+pipe        = ternary { '|>' ternary } ;                 (* x |> f  ≡  f(x) *)
+ternary     = or [ 'if' or 'else' or ] ;                 (* if/match também são expr *)
+or          = and { '||' and } ;
+and         = cmp { '&&' cmp } ;
+cmp         = range { ('==' | '!=' | '<' | '<=' | '>' | '>=' | 'is') range } ;
+range       = add [ ( '..' | '..=' ) add ] ;
+add         = mul { ('+' | '-') mul } ;
+mul         = unary { ('*' | '/' | '%' | '@') unary } ;   (* '@' = matmul *)
+unary       = ('!' | '-') unary | power ;
+power       = postfix [ '**' unary ] ;                    (* associativo à direita *)
+postfix     = primary { call | index | field | method } ;
+call        = '(' [ args ] ')' ;
+index       = '[' expr ']' ;
+field       = '.' ident ;
+method      = '.' ident '(' [ args ] ')' ;
+primary     = literal | ident | '(' expr ')' | list_lit | map_lit | set_lit
+            | tuple_lit | lambda | if_expr | match_expr | block ;
+lambda      = 'fn' '(' [ params ] ')' ( '=>' expr | block ) ;
+list_lit    = '[' [ expr { ',' expr } ] ']'
+            | '[' expr 'for' pattern 'in' expr [ 'if' expr ] ']' ; (* comprehension *)
+set_lit     = 'set' '{' [ expr { ',' expr } ] '}' ;
+map_lit     = '{' [ entry { ',' entry } ] '}' ;
+entry       = expr ':' expr ;
+```
+
+---
+
+## 3. Modelo de valores
+
+```
+v ::= n            (inteiro i64)        | r  (float f64)   | b (bool)
+    | s (string)   | nil
+    | [v…]         (lista)              | (v…) (tuplo)     | {k:v…} (map)
+    | set{v…}      | Ok(v) | Err(v)
+    | ⟨λ, ρ⟩       (closure: corpo + ambiente)
+    | struct       | enum               | obj            (objecto da stdlib)
+```
+
+Inteiros são `i64` com **aritmética verificada**; `float` é IEEE-754 `f64`. A
+igualdade estrutural compara valores por forma e conteúdo. Listas/maps/structs têm
+**semântica de referência** partilhada (mutação visível através de aliases).
+
+---
+
+## 4. Semântica operacional (small-step, núcleo)
+
+Configuração: `⟨e, ρ, σ⟩` — expressão, ambiente `ρ` (nome → endereço), *store* `σ`
+(endereço → valor). Reduções `→` sobre o núcleo. (`E[·]` = contexto de avaliação;
+avaliação **estrita**, esquerda-para-direita.)
+
+**Variáveis e let.**
+```
+⟨x, ρ, σ⟩ → ⟨σ(ρ(x)), ρ, σ⟩
+⟨let x = v, ρ, σ⟩ → ⟨nil, ρ[x↦a], σ[a↦v]⟩         (a fresco)
+```
+
+**Aritmética verificada (a marca do Ayize).**
+```
+n₁ + n₂ → n        se n = n₁ + n₂ não transborda i64
+n₁ + n₂ → Err(E0521)  se transborda                  (nunca *wrap* silencioso)
+n / 0  → Err(E0501)                                  (divisão por zero é erro)
+```
+
+**Condição estritamente booleana** (não há coerção para `false`):
+```
+⟨if e b₁ else b₂⟩ → ⟨b₁⟩   se ⟨e⟩ →* true
+⟨if e b₁ else b₂⟩ → ⟨b₂⟩   se ⟨e⟩ →* false
+⟨if e …⟩          → Err(E0505)   se ⟨e⟩ →* v ∧ v∉{true,false}
+```
+
+**Curto-circuito.** `e₁ && e₂`: avalia `e₂` **apenas** se `e₁ →* true` (idem `||`
+com `false`). Logo um efeito/erro em `e₂` não ocorre se `e₁` o curto-circuitar.
+
+**Propagação de erros (`?`).** Para `e?`:
+```
+Ok(v)?  → v
+Err(w)? → return Err(w)            (propaga, abandonando o corpo da função)
+```
+
+**Aplicação.** Closures verificam **aridade** antes de ligar (nunca truncam):
+```
+⟨(⟨λ,ρ'⟩)(v₁…vₖ)⟩ → Err(E0581)            se aridade(λ) ≠ k
+⟨(⟨λx₁…xₖ.e, ρ'⟩)(v₁…vₖ)⟩ → ⟨e, ρ'[xᵢ↦aᵢ], σ[aᵢ↦vᵢ]⟩   caso contrário
+```
+
+**Pipe.** `x |> f` ≡ `f(x)`; `x |> f(a)` ≡ `f(x, a)`.
+
+**Determinismo.** Para todo `e` fechado, a relação `→*` é **uma função** (no máximo
+um valor normal): mesmo programa + mesmas *seeds* ⇒ mesmo resultado. Ver
+[`REPRODUCIBILITY.md`](REPRODUCIBILITY.md).
+
+---
+
+## 5. Sistema de tipos gradual
+
+Tipos: `τ ::= int | float | bool | string | nil | [τ] | (τ…) | ?τ | Nome | dyn`. O
+tipo desconhecido `dyn` é **consistente** (`~`) com qualquer tipo:
+
+```
+τ ~ τ        dyn ~ τ        τ ~ dyn        [τ]~[σ] se τ~σ        (compatibilidade)
+```
+
+`ayize-typeck` verifica o que está anotado e atribui `dyn` ao resto. As regras são
+*standard* para uma linguagem gradual (Siek–Taha): onde o tipo estático é conhecido,
+verifica-se; nas fronteiras com `dyn`, a verificação é adiada para o runtime, que
+**nunca** corrompe — uma incompatibilidade é um erro `E0xxx` explícito.
+
+**Invariante de soundness gradual.** A correção dinâmica **não depende** do
+verificador: remover todas as anotações de um programa que corre não muda o seu
+resultado (apenas remove verificações estáticas). Formalmente, enunciamos a
+
+> **Gradual guarantee** (Siek et al. 2015). Seja `e ⊑ e'` "`e'` é `e` com algumas
+> anotações substituídas por `dyn`" (menos preciso). Então: (i) se `e` tipa, `e'`
+> tipa; e (ii) se `e ⇓ v` então `e' ⇓ v'` com `v ⊑ v'` (e vice-versa em termos de
+> terminação/erro), i.e. **tornar os tipos menos precisos nunca introduz nem remove
+> erros de runtime, só de verificação estática**.
+
+O *status* desta garantia é: **enunciada e respeitada por construção** (o runtime é
+independente do typechecker, validado por testes que correm programas com e sem
+anotações e comparam saídas); uma prova mecanizada é trabalho futuro
+([`ROADMAP.md`](ROADMAP.md)).
+
+---
+
+## 6. Conformância
+
+Uma implementação é **conforme** se aceita exatamente os programas desta gramática e
+reproduz a semântica do §4–§5. A *suite de conformância* é o conjunto de testes da
+implementação de referência (`cargo test`) mais os exemplos em `examples/`, ambos
+versionados por esta spec. Os códigos de erro `E0xxx` referidos aqui estão
+catalogados em [`ERRORS.md`](ERRORS.md).
+
+---
+
+Ver também: [`LANGUAGE.md`](LANGUAGE.md) (referência informal com exemplos),
+[`ARCHITECTURE.md`](ARCHITECTURE.md) (implementação), [`PAPER.md`](PAPER.md)
+(relatório técnico).
