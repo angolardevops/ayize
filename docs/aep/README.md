@@ -26,6 +26,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [12](AEP-0012.md) | Arquitetura Llama (RMSNorm+RoPE+SwiGLU) | Standards Track | Final |
 | [13](AEP-0013.md) | Carregar checkpoints HuggingFace Llama (GQA, N camadas) | Standards Track | Final |
 | [14](AEP-0014.md) | Tokenizer BPE byte-level (HuggingFace tokenizer.json) | Standards Track | Final |
+| [15](AEP-0015.md) | Tokenizer SentencePiece (tokenizer.model — Llama-1/2, Mistral) | Standards Track | Final |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o

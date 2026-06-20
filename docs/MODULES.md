@@ -562,6 +562,18 @@ GPT-2/Llama-3/…). `encode`/`decode` validados **bit-a-bit** contra a lib `toke
 **`Bpe` (HF)** — `encode(text: string) -> list[int]`, `decode(ids: list[int]) -> string`,
 `vocab_size() -> int`.
 
+### `spm`
+Carrega um tokenizer **SentencePiece** (`tokenizer.model` — Llama-1/2, Mistral), modo
+BPE + `byte_fallback`. `encode`/`decode` validados **bit-a-bit** contra a lib
+`sentencepiece` (AEP-15).
+
+| Função | Descrição |
+|---|---|
+| `spm.from_file(path) -> Result<Spm>` | carrega de um `tokenizer.model` (BPE byte_fallback) |
+
+**`Spm`** — `encode(text: string) -> list[int]`, `decode(ids: list[int]) -> string`,
+`vocab_size() -> int`.
+
 ### `quant`
 Quantização Q8/Q4 de pesos + matmul quantizado.
 
