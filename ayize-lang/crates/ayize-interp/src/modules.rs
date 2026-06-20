@@ -250,6 +250,16 @@ pub fn load_module(name: &str) -> Option<Value> {
         "llama" => Some(module("llama", &[("new", llama_new)])),
         "bpe" => Some(module("bpe", &[("from_file", hf_bpe_from_file)])),
         "spm" => Some(module("spm", &[("from_file", spm_from_file)])),
+        "vec" => Some(module(
+            "vec",
+            &[
+                ("dot", vec_dot),
+                ("norm", vec_norm),
+                ("normalize", vec_normalize),
+                ("cosine", vec_cosine),
+                ("top_k", vec_top_k),
+            ],
+        )),
         "sample" => Some(module(
             "sample",
             &[
@@ -3201,6 +3211,43 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
 /// (HuggingFace). Devolve um objeto `Bpe` com `.encode`/`.decode`/`.vocab_size`.
 /// `spm.from_file(path)` → carrega um tokenizer SentencePiece de um `tokenizer.model`
 /// (Llama-1/2, Mistral). Devolve um objeto `Spm` com `.encode`/`.decode`/`.vocab_size`.
+// ── vec (operações de embeddings / RAG) ──────────────────────────────────────
+fn vec_dot(args: &[Value]) -> Result<Value, String> {
+    let a = as_f64_list(args.first(), "dot a")?;
+    let b = as_f64_list(args.get(1), "dot b")?;
+    ayize_stdlib::vec::dot(&a, &b).map(Value::Float).map_err(|e| format!("{}: {e}", Code::E0562.as_str()))
+}
+fn vec_norm(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(ayize_stdlib::vec::norm(&as_f64_list(args.first(), "norm")?)))
+}
+fn vec_normalize(args: &[Value]) -> Result<Value, String> {
+    let a = as_f64_list(args.first(), "normalize")?;
+    Ok(list_v(ayize_stdlib::vec::normalize(&a).into_iter().map(Value::Float).collect()))
+}
+fn vec_cosine(args: &[Value]) -> Result<Value, String> {
+    let a = as_f64_list(args.first(), "cosine a")?;
+    let b = as_f64_list(args.get(1), "cosine b")?;
+    ayize_stdlib::vec::cosine(&a, &b).map(Value::Float).map_err(|e| format!("{}: {e}", Code::E0562.as_str()))
+}
+fn vec_top_k(args: &[Value]) -> Result<Value, String> {
+    let query = as_f64_list(args.first(), "top_k query")?;
+    // matriz: lista de vetores (lista de lista[float]).
+    let rows: Vec<Vec<f64>> = match args.get(1) {
+        Some(Value::List(xs)) => {
+            let mut v = Vec::new();
+            for row in xs.borrow().iter() {
+                v.push(as_f64_list(Some(row), "top_k matrix row")?);
+            }
+            v
+        }
+        _ => return Err(format!("{}: vec.top_k: a matriz tem de ser uma lista de vetores", Code::E0531.as_str())),
+    };
+    let k = req_count(args, 2, "top_k k")?;
+    let out = ayize_stdlib::vec::top_k(&query, &rows, k).map_err(|e| format!("{}: {e}", Code::E0562.as_str()))?;
+    // devolve lista de tuplos (índice, score).
+    Ok(list_v(out.into_iter().map(|(i, s)| Value::Tuple(Rc::new(vec![Value::Int(i as i64), Value::Float(s)]))).collect()))
+}
+
 // ── sample (estratégias de descodificação de LLMs) ───────────────────────────
 fn sample_argmax(args: &[Value]) -> Result<Value, String> {
     let logits = as_f64_list(args.first(), "argmax logits")?;
