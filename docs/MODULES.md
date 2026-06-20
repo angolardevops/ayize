@@ -101,6 +101,29 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `crypto.rand_below(max: int) -> Result<int>` | uniforme em `[0, max)`, `max > 0` |
 | `crypto.token_hex(n: int) -> Result<string>` | token hex a partir de `n` bytes |
 
+### `uuid`
+UUIDs (RFC 9562), inspirado no `google/uuid` do Go. Forma canónica `8-4-4-4-12`.
+
+| Função | Descrição |
+|---|---|
+| `uuid.v4() -> Result<string>` | UUID aleatório (122 bits do CSPRNG) |
+| `uuid.v7() -> Result<string>` | UUID **ordenado no tempo** (timestamp ms + aleatório) — ideal p/ IDs de pedido/trace e chaves |
+| `uuid.parse(s: string) -> Result<string>` | valida e normaliza (aceita maiúsculas, sem hífens, `urn:uuid:`) |
+| `uuid.is_valid(s: string) -> bool` · `uuid.version(s) -> Result<int>` · `uuid.nil() -> string` | utilitários |
+
+### `sample`
+Estratégias de **descodificação** de LLMs sobre *logits* (`list[float]`). Determinísticas
+por `seed` (reprodutíveis).
+
+| Função | Descrição |
+|---|---|
+| `sample.argmax(logits) -> int` | descodificação gulosa (greedy) |
+| `sample.softmax(logits, temperature?=1.0) -> list[float]` | probabilidades (com temperatura) |
+| `sample.top_k(logits, k: int, temperature: float, seed: int) -> int` | amostra dos `k` maiores |
+| `sample.top_p(logits, p: float, temperature: float, seed: int) -> int` | nucleus sampling |
+| `sample.multinomial(probs, seed: int) -> int` | amostra de uma distribuição |
+| `sample.repetition_penalty(logits, prev_ids: list[int], penalty: float) -> list[float]` | penaliza tokens repetidos |
+
 ### `hash`
 Resumos e MAC sobre listas de bytes (usa `bytes(s)` para converter uma string).
 
