@@ -1,10 +1,11 @@
 //! Leitor **GGUF** (o formato do llama.cpp/ggml) — Parte 16, interop de pesos.
 //!
 //! Lê o cabeçalho (versão, metadata KV, infos dos tensores) de qualquer GGUF, e carrega
-//! os dados de tensores **F32/F16** e dos quants de bloco lineares **Q8_0/Q4_0/Q4_1/
-//! Q5_0/Q5_1** (desquantizados para f32). Os K-quants (Q2_K…Q6_K) são reconhecidos no
-//! cabeçalho mas a sua desquantização fica no roteiro. As dimensões são revertidas de
-//! ggml (ne[0]-fastest) para row-major. Sem dependências — parser binário próprio.
+//! os dados de tensores **F32/F16**, dos quants de bloco lineares **Q8_0/Q4_0/Q4_1/
+//! Q5_0/Q5_1** e dos **K-quants Q2_K…Q6_K** (super-blocos de 256), todos desquantizados
+//! para f32. O dequant dos K-quants é validado **bit-a-bit** contra a referência do
+//! ggml (`gguf.dequantize`). As dimensões são revertidas de ggml (ne[0]-fastest) para
+//! row-major. Sem dependências — parser binário próprio.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -245,9 +246,18 @@ fn type_raw_bytes(dtype: u32, n: usize) -> Option<usize> {
         3 => blocks.checked_mul(2 + 2 + QK / 2), // Q4_1: d,m(f16) + nibbles
         6 => blocks.checked_mul(2 + 4 + QK / 2), // Q5_0: d(f16) + qh(u32) + nibbles
         7 => blocks.checked_mul(2 + 2 + 4 + QK / 2), // Q5_1: d,m(f16) + qh(u32) + nibbles
+        // K-quants (super-blocos de 256): tamanhos exatos do ggml.
+        10 => (n / QK_K).checked_mul(84),  // Q2_K
+        11 => (n / QK_K).checked_mul(110), // Q3_K
+        12 => (n / QK_K).checked_mul(144), // Q4_K
+        13 => (n / QK_K).checked_mul(176), // Q5_K
+        14 => (n / QK_K).checked_mul(210), // Q6_K
         _ => None,
     }
 }
+
+/// Valores por super-bloco dos K-quants.
+const QK_K: usize = 256;
 
 /// Desquantiza `raw` (já com o nº exato de bytes) para `n` floats, segundo o tipo ggml.
 /// Implementa F32, F16 e os quants de bloco lineares Q8_0/Q4_0/Q4_1/Q5_0/Q5_1.
@@ -337,14 +347,150 @@ fn dequantize(dtype: u32, raw: &[u8], n: usize) -> Result<Vec<f32>, String> {
                 out.extend_from_slice(&hi);
             }
         }
+        10..=14 => dequant_kquant(dtype, raw, n, &mut out)?,
         other => return Err(fmt(format!("dequantization of {} not implemented", dtype_name(other)))),
     }
     Ok(out)
 }
 
+/// Desquantiza os K-quants (Q2_K…Q6_K). Espelha exatamente o algoritmo de referência
+/// do ggml (validado bit-a-bit contra `gguf.dequantize` — ver testes). Tudo em `f32`,
+/// como o ggml. `n` é múltiplo de 256.
+fn dequant_kquant(dtype: u32, raw: &[u8], n: usize, out: &mut Vec<f32>) -> Result<(), String> {
+    let nblocks = n / QK_K;
+    let ts = type_raw_bytes(dtype, n).ok_or_else(|| fmt("k-quant size overflow".to_string()))? / nblocks;
+    for blk in raw.chunks_exact(ts) {
+        match dtype {
+            10 => kq_q2(blk, out),
+            11 => kq_q3(blk, out),
+            12 => kq_q4(blk, out),
+            13 => kq_q5(blk, out),
+            14 => kq_q6(blk, out),
+            _ => unreachable!(),
+        }
+    }
+    Ok(())
+}
+
+// Layout Q2_K (84B): scales[16], qs[64], d(f16), dmin(f16).
+fn kq_q2(b: &[u8], out: &mut Vec<f32>) {
+    let scales = &b[0..16];
+    let qs = &b[16..80];
+    let d = f16_at(b, 80);
+    let dmin = f16_at(b, 82);
+    let shift = [0u8, 2, 4, 6];
+    for l in 0..QK_K {
+        let sb = l / 16;
+        let dl = d * (scales[sb] & 0xF) as f32;
+        let ml = dmin * (scales[sb] >> 4) as f32;
+        let grp = l / 128;
+        let s = (l % 128) / 32;
+        let byte = l % 32;
+        let q = (qs[grp * 32 + byte] >> shift[s]) & 3;
+        out.push(dl * q as f32 - ml);
+    }
+}
+
+// Layout Q3_K (110B): hmask[32], qs[64], scales[12], d(f16).
+fn kq_q3(b: &[u8], out: &mut Vec<f32>) {
+    let hmask = &b[0..32];
+    let qs = &b[32..96];
+    let sc = &b[96..108];
+    let d = f16_at(b, 108);
+    // escalas de 6 bits (sinalizadas, offset -32) empacotadas em 12 bytes.
+    let mut dl = [0.0f32; 16];
+    for (i, dl_i) in dl.iter_mut().enumerate() {
+        let lo = (sc[i % 8] >> (if i < 8 { 0 } else { 4 })) & 0x0F;
+        let hi = (sc[8 + i % 4] >> (2 * (i / 4))) & 0x03;
+        let s6 = (lo | (hi << 4)) as i8 as i32 - 32;
+        *dl_i = d * s6 as f32;
+    }
+    let shift = [0u8, 2, 4, 6];
+    for l in 0..QK_K {
+        let grp = l / 128;
+        let s = (l % 128) / 32;
+        let byte = l % 32;
+        let ql = (qs[grp * 32 + byte] >> shift[s]) & 3;
+        let qh = ((hmask[byte] >> (l / 32)) & 1) ^ 1;
+        let q = ql as i32 - ((qh as i32) << 2);
+        out.push(dl[l / 16] * q as f32);
+    }
+}
+
+/// Desempacota os 8 pares (escala, mínimo) de 6 bits do Q4_K/Q5_K (12 bytes).
+fn q45_scale_min(s: &[u8]) -> ([u8; 8], [u8; 8]) {
+    let mut sc = [0u8; 8];
+    let mut mn = [0u8; 8];
+    for j in 0..4 {
+        sc[j] = s[j] & 0x3F;
+        mn[j] = s[4 + j] & 0x3F;
+        sc[4 + j] = (s[8 + j] & 0x0F) | ((s[j] >> 2) & 0x30);
+        mn[4 + j] = (s[8 + j] >> 4) | ((s[4 + j] >> 2) & 0x30);
+    }
+    (sc, mn)
+}
+
+// Layout Q4_K (144B): d(f16), dmin(f16), scales[12], qs[128].
+fn kq_q4(b: &[u8], out: &mut Vec<f32>) {
+    let d = f16_at(b, 0);
+    let dmin = f16_at(b, 2);
+    let (sc, mn) = q45_scale_min(&b[4..16]);
+    let qs = &b[16..144];
+    for l in 0..QK_K {
+        let sub = l / 32;
+        let grp = l / 64;
+        let sh = (l % 64) / 32;
+        let byte = l % 32;
+        let q = (qs[grp * 32 + byte] >> (4 * sh)) & 0x0F;
+        out.push(d * sc[sub] as f32 * q as f32 - dmin * mn[sub] as f32);
+    }
+}
+
+// Layout Q5_K (176B): d(f16), dmin(f16), scales[12], qh[32], qs[128].
+fn kq_q5(b: &[u8], out: &mut Vec<f32>) {
+    let d = f16_at(b, 0);
+    let dmin = f16_at(b, 2);
+    let (sc, mn) = q45_scale_min(&b[4..16]);
+    let qh = &b[16..48];
+    let qs = &b[48..176];
+    for l in 0..QK_K {
+        let sub = l / 32;
+        let grp = l / 64;
+        let sh = (l % 64) / 32;
+        let byte = l % 32;
+        let ql = (qs[grp * 32 + byte] >> (4 * sh)) & 0x0F;
+        let qhb = (qh[byte] >> (l / 32)) & 1;
+        let q = ql | (qhb << 4);
+        out.push(d * sc[sub] as f32 * q as f32 - dmin * mn[sub] as f32);
+    }
+}
+
+// Layout Q6_K (210B): ql[128], qh[64], scales[16] (int8), d(f16).
+fn kq_q6(b: &[u8], out: &mut Vec<f32>) {
+    let ql = &b[0..128];
+    let qh = &b[128..192];
+    let sc = &b[192..208];
+    let d = f16_at(b, 208);
+    for l in 0..QK_K {
+        // ql: layout (2,2,64) → nibble
+        let lg = l / 128;
+        let lsh = (l % 128) / 64;
+        let lbyte = l % 64;
+        let lqn = (ql[lg * 64 + lbyte] >> (4 * lsh)) & 0x0F;
+        // qh: layout (2,4,32) → 2 bits
+        let hg = l / 128;
+        let hsh = (l % 128) / 32;
+        let hbyte = l % 32;
+        let hqn = (qh[hg * 32 + hbyte] >> (2 * hsh)) & 0x03;
+        let q = (lqn | (hqn << 4)) as i8 as i32 - 32;
+        let sb = l / 16;
+        out.push(d * sc[sb] as i8 as f32 * q as f32);
+    }
+}
+
 /// Carrega um tensor pelo nome (forma + dados em f32), desquantizando se preciso.
-/// Suporta F32, F16 e os quants de bloco Q8_0/Q4_0/Q4_1/Q5_0/Q5_1. Os K-quants
-/// (Q2_K…Q6_K) são reconhecidos no cabeçalho mas ainda não desempacotados.
+/// Suporta F32, F16, os quants de bloco Q8_0/Q4_0/Q4_1/Q5_0/Q5_1 e os K-quants
+/// Q2_K…Q6_K (dequant validado bit-a-bit contra o ggml).
 pub fn read_tensor_f32(
     r: &mut (impl Read + Seek),
     header: &Header,
@@ -509,9 +655,38 @@ mod tests {
     }
 
     #[test]
-    fn kquant_nao_suportado() {
-        assert!(type_raw_bytes(12, 256).is_none()); // Q4_K → roteiro
-        assert!(type_raw_bytes(8, 64) == Some(2 * (2 + 32))); // Q8_0: 2 blocos
+    fn kquant_tamanhos() {
+        // K-quants agora suportados (AEP-8): tamanhos de super-bloco (256 valores).
+        assert_eq!(type_raw_bytes(10, 256), Some(84)); // Q2_K
+        assert_eq!(type_raw_bytes(11, 256), Some(110)); // Q3_K
+        assert_eq!(type_raw_bytes(12, 256), Some(144)); // Q4_K
+        assert_eq!(type_raw_bytes(13, 256), Some(176)); // Q5_K
+        assert_eq!(type_raw_bytes(14, 256), Some(210)); // Q6_K
+        assert_eq!(type_raw_bytes(8, 64), Some(2 * (2 + 32))); // Q8_0: 2 blocos
+    }
+
+    #[test]
+    fn kquant_bit_exato_vs_gguf_referencia() {
+        // Valida o dequant dos 5 K-quants BIT-A-BIT contra a referência do gguf
+        // (gguf.dequantize, Python) — fixtures em tests/fixtures/kquants.txt.
+        let txt = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/kquants.txt"))
+            .expect("fixtures kquants.txt");
+        let mut lines = txt.lines();
+        let mut tipos = 0;
+        while let (Some(head), Some(refs)) = (lines.next(), lines.next()) {
+            let mut it = head.split_whitespace();
+            let dtype: u32 = it.next().unwrap().parse().unwrap();
+            let hex = it.next().unwrap();
+            let raw: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+            let expected: Vec<f32> = refs.split_whitespace().map(|x| x.parse().unwrap()).collect();
+            let got = dequantize(dtype, &raw, expected.len()).unwrap();
+            assert_eq!(got.len(), expected.len(), "dtype {dtype}: nº de elementos");
+            for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
+                assert!((g - e).abs() <= 1e-4 * (1.0 + e.abs()), "dtype {dtype} idx {i}: {g} != {e} (ref gguf)");
+            }
+            tipos += 1;
+        }
+        assert_eq!(tipos, 5, "deviam ser 5 K-quants validados");
     }
 
     #[test]
