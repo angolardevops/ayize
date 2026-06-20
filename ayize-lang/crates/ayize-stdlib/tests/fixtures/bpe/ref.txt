@@ -1,0 +1,20 @@
+the quick brown fox
+343 405 413 403
+hello world!
+409 371 0
+Ayize 1234
+392 400
+attention is all
+264 83 374 297 256 272
+a-b_c (d).
+64 12 65 62 66 353 67 305
+I'm don't you'll
+40 302 382 303 299 304
+Hello  World
+39 68 272 78 220 220 54 257 329
+  leading and trailing  
+220 275 68 64 320 263 258 289 72 75 285 220 220
+MixedCASE and 99 bottles
+417 263 358 412
+tab\tand newline
+83 64 65 197 64 261 220 77 68 86 75 72 77 68
