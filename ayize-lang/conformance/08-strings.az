@@ -1,0 +1,9 @@
+fn main() {
+    print("Olá, ${"Ayize"}!")
+    print("a,b,c".split(","))
+    print("  hi  ".trim())
+    print("HELLO".lower().capitalize())
+    print("ab".repeat(3))
+    print("café".len())
+    print("hello".slice(1, 4))
+}

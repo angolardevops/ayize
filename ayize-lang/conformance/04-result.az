@@ -1,0 +1,12 @@
+fn dividir(a: int, b: int) -> Result<int, string> {
+    if b == 0 { return Err("div por zero") }
+    return Ok(a / b)
+}
+fn calc(a: int, b: int) -> Result<int, string> {
+    let q = dividir(a, b)?
+    return Ok(q + 1)
+}
+fn main() {
+    match calc(10, 2) { Ok(v) => print(v), Err(e) => print(e) }
+    match calc(10, 0) { Ok(v) => print(v), Err(e) => print(e) }
+}

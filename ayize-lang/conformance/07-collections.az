@@ -1,0 +1,10 @@
+fn main() {
+    let xs = [5, 3, 8, 1, 3]
+    print(xs.filter(fn(x) => x > 2).sort())
+    print(xs.map(fn(x) => x * x).sum())
+    print(xs.unique().sort_desc())
+    print([1, 2, 3].zip(["a", "b", "c"]))
+    let m = {"a": 1, "b": 2}
+    print(m.get("a"))
+    print(m.keys().sort())
+}
