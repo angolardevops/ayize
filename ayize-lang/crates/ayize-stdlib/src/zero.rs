@@ -40,16 +40,16 @@ pub fn optimizer_memory(n_params: usize, workers: usize, stage: u8) -> usize {
 /// Estado do Adam (por elemento) — usado pelo runner de referência e pelo sharded.
 #[derive(Clone, Default)]
 struct AdamState {
-    m: f32,
-    v: f32,
+    m: f64,
+    v: f64,
 }
 
 #[derive(Clone, Copy)]
 pub struct AdamCfg {
-    pub lr: f32,
-    pub b1: f32,
-    pub b2: f32,
-    pub eps: f32,
+    pub lr: f64,
+    pub b1: f64,
+    pub b2: f64,
+    pub eps: f64,
 }
 
 impl Default for AdamCfg {
@@ -58,7 +58,7 @@ impl Default for AdamCfg {
     }
 }
 
-fn adam_update(p: &mut f32, g: f32, st: &mut AdamState, c: &AdamCfg, t: i32) {
+fn adam_update(p: &mut f64, g: f64, st: &mut AdamState, c: &AdamCfg, t: i32) {
     st.m = c.b1 * st.m + (1.0 - c.b1) * g;
     st.v = c.b2 * st.v + (1.0 - c.b2) * g * g;
     let mhat = st.m / (1.0 - c.b1.powi(t));
@@ -67,7 +67,7 @@ fn adam_update(p: &mut f32, g: f32, st: &mut AdamState, c: &AdamCfg, t: i32) {
 }
 
 /// Adam de referência (não-sharded): cada worker teria o estado completo.
-pub fn adam_reference(params: &mut [f32], grads_per_step: &[Vec<f32>], c: &AdamCfg) {
+pub fn adam_reference(params: &mut [f64], grads_per_step: &[Vec<f64>], c: &AdamCfg) {
     let mut st = vec![AdamState::default(); params.len()];
     for (k, grads) in grads_per_step.iter().enumerate() {
         let t = (k + 1) as i32;
@@ -81,7 +81,7 @@ pub fn adam_reference(params: &mut [f32], grads_per_step: &[Vec<f32>], c: &AdamC
 /// esses parâmetros; depois os parâmetros são reunidos (all-gather). Como o Adam é
 /// elemento-a-elemento, o resultado é IDÊNTICO ao de referência — com 1/N da memória de
 /// estado por worker.
-pub fn adam_zero1(params: &mut [f32], grads_per_step: &[Vec<f32>], workers: usize, c: &AdamCfg) {
+pub fn adam_zero1(params: &mut [f64], grads_per_step: &[Vec<f64>], workers: usize, c: &AdamCfg) {
     let shards = partition(params.len(), workers);
     // cada worker só aloca estado para o seu shard.
     let mut states: Vec<Vec<AdamState>> =
@@ -123,15 +123,15 @@ mod tests {
     fn zero1_da_o_mesmo_que_adam_de_referencia() {
         // grads deterministas ao longo de 30 passos.
         let n = 10;
-        let grads: Vec<Vec<f32>> =
-            (0..30).map(|k| (0..n).map(|i| ((i + k) as f32 * 0.13).sin() * 0.5).collect()).collect();
+        let grads: Vec<Vec<f64>> =
+            (0..30).map(|k| (0..n).map(|i| ((i + k) as f64 * 0.13).sin() * 0.5).collect()).collect();
         let cfg = AdamCfg::default();
 
-        let mut p_ref = vec![0.0f32; n];
+        let mut p_ref = vec![0.0f64; n];
         adam_reference(&mut p_ref, &grads, &cfg);
 
         for workers in [1usize, 2, 3, 4, 7] {
-            let mut p_z = vec![0.0f32; n];
+            let mut p_z = vec![0.0f64; n];
             adam_zero1(&mut p_z, &grads, workers, &cfg);
             for i in 0..n {
                 assert!((p_ref[i] - p_z[i]).abs() < 1e-6, "ZeRO-1 (w={workers}) divergiu em {i}");

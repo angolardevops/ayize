@@ -1,7 +1,7 @@
-//! Álgebra linear densa (`f32`) — a base de inferência/treino: o núcleo de uma
+//! Álgebra linear densa (`f64`) — a base de inferência/treino: o núcleo de uma
 //! camada de atenção/MLP são `matmul`, `add`, `transpose`, `softmax`, `relu`.
 //!
-//! É a contraparte em runtime dos tensores tipados com forma (`tensor<f32>[s,d]`,
+//! É a contraparte em runtime dos tensores tipados com forma (`tensor<f64>[s,d]`,
 //! Parte 6): aqui a forma é verificada em runtime e o `matmul` reporta um
 //! *shape mismatch* com causa raiz — nunca um resultado errado em silêncio.
 //!
@@ -39,9 +39,12 @@ pub(crate) fn gpu_device() -> Option<&'static GpuDev> {
 }
 
 #[cfg(feature = "gpu-resident")]
-fn gpu_matmul(a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Option<Vec<f32>> {
+fn gpu_matmul(a: &[f64], b: &[f64], m: usize, n: usize, k: usize) -> Option<Vec<f64>> {
     use ayize_hal::Device;
-    gpu_device().map(|d| d.matmul(a, b, m, n, k))
+    // Os kernels GPU operam em f32; converte na fronteira (o Tensor é f64).
+    let af: Vec<f32> = a.iter().map(|&x| x as f32).collect();
+    let bf: Vec<f32> = b.iter().map(|&x| x as f32).collect();
+    gpu_device().map(|d| d.matmul(&af, &bf, m, n, k).into_iter().map(|x| x as f64).collect())
 }
 
 /// `A0 @ A1 @ … @ An` mantendo os **intermédios residentes na GPU** (um só round-trip
@@ -73,11 +76,17 @@ pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
         Some(dev) => {
             // Intermédios RESIDENTES no device (um round-trip para toda a cadeia). Agnóstico
             // ao backend: usa o `GpuTensor` (wgpu ou CUDA).
-            let mut acc: GpuTensor = dev.tensor(&mats[0].data, mats[0].shape[0], mats[0].shape[1]);
+            // kernels GPU em f32: converte na fronteira (o Tensor é f64).
+            let to_f32 = |d: &[f64]| -> Vec<f32> { d.iter().map(|&x| x as f32).collect() };
+            let mut acc: GpuTensor =
+                dev.tensor(&to_f32(&mats[0].data), mats[0].shape[0], mats[0].shape[1]);
             for t in &mats[1..] {
-                acc = acc.matmul(&dev.tensor(&t.data, t.shape[0], t.shape[1]));
+                acc = acc.matmul(&dev.tensor(&to_f32(&t.data), t.shape[0], t.shape[1]));
             }
-            Ok(Tensor { shape: vec![m, cols], data: acc.to_vec() })
+            Ok(Tensor {
+                shape: vec![m, cols],
+                data: acc.to_vec().into_iter().map(|x| x as f64).collect(),
+            })
         }
         None => {
             // fallback CPU: produto sequencial.
@@ -94,17 +103,17 @@ pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tensor {
     pub shape: Vec<usize>,
-    pub data: Vec<f32>,
+    pub data: Vec<f64>,
 }
 
 impl Tensor {
     /// Um vetor 1D.
-    pub fn vector(data: Vec<f32>) -> Self {
+    pub fn vector(data: Vec<f64>) -> Self {
         Tensor { shape: vec![data.len()], data }
     }
 
     /// Uma matriz `rows × cols` (row-major). `Err` se os dados não baterem certo.
-    pub fn matrix(rows: usize, cols: usize, data: Vec<f32>) -> Result<Self, String> {
+    pub fn matrix(rows: usize, cols: usize, data: Vec<f64>) -> Result<Self, String> {
         if data.len() != rows * cols {
             return Err(format!(
                 "matrix: {} values do not fit a {rows}×{cols} matrix ({} expected)",
@@ -141,10 +150,10 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
             return Ok(Tensor { shape: vec![m, n], data });
         }
     }
-    let mut data = vec![0.0f32; m * n];
+    let mut data = vec![0.0f64; m * n];
     for i in 0..m {
         for j in 0..n {
-            let mut acc = 0.0f32;
+            let mut acc = 0.0f64;
             for p in 0..k {
                 acc += a.data[i * k + p] * b.data[p * n + j];
             }
@@ -175,7 +184,7 @@ pub fn matmul_parallel(a: &Tensor, b: &Tensor, threads: usize) -> Result<Tensor,
         ));
     }
     let threads = threads.max(1);
-    let mut data = vec![0.0f32; m * n];
+    let mut data = vec![0.0f64; m * n];
     let rows_per = m.div_ceil(threads).max(1);
     std::thread::scope(|s| {
         for (t, out_chunk) in data.chunks_mut(rows_per * n).enumerate() {
@@ -185,7 +194,7 @@ pub fn matmul_parallel(a: &Tensor, b: &Tensor, threads: usize) -> Result<Tensor,
                 for (ri, out_row) in out_chunk.chunks_mut(n).enumerate() {
                     let i = row0 + ri;
                     for (j, slot) in out_row.iter_mut().enumerate() {
-                        let mut acc = 0.0f32;
+                        let mut acc = 0.0f64;
                         for p in 0..k {
                             acc += a.data[i * k + p] * b.data[p * n + j];
                         }
@@ -208,7 +217,7 @@ pub fn add(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
 }
 
 /// Multiplica todos os elementos por um escalar.
-pub fn scale(a: &Tensor, s: f32) -> Tensor {
+pub fn scale(a: &Tensor, s: f64) -> Tensor {
     Tensor { shape: a.shape.clone(), data: a.data.iter().map(|x| x * s).collect() }
 }
 
@@ -218,7 +227,7 @@ pub fn transpose(a: &Tensor) -> Result<Tensor, String> {
         return Err(err(Code::E0562, "transpose requires a 2-D tensor"));
     }
     let (r, c) = (a.shape[0], a.shape[1]);
-    let mut data = vec![0.0f32; r * c];
+    let mut data = vec![0.0f64; r * c];
     for i in 0..r {
         for j in 0..c {
             data[j * r + i] = a.data[i * c + j];
@@ -245,10 +254,11 @@ pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     #[cfg(feature = "gpu-resident")]
     if m * bk * n >= GPU_MATMUL_THRESHOLD {
         if let Some(dev) = gpu_device() {
-            // Bᵀ ([n, bk]) fica residente; G @ Bᵀ = [m, bk].
-            let bt = dev.tensor(&b.data, bk, bn).transpose();
-            let out = dev.tensor(&g.data, m, n).matmul(&bt).to_vec();
-            return Ok(Tensor { shape: vec![m, bk], data: out });
+            // Bᵀ ([n, bk]) fica residente; G @ Bᵀ = [m, bk]. Kernels GPU em f32.
+            let to_f32 = |d: &[f64]| -> Vec<f32> { d.iter().map(|&x| x as f32).collect() };
+            let bt = dev.tensor(&to_f32(&b.data), bk, bn).transpose();
+            let out = dev.tensor(&to_f32(&g.data), m, n).matmul(&bt).to_vec();
+            return Ok(Tensor { shape: vec![m, bk], data: out.into_iter().map(|x| x as f64).collect() });
         }
     }
     matmul(g, &transpose(b)?)
@@ -271,17 +281,18 @@ pub fn matmul_tn(a: &Tensor, g: &Tensor) -> Result<Tensor, String> {
     #[cfg(feature = "gpu-resident")]
     if ak * gn * am >= GPU_MATMUL_THRESHOLD {
         if let Some(dev) = gpu_device() {
-            // Aᵀ ([ak, am]) fica residente; Aᵀ @ G = [ak, gn].
-            let at = dev.tensor(&a.data, am, ak).transpose();
-            let out = at.matmul(&dev.tensor(&g.data, gm, gn)).to_vec();
-            return Ok(Tensor { shape: vec![ak, gn], data: out });
+            // Aᵀ ([ak, am]) fica residente; Aᵀ @ G = [ak, gn]. Kernels GPU em f32.
+            let to_f32 = |d: &[f64]| -> Vec<f32> { d.iter().map(|&x| x as f32).collect() };
+            let at = dev.tensor(&to_f32(&a.data), am, ak).transpose();
+            let out = at.matmul(&dev.tensor(&to_f32(&g.data), gm, gn)).to_vec();
+            return Ok(Tensor { shape: vec![ak, gn], data: out.into_iter().map(|x| x as f64).collect() });
         }
     }
     matmul(&transpose(a)?, g)
 }
 
 /// Produto interno de dois vetores 1D do mesmo comprimento.
-pub fn dot(a: &Tensor, b: &Tensor) -> Result<f32, String> {
+pub fn dot(a: &Tensor, b: &Tensor) -> Result<f64, String> {
     if a.shape.len() != 1 || b.shape.len() != 1 || a.shape != b.shape {
         return Err(format!("dot: needs two 1-D vectors of equal length: {:?} vs {:?}", a.shape, b.shape));
     }
@@ -295,9 +306,9 @@ pub fn relu(a: &Tensor) -> Tensor {
 
 /// Softmax 1D, **numericamente estável** (subtrai o máximo antes de exponenciar).
 pub fn softmax(a: &Tensor) -> Tensor {
-    let max = a.data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let exps: Vec<f32> = a.data.iter().map(|x| (x - max).exp()).collect();
-    let sum: f32 = exps.iter().sum();
+    let max = a.data.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let exps: Vec<f64> = a.data.iter().map(|x| (x - max).exp()).collect();
+    let sum: f64 = exps.iter().sum();
     Tensor { shape: a.shape.clone(), data: exps.iter().map(|e| e / sum).collect() }
 }
 
@@ -361,7 +372,7 @@ fn bcast_offset(coord: &[usize], tshape: &[usize], tstr: &[usize]) -> usize {
 }
 
 /// Operação binária elemento-a-elemento **com broadcasting**.
-pub fn ewise(a: &Tensor, b: &Tensor, f: impl Fn(f32, f32) -> f32) -> Result<Tensor, String> {
+pub fn ewise(a: &Tensor, b: &Tensor, f: impl Fn(f64, f64) -> f64) -> Result<Tensor, String> {
     let shape = broadcast_shape(&a.shape, &b.shape)?;
     let n: usize = shape.iter().product();
     let st = strides_of(&shape);
@@ -381,7 +392,7 @@ pub fn ewise(a: &Tensor, b: &Tensor, f: impl Fn(f32, f32) -> f32) -> Result<Tens
 }
 
 /// Ufunc: aplica `f` a cada elemento (mantém a forma).
-pub fn map_unary(a: &Tensor, f: impl Fn(f32) -> f32) -> Tensor {
+pub fn map_unary(a: &Tensor, f: impl Fn(f64) -> f64) -> Tensor {
     Tensor { shape: a.shape.clone(), data: a.data.iter().map(|x| f(*x)).collect() }
 }
 
@@ -391,8 +402,8 @@ pub fn reduce(
     a: &Tensor,
     axis: Option<usize>,
     keepdims: bool,
-    init: f32,
-    f: impl Fn(f32, f32) -> f32,
+    init: f64,
+    f: impl Fn(f64, f64) -> f64,
     mean: bool,
 ) -> Result<Tensor, String> {
     match axis {
@@ -402,7 +413,7 @@ pub fn reduce(
                 acc = f(acc, x);
             }
             if mean && !a.data.is_empty() {
-                acc /= a.data.len() as f32;
+                acc /= a.data.len() as f64;
             }
             let shape = if keepdims { vec![1; a.shape.len()] } else { vec![] };
             Ok(Tensor { shape, data: vec![acc] })
@@ -453,7 +464,7 @@ pub fn reduce(
             }
             if mean && axis_len > 0 {
                 for v in &mut acc {
-                    *v /= axis_len as f32;
+                    *v /= axis_len as f64;
                 }
             }
             Ok(Tensor { shape: out_shape, data: acc })
@@ -489,7 +500,7 @@ pub fn permute(a: &Tensor, axes: &[usize]) -> Result<Tensor, String> {
     let new_shape: Vec<usize> = axes.iter().map(|&ax| a.shape[ax]).collect();
     let new_st = strides_of(&new_shape);
     let n = a.data.len();
-    let mut data = vec![0f32; n];
+    let mut data = vec![0f64; n];
     let mut newc = vec![0usize; nd];
     for (lin, slot) in data.iter_mut().enumerate() {
         for (d, c) in newc.iter_mut().enumerate() {
@@ -505,14 +516,14 @@ pub fn permute(a: &Tensor, axes: &[usize]) -> Result<Tensor, String> {
 }
 
 /// Tensor preenchido com `v`.
-pub fn full(shape: Vec<usize>, v: f32) -> Tensor {
+pub fn full(shape: Vec<usize>, v: f64) -> Tensor {
     let n = shape.iter().product();
     Tensor { shape, data: vec![v; n] }
 }
 
 /// Vetor `[start, start+step, …)` com `n` elementos.
-pub fn arange(n: usize, start: f32, step: f32) -> Tensor {
-    Tensor { shape: vec![n], data: (0..n).map(|i| start + step * i as f32).collect() }
+pub fn arange(n: usize, start: f64, step: f64) -> Tensor {
+    Tensor { shape: vec![n], data: (0..n).map(|i| start + step * i as f64).collect() }
 }
 
 /// Sub-região `[start, end)` ao longo de um eixo (cópia). Os outros eixos ficam inteiros.
@@ -531,7 +542,7 @@ pub fn slice(a: &Tensor, axis: usize, start: usize, end: usize) -> Result<Tensor
     let out_st = strides_of(&out_shape);
     let n: usize = out_shape.iter().product();
     let nd = a.shape.len();
-    let mut data = vec![0f32; n];
+    let mut data = vec![0f64; n];
     let mut coord = vec![0usize; nd];
     for (lin, slot) in data.iter_mut().enumerate() {
         for (d, c) in coord.iter_mut().enumerate() {
@@ -567,12 +578,12 @@ pub fn bmm(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     let mut out_shape = abatch.to_vec();
     out_shape.push(am);
     out_shape.push(bn);
-    let mut data = vec![0f32; batch * am * bn];
+    let mut data = vec![0f64; batch * am * bn];
     for bi in 0..batch {
         let (a_off, b_off, o_off) = (bi * am * ak, bi * bk * bn, bi * am * bn);
         for i in 0..am {
             for j in 0..bn {
-                let mut acc = 0.0f32;
+                let mut acc = 0.0f64;
                 for p in 0..ak {
                     acc += a.data[a_off + i * ak + p] * b.data[b_off + p * bn + j];
                 }
@@ -584,19 +595,19 @@ pub fn bmm(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
 }
 
 /// Variância da população sobre todos os elementos (média dos desvios ao quadrado).
-pub fn var_all(a: &Tensor) -> f32 {
+pub fn var_all(a: &Tensor) -> f64 {
     if a.data.is_empty() {
         return 0.0;
     }
-    let mean = a.data.iter().sum::<f32>() / a.data.len() as f32;
-    a.data.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / a.data.len() as f32
+    let mean = a.data.iter().sum::<f64>() / a.data.len() as f64;
+    a.data.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / a.data.len() as f64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn approx(a: &[f32], b: &[f32]) -> bool {
+    fn approx(a: &[f64], b: &[f64]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
     }
 
@@ -711,12 +722,12 @@ mod tests {
         // dA = G @ Bᵀ e dB = Aᵀ @ G — têm de bater com a forma explícita
         // matmul(_, transpose(_)). (Caminho CPU; valida a matemática do helper.)
         let g = Tensor::matrix(2, 3, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
-        let b = Tensor::matrix(4, 3, (0..12).map(|i| i as f32).collect()).unwrap();
+        let b = Tensor::matrix(4, 3, (0..12).map(|i| i as f64).collect()).unwrap();
         let nt = matmul_nt(&g, &b).unwrap();
         let nt_ref = matmul(&g, &transpose(&b).unwrap()).unwrap();
         assert_eq!((nt.shape.clone(), nt.data.clone()), (nt_ref.shape, nt_ref.data));
 
-        let a = Tensor::matrix(2, 5, (0..10).map(|i| i as f32).collect()).unwrap();
+        let a = Tensor::matrix(2, 5, (0..10).map(|i| i as f64).collect()).unwrap();
         let tn = matmul_tn(&a, &g).unwrap();
         let tn_ref = matmul(&transpose(&a).unwrap(), &g).unwrap();
         assert_eq!((tn.shape.clone(), tn.data.clone()), (tn_ref.shape, tn_ref.data));
@@ -739,11 +750,11 @@ mod tests {
         let n = 64usize;
         let g = Tensor {
             shape: vec![n, n],
-            data: (0..n * n).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect(),
+            data: (0..n * n).map(|i| (i % 7) as f64 * 0.1 - 0.3).collect(),
         };
         let b = Tensor {
             shape: vec![n, n],
-            data: (0..n * n).map(|i| (i % 5) as f32 * 0.2 - 0.4).collect(),
+            data: (0..n * n).map(|i| (i % 5) as f64 * 0.2 - 0.4).collect(),
         };
         let nt = matmul_nt(&g, &b).unwrap();
         let nt_ref = matmul(&g, &transpose(&b).unwrap()).unwrap();
@@ -766,17 +777,17 @@ mod tests {
         let (m, k, n) = (64usize, 64usize, 64usize);
         let a = Tensor {
             shape: vec![m, k],
-            data: (0..m * k).map(|i| (i % 7) as f32 * 0.1 - 0.3).collect(),
+            data: (0..m * k).map(|i| (i % 7) as f64 * 0.1 - 0.3).collect(),
         };
         let b = Tensor {
             shape: vec![k, n],
-            data: (0..k * n).map(|i| (i % 5) as f32 * 0.2 - 0.4).collect(),
+            data: (0..k * n).map(|i| (i % 5) as f64 * 0.2 - 0.4).collect(),
         };
         let got = matmul(&a, &b).unwrap();
-        let mut cpu = vec![0.0f32; m * n];
+        let mut cpu = vec![0.0f64; m * n];
         for i in 0..m {
             for j in 0..n {
-                let mut acc = 0.0f32;
+                let mut acc = 0.0f64;
                 for p in 0..k {
                     acc += a.data[i * k + p] * b.data[p * n + j];
                 }
@@ -794,9 +805,9 @@ mod tests {
     fn matmul_chain_iguala_o_sequencial() {
         // A(2×3) @ B(3×4) @ C(4×2) — a cadeia mantém o intermédio residente na GPU;
         // o resultado tem de bater com o produto sequencial.
-        let a = Tensor { shape: vec![2, 3], data: (0..6).map(|i| i as f32 * 0.1).collect() };
-        let b = Tensor { shape: vec![3, 4], data: (0..12).map(|i| i as f32 * 0.2 - 1.0).collect() };
-        let c = Tensor { shape: vec![4, 2], data: (0..8).map(|i| i as f32 * 0.3).collect() };
+        let a = Tensor { shape: vec![2, 3], data: (0..6).map(|i| i as f64 * 0.1).collect() };
+        let b = Tensor { shape: vec![3, 4], data: (0..12).map(|i| i as f64 * 0.2 - 1.0).collect() };
+        let c = Tensor { shape: vec![4, 2], data: (0..8).map(|i| i as f64 * 0.3).collect() };
         let chained = matmul_chain(&[a.clone(), b.clone(), c.clone()]).unwrap();
         let seq = matmul(&matmul(&a, &b).unwrap(), &c).unwrap();
         assert_eq!(chained.shape, seq.shape);
@@ -820,8 +831,8 @@ mod tests {
         // resultado idêntico ao naïve, para várias formas (incl. linhas não
         // divisíveis pelo nº de threads).
         for (m, k, n) in [(5usize, 3usize, 4usize), (7, 7, 7), (1, 8, 2), (16, 4, 9)] {
-            let a = Tensor::matrix(m, k, (0..m * k).map(|i| (i as f32 % 5.0) - 2.0).collect()).unwrap();
-            let b = Tensor::matrix(k, n, (0..k * n).map(|i| (i as f32 % 3.0) - 1.0).collect()).unwrap();
+            let a = Tensor::matrix(m, k, (0..m * k).map(|i| (i as f64 % 5.0) - 2.0).collect()).unwrap();
+            let b = Tensor::matrix(k, n, (0..k * n).map(|i| (i as f64 % 3.0) - 1.0).collect()).unwrap();
             let seq = matmul(&a, &b).unwrap();
             for threads in [1, 2, 4, 8] {
                 assert_eq!(matmul_parallel(&a, &b, threads).unwrap(), seq, "m{m} k{k} n{n} t{threads}");
@@ -859,7 +870,7 @@ mod tests {
     #[test]
     fn softmax_soma_um_e_e_estavel() {
         let s = softmax(&Tensor::vector(vec![1.0, 2.0, 3.0]));
-        let sum: f32 = s.data.iter().sum();
+        let sum: f64 = s.data.iter().sum();
         assert!((sum - 1.0).abs() < 1e-6);
         // estabilidade: valores grandes não dão NaN/inf (subtrai-se o máximo).
         let big = softmax(&Tensor::vector(vec![1000.0, 1000.0]));

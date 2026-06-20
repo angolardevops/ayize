@@ -28,7 +28,7 @@ pub struct Gpt {
     pub d: usize,
     heads: usize,
     /// Probabilidade de dropout residual (só aplicada em treino). 0 = desligado.
-    pub dropout: f32,
+    pub dropout: f64,
     /// Adaptadores LoRA (opt-in via `enable_lora`). `None` = modelo normal (caminho
     /// byte-idêntico ao de antes). `Some` = a base congela e só os adaptadores treinam.
     lora: RefCell<Option<GptLora>>,
@@ -64,7 +64,7 @@ impl Gpt {
     /// Ativa LoRA (PEFT): cria adaptadores de rank `rank` (escala `alpha`) sobre
     /// fc1/fc2/head e **congela a base** — a partir daqui, `params()` devolve só os
     /// adaptadores, por isso o `train` afina só uma fração ínfima dos pesos.
-    pub fn enable_lora(&self, rank: usize, alpha: f32, rng: &mut Rng) {
+    pub fn enable_lora(&self, rank: usize, alpha: f64, rng: &mut Rng) {
         let hidden = self.fc1.w.value().shape[1]; // fc1: [d, hidden]
         let lora = GptLora {
             fc1: LoraAdapter::new(self.d, hidden, rank, alpha, rng),
@@ -173,7 +173,7 @@ impl Gpt {
 
     /// Gera `n_new` tokens a partir de `prompt`, autoregressivamente. `temperature`
     /// 0 = guloso (argmax); > 0 = amostragem (mais alto = mais aleatório).
-    pub fn generate(&self, prompt: &[usize], n_new: usize, temperature: f32, rng: &mut Rng) -> Vec<usize> {
+    pub fn generate(&self, prompt: &[usize], n_new: usize, temperature: f64, rng: &mut Rng) -> Vec<usize> {
         let mut ids = prompt.to_vec();
         for _ in 0..n_new {
             let start = ids.len().saturating_sub(self.block_size);
@@ -187,7 +187,7 @@ impl Gpt {
 }
 
 /// Amostra um índice a partir de logits. `temperature <= 0` → guloso (argmax).
-fn sample(logits: &[f32], temperature: f32, rng: &mut Rng) -> usize {
+fn sample(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
     if temperature <= 0.0 {
         let mut best = 0;
         for i in 1..logits.len() {
@@ -197,10 +197,10 @@ fn sample(logits: &[f32], temperature: f32, rng: &mut Rng) -> usize {
         }
         return best;
     }
-    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let exps: Vec<f32> = logits.iter().map(|x| ((x - max) / temperature).exp()).collect();
-    let sum: f32 = exps.iter().sum();
-    let r = rng.next_f64() as f32 * sum;
+    let max = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let exps: Vec<f64> = logits.iter().map(|x| ((x - max) / temperature).exp()).collect();
+    let sum: f64 = exps.iter().sum();
+    let r = rng.next_f64() * sum;
     let mut acc = 0.0;
     for (i, e) in exps.iter().enumerate() {
         acc += e;
@@ -213,7 +213,7 @@ fn sample(logits: &[f32], temperature: f32, rng: &mut Rng) -> usize {
 
 /// Treina o GPT a prever o próximo token de `ids` (uma sequência) por `steps`
 /// passos de Adam. Devolve (loss_inicial, loss_final). Conveniência para demos/testes.
-pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f32) -> (f32, f32) {
+pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
     let inputs = &ids[..ids.len() - 1];
     let targets: Vec<usize> = ids[1..].to_vec();
@@ -242,10 +242,10 @@ pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f32) -> (f32
 /// exigiriam reescrever todo o autograd), acumulamos sobre o grafo do lote. O
 /// resultado é idêntico à média-sobre-lote e mantém o autograd 2D e simples — as
 /// sequências podem até ter comprimentos diferentes (sem padding).
-pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f32) -> (f32, f32) {
+pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
     assert!(!batch.is_empty(), "E0411: training batch must not be empty");
-    let b = batch.len() as f32;
+    let b = batch.len() as f64;
     let mut opt = Adam::new(gpt.params(), lr);
     let mut rng = Rng::new(1234);
     let (mut first, mut last) = (0.0, 0.0);
@@ -277,10 +277,10 @@ pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f32) -> (f
 /// em ids; o modelo treina a prever o próximo token, mas a loss é **mascarada** para
 /// contar só as posições da resposta — aprende a *responder* à instrução em vez de
 /// apenas modelar o prompt. Devolve (loss_inicial, loss_final).
-pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], steps: usize, lr: f32) -> (f32, f32) {
+pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
     assert!(!examples.is_empty(), "E0411: instruction set must not be empty");
-    let b = examples.len() as f32;
+    let b = examples.len() as f64;
     let mut opt = Adam::new(gpt.params(), lr);
     let mut rng = Rng::new(1234);
     let (mut first, mut last) = (0.0, 0.0);
@@ -364,10 +364,10 @@ impl Classifier {
 
 /// Finetune supervisionado de classificação. Cada exemplo é `(ids, rótulo)`.
 /// Devolve (loss_inicial, loss_final, exatidão no conjunto de treino).
-pub fn finetune_classifier(clf: &Classifier, examples: &[(Vec<usize>, usize)], steps: usize, lr: f32) -> (f32, f32, f32) {
+pub fn finetune_classifier(clf: &Classifier, examples: &[(Vec<usize>, usize)], steps: usize, lr: f64) -> (f64, f64, f64) {
     use crate::optim::Adam;
     assert!(!examples.is_empty(), "E0411: classification set must not be empty");
-    let b = examples.len() as f32;
+    let b = examples.len() as f64;
     let mut opt = Adam::new(clf.params(), lr);
     let mut rng = Rng::new(1234);
     let (mut first, mut last) = (0.0, 0.0);
@@ -395,7 +395,7 @@ pub fn finetune_classifier(clf: &Classifier, examples: &[(Vec<usize>, usize)], s
         opt.step();
     }
     let correct = examples.iter().filter(|(ids, label)| clf.predict(ids) == *label).count();
-    (first, last, correct as f32 / b)
+    (first, last, correct as f64 / b)
 }
 
 /// Gera uma resposta de texto: tokeniza o `prompt` (char-level), gera `max_new`

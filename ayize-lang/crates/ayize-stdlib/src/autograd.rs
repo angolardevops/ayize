@@ -419,7 +419,7 @@ pub fn relu(a: &Var) -> Var {
 
 /// Derivada do ReLU: `1` se `x>0`, senão `0`.
 #[cfg(feature = "gpu-resident")]
-fn relu_deriv(x: f32) -> f32 {
+fn relu_deriv(x: f64) -> f64 {
     if x > 0.0 {
         1.0
     } else {
@@ -434,7 +434,7 @@ fn set_ewise_backward_dev(
     out: &Var,
     input: &Var,
     dev_op: fn(&DevT, &DevT) -> DevT,
-    cpu_deriv: fn(f32) -> f32,
+    cpu_deriv: fn(f64) -> f64,
 ) {
     let xc = input.clone();
     out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
@@ -504,7 +504,7 @@ pub fn add_bias(x: &Var, b: &Var) -> Var {
         vec![x.clone(), b.clone()],
         Box::new(move |g| {
             accumulate(&xc, g.clone());
-            let mut db = vec![0.0f32; out];
+            let mut db = vec![0.0f64; out];
             for row in g.data.chunks_exact(out) {
                 for (db_j, val) in db.iter_mut().zip(row) {
                     *db_j += val;
@@ -527,7 +527,7 @@ pub fn transpose(a: &Var) -> Var {
 }
 
 /// Multiplica por um escalar constante `s`. `dA = s · G`.
-pub fn scale(a: &Var, s: f32) -> Var {
+pub fn scale(a: &Var, s: f64) -> Var {
     let value = linalg::scale(&a.value(), s);
     let ac = a.clone();
     Var::from(value, vec![a.clone()], Box::new(move |g| accumulate(&ac, linalg::scale(g, s))))
@@ -543,12 +543,12 @@ pub fn softmax_rows(a: &Var) -> Var {
     }
     let av = a.value();
     let (r, c) = (av.shape[0], av.shape[1]);
-    let mut probs = vec![0.0f32; r * c];
+    let mut probs = vec![0.0f64; r * c];
     for i in 0..r {
         let row = &av.data[i * c..(i + 1) * c];
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
-        let sum: f32 = exps.iter().sum();
+        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f64 = exps.iter().sum();
         for j in 0..c {
             probs[i * c + j] = exps[j] / sum;
         }
@@ -558,9 +558,9 @@ pub fn softmax_rows(a: &Var) -> Var {
         Tensor { shape: vec![r, c], data: probs.clone() },
         vec![a.clone()],
         Box::new(move |g| {
-            let mut grad = vec![0.0f32; r * c];
+            let mut grad = vec![0.0f64; r * c];
             for i in 0..r {
-                let gp: f32 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
+                let gp: f64 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
                 for j in 0..c {
                     grad[i * c + j] = probs[i * c + j] * (g.data[i * c + j] - gp);
                 }
@@ -572,15 +572,15 @@ pub fn softmax_rows(a: &Var) -> Var {
 
 /// GELU (aproximação tanh do GPT). `0.5x(1 + tanh(√(2/π)(x + 0.044715x³)))`.
 pub fn gelu(a: &Var) -> Var {
-    const C: f32 = 0.7978846; // sqrt(2/pi)
-    const A: f32 = 0.044715;
+    const C: f64 = 0.7978846; // sqrt(2/pi)
+    const A: f64 = 0.044715;
     // Se a entrada já está na GPU, faz o gelu lá e mantém o resultado lazy.
     #[cfg(feature = "gpu-resident")]
     if let Some(out) = gelu_resident(a) {
         return out;
     }
     let av = a.value();
-    let value: Vec<f32> = av.data.iter().map(|&x| {
+    let value: Vec<f64> = av.data.iter().map(|&x| {
         let inner = C * (x + A * x * x * x);
         0.5 * x * (1.0 + inner.tanh())
     }).collect();
@@ -591,7 +591,7 @@ pub fn gelu(a: &Var) -> Var {
         Tensor { shape: shape.clone(), data: value },
         vec![a.clone()],
         Box::new(move |g| {
-            let grad: Vec<f32> = xs.iter().zip(&g.data).map(|(&x, &gi)| {
+            let grad: Vec<f64> = xs.iter().zip(&g.data).map(|(&x, &gi)| {
                 let inner = C * (x + A * x * x * x);
                 let t = inner.tanh();
                 let dinner = C * (1.0 + 3.0 * A * x * x);
@@ -621,19 +621,19 @@ fn softmax_rows_resident(a: &Var) -> Option<Var> {
         vec![a.clone()],
         Box::new(move |g| {
             let av = ac.value(); // fallback CPU: download sob procura
-            let mut probs = vec![0.0f32; r * c];
+            let mut probs = vec![0.0f64; r * c];
             for i in 0..r {
                 let row = &av.data[i * c..(i + 1) * c];
-                let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
-                let sum: f32 = exps.iter().sum();
+                let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let exps: Vec<f64> = row.iter().map(|x| (x - max).exp()).collect();
+                let sum: f64 = exps.iter().sum();
                 for j in 0..c {
                     probs[i * c + j] = exps[j] / sum;
                 }
             }
-            let mut grad = vec![0.0f32; r * c];
+            let mut grad = vec![0.0f64; r * c];
             for i in 0..r {
-                let gp: f32 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
+                let gp: f64 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
                 for j in 0..c {
                     grad[i * c + j] = probs[i * c + j] * (g.data[i * c + j] - gp);
                 }
@@ -668,19 +668,19 @@ fn softmax_rows_resident(a: &Var) -> Option<Var> {
 #[cfg(feature = "gpu-resident")]
 fn softmax_rows_grad_cpu(a: &Var, g: &Tensor, r: usize, c: usize) {
     let av = a.value();
-    let mut probs = vec![0.0f32; r * c];
+    let mut probs = vec![0.0f64; r * c];
     for i in 0..r {
         let row = &av.data[i * c..(i + 1) * c];
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
-        let sum: f32 = exps.iter().sum();
+        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f64 = exps.iter().sum();
         for j in 0..c {
             probs[i * c + j] = exps[j] / sum;
         }
     }
-    let mut grad = vec![0.0f32; r * c];
+    let mut grad = vec![0.0f64; r * c];
     for i in 0..r {
-        let gp: f32 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
+        let gp: f64 = (0..c).map(|j| g.data[i * c + j] * probs[i * c + j]).sum();
         for j in 0..c {
             grad[i * c + j] = probs[i * c + j] * (g.data[i * c + j] - gp);
         }
@@ -690,9 +690,9 @@ fn softmax_rows_grad_cpu(a: &Var, g: &Tensor, r: usize, c: usize) {
 
 /// Derivada da aprox. tanh do GELU.
 #[cfg(feature = "gpu-resident")]
-fn gelu_deriv(x: f32) -> f32 {
-    const C: f32 = 0.7978846; // sqrt(2/pi)
-    const A: f32 = 0.044715;
+fn gelu_deriv(x: f64) -> f64 {
+    const C: f64 = 0.7978846; // sqrt(2/pi)
+    const A: f64 = 0.044715;
     let inner = C * (x + A * x * x * x);
     let t = inner.tanh();
     let dinner = C * (1.0 + 3.0 * A * x * x);
@@ -716,7 +716,7 @@ fn gelu_resident(a: &Var) -> Option<Var> {
         vec![a.clone()],
         Box::new(move |g| {
             let xv = ac.value(); // fallback CPU: download sob procura
-            let grad: Vec<f32> =
+            let grad: Vec<f64> =
                 xv.data.iter().zip(&g.data).map(|(&x, &gi)| gi * gelu_deriv(x)).collect();
             accumulate(&ac, Tensor { shape: xv.shape.clone(), data: grad });
         }),
@@ -734,7 +734,7 @@ fn gelu_resident(a: &Var) -> Option<Var> {
 /// `x̂_j = (x_j − μ)·rstd`, com `μ = média`, `rstd = 1/√(var + eps)`.
 /// `dβ_j = Σ_i g_ij`, `dγ_j = Σ_i g_ij·x̂_ij`, e por linha
 /// `dx_j = rstd·(dx̂_j − mean(dx̂) − x̂_j·mean(dx̂·x̂))` onde `dx̂_j = g_j·γ_j`.
-pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
+pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f64) -> Var {
     // Se x já está na GPU, faz o layernorm afim lá (normalize + γ/β num shader) → lazy.
     #[cfg(feature = "gpu-resident")]
     if let Some(out) = layernorm_resident(x, gamma, beta, eps) {
@@ -744,13 +744,13 @@ pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
     let gv = gamma.value();
     let bv = beta.value();
     let (n, d) = (xv.shape[0], xv.shape[1]);
-    let mut value = vec![0.0f32; n * d];
-    let mut xhat = vec![0.0f32; n * d];
-    let mut rstd = vec![0.0f32; n];
+    let mut value = vec![0.0f64; n * d];
+    let mut xhat = vec![0.0f64; n * d];
+    let mut rstd = vec![0.0f64; n];
     for i in 0..n {
         let row = &xv.data[i * d..(i + 1) * d];
-        let mean = row.iter().sum::<f32>() / d as f32;
-        let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
+        let mean = row.iter().sum::<f64>() / d as f64;
+        let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / d as f64;
         let rs = 1.0 / (var + eps).sqrt();
         rstd[i] = rs;
         for j in 0..d {
@@ -765,15 +765,15 @@ pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
         Tensor { shape: vec![n, d], data: value },
         vec![x.clone(), gamma.clone(), beta.clone()],
         Box::new(move |g| {
-            let mut dx = vec![0.0f32; n * d];
-            let mut dgamma = vec![0.0f32; d];
-            let mut dbeta = vec![0.0f32; d];
+            let mut dx = vec![0.0f64; n * d];
+            let mut dgamma = vec![0.0f64; d];
+            let mut dbeta = vec![0.0f64; d];
             for i in 0..n {
                 let go = &g.data[i * d..(i + 1) * d];
                 let h = &xhat[i * d..(i + 1) * d];
                 // dxhat_j = g_j · gamma_j ; e as duas médias usadas no termo de dx.
-                let mut sum_dxhat = 0.0f32;
-                let mut sum_dxhat_h = 0.0f32;
+                let mut sum_dxhat = 0.0f64;
+                let mut sum_dxhat_h = 0.0f64;
                 for j in 0..d {
                     let dxhat = go[j] * gv_data[j];
                     sum_dxhat += dxhat;
@@ -781,7 +781,7 @@ pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
                     dgamma[j] += go[j] * h[j];
                     dbeta[j] += go[j];
                 }
-                let (m1, m2) = (sum_dxhat / d as f32, sum_dxhat_h / d as f32);
+                let (m1, m2) = (sum_dxhat / d as f64, sum_dxhat_h / d as f64);
                 for j in 0..d {
                     let dxhat = go[j] * gv_data[j];
                     dx[i * d + j] = rstd[i] * (dxhat - m1 - h[j] * m2);
@@ -798,7 +798,7 @@ pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Var {
 /// num único shader → resultado lazy. O backward recalcula `x̂`/`rstd` a partir de `x`
 /// (descarregado sob procura) e aplica o gradiente analítico — igual ao caminho CPU.
 #[cfg(feature = "gpu-resident")]
-fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Option<Var> {
+fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f64) -> Option<Var> {
     let gv = gamma.value();
     let bv = beta.value();
     let ydt = {
@@ -836,7 +836,7 @@ fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f32) -> Option<Var>
         };
         let prod = g.mul(&xhat);
         let dev = linalg::gpu_device().expect("device");
-        let ones = dev.tensor(&vec![1.0f32; n], 1, n);
+        let ones = dev.tensor(&vec![1.0f64; n], 1, n);
         let dgamma = ones.matmul(&prod); // [1,n] @ [n,d] = [1,d]
         let dbeta = ones.matmul(g); // soma das linhas de g por coluna → [1,d]
         accumulate_dev(&xd, dx);
@@ -853,33 +853,33 @@ fn layernorm_grads_cpu(
     xc: &Var,
     gc: &Var,
     bc: &Var,
-    gv_data: &[f32],
+    gv_data: &[f64],
     g: &Tensor,
     n: usize,
     d: usize,
-    eps: f32,
+    eps: f64,
 ) {
     let xv = xc.value();
-    let mut xhat = vec![0.0f32; n * d];
-    let mut rstd = vec![0.0f32; n];
+    let mut xhat = vec![0.0f64; n * d];
+    let mut rstd = vec![0.0f64; n];
     for i in 0..n {
         let row = &xv.data[i * d..(i + 1) * d];
-        let mean = row.iter().sum::<f32>() / d as f32;
-        let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
+        let mean = row.iter().sum::<f64>() / d as f64;
+        let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / d as f64;
         let rs = 1.0 / (var + eps).sqrt();
         rstd[i] = rs;
         for j in 0..d {
             xhat[i * d + j] = (row[j] - mean) * rs;
         }
     }
-    let mut dx = vec![0.0f32; n * d];
-    let mut dgamma = vec![0.0f32; d];
-    let mut dbeta = vec![0.0f32; d];
+    let mut dx = vec![0.0f64; n * d];
+    let mut dgamma = vec![0.0f64; d];
+    let mut dbeta = vec![0.0f64; d];
     for i in 0..n {
         let go = &g.data[i * d..(i + 1) * d];
         let h = &xhat[i * d..(i + 1) * d];
-        let mut sum_dxhat = 0.0f32;
-        let mut sum_dxhat_h = 0.0f32;
+        let mut sum_dxhat = 0.0f64;
+        let mut sum_dxhat_h = 0.0f64;
         for j in 0..d {
             let dxhat = go[j] * gv_data[j];
             sum_dxhat += dxhat;
@@ -887,7 +887,7 @@ fn layernorm_grads_cpu(
             dgamma[j] += go[j] * h[j];
             dbeta[j] += go[j];
         }
-        let (m1, m2) = (sum_dxhat / d as f32, sum_dxhat_h / d as f32);
+        let (m1, m2) = (sum_dxhat / d as f64, sum_dxhat_h / d as f64);
         for j in 0..d {
             let dxhat = go[j] * gv_data[j];
             dx[i * d + j] = rstd[i] * (dxhat - m1 - h[j] * m2);
@@ -903,7 +903,7 @@ fn layernorm_grads_cpu(
 pub fn slice_cols(x: &Var, start: usize, len: usize) -> Var {
     let xv = x.value();
     let (r, c) = (xv.shape[0], xv.shape[1]);
-    let mut data = vec![0.0f32; r * len];
+    let mut data = vec![0.0f64; r * len];
     for i in 0..r {
         data[i * len..(i + 1) * len].copy_from_slice(&xv.data[i * c + start..i * c + start + len]);
     }
@@ -912,7 +912,7 @@ pub fn slice_cols(x: &Var, start: usize, len: usize) -> Var {
         Tensor { shape: vec![r, len], data },
         vec![x.clone()],
         Box::new(move |g| {
-            let mut grad = vec![0.0f32; r * c];
+            let mut grad = vec![0.0f64; r * c];
             for i in 0..r {
                 for j in 0..len {
                     grad[i * c + start + j] += g.data[i * len + j];
@@ -929,7 +929,7 @@ pub fn concat_cols(parts: &[Var]) -> Var {
     let r = parts[0].value().shape[0];
     let widths: Vec<usize> = parts.iter().map(|p| p.value().shape[1]).collect();
     let total: usize = widths.iter().sum();
-    let mut data = vec![0.0f32; r * total];
+    let mut data = vec![0.0f64; r * total];
     let mut off = 0;
     for (p, &w) in parts.iter().zip(&widths) {
         let pv = p.value();
@@ -945,7 +945,7 @@ pub fn concat_cols(parts: &[Var]) -> Var {
         Box::new(move |g| {
             let mut off = 0;
             for (p, &w) in pcs.iter().zip(&widths) {
-                let mut grad = vec![0.0f32; r * w];
+                let mut grad = vec![0.0f64; r * w];
                 for i in 0..r {
                     grad[i * w..(i + 1) * w].copy_from_slice(&g.data[i * total + off..i * total + off + w]);
                 }
@@ -965,7 +965,7 @@ pub fn concat_cols(parts: &[Var]) -> Var {
 /// Nota de design: `dropout` é a primeira op com comportamento dependente do
 /// **modo** (treino vs inferência) — daí o parâmetro `training` explícito, em vez
 /// de estado global escondido (segue a filosofia da Ayize: sem efeitos ocultos).
-pub fn dropout(x: &Var, p: f32, training: bool, rng: &mut Rng) -> Var {
+pub fn dropout(x: &Var, p: f64, training: bool, rng: &mut Rng) -> Var {
     if !training || p <= 0.0 {
         return x.clone(); // identidade: o mesmo nó, o gradiente flui natural
     }
@@ -973,10 +973,10 @@ pub fn dropout(x: &Var, p: f32, training: bool, rng: &mut Rng) -> Var {
     let xv = x.value();
     let keep = 1.0 - p;
     let scale = 1.0 / keep;
-    let mask: Vec<f32> = (0..xv.data.len())
-        .map(|_| if (rng.next_f64() as f32) < p { 0.0 } else { scale })
+    let mask: Vec<f64> = (0..xv.data.len())
+        .map(|_| if rng.next_f64() < p { 0.0 } else { scale })
         .collect();
-    let value: Vec<f32> = xv.data.iter().zip(&mask).map(|(v, m)| v * m).collect();
+    let value: Vec<f64> = xv.data.iter().zip(&mask).map(|(v, m)| v * m).collect();
     let shape = xv.shape.clone();
     let xc = x.clone();
     let mask_shape = shape.clone();
@@ -984,7 +984,7 @@ pub fn dropout(x: &Var, p: f32, training: bool, rng: &mut Rng) -> Var {
         Tensor { shape, data: value },
         vec![x.clone()],
         Box::new(move |g| {
-            let grad: Vec<f32> = g.data.iter().zip(&mask).map(|(gi, m)| gi * m).collect();
+            let grad: Vec<f64> = g.data.iter().zip(&mask).map(|(gi, m)| gi * m).collect();
             accumulate(&xc, Tensor { shape: mask_shape.clone(), data: grad });
         }),
     )
@@ -998,7 +998,7 @@ pub fn embedding(table: &Var, indices: &[usize]) -> Var {
     let d = tv.shape[1];
     let vocab = tv.shape[0];
     let n = indices.len();
-    let mut data = vec![0.0f32; n * d];
+    let mut data = vec![0.0f64; n * d];
     for (i, &idx) in indices.iter().enumerate() {
         data[i * d..(i + 1) * d].copy_from_slice(&tv.data[idx * d..(idx + 1) * d]);
     }
@@ -1008,7 +1008,7 @@ pub fn embedding(table: &Var, indices: &[usize]) -> Var {
         Tensor { shape: vec![n, d], data },
         vec![table.clone()],
         Box::new(move |g| {
-            let mut grad = vec![0.0f32; vocab * d];
+            let mut grad = vec![0.0f64; vocab * d];
             for (i, &row) in idx.iter().enumerate() {
                 for j in 0..d {
                     grad[row * d + j] += g.data[i * d + j];
@@ -1022,7 +1022,7 @@ pub fn embedding(table: &Var, indices: &[usize]) -> Var {
 /// Soma de todos os elementos → escalar `[1]`. `d/dx_i = 1`.
 pub fn sum(a: &Var) -> Var {
     let av = a.value();
-    let total: f32 = av.data.iter().sum();
+    let total: f64 = av.data.iter().sum();
     let shape = av.shape.clone();
     let ac = a.clone();
     Var::from(
@@ -1039,9 +1039,9 @@ pub fn sum(a: &Var) -> Var {
 /// `d/dpred_i = (2/n)(pred_i - target_i)`.
 pub fn mse(pred: &Var, target: &Tensor) -> Var {
     let pv = pred.value();
-    let n = pv.data.len() as f32;
-    let diff: Vec<f32> = pv.data.iter().zip(&target.data).map(|(p, t)| p - t).collect();
-    let loss: f32 = diff.iter().map(|d| d * d).sum::<f32>() / n;
+    let n = pv.data.len() as f64;
+    let diff: Vec<f64> = pv.data.iter().zip(&target.data).map(|(p, t)| p - t).collect();
+    let loss: f64 = diff.iter().map(|d| d * d).sum::<f64>() / n;
     let shape = pv.shape.clone();
     let pc = pred.clone();
     Var::from(
@@ -1062,19 +1062,19 @@ pub fn mse(pred: &Var, target: &Tensor) -> Var {
 pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
     let lv = logits.value();
     let (n, c) = (lv.shape[0], lv.shape[1]);
-    let mut probs = vec![0.0f32; n * c];
-    let mut loss = 0.0f32;
+    let mut probs = vec![0.0f64; n * c];
+    let mut loss = 0.0f64;
     for i in 0..n {
         let row = &lv.data[i * c..(i + 1) * c];
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
-        let sum: f32 = exps.iter().sum();
+        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f64 = exps.iter().sum();
         for j in 0..c {
             probs[i * c + j] = exps[j] / sum;
         }
         loss += -(probs[i * c + targets[i]].max(1e-12).ln());
     }
-    loss /= n as f32;
+    loss /= n as f64;
 
     let targets = targets.to_vec();
     let pc = logits.clone();
@@ -1088,7 +1088,7 @@ pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
                 grad[i * c + targets[i]] -= 1.0; // softmax - onehot
             }
             for x in grad.iter_mut() {
-                *x *= s / n as f32;
+                *x *= s / n as f64;
             }
             accumulate(&pc, Tensor { shape: vec![n, c], data: grad });
         }),
@@ -1098,7 +1098,7 @@ pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
 /// Log-probabilidade da SEQUÊNCIA: soma dos `log p(target_i)` = `-(n · cross_entropy)`.
 /// Diferenciável — é o que o DPO/RLHF precisa do modelo de política (Parte 16, TRL).
 pub fn seq_logprob(logits: &Var, targets: &[usize]) -> Var {
-    scale(&cross_entropy(logits, targets), -(targets.len() as f32))
+    scale(&cross_entropy(logits, targets), -(targets.len() as f64))
 }
 
 /// **DPO** (Direct Preference Optimization, TRL — Parte 16): dado o log-prob da resposta
@@ -1110,9 +1110,9 @@ pub fn seq_logprob(logits: &Var, targets: &[usize]) -> Var {
 pub fn dpo_loss(
     policy_chosen: &Var,
     policy_rejected: &Var,
-    ref_chosen: f32,
-    ref_rejected: f32,
-    beta: f32,
+    ref_chosen: f64,
+    ref_rejected: f64,
+    beta: f64,
 ) -> Var {
     let pc = policy_chosen.value().data[0];
     let pr = policy_rejected.value().data[0];
@@ -1141,14 +1141,14 @@ pub fn dpo_loss(
 pub fn cross_entropy_masked(logits: &Var, targets: &[usize], mask: &[bool]) -> Var {
     let lv = logits.value();
     let (n, c) = (lv.shape[0], lv.shape[1]);
-    let count = mask.iter().filter(|&&m| m).count().max(1) as f32;
-    let mut probs = vec![0.0f32; n * c];
-    let mut loss = 0.0f32;
+    let count = mask.iter().filter(|&&m| m).count().max(1) as f64;
+    let mut probs = vec![0.0f64; n * c];
+    let mut loss = 0.0f64;
     for i in 0..n {
         let row = &lv.data[i * c..(i + 1) * c];
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
-        let sum: f32 = exps.iter().sum();
+        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f64 = exps.iter().sum();
         for j in 0..c {
             probs[i * c + j] = exps[j] / sum;
         }
@@ -1166,7 +1166,7 @@ pub fn cross_entropy_masked(logits: &Var, targets: &[usize], mask: &[bool]) -> V
         vec![logits.clone()],
         Box::new(move |g| {
             let s = g.data[0];
-            let mut grad = vec![0.0f32; n * c];
+            let mut grad = vec![0.0f64; n * c];
             for i in 0..n {
                 if !mask[i] {
                     continue; // posição mascarada: gradiente zero
@@ -1230,9 +1230,9 @@ mod tests {
     use super::*;
 
     /// Gradiente numérico de `loss(w)` por diferenças centrais.
-    fn numeric_grad(w0: &[f32], loss_of: &dyn Fn(&[f32]) -> f32) -> Vec<f32> {
+    fn numeric_grad(w0: &[f64], loss_of: &dyn Fn(&[f64]) -> f64) -> Vec<f64> {
         let eps = 1e-3;
-        let mut g = vec![0.0f32; w0.len()];
+        let mut g = vec![0.0f64; w0.len()];
         for i in 0..w0.len() {
             let mut wp = w0.to_vec();
             wp[i] += eps;
@@ -1243,7 +1243,7 @@ mod tests {
         g
     }
 
-    fn close(a: &[f32], b: &[f32], tol: f32) -> bool {
+    fn close(a: &[f64], b: &[f64], tol: f64) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < tol)
     }
 
@@ -1254,12 +1254,12 @@ mod tests {
         // até alguém chamar `value()`. Em (A@B)@C com 64×64 (≥ threshold), o intermédio é
         // reutilizado residente, sem round-trip. Forward == CPU; backward correto.
         let n = 64usize;
-        let mk = |f: &dyn Fn(usize) -> f32| {
+        let mk = |f: &dyn Fn(usize) -> f64| {
             Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
         };
-        let a = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
-        let b = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
-        let c = Var::new(mk(&|i| (i % 3) as f32 * 0.3 - 0.3));
+        let a = Var::new(mk(&|i| (i % 7) as f64 * 0.1 - 0.3));
+        let b = Var::new(mk(&|i| (i % 5) as f64 * 0.2 - 0.4));
+        let c = Var::new(mk(&|i| (i % 3) as f64 * 0.3 - 0.3));
 
         let ab = matmul(&a, &b);
         // LAZY: A@B não foi descarregado para o CPU — vive só na GPU.
@@ -1308,11 +1308,11 @@ mod tests {
         // matmul → relu → add tudo residente: relu/add só correm na GPU porque a entrada
         // já lá está, e devolvem resultados lazy (value=None). Resultado == referência CPU.
         let n = 64usize;
-        let mk = |f: &dyn Fn(usize) -> f32| {
+        let mk = |f: &dyn Fn(usize) -> f64| {
             Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
         };
-        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
-        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
+        let x = Var::new(mk(&|i| (i % 7) as f64 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f64 * 0.2 - 0.4));
 
         let h = matmul(&x, &w); // lazy resident
         let r = relu(&h); // entrada residente → relu na GPU → lazy
@@ -1341,13 +1341,13 @@ mod tests {
         // layernorm(x@w) com γ/β não-triviais corre na GPU (entrada residente) num único
         // shader afim → lazy. Forward == referência CPU; backward com gradientes finitos.
         let n = 64usize;
-        let mk = |f: &dyn Fn(usize) -> f32| {
+        let mk = |f: &dyn Fn(usize) -> f64| {
             Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
         };
-        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
-        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
-        let gamma = Var::new(Tensor::vector((0..n).map(|j| 1.0 + (j % 3) as f32 * 0.1).collect()));
-        let beta = Var::new(Tensor::vector((0..n).map(|j| (j % 2) as f32 * 0.05).collect()));
+        let x = Var::new(mk(&|i| (i % 7) as f64 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f64 * 0.2 - 0.4));
+        let gamma = Var::new(Tensor::vector((0..n).map(|j| 1.0 + (j % 3) as f64 * 0.1).collect()));
+        let beta = Var::new(Tensor::vector((0..n).map(|j| (j % 2) as f64 * 0.05).collect()));
 
         let h = matmul(&x, &w); // lazy resident
         let y = layernorm(&h, &gamma, &beta, 1e-5);
@@ -1377,12 +1377,12 @@ mod tests {
         // add e softmax com o gradiente a chegar RESIDENTE (consumidos por um matmul a
         // jusante). Os seus backward_dev correm no device; o grad de H fica Grad::Dev.
         let n = 64usize;
-        let mk = |f: &dyn Fn(usize) -> f32| {
+        let mk = |f: &dyn Fn(usize) -> f64| {
             Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
         };
-        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.05 - 0.15));
-        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.05 - 0.1));
-        let w2 = Var::new(mk(&|i| (i % 3) as f32 * 0.2 - 0.2));
+        let x = Var::new(mk(&|i| (i % 7) as f64 * 0.05 - 0.15));
+        let w = Var::new(mk(&|i| (i % 5) as f64 * 0.05 - 0.1));
+        let w2 = Var::new(mk(&|i| (i % 3) as f64 * 0.2 - 0.2));
 
         let h = matmul(&x, &w);
         let a2 = add(&h, &h); // add residente (= 2H)
@@ -1401,12 +1401,12 @@ mod tests {
         let (xv, wv, w2v) = (x.value(), w.value(), w2.value());
         let hcpu = linalg::matmul(&xv, &wv).unwrap();
         let a2cpu = linalg::scale(&hcpu, 2.0);
-        let mut s_cpu = vec![0.0f32; n * n];
+        let mut s_cpu = vec![0.0f64; n * n];
         for i in 0..n {
             let row = &a2cpu.data[i * n..(i + 1) * n];
-            let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let ex: Vec<f32> = row.iter().map(|v| (v - mx).exp()).collect();
-            let sm: f32 = ex.iter().sum();
+            let mx = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let ex: Vec<f64> = row.iter().map(|v| (v - mx).exp()).collect();
+            let sm: f64 = ex.iter().sum();
             for j in 0..n {
                 s_cpu[i * n + j] = ex[j] / sm;
             }
@@ -1414,9 +1414,9 @@ mod tests {
         let scpu = Tensor { shape: vec![n, n], data: s_cpu };
         let dy = Tensor { shape: vec![n, n], data: vec![1.0; n * n] };
         let ds = linalg::matmul(&dy, &linalg::transpose(&w2v).unwrap()).unwrap();
-        let mut da2 = vec![0.0f32; n * n];
+        let mut da2 = vec![0.0f64; n * n];
         for i in 0..n {
-            let dot: f32 = (0..n).map(|j| ds.data[i * n + j] * scpu.data[i * n + j]).sum();
+            let dot: f64 = (0..n).map(|j| ds.data[i * n + j] * scpu.data[i * n + j]).sum();
             for j in 0..n {
                 da2[i * n + j] = scpu.data[i * n + j] * (ds.data[i * n + j] - dot);
             }
@@ -1439,14 +1439,14 @@ mod tests {
         // layernorm consumido por um matmul → o gradiente chega RESIDENTE e o backward_dev
         // do layernorm corre no device (dx num shader; dγ/dβ via ones@·). Valida == CPU.
         let n = 64usize;
-        let mk = |f: &dyn Fn(usize) -> f32| {
+        let mk = |f: &dyn Fn(usize) -> f64| {
             Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
         };
-        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
-        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.1 - 0.2));
-        let w2 = Var::new(mk(&|i| (i % 3) as f32 * 0.2 - 0.2));
-        let gamma = Var::new(Tensor::vector((0..n).map(|j| 1.0 + (j % 3) as f32 * 0.1).collect()));
-        let beta = Var::new(Tensor::vector((0..n).map(|j| (j % 2) as f32 * 0.05).collect()));
+        let x = Var::new(mk(&|i| (i % 7) as f64 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f64 * 0.1 - 0.2));
+        let w2 = Var::new(mk(&|i| (i % 3) as f64 * 0.2 - 0.2));
+        let gamma = Var::new(Tensor::vector((0..n).map(|j| 1.0 + (j % 3) as f64 * 0.1).collect()));
+        let beta = Var::new(Tensor::vector((0..n).map(|j| (j % 2) as f64 * 0.05).collect()));
 
         let h = matmul(&x, &w);
         let y = layernorm(&h, &gamma, &beta, 1e-5);
@@ -1462,22 +1462,22 @@ mod tests {
         // referência CPU.
         let (xv, wv, w2v, gvv) = (x.value(), w.value(), w2.value(), gamma.value());
         let hcpu = linalg::matmul(&xv, &wv).unwrap();
-        let eps = 1e-5f32;
-        let (mut xhat, mut rstd) = (vec![0.0f32; n * n], vec![0.0f32; n]);
+        let eps = 1e-5f64;
+        let (mut xhat, mut rstd) = (vec![0.0f64; n * n], vec![0.0f64; n]);
         for i in 0..n {
             let row = &hcpu.data[i * n..(i + 1) * n];
-            let mean = row.iter().sum::<f32>() / n as f32;
-            let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / n as f32;
+            let mean = row.iter().sum::<f64>() / n as f64;
+            let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / n as f64;
             rstd[i] = 1.0 / (var + eps).sqrt();
             for j in 0..n {
                 xhat[i * n + j] = (row[j] - mean) * rstd[i];
             }
         }
         let dy = linalg::matmul(&Tensor { shape: vec![n, n], data: vec![1.0; n * n] }, &linalg::transpose(&w2v).unwrap()).unwrap();
-        let (mut dgamma, mut dbeta, mut dh) = (vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n * n]);
+        let (mut dgamma, mut dbeta, mut dh) = (vec![0.0f64; n], vec![0.0f64; n], vec![0.0f64; n * n]);
         for i in 0..n {
             let (go, h_) = (&dy.data[i * n..(i + 1) * n], &xhat[i * n..(i + 1) * n]);
-            let (mut s1, mut s2) = (0.0f32, 0.0f32);
+            let (mut s1, mut s2) = (0.0f64, 0.0f64);
             for j in 0..n {
                 let dxhat = go[j] * gvv.data[j];
                 s1 += dxhat;
@@ -1485,7 +1485,7 @@ mod tests {
                 dgamma[j] += go[j] * h_[j];
                 dbeta[j] += go[j];
             }
-            let (m1, m2) = (s1 / n as f32, s2 / n as f32);
+            let (m1, m2) = (s1 / n as f64, s2 / n as f64);
             for j in 0..n {
                 dh[i * n + j] = rstd[i] * (go[j] * gvv.data[j] - m1 - h_[j] * m2);
             }
@@ -1493,7 +1493,7 @@ mod tests {
         let dh = Tensor { shape: vec![n, n], data: dh };
         let dx = linalg::matmul(&dh, &linalg::transpose(&wv).unwrap()).unwrap();
         let dw = linalg::matmul(&linalg::transpose(&xv).unwrap(), &dh).unwrap();
-        let rel = |got: &Tensor, want: &[f32], name: &str| {
+        let rel = |got: &Tensor, want: &[f64], name: &str| {
             for (a, b) in got.data.iter().zip(want) {
                 assert!((a - b).abs() <= 2e-2 * b.abs().max(1.0), "{name} {a} vs {b}");
             }
@@ -1511,12 +1511,12 @@ mod tests {
         // 2º matmul) → o backward_dev do gelu corre no device e propaga residente. Valida
         // contra a referência CPU e confirma que o grad de H ficou Grad::Dev.
         let n = 64usize;
-        let mk = |f: &dyn Fn(usize) -> f32| {
+        let mk = |f: &dyn Fn(usize) -> f64| {
             Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
         };
-        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
-        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
-        let w2 = Var::new(mk(&|i| (i % 3) as f32 * 0.2 - 0.2));
+        let x = Var::new(mk(&|i| (i % 7) as f64 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f64 * 0.2 - 0.4));
+        let w2 = Var::new(mk(&|i| (i % 3) as f64 * 0.2 - 0.2));
 
         let h = matmul(&x, &w);
         let g = gelu(&h);
@@ -1556,11 +1556,11 @@ mod tests {
         // gelu(x@w) e softmax(x@w) correm na GPU porque a entrada (matmul) já lá está,
         // e ficam lazy. Forward == referência CPU; backward com gradientes finitos.
         let n = 64usize;
-        let mk = |f: &dyn Fn(usize) -> f32| {
+        let mk = |f: &dyn Fn(usize) -> f64| {
             Tensor::matrix(n, n, (0..n * n).map(f).collect()).unwrap()
         };
-        let x = Var::new(mk(&|i| (i % 7) as f32 * 0.1 - 0.3));
-        let w = Var::new(mk(&|i| (i % 5) as f32 * 0.2 - 0.4));
+        let x = Var::new(mk(&|i| (i % 7) as f64 * 0.1 - 0.3));
+        let w = Var::new(mk(&|i| (i % 5) as f64 * 0.2 - 0.4));
 
         let h = matmul(&x, &w); // lazy resident
         let gelu_out = gelu(&h);
@@ -1592,7 +1592,7 @@ mod tests {
         let x = Tensor::matrix(1, 2, vec![1.0, -2.0]).unwrap();
         let w0 = vec![0.5, -0.3, 0.8, 0.1];
 
-        let loss_of = |wd: &[f32]| -> f32 {
+        let loss_of = |wd: &[f64]| -> f64 {
             let xv = Var::new(x.clone());
             let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
             let l = sum(&relu(&matmul(&xv, &w)));
@@ -1615,7 +1615,7 @@ mod tests {
         let t = Tensor::matrix(2, 1, vec![1.0, 0.0]).unwrap();
         let w0 = vec![0.1, -0.2]; // [2,1]
 
-        let loss_of = |wd: &[f32]| -> f32 {
+        let loss_of = |wd: &[f64]| -> f64 {
             let xv = Var::new(x.clone());
             let w = Var::new(Tensor::matrix(2, 1, wd.to_vec()).unwrap());
             mse(&matmul(&xv, &w), &t).value().data[0]
@@ -1635,7 +1635,7 @@ mod tests {
         let targets = [0usize, 1usize];
         let w0 = vec![0.2, -0.1, 0.4, 0.3]; // [2,2] → 2 classes
 
-        let loss_of = |wd: &[f32]| -> f32 {
+        let loss_of = |wd: &[f64]| -> f64 {
             let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
             cross_entropy(&matmul(&Var::new(x.clone()), &w), &targets).value().data[0]
         };
@@ -1649,9 +1649,9 @@ mod tests {
     #[test]
     fn gradcheck_dpo_loss() {
         // loss = dpo_loss(πc, πr, refc, refr, β) — grad analítico vs numérico em πc/πr.
-        let (rc, rr, beta) = (0.1f32, -0.05f32, 0.5f32);
-        let p0 = vec![0.3f32, -0.2f32]; // [πc, πr]
-        let loss_of = |p: &[f32]| -> f32 {
+        let (rc, rr, beta) = (0.1f64, -0.05f64, 0.5f64);
+        let p0 = vec![0.3f64, -0.2f64]; // [πc, πr]
+        let loss_of = |p: &[f64]| -> f64 {
             let pc = Var::new(Tensor::vector(vec![p[0]]));
             let pr = Var::new(Tensor::vector(vec![p[1]]));
             dpo_loss(&pc, &pr, rc, rr, beta).value().data[0]
@@ -1667,7 +1667,7 @@ mod tests {
     #[test]
     fn dpo_prefere_o_chosen() {
         // Subir o log-prob do `chosen` (πc) baixa a loss; subir o do `rejected` sobe-a.
-        let l = |pc: f32, pr: f32| {
+        let l = |pc: f64, pr: f64| {
             dpo_loss(&Var::new(Tensor::vector(vec![pc])), &Var::new(Tensor::vector(vec![pr])), 0.0, 0.0, 1.0)
                 .value()
                 .data[0]
@@ -1687,7 +1687,7 @@ mod tests {
         // referência congelada = a política no início (logprobs iniciais, constantes).
         let ref_c = seq_logprob(&logits, &chosen).value().data[0];
         let ref_r = seq_logprob(&logits, &rejected).value().data[0];
-        let beta = 0.5f32;
+        let beta = 0.5f64;
         let margin = |w: &Var| {
             seq_logprob(w, &chosen).value().data[0] - seq_logprob(w, &rejected).value().data[0]
         };
@@ -1718,14 +1718,14 @@ mod tests {
         let targets = [0usize, 1usize];
         let lp = seq_logprob(&logits, &targets).value().data[0];
         // logits zero → softmax uniforme (1/3) → log(1/3) por token, soma = 2·ln(1/3).
-        assert!((lp - 2.0 * (1.0f32 / 3.0).ln()).abs() < 1e-5);
+        assert!((lp - 2.0 * (1.0f64 / 3.0).ln()).abs() < 1e-5);
     }
 
     #[test]
     fn gradcheck_gelu() {
         let x = Tensor::matrix(1, 3, vec![0.3, -1.2, 2.0]).unwrap();
         let w0 = vec![0.5, -0.4, 0.2, 0.9, -0.1, 0.7, 0.3, -0.6, 0.8]; // [3,3]
-        let loss_of = |wd: &[f32]| -> f32 {
+        let loss_of = |wd: &[f64]| -> f64 {
             let w = Var::new(Tensor::matrix(3, 3, wd.to_vec()).unwrap());
             sum(&gelu(&matmul(&Var::new(x.clone()), &w))).value().data[0]
         };
@@ -1745,19 +1745,19 @@ mod tests {
         let eps = 1e-5;
 
         // grad em gamma
-        let loss_gamma = |gd: &[f32]| -> f32 {
+        let loss_gamma = |gd: &[f64]| -> f64 {
             let gm = Var::new(Tensor { shape: vec![3], data: gd.to_vec() });
             let bt = Var::new(Tensor { shape: vec![3], data: b0.clone() });
             sum(&layernorm(&Var::new(x.clone()), &gm, &bt, eps)).value().data[0]
         };
         // grad em beta
-        let loss_beta = |bd: &[f32]| -> f32 {
+        let loss_beta = |bd: &[f64]| -> f64 {
             let gm = Var::new(Tensor { shape: vec![3], data: g0.clone() });
             let bt = Var::new(Tensor { shape: vec![3], data: bd.to_vec() });
             sum(&layernorm(&Var::new(x.clone()), &gm, &bt, eps)).value().data[0]
         };
         // grad em X (entrada)
-        let loss_x = |xd: &[f32]| -> f32 {
+        let loss_x = |xd: &[f64]| -> f64 {
             let gm = Var::new(Tensor { shape: vec![3], data: g0.clone() });
             let bt = Var::new(Tensor { shape: vec![3], data: b0.clone() });
             let xin = Var::new(Tensor::matrix(2, 3, xd.to_vec()).unwrap());
@@ -1782,8 +1782,8 @@ mod tests {
         let bt = Var::new(Tensor { shape: vec![4], data: vec![0.0; 4] });
         let y = layernorm(&Var::new(x), &gm, &bt, 1e-5).value();
         for row in y.data.chunks_exact(4) {
-            let mean = row.iter().sum::<f32>() / 4.0;
-            let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f32>() / 4.0;
+            let mean = row.iter().sum::<f64>() / 4.0;
+            let var = row.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / 4.0;
             assert!(mean.abs() < 1e-4, "média {mean}");
             assert!((var - 1.0).abs() < 1e-3, "variância {var}");
         }
@@ -1803,9 +1803,9 @@ mod tests {
         // Em treino: cada saída é 0 ou x·(1/(1-p)); e o gradiente de sum passa
         // exactamente pela máscara (d sum/dx = máscara).
         let n = 2000;
-        let data = vec![1.0f32; n];
+        let data = vec![1.0f64; n];
         let x = Var::new(Tensor::matrix(1, n, data).unwrap());
-        let p = 0.3f32;
+        let p = 0.3f64;
         let scale = 1.0 / (1.0 - p);
         let mut rng = Rng::new(42);
         let y = dropout(&x, p, true, &mut rng);
@@ -1814,7 +1814,7 @@ mod tests {
             assert!(v == 0.0 || (v - scale).abs() < 1e-6);
         }
         // preservação da média: E[saída] ≈ E[entrada] = 1.0
-        let mean = y.value().data.iter().sum::<f32>() / n as f32;
+        let mean = y.value().data.iter().sum::<f64>() / n as f64;
         assert!((mean - 1.0).abs() < 0.05, "média {mean}");
         // backward: grad de cada x é a própria máscara (0 ou scale)
         let l = sum(&y);
@@ -1831,7 +1831,7 @@ mod tests {
         let x = Tensor::matrix(2, 2, vec![0.5, -1.0, 1.0, 2.0]).unwrap();
         let t = Tensor::matrix(2, 2, vec![1.0, 0.0, 0.0, 1.0]).unwrap();
         let w0 = vec![0.2, -0.3, 0.5, 0.1];
-        let loss_of = |wd: &[f32]| -> f32 {
+        let loss_of = |wd: &[f64]| -> f64 {
             let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
             mse(&softmax_rows(&matmul(&Var::new(x.clone()), &w)), &t).value().data[0]
         };
@@ -1846,7 +1846,7 @@ mod tests {
         // loss = sum(scale(transpose(X@W), 2.0))
         let x = Tensor::matrix(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap();
         let w0 = vec![0.1, 0.2, 0.3, 0.4];
-        let loss_of = |wd: &[f32]| -> f32 {
+        let loss_of = |wd: &[f64]| -> f64 {
             let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
             sum(&scale(&transpose(&matmul(&Var::new(x.clone()), &w)), 2.0)).value().data[0]
         };
@@ -1861,11 +1861,11 @@ mod tests {
         // loss = sum(gelu(concat_cols([slice(z,0,1), slice(z,1,2)]))) — z = X@W [2,3]
         let x = Tensor::matrix(2, 2, vec![0.5, -1.0, 1.0, 0.3]).unwrap();
         let w0 = vec![0.2, -0.1, 0.4, 0.5, 0.3, -0.2]; // [2,3]
-        let build = |wd: &[f32]| -> Var {
+        let build = |wd: &[f64]| -> Var {
             let z = matmul(&Var::new(x.clone()), &Var::new(Tensor::matrix(2, 3, wd.to_vec()).unwrap()));
             sum(&gelu(&concat_cols(&[slice_cols(&z, 0, 1), slice_cols(&z, 1, 2)])))
         };
-        let loss_of = |wd: &[f32]| -> f32 { build(wd).value().data[0] };
+        let loss_of = |wd: &[f64]| -> f64 { build(wd).value().data[0] };
         let w = Var::new(Tensor::matrix(2, 3, w0.clone()).unwrap());
         let z = matmul(&Var::new(x.clone()), &w);
         backward(&sum(&gelu(&concat_cols(&[slice_cols(&z, 0, 1), slice_cols(&z, 1, 2)]))));
@@ -1876,8 +1876,8 @@ mod tests {
     fn gradcheck_embedding() {
         // loss(table) = sum(gelu(embedding(table, [0,2,0])))
         let idx = [0usize, 2, 0];
-        let t0: Vec<f32> = (0..3 * 2).map(|i| 0.1 * i as f32 - 0.3).collect(); // [3,2]
-        let loss_of = |td: &[f32]| -> f32 {
+        let t0: Vec<f64> = (0..3 * 2).map(|i| 0.1 * i as f64 - 0.3).collect(); // [3,2]
+        let loss_of = |td: &[f64]| -> f64 {
             let table = Var::new(Tensor::matrix(3, 2, td.to_vec()).unwrap());
             sum(&gelu(&embedding(&table, &idx))).value().data[0]
         };

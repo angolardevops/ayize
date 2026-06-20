@@ -17,8 +17,8 @@ pub struct Linear {
 impl Linear {
     /// Inicialização tipo Xavier/uniforme em `±1/sqrt(in)` (seed reprodutível).
     pub fn new(in_dim: usize, out_dim: usize, rng: &mut Rng) -> Self {
-        let k = 1.0 / (in_dim as f32).sqrt();
-        let w: Vec<f32> = (0..in_dim * out_dim).map(|_| rng.uniform(-k as f64, k as f64) as f32).collect();
+        let k = 1.0 / (in_dim as f64).sqrt();
+        let w: Vec<f64> = (0..in_dim * out_dim).map(|_| rng.uniform(-k, k)).collect();
         Linear {
             w: Var::new(Tensor::matrix(in_dim, out_dim, w).expect("linear w")),
             b: Var::new(Tensor::zeros(vec![out_dim])),
@@ -58,18 +58,18 @@ pub struct LoraLinear {
     pub base: Linear,
     pub a: Var, // [in, r]
     pub b: Var, // [r, out]
-    pub scaling: f32,
+    pub scaling: f64,
 }
 
 impl LoraLinear {
-    pub fn new(base: Linear, in_dim: usize, out_dim: usize, rank: usize, alpha: f32, rng: &mut Rng) -> Self {
-        let k = 1.0 / (in_dim as f32).sqrt();
-        let a: Vec<f32> = (0..in_dim * rank).map(|_| rng.uniform(-k as f64, k as f64) as f32).collect();
+    pub fn new(base: Linear, in_dim: usize, out_dim: usize, rank: usize, alpha: f64, rng: &mut Rng) -> Self {
+        let k = 1.0 / (in_dim as f64).sqrt();
+        let a: Vec<f64> = (0..in_dim * rank).map(|_| rng.uniform(-k, k)).collect();
         LoraLinear {
             base,
             a: Var::new(Tensor::matrix(in_dim, rank, a).expect("lora a")),
             b: Var::new(Tensor::zeros(vec![rank, out_dim])),
-            scaling: alpha / rank as f32,
+            scaling: alpha / rank as f64,
         }
     }
 
@@ -97,17 +97,17 @@ impl LoraLinear {
 pub struct LoraAdapter {
     pub a: Var, // [in, r]
     pub b: Var, // [r, out]
-    pub scaling: f32,
+    pub scaling: f64,
 }
 
 impl LoraAdapter {
-    pub fn new(in_dim: usize, out_dim: usize, rank: usize, alpha: f32, rng: &mut Rng) -> Self {
-        let k = 1.0 / (in_dim as f32).sqrt();
-        let a: Vec<f32> = (0..in_dim * rank).map(|_| rng.uniform(-k as f64, k as f64) as f32).collect();
+    pub fn new(in_dim: usize, out_dim: usize, rank: usize, alpha: f64, rng: &mut Rng) -> Self {
+        let k = 1.0 / (in_dim as f64).sqrt();
+        let a: Vec<f64> = (0..in_dim * rank).map(|_| rng.uniform(-k, k)).collect();
         LoraAdapter {
             a: Var::new(Tensor::matrix(in_dim, rank, a).expect("lora a")),
             b: Var::new(Tensor::zeros(vec![rank, out_dim])), // B=0 → ΔW inicial = 0
-            scaling: alpha / rank as f32,
+            scaling: alpha / rank as f64,
         }
     }
     pub fn delta(&self, x: &Var) -> Var {
@@ -125,7 +125,7 @@ impl LoraAdapter {
 pub struct LayerNorm {
     pub gamma: Var,
     pub beta: Var,
-    pub eps: f32,
+    pub eps: f64,
 }
 
 impl LayerNorm {
@@ -169,7 +169,7 @@ pub struct Embedding {
 
 impl Embedding {
     pub fn new(vocab: usize, d: usize, rng: &mut Rng) -> Self {
-        let data: Vec<f32> = (0..vocab * d).map(|_| rng.uniform(-0.1, 0.1) as f32).collect();
+        let data: Vec<f64> = (0..vocab * d).map(|_| rng.uniform(-0.1, 0.1)).collect();
         Embedding { table: Var::new(Tensor::matrix(vocab, d, data).expect("embedding table")) }
     }
     pub fn forward(&self, indices: &[usize]) -> Var {
@@ -196,9 +196,9 @@ impl Embedding {
 pub fn causal_attention(q: &Var, k: &Var, v: &Var) -> Var {
     let s = q.value().shape[0];
     let d = q.value().shape[1];
-    let scores = ag::scale(&ag::matmul(q, &ag::transpose(k)), 1.0 / (d as f32).sqrt());
+    let scores = ag::scale(&ag::matmul(q, &ag::transpose(k)), 1.0 / (d as f64).sqrt());
     // máscara constante: 0 na diagonal e abaixo, -1e9 acima.
-    let mut m = vec![0.0f32; s * s];
+    let mut m = vec![0.0f64; s * s];
     for i in 0..s {
         for j in (i + 1)..s {
             m[i * s + j] = -1e9;
@@ -317,14 +317,14 @@ mod tests {
         let b0 = vec![0.7, -0.1, 0.2, 0.5]; // [r=2, out=2]
 
         // Constrói um adaptador com A/B conhecidos (scaling = alpha/rank = 4/2 = 2).
-        fn mk(ad: &[f32], bd: &[f32]) -> LoraAdapter {
+        fn mk(ad: &[f64], bd: &[f64]) -> LoraAdapter {
             let mut l = LoraAdapter::new(3, 2, 2, 4.0, &mut Rng::new(0));
             l.a = Var::new(Tensor::matrix(3, 2, ad.to_vec()).unwrap());
             l.b = Var::new(Tensor::matrix(2, 2, bd.to_vec()).unwrap());
             l
         }
         let x_t = x.clone();
-        let loss_of = |ad: &[f32], bd: &[f32]| -> f32 {
+        let loss_of = |ad: &[f64], bd: &[f64]| -> f64 {
             ag::sum(&mk(ad, bd).delta(&Var::new(x_t.clone()))).value().data[0]
         };
 
@@ -333,7 +333,7 @@ mod tests {
         let (ga, gb) = (l.a.grad().data, l.b.grad().data);
 
         let eps = 1e-3;
-        let num = |params: &[f32], which_a: bool| -> Vec<f32> {
+        let num = |params: &[f64], which_a: bool| -> Vec<f64> {
             (0..params.len())
                 .map(|i| {
                     let (mut up, mut dn) = (params.to_vec(), params.to_vec());
@@ -372,7 +372,7 @@ mod tests {
         // scale, máscara, softmax_rows e matmul juntos.
         let x = Tensor::matrix(3, 2, vec![0.5, -1.0, 1.0, 0.2, -0.3, 0.8]).unwrap();
         let w0 = vec![0.3, -0.2, 0.1, 0.4];
-        let loss_of = |wd: &[f32]| -> f32 {
+        let loss_of = |wd: &[f64]| -> f64 {
             let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
             let p = ag::matmul(&Var::new(x.clone()), &w);
             ag::sum(&causal_attention(&p, &p, &p)).value().data[0]
@@ -381,7 +381,7 @@ mod tests {
         let p = ag::matmul(&Var::new(x.clone()), &w);
         ag::backward(&ag::sum(&causal_attention(&p, &p, &p)));
         let eps = 1e-3;
-        let mut numeric = vec![0.0f32; w0.len()];
+        let mut numeric = vec![0.0f64; w0.len()];
         for i in 0..w0.len() {
             let mut wp = w0.clone();
             wp[i] += eps;

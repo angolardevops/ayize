@@ -52,12 +52,12 @@ pub fn softmax_rows(m: &Tensor) -> Result<Tensor, String> {
         return Err(err(Code::E0562, "softmax_rows: expected a 2-D tensor"));
     }
     let (r, c) = (m.shape[0], m.shape[1]);
-    let mut data = vec![0.0f32; r * c];
+    let mut data = vec![0.0f64; r * c];
     for i in 0..r {
         let row = &m.data[i * c..(i + 1) * c];
-        let max = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exps: Vec<f32> = row.iter().map(|x| (x - max).exp()).collect();
-        let sum: f32 = exps.iter().sum();
+        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = row.iter().map(|x| (x - max).exp()).collect();
+        let sum: f64 = exps.iter().sum();
         for j in 0..c {
             data[i * c + j] = exps[j] / sum;
         }
@@ -67,7 +67,7 @@ pub fn softmax_rows(m: &Tensor) -> Result<Tensor, String> {
 
 /// Layer normalization por linha: `(x - média) / sqrt(var + eps) * gamma + beta`.
 /// `x`: `[n, d]`; `gamma`, `beta`: `[d]`.
-pub fn layernorm(x: &Tensor, gamma: &Tensor, beta: &Tensor, eps: f32) -> Result<Tensor, String> {
+pub fn layernorm(x: &Tensor, gamma: &Tensor, beta: &Tensor, eps: f64) -> Result<Tensor, String> {
     if x.shape.len() != 2 {
         return Err(err(Code::E0562, "layernorm: expected a 2-D tensor"));
     }
@@ -75,11 +75,11 @@ pub fn layernorm(x: &Tensor, gamma: &Tensor, beta: &Tensor, eps: f32) -> Result<
     if gamma.shape != vec![d] || beta.shape != vec![d] {
         return Err(format!("layernorm: gamma/beta must be [{d}]"));
     }
-    let mut data = vec![0.0f32; n * d];
+    let mut data = vec![0.0f64; n * d];
     for i in 0..n {
         let row = &x.data[i * d..(i + 1) * d];
-        let mean: f32 = row.iter().sum::<f32>() / d as f32;
-        let var: f32 = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / d as f32;
+        let mean: f64 = row.iter().sum::<f64>() / d as f64;
+        let var: f64 = row.iter().map(|v| (v - mean) * (v - mean)).sum::<f64>() / d as f64;
         let denom = (var + eps).sqrt();
         for j in 0..d {
             data[i * d + j] = (row[j] - mean) / denom * gamma.data[j] + beta.data[j];
@@ -97,7 +97,7 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor) -> Result<Tensor, String> {
     let d = q.shape[1];
     let kt = linalg::transpose(k)?; // [d, s]
     let scores = linalg::matmul(q, &kt)?; // [s, s]
-    let scaled = linalg::scale(&scores, 1.0 / (d as f32).sqrt());
+    let scaled = linalg::scale(&scores, 1.0 / (d as f64).sqrt());
     let weights = softmax_rows(&scaled)?; // [s, s], normalizado por linha
     linalg::matmul(&weights, v) // [s, d]
 }
@@ -106,7 +106,7 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor) -> Result<Tensor, String> {
 mod tests {
     use super::*;
 
-    fn approx(a: &[f32], b: &[f32]) -> bool {
+    fn approx(a: &[f64], b: &[f64]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
     }
 
@@ -137,7 +137,7 @@ mod tests {
         let g = Tensor::vector(vec![1.0, 1.0, 1.0]);
         let b = Tensor::vector(vec![0.0, 0.0, 0.0]);
         let y = layernorm(&x, &g, &b, 1e-5).unwrap();
-        let mean: f32 = y.data.iter().sum::<f32>() / 3.0;
+        let mean: f64 = y.data.iter().sum::<f64>() / 3.0;
         assert!(mean.abs() < 1e-4);
         // simétrico: primeiro e último elementos são opostos.
         assert!((y.data[0] + y.data[2]).abs() < 1e-4);
