@@ -2689,6 +2689,9 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
         "generate" => {
             let prompt = arg_ids(args, 0, "generate")?;
+            if prompt.is_empty() {
+                return Ok(err("generate: prompt must have at least one token id"));
+            }
             let n_new = req_count(args, 1, "n_new")?;
             let temp = as_float(args, 2, "generate")?;
             let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;

@@ -86,10 +86,16 @@ pub fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
     Ok((tls, host, port, path.to_string()))
 }
 
-/// Faz o parse de uma resposta HTTP crua → `(status, corpo)`.
+/// Faz o parse de uma resposta HTTP crua → `(status, corpo)`. Descodifica
+/// `Transfer-Encoding: chunked` (antes era devolvido em bruto, corrompendo o corpo).
 pub fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
-    let text = String::from_utf8_lossy(raw);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    // Separa cabeçalho/corpo nos BYTES (o corpo pode não ser UTF-8 limpo).
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let (head_b, body_b): (&[u8], &[u8]) = match sep {
+        Some(p) => (&raw[..p], &raw[p + 4..]),
+        None => (raw, &[]),
+    };
+    let head = String::from_utf8_lossy(head_b);
     let status_line = head.lines().next().ok_or("empty HTTP response")?;
     let code = status_line
         .split_whitespace()
@@ -97,7 +103,37 @@ pub fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
         .ok_or("malformed status line")?
         .parse::<u16>()
         .map_err(|_| "invalid status code".to_string())?;
-    Ok((code, body.to_string()))
+    let chunked = head.lines().any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.starts_with("transfer-encoding:") && l.contains("chunked")
+    });
+    let body = if chunked { decode_chunked(body_b)? } else { body_b.to_vec() };
+    Ok((code, String::from_utf8_lossy(&body).to_string()))
+}
+
+/// Descodifica um corpo `Transfer-Encoding: chunked`: sequência de
+/// `<tamanho-hex>\r\n<dados>\r\n`, terminada por um chunk de tamanho 0.
+fn decode_chunked(mut b: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    loop {
+        let nl = b.windows(2).position(|w| w == b"\r\n").ok_or("chunked: missing size CRLF")?;
+        let size_line = std::str::from_utf8(&b[..nl]).map_err(|_| "chunked: bad size line")?;
+        let hex = size_line.split(';').next().unwrap_or("").trim(); // ignora chunk-extensions
+        let size = usize::from_str_radix(hex, 16).map_err(|_| format!("chunked: bad size `{hex}`"))?;
+        b = &b[nl + 2..];
+        if size == 0 {
+            break;
+        }
+        if b.len() < size {
+            return Err("chunked: truncated chunk data".to_string());
+        }
+        out.extend_from_slice(&b[..size]);
+        b = &b[size..];
+        if b.starts_with(b"\r\n") {
+            b = &b[2..]; // CRLF a seguir aos dados do chunk
+        }
+    }
+    Ok(out)
 }
 
 /// `GET url` com defesa SSRF + timeouts + limite de corpo (defaults de `netsec`).
@@ -264,6 +300,16 @@ mod tests {
         assert_eq!(body, "ola mundo");
         let (s404, _) = parse_response(b"HTTP/1.1 404 Not Found\r\n\r\n").unwrap();
         assert_eq!(s404, 404);
+    }
+
+    #[test]
+    fn resposta_chunked_descodifica() {
+        // "Wikipedia" em chunks (exemplo clássico): 4,5,e,0.
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                    4\r\nWiki\r\n5\r\npedia\r\ne\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n";
+        let (status, body) = parse_response(raw).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, "Wikipedia in\r\n\r\nchunks.");
     }
 
     #[test]

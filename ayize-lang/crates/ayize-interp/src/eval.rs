@@ -862,7 +862,10 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
                 }
             };
             let (a, b) = (idx(0)?, idx(1)?);
-            s_val(if a < b { chars[a..b].iter().collect() } else { String::new() })
+            if a > b {
+                return Err(rt(Code::E0546, format!("`slice` start ({a}) is after end ({b})")));
+            }
+            s_val(chars[a..b].iter().collect())
         }
         _ => Err(rt(Code::E0542, format!("string has no method `{name}`"))),
     }
