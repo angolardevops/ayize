@@ -199,7 +199,20 @@ impl Parser {
             }
             Some(Token::Dyn) => Ok(Type::Dyn),
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
-            Some(Token::Ident(s)) => Ok(Type::Named(s)),
+            Some(Token::Ident(s)) => {
+                // Argumentos genéricos opcionais: `Result<int, string>`, `Option<T>`,
+                // `Foo<A, B>` — parseados e ignorados (tipagem gradual).
+                if self.eat(&Token::Lt) {
+                    loop {
+                        self.parse_type()?;
+                        if !self.eat(&Token::Comma) {
+                            break;
+                        }
+                    }
+                    self.expect(Token::Gt)?;
+                }
+                Ok(Type::Named(s))
+            }
             other => Err(self.error(&format!("expected a type, found {:?}", other))),
         }
     }
@@ -517,6 +530,18 @@ mod tests {
     fn funcao_sem_doc_tem_doc_none() {
         let toks = ayize_lexer::tokenize("fn f() { return 1 }").unwrap();
         assert_eq!(Parser::new(toks).parse_function().unwrap().doc, None);
+    }
+
+    #[test]
+    fn tipo_generico_parseia_e_ignora_args() {
+        // `Result<int, string>` e `Option<T>` em anotações de tipo (tipagem gradual).
+        for src in [
+            "fn d(a: int, b: int) -> Result<int, string> { return Ok(a / b) }",
+            "fn f(x: Option<int>) -> Foo<A, B> { return x }",
+        ] {
+            let toks = ayize_lexer::tokenize(src).unwrap();
+            assert!(Parser::new(toks).parse_function().is_ok(), "falhou: {src}");
+        }
     }
 
     #[test]

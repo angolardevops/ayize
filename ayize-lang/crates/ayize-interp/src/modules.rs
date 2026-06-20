@@ -45,6 +45,19 @@ pub fn load_module(name: &str) -> Option<Value> {
             "complex",
             &[("new", complex_new), ("i", complex_i), ("dft", complex_dft), ("idft", complex_idft)],
         )),
+        "quant" => Some(module(
+            "quant",
+            &[
+                ("quantize", quant_quantize),
+                ("dequantize", quant_dequantize),
+                ("quantize_q4", quant_quantize_q4),
+                ("dequantize_q4", quant_dequantize_q4),
+                ("qmatmul", quant_qmatmul),
+                ("q4matmul", quant_q4matmul),
+            ],
+        )),
+        "image" => Some(module("image", &[("new", image_new), ("from_ppm", image_from_ppm)])),
+        "kvcache" => Some(module("kvcache", &[("KvAttention", kvcache_new)])),
         "random" => Some(module("random", &[("Rng", rng_new)])),
         "math" => Some(module(
             "math",
@@ -229,6 +242,24 @@ pub fn call_method(
         "Complex" => {
             data.downcast_ref::<ayize_stdlib::complex::Complex>().map(|c| complex_method(c, method, args))
         }
+        "QTensor" => data
+            .downcast_ref::<ayize_stdlib::quant::QTensor>()
+            .map(|q| match method {
+                "bytes" => Ok(Value::Int(q.bytes() as i64)),
+                other => Err(crate::codes::err(Code::E0542, format!("QTensor has no method `{other}` (try bytes)"))),
+            }),
+        "Q4Tensor" => data
+            .downcast_ref::<ayize_stdlib::quant::Q4Tensor>()
+            .map(|q| match method {
+                "bytes" => Ok(Value::Int(q.bytes() as i64)),
+                other => Err(crate::codes::err(Code::E0542, format!("Q4Tensor has no method `{other}` (try bytes)"))),
+            }),
+        "Image" => data
+            .downcast_ref::<std::cell::RefCell<ayize_stdlib::image::Image>>()
+            .map(|im| image_method(im, method, args)),
+        "KvAttention" => data
+            .downcast_ref::<std::cell::RefCell<ayize_stdlib::kvcache::KvAttention>>()
+            .map(|kv| kvcache_method(kv, method, args)),
         "Rng" => data
             .downcast_ref::<std::cell::RefCell<ayize_stdlib::random::Rng>>()
             .map(|cell| rng_method(cell, method, args)),
@@ -646,6 +677,124 @@ fn complex_method(c: &Complex, method: &str, args: &[Value]) -> Result<Value, St
             Ok(obj("Complex", if method == "add" { c.add(o) } else { c.mul(o) }))
         }
         other => Err(crate::codes::err(Code::E0542, format!("Complex has no method `{other}` (try re/im/abs/scale/conj/exp/add/mul)"))),
+    }
+}
+
+// ── quant: quantização Q8/Q4 de pesos (Parte 16) ─────────────────────────────
+fn arg_qtensor(args: &[Value], i: usize) -> Result<&ayize_stdlib::quant::QTensor, String> {
+    match args.get(i) {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "QTensor" => {
+            data.downcast_ref().ok_or_else(|| crate::codes::err(Code::E0531, "corrupt QTensor"))
+        }
+        _ => Err(crate::codes::err(Code::E0533, "expected a QTensor")),
+    }
+}
+fn arg_q4tensor(args: &[Value], i: usize) -> Result<&ayize_stdlib::quant::Q4Tensor, String> {
+    match args.get(i) {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Q4Tensor" => {
+            data.downcast_ref().ok_or_else(|| crate::codes::err(Code::E0531, "corrupt Q4Tensor"))
+        }
+        _ => Err(crate::codes::err(Code::E0533, "expected a Q4Tensor")),
+    }
+}
+fn quant_quantize(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("QTensor", ayize_stdlib::quant::quantize(arg_tensor(args, 0, "quantize")?)))
+}
+fn quant_dequantize(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Tensor", ayize_stdlib::quant::dequantize(arg_qtensor(args, 0)?)))
+}
+fn quant_quantize_q4(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Q4Tensor", ayize_stdlib::quant::quantize_q4(arg_tensor(args, 0, "quantize_q4")?)))
+}
+fn quant_dequantize_q4(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Tensor", ayize_stdlib::quant::dequantize_q4(arg_q4tensor(args, 0)?)))
+}
+fn quant_qmatmul(args: &[Value]) -> Result<Value, String> {
+    let a = arg_tensor(args, 0, "qmatmul")?.clone();
+    Ok(obj("Tensor", ayize_stdlib::quant::qmatmul(&a, arg_qtensor(args, 1)?)?))
+}
+fn quant_q4matmul(args: &[Value]) -> Result<Value, String> {
+    let a = arg_tensor(args, 0, "q4matmul")?.clone();
+    Ok(obj("Tensor", ayize_stdlib::quant::q4matmul(&a, arg_q4tensor(args, 1)?)?))
+}
+
+// ── kvcache: atenção causal com KV-cache incremental (Parte 16) ──────────────
+fn kvcache_new(args: &[Value]) -> Result<Value, String> {
+    let wq = arg_tensor(args, 0, "KvAttention")?.clone();
+    let wk = arg_tensor(args, 1, "KvAttention")?.clone();
+    let wv = arg_tensor(args, 2, "KvAttention")?.clone();
+    Ok(obj("KvAttention", std::cell::RefCell::new(ayize_stdlib::kvcache::KvAttention::new(wq, wk, wv))))
+}
+fn kvcache_method(
+    kv: &std::cell::RefCell<ayize_stdlib::kvcache::KvAttention>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    match method {
+        "step" => {
+            let x = as_f32_list(args.first(), "step")?;
+            let out = kv.borrow_mut().step(&x);
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+                out.into_iter().map(|f| Value::Float(f as f64)).collect(),
+            ))))
+        }
+        "cache_len" => Ok(Value::Int(kv.borrow().cache_len() as i64)),
+        other => Err(crate::codes::err(Code::E0542, format!("KvAttention has no method `{other}` (try step/cache_len)"))),
+    }
+}
+
+// ── image: canvas + I/O (PPM/PNG) (Parte 15) ─────────────────────────────────
+fn bytes_to_value(b: Vec<u8>) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
+}
+fn image_new(args: &[Value]) -> Result<Value, String> {
+    let w = req_count(args, 0, "width")?;
+    let h = req_count(args, 1, "height")?;
+    Ok(obj("Image", std::cell::RefCell::new(ayize_stdlib::image::Image::new(w, h))))
+}
+fn image_from_ppm(args: &[Value]) -> Result<Value, String> {
+    let im = ayize_stdlib::image::Image::from_ppm(&as_bytes(args.first())?)?;
+    Ok(obj("Image", std::cell::RefCell::new(im)))
+}
+fn image_method(
+    im: &std::cell::RefCell<ayize_stdlib::image::Image>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    let oimg = |i: ayize_stdlib::image::Image| obj("Image", std::cell::RefCell::new(i));
+    match method {
+        "set" => {
+            let (x, y) = (req_count(args, 0, "x")?, req_count(args, 1, "y")?);
+            let rgb = as_bytes(args.get(2))?;
+            if rgb.len() != 3 {
+                return Err(crate::codes::err(Code::E0534, "set expects an [r, g, b] colour"));
+            }
+            im.borrow_mut().set(x, y, [rgb[0], rgb[1], rgb[2]]);
+            Ok(Value::Nil)
+        }
+        "get" => {
+            let p = im.borrow().get(req_count(args, 0, "x")?, req_count(args, 1, "y")?);
+            Ok(bytes_to_value(p.to_vec()))
+        }
+        "to_grayscale" => Ok(oimg(im.borrow().to_grayscale())),
+        "resize_nearest" => {
+            Ok(oimg(im.borrow().resize_nearest(req_count(args, 0, "w")?, req_count(args, 1, "h")?)))
+        }
+        "crop" => Ok(oimg(im.borrow().crop(
+            req_count(args, 0, "x")?,
+            req_count(args, 1, "y")?,
+            req_count(args, 2, "w")?,
+            req_count(args, 3, "h")?,
+        ))),
+        "to_tensor" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            im.borrow().to_tensor().into_iter().map(|f| Value::Float(f as f64)).collect(),
+        )))),
+        "to_ppm" => Ok(bytes_to_value(im.borrow().to_ppm())),
+        "to_png" => Ok(bytes_to_value(im.borrow().to_png())),
+        other => Err(crate::codes::err(
+            Code::E0542,
+            format!("Image has no method `{other}` (try set/get/to_grayscale/resize_nearest/crop/to_tensor/to_ppm/to_png)"),
+        )),
     }
 }
 
