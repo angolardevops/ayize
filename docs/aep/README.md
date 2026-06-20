@@ -18,6 +18,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [4](AEP-0004.md) | Arquivo citável (DOI Zenodo) e relatório técnico | Process | Accepted |
 | [5](AEP-0005.md) | Backend compilado (JIT LLVM) + contrato de equivalência | Standards Track | Accepted |
 | [6](AEP-0006.md) | Carregar pesos de modelos reais (F16/BF16) | Standards Track | Final |
+| [9](AEP-0009.md) | RMSNorm e RoPE (arquiteturas modernas) | Standards Track | Final |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o

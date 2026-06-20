@@ -794,6 +794,102 @@ pub fn layernorm(x: &Var, gamma: &Var, beta: &Var, eps: f64) -> Var {
     )
 }
 
+/// **RMSNorm** (Zhang & Sennrich 2019): normaliza cada linha pela raiz-quadrática-média
+/// e escala por `gamma`, **sem** subtrair a média — mais barato que o LayerNorm e usado
+/// em Llama/Mistral. `y = gamma · x / sqrt(mean(x²) + eps)`. Diferenciável.
+/// `x` é `[n, d]`, `gamma` é `[d]`.
+pub fn rms_norm(x: &Var, gamma: &Var, eps: f64) -> Var {
+    let xv = x.value();
+    let gv = gamma.value();
+    let (n, d) = (xv.shape[0], xv.shape[1]);
+    let mut value = vec![0.0f64; n * d];
+    let mut xhat = vec![0.0f64; n * d];
+    let mut rinv = vec![0.0f64; n]; // 1/rms por linha
+    for i in 0..n {
+        let row = &xv.data[i * d..(i + 1) * d];
+        let ms = row.iter().map(|v| v * v).sum::<f64>() / d as f64;
+        let r = 1.0 / (ms + eps).sqrt();
+        rinv[i] = r;
+        for j in 0..d {
+            let h = row[j] * r;
+            xhat[i * d + j] = h;
+            value[i * d + j] = gv.data[j] * h;
+        }
+    }
+    let gv_data = gv.data.clone();
+    let (xc, gc) = (x.clone(), gamma.clone());
+    Var::from(
+        Tensor { shape: vec![n, d], data: value },
+        vec![x.clone(), gamma.clone()],
+        Box::new(move |g| {
+            let mut dx = vec![0.0f64; n * d];
+            let mut dgamma = vec![0.0f64; d];
+            for i in 0..n {
+                let go = &g.data[i * d..(i + 1) * d];
+                let h = &xhat[i * d..(i + 1) * d];
+                // B = Σ_k (g_k·γ_k)·x̂_k ; dx_j = (1/r)·(g_j·γ_j − x̂_j·B/d)
+                let mut b = 0.0f64;
+                for j in 0..d {
+                    b += go[j] * gv_data[j] * h[j];
+                    dgamma[j] += go[j] * h[j];
+                }
+                for j in 0..d {
+                    dx[i * d + j] = rinv[i] * (go[j] * gv_data[j] - h[j] * b / d as f64);
+                }
+            }
+            accumulate(&xc, Tensor { shape: vec![n, d], data: dx });
+            accumulate(&gc, Tensor { shape: vec![d], data: dgamma });
+        }),
+    )
+}
+
+/// **RoPE** (Su et al. 2021): codificação posicional rotativa. Roda cada par de
+/// dimensões `(2i, 2i+1)` de um ângulo `θ = pos / base^(2i/d)`, com `pos` = índice da
+/// linha (posição na sequência). Sem parâmetros; é uma rotação (preserva a norma).
+/// Diferenciável (o backward é a rotação inversa). `base` típico = 10000.
+pub fn rope(x: &Var, base: f64) -> Var {
+    let xv = x.value();
+    let (n, d) = (xv.shape[0], xv.shape[1]);
+    let half = d / 2;
+    // pré-calcula (cos, sin) por (linha, par)
+    let mut cs = vec![(1.0f64, 0.0f64); n * half];
+    for p in 0..n {
+        for i in 0..half {
+            let theta = p as f64 / base.powf((2 * i) as f64 / d as f64);
+            cs[p * half + i] = (theta.cos(), theta.sin());
+        }
+    }
+    let mut value = xv.data.clone(); // tail ímpar (se d for ímpar) passa intacto
+    for p in 0..n {
+        for i in 0..half {
+            let (c, s) = cs[p * half + i];
+            let a = xv.data[p * d + 2 * i];
+            let b = xv.data[p * d + 2 * i + 1];
+            value[p * d + 2 * i] = a * c - b * s;
+            value[p * d + 2 * i + 1] = a * s + b * c;
+        }
+    }
+    let xc = x.clone();
+    Var::from(
+        Tensor { shape: vec![n, d], data: value },
+        vec![x.clone()],
+        Box::new(move |g| {
+            let mut dx = g.data.clone(); // identidade no tail ímpar
+            for p in 0..n {
+                for i in 0..half {
+                    let (c, s) = cs[p * half + i];
+                    let ga = g.data[p * d + 2 * i];
+                    let gb = g.data[p * d + 2 * i + 1];
+                    // backward = rotação inversa R(−θ)
+                    dx[p * d + 2 * i] = ga * c + gb * s;
+                    dx[p * d + 2 * i + 1] = -ga * s + gb * c;
+                }
+            }
+            accumulate(&xc, Tensor { shape: vec![n, d], data: dx });
+        }),
+    )
+}
+
 /// `layernorm` residente: só quando `x` já está na GPU. O forward (normalize + γ/β) corre
 /// num único shader → resultado lazy. O backward recalcula `x̂`/`rstd` a partir de `x`
 /// (descarregado sob procura) e aplica o gradiente analítico — igual ao caminho CPU.
@@ -1771,6 +1867,43 @@ mod tests {
         backward(&l);
         assert!(close(&gm.grad().data, &numeric_grad(&g0, &loss_gamma), 1e-2), "dgamma");
         assert!(close(&bt.grad().data, &numeric_grad(&b0, &loss_beta), 1e-2), "dbeta");
+        assert!(close(&xin.grad().data, &numeric_grad(&x.data, &loss_x), 1e-2), "dx");
+    }
+
+    #[test]
+    fn gradcheck_rms_norm() {
+        let x = Tensor::matrix(2, 3, vec![0.5, -1.0, 2.0, 1.5, 0.2, -0.7]).unwrap();
+        let g0 = vec![1.0, 0.8, 1.2];
+        let eps = 1e-5;
+        let loss_gamma = |gd: &[f64]| {
+            let gm = Var::new(Tensor { shape: vec![3], data: gd.to_vec() });
+            sum(&rms_norm(&Var::new(x.clone()), &gm, eps)).value().data[0]
+        };
+        let loss_x = |xd: &[f64]| {
+            let gm = Var::new(Tensor { shape: vec![3], data: g0.clone() });
+            sum(&rms_norm(&Var::new(Tensor::matrix(2, 3, xd.to_vec()).unwrap()), &gm, eps)).value().data[0]
+        };
+        let gm = Var::new(Tensor { shape: vec![3], data: g0.clone() });
+        let xin = Var::new(x.clone());
+        backward(&sum(&rms_norm(&xin, &gm, eps)));
+        assert!(close(&gm.grad().data, &numeric_grad(&g0, &loss_gamma), 1e-2), "dgamma");
+        assert!(close(&xin.grad().data, &numeric_grad(&x.data, &loss_x), 1e-2), "dx");
+    }
+
+    #[test]
+    fn rope_preserva_norma_e_gradcheck() {
+        // Rotação → cada linha mantém a norma L2.
+        let x = Tensor::matrix(3, 4, (0..12).map(|k| (k as f64) * 0.3 - 1.0).collect()).unwrap();
+        let y = rope(&Var::new(x.clone()), 10000.0).value();
+        for (xr, yr) in x.data.chunks_exact(4).zip(y.data.chunks_exact(4)) {
+            let nx: f64 = xr.iter().map(|v| v * v).sum();
+            let ny: f64 = yr.iter().map(|v| v * v).sum();
+            assert!((nx - ny).abs() < 1e-9, "norma não preservada");
+        }
+        // gradient-check da entrada.
+        let loss_x = |xd: &[f64]| sum(&rope(&Var::new(Tensor::matrix(3, 4, xd.to_vec()).unwrap()), 10000.0)).value().data[0];
+        let xin = Var::new(x.clone());
+        backward(&sum(&rope(&xin, 10000.0)));
         assert!(close(&xin.grad().data, &numeric_grad(&x.data, &loss_x), 1e-2), "dx");
     }
 
