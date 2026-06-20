@@ -63,18 +63,57 @@ módulos) cobre I/O e formatos (JSON/TOML/YAML/CSV/Parquet), criptografia, *rege
 
 ## 4. Validação
 
-- **Autograd:** *gradient-check* contra diferenças finitas em todas as primitivas.
+- **Conformância:** uma suite executável de programas `.az` com saída exacta esperada
+  verifica que a implementação satisfaz a [especificação](SPEC.md) em cada PR (ver
+  [AEP-2](aep/AEP-0002.md)). Isto distingue a *linguagem* (spec verificável) da sua
+  *implementação*.
+- **Autograd:** *gradient-check* contra diferenças finitas em **todas** as primitivas
+  (incl. `dpo_loss`).
 - **Treino:** curva de *loss* determinística e geração byte-idêntica (nanoGPT).
-- **Álgebra linear (`sci`, f64):** identidades verificadas com tolerâncias —
-  `A·A⁻¹ ≈ I`, ortogonalidade de `Q` (QR), reconstrução de Cholesky/SVD/eig,
-  *round-trip* da FFT. Ver [`REPRODUCIBILITY.md`](REPRODUCIBILITY.md).
-- **Robustez:** *fuzz* sem pânico e limites anti-DoS nos *parsers* de input hostil.
+- **Álgebra linear (`sci`, f64):** identidades impostas sobre **casos aleatórios** com
+  tolerâncias documentadas — `A·A⁻¹ ≈ I`, ortogonalidade de `Q` (QR), reconstrução de
+  Cholesky/SVD/eig, `A⁺·A = I`, *round-trip* da FFT (`n = 1..33`), e **determinismo**
+  (mesma *seed* → sequência idêntica). Ver [`REPRODUCIBILITY.md`](REPRODUCIBILITY.md).
+- **Robustez:** *fuzz* sem pânico e limites anti-DoS nos *parsers* de input hostil
+  (JSON/TOML/YAML/GGUF/ONNX).
 - **CI:** verde + `clippy` sem avisos em cada *release*.
 
-## 5. Disponibilidade
+## 5. Trabalho relacionado
+
+O Ayize situa-se entre três tradições. Das **linguagens científicas** (Python+NumPy/SciPy,
+Julia) herda a ambição de cálculo numérico de primeira classe, mas difere por ser
+*from-scratch* e sem dependências e por tratar erros numéricos (`NaN`/*shape*/*overflow*)
+como **erros**, não silêncio. Das **frameworks de ML** (PyTorch/JAX) herda o *autograd*
+e o transformer, mas executa-os de forma determinística e *gradient-checked* em vez de
+opaca. Da **engenharia de linguagens segura** (Rust, na implementação) herda erros-como-
+-valores e a ausência de exceções. Ao contrário de todas, o Ayize torna o eixo LLM
+*nativo da linguagem* e mantém uma fronteira honesta entre algoritmo (testado) e
+*runtime* de produção (roteiro).
+
+## 6. Limitações (honestas)
+
+A implementação de referência é um **interpretador *tree-walking*** sobre `f64` em CPU:
+correto e determinístico, mas não competitivo em desempenho com pilhas nativas+GPU —
+treino/inferência de modelos *grandes* continua a exigir Python+CUDA. O *interop* lê
+modelos `f32`/`f16` mas **não** carrega pesos BF16 nem executa grafos ONNX completos; os
+módulos de escala (`dist`/`zero`/`vllm`) são núcleos algorítmicos de processo único, não
+*runtimes* multi-nó. A concorrência (`spawn`/canais) é cooperativa — não há paralelismo
+multi-núcleo para código de utilizador. Estes limites estão catalogados como candidatos
+a AEP estruturais e refletidos em [`ARCHITECTURE.md`](ARCHITECTURE.md) §10.
+
+## 7. Disponibilidade
 
 Código e *releases* em <https://github.com/angolardevops/ayize> (MIT OR Apache-2.0).
-Instalação em [`INSTALL.md`](INSTALL.md).
+Instalação em [`INSTALL.md`](INSTALL.md). Governação e processo de evolução em
+[`GOVERNANCE.md`](../GOVERNANCE.md) e [AEP-1](aep/AEP-0001.md).
+
+## Referências
+
+1. J. G. Siek, M. Vitousek, M. Cimini, J. T. Boyland. *Refined Criteria for Gradual
+   Typing.* SNAPL 2015. (A *gradual guarantee* enunciada na [SPEC](SPEC.md).)
+2. H. Hinnant. *chrono-Compatible Low-Level Date Algorithms.* (Base de `time.civil`.)
+3. G. H. Golub, C. F. Van Loan. *Matrix Computations.* (LU/QR/Cholesky/SVD do `sci`.)
+4. A. Karpathy. *nanoGPT / minGPT.* (Referência do modelo `gpt`.)
 
 ## Como citar
 

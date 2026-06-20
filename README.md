@@ -265,9 +265,14 @@ em 2027** com comité de assentos eleitos.
 
 ## Citar
 
+<!-- DOI: substituir pelo badge do Zenodo quando o concept DOI for emitido (ver AEP-4):
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.XXXXXXX.svg)](https://doi.org/10.5281/zenodo.XXXXXXX) -->
+
 Se usares o Ayize em trabalho académico, cita-o via [CITATION.cff](CITATION.cff)
 (o GitHub mostra um botão *"Cite this repository"*). Descrição técnica citável em
 [docs/PAPER.md](docs/PAPER.md); especificação formal em [docs/SPEC.md](docs/SPEC.md).
+A política de arquivo citável (DOI por *release* via Zenodo) está em
+[AEP-4](docs/aep/AEP-0004.md) — falta apenas a ativação do Zenodo (ação de conta).
 
 ## Licença
 
