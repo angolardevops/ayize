@@ -6,6 +6,7 @@ pub mod conc;
 pub mod env;
 pub mod eval;
 pub mod modules;
+pub mod parallel;
 pub mod sched;
 pub mod value;
 

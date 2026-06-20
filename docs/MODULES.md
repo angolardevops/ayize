@@ -381,6 +381,20 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 | `http.dispatch(handler: fn, request: map) -> Result<any>` | corre um *handler* sobre `{method, path, body}` |
 | `http.serve(addr: string, handler: fn) -> Result<nil>` | servidor HTTP/1.1 bloqueante; despacha cada pedido ao *handler* |
 
+### `parallel`
+Paralelismo de dados real — corre uma função sobre os elementos de uma lista em
+**vários núcleos ao mesmo tempo** (AEP-7). A função tem de ser **pura** e operar sobre
+o subconjunto `Send` (números, strings, bools, nil, listas/conjuntos/tuplos/mapas
+destes, módulos e funções nativas, e closures puras). Resultado **na ordem de entrada**,
+idêntico ao `map` serial.
+
+| Função | Descrição |
+|---|---|
+| `parallel.map(xs: list, f: fn) -> list` | aplica `f` a cada elemento, repartido pelos cores |
+
+Erros explícitos (nunca silêncio): se `f` capturar algo não-`Send` (objeto/canal),
+**mutar** uma variável capturada, ou capturar uma função recursiva/cíclica.
+
 ---
 
 ## Tensores & dados
