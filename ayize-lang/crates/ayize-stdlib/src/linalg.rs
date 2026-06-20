@@ -150,18 +150,44 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
             return Ok(Tensor { shape: vec![m, n], data });
         }
     }
-    let mut data = vec![0.0f64; m * n];
-    for i in 0..m {
-        for j in 0..n {
-            let mut acc = 0.0f64;
-            for p in 0..k {
-                acc += a.data[i * k + p] * b.data[p * n + j];
-            }
-            data[i * n + j] = acc;
-        }
+    // Sem GPU: para matrizes grandes, reparte as linhas pelos cores (resultado
+    // bit-a-bit idêntico ao sequencial — mesma ordem de soma por elemento).
+    let threads = num_threads();
+    if threads > 1 && m >= 2 && (m * n * k) as u64 >= CPU_PARALLEL_MACS {
+        return matmul_parallel(a, b, threads);
     }
+    let mut data = vec![0.0f64; m * n];
+    mm_rows(&a.data, &b.data, 0, m, n, k, &mut data);
     Ok(Tensor { shape: vec![m, n], data })
 }
+
+/// Kernel de matmul para um intervalo de linhas, ordem **ikj** (cache-friendly: `b`
+/// e a linha de saída são percorridos contiguamente). `out` tem `nrows·n` elementos
+/// e corresponde às linhas `row0..row0+nrows` de `A@B`. A acumulação por elemento de
+/// saída percorre `p = 0..k` por ordem crescente — exatamente como o laço sequencial
+/// clássico — pelo que o resultado em `f64` é **idêntico**, sequencial ou paralelo.
+#[inline]
+fn mm_rows(a: &[f64], b: &[f64], row0: usize, nrows: usize, n: usize, k: usize, out: &mut [f64]) {
+    for slot in out.iter_mut() {
+        *slot = 0.0;
+    }
+    for ri in 0..nrows {
+        let i = row0 + ri;
+        let arow = &a[i * k..i * k + k];
+        let orow = &mut out[ri * n..ri * n + n];
+        for p in 0..k {
+            let aip = arow[p];
+            let brow = &b[p * n..p * n + n];
+            for (slot, &bpj) in orow.iter_mut().zip(brow) {
+                *slot += aip * bpj;
+            }
+        }
+    }
+}
+
+/// A partir de quantas multiplicações-acumulações (`m·n·k`) compensa repartir o
+/// `matmul` de CPU pelos cores (abaixo disto, o custo de criar threads domina).
+const CPU_PARALLEL_MACS: u64 = 1 << 16; // 65536 (ex.: 40×40×40)
 
 /// Quantos worker threads usar por defeito (cores disponíveis).
 pub fn num_threads() -> usize {
@@ -190,17 +216,9 @@ pub fn matmul_parallel(a: &Tensor, b: &Tensor, threads: usize) -> Result<Tensor,
         for (t, out_chunk) in data.chunks_mut(rows_per * n).enumerate() {
             let (a, b) = (&a, &b);
             let row0 = t * rows_per;
+            let nrows = out_chunk.len() / n;
             s.spawn(move || {
-                for (ri, out_row) in out_chunk.chunks_mut(n).enumerate() {
-                    let i = row0 + ri;
-                    for (j, slot) in out_row.iter_mut().enumerate() {
-                        let mut acc = 0.0f64;
-                        for p in 0..k {
-                            acc += a.data[i * k + p] * b.data[p * n + j];
-                        }
-                        *slot = acc;
-                    }
-                }
+                mm_rows(&a.data, &b.data, row0, nrows, n, k, out_chunk);
             });
         }
     });
@@ -838,6 +856,28 @@ mod tests {
                 assert_eq!(matmul_parallel(&a, &b, threads).unwrap(), seq, "m{m} k{k} n{n} t{threads}");
             }
         }
+    }
+
+    #[test]
+    fn matmul_ikj_bit_exato_vs_naive_ijp() {
+        // A reordenação ikj + auto-paralelo tem de dar resultado BIT-A-BIT igual ao
+        // laço naïve ijp (mesma ordem de soma por elemento). Tamanho grande para
+        // accionar o caminho paralelo (m·n·k > 65536).
+        let (m, k, n) = (64usize, 48usize, 50usize);
+        let a = Tensor::matrix(m, k, (0..m * k).map(|i| ((i * 7 % 13) as f64) * 0.5 - 3.0).collect()).unwrap();
+        let b = Tensor::matrix(k, n, (0..k * n).map(|i| ((i * 5 % 11) as f64) * 0.25 - 1.0).collect()).unwrap();
+        let mut naive = vec![0.0f64; m * n];
+        for i in 0..m {
+            for j in 0..n {
+                let mut acc = 0.0f64;
+                for p in 0..k {
+                    acc += a.data[i * k + p] * b.data[p * n + j];
+                }
+                naive[i * n + j] = acc;
+            }
+        }
+        let got = matmul(&a, &b).unwrap();
+        assert_eq!(got.data, naive, "matmul (ikj/paralelo) difere bit-a-bit do naïve ijp");
     }
 
     #[test]
