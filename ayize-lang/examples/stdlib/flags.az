@@ -5,15 +5,15 @@ import flags
 import os
 
 fn main() {
-    let args = flags.parse(os.argv())
+    let args = flags.parse(os.args())
 
-    print("posicionais: ${args.positionals}")
-    print("target:      ${args.get(\"target\")}")     // ?string
+    print("posicionais: ${args.positionals()}")
+    print("target:      ${args.get("target")}")     // ?string
     if args.has("release") { print("modo: release") }
 
-    match args.positionals.first() {
-        "run"   => print("→ correr ${args.positionals[1]}")
-        "build" => print("→ compilar (release=${args.has(\"release\")})")
+    match args.positionals().first() {
+        "run"   => print("→ correr ${args.positionals()[1]}")
+        "build" => print("→ compilar (release=${args.has("release")})")
         _       => print("uso: <comando> [ficheiro] [--target=...] [--release]")
     }
 }
