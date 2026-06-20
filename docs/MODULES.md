@@ -111,6 +111,17 @@ UUIDs (RFC 9562), inspirado no `google/uuid` do Go. Forma canónica `8-4-4-4-12`
 | `uuid.parse(s: string) -> Result<string>` | valida e normaliza (aceita maiúsculas, sem hífens, `urn:uuid:`) |
 | `uuid.is_valid(s: string) -> bool` · `uuid.version(s) -> Result<int>` · `uuid.nil() -> string` | utilitários |
 
+### `vec`
+Operações de **vetores/embeddings** — a base do *retrieval* (RAG). Sobre `list[float]`.
+Validado contra o numpy.
+
+| Função | Descrição |
+|---|---|
+| `vec.dot(a, b) -> Result<float>` · `vec.norm(a) -> float` | produto interno · norma L2 |
+| `vec.normalize(a) -> list[float]` | vetor unitário (nulo fica nulo) |
+| `vec.cosine(a, b) -> Result<float>` | similaridade do cosseno em `[-1, 1]` |
+| `vec.top_k(query, matrix: list[list[float]], k: int) -> Result<list[(int, float)]>` | os `k` vizinhos mais próximos por cosseno → `(índice, score)` |
+
 ### `sample`
 Estratégias de **descodificação** de LLMs sobre *logits* (`list[float]`). Determinísticas
 por `seed` (reprodutíveis).

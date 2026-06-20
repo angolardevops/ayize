@@ -53,6 +53,7 @@ pub mod dist;
 pub mod dlpack;
 pub mod onnx;
 pub mod spm;
+pub mod vec;
 pub mod uuid;
 pub mod time;
 pub mod tokenizer;
