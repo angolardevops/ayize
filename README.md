@@ -137,6 +137,7 @@ Referência completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | arquitetura interna (crates, modelo de valores) |
 | [docs/REPRODUCIBILITY.md](docs/REPRODUCIBILITY.md) | contrato de determinismo + validação numérica |
 | [docs/PAPER.md](docs/PAPER.md) | relatório técnico citável |
+| [GOVERNANCE.md](GOVERNANCE.md) · [docs/aep/](docs/aep/README.md) | governação (Ayize Steering Committee) e o processo AEP |
 | [docs/ERRORS.md](docs/ERRORS.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/BUILD-AN-LLM.md](docs/BUILD-AN-LLM.md) | códigos de erro · roadmap · construir um LLM |
 
 ## Biblioteca padrão
@@ -255,6 +256,12 @@ Issues e PRs são bem-vindos — ver [CONTRIBUTING.md](CONTRIBUTING.md) e o
 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Antes de submeter: `cargo test` e
 `cargo clippy --workspace --all-targets -- -D warnings` (a árvore mantém 0 avisos),
 a partir de `ayize-lang/`. A CI corre as duas em cada PR.
+
+**Mudanças substanciais** (nova sintaxe/semântica, novo módulo, quebras de
+compatibilidade) seguem o processo **[AEP](docs/aep/AEP-0001.md)** — especificadas e
+aprovadas pelo [Ayize Steering Committee](GOVERNANCE.md) antes da implementação
+(*spec-first*). Roteiro: **lançamento académico em ago/2026**, **abertura open-source
+em 2027** com comité de assentos eleitos.
 
 ## Citar
 

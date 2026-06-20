@@ -3,6 +3,16 @@
 Obrigado pelo interesse! O Ayize é uma linguagem *LLM-native* com uma implementação
 de referência em Rust. Issues e pull requests são bem-vindos.
 
+## Mudanças pequenas vs. substanciais
+
+- **Pequenas** (correções de *bug*, docs, testes, refactors internos, exemplos,
+  desempenho sem mudança observável): abre um PR diretamente.
+- **Substanciais** (nova sintaxe/semântica, novo módulo ou mudança da sua superfície
+  pública, quebra de compatibilidade, mudança de processo): seguem o processo
+  **[AEP](docs/aep/AEP-0001.md)** — uma proposta especificada e aprovada pelo
+  [Ayize Steering Committee](GOVERNANCE.md) **antes** da implementação (regra
+  *spec-first*). Começa por uma *issue* de discussão.
+
 ## Começar
 
 ```console
