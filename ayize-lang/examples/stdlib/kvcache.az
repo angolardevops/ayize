@@ -1,19 +1,25 @@
 // Uso do módulo `kvcache` da stdlib (API .az): KV-cache para geração eficiente
-// (eixo Gerganov/llama.cpp). NOTA: design da superfície; implementação real e
-// testada (== ao cálculo completo) em crates/ayize-stdlib/src/kvcache.rs (Rust).
+// (eixo Gerganov/llama.cpp). Implementação real e testada (== ao cálculo completo)
+// em crates/ayize-stdlib/src/kvcache.rs (Rust). CORRE: ayize run kvcache.az
 
 import kvcache
 import linalg
 
 fn main() {
     let d = 4
-    // pesos de projeção q/k/v (de um modelo treinado)
+    // pesos de projeção q/k/v (de um modelo treinado — aqui a identidade, para o exemplo)
+    let wq = linalg.matrix(d, d, [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0])?
+    let wk = linalg.matrix(d, d, [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0])?
+    let wv = linalg.matrix(d, d, [1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0])?
     let attn = kvcache.KvAttention(wq, wk, wv)
 
     // geração autoregressiva: a cada token só se projeta o NOVO, reusando o cache.
+    let n = 3
     for t in 0..n {
-        let out = attn.step(token_embedding(t))   // K/V do passado vêm do cache
-        // ... usa `out` para prever o próximo token ...
+        // embedding do token t (aqui sintético); na prática vem da tabela de embeddings.
+        let emb = [t * 1.0, t * 0.5, 1.0, 0.0]
+        let out = attn.step(emb)              // K/V do passado vêm do cache
+        print("t=${t} cache_len=${attn.cache_len()} out[0]=${out.first()}")
     }
     // O(n) por token, em vez de O(n²) a recomputar K/V de todos os anteriores.
 }

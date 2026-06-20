@@ -1,27 +1,24 @@
-// Uso de `error` + `context` da stdlib (API .az): erros encadeáveis com causa raiz
-// e cancelamento/deadline propagáveis. NOTA: design da superfície; implementação
-// real e testada em crates/ayize-stdlib/src/{error,context}.rs (Rust).
+// Erros como VALORES (estilo Rust): as funcoes devolvem Result; o `?` propaga o Err
+// preservando a causa; `match` ou `.unwrap_or` consomem-no. CORRE: ayize run error.az
 
-import error
-import context
-import time
+fn dividir(a: int, b: int) -> Result<int, string> {
+    if b == 0 { return Err("divisao por zero") }
+    return Ok(a / b)
+}
 
-fn fetch(ctx: Context, url: string) -> Result<Bytes, error.Error> {
-    if ctx.is_done() { return Err(error.new("cancelado: ${ctx.err()}")) }
-    let conn = net.dial(url)?  // se falhar, embrulhamos preservando a causa
-    return Ok(net.recv(conn, 4096))
+fn calcular(a: int, b: int) -> Result<int, string> {
+    let q = dividir(a, b)?      // se Err, propaga; se Ok, desempacota
+    return Ok(q + 1)
 }
 
 fn main() {
-    // erros: empilhar contexto sem perder a origem
-    let e = error.wrap("ao carregar pesos", error.new("file not found"))
-    print("${e}")              // "ao carregar pesos: file not found"
-    print("raiz: ${e.root()}")  // "file not found"
-
-    // context: um pedido com prazo; o trabalho a jusante vê o cancelamento
-    let ctx = context.with_timeout(time.Duration.from_secs(30))
-    match fetch(ctx, "127.0.0.1:8080") {
-        Ok(data) => print("recebi ${data.len()} bytes")
-        Err(err) => print("falhou: ${err}")
+    match calcular(10, 2) {
+        Ok(v)  => print("ok: ${v}")
+        Err(e) => print("erro: ${e}")
     }
+    match calcular(10, 0) {
+        Ok(v)  => print("ok: ${v}")
+        Err(e) => print("erro: ${e}")
+    }
+    print("forma fluente: ${calcular(8, 0).unwrap_or(0 - 1)}")
 }

@@ -1,28 +1,33 @@
-// Uso do módulo `model` (API .az): camadas neuronais TREINÁVEIS sobre o autograd.
-// NOTA: design da superfície; implementação real e testada (resolve XOR) em
-// crates/ayize-stdlib/src/model.rs (Rust).
+// Um modelo treinável da raiz com o `nn` (autograd) — MLP a aprender o XOR.
+// Camadas = `nn.param` (pesos) + `nn.matmul`/`nn.add_bias`/`nn.relu`; o `nn.backward`
+// preenche os gradientes e o optimizer dá o passo. CORRE: ayize run model.az
 
-import model
-import autograd as ag
-import optim
+import nn
 import linalg
-import random
 
 fn main() {
-    // XOR — impossível para um modelo linear; precisa de uma camada escondida.
-    let x = ag.var(linalg.matrix(4, 2, [0.0,0.0, 0.0,1.0, 1.0,0.0, 1.0,1.0])?)
+    // XOR: 4 exemplos, 2 features -> 2 classes (nao-linearmente separavel).
+    let x = nn.param(linalg.matrix(4, 2, [0.0,0.0, 0.0,1.0, 1.0,0.0, 1.0,1.0])?)
     let targets = [0, 1, 1, 0]
 
-    let rng = random.Rng(7)
-    let net = model.Mlp([2, 8, 2], rng)        // 2 → 8 (relu) → 2 classes
-    let opt = optim.Adam(net.params(), 0.05)
+    // MLP 2 -> 8 (ReLU) -> 2, com init aleatorio (quebra a simetria).
+    let w1 = nn.param(linalg.randn(2, 8, 1))
+    let b1 = nn.param(linalg.zeros([8]))
+    let w2 = nn.param(linalg.randn(8, 2, 2))
+    let b2 = nn.param(linalg.zeros([2]))
+    let opt = nn.adam([w1, b1, w2, b2], 0.05)
 
-    for step in 0..1500 {
+    let mut step = 0
+    while step < 1500 {
         opt.zero_grad()
-        let logits = net.forward(x)
-        let loss = ag.cross_entropy(logits, targets)
-        ag.backward(loss)
+        let h = nn.relu(nn.add_bias(nn.matmul(x, w1), b1))
+        let logits = nn.add_bias(nn.matmul(h, w2), b2)
+        let loss = nn.cross_entropy(logits, targets)
+        nn.backward(loss)
         opt.step()
+        step = step + 1
     }
-    print("XOR treinado")
+    let h = nn.relu(nn.add_bias(nn.matmul(x, w1), b1))
+    let loss = nn.cross_entropy(nn.add_bias(nn.matmul(h, w2), b2), targets)
+    print("XOR treinado - loss final = ${loss.value().to_list()}")
 }
