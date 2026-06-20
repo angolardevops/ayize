@@ -124,6 +124,18 @@ pub fn le_bytes_to_f32(b: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+/// Converte um tensor de `f64` para bytes little-endian (dtype "F64").
+pub fn f64_to_le_bytes(v: &[f64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+/// Converte bytes little-endian de volta para `f64`.
+pub fn le_bytes_to_f64(b: &[u8]) -> Vec<f64> {
+    b.chunks_exact(8)
+        .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

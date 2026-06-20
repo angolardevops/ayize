@@ -10,7 +10,7 @@ fn main() {
     println!("[[1,2],[3,4]] @ [[5,6],[7,8]] = {:?}  shape {:?}", c.data, c.shape);
 
     let s = linalg::softmax(&Tensor::vector(vec![1.0, 2.0, 3.0]));
-    println!("softmax([1,2,3]) = {:?}  (soma {:.3})", s.data, s.data.iter().sum::<f32>());
+    println!("softmax([1,2,3]) = {:?}  (soma {:.3})", s.data, s.data.iter().sum::<f64>());
 
     // shape mismatch → erro com causa raiz (não resultado errado)
     let bad = linalg::matmul(

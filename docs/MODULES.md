@@ -146,8 +146,8 @@ Números complexos e DFT/IDFT (base de sinal e de computação quântica).
 
 ### `sci`
 Álgebra linear densa em **`f64`** (dupla precisão) — o núcleo científico. É
-**independente do `Tensor` de ML** (que é `f32`, optimizado para treino): aqui a
-precisão é `f64` de ponta a ponta. Decomposições clássicas validadas contra
+um tipo distinto do `Tensor` de ML (este é o tensor diferenciável do autograd; o
+`sci` é álgebra linear densa pura). Ambos são `f64`. Decomposições clássicas validadas contra
 identidades analíticas com tolerâncias documentadas (ver
 [`REPRODUCIBILITY.md`](REPRODUCIBILITY.md)). Erros (singular, não-SPD, forma) são
 `Result` recuperáveis — usa `?` ou `match`.
@@ -475,7 +475,7 @@ Interop de tensores *zero-copy* via cápsulas DLPack.
 | Função | Descrição |
 |---|---|
 | `dlpack.capsule(t: Tensor) -> DlCapsule` | embrulha um tensor numa cápsula DLPack |
-| `dlpack.from_capsule(c: DlCapsule) -> Result<Tensor>` | reimporta (valida f32/CPU/contíguo) |
+| `dlpack.from_capsule(c: DlCapsule) -> Result<Tensor>` | reimporta (valida f64/CPU/contíguo) |
 | `dlpack.describe(t: Tensor) -> map` | `{shape, dtype, device}` |
 
 ---

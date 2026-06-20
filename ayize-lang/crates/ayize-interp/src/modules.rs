@@ -875,10 +875,10 @@ fn kvcache_method(
 ) -> Result<Value, String> {
     match method {
         "step" => {
-            let x = as_f32_list(args.first(), "step")?;
+            let x = as_f64_list(args.first(), "step")?;
             let out = kv.borrow_mut().step(&x);
             Ok(Value::List(Rc::new(std::cell::RefCell::new(
-                out.into_iter().map(|f| Value::Float(f as f64)).collect(),
+                out.into_iter().map(Value::Float).collect(),
             ))))
         }
         "cache_len" => Ok(Value::Int(kv.borrow().cache_len() as i64)),
@@ -1277,6 +1277,8 @@ fn gguf_tensor(args: &[Value]) -> Result<Value, String> {
     let h = ayize_stdlib::gguf::read_header(&mut r)?;
     let (shape, data) =
         ayize_stdlib::gguf::read_tensor_f32(&mut r, &h, &name)?;
+    // GGUF guarda F32/F16 em disco; o Tensor da Ayize é f64 → amplia (sem perda).
+    let data: Vec<f64> = data.into_iter().map(|x| x as f64).collect();
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape, data }))
 }
 
@@ -1352,40 +1354,34 @@ fn vllm_simulate(args: &[Value]) -> Result<Value, String> {
 
 // ── dist: colectivas de treino distribuído (Parte 16) ────────────────────────
 /// Extrai uma lista-de-listas de números (os shards) de um argumento.
-fn arg_shards(args: &[Value], what: &str) -> Result<Vec<Vec<f32>>, String> {
+fn arg_shards(args: &[Value], what: &str) -> Result<Vec<Vec<f64>>, String> {
     match args.first() {
         Some(Value::List(outer)) => outer
             .borrow()
             .iter()
-            .map(|row| as_f32_list(Some(row), what))
+            .map(|row| as_f64_list(Some(row), what))
             .collect::<Result<Vec<_>, _>>(),
         _ => Err(crate::codes::err(Code::E0531, format!("{what} expects a list of lists"))),
     }
-}
-
-fn f32_list_value(v: Vec<f32>) -> Value {
-    Value::List(Rc::new(std::cell::RefCell::new(
-        v.into_iter().map(|x| Value::Float(x as f64)).collect(),
-    )))
 }
 
 /// `dist.all_reduce(shards, op)` → o buffer reduzido (op = sum/mean/max/min).
 fn dist_all_reduce(args: &[Value]) -> Result<Value, String> {
     let shards = arg_shards(args, "all_reduce")?;
     let op = ayize_stdlib::dist::Op::parse(&arg_str(args, 1, "all_reduce")?)?;
-    Ok(f32_list_value(ayize_stdlib::dist::all_reduce(&shards, op)?))
+    Ok(f64_list_value(ayize_stdlib::dist::all_reduce(&shards, op)?))
 }
 
 /// `dist.all_gather(shards)` → a concatenação de todos os buffers.
 fn dist_all_gather(args: &[Value]) -> Result<Value, String> {
-    Ok(f32_list_value(ayize_stdlib::dist::all_gather(&arg_shards(args, "all_gather")?)))
+    Ok(f64_list_value(ayize_stdlib::dist::all_gather(&arg_shards(args, "all_gather")?)))
 }
 
 /// `dist.broadcast(shards, root)` → o buffer do `root`, para todos.
 fn dist_broadcast(args: &[Value]) -> Result<Value, String> {
     let shards = arg_shards(args, "broadcast")?;
     let root = req_count(args, 1, "root")?; // negativo → erro (não shard 0)
-    Ok(f32_list_value(ayize_stdlib::dist::broadcast(&shards, root)?))
+    Ok(f64_list_value(ayize_stdlib::dist::broadcast(&shards, root)?))
 }
 
 // ── onnx: ler modelos (grafo + pesos) — Parte 16, interop ────────────────────
@@ -1454,7 +1450,9 @@ fn onnx_load(args: &[Value]) -> Result<Value, String> {
     match &t.data {
         // FLOAT → Tensor; INT64 → lista de inteiros (exata). Nada cai em silêncio.
         TensorData::Float(d) => {
-            Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape: t.dims.clone(), data: d.clone() }))
+            // ONNX FLOAT é f32 em disco; o Tensor da Ayize é f64 → amplia (sem perda).
+            let data: Vec<f64> = d.iter().map(|&x| x as f64).collect();
+            Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape: t.dims.clone(), data }))
         }
         TensorData::Int(d) => Ok(list_v(d.iter().map(|&n| Value::Int(n)).collect())),
         TensorData::External => Err(crate::codes::err(
@@ -1858,25 +1856,7 @@ fn response_parts(resp: &Value) -> (u16, String) {
 
 // ── linalg (tensores como objetos de 1ª classe — o coração do track de IA) ───
 
-/// Extrai uma lista de números (`Int`/`Float`) como `Vec<f32>`.
-fn as_f32_list(v: Option<&Value>, what: &str) -> Result<Vec<f32>, String> {
-    match v {
-        Some(Value::List(xs)) => {
-            let mut out = Vec::with_capacity(xs.borrow().len());
-            for item in xs.borrow().iter() {
-                out.push(match item {
-                    Value::Int(n) => *n as f32,
-                    Value::Float(x) => *x as f32,
-                    other => return Err(format!("{}: {what} must be numbers, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
-                });
-            }
-            Ok(out)
-        }
-        _ => Err(format!("{}: {what} expects a list of numbers", Code::E0533.as_str())),
-    }
-}
-
-/// Lista de números → `Vec<f64>` (para o módulo `stats`).
+/// Lista de números (`Int`/`Float`) → `Vec<f64>` (tensores ML, stats, sci, dist).
 fn as_f64_list(v: Option<&Value>, what: &str) -> Result<Vec<f64>, String> {
     match v {
         Some(Value::List(xs)) => {
@@ -1937,7 +1917,7 @@ fn st_corr(args: &[Value]) -> Result<Value, String> {
 fn la_matrix(args: &[Value]) -> Result<Value, String> {
     let rows = need_count(args, "matrix")?;
     let cols = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "matrix expects cols"))?, "matrix")? as usize;
-    let data = as_f32_list(args.get(2), "matrix data")?;
+    let data = as_f64_list(args.get(2), "matrix data")?;
     Ok(match ayize_stdlib::linalg::Tensor::matrix(rows, cols, data) {
         Ok(t) => ok(obj("Tensor", t)),
         Err(e) => err(e),
@@ -1945,7 +1925,7 @@ fn la_matrix(args: &[Value]) -> Result<Value, String> {
 }
 
 fn la_vector(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::vector(as_f32_list(args.first(), "vector data")?)))
+    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor::vector(as_f64_list(args.first(), "vector data")?)))
 }
 
 /// `linalg.num_threads()` — nº de workers que o paralelismo do runtime usa.
@@ -2015,7 +1995,7 @@ fn la_randn(args: &[Value]) -> Result<Value, String> {
     let seed = as_int(args.get(2).ok_or_else(|| crate::codes::err(Code::E0533, "randn expects a seed"))?, "randn")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     let std = 1.0 / (cols.max(1) as f64).sqrt();
-    let data: Vec<f32> = (0..rows * cols).map(|_| rng.normal(0.0, std) as f32).collect();
+    let data: Vec<f64> = (0..rows * cols).map(|_| rng.normal(0.0, std)).collect();
     Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape: vec![rows, cols], data }))
 }
 
@@ -2061,14 +2041,14 @@ fn la_ones(args: &[Value]) -> Result<Value, String> {
 
 fn la_full(args: &[Value]) -> Result<Value, String> {
     let shape = arg_shape(args.first(), "full")?;
-    let v = as_float(args, 1, "full value")? as f32;
+    let v = as_float(args, 1, "full value")?;
     Ok(obj("Tensor", ayize_stdlib::linalg::full(shape, v)))
 }
 
 fn la_arange(args: &[Value]) -> Result<Value, String> {
     let n = need_count(args, "arange")?;
-    let start = args.get(1).map(|_| as_float(args, 1, "arange start")).transpose()?.unwrap_or(0.0) as f32;
-    let step = args.get(2).map(|_| as_float(args, 2, "arange step")).transpose()?.unwrap_or(1.0) as f32;
+    let start = args.get(1).map(|_| as_float(args, 1, "arange start")).transpose()?.unwrap_or(0.0);
+    let step = args.get(2).map(|_| as_float(args, 2, "arange step")).transpose()?.unwrap_or(1.0);
     Ok(obj("Tensor", ayize_stdlib::linalg::arange(n, start, step)))
 }
 
@@ -2081,7 +2061,7 @@ fn dlpack_capsule(args: &[Value]) -> Result<Value, String> {
 }
 
 /// `dlpack.from_capsule(capsule)` → reimporta o capsule para um `Tensor` (valida
-/// dtype/device/contiguidade; erra se não for f32/CPU/contíguo).
+/// dtype/device/contiguidade; erra se não for f64/CPU/contíguo).
 fn dlpack_from_capsule(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "DlCapsule" => {
@@ -2120,7 +2100,7 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
     match method {
         "shape" => Ok(str_or_int_list(&t.shape)),
         "to_list" => {
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x as f64)).collect()))))
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x)).collect()))))
         }
         "matmul" => tensor(linalg::matmul(t, arg_tensor(args, 0, "matmul")?)),
         // matmul PARALELO: divide as linhas por workers (std::thread) no runtime —
@@ -2139,7 +2119,7 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
         "sub" => tensor(linalg::ewise(t, arg_tensor(args, 0, "sub")?, |x, y| x - y)),
         "mul" => tensor(linalg::ewise(t, arg_tensor(args, 0, "mul")?, |x, y| x * y)),
         "div" => tensor(linalg::ewise(t, arg_tensor(args, 0, "div")?, |x, y| x / y)),
-        "scale" => Ok(obj("Tensor", linalg::scale(t, as_float(args, 0, "scale")? as f32))),
+        "scale" => Ok(obj("Tensor", linalg::scale(t, as_float(args, 0, "scale")?))),
         // Ufuncs (n-d, mantêm a forma).
         "exp" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.exp()))),
         "log" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.ln()))),
@@ -2149,14 +2129,14 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
         "cos" => Ok(obj("Tensor", linalg::map_unary(t, |x| x.cos()))),
         "neg" => Ok(obj("Tensor", linalg::map_unary(t, |x| -x))),
         "pow" => {
-            let p = as_float(args, 0, "pow")? as f32;
+            let p = as_float(args, 0, "pow")?;
             Ok(obj("Tensor", linalg::map_unary(t, |x| x.powf(p))))
         }
         // Reduções por eixo (sem argumento = reduz tudo → escalar).
         "sum" => reduce_method(t, args, 0.0, |a, b| a + b, false),
         "mean" => reduce_method(t, args, 0.0, |a, b| a + b, true),
-        "max" => reduce_method(t, args, f32::NEG_INFINITY, f32::max, false),
-        "min" => reduce_method(t, args, f32::INFINITY, f32::min, false),
+        "max" => reduce_method(t, args, f64::NEG_INFINITY, f64::max, false),
+        "min" => reduce_method(t, args, f64::INFINITY, f64::min, false),
         // Forma (n-d): reshape e permute (generaliza transpose).
         "reshape" => tensor(linalg::reshape(t, arg_shape(args.first(), "reshape")?)),
         "permute" => {
@@ -2178,7 +2158,7 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
         "std" => Ok(Value::Float(linalg::var_all(t).sqrt() as f64)),
         "ndim" => Ok(Value::Int(t.shape.len() as i64)),
         "transpose" => tensor(linalg::transpose(t)),
-        "dot" => linalg::dot(t, arg_tensor(args, 0, "dot")?).map(|x| Value::Float(x as f64)),
+        "dot" => linalg::dot(t, arg_tensor(args, 0, "dot")?).map(Value::Float),
         "relu" => Ok(obj("Tensor", linalg::relu(t))),
         "softmax" => Ok(obj("Tensor", linalg::softmax(t))),
         "argmax" => Ok(Value::Int(linalg::argmax(t) as i64)),
@@ -2192,8 +2172,8 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
 fn reduce_method(
     t: &ayize_stdlib::linalg::Tensor,
     args: &[Value],
-    init: f32,
-    f: impl Fn(f32, f32) -> f32,
+    init: f64,
+    f: impl Fn(f64, f64) -> f64,
     mean: bool,
 ) -> Result<Value, String> {
     let axis = match args.first() {
@@ -2683,8 +2663,8 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 return Err(crate::codes::err(Code::E0534, "lora rank must be > 0"));
             }
             let alpha = match args.get(1) {
-                Some(_) => as_float(args, 1, "lora alpha")? as f32,
-                None => rank as f32,
+                Some(_) => as_float(args, 1, "lora alpha")?,
+                None => rank as f64,
             };
             let seed = match args.get(2) {
                 Some(Value::Int(s)) if *s >= 0 => *s as u64,
@@ -2698,11 +2678,11 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         "train" => {
             let ids = arg_ids(args, 0, "train")?;
             let steps = req_count(args, 1, "steps")?;
-            let lr = as_float(args, 2, "train")? as f32;
+            let lr = as_float(args, 2, "train")?;
             let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
             let map = vec![
-                ("first".to_string(), Value::Float(first as f64)),
-                ("last".to_string(), Value::Float(last as f64)),
+                ("first".to_string(), Value::Float(first)),
+                ("last".to_string(), Value::Float(last)),
             ];
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
         }
@@ -2710,7 +2690,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         "generate" => {
             let prompt = arg_ids(args, 0, "generate")?;
             let n_new = req_count(args, 1, "n_new")?;
-            let temp = as_float(args, 2, "generate")? as f32;
+            let temp = as_float(args, 2, "generate")?;
             let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
             let mut rng = ayize_stdlib::random::Rng::new(seed);
             let out = g.generate(&prompt, n_new, temp, &mut rng);
@@ -2749,7 +2729,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         "finetune_instructions" => {
             let examples = instruction_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune_instructions expects examples"))?)?;
             let steps = req_count(args, 1, "steps")?;
-            let lr = as_float(args, 2, "finetune_instructions")? as f32;
+            let lr = as_float(args, 2, "finetune_instructions")?;
             let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
             Ok(loss_map(first, last))
         }
@@ -2758,10 +2738,10 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
 }
 
 /// `{first, last}` — a loss inicial e final de um treino (formato comum).
-fn loss_map(first: f32, last: f32) -> Value {
+fn loss_map(first: f64, last: f64) -> Value {
     Value::Map(Rc::new(std::cell::RefCell::new(vec![
-        ("first".to_string(), Value::Float(first as f64)),
-        ("last".to_string(), Value::Float(last as f64)),
+        ("first".to_string(), Value::Float(first)),
+        ("last".to_string(), Value::Float(last)),
     ])))
 }
 
@@ -2870,12 +2850,12 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
         "finetune" => {
             let examples = classifier_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune expects examples"))?)?;
             let steps = req_count(args, 1, "steps")?;
-            let lr = as_float(args, 2, "finetune")? as f32;
+            let lr = as_float(args, 2, "finetune")?;
             let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
-                ("first".to_string(), Value::Float(first as f64)),
-                ("last".to_string(), Value::Float(last as f64)),
-                ("accuracy".to_string(), Value::Float(acc as f64)),
+                ("first".to_string(), Value::Float(first)),
+                ("last".to_string(), Value::Float(last)),
+                ("accuracy".to_string(), Value::Float(acc)),
             ]))))
         }
         // .predict(ids) → classe prevista (Int)
@@ -2994,9 +2974,9 @@ fn nn_seq_logprob(args: &[Value]) -> Result<Value, String> {
 fn nn_dpo_loss(args: &[Value]) -> Result<Value, String> {
     let pc = arg_var(args, 0, "dpo_loss")?;
     let pr = arg_var(args, 1, "dpo_loss")?;
-    let ref_c = as_float(args, 2, "dpo_loss ref_chosen")? as f32;
-    let ref_r = as_float(args, 3, "dpo_loss ref_rejected")? as f32;
-    let beta = as_float(args, 4, "dpo_loss beta")? as f32;
+    let ref_c = as_float(args, 2, "dpo_loss ref_chosen")?;
+    let ref_r = as_float(args, 3, "dpo_loss ref_rejected")?;
+    let beta = as_float(args, 4, "dpo_loss beta")?;
     if pc.value().data.is_empty() || pr.value().data.is_empty() {
         return Err(crate::codes::err(Code::E0531, "dpo_loss expects scalar log-prob Vars (use nn.seq_logprob)"));
     }
@@ -3036,13 +3016,13 @@ fn arg_param_list(args: &[Value], what: &str) -> Result<Vec<Var>, String> {
 
 fn nn_sgd(args: &[Value]) -> Result<Value, String> {
     let params = arg_param_list(args, "sgd")?;
-    let lr = as_float(args, 1, "sgd")? as f32;
+    let lr = as_float(args, 1, "sgd")?;
     Ok(obj("Sgd", ayize_stdlib::optim::Sgd::new(params, lr)))
 }
 
 fn nn_adam(args: &[Value]) -> Result<Value, String> {
     let params = arg_param_list(args, "adam")?;
-    let lr = as_float(args, 1, "adam")? as f32;
+    let lr = as_float(args, 1, "adam")?;
     Ok(obj("Adam", std::cell::RefCell::new(ayize_stdlib::optim::Adam::new(params, lr))))
 }
 

@@ -32,9 +32,9 @@ pub fn quantize(t: &Tensor) -> QTensor {
     let mut scales = vec![0.0f32; r];
     for i in 0..r {
         let row = &t.data[i * c..(i + 1) * c];
-        let amax = row.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let amax = row.iter().fold(0.0f64, |m, &x| m.max(x.abs()));
         let scale = if amax > 0.0 { amax / 127.0 } else { 1.0 };
-        scales[i] = scale;
+        scales[i] = scale as f32; // escalas guardadas em f32 (armazenamento compacto)
         for j in 0..c {
             let q = (row[j] / scale).round().clamp(-127.0, 127.0);
             data[i * c + j] = q as i8;
@@ -43,14 +43,14 @@ pub fn quantize(t: &Tensor) -> QTensor {
     QTensor { shape: t.shape.clone(), data, scales }
 }
 
-/// Desquantiza de volta para `f32` (aproximação do original).
+/// Desquantiza de volta para `f64` (aproximação do original).
 pub fn dequantize(q: &QTensor) -> Tensor {
     let (r, c) = (q.shape[0], q.shape[1]);
-    let mut data = vec![0.0f32; r * c];
+    let mut data = vec![0.0f64; r * c];
     for i in 0..r {
-        let s = q.scales[i];
+        let s = q.scales[i] as f64;
         for j in 0..c {
-            data[i * c + j] = q.data[i * c + j] as f32 * s;
+            data[i * c + j] = q.data[i * c + j] as f64 * s;
         }
     }
     Tensor { shape: q.shape.clone(), data }
@@ -91,9 +91,9 @@ pub fn quantize_q4(t: &Tensor) -> Q4Tensor {
     let row_bytes = c.div_ceil(2);
     for (i, scale_i) in scales.iter_mut().enumerate() {
         let row = &t.data[i * c..(i + 1) * c];
-        let amax = row.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+        let amax = row.iter().fold(0.0f64, |m, &x| m.max(x.abs()));
         let scale = if amax > 0.0 { amax / 7.0 } else { 1.0 };
-        *scale_i = scale;
+        *scale_i = scale as f32;
         for (j, &val) in row.iter().enumerate() {
             let q = (val / scale).round().clamp(-7.0, 7.0) as i8;
             let nib = (q as u8) & 0x0F; // complemento-a-2 de 4 bits
@@ -108,19 +108,19 @@ pub fn quantize_q4(t: &Tensor) -> Q4Tensor {
     Q4Tensor { shape: t.shape.clone(), packed, scales }
 }
 
-/// Desquantiza int4 de volta para `f32`.
+/// Desquantiza int4 de volta para `f64`.
 pub fn dequantize_q4(q: &Q4Tensor) -> Tensor {
     let (r, c) = (q.shape[0], q.shape[1]);
     let row_bytes = c.div_ceil(2);
-    let mut data = vec![0.0f32; r * c];
+    let mut data = vec![0.0f64; r * c];
     for i in 0..r {
-        let s = q.scales[i];
+        let s = q.scales[i] as f64;
         for j in 0..c {
             let byte = q.packed[i * row_bytes + j / 2];
             let nib = if j % 2 == 0 { byte & 0x0F } else { byte >> 4 };
             // estende o sinal de 4 → 8 bits: nibbles >= 8 são negativos.
             let val = if nib >= 8 { nib as i8 - 16 } else { nib as i8 };
-            data[i * c + j] = val as f32 * s;
+            data[i * c + j] = val as f64 * s;
         }
     }
     Tensor { shape: q.shape.clone(), data }
@@ -135,7 +135,7 @@ pub fn q4matmul(a: &Tensor, qw: &Q4Tensor) -> Result<Tensor, String> {
 mod tests {
     use super::*;
 
-    fn rel_close(a: &[f32], b: &[f32], tol: f32) -> bool {
+    fn rel_close(a: &[f64], b: &[f64], tol: f64) -> bool {
         a.len() == b.len()
             && a.iter().zip(b).all(|(x, y)| {
                 let denom = x.abs().max(1.0);
@@ -186,7 +186,7 @@ mod tests {
         let (r, c) = (2, 5);
         for i in 0..r {
             let row = &t.data[i * c..(i + 1) * c];
-            let amax = row.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
+            let amax = row.iter().fold(0.0f64, |m, &x| m.max(x.abs()));
             let half_step = amax / 14.0;
             for (j, &orig) in row.iter().enumerate() {
                 let err = (back.data[i * c + j] - orig).abs();

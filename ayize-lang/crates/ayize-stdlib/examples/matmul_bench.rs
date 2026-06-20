@@ -7,8 +7,8 @@ use ayize_stdlib::time::Stopwatch;
 
 fn main() {
     let n = 320;
-    let a = Tensor::matrix(n, n, (0..n * n).map(|i| (i % 17) as f32 * 0.1 - 0.8).collect()).unwrap();
-    let b = Tensor::matrix(n, n, (0..n * n).map(|i| (i % 13) as f32 * 0.1 - 0.6).collect()).unwrap();
+    let a = Tensor::matrix(n, n, (0..n * n).map(|i| (i % 17) as f64 * 0.1 - 0.8).collect()).unwrap();
+    let b = Tensor::matrix(n, n, (0..n * n).map(|i| (i % 13) as f64 * 0.1 - 0.6).collect()).unwrap();
     let threads = linalg::num_threads();
     println!("matmul {n}x{n} @ {n}x{n}  ({threads} cores disponíveis)\n");
 

@@ -8,9 +8,9 @@ fn main() {
     // "pesos" de um modelo fingido
     let tensores = vec![
         TensorInfo { name: "embed.weight".into(), dtype: "F32".into(), shape: vec![2, 3],
-                     data: safetensors::f32_to_le_bytes(&[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]) },
+                     data: safetensors::f64_to_le_bytes(&[0.1, 0.2, 0.3, 0.4, 0.5, 0.6]) },
         TensorInfo { name: "head.bias".into(), dtype: "F32".into(), shape: vec![2],
-                     data: safetensors::f32_to_le_bytes(&[0.0, 1.0]) },
+                     data: safetensors::f64_to_le_bytes(&[0.0, 1.0]) },
     ];
 
     // serializar (formato safetensors, compatível com HF)
@@ -21,7 +21,7 @@ fn main() {
     // carregar de volta e mostrar
     println!("\ntensores carregados:");
     for t in safetensors::load(&bytes).unwrap() {
-        let vals = safetensors::le_bytes_to_f32(&t.data);
+        let vals = safetensors::le_bytes_to_f64(&t.data);
         println!("  {} : {} {:?} = {:?}", t.name, t.dtype, t.shape, vals);
     }
 }

@@ -3,7 +3,7 @@
 //! Sem cache, cada novo token recomputa as projeções K e V de TODOS os tokens
 //! anteriores (geração O(n²) em recomputação). Com cache, K e V de cada token são
 //! calculados UMA vez e reutilizados: cada passo só projeta o token novo e atende
-//! aos K/V em cache. É inferência pura (forward-only, `f32`), à parte do treino.
+//! aos K/V em cache. É inferência pura (forward-only, `f64`), à parte do treino.
 
 use crate::linalg::{self, Tensor};
 
@@ -12,13 +12,13 @@ pub struct KvAttention {
     wq: Tensor, // [d, d]
     wk: Tensor,
     wv: Tensor,
-    kc: Vec<f32>, // K em cache, achatado [t, d]
-    vc: Vec<f32>, // V em cache, achatado [t, d]
+    kc: Vec<f64>, // K em cache, achatado [t, d]
+    vc: Vec<f64>, // V em cache, achatado [t, d]
     t: usize,     // tokens em cache
     d: usize,
 }
 
-fn row_proj(x: &[f32], w: &Tensor) -> Vec<f32> {
+fn row_proj(x: &[f64], w: &Tensor) -> Vec<f64> {
     // x: [d] → x @ w : [d]
     let xt = Tensor::matrix(1, x.len(), x.to_vec()).expect("kv x");
     linalg::matmul(&xt, w).expect("kv proj").data
@@ -36,7 +36,7 @@ impl KvAttention {
 
     /// Processa o próximo token `x_t` (`[d]`): projeta q/k/v, mete k/v em cache, e
     /// atende `q` a TODOS os k/v em cache (causal por construção). Devolve `[d]`.
-    pub fn step(&mut self, x_t: &[f32]) -> Vec<f32> {
+    pub fn step(&mut self, x_t: &[f64]) -> Vec<f64> {
         let d = self.d;
         let q = row_proj(x_t, &self.wq);
         let k = row_proj(x_t, &self.wk);
@@ -46,22 +46,22 @@ impl KvAttention {
         self.t += 1;
 
         // scores = q · k_i / sqrt(d), para cada k em cache
-        let scale = 1.0 / (d as f32).sqrt();
-        let mut scores: Vec<f32> = (0..self.t)
+        let scale = 1.0 / (d as f64).sqrt();
+        let mut scores: Vec<f64> = (0..self.t)
             .map(|i| {
                 let ki = &self.kc[i * d..(i + 1) * d];
-                q.iter().zip(ki).map(|(a, b)| a * b).sum::<f32>() * scale
+                q.iter().zip(ki).map(|(a, b)| a * b).sum::<f64>() * scale
             })
             .collect();
         // softmax estável
-        let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let mut sum = 0.0;
         for s in scores.iter_mut() {
             *s = (*s - max).exp();
             sum += *s;
         }
         // saída = Σ_i w_i · v_i
-        let mut out = vec![0.0f32; d];
+        let mut out = vec![0.0f64; d];
         for (w, vrow) in scores.iter().zip(self.vc.chunks_exact(d)) {
             let w = w / sum;
             for (o, vj) in out.iter_mut().zip(vrow) {
@@ -82,14 +82,14 @@ mod tests {
         let q = linalg::matmul(x, wq).unwrap();
         let k = linalg::matmul(x, wk).unwrap();
         let v = linalg::matmul(x, wv).unwrap();
-        let scale = 1.0 / (d as f32).sqrt();
-        let mut out = vec![0.0f32; s * d];
+        let scale = 1.0 / (d as f64).sqrt();
+        let mut out = vec![0.0f64; s * d];
         for i in 0..s {
-            let mut scores = vec![0.0f32; i + 1];
+            let mut scores = vec![0.0f64; i + 1];
             for (j, sc) in scores.iter_mut().enumerate() {
-                *sc = (0..d).map(|t| q.data[i * d + t] * k.data[j * d + t]).sum::<f32>() * scale;
+                *sc = (0..d).map(|t| q.data[i * d + t] * k.data[j * d + t]).sum::<f64>() * scale;
             }
-            let max = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             let mut sum = 0.0;
             for sc in scores.iter_mut() {
                 *sc = (*sc - max).exp();
@@ -110,9 +110,9 @@ mod tests {
         // causal completa — provando que a otimização é correta.
         let d = 4;
         let x = Tensor::matrix(3, d, vec![0.5, -1.0, 2.0, 0.3, 1.0, 0.0, -0.5, 0.8, -0.2, 1.5, 0.1, -1.0]).unwrap();
-        let wq = Tensor::matrix(d, d, (0..16).map(|i| 0.1 * i as f32 - 0.7).collect()).unwrap();
-        let wk = Tensor::matrix(d, d, (0..16).map(|i| -0.05 * i as f32 + 0.3).collect()).unwrap();
-        let wv = Tensor::matrix(d, d, (0..16).map(|i| 0.2 * (i % 5) as f32 - 0.4).collect()).unwrap();
+        let wq = Tensor::matrix(d, d, (0..16).map(|i| 0.1 * i as f64 - 0.7).collect()).unwrap();
+        let wk = Tensor::matrix(d, d, (0..16).map(|i| -0.05 * i as f64 + 0.3).collect()).unwrap();
+        let wv = Tensor::matrix(d, d, (0..16).map(|i| 0.2 * (i % 5) as f64 - 0.4).collect()).unwrap();
 
         let full = full_causal(&x, &wq, &wk, &wv);
         let mut cache = KvAttention::new(wq, wk, wv);

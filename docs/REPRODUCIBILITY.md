@@ -27,7 +27,7 @@ e toda a aleatoriedade é função pura de um *seed* explícito:
 | **Plataforma / `libm`** | `exp`/`sin`/… podem diferir no último ULP entre SOs/CPUs | bit-exactness é garantida *por plataforma*; entre plataformas, igualdade até tolerância (§2) |
 | **Redução paralela** | `matmul_parallel` soma por blocos → ordem de soma diferente do sequencial | o caminho **sequencial** é a referência canónica; o paralelo iguala até tolerância |
 | **FMA / `-ffast-math`** | contração de mul-add altera o último bit | a *build* de referência não usa fast-math |
-| **f32 vs f64** | o `Tensor` de ML é `f32`; o núcleo `sci` é `f64` | usar `sci` (f64) para trabalho que exige precisão |
+| **interop f32** | o `Tensor` de ML e o núcleo `sci` são `f64`; mas GGUF/ONNX leem `f32` do disco e os kernels GPU são `f32` | a leitura amplia para `f64` (sem perda); a precisão extra do `f32` de origem não é recuperável |
 
 > **Regra prática.** Para resultados *citáveis*, fixa a *seed*, regista a versão
 > (`ayize --version`) e a plataforma, e usa o caminho sequencial / `sci` (f64) onde a

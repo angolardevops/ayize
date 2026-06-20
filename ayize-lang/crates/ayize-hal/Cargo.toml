@@ -1,6 +1,6 @@
 [package]
 name = "ayize-hal"
-version = "0.1.58"
+version = "0.1.59"
 edition = "2021"
 description = "Hardware Abstraction Layer da Ayize: Device + CpuDevice, e um device GPU opcional (wgpu)."
 
