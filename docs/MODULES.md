@@ -492,6 +492,7 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 | `nn.relu(x) -> Var` · `nn.gelu(x)` · `nn.softmax_rows(x)` | activações |
 | `nn.rms_norm(x: Var, gamma: Var, eps?: float = 1e-5) -> Var` | RMSNorm (Llama/Mistral) |
 | `nn.rope(x: Var, base?: float = 10000) -> Var` | RoPE — posição rotativa (preserva a norma) |
+| `nn.silu(x: Var) -> Var` · `nn.mul(a: Var, b: Var) -> Var` | SiLU/swish e produto elemento-a-elemento (SwiGLU) |
 | `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio |
 | `nn.cross_entropy(logits: Var, targets: list[int]) -> Result<Var>` | entropia cruzada |
 | `nn.seq_logprob(logits, targets) -> Result<Var>` | log-probabilidade da sequência |
@@ -522,6 +523,18 @@ Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`
 
 **`Classifier`** — `finetune(examples: list[(list[int], int)], steps, lr) -> Result<map>`
 (→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`.
+
+### `llama`
+Arquitetura **moderna** (Llama/Mistral): **RMSNorm + RoPE + SwiGLU**, sem embeddings
+posicionais aprendidos (AEP-12). Mesma superfície de treino/geração do `gpt`.
+
+| Função | Descrição |
+|---|---|
+| `llama.new(vocab, d, block_size, hidden, heads, seed: int) -> Result<Llama>` | constrói um modelo Llama-style (`d` divisível por `heads`) |
+
+**`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`),
+`generate(prompt_ids, n_new, temperature, seed) -> Result<list[int]>`,
+`save(path)`/`load(path)` (*safetensors*, valida formas), `block_size`/`vocab`.
 
 ### `tokenizer`
 Conversão texto ↔ ids de tokens (nível de caráter e BPE).

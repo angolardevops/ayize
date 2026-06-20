@@ -247,6 +247,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
         "gpt" => Some(module("gpt", &[("new", gpt_new), ("classifier", gpt_classifier_new)])),
+        "llama" => Some(module("llama", &[("new", llama_new)])),
         "nn" => Some(module(
             "nn",
             &[
@@ -256,6 +257,8 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("add_bias", nn_add_bias),
                 ("relu", nn_relu),
                 ("gelu", nn_gelu),
+                ("silu", nn_silu),
+                ("mul", nn_mul),
                 ("rms_norm", nn_rms_norm),
                 ("rope", nn_rope),
                 ("softmax_rows", nn_softmax_rows),
@@ -349,6 +352,7 @@ pub fn call_method(
             data.downcast_ref::<ayize_stdlib::frame::Lazy>().map(|l| lazy_method(l, method, args))
         }
         "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
+        "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
         }
@@ -3167,6 +3171,80 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, &mut rng)))
 }
 
+fn llama_new(args: &[Value]) -> Result<Value, String> {
+    let dim = |i: usize, what: &str| -> Result<usize, String> {
+        let n = as_int(args.get(i).ok_or_else(|| format!("{}: llama.new missing {what}", Code::E0533.as_str()))?, what)?;
+        if n <= 0 {
+            return Err(format!("{}: llama.new {what} must be > 0", Code::E0534.as_str()));
+        }
+        Ok(n as usize)
+    };
+    let (vocab, d, block, hidden, heads) =
+        (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
+    if !d.is_multiple_of(heads) {
+        return Err(format!("{}: llama.new d ({d}) must be divisible by heads ({heads})", Code::E0562.as_str()));
+    }
+    let seed = as_int(args.get(5).ok_or_else(|| crate::codes::err(Code::E0533, "llama.new expects a seed"))?, "seed")? as u64;
+    let mut rng = ayize_stdlib::random::Rng::new(seed);
+    Ok(obj("Llama", ayize_stdlib::gpt::Llama::new(vocab, d, block, hidden, heads, &mut rng)))
+}
+
+fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .train(ids, steps, lr) → {first, last}
+        "train" => {
+            let ids = arg_ids(args, 0, "train")?;
+            let steps = req_count(args, 1, "steps")?;
+            let lr = as_float(args, 2, "train")?;
+            let (first, last) = ayize_stdlib::gpt::train_next_token_llama(m, &ids, steps, lr);
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
+                ("first".to_string(), Value::Float(first)),
+                ("last".to_string(), Value::Float(last)),
+            ]))))
+        }
+        // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
+        "generate" => {
+            let prompt = arg_ids(args, 0, "generate")?;
+            if prompt.is_empty() {
+                return Ok(err("generate: prompt must have at least one token id"));
+            }
+            let n_new = req_count(args, 1, "n_new")?;
+            let temp = as_float(args, 2, "generate")?;
+            let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
+            let mut rng = ayize_stdlib::random::Rng::new(seed);
+            let out = m.generate(&prompt, n_new, temp, &mut rng);
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+        }
+        // .save(path) → grava os pesos em safetensors. Devolve nil.
+        "save" => {
+            let path = arg_str(args, 0, "save")?;
+            let bytes = ayize_stdlib::checkpoint::save_state(&m.state());
+            std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
+            Ok(Value::Nil)
+        }
+        // .load(path) → carrega pesos safetensors PARA ESTE modelo (valida shapes).
+        "load" => {
+            let path = arg_str(args, 0, "load")?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+            for (name, expected) in m.state() {
+                match map.get(&name) {
+                    Some(loaded) if loaded.shape != expected.shape => {
+                        return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(), loaded.shape, expected.shape));
+                    }
+                    Some(_) => {}
+                    None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
+                }
+            }
+            m.load_state(&map);
+            Ok(Value::Nil)
+        }
+        "block_size" => Ok(Value::Int(m.block_size as i64)),
+        "vocab" => Ok(Value::Int(m.vocab as i64)),
+        other => Err(format!("{}: Llama has no method `{other}` (try train/generate/save/load/block_size/vocab)", Code::E0542.as_str())),
+    }
+}
+
 fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         // .lora(rank, [alpha=rank], [seed=0]) → ativa PEFT/LoRA: congela a base e passa
@@ -3423,6 +3501,12 @@ fn nn_relu(args: &[Value]) -> Result<Value, String> {
 }
 fn nn_gelu(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::gelu(arg_var(args, 0, "gelu")?)))
+}
+fn nn_silu(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::silu(arg_var(args, 0, "silu")?)))
+}
+fn nn_mul(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::mul(arg_var(args, 0, "mul")?, arg_var(args, 1, "mul")?)))
 }
 fn nn_rms_norm(args: &[Value]) -> Result<Value, String> {
     let x = arg_var(args, 0, "rms_norm")?;
