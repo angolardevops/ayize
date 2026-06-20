@@ -39,7 +39,28 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("token_hex", crypto_token_hex),
             ],
         )),
-        "hash" => Some(module("hash", &[("sha256_hex", hash_sha256_hex), ("sha256", hash_sha256)])),
+        "hash" => Some(module(
+            "hash",
+            &[
+                ("sha256_hex", hash_sha256_hex),
+                ("sha256", hash_sha256),
+                ("sha512_hex", hash_sha512_hex),
+                ("sha512", hash_sha512),
+                ("hmac_sha256_hex", hash_hmac_sha256_hex),
+                ("hmac_sha256", hash_hmac_sha256),
+            ],
+        )),
+        "encoding" => Some(module(
+            "encoding",
+            &[
+                ("base64_encode", enc_b64_encode),
+                ("base64_decode", enc_b64_decode),
+                ("hex_encode", enc_hex_encode),
+                ("hex_decode", enc_hex_decode),
+                ("url_encode", enc_url_encode),
+                ("url_decode", enc_url_decode),
+            ],
+        )),
         "path" => Some(module(
             "path",
             &[
@@ -536,10 +557,55 @@ fn hash_sha256_hex(args: &[Value]) -> Result<Value, String> {
 
 fn hash_sha256(args: &[Value]) -> Result<Value, String> {
     let bytes = as_bytes(args.first())?;
-    let digest = ayize_stdlib::hash::sha256(&bytes);
-    Ok(Value::List(Rc::new(std::cell::RefCell::new(
-        digest.iter().map(|b| Value::Int(*b as i64)).collect(),
-    ))))
+    Ok(byte_array_value(&ayize_stdlib::hash::sha256(&bytes)))
+}
+fn hash_sha512_hex(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::hash::sha512_hex(&as_bytes(args.first())?))))
+}
+fn hash_sha512(args: &[Value]) -> Result<Value, String> {
+    Ok(byte_array_value(&ayize_stdlib::hash::sha512(&as_bytes(args.first())?)))
+}
+fn hash_hmac_sha256_hex(args: &[Value]) -> Result<Value, String> {
+    let key = as_bytes(args.first())?;
+    let msg = as_bytes(args.get(1))?;
+    Ok(Value::Str(Rc::new(ayize_stdlib::hash::hmac_sha256_hex(&key, &msg))))
+}
+fn hash_hmac_sha256(args: &[Value]) -> Result<Value, String> {
+    let key = as_bytes(args.first())?;
+    let msg = as_bytes(args.get(1))?;
+    Ok(byte_array_value(&ayize_stdlib::hash::hmac_sha256(&key, &msg)))
+}
+fn byte_array_value(b: &[u8]) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(b.iter().map(|x| Value::Int(*x as i64)).collect())))
+}
+
+// ── encoding (base64/hex/url) ────────────────────────────────────────────────
+fn enc_b64_encode(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::base64_encode(&as_bytes(args.first())?))))
+}
+fn enc_b64_decode(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::encoding::base64_decode(arg_str(args, 0, "base64_decode")?.as_str()) {
+        Ok(b) => ok(byte_array_value(&b)),
+        Err(e) => err(e),
+    })
+}
+fn enc_hex_encode(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::hex_encode(&as_bytes(args.first())?))))
+}
+fn enc_hex_decode(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::encoding::hex_decode(arg_str(args, 0, "hex_decode")?.as_str()) {
+        Ok(b) => ok(byte_array_value(&b)),
+        Err(e) => err(e),
+    })
+}
+fn enc_url_encode(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::encoding::url_encode(arg_str(args, 0, "url_encode")?.as_str()))))
+}
+fn enc_url_decode(args: &[Value]) -> Result<Value, String> {
+    Ok(match ayize_stdlib::encoding::url_decode(arg_str(args, 0, "url_decode")?.as_str()) {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(e),
+    })
 }
 
 // ── path (manipulação de caminhos, puro) ─────────────────────────────────────
