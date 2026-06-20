@@ -550,6 +550,18 @@ Conversão texto ↔ ids de tokens (nível de caráter e BPE).
 **`CharTokenizer` / `Bpe`** (mesma interface) — `vocab_size() -> int`,
 `encode(s: string) -> list[int]`, `decode(ids: list[int]) -> string`.
 
+### `bpe`
+Carrega um tokenizer **BPE byte-level real** do HuggingFace (`tokenizer.json` —
+GPT-2/Llama-3/…). `encode`/`decode` validados **bit-a-bit** contra a lib `tokenizers`
+(AEP-14). É a ponte texto↔ids para usar um modelo do ecossistema de ponta a ponta.
+
+| Função | Descrição |
+|---|---|
+| `bpe.from_file(path) -> Result<Bpe>` | carrega de um `tokenizer.json` (modelo BPE byte-level) |
+
+**`Bpe` (HF)** — `encode(text: string) -> list[int]`, `decode(ids: list[int]) -> string`,
+`vocab_size() -> int`.
+
 ### `quant`
 Quantização Q8/Q4 de pesos + matmul quantizado.
 

@@ -6,6 +6,7 @@
 //! módulo migra de Rust para Ayize (`.az`).
 
 pub mod autograd;
+pub mod bpe;
 pub mod checkpoint;
 #[cfg(feature = "parquet")]
 pub mod arrow_io;

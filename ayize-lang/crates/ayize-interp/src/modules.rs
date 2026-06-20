@@ -248,6 +248,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
         "gpt" => Some(module("gpt", &[("new", gpt_new), ("classifier", gpt_classifier_new)])),
         "llama" => Some(module("llama", &[("new", llama_new)])),
+        "bpe" => Some(module("bpe", &[("from_file", hf_bpe_from_file)])),
         "nn" => Some(module(
             "nn",
             &[
@@ -353,6 +354,7 @@ pub fn call_method(
         }
         "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
+        "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
         }
@@ -3169,6 +3171,36 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
     let seed = as_int(args.get(5).ok_or_else(|| crate::codes::err(Code::E0533, "gpt.new expects a seed"))?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
     Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, &mut rng)))
+}
+
+/// `bpe.from_file(path)` → carrega um tokenizer BPE byte-level de um `tokenizer.json`
+/// (HuggingFace). Devolve um objeto `Bpe` com `.encode`/`.decode`/`.vocab_size`.
+fn hf_bpe_from_file(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "from_file")?;
+    let src = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    let tok = ayize_stdlib::bpe::Bpe::from_json(&src).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+    Ok(obj("HfBpe", tok))
+}
+
+fn hf_bpe_method(t: &ayize_stdlib::bpe::Bpe, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .encode(text) → list[int] (ids do tokenizer)
+        "encode" => {
+            let text = arg_str(args, 0, "encode")?;
+            let ids = t.encode(&text).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+        }
+        // .decode(ids) → string
+        "decode" => {
+            let ids = arg_ids(args, 0, "decode")?;
+            let ids32: Vec<u32> = ids.iter().map(|&n| n as u32).collect();
+            let s = t.decode(&ids32).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+            Ok(Value::Str(Rc::new(s)))
+        }
+        "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
+        other => Err(format!("{}: Bpe has no method `{other}` (try encode/decode/vocab_size)", Code::E0542.as_str())),
+    }
 }
 
 fn llama_new(args: &[Value]) -> Result<Value, String> {
