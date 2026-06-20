@@ -93,8 +93,8 @@ impl Resolver {
         for &builtin in BUILTINS {
             self.declare(builtin); // funções nativas embutidas (ver ayize-interp)
         }
-        for module in &prog.imports {
-            self.declare(module); // `import log` põe `log` em scope
+        for (_module, binding) in &prog.imports {
+            self.declare(binding); // `import log` põe `log` (ou o alias `as`) em scope
         }
         for f in &prog.functions {
             self.declare(&f.name);

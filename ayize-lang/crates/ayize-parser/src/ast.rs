@@ -343,7 +343,8 @@ pub struct Contract {
 pub struct Program {
     /// Módulos importados (`import log` → `"log"`). O primeiro segmento de um
     /// caminho com pontos (`import a.b` → `"a"`).
-    pub imports: Vec<String>,
+    /// `(módulo a carregar, nome a que fica ligado)`. Sem `as`, o binding é o próprio nome.
+    pub imports: Vec<(String, String)>,
     pub functions: Vec<Function>,
     pub types: Vec<TypeDecl>,
     pub contracts: Vec<Contract>,
