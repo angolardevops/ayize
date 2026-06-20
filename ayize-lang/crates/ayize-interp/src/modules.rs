@@ -204,7 +204,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "dlpack",
             &[("capsule", dlpack_capsule), ("from_capsule", dlpack_from_capsule), ("describe", dlpack_describe)],
         )),
-        "onnx" => Some(module("onnx", &[("info", onnx_info), ("load", onnx_load)])),
+        "onnx" => Some(module("onnx", &[("info", onnx_info), ("load", onnx_load), ("run", onnx_run)])),
         "vllm" => Some(module("vllm", &[("simulate", vllm_simulate)])),
         "zero" => Some(module("zero", &[("partition", zero_partition), ("memory", zero_memory)])),
         "dist" => Some(module(
@@ -1788,6 +1788,32 @@ fn onnx_load(args: &[Value]) -> Result<Value, String> {
             format!("initializer `{name}` has unsupported dtype {} (only FLOAT/INT64 are decoded)", t.data_type),
         )),
     }
+}
+
+/// `onnx.run(path, inputs)` — executa o grafo (AEP-10 Fase-1). `inputs` é um mapa
+/// nome→Tensor para cada input do grafo; devolve um mapa nome→Tensor com os outputs.
+fn onnx_run(args: &[Value]) -> Result<Value, String> {
+    use std::collections::HashMap;
+    let bytes = std::fs::read(arg_str(args, 0, "run")?)
+        .map_err(|e| crate::codes::err(Code::E0536, format!("could not read: {e}")))?;
+    let m = ayize_stdlib::onnx::parse(&bytes)?;
+    let inputs_map = match args.get(1) {
+        Some(Value::Map(m)) => m.clone(),
+        _ => return Err(crate::codes::err(Code::E0531, "onnx.run: o 2.º argumento tem de ser um mapa nome→Tensor")),
+    };
+    let mut inputs: HashMap<String, ayize_stdlib::linalg::Tensor> = HashMap::new();
+    for (name, v) in inputs_map.borrow().iter() {
+        let t = match v {
+            Value::Object { type_name, data } if type_name.as_str() == "Tensor" => data
+                .downcast_ref::<ayize_stdlib::linalg::Tensor>()
+                .ok_or_else(|| crate::codes::err(Code::E0531, "onnx.run: Tensor corrompido"))?,
+            other => return Err(crate::codes::err(Code::E0531, format!("onnx.run: input `{name}` tem de ser um Tensor, não {}", crate::value::type_name(other)))),
+        };
+        inputs.insert(name.clone(), t.clone());
+    }
+    let out = ayize_stdlib::onnx::run(&m, &inputs)?;
+    let pairs: Vec<(String, Value)> = out.into_iter().map(|(k, t)| (k, obj("Tensor", t))).collect();
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
 }
 
 // ── dataset: carregar dados para treino (Parte 16) ───────────────────────────
