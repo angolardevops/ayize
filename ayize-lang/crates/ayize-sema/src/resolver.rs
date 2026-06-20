@@ -17,6 +17,7 @@ const BUILTINS: &[&str] = &[
     "len",
     "str",
     "bytes",
+    "from_bytes",
     "close",
     "recv_ok",
 ];

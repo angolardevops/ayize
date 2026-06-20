@@ -23,7 +23,7 @@ ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
 |---|---|
 | Núcleo / sistema | [`math`](#math) · [`stats`](#stats) · [`random`](#random) · [`crypto`](#crypto) · [`hash`](#hash) · [`time`](#time) · [`regex`](#regex) · [`complex`](#complex) |
 | Computação científica (f64) | [`sci`](#sci) |
-| Ficheiros / dados | [`io`](#io) · [`fs`](#fs) · [`path`](#path) · [`os`](#os) · [`flags`](#flags) · [`csv`](#csv) · [`json`](#json) · [`toml`](#toml) · [`yaml`](#yaml) · [`log`](#log) |
+| Ficheiros / dados | [`io`](#io) · [`fs`](#fs) · [`path`](#path) · [`os`](#os) · [`flags`](#flags) · [`csv`](#csv) · [`json`](#json) · [`toml`](#toml) · [`yaml`](#yaml) · [`encoding`](#encoding) · [`log`](#log) |
 | Erros & controlo | [`error`](#error) · [`context`](#context) |
 | Rede | [`net`](#net) · [`http`](#http) |
 | Tensores / dados analíticos | [`linalg`](#linalg) · [`data`](#data) · [`dataset`](#dataset) · [`image`](#image) |
@@ -93,12 +93,24 @@ CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem *
 | `crypto.token_hex(n: int) -> Result<string>` | token hex a partir de `n` bytes |
 
 ### `hash`
-Resumos SHA-256 sobre listas de bytes.
+Resumos e MAC sobre listas de bytes (usa `bytes(s)` para converter uma string).
 
 | Função | Descrição |
 |---|---|
-| `hash.sha256_hex(bytes: list[int]) -> string` | SHA-256 em hex |
-| `hash.sha256(bytes: list[int]) -> list[int]` | SHA-256 em 32 bytes crus |
+| `hash.sha256_hex(bytes) -> string` · `hash.sha256(bytes) -> list[int]` | SHA-256 (hex / 32 bytes) |
+| `hash.sha512_hex(bytes) -> string` · `hash.sha512(bytes) -> list[int]` | SHA-512 (hex / 64 bytes) |
+| `hash.hmac_sha256_hex(key, msg) -> string` · `hash.hmac_sha256(key, msg) -> list[int]` | HMAC-SHA256 (RFC 2104) |
+
+### `encoding`
+Base64, hexadecimal e percent-encoding (URL) — a base de trabalho web/API/auth.
+
+| Função | Descrição |
+|---|---|
+| `encoding.base64_encode(bytes) -> string` · `encoding.base64_decode(s) -> Result<list[int]>` | Base64 (RFC 4648) |
+| `encoding.hex_encode(bytes) -> string` · `encoding.hex_decode(s) -> Result<list[int]>` | hexadecimal |
+| `encoding.url_encode(s: string) -> string` · `encoding.url_decode(s) -> Result<string>` | percent-encoding |
+
+> Conversões string↔bytes: `bytes(s)` (string → bytes) e `from_bytes(list)` (bytes → `Result<string>`).
 
 ### `time`
 Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
