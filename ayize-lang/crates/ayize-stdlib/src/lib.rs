@@ -45,6 +45,7 @@ pub mod quant;
 pub mod random;
 pub mod regex;
 pub mod safetensors;
+pub mod sample;
 pub mod sci;
 pub mod stats;
 pub mod serve;
@@ -52,6 +53,7 @@ pub mod dist;
 pub mod dlpack;
 pub mod onnx;
 pub mod spm;
+pub mod uuid;
 pub mod time;
 pub mod tokenizer;
 
