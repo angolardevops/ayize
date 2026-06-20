@@ -1,0 +1,475 @@
+# Apêndice — Módulos *builtin* do Ayize
+
+Referência completa de **todos os módulos da biblioteca padrão** e de **todas as
+suas funções e métodos**. Tudo o que está aqui é importado com `import <módulo>` e
+está implementado de raiz, sem dependências externas, em `crates/ayize-stdlib/` e
+ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
+
+## Convenções
+
+- **Assinaturas.** `modulo.funcao(arg: tipo, ...) -> retorno`. Os tipos são os do
+  Ayize: `int`, `float`, `number` (int ou float), `string`, `bool`, `list`, `map`,
+  `nil`, mais os tipos-objecto da stdlib (`Tensor`, `Regex`, `Frame`, `Gpt`, …).
+- **`?` (Result).** Funções marcadas com **`Result`** podem falhar; desempacota-as
+  com `?` (propaga o erro) ou com `match`/`.unwrap_or(...)`. Ver
+  [Erros como valores](LANGUAGE.md) e [`docs/ERRORS.md`](ERRORS.md).
+- **`?` no tipo de retorno** (ex.: `string?`) significa "ou `nil`".
+- **Objectos.** Vários módulos devolvem objectos com métodos próprios
+  (ex.: `regex.new(...)` → `Regex`); os métodos estão listados sob o seu tipo.
+
+Índice rápido por domínio:
+
+| Domínio | Módulos |
+|---|---|
+| Núcleo / sistema | [`math`](#math) · [`stats`](#stats) · [`random`](#random) · [`crypto`](#crypto) · [`hash`](#hash) · [`time`](#time) · [`regex`](#regex) · [`complex`](#complex) |
+| Ficheiros / dados | [`io`](#io) · [`fs`](#fs) · [`path`](#path) · [`os`](#os) · [`flags`](#flags) · [`csv`](#csv) · [`json`](#json) · [`toml`](#toml) · [`yaml`](#yaml) · [`log`](#log) |
+| Rede | [`http`](#http) |
+| Tensores / dados analíticos | [`linalg`](#linalg) · [`data`](#data) · [`dataset`](#dataset) · [`image`](#image) |
+| LLMs / treino | [`nn`](#nn) · [`gpt`](#gpt) · [`tokenizer`](#tokenizer) · [`quant`](#quant) · [`kvcache`](#kvcache) |
+| Formatos / interop de modelos | [`gguf`](#gguf) · [`onnx`](#onnx) · [`dlpack`](#dlpack) |
+| Escala / distribuído | [`dist`](#dist) · [`zero`](#zero) · [`vllm`](#vllm) |
+
+---
+
+## Núcleo & sistema
+
+### `math`
+Funções numéricas escalares (aceitam `int` ou `float`).
+
+| Função | Descrição |
+|---|---|
+| `math.sqrt(x: number) -> float` | raiz quadrada |
+| `math.exp(x: number) -> float` | `e^x` |
+| `math.ln(x: number) -> float` | logaritmo natural |
+| `math.log10(x: number) -> float` | logaritmo base 10 |
+| `math.sin/cos/tan(x: number) -> float` | trigonometria |
+| `math.floor(x: number) -> int` | arredonda para baixo |
+| `math.ceil(x: number) -> int` | arredonda para cima |
+| `math.round(x: number) -> int` | arredonda ao mais próximo |
+| `math.abs(x: number) -> number` | valor absoluto (preserva int/float) |
+| `math.pow(x: number, y: number) -> float` | `x^y` |
+| `math.min(a, b) -> number` / `math.max(a, b) -> number` | menor / maior (tipo preservado) |
+
+### `stats`
+Estatística descritiva sobre listas numéricas. Devolvem `nil` se a lista for vazia.
+
+| Função | Descrição |
+|---|---|
+| `stats.sum(xs: list[number]) -> float` | soma |
+| `stats.mean(xs) -> float?` | média |
+| `stats.median(xs) -> float?` | mediana |
+| `stats.min(xs) -> float?` / `stats.max(xs) -> float?` | mínimo / máximo |
+| `stats.var(xs, sample?: bool = false) -> float?` | variância (amostral se `true`) |
+| `stats.std(xs, sample?: bool = false) -> float?` | desvio-padrão |
+| `stats.quantile(xs, q: float) -> float?` | quantil `q` |
+| `stats.corr(xs, ys) -> float?` | correlação de Pearson |
+
+### `random`
+PRNG reprodutível e semeável (xoshiro). `random.Rng(seed)` → objecto `Rng`.
+
+**`Rng`**
+
+| Método | Descrição |
+|---|---|
+| `rng.next_u64() -> int` | próximo inteiro de 64 bits |
+| `rng.next_f64() -> float` | próximo float em `[0, 1)` |
+| `rng.uniform(lo: float, hi: float) -> float` | float uniforme em `[lo, hi)` |
+| `rng.normal(mean: float, std: float) -> float` | amostra gaussiana |
+| `rng.range(lo: int, hi: int) -> int` | inteiro uniforme em `[lo, hi)` |
+| `rng.shuffle(xs: list) -> nil` | baralha `xs` no sítio (Fisher–Yates) |
+
+> Para aleatoriedade **criptográfica** (chaves, tokens) usa o módulo [`crypto`](#crypto).
+
+### `crypto`
+CSPRNG do SO: bytes/inteiros/tokens criptograficamente seguros. Todas devolvem **`Result`**.
+
+| Função | Descrição |
+|---|---|
+| `crypto.rand_bytes(n: int) -> Result<list[int]>` | `n` bytes aleatórios (0–255) |
+| `crypto.rand_u64() -> Result<int>` | inteiro aleatório de 64 bits |
+| `crypto.rand_below(max: int) -> Result<int>` | uniforme em `[0, max)`, `max > 0` |
+| `crypto.token_hex(n: int) -> Result<string>` | token hex a partir de `n` bytes |
+
+### `hash`
+Resumos SHA-256 sobre listas de bytes.
+
+| Função | Descrição |
+|---|---|
+| `hash.sha256_hex(bytes: list[int]) -> string` | SHA-256 em hex |
+| `hash.sha256(bytes: list[int]) -> list[int]` | SHA-256 em 32 bytes crus |
+
+### `time`
+Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
+
+| Função | Descrição |
+|---|---|
+| `time.unix_secs() -> int` | segundos desde a época UNIX |
+| `time.Duration.from_secs/from_millis/from_micros/from_nanos(n: int) -> Duration` | constrói uma duração |
+| `time.Stopwatch.start() -> Stopwatch` | inicia um cronómetro |
+| `time.Instant.now() -> Instant` | captura o instante actual |
+
+**`Duration`** — `millis() -> int`, `micros() -> int`, `nanos() -> int`,
+`secs_f64() -> float`, `add(other: Duration) -> Duration`.
+**`Stopwatch`** — `elapsed() -> Duration` (tempo desde o início).
+**`Instant`** — `elapsed() -> Duration`, `since(earlier: Instant) -> Duration`.
+
+### `regex`
+Motor de expressões regulares (estilo Thompson). `regex.new(pat)` → **`Result<Regex>`**.
+
+**`Regex`**
+
+| Método | Descrição |
+|---|---|
+| `re.is_match(s: string) -> bool` | casa em qualquer posição |
+| `re.find(s: string) -> string?` | texto do primeiro match, ou `nil` |
+| `re.replace_all(s: string, rep: string) -> string` | substitui todos os matches |
+
+### `complex`
+Números complexos e DFT/IDFT (base de sinal e de computação quântica).
+
+| Função | Descrição |
+|---|---|
+| `complex.new(re: float, im: float) -> Complex` | constrói `re + im·i` |
+| `complex.i() -> Complex` | unidade imaginária |
+| `complex.dft(xs: list[Complex]) -> list[Complex]` | transformada discreta de Fourier |
+| `complex.idft(xs: list[Complex]) -> list[Complex]` | DFT inversa |
+
+**`Complex`** — `re() -> float`, `im() -> float`, `abs() -> float`,
+`scale(s: float)`, `conj()`, `exp()`, `add(o: Complex)`, `mul(o: Complex)`.
+
+---
+
+## Ficheiros, sistema & configuração
+
+### `io`
+Leitura/escrita de texto em ficheiros. Todas devolvem **`Result`**.
+
+| Função | Descrição |
+|---|---|
+| `io.read_to_string(path: string) -> Result<string>` | lê o ficheiro inteiro como texto |
+| `io.write(path: string, content: string) -> Result<nil>` | escreve texto |
+| `io.read_lines(path: string) -> Result<list[string]>` | lê como lista de linhas |
+
+### `fs`
+Consultas ao sistema de ficheiros e operações sobre directorias.
+
+| Função | Descrição |
+|---|---|
+| `fs.exists(path) -> bool` · `fs.is_dir(path) -> bool` · `fs.is_file(path) -> bool` | testes de existência/tipo |
+| `fs.size(path) -> Result<int>` | tamanho em bytes |
+| `fs.read_dir(path) -> Result<list[string]>` | entradas da directoria |
+| `fs.create_dir_all(path) -> Result<nil>` | cria a árvore de directorias |
+| `fs.remove_file(path) -> Result<nil>` · `fs.remove_dir_all(path) -> Result<nil>` | apaga ficheiro / árvore |
+| `fs.walk(path) -> Result<list[string]>` | listagem recursiva de ficheiros |
+
+### `path`
+Manipulação pura de strings de caminho (não toca no disco).
+
+| Função | Descrição |
+|---|---|
+| `path.join(a: string, b: string) -> string` | junta dois segmentos |
+| `path.parent(p) -> string?` · `path.basename(p) -> string?` | directoria-pai / componente final |
+| `path.ext(p) -> string?` · `path.stem(p) -> string?` | extensão / nome sem extensão |
+| `path.is_absolute(p) -> bool` | se o caminho é absoluto |
+
+### `os`
+Variáveis de ambiente, argumentos, directoria actual e subprocessos.
+
+| Função | Descrição |
+|---|---|
+| `os.env(key: string) -> string?` | valor de uma variável, ou `nil` |
+| `os.set_env(key, value) -> nil` | define uma variável |
+| `os.vars() -> map` | todas as variáveis como `{chave: valor}` |
+| `os.args() -> list[string]` | argumentos do processo |
+| `os.cwd() -> Result<string>` | directoria de trabalho actual |
+| `os.exec(cmd: string, args?: list[string]) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}` |
+
+### `flags`
+Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
+`flags.parse(argv: list[string]) -> Args`.
+
+**`Args`** — `get(key) -> string?`, `has(key) -> bool` (alias `contains`),
+`positionals() -> list[string]`.
+
+### `csv`
+*Parse* e escrita de CSV.
+
+| Função | Descrição |
+|---|---|
+| `csv.parse(text) -> Result<list[list[string]]>` | linhas de células-string |
+| `csv.parse_with_header(text) -> Result<list[map]>` | lista de mapas `{coluna: valor}` |
+| `csv.write(rows: list[list[string]]) -> string` | serializa linhas para CSV |
+
+### `json`
+*Parse*/serialização de JSON (inteiros exactos preservados).
+
+| Função | Descrição |
+|---|---|
+| `json.parse(text) -> Result<any>` | JSON → nil/bool/int/float/string/list/map |
+| `json.to_string(v) -> Result<string>` | serializa compacto |
+| `json.jq(v, indent?: int = 2) -> Result<string>` | *pretty-print* com indentação |
+
+### `toml`
+Config TOML (sobre a mesma árvore do JSON).
+
+| Função | Descrição |
+|---|---|
+| `toml.parse(text) -> Result<map>` | *parse* de uma string TOML |
+| `toml.to_string(table: map) -> Result<string>` | serializa para TOML |
+| `toml.read(path) -> Result<map>` · `toml.write(path, table) -> Result<nil>` | lê / escreve um ficheiro |
+
+### `yaml`
+Config YAML (sobre a mesma árvore do JSON).
+
+| Função | Descrição |
+|---|---|
+| `yaml.parse(text) -> Result<any>` · `yaml.to_string(v) -> Result<string>` | *parse* / serializa |
+| `yaml.read(path) -> Result<any>` · `yaml.write(path, v) -> Result<nil>` | lê / escreve um ficheiro |
+
+### `log`
+*Logging* estruturado (info/warn/error) para `stderr`, com campos opcionais.
+
+| Função | Descrição |
+|---|---|
+| `log.info(msg: string, fields?: list[(string, string)]) -> nil` | nível info, com `[(k, v)]` opcional |
+| `log.warn(msg, fields?) -> nil` · `log.error(msg, fields?) -> nil` | níveis warn / error |
+
+---
+
+## Rede
+
+### `http`
+Cliente HTTP e servidor mínimo, seguros por defeito.
+
+| Função | Descrição |
+|---|---|
+| `http.get(url: string) -> Result<map>` | GET → `{status, body, ok}` |
+| `http.post(url: string, body: string) -> Result<map>` | POST de um corpo JSON → `{status, body, ok}` |
+| `http.dispatch(handler: fn, request: map) -> Result<any>` | corre um *handler* sobre `{method, path, body}` |
+| `http.serve(addr: string, handler: fn) -> Result<nil>` | servidor HTTP/1.1 bloqueante; despacha cada pedido ao *handler* |
+
+---
+
+## Tensores & dados
+
+### `linalg`
+Tensores n-dimensionais de primeira classe (o núcleo da via de IA). Os
+construtores devolvem `Tensor`; `matrix` devolve **`Result`**. Suporta os
+operadores `a @ b` (matmul) e `a + b` (soma elemento-a-elemento).
+
+**Construtores**
+
+| Função | Descrição |
+|---|---|
+| `linalg.matrix(rows: int, cols: int, data: list[number]) -> Result<Tensor>` | tensor 2-D a partir de dados achatados |
+| `linalg.vector(data: list[number]) -> Tensor` | tensor 1-D |
+| `linalg.zeros(shape: list[int]) -> Tensor` · `linalg.ones(shape) -> Tensor` | preenchido com 0 / 1 |
+| `linalg.full(shape: list[int], value: number) -> Tensor` | preenchido com uma constante |
+| `linalg.arange(n: int, start?: number = 0, step?: number = 1) -> Tensor` | rampa de `n` valores |
+| `linalg.randn(rows: int, cols: int, seed: int) -> Tensor` | `rows×cols` ~ N(0, 1/√cols), determinístico |
+| `linalg.num_threads() -> int` | nº de *workers* do paralelismo |
+
+**`Tensor`** — forma & dados: `shape() -> list[int]`, `ndim() -> int`,
+`to_list() -> list[float]`, `reshape(shape) -> Result`, `permute(axes) -> Result`,
+`slice(axis, start, end) -> Result`, `transpose() -> Result`.
+
+Álgebra (devolvem `Result` quando indicado): `matmul(o) -> Result`,
+`matmul_parallel(o, threads?) -> Result`, `bmm(o) -> Result`, `dot(o) -> Result`,
+`add(o)/sub(o)/mul(o)/div(o) -> Result`, `scale(s)`.
+
+Elemento-a-elemento: `exp()`, `log()`, `sqrt()`, `abs()`, `sin()`, `cos()`,
+`neg()`, `pow(p)`, `relu()`, `softmax()`.
+
+Redução: `sum(axis?)`, `mean(axis?)`, `max(axis?)`, `min(axis?)` (com `axis`
+devolvem `Result<Tensor>`; sem `axis`, um `float`), `var() -> float`,
+`std() -> float`, `argmax() -> int`, `is_finite() -> bool`.
+
+### `data`
+Mini-*DataFrame* colunar (`Frame`) + análise. `read_csv`/`from_csv` devolvem
+**`Result<Frame>`**. `read_parquet`/`write_parquet` exigem a *feature* `parquet`.
+
+| Função | Descrição |
+|---|---|
+| `data.read_csv(path) -> Result<Frame>` · `data.from_csv(text) -> Result<Frame>` | lê CSV de ficheiro / de texto |
+| `data.read_parquet(path) -> Result<Frame>` | lê Parquet (*feature* `parquet`) |
+
+**`Frame`** — `shape() -> [nrows, ncols]`, `nrows()`, `ncols()`,
+`columns() -> list[string]`, `schema() -> map`, `head(n?: int = 5)`,
+`select(cols) -> Result`, `col(name) -> Result<Column>`, `filter(mask) -> Result`,
+`group_by(keys, aggs) -> Result`, `join(other, on, how?: string = "inner") -> Result`,
+`sort(by, desc?: bool = false) -> Result`, `fillna(value)`, `dropna()`,
+`with_column(name, col) -> Result`, `rename(from, to) -> Result`,
+`pivot(index, columns, values, agg?: string = "sum") -> Result`,
+`sum/mean/min/max/count(col) -> Result`, `to_rows() -> list[map]`,
+`write_parquet(path) -> Result`, `lazy() -> Lazy`.
+
+**`Column`** — `to_list()`, `len() -> int`; comparações elemento-a-elemento que
+dão uma coluna booleana: `gt/lt/ge/le/eq/ne(s)`; aritmética `add/sub/mul/div(o) -> Result`;
+agregações `sum/mean/min/max/count() -> Result`.
+
+**`Lazy`** (plano diferido; cada transformação devolve um novo `Lazy`):
+`select(cols)`, `filter(col, op, val)`, `group_by(keys, aggs)`,
+`sort(by, desc?)`, `head(n?)`, `dropna()`, `fillna(value)`, `rename(from, to)`,
+`with_column(name, left, op, right)`, e `collect() -> Result<Frame>` (executa).
+
+### `dataset`
+Carrega dados de treino de ficheiros. Todas devolvem **`Result`**.
+
+| Função | Descrição |
+|---|---|
+| `dataset.text(path) -> Result<string>` | conteúdo do ficheiro |
+| `dataset.lines(path) -> Result<list[string]>` | linhas (sem `\n`) |
+| `dataset.jsonl(path) -> Result<list[any]>` | um valor JSON por linha |
+| `dataset.split(items: list, frac: float, seed?: int) -> Result<(list, list)>` | `(treino, validação)` em `frac`; com `seed` baralha primeiro |
+
+### `image`
+Tela RGB com I/O de PPM/PNG. `image.new(w, h) -> Image`;
+`image.from_ppm(bytes) -> Result<Image>`.
+
+**`Image`** — `set(x, y, rgb: list[int])`, `get(x, y) -> list[int]`,
+`to_grayscale() -> Image`, `resize_nearest(w, h) -> Image`,
+`crop(x, y, w, h) -> Image`, `to_tensor() -> list[float]`,
+`to_ppm() -> list[int]`, `to_png() -> list[int]`.
+
+---
+
+## LLMs & treino
+
+### `nn`
+Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
+
+| Função | Descrição |
+|---|---|
+| `nn.param(t: Tensor) -> Var` | embrulha um tensor como folha treinável |
+| `nn.matmul(a: Var, b: Var) -> Var` · `nn.add(a, b)` · `nn.add_bias(a, bias)` | operações diferenciáveis |
+| `nn.relu(x) -> Var` · `nn.gelu(x)` · `nn.softmax_rows(x)` | activações |
+| `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio |
+| `nn.cross_entropy(logits: Var, targets: list[int]) -> Result<Var>` | entropia cruzada |
+| `nn.seq_logprob(logits, targets) -> Result<Var>` | log-probabilidade da sequência |
+| `nn.dpo_loss(pol_chosen, pol_rejected, ref_chosen: float, ref_rejected: float, beta: float) -> Result<Var>` | perda DPO |
+| `nn.backward(loss: Var) -> Result<nil>` | retropropaga; erra se a perda não for finita |
+| `nn.sgd(params: list[Var], lr: float) -> Result<Sgd>` · `nn.adam(params, lr) -> Result<Adam>` | optimizadores |
+
+**`Var`** — `value() -> Tensor`, `grad() -> Tensor`, `zero_grad() -> nil`.
+**`Sgd` / `Adam`** — `step() -> nil` (uma actualização), `zero_grad() -> nil`.
+
+### `gpt`
+Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`.
+
+| Função | Descrição |
+|---|---|
+| `gpt.new(vocab, d, block_size, hidden, heads, seed: int) -> Result<Gpt>` | constrói um GPT |
+| `gpt.classifier(vocab, d, block_size, hidden, heads, num_classes, seed: int) -> Result<Classifier>` | modelo de classificação (base + cabeça linear) |
+
+**`Gpt`**
+
+| Método | Descrição |
+|---|---|
+| `g.train(ids: list[int], steps: int, lr: float) -> Result<map>` | treino *next-token* → `{first, last}` (perda) |
+| `g.generate(prompt_ids: list[int], n_new: int, temperature: float, seed: int) -> Result<list[int]>` | gera tokens (prompt + novos) |
+| `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores) |
+| `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada |
+| `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors* |
+
+**`Classifier`** — `finetune(examples: list[(list[int], int)], steps, lr) -> Result<map>`
+(→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`.
+
+### `tokenizer`
+Conversão texto ↔ ids de tokens (nível de caráter e BPE).
+
+| Função | Descrição |
+|---|---|
+| `tokenizer.char(text: string) -> CharTokenizer` | tokenizer de carateres sobre o alfabeto do texto |
+| `tokenizer.bpe(text: string, vocab_size: int) -> Result<Bpe>` | treina BPE (`vocab_size ≥ 256`) |
+
+**`CharTokenizer` / `Bpe`** (mesma interface) — `vocab_size() -> int`,
+`encode(s: string) -> list[int]`, `decode(ids: list[int]) -> string`.
+
+### `quant`
+Quantização Q8/Q4 de pesos + matmul quantizado.
+
+| Função | Descrição |
+|---|---|
+| `quant.quantize(t: Tensor) -> QTensor` · `quant.dequantize(q) -> Tensor` | Q8 ida/volta |
+| `quant.quantize_q4(t) -> Q4Tensor` · `quant.dequantize_q4(q) -> Tensor` | Q4 ida/volta |
+| `quant.qmatmul(a: Tensor, b: QTensor) -> Result<Tensor>` | matmul com operando direito Q8 |
+| `quant.q4matmul(a: Tensor, b: Q4Tensor) -> Result<Tensor>` | matmul com operando direito Q4 |
+
+**`QTensor` / `Q4Tensor`** — `bytes() -> int` (tamanho em memória).
+
+### `kvcache`
+Atenção causal incremental com *KV-cache* (geração O(n) por token).
+`kvcache.KvAttention(wq: Tensor, wk: Tensor, wv: Tensor) -> KvAttention`.
+
+**`KvAttention`** — `step(x: list[float]) -> list[float]` (processa um token,
+acrescenta ao cache), `cache_len() -> int`.
+
+---
+
+## Formatos & interop de modelos
+
+### `gguf`
+Lê ficheiros de pesos GGUF (llama.cpp). Devolvem **`Result`**.
+
+| Função | Descrição |
+|---|---|
+| `gguf.info(path) -> Result<map>` | `{version, metadata, tensors: [{name, shape, dtype}, …]}` |
+| `gguf.load(path, name: string) -> Result<Tensor>` | carrega um tensor com nome, como F32 |
+
+### `onnx`
+Lê grafos e pesos de modelos ONNX. Devolvem **`Result`**.
+
+| Função | Descrição |
+|---|---|
+| `onnx.info(path) -> Result<map>` | `{ir_version, opset_version, producer, inputs, outputs, nodes, initializers}` |
+| `onnx.load(path, name: string) -> Result<Tensor \| list[int]>` | inicializador FLOAT → `Tensor`; INT64 → `list[int]` |
+
+### `dlpack`
+Interop de tensores *zero-copy* via cápsulas DLPack.
+
+| Função | Descrição |
+|---|---|
+| `dlpack.capsule(t: Tensor) -> DlCapsule` | embrulha um tensor numa cápsula DLPack |
+| `dlpack.from_capsule(c: DlCapsule) -> Result<Tensor>` | reimporta (valida f32/CPU/contíguo) |
+| `dlpack.describe(t: Tensor) -> map` | `{shape, dtype, device}` |
+
+---
+
+## Escala & distribuído
+
+### `dist`
+Operações colectivas de treino distribuído.
+
+| Função | Descrição |
+|---|---|
+| `dist.all_reduce(shards: list[list[number]], op: string) -> Result<list[float]>` | reduz com `op` ∈ {sum, mean, max, min} |
+| `dist.all_gather(shards: list[list[number]]) -> list[float]` | concatena todos os *buffers* |
+| `dist.broadcast(shards: list[list[number]], root: int) -> Result<list[float]>` | difunde o *buffer* da raiz |
+
+### `zero`
+Matemática do *sharding* de estado do optimizador (estilo DeepSpeed/ZeRO).
+
+| Função | Descrição |
+|---|---|
+| `zero.partition(n: int, workers: int) -> list[[int, int]]` | *shards* equilibrados como pares `[início, tamanho]` |
+| `zero.memory(n_params: int, workers: int, stage?: int = 0) -> int` | bytes de estado por *worker* (ZeRO estágios 0–3) |
+
+### `vllm`
+Simula *paged KV-cache* + *continuous batching*.
+
+| Função | Descrição |
+|---|---|
+| `vllm.simulate(num_blocks: int, block_size: int, requests: list[[int, int]]) -> map` | `requests` = `[prompt_len, gen_len]` → `{completed, steps, peak_concurrent, peak_blocks_used}` |
+
+---
+
+## Nota — conjuntos (`set`)
+O literal `set{ ... }` produz um `Set` de primeira classe (não é um módulo). Métodos:
+`add(v)`, `remove(v)`, `clear()`, `contains(v) -> bool`, `is_empty() -> bool`,
+`to_list() -> list`, `union(s)`, `inter(s)`, `diff(s)`, mais `len`.
+
+---
+
+Ver também: [`LANGUAGE.md`](LANGUAGE.md) (a linguagem), [`ARCHITECTURE.md`](ARCHITECTURE.md)
+(arquitetura interna), [`INSTALL.md`](INSTALL.md) (instalação) e
+[`PACKAGES.md`](PACKAGES.md) (criar e usar módulos próprios).

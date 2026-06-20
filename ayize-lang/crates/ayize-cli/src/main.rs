@@ -1,6 +1,7 @@
 //! A toolchain `ayize` — CLI estilo cargo (Parte 12).
 //!
-//! Comandos reais: `run`, `check`, `fmt`, `new`. Assenta no `ayize-driver`.
+//! Comandos reais: `run`, `check`, `fmt`, `test`, `new`, `add`, `repl`, `serve`,
+//! `completions`. Assenta no `ayize-driver`.
 
 mod fmt;
 
@@ -18,8 +19,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Cria um novo projecto Ayize.
-    New { nome: String },
+    /// Cria um novo projecto Ayize. Com --lib, cria uma biblioteca (módulo importável).
+    New {
+        nome: String,
+        /// Cria uma biblioteca (`src/<nome>.az` com `pub`-by-default) em vez de um binário.
+        #[arg(long)]
+        lib: bool,
+    },
+    /// Adiciona uma dependência ao projecto (`ayize add <nome> --path <dir>`).
+    /// Regista-a em `Ayize.toml [dependencies]` e instala-a em `ayize_modules/`.
+    Add {
+        nome: String,
+        /// Caminho local para o pacote (uma directoria com `Ayize.toml`).
+        #[arg(long)]
+        path: String,
+    },
     /// Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayize.toml.
     Run {
         ficheiro: Option<String>,
@@ -59,7 +73,8 @@ fn main() -> ExitCode {
     // e é reportado de forma limpa (ver `cmd_run`).
     std::panic::set_hook(Box::new(|_| {}));
     match Cli::parse().cmd {
-        Cmd::New { nome } => cmd_new(&nome),
+        Cmd::New { nome, lib } => cmd_new(&nome, lib),
+        Cmd::Add { nome, path } => cmd_add(&nome, &path),
         Cmd::Run { ficheiro, jit } => with_entry(ficheiro, |p| cmd_run(p, jit)),
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
@@ -187,12 +202,14 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new run repl check fmt test serve completions help"
+    local subs="new add run repl check fmt test serve completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
     fi
     case "${COMP_WORDS[1]}" in
+        new)         COMPREPLY=( $(compgen -W "--lib" -- "$cur") ) ;;
+        add)         COMPREPLY=( $(compgen -W "--path" -- "$cur") ) ;;
         run)         COMPREPLY=( $(compgen -W "--jit" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fmt)         COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         check|test)  COMPREPLY=( $(compgen -f -X '!*.az' -- "$cur") ) ;;
@@ -207,12 +224,14 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'run:correr .az' 'repl:REPL interativo' 'check:analisar' 'fmt:formatar' 'test:correr testes' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'check:analisar' 'fmt:formatar' 'test:correr testes' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
 fi
 case ${words[2]} in
+    new)         _arguments '--lib[criar biblioteca]' ;;
+    add)         _arguments '--path[caminho local]:dir:_files -/' ;;
     run)         _arguments '--jit[backend JIT]' '*:ficheiro:_files -g "*.az"' ;;
     fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
     check|test)  _arguments '*:ficheiro:_files -g "*.az"' ;;
@@ -224,6 +243,7 @@ esac
 const COMPLETIONS_FISH: &str = r#"# ayize fish completion.  Ativar:  ayize completions fish > ~/.config/fish/completions/ayize.fish
 complete -c ayize -f
 complete -c ayize -n __fish_use_subcommand -a new         -d 'criar projecto'
+complete -c ayize -n __fish_use_subcommand -a add         -d 'adicionar dependência'
 complete -c ayize -n __fish_use_subcommand -a run         -d 'correr .az'
 complete -c ayize -n __fish_use_subcommand -a repl        -d 'REPL interativo'
 complete -c ayize -n __fish_use_subcommand -a check       -d 'analisar'
@@ -231,6 +251,8 @@ complete -c ayize -n __fish_use_subcommand -a fmt         -d 'formatar'
 complete -c ayize -n __fish_use_subcommand -a test        -d 'correr testes'
 complete -c ayize -n __fish_use_subcommand -a serve       -d 'servir doc'
 complete -c ayize -n __fish_use_subcommand -a completions -d 'gerar auto-completar'
+complete -c ayize -n '__fish_seen_subcommand_from new' -l lib    -d 'criar biblioteca'
+complete -c ayize -n '__fish_seen_subcommand_from add' -l path   -d 'caminho local'
 complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
 complete -c ayize -n '__fish_seen_subcommand_from fmt' -l check -d 'so verifica'
 complete -c ayize -n '__fish_seen_subcommand_from serve' -a doc
@@ -462,25 +484,177 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
     }
 }
 
-fn cmd_new(nome: &str) -> ExitCode {
+/// `ayize new <nome> [--lib]` — cria a estrutura de um projecto/pacote:
+///   <nome>/Ayize.toml      (manifesto: [package] + [dependencies])
+///   <nome>/src/main.az     (binário)  ou  <nome>/src/<nome>.az (biblioteca)
+///   <nome>/.gitignore      (ignora ayize_modules/)
+/// Um binário tem `entry = "src/main.az"` e corre com `ayize run`. Uma biblioteca
+/// tem `lib = "src/<nome>.az"` e importa-se noutro projecto via `ayize add`.
+fn cmd_new(nome: &str, lib: bool) -> ExitCode {
     use std::fs;
+    if std::path::Path::new(nome).exists() {
+        eprintln!("could not create project '{nome}': path already exists");
+        return ExitCode::FAILURE;
+    }
     if fs::create_dir_all(format!("{nome}/src")).is_err() {
         eprintln!("could not create project '{nome}'");
         return ExitCode::FAILURE;
     }
+    let kind = if lib {
+        format!("lib = \"src/{nome}.az\"")
+    } else {
+        "entry = \"src/main.az\"".to_string()
+    };
     let manifest = format!(
-        "[package]\nname = \"{nome}\"\nversion = \"0.1.0\"\nedition = \"2026\"\nentry = \"src/main.az\"\n"
+        "[package]\nname = \"{nome}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n{kind}\n\n\
+         # Dependências locais: adiciona com `ayize add <nome> --path <dir>`.\n[dependencies]\n"
     );
-    let main_az = "fn main() {\n    print(\"Olá, Ayize!\")\n}\n";
     let _ = fs::write(format!("{nome}/Ayize.toml"), manifest);
-    let _ = fs::write(format!("{nome}/src/main.az"), main_az);
-    println!("project '{nome}' created");
+    let _ = fs::write(format!("{nome}/.gitignore"), "/ayize_modules/\n");
+    if lib {
+        // Biblioteca: as funções de topo ficam acessíveis por `<nome>.funcao(...)`.
+        let lib_az = format!(
+            "// Biblioteca `{nome}`. As funções de topo deste ficheiro são a API\n\
+             // pública do módulo — importa-as noutro projecto com `import {nome}`.\n\n\
+             fn saudar(quem: string) -> string {{\n    return \"olá, ${{quem}}, de {nome}!\"\n}}\n"
+        );
+        let _ = fs::write(format!("{nome}/src/{nome}.az"), lib_az);
+        println!("library '{nome}' created  (entry: src/{nome}.az)");
+    } else {
+        let main_az = "fn main() {\n    print(\"Olá, Ayize!\")\n}\n";
+        let _ = fs::write(format!("{nome}/src/main.az"), main_az);
+        println!("project '{nome}' created  (run: cd {nome} && ayize run)");
+    }
     ExitCode::SUCCESS
+}
+
+/// `ayize add <nome> --path <dir>` — instala um pacote local como dependência.
+/// Faz três coisas: (1) valida que `<dir>` é um pacote (tem `Ayize.toml`);
+/// (2) regista `<nome> = { path = "<dir>" }` em `Ayize.toml [dependencies]`; e
+/// (3) materializa-o em `ayize_modules/<nome>` (symlink → `<dir>`), de onde o
+/// interpretador resolve `import <nome>` (procura `src/<nome>.az`). Sem cópias:
+/// o symlink aponta sempre para a fonte (não fica obsoleto).
+fn cmd_add(nome: &str, path: &str) -> ExitCode {
+    use std::fs;
+    use std::path::Path;
+
+    // Tem de estar dentro de um projecto (tal como `cargo add`).
+    let manifest = Path::new("Ayize.toml");
+    if !manifest.exists() {
+        eprintln!("ayize add: no Ayize.toml here — run inside a project (`ayize new`)");
+        return ExitCode::FAILURE;
+    }
+    // O caminho tem de apontar para um pacote (directoria com Ayize.toml).
+    let dep_dir = Path::new(path);
+    if !dep_dir.join("Ayize.toml").is_file() {
+        eprintln!("ayize add: `{path}` is not a package (no Ayize.toml inside)");
+        return ExitCode::FAILURE;
+    }
+    // Avisa (mas não bloqueia) se o entry esperado `src/<nome>.az` não existir.
+    if !dep_dir.join("src").join(format!("{nome}.az")).is_file() {
+        eprintln!(
+            "ayize add: warning: `{path}/src/{nome}.az` not found — \
+             a library package `{nome}` should expose `src/{nome}.az`"
+        );
+    }
+
+    // (3) materializa em ayize_modules/<nome> via symlink (refaz se já existir).
+    if fs::create_dir_all("ayize_modules").is_err() {
+        eprintln!("ayize add: could not create ayize_modules/");
+        return ExitCode::FAILURE;
+    }
+    let link = Path::new("ayize_modules").join(nome);
+    let _ = fs::remove_file(&link);
+    let _ = fs::remove_dir_all(&link);
+    let target = match dep_dir.canonicalize() {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("ayize add: cannot resolve `{path}`: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&target, &link);
+    #[cfg(not(unix))]
+    let linked = std::os::windows::fs::symlink_dir(&target, &link);
+    if let Err(e) = linked {
+        eprintln!("ayize add: could not link ayize_modules/{nome}: {e}");
+        return ExitCode::FAILURE;
+    }
+
+    // (2) regista em [dependencies].
+    let content = fs::read_to_string(manifest).unwrap_or_default();
+    let updated = manifest_add_dep(&content, nome, path);
+    if fs::write(manifest, updated).is_err() {
+        eprintln!("ayize add: could not update Ayize.toml");
+        return ExitCode::FAILURE;
+    }
+    println!("added '{nome}'  (path = \"{path}\")  →  import {nome}");
+    ExitCode::SUCCESS
+}
+
+/// Insere/atualiza `<nome> = { path = "<dir>" }` na secção `[dependencies]` do
+/// manifesto (escrita mínima, sem dependência de TOML). Se a secção não existir,
+/// acrescenta-a no fim. Se a dependência já existir, substitui a linha.
+fn manifest_add_dep(content: &str, nome: &str, path: &str) -> String {
+    let dep_line = format!("{nome} = {{ path = \"{path}\" }}");
+    let mut lines: Vec<String> = content.lines().map(String::from).collect();
+    // já existe uma linha `nome = ...` dentro de [dependencies]?
+    let mut in_deps = false;
+    for l in lines.iter_mut() {
+        let t = l.trim_start();
+        if t.starts_with('[') {
+            in_deps = t.starts_with("[dependencies]");
+            continue;
+        }
+        if in_deps && (t.starts_with(&format!("{nome} ")) || t.starts_with(&format!("{nome}="))) {
+            *l = dep_line.clone();
+            return lines.join("\n") + "\n";
+        }
+    }
+    // existe a secção mas sem esta dep? insere a seguir ao cabeçalho.
+    if let Some(i) = lines.iter().position(|l| l.trim() == "[dependencies]") {
+        lines.insert(i + 1, dep_line);
+        return lines.join("\n") + "\n";
+    }
+    // não existe a secção: acrescenta-a no fim.
+    let mut out = content.trim_end().to_string();
+    out.push_str("\n\n[dependencies]\n");
+    out.push_str(&dep_line);
+    out.push('\n');
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use super::manifest_entry;
+    use super::{manifest_add_dep, manifest_entry};
+
+    #[test]
+    fn add_dep_cria_seccao_quando_ausente() {
+        let m = "[package]\nname = \"app\"\nentry = \"src/main.az\"\n";
+        let out = manifest_add_dep(m, "foo", "../foo");
+        assert!(out.contains("[dependencies]"));
+        assert!(out.contains("foo = { path = \"../foo\" }"));
+    }
+
+    #[test]
+    fn add_dep_insere_na_seccao_existente() {
+        let m = "[package]\nname = \"app\"\n\n[dependencies]\nbar = { path = \"../bar\" }\n";
+        let out = manifest_add_dep(m, "foo", "../foo");
+        assert!(out.contains("bar = { path = \"../bar\" }"));
+        assert!(out.contains("foo = { path = \"../foo\" }"));
+        // só uma secção [dependencies]
+        assert_eq!(out.matches("[dependencies]").count(), 1);
+    }
+
+    #[test]
+    fn add_dep_substitui_existente() {
+        let m = "[package]\nname = \"app\"\n\n[dependencies]\nfoo = { path = \"../velho\" }\n";
+        let out = manifest_add_dep(m, "foo", "../novo");
+        assert!(out.contains("../novo"));
+        assert!(!out.contains("../velho"));
+        assert_eq!(out.matches("foo =").count(), 1);
+    }
 
     #[test]
     fn entry_do_manifesto() {

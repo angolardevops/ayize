@@ -1,6 +1,6 @@
 [package]
 name = "ayize-driver"
-version = "0.1.54"
+version = "0.1.55"
 edition = "2021"
 description = "Driver que assembla todo o front-end + interpretador para correr ficheiros .az (Parte 11)."
 
