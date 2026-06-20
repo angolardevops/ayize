@@ -24,7 +24,8 @@ ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
 | Núcleo / sistema | [`math`](#math) · [`stats`](#stats) · [`random`](#random) · [`crypto`](#crypto) · [`hash`](#hash) · [`time`](#time) · [`regex`](#regex) · [`complex`](#complex) |
 | Computação científica (f64) | [`sci`](#sci) |
 | Ficheiros / dados | [`io`](#io) · [`fs`](#fs) · [`path`](#path) · [`os`](#os) · [`flags`](#flags) · [`csv`](#csv) · [`json`](#json) · [`toml`](#toml) · [`yaml`](#yaml) · [`log`](#log) |
-| Rede | [`http`](#http) |
+| Erros & controlo | [`error`](#error) · [`context`](#context) |
+| Rede | [`net`](#net) · [`http`](#http) |
 | Tensores / dados analíticos | [`linalg`](#linalg) · [`data`](#data) · [`dataset`](#dataset) · [`image`](#image) |
 | LLMs / treino | [`nn`](#nn) · [`gpt`](#gpt) · [`tokenizer`](#tokenizer) · [`quant`](#quant) · [`kvcache`](#kvcache) |
 | Formatos / interop de modelos | [`gguf`](#gguf) · [`onnx`](#onnx) · [`dlpack`](#dlpack) |
@@ -281,7 +282,49 @@ Config YAML (sobre a mesma árvore do JSON).
 
 ---
 
+## Erros & controlo
+
+### `error`
+Erros encadeáveis (estilo Go `errors.Unwrap` / Rust `Error::source`): acrescenta
+contexto sem perder a causa raiz.
+
+| Função | Descrição |
+|---|---|
+| `error.new(msg: string) -> Error` | erro-folha |
+| `error.wrap(msg: string, cause: Error) -> Error` | embrulha `cause` com mais contexto |
+
+**`Error`** — `message() -> string`, `chain() -> list[string]` (exterior→raiz),
+`root() -> Error`, `is(needle: string) -> bool` (substring na cadeia),
+`cause() -> Error?`, `to_string() -> string` (`"a: b: c"`).
+
+### `context`
+Contextos com cancelamento e prazo; cópias partilham o estado (cancelar um cancela todos).
+
+| Função | Descrição |
+|---|---|
+| `context.background() -> Context` | contexto raiz (nunca cancelado) |
+| `context.with_timeout(secs: number) -> Context` | fica "done" após `secs` segundos |
+
+**`Context`** — `cancel() -> nil`, `is_done() -> bool`,
+`err() -> string?` (`"context cancelled"`/`"context deadline exceeded"`, ou `nil`).
+
+Exemplo: [`examples/stdlib/errors_context.az`](../ayize-lang/examples/stdlib/errors_context.az).
+
 ## Rede
+
+### `net`
+Sockets TCP/UDP — a camada primitiva sob o `http`. **Segurança:** sockets crus
+**não** passam pela guarda anti-SSRF do `http` (capacidade de sistemas deliberada).
+
+| Função | Descrição |
+|---|---|
+| `net.dial(addr: string) -> Result<TcpStream>` | liga-se a um endereço TCP (cliente) |
+| `net.listen(addr: string) -> Result<TcpListener>` | escuta TCP (`addr:0` = porta efémera) |
+| `net.udp_bind(addr: string) -> Result<UdpSocket>` | cria um socket UDP |
+
+**`TcpStream`** — `send(bytes: list[int]) -> Result<nil>`, `recv(max: int) -> Result<list[int]>` (vazio = fechado).
+**`TcpListener`** — `accept() -> Result<TcpStream>` (bloqueante).
+**`UdpSocket`** — `send_to(bytes: list[int], addr: string) -> Result<int>`, `recv(max: int) -> Result<(list[int], string)>` (dados, origem).
 
 ### `http`
 Cliente HTTP e servidor mínimo, seguros por defeito.
