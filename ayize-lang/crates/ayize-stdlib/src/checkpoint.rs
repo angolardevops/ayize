@@ -22,9 +22,10 @@ pub fn save_state(named: &[(String, Tensor)]) -> Vec<u8> {
     safetensors::save(&infos)
 }
 
-/// Carrega um *state dict* de bytes safetensors: nome → `Tensor` (`f64`). Aceita
-/// `F64` (pesos da Ayize, sem perda) e `F32` (modelos externos, ex.: Hugging Face),
-/// convertendo este último para `f64`.
+/// Carrega um *state dict* de bytes safetensors: nome → `Tensor` (`f64`). Aceita os
+/// dtypes em que os modelos do ecossistema vêm: `F64` (pesos da Ayize, sem perda),
+/// `F32`, e — o que destrava carregar modelos Hugging Face reais — **`F16`** (IEEE
+/// half) e **`BF16`** (bfloat16). Todos são ampliados para `f64`.
 pub fn load_state(bytes: &[u8]) -> Result<HashMap<String, Tensor>, String> {
     let infos = safetensors::load(bytes)?;
     infos
@@ -33,7 +34,13 @@ pub fn load_state(bytes: &[u8]) -> Result<HashMap<String, Tensor>, String> {
             let data = match i.dtype.as_str() {
                 "F64" => safetensors::le_bytes_to_f64(&i.data),
                 "F32" => safetensors::le_bytes_to_f32(&i.data).into_iter().map(|x| x as f64).collect(),
-                other => return Err(format!("checkpoint: unsupported dtype `{other}` (expected F64 or F32)")),
+                "F16" => safetensors::le_bytes_to_f16(&i.data),
+                "BF16" => safetensors::le_bytes_to_bf16(&i.data),
+                other => {
+                    return Err(format!(
+                        "checkpoint: unsupported dtype `{other}` (expected F64/F32/F16/BF16)"
+                    ))
+                }
             };
             Ok((i.name, Tensor { shape: i.shape, data }))
         })
@@ -55,5 +62,37 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded["layer.w"], named[0].1);
         assert_eq!(loaded["layer.b"], named[1].1);
+    }
+
+    /// Constrói um ficheiro safetensors com um dtype/bytes arbitrários (simula um
+    /// modelo externo) e carrega-o.
+    fn load_one(dtype: &str, shape: Vec<usize>, data: Vec<u8>) -> Tensor {
+        let bytes = safetensors::save(&[safetensors::TensorInfo {
+            name: "w".into(),
+            dtype: dtype.into(),
+            shape,
+            data,
+        }]);
+        load_state(&bytes).unwrap().remove("w").unwrap()
+    }
+
+    #[test]
+    fn carrega_f16_bf16_de_modelo_externo() {
+        // F16: 1.0 = 0x3C00, -2.0 = 0xC000, 0.5 = 0x3800 (little-endian)
+        let f16 = load_one("F16", vec![3], vec![0x00, 0x3C, 0x00, 0xC0, 0x00, 0x38]);
+        assert_eq!(f16.data, vec![1.0, -2.0, 0.5]);
+
+        // BF16 = 16 bits altos de um f32: 1.0=0x3F80, -2.0=0xC000, 0.5=0x3F00
+        let bf16 = load_one("BF16", vec![3], vec![0x80, 0x3F, 0x00, 0xC0, 0x00, 0x3F]);
+        assert_eq!(bf16.data, vec![1.0, -2.0, 0.5]);
+
+        // dtype desconhecido → erro claro (não silêncio)
+        let bytes = safetensors::save(&[safetensors::TensorInfo {
+            name: "w".into(),
+            dtype: "I8".into(),
+            shape: vec![1],
+            data: vec![0],
+        }]);
+        assert!(load_state(&bytes).is_err());
     }
 }
