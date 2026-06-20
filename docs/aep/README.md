@@ -1,0 +1,24 @@
+# AEP — Ayize Enhancement Proposals
+
+Os **AEPs** são os documentos de desenho do Ayize: o mecanismo pelo qual mudanças
+substanciais à linguagem, à biblioteca padrão e aos processos são propostas,
+especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP (Kotlin).
+
+- **Como funciona o processo:** [AEP-1](AEP-0001.md).
+- **Governação e o comité:** [GOVERNANCE.md](../../GOVERNANCE.md).
+- **Escrever um AEP:** copia [`template.md`](template.md) e abre um PR para `docs/aep/`.
+
+## Índice
+
+| AEP | Título | Tipo | Estado |
+|----:|---|---|---|
+| [1](AEP-0001.md) | O processo AEP e a governação | Process | Active |
+
+> *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
+> especificação, a implementação de referência e os testes têm de existir antes de o
+> AEP passar a `Final`.
+
+## Estados
+
+`Draft` → `Review` → `Accepted` → `Final` · ou `Rejected` / `Withdrawn` / `Deferred` /
+`Superseded`. AEPs de processo em vigor contínuo ficam `Active`.
