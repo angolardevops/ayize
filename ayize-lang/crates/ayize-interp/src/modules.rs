@@ -40,6 +40,11 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "time" => Some(time_module()),
         "regex" => Some(module("regex", &[("new", regex_new)])),
+        "flags" => Some(module("flags", &[("parse", flags_parse)])),
+        "complex" => Some(module(
+            "complex",
+            &[("new", complex_new), ("i", complex_i), ("dft", complex_dft), ("idft", complex_idft)],
+        )),
         "random" => Some(module("random", &[("Rng", rng_new)])),
         "math" => Some(module(
             "math",
@@ -220,6 +225,10 @@ pub fn call_method(
         "Regex" => data
             .downcast_ref::<ayize_stdlib::regex::Regex>()
             .map(|re| regex_method(re, method, args)),
+        "Args" => data.downcast_ref::<ayize_stdlib::flags::Args>().map(|a| args_method(a, method, args)),
+        "Complex" => {
+            data.downcast_ref::<ayize_stdlib::complex::Complex>().map(|c| complex_method(c, method, args))
+        }
         "Rng" => data
             .downcast_ref::<std::cell::RefCell<ayize_stdlib::random::Rng>>()
             .map(|cell| rng_method(cell, method, args)),
@@ -584,6 +593,91 @@ fn instant_method(i: &ayize_stdlib::time::Instant, method: &str, args: &[Value])
 // ── regex (motor estilo Thompson, objeto opaco) ──────────────────────────────
 
 /// `regex.new(pat)` — compila um padrão; devolve `Ok(Regex)` ou `Err(msg)`.
+// ── complex: números complexos + DFT (Parte 15) ─────────────────────────────
+use ayize_stdlib::complex::Complex;
+
+fn complex_new(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Complex", Complex::new(as_float(args, 0, "re")?, as_float(args, 1, "im")?)))
+}
+fn complex_i(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Complex", Complex::i()))
+}
+fn arg_complex_list(args: &[Value], what: &str) -> Result<Vec<Complex>, String> {
+    match args.first() {
+        Some(Value::List(xs)) => xs
+            .borrow()
+            .iter()
+            .map(|v| match v {
+                Value::Object { type_name, data } if type_name.as_str() == "Complex" => data
+                    .downcast_ref::<Complex>()
+                    .copied()
+                    .ok_or_else(|| crate::codes::err(Code::E0531, "corrupt Complex")),
+                _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a list of Complex"))),
+            })
+            .collect(),
+        _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a list of Complex"))),
+    }
+}
+fn complex_list_value(xs: Vec<Complex>) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(xs.into_iter().map(|c| obj("Complex", c)).collect())))
+}
+fn complex_dft(args: &[Value]) -> Result<Value, String> {
+    Ok(complex_list_value(ayize_stdlib::complex::dft(&arg_complex_list(args, "dft")?)))
+}
+fn complex_idft(args: &[Value]) -> Result<Value, String> {
+    Ok(complex_list_value(ayize_stdlib::complex::idft(&arg_complex_list(args, "idft")?)))
+}
+/// Métodos de `Complex`: re/im/abs → float; scale(s)/conj/exp → Complex.
+fn complex_method(c: &Complex, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "re" => Ok(Value::Float(c.re)),
+        "im" => Ok(Value::Float(c.im)),
+        "abs" => Ok(Value::Float(c.abs())),
+        "scale" => Ok(obj("Complex", c.scale(as_float(args, 0, "scale")?))),
+        "conj" => Ok(obj("Complex", c.conj())),
+        "exp" => Ok(obj("Complex", c.exp())),
+        "add" | "mul" => {
+            let o = match args.first() {
+                Some(Value::Object { type_name, data }) if type_name.as_str() == "Complex" => {
+                    *data.downcast_ref::<Complex>().ok_or_else(|| crate::codes::err(Code::E0531, "corrupt Complex"))?
+                }
+                _ => return Err(crate::codes::err(Code::E0533, format!("{method} expects a Complex argument"))),
+            };
+            Ok(obj("Complex", if method == "add" { c.add(o) } else { c.mul(o) }))
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("Complex has no method `{other}` (try re/im/abs/scale/conj/exp/add/mul)"))),
+    }
+}
+
+/// `flags.parse(argv)` → `Args` (argumentos de linha de comando: `--chave=valor`, `--flag`).
+fn flags_parse(args: &[Value]) -> Result<Value, String> {
+    let argv: Vec<String> = match args.first() {
+        Some(Value::List(xs)) => xs
+            .borrow()
+            .iter()
+            .map(|v| match v {
+                Value::Str(s) => (**s).clone(),
+                other => crate::value::display(other),
+            })
+            .collect(),
+        _ => return Err(crate::codes::err(Code::E0533, "parse expects a list of strings (argv)")),
+    };
+    Ok(obj("Args", ayize_stdlib::flags::parse(&argv)))
+}
+
+/// Métodos de `Args`: `get(chave)` → ?string, `has(chave)` → bool.
+fn args_method(a: &ayize_stdlib::flags::Args, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "get" => Ok(a
+            .get(&arg_str(args, 0, "get")?)
+            .map(|s| Value::Str(Rc::new(s.to_string())))
+            .unwrap_or(Value::Nil)),
+        "has" | "contains" => Ok(Value::Bool(a.has(&arg_str(args, 0, method)?))),
+        "positionals" => Ok(list_v(a.positionals.iter().map(|s| str_v(s)).collect())),
+        other => Err(crate::codes::err(Code::E0542, format!("Args has no method `{other}` (try get/has/positionals)"))),
+    }
+}
+
 fn regex_new(args: &[Value]) -> Result<Value, String> {
     let pat = arg_str(args, 0, "new")?;
     Ok(match ayize_stdlib::regex::Regex::new(&pat) {

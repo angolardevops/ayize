@@ -8,13 +8,17 @@ fn main() {
     // aritmética complexa (operadores + - * /)
     let a = complex.new(1.0, 2.0)
     let b = complex.new(3.0, 4.0)
-    print("(1+2i)(3+4i) = ${a * b}")   // -5+10i
+    let prod = a.mul(b)
+    print("(1+2i)(3+4i) = ${prod.re()} + ${prod.im()}i")   // -5+10i
     print("|3+4i| = ${b.abs()}")        // 5
 
     // identidade de Euler: e^{iπ} = -1
-    print("e^{iπ} = ${complex.i().scale(3.14159265).exp()}")
+    let euler = complex.i().scale(3.14159265).exp()
+    print("e^{iπ} = ${euler.re()} + ${euler.im()}i")  // ≈ -1 + 0i
 
-    // transformada de Fourier de um sinal
+    // transformada de Fourier de um sinal (lista de números complexos)
+    let sinal = [complex.new(1.0, 0.0), complex.new(0.0, 0.0), complex.new(1.0, 0.0), complex.new(0.0, 0.0)]
     let espectro = complex.dft(sinal)
+    print("espectro[0] = ${espectro[0].re()}")
     // ... análise de frequências, filtros, etc.
 }

@@ -595,6 +595,9 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         }
         // remove e devolve o último elemento; `nil` se a lista estiver vazia.
         "pop" => Ok(xs.borrow_mut().pop().unwrap_or(Value::Nil)),
+        // `first`/`last` — o 1.º/último elemento, ou `nil` se a lista estiver vazia (suave).
+        "first" => Ok(xs.borrow().first().cloned().unwrap_or(Value::Nil)),
+        "last" => Ok(xs.borrow().last().cloned().unwrap_or(Value::Nil)),
         "contains" => {
             let v = args.first().ok_or_else(|| rt(Code::E0546, "`contains` is missing an argument"))?;
             Ok(Value::Bool(xs.borrow().iter().any(|x| x == v)))
