@@ -25,24 +25,27 @@ enum Node {
     Opt(Box<Node>),
     Start,
     End,
+    /// Grupo de captura `(...)` com o seu índice (1-based). `(?:...)` não gera Group.
+    Group(usize, Box<Node>),
 }
 
 /// Um padrão compilado, reutilizável em vários textos.
 #[derive(Debug, Clone)]
 pub struct Regex {
     root: Node,
+    ngroups: usize,
 }
 
 impl Regex {
     /// Compila um padrão. `Err` (em EN) se a sintaxe for inválida.
     pub fn new(pattern: &str) -> Result<Regex, String> {
         let chars: Vec<char> = pattern.chars().collect();
-        let mut p = PatParser { chars: &chars, pos: 0 };
+        let mut p = PatParser { chars: &chars, pos: 0, groups: 0 };
         let root = p.parse_alt()?;
         if p.pos != chars.len() {
             return Err(format!("{}: unexpected '{}' in regex", Code::E0590.as_str(), chars[p.pos]));
         }
-        Ok(Regex { root })
+        Ok(Regex { root, ngroups: p.groups })
     }
 
     /// `true` se o padrão corresponder a alguma subcadeia de `text` (sem âncoras),
@@ -108,6 +111,148 @@ impl Regex {
             }
         }
         out
+    }
+
+    /// Captura: textos dos grupos da primeira correspondência. Índice 0 = a
+    /// correspondência inteira; 1..n = os grupos `(...)`. Um grupo opcional
+    /// não-correspondido é `None`. `None` se o padrão não casar. Usa um backtracker
+    /// com orçamento (anti-ReDoS): padrões patológicos devolvem `None`, não bloqueiam.
+    pub fn captures(&self, text: &str) -> Option<Vec<Option<String>>> {
+        let chars: Vec<char> = text.chars().collect();
+        let bt = Bt { chars: &chars, budget: std::cell::Cell::new(5_000_000) };
+        for s in 0..=chars.len() {
+            let mut caps: Vec<Option<(usize, usize)>> = vec![None; self.ngroups + 1];
+            let end = std::cell::Cell::new(None);
+            let ok = bt.m(&self.root, s, &mut caps, &|p, _| {
+                end.set(Some(p));
+                true
+            });
+            if ok {
+                let e = end.get().unwrap();
+                let mut out = Vec::with_capacity(self.ngroups + 1);
+                out.push(Some(chars[s..e].iter().collect::<String>())); // grupo 0
+                for span in caps.iter().skip(1) {
+                    out.push(span.map(|(a, b)| chars[a..b].iter().collect::<String>()));
+                }
+                return Some(out);
+            }
+            bt.budget.set(5_000_000); // orçamento por posição de início
+        }
+        None
+    }
+
+    /// Todas as correspondências (não sobrepostas, da esquerda para a direita).
+    pub fn find_all<'t>(&self, text: &'t str) -> Vec<&'t str> {
+        let chars: Vec<char> = text.chars().collect();
+        let byte_at = byte_offsets(text, chars.len());
+        let mut out = Vec::new();
+        let mut s = 0;
+        while s <= chars.len() {
+            let mut starts = BTreeSet::new();
+            starts.insert(s);
+            match step(&self.root, &chars, &starts).iter().max() {
+                Some(&e) if e > s => {
+                    out.push(&text[byte_at[s]..byte_at[e]]);
+                    s = e;
+                }
+                _ => s += 1,
+            }
+        }
+        out
+    }
+
+    /// Divide o texto pelas correspondências do padrão (como `re.split`).
+    pub fn split<'t>(&self, text: &'t str) -> Vec<&'t str> {
+        let chars: Vec<char> = text.chars().collect();
+        let byte_at = byte_offsets(text, chars.len());
+        let mut out = Vec::new();
+        let mut last = 0usize;
+        let mut s = 0usize;
+        while s <= chars.len() {
+            let mut starts = BTreeSet::new();
+            starts.insert(s);
+            match step(&self.root, &chars, &starts).iter().max() {
+                Some(&e) if e > s => {
+                    out.push(&text[byte_at[last]..byte_at[s]]);
+                    last = e;
+                    s = e;
+                }
+                _ => s += 1,
+            }
+        }
+        out.push(&text[byte_at[last]..]);
+        out
+    }
+}
+
+/// Backtracker para captura de grupos (CPS com continuação). Separado do motor de
+/// conjuntos (que é rápido mas não rastreia sub-correspondências). `budget` limita
+/// os passos para garantir terminação em padrões patológicos.
+struct Bt<'a> {
+    chars: &'a [char],
+    budget: std::cell::Cell<u64>,
+}
+
+type Spans = Vec<Option<(usize, usize)>>;
+
+impl Bt<'_> {
+    fn tick(&self) -> bool {
+        let b = self.budget.get();
+        if b == 0 {
+            return false;
+        }
+        self.budget.set(b - 1);
+        true
+    }
+
+    /// Casa `node` em `pos`; em cada sucesso parcial chama a continuação `k` (que
+    /// casa o resto). Devolve true se houver um caminho completo até `k` aceitar.
+    fn m(&self, node: &Node, pos: usize, caps: &mut Spans, k: &dyn Fn(usize, &mut Spans) -> bool) -> bool {
+        if !self.tick() {
+            return false;
+        }
+        match node {
+            Node::Char(c) => pos < self.chars.len() && self.chars[pos] == *c && k(pos + 1, caps),
+            Node::Any => pos < self.chars.len() && k(pos + 1, caps),
+            Node::Class { neg, ranges } => {
+                pos < self.chars.len()
+                    && (ranges.iter().any(|(lo, hi)| self.chars[pos] >= *lo && self.chars[pos] <= *hi) != *neg)
+                    && k(pos + 1, caps)
+            }
+            Node::Start => pos == 0 && k(pos, caps),
+            Node::End => pos == self.chars.len() && k(pos, caps),
+            Node::Seq(items) => self.seq(items, pos, caps, k),
+            Node::Alt(bs) => bs.iter().any(|b| self.m(b, pos, caps, k)),
+            Node::Opt(inner) => self.m(inner, pos, caps, k) || k(pos, caps),
+            Node::Plus(inner) => self.m(inner, pos, caps, &|p, c| self.star(inner, p, c, k)),
+            Node::Star(inner) => self.star(inner, pos, caps, k),
+            Node::Group(idx, inner) => {
+                let (idx, start) = (*idx, pos);
+                self.m(inner, pos, caps, &|p, c| {
+                    let prev = c[idx];
+                    c[idx] = Some((start, p));
+                    if k(p, c) {
+                        true
+                    } else {
+                        c[idx] = prev;
+                        false
+                    }
+                })
+            }
+        }
+    }
+
+    fn seq(&self, items: &[Node], pos: usize, caps: &mut Spans, k: &dyn Fn(usize, &mut Spans) -> bool) -> bool {
+        match items.split_first() {
+            None => k(pos, caps),
+            Some((head, rest)) => self.m(head, pos, caps, &|p, c| self.seq(rest, p, c, k)),
+        }
+    }
+
+    /// Fecho guloso com guarda de progresso (uma iteração tem de avançar `pos`).
+    fn star(&self, inner: &Node, pos: usize, caps: &mut Spans, k: &dyn Fn(usize, &mut Spans) -> bool) -> bool {
+        self.m(inner, pos, caps, &|p, c| if p > pos { self.star(inner, p, c, k) } else { false })
+            || k(pos, caps)
     }
 }
 
@@ -200,6 +345,9 @@ fn step(node: &Node, chars: &[char], starts: &BTreeSet<usize>) -> BTreeSet<usize
             let once = step(inner, chars, starts);
             out = step(&Node::Star(inner.clone()), chars, &once);
         }
+        // O motor de conjuntos ignora a fronteira do grupo (a captura é feita pelo
+        // backtracker em `captures`); aqui só interessa o que o interior consome.
+        Node::Group(_, inner) => out = step(inner, chars, starts),
     }
     out
 }
@@ -222,6 +370,7 @@ fn byte_offsets(text: &str, n: usize) -> Vec<usize> {
 struct PatParser<'a> {
     chars: &'a [char],
     pos: usize,
+    groups: usize, // nº de grupos de captura vistos (numeração 1-based, ordem-fonte)
 }
 
 impl PatParser<'_> {
@@ -264,20 +413,90 @@ impl PatParser<'_> {
                 self.pos += 1;
                 Ok(Node::Opt(Box::new(atom)))
             }
+            Some('{') => self.parse_brace(atom),
             _ => Ok(atom),
         }
+    }
+
+    /// Repetição limitada `{n}`, `{n,}`, `{n,m}` — desugar para concatenação +
+    /// `Star`/`Opt` sobre cópias do átomo (o motor não tem contadores nativos).
+    fn parse_brace(&mut self, atom: Node) -> Result<Node, String> {
+        self.pos += 1; // consome '{'
+        let num = |this: &mut Self| -> Option<usize> {
+            let start = this.pos;
+            while matches!(this.peek(), Some(c) if c.is_ascii_digit()) {
+                this.pos += 1;
+            }
+            if this.pos == start {
+                return None;
+            }
+            this.chars[start..this.pos].iter().collect::<String>().parse().ok()
+        };
+        let n = num(self);
+        let (lo, hi): (usize, Option<usize>) = match self.peek() {
+            Some('}') => match n {
+                Some(k) => (k, Some(k)), // {n}
+                None => return Err(err(Code::E0595, "empty {} quantifier in regex")),
+            },
+            Some(',') => {
+                self.pos += 1;
+                let m = num(self);
+                if self.peek() != Some('}') {
+                    return Err(err(Code::E0595, "expected '}' in {n,m} quantifier"));
+                }
+                (n.unwrap_or(0), m) // {n,} ou {,m} ou {n,m}
+            }
+            _ => return Err(err(Code::E0595, "malformed {n,m} quantifier in regex")),
+        };
+        self.pos += 1; // consome '}'
+        if let Some(h) = hi {
+            if lo > h {
+                return Err(err(Code::E0595, "{n,m} quantifier has n > m"));
+            }
+        }
+        // n cópias obrigatórias, depois opcionais (ou Star se ilimitado).
+        let mut items: Vec<Node> = (0..lo).map(|_| atom.clone()).collect();
+        match hi {
+            None => items.push(Node::Star(Box::new(atom))),
+            Some(h) => {
+                for _ in lo..h {
+                    items.push(Node::Opt(Box::new(atom.clone())));
+                }
+            }
+        }
+        Ok(match items.len() {
+            0 => Node::Seq(vec![]), // {0} → casa o vazio
+            1 => items.pop().unwrap(),
+            _ => Node::Seq(items),
+        })
     }
 
     fn parse_atom(&mut self) -> Result<Node, String> {
         match self.peek() {
             Some('(') => {
                 self.pos += 1;
+                // `(?:...)` = grupo não-capturante; `(...)` = grupo de captura.
+                let capturing = if self.peek() == Some('?') && self.chars.get(self.pos + 1) == Some(&':') {
+                    self.pos += 2;
+                    false
+                } else {
+                    true
+                };
+                let idx = if capturing {
+                    self.groups += 1;
+                    Some(self.groups)
+                } else {
+                    None
+                };
                 let inner = self.parse_alt()?;
                 if self.peek() != Some(')') {
                     return Err(err(Code::E0591, "unbalanced '(' in regex"));
                 }
                 self.pos += 1;
-                Ok(inner)
+                Ok(match idx {
+                    Some(i) => Node::Group(i, Box::new(inner)),
+                    None => inner,
+                })
             }
             Some('[') => self.parse_class(),
             Some('.') => {
@@ -297,7 +516,22 @@ impl PatParser<'_> {
                 match self.peek() {
                     Some(c) => {
                         self.pos += 1;
-                        Ok(Node::Char(c)) // escape: o carácter literal
+                        // classes-atalho: \d \w \s e as negadas \D \W \S.
+                        let digit = vec![('0', '9')];
+                        let word = vec![('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')];
+                        let space = vec![(' ', ' '), ('\t', '\t'), ('\n', '\n'), ('\r', '\r'), ('\u{b}', '\u{c}')];
+                        Ok(match c {
+                            'd' => Node::Class { neg: false, ranges: digit },
+                            'D' => Node::Class { neg: true, ranges: digit },
+                            'w' => Node::Class { neg: false, ranges: word },
+                            'W' => Node::Class { neg: true, ranges: word },
+                            's' => Node::Class { neg: false, ranges: space },
+                            'S' => Node::Class { neg: true, ranges: space },
+                            'n' => Node::Char('\n'),
+                            't' => Node::Char('\t'),
+                            'r' => Node::Char('\r'),
+                            _ => Node::Char(c), // escape: o carácter literal
+                        })
                     }
                     None => Err(err(Code::E0592, "trailing '\\' in regex")),
                 }
@@ -405,6 +639,47 @@ mod tests {
         assert!(m(r"a\.b", "a.b"));
         assert!(!m(r"a\.b", "axb")); // '.' escapado é literal
         assert!(m(r"\(\)", "()"));
+    }
+
+    #[test]
+    fn classes_atalho() {
+        assert!(m(r"\d", "7") && !m(r"\d", "d")); // \d é dígito, não a letra 'd'
+        assert!(m(r"\w+", "abc_9") && m(r"\s", " "));
+        assert!(m(r"\D", "x") && !m(r"\D", "5"));
+    }
+
+    #[test]
+    fn repeticao_limitada() {
+        assert!(Regex::new(r"a{2,3}").unwrap().is_match("aa"));
+        assert!(!Regex::new(r"^a{2,3}$").unwrap().is_match("a"));
+        assert!(!Regex::new(r"^a{2,3}$").unwrap().is_match("aaaa"));
+        assert_eq!(Regex::new(r"\d{4}").unwrap().find("y2026z"), Some("2026"));
+    }
+
+    #[test]
+    fn captura_de_grupos() {
+        let re = Regex::new(r"(\d{4})-(\d{2})-(\d{2})").unwrap();
+        let caps = re.captures("d: 2026-06-20!").unwrap();
+        assert_eq!(caps[0].as_deref(), Some("2026-06-20"));
+        assert_eq!(caps[1].as_deref(), Some("2026"));
+        assert_eq!(caps[2].as_deref(), Some("06"));
+        assert_eq!(caps[3].as_deref(), Some("20"));
+        assert!(re.captures("sem data").is_none());
+        // grupo opcional não-correspondido → None
+        let opt = Regex::new(r"a(b)?c").unwrap();
+        assert_eq!(opt.captures("ac").unwrap()[1], None);
+        // grupo não-capturante (?:...) não conta
+        let nc = Regex::new(r"(?:ab)(c)").unwrap().captures("abc").unwrap();
+        assert_eq!(nc.len(), 2); // [match, grupo1]
+        assert_eq!(nc[1].as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn find_all_e_split() {
+        let re = Regex::new(r"\d+").unwrap();
+        assert_eq!(re.find_all("a1b22c333"), vec!["1", "22", "333"]);
+        let comma = Regex::new(r"\s*,\s*").unwrap();
+        assert_eq!(comma.split("a, b ,c"), vec!["a", "b", "c"]);
     }
 
     #[test]

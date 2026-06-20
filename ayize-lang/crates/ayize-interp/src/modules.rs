@@ -1255,7 +1255,21 @@ fn regex_method(re: &ayize_stdlib::regex::Regex, method: &str, args: &[Value]) -
         "replace_all" => {
             Ok(Value::Str(Rc::new(re.replace_all(&arg_str(args, 0, "replace_all")?, &arg_str(args, 1, "replace_all")?))))
         }
-        _ => Err(format!("Regex has no method `{method}`")),
+        // `captures(s)` → lista dos grupos (0 = match inteiro), `nil` se não casar;
+        // um grupo opcional não-correspondido é `nil` dentro da lista.
+        "captures" => Ok(match re.captures(&arg_str(args, 0, "captures")?) {
+            Some(groups) => Value::List(Rc::new(std::cell::RefCell::new(
+                groups.into_iter().map(|g| g.map(|s| Value::Str(Rc::new(s))).unwrap_or(Value::Nil)).collect(),
+            ))),
+            None => Value::Nil,
+        }),
+        "find_all" => Ok(str_list(
+            re.find_all(&arg_str(args, 0, "find_all")?).into_iter().map(|s| s.to_string()).collect(),
+        )),
+        "split" => Ok(str_list(
+            re.split(&arg_str(args, 0, "split")?).into_iter().map(|s| s.to_string()).collect(),
+        )),
+        other => Err(crate::codes::err(Code::E0542, format!("Regex has no method `{other}` (try is_match/find/find_all/captures/replace_all/split)"))),
     }
 }
 
