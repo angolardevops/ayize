@@ -1058,10 +1058,22 @@ fn onnx_load(args: &[Value]) -> Result<Value, String> {
     let t = m
         .initializer(&name)
         .ok_or_else(|| crate::codes::err(Code::E0563, format!("initializer `{name}` not found")))?;
-    if t.data_type != 1 {
-        return Err(crate::codes::err(Code::E0563, format!("initializer `{name}` is not FLOAT (dtype {})", t.data_type)));
+    use ayize_stdlib::onnx::TensorData;
+    match &t.data {
+        // FLOAT → Tensor; INT64 → lista de inteiros (exata). Nada cai em silêncio.
+        TensorData::Float(d) => {
+            Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape: t.dims.clone(), data: d.clone() }))
+        }
+        TensorData::Int(d) => Ok(list_v(d.iter().map(|&n| Value::Int(n)).collect())),
+        TensorData::External => Err(crate::codes::err(
+            Code::E0563,
+            format!("initializer `{name}` is stored externally (.onnx_data) — not loadable from the model alone"),
+        )),
+        TensorData::Unsupported => Err(crate::codes::err(
+            Code::E0563,
+            format!("initializer `{name}` has unsupported dtype {} (only FLOAT/INT64 are decoded)", t.data_type),
+        )),
     }
-    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape: t.dims.clone(), data: t.data.clone() }))
 }
 
 // ── dataset: carregar dados para treino (Parte 16) ───────────────────────────
