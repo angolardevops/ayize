@@ -103,7 +103,15 @@ pub fn type_name(v: &Value) -> &'static str {
 pub fn display(v: &Value) -> String {
     match v {
         Value::Int(n) => n.to_string(),
-        Value::Float(x) => x.to_string(),
+        // Floats com valor inteiro mostram `.0` (ex.: `2.0`, não `2`) para serem
+        // distinguíveis de inteiros — o dtype importa em trabalho numérico/ML.
+        Value::Float(x) => {
+            if x.is_finite() && x.fract() == 0.0 {
+                format!("{x:.1}")
+            } else {
+                x.to_string()
+            }
+        }
         Value::Bool(b) => b.to_string(),
         Value::Str(s) => s.to_string(),
         Value::Nil => "nil".to_string(),

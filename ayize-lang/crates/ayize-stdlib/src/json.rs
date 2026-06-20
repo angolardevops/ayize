@@ -346,11 +346,13 @@ impl Parser<'_> {
             }
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap();
-        // Sem ponto/expoente → inteiro exacto; senão float.
+        // Sem ponto/expoente → inteiro exacto; senão float. Um inteiro fora do
+        // alcance i64 é ERRO (não vira float com perda silenciosa de precisão).
         if !text.contains(['.', 'e', 'E']) {
-            if let Ok(i) = text.parse::<i64>() {
-                return Ok(Json::Int(i));
-            }
+            return text
+                .parse::<i64>()
+                .map(Json::Int)
+                .map_err(|_| format!("integer out of i64 range (would lose precision): {text}"));
         }
         text.parse::<f64>()
             .map(Json::Num)

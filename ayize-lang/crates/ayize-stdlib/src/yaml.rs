@@ -37,8 +37,29 @@ fn lex(src: &str) -> Result<Vec<Line>, String> {
         let indent = raw.len() - raw.trim_start().len();
         let stripped = strip_comment(&raw[indent..]);
         let text = stripped.trim_end().to_string();
-        if text.is_empty() || text == "---" || text == "..." {
+        if text.is_empty() {
             continue;
+        }
+        // Marcador de documento: um SEGUNDO documento não é suportado — erra em vez
+        // de fundir silenciosamente (`---` inicial é ignorado).
+        if text == "---" || text == "..." {
+            if !out.is_empty() {
+                return Err(e_at(idx + 1, "multiple YAML documents are not supported"));
+            }
+            continue;
+        }
+        // Construtos não suportados que ANTES corrompiam em silêncio — agora erram.
+        // O valor à direita de `chave:` (ou o item de sequência) é o que testamos.
+        let after = text.strip_prefix("- ").unwrap_or(&text);
+        let val = after.split_once(':').map(|(_, v)| v).unwrap_or(after).trim();
+        if text.starts_with("<<:") || after.starts_with("<<:") {
+            return Err(e_at(idx + 1, "merge keys (<<) are not supported"));
+        }
+        if val == "|" || val == ">" || val.starts_with("|") || val.starts_with(">") {
+            return Err(e_at(idx + 1, "block scalars (`|` and `>`) are not supported"));
+        }
+        if val.starts_with('&') || val.starts_with('*') {
+            return Err(e_at(idx + 1, "anchors/aliases (`&` and `*`) are not supported"));
         }
         out.push(Line { indent, text, line: idx + 1 });
     }

@@ -269,9 +269,19 @@ impl Matrix {
     }
 
     /// Cholesky: para `A` simétrica positiva-definida, `A = L·Lᵀ` (L inferior).
-    /// Erra se `A` não for positiva-definida.
+    /// Erra se `A` não for simétrica ou não for positiva-definida.
     pub fn cholesky(&self) -> Result<Matrix, String> {
         let n = self.require_square("cholesky")?;
+        // Verifica a simetria — senão fatorizaríamos uma matriz diferente em silêncio.
+        for i in 0..n {
+            for j in (i + 1)..n {
+                if (self.at(i, j) - self.at(j, i)).abs() > 1e-9 * (1.0 + self.at(i, j).abs()) {
+                    return Err(format!(
+                        "cholesky: matrix is not symmetric (A[{i}][{j}] != A[{j}][{i}])"
+                    ));
+                }
+            }
+        }
         let mut l = Matrix::zeros(n, n);
         for i in 0..n {
             for j in 0..=i {
