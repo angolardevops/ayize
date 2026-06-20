@@ -59,6 +59,7 @@ pub(crate) fn define_builtins(g: &Env) {
     b.define("len", Value::NativeFn(ayize_len)); // tamanho de lista/string/tuplo/mapa
     b.define("str", Value::NativeFn(ayize_str)); // qualquer valor → a sua string de display
     b.define("bytes", Value::NativeFn(ayize_bytes)); // string → lista de bytes UTF-8
+    b.define("from_bytes", Value::NativeFn(ayize_from_bytes)); // lista de bytes UTF-8 → string (Result)
     b.define("close", Value::NativeFn(ayize_close)); // fecha um canal de concorrência
     b.define("recv_ok", Value::NativeFn(ayize_recv_ok)); // recv honesto: (valor, ok)
 }
@@ -107,6 +108,26 @@ fn ayize_bytes(args: &[Value]) -> Result<Value, String> {
         Some(other) => Err(format!("{}: bytes expects a string, got {}", Code::E0545.as_str(), value::type_name(other))),
         None => Err(err(Code::E0545, "bytes is missing an argument")),
     }
+}
+
+/// `from_bytes(list)` — lista de bytes (0–255) → string UTF-8 (Result; usa `?`).
+fn ayize_from_bytes(args: &[Value]) -> Result<Value, String> {
+    let xs = match args.first() {
+        Some(Value::List(xs)) => xs,
+        Some(other) => return Err(format!("{}: from_bytes expects a byte list, got {}", Code::E0545.as_str(), value::type_name(other))),
+        None => return Err(err(Code::E0545, "from_bytes is missing an argument")),
+    };
+    let mut bytes = Vec::with_capacity(xs.borrow().len());
+    for v in xs.borrow().iter() {
+        match v {
+            Value::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+            _ => return Ok(Value::Result(false, std::rc::Rc::new(Value::Str(std::rc::Rc::new("from_bytes: values must be bytes 0-255".into()))))),
+        }
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(s) => Value::Result(true, std::rc::Rc::new(Value::Str(std::rc::Rc::new(s)))),
+        Err(_) => Value::Result(false, std::rc::Rc::new(Value::Str(std::rc::Rc::new("from_bytes: not valid UTF-8".into())))),
+    })
 }
 
 fn ayize_len(args: &[Value]) -> Result<Value, String> {
