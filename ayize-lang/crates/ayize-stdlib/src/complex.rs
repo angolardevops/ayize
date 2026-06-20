@@ -20,6 +20,16 @@ impl Complex {
     pub fn scale(self, s: f64) -> Complex {
         Complex::new(self.re * s, self.im * s)
     }
+    /// Soma `(a+bi) + (c+di) = (a+c) + (b+d)i`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn add(self, o: Complex) -> Complex {
+        Complex::new(self.re + o.re, self.im + o.im)
+    }
+    /// Produto `(a+bi)(c+di) = (ac−bd) + (ad+bc)i`.
+    #[allow(clippy::should_implement_trait)]
+    pub fn mul(self, o: Complex) -> Complex {
+        Complex::new(self.re * o.re - self.im * o.im, self.re * o.im + self.im * o.re)
+    }
     /// O conjugado `re − im·i`.
     pub fn conj(self) -> Complex {
         Complex::new(self.re, -self.im)
