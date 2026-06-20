@@ -24,7 +24,7 @@ impl Op {
     pub fn parse(s: &str) -> Result<Op, String> {
         match s {
             "sum" => Ok(Op::Sum),
-            "mean" | "avg" => Ok(Op::Mean),
+            "mean" => Ok(Op::Mean),
             "max" => Ok(Op::Max),
             "min" => Ok(Op::Min),
             other => Err(e(format!("unknown reduce op `{other}` (use sum/mean/max/min)"))),

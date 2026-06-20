@@ -1677,6 +1677,41 @@ mod tests {
     }
 
     #[test]
+    fn dpo_end_to_end_aumenta_a_preferencia() {
+        // Pipeline completo: a política (logits treináveis) pontua chosen e rejected via
+        // seq_logprob → dpo_loss → backward → passo. A margem (πc-πr) tem de SUBIR e a loss
+        // descer — prova que afinar por preferências move de facto os pesos.
+        use crate::optim::Sgd;
+        let logits = Var::new(Tensor::matrix(2, 4, vec![0.0; 8]).unwrap()); // [seq=2, vocab=4]
+        let (chosen, rejected) = ([0usize, 1], [2usize, 3]);
+        // referência congelada = a política no início (logprobs iniciais, constantes).
+        let ref_c = seq_logprob(&logits, &chosen).value().data[0];
+        let ref_r = seq_logprob(&logits, &rejected).value().data[0];
+        let beta = 0.5f32;
+        let margin = |w: &Var| {
+            seq_logprob(w, &chosen).value().data[0] - seq_logprob(w, &rejected).value().data[0]
+        };
+        let margin0 = margin(&logits);
+        let loss0 = dpo_loss(&seq_logprob(&logits, &chosen), &seq_logprob(&logits, &rejected), ref_c, ref_r, beta)
+            .value()
+            .data[0];
+
+        let opt = Sgd::new(vec![logits.clone()], 0.5);
+        let mut last = loss0;
+        for _ in 0..60 {
+            opt.zero_grad();
+            let pc = seq_logprob(&logits, &chosen);
+            let pr = seq_logprob(&logits, &rejected);
+            let loss = dpo_loss(&pc, &pr, ref_c, ref_r, beta);
+            last = loss.value().data[0];
+            backward(&loss);
+            opt.step();
+        }
+        assert!(margin(&logits) > margin0, "preferência não subiu: {margin0} -> {}", margin(&logits));
+        assert!(last < loss0, "loss DPO não desceu: {loss0} -> {last}");
+    }
+
+    #[test]
     fn seq_logprob_e_soma_dos_logs() {
         // seq_logprob = -(n · cross_entropy) = soma dos log p(target).
         let logits = Var::new(Tensor::matrix(2, 3, vec![0.0; 6]).unwrap());
