@@ -1,0 +1,9 @@
+fn main() {
+    print(1 + 2 * 3)            // precedência: 7
+    print(2 ** 10)             // potência: 1024
+    print(17 / 5)              // divisão inteira: 3
+    print(17 % 5)              // resto: 2
+    print(1.0 + 0.5)           // float: 1.5
+    print(6.0 / 3.0)           // float inteiro mostra .0: 2.0
+    print(-3 + 10)             // 7
+}

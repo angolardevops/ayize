@@ -1,0 +1,10 @@
+fn minmax(xs) {
+    return (xs.min(), xs.max())
+}
+fn main() {
+    let (lo, hi) = minmax([4, 1, 7, 2])
+    print(lo)
+    print(hi)
+    let (a, b) = (10, 20)
+    print(a + b)
+}
