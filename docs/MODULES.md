@@ -496,7 +496,7 @@ Modelo estilo nanoGPT: treina, gera, faz *fine-tune* e classifica, tudo de `.az`
 | `g.generate(prompt_ids: list[int], n_new: int, temperature: float, seed: int) -> Result<list[int]>` | gera tokens (prompt + novos) |
 | `g.lora(rank: int, alpha?: float, seed?: int) -> bool` | activa LoRA/PEFT (congela a base, treina adaptadores) |
 | `g.finetune_instructions(examples: list[(list[int], list[int])], steps, lr) -> Result<map>` | *instruction-tuning* com perda mascarada |
-| `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors* |
+| `g.save(path: string) -> Result<nil>` · `g.load(path) -> Result<nil>` | grava/carrega pesos em *safetensors* (load aceita F64/F32/F16/BF16 — modelos HF reais) |
 
 **`Classifier`** — `finetune(examples: list[(list[int], int)], steps, lr) -> Result<map>`
 (→ `{first, last, accuracy}`), `predict(ids: list[int]) -> Result<int>`.
