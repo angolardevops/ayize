@@ -109,25 +109,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         "image" => Some(module("image", &[("new", image_new), ("from_ppm", image_from_ppm)])),
         "kvcache" => Some(module("kvcache", &[("KvAttention", kvcache_new)])),
         "random" => Some(module("random", &[("Rng", rng_new)])),
-        "math" => Some(module(
-            "math",
-            &[
-                ("sqrt", math_sqrt),
-                ("exp", math_exp),
-                ("ln", math_ln),
-                ("log10", math_log10),
-                ("sin", math_sin),
-                ("cos", math_cos),
-                ("tan", math_tan),
-                ("floor", math_floor),
-                ("ceil", math_ceil),
-                ("round", math_round),
-                ("abs", math_abs),
-                ("pow", math_pow),
-                ("min", math_min),
-                ("max", math_max),
-            ],
-        )),
+        "math" => Some(math_module()),
         "csv" => Some(module(
             "csv",
             &[("parse", csv_parse), ("parse_with_header", csv_parse_with_header), ("write", csv_write)],
@@ -241,6 +223,9 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("std", st_std),
                 ("quantile", st_quantile),
                 ("corr", st_corr),
+                ("mode", st_mode),
+                ("normal_pdf", st_normal_pdf),
+                ("normal_cdf", st_normal_cdf),
             ],
         )),
         "http" => Some(module(
@@ -782,16 +767,25 @@ fn complex_method(c: &Complex, method: &str, args: &[Value]) -> Result<Value, St
         "scale" => Ok(obj("Complex", c.scale(as_float(args, 0, "scale")?))),
         "conj" => Ok(obj("Complex", c.conj())),
         "exp" => Ok(obj("Complex", c.exp())),
-        "add" | "mul" => {
+        "arg" => Ok(Value::Float(c.arg())),
+        "ln" => Ok(obj("Complex", c.ln())),
+        "sqrt" => Ok(obj("Complex", c.sqrt())),
+        "add" | "mul" | "sub" | "div" | "pow" => {
             let o = match args.first() {
                 Some(Value::Object { type_name, data }) if type_name.as_str() == "Complex" => {
                     *data.downcast_ref::<Complex>().ok_or_else(|| crate::codes::err(Code::E0531, "corrupt Complex"))?
                 }
                 _ => return Err(crate::codes::err(Code::E0533, format!("{method} expects a Complex argument"))),
             };
-            Ok(obj("Complex", if method == "add" { c.add(o) } else { c.mul(o) }))
+            Ok(obj("Complex", match method {
+                "add" => c.add(o),
+                "sub" => c.sub(o),
+                "mul" => c.mul(o),
+                "div" => c.div(o),
+                _ => c.pow(o),
+            }))
         }
-        other => Err(crate::codes::err(Code::E0542, format!("Complex has no method `{other}` (try re/im/abs/scale/conj/exp/add/mul)"))),
+        other => Err(crate::codes::err(Code::E0542, format!("Complex has no method `{other}` (try re/im/abs/arg/scale/conj/exp/ln/sqrt/add/sub/mul/div/pow)"))),
     }
 }
 
@@ -1245,7 +1239,19 @@ fn rng_method(
             }
             _ => Err(crate::codes::err(Code::E0533, "shuffle expects a list")),
         },
-        _ => Err(format!("Rng has no method `{method}`")),
+        // `choice(list)` → um elemento aleatório, ou nil se a lista for vazia.
+        "choice" => match args.first() {
+            Some(Value::List(xs)) => {
+                let b = xs.borrow();
+                if b.is_empty() {
+                    Ok(Value::Nil)
+                } else {
+                    Ok(b[r.range(0, b.len() as i64) as usize].clone())
+                }
+            }
+            _ => Err(crate::codes::err(Code::E0533, "choice expects a list")),
+        },
+        _ => Err(format!("Rng has no method `{method}` (try next_u64/next_f64/uniform/normal/range/shuffle/choice)")),
     }
 }
 
@@ -2138,6 +2144,48 @@ fn st_corr(args: &[Value]) -> Result<Value, String> {
     let ys = as_f64_list(args.get(1), "corr ys")?;
     Ok(stat_val(ayize_stdlib::stats::correlation(&xs, &ys)))
 }
+/// `stats.mode(xs)` → o valor mais frequente (o primeiro, em empate), ou nil se vazio.
+fn st_mode(args: &[Value]) -> Result<Value, String> {
+    let xs = as_f64_list(args.first(), "mode")?;
+    if xs.is_empty() {
+        return Ok(Value::Nil);
+    }
+    let mut best = xs[0];
+    let mut best_n = 0usize;
+    for &v in &xs {
+        let n = xs.iter().filter(|&&w| w == v).count();
+        if n > best_n {
+            best_n = n;
+            best = v;
+        }
+    }
+    Ok(Value::Float(best))
+}
+/// `stats.normal_pdf(x, mean, std)` — densidade da normal; `std > 0`.
+fn st_normal_pdf(args: &[Value]) -> Result<Value, String> {
+    let (x, mu, sd) = (as_float(args, 0, "normal_pdf")?, as_float(args, 1, "normal_pdf")?, as_float(args, 2, "normal_pdf")?);
+    if sd <= 0.0 {
+        return Err(crate::codes::err(Code::E0534, "normal_pdf: std must be > 0"));
+    }
+    let z = (x - mu) / sd;
+    Ok(Value::Float((-0.5 * z * z).exp() / (sd * (2.0 * std::f64::consts::PI).sqrt())))
+}
+/// `stats.normal_cdf(x, mean, std)` — função de distribuição acumulada (via erf).
+fn st_normal_cdf(args: &[Value]) -> Result<Value, String> {
+    let (x, mu, sd) = (as_float(args, 0, "normal_cdf")?, as_float(args, 1, "normal_cdf")?, as_float(args, 2, "normal_cdf")?);
+    if sd <= 0.0 {
+        return Err(crate::codes::err(Code::E0534, "normal_cdf: std must be > 0"));
+    }
+    Ok(Value::Float(0.5 * (1.0 + erf((x - mu) / (sd * std::f64::consts::SQRT_2)))))
+}
+/// erf por aproximação de Abramowitz & Stegun 7.1.26 (|erro| < 1.5e-7).
+fn erf(x: f64) -> f64 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let x = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * x);
+    let y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * (-x * x).exp();
+    sign * y
+}
 
 fn la_matrix(args: &[Value]) -> Result<Value, String> {
     let rows = need_count(args, "matrix")?;
@@ -2210,6 +2258,85 @@ fn math_min(a: &[Value]) -> Result<Value, String> {
 fn math_max(a: &[Value]) -> Result<Value, String> {
     let (x, y) = (as_float(a, 0, "max")?, as_float(a, 1, "max")?);
     Ok(if x >= y { a[0].clone() } else { a[1].clone() })
+}
+
+// novas funções escalares (trig inversa/hiperbólica, logs, utilitários, testes IEEE)
+fn math_asin(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "asin")?.asin())) }
+fn math_acos(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "acos")?.acos())) }
+fn math_atan(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "atan")?.atan())) }
+fn math_atan2(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "atan2")?.atan2(as_float(a, 1, "atan2")?)))
+}
+fn math_sinh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "sinh")?.sinh())) }
+fn math_cosh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "cosh")?.cosh())) }
+fn math_tanh(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "tanh")?.tanh())) }
+fn math_log2(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "log2")?.log2())) }
+fn math_log(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "log")?.log(as_float(a, 1, "log")?)))
+}
+fn math_hypot(a: &[Value]) -> Result<Value, String> {
+    Ok(Value::Float(as_float(a, 0, "hypot")?.hypot(as_float(a, 1, "hypot")?)))
+}
+fn math_cbrt(a: &[Value]) -> Result<Value, String> { Ok(Value::Float(as_float(a, 0, "cbrt")?.cbrt())) }
+fn math_signum(a: &[Value]) -> Result<Value, String> {
+    // preserva int/float (signum de int → int)
+    Ok(match a.first() {
+        Some(Value::Int(n)) => Value::Int(n.signum()),
+        _ => Value::Float(as_float(a, 0, "signum")?.signum()),
+    })
+}
+fn math_clamp(a: &[Value]) -> Result<Value, String> {
+    let (x, lo, hi) = (as_float(a, 0, "clamp")?, as_float(a, 1, "clamp")?, as_float(a, 2, "clamp")?);
+    if lo > hi {
+        return Err(crate::codes::err(Code::E0534, "clamp: lo must be <= hi"));
+    }
+    Ok(Value::Float(x.clamp(lo, hi)))
+}
+fn math_gcd(a: &[Value]) -> Result<Value, String> {
+    let (mut x, mut y) = (as_int(a.first().ok_or_else(|| crate::codes::err(Code::E0533, "gcd needs two integers"))?, "gcd")?.abs(),
+                          as_int(a.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "gcd needs two integers"))?, "gcd")?.abs());
+    while y != 0 {
+        (x, y) = (y, x % y);
+    }
+    Ok(Value::Int(x))
+}
+fn math_lcm(a: &[Value]) -> Result<Value, String> {
+    let x = as_int(a.first().ok_or_else(|| crate::codes::err(Code::E0533, "lcm needs two integers"))?, "lcm")?.abs();
+    let y = as_int(a.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "lcm needs two integers"))?, "lcm")?.abs();
+    if x == 0 || y == 0 {
+        return Ok(Value::Int(0));
+    }
+    let mut g = (x, y);
+    while g.1 != 0 {
+        g = (g.1, g.0 % g.1);
+    }
+    Ok(Value::Int(x / g.0 * y)) // x/gcd*y evita overflow vs x*y/gcd
+}
+fn math_is_nan(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_nan")?.is_nan())) }
+fn math_is_inf(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_inf")?.is_infinite())) }
+fn math_is_finite(a: &[Value]) -> Result<Value, String> { Ok(Value::Bool(as_float(a, 0, "is_finite")?.is_finite())) }
+
+/// O módulo `math`: funções escalares + constantes (`pi`/`e`/`tau`/`inf`/`nan`).
+fn math_module() -> Value {
+    let fns: &[(&str, NativeFnPtr)] = &[
+        ("sqrt", math_sqrt), ("exp", math_exp), ("ln", math_ln), ("log10", math_log10),
+        ("log2", math_log2), ("log", math_log), ("sin", math_sin), ("cos", math_cos),
+        ("tan", math_tan), ("asin", math_asin), ("acos", math_acos), ("atan", math_atan),
+        ("atan2", math_atan2), ("sinh", math_sinh), ("cosh", math_cosh), ("tanh", math_tanh),
+        ("floor", math_floor), ("ceil", math_ceil), ("round", math_round), ("abs", math_abs),
+        ("pow", math_pow), ("min", math_min), ("max", math_max), ("hypot", math_hypot),
+        ("cbrt", math_cbrt), ("signum", math_signum), ("clamp", math_clamp), ("gcd", math_gcd),
+        ("lcm", math_lcm), ("is_nan", math_is_nan), ("is_inf", math_is_inf),
+        ("is_finite", math_is_finite),
+    ];
+    let mut items: HashMap<String, Value> =
+        fns.iter().map(|(k, f)| (k.to_string(), Value::NativeFn(*f))).collect();
+    items.insert("pi".to_string(), Value::Float(std::f64::consts::PI));
+    items.insert("e".to_string(), Value::Float(std::f64::consts::E));
+    items.insert("tau".to_string(), Value::Float(std::f64::consts::TAU));
+    items.insert("inf".to_string(), Value::Float(f64::INFINITY));
+    items.insert("nan".to_string(), Value::Float(f64::NAN));
+    Value::Module { name: Rc::new("math".to_string()), items: Rc::new(items) }
 }
 
 /// `linalg.randn(rows, cols, seed)` — tensor `rows×cols` com entradas ~N(0, 1/√cols)
