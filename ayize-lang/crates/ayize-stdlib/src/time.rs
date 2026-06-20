@@ -88,6 +88,61 @@ pub fn unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Milissegundos desde a época UNIX.
+pub fn unix_millis() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
+/// Suspende a execução por `secs` segundos (fracionários).
+pub fn sleep(secs: f64) {
+    if secs > 0.0 {
+        std::thread::sleep(StdDuration::from_secs_f64(secs));
+    }
+}
+
+/// Decompõe um timestamp UNIX (segundos) em componentes de calendário **UTC**:
+/// `(ano, mês, dia, hora, minuto, segundo, dia_da_semana)` (dia_da_semana: 0=domingo).
+/// Algoritmo de Howard Hinnant (`civil_from_days`), exacto para qualquer data.
+pub fn civil(unix: i64) -> (i64, u32, u32, u32, u32, u32, u32) {
+    let days = unix.div_euclid(86_400);
+    let secs_of_day = unix.rem_euclid(86_400);
+    let (hour, minute, second) =
+        ((secs_of_day / 3600) as u32, ((secs_of_day % 3600) / 60) as u32, (secs_of_day % 60) as u32);
+    // dia da semana: 1970-01-01 foi quinta (4). 0=domingo.
+    let weekday = (days.rem_euclid(7) + 4).rem_euclid(7) as u32;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    let year = if month <= 2 { y + 1 } else { y };
+    (year, month, day, hour, minute, second, weekday)
+}
+
+/// Compõe um timestamp UNIX (segundos UTC) a partir de componentes de calendário.
+/// Inverso de `civil` (`days_from_civil` de Howard Hinnant).
+pub fn timestamp(year: i64, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = month as i64;
+    let d = day as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64
+}
+
+/// Formata um timestamp UNIX em ISO-8601 UTC: `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn iso8601(unix: i64) -> String {
+    let (y, mo, d, h, mi, s, _) = civil(unix);
+    format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{s:02}Z")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
