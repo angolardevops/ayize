@@ -130,7 +130,10 @@ impl SpmTokenizer {
             }
             bytes.extend_from_slice(self.pieces[id as usize].0.as_bytes());
         }
-        let mut s = String::from_utf8(bytes).map_err(|_| "spm: bytes não são UTF-8 válido".to_string())?;
+        // Lossy: ids arbitrários (ex.: a saída de um modelo) podem gerar bytes que não
+        // formam UTF-8 válido — como os tokenizers reais, decodifica com U+FFFD em vez
+        // de rebentar (o erro seria do modelo, não do tokenizer).
+        let mut s = String::from_utf8_lossy(&bytes).into_owned();
         s = s.replace(WS, " ");
         if self.add_dummy_prefix {
             if let Some(rest) = s.strip_prefix(' ') {

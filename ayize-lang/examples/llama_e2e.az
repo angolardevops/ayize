@@ -1,0 +1,44 @@
+// Demonstração END-TO-END: texto → ids → modelo Llama → ids → texto, tudo com
+// artefactos REAIS do ecossistema HuggingFace, carregados de `.az`.
+//
+//   - tokenizer: SentencePiece (`tokenizer.model`), igual à lib `sentencepiece` (AEP-15)
+//   - pesos:     checkpoint Llama do HuggingFace (`model.safetensors`), o mesmo
+//                mapeamento de nomes/RoPE que dá os mesmos logits que o `transformers`
+//                (AEP-13)
+//   - arquitetura: Llama N-camadas + GQA + RoPE + RMSNorm + SwiGLU (AEP-12/13)
+//
+// O modelo é pequeno e de pesos aleatórios (o texto gerado é, por isso, sem sentido) —
+// o que se demonstra é o PIPELINE completo a correr de ponta a ponta na Ayize.
+//
+// Correr a partir de `ayize-lang/`:  ayize run examples/llama_e2e.az
+
+import spm
+import llama
+
+fn main() {
+    let dir = "examples/llama_e2e"
+
+    // 1. Tokenizer SentencePiece (vocab 400, BPE + byte_fallback).
+    let tok = spm.from_file("${dir}/tokenizer.model")
+    print("tokenizer: ${tok.vocab_size()} tokens")
+
+    // 2. Modelo Llama com a MESMA config do checkpoint (vocab tem de bater com o tokenizer).
+    //    vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed
+    let model = llama.new(400, 64, 128, 128, 4, 2, 2, 0)
+    model.load_hf("${dir}/model.safetensors")
+    print("pesos HuggingFace carregados")
+
+    // 3. Texto → ids.
+    let prompt = "the quick brown"
+    let ids = tok.encode(prompt)
+    print("prompt: ${prompt}")
+    print("ids:    ${ids}")
+
+    // 4. Geração autoregressiva (greedy) — corre o forward do Llama por dentro.
+    let out = model.generate(ids, 6, 0.0, 7)
+
+    // 5. ids → texto.
+    print("saída (ids):  ${out}")
+    print("saída (texto): ${tok.decode(out)}")
+    print("--- pipeline texto↔modelo completo ✓ ---")
+}

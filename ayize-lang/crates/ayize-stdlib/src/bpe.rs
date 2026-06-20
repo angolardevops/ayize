@@ -91,7 +91,9 @@ impl Bpe {
                 bytes.push(b);
             }
         }
-        String::from_utf8(bytes).map_err(|_| "tokenizer: bytes não são UTF-8 válido".to_string())
+        // Lossy: ids arbitrários (saída de um modelo) podem dar bytes não-UTF-8 — como
+        // os tokenizers reais, decodifica com U+FFFD em vez de rebentar.
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     pub fn vocab_size(&self) -> usize {
