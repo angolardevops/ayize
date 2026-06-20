@@ -566,12 +566,18 @@ Lê ficheiros de pesos GGUF (llama.cpp). Devolvem **`Result`**.
 | `gguf.load(path, name: string) -> Result<Tensor>` | carrega um tensor com nome, como F32 |
 
 ### `onnx`
-Lê grafos e pesos de modelos ONNX. Devolvem **`Result`**.
+Lê **e executa** grafos ONNX. Devolvem **`Result`**.
 
 | Função | Descrição |
 |---|---|
 | `onnx.info(path) -> Result<map>` | `{ir_version, opset_version, producer, inputs, outputs, nodes, initializers}` |
 | `onnx.load(path, name: string) -> Result<Tensor \| list[int]>` | inicializador FLOAT → `Tensor`; INT64 → `list[int]` |
+| `onnx.run(path, inputs: map) -> Result<map>` | executa o grafo; `inputs`/saída são mapas nome→`Tensor` (Fase-1) |
+
+**`onnx.run` (Fase-1, AEP-10):** op set mínimo de MLP/atenção — `MatMul`, `Gemm`
+(α/β/transA/transB), `Add`/`Sub`/`Mul`/`Div` (com *broadcasting*), `Relu`/`Sigmoid`/
+`Tanh`, `Softmax`, `Reshape`, `Flatten`, `Transpose`, `Concat`. Um operador fora deste
+conjunto é **erro explícito** (nunca um resultado errado em silêncio).
 
 ### `dlpack`
 Interop de tensores *zero-copy* via cápsulas DLPack.
