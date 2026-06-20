@@ -50,7 +50,13 @@ Funções numéricas escalares (aceitam `int` ou `float`).
 | `math.round(x: number) -> int` | arredonda ao mais próximo |
 | `math.abs(x: number) -> number` | valor absoluto (preserva int/float) |
 | `math.pow(x: number, y: number) -> float` | `x^y` |
-| `math.min(a, b) -> number` / `math.max(a, b) -> number` | menor / maior (tipo preservado) |
+| `math.min(a, b)` / `math.max(a, b)` | menor / maior (tipo preservado) |
+| `math.asin/acos/atan(x)` · `math.atan2(y, x)` | trigonometria inversa |
+| `math.sinh/cosh/tanh(x)` | trigonometria hiperbólica |
+| `math.log2(x)` · `math.log(x, base)` · `math.hypot(x, y)` · `math.cbrt(x)` | logs / hipotenusa / raiz cúbica |
+| `math.clamp(x, lo, hi)` · `math.signum(x)` · `math.gcd(a, b)` · `math.lcm(a, b)` | utilitários |
+| `math.is_nan(x)` · `math.is_inf(x)` · `math.is_finite(x)` | testes IEEE-754 → bool |
+| **constantes:** `math.pi` · `math.e` · `math.tau` · `math.inf` · `math.nan` | valores `float` |
 
 ### `stats`
 Estatística descritiva sobre listas numéricas. Devolvem `nil` se a lista for vazia.
@@ -65,6 +71,8 @@ Estatística descritiva sobre listas numéricas. Devolvem `nil` se a lista for v
 | `stats.std(xs, sample?: bool = false) -> float?` | desvio-padrão |
 | `stats.quantile(xs, q: float) -> float?` | quantil `q` |
 | `stats.corr(xs, ys) -> float?` | correlação de Pearson |
+| `stats.mode(xs) -> float?` | valor mais frequente |
+| `stats.normal_pdf(x, mean, std)` · `stats.normal_cdf(x, mean, std)` | densidade / distribuição acumulada da normal |
 
 ### `random`
 PRNG reprodutível e semeável (xoshiro). `random.Rng(seed)` → objecto `Rng`.
@@ -79,6 +87,7 @@ PRNG reprodutível e semeável (xoshiro). `random.Rng(seed)` → objecto `Rng`.
 | `rng.normal(mean: float, std: float) -> float` | amostra gaussiana |
 | `rng.range(lo: int, hi: int) -> int` | inteiro uniforme em `[lo, hi)` |
 | `rng.shuffle(xs: list) -> nil` | baralha `xs` no sítio (Fisher–Yates) |
+| `rng.choice(xs: list)` | um elemento aleatório (nil se vazia) |
 
 > Para aleatoriedade **criptográfica** (chaves, tokens) usa o módulo [`crypto`](#crypto).
 
@@ -150,8 +159,8 @@ Números complexos e DFT/IDFT (base de sinal e de computação quântica).
 | `complex.fft(xs: list[Complex]) -> list[Complex]` | **FFT** O(n log n) — qualquer `n` (radix-2 / Bluestein) |
 | `complex.ifft(xs: list[Complex]) -> list[Complex]` | FFT inversa (`ifft(fft(x)) == x`) |
 
-**`Complex`** — `re() -> float`, `im() -> float`, `abs() -> float`,
-`scale(s: float)`, `conj()`, `exp()`, `add(o: Complex)`, `mul(o: Complex)`.
+**`Complex`** — `re()`, `im()`, `abs()`, `arg()`, `ln()`, `sqrt()`,
+`scale(s)`, `conj()`, `exp()`, `add(o)`, `sub(o)`, `mul(o)`, `div(o)`, `pow(o)`.
 
 ---
 

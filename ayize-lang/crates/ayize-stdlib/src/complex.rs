@@ -43,6 +43,36 @@ impl Complex {
         let e = self.re.exp();
         Complex::new(e * self.im.cos(), e * self.im.sin())
     }
+    /// O argumento (ângulo/fase) `atan2(im, re)` em radianos.
+    pub fn arg(self) -> f64 {
+        self.im.atan2(self.re)
+    }
+    /// O logaritmo natural complexo `ln|z| + i·arg(z)`.
+    pub fn ln(self) -> Complex {
+        Complex::new(self.abs().ln(), self.arg())
+    }
+    /// A raiz quadrada complexa (ramo principal).
+    pub fn sqrt(self) -> Complex {
+        let r = self.abs().sqrt();
+        let theta = self.arg() / 2.0;
+        Complex::new(r * theta.cos(), r * theta.sin())
+    }
+    /// Potência complexa `z^w = e^{w·ln z}`.
+    pub fn pow(self, w: Complex) -> Complex {
+        if self.re == 0.0 && self.im == 0.0 {
+            return Complex::new(0.0, 0.0);
+        }
+        (w * self.ln()).exp()
+    }
+    /// Diferença e quociente (expostos ao `.az`; a aritmética já existe via operadores).
+    #[allow(clippy::should_implement_trait)]
+    pub fn sub(self, o: Complex) -> Complex {
+        self - o
+    }
+    #[allow(clippy::should_implement_trait)]
+    pub fn div(self, o: Complex) -> Complex {
+        self / o
+    }
 }
 
 impl std::ops::Add for Complex {
