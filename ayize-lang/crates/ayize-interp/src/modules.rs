@@ -951,9 +951,31 @@ fn sci_method(m: &Matrix, method: &str, args: &[Value]) -> Result<Value, String>
             ]))),
             Err(e) => err(e),
         }),
+        // breadth numérica (AEP-3): normas, traço, diagonal, rank, cond, pinv, lstsq
+        "trace" => Ok(Value::Float(m.trace())),
+        "diagonal" => Ok(f64_list_value(m.diagonal())),
+        "norm1" => Ok(Value::Float(m.norm1())),
+        "norm_inf" => Ok(Value::Float(m.norm_inf())),
+        "norm2" => Ok(match m.norm2() {
+            Ok(v) => ok(Value::Float(v)),
+            Err(e) => err(e),
+        }),
+        "rank" => Ok(match m.rank() {
+            Ok(r) => ok(Value::Int(r as i64)),
+            Err(e) => err(e),
+        }),
+        "cond" => Ok(match m.cond() {
+            Ok(c) => ok(Value::Float(c)),
+            Err(e) => err(e),
+        }),
+        "pinv" => Ok(mat_result(m.pinv())),
+        "lstsq" => Ok(match m.lstsq(&as_f64_list(args.first(), "lstsq b")?) {
+            Ok(x) => ok(f64_list_value(x)),
+            Err(e) => err(e),
+        }),
         other => Err(crate::codes::err(
             Code::E0542,
-            format!("Matrix has no method `{other}` (try rows/cols/get/to_rows/transpose/norm/matmul/matvec/det/solve/inv/lu/qr/cholesky/eig_symmetric/svd)"),
+            format!("Matrix has no method `{other}` (try rows/cols/get/to_rows/transpose/norm/norm1/norm_inf/norm2/trace/diagonal/matmul/matvec/det/solve/lstsq/inv/pinv/rank/cond/lu/qr/cholesky/eig_symmetric/svd)"),
         )),
     }
 }

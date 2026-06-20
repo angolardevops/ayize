@@ -211,6 +211,10 @@ Operações (as falíveis devolvem `Result`):
 | `m.cholesky() -> Result<Matrix>` | `L` inferior com `A = L·Lᵀ` (A SPD); erra se não-SPD |
 | `m.eig_symmetric() -> Result<(list[float], Matrix)>` | `(λ, V)` para A simétrica (Jacobi); `A·V = V·diag(λ)` |
 | `m.svd() -> Result<(Matrix, list[float], Matrix)>` | `(U, σ, V)` com `A = U·Σ·Vᵀ` (Jacobi unilateral) |
+| `m.lstsq(b) -> Result<list[float]>` | mínimos quadrados: minimiza `‖A·x − b‖₂` |
+| `m.pinv() -> Result<Matrix>` | pseudo-inversa de Moore–Penrose (via SVD) |
+| `m.rank() -> Result<int>` · `m.cond() -> Result<float>` | característica numérica · número de condição |
+| `m.norm1()` · `m.norm_inf()` · `m.norm2() -> Result<float>` · `m.trace()` · `m.diagonal() -> list[float]` | normas, traço e diagonal |
 
 Exemplo: [`examples/stdlib/sci.az`](../ayize-lang/examples/stdlib/sci.az).
 
