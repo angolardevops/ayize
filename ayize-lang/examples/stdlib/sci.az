@@ -1,0 +1,45 @@
+// Módulo `sci` — álgebra linear densa em DUPLA PRECISÃO (f64), o núcleo científico.
+// Independente do Tensor de ML (f32): aqui a precisão é f64 de ponta a ponta.
+// As identidades abaixo são as validadas em docs/REPRODUCIBILITY.md.
+// CORRE: ayize run sci.az
+
+import sci
+
+// erro de Frobenius entre duas listas-de-linhas (para mostrar as identidades)
+fn fro(linhas) -> float {
+    let mut s = 0.0
+    for linha in linhas {
+        for x in linha { s = s + x * x }
+    }
+    return s ** 0.5
+}
+
+fn main() {
+    // 1) Resolver A·x = b
+    let a = sci.matrix(3, 3, [2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0])?
+    let b = [4.0, 10.0, 24.0]
+    let x = a.solve(b)?
+    print("solve: x = ${x}")
+    print("       resíduo |A·x - b| = ${fro([a.matvec(x)?]) - fro([b])}")  // ~0
+
+    // 2) det e inversa: A·A⁻¹ = I
+    let inv = a.inv()?
+    print("det(A) = ${a.det()?}")
+    print("A·A⁻¹ ≈ I  (norma = ${a.matmul(inv)?.norm()}, esperado √3=${3.0 ** 0.5})")
+
+    // 3) QR (Householder): Q ortogonal, A = Q·R
+    let (q, r) = a.qr()?
+    print("QᵀQ = I?  norma = ${q.transpose().matmul(q)?.norm()}  (√3)")
+
+    // 4) Cholesky de uma matriz SPD: A = L·Lᵀ
+    let spd = sci.matrix(3, 3, [4.0, 12.0, -16.0, 12.0, 37.0, -43.0, -16.0, -43.0, 98.0])?
+    let l = spd.cholesky()?
+    print("Cholesky: L·Lᵀ reconstrói A? norma(L·Lᵀ) = ${l.matmul(l.transpose())?.norm()}")
+
+    // 5) Erros como valores: matriz não positiva-definida → Err (não corrupção)
+    let naoSpd = sci.matrix(2, 2, [1.0, 2.0, 2.0, 1.0])?
+    match naoSpd.cholesky() {
+        Ok(_)  => print("inesperado")
+        Err(e) => print("cholesky rejeita não-SPD: ${e}")
+    }
+}
