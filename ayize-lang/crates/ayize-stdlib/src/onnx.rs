@@ -43,9 +43,12 @@ pub struct Initializer {
 #[derive(Debug, Clone)]
 pub struct Model {
     pub ir_version: i64,
+    pub opset_version: i64,
     pub producer: String,
     pub nodes: Vec<Node>,
     pub initializers: Vec<Initializer>,
+    pub inputs: Vec<String>,  // nomes dos inputs do grafo (assinatura de I/O)
+    pub outputs: Vec<String>, // nomes dos outputs do grafo
 }
 
 impl Model {
@@ -133,17 +136,50 @@ impl<'a> Pb<'a> {
 /// Faz o parse de um `ModelProto` ONNX.
 pub fn parse(bytes: &[u8]) -> Result<Model, String> {
     let mut p = Pb { b: bytes, pos: 0 };
-    let mut model = Model { ir_version: 0, producer: String::new(), nodes: Vec::new(), initializers: Vec::new() };
+    let mut model = Model {
+        ir_version: 0,
+        opset_version: 0,
+        producer: String::new(),
+        nodes: Vec::new(),
+        initializers: Vec::new(),
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+    };
     while let Some(tag) = p.tag() {
         let (field, wire) = tag?;
         match (field, wire) {
             (1, 0) => model.ir_version = p.varint()? as i64,
             (2, 2) => model.producer = p.string()?,
             (7, 2) => parse_graph(p.bytes()?, &mut model, 0)?, // graph
+            (8, 2) => {
+                // opset_import (OperatorSetIdProto): version é o campo 2.
+                let mut q = Pb { b: p.bytes()?, pos: 0 };
+                while let Some(t) = q.tag() {
+                    let (f, w) = t?;
+                    match (f, w) {
+                        (2, 0) => model.opset_version = q.varint()? as i64,
+                        (_, w) => q.skip(w)?,
+                    }
+                }
+            }
             (_, w) => p.skip(w)?,
         }
     }
     Ok(model)
+}
+
+/// Nome (campo 1) de um `ValueInfoProto` (input/output do grafo).
+fn value_info_name(bytes: &[u8]) -> Result<String, String> {
+    let mut p = Pb { b: bytes, pos: 0 };
+    let mut name = String::new();
+    while let Some(t) = p.tag() {
+        let (f, w) = t?;
+        match (f, w) {
+            (1, 2) => name = p.string_strict()?,
+            (_, w) => p.skip(w)?,
+        }
+    }
+    Ok(name)
 }
 
 fn parse_graph(bytes: &[u8], model: &mut Model, depth: usize) -> Result<(), String> {
@@ -156,6 +192,8 @@ fn parse_graph(bytes: &[u8], model: &mut Model, depth: usize) -> Result<(), Stri
         match (field, wire) {
             (1, 2) => model.nodes.push(parse_node(p.bytes()?)?),       // node (repeated)
             (5, 2) => model.initializers.push(parse_tensor(p.bytes()?)?), // initializer (repeated)
+            (11, 2) => model.inputs.push(value_info_name(p.bytes()?)?),   // input (ValueInfoProto)
+            (12, 2) => model.outputs.push(value_info_name(p.bytes()?)?),  // output
             (_, w) => p.skip(w)?,
         }
     }

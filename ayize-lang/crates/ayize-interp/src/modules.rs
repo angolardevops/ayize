@@ -1034,16 +1034,22 @@ fn onnx_info(args: &[Value]) -> Result<Value, String> {
         .initializers
         .iter()
         .map(|t| {
+            // `external` deixa explícito que os pesos estão fora-de-linha (.onnx_data).
+            let external = matches!(t.data, ayize_stdlib::onnx::TensorData::External);
             map_v(vec![
                 ("name".into(), str_v(&t.name)),
                 ("shape".into(), list_v(t.dims.iter().map(|d| Value::Int(*d as i64)).collect())),
                 ("dtype".into(), Value::Int(t.data_type as i64)),
+                ("external".into(), Value::Bool(external)),
             ])
         })
         .collect();
     Ok(map_v(vec![
         ("ir_version".into(), Value::Int(m.ir_version)),
+        ("opset_version".into(), Value::Int(m.opset_version)),
         ("producer".into(), str_v(&m.producer)),
+        ("inputs".into(), list_v(m.inputs.iter().map(|s| str_v(s)).collect())),
+        ("outputs".into(), list_v(m.outputs.iter().map(|s| str_v(s)).collect())),
         ("nodes".into(), list_v(nodes)),
         ("initializers".into(), list_v(inits)),
     ]))
@@ -2305,7 +2311,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .train(ids, steps, lr) → {first, last} (a loss inicial e final)
         "train" => {
             let ids = arg_ids(args, 0, "train")?;
-            let steps = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "train expects steps"))?, "steps")?.max(0) as usize;
+            let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "train")? as f32;
             let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
             let map = vec![
@@ -2317,7 +2323,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
         "generate" => {
             let prompt = arg_ids(args, 0, "generate")?;
-            let n_new = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects n_new"))?, "n_new")?.max(0) as usize;
+            let n_new = req_count(args, 1, "n_new")?;
             let temp = as_float(args, 2, "generate")? as f32;
             let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
             let mut rng = ayize_stdlib::random::Rng::new(seed);
@@ -2356,7 +2362,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
         "finetune_instructions" => {
             let examples = instruction_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune_instructions expects examples"))?)?;
-            let steps = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "finetune_instructions expects steps"))?, "steps")?.max(0) as usize;
+            let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "finetune_instructions")? as f32;
             let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
             Ok(loss_map(first, last))
@@ -2477,7 +2483,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
         // .finetune([(ids, label), ...], steps, lr) → {first, last, accuracy}
         "finetune" => {
             let examples = classifier_examples(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "finetune expects examples"))?)?;
-            let steps = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "finetune expects steps"))?, "steps")?.max(0) as usize;
+            let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "finetune")? as f32;
             let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![

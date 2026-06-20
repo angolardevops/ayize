@@ -131,6 +131,35 @@ mod tests {
     }
 
     #[test]
+    fn data_parallel_com_shards_desiguais() {
+        // Shards de tamanhos DIFERENTES (5/4/3): a soma-e-divide tem de dar o full-batch.
+        // Uma implementação ingénua (média-das-médias) FALHARIA aqui — é o que torna a
+        // propriedade load-bearing.
+        let xs: Vec<f32> = (0..12).map(|i| i as f32 * 0.1).collect();
+        let ys: Vec<f32> = xs.iter().map(|&x| 3.0 * x + 0.5).collect();
+        let lr = 0.05;
+        let bounds = [(0usize, 5usize), (5, 9), (9, 12)]; // 5 + 4 + 3 = 12
+
+        let mut w_full = 0.0f32;
+        let mut w_dp = 0.0f32;
+        for _ in 0..200 {
+            let (gf, nf) = grad_sum(w_full, &xs, &ys);
+            w_full -= lr * (gf / nf as f32);
+
+            let locals: Vec<Vec<f32>> = bounds
+                .iter()
+                .map(|&(a, b)| {
+                    let (g, n) = grad_sum(w_dp, &xs[a..b], &ys[a..b]);
+                    vec![g, n as f32]
+                })
+                .collect();
+            let red = all_reduce(&locals, Op::Sum).unwrap();
+            w_dp -= lr * (red[0] / red[1]);
+        }
+        assert!((w_full - w_dp).abs() < 1e-5, "shards desiguais divergiram: {w_full} vs {w_dp}");
+    }
+
+    #[test]
     fn all_reduce_com_threads_reais() {
         // Cada shard é produzido por um thread separado; o all-reduce combina-os.
         let parts: Vec<Vec<f32>> = std::thread::scope(|s| {
