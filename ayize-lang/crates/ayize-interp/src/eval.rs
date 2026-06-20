@@ -728,6 +728,171 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             }
             Ok(Value::List(Rc::new(RefCell::new(out))))
         }
+        // `find(f)` → 1.º elemento onde `f(x)` é true, ou nil. `position(f)` → índice ou -1.
+        "find" => {
+            let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`find` needs a function"))?;
+            for x in xs.borrow().clone() {
+                if matches!(call(f.clone(), vec![x.clone()])?, Value::Bool(true)) {
+                    return Ok(x);
+                }
+            }
+            Ok(Value::Nil)
+        }
+        "position" => {
+            let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`position` needs a function"))?;
+            for (i, x) in xs.borrow().clone().into_iter().enumerate() {
+                if matches!(call(f.clone(), vec![x])?, Value::Bool(true)) {
+                    return Ok(Value::Int(i as i64));
+                }
+            }
+            Ok(Value::Int(-1))
+        }
+        // `count(v)` → quantas vezes `v` ocorre (por igualdade).
+        "count" => {
+            let v = args.first().ok_or_else(|| rt(Code::E0546, "`count` needs an argument"))?;
+            Ok(Value::Int(xs.borrow().iter().filter(|x| *x == v).count() as i64))
+        }
+        "is_empty" => Ok(Value::Bool(xs.borrow().is_empty())),
+        // `sort_by(f)` → ordena pela chave `f(x)`; `sort_desc()` → ordem decrescente.
+        "sort_by" => {
+            let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`sort_by` needs a key function"))?;
+            let mut keyed: Vec<(Value, Value)> = Vec::new();
+            for x in xs.borrow().clone() {
+                let k = call(f.clone(), vec![x.clone()])?;
+                keyed.push((k, x));
+            }
+            keyed.sort_by(|a, b| cmp_values(&a.0, &b.0).unwrap_or(std::cmp::Ordering::Equal));
+            Ok(Value::List(Rc::new(RefCell::new(keyed.into_iter().map(|(_, x)| x).collect()))))
+        }
+        "sort_desc" => {
+            let mut items: Vec<Value> = xs.borrow().clone();
+            items.sort_by(|a, b| cmp_values(b, a).unwrap_or(std::cmp::Ordering::Equal));
+            Ok(Value::List(Rc::new(RefCell::new(items))))
+        }
+        // `unique()` → remove duplicados preservando a ordem.
+        "unique" => {
+            let mut seen: Vec<Value> = Vec::new();
+            for x in xs.borrow().iter() {
+                if !seen.iter().any(|y| y == x) {
+                    seen.push(x.clone());
+                }
+            }
+            Ok(Value::List(Rc::new(RefCell::new(seen))))
+        }
+        // `flatten()` → achata um nível; `flat_map(f)` → map + flatten.
+        "flatten" => {
+            let mut out = Vec::new();
+            for x in xs.borrow().iter() {
+                match x {
+                    Value::List(inner) => out.extend(inner.borrow().iter().cloned()),
+                    other => out.push(other.clone()),
+                }
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        "flat_map" => {
+            let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`flat_map` needs a function"))?;
+            let mut out = Vec::new();
+            for x in xs.borrow().clone() {
+                match call(f.clone(), vec![x])? {
+                    Value::List(inner) => out.extend(inner.borrow().iter().cloned()),
+                    other => out.push(other),
+                }
+            }
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        // `zip(other)` → lista de tuplos `(a, b)` (até ao mais curto).
+        "zip" => {
+            let other = match args.first() {
+                Some(Value::List(o)) => o.borrow().clone(),
+                _ => return Err(rt(Code::E0546, "`zip` expects a list")),
+            };
+            let me = xs.borrow();
+            let out: Vec<Value> = me
+                .iter()
+                .zip(other.iter())
+                .map(|(a, b)| Value::Tuple(Rc::new(vec![a.clone(), b.clone()])))
+                .collect();
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        // `enumerate()` → lista de tuplos `(índice, elemento)`.
+        "enumerate" => {
+            let out: Vec<Value> = xs
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(i, x)| Value::Tuple(Rc::new(vec![Value::Int(i as i64), x.clone()])))
+                .collect();
+            Ok(Value::List(Rc::new(RefCell::new(out))))
+        }
+        // `slice(a, b)` / `take(n)` / `drop(n)` → sublistas (índices saturados).
+        "slice" => {
+            let b = xs.borrow();
+            let pick = |v: Option<&Value>| -> EvalResult<usize> {
+                match v {
+                    Some(Value::Int(n)) if *n >= 0 => Ok((*n as usize).min(b.len())),
+                    _ => Err(rt(Code::E0546, "`slice` expects two non-negative integers")),
+                }
+            };
+            let (a, e) = (pick(args.first())?, pick(args.get(1))?);
+            if a > e {
+                return Err(rt(Code::E0546, format!("`slice` start ({a}) is after end ({e})")));
+            }
+            Ok(Value::List(Rc::new(RefCell::new(b[a..e].to_vec()))))
+        }
+        "take" => {
+            let n = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(rt(Code::E0546, "`take` expects a non-negative integer")),
+            };
+            let b = xs.borrow();
+            Ok(Value::List(Rc::new(RefCell::new(b[..n.min(b.len())].to_vec()))))
+        }
+        "drop" => {
+            let n = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(rt(Code::E0546, "`drop` expects a non-negative integer")),
+            };
+            let b = xs.borrow();
+            Ok(Value::List(Rc::new(RefCell::new(b[n.min(b.len())..].to_vec()))))
+        }
+        // mutações: `insert(i, v)`, `remove_at(i)`, `extend(other)`, `clear()`.
+        "insert" => {
+            let i = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(rt(Code::E0546, "`insert` expects (index, value)")),
+            };
+            let v = args.get(1).cloned().ok_or_else(|| rt(Code::E0546, "`insert` expects (index, value)"))?;
+            let mut b = xs.borrow_mut();
+            if i > b.len() {
+                return Err(rt(Code::E0546, format!("`insert` index {i} out of bounds (len {})", b.len())));
+            }
+            b.insert(i, v);
+            Ok(Value::Nil)
+        }
+        "remove_at" => {
+            let i = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(rt(Code::E0546, "`remove_at` expects an index")),
+            };
+            let mut b = xs.borrow_mut();
+            if i >= b.len() {
+                return Err(rt(Code::E0546, format!("`remove_at` index {i} out of bounds (len {})", b.len())));
+            }
+            Ok(b.remove(i))
+        }
+        "extend" => {
+            let other = match args.first() {
+                Some(Value::List(o)) => o.borrow().clone(),
+                _ => return Err(rt(Code::E0546, "`extend` expects a list")),
+            };
+            xs.borrow_mut().extend(other);
+            Ok(Value::Nil)
+        }
+        "clear" => {
+            xs.borrow_mut().clear();
+            Ok(Value::Nil)
+        }
         _ => Err(rt(Code::E0542, format!("list has no method `{name}`"))),
     }
 }
@@ -772,6 +937,38 @@ fn map_method(
                 .map(|(_, v)| v.clone())
                 .unwrap_or(Value::Nil))
         }
+        // `remove(k)` → remove a chave e devolve o valor (ou nil se ausente).
+        "remove" => {
+            let k = key_arg(0)?;
+            let mut b = m.borrow_mut();
+            match b.iter().position(|(kk, _)| *kk == k) {
+                Some(pos) => Ok(b.remove(pos).1),
+                None => Ok(Value::Nil),
+            }
+        }
+        // `merge(other)` → copia as entradas de `other` (sobrescreve as existentes).
+        "merge" => {
+            let other = match args.first() {
+                Some(Value::Map(o)) => o.borrow().clone(),
+                _ => return Err(rt(Code::E0546, "`merge` expects a map")),
+            };
+            let mut b = m.borrow_mut();
+            for (k, v) in other {
+                match b.iter_mut().find(|(kk, _)| *kk == k) {
+                    Some(slot) => slot.1 = v,
+                    None => b.push((k, v)),
+                }
+            }
+            Ok(Value::Nil)
+        }
+        // `entries()` → lista de tuplos `(chave, valor)`.
+        "entries" => Ok(Value::List(Rc::new(RefCell::new(
+            m.borrow()
+                .iter()
+                .map(|(k, v)| Value::Tuple(Rc::new(vec![Value::Str(Rc::new(k.clone())), v.clone()])))
+                .collect(),
+        )))),
+        "is_empty" => Ok(Value::Bool(m.borrow().is_empty())),
         _ => Err(rt(Code::E0542, format!("map has no method `{name}`"))),
     }
 }
@@ -866,6 +1063,55 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
                 return Err(rt(Code::E0546, format!("`slice` start ({a}) is after end ({b})")));
             }
             s_val(chars[a..b].iter().collect())
+        }
+        "trim_start" => s_val(s.trim_start().to_string()),
+        "trim_end" => s_val(s.trim_end().to_string()),
+        "is_empty" => Ok(Value::Bool(s.is_empty())),
+        "reverse" => s_val(s.chars().rev().collect()),
+        // `lines()` → lista de linhas (sem o `\n`).
+        "lines" => Ok(Value::List(Rc::new(RefCell::new(
+            s.lines().map(|l| Value::Str(Rc::new(l.to_string()))).collect(),
+        )))),
+        // `count(sub)` → número de ocorrências (não sobrepostas) de `sub`.
+        "count" => {
+            let sub = str_arg(args, 0, "count")?;
+            Ok(Value::Int(if sub.is_empty() { 0 } else { s.matches(&sub).count() as i64 }))
+        }
+        // `rfind(sub)` → índice (em caracteres) da ÚLTIMA ocorrência, ou -1.
+        "rfind" => {
+            let sub = str_arg(args, 0, "rfind")?;
+            let pos = match s.rfind(&sub) {
+                Some(byte) => s[..byte].chars().count() as i64,
+                None => -1,
+            };
+            Ok(Value::Int(pos))
+        }
+        // `capitalize()` → primeira letra maiúscula, resto minúsculo.
+        "capitalize" => {
+            let mut it = s.chars();
+            let out = match it.next() {
+                Some(c) => c.to_uppercase().collect::<String>() + &it.as_str().to_lowercase(),
+                None => String::new(),
+            };
+            s_val(out)
+        }
+        // `pad_start(width, [ch])` / `pad_end(...)` → preenche até `width` caracteres.
+        "pad_start" | "pad_end" => {
+            let width = match args.first() {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => return Err(rt(Code::E0546, "`pad` expects a non-negative width")),
+            };
+            let ch = match args.get(1) {
+                Some(Value::Str(c)) if c.chars().count() == 1 => c.chars().next().unwrap(),
+                None => ' ',
+                _ => return Err(rt(Code::E0546, "`pad` fill must be a single character")),
+            };
+            let len = s.chars().count();
+            if len >= width {
+                return s_val(s.to_string());
+            }
+            let pad: String = std::iter::repeat_n(ch, width - len).collect();
+            s_val(if name == "pad_start" { pad + s } else { s.to_string() + &pad })
         }
         _ => Err(rt(Code::E0542, format!("string has no method `{name}`"))),
     }
