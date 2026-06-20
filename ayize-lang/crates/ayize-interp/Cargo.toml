@@ -1,6 +1,6 @@
 [package]
 name = "ayize-interp"
-version = "0.1.49"
+version = "0.1.50"
 edition = "2021"
 description = "Interpretador tree-walking da Ayize (Parte 8)."
 
