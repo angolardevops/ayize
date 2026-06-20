@@ -23,7 +23,9 @@ pub struct PagedKvCache {
 
 impl PagedKvCache {
     pub fn new(num_blocks: usize, block_size: usize) -> Self {
-        assert!(block_size > 0);
+        // `block_size` é normalizado para >= 1 (em vez de `assert!`/panic): a API nunca
+        // entra em pânico com um argumento mau, mesmo fora da fronteira da linguagem.
+        let block_size = block_size.max(1);
         PagedKvCache {
             block_size,
             num_blocks,
@@ -100,6 +102,7 @@ pub struct SimStats {
 /// (um token) em cada sequência em execução, e retira as terminadas — libertando os blocos
 /// para os próximos (em vez de esperar pelo fim do batch inteiro, como o batching estático).
 pub fn simulate(num_blocks: usize, block_size: usize, requests: &[(usize, usize)]) -> SimStats {
+    let block_size = block_size.max(1); // normaliza (não entra em pânico em div_ceil(0))
     let mut cache = PagedKvCache::new(num_blocks, block_size);
     let mut waiting: Vec<usize> = (0..requests.len()).rev().collect(); // pilha → FIFO ao .pop
     let mut running: Vec<(usize, usize)> = Vec::new(); // (req_idx, tokens_gerados)
@@ -188,6 +191,14 @@ mod tests {
         assert!(stats.peak_blocks_used <= 6);
         assert!(stats.peak_concurrent >= 1 && stats.peak_concurrent < 8);
         assert!(stats.steps > 0);
+    }
+
+    #[test]
+    fn block_size_zero_nao_entra_em_panico() {
+        // API robusta: block_size 0 é normalizado para 1, não faz div_ceil(0) (panic).
+        let s = simulate(4, 0, &[(2, 3)]);
+        assert_eq!(s.completed, 1);
+        let _ = PagedKvCache::new(2, 0); // também não entra em pânico
     }
 
     #[test]
