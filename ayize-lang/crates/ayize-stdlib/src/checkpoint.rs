@@ -7,30 +7,37 @@ use crate::safetensors::{self, TensorInfo};
 use std::collections::HashMap;
 
 /// Serializa um conjunto de tensores nomeados (o *state dict*) para bytes
-/// safetensors. Cada tensor vira `F32` little-endian com a sua forma.
+/// safetensors. Cada tensor vira `F64` little-endian com a sua forma — assim o
+/// *round-trip* dos pesos `f64` da Ayize é **sem perda**.
 pub fn save_state(named: &[(String, Tensor)]) -> Vec<u8> {
     let infos: Vec<TensorInfo> = named
         .iter()
         .map(|(name, t)| TensorInfo {
             name: name.clone(),
-            dtype: "F32".into(),
+            dtype: "F64".into(),
             shape: t.shape.clone(),
-            data: safetensors::f32_to_le_bytes(&t.data),
+            data: safetensors::f64_to_le_bytes(&t.data),
         })
         .collect();
     safetensors::save(&infos)
 }
 
-/// Carrega um *state dict* de bytes safetensors: nome → `Tensor` (`f32`).
+/// Carrega um *state dict* de bytes safetensors: nome → `Tensor` (`f64`). Aceita
+/// `F64` (pesos da Ayize, sem perda) e `F32` (modelos externos, ex.: Hugging Face),
+/// convertendo este último para `f64`.
 pub fn load_state(bytes: &[u8]) -> Result<HashMap<String, Tensor>, String> {
     let infos = safetensors::load(bytes)?;
-    Ok(infos
+    infos
         .into_iter()
         .map(|i| {
-            let t = Tensor { shape: i.shape, data: safetensors::le_bytes_to_f32(&i.data) };
-            (i.name, t)
+            let data = match i.dtype.as_str() {
+                "F64" => safetensors::le_bytes_to_f64(&i.data),
+                "F32" => safetensors::le_bytes_to_f32(&i.data).into_iter().map(|x| x as f64).collect(),
+                other => return Err(format!("checkpoint: unsupported dtype `{other}` (expected F64 or F32)")),
+            };
+            Ok((i.name, Tensor { shape: i.shape, data }))
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

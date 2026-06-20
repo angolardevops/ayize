@@ -149,7 +149,7 @@ Implementado e testado é o **algoritmo**; o *runtime* de produção é integra�
 | Domínio | Núcleo (implementado + testado) | Produção (roteiro) |
 |---|---|---|
 | Execução | interpretador tree-walking | backend LLVM nativo (`ayize-compiler`) |
-| Numérico | CPU `f32` | kernels GPU/NPU (`ayize-hal`) |
+| Numérico | CPU `f64` (dupla precisão) | kernels GPU/NPU `f32` (`ayize-hal`) |
 | Distribuído | colectivas (`dist`), data-parallel ≡ full-batch | transporte NCCL/MPI/sockets |
 | Serving | KV-cache paginado + escalonador (`vllm`) | kernels de atenção GPU sobre os blocos |
 | ZeRO | sharding + modelo de memória (`zero`) | scatter/gather entre nós |

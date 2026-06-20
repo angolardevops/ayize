@@ -8,21 +8,21 @@
 use crate::autograd::Var;
 use crate::linalg::Tensor;
 
-fn ewise(a: &Tensor, b: &Tensor, f: impl Fn(f32, f32) -> f32) -> Tensor {
+fn ewise(a: &Tensor, b: &Tensor, f: impl Fn(f64, f64) -> f64) -> Tensor {
     Tensor { shape: a.shape.clone(), data: a.data.iter().zip(&b.data).map(|(x, y)| f(*x, *y)).collect() }
 }
-fn map(a: &Tensor, f: impl Fn(f32) -> f32) -> Tensor {
+fn map(a: &Tensor, f: impl Fn(f64) -> f64) -> Tensor {
     Tensor { shape: a.shape.clone(), data: a.data.iter().map(|x| f(*x)).collect() }
 }
 
 /// Descida do gradiente estocástica: `θ ← θ − lr · ∇θ`.
 pub struct Sgd {
     params: Vec<Var>,
-    lr: f32,
+    lr: f64,
 }
 
 impl Sgd {
-    pub fn new(params: Vec<Var>, lr: f32) -> Self {
+    pub fn new(params: Vec<Var>, lr: f64) -> Self {
         Sgd { params, lr }
     }
     pub fn zero_grad(&self) {
@@ -42,17 +42,17 @@ impl Sgd {
 /// O optimizer padrão para Transformers.
 pub struct Adam {
     params: Vec<Var>,
-    lr: f32,
-    beta1: f32,
-    beta2: f32,
-    eps: f32,
+    lr: f64,
+    beta1: f64,
+    beta2: f64,
+    eps: f64,
     m: Vec<Tensor>,
     v: Vec<Tensor>,
     t: u32,
 }
 
 impl Adam {
-    pub fn new(params: Vec<Var>, lr: f32) -> Self {
+    pub fn new(params: Vec<Var>, lr: f64) -> Self {
         let m = params.iter().map(|p| Tensor::zeros(p.value().shape)).collect();
         let v = params.iter().map(|p| Tensor::zeros(p.value().shape)).collect();
         Adam { params, lr, beta1: 0.9, beta2: 0.999, eps: 1e-8, m, v, t: 0 }
@@ -89,7 +89,7 @@ mod tests {
     use crate::autograd::{self as ag};
 
     // Treina W para X @ W ≈ T e devolve (loss_inicial, loss_final).
-    fn treina<O: FnMut(&Var)>(mut step_fn: O, iters: usize) -> (f32, f32) {
+    fn treina<O: FnMut(&Var)>(mut step_fn: O, iters: usize) -> (f64, f64) {
         let x = Tensor::matrix(4, 2, vec![1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0]).unwrap();
         let t = Tensor::matrix(4, 1, vec![3.0, 5.0, 7.0, 9.0]).unwrap(); // y = 2x+1
         let w = Var::new(Tensor::matrix(2, 1, vec![0.0, 0.0]).unwrap());

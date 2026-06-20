@@ -17,7 +17,7 @@ pub struct DLDevice {
     pub device_id: i32,
 }
 
-/// `DLDataType` — tipo do elemento. (code 2 = kDLFloat; bits 32 = f32; lanes 1 = escalar.)
+/// `DLDataType` — tipo do elemento. (code 2 = kDLFloat; bits 32 = f64; lanes 1 = escalar.)
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct DLDataType {
@@ -48,7 +48,7 @@ pub struct DLManagedTensor {
 
 /// Contexto do produtor (Ayize): mantém vivos os buffers para onde os ponteiros apontam.
 struct Ctx {
-    data: Vec<f32>,
+    data: Vec<f64>,
     shape: Vec<i64>,
     strides: Vec<i64>,
 }
@@ -64,9 +64,9 @@ unsafe extern "C" fn ayize_deleter(p: *mut DLManagedTensor) {
     }
 }
 
-/// Exporta um tensor (f32, CPU, row-major contíguo) como `*mut DLManagedTensor`. O
+/// Exporta um tensor (f64, CPU, row-major contíguo) como `*mut DLManagedTensor`. O
 /// chamador é dono e tem de invocar o `deleter` (o `read`/`Capsule` tratam disso).
-pub fn to_managed(shape: &[usize], data: &[f32]) -> *mut DLManagedTensor {
+pub fn to_managed(shape: &[usize], data: &[f64]) -> *mut DLManagedTensor {
     let dims: Vec<i64> = shape.iter().map(|&d| d as i64).collect();
     // strides row-major (em elementos): o último eixo tem stride 1.
     let mut strides = vec![1i64; dims.len().max(1)];
@@ -79,7 +79,7 @@ pub fn to_managed(shape: &[usize], data: &[f32]) -> *mut DLManagedTensor {
         data: ctx.data.as_mut_ptr() as *mut c_void,
         device: DLDevice { device_type: 1, device_id: 0 }, // kDLCPU
         ndim: ctx.shape.len() as i32,
-        dtype: DLDataType { code: 2, bits: 32, lanes: 1 }, // kDLFloat, f32
+        dtype: DLDataType { code: 2, bits: 64, lanes: 1 }, // kDLFloat, f64
         shape: ctx.shape.as_mut_ptr(),
         strides: ctx.strides.as_mut_ptr(),
         byte_offset: 0,
@@ -92,17 +92,17 @@ pub fn to_managed(shape: &[usize], data: &[f32]) -> *mut DLManagedTensor {
     }))
 }
 
-/// Lê (copia) a forma + dados f32 de uma `*mut DLManagedTensor`. **Valida** que é
-/// f32 (code 2, bits 32, lanes 1), CPU e **contíguo row-major** — recusa (Err) um capsule
+/// Lê (copia) a forma + dados f64 de uma `*mut DLManagedTensor`. **Valida** que é
+/// f64 (code 2, bits 32, lanes 1), CPU e **contíguo row-major** — recusa (Err) um capsule
 /// estrangeiro fora deste contrato (ex.: f16, CUDA, ou uma vista transposta/não-contígua),
 /// em vez de devolver dados errados. Não consome o capsule.
 ///
 /// # Safety
 /// `p` tem de apontar para um `DLManagedTensor` válido produzido por um produtor DLPack.
-pub unsafe fn read(p: *const DLManagedTensor) -> Result<(Vec<usize>, Vec<f32>), String> {
+pub unsafe fn read(p: *const DLManagedTensor) -> Result<(Vec<usize>, Vec<f64>), String> {
     let t = &(*p).dl_tensor;
-    if t.dtype.code != 2 || t.dtype.bits != 32 || t.dtype.lanes != 1 {
-        return Err(format!("{}: DLPack tensor is not f32 (only float32 is supported)", Code::E0531.as_str()));
+    if t.dtype.code != 2 || t.dtype.bits != 64 || t.dtype.lanes != 1 {
+        return Err(format!("{}: DLPack tensor is not f64 (only float64 is supported)", Code::E0531.as_str()));
     }
     if t.device.device_type != 1 {
         return Err(format!("{}: DLPack tensor is not on CPU (only kDLCPU is supported)", Code::E0531.as_str()));
@@ -123,8 +123,8 @@ pub unsafe fn read(p: *const DLManagedTensor) -> Result<(Vec<usize>, Vec<f32>), 
         }
     }
     let n: usize = shape.iter().product::<usize>().max(1);
-    let base = (t.data as *const u8).add(t.byte_offset as usize) as *const f32;
-    let data: Vec<f32> = (0..n).map(|i| *base.add(i)).collect();
+    let base = (t.data as *const u8).add(t.byte_offset as usize) as *const f64;
+    let data: Vec<f64> = (0..n).map(|i| *base.add(i)).collect();
     Ok((shape, data))
 }
 
@@ -159,7 +159,7 @@ impl Capsule {
         }
     }
     /// Importa de volta para um `Tensor` (copia; não consome — o capsule continua válido).
-    /// Erra se o capsule não for f32/CPU/contíguo (ver `read`).
+    /// Erra se o capsule não for f64/CPU/contíguo (ver `read`).
     pub fn to_tensor(&self) -> Result<Tensor, String> {
         let (shape, data) = unsafe { read(self.ptr) }?;
         Ok(Tensor { shape, data })
@@ -201,7 +201,7 @@ mod tests {
         let cap = Capsule::from_tensor(&t);
         let (shape, dtype, device) = cap.describe();
         assert_eq!(shape, vec![2, 3]);
-        assert_eq!(dtype, "float32");
+        assert_eq!(dtype, "float64");
         assert_eq!(device, "cpu");
         let back = cap.to_tensor().unwrap();
         assert_eq!(back.shape, t.shape);
