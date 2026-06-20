@@ -229,6 +229,31 @@ mod tests {
     }
 
     #[test]
+    fn palavra_chave_como_nome_de_metodo() {
+        // `x.set(1)`, `e.is("io")`, `df.select(...)`, `t.type` — depois de `.` uma
+        // palavra-chave é um nome de membro válido (não colide com a keyword).
+        for src in ["x.set(1)", "e.is(\"io\")", "df.select(\"a\")", "obj.match(1)", "v.type"] {
+            let toks = ayize_lexer::tokenize(src).unwrap();
+            assert!(Parser::new(toks).parse_expr(0).is_ok(), "falhou a parsear `{src}`");
+        }
+        // confirma a estrutura: `x.set(1)` → Call sobre Field "set".
+        match pe("x.set(1)") {
+            Expr::Call { callee, .. } => match *callee {
+                Expr::Field { name, .. } => assert_eq!(name, "set"),
+                other => panic!("esperava Field, veio {other:?}"),
+            },
+            other => panic!("esperava Call, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn comentario_de_bloco_e_ignorado() {
+        let toks = ayize_lexer::tokenize("1 /* nota */ + /* outra\nmultilinha */ 2").unwrap();
+        // os comentários não geram tokens: sobra `1 + 2`.
+        assert_eq!(toks.len(), 3);
+    }
+
+    #[test]
     fn match_parse() {
         let toks = ayize_lexer::tokenize("match n { 1 => print(1), \"a\" => print(2), _ => print(0) }").unwrap();
         match Parser::new(toks).parse_stmt().unwrap() {

@@ -465,13 +465,20 @@ impl Parser {
     /// `parse_program` para o REPL poder intercalar declarações e statements.)
     pub fn parse_item_into(&mut self, prog: &mut Program) -> Result<(), ParseError> {
         if self.peek() == Some(&Token::Import) {
-            // `import nome` ou `import pacote.modulo` — guarda o módulo (1º segmento).
+            // `import nome`, `import pacote.modulo`, `import nome as alias`.
             self.advance();
             let module = self.ident()?;
             while self.eat(&Token::Dot) {
                 self.ident()?;
             }
-            prog.imports.push(module);
+            // `as <alias>` — `as` é um identificador (não é palavra-chave).
+            let binding = if matches!(self.peek(), Some(Token::Ident(s)) if s == "as") {
+                self.advance();
+                self.ident()?
+            } else {
+                module.clone()
+            };
+            prog.imports.push((module, binding));
             return Ok(());
         }
         // doc-comments precedem uma função, um `type` ou um `contract`.

@@ -4,6 +4,47 @@ use crate::ast::*;
 use crate::{ParseError, Parser};
 use ayize_lexer::Token;
 
+/// O texto-fonte de uma palavra-chave, para a poder usar como nome de membro depois de
+/// `.` (ex.: `canvas.set(...)`, `e.is(...)`, `df.select(...)`) sem colidir com a keyword.
+pub(crate) fn keyword_text(t: &Token) -> Option<&'static str> {
+    Some(match t {
+        Token::Fn => "fn",
+        Token::Let => "let",
+        Token::Mut => "mut",
+        Token::If => "if",
+        Token::Else => "else",
+        Token::For => "for",
+        Token::In => "in",
+        Token::While => "while",
+        Token::Loop => "loop",
+        Token::Break => "break",
+        Token::Continue => "continue",
+        Token::Return => "return",
+        Token::Match => "match",
+        Token::Defer => "defer",
+        Token::Spawn => "spawn",
+        Token::Select => "select",
+        Token::Contract => "contract",
+        Token::Enum => "enum",
+        Token::Type => "type",
+        Token::Import => "import",
+        Token::Extern => "extern",
+        Token::Pipeline => "pipeline",
+        Token::With => "with",
+        Token::Is => "is",
+        Token::True => "true",
+        Token::False => "false",
+        Token::Nil => "nil",
+        Token::Tensor => "tensor",
+        Token::Chan => "chan",
+        Token::Dyn => "dyn",
+        Token::List => "list",
+        Token::Set => "set",
+        Token::Dict => "dict",
+        _ => return None,
+    })
+}
+
 /// Força de ligação dos operadores binários: `(esquerda, direita)`.
 /// `esquerda < direita` ⇒ associativo à esquerda; `esquerda > direita` ⇒ à direita.
 fn infix_bp(tok: &Token) -> Option<(u8, u8)> {
@@ -394,16 +435,19 @@ impl Parser {
             }
             Token::Dot => {
                 self.advance();
-                match self.advance() {
-                    Some(Token::Ident(name)) => {
-                        *left = Expr::Field {
-                            base: Box::new(left.clone()),
-                            name,
-                        };
-                        Ok(true)
-                    }
-                    _ => Err(self.error("expected a field name after '.'")),
-                }
+                // Aceita um identificador OU uma palavra-chave como nome de membro: depois
+                // de `.` não há ambiguidade, por isso `x.set(...)`, `x.type`, `x.match` etc.
+                // funcionam mesmo que `set`/`type`/… sejam palavras-chave.
+                let name = match self.advance() {
+                    Some(Token::Ident(name)) => name,
+                    Some(tok) => match keyword_text(&tok) {
+                        Some(kw) => kw.to_string(),
+                        None => return Err(self.error("expected a field name after '.'")),
+                    },
+                    None => return Err(self.error("expected a field name after '.'")),
+                };
+                *left = Expr::Field { base: Box::new(left.clone()), name };
+                Ok(true)
             }
             Token::Question => {
                 self.advance();

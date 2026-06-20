@@ -55,6 +55,7 @@ fn lex_string(lex: &mut Lexer<Token>) -> Option<String> {
 // Entre tokens, ignora espaços em branco e comentários de linha (não geram token).
 #[logos(skip r"[ \t\r\n\f]+")]
 #[logos(skip r"//[^\n]*")]
+#[logos(skip r"/\*(?:[^*]|\*[^/])*\*/")]
 pub enum Token {
     // ── Palavras-chave ──────────────────────────────────────────────
     #[token("fn")]       Fn,
