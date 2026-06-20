@@ -85,7 +85,7 @@ Ver [`CITATION.cff`](../CITATION.cff). Em BibTeX:
   title   = {Ayize: uma linguagem LLM-native determinística com correção verificável},
   author  = {Angolar, Walter},
   year    = {2026},
-  version = {0.1.55},
+  version = {0.1.58},
   url     = {https://github.com/angolardevops/ayize},
   license = {MIT OR Apache-2.0}
 }
