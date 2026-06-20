@@ -1,6 +1,6 @@
 [package]
 name = "ayize-runtime"
-version = "0.1.66"
+version = "0.1.67"
 edition = "2021"
 description = "Runtime da Ayize: executor paralelo (Parte 10). O scheduler M:N work-stealing é referência."
 

@@ -521,6 +521,81 @@ impl Matrix {
             Ok((u_s, s_sorted, v_s))
         }
     }
+
+    /// Traço (soma da diagonal) — sobre `min(rows, cols)`.
+    pub fn trace(&self) -> f64 {
+        (0..self.rows.min(self.cols)).map(|i| self.at(i, i)).sum()
+    }
+
+    /// A diagonal principal como vetor.
+    pub fn diagonal(&self) -> Vec<f64> {
+        (0..self.rows.min(self.cols)).map(|i| self.at(i, i)).collect()
+    }
+
+    /// Norma 1 (máximo da soma das colunas).
+    pub fn norm1(&self) -> f64 {
+        (0..self.cols)
+            .map(|j| (0..self.rows).map(|i| self.at(i, j).abs()).sum::<f64>())
+            .fold(0.0, f64::max)
+    }
+
+    /// Norma ∞ (máximo da soma das linhas).
+    pub fn norm_inf(&self) -> f64 {
+        (0..self.rows)
+            .map(|i| (0..self.cols).map(|j| self.at(i, j).abs()).sum::<f64>())
+            .fold(0.0, f64::max)
+    }
+
+    /// Norma 2 espectral (o maior valor singular).
+    pub fn norm2(&self) -> Result<f64, String> {
+        Ok(self.svd()?.1.first().copied().unwrap_or(0.0))
+    }
+
+    /// Tolerância numérica para valores singulares "zero" (relativa ao maior).
+    fn sv_tol(&self, smax: f64) -> f64 {
+        self.rows.max(self.cols) as f64 * f64::EPSILON * smax
+    }
+
+    /// Característica (rank) numérica: nº de valores singulares acima da tolerância.
+    pub fn rank(&self) -> Result<usize, String> {
+        let s = self.svd()?.1;
+        let tol = self.sv_tol(s.first().copied().unwrap_or(0.0));
+        Ok(s.iter().filter(|&&x| x > tol).count())
+    }
+
+    /// Número de condição `σ_max / σ_min` (∞ se singular/deficiente).
+    pub fn cond(&self) -> Result<f64, String> {
+        let s = self.svd()?.1;
+        match (s.first(), s.last()) {
+            (Some(&smax), Some(&smin)) if smin > 0.0 => Ok(smax / smin),
+            _ => Ok(f64::INFINITY),
+        }
+    }
+
+    /// Pseudo-inversa de Moore–Penrose `A⁺ = V·Σ⁺·Uᵀ` (via SVD). Funciona para
+    /// qualquer forma; valores singulares abaixo da tolerância são tratados como 0.
+    pub fn pinv(&self) -> Result<Matrix, String> {
+        let (u, s, v) = self.svd()?; // U m×k, s k, V n×k
+        let tol = self.sv_tol(s.first().copied().unwrap_or(0.0));
+        let mut vs = v; // n×k → escala cada coluna por 1/σ (ou 0)
+        for j in 0..s.len() {
+            let inv = if s[j] > tol { 1.0 / s[j] } else { 0.0 };
+            for i in 0..vs.rows {
+                let val = vs.at(i, j) * inv;
+                vs.set(i, j, val);
+            }
+        }
+        vs.matmul(&u.transpose()) // (n×k)·(k×m) = n×m
+    }
+
+    /// Mínimos quadrados: a solução `x` que minimiza `‖A·x − b‖₂` (via pseudo-inversa).
+    /// Funciona para sistemas sobre- e sub-determinados.
+    pub fn lstsq(&self, b: &[f64]) -> Result<Vec<f64>, String> {
+        if b.len() != self.rows {
+            return Err(format!("lstsq: A is {}x{} but b has {}", self.rows, self.cols, b.len()));
+        }
+        self.pinv()?.matvec(b)
+    }
 }
 
 /// Ordena valores por ordem decrescente e reordena as colunas de `v` em conjunto.
@@ -545,6 +620,31 @@ mod tests {
     fn fro_diff(a: &Matrix, b: &Matrix) -> f64 {
         assert_eq!((a.rows, a.cols), (b.rows, b.cols));
         a.data.iter().zip(&b.data).map(|(x, y)| (x - y) * (x - y)).sum::<f64>().sqrt()
+    }
+
+    #[test]
+    fn pinv_lstsq_rank_cond_normas() {
+        // pseudo-inversa: A⁺·A = I para A de característica plena de colunas (4x2)
+        let a = Matrix::new(4, 2, vec![1.0, 1.0, 1.0, 2.0, 1.0, 3.0, 1.0, 4.0]).unwrap();
+        let pa = a.pinv().unwrap().matmul(&a).unwrap();
+        assert!(fro_diff(&pa, &Matrix::identity(2)) < 1e-9, "A⁺·A ≠ I");
+
+        // mínimos quadrados: ajusta y = 1 + 1·x a (1,2),(2,3),(3,4),(4,5) → [1,1]
+        let x = a.lstsq(&[2.0, 3.0, 4.0, 5.0]).unwrap();
+        assert!((x[0] - 1.0).abs() < 1e-9 && (x[1] - 1.0).abs() < 1e-9, "lstsq {x:?}");
+
+        // rank: matriz deficiente (col2 = 2·col1) → rank 1
+        let def = Matrix::new(2, 2, vec![1.0, 2.0, 3.0, 6.0]).unwrap();
+        assert_eq!(def.rank().unwrap(), 1);
+        assert_eq!(Matrix::identity(3).rank().unwrap(), 3);
+
+        // cond da identidade = 1; normas e traço de uma matriz conhecida
+        assert!((Matrix::identity(3).cond().unwrap() - 1.0).abs() < 1e-9);
+        let m = Matrix::new(2, 2, vec![1.0, -2.0, -3.0, 4.0]).unwrap();
+        assert_eq!(m.norm1(), 6.0); // col1: |1|+|-3|=4 ; col2: |-2|+|4|=6 → 6
+        assert_eq!(m.norm_inf(), 7.0); // lin2: |-3|+|4|=7
+        assert_eq!(m.trace(), 5.0); // 1+4
+        assert_eq!(m.diagonal(), vec![1.0, 4.0]);
     }
 
     #[test]
