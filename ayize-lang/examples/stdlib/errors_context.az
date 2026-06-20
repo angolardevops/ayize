@@ -1,0 +1,26 @@
+// Módulos `error` e `context`: erros encadeáveis (estilo Go `errors.Unwrap`) e
+// contextos com cancelamento/prazo. CORRE: ayize run errors_context.az
+
+import error
+import context
+
+fn main() {
+    // ── erros encadeáveis: acrescenta contexto sem perder a causa raiz ──
+    let e = error.wrap("ao iniciar o serviço",
+            error.wrap("ao ler a config",
+            error.new("ficheiro não encontrado")))
+    print("cadeia : ${e.chain()}")              // [exterior, …, raiz]
+    print("raiz   : ${e.root().message()}")     // "ficheiro não encontrado"
+    print("é-not-found? ${e.is("não encontrado")}")
+    print("texto  : ${e.to_string()}")          // "a: b: c"
+
+    // ── context: cancelamento propagado a todas as cópias ──
+    let ctx = context.background()
+    print("done? ${ctx.is_done()}")             // false
+    ctx.cancel()
+    print("done? ${ctx.is_done()}  (${ctx.err()})")
+
+    // ── context com prazo ──
+    let prazo = context.with_timeout(0.0)        // já expirou
+    print("prazo expirado? ${prazo.is_done()}  (${prazo.err()})")
+}

@@ -17,6 +17,19 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 pub fn load_module(name: &str) -> Option<Value> {
     match name {
         "log" => Some(module("log", &[("info", log_info), ("warn", log_warn), ("error", log_error)])),
+        "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
+        "context" => Some(module(
+            "context",
+            &[("background", ctx_background), ("with_timeout", ctx_with_timeout)],
+        )),
+        "net" => Some(module(
+            "net",
+            &[
+                ("dial", net_dial),
+                ("listen", net_listen),
+                ("udp_bind", net_udp_bind),
+            ],
+        )),
         "crypto" => Some(module(
             "crypto",
             &[
@@ -261,6 +274,17 @@ pub fn call_method(
         "Matrix" => {
             data.downcast_ref::<ayize_stdlib::sci::Matrix>().map(|m| sci_method(m, method, args))
         }
+        "Error" => data.downcast_ref::<ayize_stdlib::error::Error>().map(|e| error_method(e, method, args)),
+        "Context" => data.downcast_ref::<ayize_stdlib::context::Context>().map(|c| ctx_method(c, method, args)),
+        "TcpStream" => data
+            .downcast_ref::<std::cell::RefCell<std::net::TcpStream>>()
+            .map(|s| tcp_method(s, method, args)),
+        "TcpListener" => data
+            .downcast_ref::<std::net::TcpListener>()
+            .map(|l| tcp_listener_method(l, method, args)),
+        "UdpSocket" => data
+            .downcast_ref::<std::net::UdpSocket>()
+            .map(|u| udp_method(u, method, args)),
         "QTensor" => data
             .downcast_ref::<ayize_stdlib::quant::QTensor>()
             .map(|q| match method {
@@ -820,6 +844,141 @@ fn sci_method(m: &Matrix, method: &str, args: &[Value]) -> Result<Value, String>
             Code::E0542,
             format!("Matrix has no method `{other}` (try rows/cols/get/to_rows/transpose/norm/matmul/matvec/det/solve/inv/lu/qr/cholesky/eig_symmetric/svd)"),
         )),
+    }
+}
+
+// ── error: erros encadeáveis (wrap/chain/root/is) ────────────────────────────
+use ayize_stdlib::context::Context as AzCtx;
+use ayize_stdlib::error::Error as AzError;
+
+fn error_new(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Error", AzError::new(arg_str(args, 0, "new")?)))
+}
+fn error_wrap(args: &[Value]) -> Result<Value, String> {
+    let msg = arg_str(args, 0, "wrap")?;
+    let cause = match args.get(1) {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Error" => data
+            .downcast_ref::<AzError>()
+            .cloned()
+            .ok_or_else(|| crate::codes::err(Code::E0531, "corrupt Error"))?,
+        _ => return Err(crate::codes::err(Code::E0533, "wrap expects (message, Error)")),
+    };
+    Ok(obj("Error", AzError::wrap(msg, cause)))
+}
+fn error_method(e: &AzError, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "message" => Ok(Value::Str(Rc::new(e.msg.clone()))),
+        "chain" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
+            e.chain().into_iter().map(|s| Value::Str(Rc::new(s.to_string()))).collect(),
+        )))),
+        "root" => Ok(obj("Error", e.root().clone())),
+        "is" => Ok(Value::Bool(e.is(&arg_str(args, 0, "is")?))),
+        "cause" => Ok(match &e.cause {
+            Some(c) => obj("Error", (**c).clone()),
+            None => Value::Nil,
+        }),
+        "to_string" => Ok(Value::Str(Rc::new(e.to_string()))),
+        other => Err(crate::codes::err(Code::E0542, format!("Error has no method `{other}` (try message/chain/root/is/cause/to_string)"))),
+    }
+}
+
+// ── context: cancelamento + prazo (estilo Go) ────────────────────────────────
+fn ctx_background(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Context", AzCtx::background()))
+}
+fn ctx_with_timeout(args: &[Value]) -> Result<Value, String> {
+    let secs = as_float(args, 0, "with_timeout")?;
+    if secs < 0.0 {
+        return Err(crate::codes::err(Code::E0534, "with_timeout: seconds must be >= 0"));
+    }
+    let dur = ayize_stdlib::time::Duration::from_millis((secs * 1000.0) as u64);
+    Ok(obj("Context", AzCtx::with_timeout(dur)))
+}
+fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "cancel" => {
+            c.cancel();
+            Ok(Value::Nil)
+        }
+        "is_done" => Ok(Value::Bool(c.is_done())),
+        "err" => Ok(c.err().map(|s| Value::Str(Rc::new(s.to_string()))).unwrap_or(Value::Nil)),
+        other => Err(crate::codes::err(Code::E0542, format!("Context has no method `{other}` (try cancel/is_done/err)"))),
+    }
+}
+
+// ── net: sockets TCP/UDP (a camada sob http) ─────────────────────────────────
+// NOTA de segurança: sockets crus NÃO passam pela guarda anti-SSRF do `http` —
+// é uma capacidade de sistemas deliberada (como em qualquer linguagem).
+fn bytes_list(b: Vec<u8>) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(b.into_iter().map(|x| Value::Int(x as i64)).collect())))
+}
+fn net_dial(args: &[Value]) -> Result<Value, String> {
+    let addr = arg_str(args, 0, "dial")?;
+    Ok(match ayize_stdlib::net::dial(&addr) {
+        Ok(s) => ok(obj("TcpStream", std::cell::RefCell::new(s))),
+        Err(e) => err(format!("dial: {e}")),
+    })
+}
+fn net_listen(args: &[Value]) -> Result<Value, String> {
+    let addr = arg_str(args, 0, "listen")?;
+    Ok(match ayize_stdlib::net::listen(&addr) {
+        Ok(l) => ok(obj("TcpListener", l)),
+        Err(e) => err(format!("listen: {e}")),
+    })
+}
+fn net_udp_bind(args: &[Value]) -> Result<Value, String> {
+    let addr = arg_str(args, 0, "udp_bind")?;
+    Ok(match ayize_stdlib::net::udp_bind(&addr) {
+        Ok(u) => ok(obj("UdpSocket", u)),
+        Err(e) => err(format!("udp_bind: {e}")),
+    })
+}
+fn tcp_method(s: &std::cell::RefCell<std::net::TcpStream>, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "send" => {
+            let data = as_bytes(args.first())?;
+            Ok(match ayize_stdlib::net::send(&mut s.borrow_mut(), &data) {
+                Ok(()) => ok(Value::Nil),
+                Err(e) => err(format!("send: {e}")),
+            })
+        }
+        "recv" => {
+            let max = req_count(args, 0, "max")?;
+            Ok(match ayize_stdlib::net::recv(&mut s.borrow_mut(), max) {
+                Ok(b) => ok(bytes_list(b)),
+                Err(e) => err(format!("recv: {e}")),
+            })
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv)"))),
+    }
+}
+fn tcp_listener_method(l: &std::net::TcpListener, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "accept" => Ok(match l.accept() {
+            Ok((s, _addr)) => ok(obj("TcpStream", std::cell::RefCell::new(s))),
+            Err(e) => err(format!("accept: {e}")),
+        }),
+        other => Err(crate::codes::err(Code::E0542, format!("TcpListener has no method `{other}` (try accept)"))),
+    }
+}
+fn udp_method(u: &std::net::UdpSocket, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "send_to" => {
+            let data = as_bytes(args.first())?;
+            let addr = arg_str(args, 1, "send_to")?;
+            Ok(match ayize_stdlib::net::udp_send_to(u, &data, &addr) {
+                Ok(n) => ok(Value::Int(n as i64)),
+                Err(e) => err(format!("send_to: {e}")),
+            })
+        }
+        "recv" => {
+            let max = req_count(args, 0, "max")?;
+            Ok(match ayize_stdlib::net::udp_recv(u, max) {
+                Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![bytes_list(b), Value::Str(Rc::new(from))]))),
+                Err(e) => err(format!("recv: {e}")),
+            })
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("UdpSocket has no method `{other}` (try send_to/recv)"))),
     }
 }
 
