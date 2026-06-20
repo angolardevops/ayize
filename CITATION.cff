@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "Se usares o Ayize em trabalho académico, por favor cita-o como abaixo."
+title: "Ayize: uma linguagem LLM-native determinística com correção verificável"
+abstract: >-
+  Ayize é uma linguagem de programação LLM-native com uma implementação de
+  referência em Rust, construída de raiz e sem dependências de terceiros. Os seus
+  princípios são erros-como-valores (nada falha em silêncio), determinismo
+  reprodutível, tipagem gradual, e correção verificável (autograd gradient-checked,
+  treino byte-idêntico, parsers com fuzz e limites anti-DoS). Inclui uma pilha de IA
+  completa — tensores, autograd reverse-mode, atenção, transformer, treino e geração —
+  e um núcleo científico em dupla precisão (álgebra linear densa, FFT).
+type: software
+authors:
+  - given-names: Walter
+    family-names: Angolar
+    affiliation: AngolarDevOps
+keywords:
+  - programming-language
+  - llm
+  - machine-learning
+  - autograd
+  - scientific-computing
+  - deterministic
+  - rust
+license:
+  - MIT
+  - Apache-2.0
+repository-code: "https://github.com/angolardevops/ayize"
+url: "https://github.com/angolardevops/ayize"
+version: "0.1.55"
+date-released: "2026-06-20"
