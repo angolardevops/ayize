@@ -43,7 +43,14 @@ pub fn load_module(name: &str) -> Option<Value> {
         "flags" => Some(module("flags", &[("parse", flags_parse)])),
         "complex" => Some(module(
             "complex",
-            &[("new", complex_new), ("i", complex_i), ("dft", complex_dft), ("idft", complex_idft)],
+            &[
+                ("new", complex_new),
+                ("i", complex_i),
+                ("dft", complex_dft),
+                ("idft", complex_idft),
+                ("fft", complex_fft),
+                ("ifft", complex_ifft),
+            ],
         )),
         "sci" => Some(module(
             "sci",
@@ -670,6 +677,12 @@ fn complex_dft(args: &[Value]) -> Result<Value, String> {
 fn complex_idft(args: &[Value]) -> Result<Value, String> {
     Ok(complex_list_value(ayize_stdlib::complex::idft(&arg_complex_list(args, "idft")?)))
 }
+fn complex_fft(args: &[Value]) -> Result<Value, String> {
+    Ok(complex_list_value(ayize_stdlib::complex::fft(&arg_complex_list(args, "fft")?)))
+}
+fn complex_ifft(args: &[Value]) -> Result<Value, String> {
+    Ok(complex_list_value(ayize_stdlib::complex::ifft(&arg_complex_list(args, "ifft")?)))
+}
 /// Métodos de `Complex`: re/im/abs → float; scale(s)/conj/exp → Complex.
 fn complex_method(c: &Complex, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
@@ -791,9 +804,21 @@ fn sci_method(m: &Matrix, method: &str, args: &[Value]) -> Result<Value, String>
             Ok((q, r)) => ok(Value::Tuple(Rc::new(vec![obj("Matrix", q), obj("Matrix", r)]))),
             Err(e) => err(e),
         }),
+        "eig_symmetric" => Ok(match m.eig_symmetric() {
+            Ok((vals, v)) => ok(Value::Tuple(Rc::new(vec![f64_list_value(vals), obj("Matrix", v)]))),
+            Err(e) => err(e),
+        }),
+        "svd" => Ok(match m.svd() {
+            Ok((u, s, v)) => ok(Value::Tuple(Rc::new(vec![
+                obj("Matrix", u),
+                f64_list_value(s),
+                obj("Matrix", v),
+            ]))),
+            Err(e) => err(e),
+        }),
         other => Err(crate::codes::err(
             Code::E0542,
-            format!("Matrix has no method `{other}` (try rows/cols/get/to_rows/transpose/norm/matmul/matvec/det/solve/inv/lu/qr/cholesky)"),
+            format!("Matrix has no method `{other}` (try rows/cols/get/to_rows/transpose/norm/matmul/matvec/det/solve/inv/lu/qr/cholesky/eig_symmetric/svd)"),
         )),
     }
 }
