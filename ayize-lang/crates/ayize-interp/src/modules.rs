@@ -45,6 +45,15 @@ pub fn load_module(name: &str) -> Option<Value> {
             "complex",
             &[("new", complex_new), ("i", complex_i), ("dft", complex_dft), ("idft", complex_idft)],
         )),
+        "sci" => Some(module(
+            "sci",
+            &[
+                ("matrix", sci_matrix),
+                ("identity", sci_identity),
+                ("zeros", sci_zeros),
+                ("from_rows", sci_from_rows),
+            ],
+        )),
         "quant" => Some(module(
             "quant",
             &[
@@ -241,6 +250,9 @@ pub fn call_method(
         "Args" => data.downcast_ref::<ayize_stdlib::flags::Args>().map(|a| args_method(a, method, args)),
         "Complex" => {
             data.downcast_ref::<ayize_stdlib::complex::Complex>().map(|c| complex_method(c, method, args))
+        }
+        "Matrix" => {
+            data.downcast_ref::<ayize_stdlib::sci::Matrix>().map(|m| sci_method(m, method, args))
         }
         "QTensor" => data
             .downcast_ref::<ayize_stdlib::quant::QTensor>()
@@ -677,6 +689,112 @@ fn complex_method(c: &Complex, method: &str, args: &[Value]) -> Result<Value, St
             Ok(obj("Complex", if method == "add" { c.add(o) } else { c.mul(o) }))
         }
         other => Err(crate::codes::err(Code::E0542, format!("Complex has no method `{other}` (try re/im/abs/scale/conj/exp/add/mul)"))),
+    }
+}
+
+// ── sci: álgebra linear densa f64 (computação científica) ────────────────────
+use ayize_stdlib::sci::Matrix;
+
+/// Lista `Vec<f64>` → `Value::List` de floats.
+fn f64_list_value(xs: Vec<f64>) -> Value {
+    Value::List(Rc::new(std::cell::RefCell::new(xs.into_iter().map(Value::Float).collect())))
+}
+/// `Result<Matrix>` → `Result` da Ayize (`ok`/`err`), para o `?` no `.az`.
+fn mat_result(r: Result<Matrix, String>) -> Value {
+    match r {
+        Ok(m) => ok(obj("Matrix", m)),
+        Err(e) => err(e),
+    }
+}
+/// Extrai uma `&Matrix` do argumento `i`.
+fn arg_matrix<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a Matrix, String> {
+    match args.get(i) {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Matrix" => {
+            data.downcast_ref::<Matrix>().ok_or_else(|| crate::codes::err(Code::E0531, "corrupt Matrix"))
+        }
+        _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a Matrix"))),
+    }
+}
+
+fn sci_matrix(args: &[Value]) -> Result<Value, String> {
+    let rows = req_count(args, 0, "rows")?;
+    let cols = req_count(args, 1, "cols")?;
+    let data = as_f64_list(args.get(2), "matrix data")?;
+    Ok(mat_result(Matrix::new(rows, cols, data)))
+}
+fn sci_identity(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Matrix", Matrix::identity(req_count(args, 0, "n")?)))
+}
+fn sci_zeros(args: &[Value]) -> Result<Value, String> {
+    let rows = req_count(args, 0, "rows")?;
+    let cols = req_count(args, 1, "cols")?;
+    Ok(obj("Matrix", Matrix::zeros(rows, cols)))
+}
+fn sci_from_rows(args: &[Value]) -> Result<Value, String> {
+    let rows = match args.first() {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::with_capacity(xs.borrow().len());
+            for r in xs.borrow().iter() {
+                out.push(as_f64_list(Some(r), "from_rows row")?);
+            }
+            out
+        }
+        _ => return Err(crate::codes::err(Code::E0533, "from_rows expects a list of rows")),
+    };
+    Ok(mat_result(Matrix::from_rows(&rows)))
+}
+
+/// Métodos de `Matrix`. Operações infalíveis devolvem o valor direto; as que podem
+/// falhar (forma, singular, não-SPD) devolvem um `Result` da Ayize (usa `?`).
+fn sci_method(m: &Matrix, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "rows" => Ok(Value::Int(m.rows as i64)),
+        "cols" => Ok(Value::Int(m.cols as i64)),
+        "norm" => Ok(Value::Float(m.frobenius())),
+        "transpose" => Ok(obj("Matrix", m.transpose())),
+        "get" => {
+            let i = req_count(args, 0, "i")?;
+            let j = req_count(args, 1, "j")?;
+            if i >= m.rows || j >= m.cols {
+                return Ok(err(format!("get: index ({i},{j}) out of bounds for {}x{}", m.rows, m.cols)));
+            }
+            Ok(Value::Float(m.at(i, j)))
+        }
+        "to_rows" => {
+            let rows: Vec<Value> = (0..m.rows)
+                .map(|i| f64_list_value((0..m.cols).map(|j| m.at(i, j)).collect()))
+                .collect();
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+        }
+        "matmul" => Ok(mat_result(m.matmul(arg_matrix(args, 0, "matmul")?))),
+        "matvec" => Ok(match m.matvec(&as_f64_list(args.first(), "matvec x")?) {
+            Ok(v) => ok(f64_list_value(v)),
+            Err(e) => err(e),
+        }),
+        "det" => Ok(match m.det() {
+            Ok(d) => ok(Value::Float(d)),
+            Err(e) => err(e),
+        }),
+        "solve" => Ok(match m.solve(&as_f64_list(args.first(), "solve b")?) {
+            Ok(v) => ok(f64_list_value(v)),
+            Err(e) => err(e),
+        }),
+        "inv" => Ok(mat_result(m.inv())),
+        "cholesky" => Ok(mat_result(m.cholesky())),
+        "lu" => Ok(match m.lu() {
+            Ok((l, u, p)) => {
+                ok(Value::Tuple(Rc::new(vec![obj("Matrix", l), obj("Matrix", u), obj("Matrix", p)])))
+            }
+            Err(e) => err(e),
+        }),
+        "qr" => Ok(match m.qr() {
+            Ok((q, r)) => ok(Value::Tuple(Rc::new(vec![obj("Matrix", q), obj("Matrix", r)]))),
+            Err(e) => err(e),
+        }),
+        other => Err(crate::codes::err(
+            Code::E0542,
+            format!("Matrix has no method `{other}` (try rows/cols/get/to_rows/transpose/norm/matmul/matvec/det/solve/inv/lu/qr/cholesky)"),
+        )),
     }
 }
 

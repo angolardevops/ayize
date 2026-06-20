@@ -22,6 +22,7 @@ ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
 | Domínio | Módulos |
 |---|---|
 | Núcleo / sistema | [`math`](#math) · [`stats`](#stats) · [`random`](#random) · [`crypto`](#crypto) · [`hash`](#hash) · [`time`](#time) · [`regex`](#regex) · [`complex`](#complex) |
+| Computação científica (f64) | [`sci`](#sci) |
 | Ficheiros / dados | [`io`](#io) · [`fs`](#fs) · [`path`](#path) · [`os`](#os) · [`flags`](#flags) · [`csv`](#csv) · [`json`](#json) · [`toml`](#toml) · [`yaml`](#yaml) · [`log`](#log) |
 | Rede | [`http`](#http) |
 | Tensores / dados analíticos | [`linalg`](#linalg) · [`data`](#data) · [`dataset`](#dataset) · [`image`](#image) |
@@ -136,6 +137,46 @@ Números complexos e DFT/IDFT (base de sinal e de computação quântica).
 
 **`Complex`** — `re() -> float`, `im() -> float`, `abs() -> float`,
 `scale(s: float)`, `conj()`, `exp()`, `add(o: Complex)`, `mul(o: Complex)`.
+
+---
+
+## Computação científica (dupla precisão)
+
+### `sci`
+Álgebra linear densa em **`f64`** (dupla precisão) — o núcleo científico. É
+**independente do `Tensor` de ML** (que é `f32`, optimizado para treino): aqui a
+precisão é `f64` de ponta a ponta. Decomposições clássicas validadas contra
+identidades analíticas com tolerâncias documentadas (ver
+[`REPRODUCIBILITY.md`](REPRODUCIBILITY.md)). Erros (singular, não-SPD, forma) são
+`Result` recuperáveis — usa `?` ou `match`.
+
+**Construtores**
+
+| Função | Descrição |
+|---|---|
+| `sci.matrix(rows: int, cols: int, data: list[number]) -> Result<Matrix>` | matriz a partir de dados *row-major* |
+| `sci.from_rows(rows: list[list[number]]) -> Result<Matrix>` | matriz a partir de uma lista de linhas |
+| `sci.identity(n: int) -> Matrix` | identidade `n × n` |
+| `sci.zeros(rows: int, cols: int) -> Matrix` | matriz de zeros |
+
+**`Matrix`** — forma & acesso: `rows() -> int`, `cols() -> int`,
+`get(i: int, j: int) -> Result<float>`, `to_rows() -> list[list[float]]`,
+`transpose() -> Matrix`, `norm() -> float` (Frobenius).
+
+Operações (as falíveis devolvem `Result`):
+
+| Método | Descrição |
+|---|---|
+| `m.matmul(b: Matrix) -> Result<Matrix>` | produto matricial |
+| `m.matvec(x: list[number]) -> Result<list[float]>` | produto matriz·vetor |
+| `m.det() -> Result<float>` | determinante (via LU); singular → `0` |
+| `m.solve(b: list[number]) -> Result<list[float]>` | resolve `A·x = b` (LU + substituição) |
+| `m.inv() -> Result<Matrix>` | inversa; erra se singular |
+| `m.lu() -> Result<(Matrix, Matrix, Matrix)>` | `(L, U, P)` com `P·A = L·U` |
+| `m.qr() -> Result<(Matrix, Matrix)>` | `(Q, R)` por Householder; `Q` ortogonal |
+| `m.cholesky() -> Result<Matrix>` | `L` inferior com `A = L·Lᵀ` (A SPD); erra se não-SPD |
+
+Exemplo: [`examples/stdlib/sci.az`](../ayize-lang/examples/stdlib/sci.az).
 
 ---
 

@@ -43,6 +43,7 @@ pub mod quant;
 pub mod random;
 pub mod regex;
 pub mod safetensors;
+pub mod sci;
 pub mod stats;
 pub mod serve;
 pub mod dist;
