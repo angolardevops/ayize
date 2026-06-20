@@ -311,6 +311,152 @@ pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], st
     (first, last)
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Llama — variante de arquitetura MODERNA (AEP-9 montado): RMSNorm + RoPE + SwiGLU,
+// sem embeddings posicionais aprendidos e sem viés nas projeções de atenção. É a
+// forma das famílias Llama/Mistral. Um bloco transformer (como o `Gpt` deste módulo).
+//   x   = tok_emb(ids)                                  // posição vem do RoPE
+//   x   = x + wo( attn_rope(wq(rms1 x), wk(rms1 x), wv(rms1 x)) )   // residual, pre-norm
+//   x   = x + down( silu(gate(rms2 x)) ⊙ up(rms2 x) )   // SwiGLU residual, pre-norm
+//   out = head(rmsf x)                                   // norm final + [seq, vocab]
+// ─────────────────────────────────────────────────────────────────────────────
+use crate::model::RmsNorm;
+use crate::model::multi_head_attention_rope;
+
+pub struct Llama {
+    tok: Embedding,
+    rms1: RmsNorm,
+    wq: Linear,
+    wk: Linear,
+    wv: Linear,
+    wo: Linear,
+    rms2: RmsNorm,
+    gate: Linear,
+    up: Linear,
+    down: Linear,
+    rmsf: RmsNorm,
+    head: Linear,
+    pub block_size: usize,
+    pub vocab: usize,
+    pub d: usize,
+    heads: usize,
+    rope_base: f64,
+}
+
+impl Llama {
+    pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, rng: &mut Rng) -> Self {
+        assert!(d.is_multiple_of(heads), "E0562: d ({d}) tem de ser divisível por heads ({heads})");
+        Llama {
+            tok: Embedding::new(vocab, d, rng),
+            rms1: RmsNorm::new(d),
+            wq: Linear::new(d, d, rng),
+            wk: Linear::new(d, d, rng),
+            wv: Linear::new(d, d, rng),
+            wo: Linear::new(d, d, rng),
+            rms2: RmsNorm::new(d),
+            gate: Linear::new(d, hidden, rng),
+            up: Linear::new(d, hidden, rng),
+            down: Linear::new(hidden, d, rng),
+            rmsf: RmsNorm::new(d),
+            head: Linear::new(d, vocab, rng),
+            block_size,
+            vocab,
+            d,
+            heads,
+            rope_base: 10000.0,
+        }
+    }
+
+    pub fn forward(&self, ids: &[usize]) -> Var {
+        let x = self.tok.forward(ids);
+        // Atenção pre-norm (RMSNorm) com RoPE por cabeça, projeção de saída, residual.
+        let h = self.rms1.forward(&x);
+        let attn = multi_head_attention_rope(&self.wq.forward(&h), &self.wk.forward(&h), &self.wv.forward(&h), self.heads, self.rope_base);
+        let x = ag::add(&x, &self.wo.forward(&attn));
+        // SwiGLU pre-norm: down( silu(gate(h)) ⊙ up(h) ), residual.
+        let h = self.rms2.forward(&x);
+        let mlp = self.down.forward(&ag::mul(&ag::silu(&self.gate.forward(&h)), &self.up.forward(&h)));
+        let x = ag::add(&x, &mlp);
+        // Norm final + head de vocabulário.
+        self.head.forward(&self.rmsf.forward(&x))
+    }
+
+    pub fn params(&self) -> Vec<Var> {
+        let mut p = self.tok.params();
+        for src in [
+            self.rms1.params(), self.wq.params(), self.wk.params(), self.wv.params(), self.wo.params(),
+            self.rms2.params(), self.gate.params(), self.up.params(), self.down.params(),
+            self.rmsf.params(), self.head.params(),
+        ] {
+            p.extend(src);
+        }
+        p
+    }
+
+    pub fn state(&self) -> Vec<(String, crate::linalg::Tensor)> {
+        let mut s = self.tok.state("tok");
+        s.extend(self.rms1.state("rms1"));
+        s.extend(self.wq.state("wq"));
+        s.extend(self.wk.state("wk"));
+        s.extend(self.wv.state("wv"));
+        s.extend(self.wo.state("wo"));
+        s.extend(self.rms2.state("rms2"));
+        s.extend(self.gate.state("gate"));
+        s.extend(self.up.state("up"));
+        s.extend(self.down.state("down"));
+        s.extend(self.rmsf.state("rmsf"));
+        s.extend(self.head.state("head"));
+        s
+    }
+
+    pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>) {
+        self.tok.load_state(map, "tok");
+        self.rms1.load_state(map, "rms1");
+        self.wq.load_state(map, "wq");
+        self.wk.load_state(map, "wk");
+        self.wv.load_state(map, "wv");
+        self.wo.load_state(map, "wo");
+        self.rms2.load_state(map, "rms2");
+        self.gate.load_state(map, "gate");
+        self.up.load_state(map, "up");
+        self.down.load_state(map, "down");
+        self.rmsf.load_state(map, "rmsf");
+        self.head.load_state(map, "head");
+    }
+
+    pub fn generate(&self, prompt: &[usize], n_new: usize, temperature: f64, rng: &mut Rng) -> Vec<usize> {
+        let mut ids = prompt.to_vec();
+        for _ in 0..n_new {
+            let start = ids.len().saturating_sub(self.block_size);
+            let ctx = &ids[start..];
+            let logits = self.forward(ctx).value();
+            let last = &logits.data[(ctx.len() - 1) * self.vocab..ctx.len() * self.vocab];
+            ids.push(sample(last, temperature, rng));
+        }
+        ids
+    }
+}
+
+/// Treina o `Llama` a prever o próximo token (Adam). Devolve (loss_inicial, final).
+pub fn train_next_token_llama(m: &Llama, ids: &[usize], steps: usize, lr: f64) -> (f64, f64) {
+    use crate::optim::Adam;
+    let inputs = &ids[..ids.len() - 1];
+    let targets: Vec<usize> = ids[1..].to_vec();
+    let mut opt = Adam::new(m.params(), lr);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        let loss = ag::cross_entropy(&m.forward(inputs), &targets);
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        opt.step();
+    }
+    (first, last)
+}
+
 /// Um classificador de sequências (passo 8 da pipeline): o modelo-base como extrator
 /// de features + uma cabeça linear `[d -> num_classes]`. O finetune supervisionado
 /// treina a representação do ÚLTIMO token a prever o rótulo (estilo Raschka, cap. 6).
@@ -552,6 +698,31 @@ mod tests {
         let gpt = Gpt::new(5, 8, 4, 16, 2, &mut rng);
         let logits = gpt.forward(&[1, 2, 3]).value();
         assert_eq!(logits.shape, vec![3, 5]); // [seq, vocab]
+    }
+
+    #[test]
+    fn llama_forward_treina_e_round_trip() {
+        // Arquitetura Llama-style (RMSNorm + RoPE + SwiGLU): forma certa, treina
+        // ponta-a-ponta (autograd flui pelos primitivos modernos) e o state dict
+        // sobrevive a um save→load.
+        let mut rng = Rng::new(3);
+        let m = Llama::new(7, 8, 6, 16, 2, &mut rng);
+        let logits = m.forward(&[1, 2, 3, 4]).value();
+        assert_eq!(logits.shape, vec![4, 7]); // [seq, vocab]
+
+        let ids = vec![0, 1, 2, 3, 4, 5];
+        let (first, last) = train_next_token_llama(&m, &ids, 40, 0.05);
+        assert!(last < first * 0.6, "Llama não treinou: {first} -> {last}");
+
+        // round-trip de pesos (safetensors): load num modelo novo reproduz os logits.
+        let bytes = crate::checkpoint::save_state(&m.state());
+        let map = crate::checkpoint::load_state(&bytes).unwrap();
+        let mut rng2 = Rng::new(99); // pesos diferentes à partida
+        let m2 = Llama::new(7, 8, 6, 16, 2, &mut rng2);
+        m2.load_state(&map);
+        let a = m.forward(&[2, 3, 1]).value();
+        let b = m2.forward(&[2, 3, 1]).value();
+        assert!(a.data.iter().zip(&b.data).all(|(x, y)| (x - y).abs() < 1e-9), "round-trip difere");
     }
 
     #[test]
