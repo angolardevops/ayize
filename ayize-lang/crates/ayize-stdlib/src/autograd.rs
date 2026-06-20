@@ -603,6 +603,46 @@ pub fn gelu(a: &Var) -> Var {
     )
 }
 
+/// Produto **elemento-a-elemento** (formas iguais): `c = a ⊙ b`.
+/// `da = g ⊙ b`, `db = g ⊙ a`. Base do *gating* do SwiGLU.
+pub fn mul(a: &Var, b: &Var) -> Var {
+    let (av, bv) = (a.value(), b.value());
+    assert_eq!(av.shape, bv.shape, "mul: formas diferentes {:?} vs {:?}", av.shape, bv.shape);
+    let value = ewise_mul(&av, &bv);
+    let (ac, bc) = (a.clone(), b.clone());
+    let (a_data, b_data) = (av, bv);
+    Var::from(
+        value,
+        vec![a.clone(), b.clone()],
+        Box::new(move |g| {
+            accumulate(&ac, ewise_mul(g, &b_data));
+            accumulate(&bc, ewise_mul(g, &a_data));
+        }),
+    )
+}
+
+/// SiLU / swish: `x·σ(x)`. Derivada: `σ(x)·(1 + x·(1−σ(x)))`. A não-linearidade do
+/// SwiGLU (Llama/Mistral).
+pub fn silu(a: &Var) -> Var {
+    let av = a.value();
+    let sig = |x: f64| 1.0 / (1.0 + (-x).exp());
+    let value: Vec<f64> = av.data.iter().map(|&x| x * sig(x)).collect();
+    let xs = av.data.clone();
+    let shape = av.shape.clone();
+    let ac = a.clone();
+    Var::from(
+        Tensor { shape: shape.clone(), data: value },
+        vec![a.clone()],
+        Box::new(move |g| {
+            let grad: Vec<f64> = xs.iter().zip(&g.data).map(|(&x, &gi)| {
+                let s = sig(x);
+                gi * (s * (1.0 + x * (1.0 - s)))
+            }).collect();
+            accumulate(&ac, Tensor { shape: shape.clone(), data: grad });
+        }),
+    )
+}
+
 /// `softmax_rows` residente: só quando a entrada **já está na GPU**. O resultado fica lazy;
 /// o backward recalcula `probs` a partir do input (descarregado sob procura) e aplica o
 /// jacobiano-vetor por linha `dx_j = p_j·(g_j − Σ_k g_k p_k)`.
@@ -1829,6 +1869,36 @@ mod tests {
         let l = sum(&gelu(&matmul(&Var::new(x.clone()), &w)));
         backward(&l);
         assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn gradcheck_silu_e_mul() {
+        // SiLU: loss = sum(silu(X@W)).
+        let x = Tensor::matrix(1, 3, vec![0.3, -1.2, 2.0]).unwrap();
+        let w0 = vec![0.5, -0.4, 0.2, 0.9, -0.1, 0.7, 0.3, -0.6, 0.8];
+        let loss_silu = |wd: &[f64]| -> f64 {
+            let w = Var::new(Tensor::matrix(3, 3, wd.to_vec()).unwrap());
+            sum(&silu(&matmul(&Var::new(x.clone()), &w))).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(3, 3, w0.clone()).unwrap());
+        backward(&sum(&silu(&matmul(&Var::new(x.clone()), &w))));
+        assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_silu), 1e-2), "silu");
+
+        // mul (gating do SwiGLU): loss = sum( (X@A) ⊙ silu(X@B) ), grad em A.
+        let a0 = vec![0.2, -0.5, 0.7, 0.1, 0.4, -0.3]; // [3,2]
+        let b0 = vec![0.6, 0.3, -0.2, 0.5, 0.8, -0.1]; // [3,2]
+        let x2 = Tensor::matrix(1, 3, vec![0.5, -1.0, 1.5]).unwrap();
+        let loss_a = |ad: &[f64]| -> f64 {
+            let a = Var::new(Tensor::matrix(3, 2, ad.to_vec()).unwrap());
+            let b = Var::new(Tensor::matrix(3, 2, b0.clone()).unwrap());
+            let xv = Var::new(x2.clone());
+            sum(&mul(&matmul(&xv, &a), &silu(&matmul(&xv, &b)))).value().data[0]
+        };
+        let a = Var::new(Tensor::matrix(3, 2, a0.clone()).unwrap());
+        let b = Var::new(Tensor::matrix(3, 2, b0.clone()).unwrap());
+        let xv = Var::new(x2.clone());
+        backward(&sum(&mul(&matmul(&xv, &a), &silu(&matmul(&xv, &b)))));
+        assert!(close(&a.grad().data, &numeric_grad(&a0, &loss_a), 1e-2), "mul/swiglu");
     }
 
     #[test]

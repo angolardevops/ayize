@@ -162,6 +162,34 @@ impl LayerNorm {
     }
 }
 
+/// **RMSNorm** treinável (Llama/Mistral): normaliza cada linha pela raiz-quadrática-
+/// média (sem subtrair a média, ao contrário do LayerNorm) e escala por `gamma` `[d]`
+/// (init 1). Mais barato que o LayerNorm e o standard das arquiteturas modernas.
+pub struct RmsNorm {
+    pub gamma: Var,
+    pub eps: f64,
+}
+
+impl RmsNorm {
+    pub fn new(d: usize) -> Self {
+        RmsNorm { gamma: Var::new(Tensor { shape: vec![d], data: vec![1.0; d] }), eps: 1e-5 }
+    }
+    pub fn forward(&self, x: &Var) -> Var {
+        ag::rms_norm(x, &self.gamma, self.eps)
+    }
+    pub fn params(&self) -> Vec<Var> {
+        vec![self.gamma.clone()]
+    }
+    pub fn state(&self, prefix: &str) -> Vec<(String, crate::linalg::Tensor)> {
+        vec![(format!("{prefix}.gamma"), self.gamma.value())]
+    }
+    pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>, prefix: &str) {
+        if let Some(g) = map.get(&format!("{prefix}.gamma")) {
+            self.gamma.set_value(g.clone());
+        }
+    }
+}
+
 /// Tabela de embeddings treinável `[vocab, d]`: `forward(indices) -> [n, d]`.
 pub struct Embedding {
     pub table: Var,
@@ -221,6 +249,25 @@ pub fn multi_head_attention(q: &Var, k: &Var, v: &Var, heads: usize) -> Var {
         .map(|h| {
             let qh = ag::slice_cols(q, h * dh, dh);
             let kh = ag::slice_cols(k, h * dh, dh);
+            let vh = ag::slice_cols(v, h * dh, dh);
+            causal_attention(&qh, &kh, &vh)
+        })
+        .collect();
+    ag::concat_cols(&outs)
+}
+
+/// Atenção causal multi-head **com RoPE** (Llama/Mistral): aplica *rotary position
+/// embedding* a `q` e `k` de **cada cabeça** (dimensão `d/heads`) antes da atenção —
+/// a posição entra por rotação, sem embeddings posicionais aprendidos. `base` é a
+/// base das frequências (10000 no Llama). `q,k,v`: `[s, d]` → `[s, d]`.
+pub fn multi_head_attention_rope(q: &Var, k: &Var, v: &Var, heads: usize, base: f64) -> Var {
+    let d = q.value().shape[1];
+    assert!(d.is_multiple_of(heads), "d ({d}) tem de ser divisível por heads ({heads})");
+    let dh = d / heads;
+    let outs: Vec<Var> = (0..heads)
+        .map(|h| {
+            let qh = ag::rope(&ag::slice_cols(q, h * dh, dh), base);
+            let kh = ag::rope(&ag::slice_cols(k, h * dh, dh), base);
             let vh = ag::slice_cols(v, h * dh, dh);
             causal_attention(&qh, &kh, &vh)
         })

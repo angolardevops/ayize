@@ -23,6 +23,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [8](AEP-0008.md) | K-quants do GGUF (Q2_K…Q6_K) | Standards Track | Final |
 | [10](AEP-0010.md) | Execução de grafos ONNX (`onnx.run`, Fase-1) | Standards Track | Aceite (parcial) |
 | [11](AEP-0011.md) | Correção de três falhas silenciosas (regex, os.exec) | Standards Track | Final |
+| [12](AEP-0012.md) | Arquitetura Llama (RMSNorm+RoPE+SwiGLU) | Standards Track | Final |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o
