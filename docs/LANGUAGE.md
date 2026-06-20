@@ -134,8 +134,13 @@ let mut xs = [10, 20, 30]
 xs[1] = 99                  // [10, 99, 30]
 ```
 
-Mais métodos de string: `index_of(sub)` (−1 se ausente), `repeat(n)`, `slice(start, end)`
-(por caracteres, índices saturados), além de `split`/`upper`/`lower`/`trim`/`replace`/…
+Mais métodos de string: `index_of(sub)`/`rfind(sub)` (−1 se ausente), `count(sub)`,
+`repeat(n)`, `slice(start, end)` (por caracteres; `start > end` é erro), `trim`/`trim_start`/`trim_end`,
+`upper`/`lower`/`capitalize`, `pad_start(w, [ch])`/`pad_end(...)`, `lines()`, `reverse()`,
+`is_empty()`, `chars()`/`bytes()`, `split`/`replace`/`contains`/`starts_with`/`ends_with`,
+`to_int()`/`to_float()` (→ Result).
+
+`str(x)` converte qualquer valor na sua string de display; `bytes(s)` dá a lista de bytes UTF-8.
 
 `len(x)` (ou `x.len()`) dá o tamanho de uma lista, string, tuplo ou mapa. Listas têm
 métodos que mutam/consultam:
@@ -150,13 +155,22 @@ let ultimo = xs.pop()               // 4   (remove e devolve; nil se vazia)
 ```
 
 Mais métodos de lista (os transformadores devolvem uma **nova** lista — encadeáveis):
-`map(f)`, `filter(f)`, `sort()`, `reverse()`, `index_of(v)` (−1 se ausente), `sum()`,
-`join(sep)`.
+`map(f)`, `filter(f)`, `reduce(f, init)`, `find(f)`, `position(f)`, `sort()`, `sort_by(f)`,
+`sort_desc()`, `reverse()`, `unique()`, `flatten()`, `flat_map(f)`, `zip(other)`,
+`enumerate()`, `slice(a, b)`/`take(n)`/`drop(n)`, `index_of(v)`/`count(v)`, `contains(v)`,
+`is_empty()`, `sum()`/`min()`/`max()`/`mean()`, `join(sep)`. Mutam: `push`/`pop`/`insert(i, v)`/
+`remove_at(i)`/`extend(other)`/`clear()`.
 
 ```ayize
 let r = [5, 3, 8, 1].filter(fn(x) => x > 2).sort().reverse()   // [8, 5, 3]
 print("${[1, 2, 3, 4].sum()}")                                  // 10
+let pessoas = [{"n": "Bo", "idade": 20}, {"n": "Ana", "idade": 30}]
+let mais_novo = pessoas.sort_by(fn(p) => p["idade"]).first()    // {n: Bo, …}
+for (i, x) in ["a", "b"].enumerate() { print("${i}: ${x}") }    // 0: a / 1: b
 ```
+
+Mapas: `keys()`, `values()`, `entries()` (lista de tuplos), `get(k)`, `contains(k)`,
+`remove(k)`, `merge(other)`, `is_empty()`.
 
 ## Controlo de fluxo
 

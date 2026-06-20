@@ -15,6 +15,8 @@ const BUILTINS: &[&str] = &[
     "unwrap_or",
     "assert",
     "len",
+    "str",
+    "bytes",
     "close",
     "recv_ok",
 ];

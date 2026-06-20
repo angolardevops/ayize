@@ -57,6 +57,8 @@ pub(crate) fn define_builtins(g: &Env) {
     b.define("unwrap_or", Value::Native(ayize_unwrap_or));
     b.define("assert", Value::NativeFn(ayize_assert)); // falha o teste/programa se falso
     b.define("len", Value::NativeFn(ayize_len)); // tamanho de lista/string/tuplo/mapa
+    b.define("str", Value::NativeFn(ayize_str)); // qualquer valor → a sua string de display
+    b.define("bytes", Value::NativeFn(ayize_bytes)); // string → lista de bytes UTF-8
     b.define("close", Value::NativeFn(ayize_close)); // fecha um canal de concorrência
     b.define("recv_ok", Value::NativeFn(ayize_recv_ok)); // recv honesto: (valor, ok)
 }
@@ -88,6 +90,25 @@ fn ayize_recv_ok(args: &[Value]) -> Result<Value, String> {
 
 /// `len(x)` — número de elementos de uma lista/tuplo/mapa, ou de caracteres de uma string.
 /// Erro (E0545) noutros tipos: nada de "tamanho" silencioso.
+/// `str(x)` — qualquer valor → a sua representação de display (a mesma da interpolação).
+fn ayize_str(args: &[Value]) -> Result<Value, String> {
+    match args.first() {
+        Some(v) => Ok(Value::Str(std::rc::Rc::new(value::display(v)))),
+        None => Err(err(Code::E0545, "str is missing an argument")),
+    }
+}
+
+/// `bytes(s)` — string → lista de bytes UTF-8 (para hash/crypto/net).
+fn ayize_bytes(args: &[Value]) -> Result<Value, String> {
+    match args.first() {
+        Some(Value::Str(s)) => Ok(Value::List(std::rc::Rc::new(std::cell::RefCell::new(
+            s.bytes().map(|b| Value::Int(b as i64)).collect(),
+        )))),
+        Some(other) => Err(format!("{}: bytes expects a string, got {}", Code::E0545.as_str(), value::type_name(other))),
+        None => Err(err(Code::E0545, "bytes is missing an argument")),
+    }
+}
+
 fn ayize_len(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::List(xs)) => Ok(Value::Int(xs.borrow().len() as i64)),
