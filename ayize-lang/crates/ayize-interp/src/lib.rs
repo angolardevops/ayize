@@ -200,15 +200,53 @@ pub(crate) fn define_program_into(
     Ok(())
 }
 
-/// Carrega um ficheiro `.az` do utilizador (`<base>/<name>.az`) como um `Module`:
-/// as suas funções de topo ficam acessíveis por `name.funcao(...)`. Tem o seu
-/// próprio environment (builtins + as suas funções/imports), isolado do importador.
+/// Resolve o ficheiro `.az` de um módulo do utilizador. Primeiro tenta o ficheiro
+/// irmão `<base>/<name>.az` (módulo local simples). Se não existir, sobe a árvore
+/// a partir de `base` e, em cada ancestral, procura uma dependência instalada por
+/// `ayize add`: `ayize_modules/<name>/src/<name>.az`, `.../src/lib.az` ou
+/// `ayize_modules/<name>.az`. Assim `import <name>` encontra um pacote de um
+/// projecto sem o interpretador ler o `Ayize.toml`: o `ayize add` já materializou
+/// o pacote em `ayize_modules/`.
+fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
+    let sibling = base.join(format!("{name}.az"));
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    // Sobe a árvore (limite generoso para evitar ciclos em FS estranhos).
+    let mut dir = Some(base);
+    for _ in 0..64 {
+        let Some(d) = dir else { break };
+        let pkg = d.join("ayize_modules").join(name);
+        for cand in [
+            pkg.join("src").join(format!("{name}.az")),
+            pkg.join("src").join("lib.az"),
+            d.join("ayize_modules").join(format!("{name}.az")),
+        ] {
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+        dir = d.parent();
+    }
+    None
+}
+
+/// Carrega um ficheiro `.az` do utilizador (`<base>/<name>.az` ou um pacote
+/// instalado em `ayize_modules/`) como um `Module`: as suas funções de topo
+/// ficam acessíveis por `name.funcao(...)`. Tem o seu próprio environment
+/// (builtins + as suas funções/imports), isolado do importador.
 fn load_user_module(
     name: &str,
     base: &Path,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<Value, String> {
-    let path = base.join(format!("{name}.az"));
+    let path = resolve_module_file(name, base).ok_or_else(|| {
+        format!(
+            "{}: module `{name}`: not found (looked for `{name}.az` next to the file \
+             and `ayize_modules/{name}/src/{name}.az`; did you run `ayize add {name}`?)",
+            Code::E0426.as_str()
+        )
+    })?;
     let canon = path.canonicalize().map_err(|_| {
         format!("{}: module `{name}`: file `{}` not found", Code::E0426.as_str(),
             path.display()

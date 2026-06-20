@@ -81,11 +81,13 @@ como o `cargo` usa o `Cargo.toml`.
 
 | Comando | O que faz |
 |---|---|
-| `ayize new <nome>` | cria um projecto (`Ayize.toml` + `src/main.az`) |
+| `ayize new <nome>` | cria um projecto (`Ayize.toml` + `src/main.az`); com `--lib`, cria uma biblioteca |
+| `ayize add <nome> --path <dir>` | instala um pacote local como dependência (ver [docs/PACKAGES.md](docs/PACKAGES.md)) |
 | `ayize run [ficheiro]` | corre o programa (chama `main`) |
 | `ayize check [ficheiro]` | análise estática (nomes, tipos, retornos) sem correr |
 | `ayize fmt [ficheiro]` | formata o código (`--check` só verifica) |
 | `ayize test [ficheiro]` | corre as funções `fn test_*()` (com `assert`); exit ≠ 0 em falha |
+| `ayize repl` · `ayize serve doc` · `ayize completions <shell>` | REPL · docs no browser · auto-completar |
 
 Sem ficheiro, os comandos descobrem o entrypoint via `Ayize.toml`.
 
@@ -122,6 +124,17 @@ fn main() {
 
 Referência completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
 [docs/ERRORS.md](docs/ERRORS.md).
+
+### Documentação
+
+| Documento | Conteúdo |
+|---|---|
+| [docs/INSTALL.md](docs/INSTALL.md) | instalar a *toolchain* e a extensão do VSCode |
+| [docs/LANGUAGE.md](docs/LANGUAGE.md) | referência da linguagem |
+| [docs/MODULES.md](docs/MODULES.md) | apêndice: todos os módulos *builtin* e as suas funções |
+| [docs/PACKAGES.md](docs/PACKAGES.md) | criar um módulo do zero, `ayize add`, usar |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | arquitetura interna (crates, modelo de valores) |
+| [docs/ERRORS.md](docs/ERRORS.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/BUILD-AN-LLM.md](docs/BUILD-AN-LLM.md) | códigos de erro · roadmap · construir um LLM |
 
 ## Biblioteca padrão
 
