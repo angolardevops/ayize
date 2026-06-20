@@ -98,6 +98,8 @@ define_codes! {
     (E0595, "regex: trailing `\\` in class"),
     (E0596, "regex: bad range in class"),
     (E0597, "regex: unbalanced `[`"),
+    (E0598, "regex: backreferences are not supported"),
+    (E0599, "regex: negated shorthand class is not supported inside `[...]`"),
 }
 
 /// Constrói a string de erro de uma função nativa **com o código tipado na origem**:

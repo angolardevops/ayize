@@ -530,6 +530,10 @@ impl PatParser<'_> {
                             'n' => Node::Char('\n'),
                             't' => Node::Char('\t'),
                             'r' => Node::Char('\r'),
+                            // backreferences (\1..\9): o motor é NFA sem backtracking
+                            // de grupos — não as suporta. Erro explícito (nunca tratar
+                            // como literal '1' em silêncio).
+                            '1'..='9' => return Err(err(Code::E0598, "regex: backreferences are not supported")),
                             _ => Node::Char(c), // escape: o carácter literal
                         })
                     }
@@ -562,7 +566,31 @@ impl PatParser<'_> {
             // carácter (com escape) e intervalo opcional `a-z`
             let lo = if c == '\\' {
                 self.pos += 1;
-                self.peek().ok_or_else(|| err(Code::E0595, "trailing '\\' in class"))?
+                let e = self.peek().ok_or_else(|| err(Code::E0595, "trailing '\\' in class"))?;
+                // classes-atalho dentro de `[...]`: expande as positivas para as suas
+                // gamas; as negadas (\D \W \S) e backrefs não são exprimíveis numa
+                // classe positiva → erro explícito (nunca o literal em silêncio).
+                let shorthand: Option<&[(char, char)]> = match e {
+                    'd' => Some(&[('0', '9')]),
+                    'w' => Some(&[('a', 'z'), ('A', 'Z'), ('0', '9'), ('_', '_')]),
+                    's' => Some(&[(' ', ' '), ('\t', '\t'), ('\n', '\n'), ('\r', '\r'), ('\u{b}', '\u{c}')]),
+                    _ => None,
+                };
+                if let Some(rs) = shorthand {
+                    ranges.extend_from_slice(rs);
+                    self.pos += 1;
+                    continue;
+                }
+                if matches!(e, 'D' | 'W' | 'S' | '1'..='9') {
+                    return Err(err(Code::E0599, "regex: negated shorthand class is not supported inside `[...]`"));
+                }
+                // escapes de carácter (\n \t \r e literais como \. \\ \])
+                match e {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    other => other,
+                }
             } else {
                 c
             };
@@ -614,6 +642,29 @@ mod tests {
         assert!(m("[^0-9]", "a"));
         assert!(!m("^[^0-9]+$", "12")); // só dígitos → negação falha ancorada
         assert!(m("[-a]", "-")); // '-' literal no fim
+    }
+
+    #[test]
+    fn shorthand_dentro_de_classe() {
+        // \d \w \s expandem dentro de [...] (regressão: antes eram o literal 'd').
+        assert!(m(r"[\d]+", "abc123"));
+        assert!(!m(r"^[\d]+$", "abcd")); // não casa letras
+        assert!(m(r"[\d]", "5"));
+        assert!(!Regex::new(r"[\d]").unwrap().is_match("d")); // NÃO casa o literal 'd'
+        assert!(m(r"[\w]+", "abc_1"));
+        assert!(m(r"[\s]", " "));
+        assert!(m(r"[a\d]+", "a1a1")); // mistura literal + atalho
+        // as negadas dentro de classe não são exprimíveis → erro explícito.
+        assert!(Regex::new(r"[\D]").unwrap_err().contains("E0599"));
+        assert!(Regex::new(r"[\S]").unwrap_err().contains("E0599"));
+    }
+
+    #[test]
+    fn backreferences_erram_explicitamente() {
+        // o motor é NFA sem backtracking de grupos: \1 não é suportado e tem de
+        // ERRAR (regressão: antes era silenciosamente o literal '1').
+        assert!(Regex::new(r"(a)\1").unwrap_err().contains("E0598"));
+        assert!(Regex::new(r"\9").unwrap_err().contains("E0598"));
     }
 
     #[test]
