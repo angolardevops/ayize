@@ -249,6 +249,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         "gpt" => Some(module("gpt", &[("new", gpt_new), ("classifier", gpt_classifier_new)])),
         "llama" => Some(module("llama", &[("new", llama_new)])),
         "bpe" => Some(module("bpe", &[("from_file", hf_bpe_from_file)])),
+        "spm" => Some(module("spm", &[("from_file", spm_from_file)])),
         "nn" => Some(module(
             "nn",
             &[
@@ -355,6 +356,7 @@ pub fn call_method(
         "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
+        "Spm" => data.downcast_ref::<ayize_stdlib::spm::SpmTokenizer>().map(|t| spm_method(t, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
         }
@@ -3175,6 +3177,34 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
 
 /// `bpe.from_file(path)` → carrega um tokenizer BPE byte-level de um `tokenizer.json`
 /// (HuggingFace). Devolve um objeto `Bpe` com `.encode`/`.decode`/`.vocab_size`.
+/// `spm.from_file(path)` → carrega um tokenizer SentencePiece de um `tokenizer.model`
+/// (Llama-1/2, Mistral). Devolve um objeto `Spm` com `.encode`/`.decode`/`.vocab_size`.
+fn spm_from_file(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "from_file")?;
+    let bytes = std::fs::read(&path)
+        .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    let tok = ayize_stdlib::spm::SpmTokenizer::from_model(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+    Ok(obj("Spm", tok))
+}
+
+fn spm_method(t: &ayize_stdlib::spm::SpmTokenizer, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "encode" => {
+            let text = arg_str(args, 0, "encode")?;
+            let ids = t.encode(&text);
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))))
+        }
+        "decode" => {
+            let ids = arg_ids(args, 0, "decode")?;
+            let ids32: Vec<i32> = ids.iter().map(|&n| n as i32).collect();
+            let s = t.decode(&ids32).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+            Ok(Value::Str(Rc::new(s)))
+        }
+        "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
+        other => Err(format!("{}: Spm has no method `{other}` (try encode/decode/vocab_size)", Code::E0542.as_str())),
+    }
+}
+
 fn hf_bpe_from_file(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "from_file")?;
     let src = std::fs::read_to_string(&path)
