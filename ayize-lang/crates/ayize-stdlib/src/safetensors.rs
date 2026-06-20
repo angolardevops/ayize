@@ -136,6 +136,36 @@ pub fn le_bytes_to_f64(b: &[u8]) -> Vec<f64> {
         .collect()
 }
 
+/// IEEE-754 *half* (F16, 16 bits) → `f32`. Trata subnormais, ±∞ e NaN.
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = (h >> 15) & 1;
+    let exp = (h >> 10) & 0x1f;
+    let mant = h & 0x3ff;
+    let v = match exp {
+        0 => (mant as f32) * 2.0f32.powi(-24),                 // zero / subnormal
+        0x1f if mant == 0 => f32::INFINITY,                    // ±∞
+        0x1f => f32::NAN,                                       // NaN
+        _ => (1.0 + mant as f32 / 1024.0) * 2.0f32.powi(exp as i32 - 15),
+    };
+    if sign == 1 {
+        -v
+    } else {
+        v
+    }
+}
+
+/// Bytes little-endian de **F16** (IEEE half) → `f64` (amplia, sem perda).
+pub fn le_bytes_to_f16(b: &[u8]) -> Vec<f64> {
+    b.chunks_exact(2).map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])) as f64).collect()
+}
+
+/// Bytes little-endian de **BF16** (bfloat16 = 16 bits altos de um `f32`) → `f64`.
+pub fn le_bytes_to_bf16(b: &[u8]) -> Vec<f64> {
+    b.chunks_exact(2)
+        .map(|c| f32::from_bits((u16::from_le_bytes([c[0], c[1]]) as u32) << 16) as f64)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
