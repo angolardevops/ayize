@@ -50,6 +50,10 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("hmac_sha256", hash_hmac_sha256),
             ],
         )),
+        "parallel" => Some(module(
+            "parallel",
+            &[("map", crate::parallel::par_map)],
+        )),
         "encoding" => Some(module(
             "encoding",
             &[
