@@ -141,7 +141,10 @@ Tempo UNIX de relógio + objectos `Duration`/`Stopwatch`/`Instant`.
 **`Instant`** — `elapsed() -> Duration`, `since(earlier: Instant) -> Duration`.
 
 ### `regex`
-Motor de expressões regulares (estilo Thompson). `regex.new(pat)` → **`Result<Regex>`**.
+Motor de expressões regulares (estilo Thompson, imune a ReDoS). Suporta classes
+`[...]`, atalhos `\d \w \s \D \W \S`, quantificadores `* + ?` e `{n}`/`{n,}`/`{n,m}`,
+alternância `|`, âncoras `^`/`$`, grupos `(...)` e não-capturantes `(?:...)`.
+`regex.new(pat)` → **`Result<Regex>`**.
 
 **`Regex`**
 
@@ -149,7 +152,10 @@ Motor de expressões regulares (estilo Thompson). `regex.new(pat)` → **`Result
 |---|---|
 | `re.is_match(s: string) -> bool` | casa em qualquer posição |
 | `re.find(s: string) -> string?` | texto do primeiro match, ou `nil` |
+| `re.find_all(s: string) -> list[string]` | todos os matches (não sobrepostos) |
+| `re.captures(s: string) -> list?` | grupos do 1.º match (`[0]`=match inteiro; grupo opcional → `nil`); `nil` se não casar |
 | `re.replace_all(s: string, rep: string) -> string` | substitui todos os matches |
+| `re.split(s: string) -> list[string]` | divide o texto pelos matches |
 
 ### `complex`
 Números complexos e DFT/IDFT (base de sinal e de computação quântica).
