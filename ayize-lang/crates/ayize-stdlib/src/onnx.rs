@@ -19,13 +19,24 @@ pub struct Node {
     pub outputs: Vec<String>,
 }
 
-/// Um *initializer* (peso) — forma, tipo ONNX e dados em f32 (se for FLOAT).
+/// Os dados de um *initializer* — preservados sem perda por tipo (não caem em silêncio).
+#[derive(Debug, Clone, PartialEq)]
+pub enum TensorData {
+    Float(Vec<f32>), // data_type 1 (FLOAT)
+    Int(Vec<i64>),   // data_type 7 (INT64) — índices, formas, etc.
+    /// Pesos fora-de-linha (`data_location = EXTERNAL`) num ficheiro `.onnx_data` à parte.
+    External,
+    /// Tipo reconhecido mas ainda não descodificado (forma/tipo conhecidos; dados omissos).
+    Unsupported,
+}
+
+/// Um *initializer* (peso) — nome, forma, tipo ONNX e os dados (preservados por tipo).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Initializer {
     pub name: String,
     pub dims: Vec<usize>,
-    pub data_type: i32, // 1 = FLOAT (ver onnx.proto)
-    pub data: Vec<f32>,
+    pub data_type: i32, // ver onnx.proto: 1=FLOAT, 7=INT64, …
+    pub data: TensorData,
 }
 
 /// O modelo lido.
@@ -43,6 +54,9 @@ impl Model {
     }
 }
 
+/// Guarda defensiva de profundidade. Hoje os subgrafos (em `NodeProto.attribute.g`) NÃO
+/// são descidos — `parse_node` salta os atributos — por isso não há recursão ilimitada;
+/// se um dia se parsearem subgrafos, o contador `depth` tem de ser passado por aí.
 const MAX_DEPTH: usize = 64;
 
 /// Cursor de protobuf (wire format): varint, length-delimited, i32, i64.
@@ -91,6 +105,12 @@ impl<'a> Pb<'a> {
 
     fn string(&mut self) -> Result<String, String> {
         Ok(String::from_utf8_lossy(self.bytes()?).into_owned())
+    }
+
+    /// String UTF-8 **estrita** — para nomes (usados como chaves de lookup): bytes
+    /// inválidos dão erro em vez de virarem `U+FFFD` e partirem o `initializer(name)`.
+    fn string_strict(&mut self) -> Result<String, String> {
+        std::str::from_utf8(self.bytes()?).map(|s| s.to_string()).map_err(|_| e("name is not valid UTF-8"))
     }
 
     /// Salta um campo cujo conteúdo não nos interessa.
@@ -150,7 +170,7 @@ fn parse_node(bytes: &[u8]) -> Result<Node, String> {
         match (field, wire) {
             (1, 2) => n.inputs.push(p.string()?),
             (2, 2) => n.outputs.push(p.string()?),
-            (3, 2) => n.name = p.string()?,
+            (3, 2) => n.name = p.string_strict()?,
             (4, 2) => n.op_type = p.string()?,
             (_, w) => p.skip(w)?,
         }
@@ -160,9 +180,11 @@ fn parse_node(bytes: &[u8]) -> Result<Node, String> {
 
 fn parse_tensor(bytes: &[u8]) -> Result<Initializer, String> {
     let mut p = Pb { b: bytes, pos: 0 };
-    let mut t = Initializer { name: String::new(), dims: Vec::new(), data_type: 0, data: Vec::new() };
+    let mut t = Initializer { name: String::new(), dims: Vec::new(), data_type: 0, data: TensorData::Unsupported };
     let mut float_data: Vec<f32> = Vec::new();
+    let mut int_data: Vec<i64> = Vec::new();
     let mut raw: Option<Vec<u8>> = None;
+    let mut external = false;
     while let Some(tag) = p.tag() {
         let (field, wire) = tag?;
         match (field, wire) {
@@ -175,7 +197,7 @@ fn parse_tensor(bytes: &[u8]) -> Result<Initializer, String> {
                 }
             }
             (2, 0) => t.data_type = p.varint()? as i32,        // data_type
-            (8, 2) => t.name = p.string()?,                    // name
+            (8, 2) => t.name = p.string_strict()?,             // name (chave — UTF-8 estrito)
             (9, 2) => raw = Some(p.bytes()?.to_vec()),         // raw_data (bytes)
             (4, 2) => {
                 // float_data packed
@@ -183,16 +205,32 @@ fn parse_tensor(bytes: &[u8]) -> Result<Initializer, String> {
                 float_data
                     .extend(chunk.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])));
             }
+            (7, 2) => {
+                // int64_data packed (varint)
+                let mut q = Pb { b: p.bytes()?, pos: 0 };
+                while !q.eof() {
+                    int_data.push(q.varint()? as i64);
+                }
+            }
+            (14, 0) => external = p.varint()? == 1,            // data_location: 1 = EXTERNAL
             (_, w) => p.skip(w)?,
         }
     }
-    // FLOAT (data_type 1): prefere raw_data, senão float_data.
-    if t.data_type == 1 {
-        t.data = match raw {
-            Some(b) => b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
-            None => float_data,
-        };
-    }
+    t.data = if external {
+        TensorData::External
+    } else {
+        match t.data_type {
+            1 => TensorData::Float(match raw {
+                Some(b) => b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect(),
+                None => float_data,
+            }),
+            7 => TensorData::Int(match raw {
+                Some(b) => b.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap())).collect(),
+                None => int_data,
+            }),
+            _ => TensorData::Unsupported,
+        }
+    };
     Ok(t)
 }
 
@@ -272,7 +310,29 @@ mod tests {
         let w = m.initializer("W").unwrap();
         assert_eq!(w.dims, vec![2]);
         assert_eq!(w.data_type, 1);
-        assert_eq!(w.data, vec![1.5, 2.5]);
+        assert_eq!(w.data, TensorData::Float(vec![1.5, 2.5]));
+    }
+
+    #[test]
+    fn int64_e_external_nao_caem_em_silencio() {
+        // INT64 (data_type 7) via int64_data packed.
+        let mut t = Vec::new();
+        varint_field(&mut t, 1, 3); // dims = 3
+        varint_field(&mut t, 2, 7); // data_type = INT64
+        len_field(&mut t, 8, b"idx"); // name
+        let mut packed = Vec::new();
+        for v in [10u64, 20, 30] {
+            varint(&mut packed, v);
+        }
+        len_field(&mut t, 7, &packed); // int64_data
+        assert_eq!(parse_tensor(&t).unwrap().data, TensorData::Int(vec![10, 20, 30]));
+
+        // EXTERNAL (data_location = 1) → marcado como External, não Float vazio.
+        let mut x = Vec::new();
+        varint_field(&mut x, 2, 1); // data_type FLOAT
+        len_field(&mut x, 8, b"big"); // name
+        varint_field(&mut x, 14, 1); // data_location = EXTERNAL
+        assert_eq!(parse_tensor(&x).unwrap().data, TensorData::External);
     }
 
     #[test]
