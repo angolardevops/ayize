@@ -210,9 +210,11 @@ anotações e comparam saídas); uma prova mecanizada é trabalho futuro
 ## 6. Conformância
 
 Uma implementação é **conforme** se aceita exatamente os programas desta gramática e
-reproduz a semântica do §4–§5. A *suite de conformância* é o conjunto de testes da
-implementação de referência (`cargo test`) mais os exemplos em `examples/`, ambos
-versionados por esta spec. Os códigos de erro `E0xxx` referidos aqui estão
+reproduz a semântica do §4–§5. A *suite de conformância* **executável** vive em
+`ayize-lang/conformance/` (programas `.az` + a saída exacta `.out`); qualquer
+implementação tem de a reproduzir byte-a-byte. Ver [AEP-2](aep/AEP-0002.md). A par
+disso, os testes da implementação de referência (`cargo test`) e os exemplos em
+`examples/` verificam o comportamento. Os códigos de erro `E0xxx` referidos aqui estão
 catalogados em [`ERRORS.md`](ERRORS.md).
 
 ---

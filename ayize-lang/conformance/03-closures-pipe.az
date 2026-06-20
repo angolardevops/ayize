@@ -1,0 +1,8 @@
+fn dobro(x: int) -> int { return x * 2 }
+fn main() {
+    let inc = fn(x) => x + 1
+    print(inc(41))
+    print(5 |> dobro |> dobro)         // 20
+    let soma = fn(a, b) { return a + b }
+    print(soma(3, 4))
+}

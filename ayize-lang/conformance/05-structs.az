@@ -1,0 +1,10 @@
+type Conta {
+    saldo: int
+    fn deposita(self, x: int) -> int { self.saldo = self.saldo + x  return self.saldo }
+}
+fn main() {
+    let c = Conta { saldo: 100 }
+    print(c.deposita(50))
+    print(c.deposita(25))
+    print(c.saldo)
+}

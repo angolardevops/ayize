@@ -1,0 +1,15 @@
+fn classify(n: int) -> string {
+    return if n < 0 { "neg" } else if n == 0 { "zero" } else { "pos" }
+}
+fn main() {
+    print(classify(-2))
+    print(classify(0))
+    print(classify(5))
+    let grade = match 85 / 10 {
+        10 => "A"
+        9 => "A"
+        8 => "B"
+        _ => "C"
+    }
+    print(grade)
+}
