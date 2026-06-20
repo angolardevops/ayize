@@ -22,6 +22,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [7](AEP-0007.md) | Paralelismo multi-núcleo para código de utilizador | Standards Track | Deferred |
 | [8](AEP-0008.md) | K-quants do GGUF (Q2_K…Q6_K) | Standards Track | Deferred |
 | [10](AEP-0010.md) | Execução de grafos ONNX (runtime de inferência) | Standards Track | Deferred |
+| [11](AEP-0011.md) | Correção de três falhas silenciosas (regex, os.exec) | Standards Track | Final |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o

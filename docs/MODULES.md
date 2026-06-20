@@ -157,6 +157,12 @@ alternância `|`, âncoras `^`/`$`, grupos `(...)` e não-capturantes `(?:...)`.
 | `re.replace_all(s: string, rep: string) -> string` | substitui todos os matches |
 | `re.split(s: string) -> list[string]` | divide o texto pelos matches |
 
+Suporta literais, `.`, `*`/`+`/`?`, `{n}`/`{n,m}`, classes `[...]` (intervalos, negação
+`[^...]`, e os atalhos `\d \w \s` **dentro** da classe), alternância `|`, grupos `(...)`
+e não-capturantes `(?:...)`, âncoras `^`/`$` e os atalhos `\d \w \s \D \W \S`. O motor é
+NFA (sem backtracking catastrófico): **backreferences** (`\1`) e **classes negadas dentro
+de `[...]`** (`[\D]`) não são suportadas e **erram explicitamente** (nunca em silêncio).
+
 ### `complex`
 Números complexos e DFT/IDFT (base de sinal e de computação quântica).
 
@@ -266,7 +272,7 @@ Variáveis de ambiente, argumentos, directoria actual e subprocessos.
 | `os.vars() -> map` | todas as variáveis como `{chave: valor}` |
 | `os.args() -> list[string]` | argumentos do processo |
 | `os.cwd() -> Result<string>` | directoria de trabalho actual |
-| `os.exec(cmd: string, args?: list[string]) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}` |
+| `os.exec(cmd: string, args?: list[string], timeout?: float) -> Result<map>` | corre um subprocesso → `{code, stdout, stderr, ok}`; com `timeout` (segundos) mata o processo e devolve erro se exceder |
 | `os.exit(code?: int) -> nunca` | termina o processo (0 = sucesso) |
 
 ### `flags`
