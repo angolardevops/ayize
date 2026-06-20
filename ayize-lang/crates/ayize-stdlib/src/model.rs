@@ -275,6 +275,29 @@ pub fn multi_head_attention_rope(q: &Var, k: &Var, v: &Var, heads: usize, base: 
     ag::concat_cols(&outs)
 }
 
+/// Atenção causal **com GQA + RoPE** (Llama/Mistral). `q` tem `n_heads` cabeças e
+/// `k`/`v` têm `n_kv_heads` (≤ `n_heads`); cada cabeça KV é **partilhada** por um grupo
+/// de `n_heads / n_kv_heads` cabeças de query (Grouped-Query Attention — poupa memória
+/// de KV-cache). RoPE é aplicado a cada cabeça de `q` e `k`. Com `n_kv_heads == n_heads`
+/// é atenção multi-head normal; com `n_kv_heads == 1` é Multi-Query Attention.
+/// `q`: `[s, n_heads·hd]`, `k`/`v`: `[s, n_kv_heads·hd]` → `[s, n_heads·hd]`.
+pub fn grouped_query_attention_rope(
+    q: &Var, k: &Var, v: &Var, n_heads: usize, n_kv_heads: usize, head_dim: usize, base: f64,
+) -> Var {
+    assert!(n_heads.is_multiple_of(n_kv_heads), "n_heads ({n_heads}) tem de ser múltiplo de n_kv_heads ({n_kv_heads})");
+    let group = n_heads / n_kv_heads;
+    let outs: Vec<Var> = (0..n_heads)
+        .map(|h| {
+            let kv = h / group; // qual cabeça KV serve esta cabeça de query
+            let qh = ag::rope(&ag::slice_cols(q, h * head_dim, head_dim), base);
+            let kh = ag::rope(&ag::slice_cols(k, kv * head_dim, head_dim), base);
+            let vh = ag::slice_cols(v, kv * head_dim, head_dim);
+            causal_attention(&qh, &kh, &vh)
+        })
+        .collect();
+    ag::concat_cols(&outs)
+}
+
 /// Perceptrão multicamada: `Linear → ReLU → … → Linear` (sem ReLU na última).
 pub struct Mlp {
     pub layers: Vec<Linear>,
