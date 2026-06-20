@@ -54,15 +54,27 @@ tolerâncias documentadas (erro relativo, norma de Frobenius `‖·‖_F`). Esta
 `κ(A)` é o número de condição; problemas mal-condicionados perdem precisão de forma
 **previsível** (e o `sci` reporta-o), não silenciosa.
 
+Estas identidades são **impostas sobre muitos casos aleatórios** (não só matrizes
+escolhidas à mão) pela suite de validação
+[`crates/ayize-stdlib/tests/sci_validation.rs`](../ayize-lang/crates/ayize-stdlib/tests/sci_validation.rs):
+50 sistemas (solve/inv/det), 40 QR+SVD, 40 Cholesky+eig, FFT *round-trip* para
+`n = 1..33`, e o **determinismo** (mesma *seed* → sequência idêntica). Qualquer
+violação falha o *build*.
+
 ## 3. Como reproduzir
 
 ```bash
-# determinismo do treino (mesma seed → mesma loss/geração)
-ayize run examples/stdlib/nanogpt.az      # corre 2x: saída idêntica
+cd ayize-lang
 
-# validação numérica (identidades acima)
-cd ayize-lang && cargo test -p ayize-stdlib sci   # testes de propriedade do sci
-ayize run examples/stdlib/sci.az                   # demo das identidades em .az
+# validação numérica (todas as identidades acima, sobre casos aleatórios)
+cargo test -p ayize-stdlib --test sci_validation
+cargo test -p ayize-stdlib sci        # + testes unitários do sci e da complex
+
+# demo das identidades em .az
+ayize run examples/stdlib/sci.az
+
+# determinismo do treino (mesma seed → mesma loss/geração)
+ayize run examples/stdlib/nanogpt.az  # corre 2x: saída idêntica
 ```
 
 ---
