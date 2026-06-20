@@ -1,23 +1,17 @@
-// Uso do módulo `image` da stdlib (API .az): computação visual — escrever PNG
-// real e converter imagens em tensores (a entrada de uma rede de visão).
-// NOTA: design da superfície; implementação real e testada (PNG válido, CRC-32,
-// Adler-32, round-trip PPM) em crates/ayize-stdlib/src/image.rs (Rust).
+// Modulo `image`: canvas RGB, get/set, escala de cinzentos, resize, tensor e PNG.
+// Implementacao real (PPM/PNG sem deps) em crates/ayize-stdlib/src/image.rs.
+// CORRE: ayize run image.az
 
 import image
-import fs
-import nn
 
 fn main() {
-    // carregar e pré-processar (pipeline clássico de visão)
-    let img = image.from_ppm(fs.read_bytes("gato.ppm")?)?
-    let entrada = img.to_grayscale().resize_nearest(28, 28)
-
-    // ponte para a rede: imagem → tensor normalizado [0,1] → nn
-    let x = entrada.to_tensor()       // 28*28*3 valores
-    let logits = modelo.forward(x)    // image → nn → autograd
-
-    // desenhar e gravar um PNG real (abre em qualquer visualizador)
-    let mut canvas = image.new(64, 64)
+    let canvas = image.new(4, 4)
     canvas.set(0, 0, [255, 0, 0])
-    fs.write_bytes("saida.png", canvas.to_png())?
+    canvas.set(1, 1, [0, 255, 0])
+    let cinza = canvas.to_grayscale()
+    print("pixel(0,0)=${canvas.get(0, 0)}  cinza=${cinza.get(0, 0)}")
+
+    let pequeno = canvas.resize_nearest(2, 2)
+    print("resize 2x2 -> ${pequeno.to_tensor() |> len} valores no tensor")
+    print("PNG: ${canvas.to_png() |> len} bytes")
 }
