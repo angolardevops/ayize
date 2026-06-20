@@ -500,7 +500,9 @@ impl<'ctx> Codegen<'ctx> {
                                 }
                                 break; // braços após o catch-all são inalcançáveis
                             }
-                            Pattern::Str(_) => return None,
+                            // padrões fora do subset numérico (strings, construtores de
+                            // enum) → cai no interpretador (modo híbrido).
+                            Pattern::Str(_) | Pattern::Ctor(_, _) => return None,
                         };
                         let c = self
                             .builder

@@ -1,6 +1,6 @@
 [package]
 name = "ayize-compiler"
-version = "0.1.67"
+version = "0.1.68"
 edition = "2021"
 description = "IR própria (SSA) e backend da Ayize (Parte 9), com um JIT LLVM opcional (inkwell)."
 
