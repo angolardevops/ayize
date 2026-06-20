@@ -21,7 +21,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [9](AEP-0009.md) | RMSNorm e RoPE (arquiteturas modernas) | Standards Track | Final |
 | [7](AEP-0007.md) | Paralelismo multi-núcleo (`parallel.map`) | Standards Track | Aceite (parcial) |
 | [8](AEP-0008.md) | K-quants do GGUF (Q2_K…Q6_K) | Standards Track | Deferred |
-| [10](AEP-0010.md) | Execução de grafos ONNX (runtime de inferência) | Standards Track | Deferred |
+| [10](AEP-0010.md) | Execução de grafos ONNX (`onnx.run`, Fase-1) | Standards Track | Aceite (parcial) |
 | [11](AEP-0011.md) | Correção de três falhas silenciosas (regex, os.exec) | Standards Track | Final |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
