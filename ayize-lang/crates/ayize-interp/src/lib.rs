@@ -147,12 +147,12 @@ pub(crate) fn define_program_into(
     base: Option<&Path>,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
-    for module in &prog.imports {
+    for (module, binding) in &prog.imports {
         if let Some(m) = modules::load_module(module) {
-            env.borrow_mut().define(module, m); // módulo da stdlib
+            env.borrow_mut().define(binding, m); // módulo da stdlib (ligado a `binding`)
         } else if let Some(base) = base {
             let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
-            env.borrow_mut().define(module, m);
+            env.borrow_mut().define(binding, m);
         } else {
             return Err(format!("{}: unknown module `{module}` (a stdlib module, or run from a file for local `.az` imports)", Code::E0426.as_str()
             ));
@@ -644,6 +644,17 @@ mod r7_data_tests {
             Value::Bool(true)
         );
         assert_eq!(try_run("fn main() { return [].min() }").unwrap(), Value::Nil);
+    }
+
+    #[test]
+    fn import_com_alias() {
+        // `import X as Y` liga o módulo ao alias.
+        assert_eq!(
+            try_run("import stats as st fn main(){ return st.mean([1, 2, 3]) }").unwrap(),
+            Value::Float(2.0)
+        );
+        // o nome canónico deixa de estar em scope quando há alias.
+        assert!(try_run("import stats as st fn main(){ return stats.mean([1]) }").is_err());
     }
 
     #[test]
