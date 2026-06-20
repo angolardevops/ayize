@@ -51,6 +51,7 @@ pub mod serve;
 pub mod dist;
 pub mod dlpack;
 pub mod onnx;
+pub mod spm;
 pub mod time;
 pub mod tokenizer;
 
