@@ -321,89 +321,151 @@ pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], st
 //   out = head(rmsf x)                                   // norm final + [seq, vocab]
 // ─────────────────────────────────────────────────────────────────────────────
 use crate::model::RmsNorm;
-use crate::model::multi_head_attention_rope;
+use crate::model::grouped_query_attention_rope;
 
-pub struct Llama {
-    tok: Embedding,
+/// Uma camada transformer Llama (pre-norm: atenção GQA+RoPE, depois SwiGLU).
+struct LlamaBlock {
     rms1: RmsNorm,
-    wq: Linear,
-    wk: Linear,
-    wv: Linear,
-    wo: Linear,
+    wq: Linear, // [d, n_heads·hd]
+    wk: Linear, // [d, n_kv_heads·hd]
+    wv: Linear, // [d, n_kv_heads·hd]
+    wo: Linear, // [n_heads·hd, d]
     rms2: RmsNorm,
     gate: Linear,
     up: Linear,
     down: Linear,
-    rmsf: RmsNorm,
-    head: Linear,
-    pub block_size: usize,
-    pub vocab: usize,
-    pub d: usize,
-    heads: usize,
-    rope_base: f64,
 }
 
-impl Llama {
-    pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, rng: &mut Rng) -> Self {
-        assert!(d.is_multiple_of(heads), "E0562: d ({d}) tem de ser divisível por heads ({heads})");
-        Llama {
-            tok: Embedding::new(vocab, d, rng),
+impl LlamaBlock {
+    fn new(d: usize, hidden: usize, n_heads: usize, n_kv_heads: usize, head_dim: usize, rng: &mut Rng) -> Self {
+        let q_dim = n_heads * head_dim;
+        let kv_dim = n_kv_heads * head_dim;
+        LlamaBlock {
             rms1: RmsNorm::new(d),
-            wq: Linear::new(d, d, rng),
-            wk: Linear::new(d, d, rng),
-            wv: Linear::new(d, d, rng),
-            wo: Linear::new(d, d, rng),
+            wq: Linear::new(d, q_dim, rng),
+            wk: Linear::new(d, kv_dim, rng),
+            wv: Linear::new(d, kv_dim, rng),
+            wo: Linear::new(q_dim, d, rng),
             rms2: RmsNorm::new(d),
             gate: Linear::new(d, hidden, rng),
             up: Linear::new(d, hidden, rng),
             down: Linear::new(hidden, d, rng),
-            rmsf: RmsNorm::new(d),
-            head: Linear::new(d, vocab, rng),
-            block_size,
-            vocab,
-            d,
-            heads,
-            rope_base: 10000.0,
         }
     }
 
-    pub fn forward(&self, ids: &[usize]) -> Var {
-        let x = self.tok.forward(ids);
-        // Atenção pre-norm (RMSNorm) com RoPE por cabeça, projeção de saída, residual.
-        let h = self.rms1.forward(&x);
-        let attn = multi_head_attention_rope(&self.wq.forward(&h), &self.wk.forward(&h), &self.wv.forward(&h), self.heads, self.rope_base);
-        let x = ag::add(&x, &self.wo.forward(&attn));
-        // SwiGLU pre-norm: down( silu(gate(h)) ⊙ up(h) ), residual.
+    fn forward(&self, x: &Var, n_heads: usize, n_kv_heads: usize, head_dim: usize, base: f64) -> Var {
+        let h = self.rms1.forward(x);
+        let attn = grouped_query_attention_rope(
+            &self.wq.forward(&h), &self.wk.forward(&h), &self.wv.forward(&h),
+            n_heads, n_kv_heads, head_dim, base,
+        );
+        let x = ag::add(x, &self.wo.forward(&attn));
         let h = self.rms2.forward(&x);
         let mlp = self.down.forward(&ag::mul(&ag::silu(&self.gate.forward(&h)), &self.up.forward(&h)));
-        let x = ag::add(&x, &mlp);
-        // Norm final + head de vocabulário.
-        self.head.forward(&self.rmsf.forward(&x))
+        ag::add(&x, &mlp)
     }
 
-    pub fn params(&self) -> Vec<Var> {
-        let mut p = self.tok.params();
+    fn params(&self) -> Vec<Var> {
+        let mut p = Vec::new();
         for src in [
             self.rms1.params(), self.wq.params(), self.wk.params(), self.wv.params(), self.wo.params(),
             self.rms2.params(), self.gate.params(), self.up.params(), self.down.params(),
-            self.rmsf.params(), self.head.params(),
         ] {
             p.extend(src);
         }
         p
     }
 
+    fn state(&self, prefix: &str) -> Vec<(String, crate::linalg::Tensor)> {
+        let mut s = self.rms1.state(&format!("{prefix}.rms1"));
+        s.extend(self.wq.state(&format!("{prefix}.wq")));
+        s.extend(self.wk.state(&format!("{prefix}.wk")));
+        s.extend(self.wv.state(&format!("{prefix}.wv")));
+        s.extend(self.wo.state(&format!("{prefix}.wo")));
+        s.extend(self.rms2.state(&format!("{prefix}.rms2")));
+        s.extend(self.gate.state(&format!("{prefix}.gate")));
+        s.extend(self.up.state(&format!("{prefix}.up")));
+        s.extend(self.down.state(&format!("{prefix}.down")));
+        s
+    }
+
+    fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>, prefix: &str) {
+        self.rms1.load_state(map, &format!("{prefix}.rms1"));
+        self.wq.load_state(map, &format!("{prefix}.wq"));
+        self.wk.load_state(map, &format!("{prefix}.wk"));
+        self.wv.load_state(map, &format!("{prefix}.wv"));
+        self.wo.load_state(map, &format!("{prefix}.wo"));
+        self.rms2.load_state(map, &format!("{prefix}.rms2"));
+        self.gate.load_state(map, &format!("{prefix}.gate"));
+        self.up.load_state(map, &format!("{prefix}.up"));
+        self.down.load_state(map, &format!("{prefix}.down"));
+    }
+}
+
+pub struct Llama {
+    tok: Embedding,
+    layers: Vec<LlamaBlock>,
+    rmsf: RmsNorm,
+    head: Linear,
+    pub block_size: usize,
+    pub vocab: usize,
+    pub d: usize,
+    pub n_heads: usize,
+    pub n_kv_heads: usize,
+    pub head_dim: usize,
+    rope_base: f64,
+}
+
+impl Llama {
+    /// Constrói um Llama de `n_layers` camadas com `n_heads` cabeças de query e
+    /// `n_kv_heads` cabeças KV (GQA; use `n_kv_heads == n_heads` para atenção normal).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        vocab: usize, d: usize, block_size: usize, hidden: usize,
+        n_heads: usize, n_kv_heads: usize, n_layers: usize, rng: &mut Rng,
+    ) -> Self {
+        assert!(d.is_multiple_of(n_heads), "E0562: d ({d}) tem de ser divisível por n_heads ({n_heads})");
+        assert!(n_heads.is_multiple_of(n_kv_heads), "E0562: n_heads ({n_heads}) tem de ser múltiplo de n_kv_heads ({n_kv_heads})");
+        let head_dim = d / n_heads;
+        let layers = (0..n_layers).map(|_| LlamaBlock::new(d, hidden, n_heads, n_kv_heads, head_dim, rng)).collect();
+        Llama {
+            tok: Embedding::new(vocab, d, rng),
+            layers,
+            rmsf: RmsNorm::new(d),
+            head: Linear::new(d, vocab, rng),
+            block_size,
+            vocab,
+            d,
+            n_heads,
+            n_kv_heads,
+            head_dim,
+            rope_base: 10000.0,
+        }
+    }
+
+    pub fn forward(&self, ids: &[usize]) -> Var {
+        let mut x = self.tok.forward(ids);
+        for layer in &self.layers {
+            x = layer.forward(&x, self.n_heads, self.n_kv_heads, self.head_dim, self.rope_base);
+        }
+        self.head.forward(&self.rmsf.forward(&x))
+    }
+
+    pub fn params(&self) -> Vec<Var> {
+        let mut p = self.tok.params();
+        for l in &self.layers {
+            p.extend(l.params());
+        }
+        p.extend(self.rmsf.params());
+        p.extend(self.head.params());
+        p
+    }
+
     pub fn state(&self) -> Vec<(String, crate::linalg::Tensor)> {
         let mut s = self.tok.state("tok");
-        s.extend(self.rms1.state("rms1"));
-        s.extend(self.wq.state("wq"));
-        s.extend(self.wk.state("wk"));
-        s.extend(self.wv.state("wv"));
-        s.extend(self.wo.state("wo"));
-        s.extend(self.rms2.state("rms2"));
-        s.extend(self.gate.state("gate"));
-        s.extend(self.up.state("up"));
-        s.extend(self.down.state("down"));
+        for (i, l) in self.layers.iter().enumerate() {
+            s.extend(l.state(&format!("layers.{i}")));
+        }
         s.extend(self.rmsf.state("rmsf"));
         s.extend(self.head.state("head"));
         s
@@ -411,15 +473,9 @@ impl Llama {
 
     pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>) {
         self.tok.load_state(map, "tok");
-        self.rms1.load_state(map, "rms1");
-        self.wq.load_state(map, "wq");
-        self.wk.load_state(map, "wk");
-        self.wv.load_state(map, "wv");
-        self.wo.load_state(map, "wo");
-        self.rms2.load_state(map, "rms2");
-        self.gate.load_state(map, "gate");
-        self.up.load_state(map, "up");
-        self.down.load_state(map, "down");
+        for (i, l) in self.layers.iter().enumerate() {
+            l.load_state(map, &format!("layers.{i}"));
+        }
         self.rmsf.load_state(map, "rmsf");
         self.head.load_state(map, "head");
     }
@@ -434,6 +490,28 @@ impl Llama {
             ids.push(sample(last, temperature, rng));
         }
         ids
+    }
+
+    /// Carrega um checkpoint **HuggingFace Llama** (safetensors) para este modelo,
+    /// usando a sua config (`n_heads`/`n_kv_heads`/`head_dim`) para o mapeamento de
+    /// nomes, transpose e permutação do RoPE. A arquitetura tem de bater (valida formas).
+    pub fn load_hf(&self, bytes: &[u8]) -> Result<(), String> {
+        let map = crate::checkpoint::load_llama_hf(bytes, self.n_heads, self.n_kv_heads, self.head_dim)?;
+        for (name, expected) in self.state() {
+            // os `.b` (viés) ficam a zero — o HF não os traz; tudo o resto tem de existir e bater.
+            if name.ends_with(".b") {
+                continue;
+            }
+            match map.get(&name) {
+                Some(t) if t.shape != expected.shape => {
+                    return Err(format!("hf-llama: shape mismatch for `{name}`: file→{:?}, model→{:?}", t.shape, expected.shape));
+                }
+                Some(_) => {}
+                None => return Err(format!("hf-llama: missing tensor for `{name}`")),
+            }
+        }
+        self.load_state(&map);
+        Ok(())
     }
 }
 
@@ -706,7 +784,8 @@ mod tests {
         // ponta-a-ponta (autograd flui pelos primitivos modernos) e o state dict
         // sobrevive a um save→load.
         let mut rng = Rng::new(3);
-        let m = Llama::new(7, 8, 6, 16, 2, &mut rng);
+        // 2 camadas, 4 cabeças de query, 2 cabeças KV (GQA: grupo de 2).
+        let m = Llama::new(7, 8, 6, 16, 4, 2, 2, &mut rng);
         let logits = m.forward(&[1, 2, 3, 4]).value();
         assert_eq!(logits.shape, vec![4, 7]); // [seq, vocab]
 
@@ -718,11 +797,37 @@ mod tests {
         let bytes = crate::checkpoint::save_state(&m.state());
         let map = crate::checkpoint::load_state(&bytes).unwrap();
         let mut rng2 = Rng::new(99); // pesos diferentes à partida
-        let m2 = Llama::new(7, 8, 6, 16, 2, &mut rng2);
+        let m2 = Llama::new(7, 8, 6, 16, 4, 2, 2, &mut rng2);
         m2.load_state(&map);
         let a = m.forward(&[2, 3, 1]).value();
         let b = m2.forward(&[2, 3, 1]).value();
         assert!(a.data.iter().zip(&b.data).all(|(x, y)| (x - y).abs() < 1e-9), "round-trip difere");
+    }
+
+    #[test]
+    fn llama_carrega_checkpoint_hf_real_e_iguala_transformers() {
+        // Carrega um checkpoint Llama do HuggingFace (gerado pelo `transformers`) e
+        // confirma que os logits BATEM CERTO com a referência do PyTorch/transformers.
+        // É a prova de ponta-a-ponta: nomes HF + transpose + permute do RoPE
+        // (rotate_half→interleaved) + GQA + N camadas, tudo correto.
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/hf_llama");
+        let txt = std::fs::read_to_string(format!("{dir}/ref.txt")).expect("ref.txt");
+        let mut lines = txt.lines();
+        let cfg: Vec<usize> = lines.next().unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect();
+        let (vocab, d, hidden, n_layers, n_heads, n_kv_heads) = (cfg[0], cfg[1], cfg[2], cfg[3], cfg[4], cfg[5]);
+        let ids: Vec<usize> = lines.next().unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect();
+        let expected: Vec<f64> = lines.next().unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect();
+
+        let bytes = std::fs::read(format!("{dir}/model.safetensors")).expect("model.safetensors");
+        let map = crate::checkpoint::load_llama_hf(&bytes, n_heads, n_kv_heads, d / n_heads).unwrap();
+        let mut rng = Rng::new(0);
+        let m = Llama::new(vocab, d, 64, hidden, n_heads, n_kv_heads, n_layers, &mut rng);
+        m.load_state(&map);
+
+        let got = m.forward(&ids).value();
+        assert_eq!(got.shape, vec![ids.len(), vocab]);
+        let max_err = got.data.iter().zip(&expected).map(|(g, e)| (g - e).abs()).fold(0.0f64, f64::max);
+        assert!(max_err < 1e-3, "logits diferem do transformers: max|Δ| = {max_err}");
     }
 
     #[test]

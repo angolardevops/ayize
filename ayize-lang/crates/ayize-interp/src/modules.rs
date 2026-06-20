@@ -3179,14 +3179,19 @@ fn llama_new(args: &[Value]) -> Result<Value, String> {
         }
         Ok(n as usize)
     };
-    let (vocab, d, block, hidden, heads) =
-        (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
-    if !d.is_multiple_of(heads) {
-        return Err(format!("{}: llama.new d ({d}) must be divisible by heads ({heads})", Code::E0562.as_str()));
+    let (vocab, d, block, hidden, n_heads, n_kv_heads, n_layers) = (
+        dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?,
+        dim(4, "n_heads")?, dim(5, "n_kv_heads")?, dim(6, "n_layers")?,
+    );
+    if !d.is_multiple_of(n_heads) {
+        return Err(format!("{}: llama.new d ({d}) must be divisible by n_heads ({n_heads})", Code::E0562.as_str()));
     }
-    let seed = as_int(args.get(5).ok_or_else(|| crate::codes::err(Code::E0533, "llama.new expects a seed"))?, "seed")? as u64;
+    if !n_heads.is_multiple_of(n_kv_heads) {
+        return Err(format!("{}: llama.new n_heads ({n_heads}) must be a multiple of n_kv_heads ({n_kv_heads})", Code::E0562.as_str()));
+    }
+    let seed = as_int(args.get(7).ok_or_else(|| crate::codes::err(Code::E0533, "llama.new expects a seed"))?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
-    Ok(obj("Llama", ayize_stdlib::gpt::Llama::new(vocab, d, block, hidden, heads, &mut rng)))
+    Ok(obj("Llama", ayize_stdlib::gpt::Llama::new(vocab, d, block, hidden, n_heads, n_kv_heads, n_layers, &mut rng)))
 }
 
 fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -3239,9 +3244,17 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
             m.load_state(&map);
             Ok(Value::Nil)
         }
+        // .load_hf(path) → carrega um checkpoint Llama do HuggingFace (safetensors):
+        // mapeia nomes HF, transpõe as Linear e converte o RoPE (rotate_half→interleaved).
+        "load_hf" => {
+            let path = arg_str(args, 0, "load_hf")?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+            m.load_hf(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+            Ok(Value::Nil)
+        }
         "block_size" => Ok(Value::Int(m.block_size as i64)),
         "vocab" => Ok(Value::Int(m.vocab as i64)),
-        other => Err(format!("{}: Llama has no method `{other}` (try train/generate/save/load/block_size/vocab)", Code::E0542.as_str())),
+        other => Err(format!("{}: Llama has no method `{other}` (try train/generate/save/load/load_hf/block_size/vocab)", Code::E0542.as_str())),
     }
 }
 

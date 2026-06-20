@@ -47,6 +47,73 @@ pub fn load_state(bytes: &[u8]) -> Result<HashMap<String, Tensor>, String> {
         .collect()
 }
 
+/// Carrega um checkpoint **HuggingFace Llama** (safetensors) e mapeia-o para o *state
+/// dict* do `Llama` da Ayize. Três conversões fecham a interop:
+/// 1. **Transpõe** as matrizes `Linear` (HF guarda `[out, in]` e aplica `x·Wᵀ`; a Ayize
+///    usa `[in, out]` e aplica `x·W`).
+/// 2. **Permuta** as colunas de saída de `q_proj`/`k_proj` por cabeça, convertendo o
+///    RoPE *rotate_half* do HF no RoPE *interleaved* da Ayize (são a mesma rotação numa
+///    permutação das dimensões — sem isto, um checkpoint real dá lixo).
+/// 3. **Amarra** `lm_head` ao *embedding* se o ficheiro não o trouxer (tied embeddings).
+///
+/// As projeções HF não têm viés → os `.b` ficam a zero (init da `Linear`).
+/// `head_dim = d / n_heads`.
+pub fn load_llama_hf(
+    bytes: &[u8], n_heads: usize, n_kv_heads: usize, head_dim: usize,
+) -> Result<HashMap<String, Tensor>, String> {
+    let hf = load_state(bytes)?;
+    let get = |name: &str| -> Result<Tensor, String> {
+        hf.get(name).cloned().ok_or_else(|| format!("hf-llama: missing tensor `{name}`"))
+    };
+    let tr = |name: &str| -> Result<Tensor, String> { crate::linalg::transpose(&get(name)?) };
+    let mut out = HashMap::new();
+
+    out.insert("tok.table".into(), get("model.embed_tokens.weight")?); // [vocab, d] (sem transpor)
+    out.insert("rmsf.gamma".into(), get("model.norm.weight")?);
+    let head = match hf.get("lm_head.weight") {
+        Some(t) => crate::linalg::transpose(t)?,
+        None => crate::linalg::transpose(&get("model.embed_tokens.weight")?)?, // tied
+    };
+    out.insert("head.w".into(), head);
+
+    let mut i = 0;
+    while hf.contains_key(&format!("model.layers.{i}.input_layernorm.weight")) {
+        let p = format!("model.layers.{i}");
+        out.insert(format!("layers.{i}.rms1.gamma"), get(&format!("{p}.input_layernorm.weight"))?);
+        out.insert(format!("layers.{i}.rms2.gamma"), get(&format!("{p}.post_attention_layernorm.weight"))?);
+        // q/k: transpor E permutar colunas por cabeça (rotate_half → interleaved).
+        out.insert(format!("layers.{i}.wq.w"), permute_qk_cols(&tr(&format!("{p}.self_attn.q_proj.weight"))?, n_heads, head_dim));
+        out.insert(format!("layers.{i}.wk.w"), permute_qk_cols(&tr(&format!("{p}.self_attn.k_proj.weight"))?, n_kv_heads, head_dim));
+        // v/o/mlp: só transpor.
+        out.insert(format!("layers.{i}.wv.w"), tr(&format!("{p}.self_attn.v_proj.weight"))?);
+        out.insert(format!("layers.{i}.wo.w"), tr(&format!("{p}.self_attn.o_proj.weight"))?);
+        out.insert(format!("layers.{i}.gate.w"), tr(&format!("{p}.mlp.gate_proj.weight"))?);
+        out.insert(format!("layers.{i}.up.w"), tr(&format!("{p}.mlp.up_proj.weight"))?);
+        out.insert(format!("layers.{i}.down.w"), tr(&format!("{p}.mlp.down_proj.weight"))?);
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Permuta as colunas de saída de `[in, n_heads·head_dim]` (já transposta) para converter
+/// o RoPE *rotate_half* (HF: par `(j, j+hd/2)`) no *interleaved* (Ayize: par `(2j, 2j+1)`):
+/// por cabeça, `nova[2j] = velha[j]` e `nova[2j+1] = velha[j+hd/2]`.
+fn permute_qk_cols(w: &Tensor, n_heads: usize, head_dim: usize) -> Tensor {
+    let (rows, cols) = (w.shape[0], w.shape[1]);
+    let half = head_dim / 2;
+    let mut data = vec![0.0f64; rows * cols];
+    for r in 0..rows {
+        for h in 0..n_heads {
+            let base = h * head_dim;
+            for j in 0..half {
+                data[r * cols + base + 2 * j] = w.data[r * cols + base + j];
+                data[r * cols + base + 2 * j + 1] = w.data[r * cols + base + half + j];
+            }
+        }
+    }
+    Tensor { shape: vec![rows, cols], data }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

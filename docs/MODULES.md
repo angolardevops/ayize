@@ -530,11 +530,14 @@ posicionais aprendidos (AEP-12). Mesma superfície de treino/geração do `gpt`.
 
 | Função | Descrição |
 |---|---|
-| `llama.new(vocab, d, block_size, hidden, heads, seed: int) -> Result<Llama>` | constrói um modelo Llama-style (`d` divisível por `heads`) |
+| `llama.new(vocab, d, block_size, hidden, n_heads, n_kv_heads, n_layers, seed: int) -> Result<Llama>` | constrói um Llama de `n_layers` camadas com GQA (`n_kv_heads ≤ n_heads`; `d` divisível por `n_heads`) |
 
 **`Llama`** — `train(ids, steps, lr) -> Result<map>` (`{first, last}`),
 `generate(prompt_ids, n_new, temperature, seed) -> Result<list[int]>`,
-`save(path)`/`load(path)` (*safetensors*, valida formas), `block_size`/`vocab`.
+`save(path)`/`load(path)` (*safetensors* da Ayize, valida formas),
+**`load_hf(path)`** (carrega um checkpoint **HuggingFace Llama** — mapeia nomes,
+transpõe as `Linear` e converte o RoPE *rotate_half*→*interleaved*; valida contra o
+`transformers`), `block_size`/`vocab`.
 
 ### `tokenizer`
 Conversão texto ↔ ids de tokens (nível de caráter e BPE).
