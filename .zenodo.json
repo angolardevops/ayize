@@ -1,0 +1,21 @@
+{
+  "title": "Ayize: uma linguagem LLM-native determinística com correção verificável",
+  "description": "Linguagem de programação LLM-native (.az) com implementação de referência em Rust, sem dependências de terceiros. Princípios: erros-como-valores, determinismo reprodutível, tipagem gradual e correção verificável (autograd gradient-checked, treino byte-idêntico, parsers com fuzz). Inclui pilha de IA completa e núcleo científico em dupla precisão (álgebra linear densa, FFT).",
+  "upload_type": "software",
+  "license": "MIT",
+  "keywords": [
+    "programming-language",
+    "llm",
+    "machine-learning",
+    "autograd",
+    "scientific-computing",
+    "deterministic",
+    "rust"
+  ],
+  "creators": [
+    {
+      "name": "Angolar, Walter",
+      "affiliation": "AngolarDevOps"
+    }
+  ]
+}
