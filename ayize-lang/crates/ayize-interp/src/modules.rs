@@ -2074,7 +2074,18 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
         Some(other) => return Err(format!("{}: exec args must be a list, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
     let refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
-    Ok(match ayize_stdlib::os::exec(&cmd, &refs) {
+    // 3.º argumento opcional: timeout em segundos (mata o processo se exceder).
+    let timeout = match args.get(2) {
+        None => None,
+        Some(Value::Float(f)) => Some(*f),
+        Some(Value::Int(n)) => Some(*n as f64),
+        Some(other) => return Err(format!("{}: exec timeout must be a number of seconds, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
+    };
+    let result = match timeout {
+        Some(t) => ayize_stdlib::os::exec_timeout(&cmd, &refs, t),
+        None => ayize_stdlib::os::exec(&cmd, &refs),
+    };
+    Ok(match result {
         Ok(out) => {
             let map = vec![
                 ("code".to_string(), Value::Int(out.code as i64)),
