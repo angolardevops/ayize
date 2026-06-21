@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Parte 12 — Toolchain ayize · Ayize Tutor</title>
-  <meta name="description" content="A toolchain ayize: gestor de projecto estilo cargo (new/build/run/test/fmt/lint/doc/publish), o manifesto Ayize.toml, formatter, linter com auto-fix e o subcomando dataset load.">
+  <meta name="description" content="A toolchain ayize (v0.1.112): gestor de projecto estilo cargo/go — new/run/check/fmt/lint/test/bench/repl, dependências git com Ayize.lock (add/update/tree), build/install self-contained, publish e doc/serve.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -30,14 +30,18 @@
         <p class="lede" style="font-size:1.1rem;color:var(--text-soft)">
           Uma linguagem só com compilador não chega a ser adoptada. O que faz o Rust e o Go agradáveis no
           dia-a-dia é a <strong>ferramenta única</strong> que cria, compila, corre, testa, formata e analisa o
-          projecto. Construímos a <code>ayize</code> — o <code>cargo</code>/<code>go</code> da nossa linguagem —
-          incluindo <code>build --target</code> e <code>dataset load</code>.
+          projecto. Construímos a <code>ayize</code> — o <code>cargo</code>/<code>go</code> da nossa linguagem.
+          Na <strong>v0.1.112</strong> ela traz a <em>toolchain</em> completa: <code>new</code>, <code>run</code>,
+          <code>check</code>, <code>fmt</code>, <code>lint</code>, <code>test</code>, <code>bench</code>,
+          <code>repl</code>, um ecossistema de pacotes git com <code>Ayize.lock</code>
+          (<code>add</code>/<code>update</code>/<code>tree</code>), <code>build</code>/<code>install</code> de
+          executáveis self-contained, <code>publish</code> e <code>doc</code>/<code>serve</code>.
         </p>
         <div class="meta-row">
           <span>⏱ <strong>~55 min</strong></span>
           <span>🎚 Dificuldade: <strong>prática</strong></span>
           <span>🛠 Pré-requisitos: <strong>Partes 1–11</strong></span>
-          <span>💻 Entregável: <strong>comando <code>ayize</code></strong></span>
+          <span>💻 Entregável: <strong>comando <code>ayize</code> (v0.1.112)</strong></span>
         </div>
       </div>
 
@@ -46,11 +50,14 @@
           <span class="ico">🎯</span>
           <div>
             <p class="ct-title">Objectivo desta parte</p>
-            <p>Construir a CLI <code>ayize</code> (no crate <code>ayize-cli</code>): os comandos
-            <code>new</code>, <code>build</code> (com <code>--target</code>), <code>run</code>, <code>test</code>,
-            <code>fmt</code>, <code>lint</code>, <code>doc</code> e <code>dataset load</code>; o manifesto
-            <strong><code>Ayize.toml</code></strong>; o <strong>formatter</strong> e o <strong>linter</strong>
-            (reutilizando os diagnósticos da Parte 6/7, com auto-fix). É a peça que baixa a fricção de adopção a zero.</p>
+            <p>Conhecer a CLI <code>ayize</code> (no crate <code>ayize-cli</code>) tal como ela existe na
+            <strong>v0.1.112</strong>: os comandos <code>new</code>, <code>run</code>, <code>check</code>,
+            <code>fmt</code>, <code>lint</code>, <code>test</code>, <code>bench</code>, <code>repl</code>; o
+            <strong>ecossistema de pacotes</strong> (manifesto <code>Ayize.toml</code>, dependências git
+            fixadas pelo <code>Ayize.lock</code>, <code>add</code>/<code>update</code>/<code>tree</code>); a
+            <strong>distribuição</strong> (<code>build</code>/<code>install</code> de executáveis
+            self-contained, <code>publish</code>); e <code>doc</code>/<code>serve</code>. É a peça que baixa a
+            fricção de adopção a zero.</p>
           </div>
         </div>
       </section>
@@ -72,6 +79,9 @@
               <tr><td>Testar</td><td><code>cargo test</code></td><td><code>go test</code></td><td><code>ayize test</code></td></tr>
               <tr><td>Formatar</td><td><code>cargo fmt</code></td><td><code>go fmt</code></td><td><code>ayize fmt</code></td></tr>
               <tr><td>Analisar</td><td><code>cargo clippy</code></td><td><code>go vet</code></td><td><code>ayize lint</code></td></tr>
+              <tr><td>Adicionar dependência</td><td><code>cargo add</code></td><td><code>go get</code></td><td><code>ayize add</code></td></tr>
+              <tr><td>Publicar</td><td><code>cargo publish</code></td><td><code>git tag</code></td><td><code>ayize publish</code></td></tr>
+              <tr><td>Instalar binário</td><td><code>cargo install</code></td><td><code>go install</code></td><td><code>ayize install</code></td></tr>
             </tbody>
           </table>
         </div>
@@ -89,26 +99,30 @@
         <div class="repo-link">
           <span class="rl-ico">📦</span>
           <div>
-            <strong>Binário real e funcional:</strong> <a href="../ayize-lang/crates/ayize-cli/src/main.rs" target="_blank"><code>ayize-cli/</code></a>
+            <strong>Binário real e funcional (v0.1.112):</strong> <a href="../ayize-lang/crates/ayize-cli/src/main.rs" target="_blank"><code>ayize-cli/</code></a>
             (<a href="../ayize-lang/crates/ayize-cli/src/main.rs" target="_blank">main.rs</a> ·
-            <a href="../ayize-lang/crates/ayize-cli/src/fmt.rs" target="_blank">fmt.rs</a>) implementa <strong>hoje</strong>
-            <code>run</code>, <code>check</code>, <code>fmt</code>, <code>new</code> e <code>test</code> sobre o
-            <code>ayize-driver</code> — verificados na secção de validação. Sem ficheiro,
-            <code>run</code>/<code>check</code>/<code>fmt</code>/<code>test</code> descobrem o <strong>entrypoint</strong>
-            pelo <code>Ayize.toml</code> (chave <code>entry</code>, default <code>src/main.az</code>) — tal como o
-            <code>cargo</code> usa o <code>Cargo.toml</code>. O <code>ayize test</code> corre as funções
-            <code>fn test_*()</code> (com o builtin <code>assert</code>) e devolve exit-code ≠ 0 em falha (pronto para
-            CI). <code>ayize run --jit</code> (experimental, build com a feature <code>jit</code>) tenta o
-            <strong>backend compilado</strong> (JIT LLVM do subset numérico) e cai no interpretador se o
-            programa estiver fora do subset — ver <a href="../docs/ROADMAP.md" target="_blank">ROADMAP</a>.
-            Os subcomandos abaixo (<code>build --target</code>, <code>lint</code>, <code>dataset</code>) são o
-            design completo (roadmap).
+            <a href="../ayize-lang/crates/ayize-cli/src/fmt.rs" target="_blank">fmt.rs</a> ·
+            <a href="../ayize-lang/crates/ayize-cli/src/pkg" target="_blank">pkg/</a>) implementa <strong>hoje</strong>
+            toda a <em>toolchain</em>: <code>new</code>, <code>run</code>, <code>check</code>, <code>fmt</code>,
+            <code>lint</code>, <code>test</code>, <code>bench</code>, <code>repl</code>; o gestor de pacotes
+            (<code>add</code>/<code>update</code>/<code>tree</code>); <code>build</code>/<code>install</code>/<code>publish</code>;
+            e <code>doc</code>/<code>serve</code>/<code>completions</code> — sobre o <code>ayize-driver</code>.
+            A referência completa, comando a comando, está em
+            <a href="../docs/CLI.md" target="_blank">docs/CLI.md</a>. Sem ficheiro,
+            <code>run</code>/<code>check</code>/<code>fmt</code>/<code>test</code>/<code>bench</code>/<code>lint</code>
+            descobrem o <strong>entrypoint</strong> pelo <code>Ayize.toml</code> (chave <code>entry</code>, default
+            <code>src/main.az</code>) — tal como o <code>cargo</code> usa o <code>Cargo.toml</code>. O
+            <code>ayize test</code> corre as funções <code>fn test_*()</code> (com o builtin <code>assert</code>) e
+            devolve exit-code ≠ 0 em falha (pronto para CI). <code>ayize run --jit</code> (experimental, build com a
+            feature <code>jit</code>) tenta o <strong>backend compilado</strong> (JIT LLVM do subset numérico) e cai
+            no interpretador se o programa estiver fora do subset — ver
+            <a href="../docs/ROADMAP.md" target="_blank">ROADMAP</a>.
           </div>
         </div>
         <p>O <code>ayize-cli</code> é um binário que despacha subcomandos. Em Rust, o <code>clap</code> torna isto
         declarativo:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">main.rs — design completo da CLI (o repo implementa run/check/fmt/new)</span></div>
+          <div class="cb-head"><span class="cb-lang">rust</span><span class="cb-file">main.rs — os subcomandos reais da v0.1.112 (excerto)</span></div>
 <pre><code class="language-rust">use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -117,42 +131,41 @@ struct Cli { #[command(subcommand)] cmd: Cmd }
 
 #[derive(Subcommand)]
 enum Cmd {
-    New    { nome: String },
-    Build  { #[arg(long)] target: Option&lt;String&gt;, #[arg(long)] release: bool },
-    Run    { #[arg(long)] release: bool },
-    Test,
-    Fmt    { #[arg(long)] check: bool },          // --check: falha se não estiver formatado (p/ CI)
-    Lint   { #[arg(long)] fix: bool },            // --fix: corrige automaticamente
-    Doc,
-    Dataset { #[command(subcommand)] op: DatasetOp },
-}
-
-#[derive(Subcommand)]
-enum DatasetOp { Load { nome: String } }          // ayize dataset load wikitext
-
-fn main() {
-    match Cli::parse().cmd {
-        Cmd::New { nome }        =&gt; scaffold_project(&nome),
-        Cmd::Build { target, release } =&gt; build(target.as_deref(), release),
-        Cmd::Run { release }     =&gt; { build(None, release); run_binary(); }
-        Cmd::Test                =&gt; run_tests(),
-        Cmd::Fmt { check }       =&gt; format_all(check),
-        Cmd::Lint { fix }        =&gt; lint_all(fix),
-        Cmd::Doc                 =&gt; gen_docs(),
-        Cmd::Dataset { op }      =&gt; run_dataset(op),
-    }
+    // projecto + desenvolver
+    New   { nome: String, #[arg(long)] lib: bool },     // --lib: cria uma biblioteca
+    Run   { ficheiro: Option&lt;String&gt;, #[arg(long)] jit: bool },
+    Check { ficheiro: Option&lt;String&gt; },
+    Fmt   { ficheiro: Option&lt;String&gt;, #[arg(long)] check: bool },
+    Lint  { ficheiro: Option&lt;String&gt; },
+    Test  { ficheiro: Option&lt;String&gt; },
+    Bench { ficheiro: Option&lt;String&gt; },
+    Repl,
+    // dependências (manifesto + Ayize.lock)
+    Add   { nome: String, spec: Option&lt;String&gt;,         // <url>@<tag>
+            #[arg(long)] path: Option&lt;String&gt;, #[arg(long)] git: Option&lt;String&gt;,
+            #[arg(long)] tag: Option&lt;String&gt;, #[arg(long)] rev: Option&lt;String&gt; },
+    Update, Tree,
+    // distribuir
+    Build, Install { path: Option&lt;String&gt; },
+    Publish { #[arg(long)] tag: Option&lt;String&gt;, #[arg(long)] push: bool },
+    // docs + shell
+    Doc   { #[arg(long, default_value = "doc")] out: String },
+    Serve { what: String, #[arg(long, default_value_t = 8099)] port: u16 },
+    Completions { shell: String },
 }</code></pre>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">o fluxo de trabalho típico</span></div>
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">o fluxo de trabalho típico (v0.1.112)</span></div>
 <pre><code class="language-bash">ayize new meu-llm           # cria o projecto (estrutura + Ayize.toml)
 cd meu-llm
-ayize run                   # compila e corre (debug)
-ayize test                  # corre os testes
-ayize fmt                   # formata tudo
-ayize lint --fix            # analisa e corrige o que puder
-ayize build --release --target linux/amd64    # binário optimizado para Linux x86_64
-ayize dataset load wikitext-103               # carrega o dataset em memória (Parte 16)</code></pre>
+ayize run                   # corre o entry (resolve deps via lock+cache)
+ayize check                 # análise estática (CI)
+ayize test                  # corre as fn test_*()
+ayize fmt                   # formata (canónico)
+ayize lint                  # avisos: imports/variáveis não usados, código morto
+ayize add greet <url>@v1.2.0  # dependência git, fixada no Ayize.lock
+ayize build                 # executável self-contained em ./build/meu-llm
+ayize publish               # cria a tag git vX.Y.Z (modelo Go)</code></pre>
         </div>
       </section>
 
@@ -163,37 +176,30 @@ ayize dataset load wikitext-103               # carrega o dataset em memória (P
         dependências e configuração. <code>ayize new</code> gera tudo:</p>
         <div class="ascii">meu-llm/
 ├── Ayize.toml          # manifesto do projecto
+├── Ayize.lock          # commits exactos das dependências (reprodutível)
 ├── src/
-│   ├── main.az         # ponto de entrada (fn main)
-│   └── lib.az          # biblioteca
-├── tests/
-│   └── basico_test.az
-└── .gitignore</div>
+│   └── main.az         # ponto de entrada (fn main)
+└── .gitignore          # ignora /ayize_modules/</div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">Ayize.toml</span></div>
+          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">Ayize.toml (gerado por ayize new)</span></div>
 <pre><code class="language-toml">[package]
 name = "meu-llm"
 version = "0.1.0"
 edition = "2026"
+entry = "src/main.az"        # ou `lib = "src/<nome>.az"` numa biblioteca
 
-[dependencies]
-# a stdlib (nn, dataset, http, ...) é embutida — "baterias incluídas",
+# A stdlib (nn, dataset, http, ...) é embutida — "baterias incluídas",
 # por isso aqui só entram dependências EXTERNAS, que devem ser raras.
-
-[build]
-target = "native"            # ou "linux/amd64", "windows/amd64", "mac/arm64", "universal"
-opt-level = 3
-
-[llm]
-# configuração específica de LLM (Parte 16)
-dataset = "wikitext-103"
-device  = "auto"             # auto = a HAL escolhe (GPU &gt; CPU)</code></pre>
+[dependencies]
+greet = { git = "https://github.com/u/greet", tag = "v1.2.0" }
+utils = { path = "../utils" }</code></pre>
         </div>
         <div class="callout note">
           <span class="ico">📦</span>
-          <div><p style="margin:0">Repara na secção <code>[dependencies]</code> quase vazia: como a stdlib é
-          “baterias incluídas” (Partes 14/15), a maioria dos projectos <strong>não tem dependências externas</strong>.
-          Menos supply-chain, menos versões a gerir — a aposta do Go, aplicada.</p></div>
+          <div><p style="margin:0">Como a stdlib é “baterias incluídas” (Partes 14/15), a maioria dos
+          projectos <strong>tem poucas dependências externas</strong> — menos supply-chain, menos versões a gerir,
+          a aposta do Go aplicada. Quando há dependências git, o <strong><code>Ayize.lock</code></strong> fixa o
+          <em>commit exacto</em> de cada uma (ver 12.6) para builds reprodutíveis.</p></div>
         </div>
       </section>
 
@@ -227,69 +233,95 @@ return a+b }</code></pre>
 
       <!-- ========== 12.5 LINT ========== -->
       <section>
-        <h2 id="lint" data-short="12.5 · Linter">12.5 — <code>ayize lint</code>: análise estática com auto-fix</h2>
+        <h2 id="lint" data-short="12.5 · Linter">12.5 — <code>ayize lint</code>: análise estática</h2>
         <p>O linter vai além do compilador: aponta código que <em>compila mas cheira mal</em>. Reutiliza os
-        avisos da análise semântica (Parte 7) e acrescenta padrões suspeitos — e muitos têm <strong>auto-fix</strong>.</p>
+        avisos da análise semântica (Parte 7) e acrescenta um aviso extra (imports não usados). Erros saem com
+        exit-code ≠ 0; avisos não.</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Lint</th><th>Apanha</th><th>Auto-fix?</th></tr></thead>
+            <thead><tr><th>Código</th><th>Lint</th><th>Apanha</th></tr></thead>
             <tbody>
-              <tr><td>unused-var</td><td>variável declarada e não usada (Parte 7)</td><td class="yes">prefixa <code>_</code></td></tr>
-              <tr><td>dead-code</td><td>código após <code>return</code> (Parte 7)</td><td class="yes">remove</td></tr>
-              <tr><td>needless-return</td><td><code>return x</code> na última linha</td><td class="yes">simplifica</td></tr>
-              <tr><td>redundant-clone</td><td>cópia desnecessária de tensor (custo!)</td><td class="mid">sugere</td></tr>
-              <tr><td>host-device-copy</td><td>transferência evitável (Parte 10)</td><td class="mid">sugere</td></tr>
+              <tr><td><code>W0001</code></td><td>unused-var</td><td>variável declarada e não usada (prefixa <code>_</code> se intencional)</td></tr>
+              <tr><td><code>W0002</code></td><td>dead-code</td><td>código inalcançável (ex.: após <code>return</code>)</td></tr>
+              <tr><td><code>W0003</code></td><td>unused-import</td><td>módulo importado mas nunca usado</td></tr>
             </tbody>
           </table>
         </div>
-        <div class="ascii">$ ayize lint
-warning[L0042]: redundant tensor copy `w` in the training loop
-  ┌─ train.az:14:18
-  │
-14 │     let wc = w.clone()
-  │              ^^^^^^^^^ this 340 MB copy runs on every iteration
-  │
-  = help: use `w` directly (it is only read), or move the copy out of the loop
-  = note: `ayize lint --fix` does not fix this (it needs your decision)
+        <div class="ascii">$ ayize lint dirty.az
+[W0001] warning: variable `unused` is never used (prefix with `_` if intentional)
+[W0003] warning: imported module `math` is never used
 
-3 warnings · 1 automatically fixable (run `ayize lint --fix`)</div>
+dirty.az: 0 error(s), 2 warning(s)</div>
         <div class="callout note">
           <span class="ico">🎯</span>
-          <div><p style="margin:0">Repara no lint <code>redundant-clone</code>/<code>host-device-copy</code>: são
-          <strong>específicos de LLMs</strong>. Um linter genérico não sabe que copiar um tensor de 340 MB num
-          loop é catastrófico — o nosso sabe, porque a linguagem foi desenhada para este domínio. É a
-          especialização a pagar dividendos até nas ferramentas.</p></div>
+          <div><p style="margin:0"><strong>Roadmap honesto:</strong> os lints acima são o que a v0.1.112 entrega
+          hoje. Lints <strong>específicos de LLM</strong> (avisar de cópias de tensores caras num loop,
+          transferências host↔device) e o <code>--fix</code> automático são o passo seguinte — e a Ayize está bem
+          posicionada para os ter, porque <code>tensor</code> é um <strong>tipo primitivo com forma conhecida</strong>:
+          o linter pode raciocinar sobre operações tensoriais que num linter genérico são objectos opacos.</p></div>
         </div>
       </section>
 
-      <!-- ========== 12.6 DATASET ========== -->
+      <!-- ========== 12.6 ECOSSISTEMA ========== -->
       <section>
-        <h2 id="dataset" data-short="12.6 · dataset load">12.6 — <code>ayize dataset load</code></h2>
-        <p>Um subcomando dedicado a um problema real do treino de LLMs: ter os dados prontos. O
-        <code>ayize dataset load &lt;nome&gt;</code> descarrega (se preciso), descomprime, tokeniza opcionalmente, e
-        <strong>carrega tudo em memória</strong> num formato pronto para o pré-treino — eliminando o passo de
-        scripts ad-hoc que toda a gente reescreve.</p>
+        <h2 id="ecossistema" data-short="12.6 · Ecossistema git">12.6 — Ecossistema: dependências git + <code>Ayize.lock</code></h2>
+        <p>O ecossistema de pacotes é <strong>descentralizado, ao estilo Go</strong>: não há registo central.
+        Uma biblioteca "publica-se" criando uma <strong>tag git semver</strong>; quem depende dela fixa o
+        <strong>commit exacto</strong> num <code>Ayize.lock</code>, para builds reprodutíveis. O guia completo
+        está em <a href="../docs/PACKAGES.md" target="_blank">docs/PACKAGES.md</a>.</p>
+        <p>O ciclo completo — biblioteca → tag → consumidor → executável — em transcrições reais:</p>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">terminal</span></div>
-<pre><code class="language-bash">$ ayize dataset load wikitext-103
-  ↓ a descarregar wikitext-103 (181 MB) ........ ok
-  ⊞ a descomprimir e a validar checksum ......... ok
-  ⧉ a carregar em memória (mmap + cache) ........ ok
-  ✓ 103M tokens prontos · acessível como `dataset.wikitext_103`</code></pre>
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">a biblioteca: criar, versionar, publicar (tag git)</span></div>
+<pre><code class="language-bash">$ ayize new greet --lib
+library 'greet' created  (entry: src/greet.az)
+$ cd greet
+$ git init -q && git add -A && git commit -q -m "greet v0.1.0"
+$ ayize publish
+created annotated tag v0.1.0
+no git remote configured; add one and `git push --tags` to publish</code></pre>
         </div>
         <div class="code-block">
-          <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">e no código (Parte 16)</span></div>
-<pre><code class="language-ayize">import dataset
-let data = dataset.load("wikitext-103")      // em memória, instantâneo após o load
-for batch in data.batches(size: 32) {
-    model.step(batch)
-}</code></pre>
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">o consumidor: add (fixa no lock) → run → tree</span></div>
+<pre><code class="language-bash">$ ayize new app && cd app
+$ ayize add greet file:///tmp/greet@v0.1.0
+added 'greet'  (git = "file:///tmp/greet", tag = "v0.1.0")  →  import greet
+$ ayize run
+hello, world, from greet!
+$ ayize tree
+app
+  greet@f15dcfc3482d</code></pre>
+        </div>
+        <p>O <code>add</code> escreve a dependência no <code>Ayize.toml</code> <strong>e</strong> o commit exacto
+        no <code>Ayize.lock</code>:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">toml</span><span class="cb-file">Ayize.lock — o pin reprodutível</span></div>
+<pre><code class="language-toml"># Auto-generated by ayize. Records the exact resolved commit of each
+# dependency for reproducible builds. Commit this file.
+version = 1
+
+[[package]]
+name = "greet"
+source = "git+file:///tmp/greet"
+tag = "v0.1.0"
+rev = "f15dcfc3482d9e2605c329ea64abfea170e7623b"</code></pre>
+        </div>
+        <p>Por fim, <code>ayize build</code> produz um executável <strong>self-contained</strong> que embebe o
+        programa e a dependência resolvida — corre sem o código-fonte e sem a <code>ayize</code>:</p>
+        <div class="code-block">
+          <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">build → binário portável (e ayize install em ~/.ayize/bin)</span></div>
+<pre><code class="language-bash">$ ayize build
+built app → /tmp/app/build/app
+$ ./build/app
+hello, world, from greet!
+$ cp build/app /tmp/app-standalone && /tmp/app-standalone   # portável
+hello, world, from greet!</code></pre>
         </div>
         <div class="callout selfhost">
           <span class="ico">🔁</span>
-          <div><p style="margin:0"><strong>Auto-hospedagem:</strong> a CLI <code>ayize</code> é o candidato
-          natural a ser escrita <em>em Ayize</em> (já temos a stdlib de I/O, http e o parser). Uma toolchain
-          escrita na própria linguagem é mais um sinal de que ela é completa.</p></div>
+          <div><p style="margin:0"><strong>Cache content-addressed:</strong> o repositório git é clonado uma vez
+          para <code>~/.ayize/cache/git/&lt;host&gt;/&lt;path&gt;/</code> e reutilizado por SHA — voltar a resolver com o
+          mesmo lock dá o mesmo build. <code>ayize update</code> re-resolve para as tags compatíveis mais altas e
+          reescreve o lock.</p></div>
         </div>
       </section>
 
@@ -302,27 +334,33 @@ for batch in data.batches(size: 32) {
           <header><span class="tag">verificado</span> O binário <code>ayize</code> a funcionar</header>
           <div class="vbody">
             <div class="metric-grid">
-              <div class="metric ok"><b>6/6</b><span>testes do formatter</span></div>
-              <div class="metric ok"><b>0</b><span>avisos do clippy</span></div>
-              <div class="metric ok"><b>run/check</b><span>/fmt/new reais</span></div>
+              <div class="metric ok"><b>v0.1.112</b><span>toolchain completa</span></div>
+              <div class="metric ok"><b>git deps</b><span>+ Ayize.lock</span></div>
+              <div class="metric ok"><b>self-contained</b><span>build/install</span></div>
               <div class="metric ok"><b>idempotente</b><span>fmt(fmt(x))=fmt(x)</span></div>
             </div>
             <div class="code-block">
-              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário ayize</span></div>
+              <div class="cb-head"><span class="cb-lang">bash</span><span class="cb-file">saída real do binário ayize 0.1.112</span></div>
 <pre><code class="language-bash">$ ayize run examples/fib.az
 Int(55)
 
-$ ayize check examples/factorial.az
-✓ examples/factorial.az: sem problemas
+$ ayize check src/main.az
+✓ src/main.az: no problems
 
-$ ayize check programa_com_erro.az
-[E0425] error: name `foo` is not in scope        # exit 1
+$ ayize check bad.az
+[E0425] error: name `undefined_name` is not in scope     # exit 1
 
-$ ayize fmt --check desformatado.az
-desformatado.az: não está formatado (corre `ayize fmt ...`)   # exit 1
+$ ayize test calc.az
+  ok   test_add_positive
+  ok   test_add_zero
 
-$ ayize fmt desformatado.az      # "fn  add(a:int,b:int)->int{return a+b}"  →
-fn add(a: int, b: int) -> int {
+2 test(s): 2 passed, 0 failed
+
+$ ayize bench bn.az
+  bench_fib10  64611 ns/iter  (1000 iters)
+
+$ ayize fmt messy.az             # "fn  add(a,b){return a+b}"  →
+fn add(a, b) {
     return a + b
 }</code></pre>
             </div>
@@ -331,10 +369,10 @@ fn add(a: int, b: int) -> int {
             vezes dá o mesmo). O <code>check</code> reusa o <code>ayize-driver</code> (resolução de nomes + retornos).</p>
             <div class="callout warn">
               <span class="ico">🧭</span>
-              <div><p style="margin:0"><strong>Roadmap honesto:</strong> <code>run</code>/<code>check</code>/<code>fmt</code>/<code>new</code>
-              estão implementados e testados. <code>build --target</code> (cross-compile, depende do backend LLVM),
-              <code>test</code>, <code>lint</code> (os lints específicos de tensores) e <code>dataset load</code>
-              são o design — chegam quando o compilador e a stdlib crescerem (Partes 14–16).</p></div>
+              <div><p style="margin:0"><strong>Roadmap honesto:</strong> toda a <em>toolchain</em> acima está
+              implementada e a funcionar na v0.1.112. O que falta é o <code>ayize run --jit</code> de série
+              (hoje o JIT LLVM exige um build com a feature <code>jit</code>; sem ela cai no interpretador) e os
+              lints específicos de tensores com <code>--fix</code> (12.5).</p></div>
             </div>
           </div>
         </div>
@@ -346,16 +384,25 @@ fn add(a: int, b: int) -> int {
         <div class="decision">
           <header><span class="tag">Decisão 1</span> Toolchain única e integrada (convenção sobre configuração)</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd>Um só comando <code>ayize</code> com tudo: build, run, test, fmt, lint, doc, dataset. Formatter <strong>canónico</strong> sem opções de estilo.</dd>
+            <dt>Decisão</dt><dd>Um só comando <code>ayize</code> com tudo: new, run, check, fmt, lint, test, bench, add/update/tree, build/install, publish, doc/serve. Formatter <strong>canónico</strong> sem opções de estilo.</dd>
             <dt>Alternativas</dt><dd>Ferramentas separadas (estilo C++): mais flexível, muito mais fricção e fragmentação.</dd>
             <dt>Razão</dt><dd>A fricção de adopção é o que mata linguagens novas. Uma ferramenta, uma forma de fazer — a lição do Go/Rust. O <code>fmt</code> canónico mata o debate de estilo.</dd>
             <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (gofmt, go tool) + <span class="badge-rust">Rust</span> (cargo)</span></dd>
           </dl>
         </div>
         <div class="decision">
-          <header><span class="tag">Decisão 2</span> Linter com lints específicos de LLM + auto-fix</header>
+          <header><span class="tag">Decisão 2</span> Ecossistema de pacotes git, sem registo central (estilo Go)</header>
           <dl class="dgrid">
-            <dt>Decisão</dt><dd>O <code>ayize lint</code> reusa os avisos da Parte 7 e acrescenta lints de domínio (cópias de tensores, transferências host↔device), com <code>--fix</code> automático onde é seguro.</dd>
+            <dt>Decisão</dt><dd>Dependências por URL git + tag semver, fixadas a um commit exacto no <code>Ayize.lock</code>; "publicar" é criar uma tag git (<code>ayize publish</code>). <code>ayize build</code> embebe tudo num executável self-contained.</dd>
+            <dt>Alternativas</dt><dd>Registo central (mais um serviço a manter, supply-chain centralizada) ou só dependências locais (não escala entre equipas).</dd>
+            <dt>Razão</dt><dd>O git já é a fonte da verdade e está em todo o lado. Lockfile = builds reprodutíveis; cache por SHA = rápido e imutável. Menos infraestrutura, mais confiança.</dd>
+            <dt>Inspiração</dt><dd><span class="insp"><span class="badge-go">Go</span> (modules + go.sum) + <span class="badge-rust">Cargo.lock</span></span></dd>
+          </dl>
+        </div>
+        <div class="decision">
+          <header><span class="tag">Decisão 3</span> Linter com lints específicos de LLM (roadmap) + auto-fix</header>
+          <dl class="dgrid">
+            <dt>Decisão</dt><dd>Hoje, o <code>ayize lint</code> reusa os avisos da Parte 7 (variáveis/imports não usados, código morto). O roadmap acrescenta lints de domínio (cópias de tensores, transferências host↔device) com <code>--fix</code> onde é seguro.</dd>
             <dt>Alternativas</dt><dd>Linter genérico (não conhece tensores); sem linter (deixa bugs de performance passar).</dd>
             <dt>Razão</dt><dd>Os erros caros em ML são de <em>performance</em> (cópias, transferências), invisíveis a linters genéricos. Como a Ayize conhece tensores, pode avisar — diferencial real.</dd>
             <dt>Inspiração</dt><dd><span class="insp"><span class="badge-rust">clippy</span> (auto-fix) especializado para tensores</span></dd>
@@ -369,15 +416,15 @@ fn add(a: int, b: int) -> int {
 
         <div class="exercise">
           <div class="ex-head"><span class="ex-tag">Ex 1</span> Mapeia os comandos <span class="ex-diff">● fácil</span></div>
-          <p>Para cada objectivo, qual o comando <code>ayize</code>? (a) gerar binário Windows optimizado;
-          (b) verificar formatação em CI sem alterar ficheiros; (c) corrigir automaticamente o que o linter
-          conseguir.</p>
+          <p>Para cada objectivo, qual o comando <code>ayize</code> (v0.1.112)? (a) construir um executável
+          self-contained do projecto; (b) verificar formatação em CI sem alterar ficheiros; (c) adicionar uma
+          dependência git fixada à tag <code>v1.2.0</code>.</p>
           <details class="solution">
             <summary>Ver gabarito</summary>
             <ul>
-              <li><strong>(a)</strong> <code>ayize build --release --target windows/amd64</code></li>
+              <li><strong>(a)</strong> <code>ayize build</code> (produz <code>./build/&lt;nome&gt;</code>)</li>
               <li><strong>(b)</strong> <code>ayize fmt --check</code> (não altera; falha se algo estiver mal formatado)</li>
-              <li><strong>(c)</strong> <code>ayize lint --fix</code></li>
+              <li><strong>(c)</strong> <code>ayize add &lt;nome&gt; &lt;url&gt;@v1.2.0</code> (escreve no <code>Ayize.toml</code> e fixa o commit no <code>Ayize.lock</code>)</li>
             </ul>
           </details>
         </div>
@@ -452,10 +499,10 @@ fn add(a: int, b: int) -> int {
           </div>
 
           <div class="q">
-            <p>5. O que faz o <code>ayize dataset load</code>?</p>
-            <label class="opt" data-correct="true" data-why="Certo — descarrega/prepara e carrega em memória para o pré-treino.">Descarrega, prepara e carrega o dataset em memória para o pré-treino.</label>
-            <label class="opt" data-correct="false" data-why="Não treina — só prepara os dados.">Treina o modelo automaticamente.</label>
-            <label class="opt" data-correct="false" data-why="Não é um formatter.">Formata o código.</label>
+            <p>5. Para que serve o <code>Ayize.lock</code>?</p>
+            <label class="opt" data-correct="true" data-why="Certo — fixa o commit exacto de cada dependência git, para builds reprodutíveis.">Fixa o commit exacto de cada dependência git (builds reprodutíveis).</label>
+            <label class="opt" data-correct="false" data-why="O código está em src/*.az; o lock só regista deps.">Guarda o código-fonte das dependências.</label>
+            <label class="opt" data-correct="false" data-why="Os metadados estão no Ayize.toml, não no lock.">Descreve os metadados do pacote (nome, versão).</label>
             <p class="q-feedback"></p>
           </div>
         </div>
@@ -496,11 +543,11 @@ fn add(a: int, b: int) -> int {
               <span class="res-title">Pretty-printing &amp; tooling</span>
               <span class="res-src">matklad — como se constroem ferramentas sobre a AST</span></span>
           </a>
-          <a class="res-card" href="https://huggingface.co/docs/datasets" target="_blank" rel="noopener">
+          <a class="res-card" href="https://go.dev/ref/mod" target="_blank" rel="noopener">
             <span class="res-ico">📄</span><span>
               <span class="res-type">documentação</span>
-              <span class="res-title">Hugging Face Datasets</span>
-              <span class="res-src">o que o <code>dataset load</code> nativiza</span></span>
+              <span class="res-title">Go Modules Reference</span>
+              <span class="res-src">o modelo de pacotes git + lockfile que seguimos</span></span>
           </a>
         </div>
       </section>
@@ -510,11 +557,11 @@ fn add(a: int, b: int) -> int {
         <h2 id="resumo" data-short="Resumo">Resumo</h2>
         <ul>
           <li>A <strong>toolchain única</strong> reduz a fricção de adopção — a lição central do Go e do Rust.</li>
-          <li>O comando <code>ayize</code> integra <code>new</code>/<code>build</code>/<code>run</code>/<code>test</code>/<code>fmt</code>/<code>lint</code>/<code>doc</code>/<code>dataset</code>.</li>
-          <li>O <code>Ayize.toml</code> é o manifesto; a secção de dependências é quase vazia (stdlib de baterias).</li>
-          <li>O <code>fmt</code> é <strong>canónico</strong> (sem opções) e reimprime a AST — nunca gera código inválido.</li>
-          <li>O <code>lint</code> reusa os avisos da Parte 7 e acrescenta lints <strong>específicos de LLM</strong> (cópias de tensores, transferências), com <code>--fix</code>.</li>
-          <li><code>dataset load</code> elimina o passo de preparar dados, carregando-os em memória para o pré-treino.</li>
+          <li>A v0.1.112 entrega <code>new</code>/<code>run</code>/<code>check</code>/<code>fmt</code>/<code>lint</code>/<code>test</code>/<code>bench</code>/<code>repl</code>, o gestor de pacotes (<code>add</code>/<code>update</code>/<code>tree</code>), <code>build</code>/<code>install</code>/<code>publish</code> e <code>doc</code>/<code>serve</code>.</li>
+          <li>O <code>Ayize.toml</code> é o manifesto; o <code>Ayize.lock</code> fixa o commit exacto de cada dependência git (reprodutível).</li>
+          <li>O ecossistema é <strong>descentralizado (estilo Go)</strong>: dependências por URL git + tag; "publicar" é criar uma tag git.</li>
+          <li><code>ayize build</code> produz um executável <strong>self-contained</strong> (corre sem o código-fonte nem a <code>ayize</code>).</li>
+          <li>O <code>fmt</code> é <strong>canónico</strong> (reimprime a AST) e o <code>lint</code> reusa os avisos da Parte 7 (variáveis/imports não usados, código morto).</li>
         </ul>
 
         <div class="progress-check">
@@ -546,7 +593,7 @@ fn add(a: int, b: int) -> int {
   </div>
 
   <footer class="site-footer">
-    Ayize Tutor · Parte 12 de 16 · CLI ayize + Ayize.toml + fmt + lint + dataset load
+    Ayize Tutor · Parte 12 de 16 · CLI ayize (v0.1.112) + Ayize.toml/Ayize.lock + deps git + build/install + publish
   </footer>
 
   <script src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/components/prism-core.min.js"></script>

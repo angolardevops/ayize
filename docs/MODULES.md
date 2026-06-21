@@ -17,6 +17,13 @@ ligado ao interpretador em `crates/ayize-interp/src/modules.rs`.
 - **Objectos.** Vários módulos devolvem objectos com métodos próprios
   (ex.: `regex.new(...)` → `Regex`); os métodos estão listados sob o seu tipo.
 
+> **Referência sempre-actual (`ayize doc`).** Esta página é o catálogo **curado**
+> (com assinaturas, métodos e exemplos). Para a lista exaustiva e *auto-gerada* de
+> módulos e funções da versão instalada, corre `ayize doc` — escreve
+> `doc/reference.md` e `doc/reference.html` lidos directamente do catálogo de
+> módulos em tempo de execução. Para a folhear no browser, usa `ayize serve doc`
+> (`http://127.0.0.1:8099/`). Ver [`CLI.md` → `doc`/`serve`](CLI.md#doc).
+
 Índice rápido por domínio:
 
 | Domínio | Módulos |
@@ -691,6 +698,16 @@ que atravessam threads).
 Erros explícitos (nunca silêncio): se `f` capturar algo não-`Send` (struct/canal),
 **mutar** uma variável capturada, ou capturar uma função recursiva/cíclica.
 
+```rust
+import parallel
+
+fn square(n) { return n * n }
+
+fn main() {
+    print(parallel.map([1, 2, 3, 4, 5], square))   // [1, 4, 9, 16, 25] — ordem preservada
+}
+```
+
 ---
 
 ## Tensores & dados
@@ -771,8 +788,21 @@ Carrega dados de treino de ficheiros. Todas devolvem **`Result`**.
 |---|---|
 | `dataset.text(path) -> Result<string>` | conteúdo do ficheiro |
 | `dataset.lines(path) -> Result<list[string]>` | linhas (sem `\n`) |
-| `dataset.jsonl(path) -> Result<list[any]>` | um valor JSON por linha |
-| `dataset.split(items: list, frac: float, seed?: int) -> Result<(list, list)>` | `(treino, validação)` em `frac`; com `seed` baralha primeiro |
+| `dataset.jsonl(path) -> Result<list[any]>` | um valor JSON por linha (ignora linhas vazias) |
+| `dataset.split(items: list, frac: float, seed?: int) -> (list, list)` | `(treino, validação)`: as primeiras `frac` (0..1) para treino. **Sem `seed` não baralha** (corte contíguo — cuidado com dados ordenados!); com `seed`, baralha de forma reprodutível antes de cortar |
+
+```rust
+import dataset
+
+fn main() {
+    let rows = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    let (train, val) = dataset.split(rows, 0.8, 42)   // baralha com seed=42, depois 80/20
+    print("train=${train.len()} val=${val.len()}")    // train=8 val=2
+}
+```
+
+Fonte: as funções `ds_*` em
+[`crates/ayize-interp/src/modules.rs`](../ayize-lang/crates/ayize-interp/src/modules.rs).
 
 ### `image`
 Tela RGB com I/O de PPM/PNG. `image.new(w, h) -> Image`;
@@ -939,29 +969,92 @@ Interop de tensores *zero-copy* via cápsulas DLPack.
 
 ## Escala & distribuído
 
+> **Núcleo vs produção — leitura honesta.** Os três módulos abaixo implementam o
+> **algoritmo** real e testado (a colectiva, o *sharding*, o alocador paginado),
+> mas **em processo** (sobre vetores/blocos lógicos). O **transporte** entre nós
+> (NCCL/MPI/sockets) e os kernels GPU são *roadmap* — ver
+> [AEP-0021](aep/AEP-0021.md) (trait `Transport`; backends in-process/MPI/NCCL),
+> [AEP-0019](aep/AEP-0019.md) (AOT LLVM) e [AEP-0020](aep/AEP-0020.md) (kernels GPU
+> de produção). A correção destes algoritmos é o que os testes garantem (ex.:
+> data-parallel ≡ full-batch; ZeRO-1 ≡ Adam de referência).
+
 ### `dist`
-Operações colectivas de treino distribuído.
+Operações **colectivas** de treino distribuído — a espinha do *data-parallel*:
+cada *worker* calcula o gradiente no seu *shard* e o `all_reduce` (média)
+combina-os antes do passo. Fonte:
+[`crates/ayize-stdlib/src/dist.rs`](../ayize-lang/crates/ayize-stdlib/src/dist.rs).
+A correção é testada: `data_parallel ≡ full-batch`, inclusive com *shards*
+desiguais e com threads reais.
 
 | Função | Descrição |
 |---|---|
-| `dist.all_reduce(shards: list[list[number]], op: string) -> Result<list[float]>` | reduz com `op` ∈ {sum, mean, max, min} |
-| `dist.all_gather(shards: list[list[number]]) -> list[float]` | concatena todos os *buffers* |
-| `dist.broadcast(shards: list[list[number]], root: int) -> Result<list[float]>` | difunde o *buffer* da raiz |
+| `dist.all_reduce(shards: list[list[number]], op: string) -> list[float]` | reduz elemento-a-elemento todos os *shards* com `op` ∈ {`sum`, `mean`, `max`, `min`}; erro se os *shards* não tiverem o mesmo comprimento |
+| `dist.all_gather(shards: list[list[number]]) -> list[float]` | concatena todos os *buffers* (cada *rank* fica com tudo) |
+| `dist.broadcast(shards: list[list[number]], root: int) -> list[float]` | difunde o *buffer* do `root` para todos (cópia) |
+
+```rust
+import dist
+
+fn main() {
+    let g0 = [1.0, 2.0, 3.0]    // gradiente do worker 0
+    let g1 = [3.0, 2.0, 1.0]    // gradiente do worker 1
+    print(dist.all_reduce([g0, g1], "mean"))   // [2.0, 2.0, 2.0]
+    print(dist.all_gather([g0, g1]))           // [1.0, 2.0, 3.0, 3.0, 2.0, 1.0]
+    print(dist.broadcast([g0, g1], 1))         // [3.0, 2.0, 1.0]
+}
+```
 
 ### `zero`
-Matemática do *sharding* de estado do optimizador (estilo DeepSpeed/ZeRO).
+Matemática do *sharding* de estado do optimizador (estilo **DeepSpeed/ZeRO**): o
+*Zero Redundancy Optimizer* reparte o estado (e, em estágios superiores, os
+gradientes e os próprios parâmetros) pelos N *workers*, para que cada um guarde só
+1/N — **sem mudar o resultado**. Fonte:
+[`crates/ayize-stdlib/src/zero.rs`](../ayize-lang/crates/ayize-stdlib/src/zero.rs)
+(além das funções expostas, o crate tem um Adam *sharded* ZeRO-1 testado como
+idêntico ao Adam de referência).
 
 | Função | Descrição |
 |---|---|
-| `zero.partition(n: int, workers: int) -> list[[int, int]]` | *shards* equilibrados como pares `[início, tamanho]` |
-| `zero.memory(n_params: int, workers: int, stage?: int = 0) -> int` | bytes de estado por *worker* (ZeRO estágios 0–3) |
+| `zero.partition(n: int, workers: int) -> list[[int, int]]` | reparte `n` parâmetros por `workers` *shards* contíguos e balanceados, como pares `[início, tamanho]` (os primeiros `rem` levam +1) |
+| `zero.memory(n_params: int, workers: int, stage?: int = 0) -> int` | bytes de estado por *worker* no estágio ZeRO (0–3). Modelo: 2 (params fp16) + 2 (grads) + 12 (optimizer fp32 master+m+v) por parâmetro; o estágio 0 replica tudo, 1 reparte o optimizer, 2 +grads, 3 +params |
+
+```rust
+import zero
+
+fn main() {
+    print(zero.partition(10, 3))               // [[0, 4], [4, 3], [7, 3]]
+    let n = 1000000
+    print(zero.memory(n, 8, 0))                // 16000000  (16 B/param, tudo replicado)
+    print(zero.memory(n, 8, 3))                // 2000000   (≈ 16/8 B/param)
+}
+```
 
 ### `vllm`
-Simula *paged KV-cache* + *continuous batching*.
+Núcleo de *serving* estilo **vLLM**: KV-cache **paginado** (PagedAttention) +
+**continuous batching**. A memória do KV-cache divide-se em blocos de tamanho
+fixo; cada sequência tem a sua *block table* alocada a pedido — elimina a
+fragmentação e serve mais sequências do que caberiam contíguas. Fonte:
+[`crates/ayize-stdlib/src/vllm.rs`](../ayize-lang/crates/ayize-stdlib/src/vllm.rs)
+(o alocador `PagedKvCache` — `admit`/`append`/`free`/`block_table` — e o
+escalonador estão lá; a superfície `.az` expõe o **simulador** do escalonador).
 
 | Função | Descrição |
 |---|---|
-| `vllm.simulate(num_blocks: int, block_size: int, requests: list[[int, int]]) -> map` | `requests` = `[prompt_len, gen_len]` → `{completed, steps, peak_concurrent, peak_blocks_used}` |
+| `vllm.simulate(num_blocks: int, block_size: int, requests: list[[int, int]]) -> map` | simula o *continuous batching* de uma fila de `[prompt_len, gen_len]` → `{completed, steps, peak_concurrent, peak_blocks_used}` |
+
+```rust
+import vllm
+
+fn main() {
+    // 6 blocos de 2 tokens; 3 pedidos (prompt_len, gen_len)
+    let stats = vllm.simulate(6, 2, [[3, 4], [3, 5], [3, 6]])
+    print(stats)
+    // {completed: 3, steps: 11, peak_concurrent: 2, peak_blocks_used: 6}
+}
+```
+
+O simulador admite novos pedidos mal libertem blocos (em vez de esperar pelo
+*batch* inteiro), por isso completa todos respeitando o orçamento de blocos.
 
 ---
 

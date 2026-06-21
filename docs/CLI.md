@@ -1,0 +1,537 @@
+# Referência da CLI `ayize`
+
+A `ayize` é a *toolchain* única da linguagem — o equivalente ao `cargo`/`go`:
+cria, corre, analisa, formata, testa, mede, resolve dependências, constrói
+executáveis e gera documentação. Esta página documenta **todos** os subcomandos
+da versão **0.1.112**, com a sintaxe real, as *flags* e transcrições de execuções
+reais.
+
+```console
+$ ayize --version
+ayize 0.1.112
+```
+
+```console
+$ ayize --help
+A toolchain da linguagem Ayize
+
+Usage: ayize <COMMAND>
+
+Commands:
+  new          Cria um novo projecto Ayize. Com --lib, cria uma biblioteca (módulo importável)
+  add          Adiciona uma dependência ao projecto
+  run          Corre um ficheiro .az (chama main()). Sem ficheiro, usa o entrypoint do Ayize.toml
+  check        Analisa um ficheiro .az (resolução de nomes, retornos) sem o correr
+  fmt          Formata um ficheiro .az (canónico). Com --check, só verifica
+  test         Corre as funções `fn test_*()` de um ficheiro .az
+  serve        Serve a documentação oficial num browser (`ayize serve doc`)
+  completions  Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`)
+  repl         Abre um REPL interativo (read-eval-print) com estado persistente
+  build        Constrói um executável self-contained em `./build/<name>`
+  install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
+  update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
+  tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
+  publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
+  bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
+  lint         Linter estático: avisos de imports/variáveis não usados, código morto, shadowing
+  doc          Gera a referência da API (stdlib + pacote actual) em markdown e HTML
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+```
+
+**Descoberta do *entrypoint*.** Os comandos que aceitam um `[FICHEIRO]` opcional
+(`run`, `check`, `fmt`, `test`, `bench`, `lint`) descobrem o ficheiro a partir do
+`Ayize.toml` quando corres dentro de um projecto sem passar argumento — usam a
+chave `entry` (default `src/main.az`), tal como o `cargo` usa o `Cargo.toml`. Os
+comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
+`run` sem ficheiro) sobem a árvore à procura do `Ayize.toml`.
+
+> **Convenção:** os exemplos abaixo são transcrições **reais** corridas com a
+> `ayize` 0.1.112. As mensagens da CLI estão em inglês (a prosa do manual está
+> em português, por convenção do projecto).
+
+Índice:
+
+- **Projecto:** [`new`](#new)
+- **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl)
+- **Dependências:** [`add`](#add) · [`update`](#update) · [`tree`](#tree)
+- **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish)
+- **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
+
+---
+
+## Projecto
+
+### `new`
+
+Cria a estrutura de um projecto. Sem `--lib`, gera um **binário** (`src/main.az`
+com `fn main`); com `--lib`, gera uma **biblioteca** importável (`src/<nome>.az`).
+
+```
+Usage: ayize new [OPTIONS] <NOME>
+
+Arguments:
+  <NOME>
+
+Options:
+      --lib   Cria uma biblioteca (`src/<nome>.az`) em vez de um binário
+  -h, --help  Print help
+```
+
+```console
+$ ayize new greet --lib
+library 'greet' created  (entry: src/greet.az)
+
+$ cat greet/Ayize.toml
+[package]
+name = "greet"
+version = "0.1.0"
+edition = "2026"
+lib = "src/greet.az"
+
+# Dependências locais: adiciona com `ayize add <nome> --path <dir>`.
+[dependencies]
+```
+
+Um binário fica com `entry = "src/main.az"` e corre com `ayize run`. Cada
+projecto leva também um `.gitignore` que ignora `ayize_modules/`. Detalhes do
+manifesto e do modelo de pacotes em [`PACKAGES.md`](PACKAGES.md).
+
+---
+
+## Desenvolver
+
+### `run`
+
+Corre um programa `.az`: faz análise estática primeiro (recusa correr se houver
+**erros**; avisos não bloqueiam) e chama `fn main()`. Sem ficheiro, corre o
+`entry` do `Ayize.toml` — resolvendo as dependências (lock + cache) antes.
+
+```
+Usage: ayize run [OPTIONS] [FICHEIRO]
+
+Arguments:
+  [FICHEIRO]
+
+Options:
+      --jit   Tenta o backend compilado (JIT LLVM) para o subset numérico; cai no
+              interpretador se o programa estiver fora do subset. (Requer build `--features jit`.)
+  -h, --help  Print help
+```
+
+```console
+$ ayize run
+hello, world, from greet!
+HELLO, AYIZE!
+```
+
+O valor de retorno de `main` é impresso quando não é `nil` (útil para
+`fn main() -> int { return ... }`):
+
+```console
+$ ayize run examples/fib.az
+Int(55)
+```
+
+**`--jit`** tenta o backend compilado (JIT LLVM) para o subconjunto numérico e
+cai no interpretador fora dele. O binário instalado não traz a *feature* `jit*`,
+por isso cai sempre no interpretador — mas o resultado é o mesmo:
+
+```console
+$ ayize run --jit fib.az
+[jit: binário sem suporte JIT (rebuild com `--features jit`) — a interpretar]
+Int(55)
+```
+
+### `check`
+
+Análise estática (resolução de nomes, retornos) **sem correr**. Imprime
+diagnósticos; sai com código ≠ 0 se houver erros. Ideal para CI.
+
+```
+Usage: ayize check [FICHEIRO]
+```
+
+```console
+$ ayize check src/main.az
+✓ src/main.az: no problems
+```
+
+Com um erro, lista o código e a mensagem (e sai com `1`):
+
+```console
+$ ayize check bad.az
+[E0425] error: name `undefined_name` is not in scope
+$ echo $?
+1
+```
+
+### `fmt`
+
+Formatador **canónico** (sem opções de estilo): reparseia para a AST e
+reimprime-a. Por defeito escreve o ficheiro; com `--check` não altera nada e
+falha se algo não estiver formatado (para CI).
+
+```
+Usage: ayize fmt [OPTIONS] [FICHEIRO]
+
+Options:
+      --check
+  -h, --help
+```
+
+```console
+$ cat messy.az
+fn  add(a,b){return a+b}
+fn main(){print(add(2,3))}
+
+$ ayize fmt messy.az
+formatted: messy.az
+
+$ cat messy.az
+fn add(a, b) {
+    return a + b
+}
+
+fn main() {
+    print(add(2, 3))
+}
+```
+
+`--check` em ficheiros já formatados sai com `0`; em ficheiros por formatar,
+escreve para *stderr* e sai com `1`:
+
+```console
+$ ayize fmt --check messy.az
+$ echo $?
+0
+```
+
+> **Aviso (v0.1.112):** o `fmt` instalado pode reescrever literais (ex.: `2.0`→`2`)
+> e, em ficheiros com linhas `import`, omiti-las na saída. Evita `fmt` em ficheiros
+> que dependem de `import` até esta limitação ser corrigida; nos ficheiros sem
+> `import` (como o exemplo acima) o comportamento é o esperado.
+
+### `lint`
+
+Análise estática **mais** avisos extra: variáveis não usadas (`W0001`), código
+morto (`W0002`) e `import` não usados (`W0003`). Erros saem com código ≠ 0;
+avisos não.
+
+```
+Usage: ayize lint [FICHEIRO]
+```
+
+```console
+$ ayize lint src/main.az
+✓ src/main.az: no lint findings
+```
+
+Com avisos:
+
+```console
+$ ayize lint dirty.az
+[W0001] warning: variable `unused` is never used (prefix with `_` if intentional)
+[W0003] warning: imported module `math` is never used
+
+dirty.az: 0 error(s), 2 warning(s)
+```
+
+### `test`
+
+Corre as funções `fn test_*()` do ficheiro (usa o builtin `assert`). Reporta
+cada teste e o sumário; sai com código ≠ 0 se algum falhar.
+
+```
+Usage: ayize test [FICHEIRO]
+```
+
+```console
+$ ayize test calc.az
+  ok   test_add_positive
+  ok   test_add_zero
+
+2 test(s): 2 passed, 0 failed
+```
+
+Sem testes no ficheiro, imprime uma nota e sai com `0`:
+
+```
+no tests found in calc.az (name test functions `fn test_…()`)
+```
+
+### `bench`
+
+Corre as funções `fn bench_*()`, reportando o tempo **médio** por iteração
+(1000 iterações por benchmark).
+
+```
+Usage: ayize bench [FICHEIRO]
+```
+
+```console
+$ ayize bench bn.az
+  bench_fib10  64611 ns/iter  (1000 iters)
+```
+
+### `repl`
+
+REPL interativo (read-eval-print) com estado persistente entre linhas
+(variáveis, funções, imports). Entrada multilinha automática enquanto houver
+chavetas/parênteses por fechar. `:help` para ajuda, `:quit` (ou Ctrl-D) para sair.
+
+```
+Usage: ayize repl
+```
+
+```console
+$ ayize repl
+Ayize 0.1.112 — REPL.  Escreve uma expressão ou statement.  :help · :quit
+ayize> let x = 21
+ayize> x * 2
+42
+ayize> fn dobro(n) { return n * 2 }
+ayize> dobro(x)
+42
+ayize> :quit
+```
+
+---
+
+## Dependências
+
+> Modelo de ecossistema completo (manifesto, lockfile, cache git, publicação) em
+> [`PACKAGES.md`](PACKAGES.md). Aqui ficam só a sintaxe e a saída dos comandos.
+
+### `add`
+
+Adiciona uma dependência ao `Ayize.toml` e resolve o grafo, escrevendo o
+`Ayize.lock` e materializando `ayize_modules/`. Três formas: local (`--path`),
+git por *flags* (`--git` + `--tag`|`--rev`) e git por *spec* curto (`<url>@<tag>`).
+
+```
+Usage: ayize add [OPTIONS] <NOME> [SPEC]
+
+Arguments:
+  <NOME>
+  [SPEC]  `<url>@<tag>` (forma curta para uma dependência git), em alternativa às flags
+
+Options:
+      --path <PATH>  Caminho local para o pacote (uma directoria com `Ayize.toml`)
+      --git <GIT>    URL git da dependência
+      --tag <TAG>    Tag git (semver), ex.: `v1.2.0`
+      --rev <REV>    Commit git exacto (full ou short SHA)
+  -h, --help         Print help
+```
+
+```console
+$ ayize add greet file:///tmp/ayize-pkg-demo/greet@v0.1.0
+added 'greet'  (git = "file:///tmp/ayize-pkg-demo/greet", tag = "v0.1.0")  →  import greet
+```
+
+As formas equivalentes:
+
+```console
+$ ayize add greet --git file:///tmp/ayize-pkg-demo/greet --tag v0.1.0
+$ ayize add utils --path ../utils
+```
+
+### `update`
+
+Re-resolve as dependências **ignorando** o lock — apanha as tags compatíveis
+mais altas — e reescreve o `Ayize.lock`.
+
+```
+Usage: ayize update
+```
+
+```console
+$ ayize update
+updated 1 dependency(ies); wrote Ayize.lock
+```
+
+### `tree`
+
+Imprime o grafo de dependências resolvidas (indentado), com o SHA fixado de cada
+dependência git, estilo `cargo tree`.
+
+```
+Usage: ayize tree
+```
+
+```console
+$ ayize tree
+app
+  greet@f15dcfc3482d
+```
+
+---
+
+## Distribuir
+
+### `build`
+
+Constrói um executável **self-contained** em `./build/<name>`: embebe o programa,
+os módulos irmãos e as dependências resolvidas (lock + cache). O binário corre
+sem o código-fonte e sem a `ayize` instalada.
+
+```
+Usage: ayize build
+```
+
+```console
+$ ayize build
+built app → /tmp/ayize-pkg-demo/app/build/app
+
+$ ./build/app
+hello, world, from greet!
+HELLO, AYIZE!
+```
+
+O binário é portável — copia-o para outro lado e corre na mesma:
+
+```console
+$ cp build/app /tmp/app-standalone
+$ /tmp/app-standalone
+hello, world, from greet!
+HELLO, AYIZE!
+```
+
+### `install`
+
+Igual ao `build`, mas instala em `~/.ayize/bin/<name>` (estilo `go install`).
+Aceita opcionalmente o caminho de um projecto.
+
+```
+Usage: ayize install [PATH]
+
+Arguments:
+  [PATH]  Caminho de um projecto a instalar (default: o projecto actual)
+```
+
+```console
+$ ayize install
+installed app → /home/<user>/.ayize/bin/app
+```
+
+### `publish`
+
+"Publicação" estilo Go (sem registo central): valida o manifesto (nome + versão
+semver), confirma a análise estática + testes do *entry*, e cria uma **tag git
+anotada** `vX.Y.Z`. Com `--push`, faz `git push --tags`.
+
+```
+Usage: ayize publish [OPTIONS]
+
+Options:
+      --tag <TAG>  A tag a criar (default: `v<version>` do manifesto)
+      --push       Empurra as tags para o remote (`git push --tags`)
+  -h, --help       Print help
+```
+
+```console
+$ ayize publish
+created annotated tag v0.1.0
+no git remote configured; add one and `git push --tags` to publish
+```
+
+Com um remote configurado, indica o passo final; com `--push`, empurra logo.
+Outros consomem a tua biblioteca com `ayize add <nome> <url>@v0.1.0`.
+
+---
+
+## Documentação & shell
+
+### `doc`
+
+Gera a referência da API (stdlib + pacote actual) em **markdown** e **HTML**.
+Default de saída: `./doc`.
+
+```
+Usage: ayize doc [OPTIONS]
+
+Options:
+      --out <OUT>  Diretório de saída (default: `./doc`)
+  -h, --help       Print help
+```
+
+```console
+$ ayize doc
+generated API reference: doc/reference.md and doc/reference.html
+
+$ head -8 doc/reference.md
+# Ayize — Standard Library Reference
+
+Auto-generated by `ayize doc`. 52 builtin modules.
+
+| Module | Functions |
+|---|---|
+| `bpe` | 1 |
+| `chat` | 1 |
+```
+
+A referência é sempre actual (é lida do catálogo de módulos em tempo de
+execução). Ver também [`MODULES.md`](MODULES.md), o catálogo curado com
+assinaturas e exemplos.
+
+### `serve`
+
+Serve a documentação oficial (embebida no binário) num servidor HTTP local;
+mantém-se a correr até Ctrl-C. Atualmente só `doc`.
+
+```
+Usage: ayize serve [OPTIONS] <WHAT>
+
+Arguments:
+  <WHAT>  O que servir (atualmente: `doc`)
+
+Options:
+      --port <PORT>  Porta do servidor local (default 8099)
+  -h, --help         Print help
+```
+
+```console
+$ ayize serve doc
+Ayize docs em  http://127.0.0.1:8099/   (Ctrl-C para parar)
+```
+
+```console
+$ ayize serve doc --port 9000
+Ayize docs em  http://127.0.0.1:9000/   (Ctrl-C para parar)
+```
+
+### `completions`
+
+Imprime um script de auto-completar para `bash`, `zsh` ou `fish` no *stdout*.
+
+```
+Usage: ayize completions <SHELL>
+```
+
+```console
+$ ayize completions bash | head -4
+# ayize bash completion.  Ativar:  source <(ayize completions bash)
+_ayize() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    local subs="new add run repl check fmt test bench lint doc build install update tree publish serve completions help"
+```
+
+Activação:
+
+```bash
+# bash (sessão actual)
+source <(ayize completions bash)
+# zsh: guardar como _ayize num diretório do $fpath
+# fish:
+ayize completions fish > ~/.config/fish/completions/ayize.fish
+```
+
+---
+
+Ver também: [`PACKAGES.md`](PACKAGES.md) (modelo de pacotes git + lockfile),
+[`MODULES.md`](MODULES.md) (catálogo da stdlib), [`MODELS.md`](MODELS.md)
+(carregar um modelo e gerar), [`INSTALL.md`](INSTALL.md) (instalar a *toolchain*)
+e [`LANGUAGE.md`](LANGUAGE.md) (a linguagem).

@@ -1,24 +1,27 @@
-# Pacotes — criar, instalar e usar módulos em Ayize
+# Pacotes — criar, depender e distribuir módulos em Ayize
 
 Um **módulo** em Ayize é qualquer ficheiro `.az` cujas funções de topo são a sua
 API pública. Para além dos [módulos *builtin*](MODULES.md), podes:
 
 1. importar um ficheiro `.az` **ao lado** do teu (`import utils` → `utils.az`);
-2. criar uma **biblioteca** reutilizável (`ayize new --lib`) e **instalá-la**
-   noutro projecto com `ayize add` — localmente (`--path`) ou a partir de um
-   **repositório git** (`--git`).
+2. criar uma **biblioteca** reutilizável (`ayize new --lib`) e **depender dela**
+   noutro projecto — localmente (`--path`) ou a partir de um **repositório git**
+   (`--git`/`<url>@<tag>`).
 
 O ecossistema é **descentralizado, ao estilo Go**: não há registo central. Uma
 dependência git é fixada a um **commit exacto** num `Ayize.lock` (reprodutível),
-e "publicar" é simplesmente **empurrar uma tag git** que outros podem `ayize add`.
+e "publicar" é simplesmente **criar/empurrar uma tag git** que outros podem
+`ayize add`. O `ayize build` produz um **executável self-contained** que embebe o
+programa e as dependências resolvidas.
 
 > **Pré-requisito:** dependências git precisam do comando `git` no `PATH`.
 
-Este guia cobre o caminho completo: criar uma biblioteca do zero, instalá-la e usá-la.
+A sintaxe e a saída de cada comando estão em [`CLI.md`](CLI.md); aqui está o
+**modelo** e um **exemplo completo, executado de ponta a ponta**.
 
 ## 1. Estrutura de um projecto
 
-`ayize new <nome>` cria a estrutura de um pacote:
+`ayize new <nome>` cria a estrutura de um pacote binário:
 
 ```
 ola/
@@ -28,7 +31,7 @@ ola/
     └── main.az        # entrypoint (fn main)
 ```
 
-O `Ayize.toml`:
+O `Ayize.toml` de um binário:
 
 ```toml
 [package]
@@ -41,126 +44,218 @@ entry = "src/main.az"
 [dependencies]
 ```
 
-`ayize run` (sem argumentos) corre o `entry` declarado no manifesto.
+`ayize run` (sem argumentos) corre o `entry` declarado no manifesto. Uma
+**biblioteca** (`ayize new <nome> --lib`) tem `lib = "src/<nome>.az"` em vez de
+`entry`, e é esse ficheiro que o `import <nome>` resolve.
 
-## 2. Criar uma biblioteca do zero
+## 2. O manifesto `Ayize.toml`
 
-Uma biblioteca é um pacote com `lib = "src/<nome>.az"` em vez de `entry`. As
-funções de topo desse ficheiro são a API pública do módulo.
+| Secção / chave | Significado |
+|---|---|
+| `[package] name` | nome do pacote (e do binário produzido por `build`/`install`) |
+| `[package] version` | versão **semver** (`vX.Y.Z` é a tag que `publish` cria) |
+| `[package] edition` | edição da linguagem (`"2026"`) |
+| `[package] entry` | *entrypoint* do binário (default `src/main.az`) |
+| `[package] lib` | ficheiro da API pública, se for biblioteca (`src/<nome>.az`) |
+| `[dependencies]` | uma linha por dependência (ver formas abaixo) |
 
-```bash
-ayize new saudacoes --lib
-```
-
-Gera:
-
-```
-saudacoes/
-├── Ayize.toml            # tem  lib = "src/saudacoes.az"
-└── src/
-    └── saudacoes.az      # a API pública
-```
-
-`src/saudacoes.az` (edita à vontade):
-
-```rust
-// Biblioteca `saudacoes`. As funções de topo deste ficheiro são a API
-// pública do módulo — importa-as noutro projecto com `import saudacoes`.
-
-fn saudar(quem: string) -> string {
-    return "olá, ${quem}, de saudacoes!"
-}
-```
-
-> **Convenção importante:** uma biblioteca chamada `foo` expõe-se em `src/foo.az`.
-> É esse o ficheiro que o `import foo` resolve. Podes ter mais ficheiros em `src/`
-> e importá-los a partir de `foo.az` (imports relativos à sua directoria).
-
-## 3. Instalar a biblioteca com `ayize add`
-
-A partir do projecto que vai *consumir* a biblioteca:
-
-```bash
-cd ola
-ayize add saudacoes --path ../saudacoes
-```
-
-O `ayize add`:
-
-1. **valida** que `../saudacoes` é um pacote (tem `Ayize.toml`);
-2. **regista** a dependência no `Ayize.toml`:
-   ```toml
-   [dependencies]
-   saudacoes = { path = "../saudacoes" }
-   ```
-3. **instala-a** em `ayize_modules/saudacoes` (um *symlink* para `../saudacoes`).
-
-Não há cópias: o *symlink* aponta sempre para a fonte, por isso editar a
-biblioteca reflecte-se de imediato no consumidor (sem reinstalar). O directório
-`ayize_modules/` é gerado e fica no `.gitignore`.
-
-## 3b. Dependências git (descentralizado, estilo Go)
-
-Em vez de um caminho local, podes depender de um repositório git. A biblioteca
-publica-se criando uma **tag semver** (`vX.Y.Z`); o consumidor fixa-a:
-
-```bash
-# por tag (a mais alta compatível, se usares ^):
-ayize add greet --git https://github.com/u/greet --tag v1.2.0
-# por commit exacto:
-ayize add greet --git https://github.com/u/greet --rev <sha>
-# forma curta:
-ayize add greet https://github.com/u/greet@v1.2.0
-```
-
-Isto escreve no `Ayize.toml`:
+As três formas de uma dependência em `[dependencies]`:
 
 ```toml
 [dependencies]
+# 1) local (path): symlink directo para a fonte
+utils = { path = "../utils" }
+
+# 2) git por tag semver (a forma recomendada para distribuir)
 greet = { git = "https://github.com/u/greet", tag = "v1.2.0" }
+
+# 3) git por commit exacto (pin máximo)
+fast  = { git = "https://github.com/u/fast", rev = "7a4cccb25d15" }
 ```
 
-…e gera/atualiza o **`Ayize.lock`** com o **commit exacto** resolvido:
+## 3. O lockfile `Ayize.lock`
+
+Para builds **reprodutíveis**, cada dependência git é fixada ao **commit exacto**
+resolvido. O `ayize add`/`update`/`run`/`build` escrevem/lêem o `Ayize.lock`.
+Comita-o.
 
 ```toml
+# Auto-generated by ayize. Records the exact resolved commit of each
+# dependency for reproducible builds. Commit this file.
+version = 1
+
 [[package]]
 name = "greet"
-source = "git+https://github.com/u/greet"
-tag = "v1.2.0"
-rev = "7a4cccb25d153eced622306199e1b39581a97bfd"
+source = "git+file:///tmp/ayize-pkg-demo/greet"
+tag = "v0.1.0"
+rev = "f15dcfc3482d9e2605c329ea64abfea170e7623b"
 ```
 
-O repositório é clonado uma vez para uma **cache content-addressed** em
-`~/.ayize/cache/git/<host>/<path>/<sha>/` (imutável por SHA). Volta a resolver →
-mesmo SHA → builds reprodutíveis. Comita o `Ayize.lock`.
+O repositório é clonado uma vez para uma **cache** em
+`~/.ayize/cache/git/<host>/<path>/`. Voltar a resolver com o mesmo lock → mesmo
+SHA → mesmo build. O `ayize update` re-resolve para as tags compatíveis mais
+altas e reescreve o lock.
 
-**Publicar** (modelo Go, sem registo central):
+## 4. Exemplo completo — executado de ponta a ponta
 
-```bash
-ayize publish --tag v1.2.0     # valida build+testes, cria a tag git anotada
-git push --tags                # (ou `ayize publish --tag v1.2.0 --push`)
+O que se segue são transcrições **reais** (`ayize` 0.1.112). Usamos URLs
+`file://` num diretório temporário para não depender da rede — mas com um URL
+HTTPS o fluxo é idêntico.
+
+### 4.1 Criar a biblioteca
+
+```console
+$ mkdir -p /tmp/ayize-pkg-demo && cd /tmp/ayize-pkg-demo
+$ ayize new greet --lib
+library 'greet' created  (entry: src/greet.az)
 ```
 
-Quem quiser usar a tua biblioteca faz `ayize add <url>@v1.2.0`.
-
-## 4. Usar o módulo
-
-Em `ola/src/main.az`:
+Editamos a API pública em `greet/src/greet.az`:
 
 ```rust
-import saudacoes
+// Library `greet`. The top-level functions of this file are the module's
+// public API — import them in another project with `import greet`.
 
-fn main() {
-    print(saudacoes.saudar("mundo"))
+fn hello(who: string) -> string {
+    return "hello, ${who}, from greet!"
+}
+
+fn shout(who: string) -> string {
+    return "HELLO, ${who.upper()}!"
 }
 ```
 
-```bash
-ayize run
-# olá, mundo, de saudacoes!
+### 4.2 Publicar (criar a tag git)
+
+A "publicação" é criar uma tag git anotada. O `ayize publish` valida primeiro o
+manifesto, a análise estática e os testes:
+
+```console
+$ cd greet
+$ git init -q && git add -A && git commit -q -m "greet v0.1.0"
+$ ayize publish
+created annotated tag v0.1.0
+no git remote configured; add one and `git push --tags` to publish
 ```
 
-## 5. Como a resolução de `import` funciona
+Com um remote real, seria `ayize publish --push` (ou `git push --tags`). A versão
+da tag vem da chave `version` do manifesto (ou de `--tag`).
+
+### 4.3 Criar o consumidor e adicionar a dependência
+
+```console
+$ cd /tmp/ayize-pkg-demo
+$ ayize new app
+project 'app' created  (run: cd app && ayize run)
+
+$ cd app
+$ ayize add greet file:///tmp/ayize-pkg-demo/greet@v0.1.0
+added 'greet'  (git = "file:///tmp/ayize-pkg-demo/greet", tag = "v0.1.0")  →  import greet
+```
+
+O `add` escreveu a dependência no `Ayize.toml` e fixou o commit no `Ayize.lock`:
+
+```console
+$ cat Ayize.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2026"
+entry = "src/main.az"
+
+# Dependências locais: adiciona com `ayize add <nome> --path <dir>`.
+[dependencies]
+greet = { git = "file:///tmp/ayize-pkg-demo/greet", tag = "v0.1.0" }
+
+$ cat Ayize.lock
+# Auto-generated by ayize. Records the exact resolved commit of each
+# dependency for reproducible builds. Commit this file.
+version = 1
+
+[[package]]
+name = "greet"
+source = "git+file:///tmp/ayize-pkg-demo/greet"
+tag = "v0.1.0"
+rev = "f15dcfc3482d9e2605c329ea64abfea170e7623b"
+```
+
+### 4.4 Usar e correr
+
+`app/src/main.az`:
+
+```rust
+import greet
+
+fn main() {
+    print(greet.hello("world"))
+    print(greet.shout("ayize"))
+}
+```
+
+```console
+$ ayize run
+hello, world, from greet!
+HELLO, AYIZE!
+```
+
+O grafo de dependências, com o SHA fixado:
+
+```console
+$ ayize tree
+app
+  greet@f15dcfc3482d
+```
+
+### 4.5 Construir um executável self-contained
+
+O `ayize build` embebe o programa **e** a dependência resolvida — o binário não
+precisa do código-fonte nem da `ayize` para correr:
+
+```console
+$ ayize build
+built app → /tmp/ayize-pkg-demo/app/build/app
+
+$ ./build/app
+hello, world, from greet!
+HELLO, AYIZE!
+```
+
+Portável — copia-o para outro lado e corre na mesma:
+
+```console
+$ cp build/app /tmp/app-standalone
+$ /tmp/app-standalone
+hello, world, from greet!
+HELLO, AYIZE!
+```
+
+Para instalar no `PATH` (estilo `go install`), `ayize install` coloca-o em
+`~/.ayize/bin/<name>`.
+
+### 4.6 Atualizar
+
+Quando a biblioteca ganha uma tag nova, `ayize update` re-resolve para a tag
+compatível mais alta e reescreve o lock:
+
+```console
+$ ayize update
+updated 1 dependency(ies); wrote Ayize.lock
+```
+
+## 5. Dependências locais (`--path`)
+
+Para desenvolver lado-a-lado, usa um caminho local — instalado como *symlink*
+para a fonte, por isso editar a biblioteca reflecte-se de imediato no consumidor:
+
+```console
+$ ayize add saudacoes --path ../saudacoes
+added 'saudacoes'  (path = "../saudacoes")  →  import saudacoes
+```
+
+Escreve no manifesto `saudacoes = { path = "../saudacoes" }` e materializa
+`ayize_modules/saudacoes` (no `.gitignore`).
+
+## 6. Como a resolução de `import` funciona
 
 Para `import foo`, o interpretador procura, por ordem:
 
@@ -168,55 +263,31 @@ Para `import foo`, o interpretador procura, por ordem:
 2. **ficheiro irmão** `foo.az` na directoria do ficheiro que importa;
 3. **dependência fixada pelo lock**: o `ayize` exporta os caminhos resolvidos
    (lock → cache git) e o `import` resolve por aí;
-4. **pacote instalado**: sobe a árvore a partir do ficheiro e, em cada nível,
-   procura `ayize_modules/foo/src/foo.az` (ou `.../src/lib.az`, ou
-   `ayize_modules/foo.az`).
+4. **pacote instalado**: sobe a árvore e, em cada nível, procura
+   `ayize_modules/foo/src/foo.az` (ou `.../src/lib.az`, ou `ayize_modules/foo.az`).
 
-Por isso, dentro de um projecto, `import foo` encontra uma dependência instalada
-por `ayize add` mesmo a partir de `src/main.az` (sobe um nível até `ayize_modules/`).
-Imports circulares são detectados (erro `E0427`); o mesmo módulo importado por dois
-caminhos (diamante) é permitido.
+Imports circulares são detectados (erro `E0427`); o mesmo módulo importado por
+dois caminhos (diamante) é permitido.
 
-## 6. Resumo dos comandos
+## 7. Resumo dos comandos
 
 | Comando | O que faz |
 |---|---|
 | `ayize new <nome>` | cria um projecto binário (`src/main.az`) |
 | `ayize new <nome> --lib` | cria uma biblioteca (`src/<nome>.az`) |
-| `ayize add <nome> --path <dir>` | instala um pacote local como dependência |
+| `ayize add <nome> --path <dir>` | dependência local (symlink) |
 | `ayize add <nome> --git <url> [--tag vX.Y.Z\|--rev <sha>]` | dependência git (fixa no lock) |
 | `ayize add <nome> <url>@<tag>` | dependência git (forma curta) |
 | `ayize update` | re-resolve deps para as tags compatíveis mais altas; reescreve o lock |
 | `ayize tree` | imprime o grafo de dependências resolvidas |
 | `ayize run` | corre o `entry` do `Ayize.toml` (resolve deps via lock+cache) |
-| `ayize run <ficheiro.az>` | corre um ficheiro específico |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |
-| `ayize install [path]` | constrói e instala em `~/.ayize/bin/<nome>` (estilo `go install`) |
+| `ayize install [path]` | constrói e instala em `~/.ayize/bin/<nome>` |
 | `ayize publish [--tag vX.Y.Z] [--push]` | valida e cria a tag git (publicação Go-style) |
-| `ayize bench [ficheiro]` | corre as funções `fn bench_*()` (tempo médio) |
-| `ayize lint [ficheiro]` | linter estático (imports/variáveis não usados, código morto) |
-| `ayize doc [--out dir]` | gera a referência da API (markdown + HTML) |
-
-## 7. Exemplo completo (copiar-colar)
-
-```bash
-# 1) a biblioteca
-ayize new saudacoes --lib
-# (edita saudacoes/src/saudacoes.az se quiseres)
-
-# 2) a aplicação que a usa
-ayize new ola
-cd ola
-ayize add saudacoes --path ../saudacoes
-
-# 3) usa-a
-printf 'import saudacoes\n\nfn main() {\n    print(saudacoes.saudar("mundo"))\n}\n' > src/main.az
-ayize run
-# → olá, mundo, de saudacoes!
-```
 
 ---
 
-Ver também: [`INSTALL.md`](INSTALL.md) (instalar a *toolchain*) ·
+Ver também: [`CLI.md`](CLI.md) (referência completa da CLI) ·
+[`INSTALL.md`](INSTALL.md) (instalar a *toolchain*) ·
 [`MODULES.md`](MODULES.md) (módulos *builtin*) · [`LANGUAGE.md`](LANGUAGE.md)
 (a linguagem).
