@@ -280,7 +280,13 @@ pub fn load_module(name: &str) -> Option<Value> {
         "queue" => Some(module("queue", &[("new", queue_new)])),
         "sql" => Some(module(
             "sql",
-            &[("sqlite", sql_sqlite), ("sqlite_exec", sql_sqlite_exec), ("postgres", sql_postgres), ("mysql", sql_mysql)],
+            &[
+                ("sqlite", sql_sqlite),
+                ("sqlite_exec", sql_sqlite_exec),
+                ("sqlite_query", sql_sqlite_query),
+                ("postgres", sql_postgres),
+                ("mysql", sql_mysql),
+            ],
         )),
         "vec" => Some(module(
             "vec",
@@ -3516,6 +3522,31 @@ fn sql_sqlite_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
+/// `sql.sqlite_query(path, sql) -> Result<list[map]>` — corre um `SELECT ... [WHERE]
+/// [ORDER BY] [LIMIT]` sobre um ficheiro SQLite (em memória) e devolve linhas como mapas
+/// `{coluna: valor}` (mesma forma que `db.query(table)`).
+fn sql_sqlite_query(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "sqlite_query")?;
+    let sql = arg_str(args, 1, "sqlite_query")?;
+    Ok(match ayize_stdlib::sqlite_write::query(&path, &sql) {
+        Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+        Err(e) => err(e),
+    })
+}
+
+/// Constrói uma `list[map]` a partir de colunas + linhas (partilhado por query/query_sql).
+fn sqlite_rows_to_maps(cols: &[String], rows: &[Vec<ayize_stdlib::sqlite::Cell>]) -> Value {
+    let out: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let pairs: Vec<(String, Value)> =
+                cols.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sqlite_cell_to_value(v))).collect();
+            Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+        })
+        .collect();
+    list_v(out)
+}
+
 fn sqlite_cell_to_value(c: &ayize_stdlib::sqlite::Cell) -> Value {
     use ayize_stdlib::sqlite::Cell;
     match c {
@@ -3570,6 +3601,18 @@ fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) ->
                 Err(e) => err(e),
             })
         }
+        // .query_sql(sql) → corre um SELECT (WHERE/ORDER BY/LIMIT) e devolve list[map].
+        "query_sql" => {
+            let sql = arg_str(args, 0, "query_sql")?;
+            let path = match db.path() {
+                Some(p) => p.to_string(),
+                None => return Ok(err("sqlite query: this SqliteDb has no file path (opened from bytes)".to_string())),
+            };
+            Ok(match ayize_stdlib::sqlite_write::query(&path, &sql) {
+                Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+                Err(e) => err(e),
+            })
+        }
         // .exec(sql) → escreve no ficheiro (CREATE/INSERT/UPDATE/DELETE/DROP); nº de linhas afetadas.
         "exec" => {
             let sql = arg_str(args, 0, "exec")?;
@@ -3582,7 +3625,7 @@ fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) ->
                 Err(e) => err(e),
             })
         }
-        other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query/exec)", Code::E0542.as_str())),
+        other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query/query_sql/exec)", Code::E0542.as_str())),
     }
 }
 
