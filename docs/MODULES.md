@@ -139,6 +139,19 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 | `collections.counter(xs: list) -> map` | frequências por elemento (chave = texto do elemento) |
 | `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
+### `sql`
+Bases de dados **sem driver externo** (tudo de raiz). Hoje: **leitura de SQLite**
+(formato em disco); cliente PostgreSQL faseado (AEP-18).
+
+| Função | Descrição |
+|---|---|
+| `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) |
+
+**`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
+`rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
+`{coluna: valor}`). Tipos: int/float/texto/`nil`/blob (lista de bytes). Validado contra o
+`sqlite3`; parser *fuzz-tested* (à prova de ficheiros corrompidos).
+
 ### `queue`
 **Filas** nativas (job queue) — prioridade, `pop` bloqueante e **consumo paralelo**. Um
 *handle* de fila atravessa goroutines (`spawn`) e workers `parallel.map` (como um canal),

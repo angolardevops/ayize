@@ -278,6 +278,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
+        "sql" => Some(module("sql", &[("sqlite", sql_sqlite)])),
         "vec" => Some(module(
             "vec",
             &[
@@ -417,6 +418,7 @@ pub fn call_method(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
         "Spm" => data.downcast_ref::<ayize_stdlib::spm::SpmTokenizer>().map(|t| spm_method(t, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
@@ -3421,6 +3423,74 @@ fn queue_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String
         }
         "is_closed" => Ok(Value::Bool(crate::queue::is_closed(id))),
         other => Err(format!("{}: Queue has no method `{other}` (try push/pop/try_pop/peek/len/close/is_closed)", Code::E0542.as_str())),
+    }
+}
+
+// ── sql (SQLite reader, sem driver externo) ──────────────────────────────────
+fn sql_sqlite(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "sqlite")?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    Ok(match ayize_stdlib::sqlite::Db::open(bytes) {
+        Ok(db) => ok(obj("SqliteDb", db)),
+        Err(e) => err(e),
+    })
+}
+
+fn sqlite_cell_to_value(c: &ayize_stdlib::sqlite::Cell) -> Value {
+    use ayize_stdlib::sqlite::Cell;
+    match c {
+        Cell::Null => Value::Nil,
+        Cell::Int(n) => Value::Int(*n),
+        Cell::Float(f) => Value::Float(*f),
+        Cell::Text(s) => Value::Str(Rc::new(s.clone())),
+        Cell::Blob(b) => list_v(b.iter().map(|&x| Value::Int(x as i64)).collect()),
+    }
+}
+
+fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        "tables" => Ok(match db.tables() {
+            Ok(ts) => ok(list_v(ts.into_iter().map(|t| Value::Str(Rc::new(t))).collect())),
+            Err(e) => err(e),
+        }),
+        "columns" => {
+            let t = arg_str(args, 0, "columns")?;
+            Ok(match db.columns(&t) {
+                Ok(cs) => ok(list_v(cs.into_iter().map(|c| Value::Str(Rc::new(c))).collect())),
+                Err(e) => err(e),
+            })
+        }
+        // .rows(table) → lista de linhas, cada uma uma lista de valores (posicional).
+        "rows" => {
+            let t = arg_str(args, 0, "rows")?;
+            Ok(match db.rows(&t) {
+                Ok(rows) => ok(list_v(rows.iter().map(|r| list_v(r.iter().map(sqlite_cell_to_value).collect())).collect())),
+                Err(e) => err(e),
+            })
+        }
+        // .query(table) → lista de mapas {coluna: valor} (ergonómico).
+        "query" => {
+            let t = arg_str(args, 0, "query")?;
+            let cols = match db.columns(&t) {
+                Ok(c) => c,
+                Err(e) => return Ok(err(e)),
+            };
+            Ok(match db.rows(&t) {
+                Ok(rows) => {
+                    let out: Vec<Value> = rows
+                        .iter()
+                        .map(|r| {
+                            let pairs: Vec<(String, Value)> =
+                                cols.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sqlite_cell_to_value(v))).collect();
+                            Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+                        })
+                        .collect();
+                    ok(list_v(out))
+                }
+                Err(e) => err(e),
+            })
+        }
+        other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query)", Code::E0542.as_str())),
     }
 }
 
