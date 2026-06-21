@@ -278,7 +278,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
-        "sql" => Some(module("sql", &[("sqlite", sql_sqlite), ("postgres", sql_postgres)])),
+        "sql" => Some(module("sql", &[("sqlite", sql_sqlite), ("postgres", sql_postgres), ("mysql", sql_mysql)])),
         "vec" => Some(module(
             "vec",
             &[
@@ -415,6 +415,7 @@ pub fn call_method(
         "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
         "PgConn" => data.downcast_ref::<ayize_stdlib::postgres::Conn>().map(|c| pgconn_method(c, method, args)),
+        "MyConn" => data.downcast_ref::<ayize_stdlib::mysql::Conn>().map(|c| myconn_method(c, method, args)),
         "Spm" => data.downcast_ref::<ayize_stdlib::spm::SpmTokenizer>().map(|t| spm_method(t, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
@@ -3800,6 +3801,175 @@ fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value])
         }
         other => Err(format!(
             "{}: PgConn has no method `{other}` (try query/rows/exec/param/close)",
+            Code::E0542.as_str()
+        )),
+    }
+}
+
+// ── sql.mysql (cliente MySQL/MariaDB wire protocol, sem driver externo) ───────
+
+/// Opções de ligação MySQL resolvidas: host, port, user, database, password, timeouts.
+type MyOpts = (String, u16, String, String, String, u64, u64);
+
+fn parse_my_opts(args: &[Value]) -> Result<MyOpts, String> {
+    let first = args.first().ok_or_else(|| {
+        format!("{}: mysql expects a URL string or an options map", Code::E0533.as_str())
+    })?;
+    match first {
+        Value::Str(s) => parse_my_url(s),
+        Value::Map(m) => {
+            let m = m.borrow();
+            let get = |k: &str| m.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+            let as_s = |v: &Value| match v {
+                Value::Str(s) => Some((**s).clone()),
+                _ => None,
+            };
+            let host = get("host").and_then(|v| as_s(&v)).unwrap_or_else(|| "localhost".to_string());
+            let port = match get("port") {
+                Some(Value::Int(n)) => n as u16,
+                Some(Value::Str(s)) => s.parse().unwrap_or(3306),
+                _ => 3306,
+            };
+            let user = get("user").and_then(|v| as_s(&v)).unwrap_or_else(|| "root".to_string());
+            let database = get("database").and_then(|v| as_s(&v)).unwrap_or_default();
+            let password = get("password").and_then(|v| as_s(&v)).unwrap_or_default();
+            let to = |k: &str| match get(k) {
+                Some(Value::Int(n)) if n >= 0 => n as u64,
+                _ => 0,
+            };
+            Ok((host, port, user, database, password, to("connect_timeout_ms"), to("read_timeout_ms")))
+        }
+        _ => Err(format!(
+            "{}: mysql expects a URL string or an options map, got {}",
+            Code::E0533.as_str(),
+            crate::value::type_name(first)
+        )),
+    }
+}
+
+/// Parser mínimo de URL `mysql://[user[:pass]@]host[:port][/db]`.
+fn parse_my_url(url: &str) -> Result<MyOpts, String> {
+    let rest = url
+        .strip_prefix("mysql://")
+        .or_else(|| url.strip_prefix("mariadb://"))
+        .ok_or_else(|| format!("{}: mysql URL must start with mysql://", Code::E0533.as_str()))?;
+    let rest = rest.split('?').next().unwrap_or(rest);
+    let (authority, database) = match rest.split_once('/') {
+        Some((a, db)) => (a, db.to_string()),
+        None => (rest, String::new()),
+    };
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, authority),
+    };
+    let (user, password) = match userinfo {
+        Some(ui) => match ui.split_once(':') {
+            Some((u, p)) => (u.to_string(), p.to_string()),
+            None => (ui.to_string(), String::new()),
+        },
+        None => ("root".to_string(), String::new()),
+    };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(3306)),
+        None => (hostport.to_string(), 3306u16),
+    };
+    let host = if host.is_empty() { "localhost".to_string() } else { host };
+    Ok((host, port, user, database, password, 0, 0))
+}
+
+/// `sql.mysql(url_ou_opts) -> Result<MyConn>` — liga-se a um servidor MySQL/MariaDB.
+fn sql_mysql(args: &[Value]) -> Result<Value, String> {
+    let (host, port, user, database, password, conn_to, read_to) = parse_my_opts(args)?;
+    Ok(
+        match ayize_stdlib::mysql::Conn::connect(
+            &host, port, &user, &database, &password, conn_to, read_to,
+        ) {
+            Ok(c) => ok(obj("MyConn", c)),
+            Err(e) => err(format!("{}: mysql connect failed: {e}", Code::E0536.as_str())),
+        },
+    )
+}
+
+fn my_cell_to_value(c: &ayize_stdlib::mysql::Cell) -> Value {
+    use ayize_stdlib::mysql::Cell;
+    match c {
+        Cell::Null => Value::Nil,
+        Cell::Int(n) => Value::Int(*n),
+        Cell::Float(f) => Value::Float(*f),
+        Cell::Text(s) => Value::Str(Rc::new(s.clone())),
+        Cell::Bytes(b) => list_v(b.iter().map(|&x| Value::Int(x as i64)).collect()),
+    }
+}
+
+fn my_result_maps(res: &ayize_stdlib::mysql::QueryResult) -> Value {
+    let out: Vec<Value> = res
+        .rows
+        .iter()
+        .map(|r| {
+            let pairs: Vec<(String, Value)> =
+                res.columns.iter().zip(r.iter()).map(|(c, v)| (c.clone(), my_cell_to_value(v))).collect();
+            map_v(pairs)
+        })
+        .collect();
+    list_v(out)
+}
+
+fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
+    let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
+    // Com `params` (lista) usa prepared statement (defesa contra injeção); sem, COM_QUERY.
+    let run = |sql: &str| -> std::io::Result<ayize_stdlib::mysql::QueryResult> {
+        match pg_params_arg(args) {
+            Ok(Some(params)) => c.query_params(sql, &params),
+            _ => c.query(sql),
+        }
+    };
+    match method {
+        // .query(sql [, params]) → lista de mapas {coluna: valor}.
+        "query" => {
+            let sql = arg_str(args, 0, "query")?;
+            pg_params_arg(args)?;
+            Ok(match run(&sql) {
+                Ok(res) => ok(my_result_maps(&res)),
+                Err(e) => io_err(e),
+            })
+        }
+        // .rows(sql [, params]) → lista de linhas posicionais (lista de listas).
+        "rows" => {
+            let sql = arg_str(args, 0, "rows")?;
+            pg_params_arg(args)?;
+            Ok(match run(&sql) {
+                Ok(res) => ok(list_v(
+                    res.rows.iter().map(|r| list_v(r.iter().map(my_cell_to_value).collect())).collect(),
+                )),
+                Err(e) => io_err(e),
+            })
+        }
+        // .exec(sql [, params]) → nº de linhas afetadas (INSERT/UPDATE/DELETE/DDL).
+        "exec" => {
+            let sql = arg_str(args, 0, "exec")?;
+            pg_params_arg(args)?;
+            Ok(match run(&sql) {
+                Ok(res) => ok(Value::Int(res.affected)),
+                Err(e) => io_err(e),
+            })
+        }
+        // .insert(sql [, params]) → último AUTO_INCREMENT (após INSERT).
+        "insert" => {
+            let sql = arg_str(args, 0, "insert")?;
+            pg_params_arg(args)?;
+            Ok(match run(&sql) {
+                Ok(res) => ok(Value::Int(res.last_insert_id)),
+                Err(e) => io_err(e),
+            })
+        }
+        // .server_version() → versão do servidor.
+        "server_version" => Ok(Value::Str(Rc::new(c.server_version().to_string()))),
+        "close" => {
+            c.close();
+            Ok(Value::Nil)
+        }
+        other => Err(format!(
+            "{}: MyConn has no method `{other}` (try query/rows/exec/insert/server_version/close)",
             Code::E0542.as_str()
         )),
     }
