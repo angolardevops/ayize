@@ -56,6 +56,11 @@ Muitos erros são **estáticos** (`E03xx`/`E04xx`/`E05xx` de análise): `ayize c
 apanha-os sem correr o programa — nomes fora de scope, tipos incompatíveis,
 caminhos sem `return`, `break` fora de ciclo. Corre-o cedo e em CI.
 
+Como em Go, **variáveis locais não usadas (`E0431`) e imports não usados
+(`E0432`) são erros** que tanto o `ayize check` como o `ayize run` recusam —
+prefixa a ligação com `_` (`let _x = ...`) se for intencional. Parâmetros não
+usados não bloqueiam (só avisam).
+
 ```ayize
 fn main() {
     print("${y}")          // `y` nunca foi declarado

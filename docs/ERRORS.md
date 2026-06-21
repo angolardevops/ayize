@@ -33,6 +33,8 @@ execução.
 | `E0411` | conjunto de treino vazio (batch/classificação/instrução) | fornece pelo menos um exemplo |
 | `E0412` | `quantize_q4` espera um tensor 2D | passa uma matriz (2 dimensões) |
 | `E0425` | nome não está em scope | declara-o com `let`/`fn`, ou corrige o typo |
+| `E0431` | variável local nunca usada (`let`/`for`/`match`) — estilo Go | usa-a, remove-a, ou prefixa com `_` (`let _x = ...`) |
+| `E0432` | módulo importado nunca usado — estilo Go | remove o `import`, ou usa-o (`mod.fn(...)`) |
 | `E0451` | `break`/`continue` fora de um ciclo | só dentro de `for`/`while`/`loop` |
 | `E0510` | operação inválida entre tipos (ex.: `1 + "x"`), ou `let t: int = nil` | corrige os tipos dos operandos |
 | `E0513` | *shape mismatch* de tensores (formas incompatíveis em `@`, detetado em compile time) | anota/ajusta as dimensões |
@@ -53,6 +55,37 @@ fn main() { print("${f(1)}") }
 ```console
 $ ayize check noret.az
 [E0317] error: function `f` may finish without returning a value
+```
+
+Exemplo (`E0431` — variável local nunca usada, estilo Go):
+
+```ayize
+fn main() {
+    let x = 1      // declarada mas nunca usada → erro
+    return 0
+}
+```
+
+```console
+$ ayize check unused.az
+[E0431] error: variable `x` is never used (prefix with `_` if intentional)
+```
+
+A escotilha de fuga é o prefixo `_`: `let _x = 1` (ou `for _step in 0..10`)
+declara a ligação como **intencionalmente** não usada e não dispara o erro.
+**Parâmetros** de funções/lambdas não usados são tolerados (apenas aviso
+`W0001`), tal como em Go.
+
+Exemplo (`E0432` — import nunca usado):
+
+```ayize
+import math       // importado mas `math.` nunca aparece → erro
+fn main() { return 0 }
+```
+
+```console
+$ ayize check unused_import.az
+[E0432] error: imported module `math` is never used
 ```
 
 ## Runtime — os mais comuns (com exemplo)
@@ -310,9 +343,8 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 
 | Código | Significado | Remediação |
 |---|---|---|
-| `W0001` | variável nunca usada | remove-a, ou prefixa com `_` se intencional |
+| `W0001` | **parâmetro** de função/lambda nunca usado (estilo Go: não bloqueia) | prefixa com `_` se intencional (variáveis locais são `E0431`, erro) |
 | `W0002` | código inalcançável (depois de `return`) | remove o código morto |
-| `W0003` | módulo importado nunca usado | remove o `import` |
 
 ---
 

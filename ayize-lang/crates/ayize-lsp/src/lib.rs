@@ -129,9 +129,10 @@ mod tests {
     }
 
     #[test]
-    fn aviso_de_variavel_nao_usada() {
+    fn erro_de_variavel_local_nao_usada() {
+        // Estilo Go: uma ligação local não usada é um ERRO de compilação (E0431).
         let d = diagnostics("fn main() { let tmp = 1 return 0 }");
-        assert!(d.iter().any(|x| x.code == "W0001" && x.severity == "warning"));
+        assert!(d.iter().any(|x| x.code == "E0431" && x.severity == "error"));
     }
 
     #[test]

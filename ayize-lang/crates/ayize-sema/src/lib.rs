@@ -36,17 +36,41 @@ mod tests {
     }
 
     #[test]
-    fn variavel_nao_usada_da_aviso() {
+    fn variavel_local_nao_usada_da_erro() {
+        // Estilo Go: uma ligação LOCAL não usada é um ERRO de compilação (E0431).
         let d = resolve("fn f() { let tmp = 1 return 0 }");
         assert_eq!(d.len(), 1);
-        assert_eq!(d[0].code, "W0001");
-        assert_eq!(d[0].severity, Severity::Warning);
+        assert_eq!(d[0].code, "E0431");
+        assert_eq!(d[0].severity, Severity::Error);
     }
 
     #[test]
-    fn underscore_silencia_aviso() {
+    fn underscore_silencia_variavel_nao_usada() {
         let d = resolve("fn f() { let _tmp = 1 return 0 }");
         assert!(d.is_empty());
+    }
+
+    #[test]
+    fn parametro_nao_usado_nao_e_erro() {
+        // Estilo Go: um PARÂMETRO não usado é tolerado — aviso W0001, nunca erro.
+        let f = func("fn f(a, b) { return a }");
+        let mut r = Resolver::new();
+        r.resolve_program(&ayize_parser::ast::Program {
+            functions: vec![f],
+            ..Default::default()
+        });
+        assert_eq!(r.diags.len(), 1);
+        assert_eq!(r.diags[0].code, "W0001");
+        assert_eq!(r.diags[0].severity, Severity::Warning);
+        assert!(!r.diags[0].is_error());
+    }
+
+    #[test]
+    fn variavel_de_for_nao_usada_da_erro() {
+        let d = resolve("fn f() { let mut s = 0  for i in [1, 2, 3] { s = 1 }  return s }");
+        assert_eq!(d.len(), 1, "veio {d:?}");
+        assert_eq!(d[0].code, "E0431");
+        assert!(d[0].is_error());
     }
 
     #[test]

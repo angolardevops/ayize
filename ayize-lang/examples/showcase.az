@@ -62,7 +62,7 @@ fn main() {
     let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?
     let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)
     let opt = nn.sgd([w], 0.02)
-    for step in 0..400 {
+    for _step in 0..400 {
         opt.zero_grad()
         let loss = nn.mse(nn.matmul(x, w), t)
         nn.backward(loss)

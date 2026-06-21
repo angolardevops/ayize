@@ -29,7 +29,7 @@ fn main() {
     print("A·A⁻¹ ≈ I  (norma = ${a.matmul(inv)?.norm()}, esperado √3=${3.0 ** 0.5})")
 
     // 3) QR (Householder): Q ortogonal, A = Q·R
-    let (q, r) = a.qr()?
+    let (q, _r) = a.qr()?
     print("QᵀQ = I?  norma = ${q.transpose().matmul(q)?.norm()}  (√3)")
 
     // 4) Cholesky de uma matriz SPD: A = L·Lᵀ

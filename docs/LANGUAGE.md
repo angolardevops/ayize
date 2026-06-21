@@ -85,6 +85,20 @@ let nome: string = "Ana" // anotação de tipo opcional
 
 Reatribuir a um nome não declarado é um **erro** (`E0426`), não um no-op silencioso.
 
+À imagem do Go, uma **variável local nunca usada é um erro de compilação**
+(`E0431`) — `ayize run` e `ayize check` recusam-se a prosseguir. Isto vale para
+`let`, variáveis de `for`, e ligações de `match`/`if let`. A escotilha de fuga é
+o prefixo `_`: `let _x = ...` (ou `for _step in 0..10`) marca a ligação como
+intencionalmente não usada. **Parâmetros** de funções/lambdas não usados são
+tolerados (apenas um aviso), como em Go.
+
+```ayize
+let x = 1     // erro E0431: `x` nunca é usado
+let _y = 1    // ok: prefixo `_` = intencionalmente não usado
+```
+
+Do mesmo modo, um `import` nunca usado é um erro (`E0432`) — ver Módulos/Erros.
+
 ## Operadores
 
 ```text

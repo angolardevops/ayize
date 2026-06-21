@@ -1098,40 +1098,14 @@ fn cmd_lint(path: &str) -> ExitCode {
             println!("[{}] warning: {}", d.code, d.msg);
         }
     }
-    // aviso extra (cheap): imports não usados (W0003).
-    for w in unused_imports(&src) {
-        warnings += 1;
-        println!("[W0003] warning: imported module `{w}` is never used");
-    }
+    // Nota: imports não usados são agora reportados via `analyse` como erros E0432
+    // (estilo Go), e já aparecem no laço acima — não há W0003 duplicado.
     if warnings == 0 && errors == 0 {
         println!("✓ {path}: no lint findings");
     } else {
         println!("\n{path}: {errors} error(s), {warnings} warning(s)");
     }
     if errors > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
-}
-
-/// Detecta imports nunca referenciados no corpo do programa (heurística textual
-/// robusta: o nome do módulo — ou alias — não aparece seguido de `.`).
-fn unused_imports(src: &str) -> Vec<String> {
-    let toks = match ayize_lexer::tokenize(src) {
-        Ok(t) => t,
-        Err(_) => return Vec::new(),
-    };
-    let prog = match ayize_parser::Parser::new(toks).parse_program() {
-        Ok(p) => p,
-        Err(_) => return Vec::new(),
-    };
-    let mut unused = Vec::new();
-    for (_module, binding) in &prog.imports {
-        // procura `binding.` em qualquer parte do código (uso por membro).
-        let needle = format!("{binding}.");
-        let used = src.contains(&needle);
-        if !used {
-            unused.push(binding.clone());
-        }
-    }
-    unused
 }
 
 /// `ayize doc [--out dir]` — gera a referência da API (stdlib + pacote actual) em
