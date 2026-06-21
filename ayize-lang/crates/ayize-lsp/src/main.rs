@@ -337,8 +337,9 @@ fn main() {
         match method {
             "initialize" => respond(
                 id,
-                "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{}},\
-                 \"serverInfo\":{\"name\":\"ayize-lsp\",\"version\":\"0.1.2\"}}",
+                "{\"capabilities\":{\"textDocumentSync\":1,\"completionProvider\":{},\
+                 \"codeActionProvider\":true},\
+                 \"serverInfo\":{\"name\":\"ayize-lsp\",\"version\":\"0.1.3\"}}",
             ),
             "shutdown" => respond(id, "null"),
             "exit" => break,
@@ -391,6 +392,21 @@ fn main() {
                     id,
                     &format!("{{\"isIncomplete\":false,\"items\":[{}]}}", items.join(",")),
                 );
+            }
+            "textDocument/codeAction" => {
+                let uri = j
+                    .path(&["params", "textDocument", "uri"])
+                    .and_then(J::as_str)
+                    .unwrap_or("");
+                let src = docs.get(uri).map(String::as_str).unwrap_or("");
+                // `context.only` (ex.: ["source.organizeImports"] no save): filtra por kind.
+                let only: Option<Vec<String>> = j
+                    .path(&["params", "context", "only"])
+                    .and_then(J::as_arr)
+                    .map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_owned)).collect());
+                let actions = ayize_lsp::code_actions(src);
+                let json = ayize_lsp::code_actions_json(uri, &actions, only.as_deref());
+                respond(id, &json);
             }
             // Pedido desconhecido (tem id): responde de forma branda para não bloquear o cliente.
             _ if id.is_some() => respond(id, "null"),
