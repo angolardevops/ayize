@@ -250,6 +250,15 @@ pub fn load_module(name: &str) -> Option<Value> {
         "llama" => Some(module("llama", &[("new", llama_new)])),
         "bpe" => Some(module("bpe", &[("from_file", hf_bpe_from_file)])),
         "spm" => Some(module("spm", &[("from_file", spm_from_file)])),
+        "text" => Some(module(
+            "text",
+            &[
+                ("nfc", text_nfc),
+                ("nfd", text_nfd),
+                ("nfkc", text_nfkc),
+                ("nfkd", text_nfkd),
+            ],
+        )),
         "vec" => Some(module(
             "vec",
             &[
@@ -3211,6 +3220,20 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
 /// (HuggingFace). Devolve um objeto `Bpe` com `.encode`/`.decode`/`.vocab_size`.
 /// `spm.from_file(path)` → carrega um tokenizer SentencePiece de um `tokenizer.model`
 /// (Llama-1/2, Mistral). Devolve um objeto `Spm` com `.encode`/`.decode`/`.vocab_size`.
+// ── text (normalização Unicode, UAX #15) ─────────────────────────────────────
+fn text_nfc(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::text::nfc(arg_str(args, 0, "nfc")?.as_ref()))))
+}
+fn text_nfd(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::text::nfd(arg_str(args, 0, "nfd")?.as_ref()))))
+}
+fn text_nfkc(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::text::nfkc(arg_str(args, 0, "nfkc")?.as_ref()))))
+}
+fn text_nfkd(args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(Rc::new(ayize_stdlib::text::nfkd(arg_str(args, 0, "nfkd")?.as_ref()))))
+}
+
 // ── vec (operações de embeddings / RAG) ──────────────────────────────────────
 fn vec_dot(args: &[Value]) -> Result<Value, String> {
     let a = as_f64_list(args.first(), "dot a")?;
