@@ -234,28 +234,11 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             if matches!(op, BinOp::Pipe) {
                 return eval_pipe(left, right, env);
             }
-            // `&&`/`||` curto-circuitam: avalia `left`; só avalia `right` quando o
-            // resultado ainda não está decidido. `false && b` ⇒ `false` sem tocar
-            // em `b`; `true || b` ⇒ `true` sem tocar em `b`. Isto evita o footgun
-            // de `x != 0 && 10 / x > 1` rebentar (E0501) quando `x == 0`.
+            // `&&`/`||` curto-circuitam. Extraído para um helper `#[inline(never)]`
+            // para NÃO engordar o frame de `eval_expr` (a recursão profunda bateria
+            // no stack overflow antes do limite de profundidade E0522).
             if matches!(op, BinOp::And | BinOp::Or) {
-                let l = eval_expr(left, env)?;
-                // `left` tem de ser bool para decidir. Se não for, avalia também o
-                // `right` e cai no `apply_binop` para reproduzir o erro E0510 exato
-                // de hoje ("invalid operation ... between ...").
-                if let Value::Bool(lb) = l {
-                    let short = matches!(op, BinOp::Or);
-                    if lb == short {
-                        // `false && _` ou `true || _` ⇒ decidido pelo `left`.
-                        return Ok(Value::Bool(short));
-                    }
-                    // O resultado é o `right` — mas as regras de tipo são as de
-                    // hoje: `right` também tem de ser bool (E0510 caso contrário).
-                    let r = eval_expr(right, env)?;
-                    return apply_binop(op, l, r);
-                }
-                let r = eval_expr(right, env)?;
-                return apply_binop(op, l, r);
+                return eval_logical(op, left, right, env);
             }
             let l = eval_expr(left, env)?;
             let r = eval_expr(right, env)?;
@@ -1844,6 +1827,30 @@ fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
 /// Avalia `left |> right` (pipe-first): o valor da esquerda é o 1.º argumento.
 /// `x |> f` → `f(x)`; `x |> f(a, b)` → `f(x, a, b)` (incl. `x |> mod.fn(a)` se
 /// `mod.fn` resolver para um chamável). Erra (E0530) se a direita não for chamável.
+/// `&&`/`||` com curto-circuito. Avalia `left`; só avalia `right` quando o resultado
+/// ainda não está decidido (`false && _` ⇒ `false`; `true || _` ⇒ `true`, sem tocar
+/// no `right`). Isto evita o footgun de `x != 0 && 10 / x > 1` rebentar (E0501) quando
+/// `x == 0`. `#[inline(never)]` para manter o frame de `eval_expr` pequeno (ver a
+/// recursão profunda + limite E0522).
+#[inline(never)]
+fn eval_logical(op: &BinOp, left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
+    let l = eval_expr(left, env)?;
+    // `left` tem de ser bool para decidir. Se não for, avalia também o `right` e cai
+    // no `apply_binop` para reproduzir o erro E0510 exato de hoje.
+    if let Value::Bool(lb) = l {
+        let short = matches!(op, BinOp::Or);
+        if lb == short {
+            return Ok(Value::Bool(short));
+        }
+        // O resultado é o `right`, mas as regras de tipo são as de hoje: `right`
+        // também tem de ser bool (E0510 caso contrário).
+        let r = eval_expr(right, env)?;
+        return apply_binop(op, l, r);
+    }
+    let r = eval_expr(right, env)?;
+    apply_binop(op, l, r)
+}
+
 fn eval_pipe(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
     let lv = eval_expr(left, env)?;
     match right {
