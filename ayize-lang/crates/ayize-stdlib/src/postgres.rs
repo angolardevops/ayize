@@ -178,7 +178,8 @@ impl<'a> Reader<'a> {
         Reader { b, pos: 0 }
     }
     fn need(&self, n: usize) -> io::Result<()> {
-        if self.pos + n > self.b.len() {
+        // `pos + n` pode transbordar (n vem de um i32 do servidor): subtrai sem overflow.
+        if n > self.b.len().saturating_sub(self.pos) {
             return Err(proto("truncated server message"));
         }
         Ok(())
