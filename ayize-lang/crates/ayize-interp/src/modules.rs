@@ -278,7 +278,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
-        "sql" => Some(module("sql", &[("sqlite", sql_sqlite)])),
+        "sql" => Some(module("sql", &[("sqlite", sql_sqlite), ("postgres", sql_postgres)])),
         "vec" => Some(module(
             "vec",
             &[
@@ -414,6 +414,7 @@ pub fn call_method(
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
         "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
+        "PgConn" => data.downcast_ref::<ayize_stdlib::postgres::Conn>().map(|c| pgconn_method(c, method, args)),
         "Spm" => data.downcast_ref::<ayize_stdlib::spm::SpmTokenizer>().map(|t| spm_method(t, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
@@ -3555,6 +3556,229 @@ fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) ->
             })
         }
         other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query)", Code::E0542.as_str())),
+    }
+}
+
+// ── sql.postgres (cliente PostgreSQL wire protocol, sem driver externo) ───────
+
+/// Opções de ligação resolvidas: host, port, user, database, password, timeouts.
+type PgOpts = (String, u16, String, String, Option<String>, u64, u64);
+
+/// Lê as opções de `sql.postgres(...)`: ou uma URL `postgres://user:pass@host:port/db`,
+/// ou um mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms}`.
+fn parse_pg_opts(args: &[Value]) -> Result<PgOpts, String> {
+    let first = args.first().ok_or_else(|| {
+        format!("{}: postgres expects a URL string or an options map", Code::E0533.as_str())
+    })?;
+    match first {
+        Value::Str(s) => parse_pg_url(s),
+        Value::Map(m) => {
+            let m = m.borrow();
+            let get = |k: &str| m.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+            let as_s = |v: &Value| match v {
+                Value::Str(s) => Some((**s).clone()),
+                _ => None,
+            };
+            let host = get("host").and_then(|v| as_s(&v)).unwrap_or_else(|| "localhost".to_string());
+            let port = match get("port") {
+                Some(Value::Int(n)) => n as u16,
+                Some(Value::Str(s)) => s.parse().unwrap_or(5432),
+                _ => 5432,
+            };
+            let user = get("user").and_then(|v| as_s(&v)).unwrap_or_else(|| "postgres".to_string());
+            let database = get("database").and_then(|v| as_s(&v)).unwrap_or_else(|| user.clone());
+            let password = get("password").and_then(|v| as_s(&v));
+            let to = |k: &str| match get(k) {
+                Some(Value::Int(n)) if n >= 0 => n as u64,
+                _ => 0,
+            };
+            Ok((host, port, user, database, password, to("connect_timeout_ms"), to("read_timeout_ms")))
+        }
+        _ => Err(format!(
+            "{}: postgres expects a URL string or an options map, got {}",
+            Code::E0533.as_str(),
+            crate::value::type_name(first)
+        )),
+    }
+}
+
+/// Parser mínimo de URL `postgres://[user[:pass]@]host[:port][/db]`.
+fn parse_pg_url(url: &str) -> Result<PgOpts, String> {
+    let rest = url
+        .strip_prefix("postgres://")
+        .or_else(|| url.strip_prefix("postgresql://"))
+        .ok_or_else(|| format!("{}: postgres URL must start with postgres://", Code::E0533.as_str()))?;
+    // Separa a query-string (?sslmode=...) — ignorada por agora.
+    let rest = rest.split('?').next().unwrap_or(rest);
+    // [userinfo@]hostport[/db]
+    let (authority, database) = match rest.split_once('/') {
+        Some((a, db)) => (a, db.to_string()),
+        None => (rest, String::new()),
+    };
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((u, h)) => (Some(u), h),
+        None => (None, authority),
+    };
+    let (user, password) = match userinfo {
+        Some(ui) => match ui.split_once(':') {
+            Some((u, p)) => (u.to_string(), Some(p.to_string())),
+            None => (ui.to_string(), None),
+        },
+        None => ("postgres".to_string(), None),
+    };
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(5432)),
+        None => (hostport.to_string(), 5432u16),
+    };
+    let host = if host.is_empty() { "localhost".to_string() } else { host };
+    let database = if database.is_empty() { user.clone() } else { database };
+    Ok((host, port, user, database, password, 0, 0))
+}
+
+/// `sql.postgres(url_ou_opts) -> Result<PgConn>` — liga-se a um servidor PostgreSQL.
+fn sql_postgres(args: &[Value]) -> Result<Value, String> {
+    let (host, port, user, database, password, conn_to, read_to) = parse_pg_opts(args)?;
+    Ok(
+        match ayize_stdlib::postgres::Conn::connect(
+            &host,
+            port,
+            &user,
+            &database,
+            password.as_deref(),
+            conn_to,
+            read_to,
+        ) {
+            Ok(c) => ok(obj("PgConn", c)),
+            Err(e) => err(format!("{}: postgres connect failed: {e}", Code::E0536.as_str())),
+        },
+    )
+}
+
+fn pg_cell_to_value(c: &ayize_stdlib::postgres::Cell) -> Value {
+    use ayize_stdlib::postgres::Cell;
+    match c {
+        Cell::Null => Value::Nil,
+        Cell::Int(n) => Value::Int(*n),
+        Cell::Float(f) => Value::Float(*f),
+        Cell::Bool(b) => Value::Bool(*b),
+        Cell::Text(s) => Value::Str(Rc::new(s.clone())),
+        Cell::Bytes(b) => list_v(b.iter().map(|&x| Value::Int(x as i64)).collect()),
+    }
+}
+
+/// Resultado → lista de mapas `{coluna: valor}` (ergonómico, como `sqlite.query`).
+fn pg_result_maps(res: &ayize_stdlib::postgres::QueryResult) -> Value {
+    let out: Vec<Value> = res
+        .rows
+        .iter()
+        .map(|r| {
+            let pairs: Vec<(String, Value)> =
+                res.columns.iter().zip(r.iter()).map(|(c, v)| (c.clone(), pg_cell_to_value(v))).collect();
+            map_v(pairs)
+        })
+        .collect();
+    list_v(out)
+}
+
+/// Converte um valor Ayize para um parâmetro de bind (formato texto; `None` = NULL).
+/// Só tipos escalares atravessam — listas/mapas/objetos → erro explícito.
+fn pg_value_to_param(v: &Value) -> Result<Option<String>, String> {
+    Ok(match v {
+        Value::Nil => None,
+        Value::Bool(b) => Some(if *b { "t".to_string() } else { "f".to_string() }),
+        Value::Int(n) => Some(n.to_string()),
+        Value::Float(f) => Some(if f.is_infinite() {
+            if *f > 0.0 { "Infinity".to_string() } else { "-Infinity".to_string() }
+        } else if f.is_nan() {
+            "NaN".to_string()
+        } else {
+            f.to_string()
+        }),
+        Value::Str(s) => Some((**s).clone()),
+        other => {
+            return Err(format!(
+                "{}: postgres bind parameter must be a scalar (int/float/bool/string/nil), got {}",
+                Code::E0531.as_str(),
+                crate::value::type_name(other)
+            ))
+        }
+    })
+}
+
+/// Lê o argumento de parâmetros (uma lista) → vetor de parâmetros de bind.
+fn pg_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> {
+    match args.get(1) {
+        None => Ok(None),
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for v in xs.borrow().iter() {
+                out.push(pg_value_to_param(v)?);
+            }
+            Ok(Some(out))
+        }
+        Some(other) => Err(format!(
+            "{}: postgres params must be a list, got {}",
+            Code::E0531.as_str(),
+            crate::value::type_name(other)
+        )),
+    }
+}
+
+fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
+    let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
+    // Executa `sql` com `params` (extended query) ou sem (simple query).
+    let run = |sql: &str| -> std::io::Result<ayize_stdlib::postgres::QueryResult> {
+        match pg_params_arg(args) {
+            Ok(Some(params)) => c.query_params(sql, &params),
+            Ok(None) => c.simple_query(sql),
+            Err(_) => c.simple_query(sql), // erro de params tratado abaixo
+        }
+    };
+    match method {
+        // .query(sql [, params]) → lista de mapas {coluna: valor}. Com params usa
+        // prepared statement (defesa contra injeção).
+        "query" => {
+            let sql = arg_str(args, 0, "query")?;
+            pg_params_arg(args)?; // valida os params cedo (erro claro)
+            Ok(match run(&sql) {
+                Ok(res) => ok(pg_result_maps(&res)),
+                Err(e) => io_err(e),
+            })
+        }
+        // .rows(sql [, params]) → lista de linhas posicionais (lista de listas).
+        "rows" => {
+            let sql = arg_str(args, 0, "rows")?;
+            pg_params_arg(args)?;
+            Ok(match run(&sql) {
+                Ok(res) => ok(list_v(
+                    res.rows.iter().map(|r| list_v(r.iter().map(pg_cell_to_value).collect())).collect(),
+                )),
+                Err(e) => io_err(e),
+            })
+        }
+        // .exec(sql [, params]) → nº de linhas afetadas (INSERT/UPDATE/DELETE/DDL).
+        "exec" => {
+            let sql = arg_str(args, 0, "exec")?;
+            pg_params_arg(args)?;
+            Ok(match run(&sql) {
+                Ok(res) => ok(Value::Int(res.affected)),
+                Err(e) => io_err(e),
+            })
+        }
+        // .param(chave) → valor de um parâmetro do servidor (ex.: server_version) ou nil.
+        "param" => {
+            let k = arg_str(args, 0, "param")?;
+            Ok(c.param(&k).map(|v| Value::Str(Rc::new(v))).unwrap_or(Value::Nil))
+        }
+        // .close() → fecha a ligação.
+        "close" => {
+            c.close();
+            Ok(Value::Nil)
+        }
+        other => Err(format!(
+            "{}: PgConn has no method `{other}` (try query/rows/exec/param/close)",
+            Code::E0542.as_str()
+        )),
     }
 }
 
