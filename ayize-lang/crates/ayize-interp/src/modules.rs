@@ -363,15 +363,9 @@ pub fn call_method(
         }
         "Error" => data.downcast_ref::<ayize_stdlib::error::Error>().map(|e| error_method(e, method, args)),
         "Context" => data.downcast_ref::<ayize_stdlib::context::Context>().map(|c| ctx_method(c, method, args)),
-        "TcpStream" => data
-            .downcast_ref::<std::cell::RefCell<std::net::TcpStream>>()
-            .map(|s| tcp_method(s, method, args)),
-        "TcpListener" => data
-            .downcast_ref::<std::net::TcpListener>()
-            .map(|l| tcp_listener_method(l, method, args)),
-        "UdpSocket" => data
-            .downcast_ref::<std::net::UdpSocket>()
-            .map(|u| udp_method(u, method, args)),
+        "TcpStream" => data.downcast_ref::<usize>().map(|id| tcp_method(*id, method, args)),
+        "TcpListener" => data.downcast_ref::<usize>().map(|id| tcp_listener_method(*id, method, args)),
+        "UdpSocket" => data.downcast_ref::<usize>().map(|id| udp_method(*id, method, args)),
         "QTensor" => data
             .downcast_ref::<ayize_stdlib::quant::QTensor>()
             .map(|q| match method {
@@ -1125,70 +1119,120 @@ fn bytes_list(b: Vec<u8>) -> Value {
 fn net_dial(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "dial")?;
     Ok(match ayize_stdlib::net::dial(&addr) {
-        Ok(s) => ok(obj("TcpStream", std::cell::RefCell::new(s))),
+        Ok(id) => ok(obj("TcpStream", id)),
         Err(e) => err(format!("dial: {e}")),
     })
 }
 fn net_listen(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "listen")?;
     Ok(match ayize_stdlib::net::listen(&addr) {
-        Ok(l) => ok(obj("TcpListener", l)),
+        Ok(id) => ok(obj("TcpListener", id)),
         Err(e) => err(format!("listen: {e}")),
     })
 }
 fn net_udp_bind(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "udp_bind")?;
     Ok(match ayize_stdlib::net::udp_bind(&addr) {
-        Ok(u) => ok(obj("UdpSocket", u)),
+        Ok(id) => ok(obj("UdpSocket", id)),
         Err(e) => err(format!("udp_bind: {e}")),
     })
 }
-fn tcp_method(s: &std::cell::RefCell<std::net::TcpStream>, method: &str, args: &[Value]) -> Result<Value, String> {
+fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "send" => {
             let data = as_bytes(args.first())?;
-            Ok(match ayize_stdlib::net::send(&mut s.borrow_mut(), &data) {
+            Ok(match ayize_stdlib::net::send(id, &data) {
                 Ok(()) => ok(Value::Nil),
                 Err(e) => err(format!("send: {e}")),
             })
         }
         "recv" => {
             let max = req_count(args, 0, "max")?;
-            Ok(match ayize_stdlib::net::recv(&mut s.borrow_mut(), max) {
+            Ok(match ayize_stdlib::net::recv(id, max) {
                 Ok(b) => ok(bytes_list(b)),
                 Err(e) => err(format!("recv: {e}")),
             })
         }
-        other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv)"))),
+        "local_addr" => Ok(match ayize_stdlib::net::stream_local_addr(id) {
+            Ok(a) => ok(Value::Str(Rc::new(a))),
+            Err(e) => err(format!("local_addr: {e}")),
+        }),
+        "peer_addr" => Ok(match ayize_stdlib::net::peer_addr(id) {
+            Ok(a) => ok(Value::Str(Rc::new(a))),
+            Err(e) => err(format!("peer_addr: {e}")),
+        }),
+        "set_nodelay" => {
+            let on = matches!(args.first(), Some(Value::Bool(true)) | None);
+            Ok(match ayize_stdlib::net::set_nodelay(id, on) {
+                Ok(()) => ok(Value::Nil),
+                Err(e) => err(format!("set_nodelay: {e}")),
+            })
+        }
+        "set_timeout" => {
+            let ms = req_count(args, 0, "set_timeout ms")? as u64;
+            Ok(match ayize_stdlib::net::set_read_timeout(id, ms) {
+                Ok(()) => ok(Value::Nil),
+                Err(e) => err(format!("set_timeout: {e}")),
+            })
+        }
+        "close" => {
+            ayize_stdlib::net::close_stream(id);
+            Ok(Value::Nil)
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv/local_addr/peer_addr/set_nodelay/set_timeout/close)"))),
     }
 }
-fn tcp_listener_method(l: &std::net::TcpListener, method: &str, _args: &[Value]) -> Result<Value, String> {
+fn tcp_listener_method(id: usize, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
-        "accept" => Ok(match l.accept() {
-            Ok((s, _addr)) => ok(obj("TcpStream", std::cell::RefCell::new(s))),
+        // accept → (stream, endereço_do_par)
+        "accept" => Ok(match ayize_stdlib::net::accept(id) {
+            Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![obj("TcpStream", sid), Value::Str(Rc::new(peer))]))),
             Err(e) => err(format!("accept: {e}")),
         }),
-        other => Err(crate::codes::err(Code::E0542, format!("TcpListener has no method `{other}` (try accept)"))),
+        "local_addr" => Ok(match ayize_stdlib::net::listener_local_addr(id) {
+            Ok(a) => ok(Value::Str(Rc::new(a))),
+            Err(e) => err(format!("local_addr: {e}")),
+        }),
+        "close" => {
+            ayize_stdlib::net::close_listener(id);
+            Ok(Value::Nil)
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("TcpListener has no method `{other}` (try accept/local_addr/close)"))),
     }
 }
-fn udp_method(u: &std::net::UdpSocket, method: &str, args: &[Value]) -> Result<Value, String> {
+fn udp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "send_to" => {
             let data = as_bytes(args.first())?;
             let addr = arg_str(args, 1, "send_to")?;
-            Ok(match ayize_stdlib::net::udp_send_to(u, &data, &addr) {
+            Ok(match ayize_stdlib::net::udp_send_to(id, &data, &addr) {
                 Ok(n) => ok(Value::Int(n as i64)),
                 Err(e) => err(format!("send_to: {e}")),
             })
         }
         "recv" => {
             let max = req_count(args, 0, "max")?;
-            Ok(match ayize_stdlib::net::udp_recv(u, max) {
+            Ok(match ayize_stdlib::net::udp_recv(id, max) {
                 Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![bytes_list(b), Value::Str(Rc::new(from))]))),
                 Err(e) => err(format!("recv: {e}")),
             })
         }
-        other => Err(crate::codes::err(Code::E0542, format!("UdpSocket has no method `{other}` (try send_to/recv)"))),
+        "local_addr" => Ok(match ayize_stdlib::net::udp_local_addr(id) {
+            Ok(a) => ok(Value::Str(Rc::new(a))),
+            Err(e) => err(format!("local_addr: {e}")),
+        }),
+        "set_timeout" => {
+            let ms = req_count(args, 0, "set_timeout ms")? as u64;
+            Ok(match ayize_stdlib::net::udp_set_read_timeout(id, ms) {
+                Ok(()) => ok(Value::Nil),
+                Err(e) => err(format!("set_timeout: {e}")),
+            })
+        }
+        "close" => {
+            ayize_stdlib::net::close_udp(id);
+            Ok(Value::Nil)
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("UdpSocket has no method `{other}` (try send_to/recv/local_addr/set_timeout/close)"))),
     }
 }
 

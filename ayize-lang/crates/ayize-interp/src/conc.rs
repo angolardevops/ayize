@@ -62,9 +62,18 @@ pub fn to_owned(v: &Value) -> Result<OwnedValue, String> {
                 .collect::<Result<_, _>>()?,
         ),
         Value::Channel(id) => OwnedValue::Chan(*id),
+        // Handles por id (fila/sockets): atravessam por valor (registo global).
+        Value::Object { type_name, data }
+            if matches!(type_name.as_str(), "Queue" | "TcpStream" | "TcpListener" | "UdpSocket") =>
+        {
+            match data.downcast_ref::<usize>() {
+                Some(id) => OwnedValue::Handle((**type_name).clone(), *id),
+                None => return Err(format!("{}: handle `{type_name}` corrompido", Code::E0571.as_str())),
+            }
+        }
         other => {
             return Err(format!("{}: a value of type {} cannot cross a channel \
-                 (only int/float/bool/string/nil/list/tuple/map/channel)", Code::E0571.as_str(),
+                 (only int/float/bool/string/nil/list/tuple/map/channel/queue/socket)", Code::E0571.as_str(),
                 type_name(other)
             ))
         }
@@ -87,6 +96,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
             m.into_iter().map(|(k, v)| (k, from_owned(v))).collect(),
         ))),
         OwnedValue::Chan(id) => Value::Channel(id),
+        OwnedValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag), data: Rc::new(id) },
     }
 }
 
