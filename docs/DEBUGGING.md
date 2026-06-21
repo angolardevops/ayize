@@ -75,6 +75,28 @@ $ ayize check undef.az
 O `ayize lint` vai mais longe (imports/variáveis não usados, código morto). Ver o
 [README](../README.md#a-toolchain) para a lista de comandos.
 
+### Lints estilo `go vet`
+
+O `ayize lint` (e o `ayize check`) inclui ainda um conjunto de *lints* estilo
+`go vet` — construções legais mas suspeitas, reportadas como **avisos** que
+**não** bloqueiam `ayize run`:
+
+- `W0004` — variável que faz *shadow* de uma ligação anterior;
+- `W0005` — auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`);
+- `W0006` — comparação de um valor consigo próprio (`x == x`, sempre constante);
+- `W0007` — braço de `match` inalcançável (após um curinga ou literal duplicado);
+- `W0008` — resultado `Result` ignorado (analogia ao errcheck do Go): trata-o,
+  liga-o, usa `?`, ou descarta com `_ = f()`.
+
+```console
+$ ayize lint app.az
+[W0006] warning: comparison `x == x` is always true
+[W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
+```
+
+Ver [ERRORS.md](ERRORS.md#lints-estilo-go-vet) para a causa, remediação e um
+exemplo de cada.
+
 ## Depuração por `print`
 
 A técnica mais rápida: imprimir valores intermédios. `print` aceita interpolação,

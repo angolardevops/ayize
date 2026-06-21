@@ -3,11 +3,13 @@
 pub mod contracts;
 pub mod deadcode;
 pub mod diag;
+pub mod lints;
 pub mod resolver;
 pub mod returns;
 
 pub use contracts::{check_contracts, missing_methods, satisfies};
 pub use diag::{Diagnostic, Severity};
+pub use lints::run_lints;
 pub use resolver::Resolver;
 pub use returns::{always_returns, check_function};
 pub use deadcode::check_dead_code;
