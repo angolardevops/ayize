@@ -72,11 +72,25 @@ Guido 10→8.5, Graydon 10→8.5, Pike 9.3→8.5, McKinney 10→**6.5**, Raschka
   módulos (Guido); SPEC tem reserved-words/`queue` por reconciliar (Pike); tags "núcleo (single-
   process), não runtime" inline no catálogo dist/vllm/zero (Raschka).
 
-### Opiniões de design (roadmap, NÃO bloqueadores)
-- Pike: dois modelos de concorrência (`spawn`/chan coop + `spawn go`/`queue` M:N) — colapsar num
-  só dialeto CSP; feature-gate (ou cortar) os drivers SQL (~10k LOC sempre compilados).
-- Hugunin: broadcasting no autograd + views *strided* (MINOR; manter f64 by-value, não perseguir nº).
-- Pike: registo global de `tasks()` em parallel.rs não encolhe (leak/sem diagnóstico de task não-esperada).
+### Opiniões de design (roadmap) — ENDEREÇADAS em v0.1.111 ✅
+- ~~Pike: dois modelos de concorrência (`spawn`/chan coop + `spawn go`/`queue` M:N) — colapsar num
+  só dialeto CSP~~ → **v0.1.111 (#289):** UMA superfície de operadores CSP — `queue` passa a aceitar
+  `<-`/`close`/`for v in` tal como `chan`. Colapso para um único tipo de canal foi DELIBERADAMENTE
+  recusado (quebraria o determinismo + deteção de deadlock cooperativos); a diferença irredutível de
+  *backend* está documentada com honestidade em ARCHITECTURE §7.
+- ~~feature-gate (ou cortar) os drivers SQL (~10k LOC sempre compilados).~~ → **v0.1.111 (#288):**
+  feature opcional `sql` (11.2k LOC; sem deps novas). Default no CLI (binário inalterado); removível com
+  `--no-default-features`. Ganho: binário 67.9→61.0 MB (−10%), recompilação 4.5s→0.9s sem drivers.
+- ~~Hugunin: broadcasting no autograd + views *strided*~~ → **v0.1.111 (#287):** broadcasting em
+  add/sub/mul/div (backward sum-reduz sobre os eixos broadcasted) + reshape/permute/transpose com grad;
+  tudo *gradient-checked*. f64 by-value mantido (sem perseguir nº). permute/transpose copiam (Tensor sem
+  campo de stride) — documentado.
+- ~~Pike: registo global de `tasks()` em parallel.rs não encolhe (leak)~~ → **v0.1.111 (#289):**
+  `Vec` que só crescia → `HashMap` reclamado no `wait` (memória volta ao baseline; resultado/pânico de
+  task não-esperada continua observável). Teste 2000 spawn/wait confirma.
+
+**Estado pós-v0.1.111:** beta-gate FECHADO + roadmap do painel ENDEREÇADO. Resta apenas trabalho de longo
+prazo fora do âmbito do painel (backend LLVM nativo, kernels GPU de produção, transporte NCCL/MPI).
 
 ### Alinhamento de propósito
 LLM-native CONTINUA o centro real e alinhado (Raschka: logits de um Llama HF batem PyTorch <1e-3,
