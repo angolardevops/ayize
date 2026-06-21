@@ -36,11 +36,31 @@ pub fn format_program(src: &str) -> Result<String, String> {
     let prog = Parser::new(toks)
         .parse_program()
         .map_err(|e| format!("parsing error: {e:?}"))?;
+    // Os `import`s vêm primeiro e NÃO podem ser descartados (pilar: sem perdas — formatar
+    // um programa nunca pode partir as suas dependências). Sem `as`, o binding é o módulo.
+    let imports: String = prog
+        .imports
+        .iter()
+        .map(|(module, binding)| {
+            if module == binding {
+                format!("import {module}\n")
+            } else {
+                format!("import {module} as {binding}\n")
+            }
+        })
+        .collect();
+
     let mut items: Vec<String> = prog.contracts.iter().map(fmt_contract).collect();
     items.extend(prog.enums.iter().map(fmt_enum_decl));
     items.extend(prog.types.iter().map(fmt_type_decl));
     items.extend(prog.functions.iter().map(fmt_function));
-    Ok(items.join("\n\n") + "\n")
+
+    let body = items.join("\n\n");
+    Ok(match (imports.is_empty(), body.is_empty()) {
+        (true, _) => body + "\n",
+        (false, true) => imports, // só imports já terminam em '\n'
+        (false, false) => format!("{imports}\n{body}\n"), // linha em branco entre imports e o resto
+    })
 }
 
 /// Formata `enum Nome { Variante, Variante(Tipo, ...), ... }`.
@@ -415,7 +435,9 @@ fn escape(s: &str) -> String {
 fn fmt_expr(e: &Expr, min_bp: u8) -> String {
     match e {
         Expr::Int(n) => n.to_string(),
-        Expr::Float(x) => x.to_string(),
+        // `{:?}` dá a representação mais curta que faz round-trip e mantém SEMPRE o ponto
+        // decimal (3.0 → "3.0", não "3"), preservando o tipo float (pilar: sem perdas).
+        Expr::Float(x) => format!("{x:?}"),
         Expr::Str(s) => format!("\"{}\"", escape(s)),
         Expr::Interp(parts) => {
             use ayize_parser::ast::InterpPart;
@@ -554,6 +576,20 @@ mod tests {
             out.starts_with("/// Soma a e b.\nfn add(a, b)"),
             "veio: {out}"
         );
+    }
+
+    #[test]
+    fn preserva_imports_e_floats() {
+        // pilar "sem perdas": os imports não podem desaparecer e um float não pode
+        // virar int (3.0 → "3.0", nunca "3").
+        let entrada = "import math\nimport time as t\nfn main(){let pi=3.0\nlet r=math.sqrt(9.0)\nprint(pi)}";
+        let out = format_program(entrada).unwrap();
+        assert!(out.contains("import math\n"), "perdeu import math: {out}");
+        assert!(out.contains("import time as t\n"), "perdeu o alias: {out}");
+        assert!(out.contains("3.0"), "float virou int: {out}");
+        assert!(out.contains("math.sqrt(9.0)"), "9.0 virou 9: {out}");
+        // idempotência: formatar o resultado dá o mesmo
+        assert_eq!(format_program(&out).unwrap(), out);
     }
 
     #[test]
