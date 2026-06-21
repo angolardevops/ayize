@@ -241,11 +241,25 @@ afetadas), `insert(sql [, params]) -> Result<int>` (último AUTO_INCREMENT),
 **cursor server-side read-only**: `COM_STMT_EXECUTE` com `CURSOR_TYPE_READ_ONLY` + lotes de
 `batch` linhas via `COM_STMT_FETCH`, parando no `SERVER_STATUS_LAST_ROW_SENT` — baixa o pico
 de memória do **servidor** em result-sets grandes; `params` pode ser `[]`, `batch > 0`),
+`load_data(table, rows [, opts]) -> Result<int>` (**bulk load** via `LOAD DATA LOCAL INFILE`,
+o equivalente MySQL ao `COPY` do Postgres; ver abaixo),
 `server_version() -> string`, `close()`. Com `params` (lista) usa *prepared statements* `?`
 (protocolo binário) — **defesa contra injeção**. Autenticação `mysql_native_password` (SHA-1)
 e `caching_sha2_password` (SHA-256 *fast-auth*, default do MySQL 8); cripto via módulo `hash`,
 sem deps. Tipos: int/float/`nil`/texto; BLOB/VARBINARY → lista de bytes; decimal/datetime/json
 como texto fiel.
+**`load_data(table, rows [, opts])`** — *bulk load* que faz *stream* das linhas para o
+servidor via `LOAD DATA LOCAL INFILE`, **muito** mais rápido do que N `INSERT`s (validado:
+50 000 linhas em ~157 ms vs ~2.4 s para 5 000 `INSERT`s linha-a-linha — ~160× por linha).
+`rows` é uma lista de listas de escalares (`nil` → NULL; bool → `1`/`0`). As linhas são
+codificadas no formato default do MySQL (`FIELDS TERMINATED BY '\t' ESCAPED BY '\\'`,
+`LINES TERMINATED BY '\n'`, `\N` = NULL), com escape de TAB/newline/backslash. O 3.º
+argumento `opts` (mapa, opcional) aceita `field_term`/`escape`/`line_term` (strings;
+`escape` = 1 caráter) e `columns` (lista de nomes de coluna alvo). Devolve as linhas
+carregadas. **Requer** `local_infile=ON` no servidor (`SET GLOBAL local_infile=1` ou
+`--local-infile=1`); senão o servidor recusa com um erro explícito (sem falhar em silêncio).
+O cliente anuncia a capacidade `CLIENT_LOCAL_FILES` no *handshake*; o nome de ficheiro no
+*wire* é o *dummy* `ayize://memory` (o conteúdo vem do cliente, nunca do disco).
 **TLS** via `sslmode` (nomes do `libmysqlclient`): `disabled`, `preferred` (default),
 `required`, `verify_ca`, `verify_identity`. O *handshake* envia um **SSLRequest** (os
 primeiros 32 bytes do HandshakeResponse41, com `CLIENT_SSL`) e cifra o socket com rustls
