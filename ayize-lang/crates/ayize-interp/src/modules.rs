@@ -3512,15 +3512,32 @@ fn sql_sqlite(args: &[Value]) -> Result<Value, String> {
     })
 }
 
-/// `sql.sqlite_exec(path, sql) -> Result<int>` — escreve (CREATE/INSERT/UPDATE/DELETE/
-/// DROP) num ficheiro SQLite, criando-o se não existir. Devolve as linhas afetadas.
+/// `sql.sqlite_exec(path, sql [, params]) -> Result<int>` — escreve (CREATE/INSERT/UPDATE/
+/// DELETE/DROP) num ficheiro SQLite, criando-o se não existir. Os `?` no SQL são ligados de
+/// forma segura a partir de `params`. Devolve as linhas afetadas.
 fn sql_sqlite_exec(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "sqlite_exec")?;
     let sql = arg_str(args, 1, "sqlite_exec")?;
-    Ok(match ayize_stdlib::sqlite_write::exec(&path, &sql) {
+    // params opcionais em args[2] (ligados aos `?` de forma segura).
+    let params = sqlite_free_params_arg(args, 2)?;
+    Ok(match ayize_stdlib::sqlite_write::exec_params(&path, &sql, &params) {
         Ok(n) => ok(Value::Int(n as i64)),
         Err(e) => err(e),
     })
+}
+
+/// Lê o argumento opcional de parâmetros (uma lista) em `args[i]` → vetor de `Cell` (para
+/// as free functions `sqlite_query`/`sqlite_exec`, onde os params vêm depois de path+sql).
+fn sqlite_free_params_arg(args: &[Value], i: usize) -> Result<Vec<ayize_stdlib::sqlite::Cell>, String> {
+    match args.get(i) {
+        None | Some(Value::Nil) => Ok(Vec::new()),
+        Some(Value::List(xs)) => xs.borrow().iter().map(sqlite_value_to_cell).collect(),
+        Some(other) => Err(format!(
+            "{}: sqlite params must be a list, got {}",
+            Code::E0531.as_str(),
+            crate::value::type_name(other)
+        )),
+    }
 }
 
 /// `sql.sqlite_vacuum(path) -> Result<nil>` — compacta/desfragmenta um ficheiro SQLite.
@@ -3532,19 +3549,20 @@ fn sql_sqlite_vacuum(args: &[Value]) -> Result<Value, String> {
     })
 }
 
-/// `sql.sqlite_query(path, sql) -> Result<list[map]>` — corre um `SELECT ... [WHERE]
-/// [ORDER BY] [LIMIT]` sobre um ficheiro SQLite (em memória) e devolve linhas como mapas
-/// `{coluna: valor}` (mesma forma que `db.query(table)`).
+/// `sql.sqlite_query(path, sql [, params]) -> Result<list[map]>` — corre um `SELECT ...
+/// [WHERE] [ORDER BY] [LIMIT]` sobre um ficheiro SQLite (em memória) e devolve linhas como
+/// mapas `{coluna: valor}`. Os `?` no SQL são ligados de forma segura a partir de `params`.
 fn sql_sqlite_query(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "sqlite_query")?;
     let sql = arg_str(args, 1, "sqlite_query")?;
-    Ok(match ayize_stdlib::sqlite_write::query(&path, &sql) {
+    let params = sqlite_free_params_arg(args, 2)?;
+    Ok(match ayize_stdlib::sqlite_write::query_params(&path, &sql, &params) {
         Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
         Err(e) => err(e),
     })
 }
 
-/// Constrói uma `list[map]` a partir de colunas + linhas (partilhado por query/query_sql).
+/// Constrói uma `list[map]` a partir de colunas + linhas (partilhado por query/read_table).
 fn sqlite_rows_to_maps(cols: &[String], rows: &[Vec<ayize_stdlib::sqlite::Cell>]) -> Value {
     let out: Vec<Value> = rows
         .iter()
@@ -3568,85 +3586,164 @@ fn sqlite_cell_to_value(c: &ayize_stdlib::sqlite::Cell) -> Value {
     }
 }
 
+/// Converte um `Value` da Ayize numa `Cell` da SQLite (para um `?` ligado). Escalares:
+/// int/float/string/bool/nil. Uma lista de inteiros 0..=255 vira um BLOB (espelha
+/// `sqlite_cell_to_value`, que mapeia `Cell::Blob` → lista de inteiros).
+fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Cell, String> {
+    use ayize_stdlib::sqlite::Cell;
+    Ok(match v {
+        Value::Nil => Cell::Null,
+        Value::Bool(b) => Cell::Int(if *b { 1 } else { 0 }),
+        Value::Int(n) => Cell::Int(*n),
+        Value::Float(f) => Cell::Float(*f),
+        Value::Str(s) => Cell::Text((**s).clone()),
+        Value::List(xs) => {
+            let mut bytes = Vec::new();
+            for item in xs.borrow().iter() {
+                match item {
+                    Value::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                    _ => {
+                        return Err(format!(
+                            "{}: sqlite blob bind parameter must be a list of bytes (ints 0..=255)",
+                            Code::E0531.as_str()
+                        ))
+                    }
+                }
+            }
+            Cell::Blob(bytes)
+        }
+        other => {
+            return Err(format!(
+                "{}: sqlite bind parameter must be a scalar (int/float/bool/string/nil) or a byte list, got {}",
+                Code::E0531.as_str(),
+                crate::value::type_name(other)
+            ))
+        }
+    })
+}
+
+/// Lê o argumento opcional de parâmetros (uma lista) em `args[1]` → vetor de `Cell`. `None`
+/// se ausente; erro se não for uma lista.
+fn sqlite_params_arg(args: &[Value]) -> Result<Vec<ayize_stdlib::sqlite::Cell>, String> {
+    match args.get(1) {
+        None | Some(Value::Nil) => Ok(Vec::new()),
+        Some(Value::List(xs)) => xs.borrow().iter().map(sqlite_value_to_cell).collect(),
+        Some(other) => Err(format!(
+            "{}: sqlite params must be a list, got {}",
+            Code::E0531.as_str(),
+            crate::value::type_name(other)
+        )),
+    }
+}
+
+/// O caminho de ficheiro associado a uma `SqliteDb`, ou um erro pronto a devolver se a BD
+/// foi aberta a partir de bytes (sem caminho).
+fn sqlite_db_path(db: &ayize_stdlib::sqlite::Db, op: &str) -> Result<String, Value> {
+    match db.path() {
+        Some(p) => Ok(p.to_string()),
+        None => Err(err(format!("sqlite {op}: this SqliteDb has no file path (opened from bytes)"))),
+    }
+}
+
+/// Reabre a BD a partir do seu ficheiro (se tiver caminho) para que a leitura reflita
+/// escritas feitas por `exec` (que reescreve o ficheiro). Sem caminho (aberta de bytes),
+/// usa o snapshot `db` tal-e-qual. `f` recebe a BD a usar.
+fn with_fresh_sqlite<T>(
+    db: &ayize_stdlib::sqlite::Db,
+    f: impl FnOnce(&ayize_stdlib::sqlite::Db) -> Result<T, String>,
+) -> Result<T, String> {
+    match db.path() {
+        Some(p) => {
+            let bytes = std::fs::read(p).map_err(|e| format!("sqlite: could not read '{p}': {e}"))?;
+            let fresh = ayize_stdlib::sqlite::Db::open(bytes)?;
+            f(&fresh)
+        }
+        None => f(db),
+    }
+}
+
 fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
-        "tables" => Ok(match db.tables() {
+        // ── introspeção (relê do ficheiro p/ refletir escritas) ───────────────────
+        "tables" => Ok(match with_fresh_sqlite(db, |d| d.tables()) {
             Ok(ts) => ok(list_v(ts.into_iter().map(|t| Value::Str(Rc::new(t))).collect())),
             Err(e) => err(e),
         }),
         "columns" => {
             let t = arg_str(args, 0, "columns")?;
-            Ok(match db.columns(&t) {
+            Ok(match with_fresh_sqlite(db, |d| d.columns(&t)) {
                 Ok(cs) => ok(list_v(cs.into_iter().map(|c| Value::Str(Rc::new(c))).collect())),
                 Err(e) => err(e),
             })
         }
-        // .rows(table) → lista de linhas, cada uma uma lista de valores (posicional).
-        "rows" => {
-            let t = arg_str(args, 0, "rows")?;
-            Ok(match db.rows(&t) {
-                Ok(rows) => ok(list_v(rows.iter().map(|r| list_v(r.iter().map(sqlite_cell_to_value).collect())).collect())),
-                Err(e) => err(e),
-            })
-        }
-        // .query(table) → lista de mapas {coluna: valor} (ergonómico).
-        "query" => {
-            let t = arg_str(args, 0, "query")?;
-            let cols = match db.columns(&t) {
-                Ok(c) => c,
-                Err(e) => return Ok(err(e)),
-            };
-            Ok(match db.rows(&t) {
-                Ok(rows) => {
-                    let out: Vec<Value> = rows
-                        .iter()
-                        .map(|r| {
-                            let pairs: Vec<(String, Value)> =
-                                cols.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sqlite_cell_to_value(v))).collect();
-                            Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
-                        })
-                        .collect();
-                    ok(list_v(out))
-                }
-                Err(e) => err(e),
-            })
-        }
-        // .query_sql(sql) → corre um SELECT (WHERE/ORDER BY/LIMIT) e devolve list[map].
-        "query_sql" => {
-            let sql = arg_str(args, 0, "query_sql")?;
-            let path = match db.path() {
-                Some(p) => p.to_string(),
-                None => return Ok(err("sqlite query: this SqliteDb has no file path (opened from bytes)".to_string())),
-            };
-            Ok(match ayize_stdlib::sqlite_write::query(&path, &sql) {
+        // ── despejo de tabela inteira (era a antiga `.query(table)`) ───────────────
+        // .read_table(name) → lista de mapas {coluna: valor} de TODA a tabela.
+        "read_table" => {
+            let t = arg_str(args, 0, "read_table")?;
+            Ok(match with_fresh_sqlite(db, |d| Ok((d.columns(&t)?, d.rows(&t)?))) {
                 Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
                 Err(e) => err(e),
             })
         }
-        // .exec(sql) → escreve no ficheiro (CREATE/INSERT/UPDATE/DELETE/DROP); nº de linhas afetadas.
+        // ── verbos unificados: RUN SQL (iguais a postgres/mysql) ───────────────────
+        // .query(sql [, params]) → list[map] {coluna: valor}.
+        "query" => {
+            let sql = arg_str(args, 0, "query")?;
+            let params = sqlite_params_arg(args)?;
+            let path = match sqlite_db_path(db, "query") {
+                Ok(p) => p,
+                Err(e) => return Ok(e),
+            };
+            Ok(match ayize_stdlib::sqlite_write::query_params(&path, &sql, &params) {
+                Ok((cols, rows)) => ok(sqlite_rows_to_maps(&cols, &rows)),
+                Err(e) => err(e),
+            })
+        }
+        // .rows(sql [, params]) → list[list] (linhas posicionais).
+        "rows" => {
+            let sql = arg_str(args, 0, "rows")?;
+            let params = sqlite_params_arg(args)?;
+            let path = match sqlite_db_path(db, "query") {
+                Ok(p) => p,
+                Err(e) => return Ok(e),
+            };
+            Ok(match ayize_stdlib::sqlite_write::query_params(&path, &sql, &params) {
+                Ok((_cols, rows)) => {
+                    ok(list_v(rows.iter().map(|r| list_v(r.iter().map(sqlite_cell_to_value).collect())).collect()))
+                }
+                Err(e) => err(e),
+            })
+        }
+        // .exec(sql [, params]) → nº de linhas afetadas (CREATE/INSERT/UPDATE/DELETE/DROP).
         "exec" => {
             let sql = arg_str(args, 0, "exec")?;
-            let path = match db.path() {
-                Some(p) => p.to_string(),
-                None => return Ok(err("sqlite write: this SqliteDb has no file path (opened from bytes)".to_string())),
+            let params = sqlite_params_arg(args)?;
+            let path = match sqlite_db_path(db, "write") {
+                Ok(p) => p,
+                Err(e) => return Ok(e),
             };
-            Ok(match ayize_stdlib::sqlite_write::exec(&path, &sql) {
+            Ok(match ayize_stdlib::sqlite_write::exec_params(&path, &sql, &params) {
                 Ok(n) => ok(Value::Int(n as i64)),
                 Err(e) => err(e),
             })
         }
         // .vacuum() → compacta/desfragmenta o ficheiro.
         "vacuum" => {
-            let path = match db.path() {
-                Some(p) => p.to_string(),
-                None => return Ok(err("sqlite vacuum: this SqliteDb has no file path (opened from bytes)".to_string())),
+            let path = match sqlite_db_path(db, "vacuum") {
+                Ok(p) => p,
+                Err(e) => return Ok(e),
             };
             Ok(match ayize_stdlib::sqlite_write::vacuum(&path) {
                 Ok(()) => ok(Value::Nil),
                 Err(e) => err(e),
             })
         }
-        other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query/query_sql/exec/vacuum)", Code::E0542.as_str())),
+        // .close() → liberta a referência (sem estado persistente; presente p/ simetria com PG/MySQL).
+        "close" => Ok(Value::Nil),
+        other => Err(format!(
+            "{}: SqliteDb has no method `{other}` (try query/rows/exec/close/read_table/tables/columns/vacuum)",
+            Code::E0542.as_str()
+        )),
     }
 }
 

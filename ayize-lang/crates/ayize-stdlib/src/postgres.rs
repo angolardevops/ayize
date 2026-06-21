@@ -67,6 +67,17 @@ impl SslMode {
     }
 }
 
+/// Nome textual de um `SslMode` (para mensagens ao utilizador).
+fn sslmode_name(m: SslMode) -> &'static str {
+    match m {
+        SslMode::Disable => "disable",
+        SslMode::Prefer => "prefer",
+        SslMode::Require => "require",
+        SslMode::VerifyCa => "verify-ca",
+        SslMode::VerifyFull => "verify-full",
+    }
+}
+
 /// Túnel TLS já estabelecido sobre o `TcpStream`.
 type TlsStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
 
@@ -1859,6 +1870,31 @@ fn group_pipeline_results(msgs: &[(u8, Vec<u8>)], n: usize) -> io::Result<Vec<Qu
 
 // ── Negociação SSL/TLS (antes do StartupMessage) ─────────────────────────────
 
+/// Emite, **no máximo uma vez por processo**, um aviso em `stderr` quando a ligação acaba
+/// por ficar **não autenticada**. Mantém o default compatível com `libpq` (a ligação não é
+/// recusada), mas deixa de ser um *downgrade silencioso*: o utilizador é avisado do risco e
+/// da correção. Não é chamado nos modos `verify-ca`/`verify-full` (autenticados) nem em
+/// `disable` (o utilizador optou explicitamente por texto-em-claro).
+///
+/// Matriz (sslmode → resultado efetivo → aviso?):
+///   disable     → texto-em-claro (explícito)            → NÃO
+///   prefer      → TLS + cert aceite-sem-verificar        → SIM (encriptado, não autenticado)
+///   prefer      → fallback p/ texto-em-claro (server N)   → SIM (texto-em-claro)
+///   require     → TLS + cert aceite-sem-verificar        → SIM (encriptado, não autenticado)
+///   verify-ca   → TLS + cadeia verificada                → NÃO
+///   verify-full → TLS + cadeia + hostname verificados    → NÃO
+fn warn_unauthenticated_once(detail: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if WARNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    eprintln!(
+        "warning: postgres connection is not authenticated ({detail}); \
+         set sslmode=verify-full to authenticate the server"
+    );
+}
+
 /// Faz a negociação SSL conforme o `sslmode` e devolve o transporte a usar.
 ///
 /// Fluxo do protocolo: enviamos um `SSLRequest` (`int32 len=8 | int32 code`) e o
@@ -1883,13 +1919,24 @@ fn negotiate_ssl(tcp: TcpStream, host: &str, sslmode: SslMode) -> io::Result<Tra
             // Servidor aceita TLS → faz o *handshake* sobre o mesmo socket.
             let verify = sslmode.verifies_chain();
             let verify_hostname = sslmode == SslMode::VerifyFull;
+            // encriptado mas SEM verificação de cadeia (prefer/require) → não autenticado.
+            if !verify {
+                warn_unauthenticated_once(&format!(
+                    "sslmode={} encrypts but does not verify the server certificate",
+                    sslmode_name(sslmode)
+                ));
+            }
             let tls = tls_wrap(tcp, host, verify, verify_hostname)?;
             Ok(Transport::Tls(RefCell::new(Box::new(tls))))
         }
         b'N' => {
             // Servidor recusa TLS.
             match sslmode {
-                SslMode::Prefer => Ok(Transport::Plain(tcp)), // cai para texto-em-claro
+                SslMode::Prefer => {
+                    // fallback silencioso para texto-em-claro → avisa (uma vez).
+                    warn_unauthenticated_once("sslmode=prefer fell back to plaintext");
+                    Ok(Transport::Plain(tcp))
+                }
                 _ => Err(io::Error::new(
                     io::ErrorKind::ConnectionRefused,
                     "server does not support SSL, but sslmode requires it",
