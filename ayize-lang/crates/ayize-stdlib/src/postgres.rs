@@ -229,8 +229,34 @@ mod oid {
     pub const INT8: i32 = 20;
     pub const INT2: i32 = 21;
     pub const INT4: i32 = 23;
+    pub const OID: i32 = 26;
     pub const FLOAT4: i32 = 700;
     pub const FLOAT8: i32 = 701;
+    pub const NUMERIC: i32 = 1700;
+    pub const DATE: i32 = 1082;
+    pub const TIMESTAMP: i32 = 1114;
+    pub const TIMESTAMPTZ: i32 = 1184;
+}
+
+/// Diz se sabemos descodificar este OID no **formato binário** (result-format-code 1).
+/// Para qualquer OID fora desta lista pedimos a coluna em **texto** (format-code 0), de
+/// modo a que a correção nunca fique pior do que hoje (json/arrays/uuid/… via `decode_text`).
+fn oid_binary_decodable(type_oid: i32) -> bool {
+    matches!(
+        type_oid,
+        oid::BOOL
+            | oid::BYTEA
+            | oid::INT8
+            | oid::INT2
+            | oid::INT4
+            | oid::OID
+            | oid::FLOAT4
+            | oid::FLOAT8
+            | oid::NUMERIC
+            | oid::DATE
+            | oid::TIMESTAMP
+            | oid::TIMESTAMPTZ
+    )
 }
 
 /// Descodifica o valor textual de uma coluna (formato *text*, o default do
@@ -275,6 +301,202 @@ fn decode_bytea_hex(s: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+// ── Descodificação de valores em formato BINÁRIO (result-format-code 1) ───────
+// Tudo *big-endian* (a ordem de rede do Postgres). A época de date/timestamp é a
+// **época do Postgres**: 2000-01-01 (não a do Unix). Datas/timestamps antes de 2000
+// têm offsets negativos e têm de funcionar.
+
+/// Lê um inteiro big-endian de largura fixa a partir do início de `raw`, validando o
+/// comprimento (entrada não-confiável → `Err`, nunca pânico).
+fn be_i16(raw: &[u8]) -> io::Result<i16> {
+    let a: [u8; 2] = raw.get(..2).ok_or_else(|| proto("binary int2: short value"))?.try_into().unwrap();
+    Ok(i16::from_be_bytes(a))
+}
+fn be_i32(raw: &[u8]) -> io::Result<i32> {
+    let a: [u8; 4] = raw.get(..4).ok_or_else(|| proto("binary int4: short value"))?.try_into().unwrap();
+    Ok(i32::from_be_bytes(a))
+}
+fn be_i64(raw: &[u8]) -> io::Result<i64> {
+    let a: [u8; 8] = raw.get(..8).ok_or_else(|| proto("binary int8: short value"))?.try_into().unwrap();
+    Ok(i64::from_be_bytes(a))
+}
+
+/// Descodifica o valor **binário** de uma coluna para uma `Cell`, conforme o OID.
+/// Só é chamada para OIDs que `oid_binary_decodable` aceita (a coluna foi pedida em
+/// formato 1). Para tudo o resto a coluna é pedida em texto e passa por `decode_text`.
+fn decode_binary(type_oid: i32, raw: &[u8]) -> io::Result<Cell> {
+    match type_oid {
+        oid::BOOL => {
+            let b = raw.first().ok_or_else(|| proto("binary bool: empty value"))?;
+            Ok(Cell::Bool(*b != 0))
+        }
+        oid::INT2 => Ok(Cell::Int(be_i16(raw)? as i64)),
+        oid::INT4 => Ok(Cell::Int(be_i32(raw)? as i64)),
+        oid::INT8 => Ok(Cell::Int(be_i64(raw)?)),
+        // oid é um u32 sem sinal; alarga para i64 sem perda.
+        oid::OID => Ok(Cell::Int(be_i32(raw)? as u32 as i64)),
+        oid::FLOAT4 => Ok(Cell::Float(f32::from_bits(be_i32(raw)? as u32) as f64)),
+        oid::FLOAT8 => Ok(Cell::Float(f64::from_bits(be_i64(raw)? as u64))),
+        oid::BYTEA => Ok(Cell::Bytes(raw.to_vec())),
+        oid::NUMERIC => Ok(Cell::Text(decode_numeric_binary(raw)?)),
+        oid::DATE => Ok(Cell::Text(decode_date_binary(be_i32(raw)?))),
+        oid::TIMESTAMP | oid::TIMESTAMPTZ => Ok(Cell::Text(decode_timestamp_binary(be_i64(raw)?))),
+        // Não devia acontecer (só pedimos binário para OIDs conhecidos), mas em vez de
+        // entrar em pânico devolvemos um erro explícito.
+        other => Err(proto(&format!("no binary decoder for OID {other}"))),
+    }
+}
+
+/// Descodifica o formato binário de `numeric` para a string decimal **exata** (sem
+/// perda). Layout: `i16 ndigits | i16 weight | u16 sign | i16 dscale | ndigits × i16`
+/// (cada dígito é um grupo base-10000, 0..=9999). `weight` é o expoente (em grupos de
+/// 4 casas) do dígito mais significativo. `dscale` é o nº de casas decimais a mostrar.
+fn decode_numeric_binary(raw: &[u8]) -> io::Result<String> {
+    const NUMERIC_NEG: u16 = 0x4000;
+    const NUMERIC_NAN: u16 = 0xC000;
+    const NUMERIC_PINF: u16 = 0xD000;
+    const NUMERIC_NINF: u16 = 0xF000;
+
+    if raw.len() < 8 {
+        return Err(proto("binary numeric: header too short"));
+    }
+    let ndigits = i16::from_be_bytes([raw[0], raw[1]]);
+    let weight = i16::from_be_bytes([raw[2], raw[3]]);
+    let sign = u16::from_be_bytes([raw[4], raw[5]]);
+    let dscale = i16::from_be_bytes([raw[6], raw[7]]);
+
+    match sign {
+        NUMERIC_NAN => return Ok("NaN".to_string()),
+        NUMERIC_PINF => return Ok("Infinity".to_string()),
+        NUMERIC_NINF => return Ok("-Infinity".to_string()),
+        _ => {}
+    }
+    if ndigits < 0 {
+        return Err(proto("binary numeric: negative ndigits"));
+    }
+    let ndigits = ndigits as usize;
+    let want = 8usize.checked_add(ndigits.checked_mul(2).ok_or_else(|| proto("binary numeric: overflow"))?)
+        .ok_or_else(|| proto("binary numeric: overflow"))?;
+    if raw.len() < want {
+        return Err(proto("binary numeric: short digits"));
+    }
+    let mut digits = Vec::with_capacity(ndigits);
+    for i in 0..ndigits {
+        let off = 8 + i * 2;
+        let d = i16::from_be_bytes([raw[off], raw[off + 1]]);
+        if !(0..10000).contains(&d) {
+            return Err(proto("binary numeric: digit out of range"));
+        }
+        digits.push(d as u16);
+    }
+    let dscale = dscale.max(0) as usize;
+    let sign_str = if sign == NUMERIC_NEG { "-" } else { "" };
+
+    // Cada grupo (base-10000) vale 4 dígitos decimais. O grupo de índice `i` tem peso
+    // `weight - i` (em grupos de 4 casas): peso 0 = unidades…milhares, -1 = a fração
+    // 0.0001..0.9999, etc. Construímos a parte inteira (pesos >= 0) e a fracionária
+    // (pesos < 0), alinhando com zeros onde faltam grupos.
+
+    // Parte inteira: pesos de `weight` até 0. Para cada peso, se houver grupo
+    // correspondente usa-o, senão "0000".
+    let mut int_part = String::new();
+    if weight >= 0 {
+        for w in (0..=weight as i64).rev() {
+            let idx = weight as i64 - w; // índice do grupo com este peso
+            let g = if idx >= 0 && (idx as usize) < digits.len() {
+                digits[idx as usize]
+            } else {
+                0
+            };
+            int_part.push_str(&format!("{g:04}"));
+        }
+        // Remove zeros à esquerda (mantém pelo menos um dígito).
+        let trimmed = int_part.trim_start_matches('0');
+        int_part = if trimmed.is_empty() { "0".to_string() } else { trimmed.to_string() };
+    } else {
+        int_part.push('0');
+    }
+
+    // Parte fracionária: pesos de -1 para baixo. O primeiro grupo fracionário tem peso
+    // -1; produzimos casas suficientes para cobrir `dscale`, depois truncamos/preenchemos.
+    let mut frac_part = String::new();
+    // Quantos grupos fracionários precisamos para cobrir dscale casas decimais.
+    let frac_groups_needed = dscale.div_ceil(4);
+    for k in 0..frac_groups_needed {
+        let w = -1i64 - k as i64; // peso deste grupo fracionário
+        let idx = weight as i64 - w;
+        let g = if idx >= 0 && (idx as usize) < digits.len() {
+            digits[idx as usize]
+        } else {
+            0
+        };
+        frac_part.push_str(&format!("{g:04}"));
+    }
+    // Ajusta a fração a exatamente `dscale` casas.
+    let mut frac_bytes: Vec<u8> = frac_part.into_bytes();
+    frac_bytes.resize(dscale, b'0');
+    frac_bytes.truncate(dscale);
+    let frac_str = String::from_utf8(frac_bytes).unwrap();
+
+    if dscale == 0 {
+        Ok(format!("{sign_str}{int_part}"))
+    } else {
+        Ok(format!("{sign_str}{int_part}.{frac_str}"))
+    }
+}
+
+/// Converte dias desde 2000-01-01 (época do Postgres) para `"YYYY-MM-DD"`.
+/// Suporta datas antes de 2000 (offset negativo). Algoritmo civil de Howard Hinnant.
+fn decode_date_binary(days_since_2000: i32) -> String {
+    // Época do Postgres → dias desde 1970-01-01 (Unix): 2000-01-01 são 10957 dias.
+    let unix_days = days_since_2000 as i64 + 10_957;
+    let (y, m, d) = civil_from_days(unix_days);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Converte microsegundos desde 2000-01-01 00:00:00 (época do Postgres) para
+/// `"YYYY-MM-DD HH:MM:SS"` (com `.ffffff` se houver fração). Offsets negativos
+/// (antes de 2000) funcionam.
+fn decode_timestamp_binary(micros_since_2000: i64) -> String {
+    const USECS_PER_DAY: i64 = 86_400_000_000;
+    // Divisão "floor" para offsets negativos (rem sempre >= 0).
+    let mut day_offset = micros_since_2000.div_euclid(USECS_PER_DAY);
+    let micros_in_day = micros_since_2000.rem_euclid(USECS_PER_DAY);
+    day_offset = day_offset.saturating_add(10_957); // → dias desde 1970
+    let (y, m, d) = civil_from_days(day_offset);
+
+    let total_secs = micros_in_day / 1_000_000;
+    let micros = micros_in_day % 1_000_000;
+    let hh = total_secs / 3600;
+    let mm = (total_secs % 3600) / 60;
+    let ss = total_secs % 60;
+    if micros == 0 {
+        format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}")
+    } else {
+        // Casas decimais sem zeros à direita (como o output text do Postgres).
+        let mut frac = format!("{micros:06}");
+        while frac.ends_with('0') {
+            frac.pop();
+        }
+        format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}:{ss:02}.{frac}")
+    }
+}
+
+/// Algoritmo civil de Howard Hinnant: dias desde 1970-01-01 → (ano, mês, dia).
+/// Válido para todo o intervalo de datas do Gregoriano proléptico (inclui pré-1970).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097; // [0, 146096]
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365; // [0, 399]
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100); // [0, 365]
+    let mp = (5 * doy + 2) / 153; // [0, 11]
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32; // [1, 31]
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32; // [1, 12]
+    (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
 impl Conn {
@@ -486,17 +708,37 @@ impl Conn {
         if params.len() > i16::MAX as usize {
             return Err(proto("too many bind parameters"));
         }
+        // ── Fase A: Parse + Describe do STATEMENT, para aprender os OIDs das colunas
+        // ANTES do Bind. (Antes o Describe era do portal, depois do Bind; agora é do
+        // statement, antes do Bind, para podermos escolher o formato por coluna.)
         // Parse: statement anónimo, sem tipos declarados (o servidor infere).
         let mut p = Buf::default();
         p.cstr(""); // nome do statement (anónimo)
         p.cstr(sql);
         p.i16(0); // 0 tipos de parâmetro declarados
         self.send_tagged(b'P', &p.b)?;
-        // Bind: portal anónimo, todos os params/resultados em formato texto.
+        // Describe do STATEMENT ('S') → ParameterDescription ('t') + RowDescription ('T').
+        let mut d = Buf::default();
+        d.raw(b"S");
+        d.cstr("");
+        self.send_tagged(b'D', &d.b)?;
+        // Flush para forçar o servidor a responder já (sem Sync, para a transação
+        // implícita continuar aberta até ao Execute/Sync da fase B).
+        self.send_tagged(b'H', &[])?;
+
+        // Lê até ter a descrição das colunas (ou NoData). Guarda nomes + OIDs.
+        let (col_names, col_oids) = self.read_statement_describe()?;
+
+        // Decide o formato por coluna: 1 = binário (se decodificável), 0 = texto.
+        let formats: Vec<i16> =
+            col_oids.iter().map(|&o| if oid_binary_decodable(o) { 1 } else { 0 }).collect();
+        let is_binary: Vec<bool> = formats.iter().map(|&f| f == 1).collect();
+
+        // ── Fase B: Bind (com os result-format-codes por coluna) + Execute + Sync.
         let mut b = Buf::default();
         b.cstr(""); // portal
         b.cstr(""); // statement
-        b.i16(0); // 0 códigos de formato de parâmetro → todos texto
+        b.i16(0); // 0 códigos de formato de parâmetro → todos texto (params vão como texto)
         b.i16(params.len() as i16);
         for param in params {
             match param {
@@ -507,37 +749,118 @@ impl Conn {
                 }
             }
         }
-        b.i16(0); // 0 códigos de formato de resultado → todos texto
+        // Result-format-codes: um array com um código por coluna.
+        b.i16(formats.len() as i16);
+        for f in &formats {
+            b.i16(*f);
+        }
         self.send_tagged(b'B', &b.b)?;
-        // Describe do portal → RowDescription.
-        let mut d = Buf::default();
-        d.raw(b"P");
-        d.cstr("");
-        self.send_tagged(b'D', &d.b)?;
         // Execute (sem limite de linhas) + Sync.
         let mut e = Buf::default();
         e.cstr("");
         e.i32(0);
         self.send_tagged(b'E', &e.b)?;
         self.send_tagged(b'S', &[])?;
-        self.collect_results()
+        self.collect_results_typed(col_names, col_oids, is_binary)
     }
 
-    /// Lê mensagens até `ReadyForQuery`, montando o `QueryResult`. Um `ErrorResponse`
-    /// é capturado e devolvido como `Err` (depois de drenar até ao `Z`).
+    /// Lê a resposta ao Describe do STATEMENT (após Parse+Describe('S')+Flush):
+    /// `ParseComplete` ('1'), `ParameterDescription` ('t') e ou `RowDescription` ('T')
+    /// ou `NoData` ('n'). Devolve `(nomes, OIDs)` das colunas (vazios se NoData).
+    fn read_statement_describe(&self) -> io::Result<(Vec<String>, Vec<i32>)> {
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'1' => { /* ParseComplete — ignora */ }
+                b't' => { /* ParameterDescription — não precisamos dos tipos aqui */ }
+                b'n' => return Ok((Vec::new(), Vec::new())), // NoData (ex.: INSERT sem RETURNING)
+                b'T' => {
+                    let mut r = Reader::new(&body);
+                    let n = r.i16()? as usize;
+                    let mut names = Vec::with_capacity(n);
+                    let mut oids = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let name = r.cstr()?;
+                        let _table_oid = r.i32()?;
+                        let _col_attr = r.i16()?;
+                        let type_oid = r.i32()?;
+                        let _type_size = r.i16()?;
+                        let _type_mod = r.i32()?;
+                        let _format = r.i16()?;
+                        names.push(name);
+                        oids.push(type_oid);
+                    }
+                    return Ok((names, oids));
+                }
+                b'E' => {
+                    // Erro no Parse/Describe. Faz Sync para repor o estado da ligação e
+                    // drena até ao ReadyForQuery antes de propagar o erro.
+                    let e = self.parse_error(&body);
+                    let _ = self.send_tagged(b'S', &[]);
+                    self.drain_until_ready();
+                    return Err(e);
+                }
+                b'N' => { /* NoticeResponse */ }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message during statement describe: {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+    }
+
+    /// Drena mensagens até ao `ReadyForQuery` ('Z'), descartando-as (recuperação de erro).
+    fn drain_until_ready(&self) {
+        while let Ok((tag, _)) = self.read_message() {
+            if tag == b'Z' {
+                break;
+            }
+        }
+    }
+
+    /// Lê mensagens até `ReadyForQuery`, montando o `QueryResult` — caminho **texto**
+    /// (simple query, e qualquer coluna não pedida em binário). Um `ErrorResponse` é
+    /// capturado e devolvido como `Err` (depois de drenar até ao `Z`).
     fn collect_results(&self) -> io::Result<QueryResult> {
-        let mut res = QueryResult::default();
-        let mut col_oids: Vec<i32> = Vec::new();
+        // Sem tipos pré-conhecidos e sem colunas binárias: tudo via RowDescription + texto.
+        self.collect_loop(QueryResult::default(), Vec::new(), Vec::new())
+    }
+
+    /// Variante do `collect_results` para o **extended query** com formato binário por
+    /// coluna: já sabemos os nomes/OIDs (do Describe do statement) e que colunas vêm em
+    /// binário. Não chega uma `RowDescription` nova (já descrevemos), por isso semeamos
+    /// as colunas e descodificamos cada `DataRow` conforme `is_binary[i]`.
+    fn collect_results_typed(
+        &self,
+        col_names: Vec<String>,
+        col_oids: Vec<i32>,
+        is_binary: Vec<bool>,
+    ) -> io::Result<QueryResult> {
+        let res = QueryResult { columns: col_names, ..Default::default() };
+        self.collect_loop(res, col_oids, is_binary)
+    }
+
+    /// Ciclo partilhado de recolha de resultados. `col_oids`/`is_binary` semeiam o estado
+    /// para o caminho binário; no caminho texto vêm vazios e são preenchidos por `'T'`.
+    fn collect_loop(
+        &self,
+        mut res: QueryResult,
+        mut col_oids: Vec<i32>,
+        mut is_binary: Vec<bool>,
+    ) -> io::Result<QueryResult> {
         let mut pending_err: Option<io::Error> = None;
         loop {
             let (tag, body) = self.read_message()?;
             match tag {
                 b'T' => {
-                    // RowDescription
+                    // RowDescription (caminho texto / simple query).
                     let mut r = Reader::new(&body);
                     let n = r.i16()? as usize;
                     res.columns.clear();
                     col_oids.clear();
+                    is_binary.clear();
                     for _ in 0..n {
                         let name = r.cstr()?;
                         let _table_oid = r.i32()?;
@@ -548,6 +871,7 @@ impl Conn {
                         let _format = r.i16()?;
                         res.columns.push(name);
                         col_oids.push(type_oid);
+                        is_binary.push(false); // RowDescription só surge no caminho texto
                     }
                 }
                 b'D' => {
@@ -562,7 +886,11 @@ impl Conn {
                         } else {
                             let raw = r.bytes(len as usize)?;
                             let oid = col_oids.get(i).copied().unwrap_or(0);
-                            row.push(decode_text(oid, raw));
+                            if is_binary.get(i).copied().unwrap_or(false) {
+                                row.push(decode_binary(oid, raw)?);
+                            } else {
+                                row.push(decode_text(oid, raw));
+                            }
                         }
                     }
                     res.rows.push(row);
@@ -1036,6 +1364,129 @@ mod tests {
     }
 
     #[test]
+    fn decode_binary_inteiros_floats_bool() {
+        // int4 = 305419896 (0x12345678), BE.
+        assert_eq!(decode_binary(oid::INT4, &[0x12, 0x34, 0x56, 0x78]).unwrap(), Cell::Int(305_419_896));
+        // int4 negativo (-1).
+        assert_eq!(decode_binary(oid::INT4, &[0xff, 0xff, 0xff, 0xff]).unwrap(), Cell::Int(-1));
+        // int2 = -2.
+        assert_eq!(decode_binary(oid::INT2, &[0xff, 0xfe]).unwrap(), Cell::Int(-2));
+        // int8 = 1.
+        assert_eq!(
+            decode_binary(oid::INT8, &[0, 0, 0, 0, 0, 0, 0, 1]).unwrap(),
+            Cell::Int(1)
+        );
+        // oid (u32) máximo → 4294967295 como i64.
+        assert_eq!(
+            decode_binary(oid::OID, &[0xff, 0xff, 0xff, 0xff]).unwrap(),
+            Cell::Int(4_294_967_295)
+        );
+        // float8 = 3.5 → bits BE 0x400C000000000000.
+        assert_eq!(
+            decode_binary(oid::FLOAT8, &3.5f64.to_be_bytes()).unwrap(),
+            Cell::Float(3.5)
+        );
+        // float4 = -1.5.
+        assert_eq!(
+            decode_binary(oid::FLOAT4, &(-1.5f32).to_be_bytes()).unwrap(),
+            Cell::Float(-1.5)
+        );
+        // bool true/false.
+        assert_eq!(decode_binary(oid::BOOL, &[1]).unwrap(), Cell::Bool(true));
+        assert_eq!(decode_binary(oid::BOOL, &[0]).unwrap(), Cell::Bool(false));
+        // bytea = raw bytes.
+        assert_eq!(decode_binary(oid::BYTEA, b"Hi").unwrap(), Cell::Bytes(b"Hi".to_vec()));
+        // valor truncado → Err (sem pânico).
+        assert!(decode_binary(oid::INT4, &[0, 0]).is_err());
+        assert!(decode_binary(oid::BOOL, &[]).is_err());
+    }
+
+    /// Constrói o corpo binário de um `numeric` a partir dos campos do header + dígitos.
+    fn numeric_bytes(ndigits: i16, weight: i16, sign: u16, dscale: i16, digits: &[u16]) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&ndigits.to_be_bytes());
+        b.extend_from_slice(&weight.to_be_bytes());
+        b.extend_from_slice(&sign.to_be_bytes());
+        b.extend_from_slice(&dscale.to_be_bytes());
+        for d in digits {
+            b.extend_from_slice(&d.to_be_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn decode_binary_numeric_exato() {
+        // 1.0 → ndigits=1, weight=0, sign=0, dscale=1, digits=[1].
+        assert_eq!(
+            decode_numeric_binary(&numeric_bytes(1, 0, 0x0000, 1, &[1])).unwrap(),
+            "1.0"
+        );
+        // 9.99 → ndigits=2, weight=0, dscale=2, digits=[9, 9900].
+        assert_eq!(
+            decode_numeric_binary(&numeric_bytes(2, 0, 0x0000, 2, &[9, 9900])).unwrap(),
+            "9.99"
+        );
+        // 0 → ndigits=0, weight=0, dscale=0.
+        assert_eq!(
+            decode_numeric_binary(&numeric_bytes(0, 0, 0x0000, 0, &[])).unwrap(),
+            "0"
+        );
+        // -123.45 → 123 = grupo[0123]; 45 → 4500 frac; weight=0, dscale=2, sign=neg.
+        assert_eq!(
+            decode_numeric_binary(&numeric_bytes(2, 0, 0x4000, 2, &[123, 4500])).unwrap(),
+            "-123.45"
+        );
+        // Valor grande exato: 123456789012345678901234567890 (30 dígitos).
+        // = grupos base-10000: 12 3456 7890 1234 5678 9012 3456 7890 (weight=7).
+        let big = numeric_bytes(
+            8,
+            7,
+            0x0000,
+            0,
+            &[12, 3456, 7890, 1234, 5678, 9012, 3456, 7890],
+        );
+        assert_eq!(
+            decode_numeric_binary(&big).unwrap(),
+            "123456789012345678901234567890"
+        );
+        // Fração pura 0.0001 → weight=-1, dscale=4, digits=[1].
+        assert_eq!(
+            decode_numeric_binary(&numeric_bytes(1, -1, 0x0000, 4, &[1])).unwrap(),
+            "0.0001"
+        );
+        // NaN.
+        assert_eq!(
+            decode_numeric_binary(&numeric_bytes(0, 0, 0xC000, 0, &[])).unwrap(),
+            "NaN"
+        );
+        // header curto → Err.
+        assert!(decode_numeric_binary(&[0, 0, 0]).is_err());
+    }
+
+    #[test]
+    fn decode_binary_date_e_timestamp() {
+        // 0 dias desde 2000-01-01 → "2000-01-01".
+        assert_eq!(decode_date_binary(0), "2000-01-01");
+        // 1 dia → "2000-01-02".
+        assert_eq!(decode_date_binary(1), "2000-01-02");
+        // -1 dia (antes de 2000) → "1999-12-31".
+        assert_eq!(decode_date_binary(-1), "1999-12-31");
+        // 366 dias (2000 é bissexto) → "2001-01-01".
+        assert_eq!(decode_date_binary(366), "2001-01-01");
+
+        // timestamp: 0 micros → "2000-01-01 00:00:00".
+        assert_eq!(decode_timestamp_binary(0), "2000-01-01 00:00:00");
+        // 1 segundo = 1_000_000 micros.
+        assert_eq!(decode_timestamp_binary(1_000_000), "2000-01-01 00:00:01");
+        // com fração: 1.5 s.
+        assert_eq!(decode_timestamp_binary(1_500_000), "2000-01-01 00:00:01.5");
+        // 1h 2m 3s = 3723 s.
+        assert_eq!(decode_timestamp_binary(3_723_000_000), "2000-01-01 01:02:03");
+        // antes de 2000: -1 segundo → "1999-12-31 23:59:59".
+        assert_eq!(decode_timestamp_binary(-1_000_000), "1999-12-31 23:59:59");
+    }
+
+    #[test]
     fn parse_affected_da_tag() {
         assert_eq!(parse_affected("INSERT 0 5"), 5);
         assert_eq!(parse_affected("UPDATE 3"), 3);
@@ -1134,6 +1585,72 @@ mod tests {
         let big = conn.simple_query("SELECT g FROM generate_series(1,10000) g").expect("big query");
         assert_eq!(big.rows.len(), 10_000);
         assert_eq!(big.rows[9999][0], Cell::Int(10_000));
+
+        conn.close();
+    }
+
+    /// Teste de integração que compara, **para cada tipo**, o resultado em formato
+    /// texto (`simple_query`) com o resultado em formato binário (`query_params`).
+    /// Só corre se `AYIZE_PG_BIN_HOST` estiver definida (CI sem servidor ignora-o).
+    /// O caminho binário escolhe binário só para OIDs decodificáveis e texto para os
+    /// restantes (ex.: json) — logo os dois resultados têm de ser **iguais**.
+    #[test]
+    fn integration_texto_vs_binario() {
+        let Ok(host) = std::env::var("AYIZE_PG_BIN_HOST") else {
+            return; // sem servidor configurado → ignora
+        };
+        let port: u16 =
+            std::env::var("AYIZE_PG_BIN_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5432);
+        let user = std::env::var("AYIZE_PG_BIN_USER").unwrap_or_else(|_| "postgres".into());
+        let db = std::env::var("AYIZE_PG_BIN_DB").unwrap_or_else(|_| user.clone());
+        let pw = std::env::var("AYIZE_PG_BIN_PASSWORD").ok();
+
+        let conn = Conn::connect(&host, port, &user, &db, pw.as_deref(), 5000, 5000, SslMode::Prefer)
+            .expect("connect failed");
+
+        // Query única com um leque de tipos: o caminho texto e o binário têm de coincidir.
+        let sql = "SELECT \
+            1::int2 AS a, 2::int4 AS b, 3::int8 AS c, \
+            1.5::float4 AS d, 2.25::float8 AS e, true AS f, NULL::int AS g, \
+            9.99::numeric AS h, \
+            123456789012345678901234567890.123456789::numeric AS bignum, \
+            '\\xdeadbeef'::bytea AS i, \
+            '2021-03-14'::date AS j, \
+            '2021-03-14 15:09:26.535'::timestamp AS k, \
+            '2021-03-14 15:09:26.535+00'::timestamptz AS l, \
+            '{\"x\":1}'::json AS m, 'hi'::text AS n";
+
+        // Fixa o fuso a UTC para o output text do timestamptz ser determinístico.
+        conn.simple_query("SET TIME ZONE 'UTC'").expect("set timezone failed");
+
+        let text = conn.simple_query(sql).expect("simple query failed");
+        let bin = conn.query_params(sql, &[]).expect("extended query failed");
+
+        assert_eq!(text.columns, bin.columns, "column names differ");
+        assert_eq!(text.rows.len(), 1);
+        assert_eq!(bin.rows.len(), 1);
+        for (idx, (t, b)) in text.rows[0].iter().zip(bin.rows[0].iter()).enumerate() {
+            // O timestamptz em texto traz o sufixo de fuso (`+00`); o binário guarda o
+            // instante UTC sem fuso. Em UTC representam o mesmo instante — comparamos
+            // sem o sufixo. Para todos os outros tipos a igualdade é exata.
+            if text.columns[idx] == "l" {
+                if let (Cell::Text(t), Cell::Text(b)) = (t, b) {
+                    assert_eq!(
+                        t.trim_end_matches("+00"),
+                        b.as_str(),
+                        "timestamptz instant differs"
+                    );
+                    continue;
+                }
+            }
+            assert_eq!(t, b, "text != binary at column {idx} ({})", text.columns[idx]);
+        }
+
+        // Sanidade extra: o numeric grande tem de manter todos os dígitos (sem perda).
+        assert_eq!(
+            bin.rows[0][8],
+            Cell::Text("123456789012345678901234567890.123456789".into())
+        );
 
         conn.close();
     }
