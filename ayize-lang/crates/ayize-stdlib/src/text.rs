@@ -197,6 +197,38 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Quebra `s` em linhas com no máximo `width` *code points* cada, quebrando só em
+/// espaços (greedy word-wrap). As quebras de linha existentes (`\n`) são preservadas
+/// (cada parágrafo é quebrado em separado). Uma palavra maior que `width` fica sozinha
+/// na sua linha (não é cortada a meio). `width == 0` devolve `s` inalterado.
+pub fn wrap(s: &str, width: usize) -> String {
+    if width == 0 {
+        return s.to_string();
+    }
+    let mut out: Vec<String> = Vec::new();
+    for paragraph in s.split('\n') {
+        let mut line = String::new();
+        let mut line_len = 0usize;
+        for word in paragraph.split_whitespace() {
+            let wlen = word.chars().count();
+            if line.is_empty() {
+                line.push_str(word);
+                line_len = wlen;
+            } else if line_len + 1 + wlen <= width {
+                line.push(' ');
+                line.push_str(word);
+                line_len += 1 + wlen;
+            } else {
+                out.push(std::mem::take(&mut line));
+                line.push_str(word);
+                line_len = wlen;
+            }
+        }
+        out.push(line); // pode ser vazia (parágrafo em branco preservado)
+    }
+    out.join("\n")
+}
+
 /// Similaridade em `[0, 1]`: `1 - distância / max(len)`. `1.0` para strings iguais,
 /// `0.0` para nada em comum (de comprimento igual). Útil como score de fuzzy-match.
 pub fn similarity(a: &str, b: &str) -> f64 {
@@ -210,6 +242,17 @@ pub fn similarity(a: &str, b: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrap_quebra_em_espacos() {
+        assert_eq!(wrap("the quick brown fox", 9), "the quick\nbrown fox");
+        assert_eq!(wrap("hello world", 100), "hello world"); // cabe tudo
+        // palavra maior que a largura fica sozinha (não corta).
+        assert_eq!(wrap("a supercalifragilistic b", 5), "a\nsupercalifragilistic\nb");
+        // \n existente é preservado (parágrafos separados).
+        assert_eq!(wrap("a b\nc d", 3), "a b\nc d");
+        assert_eq!(wrap("anything", 0), "anything"); // width 0 = sem mudança
+    }
 
     #[test]
     fn levenshtein_e_similaridade() {

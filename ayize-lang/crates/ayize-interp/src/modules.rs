@@ -268,10 +268,15 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("nfkd", text_nfkd),
                 ("levenshtein", text_levenshtein),
                 ("similarity", text_similarity),
+                ("wrap", text_wrap),
             ],
         )),
         "chat" => Some(module("chat", &[("render", chat_render)])),
         "retry" => Some(module("retry", &[("run", retry_run)])),
+        "collections" => Some(module(
+            "collections",
+            &[("counter", coll_counter), ("most_common", coll_most_common)],
+        )),
         "vec" => Some(module(
             "vec",
             &[
@@ -3373,6 +3378,48 @@ fn text_similarity(args: &[Value]) -> Result<Value, String> {
     let a = arg_str(args, 0, "similarity")?;
     let b = arg_str(args, 1, "similarity")?;
     Ok(Value::Float(ayize_stdlib::text::similarity(&a, &b)))
+}
+fn text_wrap(args: &[Value]) -> Result<Value, String> {
+    let s = arg_str(args, 0, "wrap")?;
+    let width = req_count(args, 1, "wrap width")?;
+    Ok(Value::Str(Rc::new(ayize_stdlib::text::wrap(&s, width))))
+}
+
+// ── collections (Counter / frequências) ──────────────────────────────────────
+/// Conta as ocorrências dos elementos de uma lista, com a chave = representação textual
+/// do elemento (ordem de inserção preservada).
+fn counts_of(args: &[Value], what: &str) -> Result<Vec<(String, i64)>, String> {
+    let xs = match args.first() {
+        Some(Value::List(xs)) => xs,
+        _ => return Err(format!("{}: collections.{what}: o 1.º argumento tem de ser uma lista", Code::E0531.as_str())),
+    };
+    let mut counts: Vec<(String, i64)> = Vec::new();
+    for v in xs.borrow().iter() {
+        let key = crate::value::display(v);
+        match counts.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, c)) => *c += 1,
+            None => counts.push((key, 1)),
+        }
+    }
+    Ok(counts)
+}
+
+fn coll_counter(args: &[Value]) -> Result<Value, String> {
+    let counts = counts_of(args, "counter")?;
+    let pairs: Vec<(String, Value)> = counts.into_iter().map(|(k, c)| (k, Value::Int(c))).collect();
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
+}
+
+fn coll_most_common(args: &[Value]) -> Result<Value, String> {
+    let mut counts = counts_of(args, "most_common")?;
+    // ordena por contagem desc; empate → chave asc (determinístico).
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    if let Some(n) = args.get(1) {
+        let n = as_int(n, "most_common n")?.max(0) as usize;
+        counts.truncate(n);
+    }
+    let out: Vec<Value> = counts.into_iter().map(|(k, c)| Value::Tuple(Rc::new(vec![Value::Str(Rc::new(k)), Value::Int(c)]))).collect();
+    Ok(list_v(out))
 }
 
 // ── chat (templates de conversa) ─────────────────────────────────────────────
