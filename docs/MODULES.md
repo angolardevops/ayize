@@ -147,7 +147,7 @@ Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQL
 |---|---|
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) para leitura |
 | `sql.sqlite_exec(path, sql) -> Result<int>` | escreve (CREATE TABLE/INSERT/UPDATE/DELETE/DROP TABLE, `CREATE [UNIQUE] INDEX`/`DROP INDEX`), com `WHERE` rico, `AUTOINCREMENT` e `UNIQUE`; cria o ficheiro se não existir; devolve linhas afetadas |
-| `sql.sqlite_query(path, sql) -> Result<list[map]>` | corre um `SELECT * \| col,… FROM t [WHERE …] [ORDER BY col [ASC\|DESC]] [LIMIT n]`; linhas como `{coluna: valor}` |
+| `sql.sqlite_query(path, sql) -> Result<list[map]>` | corre um `SELECT` rico — projeção `* \| t.* \| col [AS x] \| FN(col)…`, `JOIN … ON a.x=b.y` (+ aliases), `WHERE …`, `GROUP BY`/`HAVING`, agregações (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`), `ORDER BY a [ASC\|DESC], b…`, `LIMIT n`; linhas como `{coluna: valor}` |
 | `sql.sqlite_vacuum(path) -> Result<nil>` | compacta/desfragmenta o ficheiro (reescrita densa e atómica) |
 | `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
 | `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
@@ -156,8 +156,8 @@ Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQL
 
 **`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
 `rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
-`{coluna: valor}`), `query_sql(sql) -> Result<list[map]>` (um `SELECT` com `WHERE`/`ORDER
-BY`/`LIMIT`), `exec(sql) -> Result<int>` (escrita: CREATE/INSERT/UPDATE/DELETE/DROP +
+`{coluna: valor}`), `query_sql(sql) -> Result<list[map]>` (um `SELECT` rico — ver abaixo),
+`exec(sql) -> Result<int>` (escrita: CREATE/INSERT/UPDATE/DELETE/DROP +
 `CREATE [UNIQUE] INDEX`/`DROP INDEX`, reescrita atómica do ficheiro). O `WHERE` (em
 `UPDATE`/`DELETE`/`SELECT`) é uma expressão rica: comparações `= == != <> < <= > >=`
 (numéricas ou de texto), `IS [NOT] NULL`, `LIKE` (`%`/`_`, *case-insensitive* ASCII),
@@ -167,11 +167,20 @@ pseudo-coluna `rowid` é suportada. Suporta ainda **`AUTOINCREMENT`** (rowid mon
 reconstruída de raiz a cada escrita) com **`UNIQUE`** (duplicado → erro, ficheiro intacto;
 `NULL`s distintos), e **preserva triggers/views** *verbatim*. `vacuum() -> Result<nil>`
 compacta o ficheiro; uma mutação que não altera nada **não** reescreve o ficheiro
-(caminho rápido no-op). Tipos:
-int/float/texto/`nil`/blob (lista de bytes). Validado contra o `sqlite3` (Python) —
-`PRAGMA integrity_check = ok`, `index_list`/`EXPLAIN QUERY PLAN`, *round-trip* de BDs
-com índice + AUTOINCREMENT; parser *fuzz-tested* (à prova de ficheiros corrompidos); a
-escrita recusa `WITHOUT ROWID` (armazenamento diferente; faseado).
+(caminho rápido no-op). O **`SELECT`** (`sqlite_query`/`query_sql`) é rico, avaliado em
+memória: projeção `*`, `t.*`, `col [AS x]`, `t.col` e agregações
+(`COUNT(*)`/`COUNT(col)`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`); `INNER JOIN t2 ON a.x = b.y`
+(igualdade) e *cross join* via `,` (+ aliases de tabela `FROM t a` e refs qualificadas
+`a.col`; *nested-loop* em memória); `GROUP BY col[, col…]` com `HAVING <expr>` (o mesmo
+motor do `WHERE`, sobre a linha agregada/representativa do grupo); `ORDER BY a ASC, b
+DESC, …` multi-coluna (ordem de tipos do SQLite: NULL < número < texto < blob); `LIMIT n`.
+Suporta também **tabelas `WITHOUT ROWID`** (leitura **e** escrita): armazenadas na B-tree
+de índice da PRIMARY KEY (colunas da PK primeiro no registo, depois as restantes; ordenadas
+e únicas pela PK). Tipos: int/float/texto/`nil`/blob (lista de bytes). Validado contra o
+`sqlite3` (Python) — `PRAGMA integrity_check = ok`, `index_list`/`EXPLAIN QUERY PLAN`,
+*round-trip* de BDs com índice + AUTOINCREMENT + `WITHOUT ROWID`, e o `SELECT` rico
+(agregações/GROUP BY/HAVING/JOIN/multi-ORDER) cruzado linha-a-linha; parser *fuzz-tested*
+(à prova de ficheiros corrompidos).
 
 **`PgConn`** (PostgreSQL) — `query(sql [, params]) -> Result<list[map]>`,
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
