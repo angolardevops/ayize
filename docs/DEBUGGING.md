@@ -81,12 +81,18 @@ O `ayize lint` (e o `ayize check`) inclui ainda um conjunto de *lints* estilo
 `go vet` — construções legais mas suspeitas, reportadas como **avisos** que
 **não** bloqueiam `ayize run`:
 
+- `W0002` — código inalcançável (após `return`, `break` ou `continue`);
 - `W0004` — variável que faz *shadow* de uma ligação anterior;
 - `W0005` — auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`);
 - `W0006` — comparação de um valor consigo próprio (`x == x`, sempre constante);
 - `W0007` — braço de `match` inalcançável (após um curinga ou literal duplicado);
 - `W0008` — resultado `Result` ignorado (analogia ao errcheck do Go): trata-o,
-  liga-o, usa `?`, ou descarta com `_ = f()`.
+  liga-o, usa `?`, ou descarta com `_ = f()`;
+- `W0009` — variável `let mut` nunca re-atribuída (mutar contentores não exige `mut`);
+- `W0010` — divisão/módulo por zero literal (`a / 0`, `a % 0`);
+- `W0011` — condição constante (`if true`/`if false`, `while false`);
+- `W0012` — comparação com um literal booleano (`x == true` → `x`);
+- `W0013` — alias de import redundante (`import x as x`).
 
 ```console
 $ ayize lint app.az

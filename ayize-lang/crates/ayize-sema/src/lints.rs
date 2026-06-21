@@ -3,16 +3,24 @@
 //! `ayize lint` e `ayize check`. Complementam os erros duros (E0431/E0432).
 //!
 //! Lints implementados:
+//! - W0002: código inalcançável (após `return`/`break`/`continue`) — ver `deadcode.rs`.
 //! - W0004: variável que faz *shadow* de uma ligação anterior.
 //! - W0005: auto-atribuição (`x = x`, `a.f = a.f`, `a[i] = a[i]`) sem efeito.
 //! - W0006: comparação redundante de um valor consigo próprio (`e == e`).
 //! - W0007: braço de `match` inalcançável (após um curinga, ou literal duplicado).
 //! - W0008: resultado `Result` ignorado (analogia ao errcheck do Go).
+//! - W0010: divisão/módulo por zero literal (`a / 0`, `a % 0`).
+//! - W0011: condição constante (`if true`/`if false`, `while false`).
+//! - W0012: comparação com um literal booleano (`x == true`, `x != false`).
+//! - W0013: alias de import redundante (`import x as x`) — detectado na fonte.
+//!
+//! O W0009 (`mut` desnecessário) vive no resolver, que conhece as re-atribuições.
 //!
 //! Todos são puramente sobre a AST (sem inferência de tipos completa), para
 //! serem fiáveis e sem ruído.
 
 use crate::diag::Diagnostic;
+use ayize_lexer::Token;
 use ayize_parser::ast::{BinOp, Block, Expr, Function, Pattern, Program, SelectOp, Stmt};
 use std::collections::HashSet;
 
@@ -38,6 +46,67 @@ pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
     out
 }
 
+/// Lints que precisam da FONTE/tokens (não dão para fazer só com a AST).
+///
+/// Hoje: **W0013** — alias de import redundante (`import x as x`). A AST guarda
+/// `imports: Vec<(módulo, binding)>` e um `import x` simples também tem
+/// `módulo == binding`, por isso é IMPOSSÍVEL distinguir `import x` de `import x as x`
+/// só pela AST. Fazemo-lo por uma varredura de tokens: procuramos a sequência
+/// `import <…ident…> as <ident>` e avisamos quando o último segmento do módulo é
+/// igual ao alias. Nunca dispara num `import x` simples (não há token `as`).
+pub fn run_source_lints(src: &str) -> Vec<Diagnostic> {
+    let mut out = Vec::new();
+    let toks = match ayize_lexer::tokenize(src) {
+        Ok(t) => t,
+        Err(_) => return out, // a fonte não lexa: nada a dizer (o erro é reportado noutro lado).
+    };
+    let toks: Vec<&Token> = toks.iter().map(|(t, _)| t).collect();
+    let mut i = 0;
+    while i < toks.len() {
+        if *toks[i] == Token::Import {
+            // O primeiro ident após `import` é o início do caminho do módulo.
+            let mut j = i + 1;
+            let mut last_seg: Option<&str> = None;
+            // <ident> ( . <ident> )*  — segue o caminho pontuado, guardando o último segmento.
+            while j < toks.len() {
+                match toks[j] {
+                    Token::Ident(s) if s != "as" => {
+                        last_seg = Some(s.as_str());
+                        j += 1;
+                        // consome um `.ident` se vier a seguir.
+                        if j + 1 < toks.len()
+                            && *toks[j] == Token::Dot
+                            && matches!(toks[j + 1], Token::Ident(_))
+                        {
+                            j += 1; // o `.`; o próximo ciclo apanha o ident.
+                            continue;
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            // `as <alias>` — alias redundante se for igual ao último segmento do módulo.
+            if j + 1 < toks.len() {
+                if let (Token::Ident(as_kw), Token::Ident(alias)) = (toks[j], toks[j + 1]) {
+                    if as_kw == "as" {
+                        if let Some(seg) = last_seg {
+                            if seg == alias.as_str() {
+                                out.push(Diagnostic::warn(
+                                    "W0013",
+                                    format!("redundant import alias — `import {seg} as {seg}` is the same as `import {seg}`"),
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Uma função devolve `Result` se a sua anotação de retorno é `Result<...>`.
 fn returns_result(f: &Function) -> bool {
     matches!(&f.ret, Some(ayize_parser::ast::Type::Named(n)) if n == "Result")
@@ -47,6 +116,8 @@ fn lint_function(f: &Function, result_fns: &HashSet<&str>, out: &mut Vec<Diagnos
     // W0004 precisa do contexto de escopos: começamos com os parâmetros visíveis.
     let mut scopes: Vec<HashSet<String>> = vec![f.params.iter().map(|p| p.name.clone()).collect()];
     lint_block(&f.body, &mut scopes, result_fns, out);
+    // W0002 — código inalcançável (após `return`/`break`/`continue`).
+    crate::deadcode::check_dead_code(&f.body, out);
 }
 
 /// Percorre um bloco num novo escopo, aplicando todos os lints.
@@ -150,6 +221,7 @@ fn lint_stmt(
             else_block,
         } => {
             check_self_compare(cond, out);
+            check_const_if_cond(cond, out); // W0011
             lint_block(then_block, scopes, result_fns, out);
             if let Some(eb) = else_block {
                 lint_block(eb, scopes, result_fns, out);
@@ -187,6 +259,11 @@ fn lint_stmt(
         }
         Stmt::While { cond, body } => {
             check_self_compare(cond, out);
+            // W0011 — `while false` é um ciclo morto. `while true` é o ciclo infinito
+            // idiomático: NÃO avisamos.
+            if matches!(cond, Expr::Bool(false)) {
+                out.push(Diagnostic::warn("W0011", "condition is always false"));
+            }
             lint_block(body, scopes, result_fns, out);
         }
         Stmt::Loop { body } => lint_block(body, scopes, result_fns, out),
@@ -271,6 +348,7 @@ fn is_shadowing(scopes: &[HashSet<String>], name: &str) -> bool {
 /// efeitos colaterais e emite W0006.
 fn check_self_compare(e: &Expr, out: &mut Vec<Diagnostic>) {
     if let Expr::Binary { op, left, right } = e {
+        // W0006 — `e <op> e` (operandos idênticos e sem efeitos).
         if is_comparison(op) && side_effect_free(left) && exprs_equal(left, right) {
             let verdict = always_verdict(op);
             out.push(Diagnostic::warn(
@@ -284,6 +362,19 @@ fn check_self_compare(e: &Expr, out: &mut Vec<Diagnostic>) {
                 ),
             ));
         }
+        // W0010 — divisão/módulo por zero literal (`a / 0`, `a % 0`, `a / 0.0`).
+        if matches!(op, BinOp::Div | BinOp::Mod) && is_literal_zero(right) {
+            out.push(Diagnostic::warn(
+                "W0010",
+                "division or modulo by zero (always fails at runtime)",
+            ));
+        }
+        // W0012 — comparação com um literal booleano (`x == true`, `x != false`).
+        if matches!(op, BinOp::Eq | BinOp::Ne) {
+            if let Some(d) = bool_compare_lint(op, left, right) {
+                out.push(d);
+            }
+        }
     }
     // recorre às sub-expressões (em qualquer variante).
     walk_subexprs(e, &mut |sub| check_self_compare(sub, out));
@@ -296,6 +387,7 @@ fn check_self_compare(e: &Expr, out: &mut Vec<Diagnostic>) {
             else_block,
         } => {
             check_self_compare(cond, out);
+            check_const_if_cond(cond, out); // W0011 também em `if` na posição de expressão
             check_block_self_compare(then_block, out);
             if let Some(eb) = else_block {
                 check_block_self_compare(eb, out);
@@ -407,6 +499,60 @@ fn is_comparison(op: &BinOp) -> bool {
         op,
         BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
     )
+}
+
+// --- W0010 div/mod por zero ----------------------------------------------
+
+/// `true` se a expressão é o literal `0` (int) ou `0.0` (float). Só literais
+/// directos contam — não tentamos avaliar constantes (conservador, sem ruído).
+fn is_literal_zero(e: &Expr) -> bool {
+    matches!(e, Expr::Int(0)) || matches!(e, Expr::Float(f) if *f == 0.0)
+}
+
+// --- W0011 condição constante --------------------------------------------
+
+/// Emite W0011 se a condição de um `if` é um literal booleano (`if true`/`if false`).
+fn check_const_if_cond(cond: &Expr, out: &mut Vec<Diagnostic>) {
+    if let Expr::Bool(b) = cond {
+        out.push(Diagnostic::warn(
+            "W0011",
+            format!("condition is always {b}"),
+        ));
+    }
+}
+
+// --- W0012 comparação com literal booleano -------------------------------
+
+/// Para `x == true`/`x != false`/etc. (um dos lados é um literal booleano),
+/// produz o aviso W0012 com uma sugestão simples. Não dispara para `true == false`
+/// (ambos literais) — isso é uma condição constante, do âmbito do W0011/W0006.
+fn bool_compare_lint(op: &BinOp, left: &Expr, right: &Expr) -> Option<Diagnostic> {
+    let (other, is_eq) = match (left, right) {
+        (Expr::Bool(_), Expr::Bool(_)) => return None, // ambos literais: não é este lint
+        (Expr::Bool(b), _) => (render(right), bool_compare_keeps(*b, op)),
+        (_, Expr::Bool(b)) => (render(left), bool_compare_keeps(*b, op)),
+        _ => return None,
+    };
+    let suggestion = if is_eq {
+        format!("`{other}`")
+    } else {
+        format!("`!{other}`")
+    };
+    Some(Diagnostic::warn(
+        "W0012",
+        format!("comparison with a bool literal — simplify to {suggestion}"),
+    ))
+}
+
+/// Dado o literal booleano `lit` e o operador, indica se a comparação é
+/// equivalente ao próprio operando (`true` ⇒ sugere `x`) ou à sua negação
+/// (`false` ⇒ sugere `!x`). `x == true`/`x != false` ⇒ `x`; `x == false`/`x != true` ⇒ `!x`.
+fn bool_compare_keeps(lit: bool, op: &BinOp) -> bool {
+    match op {
+        BinOp::Eq => lit,
+        BinOp::Ne => !lit,
+        _ => true,
+    }
 }
 
 /// O veredicto constante de `e <op> e` (operandos iguais). NaN-agnóstico: para
@@ -771,5 +917,165 @@ mod tests {
         // chamadas de stdlib (sem anotação vista) nunca disparam W0008.
         let d = codes("import io\nfn main() { io.write(\"/tmp/x\", \"y\")  return 0 }");
         assert!(!d.contains(&"W0008"), "stdlib é conservador: {d:?}");
+    }
+
+    // --- W0002 código morto após break/continue ---------------------------
+    #[test]
+    fn w0002_after_break() {
+        let d = codes("fn f() { while true { break  print(1) }  return 0 }");
+        assert!(d.contains(&"W0002"), "esperava W0002 após break, veio {d:?}");
+    }
+
+    #[test]
+    fn w0002_after_continue() {
+        let d = codes("fn f() { for i in [1] { continue  print(i) }  return 0 }");
+        assert!(d.contains(&"W0002"), "esperava W0002 após continue, veio {d:?}");
+    }
+
+    #[test]
+    fn w0002_after_return() {
+        let d = codes("fn f() { return 1  print(2) }");
+        assert!(d.contains(&"W0002"), "esperava W0002 após return, veio {d:?}");
+    }
+
+    #[test]
+    fn w0002_break_inside_if_does_not_flag_siblings() {
+        // um `break` dentro de um `if` no fim do bloco NÃO torna inalcançável o que
+        // vem depois do `if` (o `if` pode não ser tomado).
+        let d = codes("fn f() { while true { if true { break }  print(1) }  return 0 }");
+        assert!(!d.contains(&"W0002"), "break dentro de if não marca irmãos: {d:?}");
+    }
+
+    // --- W0010 divisão/módulo por zero ------------------------------------
+    #[test]
+    fn w0010_div_by_zero() {
+        let d = codes("fn f(a) { return a / 0 }");
+        assert!(d.contains(&"W0010"), "esperava W0010, veio {d:?}");
+    }
+
+    #[test]
+    fn w0010_mod_by_zero() {
+        let d = codes("fn f(a) { return a % 0 }");
+        assert!(d.contains(&"W0010"), "esperava W0010, veio {d:?}");
+    }
+
+    #[test]
+    fn w0010_float_zero() {
+        let d = codes("fn f(a) { return a / 0.0 }");
+        assert!(d.contains(&"W0010"), "esperava W0010 em 0.0, veio {d:?}");
+    }
+
+    #[test]
+    fn w0010_nonzero_not_flagged() {
+        let d = codes("fn f(a) { return a / 2 }");
+        assert!(!d.contains(&"W0010"), "divisor != 0 não dispara: {d:?}");
+    }
+
+    #[test]
+    fn w0010_var_divisor_not_flagged() {
+        // só o literal 0 conta — `a / b` (b variável) não é estaticamente zero.
+        let d = codes("fn f(a, b) { return a / b }");
+        assert!(!d.contains(&"W0010"), "divisor variável não dispara: {d:?}");
+    }
+
+    // --- W0011 condição constante -----------------------------------------
+    #[test]
+    fn w0011_if_true() {
+        let d = codes("fn f() { if true { return 1 }  return 0 }");
+        assert!(d.contains(&"W0011"), "esperava W0011 em `if true`, veio {d:?}");
+    }
+
+    #[test]
+    fn w0011_if_false() {
+        let d = codes("fn f() { if false { return 1 }  return 0 }");
+        assert!(d.contains(&"W0011"), "esperava W0011 em `if false`, veio {d:?}");
+    }
+
+    #[test]
+    fn w0011_while_false() {
+        let d = codes("fn f() { while false { return 1 }  return 0 }");
+        assert!(d.contains(&"W0011"), "esperava W0011 em `while false`, veio {d:?}");
+    }
+
+    #[test]
+    fn w0011_while_true_not_flagged() {
+        // `while true` é o ciclo infinito idiomático — NÃO avisamos.
+        let d = codes("fn f() { while true { break }  return 0 }");
+        assert!(!d.contains(&"W0011"), "`while true` é idiomático: {d:?}");
+    }
+
+    #[test]
+    fn w0011_dynamic_cond_not_flagged() {
+        let d = codes("fn f(x) { if x { return 1 }  return 0 }");
+        assert!(!d.contains(&"W0011"), "condição dinâmica não dispara: {d:?}");
+    }
+
+    // --- W0012 comparação com literal booleano ----------------------------
+    #[test]
+    fn w0012_eq_true() {
+        let d = codes("fn f(x) { if x == true { return 1 }  return 0 }");
+        assert!(d.contains(&"W0012"), "esperava W0012, veio {d:?}");
+    }
+
+    #[test]
+    fn w0012_ne_false() {
+        let d = codes("fn f(x) { if x != false { return 1 }  return 0 }");
+        assert!(d.contains(&"W0012"), "esperava W0012, veio {d:?}");
+    }
+
+    #[test]
+    fn w0012_literal_on_left() {
+        let d = codes("fn f(x) { if true == x { return 1 }  return 0 }");
+        assert!(d.contains(&"W0012"), "literal à esquerda também conta: {d:?}");
+    }
+
+    #[test]
+    fn w0012_eq_false_suggests_negation() {
+        let d = lint("fn f(x) { if x == false { return 1 }  return 0 }");
+        assert!(
+            d.iter().any(|x| x.code == "W0012" && x.msg.contains("!x")),
+            "deve sugerir `!x`, veio {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0012_distinct_operands_not_flagged() {
+        let d = codes("fn f(x, y) { if x == y { return 1 }  return 0 }");
+        assert!(!d.contains(&"W0012"), "x == y não envolve literal bool: {d:?}");
+    }
+
+    #[test]
+    fn w0012_both_literals_not_flagged_as_w0012() {
+        // `true == false` é uma condição constante (W0006), não W0012.
+        let d = codes("fn f() { if true == false { return 1 }  return 0 }");
+        assert!(!d.contains(&"W0012"), "ambos literais não é W0012: {d:?}");
+    }
+
+    // --- W0013 alias de import redundante (varredura de tokens) ------------
+    #[test]
+    fn w0013_redundant_alias() {
+        let d = run_source_lints("import math as math\nfn main() { return math.sqrt(4.0) }");
+        assert!(
+            d.iter().any(|x| x.code == "W0013"),
+            "esperava W0013 em `import math as math`, veio {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0013_plain_import_not_flagged() {
+        let d = run_source_lints("import math\nfn main() { return math.sqrt(4.0) }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0013"),
+            "`import math` (sem `as`) NÃO deve disparar: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0013_distinct_alias_not_flagged() {
+        let d = run_source_lints("import math as m\nfn main() { return m.sqrt(4.0) }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0013"),
+            "alias distinto não dispara: {d:?}"
+        );
     }
 }

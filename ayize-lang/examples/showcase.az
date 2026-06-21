@@ -28,7 +28,7 @@ fn parse_nota(linha) {
 fn main() {
     // ── coleções + closures: parse, filtra, ordena, junta ───────────────────
     let linhas = ["ana=8", "rui=5", "zix=lixo", "eva=9", "ze=3"]
-    let mut notas = []
+    let notas = []
     for linha in linhas {
         let r = parse_nota(linha)
         if is_ok(r) {
@@ -49,7 +49,7 @@ fn main() {
     print("desvio aprox: ${math.sqrt(2.0)}")
 
     // ── mapa: contagem + iteração com destructuring + `in` ──────────────────
-    let mut contagem = {}
+    let contagem = {}
     for n in notas {
         let chave = if n >= 5 { "ok" } else { "rep" }    // `if` como expressão
         contagem[chave] = unwrap_or_zero(contagem, chave) + 1
