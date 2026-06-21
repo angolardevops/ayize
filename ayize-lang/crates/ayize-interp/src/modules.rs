@@ -3561,8 +3561,8 @@ fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) ->
 
 // ── sql.postgres (cliente PostgreSQL wire protocol, sem driver externo) ───────
 
-/// Opções de ligação resolvidas: host, port, user, database, password, timeouts.
-type PgOpts = (String, u16, String, String, Option<String>, u64, u64);
+/// Opções de ligação resolvidas: host, port, user, database, password, timeouts, sslmode.
+type PgOpts = (String, u16, String, String, Option<String>, u64, u64, String);
 
 /// Lê as opções de `sql.postgres(...)`: ou uma URL `postgres://user:pass@host:port/db`,
 /// ou um mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms}`.
@@ -3592,7 +3592,17 @@ fn parse_pg_opts(args: &[Value]) -> Result<PgOpts, String> {
                 Some(Value::Int(n)) if n >= 0 => n as u64,
                 _ => 0,
             };
-            Ok((host, port, user, database, password, to("connect_timeout_ms"), to("read_timeout_ms")))
+            let sslmode = get("sslmode").and_then(|v| as_s(&v)).unwrap_or_else(|| "prefer".to_string());
+            Ok((
+                host,
+                port,
+                user,
+                database,
+                password,
+                to("connect_timeout_ms"),
+                to("read_timeout_ms"),
+                sslmode,
+            ))
         }
         _ => Err(format!(
             "{}: postgres expects a URL string or an options map, got {}",
@@ -3608,8 +3618,16 @@ fn parse_pg_url(url: &str) -> Result<PgOpts, String> {
         .strip_prefix("postgres://")
         .or_else(|| url.strip_prefix("postgresql://"))
         .ok_or_else(|| format!("{}: postgres URL must start with postgres://", Code::E0533.as_str()))?;
-    // Separa a query-string (?sslmode=...) — ignorada por agora.
-    let rest = rest.split('?').next().unwrap_or(rest);
+    // Separa a query-string (?sslmode=...) — lê o `sslmode` se vier.
+    let (rest, query) = match rest.split_once('?') {
+        Some((r, q)) => (r, Some(q)),
+        None => (rest, None),
+    };
+    let sslmode = query
+        .and_then(|q| {
+            q.split('&').find_map(|kv| kv.strip_prefix("sslmode=").map(|v| v.to_string()))
+        })
+        .unwrap_or_else(|| "prefer".to_string());
     // [userinfo@]hostport[/db]
     let (authority, database) = match rest.split_once('/') {
         Some((a, db)) => (a, db.to_string()),
@@ -3632,12 +3650,16 @@ fn parse_pg_url(url: &str) -> Result<PgOpts, String> {
     };
     let host = if host.is_empty() { "localhost".to_string() } else { host };
     let database = if database.is_empty() { user.clone() } else { database };
-    Ok((host, port, user, database, password, 0, 0))
+    Ok((host, port, user, database, password, 0, 0, sslmode))
 }
 
 /// `sql.postgres(url_ou_opts) -> Result<PgConn>` — liga-se a um servidor PostgreSQL.
 fn sql_postgres(args: &[Value]) -> Result<Value, String> {
-    let (host, port, user, database, password, conn_to, read_to) = parse_pg_opts(args)?;
+    let (host, port, user, database, password, conn_to, read_to, sslmode) = parse_pg_opts(args)?;
+    let sslmode = match ayize_stdlib::postgres::SslMode::parse(&sslmode) {
+        Ok(m) => m,
+        Err(e) => return Ok(err(format!("{}: {e}", Code::E0533.as_str()))),
+    };
     Ok(
         match ayize_stdlib::postgres::Conn::connect(
             &host,
@@ -3647,6 +3669,7 @@ fn sql_postgres(args: &[Value]) -> Result<Value, String> {
             password.as_deref(),
             conn_to,
             read_to,
+            sslmode,
         ) {
             Ok(c) => ok(obj("PgConn", c)),
             Err(e) => err(format!("{}: postgres connect failed: {e}", Code::E0536.as_str())),
