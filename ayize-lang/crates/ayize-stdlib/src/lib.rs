@@ -42,6 +42,7 @@ pub mod nn;
 pub mod optim;
 pub mod os;
 pub mod path;
+pub mod postgres;
 pub mod quant;
 pub mod random;
 pub mod regex;
