@@ -16,8 +16,11 @@
 //! localizada na MIR.
 
 use crate::mir::{
-    BinOp, BlockId, CmpOp, Inst, LocalId, MirFunction, MirProgram, Terminator, Ty, UnOp, ValueId,
+    BinOp, BlockId, BoolOp, CmpOp, Inst, LocalId, MirFunction, MirProgram, Terminator, Ty, UnOp,
+    ValueId,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Um valor de runtime da MIR. Pequeno — só o que o subset produz.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,8 +29,12 @@ pub enum MirValue {
     Float(f64),
     Bool(bool),
     Tuple(Vec<MirValue>),
-    /// Um struct: índice do tipo + campos por ordem.
-    Struct(u32, Vec<MirValue>),
+    /// Um struct: índice do tipo + campos por ordem. Os campos vivem num
+    /// `Rc<RefCell<…>>` para dar **semântica de referência** (como o `Rc` do
+    /// interpretador e o ponteiro do JIT): `StructSet` muta o struct partilhado
+    /// in-place, e leituras subsequentes (mesmo através de outra binding/`self`)
+    /// veem a alteração.
+    Struct(u32, Rc<RefCell<Vec<MirValue>>>),
 }
 
 impl MirValue {
@@ -49,7 +56,7 @@ impl MirValue {
                 format!("({})", parts.join(", "))
             }
             MirValue::Struct(_, fs) => {
-                let parts: Vec<String> = fs.iter().map(MirValue::display).collect();
+                let parts: Vec<String> = fs.borrow().iter().map(MirValue::display).collect();
                 format!("{{{}}}", parts.join(", "))
             }
         }
@@ -139,16 +146,43 @@ fn eval_function(
                     let callee = &program.functions[*func as usize];
                     Some(eval_function(program, callee, argv)?)
                 }
+                Inst::BoolBinary { op, lhs, rhs } => {
+                    // EAGER: ambos os operandos já foram avaliados (espelha o interpretador).
+                    let MirValue::Bool(a) = get(&values, *lhs)? else {
+                        return Err("BoolBinary lhs not bool".to_string());
+                    };
+                    let MirValue::Bool(b) = get(&values, *rhs)? else {
+                        return Err("BoolBinary rhs not bool".to_string());
+                    };
+                    Some(MirValue::Bool(match op {
+                        BoolOp::And => a && b,
+                        BoolOp::Or => a || b,
+                    }))
+                }
                 Inst::StructMake { struct_idx, fields } => {
                     let fs: Vec<MirValue> =
                         fields.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
-                    Some(MirValue::Struct(*struct_idx, fs))
+                    Some(MirValue::Struct(*struct_idx, Rc::new(RefCell::new(fs))))
                 }
                 Inst::StructGet { base, field_idx, .. } => {
                     let MirValue::Struct(_, fs) = get(&values, *base)? else {
                         return Err("StructGet on non-struct".to_string());
                     };
-                    Some(fs[*field_idx as usize].clone())
+                    let field = fs.borrow()[*field_idx as usize].clone();
+                    Some(field)
+                }
+                Inst::StructSet {
+                    base,
+                    field_idx,
+                    val,
+                    ..
+                } => {
+                    let MirValue::Struct(_, fs) = get(&values, *base)? else {
+                        return Err("StructSet on non-struct".to_string());
+                    };
+                    let v = get(&values, *val)?;
+                    fs.borrow_mut()[*field_idx as usize] = v;
+                    None // efeito: muta o struct partilhado, não produz valor legível
                 }
                 Inst::TupleMake { elems } => {
                     let es: Vec<MirValue> =

@@ -1,52 +1,105 @@
-//! Teste diferencial do **backend compilado** (AEP-5): para um corpus de programas no
-//! subset numérico, o resultado do **JIT** (`ayize run --jit`) tem de ser idêntico ao
-//! do **interpretador** (`ayize run`) — o contrato de equivalência `compilado ≡
-//! interpretado`. É o companheiro executável do AEP-5 (como a suite de conformância do
-//! AEP-2 é da SPEC).
+//! Teste diferencial do **backend compilado** (AEP-5 / AEP-0019 Fase 2): para um corpus
+//! de programas, o resultado do **JIT** (`ayize run --jit`) tem de ser idêntico ao do
+//! **interpretador** (`ayize run`) — o contrato `compilado ≡ interpretado`. É o
+//! companheiro executável do AEP-5 e a **rede de segurança** da migração do backend para
+//! baixar a partir da MIR tipada.
+//!
+//! Cobre casos adversariais: `&&`/`||` EAGER com efeito lateral (divisão por zero) — que
+//! AMBOS os modos têm de tratar igual (o interpretador NÃO curto-circuita); overflow
+//! inteiro (caminho de fallback); divisão por zero; recursão profunda (fib); structs
+//! aninhados + métodos + MUTAÇÃO DE CAMPO; tuplos (desempacotar/indexar); `match` com
+//! catch-all; aritmética e comparação int/float mistas.
+//!
+//! Além da equivalência, verifica que cada programa IN-SUBSET é REALMENTE compilado pelo
+//! JIT (a linha de diagnóstico `[compilado e executado via LLVM JIT]` aparece) — para que
+//! a migração não introduza fallbacks silenciosos (regressão de cobertura).
 //!
 //! Só corre a sério quando compilado com a feature `jit` (que exige LLVM 18). Sem ela,
 //! `--jit` cai no interpretador e o teste no-opa (passa), para não bloquear a CI base.
 
 use std::process::Command;
 
-/// Programas no subset compilável (int/float, aritmética, if/match, while/for, recursão,
-/// structs numéricos, booleanos). Cada um deve dar o MESMO resultado por JIT e por interp.
-const CORPUS: &[&str] = &[
-    "fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n",
-    "fn fact(n: int) -> int { if n <= 1 { return 1 } return n * fact(n-1) }\nfn main() -> int { return fact(10) }\n",
-    "fn main() -> int { let mut s = 0  for i in 0..1000 { s = s + i }  return s }\n",
-    "fn main() -> int { let mut n = 1  let mut i = 0  while i < 10 { n = n * 2  i = i + 1 }  return n }\n",
-    "fn area(r: float) -> float { return 3.14159 * r * r }\nfn main() -> float { return area(3.0) }\n",
-    "fn main() -> float { return 17.0 / 5.0 + 1.0 }\n",
-    "fn main() -> int { return if 3 > 2 && 1 < 0 { 10 } else { 20 } }\n",
-    "fn main() -> int { let x = 7  return match x { 0 => 100, 7 => 777, _ => -1 } }\n",
-    "type P { x: int  y: int\n  fn soma(self) -> int { return self.x + self.y } }\nfn main() -> int { let p = P { x: 3, y: 4 }  return p.soma() }\n",
-    "fn main() -> int { return 2 ** 10 + 17 % 5 }\n",
-    // ── tuplos (AEP-0019 Fase 1) — construção, desempacotamento, indexação ──
-    "fn main() -> int { let t = (3, 4)  let (a, b) = t  return a + b }\n",
-    "fn main() -> int { let t = (10, 20, 30)  return t[0] + t[1] + t[2] }\n",
-    "fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return a + b }\n",
-    "fn dist2(a: int, b: int) -> int { let t = (a, b)  let (x, y) = t  return x * x + y * y }\nfn main() -> int { return dist2(3, 4) }\n",
-    // tuplo com string → fora do subset → o JIT cai no interpretador; AMBOS os modos
-    // têm de dar o mesmo resultado (a regra de ouro: nunca um nativo errado).
-    "fn main() -> int { let t = (1, \"x\")  let (a, b) = t  return a }\n",
-    // Result/`?` ainda diferido → fallback; equivalência mantém-se via interpretador.
-    "fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) }\nfn main() -> int { let r = safe(7)?  return r }\n",
+/// Um caso do corpus: `(fonte, in_subset)`. `in_subset == true` significa que o programa
+/// DEVE ser compilado pelo JIT (não cair no interpretador) — verificamos o diagnóstico.
+struct Case {
+    src: &'static str,
+    in_subset: bool,
+}
+const fn c(src: &'static str) -> Case {
+    Case { src, in_subset: true }
+}
+/// Caso fora do subset: o JIT cai no interpretador; ambos têm de dar a MESMA saída.
+const fn fb(src: &'static str) -> Case {
+    Case { src, in_subset: false }
+}
+
+const CORPUS: &[Case] = &[
+    // ── núcleo: aritmética, recursão, controlo de fluxo ──
+    c("fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n"),
+    c("fn fact(n: int) -> int { if n <= 1 { return 1 } return n * fact(n-1) }\nfn main() -> int { return fact(10) }\n"),
+    // recursão profunda (fib(28) — milhares de chamadas).
+    c("fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(28) }\n"),
+    c("fn main() -> int { let mut s = 0  for i in 0..1000 { s = s + i }  return s }\n"),
+    c("fn main() -> int { let mut n = 1  let mut i = 0  while i < 10 { n = n * 2  i = i + 1 }  return n }\n"),
+    c("fn main() -> int { return 2 ** 10 + 17 % 5 }\n"),
+    // ── int/float misto: aritmética e comparação ──
+    c("fn area(r: float) -> float { return 3.14159 * r * r }\nfn main() -> float { return area(3.0) }\n"),
+    c("fn main() -> float { return 17.0 / 5.0 + 1.0 }\n"),
+    c("fn main() -> float { return 3.0 * 2.5 - 1.0 }\n"),
+    c("fn main() -> int { let r = 2.0  if r < 1.5 { return 1 } return 0 }\n"),
+    // ── match (como statement, no subset) com catch-all e BINDING (`k`) ──
+    c("fn f(n: int) -> int {\n  let mut r = 0\n  match n {\n    1 => { r = 11 },\n    2 => { r = 22 },\n    k => { r = k * 100 },\n  }\n  return r\n}\nfn main() -> int { return f(1) + f(2) + f(9) }\n"),
+    // ── if-expr / match-expr (em posição de VALOR): nunca estiveram no subset do JIT
+    //    (nem o antigo nem o novo os baixam) → fallback ao interpretador; mesma saída. ──
+    fb("fn main() -> int { return if 3 > 2 && 1 < 0 { 10 } else { 20 } }\n"),
+    fb("fn main() -> int { let x = 7  return match x { 0 => 100, 7 => 777, _ => -1 } }\n"),
+    // ── structs: método (leitura) ──
+    c("type P { x: int  y: int\n  fn soma(self) -> int { return self.x + self.y } }\nfn main() -> int { let p = P { x: 3, y: 4 }  return p.soma() }\n"),
+    // ── struct: MUTAÇÃO DE CAMPO (cobertura preservada pela MIR `StructSet`) ──
+    c("type P { x: int  y: int }\nfn main() -> int { let mut p = P { x: 1, y: 2 }  p.x = p.x + 10  return p.x + p.y }\n"),
+    // ── struct: método que MUTA self (semântica de referência) ──
+    c("type Conta { saldo: int\n  fn deposita(self, x: int) -> int { self.saldo = self.saldo + x  return self.saldo } }\nfn main() -> int { let c = Conta { saldo: 100 }  c.deposita(50)  return c.deposita(25) }\n"),
+    // ── struct passado a função de topo ──
+    c("type V { a: int  b: int }\nfn soma(v: V) -> int { return v.a + v.b }\nfn main() -> int { let v = V { a: 3, b: 4 }  return soma(v) }\n"),
+    // ── tuplos: construir, desempacotar, indexar, misto ──
+    c("fn main() -> int { let t = (3, 4)  let (a, b) = t  return a + b }\n"),
+    c("fn main() -> int { let t = (10, 20, 30)  return t[0] + t[1] + t[2] }\n"),
+    c("fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return a + b }\n"),
+    c("fn dist2(a: int, b: int) -> int { let t = (a, b)  let (x, y) = t  return x * x + y * y }\nfn main() -> int { return dist2(3, 4) }\n"),
+    // ── `&&`/`||` EAGER com efeito lateral: o interpretador NÃO curto-circuita, por isso
+    //    `(10 / x)` (x=0) ERRA (E0501) mesmo com o lado esquerdo falso. O JIT acende o flag
+    //    de divisão-por-zero e cai no interpretador → AMBOS erram → mesma saída (vazia,
+    //    erro em stderr). É a prova de que não há divergência por curto-circuito. ──
+    fb("fn main() -> int {\n  let x = 0\n  if x != 0 && (10 / x) > 1 { return 1 }\n  return 7\n}\n"),
+    fb("fn main() -> int {\n  let x = 5\n  if x == 5 || (10 / 0) > 1 { return 1 }\n  return 7\n}\n"),
+    // ── overflow inteiro: o JIT verifica e cai no interpretador → ambos erram (E0521) ──
+    fb("fn main() -> int { return 9223372036854775807 + 1 }\n"),
+    fb("fn main() -> int { let mut x = 1  let mut i = 0  while i < 64 { x = x * 2  i = i + 1 }  return x }\n"),
+    // ── divisão por zero: ambos erram (E0501) ──
+    fb("fn main() -> int { let z = 0  return 10 / z }\n"),
+    fb("fn main() -> int { let z = 0  return 10 % z }\n"),
+    // ── fora do subset: tuplo com string → JIT cai no interpretador; mesma saída ──
+    fb("fn main() -> int { let t = (1, \"x\")  let (a, b) = t  return a }\n"),
+    // ── Result/`?` diferido → fallback; equivalência mantém-se via interpretador ──
+    fb("fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) }\nfn main() -> int { let r = safe(7)?  return r }\n"),
 ];
 
-fn run(bin: &str, jit: bool, path: &std::path::Path) -> String {
+/// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.
+/// O segundo campo só é fiável no modo `--jit` (lê o diagnóstico em stderr).
+fn run(bin: &str, jit: bool, path: &std::path::Path) -> (String, bool) {
     let mut cmd = Command::new(bin);
     cmd.arg("run");
     if jit {
         cmd.arg("--jit");
     }
     let out = cmd.arg(path).output().expect("failed to launch ayize");
-    // descarta as linhas de diagnóstico do JIT (começam por '[') e compara o resto.
-    String::from_utf8_lossy(&out.stdout)
+    let stdout = String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter(|l| !l.trim_start().starts_with('['))
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    let compiled = String::from_utf8_lossy(&out.stderr).contains("[compilado e executado via LLVM JIT]");
+    (stdout, compiled)
 }
 
 #[test]
@@ -58,15 +111,29 @@ fn jit_matches_interpreter() {
     let bin = env!("CARGO_BIN_EXE_ayize");
     let dir = std::env::temp_dir();
     let mut failures = Vec::new();
-    for (i, src) in CORPUS.iter().enumerate() {
+    for (i, case) in CORPUS.iter().enumerate() {
         let path = dir.join(format!("ayize_jit_eq_{i}.az"));
-        std::fs::write(&path, src).unwrap();
-        let jit = run(bin, true, &path);
-        let interp = run(bin, false, &path);
+        std::fs::write(&path, case.src).unwrap();
+        let (jit, compiled) = run(bin, true, &path);
+        let (interp, _) = run(bin, false, &path);
         if jit != interp {
-            failures.push(format!("caso {i}:\n--- jit ---\n{jit}\n--- interp ---\n{interp}"));
+            failures.push(format!(
+                "caso {i}: saída diverge\n--- jit ---\n{jit}\n--- interp ---\n{interp}\n--- src ---\n{}",
+                case.src
+            ));
+        }
+        // cobertura: um programa in-subset DEVE ser compilado pelo JIT (não cair no interp).
+        if case.in_subset && !compiled {
+            failures.push(format!(
+                "caso {i}: esperado COMPILAR via JIT, mas caiu no interpretador (regressão de cobertura)\n--- src ---\n{}",
+                case.src
+            ));
         }
         let _ = std::fs::remove_file(&path);
     }
-    assert!(failures.is_empty(), "JIT diverge do interpretador:\n{}", failures.join("\n\n"));
+    assert!(
+        failures.is_empty(),
+        "JIT diverge do interpretador (ou regrediu cobertura):\n{}",
+        failures.join("\n\n")
+    );
 }
