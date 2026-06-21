@@ -344,19 +344,24 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | Código | Significado | Remediação |
 |---|---|---|
 | `W0001` | **parâmetro** de função/lambda nunca usado (estilo Go: não bloqueia) | prefixa com `_` se intencional (variáveis locais são `E0431`, erro) |
-| `W0002` | código inalcançável (depois de `return`) | remove o código morto |
+| `W0002` | código inalcançável (depois de `return`, `break` ou `continue`) | remove o código morto |
 | `W0004` | uma variável faz *shadow* de uma ligação anterior (de um escopo exterior ou re-`let` no mesmo escopo) | renomeia uma das ligações, ou usa `_` se o descarte for intencional |
 | `W0005` | auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`) | remove a atribuição, ou corrige o lado direito |
 | `W0006` | comparação redundante de um valor consigo próprio (`e == e` é sempre verdadeiro; `e != e` sempre falso; etc.) | compara valores diferentes, ou remove a comparação |
 | `W0007` | braço de `match` inalcançável (depois de um curinga `_`/ligação, ou literal duplicado) | remove o braço, ou reordena os braços |
 | `W0008` | resultado `Result` de uma função do utilizador é ignorado (analogia ao errcheck do Go) | trata-o, liga-o (`let r = f()`), usa `?`, ou descarta com `_ = f()` |
+| `W0009` | variável declarada `mut` mas nunca re-atribuída — em Ayize a mutação de contentores (`xs.push(..)`, `m[k] = v`) passa por `Rc<RefCell>` e **não** exige `mut`; só a re-atribuição da ligação (`x = ..`) o exige | troca `let mut x` por `let x` |
+| `W0010` | divisão ou módulo por zero literal (`a / 0`, `a % 0`, `a / 0.0`) — falha sempre em runtime (`E0501`) | corrige o divisor, ou trata o zero antes da operação |
+| `W0011` | condição constante (`if true`/`if false`, `while false`) — ramo redundante ou ciclo morto (`while true` é o ciclo infinito idiomático e **não** dispara) | remove o `if`/ciclo, ou usa uma condição real |
+| `W0012` | comparação com um literal booleano (`x == true`, `x != false`, …) | simplifica para `x` ou `!x` |
+| `W0013` | alias de import redundante (`import x as x` é igual a `import x`) | remove o `as x` |
 
 ### Lints estilo `go vet`
 
-`W0004`–`W0008` são *lints* avançados (estilo `go vet`): construções legais mas
-suspeitas, reportadas como **avisos** — nunca bloqueiam `ayize run`; aparecem em
-`ayize lint` e `ayize check`. São computados sobre a AST (sem inferência de tipos
-completa), por isso são fiáveis e sem ruído.
+`W0002`, `W0004`–`W0013` são *lints* avançados (estilo `go vet`): construções
+legais mas suspeitas, reportadas como **avisos** — nunca bloqueiam `ayize run`;
+aparecem em `ayize lint` e `ayize check`. São computados sobre a AST (sem
+inferência de tipos completa), por isso são fiáveis e sem ruído.
 
 `W0004` — *shadowing*:
 
@@ -442,6 +447,82 @@ $ ayize lint errcheck.az
 
 A escotilha de fuga é o descarte explícito: `let _ = save(1)` ou `_ = save(1)`
 (ou `save(1)?` / `let r = save(1)`) não disparam.
+
+`W0009` — `mut` desnecessário: uma ligação `let mut` que nunca é **re-atribuída**.
+Em Ayize, mutar um contentor (`xs.push(..)`, `m[k] = v`, `r.shuffle(d)`) passa por
+`Rc<RefCell>` e **não** exige `mut`; só re-atribuir a própria ligação (`x = ..`,
+ou o compound `x += ..`) o exige. O `_`-prefixo silencia o aviso.
+
+```ayize
+fn main() {
+    let mut total = 0     // nunca re-atribuído (só lido) → aviso
+    return total
+}
+```
+
+```console
+$ ayize lint mut.az
+[W0009] warning: variable `total` is declared `mut` but never reassigned (use `let`)
+```
+
+`W0010` — divisão/módulo por zero literal: apanha estaticamente o que de outra
+forma seria o erro de runtime `E0501`.
+
+```ayize
+fn main() {
+    let n = 10
+    return n / 0          // divisão por zero → aviso (falha sempre em runtime)
+}
+```
+
+```console
+$ ayize lint divzero.az
+[W0010] warning: division or modulo by zero (always fails at runtime)
+```
+
+`W0011` — condição constante: `if true`/`if false` (ramo redundante) e `while false`
+(ciclo morto). O `while true` é o ciclo infinito idiomático e **não** dispara.
+
+```ayize
+fn main() {
+    if false { print("nunca corre") }   // condição constante → aviso
+    return 0
+}
+```
+
+```console
+$ ayize lint constcond.az
+[W0011] warning: condition is always false
+```
+
+`W0012` — comparação com um literal booleano: `x == true`/`x != false` é o próprio
+`x`; `x == false`/`x != true` é `!x`.
+
+```ayize
+fn check(x) {
+    if x == true { return 1 }   // redundante → aviso
+    return 0
+}
+```
+
+```console
+$ ayize lint boolcmp.az
+[W0012] warning: comparison with a bool literal — simplify to `x`
+```
+
+`W0013` — alias de import redundante: `import x as x` é idêntico a `import x`.
+Detectado por varredura de tokens (a AST sozinha não distingue `import x` de
+`import x as x`); um `import x` simples **nunca** dispara.
+
+```ayize
+import math as math       // alias redundante → aviso
+fn main() { return math.floor(3.7) }
+```
+
+```console
+$ ayize lint alias.az
+[W0013] warning: redundant import alias — `import math as math` is the same as `import math`
+```
 
 ---
 
