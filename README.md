@@ -77,19 +77,30 @@ Olá, Ayize!
 Um projecto tem um `Ayize.toml` (com a chave `entry`, default `src/main.az`), tal
 como o `cargo` usa o `Cargo.toml`.
 
+> **Novo por aqui?** Começa pelo [tour da linguagem](docs/GETTING-STARTED.md) — o
+> passo intermédio entre este README e a referência completa, com cada exemplo a
+> correr, em 15–20 minutos.
+
 ## A toolchain
 
 | Comando | O que faz |
 |---|---|
 | `ayize new <nome>` | cria um projecto (`Ayize.toml` + `src/main.az`); com `--lib`, cria uma biblioteca |
-| `ayize add <nome> --path <dir>` | instala um pacote local como dependência (ver [docs/PACKAGES.md](docs/PACKAGES.md)) |
 | `ayize run [ficheiro]` | corre o programa (chama `main`) |
 | `ayize check [ficheiro]` | análise estática (nomes, tipos, retornos) sem correr |
 | `ayize fmt [ficheiro]` | formata o código (`--check` só verifica) |
+| `ayize lint [ficheiro]` | avisos: imports/variáveis não usados, código morto, shadowing |
 | `ayize test [ficheiro]` | corre as funções `fn test_*()` (com `assert`); exit ≠ 0 em falha |
+| `ayize bench [ficheiro]` | corre as funções `fn bench_*()` e mede `ns/iter` |
+| `ayize build` | constrói um executável self-contained em `./build/<nome>` |
+| `ayize install` | constrói e instala em `~/.ayize/bin/<nome>` (estilo `go install`) |
+| `ayize add <nome> …` | adiciona uma dependência local (`--path`) ou git (`--git …@<tag>`) |
+| `ayize update` · `ayize tree` · `ayize publish` | re-resolve deps · grafo de deps · publica (tag git) |
+| `ayize doc` | gera a referência da API (stdlib + pacote) em markdown e HTML |
 | `ayize repl` · `ayize serve doc` · `ayize completions <shell>` | REPL · docs no browser · auto-completar |
 
-Sem ficheiro, os comandos descobrem o entrypoint via `Ayize.toml`.
+Sem ficheiro, os comandos descobrem o entrypoint via `Ayize.toml`. Gestão de pacotes
+(`add`/`update`/`tree`/`publish`) em detalhe em [docs/PACKAGES.md](docs/PACKAGES.md).
 
 ## A linguagem em 30 segundos
 
@@ -122,15 +133,18 @@ fn main() {
 }
 ```
 
-Referência completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
+Tour guiado: [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md). Referência
+completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
 [docs/ERRORS.md](docs/ERRORS.md).
 
 ### Documentação
 
 | Documento | Conteúdo |
 |---|---|
+| [docs/GETTING-STARTED.md](docs/GETTING-STARTED.md) | **tour da linguagem** (começa aqui) — runnable, ~15 min |
 | [docs/INSTALL.md](docs/INSTALL.md) | instalar a *toolchain* e a extensão do VSCode |
 | [docs/LANGUAGE.md](docs/LANGUAGE.md) | referência da linguagem |
+| [docs/CONCURRENCY.md](docs/CONCURRENCY.md) · [docs/DEBUGGING.md](docs/DEBUGGING.md) · [docs/TESTING.md](docs/TESTING.md) | concorrência CSP · diagnóstico · testes & benchmarks |
 | [docs/MODULES.md](docs/MODULES.md) | apêndice: todos os módulos *builtin* e as suas funções |
 | [docs/PACKAGES.md](docs/PACKAGES.md) | criar um módulo do zero, `ayize add`, usar |
 | [docs/SPEC.md](docs/SPEC.md) | especificação formal (gramática EBNF, semântica, tipos graduais) |
@@ -201,9 +215,10 @@ ayize/
 
 ## Estado
 
-- Interpretador *tree-walking*, toolchain (`new/run/check/fmt/test`), análise
-  estática (nomes, tipos graduais, retornos, dead-code) e stdlib com 17 módulos
-  chamáveis de `.az`.
+- Interpretador *tree-walking*, toolchain
+  (`new/run/check/fmt/lint/test/bench/build/install/add/update/tree/publish/doc`),
+  análise estática (nomes, tipos graduais, retornos, dead-code) e stdlib com 17+
+  módulos chamáveis de `.az`.
 - Stack de IA: tensores + autograd, nn (Linear/Embedding/LayerNorm), atenção,
   nanoGPT, tokenizer (char + BPE), Adam/SGD, safetensors (`save`/`load`), e
   **finetuning** (classificação + instrução).

@@ -1,0 +1,304 @@
+# Concorrência na Ayize (CSP)
+
+A Ayize tem concorrência **CSP** (*Communicating Sequential Processes*, estilo Go e
+no espírito de Hoare/Pike): as tarefas comunicam **enviando dados por canais**, não
+partilhando memória — *"share by communicating"*. Este guia cobre os dois backends
+(`spawn` cooperativo vs. `spawn go` paralelo), os canais (`chan`), a `queue`, o
+`select`, e os padrões clássicos (pipeline, fan-out/fan-in, worker-pool).
+
+Para a referência condensada, ver
+[LANGUAGE.md → Concorrência](LANGUAGE.md#concorrência). Todos os exemplos aqui
+correm com `ayize run`.
+
+> A concorrência precisa de um programa em execução — usa `ayize run` (não o REPL).
+> Uma operação de canal fora de `ayize run` dá `E0570`.
+
+- [Os primitivos](#os-primitivos)
+- [`spawn`: concorrência cooperativa determinista](#spawn-concorrência-cooperativa-determinista)
+- [`select`: esperar pelo primeiro canal pronto](#select-esperar-pelo-primeiro-canal-pronto)
+- [`spawn go`: paralelismo real M:N](#spawn-go-paralelismo-real-mn)
+- [A `queue`: a mesma superfície, backend paralelo](#a-queue-a-mesma-superfície-backend-paralelo)
+- [Uma superfície, dois backends (a fronteira honesta)](#uma-superfície-dois-backends-a-fronteira-honesta)
+- [Padrão: pipeline](#padrão-pipeline)
+- [Padrão: fan-out / fan-in (worker pool)](#padrão-fan-out--fan-in-worker-pool)
+- [O que pode atravessar um canal](#o-que-pode-atravessar-um-canal)
+- [Deadlocks](#deadlocks)
+
+## Os primitivos
+
+| Operação | Significado |
+|---|---|
+| `chan()` / `chan(n)` | cria um canal (sem buffer / com buffer `n`) |
+| `spawn f(args)` | corre `f` numa tarefa concorrente (cooperativa) |
+| `spawn go f(args)` | corre `f` numa **OS-thread** real (paralela), devolve uma `Task` |
+| `c <- v` | **envia** `v` para o canal `c` (bloqueia se cheio) |
+| `<- c` | **recebe** de `c` (bloqueia até haver valor; `nil` se fechado) |
+| `close(c)` | fecha o canal |
+| `for v in c` | itera o canal como um **stream**, até fechar |
+| `select { ... }` | espera pelo primeiro de vários canais prontos |
+
+## `spawn`: concorrência cooperativa determinista
+
+`spawn f(args)` corre `f` numa tarefa concorrente sob um escalonador
+**cooperativo e determinista**: só uma tarefa corre de cada vez, e a ordem é
+**reprodutível** (mesmo programa, mesma saída). É o modelo certo para estruturar um
+programa em produtores/consumidores sem o não-determinismo das threads.
+
+```ayize
+fn producer(c, n) {
+    for i in 0..n { c <- i * i }     // 0, 1, 4, 9, 16
+    close(c)                         // sinaliza o fim do stream
+}
+
+fn main() {
+    let c = chan(2)                  // canal com buffer 2
+    spawn producer(c, 5)
+    let mut sum = 0
+    for v in c { sum += v }          // itera até o canal fechar
+    print("sum of squares = ${sum}") // 30
+}
+```
+
+```console
+$ ayize run producer.az
+sum of squares = 30
+```
+
+## `select`: esperar pelo primeiro canal pronto
+
+`select` espera pelo **primeiro** caso pronto. A escolha é determinista (pela ordem
+dos casos na fonte). Com um braço `default`, não bloqueia — é uma **sondagem**.
+
+```ayize
+fn responde(c) { c <- 42 }
+
+fn main() {
+    let a = chan(1)
+    let b = chan(1)
+    spawn responde(a)
+    select {
+        case v = <- a: { print("a pronto: ${v}") }
+        case v = <- b: { print("b pronto: ${v}") }
+    }
+    // sondagem não-bloqueante com default
+    select {
+        case v = <- b: { print("recebido: ${v}") }
+        default:       { print("nada pronto") }
+    }
+}
+```
+
+```console
+$ ayize run select.az
+a pronto: 42
+nada pronto
+```
+
+Os casos de `select` podem receber (`case v = <- c`) ou enviar (`case c <- x`).
+
+## `spawn go`: paralelismo real M:N
+
+`spawn f()` é cooperativo (um núcleo de cada vez). Para **paralelismo real**
+(vários núcleos ao mesmo tempo), usa **`spawn go`**: corre `f` numa **OS-thread**
+real (escalonamento M:N do SO) e devolve uma `Task`.
+
+- `t.wait()` — bloqueia, junta a tarefa e devolve o seu resultado.
+- `t.done()` — `true` se já terminou (não bloqueia).
+
+A função num `spawn go` é **isolada**: as variáveis livres que captura são copiadas
+por *snapshot* (não partilha memória mutável com a thread-mãe). A comunicação faz-se
+por `queue`.
+
+```ayize
+fn fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+    let a = spawn go fib(30)          // corre em paralelo...
+    let b = spawn go fib(31)          // ...com esta
+    print("fib(30)+fib(31) = ${a.wait() + b.wait()}")
+}
+```
+
+```console
+$ ayize run parallel.az
+fib(30)+fib(31) = 2178309
+```
+
+`spawn go f()` é açúcar para `parallel.go(fn() => f())` (não precisa de `import`).
+
+## A `queue`: a mesma superfície, backend paralelo
+
+Para comunicar com tarefas M:N usa-se a `queue` (de `import queue`). Desde a v0.1.111,
+a `queue` aceita **exatamente os mesmos operadores** de um canal — `q <- v`,
+`<- q`, `close(q)`, `for v in q` — só muda o backend (paralelo real, *thread-safe*).
+
+```ayize
+import queue
+
+fn produce(q, n) {
+    for i in 0..n { q <- i * i }      // mesmos operadores de um canal
+    close(q)
+}
+
+fn main() {
+    let q = queue.new()
+    let p = spawn go produce(q, 5)    // o produtor corre numa OS-thread REAL
+    let mut total = 0
+    for v in q { total += v }          // a main consome em stream
+    p.wait()
+    print("queue total = ${total}")    // 0+1+4+9+16 = 30
+}
+```
+
+```console
+$ ayize run queue.az
+queue total = 30
+```
+
+Além dos operadores, a `queue` mantém `q.push(item, prio)` (com prioridade),
+`q.try_pop()` (não-bloqueante), `q.peek()`, `q.len()`, `q.is_closed()`.
+
+## Uma superfície, dois backends (a fronteira honesta)
+
+Os operadores de comunicação (`<- `, `close`, `for v in c`) são **os mesmos** nos
+dois backends. A diferença está só no backend e no determinismo:
+
+| | `chan` (`spawn`) | `queue` (`spawn go`) |
+|---|---|---|
+| Backend | escalonador cooperativo | OS-threads (M:N) |
+| Paralelismo | um de cada vez | real (vários núcleos) |
+| Determinismo | **sim** (ordem reprodutível) | não (escalonamento do SO) |
+| `select` | **sim** | não (usa `q.try_pop()`) |
+
+**A diferença irredutível (intencional):** um `chan` **não** atravessa a fronteira
+M:N. O determinismo do `chan` assenta em "uma tarefa de cada vez" (o token do
+escalonador cooperativo); uma OS-thread corre verdadeiramente em paralelo, fora
+desse token, e ficaria invisível à deteção de deadlock e à ordem reprodutível. Por
+isso a comunicação com `spawn go` usa a `queue` (registo global *thread-safe*), e o
+`select` é **exclusivo do `chan`** — para sondar uma `queue` sem bloquear usa-se
+`q.try_pop()`.
+
+## Padrão: pipeline
+
+Cada etapa lê de um canal de entrada e escreve no de saída; ao terminar, fecha o seu
+canal de saída. O `for v in c` propaga o fim do stream naturalmente.
+
+```ayize
+fn generate(out, n) {
+    for i in 1..n + 1 { out <- i }
+    close(out)
+}
+
+fn square(inp, out) {
+    for v in inp { out <- v * v }    // lê até `inp` fechar, depois fecha `out`
+    close(out)
+}
+
+fn main() {
+    let nums = chan()
+    let squares = chan()
+    spawn generate(nums, 5)
+    spawn square(nums, squares)
+    let mut total = 0
+    for v in squares { total += v }
+    print("sum of squares = ${total}")     // 1+4+9+16+25 = 55
+}
+```
+
+```console
+$ ayize run pipeline.az
+sum of squares = 55
+```
+
+## Padrão: fan-out / fan-in (worker pool)
+
+Vários *workers* consomem do mesmo canal de trabalho (fan-out) e escrevem num canal
+de resultados partilhado (fan-in). Fechar o canal de trabalho faz cada worker
+terminar (recebe `nil`).
+
+```ayize
+fn worker(jobs, results) {
+    loop {
+        let j = <- jobs
+        if j == nil { return }        // canal fechado → termina
+        results <- j * j
+    }
+}
+
+fn main() {
+    let jobs = chan(10)
+    let results = chan(10)
+    for w in 0..3 { spawn worker(jobs, results) }   // 3 workers (fan-out)
+
+    for j in 1..6 { jobs <- j }       // 5 trabalhos
+    close(jobs)
+
+    let mut sum = 0
+    for k in 0..5 { sum += <- results }   // recolhe 5 resultados (fan-in)
+    print("sum = ${sum}")             // 1+4+9+16+25 = 55
+}
+```
+
+```console
+$ ayize run pool.az
+sum = 55
+```
+
+Para paralelismo **real** com este padrão, troca os `chan`/`spawn` por
+`queue`/`spawn go` — o corpo dos workers fica idêntico, porque os operadores são os
+mesmos.
+
+## O que pode atravessar um canal
+
+Só **dados** atravessam um canal ou uma queue:
+`int`/`float`/`bool`/`string`/`nil`/lista/tuplo/mapa/canal/queue/socket. Enviar uma
+**closure** ou uma **struct** é um erro (`E0571`):
+
+```ayize
+fn worker(c) {
+    let f = fn(x) => x + 1     // closure
+    c <- f                     // tentar enviar uma closure
+}
+
+fn main() {
+    let c = chan(1)
+    spawn worker(c)
+    print("${<- c}")
+}
+```
+
+```console
+$ ayize run send-closure.az
+error in spawned `worker`: [E0571] a value of type function cannot cross a channel (only int/float/bool/string/nil/list/tuple/map/channel/queue/socket)
+  traceback (most recent call last):
+    worker (line 3)
+error running 'send-closure.az': E0576: the main task is blocked with no progress
+```
+
+Esta é a disciplina "share by communicating": passa dados, não referências
+mutáveis.
+
+## Deadlocks
+
+Se todas as tarefas ficarem bloqueadas sem progresso possível, a Ayize **deteta o
+deadlock** e reporta `E0576` — nunca pendura para sempre.
+
+```ayize
+fn main() {
+    let c = chan()
+    let v = <- c          // ninguém envia: deadlock
+    print("${v}")
+}
+```
+
+```console
+$ ayize run deadlock.az
+error running 'deadlock.az': E0576: the main task is blocked with no progress
+```
+
+Erros de concorrência (`E057x`) estão catalogados em [ERRORS.md](ERRORS.md). Para
+estratégias de diagnóstico, ver [DEBUGGING.md](DEBUGGING.md).
+</content>

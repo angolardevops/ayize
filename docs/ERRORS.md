@@ -4,59 +4,321 @@ Cada falha tem um **código** (`Exxxx`) e uma **mensagem que aponta a causa** �
 uma falha silenciosa. Erros de runtime trazem ainda um **traceback** com função e
 linha. As mensagens são sempre em inglês (pilar de consistência).
 
-- `E03xx`–`E05xx` (estáticos): apanhados por `ayize check`, antes de correr.
-- `E05xx` (runtime): durante `ayize run`.
+- `E03xx`–`E05xx` (**estáticos**): apanhados por `ayize check`/`ayize lint`, antes de correr.
+- `E04xx`–`E06xx` (**runtime**): durante `ayize run`.
 - `W000x`: avisos (não bloqueiam).
+
+> O conjunto fechado de códigos de runtime é definido em
+> [`ayize-lang/crates/ayize-stdlib/src/codes.rs`](../ayize-lang/crates/ayize-stdlib/src/codes.rs)
+> (uma causa por código); os estáticos vivem em `ayize-sema`/`ayize-typeck`. Esta
+> página foi verificada contra essa origem e contra a saída real do `ayize 0.1.112`.
+
+Para estratégias de diagnóstico por **família**, ver [DEBUGGING.md](DEBUGGING.md).
+
+- [Análise estática (compile time)](#análise-estática-compile-time)
+- [Runtime — os mais comuns (com exemplo)](#runtime--os-mais-comuns-com-exemplo)
+- [Runtime — referência completa](#runtime--referência-completa)
+- [Avisos](#avisos)
 
 ## Análise estática (compile time)
 
-| Código | Significado |
-|---|---|
-| `E0308` | tipos incompatíveis (*mismatched types*) |
-| `E0317` | a função declara tipo de retorno mas um caminho não retorna |
-| `E0425` | nome não está em scope |
-| `E0451` | `break`/`continue` fora de um ciclo (`for`/`while`/`loop`) |
-| `E0510` | operação inválida entre tipos (ex.: `1 + "x"`) ou `let t: int = nil` |
-| `E0513` | *shape mismatch* de tensores (formas incompatíveis em `@`) |
-| `E0560` | o tipo não satisfaz um contrato: falta um método |
-| `E0561` | contrato desconhecido referido num `type` |
-| `W0001` | variável nunca usada (prefixa com `_` se intencional) |
-| `W0002` | código inalcançável (depois de `return`) |
-| `W0003` | módulo importado nunca usado (reportado por `ayize lint`) |
+Apanhados por `ayize check` (e alguns só por `ayize lint`) antes de qualquer
+execução.
 
-## Runtime
+| Código | Causa | Remediação |
+|---|---|---|
+| `E0308` | tipos incompatíveis (*mismatched types*) | alinha os tipos das duas pontas |
+| `E0317` | a função declara tipo de retorno mas um caminho não retorna | garante um `return` em todos os ramos (incl. o `else`) |
+| `E0410` | `dropout` fora de `[0, 1)` | usa uma probabilidade válida |
+| `E0411` | conjunto de treino vazio (batch/classificação/instrução) | fornece pelo menos um exemplo |
+| `E0412` | `quantize_q4` espera um tensor 2D | passa uma matriz (2 dimensões) |
+| `E0425` | nome não está em scope | declara-o com `let`/`fn`, ou corrige o typo |
+| `E0451` | `break`/`continue` fora de um ciclo | só dentro de `for`/`while`/`loop` |
+| `E0510` | operação inválida entre tipos (ex.: `1 + "x"`), ou `let t: int = nil` | corrige os tipos dos operandos |
+| `E0513` | *shape mismatch* de tensores (formas incompatíveis em `@`, detetado em compile time) | anota/ajusta as dimensões |
+| `E0514` | tipo infinito / recursivo não resolúvel | quebra a recursão de tipos |
+| `E0530` | valor anotado como não chamável é chamado | confirma que é uma função |
+| `E0560` | o tipo não satisfaz um contrato: falta um método | implementa o método em falta |
+| `E0561` | contrato desconhecido referido num `type` | corrige o nome do contrato |
 
-| Código | Significado |
-|---|---|
-| `E0420` | nome não definido em runtime |
-| `E0426` | atribuição a nome não declarado (usa `let`), ou `import` de módulo desconhecido |
-| `E0427` | import circular de um módulo |
-| `E0500` | erro interno do interpretador (isto é um bug — reporta) |
-| `E0501` | divisão ou resto por zero |
-| `E0502` | índice fora do alcance da lista (diz o índice e o tamanho) |
-| `E0503` | indexação inválida (valor não indexável, ou índice de tipo errado) |
-| `E0505` | a condição (de `if`/`while`) não é um booleano |
-| `E0512` | expoente negativo numa potência inteira (usa floats) |
-| `E0521` | *overflow* de inteiros (aritmética verificada) |
-| `E0522` | limite de recursão excedido (anti-DoS) |
-| `E0523` | `?` aplicado a um valor que não é `Result` |
-| `E0524` | um `Err` propagado por `?` saiu do programa sem ser tratado |
-| `E0530` | valor não é chamável (não é função) |
-| `E0531` | erro genérico de uma função nativa de módulo (stdlib) |
-| `E0540` | acesso a campo num valor que não é struct |
-| `E0541` | a struct não tem esse campo |
-| `E0542` | o tipo / map / string não tem esse método |
-| `E0543` | chamada de método inválida sobre o valor |
-| `E0544` | o módulo não tem esse membro |
-| `E0545` | `len` não aceita argumentos |
-| `E0546` | falta um argumento (posicional ou de chave) à chamada |
-| `E0547` | chave não encontrada no map |
-| `E0548` | as chaves de um map têm de ser strings |
-| `E0549` | a *loss* não é finita (NaN/Inf) — guarda de determinismo no treino |
-| `E0550` | `assert` falhou |
-| `E0551` | não é possível desempacotar (o valor não é tuplo nem lista) |
-| `E0552` | *destructuring* com aridade errada (nº de nomes ≠ tamanho do valor) |
+Exemplo (`E0317`):
 
-> Esta lista cobre os códigos principais. Alguns são reutilizados em contextos
-> próximos (ex.: `E0426` para nome não declarado e import desconhecido) — a
-> mensagem distingue sempre o caso concreto.
+```ayize
+fn f(n: int) -> int {
+    if n > 0 { return n }      // falta o caminho n <= 0
+}
+fn main() { print("${f(1)}") }
+```
+
+```console
+$ ayize check noret.az
+[E0317] error: function `f` may finish without returning a value
+```
+
+## Runtime — os mais comuns (com exemplo)
+
+### `E0501` — divisão ou resto por zero
+
+Causa: `a / 0` ou `a % 0` (em inteiros). Remediação: valida o divisor e devolve um
+`Err`, ou usa floats se `inf`/`nan` for aceitável.
+
+```ayize
+fn main() {
+    let x = 10
+    let y = 0
+    print("${x / y}")
+}
+```
+
+```console
+$ ayize run divzero.az
+error running 'divzero.az': [E0501] division by zero: 10 / 0
+  traceback (most recent call last):
+    main (line 4)
+```
+
+### `E0521` — overflow de inteiros
+
+Causa: uma operação inteira excede os 64 bits (a aritmética é **verificada** — sem
+*wrap-around* silencioso). Remediação: usa `float` para grandezas grandes, ou
+reformula o cálculo.
+
+```ayize
+fn main() {
+    let big = 9223372036854775807
+    print("${big + 1}")
+}
+```
+
+```console
+$ ayize run overflow.az
+error running 'overflow.az': [E0521] integer overflow: 9223372036854775807 + 1
+  traceback (most recent call last):
+    main (line 3)
+```
+
+### `E0502` — índice fora do alcance
+
+Causa: `xs[i]` com `i` fora dos limites de uma lista/tuplo/string. Remediação: testa
+`i < len(xs)`, ou usa o acesso seguro `xs.get(i)` (devolve `nil`).
+
+```ayize
+fn main() {
+    let xs = [1, 2, 3]
+    print("${xs[5]}")
+}
+```
+
+```console
+$ ayize run index.az
+error running 'index.az': [E0502] index 5 out of range: the list has 3 elements
+  traceback (most recent call last):
+    main (line 3)
+```
+
+### `E0522` — limite de recursão excedido
+
+Causa: recursão demasiado profunda (provável recursão infinita — anti-DoS, em vez de
+um *stack overflow* que abortaria o processo). Remediação: adiciona um caso base, ou
+converte para iteração. O traceback mostra a mesma função repetida — o sinal claro.
+
+```ayize
+fn loop_forever(n) {
+    return loop_forever(n + 1)     // sem caso base
+}
+fn main() {
+    return loop_forever(0)
+}
+```
+
+```console
+$ ayize run recursion.az
+error running 'recursion.az': [E0522] recursion limit exceeded (10000); possible infinite recursion
+  traceback (most recent call last):
+    main (line 5)
+    loop_forever (line 2)
+    loop_forever (line 2)
+    ... (repetido até ao limite)
+```
+
+### `E0547` — match não-exaustivo
+
+Causa: nenhum braço do `match` casou e não há `_`. Remediação: acrescenta um braço
+`_` (ou cobre todas as variantes).
+
+```ayize
+fn main() {
+    let n = 5
+    match n {
+        0 => print("zero"),
+        1 => print("one"),
+    }
+}
+```
+
+```console
+$ ayize run match.az
+error running 'match.az': [E0547] no match arm matched the value (add a `_` arm)
+  traceback (most recent call last):
+    main (line 3)
+```
+
+### `E0523` — `?` num valor que não é `Result`
+
+Causa: o operador `?` foi aplicado a algo que não é `Ok(_)`/`Err(_)`. Remediação:
+garante que a função devolve sempre um `Result`.
+
+```ayize
+fn get(flag) {
+    if flag { return Ok(1) }
+    return 99                  // não é Result quando flag=false
+}
+fn main() {
+    let x = get(false)?
+    print("${x}")
+}
+```
+
+```console
+$ ayize run try.az
+error running 'try.az': [E0523] `?` applied to a non-Result value (got integer)
+  traceback (most recent call last):
+    main (line 6)
+```
+
+### `E0550` — asserção falhou
+
+Causa: `assert(cond, msg)` com `cond` falsa. É o erro que `ayize test` reporta numa
+falha. Remediação: a mensagem diz o que era esperado (ver [TESTING.md](TESTING.md)).
+
+```ayize
+fn main() {
+    assert(1 + 1 == 3, "math is broken")
+}
+```
+
+```console
+$ ayize run assert.az
+error running 'assert.az': [E0550] assertion failed: math is broken
+  traceback (most recent call last):
+    main (line 2)
+```
+
+### `E0576` — deadlock
+
+Causa: todas as tarefas estão bloqueadas sem progresso possível (a Ayize deteta-o em
+vez de pendurar). Remediação: revê quem **fecha** cada canal e a ordem de
+envio/receção (ver [CONCURRENCY.md](CONCURRENCY.md)).
+
+```ayize
+fn main() {
+    let c = chan()
+    let v = <- c          // ninguém envia
+    print("${v}")
+}
+```
+
+```console
+$ ayize run deadlock.az
+error running 'deadlock.az': E0576: the main task is blocked with no progress
+```
+
+## Runtime — referência completa
+
+Conjunto fechado, com a causa única de cada código. Núcleo da execução:
+
+| Código | Causa | Remediação |
+|---|---|---|
+| `E0420` | nome não definido em runtime | declara-o antes de usar |
+| `E0426` | módulo desconhecido, ou atribuição a nome não declarado | usa `let`; confirma o nome do módulo |
+| `E0427` | import circular de um módulo | quebra o ciclo de imports |
+| `E0500` | erro interno do interpretador | é um **bug** — reporta com o exemplo |
+| `E0501` | divisão ou resto por zero | valida o divisor |
+| `E0502` | índice fora do alcance (lista/tuplo/string) | testa o índice / usa `.get(i)` |
+| `E0503` | índice de mapa não é uma string | usa uma chave string |
+| `E0504` | não dá para desempacotar nesse nº de nomes | iguala a aridade do destructuring |
+| `E0505` | a condição (de `if`/`while`) não é um booleano | usa uma expressão `bool` |
+| `E0510` | operação inválida entre dois tipos | corrige os tipos |
+| `E0511` | operador unário (`-`/`!`) no tipo errado | aplica ao tipo certo |
+| `E0512` | expoente negativo numa potência inteira | usa floats (`2.0 ** -1.0`) |
+| `E0521` | overflow de inteiros | usa `float` ou reformula |
+| `E0522` | limite de recursão excedido | adiciona caso base / itera |
+| `E0523` | `?` num valor que não é `Result` | devolve sempre `Result` |
+| `E0524` | um `Err` propagou para fora do programa | trata o `Err` no topo (`match`/`unwrap_or`) |
+| `E0530` | valor não é chamável (não é função) | chama apenas funções |
+| `E0581` | nº de argumentos errado numa função | passa o nº certo |
+
+Structs, mapas, métodos e módulos:
+
+| Código | Causa | Remediação |
+|---|---|---|
+| `E0540` | acesso a campo num valor que não é struct | confirma que é uma struct |
+| `E0541` | a struct não tem esse campo | corrige o nome do campo |
+| `E0542` | o tipo não tem esse método | confirma o método ([MODULES.md](MODULES.md)) |
+| `E0543` | chamada de método inválida sobre o valor | método certo para o tipo |
+| `E0544` | o módulo não tem esse membro | confirma o nome ([MODULES.md](MODULES.md)) |
+| `E0545` | `len` num tipo não suportado, ou com argumentos | usa `len(x)` em lista/string/tuplo/mapa |
+| `E0546` | argumento inválido a um método de lista/coleção | corrige o argumento |
+| `E0547` | match não-exaustivo (sem `_`) | adiciona um braço `_` |
+| `E0548` | chaves de mapa têm de ser strings | usa chaves string |
+| `E0551` | valor não é tuplo nem lista (destructuring) | desempacota só tuplos/listas |
+| `E0552` | aridade errada no destructuring | iguala nº de nomes ao tamanho |
+| `E0553` | chave/coluna ausente num mapa/frame | testa com `.contains(k)` / `.get(k)` |
+
+Funções nativas, I/O e formatos:
+
+| Código | Causa | Remediação |
+|---|---|---|
+| `E0531` | tipo de argumento errado a uma função nativa | passa o tipo esperado |
+| `E0533` | falta um argumento a uma função nativa (aridade) | fornece todos os argumentos |
+| `E0534` | argumento fora do intervalo/domínio válido | usa um valor no domínio |
+| `E0535` | valor não serializável para JSON | remove o valor não-serializável |
+| `E0536` | erro de leitura/escrita de ficheiro (I/O) | confirma caminho/permissões |
+| `E0563` | erro de parse/formato (CSV/JSON/safetensors) | valida o ficheiro de entrada |
+| `E0564` | pedido HTTP inválido (URL/host/body) | corrige o pedido |
+| `E0610` | erro de interop parquet/arrow | confirma o ficheiro/esquema |
+| `E0600`–`E0606` | erros de imagem PPM (cabeçalho/dimensões/maxval/dados truncados) | usa um P6 binário de 8 bits válido |
+| `E0590`–`E0599` | erros de compilação de regex (carácter inesperado, `(`/`[` desequilibrado, `\` final, backreferences não suportadas, …) | corrige o padrão |
+
+Treino/tensores:
+
+| Código | Causa | Remediação |
+|---|---|---|
+| `E0549` | *loss* não-finita (NaN/Inf): o treino divergiu | baixa o learning rate / normaliza dados |
+| `E0562` | shape mismatch de tensor/frame | confere as dimensões |
+
+Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
+
+| Código | Causa | Remediação |
+|---|---|---|
+| `E0570` | uma op de concorrência precisa de um programa a correr | usa `ayize run` (não o REPL) |
+| `E0571` | valor não atravessa um canal (não transferível) | envia só dados (não closures/structs) |
+| `E0572` | envio num canal já fechado | não envies depois de `close` |
+| `E0573` | esperava-se um canal | passa um canal |
+| `E0574` | capacidade de canal inválida | usa uma capacidade ≥ 0 |
+| `E0575` | função desconhecida num `spawn` | confirma o nome da função |
+| `E0576` | deadlock: todas as tarefas bloqueadas | revê quem fecha/envia |
+| `E0577` | `close` espera um canal | passa um canal a `close` |
+| `E0578` | um caso de envio do `select` não tem valor | dá um valor ao envio |
+| `E0579` | aridade errada num construtor de enum | usa o nº certo de campos |
+| `E0580` | `return`/`break`/`continue` num ramo de `if`/`match` usado como expressão | usa `if`/`match` como statement |
+| `E0582` | `recv_ok` espera um canal | passa um canal |
+
+## Avisos
+
+Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
+
+| Código | Significado | Remediação |
+|---|---|---|
+| `W0001` | variável nunca usada | remove-a, ou prefixa com `_` se intencional |
+| `W0002` | código inalcançável (depois de `return`) | remove o código morto |
+| `W0003` | módulo importado nunca usado | remove o `import` |
+
+---
+
+> Alguns códigos são reutilizados em contextos próximos (a mensagem distingue
+> sempre o caso concreto). O **shape mismatch** tem dois códigos consoante onde é
+> detetado: `E0513` (estático, pelo verificador de tipos com formas anotadas) e
+> `E0562` (runtime). Um `Err` não tratado que sai do programa corresponde a `E0524`;
+> na CLI, o valor é impresso como `Err(...)` com o conteúdo do erro.
+</content>
