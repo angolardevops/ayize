@@ -145,20 +145,40 @@ Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQL
 
 | Função | Descrição |
 |---|---|
-| `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) para leitura |
-| `sql.sqlite_exec(path, sql) -> Result<int>` | escreve (CREATE TABLE/INSERT/UPDATE/DELETE/DROP TABLE, `CREATE [UNIQUE] INDEX`/`DROP INDEX`), com `WHERE` rico, `AUTOINCREMENT` e `UNIQUE`; cria o ficheiro se não existir; devolve linhas afetadas |
-| `sql.sqlite_query(path, sql) -> Result<list[map]>` | corre um `SELECT` rico — `[DISTINCT]`, projeção `* \| t.* \| expr [AS x]` (aritmética `+ - * / %`, `\|\|`, `FN(expr)…`), `INNER`/`LEFT [OUTER] JOIN … ON a.x=b.y` + `,`-cross (+ aliases), `WHERE …`, `GROUP BY`/`HAVING`, agregações (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`), `ORDER BY expr [ASC\|DESC], …`, `LIMIT n [OFFSET m]` / `LIMIT m, n`; subconsultas não-correlacionadas (escalar, `IN (SELECT…)`, `EXISTS`, `FROM (SELECT…) AS s`); linhas como `{coluna: valor}` |
+| `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) |
+| `sql.sqlite_exec(path, sql [, params]) -> Result<int>` | escreve (CREATE TABLE/INSERT/UPDATE/DELETE/DROP TABLE, `CREATE [UNIQUE] INDEX`/`DROP INDEX`), com `WHERE` rico, `AUTOINCREMENT` e `UNIQUE`; cria o ficheiro se não existir; devolve linhas afetadas. Os `?` no SQL são ligados de forma segura a partir de `params` |
+| `sql.sqlite_query(path, sql [, params]) -> Result<list[map]>` | corre um `SELECT` rico — `[DISTINCT]`, projeção `* \| t.* \| expr [AS x]` (aritmética `+ - * / %`, `\|\|`, `FN(expr)…`), `INNER`/`LEFT [OUTER] JOIN … ON a.x=b.y` + `,`-cross (+ aliases), `WHERE …`, `GROUP BY`/`HAVING`, agregações (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`), `ORDER BY expr [ASC\|DESC], …`, `LIMIT n [OFFSET m]` / `LIMIT m, n`; subconsultas não-correlacionadas (escalar, `IN (SELECT…)`, `EXISTS`, `FROM (SELECT…) AS s`); linhas como `{coluna: valor}`. Os `?` no SQL são ligados de forma segura a partir de `params` |
 | `sql.sqlite_vacuum(path) -> Result<nil>` | compacta/desfragmenta o ficheiro (reescrita densa e atómica) |
 | `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
 | `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
 | `sql.mysql(url) -> Result<MyConn>` | liga a `mysql://user:pass@host:port/db[?sslmode=required]` (MySQL/MariaDB) |
 | `sql.mysql(opts) -> Result<MyConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
 
-**`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
-`rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
-`{coluna: valor}`), `query_sql(sql) -> Result<list[map]>` (um `SELECT` rico — ver abaixo),
-`exec(sql) -> Result<int>` (escrita: CREATE/INSERT/UPDATE/DELETE/DROP +
-`CREATE [UNIQUE] INDEX`/`DROP INDEX`, reescrita atómica do ficheiro). O `WHERE` (em
+**`SqliteDb`** — **API unificada** (os mesmos verbos que `PgConn`/`MyConn`):
+`query(sql [, params]) -> Result<list[map]>` (corre SQL — um `SELECT` rico, ver abaixo —
+e devolve linhas como `{coluna: valor}`), `rows(sql [, params]) -> Result<list[list]>`
+(corre SQL, linhas posicionais), `exec(sql [, params]) -> Result<int>` (escrita:
+CREATE/INSERT/UPDATE/DELETE/DROP + `CREATE [UNIQUE] INDEX`/`DROP INDEX`, reescrita atómica
+do ficheiro; devolve linhas afetadas), `close()`. Introspeção: `tables() ->
+Result<list[string]>`, `columns(t) -> Result<list[string]>`. Despejo de uma tabela inteira:
+`read_table(name) -> Result<list[map]>` (todas as linhas da tabela como `{coluna: valor}`).
+`vacuum() -> Result<nil>` compacta o ficheiro.
+
+> **API freeze (beta):** `query`/`rows`/`exec` **correm SQL** nos três clientes (SQLite,
+> Postgres, MySQL). O antigo `sqlite.query(table)` (despejo de tabela) passou a chamar-se
+> `read_table(name)`, e o antigo `query_sql` foi fundido em `query`. A sintaxe de placeholder
+> é nativa de cada backend: `?` no SQLite e MySQL, `$1` no Postgres — só a assinatura ao nível
+> da Ayize (`verbo(sql [, params])`) é que é idêntica.
+
+**Parâmetros (`?`) no SQLite** — `query`/`rows`/`exec` (e as free fns `sqlite_query`/
+`sqlite_exec`) aceitam uma lista `params` opcional. Cada `?` é ligado **ao nível do token**
+ao valor correspondente (tipado: int/float/string/bool/`nil`/blob como lista de bytes) — o
+valor **nunca** é re-tokenizado nem re-parseado como SQL, por isso uma string como
+`'; DROP TABLE t; --` fica guardada como **um único** literal de texto, jamais executada
+(**à prova de injeção**). O nº de `?` tem de bater com o nº de valores (erro claro caso
+contrário).
+
+O `WHERE` (em
 `UPDATE`/`DELETE`/`SELECT`) é uma expressão rica: comparações `= == != <> < <= > >=`
 (numéricas ou de texto), `IS [NOT] NULL`, `LIKE` (`%`/`_`, *case-insensitive* ASCII),
 `AND`/`OR`/`NOT` e parênteses (NULL numa comparação → linha excluída, como no SQLite); a
@@ -167,7 +187,7 @@ pseudo-coluna `rowid` é suportada. Suporta ainda **`AUTOINCREMENT`** (rowid mon
 reconstruída de raiz a cada escrita) com **`UNIQUE`** (duplicado → erro, ficheiro intacto;
 `NULL`s distintos), e **preserva triggers/views** *verbatim*. `vacuum() -> Result<nil>`
 compacta o ficheiro; uma mutação que não altera nada **não** reescreve o ficheiro
-(caminho rápido no-op). O **`SELECT`** (`sqlite_query`/`query_sql`) é rico, avaliado em
+(caminho rápido no-op). O **`SELECT`** (`query`/`sqlite_query`) é rico, avaliado em
 memória: projeção `*`, `t.*`, `col [AS x]`, `t.col`, **expressões** (`+ - * / %`, menos
 unário, parênteses, concatenação `||`) e agregações
 (`COUNT(*)`/`COUNT(col)`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`, que podem envolver expressões como
@@ -238,6 +258,21 @@ int/float/bool/`nil`/bytea (lista de bytes); numeric/timestamp/json/array como t
 `verify-full` valida cadeia + *hostname* contra os *roots* do SO (o modo seguro). Handshake
 rustls (sem cripto à mão). Validado contra **PostgreSQL 15 real** (trust/SCRAM/MD5; TLS com
 `pg_stat_ssl.ssl = t`; `verify-full` recusa cert auto-assinado; queries pesadas de 200k+ linhas).
+
+**Aviso de ligação não autenticada (sslmode)** — o default (`prefer`) mantém-se compatível
+com o `libpq` (a ligação **não** é recusada), mas deixou de ser um *downgrade silencioso*:
+quando o resultado efetivo fica **não autenticado**, é emitido **um aviso (uma vez por
+processo)** em `stderr`, em inglês, a nomear o risco e a correção
+(`set sslmode=verify-full to authenticate the server`). Matriz:
+
+| sslmode | resultado efetivo | avisa? |
+|---|---|---|
+| `disable` | texto-em-claro (explícito) | não |
+| `prefer` | TLS, cert aceite sem verificar | **sim** (encriptado, não autenticado) |
+| `prefer` | servidor sem TLS → texto-em-claro | **sim** (texto-em-claro) |
+| `require` | TLS, cert aceite sem verificar | **sim** (encriptado, não autenticado) |
+| `verify-ca` | TLS, cadeia verificada | não |
+| `verify-full` | TLS, cadeia + *hostname* verificados | não |
 **Nota** (concorrência): I/O bloqueante numa goroutine bloqueia o escalonador cooperativo
 — use timeouts ou processos/threads (`parallel.go`) para servir em paralelo.
 

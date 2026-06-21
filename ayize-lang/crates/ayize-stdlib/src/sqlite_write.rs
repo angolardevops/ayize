@@ -740,6 +740,13 @@ enum Tok {
     Punct(char),    // ( ) , ; * = .
     Op(CmpOp),      // < <= > >= != <> (= é Punct('='); == normaliza para Eq)
     Op2(Op2),       // + - / % || (aritmética e concatenação; `*` continua Punct('*'))
+    /// Placeholder posicional `?` (à espera de bind). Nunca deve sobreviver ao
+    /// `bind_params` — se chegar ao parser é porque faltou um valor para um `?`.
+    Param,
+    /// Valor já ligado (bind), inserido **ao nível do token** por `bind_params` a partir
+    /// da lista de parâmetros. Carrega um `Cell` tipado: NUNCA é re-tokenizado nem
+    /// re-parseado como SQL — é o que torna o bind à prova de injeção.
+    Lit(Cell),
 }
 
 /// Operadores aritméticos / de concatenação ao nível do tokenizer (`*` é `Punct('*')`).
@@ -906,6 +913,10 @@ fn tokenize(sql: &str) -> Result<Vec<Tok>, String> {
                 out.push(Tok::Punct('='));
                 i += 1;
             }
+        } else if c == b'?' {
+            // placeholder posicional — ligado depois por `bind_params`.
+            out.push(Tok::Param);
+            i += 1;
         } else if matches!(c, b'(' | b')' | b',' | b';' | b'*' | b'.') {
             out.push(Tok::Punct(c as char));
             i += 1;
@@ -914,6 +925,29 @@ fn tokenize(sql: &str) -> Result<Vec<Tok>, String> {
         }
     }
     Ok(out)
+}
+
+/// Liga os parâmetros à lista de tokens, **substituindo cada `?` pelo `Cell` ligado**
+/// (tipado) na posição correspondente. O valor entra como um único `Tok::Lit(cell)`, por
+/// isso NUNCA volta a ser tokenizado nem parseado como SQL — uma string `'; DROP TABLE t; --`
+/// fica como **um** literal de texto, jamais executada. Erro se o nº de `?` não bater com o
+/// nº de parâmetros (defesa contra binds em falta/excesso).
+fn bind_params(toks: &mut [Tok], params: &[Cell]) -> Result<(), String> {
+    let n_holes = toks.iter().filter(|t| matches!(t, Tok::Param)).count();
+    if n_holes != params.len() {
+        return Err(format!(
+            "sqlite: parameter count mismatch — SQL has {n_holes} `?` placeholder(s) but {} value(s) were bound",
+            params.len()
+        ));
+    }
+    let mut next = 0usize;
+    for t in toks.iter_mut() {
+        if matches!(t, Tok::Param) {
+            *t = Tok::Lit(params[next].clone());
+            next += 1;
+        }
+    }
+    Ok(())
 }
 
 fn decode_hex(s: &str) -> Result<Vec<u8>, String> {
@@ -984,6 +1018,12 @@ impl P {
         }
     }
     fn value(&mut self) -> Result<Cell, String> {
+        // valor já ligado (bind) → devolve o `Cell` tipado tal-e-qual (sem sinal/parse).
+        if let Some(Tok::Lit(c)) = self.peek() {
+            let c = c.clone();
+            self.i += 1;
+            return Ok(c);
+        }
         // sinal opcional `+`/`-` antes de um número (o tokenizer emite-o como operador).
         let mut sign = 1i64;
         loop {
@@ -1018,8 +1058,14 @@ impl P {
 }
 
 /// Aplica uma sequência de statements ao esquema (em memória). Devolve linhas afetadas.
+#[cfg(test)]
 fn apply_sql(schema: &mut SchemaDump, sql: &str) -> Result<u64, String> {
-    let toks = tokenize(sql)?;
+    apply_sql_params(schema, sql, &[])
+}
+
+fn apply_sql_params(schema: &mut SchemaDump, sql: &str, params: &[Cell]) -> Result<u64, String> {
+    let mut toks = tokenize(sql)?;
+    bind_params(&mut toks, params)?;
     let mut p = P { t: toks, i: 0 };
     let mut affected = 0u64;
     while p.peek().is_some() {
@@ -1505,7 +1551,9 @@ fn parse_primary(p: &mut P) -> Result<ValExpr, String> {
                 Ok(ValExpr::Col(first))
             }
         }
-        Some(Tok::Str(_)) | Some(Tok::Num(_)) | Some(Tok::Blob(_)) => Ok(ValExpr::Lit(p.value()?)),
+        Some(Tok::Str(_)) | Some(Tok::Num(_)) | Some(Tok::Blob(_)) | Some(Tok::Lit(_)) => {
+            Ok(ValExpr::Lit(p.value()?))
+        }
         other => Err(format!("sqlite write: expected a value expression, got {other:?}")),
     }
 }
@@ -2317,6 +2365,15 @@ fn render_tokens(toks: &[Tok]) -> String {
                 Op2::Concat => "||",
             }
             .to_string(),
+            Tok::Param => "?".to_string(),
+            // um valor ligado (bind) renderiza como o seu literal SQL equivalente.
+            Tok::Lit(c) => match c {
+                Cell::Null => "NULL".to_string(),
+                Cell::Int(n) => n.to_string(),
+                Cell::Float(f) => f.to_string(),
+                Cell::Text(s) => format!("'{}'", s.replace('\'', "''")),
+                Cell::Blob(b) => format!("x'{}'", b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
+            },
         };
         if i > 0 && !matches!(t, Tok::Punct(')') | Tok::Punct(',')) && !matches!(toks[i - 1], Tok::Punct('(')) {
             s.push(' ');
@@ -2488,8 +2545,9 @@ fn parse_source(p: &mut P) -> Result<Source, String> {
 }
 
 /// Parseia um único `SELECT` a partir de uma string (tokeniza e exige consumir tudo).
-fn parse_select(sql: &str) -> Result<SelectStmt, String> {
-    let toks = tokenize(sql)?;
+fn parse_select(sql: &str, params: &[Cell]) -> Result<SelectStmt, String> {
+    let mut toks = tokenize(sql)?;
+    bind_params(&mut toks, params)?;
     let mut p = P { t: toks, i: 0 };
     let stmt = parse_select_from(&mut p)?;
     if matches!(p.peek(), Some(Tok::Punct(';'))) {
@@ -2774,7 +2832,14 @@ fn numeric(c: &Cell) -> Option<f64> {
 /// Executa um `SELECT` contra o ficheiro SQLite em `path`, **em memória**. Abre a BD e
 /// delega em `query_db`. Devolve `(colunas_de_saída, linhas)`.
 pub fn query(path: &str, sql: &str) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
-    let stmt = parse_select(sql)?;
+    query_params(path, sql, &[])
+}
+
+/// Como `query`, mas liga `params` aos placeholders `?` do SQL **ao nível do token** (cada
+/// `?` vira um `Cell` tipado, nunca re-parseado como SQL → à prova de injeção). O nº de `?`
+/// tem de bater com `params.len()`.
+pub fn query_params(path: &str, sql: &str, params: &[Cell]) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
+    let stmt = parse_select(sql, params)?;
     let bytes = std::fs::read(path).map_err(|e| format!("sqlite query: could not read '{path}': {e}"))?;
     let db = Db::open(bytes)?;
     query_db(&db, &stmt)
@@ -3458,6 +3523,13 @@ fn agg_result(f: AggFn, st: &AggState) -> Cell {
 /// `path`, reescrevendo-o atomicamente. Cria o ficheiro se não existir. Devolve o nº de
 /// linhas afetadas. Esquemas não suportados (índices/views/…) → erro explícito.
 pub fn exec(path: &str, sql: &str) -> Result<u64, String> {
+    exec_params(path, sql, &[])
+}
+
+/// Como `exec`, mas liga `params` aos placeholders `?` do SQL **ao nível do token** (cada
+/// `?` vira um `Cell` tipado, nunca re-parseado como SQL → à prova de injeção). O nº de `?`
+/// tem de bater com `params.len()`.
+pub fn exec_params(path: &str, sql: &str, params: &[Cell]) -> Result<u64, String> {
     let (mut schema, page_size) = if std::path::Path::new(path).exists() {
         let bytes = std::fs::read(path).map_err(|e| format!("sqlite write: could not read '{path}': {e}"))?;
         let db = Db::open(bytes)?;
@@ -3467,7 +3539,7 @@ pub fn exec(path: &str, sql: &str) -> Result<u64, String> {
         (SchemaDump { tables: Vec::new(), indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() }, DEFAULT_PAGE_SIZE)
     };
     let before = schema.clone();
-    let affected = apply_sql(&mut schema, sql)?;
+    let affected = apply_sql_params(&mut schema, sql, params)?;
     // Caminho rápido: se a mutação não alterou nada (ex.: UPDATE/DELETE que não casou
     // nenhuma linha, `CREATE ... IF NOT EXISTS` já existente), não reescreve o ficheiro
     // — poupa o I/O (e o risco) de uma escrita desnecessária.
@@ -3628,6 +3700,101 @@ mod tests {
     /// Esquema com uma única tabela (para os testes de serialização).
     fn schema_with(t: TableDump) -> SchemaDump {
         SchemaDump { tables: vec![t], indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() }
+    }
+
+    /// Cria um ficheiro de teste limpo num diretório temporário e devolve o caminho.
+    fn fresh_db(name: &str) -> String {
+        let dir = std::env::temp_dir().join("ayize_sqlite_params_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        path.to_str().unwrap().to_string()
+    }
+
+    // ── parâmetros ligados (`?`): à prova de injeção + round-trip tipado ──────────
+
+    #[test]
+    fn bound_string_is_stored_verbatim_not_executed() {
+        // O caso clássico de injeção: uma string maliciosa ligada a um `?` tem de ficar
+        // guardada como UM literal de texto — nunca executada como SQL. A tabela sobrevive.
+        let p = fresh_db("inject.db");
+        exec(&p, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)").unwrap();
+        exec(&p, "INSERT INTO t (name) VALUES ('safe')").unwrap();
+
+        let evil = "'; DROP TABLE t; --";
+        let n = exec_params(&p, "INSERT INTO t (name) VALUES (?)", &[Cell::Text(evil.to_string())]).unwrap();
+        assert_eq!(n, 1);
+
+        // a tabela continua a existir (não foi feito DROP) e tem AS DUAS linhas.
+        let db = Db::open(std::fs::read(&p).unwrap()).unwrap();
+        assert!(db.tables().unwrap().contains(&"t".to_string()), "table t must survive the injection attempt");
+        let rows = db.rows("t").unwrap();
+        assert_eq!(rows.len(), 2);
+        // a string maliciosa ficou GUARDADA VERBATIM como texto.
+        assert_eq!(rows[1][1], Cell::Text(evil.to_string()));
+
+        // e lê-se de volta como um único valor, tal-e-qual, via SELECT com `?`.
+        let (_c, got) = query_params(&p, "SELECT name FROM t WHERE name = ?", &[Cell::Text(evil.to_string())]).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0][0], Cell::Text(evil.to_string()));
+    }
+
+    #[test]
+    fn typed_param_binding_round_trips() {
+        // int / float / text / null / bool / blob ligados a `?` fazem round-trip exato.
+        let p = fresh_db("typed.db");
+        exec(&p, "CREATE TABLE v (id INTEGER PRIMARY KEY, i INT, f REAL, s TEXT, n TEXT, b INT, raw BLOB)").unwrap();
+        exec_params(
+            &p,
+            "INSERT INTO v (i, f, s, n, b, raw) VALUES (?, ?, ?, ?, ?, ?)",
+            &[
+                Cell::Int(-42),
+                Cell::Float(3.5),
+                Cell::Text("o'brien".to_string()), // aspa interior: tem de continuar 1 só valor
+                Cell::Null,
+                // não há tipo bool em SQLite — representa-se como 0/1 (Int).
+                Cell::Int(1),
+                Cell::Blob(vec![0xde, 0xad, 0xbe, 0xef]),
+            ],
+        )
+        .unwrap();
+
+        let db = Db::open(std::fs::read(&p).unwrap()).unwrap();
+        let row = &db.rows("v").unwrap()[0];
+        assert_eq!(row[1], Cell::Int(-42));
+        assert_eq!(row[2], Cell::Float(3.5));
+        assert_eq!(row[3], Cell::Text("o'brien".to_string()));
+        assert_eq!(row[4], Cell::Null);
+        assert_eq!(row[5], Cell::Int(1));
+        assert_eq!(row[6], Cell::Blob(vec![0xde, 0xad, 0xbe, 0xef]));
+    }
+
+    #[test]
+    fn param_count_mismatch_is_an_error() {
+        let p = fresh_db("mismatch.db");
+        exec(&p, "CREATE TABLE t (id INTEGER PRIMARY KEY, a TEXT, b TEXT)").unwrap();
+        // dois `?`, um só valor → erro claro, sem escrita.
+        let e = exec_params(&p, "INSERT INTO t (a, b) VALUES (?, ?)", &[Cell::Text("x".into())]).unwrap_err();
+        assert!(e.contains("parameter count mismatch"), "got: {e}");
+        // zero `?`, um valor → também erro.
+        let e2 = exec_params(&p, "INSERT INTO t (a, b) VALUES ('x', 'y')", &[Cell::Int(1)]).unwrap_err();
+        assert!(e2.contains("parameter count mismatch"), "got: {e2}");
+    }
+
+    #[test]
+    fn bound_params_work_in_where_update_delete() {
+        let p = fresh_db("where.db");
+        exec(&p, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, age INT)").unwrap();
+        exec_params(&p, "INSERT INTO t (name, age) VALUES (?, ?)", &[Cell::Text("Ana".into()), Cell::Int(30)]).unwrap();
+        exec_params(&p, "INSERT INTO t (name, age) VALUES (?, ?)", &[Cell::Text("Bob".into()), Cell::Int(40)]).unwrap();
+
+        let (_c, rows) = query_params(&p, "SELECT name FROM t WHERE age > ? ORDER BY name", &[Cell::Int(35)]).unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("Bob".into())]]);
+
+        let n = exec_params(&p, "UPDATE t SET age = ? WHERE name = ?", &[Cell::Int(31), Cell::Text("Ana".into())]).unwrap();
+        assert_eq!(n, 1);
+        let n = exec_params(&p, "DELETE FROM t WHERE age = ?", &[Cell::Int(40)]).unwrap();
+        assert_eq!(n, 1);
     }
 
     #[test]
