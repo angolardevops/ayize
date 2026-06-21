@@ -923,6 +923,198 @@ impl Conn {
         }
     }
 
+    /// **COPY FROM STDIN** (bulk insert): carrega `rows` numa tabela em lote, muito mais
+    /// rápido do que `INSERT` linha-a-linha. `sql` é uma instrução
+    /// `COPY tbl (cols...) FROM STDIN` (formato texto). Cada célula é `Some(texto)` ou
+    /// `None` (= NULL → `\N`). Devolve o nº de linhas carregadas.
+    ///
+    /// Protocolo: `Query` → `CopyInResponse` ('G') → vários `CopyData` ('d') →
+    /// `CopyDone` ('c') → `CommandComplete` + `ReadyForQuery`. Em caso de erro a meio
+    /// envia-se `CopyFail` ('f') para o servidor abortar de forma limpa.
+    pub fn copy_in(&self, sql: &str, rows: &[Vec<Option<String>>]) -> io::Result<u64> {
+        // Envia a Query que abre o modo COPY.
+        let mut q = Buf::default();
+        q.cstr(sql);
+        self.send_tagged(b'Q', &q.b)?;
+
+        // Espera o CopyInResponse ('G'). Pelo caminho pode vir um ErrorResponse (ex.: a
+        // tabela/colunas não existem) → propaga depois de drenar até ao ReadyForQuery.
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'G' => break, // CopyInResponse — o servidor está pronto a receber dados.
+                b'N' => { /* NoticeResponse — ignora */ }
+                b'E' => {
+                    let e = self.parse_error(&body);
+                    self.drain_until_ready();
+                    return Err(e);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message before CopyInResponse: {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+
+        // Stream das linhas em formato texto COPY. Agrupamos várias linhas por mensagem
+        // CopyData para reduzir o overhead de framing (mais throughput).
+        const FLUSH_BYTES: usize = 64 * 1024;
+        let mut batch: Vec<u8> = Vec::with_capacity(FLUSH_BYTES + 1024);
+        let stream_result: io::Result<()> = (|| {
+            for row in rows {
+                encode_copy_row(&mut batch, row);
+                if batch.len() >= FLUSH_BYTES {
+                    self.send_tagged(b'd', &batch)?;
+                    batch.clear();
+                }
+            }
+            if !batch.is_empty() {
+                self.send_tagged(b'd', &batch)?;
+                batch.clear();
+            }
+            Ok(())
+        })();
+
+        // Se a escrita falhou, tenta avisar o servidor com CopyFail (best-effort) e
+        // propaga o erro original.
+        if let Err(e) = stream_result {
+            let mut f = Buf::default();
+            f.cstr("ayize copy_in aborted");
+            let _ = self.send_tagged(b'f', &f.b);
+            self.drain_until_ready();
+            return Err(e);
+        }
+
+        // CopyDone ('c') → o servidor finaliza e responde com CommandComplete + ReadyForQuery.
+        self.send_tagged(b'c', &[])?;
+
+        let mut affected: i64 = 0;
+        let mut pending_err: Option<io::Error> = None;
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'C' => {
+                    let mut r = Reader::new(&body);
+                    let tag_str = r.cstr()?;
+                    affected = parse_affected(&tag_str);
+                }
+                b'N' => { /* NoticeResponse */ }
+                b'E' => pending_err = Some(self.parse_error(&body)),
+                b'Z' => {
+                    if let Some(e) = pending_err {
+                        return Err(e);
+                    }
+                    return Ok(affected.max(0) as u64);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message after CopyDone: {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+    }
+
+    /// **COPY TO STDOUT** (bulk export): lê todas as linhas de
+    /// `COPY tbl TO STDOUT` (formato texto) e devolve-as como `Vec<Vec<Option<String>>>`
+    /// (`None` = NULL). Cada coluna é o texto cru desescapado (sem descodificação por
+    /// tipo — o COPY text não traz OIDs).
+    ///
+    /// Protocolo: `Query` → `CopyOutResponse` ('H') → vários `CopyData` ('d') →
+    /// `CopyDone` ('c') → `CommandComplete` + `ReadyForQuery`.
+    pub fn copy_out(&self, sql: &str) -> io::Result<Vec<Vec<Option<String>>>> {
+        let mut q = Buf::default();
+        q.cstr(sql);
+        self.send_tagged(b'Q', &q.b)?;
+
+        // Espera o CopyOutResponse ('H').
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'H' => break, // CopyOutResponse — seguem-se os CopyData.
+                b'N' => { /* NoticeResponse */ }
+                b'E' => {
+                    let e = self.parse_error(&body);
+                    self.drain_until_ready();
+                    return Err(e);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message before CopyOutResponse: {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+
+        // Lê os CopyData ('d') até ao CopyDone ('c'). Cada CopyData traz uma ou mais
+        // linhas completas terminadas em '\n' (no formato texto do Postgres uma linha
+        // nunca é partida entre mensagens, mas não confiamos nisso: acumulamos e partimos
+        // por '\n').
+        let mut rows: Vec<Vec<Option<String>>> = Vec::new();
+        let mut leftover: Vec<u8> = Vec::new();
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'd' => {
+                    leftover.extend_from_slice(&body);
+                    // Parte por '\n' (o terminador de linha do COPY text), processando
+                    // só as linhas completas; guarda o resto para o próximo bloco.
+                    let mut start = 0;
+                    while let Some(nl) = leftover[start..].iter().position(|&b| b == b'\n') {
+                        let end = start + nl;
+                        rows.push(decode_copy_row(&leftover[start..end])?);
+                        start = end + 1;
+                    }
+                    leftover.drain(..start);
+                }
+                b'c' => break, // CopyDone — fim dos dados.
+                b'N' => { /* NoticeResponse */ }
+                b'E' => {
+                    let e = self.parse_error(&body);
+                    self.drain_until_ready();
+                    return Err(e);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message during COPY out: {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+        // Linha final sem '\n' (não devia acontecer no formato texto, mas é robusto).
+        if !leftover.is_empty() {
+            rows.push(decode_copy_row(&leftover)?);
+        }
+
+        // Após CopyDone: CommandComplete + ReadyForQuery.
+        let mut pending_err: Option<io::Error> = None;
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'C' => { /* CommandComplete — a contagem não interessa aqui */ }
+                b'N' => { /* NoticeResponse */ }
+                b'E' => pending_err = Some(self.parse_error(&body)),
+                b'Z' => {
+                    if let Some(e) = pending_err {
+                        return Err(e);
+                    }
+                    return Ok(rows);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message after COPY out data: {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+    }
+
     /// Fecha a ligação de forma limpa (`Terminate`).
     pub fn close(&self) {
         let _ = self.send_tagged(b'X', &[]);
@@ -1348,6 +1540,106 @@ fn parse_affected(tag: &str) -> i64 {
     tag.rsplit(' ').next().and_then(|n| n.parse::<i64>().ok()).unwrap_or(0)
 }
 
+// ── Formato texto do COPY (escaping/unescaping) ──────────────────────────────
+// O formato texto do COPY do Postgres é: colunas separadas por TAB, linhas por '\n';
+// NULL é `\N`; e dentro de cada campo os caracteres especiais vão escapados com '\':
+// `\\` (backslash), `\t` (tab), `\n` (newline), `\r` (CR). Ver a documentação do COPY
+// ("Text Format"). Escapamos exatamente este conjunto e desescapamos o conjunto
+// reconhecido pelo Postgres na leitura.
+
+/// Escreve uma célula (texto) no buffer, escapando os caracteres especiais do COPY text.
+fn escape_copy_field(out: &mut Vec<u8>, s: &str) {
+    for &b in s.as_bytes() {
+        match b {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\t' => out.extend_from_slice(b"\\t"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            other => out.push(other),
+        }
+    }
+}
+
+/// Codifica uma linha completa (terminada em '\n') no formato texto do COPY,
+/// acrescentando-a a `out`. `None` numa célula vira `\N` (NULL).
+fn encode_copy_row(out: &mut Vec<u8>, row: &[Option<String>]) {
+    for (i, cell) in row.iter().enumerate() {
+        if i > 0 {
+            out.push(b'\t');
+        }
+        match cell {
+            None => out.extend_from_slice(b"\\N"),
+            Some(s) => escape_copy_field(out, s),
+        }
+    }
+    out.push(b'\n');
+}
+
+/// Desescapa um único campo do COPY text → `Some(texto)`, ou `None` se o campo for
+/// exatamente `\N` (NULL). Reconhece as sequências `\\`, `\t`, `\n`, `\r`, `\b`, `\f`,
+/// `\v` e `\NNN` (octal); uma `\` seguida de qualquer outro byte mantém esse byte
+/// (comportamento do Postgres). Devolve `Err` se o campo for UTF-8 inválido.
+fn unescape_copy_field(field: &[u8]) -> io::Result<Option<String>> {
+    if field == b"\\N" {
+        return Ok(None);
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(field.len());
+    let mut i = 0;
+    while i < field.len() {
+        let b = field[i];
+        if b != b'\\' {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        // Sequência de escape: precisa de pelo menos mais um byte.
+        i += 1;
+        if i >= field.len() {
+            // '\' final solto → mantém literal (defensivo, não entra em pânico).
+            out.push(b'\\');
+            break;
+        }
+        let c = field[i];
+        match c {
+            b'\\' => out.push(b'\\'),
+            b't' => out.push(b'\t'),
+            b'n' => out.push(b'\n'),
+            b'r' => out.push(b'\r'),
+            b'b' => out.push(0x08),
+            b'f' => out.push(0x0c),
+            b'v' => out.push(0x0b),
+            b'0'..=b'7' => {
+                // Escape octal `\NNN` (1 a 3 dígitos octais).
+                let mut val: u32 = (c - b'0') as u32;
+                let mut taken = 1;
+                while taken < 3 && i + 1 < field.len() && (b'0'..=b'7').contains(&field[i + 1]) {
+                    i += 1;
+                    val = val * 8 + (field[i] - b'0') as u32;
+                    taken += 1;
+                }
+                out.push((val & 0xff) as u8);
+            }
+            other => out.push(other), // `\x` desconhecido → mantém o byte literal
+        }
+        i += 1;
+    }
+    String::from_utf8(out)
+        .map(Some)
+        .map_err(|_| proto("invalid UTF-8 in COPY field"))
+}
+
+/// Descodifica uma linha do COPY text (sem o '\n' final) → células (TAB separa colunas).
+fn decode_copy_row(line: &[u8]) -> io::Result<Vec<Option<String>>> {
+    // Parte por TAB sem ser enganado por TABs escapados: um TAB dentro de um campo vem
+    // sempre como `\t` (literalmente '\' + 't'), nunca como o byte 0x09 cru. Logo
+    // podemos partir pelo byte 0x09 com segurança.
+    let mut cells = Vec::new();
+    for field in line.split(|&b| b == b'\t') {
+        cells.push(unescape_copy_field(field)?);
+    }
+    Ok(cells)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1494,6 +1786,61 @@ mod tests {
         assert_eq!(parse_affected("CREATE TABLE"), 0);
     }
 
+    /// Round-trip do formato texto do COPY: codificar uma linha e voltar a descodificá-la
+    /// tem de devolver exatamente as mesmas células — incluindo tab/newline/CR/backslash
+    /// e NULL.
+    #[test]
+    fn copy_text_round_trip() {
+        let rows: Vec<Vec<Option<String>>> = vec![
+            vec![Some("hello".into()), Some("world".into()), None],
+            // caracteres especiais que TÊM de ser escapados
+            vec![
+                Some("a\tb".into()),    // tab embutido
+                Some("line1\nline2".into()), // newline embutido
+                Some("c\rd".into()),    // CR embutido
+            ],
+            vec![
+                Some("back\\slash".into()), // backslash literal
+                Some("".into()),            // string vazia (≠ NULL)
+                Some("\\N".into()),         // o texto literal "\N" (≠ NULL)
+            ],
+            // unicode + tudo junto
+            vec![Some("café\t\n\r\\fim".into()), None, Some("ção".into())],
+        ];
+
+        for row in &rows {
+            let mut buf = Vec::new();
+            encode_copy_row(&mut buf, row);
+            // a linha termina em '\n' (terminador do COPY); descodificamos sem ele.
+            assert_eq!(buf.last(), Some(&b'\n'));
+            let line = &buf[..buf.len() - 1];
+            let decoded = decode_copy_row(line).unwrap();
+            assert_eq!(&decoded, row, "round-trip differs for row {row:?}");
+        }
+    }
+
+    #[test]
+    fn copy_null_vs_empty_e_literal_backslash_n() {
+        // `\N` codifica NULL; a string vazia codifica "" (campo vazio); o texto "\N"
+        // tem de ser escapado para `\\N` e desescapar de volta para "\N" (não NULL).
+        let mut buf = Vec::new();
+        encode_copy_row(&mut buf, &[None, Some("".into()), Some("\\N".into())]);
+        assert_eq!(&buf, b"\\N\t\t\\\\N\n");
+        let decoded = decode_copy_row(&buf[..buf.len() - 1]).unwrap();
+        assert_eq!(decoded, vec![None, Some("".into()), Some("\\N".into())]);
+    }
+
+    #[test]
+    fn copy_unescape_octal_e_outros() {
+        // Octal `\101` = 'A'. `\b`/`\f`/`\v` mapeiam para os bytes de controlo.
+        assert_eq!(unescape_copy_field(b"\\101").unwrap(), Some("A".into()));
+        assert_eq!(unescape_copy_field(b"\\010").unwrap(), Some("\u{08}".into()));
+        // `\` seguido de byte desconhecido mantém o byte literal (como o Postgres).
+        assert_eq!(unescape_copy_field(b"\\q").unwrap(), Some("q".into()));
+        // `\N` sozinho = NULL.
+        assert_eq!(unescape_copy_field(b"\\N").unwrap(), None);
+    }
+
     #[test]
     fn reader_e_bounds_checked() {
         let mut r = Reader::new(&[0, 1, 0, 2]);
@@ -1586,6 +1933,56 @@ mod tests {
         assert_eq!(big.rows.len(), 10_000);
         assert_eq!(big.rows[9999][0], Cell::Int(10_000));
 
+        conn.close();
+    }
+
+    /// Teste de integração do COPY (FROM STDIN + TO STDOUT) contra um servidor real.
+    /// Só corre se `AYIZE_PG_HOST` estiver definida. Carrega N linhas com `copy_in`,
+    /// confirma a contagem por `SELECT count(*)`, e exporta-as por `copy_out` validando
+    /// que o round-trip preserva os valores (incluindo NULL e caracteres especiais).
+    #[test]
+    fn integration_copy_real() {
+        let Ok(host) = std::env::var("AYIZE_PG_HOST") else {
+            return;
+        };
+        let port: u16 =
+            std::env::var("AYIZE_PG_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5432);
+        let user = std::env::var("AYIZE_PG_USER").unwrap_or_else(|_| "postgres".into());
+        let db = std::env::var("AYIZE_PG_DB").unwrap_or_else(|_| user.clone());
+        let pw = std::env::var("AYIZE_PG_PASSWORD").ok();
+
+        let conn = Conn::connect(&host, port, &user, &db, pw.as_deref(), 5000, 5000, SslMode::Prefer)
+            .expect("connect failed");
+
+        conn.simple_query("DROP TABLE IF EXISTS ayize_copy_test").expect("drop");
+        conn.simple_query("CREATE TABLE ayize_copy_test (id int, name text)").expect("create");
+
+        // copy_in com caracteres especiais e NULL.
+        let rows: Vec<Vec<Option<String>>> = vec![
+            vec![Some("1".into()), Some("hello".into())],
+            vec![Some("2".into()), Some("a\tb\nc".into())],
+            vec![Some("3".into()), None],
+            vec![Some("4".into()), Some("back\\slash".into())],
+        ];
+        let n = conn
+            .copy_in("COPY ayize_copy_test (id, name) FROM STDIN", &rows)
+            .expect("copy_in failed");
+        assert_eq!(n, 4);
+
+        let cnt = conn.simple_query("SELECT count(*) FROM ayize_copy_test").expect("count");
+        assert_eq!(cnt.rows[0][0], Cell::Int(4));
+
+        // copy_out de volta — ordem por id para comparar.
+        let out = conn
+            .copy_out("COPY (SELECT id, name FROM ayize_copy_test ORDER BY id) TO STDOUT")
+            .expect("copy_out failed");
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0], vec![Some("1".into()), Some("hello".into())]);
+        assert_eq!(out[1], vec![Some("2".into()), Some("a\tb\nc".into())]);
+        assert_eq!(out[2], vec![Some("3".into()), None]);
+        assert_eq!(out[3], vec![Some("4".into()), Some("back\\slash".into())]);
+
+        conn.simple_query("DROP TABLE ayize_copy_test").expect("drop");
         conn.close();
     }
 

@@ -3823,6 +3823,67 @@ fn pg_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> 
     }
 }
 
+/// Converte o argumento `rows` (uma lista de listas de escalares) num vetor de linhas
+/// de células de texto/NULL, reutilizando `cell_fn` (pg/my) para cada valor. Erro
+/// explícito se a forma não for uma lista-de-listas de escalares.
+fn copy_rows_arg(
+    args: &[Value],
+    i: usize,
+    cell_fn: fn(&Value) -> Result<Option<String>, String>,
+) -> Result<Vec<Vec<Option<String>>>, String> {
+    let outer = match args.get(i) {
+        Some(Value::List(xs)) => xs,
+        Some(other) => {
+            return Err(format!(
+                "{}: copy rows must be a list of rows, got {}",
+                Code::E0531.as_str(),
+                crate::value::type_name(other)
+            ))
+        }
+        None => return Err(format!("{}: copy rows argument is missing", Code::E0533.as_str())),
+    };
+    let mut rows = Vec::new();
+    for row in outer.borrow().iter() {
+        let cells = match row {
+            Value::List(xs) => {
+                let mut cells = Vec::new();
+                for v in xs.borrow().iter() {
+                    cells.push(cell_fn(v)?);
+                }
+                cells
+            }
+            other => {
+                return Err(format!(
+                    "{}: each copy row must be a list of scalars, got {}",
+                    Code::E0531.as_str(),
+                    crate::value::type_name(other)
+                ))
+            }
+        };
+        rows.push(cells);
+    }
+    Ok(rows)
+}
+
+/// `Vec<Vec<Option<String>>>` (texto/NULL do COPY out) → lista de listas de valores
+/// Ayize (string ou nil). Mantém a convenção NULL→nil dos outros clientes SQL.
+fn copy_out_to_value(rows: Vec<Vec<Option<String>>>) -> Value {
+    list_v(
+        rows.into_iter()
+            .map(|row| {
+                list_v(
+                    row.into_iter()
+                        .map(|cell| match cell {
+                            None => Value::Nil,
+                            Some(s) => Value::Str(Rc::new(s)),
+                        })
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
+}
+
 fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
     let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
     // Executa `sql` com `params` (extended query) ou sem (simple query).
@@ -3867,13 +3928,31 @@ fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value])
             let k = arg_str(args, 0, "param")?;
             Ok(c.param(&k).map(|v| Value::Str(Rc::new(v))).unwrap_or(Value::Nil))
         }
+        // .copy_in(sql, rows) → bulk insert via COPY FROM STDIN. `rows` é uma lista de
+        // listas de escalares; devolve o nº de linhas carregadas.
+        "copy_in" => {
+            let sql = arg_str(args, 0, "copy_in")?;
+            let rows = copy_rows_arg(args, 1, pg_value_to_param)?;
+            Ok(match c.copy_in(&sql, &rows) {
+                Ok(n) => ok(Value::Int(n as i64)),
+                Err(e) => io_err(e),
+            })
+        }
+        // .copy_out(sql) → bulk export via COPY TO STDOUT → lista de listas (NULL→nil).
+        "copy_out" => {
+            let sql = arg_str(args, 0, "copy_out")?;
+            Ok(match c.copy_out(&sql) {
+                Ok(rows) => ok(copy_out_to_value(rows)),
+                Err(e) => io_err(e),
+            })
+        }
         // .close() → fecha a ligação.
         "close" => {
             c.close();
             Ok(Value::Nil)
         }
         other => Err(format!(
-            "{}: PgConn has no method `{other}` (try query/rows/exec/param/close)",
+            "{}: PgConn has no method `{other}` (try query/rows/exec/param/copy_in/copy_out/close)",
             Code::E0542.as_str()
         )),
     }
@@ -4061,6 +4140,26 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
                 Err(e) => io_err(e),
             })
         }
+        // .query_cursor(sql, params, batch) → lista de mapas {coluna: valor}, mas obtida
+        // via cursor server-side read-only (COM_STMT_FETCH em lotes de `batch` linhas),
+        // para baixar o pico de memória do servidor em result-sets grandes. `params` é
+        // uma lista (pode ser vazia); `batch` é um inteiro > 0.
+        "query_cursor" => {
+            let sql = arg_str(args, 0, "query_cursor")?;
+            let p = params.clone().unwrap_or_default();
+            let batch = req_count(args, 2, "query_cursor batch")?;
+            if batch == 0 {
+                return Err(format!(
+                    "{}: query_cursor batch must be > 0",
+                    Code::E0534.as_str()
+                ));
+            }
+            let batch = batch.min(u32::MAX as usize) as u32;
+            Ok(match c.query_cursor(&sql, &p, batch) {
+                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
+                Err(e) => io_err(e),
+            })
+        }
         // .server_version() → versão do servidor.
         "server_version" => Ok(Value::Str(Rc::new(c.server_version().to_string()))),
         "close" => {
@@ -4068,7 +4167,7 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
             Ok(Value::Nil)
         }
         other => Err(format!(
-            "{}: MyConn has no method `{other}` (try query/rows/exec/insert/server_version/close)",
+            "{}: MyConn has no method `{other}` (try query/rows/exec/insert/query_cursor/server_version/close)",
             Code::E0542.as_str()
         )),
     }
