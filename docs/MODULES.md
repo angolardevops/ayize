@@ -147,7 +147,7 @@ Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQL
 |---|---|
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) para leitura |
 | `sql.sqlite_exec(path, sql) -> Result<int>` | escreve (CREATE TABLE/INSERT/UPDATE/DELETE/DROP TABLE, `CREATE [UNIQUE] INDEX`/`DROP INDEX`), com `WHERE` rico, `AUTOINCREMENT` e `UNIQUE`; cria o ficheiro se não existir; devolve linhas afetadas |
-| `sql.sqlite_query(path, sql) -> Result<list[map]>` | corre um `SELECT` rico — projeção `* \| t.* \| col [AS x] \| FN(col)…`, `JOIN … ON a.x=b.y` (+ aliases), `WHERE …`, `GROUP BY`/`HAVING`, agregações (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`), `ORDER BY a [ASC\|DESC], b…`, `LIMIT n`; linhas como `{coluna: valor}` |
+| `sql.sqlite_query(path, sql) -> Result<list[map]>` | corre um `SELECT` rico — `[DISTINCT]`, projeção `* \| t.* \| expr [AS x]` (aritmética `+ - * / %`, `\|\|`, `FN(expr)…`), `INNER`/`LEFT [OUTER] JOIN … ON a.x=b.y` + `,`-cross (+ aliases), `WHERE …`, `GROUP BY`/`HAVING`, agregações (`COUNT`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`), `ORDER BY expr [ASC\|DESC], …`, `LIMIT n [OFFSET m]` / `LIMIT m, n`; subconsultas não-correlacionadas (escalar, `IN (SELECT…)`, `EXISTS`, `FROM (SELECT…) AS s`); linhas como `{coluna: valor}` |
 | `sql.sqlite_vacuum(path) -> Result<nil>` | compacta/desfragmenta o ficheiro (reescrita densa e atómica) |
 | `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
 | `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
@@ -168,12 +168,19 @@ reconstruída de raiz a cada escrita) com **`UNIQUE`** (duplicado → erro, fich
 `NULL`s distintos), e **preserva triggers/views** *verbatim*. `vacuum() -> Result<nil>`
 compacta o ficheiro; uma mutação que não altera nada **não** reescreve o ficheiro
 (caminho rápido no-op). O **`SELECT`** (`sqlite_query`/`query_sql`) é rico, avaliado em
-memória: projeção `*`, `t.*`, `col [AS x]`, `t.col` e agregações
-(`COUNT(*)`/`COUNT(col)`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`); `INNER JOIN t2 ON a.x = b.y`
-(igualdade) e *cross join* via `,` (+ aliases de tabela `FROM t a` e refs qualificadas
-`a.col`; *nested-loop* em memória); `GROUP BY col[, col…]` com `HAVING <expr>` (o mesmo
-motor do `WHERE`, sobre a linha agregada/representativa do grupo); `ORDER BY a ASC, b
-DESC, …` multi-coluna (ordem de tipos do SQLite: NULL < número < texto < blob); `LIMIT n`.
+memória: projeção `*`, `t.*`, `col [AS x]`, `t.col`, **expressões** (`+ - * / %`, menos
+unário, parênteses, concatenação `||`) e agregações
+(`COUNT(*)`/`COUNT(col)`/`SUM`/`AVG`/`MIN`/`MAX`/`TOTAL`, que podem envolver expressões como
+`SUM(a*b)`); `[DISTINCT]`; `INNER JOIN t2 ON a.x = b.y` e `LEFT [OUTER] JOIN` (preenche
+`NULL` no lado sem correspondência) e *cross join* via `,` (+ aliases de tabela `FROM t a` e
+refs qualificadas `a.col`; *nested-loop* em memória); `GROUP BY expr[, expr…]` com `HAVING
+<expr>` (sobre os agregados do grupo / a linha representativa, incl. alias de saída);
+**subconsultas** não-correlacionadas (escalar em `WHERE`/`SELECT`/`HAVING`/`ORDER BY`,
+`x [NOT] IN (SELECT…)`, `[NOT] EXISTS (SELECT…)`, e `FROM (SELECT…) AS s`); `ORDER BY expr
+ASC, b DESC, …` multi-coluna (ordem de tipos do SQLite: NULL < número < texto < blob);
+`LIMIT n [OFFSET m]` e `LIMIT m, n`. A divisão `/` segue o SQLite (inteira entre inteiros,
+real se algum operando for real; `÷0` → `NULL`). Ainda **não** suportados (erro claro):
+`RIGHT`/`FULL OUTER JOIN` e subconsultas **correlacionadas**.
 Suporta também **tabelas `WITHOUT ROWID`** (leitura **e** escrita): armazenadas na B-tree
 de índice da PRIMARY KEY (colunas da PK primeiro no registo, depois as restantes; ordenadas
 e únicas pela PK). Tipos: int/float/texto/`nil`/blob (lista de bytes). Validado contra o
