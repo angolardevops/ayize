@@ -345,6 +345,103 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 |---|---|---|
 | `W0001` | **parâmetro** de função/lambda nunca usado (estilo Go: não bloqueia) | prefixa com `_` se intencional (variáveis locais são `E0431`, erro) |
 | `W0002` | código inalcançável (depois de `return`) | remove o código morto |
+| `W0004` | uma variável faz *shadow* de uma ligação anterior (de um escopo exterior ou re-`let` no mesmo escopo) | renomeia uma das ligações, ou usa `_` se o descarte for intencional |
+| `W0005` | auto-atribuição sem efeito (`x = x`, `a.f = a.f`, `a[i] = a[i]`) | remove a atribuição, ou corrige o lado direito |
+| `W0006` | comparação redundante de um valor consigo próprio (`e == e` é sempre verdadeiro; `e != e` sempre falso; etc.) | compara valores diferentes, ou remove a comparação |
+| `W0007` | braço de `match` inalcançável (depois de um curinga `_`/ligação, ou literal duplicado) | remove o braço, ou reordena os braços |
+| `W0008` | resultado `Result` de uma função do utilizador é ignorado (analogia ao errcheck do Go) | trata-o, liga-o (`let r = f()`), usa `?`, ou descarta com `_ = f()` |
+
+### Lints estilo `go vet`
+
+`W0004`–`W0008` são *lints* avançados (estilo `go vet`): construções legais mas
+suspeitas, reportadas como **avisos** — nunca bloqueiam `ayize run`; aparecem em
+`ayize lint` e `ayize check`. São computados sobre a AST (sem inferência de tipos
+completa), por isso são fiáveis e sem ruído.
+
+`W0004` — *shadowing*:
+
+```ayize
+fn main() {
+    let x = 1
+    if x > 0 {
+        let x = 2      // faz shadow do `x` exterior → aviso
+        print("${x}")
+    }
+    return x
+}
+```
+
+```console
+$ ayize lint shadow.az
+[W0004] warning: variable `x` shadows an earlier binding
+```
+
+`W0005` — auto-atribuição:
+
+```ayize
+fn main() {
+    let mut x = 1
+    x = x              // sem efeito → aviso
+    return x
+}
+```
+
+```console
+$ ayize lint selfassign.az
+[W0005] warning: self-assignment of `x` has no effect
+```
+
+`W0006` — comparação consigo próprio:
+
+```ayize
+fn check(x) {
+    if x == x { return 1 }   // sempre verdadeiro → aviso
+    return 0
+}
+```
+
+```console
+$ ayize lint selfcompare.az
+[W0006] warning: comparison `x == x` is always true
+```
+
+(Operandos com chamadas — `g() == g()` — são ignorados: podem ter efeitos.)
+
+`W0007` — braço de `match` inalcançável:
+
+```ayize
+fn classify(x) {
+    return match x {
+        _ => 0
+        1 => 1            // inalcançável: o `_` já casou tudo → aviso
+    }
+}
+```
+
+```console
+$ ayize lint deadarm.az
+[W0007] warning: unreachable match arm (a previous arm always matches)
+```
+
+`W0008` — `Result` ignorado (errcheck): só dispara em chamadas a funções **do
+utilizador** anotadas `-> Result<...>` cujo valor é descartado em posição de
+statement. Chamadas de stdlib (sem anotação visível) nunca disparam — conservador.
+
+```ayize
+fn save(n) -> Result<int, string> { return Ok(n) }
+fn main() {
+    save(1)            // resultado ignorado → aviso
+    return 0
+}
+```
+
+```console
+$ ayize lint errcheck.az
+[W0008] warning: result of `save` is ignored — handle it, bind it, or use `?` (prefix `_` to discard intentionally)
+```
+
+A escotilha de fuga é o descarte explícito: `let _ = save(1)` ou `_ = save(1)`
+(ou `save(1)?` / `let r = save(1)`) não disparam.
 
 ---
 

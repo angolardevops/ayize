@@ -81,6 +81,9 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
             diags.push(d);
         }
     }
+    // Lints estilo `go vet` (W0004–W0008): avisos ADVISORY — não bloqueiam `run`,
+    // surgem em `check`/`lint`. Computados sobre a AST (sem inferência de tipos).
+    diags.extend(ayize_sema::run_lints(&prog));
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
     diags.extend(ayize_sema::check_contracts(&prog));
     // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
