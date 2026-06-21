@@ -21,6 +21,9 @@ use std::time::Duration;
 const CLIENT_LONG_PASSWORD: u32 = 0x0000_0001;
 const CLIENT_LONG_FLAG: u32 = 0x0000_0004;
 const CLIENT_CONNECT_WITH_DB: u32 = 0x0000_0008;
+/// Permite ao servidor pedir `LOAD DATA LOCAL INFILE` (bulk load com o ficheiro vindo
+/// do cliente). Sem este bit, o servidor recusa o `LOCAL` com um erro.
+const CLIENT_LOCAL_FILES: u32 = 0x0000_0080;
 const CLIENT_PROTOCOL_41: u32 = 0x0000_0200;
 const CLIENT_SSL: u32 = 0x0000_0800;
 const CLIENT_TRANSACTIONS: u32 = 0x0000_2000;
@@ -160,6 +163,34 @@ pub struct QueryResult {
     pub rows: Vec<Vec<Cell>>,
     pub affected: i64,
     pub last_insert_id: i64,
+}
+
+/// Opções de formatação do `LOAD DATA LOCAL INFILE` (bulk load).
+///
+/// Os valores default batem com o `FIELDS TERMINATED BY '\t' ESCAPED BY '\\'` e
+/// `LINES TERMINATED BY '\n'` do MySQL — exatamente o que `encode_load_payload`
+/// produz. Uma lista de colunas opcional restringe/ordena as colunas alvo.
+#[derive(Debug, Clone)]
+pub struct LoadDataOpts {
+    /// Separador de campos (default `\t`).
+    pub field_term: String,
+    /// Caráter de escape (default `\\`).
+    pub escape: char,
+    /// Terminador de linha (default `\n`).
+    pub line_term: String,
+    /// Lista de colunas alvo (vazia = todas, pela ordem da tabela).
+    pub columns: Vec<String>,
+}
+
+impl Default for LoadDataOpts {
+    fn default() -> Self {
+        LoadDataOpts {
+            field_term: "\t".to_string(),
+            escape: '\\',
+            line_term: "\n".to_string(),
+            columns: Vec::new(),
+        }
+    }
 }
 
 /// Definição de uma coluna (o que precisamos para descodificar valores).
@@ -534,7 +565,8 @@ impl Conn {
             | CLIENT_TRANSACTIONS
             | CLIENT_SECURE_CONNECTION
             | CLIENT_PLUGIN_AUTH
-            | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA;
+            | CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA
+            | CLIENT_LOCAL_FILES; // necessário para LOAD DATA LOCAL INFILE (ver `load_data`)
         if server_caps & CLIENT_DEPRECATE_EOF != 0 {
             caps |= CLIENT_DEPRECATE_EOF;
         }
@@ -849,6 +881,77 @@ impl Conn {
         res
     }
 
+    /// **Bulk load** via `LOAD DATA LOCAL INFILE` — o equivalente MySQL ao `COPY FROM
+    /// STDIN` do Postgres. Muito mais rápido do que N `INSERT`s: as linhas vão para o
+    /// servidor num *stream* de pacotes (sem parsing de SQL por linha).
+    ///
+    /// `rows` é uma lista de linhas, cada uma uma lista de campos (`None` = NULL). Os
+    /// campos são codificados no formato default do MySQL (`FIELDS TERMINATED BY '\t'
+    /// ESCAPED BY '\\'`, `LINES TERMINATED BY '\n'`, `\N` = NULL) por
+    /// `encode_load_payload`, com escape de TAB/newline/backslash. Devolve as linhas
+    /// afetadas (= linhas carregadas).
+    ///
+    /// Protocolo: envia-se um `COM_QUERY` com o statement `LOAD DATA LOCAL INFILE`; o
+    /// servidor responde com um **LOCAL INFILE request** (1.º byte `0xFB` + nome do
+    /// ficheiro). O cliente envia então o conteúdo do ficheiro (1+ pacotes), seguido de
+    /// um **pacote vazio** a marcar EOF, e lê o `OK` final.
+    ///
+    /// REQUISITO DO SERVIDOR: `local_infile` tem de estar ON no servidor (ex.:
+    /// `SET GLOBAL local_infile=1` ou arrancar com `--local-infile=1`). Caso contrário
+    /// o servidor responde com um `ERR` em vez do request `0xFB`, que é convertido num
+    /// erro legível (sem falhar em silêncio).
+    pub fn load_data(
+        &self,
+        table: &str,
+        rows: &[Vec<Option<String>>],
+        opts: &LoadDataOpts,
+    ) -> io::Result<i64> {
+        // Codifica TODAS as linhas no payload do ficheiro antes de tocar na rede.
+        let payload = encode_load_payload(rows, opts);
+        let sql = build_load_data_sql(table, opts);
+
+        // 1) COM_QUERY com o statement LOAD DATA LOCAL INFILE.
+        self.seq.set(0);
+        let mut cmd = Vec::with_capacity(sql.len() + 1);
+        cmd.push(0x03); // COM_QUERY
+        cmd.extend_from_slice(sql.as_bytes());
+        self.write_packet(&cmd)?;
+
+        // 2) Resposta do servidor: deve ser o LOCAL INFILE request (0xFB ...).
+        //    Um ERR aqui = `local_infile` desligado / sem permissão / SQL inválido.
+        let (_seq, first) = self.read_packet()?;
+        match first.first().copied() {
+            Some(0xfb) => { /* LOCAL INFILE request — o resto do pacote é o nome do
+                              ficheiro, que ignoramos (foi o nosso dummy). */ }
+            Some(0xff) => return Err(parse_err_packet(&first[1..])),
+            // Improvável (LOAD DATA não devolve result-set), mas explícito na mesma.
+            other => {
+                return Err(proto(&format!(
+                    "expected a LOCAL INFILE request (0xFB) from server, got header {:?} \
+                     (is local_infile enabled on the server?)",
+                    other.map(|b| format!("0x{b:02x}"))
+                )))
+            }
+        }
+
+        // 3) Envia o conteúdo do ficheiro. `write_packet` já fragmenta em 16 MiB se
+        //    preciso; só enviamos um pacote (vazio é proibido aqui — seria o EOF).
+        if !payload.is_empty() {
+            self.write_packet(&payload)?;
+        }
+        // 4) Pacote VAZIO a sinalizar o fim do ficheiro.
+        self.write_packet(&[])?;
+
+        // 5) OK final (linhas afetadas).
+        let (_s, ok) = self.read_packet()?;
+        match ok.first().copied() {
+            Some(0x00) => Ok(self.parse_ok(&ok).affected),
+            Some(0xfe) if ok.len() < 9 => Ok(self.parse_ok(&ok).affected),
+            Some(0xff) => Err(parse_err_packet(&ok[1..])),
+            other => Err(proto(&format!("unexpected LOAD DATA result header {other:?}"))),
+        }
+    }
+
     /// COM_STMT_PREPARE → `(statement_id, num_params)`. Descarta as definições.
     fn stmt_prepare(&self, sql: &str) -> io::Result<(u32, usize)> {
         self.seq.set(0);
@@ -1127,6 +1230,109 @@ fn caching_sha2_scramble(password: &str, scramble: &[u8]) -> Vec<u8> {
     salted.extend_from_slice(scramble);
     let h3 = crate::hash::sha256(&salted);
     h1.iter().zip(h3.iter()).map(|(a, b)| a ^ b).collect()
+}
+
+/// Escapa um campo para o formato de ficheiro do `LOAD DATA` (default do MySQL):
+/// o caráter de escape, o separador de campos e o terminador de linha precisam de ser
+/// precedidos pelo escape para não serem interpretados como estrutura. Um `NULL` (no
+/// chamador) vira `<escape>N` (ex.: `\N`).
+fn escape_field(out: &mut Vec<u8>, field: &str, opts: &LoadDataOpts) {
+    let mut esc_buf = [0u8; 4];
+    let esc = opts.escape.encode_utf8(&mut esc_buf).as_bytes().to_vec();
+    let bytes = field.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Sequência a escapar a partir desta posição? (escape > field-term > line-term;
+        // verifica-se também o NUL e o `\0`-style nunca aqui, só estes três marcadores.)
+        let matched = if bytes[i..].starts_with(&esc) {
+            Some(esc.len())
+        } else if !opts.field_term.is_empty() && bytes[i..].starts_with(opts.field_term.as_bytes()) {
+            Some(opts.field_term.len())
+        } else if !opts.line_term.is_empty() && bytes[i..].starts_with(opts.line_term.as_bytes()) {
+            Some(opts.line_term.len())
+        } else {
+            None
+        };
+        match matched {
+            Some(len) => {
+                out.extend_from_slice(&esc);
+                out.extend_from_slice(&bytes[i..i + len]);
+                i += len;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Codifica `rows` no payload de ficheiro do `LOAD DATA LOCAL INFILE`: campos separados
+/// por `field_term`, linhas por `line_term`, `NULL` como `<escape>N`, com escape de
+/// `escape`/`field_term`/`line_term` dentro de cada campo. Round-trip testado.
+fn encode_load_payload(rows: &[Vec<Option<String>>], opts: &LoadDataOpts) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut esc_buf = [0u8; 4];
+    let esc = opts.escape.encode_utf8(&mut esc_buf).as_bytes().to_vec();
+    for row in rows {
+        for (i, field) in row.iter().enumerate() {
+            if i > 0 {
+                out.extend_from_slice(opts.field_term.as_bytes());
+            }
+            match field {
+                // NULL = `<escape>N` (default `\N`).
+                None => {
+                    out.extend_from_slice(&esc);
+                    out.push(b'N');
+                }
+                Some(s) => escape_field(&mut out, s, opts),
+            }
+        }
+        out.extend_from_slice(opts.line_term.as_bytes());
+    }
+    out
+}
+
+/// Escapa uma string para uma string-literal SQL entre plicas (`'...'`): duplica a
+/// plica e escapa a barra invertida. Usado só para os terminadores no statement.
+fn sql_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for c in s.chars() {
+        match c {
+            '\'' => out.push_str("''"),
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            other => out.push(other),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Constrói o statement `LOAD DATA LOCAL INFILE` correspondente ao payload de
+/// `encode_load_payload`. Usa o nome de ficheiro dummy `ayize://memory` (o conteúdo
+/// vem do *stream* do cliente, não do disco). O nome da tabela é citado com crases.
+fn build_load_data_sql(table: &str, opts: &LoadDataOpts) -> String {
+    // Crases na tabela; uma crase no nome é duplicada (defesa contra injeção no ident).
+    let quoted_table = format!("`{}`", table.replace('`', "``"));
+    let mut esc_buf = [0u8; 4];
+    let esc_str: String = opts.escape.encode_utf8(&mut esc_buf).to_string();
+    let mut sql = format!(
+        "LOAD DATA LOCAL INFILE 'ayize://memory' INTO TABLE {quoted_table} \
+         FIELDS TERMINATED BY {} ESCAPED BY {} LINES TERMINATED BY {}",
+        sql_quote(&opts.field_term),
+        sql_quote(&esc_str),
+        sql_quote(&opts.line_term),
+    );
+    if !opts.columns.is_empty() {
+        let cols: Vec<String> =
+            opts.columns.iter().map(|c| format!("`{}`", c.replace('`', "``"))).collect();
+        sql.push_str(&format!(" ({})", cols.join(", ")));
+    }
+    sql
 }
 
 /// Lê o `server status` (u16 LE) de um pacote EOF/OK terminador. Com
@@ -1553,6 +1759,50 @@ mod tests {
         conn.close();
     }
 
+    /// Integração do `LOAD DATA LOCAL INFILE` (`load_data`) contra um MySQL/MariaDB real.
+    /// Só corre se `AYIZE_MY_HOST` estiver definida. O servidor precisa de `local_infile`
+    /// ON. Carrega linhas (incl. NULL e um campo com TAB/newline) e confirma a contagem
+    /// e os valores depois de carregados.
+    #[test]
+    fn integration_load_data_real() {
+        let Ok(host) = std::env::var("AYIZE_MY_HOST") else {
+            return;
+        };
+        let port: u16 =
+            std::env::var("AYIZE_MY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3306);
+        let user = std::env::var("AYIZE_MY_USER").unwrap_or_else(|_| "root".into());
+        let db = std::env::var("AYIZE_MY_DB").unwrap_or_default();
+        let pw = std::env::var("AYIZE_MY_PASSWORD").unwrap_or_default();
+
+        let conn = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000, SslMode::Preferred)
+            .expect("connect failed");
+
+        conn.query("DROP TABLE IF EXISTS ayize_load_test").expect("drop");
+        conn.query("CREATE TABLE ayize_load_test (id INT, v TEXT)").expect("create");
+
+        let rows: Vec<Vec<Option<String>>> = vec![
+            vec![Some("1".into()), Some("plain".into())],
+            vec![Some("2".into()), None],
+            vec![Some("3".into()), Some("a\tb\nc\\d".into())],
+        ];
+        let n = conn.load_data("ayize_load_test", &rows, &LoadDataOpts::default()).expect("load");
+        assert_eq!(n, 3);
+
+        let cnt = conn.query("SELECT COUNT(*) FROM ayize_load_test").expect("count");
+        assert_eq!(cnt.rows[0][0], Cell::Int(3));
+
+        let got = conn
+            .query("SELECT v FROM ayize_load_test WHERE id = 3")
+            .expect("select escaped");
+        assert_eq!(got.rows[0][0], Cell::Text("a\tb\nc\\d".into()), "escapes must survive");
+
+        let nullrow = conn.query("SELECT v FROM ayize_load_test WHERE id = 2").expect("select null");
+        assert_eq!(nullrow.rows[0][0], Cell::Null, "NULL must load as NULL");
+
+        conn.query("DROP TABLE ayize_load_test").expect("drop");
+        conn.close();
+    }
+
     #[test]
     fn decode_binary_datas_e_horas() {
         // DATE (type 10), len=4: 2024-01-15 → SEM componente de hora.
@@ -1579,6 +1829,96 @@ mod tests {
         let bad = [2u8, 0xE8, 0x07];
         let mut r = Reader::new(&bad);
         assert!(decode_binary(10, 63, &mut r).is_ok());
+    }
+
+    /// Descodifica um payload `LOAD DATA` (formato default) de volta para linhas, para
+    /// validar o round-trip do encode (TAB/newline/backslash/NULL). Espelha as regras do
+    /// MySQL: `<esc>N` = NULL, `<esc>X` = X literal, senão divide por field/line term.
+    fn decode_load_payload(payload: &[u8], opts: &LoadDataOpts) -> Vec<Vec<Option<String>>> {
+        let esc = opts.escape as u8;
+        let ft = opts.field_term.as_bytes()[0];
+        let lt = opts.line_term.as_bytes()[0];
+        let mut rows = Vec::new();
+        let mut row: Vec<Option<String>> = Vec::new();
+        let mut field: Vec<u8> = Vec::new();
+        let mut is_null = false;
+        let mut i = 0;
+        let flush_field = |field: &mut Vec<u8>, is_null: &mut bool, row: &mut Vec<Option<String>>| {
+            if *is_null {
+                row.push(None);
+            } else {
+                row.push(Some(String::from_utf8(std::mem::take(field)).unwrap()));
+            }
+            field.clear();
+            *is_null = false;
+        };
+        while i < payload.len() {
+            let b = payload[i];
+            if b == esc && i + 1 < payload.len() {
+                let n = payload[i + 1];
+                if n == b'N' && field.is_empty() {
+                    is_null = true;
+                } else {
+                    field.push(n);
+                }
+                i += 2;
+            } else if b == ft {
+                flush_field(&mut field, &mut is_null, &mut row);
+                i += 1;
+            } else if b == lt {
+                flush_field(&mut field, &mut is_null, &mut row);
+                rows.push(std::mem::take(&mut row));
+                i += 1;
+            } else {
+                field.push(b);
+                i += 1;
+            }
+        }
+        rows
+    }
+
+    #[test]
+    fn load_payload_round_trip() {
+        let opts = LoadDataOpts::default();
+        let rows: Vec<Vec<Option<String>>> = vec![
+            vec![Some("1".into()), Some("hello".into()), None],
+            // campo com TAB, newline e backslash → tem de ser escapado e voltar igual.
+            vec![Some("2".into()), Some("a\tb\nc\\d".into()), Some("x".into())],
+            // string vazia ≠ NULL.
+            vec![Some("3".into()), Some("".into()), None],
+        ];
+        let payload = encode_load_payload(&rows, &opts);
+        let back = decode_load_payload(&payload, &opts);
+        assert_eq!(back, rows, "round-trip must preserve fields, NULLs and escapes");
+
+        // NULL é `\N` literal no payload; a string vazia não.
+        assert!(payload.windows(2).any(|w| w == b"\\N"), "NULL encoded as \\N");
+    }
+
+    #[test]
+    fn load_payload_escapes_specials() {
+        let opts = LoadDataOpts::default();
+        let rows = vec![vec![Some("tab\there".into())]];
+        let payload = encode_load_payload(&rows, &opts);
+        // O TAB interior tem de vir escapado (`\` + TAB), senão seria um separador.
+        assert!(payload.windows(2).any(|w| w == b"\\\t"), "interior TAB must be escaped");
+        // E o terminador de linha final continua a ser um TAB-real-livre? não: é \n.
+        assert_eq!(payload.last(), Some(&b'\n'));
+    }
+
+    #[test]
+    fn build_load_sql_shape() {
+        let mut opts = LoadDataOpts::default();
+        let sql = build_load_data_sql("t", &opts);
+        assert!(sql.contains("LOAD DATA LOCAL INFILE 'ayize://memory' INTO TABLE `t`"));
+        assert!(sql.contains("FIELDS TERMINATED BY '\\t' ESCAPED BY '\\\\'"));
+        assert!(sql.contains("LINES TERMINATED BY '\\n'"));
+        assert!(!sql.contains('('), "no column list when columns empty");
+
+        opts.columns = vec!["a".into(), "b".into()];
+        let sql2 = build_load_data_sql("my tbl", &opts);
+        assert!(sql2.contains("INTO TABLE `my tbl`") || sql2.contains("`my tbl`"));
+        assert!(sql2.ends_with("(`a`, `b`)"));
     }
 
     #[test]
