@@ -3812,8 +3812,8 @@ fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value])
 
 // ── sql.mysql (cliente MySQL/MariaDB wire protocol, sem driver externo) ───────
 
-/// Opções de ligação MySQL resolvidas: host, port, user, database, password, timeouts.
-type MyOpts = (String, u16, String, String, String, u64, u64);
+/// Opções de ligação MySQL resolvidas: host, port, user, database, password, timeouts, sslmode.
+type MyOpts = (String, u16, String, String, String, u64, u64, String);
 
 fn parse_my_opts(args: &[Value]) -> Result<MyOpts, String> {
     let first = args.first().ok_or_else(|| {
@@ -3841,7 +3841,18 @@ fn parse_my_opts(args: &[Value]) -> Result<MyOpts, String> {
                 Some(Value::Int(n)) if n >= 0 => n as u64,
                 _ => 0,
             };
-            Ok((host, port, user, database, password, to("connect_timeout_ms"), to("read_timeout_ms")))
+            let sslmode =
+                get("sslmode").and_then(|v| as_s(&v)).unwrap_or_else(|| "preferred".to_string());
+            Ok((
+                host,
+                port,
+                user,
+                database,
+                password,
+                to("connect_timeout_ms"),
+                to("read_timeout_ms"),
+                sslmode,
+            ))
         }
         _ => Err(format!(
             "{}: mysql expects a URL string or an options map, got {}",
@@ -3857,7 +3868,16 @@ fn parse_my_url(url: &str) -> Result<MyOpts, String> {
         .strip_prefix("mysql://")
         .or_else(|| url.strip_prefix("mariadb://"))
         .ok_or_else(|| format!("{}: mysql URL must start with mysql://", Code::E0533.as_str()))?;
-    let rest = rest.split('?').next().unwrap_or(rest);
+    // Separa a query-string (?sslmode=...) — lê o `sslmode` se vier.
+    let (rest, query) = match rest.split_once('?') {
+        Some((r, q)) => (r, Some(q)),
+        None => (rest, None),
+    };
+    let sslmode = query
+        .and_then(|q| {
+            q.split('&').find_map(|kv| kv.strip_prefix("sslmode=").map(|v| v.to_string()))
+        })
+        .unwrap_or_else(|| "preferred".to_string());
     let (authority, database) = match rest.split_once('/') {
         Some((a, db)) => (a, db.to_string()),
         None => (rest, String::new()),
@@ -3878,15 +3898,19 @@ fn parse_my_url(url: &str) -> Result<MyOpts, String> {
         None => (hostport.to_string(), 3306u16),
     };
     let host = if host.is_empty() { "localhost".to_string() } else { host };
-    Ok((host, port, user, database, password, 0, 0))
+    Ok((host, port, user, database, password, 0, 0, sslmode))
 }
 
 /// `sql.mysql(url_ou_opts) -> Result<MyConn>` — liga-se a um servidor MySQL/MariaDB.
 fn sql_mysql(args: &[Value]) -> Result<Value, String> {
-    let (host, port, user, database, password, conn_to, read_to) = parse_my_opts(args)?;
+    let (host, port, user, database, password, conn_to, read_to, sslmode) = parse_my_opts(args)?;
+    let sslmode = match ayize_stdlib::mysql::SslMode::parse(&sslmode) {
+        Ok(m) => m,
+        Err(e) => return Ok(err(format!("{}: {e}", Code::E0533.as_str()))),
+    };
     Ok(
         match ayize_stdlib::mysql::Conn::connect(
-            &host, port, &user, &database, &password, conn_to, read_to,
+            &host, port, &user, &database, &password, conn_to, read_to, sslmode,
         ) {
             Ok(c) => ok(obj("MyConn", c)),
             Err(e) => err(format!("{}: mysql connect failed: {e}", Code::E0536.as_str())),
