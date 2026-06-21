@@ -1,0 +1,28 @@
+// Broadcasting no autograd (API real e executável): aprende um affine `y = X @ W + b`
+// onde o bias `b` (forma [out]) é somado a cada linha de `X @ W` (forma [N, out]) por
+// **broadcasting NumPy**. O backward soma-reduz o gradiente de `b` sobre as N linhas de
+// volta à forma [out] — o gradiente do bias está, por isso, correto sem `add_bias`.
+// Corre com `ayize run`.
+
+import nn
+import linalg
+
+fn main() {
+    // Alvo: y = 2*x0 + 3*x1 + 1   (b verdadeiro = 1, por coluna de saída só há 1 saída).
+    let x = nn.param(linalg.matrix(4, 2, [1.0,0.0, 0.0,1.0, 1.0,1.0, 2.0,1.0])?)
+    let t = linalg.matrix(4, 1, [3.0, 4.0, 6.0, 8.0])?   // 2x0+3x1+1
+    let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)   // [in=2, out=1]
+    let b = nn.param(linalg.vector([0.0]))               // bias [out=1] — broadcast por linha
+    let opt = nn.sgd([w, b], 0.05)
+
+    for step in 0..600 {
+        opt.zero_grad()
+        let pred = nn.add(nn.matmul(x, w), b)   // [4,1] + [1] → broadcast → [4,1]
+        let loss = nn.mse(pred, t)
+        nn.backward(loss)                       // preenche w.grad e b.grad (b reduzido a [out])
+        opt.step()
+    }
+    print("W aprendido = ${w.value().to_list()}")   // ≈ [2, 3]
+    print("b aprendido = ${b.value().to_list()}")   // ≈ [1]
+    print("b.grad shape = ${b.grad().shape()}")     // [1] — reduzido à forma original
+}

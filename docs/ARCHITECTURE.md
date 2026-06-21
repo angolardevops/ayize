@@ -118,7 +118,11 @@ valores entre tarefas. "Não comunicar partilhando memória; partilhar memória 
 ### IA / ML (Parte 16)
 - **motor** — `autograd` (reverse-mode, *gradient-checked*), `nn`/`model` (Linear,
   LayerNorm, Embedding, atenção causal multi-head, **LoRA**, `seq_logprob`, **`dpo_loss`**),
-  `optim` (SGD/Adam).
+  `optim` (SGD/Adam). As ops elemento-a-elemento (`add`/`sub`/`mul`/`div`) suportam
+  **broadcasting NumPy** — o backward soma-reduz o gradiente de volta à forma original de
+  cada operando (eixos de tamanho 1/ausentes), *gradient-checked*. Ops de **view** com
+  gradientes (`reshape`/`permute`/`transpose`) reinterpretam o layout no forward e aplicam
+  a operação inversa ao gradiente no backward.
 - **modelos** — `gpt` (nanoGPT: treina + gera; LoRA via `enable_lora`), `tokenizer`
   (char/BPE), `dataset` (text/lines/jsonl/split).
 - **pesos** — `safetensors`, `checkpoint`, `quant` (Q4), **`gguf`** (ler F32/F16 + dequant
@@ -132,7 +136,7 @@ valores entre tarefas. "Não comunicar partilhando memória; partilhar memória 
 ## 9. A pilha de IA (camadas)
 
 ```
-autograd (Var, backward, gradient-checked)
+autograd (Var, backward, gradient-checked; broadcasting + view backward)
   └─ nn / model (camadas treináveis: Linear, LayerNorm, atenção, LoRA, dpo_loss)
        └─ gpt (embedding + blocos pre-norm + head)  ──→ train() / generate()
             └─ interop: safetensors / gguf / onnx / dlpack
@@ -166,5 +170,6 @@ Implementado e testado é o **algoritmo**; o *runtime* de produção é integra�
 - **Inteiros lossless**: JSON/TOML/YAML preservam `i64` (variante `Json::Int`); floats
   redondos mantêm o ponto; NaN/Inf → sentinela válida do formato.
 - **Reprodutibilidade**: *seeds* explícitos; o treino é determinístico.
-- **Correção numérica**: cada op do autograd (incl. `dpo_loss`) é *gradient-checked*.
+- **Correção numérica**: cada op do autograd (incl. `dpo_loss`, broadcasting e as ops de
+  view `reshape`/`permute`/`transpose`) é *gradient-checked* contra diferenças finitas.
 - **CI verde + clippy 0** em cada release.

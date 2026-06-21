@@ -224,23 +224,106 @@ fn accumulate_dev(v: &Var, contribution: linalg::GpuTensor) {
     });
 }
 
+// ── Broadcasting: redução do gradiente de volta à forma original ────────────
+//
+// O backward de uma op com broadcast é uma **soma-redução** sobre cada eixo que foi
+// difundido (eixo de tamanho 1 ou ausente no operando original). Sem isto, o gradiente
+// teria a forma difundida (ex.: `[N, D]`) em vez da forma do parâmetro (ex.: `[D]`) — a
+// fonte clássica de bugs silenciosos de gradiente. `sum_to_shape` reduz `g` (na forma
+// difundida) de volta a `target` (a forma original do operando).
+fn sum_to_shape(g: &Tensor, target: &[usize]) -> Tensor {
+    if g.shape == target {
+        return g.clone();
+    }
+    let mut out = g.clone();
+    // 1) Eixos LÍDER (presentes na forma difundida, ausentes no operando): soma-os.
+    //    Ex.: g=[N, D], target=[D] → soma o eixo 0.
+    while out.shape.len() > target.len() {
+        out = linalg::reduce(&out, Some(0), false, 0.0, |a, b| a + b, false)
+            .expect("sum_to_shape: leading-axis reduction");
+    }
+    // 2) Eixos com tamanho 1 no operando que foram expandidos: soma mantendo a dim 1.
+    //    Ex.: g=[N, M], target=[N, 1] → soma o eixo 1 com keepdims.
+    for (ax, &tdim) in target.iter().enumerate() {
+        if tdim == 1 && out.shape[ax] != 1 {
+            out = linalg::reduce(&out, Some(ax), true, 0.0, |a, b| a + b, false)
+                .expect("sum_to_shape: kept-axis reduction");
+        }
+    }
+    // A forma resultante já tem os mesmos elementos que `target` (pode diferir só na
+    // representação se houve dims ausentes vs tamanho 1) — fixa-a explicitamente.
+    debug_assert_eq!(
+        out.data.len(),
+        target.iter().product::<usize>(),
+        "sum_to_shape: element-count mismatch"
+    );
+    out.shape = target.to_vec();
+    out
+}
+
 // ── Operações diferenciáveis ───────────────────────────────────────────────
 
-/// Soma elemento-a-elemento (formas iguais). `d/da = d/db = 1`.
+/// Soma elemento-a-elemento **com broadcasting NumPy** (`[N,D] + [D]`, `[N,1] + [1,M]`,
+/// …). `d/da = d/db = 1`, mas o gradiente de cada operando é **somado-reduzido** de volta
+/// à sua forma original sobre os eixos difundidos.
 pub fn add(a: &Var, b: &Var) -> Var {
     // Residente na GPU se pelo menos uma entrada já lá estiver (não puxar p/ CPU só p/ somar).
+    // O caminho residente só dispara quando `a.shape == b.shape` (sem broadcast) — caso
+    // contrário cai aqui no caminho CPU com broadcasting.
     #[cfg(feature = "gpu-resident")]
     if let Some(out) = add_resident(a, b) {
         return out;
     }
-    let value = ewise_add(&a.value(), &b.value());
+    let (av, bv) = (a.value(), b.value());
+    let value = linalg::ewise(&av, &bv, |x, y| x + y).expect("autograd add broadcast");
     let (ac, bc) = (a.clone(), b.clone());
+    let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
     Var::from(
         value,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
-            accumulate(&ac, g.clone());
-            accumulate(&bc, g.clone());
+            accumulate(&ac, sum_to_shape(g, &ashape));
+            accumulate(&bc, sum_to_shape(g, &bshape));
+        }),
+    )
+}
+
+/// Subtração elemento-a-elemento **com broadcasting**. `d/da = 1`, `d/db = -1`
+/// (reduzidos de volta às formas originais).
+pub fn sub(a: &Var, b: &Var) -> Var {
+    let (av, bv) = (a.value(), b.value());
+    let value = linalg::ewise(&av, &bv, |x, y| x - y).expect("autograd sub broadcast");
+    let (ac, bc) = (a.clone(), b.clone());
+    let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
+    Var::from(
+        value,
+        vec![a.clone(), b.clone()],
+        Box::new(move |g| {
+            accumulate(&ac, sum_to_shape(g, &ashape));
+            let neg = Tensor { shape: g.shape.clone(), data: g.data.iter().map(|x| -x).collect() };
+            accumulate(&bc, sum_to_shape(&neg, &bshape));
+        }),
+    )
+}
+
+/// Divisão elemento-a-elemento **com broadcasting**. `c = a / b`;
+/// `da = g / b`, `db = -g · a / b²` (reduzidos de volta às formas originais).
+pub fn div(a: &Var, b: &Var) -> Var {
+    let (av, bv) = (a.value(), b.value());
+    let value = linalg::ewise(&av, &bv, |x, y| x / y).expect("autograd div broadcast");
+    let (ac, bc) = (a.clone(), b.clone());
+    let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
+    Var::from(
+        value,
+        vec![a.clone(), b.clone()],
+        Box::new(move |g| {
+            // da = g / b  (broadcast de b para a forma de g)
+            let da = linalg::ewise(g, &bv, |gi, bi| gi / bi).expect("autograd div da");
+            accumulate(&ac, sum_to_shape(&da, &ashape));
+            // db = -g · a / b²  (a e b difundidos para a forma de g)
+            let ga = linalg::ewise(g, &av, |gi, ai| gi * ai).expect("autograd div db num");
+            let db = linalg::ewise(&ga, &bv, |n, bi| -n / (bi * bi)).expect("autograd div db");
+            accumulate(&bc, sum_to_shape(&db, &bshape));
         }),
     )
 }
@@ -526,6 +609,44 @@ pub fn transpose(a: &Var) -> Var {
     )
 }
 
+/// **Reshape**: reinterpreta os mesmos dados com uma nova forma (mesmo nº de elementos).
+/// É uma *view* sobre o mesmo layout row-major; o backward só reinterpreta o gradiente de
+/// volta à forma original (sem mover dados — o layout linear é preservado).
+pub fn reshape(a: &Var, shape: Vec<usize>) -> Var {
+    let av = a.value();
+    let orig = av.shape.clone();
+    let value = linalg::reshape(&av, shape).expect("autograd reshape");
+    let ac = a.clone();
+    Var::from(
+        value,
+        vec![a.clone()],
+        Box::new(move |g| {
+            // o gradiente chega na forma nova; reinterpreta-o na forma original (mesma ordem
+            // linear) — backward de um reshape é outro reshape.
+            accumulate(&ac, linalg::reshape(g, orig.clone()).expect("autograd reshape back"));
+        }),
+    )
+}
+
+/// **Permute** (generaliza `transpose` para n-d): reordena os eixos. O backward aplica a
+/// **permutação inversa** ao gradiente, dispersando-o de volta ao layout original.
+pub fn permute(a: &Var, axes: &[usize]) -> Var {
+    let value = linalg::permute(&a.value(), axes).expect("autograd permute");
+    // inversa: inv[axes[i]] = i  (desfaz a reordenação no backward).
+    let mut inv = vec![0usize; axes.len()];
+    for (i, &ax) in axes.iter().enumerate() {
+        inv[ax] = i;
+    }
+    let ac = a.clone();
+    Var::from(
+        value,
+        vec![a.clone()],
+        Box::new(move |g| {
+            accumulate(&ac, linalg::permute(g, &inv).expect("autograd permute back"));
+        }),
+    )
+}
+
 /// Multiplica por um escalar constante `s`. `dA = s · G`.
 pub fn scale(a: &Var, s: f64) -> Var {
     let value = linalg::scale(&a.value(), s);
@@ -603,20 +724,24 @@ pub fn gelu(a: &Var) -> Var {
     )
 }
 
-/// Produto **elemento-a-elemento** (formas iguais): `c = a ⊙ b`.
-/// `da = g ⊙ b`, `db = g ⊙ a`. Base do *gating* do SwiGLU.
+/// Produto **elemento-a-elemento com broadcasting** (`[N,1] * [1,M]`, `[N,D] * [D]`, …):
+/// `c = a ⊙ b`. `da = g ⊙ b`, `db = g ⊙ a`, cada um somado-reduzido de volta à forma do
+/// operando. Base do *gating* do SwiGLU (que usa formas iguais — caminho byte-idêntico).
 pub fn mul(a: &Var, b: &Var) -> Var {
     let (av, bv) = (a.value(), b.value());
-    assert_eq!(av.shape, bv.shape, "mul: formas diferentes {:?} vs {:?}", av.shape, bv.shape);
-    let value = ewise_mul(&av, &bv);
+    let value = linalg::ewise(&av, &bv, |x, y| x * y).expect("autograd mul broadcast");
     let (ac, bc) = (a.clone(), b.clone());
+    let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
     let (a_data, b_data) = (av, bv);
     Var::from(
         value,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
-            accumulate(&ac, ewise_mul(g, &b_data));
-            accumulate(&bc, ewise_mul(g, &a_data));
+            // da = g ⊙ b (b difundido para a forma de g), depois reduzido à forma de a.
+            let da = linalg::ewise(g, &b_data, |gi, bi| gi * bi).expect("autograd mul da");
+            accumulate(&ac, sum_to_shape(&da, &ashape));
+            let db = linalg::ewise(g, &a_data, |gi, ai| gi * ai).expect("autograd mul db");
+            accumulate(&bc, sum_to_shape(&db, &bshape));
         }),
     )
 }
@@ -2088,6 +2213,145 @@ mod tests {
         let l = sum(&gelu(&embedding(&table, &idx)));
         backward(&l);
         assert!(close(&table.grad().data, &numeric_grad(&t0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn gradcheck_broadcast_bias_add() {
+        // O caso canónico: bias-add via broadcast [N,D] + [D]. loss = sum( (X@W) + b ).
+        // Verifica o gradiente de b (forma [D]) — tem de ser a SOMA das linhas do grad
+        // a montante (a redução sobre o eixo difundido N).
+        let x = Tensor::matrix(3, 2, vec![0.5, -1.0, 1.0, 0.3, -0.7, 2.0]).unwrap();
+        let w0 = vec![0.2, -0.1, 0.4, 0.5]; // [2,2]
+        let b0 = vec![0.1, -0.3]; // bias [2] (broadcast por linha)
+        // grad em b
+        let loss_b = |bd: &[f64]| -> f64 {
+            let xv = Var::new(x.clone());
+            let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+            let b = Var::new(Tensor { shape: vec![2], data: bd.to_vec() });
+            sum(&add(&matmul(&xv, &w), &b)).value().data[0]
+        };
+        // grad em W (caminho mais longo, com broadcast no meio)
+        let loss_w = |wd: &[f64]| -> f64 {
+            let xv = Var::new(x.clone());
+            let w = Var::new(Tensor::matrix(2, 2, wd.to_vec()).unwrap());
+            let b = Var::new(Tensor { shape: vec![2], data: b0.clone() });
+            sum(&relu(&add(&matmul(&xv, &w), &b))).value().data[0]
+        };
+        let xv = Var::new(x.clone());
+        let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+        let b = Var::new(Tensor { shape: vec![2], data: b0.clone() });
+        backward(&sum(&add(&matmul(&xv, &w), &b)));
+        assert_eq!(b.grad().shape, vec![2], "grad de b deve ter a forma original [2]");
+        assert!(close(&b.grad().data, &numeric_grad(&b0, &loss_b), 1e-2), "db broadcast");
+
+        // grad em W com broadcast dentro de um grafo mais longo (add bias → relu → sum).
+        let w2 = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+        let b2 = Var::new(Tensor { shape: vec![2], data: b0.clone() });
+        backward(&sum(&relu(&add(&matmul(&Var::new(x.clone()), &w2), &b2))));
+        assert!(close(&w2.grad().data, &numeric_grad(&w0, &loss_w), 1e-2), "dW long graph");
+    }
+
+    #[test]
+    fn gradcheck_broadcast_outer_mul() {
+        // Broadcast estilo produto externo: [N,1] * [1,M] → [N,M]. loss = sum(a * b).
+        // O grad de a (forma [N,1]) soma sobre o eixo M; o de b (forma [1,M]) soma sobre N.
+        let a0 = vec![0.5, -1.0, 2.0]; // [3,1]
+        let b0 = vec![0.3, -0.7, 1.5, 0.9]; // [1,4]
+        let loss_a = |ad: &[f64]| -> f64 {
+            let a = Var::new(Tensor { shape: vec![3, 1], data: ad.to_vec() });
+            let b = Var::new(Tensor { shape: vec![1, 4], data: b0.clone() });
+            sum(&mul(&a, &b)).value().data[0]
+        };
+        let loss_b = |bd: &[f64]| -> f64 {
+            let a = Var::new(Tensor { shape: vec![3, 1], data: a0.clone() });
+            let b = Var::new(Tensor { shape: vec![1, 4], data: bd.to_vec() });
+            sum(&mul(&a, &b)).value().data[0]
+        };
+        let a = Var::new(Tensor { shape: vec![3, 1], data: a0.clone() });
+        let b = Var::new(Tensor { shape: vec![1, 4], data: b0.clone() });
+        backward(&sum(&mul(&a, &b)));
+        assert_eq!(a.grad().shape, vec![3, 1], "grad de a → [3,1]");
+        assert_eq!(b.grad().shape, vec![1, 4], "grad de b → [1,4]");
+        assert!(close(&a.grad().data, &numeric_grad(&a0, &loss_a), 1e-2), "da outer");
+        assert!(close(&b.grad().data, &numeric_grad(&b0, &loss_b), 1e-2), "db outer");
+    }
+
+    #[test]
+    fn gradcheck_broadcast_sub_div() {
+        // sub e div com broadcast [N,D] (op) [D], dentro de um grafo. loss = sum((x - b)/s).
+        let x = Tensor::matrix(2, 3, vec![1.0, 2.0, 3.0, 0.5, -1.0, 4.0]).unwrap();
+        let b0 = vec![0.1, 0.2, -0.3]; // [3]
+        let s0 = vec![2.0, 0.5, 1.5]; // [3] (divisor, longe de zero)
+        let loss_b = |bd: &[f64]| -> f64 {
+            let xv = Var::new(x.clone());
+            let b = Var::new(Tensor { shape: vec![3], data: bd.to_vec() });
+            let s = Var::new(Tensor { shape: vec![3], data: s0.clone() });
+            sum(&div(&sub(&xv, &b), &s)).value().data[0]
+        };
+        let loss_s = |sd: &[f64]| -> f64 {
+            let xv = Var::new(x.clone());
+            let b = Var::new(Tensor { shape: vec![3], data: b0.clone() });
+            let s = Var::new(Tensor { shape: vec![3], data: sd.to_vec() });
+            sum(&div(&sub(&xv, &b), &s)).value().data[0]
+        };
+        let xv = Var::new(x.clone());
+        let b = Var::new(Tensor { shape: vec![3], data: b0.clone() });
+        let s = Var::new(Tensor { shape: vec![3], data: s0.clone() });
+        backward(&sum(&div(&sub(&xv, &b), &s)));
+        assert_eq!(b.grad().shape, vec![3]);
+        assert_eq!(s.grad().shape, vec![3]);
+        assert!(close(&b.grad().data, &numeric_grad(&b0, &loss_b), 1e-2), "db sub/div");
+        assert!(close(&s.grad().data, &numeric_grad(&s0, &loss_s), 1e-2), "ds div");
+    }
+
+    #[test]
+    fn gradcheck_reshape() {
+        // loss = sum(gelu(reshape(X@W, [3,2]))) — Z=X@W é [2,3]; reshape para [3,2].
+        let x = Tensor::matrix(2, 2, vec![0.5, -1.0, 1.0, 0.3]).unwrap();
+        let w0 = vec![0.2, -0.1, 0.4, 0.5, 0.3, -0.2]; // [2,3]
+        let loss_of = |wd: &[f64]| -> f64 {
+            let z = matmul(&Var::new(x.clone()), &Var::new(Tensor::matrix(2, 3, wd.to_vec()).unwrap()));
+            sum(&gelu(&reshape(&z, vec![3, 2]))).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(2, 3, w0.clone()).unwrap());
+        let z = matmul(&Var::new(x.clone()), &w);
+        let r = reshape(&z, vec![3, 2]);
+        assert_eq!(r.value().shape, vec![3, 2]);
+        backward(&sum(&gelu(&r)));
+        assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2), "reshape backward");
+    }
+
+    #[test]
+    fn gradcheck_permute() {
+        // loss = sum(gelu(permute(Z, [2,0,1]))) — Z reshaped p/ [2,3,4]; permute reordena
+        // os eixos. O backward tem de aplicar a permutação inversa.
+        let n = 24usize;
+        let x0: Vec<f64> = (0..n).map(|i| (i as f64) * 0.1 - 1.0).collect();
+        let loss_of = |xd: &[f64]| -> f64 {
+            let z = reshape(&Var::new(Tensor::vector(xd.to_vec())), vec![2, 3, 4]);
+            sum(&gelu(&permute(&z, &[2, 0, 1]))).value().data[0]
+        };
+        let xv = Var::new(Tensor::vector(x0.clone()));
+        let z = reshape(&xv, vec![2, 3, 4]);
+        let p = permute(&z, &[2, 0, 1]);
+        assert_eq!(p.value().shape, vec![4, 2, 3]);
+        backward(&sum(&gelu(&p)));
+        assert!(close(&xv.grad().data, &numeric_grad(&x0, &loss_of), 1e-2), "permute backward");
+    }
+
+    #[test]
+    fn gradcheck_transpose_view() {
+        // transpose como view 2-D dentro de um grafo: loss = sum(gelu(transpose(X@W))).
+        let x = Tensor::matrix(2, 3, vec![0.5, -1.0, 2.0, 1.0, 0.3, -0.7]).unwrap();
+        let w0 = vec![0.2, -0.1, 0.4, 0.5, 0.3, -0.2]; // [3,2]
+        let loss_of = |wd: &[f64]| -> f64 {
+            let z = matmul(&Var::new(x.clone()), &Var::new(Tensor::matrix(3, 2, wd.to_vec()).unwrap()));
+            sum(&gelu(&transpose(&z))).value().data[0]
+        };
+        let w = Var::new(Tensor::matrix(3, 2, w0.clone()).unwrap());
+        let z = matmul(&Var::new(x.clone()), &w);
+        backward(&sum(&gelu(&transpose(&z))));
+        assert!(close(&w.grad().data, &numeric_grad(&w0, &loss_of), 1e-2), "transpose view backward");
     }
 
     #[test]

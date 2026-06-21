@@ -709,7 +709,9 @@ operadores `a @ b` (matmul) e `a + b` (soma elemento-a-elemento).
 
 Álgebra (devolvem `Result` quando indicado): `matmul(o) -> Result`,
 `matmul_parallel(o, threads?) -> Result`, `bmm(o) -> Result`, `dot(o) -> Result`,
-`add(o)/sub(o)/mul(o)/div(o) -> Result`, `scale(s)`.
+`add(o)/sub(o)/mul(o)/div(o) -> Result` (elemento-a-elemento com **broadcasting NumPy**),
+`scale(s)`. As mesmas regras de broadcasting alimentam o backward das ops `nn.*`
+elemento-a-elemento (a redução do gradiente sobre os eixos difundidos).
 
 Elemento-a-elemento: `exp()`, `log()`, `sqrt()`, `abs()`, `sin()`, `cos()`,
 `neg()`, `pow(p)`, `relu()`, `softmax()`.
@@ -783,10 +785,12 @@ Primitivas de *autograd* (modo reverso, *gradient-checked*) e optimizadores.
 |---|---|
 | `nn.param(t: Tensor) -> Var` | embrulha um tensor como folha treinável |
 | `nn.matmul(a: Var, b: Var) -> Var` · `nn.add(a, b)` · `nn.add_bias(a, bias)` | operações diferenciáveis |
+| `nn.add(a, b)` · `nn.sub(a, b)` · `nn.mul(a, b)` · `nn.div(a, b)` | elemento-a-elemento com **broadcasting NumPy** (ex.: `[N,D] (op) [D]`); o backward soma-reduz o gradiente à forma original de cada operando |
+| `nn.reshape(x: Var, shape: list[int]) -> Var` · `nn.permute(x: Var, axes: list[int]) -> Var` · `nn.transpose(x: Var) -> Var` | ops de *view* com gradiente (backward = op inversa: reshape/permutação inversa/transposta) |
 | `nn.relu(x) -> Var` · `nn.gelu(x)` · `nn.softmax_rows(x)` | activações |
 | `nn.rms_norm(x: Var, gamma: Var, eps?: float = 1e-5) -> Var` | RMSNorm (Llama/Mistral) |
 | `nn.rope(x: Var, base?: float = 10000) -> Var` | RoPE — posição rotativa (preserva a norma) |
-| `nn.silu(x: Var) -> Var` · `nn.mul(a: Var, b: Var) -> Var` | SiLU/swish e produto elemento-a-elemento (SwiGLU) |
+| `nn.silu(x: Var) -> Var` · `nn.mul(a: Var, b: Var) -> Var` | SiLU/swish e produto elemento-a-elemento (SwiGLU; broadcasting) |
 | `nn.mse(pred: Var, target: Tensor) -> Var` | perda de erro quadrático médio |
 | `nn.cross_entropy(logits: Var, targets: list[int]) -> Result<Var>` | entropia cruzada |
 | `nn.seq_logprob(logits, targets) -> Result<Var>` | log-probabilidade da sequência |
