@@ -5,16 +5,29 @@
 //! O build base não depende do LLVM (a IR é sempre compilável/testável); a feature
 //! `llvm` liga o backend compilado de verdade.
 
+pub mod eval_mir;
 pub mod ir;
 pub mod lower;
+pub mod mir;
 
 #[cfg(feature = "llvm")]
 pub mod llvm;
 
+pub use eval_mir::{eval_mir, MirValue};
 pub use ir::{Inst, IrFunction, IrOp, ValueId};
-pub use lower::lower_expr;
+pub use lower::{lower_expr, lower_to_mir};
+pub use mir::{verify, MirProgram};
 
 use ayize_parser::Parser;
+
+/// Baixa um programa-fonte para a MIR tipada (AEP-0019 Fase 2). `None` se não fizer
+/// *parse*; caso contrário devolve sempre uma `MirProgram` (o que não compila vira
+/// `Dynamic` — a decisão de fallback é localizada, não um `None` global).
+pub fn compile_to_mir(src: &str) -> Option<MirProgram> {
+    let toks = ayize_lexer::tokenize(src).ok()?;
+    let prog = Parser::new(toks).with_src(src).parse_program().ok()?;
+    Some(lower_to_mir(&prog))
+}
 
 /// Compila uma expressão-fonte para uma `IrFunction` (com `ret`).
 pub fn compile_expr(src: &str) -> Option<IrFunction> {

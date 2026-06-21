@@ -15,3 +15,8 @@ llvm = ["dep:inkwell"]
 ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
 inkwell = { version = "0.5", features = ["llvm18-0"], optional = true }
+
+[dev-dependencies]
+# Teste diferencial MIR≡interpretador (AEP-0019 Fase 2): a saída de `eval_mir` tem de
+# bater com a do interpretador tree-walking (a fonte de verdade).
+ayize-interp = { path = "../ayize-interp" }
