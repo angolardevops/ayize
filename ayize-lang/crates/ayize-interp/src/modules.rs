@@ -277,6 +277,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "collections",
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
+        "queue" => Some(module("queue", &[("new", queue_new)])),
         "vec" => Some(module(
             "vec",
             &[
@@ -415,6 +416,7 @@ pub fn call_method(
         "Gpt" => data.downcast_ref::<ayize_stdlib::gpt::Gpt>().map(|g| gpt_method(g, method, args)),
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
+        "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
         "Spm" => data.downcast_ref::<ayize_stdlib::spm::SpmTokenizer>().map(|t| spm_method(t, method, args)),
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
@@ -3383,6 +3385,43 @@ fn text_wrap(args: &[Value]) -> Result<Value, String> {
     let s = arg_str(args, 0, "wrap")?;
     let width = req_count(args, 1, "wrap width")?;
     Ok(Value::Str(Rc::new(ayize_stdlib::text::wrap(&s, width))))
+}
+
+// ── queue (filas nativas com prioridade + pop bloqueante + paralelismo) ──────
+fn queue_new(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Queue", crate::queue::new_queue()))
+}
+
+fn queue_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .push(item, [priority=0]) → Result (Err se fechada). item tem de ser Send-safe.
+        "push" => {
+            let item = args.first().ok_or_else(|| crate::codes::err(Code::E0533, "push expects an item"))?;
+            let prio = match args.get(1) {
+                Some(Value::Int(p)) => *p,
+                None => 0,
+                Some(_) => return Err(crate::codes::err(Code::E0531, "queue.push: priority must be an integer")),
+            };
+            let sv = crate::parallel::to_send(item).map_err(|e| format!("{}: queue.push: o item {e}", Code::E0571.as_str()))?;
+            Ok(match crate::queue::push(id, sv, prio) {
+                Ok(()) => ok(Value::Nil),
+                Err(e) => err(e),
+            })
+        }
+        // .pop() → item (BLOQUEIA até haver), ou nil se a fila for fechada e ficar vazia.
+        "pop" => Ok(crate::queue::pop_blocking(id).map(|sv| crate::parallel::from_send(&sv)).unwrap_or(Value::Nil)),
+        // .try_pop() → item ou nil (não bloqueia).
+        "try_pop" => Ok(crate::queue::try_pop(id).map(|sv| crate::parallel::from_send(&sv)).unwrap_or(Value::Nil)),
+        // .peek() → próximo item sem retirar, ou nil.
+        "peek" => Ok(crate::queue::peek(id).map(|sv| crate::parallel::from_send(&sv)).unwrap_or(Value::Nil)),
+        "len" => Ok(Value::Int(crate::queue::len(id) as i64)),
+        "close" => {
+            crate::queue::close(id);
+            Ok(Value::Nil)
+        }
+        "is_closed" => Ok(Value::Bool(crate::queue::is_closed(id))),
+        other => Err(format!("{}: Queue has no method `{other}` (try push/pop/try_pop/peek/len/close/is_closed)", Code::E0542.as_str())),
+    }
 }
 
 // ── collections (Counter / frequências) ──────────────────────────────────────

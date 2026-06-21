@@ -7,6 +7,7 @@ pub mod env;
 pub mod eval;
 pub mod modules;
 pub mod parallel;
+pub mod queue;
 pub mod sched;
 pub mod value;
 

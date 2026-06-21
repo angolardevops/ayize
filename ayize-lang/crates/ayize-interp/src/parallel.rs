@@ -24,8 +24,10 @@ use std::rc::Rc;
 
 /// Espelho `Send` do subconjunto seguro de `Value`. Tudo aqui é `Send` (sem `Rc`):
 /// dados por valor, ponteiros de função (que são `Send`) e closures com o corpo (AST,
-/// `Send`) + as suas capturas já em `SendValue`.
-enum SendValue {
+/// `Send`) + as suas capturas já em `SendValue`. Partilhado com o módulo `queue`
+/// (filas que atravessam threads guardam `SendValue`).
+#[derive(Clone)]
+pub(crate) enum SendValue {
     Int(i64),
     Float(f64),
     Bool(bool),
@@ -41,6 +43,9 @@ enum SendValue {
     Closure { name: String, params: Vec<String>, body: Box<Block>, captures: Vec<(String, SendValue)> },
     EnumCtor { enum_name: String, variant: String, arity: usize },
     Enum { enum_name: String, variant: String, payload: Vec<SendValue> },
+    /// Handle de uma fila (`queue`): o id no registo global. Atravessa threads/workers
+    /// por valor (é só um índice), tal como um canal.
+    Queue(usize),
 }
 
 // SendValue contém apenas tipos Send (incl. ponteiros de função e a AST). A asserção
@@ -134,7 +139,7 @@ fn err(m: String) -> String {
 
 // ── Value → SendValue (snapshot na thread chamadora) ─────────────────────────
 
-fn to_send(v: &Value) -> Result<SendValue, String> {
+pub(crate) fn to_send(v: &Value) -> Result<SendValue, String> {
     to_send_guard(v, &mut Vec::new())
 }
 
@@ -212,6 +217,13 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
             }
         }
         Value::Struct { .. } => return Err("é um struct (não suportado em paralelo)".to_string()),
+        // Uma fila (`queue`) atravessa por id (handle partilhado), como um canal.
+        Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
+            match data.downcast_ref::<usize>() {
+                Some(id) => SendValue::Queue(*id),
+                None => return Err("handle de fila corrompido".to_string()),
+            }
+        }
         Value::Object { type_name, .. } => return Err(format!("é um objeto `{type_name}` não-`Send` (não suportado em paralelo)")),
         Value::Channel(_) => return Err("é um canal (não suportado em paralelo)".to_string()),
         Value::Result(ok, inner) => {
@@ -236,8 +248,9 @@ fn vec_to_send(xs: &[Value], visiting: &mut Vec<usize>) -> Result<Vec<SendValue>
 
 // ── SendValue → Value (reconstrução, na thread chamadora ou no worker) ────────
 
-fn from_send(sv: &SendValue) -> Value {
+pub(crate) fn from_send(sv: &SendValue) -> Value {
     match sv {
+        SendValue::Queue(id) => Value::Object { type_name: Rc::new("Queue".to_string()), data: Rc::new(*id) },
         SendValue::Int(n) => Value::Int(*n),
         SendValue::Float(f) => Value::Float(*f),
         SendValue::Bool(b) => Value::Bool(*b),
