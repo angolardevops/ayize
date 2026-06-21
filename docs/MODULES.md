@@ -725,6 +725,10 @@ Mini-*DataFrame* colunar (`Frame`) + análise. `read_csv`/`from_csv` devolvem
 | Função | Descrição |
 |---|---|
 | `data.read_csv(path) -> Result<Frame>` · `data.from_csv(text) -> Result<Frame>` | lê CSV de ficheiro / de texto |
+| `data.from_rows(rows: list[map]) -> Frame` | ponte SQL→Frame: cada mapa é uma linha (nome→valor já tipado). Colunas = união das chaves (ordem de 1ª aparição); chave em falta → `null`; tipos preservados (int+float → float; mistura → string). Lista vazia → Frame vazio |
+| `data.from_cols(cols: map[string -> list]) -> Result<Frame>` | nome de coluna → valores; todas as listas têm de ter o mesmo comprimento |
+| `data.frame() -> Frame` | Frame vazio (zero colunas, zero linhas) |
+| `data.column(values: list) -> Column` | série tipada a partir de uma lista (mesmo tipo de `frame.col(...)`) |
 | `data.read_parquet(path) -> Result<Frame>` | lê Parquet (*feature* `parquet`) |
 
 **`Frame`** — `shape() -> [nrows, ncols]`, `nrows()`, `ncols()`,
@@ -735,7 +739,10 @@ Mini-*DataFrame* colunar (`Frame`) + análise. `read_csv`/`from_csv` devolvem
 `with_column(name, col) -> Result`, `rename(from, to) -> Result`,
 `pivot(index, columns, values, agg?: string = "sum") -> Result`,
 `sum/mean/min/max/count(col) -> Result`, `to_rows() -> list[map]`,
-`write_parquet(path) -> Result`, `lazy() -> Lazy`.
+`to_csv() -> string`, `to_json() -> string` (array de objectos-linha),
+`write_parquet(path) -> Result`, `lazy() -> Lazy`. O par
+`data.from_rows(...)` / `frame.to_rows()` fecha o *round-trip* DB→Frame→DB, e
+`to_csv`/`to_json` exportam sem precisar de Parquet.
 
 **`Column`** — `to_list()`, `len() -> int`; comparações elemento-a-elemento que
 dão uma coluna booleana: `gt/lt/ge/le/eq/ne(s)`; aritmética `add/sub/mul/div(o) -> Result`;

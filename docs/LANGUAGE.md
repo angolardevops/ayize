@@ -477,7 +477,9 @@ Módulos da stdlib (catálogo completo, com cada função e método, em
   **segura** (à prova de injeção).
 - **Rede:** `net`, `http`, `chat`.
 - **Concorrência:** `parallel` (`parallel.map`/`parallel.go`), `queue`, `retry`.
-- **Tensores/dados analíticos:** `linalg`, `data`/`frame`, `dataset`, `image`, `sci`.
+- **Tensores/dados analíticos:** `linalg`, `data`/`frame` (`data.from_rows(list[map])`
+  faz a ponte SQL→Frame; `data.from_cols`, `data.frame`, `data.column`;
+  `frame.to_rows`/`to_csv`/`to_json` exportam), `dataset`, `image`, `sci`.
 - **LLMs/treino:** `nn`, `gpt`, `llama`, `tokenizer`, `bpe`, `spm`, `quant`, `kvcache`.
 - **Formatos/interop de modelos:** `gguf`, `onnx`, `dlpack`.
 - **Escala/distribuído:** `dist`, `zero`, `vllm`.

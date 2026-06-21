@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use crate::codes::{err, Code};
+use crate::json::Json;
 
 /// Uma célula tipada (com `Null` para valor em falta).
 #[derive(Clone, Debug, PartialEq)]
@@ -101,7 +102,117 @@ pub fn infer_column(raw: &[String]) -> Vec<Cell> {
         .collect()
 }
 
+/// Promove uma coluna de células **já tipadas** para um tipo coerente, SEM
+/// stringificar-e-reparsear (os valores chegam tipados de uma query/lista):
+///   - só Int (+ Null) → fica Int;
+///   - Int + Float (+ Null) → tudo promovido a Float;
+///   - só Float / só Bool / só Str → fica como está;
+///   - mistura de tipos não-numéricos (ex.: Int+Str, Bool+Str) → tudo para `Str`
+///     (coluna heterogénea representada como string, igual a `infer_column`).
+///
+/// `Null` nunca conta para a decisão de tipo.
+pub fn coerce_column(mut col: Vec<Cell>) -> Vec<Cell> {
+    let mut has_int = false;
+    let mut has_float = false;
+    let mut has_bool = false;
+    let mut has_str = false;
+    for c in &col {
+        match c {
+            Cell::Int(_) => has_int = true,
+            Cell::Float(_) => has_float = true,
+            Cell::Bool(_) => has_bool = true,
+            Cell::Str(_) => has_str = true,
+            Cell::Null => {}
+        }
+    }
+    let numeric_only = (has_int || has_float) && !has_bool && !has_str;
+    if numeric_only && has_float && has_int {
+        // promove Int → Float (mantém Null).
+        for c in &mut col {
+            if let Cell::Int(i) = c {
+                *c = Cell::Float(*i as f64);
+            }
+        }
+        return col;
+    }
+    // > 1 família de tipos (e não é o caso numérico puro) → coluna heterogénea: string.
+    let families = [has_int || has_float, has_bool, has_str].iter().filter(|&&x| x).count();
+    if families > 1 {
+        for c in &mut col {
+            if *c != Cell::Null {
+                *c = Cell::Str(c.display());
+            }
+        }
+    }
+    col
+}
+
 impl Frame {
+    /// Frame vazio (zero colunas, zero linhas). Base para construções incrementais.
+    pub fn empty() -> Frame {
+        Frame { names: Vec::new(), cols: Vec::new() }
+    }
+
+    /// Constrói a partir de **linhas-mapa já tipadas** (cada linha = pares
+    /// `nome → Cell`, na ordem de chegada). É a ponte SQL→Frame: o resultado de uma
+    /// query (`list[map]`) materializa-se num Frame colunar.
+    ///   - O conjunto de colunas = UNIÃO das chaves de todas as linhas, na ordem de
+    ///     1ª aparição.
+    ///   - Chave em falta numa linha → `Null` nessa coluna.
+    ///   - O dtype de cada coluna é inferido dos valores tipados presentes
+    ///     (`coerce_column`: int+float → float; mistura → string).
+    ///   - Lista vazia → Frame vazio válido (sem pânico).
+    pub fn from_rows(rows: Vec<Vec<(String, Cell)>>) -> Frame {
+        let mut names: Vec<String> = Vec::new();
+        let mut idx: HashMap<String, usize> = HashMap::new();
+        // 1ª passagem: descobre a união de colunas (ordem de 1ª aparição).
+        for row in &rows {
+            for (k, _) in row {
+                if !idx.contains_key(k) {
+                    idx.insert(k.clone(), names.len());
+                    names.push(k.clone());
+                }
+            }
+        }
+        // 2ª passagem: preenche cada coluna (chave em falta → Null).
+        let mut cols: Vec<Vec<Cell>> = vec![Vec::with_capacity(rows.len()); names.len()];
+        for row in &rows {
+            let mut seen = vec![false; names.len()];
+            for (k, v) in row {
+                let ci = idx[k];
+                cols[ci].push(v.clone());
+                seen[ci] = true;
+            }
+            for (ci, &s) in seen.iter().enumerate() {
+                if !s {
+                    cols[ci].push(Cell::Null);
+                }
+            }
+        }
+        let cols = cols.into_iter().map(coerce_column).collect();
+        Frame { names, cols }
+    }
+
+    /// Constrói a partir de **colunas já tipadas** (`nome → valores`, na ordem dada).
+    /// Todas as listas têm de ter o mesmo comprimento (erro claro se não).
+    pub fn from_cols(cols: Vec<(String, Vec<Cell>)>) -> Result<Frame, String> {
+        if let Some((_, first)) = cols.first() {
+            let n = first.len();
+            for (name, c) in &cols {
+                if c.len() != n {
+                    return Err(format!(
+                        "{}: column `{name}` has {} rows, expected {n}",
+                        Code::E0562.as_str(),
+                        c.len()
+                    ));
+                }
+            }
+        }
+        let names = cols.iter().map(|(n, _)| n.clone()).collect();
+        let cols = cols.into_iter().map(|(_, c)| coerce_column(c)).collect();
+        Ok(Frame { names, cols })
+    }
+
     pub fn nrows(&self) -> usize {
         self.cols.first().map(|c| c.len()).unwrap_or(0)
     }
@@ -411,6 +522,53 @@ impl Frame {
             .map(|c| c.iter().zip(&keep).filter(|(_, &k)| k).map(|(v, _)| v.clone()).collect())
             .collect();
         Frame { names: self.names.clone(), cols }
+    }
+
+    /// Serializa para CSV (cabeçalho + linhas), reutilizando `csv::write`. `Null` →
+    /// campo vazio. Fecha o lado de exportação quando não há Parquet.
+    pub fn to_csv(&self) -> String {
+        let mut rows: Vec<Vec<String>> = Vec::with_capacity(self.nrows() + 1);
+        rows.push(self.names.clone());
+        for r in 0..self.nrows() {
+            rows.push(
+                self.cols
+                    .iter()
+                    .map(|c| match &c[r] {
+                        Cell::Null => String::new(),
+                        other => other.display(),
+                    })
+                    .collect(),
+            );
+        }
+        crate::csv::write(&rows)
+    }
+
+    /// Representação JSON: array de objectos-linha (`nome → valor`), reutilizando
+    /// `json::to_string`. Tipos preservados (Int/Float/Bool/Str/Null).
+    pub fn to_json(&self) -> String {
+        let rows: Vec<Json> = (0..self.nrows())
+            .map(|r| {
+                Json::Object(
+                    self.names
+                        .iter()
+                        .enumerate()
+                        .map(|(c, name)| (name.clone(), cell_to_json(&self.cols[c][r])))
+                        .collect(),
+                )
+            })
+            .collect();
+        crate::json::to_string(&Json::Array(rows))
+    }
+}
+
+/// Converte uma `Cell` para o `Json` correspondente (preserva o tipo).
+fn cell_to_json(c: &Cell) -> Json {
+    match c {
+        Cell::Null => Json::Null,
+        Cell::Int(i) => Json::Int(*i),
+        Cell::Float(f) => Json::Num(*f),
+        Cell::Str(s) => Json::Str(s.clone()),
+        Cell::Bool(b) => Json::Bool(*b),
     }
 }
 
@@ -798,5 +956,88 @@ mod tests {
         let filled = f.fillna(Cell::Int(0));
         assert_eq!(filled.column("preco").unwrap()[3], Cell::Int(0));
         assert_eq!(f.dropna().nrows(), 3);
+    }
+
+    fn row(pairs: &[(&str, Cell)]) -> Vec<(String, Cell)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    #[test]
+    fn from_rows_ragged_falta_chave_da_null() {
+        // 2ª linha não tem `b`; 3ª não tem `a` → união {a,b} na ordem de 1ª aparição.
+        let f = Frame::from_rows(vec![
+            row(&[("a", Cell::Int(1)), ("b", Cell::Int(10))]),
+            row(&[("a", Cell::Int(2))]),
+            row(&[("b", Cell::Int(30))]),
+        ]);
+        assert_eq!(f.names, vec!["a", "b"]);
+        assert_eq!(f.nrows(), 3);
+        assert_eq!(f.column("b").unwrap()[1], Cell::Null); // chave em falta
+        assert_eq!(f.column("a").unwrap()[2], Cell::Null);
+    }
+
+    #[test]
+    fn from_rows_promove_int_e_float() {
+        let f = Frame::from_rows(vec![
+            row(&[("x", Cell::Int(1))]),
+            row(&[("x", Cell::Float(2.5))]),
+            row(&[("x", Cell::Int(3))]),
+        ]);
+        assert_eq!(f.schema(), vec![("x".into(), "float".into())]);
+        assert_eq!(f.column("x").unwrap()[0], Cell::Float(1.0)); // Int promovido
+        assert_eq!(f.column("x").unwrap()[2], Cell::Float(3.0));
+    }
+
+    #[test]
+    fn from_rows_mistura_vira_string() {
+        let f = Frame::from_rows(vec![
+            row(&[("x", Cell::Int(1))]),
+            row(&[("x", Cell::Str("hi".into()))]),
+        ]);
+        assert_eq!(f.schema(), vec![("x".into(), "string".into())]);
+        assert_eq!(f.column("x").unwrap()[0], Cell::Str("1".into()));
+    }
+
+    #[test]
+    fn from_rows_vazio_da_frame_vazio() {
+        let f = Frame::from_rows(vec![]);
+        assert_eq!(f.nrows(), 0);
+        assert_eq!(f.ncols(), 0);
+    }
+
+    #[test]
+    fn from_cols_comprimento_diferente_erro() {
+        let r = Frame::from_cols(vec![
+            ("a".into(), vec![Cell::Int(1), Cell::Int(2)]),
+            ("b".into(), vec![Cell::Int(1)]),
+        ]);
+        assert!(r.is_err());
+        assert!(r.unwrap_err().contains("E0562"));
+    }
+
+    #[test]
+    fn round_trip_from_rows_to_rows_preserva() {
+        let f = Frame::from_rows(vec![
+            row(&[("cat", Cell::Str("a".into())), ("v", Cell::Int(1))]),
+            row(&[("cat", Cell::Str("b".into())), ("v", Cell::Int(2))]),
+        ]);
+        // reconstrói os pares-linha como faz a ponte e re-materializa.
+        let rebuilt: Vec<Vec<(String, Cell)>> = (0..f.nrows())
+            .map(|r| f.names.iter().enumerate().map(|(c, n)| (n.clone(), f.cols[c][r].clone())).collect())
+            .collect();
+        let f2 = Frame::from_rows(rebuilt);
+        assert_eq!(f.names, f2.names);
+        assert_eq!(f.cols, f2.cols);
+    }
+
+    #[test]
+    fn to_csv_e_to_json_basico() {
+        let f = Frame::from_cols(vec![
+            ("a".into(), vec![Cell::Int(1), Cell::Null]),
+            ("b".into(), vec![Cell::Str("x".into()), Cell::Str("y".into())]),
+        ])
+        .unwrap();
+        assert_eq!(f.to_csv(), "a,b\n1,x\n,y\n");
+        assert_eq!(f.to_json(), r#"[{"a":1,"b":"x"},{"a":null,"b":"y"}]"#);
     }
 }
