@@ -18,13 +18,26 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   (`dlpack`, uma chamada em `os`). Sem `unsafe` ⇒ sem classes inteiras de bugs de memória.
 - **Sem dependências de terceiros** além do `rustls` (TLS), reduzindo o risco de
   *supply-chain*. Os parsers de formatos são todos próprios e *bounds-checked*.
-- **Parsing defensivo:** todos os parsers binários (GGUF, ONNX, safetensors, SQLite,
-  SentencePiece protobuf) usam acessos verificados e devolvem `Err` — **nunca `panic`**
-  com input corrompido. Validado por *fuzz* (ex.: SQLite com 3000+ ficheiros
-  corrompidos → zero pânicos).
+- **Parsing defensivo:** todos os parsers de formato (binários e de texto) usam acessos
+  verificados e devolvem `Err` — **nunca `panic`** com input corrompido. Cada um tem um
+  teste de *fuzz* determinista (PRNG semeado, sem deps, sem entropia do sistema) que
+  alimenta 4 famílias de input — bytes/strings aleatórios (comprimento incl. 0),
+  truncagens, *bit-flips* e malformados-estruturais (magic/header válido mas
+  contagens/offsets/shapes absurdos) — sob `catch_unwind`, exigindo **zero pânicos**:
+  - **SQLite** (3000+ ficheiros corrompidos → zero pânicos).
+  - **GGUF** (cabeçalho + leitura de tensores, incl. dequant dos quants/K-quants).
+  - **ONNX** (protobuf + **execução** do grafo: a fuzzing cobre `parse` *e* `run`).
+  - **safetensors** (header JSON + offsets dos tensores).
+  - **SentencePiece** (`tokenizer.model`, protobuf) e **BPE byte-level**
+    (`tokenizer.json`, HuggingFace) — corrompendo as *fixtures* reais.
+  - **JSON** (parse + `repair` de saída de LLM).
+  - **regex** (compilação + correspondência) e os tokenizers internos (minbpe/char).
 - **Tetos de recurso (anti-DoS):** profundidade de recursão (`MAX_CALL_DEPTH`),
   profundidade de aninhamento em JSON/YAML/TOML, tamanho máximo de corpo HTTP, limites de
-  *overflow* e ciclos em B-trees/cadeias.
+  *overflow* e ciclos em B-trees/cadeias. No **regex**: teto de profundidade de grupos
+  aninhados (`MAX_REGEX_DEPTH`, contra *stack overflow* na compilação e no motor), teto de
+  expansão dos quantificadores `{n,m}` (`MAX_REPEAT`, contra OOM ao desugar) e **orçamento
+  de passos** no *backtracker* de capturas (anti-ReDoS — devolve `None`, não bloqueia).
 - **Defesa SSRF:** o cliente `http` recusa, por omissão, alvos internos (loopback, redes
   privadas, link-local incl. o IP de metadata da cloud).
 - **Aritmética verificada:** *overflows* inteiros são `checked_*` (no JIT, viram erro
@@ -36,8 +49,19 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 
 ## O que ainda NÃO está coberto (honesto)
 
-- **Auditoria de segurança formal / *fuzzing* contínuo** de todos os parsers (só alguns
-  têm *fuzz* hoje) — é um esforço em curso (ver AEP de hardening planeado).
+- **Fuzzing contínuo em CI / com cobertura guiada:** os testes de *fuzz* dos parsers são
+  deterministas e **bounded** (poucos milhares de iterações, inputs pequenos, para o
+  `cargo test` ficar rápido) — não substituem uma campanha contínua estilo
+  cargo-fuzz/AFL com *coverage feedback* nem uma auditoria de segurança formal. É um
+  esforço em curso (ver AEP de hardening planeado).
+- **Regex e *hangs* (não-pânicos):** o motor principal de correspondência é baseado em
+  conjuntos (estilo Thompson) — **sem** *backtracking* catastrófico — e a captura de
+  grupos tem orçamento de passos; os caps de profundidade/repetição travam OOM e
+  *stack overflow*. Mas: (a) `catch_unwind` **não apanha hangs**, por isso o *fuzz* de
+  regex usa padrões e textos deliberadamente pequenos; (b) com padrão e texto ambos
+  grandes, a simulação de conjuntos é polinomial (não exponencial) mas pode ainda ser
+  pesada — não há, hoje, um limite de tempo/passos global no motor de conjuntos. Cabe ao
+  chamador não compilar padrões não-confiáveis contra textos enormes.
 - **Sandbox de capacidades:** `os.exec`/`fs`/`net` dão acesso ao sistema; um programa
   `.az` confiável tem o poder do utilizador que o corre. Não há ainda um modo *sandbox*
   que restrinja capacidades por política.

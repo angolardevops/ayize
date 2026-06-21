@@ -277,4 +277,88 @@ mod tests {
         }
         assert!(cases >= 8, "deviam ser ≥8 casos validados, foram {cases}");
     }
+
+    /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.
+    struct Sm(u64);
+    impl Sm {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^ (z >> 31)
+        }
+        fn byte(&mut self) -> u8 {
+            self.next() as u8
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn fuzz_robustez_sem_panicos() {
+        // Corrompe a fixture tokenizer.json (bit-flips/truncagens) e atira JSON aleatório
+        // a `from_json`; se carregar, codifica/descodifica textos pequenos. ZERO pânicos.
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut panics: Vec<String> = Vec::new();
+
+        let texts = ["", "a", "Hello, world!", "  spaces  ", "don't", "1234", "café ☕"];
+        let run = |src: String, texts: &[&str]| {
+            let owned: Vec<String> = texts.iter().map(|s| s.to_string()).collect();
+            std::panic::catch_unwind(move || {
+                if let Ok(tok) = Bpe::from_json(&src) {
+                    for t in &owned {
+                        if let Ok(ids) = tok.encode(t) {
+                            let _ = tok.decode(&ids);
+                        }
+                    }
+                    // ids arbitrários no decode (saída de um "modelo" hostil).
+                    let _ = tok.decode(&[0, 1, 99999, u32::MAX]);
+                }
+            })
+        };
+
+        let fixture = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bpe/tokenizer.json")).expect("tokenizer.json");
+
+        // (1) truncagens da fixture (passos largos p/ manter rápido).
+        let bytes = fixture.as_bytes();
+        for i in (0..=bytes.len()).step_by(101) {
+            if let Ok(s) = std::str::from_utf8(&bytes[..i]) {
+                if run(s.to_string(), &texts).is_err() {
+                    panics.push(format!("trunc {i}"));
+                }
+            }
+        }
+        // (2) bit-flips da fixture (mantendo ASCII para continuar UTF-8).
+        let mut r = Sm(0x44);
+        for _ in 0..600 {
+            let mut b = fixture.as_bytes().to_vec();
+            for _ in 0..(1 + r.below(8)) {
+                let idx = r.below(b.len() as u64) as usize;
+                if b[idx] < 0x80 {
+                    b[idx] = (b[idx] ^ (1 << (r.below(7) as u8))) & 0x7f;
+                }
+            }
+            if let Ok(s) = std::str::from_utf8(&b) {
+                if run(s.to_string(), &texts).is_err() {
+                    panics.push("bit-flip".into());
+                }
+            }
+        }
+        // (3) JSON aleatório/estruturalmente-malformado (model.vocab/merges esquisitos).
+        for _ in 0..600 {
+            let src = format!(
+                "{{\"model\":{{\"type\":\"BPE\",\"vocab\":{{\"a\":{},\"b\":{}}},\"merges\":[[\"a\",\"b\"],\"{}\"]}}}}",
+                r.next() as i64, r.below(1000), (r.byte() as char)
+            );
+            if run(src, &texts).is_err() {
+                panics.push("structural".into());
+            }
+        }
+
+        std::panic::set_hook(prev);
+        assert!(panics.is_empty(), "BPE tokenizer entrou em pânico para: {panics:?}");
+    }
 }
