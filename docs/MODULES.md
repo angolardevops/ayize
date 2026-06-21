@@ -176,13 +176,39 @@ escrita recusa `WITHOUT ROWID` (armazenamento diferente; faseado).
 **`PgConn`** (PostgreSQL) — `query(sql [, params]) -> Result<list[map]>`,
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
 afetadas), `param(chave) -> string?` (parâmetro do servidor, ex.: `server_version`),
-`copy_in(sql, rows) -> Result<int>` (bulk insert via `COPY … FROM STDIN`; `rows` é uma
-lista de listas de escalares; devolve o nº de linhas carregadas),
-`copy_out(sql) -> Result<list[list]>` (bulk export via `COPY … TO STDOUT`; cada célula é
-string ou `nil` para NULL), `close()`. O `copy_in`/`copy_out` usam o sub-protocolo COPY em
-**formato texto** (TAB/`\n` com escaping de `\`/tab/newline/CR, `\N` = NULL) — muito mais
-rápido do que `INSERT`/`SELECT` linha-a-linha (50k linhas carregadas em ~40 ms num Postgres
-15 local). Com `params` (lista) usa *prepared statements* `$1, $2, …` — **defesa contra
+`copy_in(sql, rows [, oids]) -> Result<int>` (bulk insert via `COPY … FROM STDIN`; `rows` é
+uma lista de listas de escalares; devolve o nº de linhas carregadas),
+`copy_out(sql [, oids]) -> Result<list[list]>` (bulk export via `COPY … TO STDOUT`; cada
+célula é string ou `nil` para NULL),
+`pipeline(statements) -> Result<list[map]>` (ver abaixo), `close()`. O `copy_in`/`copy_out`
+usam, por omissão, o sub-protocolo COPY em **formato texto** (TAB/`\n` com escaping de
+`\`/tab/newline/CR, `\N` = NULL) — muito mais rápido do que `INSERT`/`SELECT` linha-a-linha
+(50k linhas carregadas em ~40 ms num Postgres 15 local).
+
+**COPY binário** — quando o SQL contém `WITH (FORMAT binary)`, o `copy_in`/`copy_out`
+mudam automaticamente para o **formato binário** do Postgres (assinatura `PGCOPY\n\xff\r\n\0`
++ framing por campo), ainda mais rápido e **exato** para `numeric`/`timestamp` (sem ida-e-volta
+por texto). Como o formato on-wire binário tem de bater **exatamente** com o tipo de cada
+coluna, passe a lista de OIDs por coluna como argumento extra: `copy_in(sql, rows, oids)` e
+`copy_out(sql, oids)` (sem ela, o `copy_in` infere `int8`/`float8`/`bool`/`bytea`/`text` dos
+valores — útil só quando as colunas são desses tipos; o `copy_out` sem OIDs devolve cada
+campo como texto cru). OIDs comuns: `bool=16`, `bytea=17`, `int8=20`, `int2=21`, `int4=23`,
+`oid=26`, `float4=700`, `float8=701`, `numeric=1700`, `date=1082`, `timestamp=1114`,
+`timestamptz=1184`, `text=25`. Uma coluna `bytea` recebe/devolve uma lista de bytes (0..255).
+Validado contra Postgres 15: o COPY binário e o texto descodificam nos **mesmos valores**
+(incl. `9.99::numeric` e um `timestamp` round-trip exato).
+
+**Pipelining** — `pipeline(statements)` envia vários *extended queries* de seguida e faz
+**um único** `Sync` no fim (uma ida-e-volta para N statements em vez de N), depois lê todos
+os resultados por ordem. `statements` é uma lista de `[sql, params]` (ou só uma string SQL).
+Devolve uma lista de mapas, um por statement, na ordem: `{ok: bool, command_tag, affected,
+rows}` (`rows` como `.query`). Se um statement falhar (`ErrorResponse`), o Postgres salta
+os restantes até ao `Sync`: esse statement vem com `ok=false` e o erro no `command_tag`, e
+os seguintes com `ok=false` e `command_tag` a começar por `SKIPPED` — o chamador recebe
+sempre **um resultado por statement** (nunca falha em silêncio). Validado contra Postgres 15
+(100 INSERTs numa só ida-e-volta; erro a meio reportado + restantes saltados).
+
+Com `params` (lista) usa *prepared statements* `$1, $2, …` — **defesa contra
 injeção** (os valores vão separados do SQL). O caminho parametrizado (`query(sql, [params])`)
 usa **formato binário por coluna** — descreve o *statement* antes do Bind para escolher
 binário só nos OIDs que sabe descodificar (int2/4/8, oid, float4/8, bool, bytea, **numeric**

@@ -499,6 +499,289 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+// ── Codificação de valores em formato BINÁRIO (inverso de `decode_binary`) ────
+// Usado pelo COPY binário. Tudo *big-endian*; a época de date/timestamp é a do
+// Postgres (2000-01-01). Os encoders devolvem os bytes do **valor** (sem o prefixo
+// de comprimento — esse é escrito pelo enquadramento do COPY).
+
+/// A assinatura fixa de um stream COPY binário (11 bytes): `PGCOPY\n\xff\r\n\0`.
+const COPY_BINARY_SIGNATURE: &[u8; 11] = b"PGCOPY\n\xff\r\n\0";
+
+/// Algoritmo civil de Howard Hinnant (inverso): (ano, mês, dia) → dias desde 1970-01-01.
+/// Válido para todo o Gregoriano proléptico (inclui pré-1970).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400; // [0, 399]
+    let m = m as i64;
+    let d = d as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1; // [0, 365]
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
+    era * 146_097 + doe - 719_468
+}
+
+/// Codifica uma `Cell` no formato **binário** do Postgres conforme o OID da coluna.
+/// Inverso de `decode_binary`. `Cell::Null` nunca chega aqui (o NULL é tratado pelo
+/// enquadramento com comprimento -1). Tipo/valor incompatível → `Err` explícito.
+fn encode_binary(type_oid: i32, cell: &Cell) -> io::Result<Vec<u8>> {
+    let mismatch = |want: &str| -> io::Error {
+        proto(&format!("binary COPY: expected {want} for OID {type_oid}, got {cell:?}"))
+    };
+    match type_oid {
+        oid::BOOL => match cell {
+            Cell::Bool(b) => Ok(vec![if *b { 1 } else { 0 }]),
+            Cell::Int(n) => Ok(vec![if *n != 0 { 1 } else { 0 }]),
+            _ => Err(mismatch("bool")),
+        },
+        oid::INT2 => match cell {
+            Cell::Int(n) => {
+                let v = i16::try_from(*n).map_err(|_| proto("binary COPY: int2 out of range"))?;
+                Ok(v.to_be_bytes().to_vec())
+            }
+            _ => Err(mismatch("int2")),
+        },
+        oid::INT4 => match cell {
+            Cell::Int(n) => {
+                let v = i32::try_from(*n).map_err(|_| proto("binary COPY: int4 out of range"))?;
+                Ok(v.to_be_bytes().to_vec())
+            }
+            _ => Err(mismatch("int4")),
+        },
+        oid::INT8 => match cell {
+            Cell::Int(n) => Ok(n.to_be_bytes().to_vec()),
+            _ => Err(mismatch("int8")),
+        },
+        oid::OID => match cell {
+            Cell::Int(n) => {
+                let v = u32::try_from(*n).map_err(|_| proto("binary COPY: oid out of range"))?;
+                Ok(v.to_be_bytes().to_vec())
+            }
+            _ => Err(mismatch("oid")),
+        },
+        oid::FLOAT4 => match cell {
+            Cell::Float(f) => Ok((*f as f32).to_be_bytes().to_vec()),
+            Cell::Int(n) => Ok((*n as f32).to_be_bytes().to_vec()),
+            _ => Err(mismatch("float4")),
+        },
+        oid::FLOAT8 => match cell {
+            Cell::Float(f) => Ok(f.to_be_bytes().to_vec()),
+            Cell::Int(n) => Ok((*n as f64).to_be_bytes().to_vec()),
+            _ => Err(mismatch("float8")),
+        },
+        oid::BYTEA => match cell {
+            Cell::Bytes(b) => Ok(b.clone()),
+            _ => Err(mismatch("bytea")),
+        },
+        oid::NUMERIC => match cell {
+            Cell::Text(s) => encode_numeric_binary(s),
+            Cell::Int(n) => encode_numeric_binary(&n.to_string()),
+            Cell::Float(f) => encode_numeric_binary(&f.to_string()),
+            _ => Err(mismatch("numeric")),
+        },
+        oid::DATE => match cell {
+            Cell::Text(s) => Ok(encode_date_binary(s)?.to_be_bytes().to_vec()),
+            _ => Err(mismatch("date")),
+        },
+        oid::TIMESTAMP | oid::TIMESTAMPTZ => match cell {
+            Cell::Text(s) => Ok(encode_timestamp_binary(s)?.to_be_bytes().to_vec()),
+            _ => Err(mismatch("timestamp")),
+        },
+        // text/varchar e quaisquer outros OIDs: serializamos como UTF-8 cru (o formato
+        // binário de `text` é exatamente os bytes da string).
+        _ => match cell {
+            Cell::Text(s) => Ok(s.clone().into_bytes()),
+            Cell::Int(n) => Ok(n.to_string().into_bytes()),
+            Cell::Float(f) => Ok(f.to_string().into_bytes()),
+            Cell::Bool(b) => Ok((if *b { "t" } else { "f" }).as_bytes().to_vec()),
+            Cell::Bytes(b) => Ok(b.clone()),
+            Cell::Null => Err(proto("binary COPY: unexpected NULL cell in encoder")),
+        },
+    }
+}
+
+/// Inverso de `decode_numeric_binary`: string decimal exata → corpo binário de `numeric`.
+/// Layout: `i16 ndigits | i16 weight | u16 sign | i16 dscale | ndigits × i16` (grupos
+/// base-10000). Suporta sinal, `NaN`/`Infinity`, e qualquer nº de casas decimais.
+fn encode_numeric_binary(s: &str) -> io::Result<Vec<u8>> {
+    const NUMERIC_POS: u16 = 0x0000;
+    const NUMERIC_NEG: u16 = 0x4000;
+    const NUMERIC_NAN: u16 = 0xC000;
+    const NUMERIC_PINF: u16 = 0xD000;
+    const NUMERIC_NINF: u16 = 0xF000;
+
+    let put = |sign: u16, weight: i16, dscale: i16, digits: &[u16]| -> Vec<u8> {
+        let mut b = Vec::with_capacity(8 + digits.len() * 2);
+        b.extend_from_slice(&(digits.len() as i16).to_be_bytes());
+        b.extend_from_slice(&weight.to_be_bytes());
+        b.extend_from_slice(&sign.to_be_bytes());
+        b.extend_from_slice(&dscale.to_be_bytes());
+        for d in digits {
+            b.extend_from_slice(&d.to_be_bytes());
+        }
+        b
+    };
+
+    let t = s.trim();
+    match t {
+        "NaN" | "nan" => return Ok(put(NUMERIC_NAN, 0, 0, &[])),
+        "Infinity" | "inf" | "+Infinity" => return Ok(put(NUMERIC_PINF, 0, 0, &[])),
+        "-Infinity" | "-inf" => return Ok(put(NUMERIC_NINF, 0, 0, &[])),
+        _ => {}
+    }
+
+    // Sinal.
+    let (sign, body) = if let Some(rest) = t.strip_prefix('-') {
+        (NUMERIC_NEG, rest)
+    } else if let Some(rest) = t.strip_prefix('+') {
+        (NUMERIC_POS, rest)
+    } else {
+        (NUMERIC_POS, t)
+    };
+
+    // Parte inteira/fracionária.
+    let (int_str, frac_str) = match body.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (body, ""),
+    };
+    if int_str.is_empty() && frac_str.is_empty() {
+        return Err(proto(&format!("binary numeric: cannot parse `{s}`")));
+    }
+    if !int_str.bytes().all(|c| c.is_ascii_digit())
+        || !frac_str.bytes().all(|c| c.is_ascii_digit())
+    {
+        return Err(proto(&format!("binary numeric: invalid digits in `{s}`")));
+    }
+    let dscale = i16::try_from(frac_str.len())
+        .map_err(|_| proto("binary numeric: too many fractional digits"))?;
+
+    // Constrói a string de dígitos alinhada a grupos de 4: a parte inteira é alinhada
+    // à esquerda (padding à esquerda) e a fracionária à direita (padding à direita), de
+    // modo a que o ponto decimal caia numa fronteira de grupo.
+    let int_trim = int_str.trim_start_matches('0');
+    let int_norm = if int_trim.is_empty() { "" } else { int_trim };
+    // Pad da parte inteira à esquerda para múltiplo de 4.
+    let int_pad = (4 - int_norm.len() % 4) % 4;
+    let mut int_padded = String::new();
+    for _ in 0..int_pad {
+        int_padded.push('0');
+    }
+    int_padded.push_str(int_norm);
+    // Pad da parte fracionária à direita para múltiplo de 4.
+    let frac_pad = (4 - frac_str.len() % 4) % 4;
+    let mut frac_padded = String::from(frac_str);
+    for _ in 0..frac_pad {
+        frac_padded.push('0');
+    }
+
+    // `weight` é o índice (em grupos de 4) do grupo mais significativo da parte inteira,
+    // contado a partir do ponto: o último grupo inteiro tem peso 0, o anterior 1, etc.
+    let int_groups = int_padded.len() / 4;
+    let weight: i16 = if int_groups == 0 {
+        -1 // número < 1 (só fração): o 1º grupo fracionário tem peso -1
+    } else {
+        (int_groups as i16) - 1
+    };
+
+    // Junta os dígitos e parte em grupos de 4.
+    let all = format!("{int_padded}{frac_padded}");
+    let mut digits: Vec<u16> = Vec::with_capacity(all.len() / 4);
+    let bytes = all.as_bytes();
+    let mut i = 0;
+    while i + 4 <= bytes.len() {
+        let g = std::str::from_utf8(&bytes[i..i + 4]).unwrap();
+        digits.push(g.parse::<u16>().unwrap());
+        i += 4;
+    }
+
+    // Remove grupos zero à direita (não afetam o valor nem o dscale do output).
+    while digits.last() == Some(&0) {
+        digits.pop();
+    }
+    // Remove grupos zero à esquerda, ajustando o weight.
+    let mut weight = weight;
+    while digits.first() == Some(&0) {
+        digits.remove(0);
+        weight -= 1;
+    }
+
+    Ok(put(sign, weight, dscale, &digits))
+}
+
+/// Inverso de `decode_date_binary`: `"YYYY-MM-DD"` → dias desde 2000-01-01.
+fn encode_date_binary(s: &str) -> io::Result<i32> {
+    let (y, m, d) = parse_ymd(s)?;
+    let unix_days = days_from_civil(y, m, d);
+    let pg_days = unix_days - 10_957; // 2000-01-01 são 10957 dias desde 1970
+    i32::try_from(pg_days).map_err(|_| proto("binary date: out of range"))
+}
+
+/// Inverso de `decode_timestamp_binary`: `"YYYY-MM-DD HH:MM:SS[.ffffff]"` →
+/// microsegundos desde 2000-01-01 00:00:00. Aceita o separador ' ' ou 'T'.
+fn encode_timestamp_binary(s: &str) -> io::Result<i64> {
+    const USECS_PER_DAY: i64 = 86_400_000_000;
+    let s = s.trim();
+    // Separa a data da hora (espaço ou 'T'). Sem hora → meia-noite.
+    let (date_part, time_part) = match s.find([' ', 'T']) {
+        Some(i) => (&s[..i], s[i + 1..].trim()),
+        None => (s, ""),
+    };
+    let (y, m, d) = parse_ymd(date_part)?;
+    let unix_days = days_from_civil(y, m, d);
+    let pg_days = unix_days - 10_957;
+
+    let (mut hh, mut mm, mut ss, mut micros): (i64, i64, i64, i64) = (0, 0, 0, 0);
+    if !time_part.is_empty() {
+        // Remove sufixo de fuso (`+00`, `Z`, …) — o instante já vem normalizado a UTC.
+        let tp = time_part
+            .trim_end_matches('Z')
+            .split(['+'])
+            .next()
+            .unwrap_or(time_part);
+        // Cuidado: '-' pode ser sinal de fuso; corta no último '-' se vier depois de ':'.
+        let tp = match tp.rfind('-') {
+            Some(i) if tp[..i].contains(':') => &tp[..i],
+            _ => tp,
+        };
+        let (hms, frac) = match tp.split_once('.') {
+            Some((a, b)) => (a, b),
+            None => (tp, ""),
+        };
+        let mut it = hms.split(':');
+        hh = it.next().unwrap_or("0").trim().parse().map_err(|_| proto("binary timestamp: bad hour"))?;
+        mm = it.next().unwrap_or("0").trim().parse().map_err(|_| proto("binary timestamp: bad minute"))?;
+        ss = it.next().unwrap_or("0").trim().parse().map_err(|_| proto("binary timestamp: bad second"))?;
+        if !frac.is_empty() {
+            // Normaliza a fração a 6 casas (microsegundos).
+            let mut f = frac.to_string();
+            f.truncate(6);
+            while f.len() < 6 {
+                f.push('0');
+            }
+            micros = f.parse().map_err(|_| proto("binary timestamp: bad fraction"))?;
+        }
+    }
+    let micros_in_day = ((hh * 3600 + mm * 60 + ss) * 1_000_000) + micros;
+    let total = pg_days
+        .checked_mul(USECS_PER_DAY)
+        .and_then(|d| d.checked_add(micros_in_day))
+        .ok_or_else(|| proto("binary timestamp: out of range"))?;
+    Ok(total)
+}
+
+/// Parte uma data `"YYYY-MM-DD"` em (ano, mês, dia) com validação.
+fn parse_ymd(s: &str) -> io::Result<(i64, u32, u32)> {
+    let s = s.trim();
+    let mut it = s.split('-');
+    // Suporta ano negativo? Não é necessário aqui; datas Postgres normais.
+    let y: i64 = it.next().unwrap_or("").trim().parse().map_err(|_| proto("binary date: bad year"))?;
+    let m: u32 = it.next().unwrap_or("").trim().parse().map_err(|_| proto("binary date: bad month"))?;
+    let d: u32 = it.next().unwrap_or("").trim().parse().map_err(|_| proto("binary date: bad day"))?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return Err(proto(&format!("binary date: out-of-range `{s}`")));
+    }
+    Ok((y, m, d))
+}
+
 impl Conn {
     /// Liga-se a um servidor PostgreSQL e completa o *handshake* de arranque.
     /// `password` é `None` para `trust`. `connect_timeout_ms`/`read_timeout_ms` = 0
@@ -1115,6 +1398,279 @@ impl Conn {
         }
     }
 
+    /// **COPY FROM STDIN com `FORMAT binary`** (bulk insert binário): mais rápido e
+    /// **exato** para numerics/timestamps (sem ida-e-volta por texto). `sql` tem de ser
+    /// `COPY tbl (cols...) FROM STDIN WITH (FORMAT binary)`. `rows` são células tipadas
+    /// (`Cell`), `oids` os OIDs das colunas (um por coluna). `Cell::Null` → campo NULL.
+    /// Devolve o nº de linhas carregadas.
+    ///
+    /// Stream: assinatura (11 bytes) + flags(i32=0) + header-ext-len(i32=0); por linha
+    /// `i16 field-count` e por campo `i32 len` (-1=NULL) + valor binário; trailer `i16 -1`.
+    pub fn copy_in_binary(&self, sql: &str, rows: &[Vec<Cell>], oids: &[i32]) -> io::Result<u64> {
+        let mut q = Buf::default();
+        q.cstr(sql);
+        self.send_tagged(b'Q', &q.b)?;
+
+        // Espera o CopyInResponse ('G').
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'G' => break,
+                b'N' => { /* NoticeResponse */ }
+                b'E' => {
+                    let e = self.parse_error(&body);
+                    self.drain_until_ready();
+                    return Err(e);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message before CopyInResponse (binary): {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+
+        // Stream binário, agrupando linhas por CopyData para mais throughput.
+        const FLUSH_BYTES: usize = 64 * 1024;
+        let mut batch: Vec<u8> = Vec::with_capacity(FLUSH_BYTES + 1024);
+        // Cabeçalho do stream (só uma vez, no início).
+        batch.extend_from_slice(COPY_BINARY_SIGNATURE);
+        batch.extend_from_slice(&0i32.to_be_bytes()); // flags
+        batch.extend_from_slice(&0i32.to_be_bytes()); // header extension length
+
+        let stream_result: io::Result<()> = (|| {
+            for row in rows {
+                if row.len() != oids.len() {
+                    return Err(proto(&format!(
+                        "binary COPY: row has {} fields but {} OIDs were given",
+                        row.len(),
+                        oids.len()
+                    )));
+                }
+                if row.len() > i16::MAX as usize {
+                    return Err(proto("binary COPY: too many fields in a row"));
+                }
+                batch.extend_from_slice(&(row.len() as i16).to_be_bytes());
+                for (cell, &o) in row.iter().zip(oids.iter()) {
+                    if matches!(cell, Cell::Null) {
+                        batch.extend_from_slice(&(-1i32).to_be_bytes());
+                    } else {
+                        let v = encode_binary(o, cell)?;
+                        if v.len() > i32::MAX as usize {
+                            return Err(proto("binary COPY: field too large"));
+                        }
+                        batch.extend_from_slice(&(v.len() as i32).to_be_bytes());
+                        batch.extend_from_slice(&v);
+                    }
+                }
+                if batch.len() >= FLUSH_BYTES {
+                    self.send_tagged(b'd', &batch)?;
+                    batch.clear();
+                }
+            }
+            // Trailer: i16 -1.
+            batch.extend_from_slice(&(-1i16).to_be_bytes());
+            self.send_tagged(b'd', &batch)?;
+            batch.clear();
+            Ok(())
+        })();
+
+        if let Err(e) = stream_result {
+            let mut f = Buf::default();
+            f.cstr("ayize copy_in_binary aborted");
+            let _ = self.send_tagged(b'f', &f.b);
+            self.drain_until_ready();
+            return Err(e);
+        }
+
+        self.send_tagged(b'c', &[])?; // CopyDone
+
+        let mut affected: i64 = 0;
+        let mut pending_err: Option<io::Error> = None;
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'C' => {
+                    let mut r = Reader::new(&body);
+                    let tag_str = r.cstr()?;
+                    affected = parse_affected(&tag_str);
+                }
+                b'N' => { /* NoticeResponse */ }
+                b'E' => pending_err = Some(self.parse_error(&body)),
+                b'Z' => {
+                    if let Some(e) = pending_err {
+                        return Err(e);
+                    }
+                    return Ok(affected.max(0) as u64);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message after CopyDone (binary): {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+    }
+
+    /// **COPY TO STDOUT com `FORMAT binary`** (bulk export binário). `sql` tem de ser
+    /// `COPY (...) TO STDOUT WITH (FORMAT binary)`. `oids` são os OIDs das colunas (na
+    /// ordem do SELECT) para descodificar cada campo via `decode_binary`. Devolve
+    /// `Vec<Vec<Cell>>` (`Cell::Null` = NULL). O stream binário **não** transporta OIDs,
+    /// por isso o chamador tem de os fornecer.
+    pub fn copy_out_binary(&self, sql: &str, oids: &[i32]) -> io::Result<Vec<Vec<Cell>>> {
+        let mut q = Buf::default();
+        q.cstr(sql);
+        self.send_tagged(b'Q', &q.b)?;
+
+        // Espera o CopyOutResponse ('H').
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'H' => break,
+                b'N' => { /* NoticeResponse */ }
+                b'E' => {
+                    let e = self.parse_error(&body);
+                    self.drain_until_ready();
+                    return Err(e);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message before CopyOutResponse (binary): {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+
+        // Acumula todos os CopyData ('d') até ao CopyDone ('c'); o stream binário pode
+        // ser partido em qualquer fronteira de byte entre mensagens, por isso juntamos
+        // tudo e só depois fazemos o parsing.
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'd' => buf.extend_from_slice(&body),
+                b'c' => break,
+                b'N' => { /* NoticeResponse */ }
+                b'E' => {
+                    let e = self.parse_error(&body);
+                    self.drain_until_ready();
+                    return Err(e);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message during binary COPY out: {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+
+        let rows = parse_copy_binary_stream(&buf, oids)?;
+
+        // Após CopyDone: CommandComplete + ReadyForQuery.
+        let mut pending_err: Option<io::Error> = None;
+        loop {
+            let (tag, body) = self.read_message()?;
+            match tag {
+                b'C' => { /* CommandComplete */ }
+                b'N' => { /* NoticeResponse */ }
+                b'E' => pending_err = Some(self.parse_error(&body)),
+                b'Z' => {
+                    if let Some(e) = pending_err {
+                        return Err(e);
+                    }
+                    return Ok(rows);
+                }
+                other => {
+                    return Err(proto(&format!(
+                        "unexpected message after binary COPY out data: {}",
+                        other as char
+                    )))
+                }
+            }
+        }
+    }
+
+    /// **Pipelining**: envia vários *extended queries* de seguida (Parse/Bind/Describe/
+    /// Execute para cada um) e **um único** `Sync` no fim, depois lê todos os resultados
+    /// por ordem. Poupa round-trips (uma ida-e-volta para N statements em vez de N).
+    ///
+    /// `statements` é uma lista de `(sql, params)` (params em formato texto, `None`=NULL).
+    /// Devolve um `QueryResult` por statement, na mesma ordem. Se um statement falhar
+    /// (`ErrorResponse`), o Postgres **salta** os restantes até ao `Sync`: marcamos esse
+    /// statement com o erro (no `command_tag`) e os seguintes como ignorados — o
+    /// resultado diz exatamente qual statement falhou (nunca falha em silêncio).
+    pub fn pipeline(
+        &self,
+        statements: &[(String, Vec<Option<String>>)],
+    ) -> io::Result<Vec<QueryResult>> {
+        if statements.is_empty() {
+            return Ok(Vec::new());
+        }
+        for (sql, params) in statements {
+            if params.len() > i16::MAX as usize {
+                return Err(proto("too many bind parameters in pipeline statement"));
+            }
+            // Parse (statement anónimo; o servidor infere os tipos).
+            let mut p = Buf::default();
+            p.cstr("");
+            p.cstr(sql);
+            p.i16(0);
+            self.send_tagged(b'P', &p.b)?;
+            // Bind (portal anónimo; params em texto; resultados em texto).
+            let mut b = Buf::default();
+            b.cstr(""); // portal
+            b.cstr(""); // statement
+            b.i16(0); // 0 códigos de formato de parâmetro → texto
+            b.i16(params.len() as i16);
+            for param in params {
+                match param {
+                    None => b.i32(-1),
+                    Some(s) => {
+                        b.i32(s.len() as i32);
+                        b.raw(s.as_bytes());
+                    }
+                }
+            }
+            b.i16(0); // 0 result-format-codes → todas as colunas em texto
+            self.send_tagged(b'B', &b.b)?;
+            // Describe do portal ('P') → RowDescription (para os nomes das colunas).
+            let mut d = Buf::default();
+            d.raw(b"P");
+            d.cstr("");
+            self.send_tagged(b'D', &d.b)?;
+            // Execute (sem limite de linhas).
+            let mut e = Buf::default();
+            e.cstr("");
+            e.i32(0);
+            self.send_tagged(b'E', &e.b)?;
+        }
+        // Um único Sync no fim de todo o lote.
+        self.send_tagged(b'S', &[])?;
+
+        // Lê todas as respostas, agrupando por statement. O Postgres envia, por statement
+        // e por ordem: [ParseComplete][BindComplete][RowDescription|NoData][DataRow…]
+        // [CommandComplete]. Um único ReadyForQuery surge no fim (depois do Sync). Em
+        // caso de erro, vem um ErrorResponse e os statements seguintes são saltados (só
+        // ParseComplete não chega) até ao ReadyForQuery.
+        let n = statements.len();
+        // Recolhe todas as mensagens até ao ReadyForQuery (único, após o Sync), depois
+        // agrupa-as por statement com a função pura `group_pipeline_results`.
+        let mut msgs: Vec<(u8, Vec<u8>)> = Vec::new();
+        loop {
+            let (tag, body) = self.read_message()?;
+            let is_ready = tag == b'Z';
+            msgs.push((tag, body));
+            if is_ready {
+                break;
+            }
+        }
+        group_pipeline_results(&msgs, n)
+    }
+
     /// Fecha a ligação de forma limpa (`Terminate`).
     pub fn close(&self) {
         let _ = self.send_tagged(b'X', &[]);
@@ -1173,27 +1729,132 @@ impl Conn {
 
     /// Constrói um `io::Error` legível a partir de um `ErrorResponse` (`E`).
     fn parse_error(&self, body: &[u8]) -> io::Error {
-        let mut r = Reader::new(body);
-        let mut severity = String::new();
-        let mut code = String::new();
-        let mut message = String::new();
-        loop {
-            match r.u8() {
-                Ok(0) | Err(_) => break,
-                Ok(field) => {
-                    let val = r.cstr().unwrap_or_default();
-                    match field {
-                        b'S' | b'V' => severity = val,
-                        b'C' => code = val,
-                        b'M' => message = val,
-                        _ => {}
-                    }
+        parse_error_body(body)
+    }
+}
+
+/// Versão livre de `parse_error` (não usa `self`) — partilhada com o agrupador de
+/// resultados de pipeline, que é testável sem ligação.
+fn parse_error_body(body: &[u8]) -> io::Error {
+    let mut r = Reader::new(body);
+    let mut severity = String::new();
+    let mut code = String::new();
+    let mut message = String::new();
+    loop {
+        match r.u8() {
+            Ok(0) | Err(_) => break,
+            Ok(field) => {
+                let val = r.cstr().unwrap_or_default();
+                match field {
+                    b'S' | b'V' => severity = val,
+                    b'C' => code = val,
+                    b'M' => message = val,
+                    _ => {}
                 }
             }
         }
-        let sev = if severity.is_empty() { "ERROR".to_string() } else { severity };
-        io::Error::other(format!("Postgres {sev} [{code}]: {message}"))
     }
+    let sev = if severity.is_empty() { "ERROR".to_string() } else { severity };
+    io::Error::other(format!("Postgres {sev} [{code}]: {message}"))
+}
+
+/// Agrupa as mensagens de resposta de um lote de pipeline (já lidas do socket) em um
+/// `QueryResult` por statement. Pura (sem I/O) → testável com mensagens sintéticas.
+/// `n` é o nº de statements enviados. Erro num statement marca o lote como falhado e os
+/// restantes ficam "skipped" (nunca devolve menos de `n` resultados).
+fn group_pipeline_results(msgs: &[(u8, Vec<u8>)], n: usize) -> io::Result<Vec<QueryResult>> {
+    let mut results: Vec<QueryResult> = Vec::with_capacity(n);
+    let mut cur = QueryResult::default();
+    let mut cur_oids: Vec<i32> = Vec::new();
+    let mut failed = false;
+    for (tag, body) in msgs {
+        match *tag {
+            b'1' | b'2' | b't' | b'3' => { /* ParseComplete/BindComplete/ParamDesc/CloseComplete */ }
+            b'T' => {
+                let mut r = Reader::new(body);
+                let cnt = r.i16()? as usize;
+                cur.columns.clear();
+                cur_oids.clear();
+                for _ in 0..cnt {
+                    let name = r.cstr()?;
+                    let _table_oid = r.i32()?;
+                    let _col_attr = r.i16()?;
+                    let type_oid = r.i32()?;
+                    let _type_size = r.i16()?;
+                    let _type_mod = r.i32()?;
+                    let _format = r.i16()?;
+                    cur.columns.push(name);
+                    cur_oids.push(type_oid);
+                }
+            }
+            b'n' => { /* NoData */ }
+            b'D' => {
+                let mut r = Reader::new(body);
+                let cnt = r.i16()? as usize;
+                let mut row = Vec::with_capacity(cnt);
+                for i in 0..cnt {
+                    let len = r.i32()?;
+                    if len < 0 {
+                        row.push(Cell::Null);
+                    } else {
+                        let raw = r.bytes(len as usize)?;
+                        let oid = cur_oids.get(i).copied().unwrap_or(0);
+                        row.push(decode_text(oid, raw)); // pipeline pede tudo em texto
+                    }
+                }
+                cur.rows.push(row);
+            }
+            b'C' => {
+                let mut r = Reader::new(body);
+                let tag_str = r.cstr()?;
+                cur.affected = parse_affected(&tag_str);
+                cur.command_tag = tag_str;
+                results.push(std::mem::take(&mut cur));
+                cur_oids.clear();
+            }
+            b'I' => {
+                // EmptyQueryResponse — resultado vazio para este statement.
+                results.push(std::mem::take(&mut cur));
+                cur_oids.clear();
+            }
+            b'E' => {
+                let e = parse_error_body(body);
+                results.push(QueryResult {
+                    command_tag: format!("ERROR: {e}"),
+                    affected: -1,
+                    ..Default::default()
+                });
+                cur = QueryResult::default();
+                cur_oids.clear();
+                failed = true;
+            }
+            b'N' | b'S' => { /* NoticeResponse / ParameterStatus — ignora */ }
+            b'Z' => { /* ReadyForQuery — fim do lote (já tratado pelo chamador) */ }
+            other => {
+                return Err(proto(&format!(
+                    "unexpected message in pipeline result: {}",
+                    other as char
+                )))
+            }
+        }
+    }
+
+    // Statements posteriores a um erro foram saltados pelo servidor → "skipped".
+    if failed {
+        while results.len() < n {
+            results.push(QueryResult {
+                command_tag:
+                    "SKIPPED: statement not executed (a previous statement in the pipeline failed)"
+                        .to_string(),
+                affected: -1,
+                ..Default::default()
+            });
+        }
+    }
+    if results.len() != n {
+        return Err(proto(&format!("pipeline expected {n} results but got {}", results.len())));
+    }
+    Ok(results)
 }
 
 // ── Negociação SSL/TLS (antes do StartupMessage) ─────────────────────────────
@@ -1628,6 +2289,60 @@ fn unescape_copy_field(field: &[u8]) -> io::Result<Option<String>> {
         .map_err(|_| proto("invalid UTF-8 in COPY field"))
 }
 
+// ── Formato binário do COPY (parsing do stream) ──────────────────────────────
+
+/// Faz o parsing completo de um stream COPY **binário** já recolhido em memória:
+/// assinatura (11 bytes) + flags(i32) + header-ext-len(i32) + (linhas) + trailer(i16 -1).
+/// `oids` descodifica cada campo (na ordem das colunas). Qualquer truncagem → `Err`.
+fn parse_copy_binary_stream(buf: &[u8], oids: &[i32]) -> io::Result<Vec<Vec<Cell>>> {
+    let mut r = Reader::new(buf);
+    // Assinatura.
+    let sig = r.bytes(11)?;
+    if sig != COPY_BINARY_SIGNATURE {
+        return Err(proto("binary COPY out: bad PGCOPY signature"));
+    }
+    let _flags = r.i32()?;
+    let ext_len = r.i32()?;
+    if ext_len < 0 {
+        return Err(proto("binary COPY out: negative header extension length"));
+    }
+    let _ext = r.bytes(ext_len as usize)?; // ignoramos a extensão do cabeçalho
+
+    let mut rows: Vec<Vec<Cell>> = Vec::new();
+    loop {
+        let field_count = r.i16()?;
+        if field_count == -1 {
+            break; // trailer — fim do stream
+        }
+        if field_count < 0 {
+            return Err(proto("binary COPY out: invalid field count"));
+        }
+        let field_count = field_count as usize;
+        let mut row = Vec::with_capacity(field_count);
+        for i in 0..field_count {
+            let len = r.i32()?;
+            if len < 0 {
+                row.push(Cell::Null);
+            } else {
+                let raw = r.bytes(len as usize)?;
+                let oid = oids.get(i).copied().unwrap_or(0);
+                // OID 0 ou desconhecido: trata como `text` (bytes UTF-8 crus).
+                if oid == 0 {
+                    row.push(Cell::Text(String::from_utf8_lossy(raw).into_owned()));
+                } else if oid_binary_decodable(oid) {
+                    row.push(decode_binary(oid, raw)?);
+                } else {
+                    // OID conhecido mas sem decoder binário (ex.: text/varchar/json): os
+                    // bytes binários de tipos textuais são exatamente a string.
+                    row.push(Cell::Text(String::from_utf8_lossy(raw).into_owned()));
+                }
+            }
+        }
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 /// Descodifica uma linha do COPY text (sem o '\n' final) → células (TAB separa colunas).
 fn decode_copy_row(line: &[u8]) -> io::Result<Vec<Option<String>>> {
     // Parte por TAB sem ser enganado por TABs escapados: um TAB dentro de um campo vem
@@ -1776,6 +2491,292 @@ mod tests {
         assert_eq!(decode_timestamp_binary(3_723_000_000), "2000-01-01 01:02:03");
         // antes de 2000: -1 segundo → "1999-12-31 23:59:59".
         assert_eq!(decode_timestamp_binary(-1_000_000), "1999-12-31 23:59:59");
+    }
+
+    /// `encode_binary` é o inverso exato de `decode_binary` para todos os tipos
+    /// escalares: codificar uma `Cell` e voltar a descodificá-la dá a mesma `Cell`.
+    #[test]
+    fn binary_encode_decode_round_trip_escalares() {
+        let cases: &[(i32, Cell)] = &[
+            (oid::BOOL, Cell::Bool(true)),
+            (oid::BOOL, Cell::Bool(false)),
+            (oid::INT2, Cell::Int(-12345)),
+            (oid::INT2, Cell::Int(32767)),
+            (oid::INT4, Cell::Int(305_419_896)),
+            (oid::INT4, Cell::Int(-1)),
+            (oid::INT8, Cell::Int(i64::MIN)),
+            (oid::INT8, Cell::Int(9_876_543_210)),
+            (oid::OID, Cell::Int(4_294_967_295)),
+            (oid::FLOAT4, Cell::Float(-1.5)),
+            (oid::FLOAT8, Cell::Float(2.25)),
+            (oid::FLOAT8, Cell::Float(1234.56789012345)),
+            (oid::BYTEA, Cell::Bytes(vec![0xde, 0xad, 0xbe, 0xef, 0x00])),
+            (oid::INT4 + 999_999, Cell::Text("arbitrary text".into())), // OID texto qualquer
+        ];
+        for (o, cell) in cases {
+            let raw = encode_binary(*o, cell).unwrap();
+            // float4 perde precisão na ida-e-volta f64→f32→f64; comparamos via decode.
+            let back = decode_binary(*o, &raw)
+                .unwrap_or_else(|_| Cell::Text(String::from_utf8_lossy(&raw).into_owned()));
+            assert_eq!(&back, cell, "binary round-trip differs for OID {o}");
+        }
+    }
+
+    /// `encode_numeric_binary` ↔ `decode_numeric_binary` round-trip exato (sem perda),
+    /// incluindo o caso pedido na validação (`9.99`), frações puras, grandes e sinais.
+    #[test]
+    fn binary_numeric_round_trip_exato() {
+        for s in [
+            "9.99",
+            "0",
+            "1.0",
+            "-123.45",
+            "0.0001",
+            "1000000",
+            "123456789012345678901234567890.123456789",
+            "-0.5",
+            "42",
+            "100.00",
+        ] {
+            let raw = encode_numeric_binary(s).unwrap();
+            let back = decode_numeric_binary(&raw).unwrap();
+            assert_eq!(back, s, "numeric round-trip differs for `{s}`");
+        }
+        // NaN / Infinity.
+        assert_eq!(decode_numeric_binary(&encode_numeric_binary("NaN").unwrap()).unwrap(), "NaN");
+        assert_eq!(
+            decode_numeric_binary(&encode_numeric_binary("Infinity").unwrap()).unwrap(),
+            "Infinity"
+        );
+        assert_eq!(
+            decode_numeric_binary(&encode_numeric_binary("-Infinity").unwrap()).unwrap(),
+            "-Infinity"
+        );
+    }
+
+    /// `encode_date_binary` ↔ `decode_date_binary` e timestamp round-trip exato, incluindo
+    /// antes de 2000 (offsets negativos) e frações de microsegundo.
+    #[test]
+    fn binary_date_timestamp_round_trip() {
+        for d in ["2000-01-01", "2021-03-14", "1999-12-31", "1970-01-01", "2024-02-29"] {
+            let enc = encode_date_binary(d).unwrap();
+            assert_eq!(decode_date_binary(enc), d, "date round-trip differs for `{d}`");
+        }
+        for ts in [
+            "2000-01-01 00:00:00",
+            "2021-03-14 15:09:26.535",
+            "1999-12-31 23:59:59",
+            "2000-01-01 01:02:03",
+            "2024-02-29 12:30:00.000001",
+        ] {
+            let enc = encode_timestamp_binary(ts).unwrap();
+            assert_eq!(decode_timestamp_binary(enc), ts, "timestamp round-trip differs for `{ts}`");
+        }
+    }
+
+    /// Round-trip do **stream COPY binário** completo (assinatura + framing + trailer):
+    /// codifica linhas com int/float/numeric/timestamp/NULL/bytea e volta a fazer o
+    /// parsing — tem de devolver exatamente as mesmas células.
+    #[test]
+    fn binary_copy_stream_round_trip() {
+        let oids = [oid::INT4, oid::FLOAT8, oid::NUMERIC, oid::TIMESTAMP, oid::BYTEA, oid::INT8];
+        let rows: Vec<Vec<Cell>> = vec![
+            vec![
+                Cell::Int(1),
+                Cell::Float(2.5),
+                Cell::Text("9.99".into()),
+                Cell::Text("2021-03-14 15:09:26.535".into()),
+                Cell::Bytes(vec![0xde, 0xad, 0xbe, 0xef]),
+                Cell::Int(100),
+            ],
+            // linha com NULLs.
+            vec![Cell::Int(2), Cell::Null, Cell::Null, Cell::Null, Cell::Null, Cell::Int(-7)],
+            vec![
+                Cell::Int(3),
+                Cell::Float(-0.0),
+                Cell::Text("-123.45".into()),
+                Cell::Text("1999-12-31 23:59:59".into()),
+                Cell::Bytes(vec![]),
+                Cell::Int(i64::MAX),
+            ],
+        ];
+
+        // Constrói o stream tal como `copy_in_binary` (assinatura + flags + ext-len + linhas + trailer).
+        let mut buf = Vec::new();
+        buf.extend_from_slice(COPY_BINARY_SIGNATURE);
+        buf.extend_from_slice(&0i32.to_be_bytes());
+        buf.extend_from_slice(&0i32.to_be_bytes());
+        for row in &rows {
+            buf.extend_from_slice(&(row.len() as i16).to_be_bytes());
+            for (cell, &o) in row.iter().zip(oids.iter()) {
+                if matches!(cell, Cell::Null) {
+                    buf.extend_from_slice(&(-1i32).to_be_bytes());
+                } else {
+                    let v = encode_binary(o, cell).unwrap();
+                    buf.extend_from_slice(&(v.len() as i32).to_be_bytes());
+                    buf.extend_from_slice(&v);
+                }
+            }
+        }
+        buf.extend_from_slice(&(-1i16).to_be_bytes());
+
+        let parsed = parse_copy_binary_stream(&buf, &oids).unwrap();
+        assert_eq!(parsed, rows, "binary COPY stream round-trip differs");
+    }
+
+    /// O parser do stream binário recusa entrada truncada/inválida (nunca pânico).
+    #[test]
+    fn binary_copy_stream_rejeita_invalido() {
+        // assinatura errada.
+        assert!(parse_copy_binary_stream(b"NOTPGCOPY..", &[oid::INT4]).is_err());
+        // assinatura ok mas header truncado.
+        let mut buf = Vec::new();
+        buf.extend_from_slice(COPY_BINARY_SIGNATURE);
+        assert!(parse_copy_binary_stream(&buf, &[oid::INT4]).is_err());
+        // header ok mas linha truncada (field count diz 1, sem o campo).
+        let mut buf = Vec::new();
+        buf.extend_from_slice(COPY_BINARY_SIGNATURE);
+        buf.extend_from_slice(&0i32.to_be_bytes());
+        buf.extend_from_slice(&0i32.to_be_bytes());
+        buf.extend_from_slice(&1i16.to_be_bytes()); // 1 campo
+        assert!(parse_copy_binary_stream(&buf, &[oid::INT4]).is_err());
+    }
+
+    /// `encode_binary` recusa um valor incompatível com o OID (nunca falha em silêncio).
+    #[test]
+    fn binary_encode_recusa_tipo_incompativel() {
+        assert!(encode_binary(oid::INT4, &Cell::Bytes(vec![1])).is_err());
+        assert!(encode_binary(oid::FLOAT8, &Cell::Bool(true)).is_err());
+        // int2 fora do alcance.
+        assert!(encode_binary(oid::INT2, &Cell::Int(100_000)).is_err());
+    }
+
+    /// Verifica os bytes exatos da assinatura e do framing de uma linha binária mínima
+    /// (defesa contra regressões no enquadramento on-wire).
+    #[test]
+    fn binary_copy_signature_e_framing_exatos() {
+        assert_eq!(COPY_BINARY_SIGNATURE, b"PGCOPY\n\xff\r\n\0");
+        // Uma linha com um único int4 = 1: field-count=1, len=4, valor=00000001.
+        let v = encode_binary(oid::INT4, &Cell::Int(1)).unwrap();
+        assert_eq!(v, vec![0, 0, 0, 1]);
+    }
+
+    /// Helpers para construir mensagens sintéticas do servidor (corpo da mensagem).
+    fn msg_command_complete(tag: &str) -> (u8, Vec<u8>) {
+        let mut b = tag.as_bytes().to_vec();
+        b.push(0);
+        (b'C', b)
+    }
+    fn msg_row_description(cols: &[(&str, i32)]) -> (u8, Vec<u8>) {
+        let mut b = Vec::new();
+        b.extend_from_slice(&(cols.len() as i16).to_be_bytes());
+        for (name, oid) in cols {
+            b.extend_from_slice(name.as_bytes());
+            b.push(0);
+            b.extend_from_slice(&0i32.to_be_bytes()); // table oid
+            b.extend_from_slice(&0i16.to_be_bytes()); // col attr
+            b.extend_from_slice(&oid.to_be_bytes()); // type oid
+            b.extend_from_slice(&(-1i16).to_be_bytes()); // type size
+            b.extend_from_slice(&(-1i32).to_be_bytes()); // type mod
+            b.extend_from_slice(&0i16.to_be_bytes()); // format
+        }
+        (b'T', b)
+    }
+    fn msg_data_row(fields: &[Option<&str>]) -> (u8, Vec<u8>) {
+        let mut b = Vec::new();
+        b.extend_from_slice(&(fields.len() as i16).to_be_bytes());
+        for f in fields {
+            match f {
+                None => b.extend_from_slice(&(-1i32).to_be_bytes()),
+                Some(s) => {
+                    b.extend_from_slice(&(s.len() as i32).to_be_bytes());
+                    b.extend_from_slice(s.as_bytes());
+                }
+            }
+        }
+        (b'D', b)
+    }
+    fn msg_error(code: &str, message: &str) -> (u8, Vec<u8>) {
+        let mut b = Vec::new();
+        b.push(b'S');
+        b.extend_from_slice(b"ERROR\0");
+        b.push(b'C');
+        b.extend_from_slice(code.as_bytes());
+        b.push(0);
+        b.push(b'M');
+        b.extend_from_slice(message.as_bytes());
+        b.push(0);
+        b.push(0); // terminador
+        (b'E', b)
+    }
+    fn msg_ready() -> (u8, Vec<u8>) {
+        (b'Z', vec![b'I'])
+    }
+
+    /// Agrupamento de um pipeline **bem-sucedido**: 3 statements (um SELECT com linhas,
+    /// dois INSERT) → 3 resultados na ordem certa, com colunas/linhas/affected corretos.
+    #[test]
+    fn pipeline_group_sucesso() {
+        let msgs = vec![
+            // statement 0: SELECT 1 AS x, 2 AS y → 1 linha.
+            (b'1', vec![]),
+            (b'2', vec![]),
+            msg_row_description(&[("x", oid::INT4), ("y", oid::INT4)]),
+            msg_data_row(&[Some("1"), Some("2")]),
+            msg_command_complete("SELECT 1"),
+            // statement 1: INSERT (sem dados).
+            (b'1', vec![]),
+            (b'2', vec![]),
+            (b'n', vec![]), // NoData
+            msg_command_complete("INSERT 0 1"),
+            // statement 2: INSERT.
+            (b'1', vec![]),
+            (b'2', vec![]),
+            (b'n', vec![]),
+            msg_command_complete("INSERT 0 5"),
+            msg_ready(),
+        ];
+        let res = group_pipeline_results(&msgs, 3).unwrap();
+        assert_eq!(res.len(), 3);
+        assert_eq!(res[0].columns, vec!["x", "y"]);
+        assert_eq!(res[0].rows.len(), 1);
+        assert_eq!(res[0].rows[0], vec![Cell::Int(1), Cell::Int(2)]);
+        assert_eq!(res[0].affected, 1);
+        assert_eq!(res[1].command_tag, "INSERT 0 1");
+        assert_eq!(res[1].affected, 1);
+        assert_eq!(res[2].affected, 5);
+    }
+
+    /// Erro a meio do pipeline: o statement 1 falha; o statement 0 traz o seu resultado,
+    /// o 1 traz o erro (affected=-1, tag começa por "ERROR"), e o 2 fica "SKIPPED" — o
+    /// chamador recebe exatamente N=3 resultados (nunca falha em silêncio).
+    #[test]
+    fn pipeline_group_erro_a_meio() {
+        let msgs = vec![
+            // statement 0 ok.
+            (b'1', vec![]),
+            (b'2', vec![]),
+            (b'n', vec![]),
+            msg_command_complete("INSERT 0 1"),
+            // statement 1 erro (o servidor salta o resto até ao Sync).
+            msg_error("23505", "duplicate key value violates unique constraint"),
+            msg_ready(),
+        ];
+        let res = group_pipeline_results(&msgs, 3).unwrap();
+        assert_eq!(res.len(), 3);
+        assert_eq!(res[0].command_tag, "INSERT 0 1");
+        assert_eq!(res[1].affected, -1);
+        assert!(res[1].command_tag.starts_with("ERROR"), "got: {}", res[1].command_tag);
+        assert!(res[1].command_tag.contains("23505"));
+        assert_eq!(res[2].affected, -1);
+        assert!(res[2].command_tag.starts_with("SKIPPED"), "got: {}", res[2].command_tag);
+    }
+
+    /// Pipeline vazio → 0 resultados (caso degenerado, sem erro).
+    #[test]
+    fn pipeline_group_vazio() {
+        let res = group_pipeline_results(&[msg_ready()], 0).unwrap();
+        assert!(res.is_empty());
     }
 
     #[test]
@@ -1983,6 +2984,175 @@ mod tests {
         assert_eq!(out[3], vec![Some("4".into()), Some("back\\slash".into())]);
 
         conn.simple_query("DROP TABLE ayize_copy_test").expect("drop");
+        conn.close();
+    }
+
+    /// Teste de integração do **COPY binário** + comparação binário-vs-texto. Só corre
+    /// se `AYIZE_PG_HOST` estiver definida. Carrega N linhas (int/float/numeric/timestamp/
+    /// NULL/bytea) por `copy_in_binary`, valida a contagem, e faz `copy_out_binary` a
+    /// confirmar o round-trip exato. Depois compara, para os mesmos dados, o COPY binário
+    /// com o COPY texto → valores descodificados idênticos.
+    #[test]
+    fn integration_copy_binary_real() {
+        let Ok(host) = std::env::var("AYIZE_PG_HOST") else {
+            return;
+        };
+        let port: u16 =
+            std::env::var("AYIZE_PG_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5432);
+        let user = std::env::var("AYIZE_PG_USER").unwrap_or_else(|_| "postgres".into());
+        let db = std::env::var("AYIZE_PG_DB").unwrap_or_else(|_| user.clone());
+        let pw = std::env::var("AYIZE_PG_PASSWORD").ok();
+
+        let conn = Conn::connect(&host, port, &user, &db, pw.as_deref(), 5000, 5000, SslMode::Prefer)
+            .expect("connect failed");
+        conn.simple_query("SET TIME ZONE 'UTC'").expect("set tz");
+        conn.simple_query("DROP TABLE IF EXISTS ayize_copybin_test").expect("drop");
+        conn.simple_query(
+            "CREATE TABLE ayize_copybin_test \
+             (id int4, amount float8, price numeric, ts timestamp, blob bytea, big int8)",
+        )
+        .expect("create");
+
+        let oids = [oid::INT4, oid::FLOAT8, oid::NUMERIC, oid::TIMESTAMP, oid::BYTEA, oid::INT8];
+        let rows: Vec<Vec<Cell>> = vec![
+            vec![
+                Cell::Int(1),
+                Cell::Float(2.5),
+                Cell::Text("9.99".into()),
+                Cell::Text("2021-03-14 15:09:26.535".into()),
+                Cell::Bytes(vec![0xde, 0xad, 0xbe, 0xef]),
+                Cell::Int(9_876_543_210),
+            ],
+            vec![Cell::Int(2), Cell::Null, Cell::Null, Cell::Null, Cell::Null, Cell::Int(-7)],
+            vec![
+                Cell::Int(3),
+                Cell::Float(-0.25),
+                Cell::Text("123456.789".into()),
+                Cell::Text("1999-12-31 23:59:59".into()),
+                Cell::Bytes(vec![]),
+                Cell::Int(i64::MAX),
+            ],
+        ];
+
+        let n = conn
+            .copy_in_binary(
+                "COPY ayize_copybin_test (id, amount, price, ts, blob, big) FROM STDIN WITH (FORMAT binary)",
+                &rows,
+                &oids,
+            )
+            .expect("copy_in_binary failed");
+        assert_eq!(n, 3);
+
+        let cnt = conn.simple_query("SELECT count(*) FROM ayize_copybin_test").expect("count");
+        assert_eq!(cnt.rows[0][0], Cell::Int(3));
+
+        // SELECT confirma valores exatos (numeric 9.99 e timestamp round-trip exato).
+        let sel = conn
+            .query_params(
+                "SELECT price::text, ts::text FROM ayize_copybin_test WHERE id = $1",
+                &[Some("1".into())],
+            )
+            .expect("select");
+        assert_eq!(sel.rows[0][0], Cell::Text("9.99".into()));
+        assert_eq!(sel.rows[0][1], Cell::Text("2021-03-14 15:09:26.535".into()));
+
+        // copy_out_binary round-trips equal.
+        let out = conn
+            .copy_out_binary(
+                "COPY (SELECT id, amount, price, ts, blob, big FROM ayize_copybin_test ORDER BY id) \
+                 TO STDOUT WITH (FORMAT binary)",
+                &oids,
+            )
+            .expect("copy_out_binary failed");
+        assert_eq!(out.len(), 3);
+        // Linha 1 exata.
+        assert_eq!(out[0][0], Cell::Int(1));
+        assert_eq!(out[0][2], Cell::Text("9.99".into()));
+        assert_eq!(out[0][3], Cell::Text("2021-03-14 15:09:26.535".into()));
+        assert_eq!(out[0][4], Cell::Bytes(vec![0xde, 0xad, 0xbe, 0xef]));
+        assert_eq!(out[0][5], Cell::Int(9_876_543_210));
+        // Linha 2 com NULLs.
+        assert_eq!(out[1][1], Cell::Null);
+        assert_eq!(out[1][2], Cell::Null);
+
+        // Binário == texto: o copy_out texto dos mesmos dados decodifica nos mesmos valores.
+        let out_text = conn
+            .copy_out(
+                "COPY (SELECT id, amount, price, ts, blob, big FROM ayize_copybin_test ORDER BY id) \
+                 TO STDOUT",
+            )
+            .expect("copy_out text failed");
+        assert_eq!(out_text.len(), 3);
+        // price (col 2) e ts (col 3) em texto têm de bater com a string do binário.
+        assert_eq!(out_text[0][2].as_deref(), Some("9.99"));
+        assert_eq!(out_text[0][3].as_deref(), Some("2021-03-14 15:09:26.535"));
+        assert_eq!(out_text[1][2], None); // NULL
+
+        conn.simple_query("DROP TABLE ayize_copybin_test").expect("drop");
+        conn.close();
+    }
+
+    /// Teste de integração do **pipelining**. Só corre se `AYIZE_PG_HOST` estiver
+    /// definida. Envia 100 INSERTs num único pipeline (um Sync), confirma a contagem, e
+    /// depois prova o tratamento de erro a meio (statement duplicado → erro reportado, os
+    /// seguintes "skipped"), recebendo sempre um resultado por statement.
+    #[test]
+    fn integration_pipeline_real() {
+        let Ok(host) = std::env::var("AYIZE_PG_HOST") else {
+            return;
+        };
+        let port: u16 =
+            std::env::var("AYIZE_PG_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5432);
+        let user = std::env::var("AYIZE_PG_USER").unwrap_or_else(|_| "postgres".into());
+        let db = std::env::var("AYIZE_PG_DB").unwrap_or_else(|_| user.clone());
+        let pw = std::env::var("AYIZE_PG_PASSWORD").ok();
+
+        let conn = Conn::connect(&host, port, &user, &db, pw.as_deref(), 5000, 5000, SslMode::Prefer)
+            .expect("connect failed");
+        conn.simple_query("DROP TABLE IF EXISTS ayize_pipeline_test").expect("drop");
+        conn.simple_query("CREATE TABLE ayize_pipeline_test (id int primary key, v text)")
+            .expect("create");
+
+        // 100 INSERTs como um único pipeline (uma ida-e-volta).
+        let stmts: Vec<(String, Vec<Option<String>>)> = (0..100)
+            .map(|i| {
+                (
+                    "INSERT INTO ayize_pipeline_test (id, v) VALUES ($1, $2)".to_string(),
+                    vec![Some(i.to_string()), Some(format!("row{i}"))],
+                )
+            })
+            .collect();
+        let res = conn.pipeline(&stmts).expect("pipeline failed");
+        assert_eq!(res.len(), 100);
+        assert!(res.iter().all(|r| r.affected == 1), "every insert affects 1 row");
+
+        let cnt = conn.simple_query("SELECT count(*) FROM ayize_pipeline_test").expect("count");
+        assert_eq!(cnt.rows[0][0], Cell::Int(100));
+
+        // Erro a meio: 3 statements, o do meio viola a PK (id=0 já existe).
+        let mixed: Vec<(String, Vec<Option<String>>)> = vec![
+            (
+                "INSERT INTO ayize_pipeline_test (id, v) VALUES ($1, $2)".to_string(),
+                vec![Some("200".into()), Some("ok".into())],
+            ),
+            (
+                "INSERT INTO ayize_pipeline_test (id, v) VALUES ($1, $2)".to_string(),
+                vec![Some("0".into()), Some("dup".into())], // duplica a PK → erro
+            ),
+            (
+                "INSERT INTO ayize_pipeline_test (id, v) VALUES ($1, $2)".to_string(),
+                vec![Some("201".into()), Some("skipped".into())],
+            ),
+        ];
+        let r2 = conn.pipeline(&mixed).expect("pipeline call itself must not error");
+        assert_eq!(r2.len(), 3);
+        assert!(r2[1].command_tag.starts_with("ERROR"), "stmt 1 must report error");
+        assert!(r2[2].command_tag.starts_with("SKIPPED"), "stmt 2 must be skipped");
+        // O erro aborta a transação implícita do pipeline → nem o id=200 nem o 201 ficam.
+        let cnt2 = conn.simple_query("SELECT count(*) FROM ayize_pipeline_test").expect("count2");
+        assert_eq!(cnt2.rows[0][0], Cell::Int(100));
+
+        conn.simple_query("DROP TABLE ayize_pipeline_test").expect("drop");
         conn.close();
     }
 
