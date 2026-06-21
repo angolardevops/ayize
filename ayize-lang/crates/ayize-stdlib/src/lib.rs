@@ -36,6 +36,7 @@ pub mod kvcache;
 pub mod linalg;
 pub mod log;
 pub mod model;
+pub mod mysql;
 pub mod net;
 pub mod netsec;
 pub mod nn;
