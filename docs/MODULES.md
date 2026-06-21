@@ -422,8 +422,14 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 |---|---|
 | `http.get(url: string) -> Result<map>` | GET → `{status, body, ok}` |
 | `http.post(url: string, body: string) -> Result<map>` | POST de um corpo JSON → `{status, body, ok}` |
+| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário → `{status, headers, body, ok}`; `opts = {headers: map, body: string, timeout_ms: int}` |
+| `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
+| `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
 | `http.dispatch(handler: fn, request: map) -> Result<any>` | corre um *handler* sobre `{method, path, body}` |
 | `http.serve(addr: string, handler: fn) -> Result<nil>` | servidor HTTP/1.1 bloqueante; despacha cada pedido ao *handler* |
+
+Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
+e tecto de corpo. O `request`/`put`/`delete`/`stream` aceitam cabeçalhos personalizados.
 
 ### `parallel`
 Paralelismo de dados real — corre uma função sobre os elementos de uma lista em

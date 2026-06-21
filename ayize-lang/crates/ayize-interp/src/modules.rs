@@ -243,7 +243,16 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "http" => Some(module(
             "http",
-            &[("get", http_get), ("post", http_post), ("dispatch", http_dispatch), ("serve", http_serve)],
+            &[
+                ("get", http_get),
+                ("post", http_post),
+                ("request", http_request),
+                ("put", http_put),
+                ("delete", http_delete),
+                ("stream", http_stream),
+                ("dispatch", http_dispatch),
+                ("serve", http_serve),
+            ],
         )),
         "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
         "gpt" => Some(module("gpt", &[("new", gpt_new), ("classifier", gpt_classifier_new)])),
@@ -2214,6 +2223,115 @@ fn http_post(args: &[Value]) -> Result<Value, String> {
     Ok(match ayize_stdlib::http::post(&url, "application/json", &body, &ayize_stdlib::netsec::Limits::default()) {
         Ok((status, body)) => ok(http_response_value(status, body)),
         Err(e) => err(format!("http.post failed: {e}")),
+    })
+}
+
+/// Extrai `(headers, body, limits)` de um mapa de opções `.az`:
+/// `{headers: map, body: string, timeout_ms: int}` (todos opcionais).
+#[allow(clippy::type_complexity)]
+fn http_opts(opt: Option<&Value>) -> Result<(Vec<(String, String)>, Option<String>, ayize_stdlib::netsec::Limits), String> {
+    let mut limits = ayize_stdlib::netsec::Limits::default();
+    let mut headers = Vec::new();
+    let mut body = None;
+    if let Some(Value::Map(m)) = opt {
+        for (k, v) in m.borrow().iter() {
+            match k.as_str() {
+                "headers" => {
+                    if let Value::Map(h) = v {
+                        for (hk, hv) in h.borrow().iter() {
+                            headers.push((hk.clone(), as_str(hv, "header value")?.to_string()));
+                        }
+                    }
+                }
+                "body" => body = Some(as_str(v, "body")?.to_string()),
+                "timeout_ms" => {
+                    if let Value::Int(ms) = v {
+                        limits.connect_timeout_ms = *ms as u64;
+                        limits.read_timeout_ms = *ms as u64;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok((headers, body, limits))
+}
+
+/// Resposta completa `{status, headers: map, body, ok}`.
+fn http_response_full(status: u16, headers: Vec<(String, String)>, body: String) -> Value {
+    let hmap: Vec<(String, Value)> = headers.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
+    let map = vec![
+        ("status".to_string(), Value::Int(status as i64)),
+        ("headers".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(hmap)))),
+        ("body".to_string(), Value::Str(Rc::new(body))),
+        ("ok".to_string(), Value::Bool((200..300).contains(&status))),
+    ];
+    Value::Map(Rc::new(std::cell::RefCell::new(map)))
+}
+
+/// `http.request(method, url, opts?)` → `{status, headers, body, ok}`. Método arbitrário,
+/// cabeçalhos personalizados, corpo e timeout via `opts`.
+fn http_request(args: &[Value]) -> Result<Value, String> {
+    let method = arg_str(args, 0, "request")?;
+    let url = arg_str(args, 1, "request")?;
+    let (headers, body, limits) = http_opts(args.get(2))?;
+    Ok(match ayize_stdlib::http::request_full(&method, &url, &headers, body.as_deref(), &limits) {
+        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
+        Err(e) => err(format!("http.request failed: {e}")),
+    })
+}
+
+fn http_put(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "put")?;
+    let (mut headers, _b, limits) = http_opts(args.get(2))?;
+    let body = arg_str(args, 1, "put")?;
+    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+        headers.push(("Content-Type".to_string(), "application/json".to_string()));
+    }
+    Ok(match ayize_stdlib::http::request_full("PUT", &url, &headers, Some(&body), &limits) {
+        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
+        Err(e) => err(format!("http.put failed: {e}")),
+    })
+}
+
+fn http_delete(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "delete")?;
+    let (headers, body, limits) = http_opts(args.get(1))?;
+    Ok(match ayize_stdlib::http::request_full("DELETE", &url, &headers, body.as_deref(), &limits) {
+        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
+        Err(e) => err(format!("http.delete failed: {e}")),
+    })
+}
+
+/// `http.stream(url, opts, callback)` → streaming SSE: chama `callback(evento)` por cada
+/// evento. Se o callback devolver `false`, pára. Devolve o status (Result).
+fn http_stream(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "stream")?;
+    let (headers, body, limits) = http_opts(args.get(1))?;
+    let callback = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "stream expects a callback"))?;
+    if !matches!(callback, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_)) {
+        return Err(crate::codes::err(Code::E0531, "stream callback must be a function"));
+    }
+    let method = if body.is_some() { "POST" } else { "GET" };
+    let mut cb_err: Option<String> = None;
+    let mut on_event = |ev: &str| -> Result<bool, String> {
+        // callback `.az`: devolve Bool(false) para parar; qualquer outra coisa continua.
+        match crate::eval::call(callback.clone(), vec![Value::Str(Rc::new(ev.to_string()))]) {
+            Ok(Value::Bool(false)) => Ok(false),
+            Ok(_) => Ok(true),
+            Err(c) => {
+                cb_err = Some(c.into_message());
+                Ok(false)
+            }
+        }
+    };
+    let res = ayize_stdlib::http::stream_sse(method, &url, &headers, body.as_deref(), &limits, &mut on_event);
+    if let Some(e) = cb_err {
+        return Err(e);
+    }
+    Ok(match res {
+        Ok(status) => ok(Value::Int(status as i64)),
+        Err(e) => err(format!("http.stream failed: {e}")),
     })
 }
 
