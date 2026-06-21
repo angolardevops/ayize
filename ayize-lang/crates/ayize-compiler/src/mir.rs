@@ -1,0 +1,671 @@
+//! IR tipada de nível médio (MIR) da Ayize — AEP-0019, Fase 2.
+//!
+//! Esta é a **irmã rica** do `ir.rs` (que é aritmético-puro e serve a demo do
+//! avaliador SSA): um **CFG de basic blocks**, cada um com instruções em SSA e um
+//! **terminador** (`Br`/`CondBr`/`Switch`/`Ret`). Cada instrução é **tipada**
+//! (`Ty`); a presença de `Ty::Dynamic` num nó marca-o como **não-compilável** — é
+//! a decisão de *fallback* única e localizada (hoje espalhada por `classify_ty`/
+//! `None` em `llvm.rs`).
+//!
+//! ## Estratégia de locais: alloca + load/store (não phi)
+//!
+//! Tal como o `llvm.rs` faz hoje (allocas + `mem2reg` do LLVM), cada variável-fonte
+//! é um **slot de memória** (`Local`); lê-se com `Load` e escreve-se com `Store`.
+//! Evita ter de construir phi-nodes nas junções do CFG durante o *lowering* — a
+//! forma SSA "verdadeira" (com phis) é trabalho do LLVM (`mem2reg`) num sub-fase
+//! posterior. Cada **instrução** continua a produzir um único `ValueId` (SSA ao
+//! nível dos valores temporários); só os locais é que vivem em memória.
+//!
+//! ## Como o `llvm.rs` vai consumir esta MIR (sub-fase seguinte, ainda não feita)
+//!
+//! O próximo incremento troca o `llvm.rs` para baixar **a partir desta MIR** (e não
+//! da AST), tornando-a a fonte única de verdade:
+//!   1. **Fallback:** em vez de espalhar `None` por dezenas de sítios, basta
+//!      `mir::verify` + a verificação "esta função contém `Dynamic`?" (`has_dynamic`).
+//!      Se sim → cai no interpretador; se não → compila.
+//!   2. **Codegen:** cada `Inst` mapeia 1:1 para uma instrução LLVM (`ConstInt`→
+//!      `const_int`, `Binary{Add,I64}`→`llvm.sadd.with.overflow`, `Cmp`→`icmp`/`fcmp`,
+//!      `IntToFloat`→`sitofp`, `Load`/`Store`→`load`/`store` sobre a `alloca` do
+//!      `Local`, `StructGet`→`struct_gep`+`load`, `TupleMake`/`TupleExtract`→
+//!      `alloca`+`gep`, terminadores → `br`/`cond_br`/`switch`/`ret`). A coerção
+//!      int×float já está resolvida na MIR (instrução `IntToFloat` explícita), pelo
+//!      que o codegen deixa de a decidir.
+//!
+//! Esta MIR está no **build base** (sem a feature `llvm`) — é sempre construível,
+//! verificável e interpretável (ver `eval_mir`), como o `ir.rs`.
+
+use std::collections::HashMap;
+use std::fmt;
+
+/// O tipo de um valor na MIR. Reflecte exactamente a lista do AEP-0019 §Fase 2.
+///
+/// **Nota de honestidade (Fase 2 start):** `I64`, `F64`, `Bool`, `Tuple`, `Struct`
+/// e `Dynamic` são **produzidos** pelo *lowering* de hoje. `Str`, `List`, `Enum`,
+/// `Closure` e `Result` estão **definidos mas ainda não produzidos** — o *lowering*
+/// trata os construtos correspondentes como `Dynamic` (fallback). Existem aqui para
+/// que as fases seguintes (strings/listas/enums/closures/Result nativos) não tenham
+/// de mexer no `enum` — só passam a emiti-los.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Ty {
+    I64,
+    F64,
+    Bool,
+    Str,
+    List(Box<Ty>),
+    Tuple(Vec<Ty>),
+    /// Um struct, identificado pelo índice no registo de structs do `MirProgram`.
+    Struct(u32),
+    /// Um enum (tipo-soma), identificado pelo índice no registo de enums.
+    Enum(u32),
+    /// Uma closure, com a sua assinatura (tipos dos parâmetros + tipo de retorno).
+    Closure(Box<ClosureSig>),
+    /// Um `Result(T)` — `Ok(T)`/`Err`. (Definido; ainda não produzido.)
+    Result(Box<Ty>),
+    /// O valor *tagged* do interpretador — o que não se consegue tipar/compilar.
+    /// A sua presença num nó marca a função como **não-compilável** (fallback).
+    Dynamic,
+}
+
+/// A assinatura de uma closure: tipos dos parâmetros + tipo de retorno.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ClosureSig {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+}
+
+impl Ty {
+    /// `true` se este tipo é (ou contém) `Dynamic` — o gatilho de fallback.
+    pub fn is_dynamic(&self) -> bool {
+        match self {
+            Ty::Dynamic => true,
+            Ty::List(t) | Ty::Result(t) => t.is_dynamic(),
+            Ty::Tuple(ts) => ts.iter().any(Ty::is_dynamic),
+            Ty::Closure(s) => s.ret.is_dynamic() || s.params.iter().any(Ty::is_dynamic),
+            _ => false,
+        }
+    }
+
+    /// `true` se é um escalar numérico/booleano (cabe num registo LLVM directo).
+    pub fn is_scalar(&self) -> bool {
+        matches!(self, Ty::I64 | Ty::F64 | Ty::Bool)
+    }
+}
+
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Ty::I64 => write!(f, "i64"),
+            Ty::F64 => write!(f, "f64"),
+            Ty::Bool => write!(f, "bool"),
+            Ty::Str => write!(f, "str"),
+            Ty::List(t) => write!(f, "list<{t}>"),
+            Ty::Tuple(ts) => {
+                let parts: Vec<String> = ts.iter().map(ToString::to_string).collect();
+                write!(f, "({})", parts.join(", "))
+            }
+            Ty::Struct(i) => write!(f, "struct#{i}"),
+            Ty::Enum(i) => write!(f, "enum#{i}"),
+            Ty::Closure(s) => {
+                let ps: Vec<String> = s.params.iter().map(ToString::to_string).collect();
+                write!(f, "fn({}) -> {}", ps.join(", "), s.ret)
+            }
+            Ty::Result(t) => write!(f, "Result<{t}>"),
+            Ty::Dynamic => write!(f, "dynamic"),
+        }
+    }
+}
+
+/// Um valor SSA = o índice da instrução que o produz, na função.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ValueId(pub u32);
+
+/// Um local (slot de memória estilo `alloca`) = o índice no registo de locais da função.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LocalId(pub u32);
+
+/// Um basic block = o índice no `blocks` da função.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BlockId(pub u32);
+
+/// Operadores aritméticos da MIR (sobre `I64` ou `F64`, conforme a `Ty` da instrução).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Pow,
+}
+
+/// Operadores de comparação (produzem sempre `Bool`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+}
+
+/// Operadores unários.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnOp {
+    /// Negação aritmética (`-x`) — sobre `I64`/`F64`.
+    Neg,
+    /// Negação lógica (`!x`) — sobre `Bool`.
+    Not,
+}
+
+/// Uma instrução SSA. Cada uma produz **um** valor (o `ValueId` = índice na função),
+/// com o tipo dado por `result_ty`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Inst {
+    /// Constante inteira (`I64`).
+    ConstInt(i64),
+    /// Constante de vírgula flutuante (`F64`).
+    ConstFloat(f64),
+    /// Constante booleana (`Bool`).
+    ConstBool(bool),
+    /// Aritmética binária: `op lhs, rhs`, com tipo de resultado `ty` (`I64` ou `F64`).
+    /// Ambos os operandos têm de ser `ty` (a coerção já foi feita por `IntToFloat`).
+    Binary {
+        op: BinOp,
+        ty: Ty,
+        lhs: ValueId,
+        rhs: ValueId,
+    },
+    /// Comparação: `op lhs, rhs` → `Bool`. `operand_ty` é o tipo dos operandos
+    /// (`I64` ou `F64`), iguais entre si.
+    Cmp {
+        op: CmpOp,
+        operand_ty: Ty,
+        lhs: ValueId,
+        rhs: ValueId,
+    },
+    /// Operação unária, com tipo de resultado `ty`.
+    Unary { op: UnOp, ty: Ty, val: ValueId },
+    /// Coerção int→float (`sitofp`): consome um `I64`, produz um `F64`. A coerção
+    /// int×float do AEP-5 vive aqui (no *lowering*), não no codegen.
+    IntToFloat(ValueId),
+    /// Lê o valor actual de um local (`load`). O tipo é o tipo declarado do local.
+    Load(LocalId),
+    /// Escreve um valor num local (`store`). NÃO produz um `ValueId` (é um efeito);
+    /// na lista de instruções do bloco, o seu `inst_id` é um sentinela inutilizado.
+    Store { local: LocalId, val: ValueId },
+    /// Chamada a uma função de topo (`func_idx`) ou método (resolvido por nome no
+    /// *lowering*), com os argumentos já tipados. `ret_ty` é o tipo de retorno.
+    Call {
+        func: u32,
+        args: Vec<ValueId>,
+        ret_ty: Ty,
+    },
+    /// Constrói um struct (`struct_idx`) a partir dos valores dos campos, por ordem.
+    StructMake { struct_idx: u32, fields: Vec<ValueId> },
+    /// Lê o campo `field_idx` de um struct (`base`), com tipo `field_ty`.
+    StructGet {
+        base: ValueId,
+        field_idx: u32,
+        field_ty: Ty,
+    },
+    /// Constrói um tuplo a partir dos valores dos elementos, por ordem (tipo `Tuple`).
+    TupleMake { elems: Vec<ValueId> },
+    /// Extrai o elemento `index` de um tuplo (`base`), com tipo `elem_ty`.
+    TupleExtract {
+        base: ValueId,
+        index: usize,
+        elem_ty: Ty,
+    },
+    /// Um nó **não-compilável** — qualquer construto fora do subset. Carrega a `Ty`
+    /// `Dynamic`; a sua presença marca a função como fallback ao interpretador.
+    Dynamic,
+}
+
+/// O terminador de um basic block — o controlo de fluxo de saída.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Terminator {
+    /// Salto incondicional.
+    Br(BlockId),
+    /// Salto condicional: `cond` (um `Bool`) → `then` ou `els`.
+    CondBr {
+        cond: ValueId,
+        then_blk: BlockId,
+        else_blk: BlockId,
+    },
+    /// Despacho por valor inteiro (`match` sobre `int`): cada `(valor, bloco)`; se
+    /// nenhum casar, `default`.
+    Switch {
+        scrutinee: ValueId,
+        cases: Vec<(i64, BlockId)>,
+        default: BlockId,
+    },
+    /// Retorno da função, com valor opcional.
+    Ret(Option<ValueId>),
+    /// Bloco sem terminador definido ainda (estado intermédio do *lowering*); um
+    /// `verify` rejeita-o se sobreviver.
+    Unset,
+}
+
+/// Um basic block: instruções em SSA + um terminador.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Block {
+    pub insts: Vec<Inst>,
+    /// Os `ValueId` que cada instrução deste bloco produziu, na ordem de emissão.
+    /// (Os `ValueId` são globais à função; este vector liga-os ao bloco.)
+    pub inst_ids: Vec<ValueId>,
+    pub term: Terminator,
+}
+
+impl Block {
+    fn new() -> Self {
+        Block {
+            insts: Vec::new(),
+            inst_ids: Vec::new(),
+            term: Terminator::Unset,
+        }
+    }
+}
+
+/// Um local da função: o tipo do slot de memória + o nome-fonte (para debug/dump).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Local {
+    pub ty: Ty,
+    pub name: String,
+}
+
+/// Uma função em MIR: parâmetros tipados, tipo de retorno, locais e o CFG (blocks).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirFunction {
+    pub name: String,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub locals: Vec<Local>,
+    pub blocks: Vec<Block>,
+    /// O tipo de cada `ValueId` produzido (indexado por `ValueId.0`).
+    pub value_types: Vec<Ty>,
+    /// O bloco de entrada (sempre `BlockId(0)`, mas explícito).
+    pub entry: BlockId,
+}
+
+impl MirFunction {
+    /// `true` se a função contém algum nó `Dynamic` (ou tipo `Dynamic`) → fallback.
+    /// É a decisão de fallback **única e localizada** que o `llvm.rs` vai consultar.
+    pub fn has_dynamic(&self) -> bool {
+        if self.ret.is_dynamic() || self.params.iter().any(Ty::is_dynamic) {
+            return true;
+        }
+        if self.locals.iter().any(|l| l.ty.is_dynamic()) {
+            return true;
+        }
+        if self.value_types.iter().any(Ty::is_dynamic) {
+            return true;
+        }
+        self.blocks
+            .iter()
+            .any(|b| b.insts.iter().any(|i| matches!(i, Inst::Dynamic)))
+    }
+
+    /// O tipo de um `ValueId`.
+    pub fn type_of(&self, v: ValueId) -> &Ty {
+        &self.value_types[v.0 as usize]
+    }
+}
+
+/// Um struct registado na MIR: nome + os campos `(nome, tipo)` por ordem.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirStruct {
+    pub name: String,
+    pub fields: Vec<(String, Ty)>,
+}
+
+/// Um programa em MIR: o registo de structs + as funções (topo + métodos).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MirProgram {
+    pub structs: Vec<MirStruct>,
+    pub functions: Vec<MirFunction>,
+    /// nome (função de topo ou `"Tipo.metodo"`) → índice em `functions`.
+    pub func_idx: HashMap<String, u32>,
+}
+
+impl MirProgram {
+    /// `true` se ALGUMA função do programa é não-compilável (tem `Dynamic`).
+    pub fn has_dynamic(&self) -> bool {
+        self.functions.iter().any(MirFunction::has_dynamic)
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Construtor (builder) — usado pelo lowering em `lower.rs`.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Um construtor de `MirFunction`: emite instruções/blocos e gere os `ValueId`.
+pub struct FnBuilder {
+    pub name: String,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub locals: Vec<Local>,
+    pub blocks: Vec<Block>,
+    pub value_types: Vec<Ty>,
+    /// O bloco onde as próximas instruções são emitidas.
+    pub current: BlockId,
+}
+
+impl FnBuilder {
+    pub fn new(name: String, params: Vec<Ty>, ret: Ty) -> Self {
+        let mut b = FnBuilder {
+            name,
+            params,
+            ret,
+            locals: Vec::new(),
+            blocks: Vec::new(),
+            value_types: Vec::new(),
+            current: BlockId(0),
+        };
+        let entry = b.new_block();
+        b.current = entry;
+        b
+    }
+
+    /// Cria um novo basic block e devolve o seu id (não muda o bloco corrente).
+    pub fn new_block(&mut self) -> BlockId {
+        let id = BlockId(self.blocks.len() as u32);
+        self.blocks.push(Block::new());
+        id
+    }
+
+    /// Passa a emitir no bloco `b`.
+    pub fn switch_to(&mut self, b: BlockId) {
+        self.current = b;
+    }
+
+    /// Declara um novo local (slot de memória) e devolve o seu id.
+    pub fn new_local(&mut self, name: &str, ty: Ty) -> LocalId {
+        let id = LocalId(self.locals.len() as u32);
+        self.locals.push(Local {
+            ty,
+            name: name.to_string(),
+        });
+        id
+    }
+
+    /// Emite uma instrução no bloco corrente, registando o seu tipo, e devolve o `ValueId`.
+    pub fn emit(&mut self, inst: Inst, ty: Ty) -> ValueId {
+        let id = ValueId(self.value_types.len() as u32);
+        self.value_types.push(ty);
+        let blk = &mut self.blocks[self.current.0 as usize];
+        blk.insts.push(inst);
+        blk.inst_ids.push(id);
+        id
+    }
+
+    /// Emite um `Store` (efeito; não produz valor SSA legível). Internamente regista
+    /// um `ValueId` sentinela (tipo `Bool`, nunca lido) para manter `insts`/`inst_ids`
+    /// alinhados; o `verify` trata o `Store` à parte (não verifica o tipo do sentinela).
+    pub fn emit_store(&mut self, local: LocalId, val: ValueId) {
+        self.emit(Inst::Store { local, val }, Ty::Bool);
+    }
+
+    /// Define o terminador do bloco corrente (se ainda for `Unset`).
+    pub fn terminate(&mut self, t: Terminator) {
+        let blk = &mut self.blocks[self.current.0 as usize];
+        if matches!(blk.term, Terminator::Unset) {
+            blk.term = t;
+        }
+    }
+
+    /// `true` se o bloco corrente já tem terminador.
+    pub fn is_terminated(&self) -> bool {
+        !matches!(self.blocks[self.current.0 as usize].term, Terminator::Unset)
+    }
+
+    /// Finaliza a função.
+    pub fn finish(self) -> MirFunction {
+        MirFunction {
+            name: self.name,
+            params: self.params,
+            ret: self.ret,
+            locals: self.locals,
+            blocks: self.blocks,
+            value_types: self.value_types,
+            entry: BlockId(0),
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  Verificador — type-check da MIR.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Verifica a MIR: tipos dos operandos coerentes com a instrução, terminadores a
+/// referir blocos válidos, e o tipo de retorno a bater com a função. Não verifica
+/// funções marcadas `Dynamic` para além do mínimo estrutural (são fallback).
+pub fn verify(program: &MirProgram) -> Result<(), String> {
+    for f in &program.functions {
+        verify_fn(program, f).map_err(|e| format!("function `{}`: {e}", f.name))?;
+    }
+    Ok(())
+}
+
+fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
+    // Funções não-compiláveis (contêm `Dynamic`) são fallback ao interpretador — só
+    // exigimos integridade estrutural mínima (cada bloco tem terminador), não o
+    // type-check completo (os seus tipos podem estar incoerentes por desenho).
+    if f.has_dynamic() {
+        for (bi, block) in f.blocks.iter().enumerate() {
+            if matches!(block.term, Terminator::Unset) {
+                return Err(format!("block #{bi} has no terminator"));
+            }
+        }
+        return Ok(());
+    }
+    let nblocks = f.blocks.len() as u32;
+    let nvals = f.value_types.len() as u32;
+    let check_val = |v: ValueId| -> Result<(), String> {
+        if v.0 >= nvals {
+            return Err(format!("reference to undefined value %{}", v.0));
+        }
+        Ok(())
+    };
+    let check_blk = |b: BlockId| -> Result<(), String> {
+        if b.0 >= nblocks {
+            return Err(format!("reference to undefined block #{}", b.0));
+        }
+        Ok(())
+    };
+    let ty_of = |v: ValueId| -> &Ty { &f.value_types[v.0 as usize] };
+
+    for (bi, block) in f.blocks.iter().enumerate() {
+        if block.insts.len() != block.inst_ids.len() {
+            return Err(format!("block #{bi}: insts/inst_ids length mismatch"));
+        }
+        for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
+            check_val(id)?;
+            match inst {
+                Inst::ConstInt(_) => req(ty_of(id), &Ty::I64, "ConstInt")?,
+                Inst::ConstFloat(_) => req(ty_of(id), &Ty::F64, "ConstFloat")?,
+                Inst::ConstBool(_) => req(ty_of(id), &Ty::Bool, "ConstBool")?,
+                Inst::Binary { ty, lhs, rhs, .. } => {
+                    check_val(*lhs)?;
+                    check_val(*rhs)?;
+                    if !matches!(ty, Ty::I64 | Ty::F64) {
+                        return Err(format!("Binary result type must be i64/f64, got {ty}"));
+                    }
+                    req(ty_of(*lhs), ty, "Binary lhs")?;
+                    req(ty_of(*rhs), ty, "Binary rhs")?;
+                    req(ty_of(id), ty, "Binary result")?;
+                }
+                Inst::Cmp {
+                    operand_ty, lhs, rhs, ..
+                } => {
+                    check_val(*lhs)?;
+                    check_val(*rhs)?;
+                    req(ty_of(*lhs), operand_ty, "Cmp lhs")?;
+                    req(ty_of(*rhs), operand_ty, "Cmp rhs")?;
+                    req(ty_of(id), &Ty::Bool, "Cmp result")?;
+                }
+                Inst::Unary { op, ty, val } => {
+                    check_val(*val)?;
+                    match op {
+                        UnOp::Neg => {
+                            if !matches!(ty, Ty::I64 | Ty::F64) {
+                                return Err(format!("Neg type must be i64/f64, got {ty}"));
+                            }
+                        }
+                        UnOp::Not => req(ty, &Ty::Bool, "Not type")?,
+                    }
+                    req(ty_of(*val), ty, "Unary operand")?;
+                    req(ty_of(id), ty, "Unary result")?;
+                }
+                Inst::IntToFloat(v) => {
+                    check_val(*v)?;
+                    req(ty_of(*v), &Ty::I64, "IntToFloat operand")?;
+                    req(ty_of(id), &Ty::F64, "IntToFloat result")?;
+                }
+                Inst::Load(l) => {
+                    let lty = f
+                        .locals
+                        .get(l.0 as usize)
+                        .ok_or_else(|| format!("Load of undefined local ${}", l.0))?;
+                    req(ty_of(id), &lty.ty, "Load result")?;
+                }
+                Inst::Store { local, val } => {
+                    check_val(*val)?;
+                    let lty = f
+                        .locals
+                        .get(local.0 as usize)
+                        .ok_or_else(|| format!("Store to undefined local ${}", local.0))?;
+                    req(ty_of(*val), &lty.ty, "Store value")?;
+                    // o sentinela do Store não é verificado (nunca é lido).
+                }
+                Inst::Call { func, args, ret_ty } => {
+                    let callee = program.functions.get(*func as usize).ok_or_else(|| {
+                        format!("Call to undefined function index {func}")
+                    })?;
+                    if callee.params.len() != args.len() {
+                        return Err(format!(
+                            "Call to `{}`: expected {} args, got {}",
+                            callee.name,
+                            callee.params.len(),
+                            args.len()
+                        ));
+                    }
+                    for (a, p) in args.iter().zip(&callee.params) {
+                        check_val(*a)?;
+                        req(ty_of(*a), p, "Call argument")?;
+                    }
+                    req(ret_ty, &callee.ret, "Call return type")?;
+                    req(ty_of(id), ret_ty, "Call result")?;
+                }
+                Inst::StructMake { struct_idx, fields } => {
+                    let sd = program.structs.get(*struct_idx as usize).ok_or_else(|| {
+                        format!("StructMake of undefined struct {struct_idx}")
+                    })?;
+                    if sd.fields.len() != fields.len() {
+                        return Err(format!(
+                            "StructMake `{}`: expected {} fields, got {}",
+                            sd.name,
+                            sd.fields.len(),
+                            fields.len()
+                        ));
+                    }
+                    for (fv, (_, fty)) in fields.iter().zip(&sd.fields) {
+                        check_val(*fv)?;
+                        req(ty_of(*fv), fty, "StructMake field")?;
+                    }
+                    req(ty_of(id), &Ty::Struct(*struct_idx), "StructMake result")?;
+                }
+                Inst::StructGet {
+                    base,
+                    field_idx,
+                    field_ty,
+                } => {
+                    check_val(*base)?;
+                    let Ty::Struct(si) = ty_of(*base) else {
+                        return Err(format!("StructGet base must be a struct, got {}", ty_of(*base)));
+                    };
+                    let sd = &program.structs[*si as usize];
+                    let (_, declared) = sd
+                        .fields
+                        .get(*field_idx as usize)
+                        .ok_or_else(|| format!("StructGet field {field_idx} out of range"))?;
+                    req(field_ty, declared, "StructGet field type")?;
+                    req(ty_of(id), field_ty, "StructGet result")?;
+                }
+                Inst::TupleMake { elems } => {
+                    for e in elems {
+                        check_val(*e)?;
+                    }
+                    let expect: Vec<Ty> = elems.iter().map(|e| ty_of(*e).clone()).collect();
+                    req(ty_of(id), &Ty::Tuple(expect), "TupleMake result")?;
+                }
+                Inst::TupleExtract {
+                    base,
+                    index,
+                    elem_ty,
+                } => {
+                    check_val(*base)?;
+                    let Ty::Tuple(ts) = ty_of(*base) else {
+                        return Err(format!("TupleExtract base must be a tuple, got {}", ty_of(*base)));
+                    };
+                    let declared = ts
+                        .get(*index)
+                        .ok_or_else(|| format!("TupleExtract index {index} out of range"))?;
+                    req(elem_ty, declared, "TupleExtract elem type")?;
+                    req(ty_of(id), elem_ty, "TupleExtract result")?;
+                }
+                Inst::Dynamic => req(ty_of(id), &Ty::Dynamic, "Dynamic")?,
+            }
+        }
+        // terminador
+        match &block.term {
+            Terminator::Br(t) => check_blk(*t)?,
+            Terminator::CondBr {
+                cond,
+                then_blk,
+                else_blk,
+            } => {
+                check_val(*cond)?;
+                req(ty_of(*cond), &Ty::Bool, "CondBr condition")?;
+                check_blk(*then_blk)?;
+                check_blk(*else_blk)?;
+            }
+            Terminator::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => {
+                check_val(*scrutinee)?;
+                req(ty_of(*scrutinee), &Ty::I64, "Switch scrutinee")?;
+                for (_, b) in cases {
+                    check_blk(*b)?;
+                }
+                check_blk(*default)?;
+            }
+            Terminator::Ret(v) => {
+                if let Some(v) = v {
+                    check_val(*v)?;
+                    req(ty_of(*v), &f.ret, "Ret value")?;
+                } else if f.ret != Ty::Dynamic {
+                    // void-ish: aceitamos só se o retorno declarado for compatível.
+                    // No subset, main e funções têm sempre retorno escalar/struct/tuplo;
+                    // um Ret(None) numa função com retorno concreto é um erro.
+                    return Err(format!("Ret without value but function returns {}", f.ret));
+                }
+            }
+            Terminator::Unset => {
+                return Err(format!("block #{bi} has no terminator"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Helper do verificador: exige que `got == want`.
+fn req(got: &Ty, want: &Ty, ctx: &str) -> Result<(), String> {
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!("{ctx}: expected {want}, got {got}"))
+    }
+}

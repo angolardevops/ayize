@@ -1,0 +1,260 @@
+//! Teste diferencial **MIR ≡ interpretador** — a prova de correcção da Fase 2 do
+//! AEP-0019. Para um corpus de programas no subset compilável, o resultado de
+//! `eval_mir(lower_to_mir(parse(src)))` tem de ser IDÊNTICO ao do interpretador
+//! tree-walking (`ayize_interp::try_run`), a fonte de verdade.
+//!
+//! Cobre: aritmética, coerção int/float, comparações, if/else, while/for/loop com
+//! break/continue, recursão (fib/factorial), struct numérico + método, e tuplos
+//! (construir/desempacotar/indexar). Também prova que um programa com STRING ou LISTA
+//! baixa para uma MIR com `Dynamic` e `eval_mir` recusa (caso de fallback) — mostrando
+//! que a decisão de fallback está localizada na MIR.
+//!
+//! Corre sempre (sem LLVM) — está no build base.
+
+use ayize_compiler::{eval_mir, lower_to_mir, verify};
+use ayize_interp::value::display;
+use ayize_lexer::tokenize;
+use ayize_parser::Parser;
+
+/// Baixa um programa-fonte para a MIR (faz parse + lower).
+fn to_mir(src: &str) -> ayize_compiler::MirProgram {
+    let toks = tokenize(src).expect("lex");
+    let prog = Parser::new(toks).with_src(src).parse_program().expect("parse");
+    lower_to_mir(&prog)
+}
+
+/// Os programas do subset compilável. Cada um deve dar o MESMO resultado por MIR e
+/// por interpretador.
+const CORPUS: &[(&str, &str)] = &[
+    (
+        "aritmética + precedência",
+        "fn main() -> int { return 2 + 3 * 4 - 10 / 2 }\n",
+    ),
+    (
+        "potência inteira + módulo",
+        "fn main() -> int { return 2 ** 10 + 17 % 5 }\n",
+    ),
+    (
+        "coerção int×float",
+        "fn main() -> float { return 17 / 5 + 1.0 }\n",
+    ),
+    (
+        "float puro",
+        "fn area(r: float) -> float { return 3.14159 * r * r }\nfn main() -> float { return area(3.0) }\n",
+    ),
+    (
+        "coerção em let anotado",
+        "fn main() -> float { let x: float = 7  return x + 0.5 }\n",
+    ),
+    (
+        "comparações + bool",
+        "fn main() -> bool { return 3 > 2 }\n",
+    ),
+    (
+        "if/else como statement",
+        "fn main() -> int { let x = 7  if x > 5 { return 100 } else { return 200 } }\n",
+    ),
+    (
+        "curto-circuito && / ||",
+        "fn main() -> int { if 3 > 2 && 1 < 0 { return 10 } else { return 20 } }\n",
+    ),
+    (
+        "or curto-circuito",
+        "fn main() -> int { if 1 > 2 || 5 > 3 { return 1 } return 0 }\n",
+    ),
+    (
+        "negação unária",
+        "fn main() -> int { let x = 5  return -x }\n",
+    ),
+    (
+        "not booleano",
+        "fn main() -> bool { return !(3 > 2) }\n",
+    ),
+    (
+        "while + mutação",
+        "fn main() -> int { let mut n = 1  let mut i = 0  while i < 10 { n = n * 2  i = i + 1 }  return n }\n",
+    ),
+    (
+        "for-range somatório",
+        "fn main() -> int { let mut s = 0  for i in 0..1000 { s = s + i }  return s }\n",
+    ),
+    (
+        "for-range inclusivo",
+        "fn main() -> int { let mut s = 0  for i in 1..=100 { s = s + i }  return s }\n",
+    ),
+    (
+        "loop + break",
+        "fn main() -> int { let mut i = 0  loop { if i >= 5 { break }  i = i + 1 }  return i }\n",
+    ),
+    (
+        "for + continue",
+        "fn main() -> int { let mut s = 0  for i in 0..10 { if i % 2 == 0 { continue }  s = s + i }  return s }\n",
+    ),
+    (
+        "recursão fib",
+        "fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n",
+    ),
+    (
+        "recursão factorial",
+        "fn fact(n: int) -> int { if n <= 1 { return 1 } return n * fact(n-1) }\nfn main() -> int { return fact(10) }\n",
+    ),
+    (
+        "match-on-int com catch-all",
+        "fn main() -> int { let x = 7  match x { 0 => { return 100 }, 7 => { return 777 }, _ => { return -1 } } }\n",
+    ),
+    (
+        "match-on-int catch-all binding",
+        "fn main() -> int { let x = 42  match x { 0 => { return 0 }, n => { return n + 1 } } }\n",
+    ),
+    (
+        "struct numérico + método",
+        "type P { x: int  y: int\n  fn soma(self) -> int { return self.x + self.y } }\nfn main() -> int { let p = P { x: 3, y: 4 }  return p.soma() }\n",
+    ),
+    (
+        "struct campo float",
+        "type V { dx: float  dy: float }\nfn main() -> float { let v = V { dx: 3.0, dy: 4.0 }  return v.dx + v.dy }\n",
+    ),
+    (
+        "comparação int×float (coerção)",
+        "fn main() -> bool { return 2 < 1.5 }\n",
+    ),
+    (
+        "mistura aritmética int/float",
+        "fn main() -> float { return 3 * 2.5 - 1 }\n",
+    ),
+    (
+        "tuplo construir + indexar",
+        "fn main() -> int { let t = (10, 20, 30)  return t[0] + t[1] + t[2] }\n",
+    ),
+    (
+        "tuplo desempacotar",
+        "fn main() -> int { let t = (3, 4)  let (a, b) = t  return a + b }\n",
+    ),
+    (
+        "tuplo misto int/float",
+        "fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return a + b }\n",
+    ),
+    (
+        "tuplo via função",
+        "fn dist2(a: int, b: int) -> int { let t = (a, b)  let (x, y) = t  return x * x + y * y }\nfn main() -> int { return dist2(3, 4) }\n",
+    ),
+];
+
+#[test]
+fn mir_matches_interpreter() {
+    let mut passes = Vec::new();
+    let mut failures = Vec::new();
+
+    for (name, src) in CORPUS {
+        let program = to_mir(src);
+        // O verificador corre em TODO o programa baixado (parte do contrato).
+        verify(&program).unwrap_or_else(|e| panic!("verify failed for `{name}`: {e}"));
+
+        let mir_res = eval_mir(&program);
+        let interp_res = ayize_interp::try_run(src);
+
+        match (mir_res, interp_res) {
+            (Ok(mv), Ok(iv)) => {
+                let m = mv.display();
+                let i = display(&iv);
+                if m == i {
+                    passes.push(format!("PASS  {name:38} = {m}"));
+                } else {
+                    failures.push(format!("FAIL  {name}: mir={m} interp={i}"));
+                }
+            }
+            (Err(me), Ok(iv)) => failures.push(format!(
+                "FAIL  {name}: mir refused ({me}) but interp = {}",
+                display(&iv)
+            )),
+            (Ok(mv), Err(ie)) => failures.push(format!(
+                "FAIL  {name}: mir = {} but interp errored ({ie})",
+                mv.display()
+            )),
+            (Err(_), Err(_)) => passes.push(format!("PASS  {name:38} (both errored)")),
+        }
+    }
+
+    eprintln!("\n=== MIR ≡ interpretador — corpus do subset ===");
+    for p in &passes {
+        eprintln!("{p}");
+    }
+    assert!(
+        failures.is_empty(),
+        "MIR diverge do interpretador:\n{}",
+        failures.join("\n")
+    );
+    eprintln!("\n{} casos, todos equivalentes.\n", passes.len());
+}
+
+/// Programas FORA do subset (string, lista): a MIR tem de conter `Dynamic` e
+/// `eval_mir` tem de RECUSAR (fallback). Prova que a decisão é localizada.
+#[test]
+fn fallback_programs_lower_to_dynamic_and_eval_refuses() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "string",
+            "fn main() -> int { let s = \"hello\"  return 1 }\n",
+        ),
+        (
+            "lista",
+            "fn main() -> int { let xs = [1, 2, 3]  return 1 }\n",
+        ),
+        (
+            "retorno de string",
+            "fn greet() -> string { return \"hi\" }\nfn main() -> int { let s = greet()  return 0 }\n",
+        ),
+        (
+            "Result + ?",
+            "fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) }\nfn main() -> int { let r = safe(7)?  return r }\n",
+        ),
+    ];
+
+    let mut report = Vec::new();
+    for (name, src) in cases {
+        let program = to_mir(src);
+        // o verify continua a aceitar a MIR (os nós Dynamic são estruturalmente válidos).
+        verify(&program).unwrap_or_else(|e| panic!("verify failed for `{name}`: {e}"));
+
+        assert!(
+            program.has_dynamic(),
+            "`{name}` deveria conter Dynamic (fora do subset)"
+        );
+        let res = eval_mir(&program);
+        assert!(
+            res.is_err(),
+            "`{name}` deveria ser recusado por eval_mir (fallback), mas deu {res:?}"
+        );
+        report.push(format!("PASS  {name:24} → Dynamic + eval_mir recusa"));
+    }
+    eprintln!("\n=== Casos de fallback (Dynamic localizado) ===");
+    for r in &report {
+        eprintln!("{r}");
+    }
+}
+
+/// Erros de runtime (overflow, divisão por zero) têm de bater entre MIR e interp:
+/// AMBOS erram (a regra de ouro: nunca um resultado nativo errado).
+#[test]
+fn runtime_errors_match() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "divisão por zero",
+            "fn main() -> int { let z = 0  return 10 / z }\n",
+        ),
+        (
+            "overflow na multiplicação",
+            "fn main() -> int { let mut x = 1  let mut i = 0  while i < 100 { x = x * 10  i = i + 1 }  return x }\n",
+        ),
+    ];
+    for (name, src) in cases {
+        let program = to_mir(src);
+        verify(&program).unwrap_or_else(|e| panic!("verify `{name}`: {e}"));
+        let mir = eval_mir(&program);
+        let interp = ayize_interp::try_run(src);
+        assert!(
+            mir.is_err() && interp.is_err(),
+            "`{name}`: ambos deveriam errar — mir={mir:?} interp={interp:?}"
+        );
+    }
+}
