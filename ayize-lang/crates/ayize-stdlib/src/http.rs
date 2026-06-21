@@ -111,6 +111,28 @@ pub fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
     Ok((code, String::from_utf8_lossy(&body).to_string()))
 }
 
+/// `(status, cabeçalhos, corpo)` de uma resposta HTTP.
+pub type FullResponse = (u16, Vec<(String, String)>, String);
+
+/// Como `parse_response`, mas devolve também os **cabeçalhos** da resposta
+/// `(status, headers, corpo)`. Nomes de cabeçalho preservados como vêm.
+pub fn parse_response_full(raw: &[u8]) -> Result<FullResponse, String> {
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let (head_b, body_b): (&[u8], &[u8]) = match sep {
+        Some(p) => (&raw[..p], &raw[p + 4..]),
+        None => (raw, &[]),
+    };
+    let head = String::from_utf8_lossy(head_b);
+    let mut lines = head.lines();
+    let status_line = lines.next().ok_or("empty HTTP response")?;
+    let code = status_line.split_whitespace().nth(1).ok_or("malformed status line")?.parse::<u16>().map_err(|_| "invalid status code".to_string())?;
+    let headers: Vec<(String, String)> =
+        lines.filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect();
+    let chunked = headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked"));
+    let body = if chunked { decode_chunked(body_b)? } else { body_b.to_vec() };
+    Ok((code, headers, String::from_utf8_lossy(&body).to_string()))
+}
+
 /// Descodifica um corpo `Transfer-Encoding: chunked`: sequência de
 /// `<tamanho-hex>\r\n<dados>\r\n`, terminada por um chunk de tamanho 0.
 fn decode_chunked(mut b: &[u8]) -> Result<Vec<u8>, String> {
@@ -177,25 +199,66 @@ fn request(
     body: Option<(&str, &str)>,
     limits: &crate::netsec::Limits,
 ) -> Result<(u16, String), String> {
-    let (tls, host, port, path) = parse_url(url)?;
-    // dial_guarded resolve, recusa alvos internos (SSRF) e aplica timeout.
-    let tcp = crate::netsec::dial_guarded(&format!("{host}:{port}"), limits).map_err(|e| e.to_string())?;
-    // http → socket simples; https → túnel TLS validado.
-    let mut stream: Box<dyn ReadWrite> =
-        if tls { Box::new(tls_wrap(tcp, &host)?) } else { Box::new(tcp) };
+    let headers: Vec<(String, String)> = match body {
+        Some((ct, _)) => vec![("Content-Type".to_string(), ct.to_string())],
+        None => Vec::new(),
+    };
+    let (status, _h, b) = request_full(method, url, &headers, body.map(|(_, b)| b), limits)?;
+    Ok((status, b))
+}
 
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: ayize\r\n"
-    );
-    if let Some((ct, b)) = body {
-        req.push_str(&format!("Content-Type: {ct}\r\nContent-Length: {}\r\n", b.len()));
+/// Liga-se ao `url` (SSRF-guard + timeouts + TLS validado p/ https) e devolve o stream
+/// pronto a escrever, com o host e o caminho.
+fn connect(url: &str, limits: &crate::netsec::Limits) -> Result<(Box<dyn ReadWrite>, String, String), String> {
+    let (tls, host, port, path) = parse_url(url)?;
+    let tcp = crate::netsec::dial_guarded(&format!("{host}:{port}"), limits).map_err(|e| e.to_string())?;
+    let stream: Box<dyn ReadWrite> = if tls { Box::new(tls_wrap(tcp, &host)?) } else { Box::new(tcp) };
+    Ok((stream, host, path))
+}
+
+/// Constrói o texto do pedido. Cabeçalhos por omissão (`Host`/`Connection`/`User-Agent`)
+/// podem ser sobrepostos pelos do utilizador (comparação *case-insensitive*); o
+/// `Content-Length` é acrescentado se houver corpo e não vier nos cabeçalhos.
+fn build_request(method: &str, host: &str, path: &str, headers: &[(String, String)], body: Option<&str>) -> String {
+    let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+    let mut req = format!("{method} {path} HTTP/1.1\r\n");
+    if !has("host") {
+        req.push_str(&format!("Host: {host}\r\n"));
+    }
+    if !has("connection") {
+        req.push_str("Connection: close\r\n");
+    }
+    if !has("user-agent") {
+        req.push_str("User-Agent: ayize\r\n");
+    }
+    if let Some(b) = body {
+        if !has("content-length") {
+            req.push_str(&format!("Content-Length: {}\r\n", b.len()));
+        }
+    }
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str("\r\n");
-    if let Some((_, b)) = body {
+    if let Some(b) = body {
         req.push_str(b);
     }
+    req
+}
+
+/// Pedido HTTP geral: método arbitrário, cabeçalhos personalizados, corpo opcional.
+/// Devolve `(status, cabeçalhos da resposta, corpo)`. Mantém a defesa SSRF, timeouts,
+/// TLS validado e tecto de corpo.
+pub fn request_full(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+    limits: &crate::netsec::Limits,
+) -> Result<FullResponse, String> {
+    let (mut stream, host, path) = connect(url, limits)?;
+    let req = build_request(method, &host, &path, headers, body);
     stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
-    // Lê com tecto de tamanho (anti-exaustão de recursos).
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -208,7 +271,127 @@ fn request(
             return Err(format!("{}: response exceeds max body size ({} bytes)", Code::E0564.as_str(), limits.max_body_bytes));
         }
     }
-    parse_response(&buf)
+    parse_response_full(&buf)
+}
+
+/// Faz **streaming SSE** (Server-Sent Events) de uma resposta: chama `on_event` por cada
+/// evento (o texto agregado dos campos `data:`). `on_event` devolve `false` para parar
+/// (ou pára em `[DONE]`/fecho da ligação). Devolve o status. É o caminho para consumir
+/// respostas de APIs de LLMs em *stream*.
+pub fn stream_sse(
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+    limits: &crate::netsec::Limits,
+    on_event: &mut dyn FnMut(&str) -> Result<bool, String>,
+) -> Result<u16, String> {
+    let (mut stream, host, path) = connect(url, limits)?;
+    // pede SSE explicitamente, salvo se o utilizador já o fez.
+    let mut hdrs = headers.to_vec();
+    if !hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")) {
+        hdrs.push(("Accept".to_string(), "text/event-stream".to_string()));
+    }
+    stream.write_all(build_request(method, &host, &path, &hdrs, body).as_bytes()).map_err(|e| e.to_string())?;
+
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut head_end: Option<usize> = None;
+    let mut status = 0u16;
+    let mut chunked = false;
+    let mut emitted = 0usize; // nº de eventos já entregues (re-parse incremental)
+    loop {
+        let n = stream.read(&mut chunk).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        if raw.len() > limits.max_body_bytes {
+            return Err(format!("{}: stream exceeds max body size ({} bytes)", Code::E0564.as_str(), limits.max_body_bytes));
+        }
+        // assim que o cabeçalho fechar, lê status + transfer-encoding.
+        if head_end.is_none() {
+            if let Some(p) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                head_end = Some(p + 4);
+                let head = String::from_utf8_lossy(&raw[..p]);
+                status = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(0);
+                chunked = head.lines().any(|l| {
+                    let l = l.to_ascii_lowercase();
+                    l.starts_with("transfer-encoding:") && l.contains("chunked")
+                });
+            }
+        }
+        if let Some(he) = head_end {
+            let body_bytes = &raw[he..];
+            let decoded = if chunked { decode_chunked_available(body_bytes) } else { body_bytes.to_vec() };
+            let text = String::from_utf8_lossy(&decoded);
+            let events = parse_sse_events(&text);
+            // entrega só os eventos novos.
+            for ev in events.iter().skip(emitted) {
+                emitted += 1;
+                if ev == "[DONE]" {
+                    return Ok(status);
+                }
+                if !on_event(ev)? {
+                    return Ok(status);
+                }
+            }
+        }
+    }
+    Ok(status)
+}
+
+/// Decodifica os chunks **completos** disponíveis de um corpo `chunked`, ignorando um
+/// chunk parcial no fim (para streaming incremental). Pára no chunk de tamanho 0.
+fn decode_chunked_available(mut b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(nl) = b.windows(2).position(|w| w == b"\r\n") {
+        let size_line = match std::str::from_utf8(&b[..nl]) {
+            Ok(s) => s,
+            Err(_) => break,
+        };
+        let hex = size_line.split(';').next().unwrap_or("").trim();
+        let size = match usize::from_str_radix(hex, 16) {
+            Ok(s) => s,
+            Err(_) => break,
+        };
+        if size == 0 {
+            break;
+        }
+        let start = nl + 2;
+        if b.len() < start + size {
+            break; // chunk ainda incompleto
+        }
+        out.extend_from_slice(&b[start..start + size]);
+        b = &b[start + size..];
+        if b.starts_with(b"\r\n") {
+            b = &b[2..];
+        }
+    }
+    out
+}
+
+/// Extrai os eventos SSE de um texto: cada evento é o texto dos campos `data:`
+/// (várias linhas `data:` juntam-se com `\n`), separados por uma linha em branco.
+fn parse_sse_events(text: &str) -> Vec<String> {
+    let mut events = Vec::new();
+    let mut cur: Vec<String> = Vec::new();
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line.is_empty() {
+            if !cur.is_empty() {
+                events.push(cur.join("\n"));
+                cur.clear();
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            cur.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+        }
+        // outros campos (event:, id:, retry:) são ignorados nesta versão.
+    }
+    // NÃO inclui um evento final sem linha em branco a fechar (pode estar incompleto).
+    events
 }
 
 /// Faz o parse de um pedido HTTP cru (linha de pedido + headers + corpo).
@@ -290,6 +473,46 @@ mod tests {
         // https → tls=true, porta 443 por omissão
         assert_eq!(parse_url("https://x.com/").unwrap(), (true, "x.com".into(), 443, "/".into()));
         assert!(parse_url("ftp://x/").is_err());
+    }
+
+    #[test]
+    fn resposta_full_tem_cabecalhos() {
+        let raw = b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nX-Req-Id: abc\r\n\r\n{\"ok\":true}";
+        let (status, headers, body) = parse_response_full(raw).unwrap();
+        assert_eq!(status, 201);
+        assert_eq!(body, "{\"ok\":true}");
+        assert!(headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/json"));
+        assert!(headers.iter().any(|(k, v)| k == "X-Req-Id" && v == "abc"));
+    }
+
+    #[test]
+    fn build_request_sobrepoe_e_default() {
+        // sem cabeçalhos → defaults (Host/Connection/User-Agent); com corpo → Content-Length.
+        let r = build_request("POST", "h", "/x", &[("Content-Type".into(), "application/json".into())], Some("ab"));
+        assert!(r.starts_with("POST /x HTTP/1.1\r\n"));
+        assert!(r.contains("Host: h\r\n") && r.contains("User-Agent: ayize\r\n"));
+        assert!(r.contains("Content-Length: 2\r\n") && r.contains("Content-Type: application/json\r\n"));
+        assert!(r.ends_with("\r\nab"));
+        // User-Agent personalizado SUBSTITUI o default (não duplica).
+        let r2 = build_request("GET", "h", "/", &[("User-Agent".into(), "meu/1".into())], None);
+        assert!(r2.contains("User-Agent: meu/1\r\n") && !r2.contains("User-Agent: ayize"));
+    }
+
+    #[test]
+    fn sse_parser_agrega_eventos() {
+        // dois eventos (multi-linha data) + [DONE]; o último sem linha em branco é
+        // ignorado (pode estar incompleto).
+        let s = "data: ola\n\ndata: linha1\ndata: linha2\n\ndata: [DONE]\n\ndata: parcial";
+        let ev = parse_sse_events(s);
+        assert_eq!(ev, vec!["ola", "linha1\nlinha2", "[DONE]"]);
+        assert_eq!(parse_sse_events(""), Vec::<String>::new());
+    }
+
+    #[test]
+    fn chunked_incremental_decodifica_completos() {
+        // dois chunks completos + um size-line parcial no fim → decodifica só os completos.
+        let b = b"3\r\nabc\r\n2\r\nde\r\n5\r\nXY"; // "5\r\nXY" incompleto
+        assert_eq!(decode_chunked_available(b), b"abcde");
     }
 
     #[test]
