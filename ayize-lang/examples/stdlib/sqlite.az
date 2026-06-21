@@ -1,0 +1,52 @@
+// Módulo `sql` (SQLite, sem driver externo) — API unificada com Postgres/MySQL:
+//   db.query(sql [, params]) -> list[map]   db.rows(sql [, params]) -> list[list]
+//   db.exec(sql [, params])  -> int          db.read_table(name) -> list[map]
+//   db.tables() / db.columns(t) (introspeção), db.close()
+// Os `?` são ligados de forma SEGURA (à prova de injeção) — o valor nunca é
+// re-interpretado como SQL. Implementação real e testada em
+// crates/ayize-stdlib/src/sqlite{,_write}.rs (Rust). CORRE: ayize run sqlite.az
+
+import sql
+
+fn main() {
+    let path = "/tmp/ayize_demo.db"
+
+    // As free fns `sqlite_exec`/`sqlite_query` criam o ficheiro se não existir (e também
+    // aceitam params). Criamos a tabela aqui antes de abrir um handle.
+    sql.sqlite_exec(path, "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT, age INT)")?
+
+    let db = sql.sqlite(path)?
+
+    // exec corre SQL (CREATE/INSERT/UPDATE/DELETE/DROP) e devolve linhas afetadas.
+    db.exec("DELETE FROM users")?
+
+    // INSERT parametrizado — `?` ligado por posição a partir da lista de params.
+    db.exec("INSERT INTO users (name, age) VALUES (?, ?)", ["Ana", 30])?
+    db.exec("INSERT INTO users (name, age) VALUES (?, ?)", ["Bob", 41])?
+
+    // Uma string maliciosa fica guardada VERBATIM — nunca executada (à prova de injeção).
+    let evil = "'; DROP TABLE users; --"
+    db.exec("INSERT INTO users (name, age) VALUES (?, ?)", [evil, 0])?
+
+    // query parametrizado → lista de mapas {coluna: valor}.
+    let adultos = db.query("SELECT name, age FROM users WHERE age > ? ORDER BY age", [18])?
+    for u in adultos {
+        let name = u["name"]
+        let age = u["age"]
+        print("${name} tem ${age} anos")
+    }
+
+    // rows → linhas posicionais (lista de listas).
+    let posic = db.rows("SELECT name FROM users WHERE age = ?", [41])?
+    print("idade 41: ${posic}")
+
+    // read_table despeja a tabela inteira (era a antiga semântica de query(table)).
+    let todos = db.read_table("users")?
+    print("total de linhas (a tabela sobreviveu à injeção) = ${todos.len()}")
+
+    // introspeção.
+    print("tabelas = ${db.tables()?}")
+    print("colunas de users = ${db.columns("users")?}")
+
+    db.close()
+}

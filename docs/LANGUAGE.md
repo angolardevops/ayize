@@ -469,7 +469,12 @@ Módulos da stdlib (catálogo completo, com cada função e método, em
 - **Ficheiros/dados/config:** `io`, `fs`, `path`, `os`, `flags`, `csv`, `json`, `toml`,
   `yaml`, `log`, `error`, `context`.
 - **Bases de dados (sem driver externo):** `sql` (SQLite leitura+escrita+SELECT,
-  PostgreSQL, MySQL/MariaDB — todos com auth/TLS).
+  PostgreSQL, MySQL/MariaDB — todos com auth/TLS). Os três clientes partilham os **mesmos
+  verbos**: `query(sql [, params])` → `list[map]`, `rows(sql [, params])` → `list[list]`,
+  `exec(sql [, params])` → `int`, `close()`. Para o SQLite, `read_table(name)` despeja uma
+  tabela inteira e `tables()`/`columns(t)` fazem introspeção. Os parâmetros usam a sintaxe
+  nativa de cada backend (`?` no SQLite/MySQL, `$1` no Postgres) e são ligados de forma
+  **segura** (à prova de injeção).
 - **Rede:** `net`, `http`, `chat`.
 - **Concorrência:** `parallel` (`parallel.map`/`parallel.go`), `queue`, `retry`.
 - **Tensores/dados analíticos:** `linalg`, `data`/`frame`, `dataset`, `image`, `sci`.
