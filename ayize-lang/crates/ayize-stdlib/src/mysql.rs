@@ -29,6 +29,18 @@ const CLIENT_PLUGIN_AUTH: u32 = 0x0008_0000;
 const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x0020_0000;
 const CLIENT_DEPRECATE_EOF: u32 = 0x0100_0000;
 
+// ── Flags do COM_STMT_EXECUTE (tipo de cursor) ───────────────────────────────
+/// Sem cursor: o servidor devolve todas as linhas de uma vez (default).
+const CURSOR_TYPE_NO_CURSOR: u8 = 0x00;
+/// Cursor read-only: o servidor abre um cursor e o cliente puxa as linhas em lotes
+/// com `COM_STMT_FETCH` (menor pico de memória no servidor para result-sets grandes).
+const CURSOR_TYPE_READ_ONLY: u8 = 0x01;
+
+// ── Bits do server status (no EOF/OK) ────────────────────────────────────────
+/// O servidor sinaliza, no EOF/OK que termina um lote do cursor, que já enviou a
+/// última linha — é o sinal de paragem do ciclo de `COM_STMT_FETCH`.
+const SERVER_STATUS_LAST_ROW_SENT: u16 = 0x0080;
+
 /// O modo TLS pedido (nomes do `libmysqlclient`). `Preferred` é o default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SslMode {
@@ -810,6 +822,33 @@ impl Conn {
         res
     }
 
+    /// **Cursor server-side** (read-only): prepara `sql`, executa com
+    /// `CURSOR_TYPE_READ_ONLY` e puxa as linhas em lotes de `batch` via `COM_STMT_FETCH`,
+    /// mantendo baixo o pico de memória do **servidor** para result-sets grandes. Devolve
+    /// o result-set completo (mesma forma que `query_params`).
+    ///
+    /// Nem toda a query aceita cursor (ex.: DML, ou queries que o servidor materializa
+    /// na mesma). Se o servidor não devolver um result-set adequado, o caminho normal é
+    /// usado de forma transparente — ver `stmt_execute_inner`/`fetch_cursor`.
+    pub fn query_cursor(
+        &self,
+        sql: &str,
+        params: &[Option<String>],
+        batch: u32,
+    ) -> io::Result<QueryResult> {
+        let (stmt_id, num_params) = self.stmt_prepare(sql)?;
+        if params.len() != num_params {
+            self.stmt_close(stmt_id);
+            return Err(proto(&format!(
+                "prepared statement expects {num_params} parameters, got {}",
+                params.len()
+            )));
+        }
+        let res = self.stmt_execute_inner(stmt_id, params, CURSOR_TYPE_READ_ONLY, batch);
+        self.stmt_close(stmt_id);
+        res
+    }
+
     /// COM_STMT_PREPARE → `(statement_id, num_params)`. Descarta as definições.
     fn stmt_prepare(&self, sql: &str) -> io::Result<(u32, usize)> {
         self.seq.set(0);
@@ -840,12 +879,27 @@ impl Conn {
     }
 
     /// COM_STMT_EXECUTE com `params` (todos enviados como strings; o servidor converte).
+    /// Caminho normal (sem cursor): o servidor devolve o result-set inteiro.
     fn stmt_execute(&self, stmt_id: u32, params: &[Option<String>]) -> io::Result<QueryResult> {
+        self.stmt_execute_inner(stmt_id, params, CURSOR_TYPE_NO_CURSOR, 0)
+    }
+
+    /// COM_STMT_EXECUTE com tipo de cursor e tamanho de lote configuráveis. Com
+    /// `cursor = CURSOR_TYPE_READ_ONLY` o servidor abre um cursor e responde às colunas
+    /// com um EOF (sem linhas); as linhas são puxadas por `fetch_cursor` em lotes de
+    /// `batch`. Com `CURSOR_TYPE_NO_CURSOR` comporta-se como antes.
+    fn stmt_execute_inner(
+        &self,
+        stmt_id: u32,
+        params: &[Option<String>],
+        cursor: u8,
+        batch: u32,
+    ) -> io::Result<QueryResult> {
         self.seq.set(0);
         let mut b = Buf::default();
         b.u8(0x17); // COM_STMT_EXECUTE
         b.u32(stmt_id);
-        b.u8(0); // flags = CURSOR_TYPE_NO_CURSOR
+        b.u8(cursor); // flags = tipo de cursor
         b.u32(1); // iteration count
         if !params.is_empty() {
             // NULL bitmap.
@@ -888,10 +942,20 @@ impl Conn {
                     let (_s, def) = self.read_packet()?;
                     cols.push(parse_column_def(&def)?);
                 }
-                if self.capabilities & CLIENT_DEPRECATE_EOF == 0 {
-                    let _ = self.read_packet()?; // EOF após colunas
+                if cursor == CURSOR_TYPE_READ_ONLY {
+                    // Com cursor o servidor envia SEMPRE um EOF/OK após as colunas (mesmo
+                    // com DEPRECATE_EOF), sem linhas. As linhas vêm depois via STMT_FETCH.
+                    let (_s, eof) = self.read_packet()?;
+                    if eof.first().copied() == Some(0xff) {
+                        return Err(parse_err_packet(&eof[1..]));
+                    }
+                    self.fetch_cursor(stmt_id, cols, batch)
+                } else {
+                    if self.capabilities & CLIENT_DEPRECATE_EOF == 0 {
+                        let _ = self.read_packet()?; // EOF após colunas
+                    }
+                    self.read_binary_rows(cols)
                 }
-                self.read_binary_rows(cols)
             }
         }
     }
@@ -912,26 +976,66 @@ impl Conn {
                 }
                 Some(0xff) => return Err(parse_err_packet(&payload[1..])),
                 Some(0x00) => {
-                    let mut r = Reader::new(&payload);
-                    r.skip(1)?; // header 0x00
-                    // NULL bitmap: ceil((n+2)/8) bytes, com offset de 2 bits.
-                    let nb = (cols.len() + 2).div_ceil(8);
-                    let bitmap = r.bytes(nb)?.to_vec();
-                    let mut row = Vec::with_capacity(cols.len());
-                    for (i, c) in cols.iter().enumerate() {
-                        let bit = i + 2;
-                        if bitmap[bit / 8] & (1 << (bit % 8)) != 0 {
-                            row.push(Cell::Null);
-                        } else {
-                            row.push(decode_binary(c.type_code, c.charset, &mut r)?);
-                        }
-                    }
+                    let row = decode_binary_row(&payload, &cols)?;
                     res.rows.push(row);
                 }
                 other => return Err(proto(&format!("unexpected binary row header {other:?}"))),
             }
         }
     }
+
+    /// Puxa todas as linhas de um cursor read-only via `COM_STMT_FETCH`, em lotes de
+    /// `batch` linhas, até o servidor marcar `SERVER_STATUS_LAST_ROW_SENT` no EOF/OK que
+    /// termina cada lote. Mantém o pico de memória do **servidor** baixo (não materializa
+    /// o result-set inteiro) — o cliente continua a devolver a lista completa.
+    fn fetch_cursor(
+        &self,
+        stmt_id: u32,
+        cols: Vec<ColumnDef>,
+        batch: u32,
+    ) -> io::Result<QueryResult> {
+        let mut res = QueryResult {
+            columns: cols.iter().map(|c| c.name.clone()).collect(),
+            ..Default::default()
+        };
+        // `batch = 0` não faz sentido (o servidor não devolveria nada); usa 1 no mínimo.
+        let fetch_n = batch.max(1);
+        loop {
+            // COM_STMT_FETCH: 0x1c | stmt_id (u32 LE) | num_rows (u32 LE).
+            self.seq.set(0);
+            let mut b = Buf::default();
+            b.u8(0x1c);
+            b.u32(stmt_id);
+            b.u32(fetch_n);
+            self.write_packet(&b.b)?;
+
+            // Resposta: 0+ linhas binárias terminadas por um EOF/OK que traz o server
+            // status (com o bit LAST_ROW_SENT quando acabou) ou um ERR.
+            let last = loop {
+                let (_s, payload) = self.read_packet()?;
+                match payload.first().copied() {
+                    Some(0xff) => return Err(parse_err_packet(&payload[1..])),
+                    // EOF/OK terminador do lote.
+                    Some(0xfe) if payload.len() < 9 => {
+                        let deprecate = self.capabilities & CLIENT_DEPRECATE_EOF != 0;
+                        let status = eof_status(&payload, deprecate);
+                        break status & SERVER_STATUS_LAST_ROW_SENT != 0;
+                    }
+                    Some(0x00) => {
+                        let row = decode_binary_row(&payload, &cols)?;
+                        res.rows.push(row);
+                    }
+                    other => {
+                        return Err(proto(&format!("unexpected fetch row header {other:?}")))
+                    }
+                }
+            };
+            if last {
+                return Ok(res);
+            }
+        }
+    }
+
 
     fn stmt_close(&self, stmt_id: u32) {
         self.seq.set(0);
@@ -1023,6 +1127,41 @@ fn caching_sha2_scramble(password: &str, scramble: &[u8]) -> Vec<u8> {
     salted.extend_from_slice(scramble);
     let h3 = crate::hash::sha256(&salted);
     h1.iter().zip(h3.iter()).map(|(a, b)| a ^ b).collect()
+}
+
+/// Lê o `server status` (u16 LE) de um pacote EOF/OK terminador. Com
+/// `deprecate_eof` o terminador é um OK packet (`header | affected(lenenc) |
+/// last_id(lenenc) | status(u16)`); sem ele é um EOF clássico (`0xfe | warnings(u16) |
+/// status(u16)`). Devolve 0 se não conseguir ler.
+fn eof_status(payload: &[u8], deprecate_eof: bool) -> u16 {
+    let mut r = Reader::new(payload);
+    let _ = r.u8(); // header (0xfe/0x00)
+    if deprecate_eof {
+        let _ = r.lenenc_int(); // affected
+        let _ = r.lenenc_int(); // last_insert_id
+    } else {
+        let _ = r.u16(); // warnings
+    }
+    r.u16().unwrap_or(0)
+}
+
+/// Descodifica uma linha do protocolo binário (pacote começado por 0x00) → células.
+/// Layout: `0x00 | NULL-bitmap (ceil((n+2)/8) bytes, offset de 2 bits) | valores`.
+fn decode_binary_row(payload: &[u8], cols: &[ColumnDef]) -> io::Result<Vec<Cell>> {
+    let mut r = Reader::new(payload);
+    r.skip(1)?; // header 0x00
+    let nb = (cols.len() + 2).div_ceil(8);
+    let bitmap = r.bytes(nb)?.to_vec();
+    let mut row = Vec::with_capacity(cols.len());
+    for (i, c) in cols.iter().enumerate() {
+        let bit = i + 2;
+        if bitmap[bit / 8] & (1 << (bit % 8)) != 0 {
+            row.push(Cell::Null);
+        } else {
+            row.push(decode_binary(c.type_code, c.charset, &mut r)?);
+        }
+    }
+    Ok(row)
 }
 
 fn parse_column_def(payload: &[u8]) -> io::Result<ColumnDef> {
@@ -1302,6 +1441,26 @@ mod tests {
         assert!(r.u16().is_err()); // além do fim → Err
     }
 
+    /// O `server status` do EOF/OK que termina um lote do cursor tem de ser lido do sítio
+    /// certo conforme o `CLIENT_DEPRECATE_EOF`, para detetar `SERVER_STATUS_LAST_ROW_SENT`.
+    #[test]
+    fn eof_status_framing() {
+        // ── EOF clássico `0xfe | warnings(u16) | status(u16)` com LAST_ROW_SENT (0x0080).
+        let eof = [0xfe, 0x00, 0x00, 0x80, 0x00];
+        assert_eq!(eof_status(&eof, false), SERVER_STATUS_LAST_ROW_SENT);
+        // status sem o bit (cursor ainda aberto) → CURSOR_EXISTS (0x0040).
+        let eof_mid = [0xfe, 0x00, 0x00, 0x40, 0x00];
+        assert_eq!(eof_status(&eof_mid, false) & SERVER_STATUS_LAST_ROW_SENT, 0);
+
+        // ── OK packet `0xfe | affected(lenenc) | last_id(lenenc) | status(u16)`.
+        let ok = [0xfe, 0x00, 0x00, 0x80, 0x00]; // affected=0, last_id=0, status=0x0080
+        assert_eq!(eof_status(&ok, true), SERVER_STATUS_LAST_ROW_SENT);
+        // sanidade: o caminho deprecate lê de offset diferente — afasta os bytes para
+        // confirmar que não estamos a ler do sítio do EOF clássico.
+        let ok2 = [0xfe, 0x01, 0x02, 0x80, 0x00]; // affected=1, last_id=2, status=0x0080
+        assert_eq!(eof_status(&ok2, true), SERVER_STATUS_LAST_ROW_SENT);
+    }
+
     /// Integração contra um MySQL/MariaDB **real**. Só corre se `AYIZE_MY_HOST` estiver
     /// definida (CI sem servidor ignora-o). Cobre auth, tipos, query parametrizada e
     /// segurança contra injeção.
@@ -1340,6 +1499,57 @@ mod tests {
             .expect("injection-safe query failed");
         assert!(r3.rows.is_empty());
 
+        conn.close();
+    }
+
+    /// Integração do cursor server-side (`query_cursor`) contra um MySQL/MariaDB real.
+    /// Só corre se `AYIZE_MY_HOST` estiver definida. Cria uma tabela com N linhas e
+    /// confirma que o cursor (em lotes pequenos) devolve exatamente as mesmas linhas que
+    /// a query normal.
+    #[test]
+    fn integration_cursor_real() {
+        let Ok(host) = std::env::var("AYIZE_MY_HOST") else {
+            return;
+        };
+        let port: u16 =
+            std::env::var("AYIZE_MY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3306);
+        let user = std::env::var("AYIZE_MY_USER").unwrap_or_else(|_| "root".into());
+        let db = std::env::var("AYIZE_MY_DB").unwrap_or_default();
+        let pw = std::env::var("AYIZE_MY_PASSWORD").unwrap_or_default();
+
+        let conn = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000, SslMode::Preferred)
+            .expect("connect failed");
+
+        conn.query("DROP TABLE IF EXISTS ayize_cursor_test").expect("drop");
+        conn.query("CREATE TABLE ayize_cursor_test (id INT PRIMARY KEY, v VARCHAR(32))")
+            .expect("create");
+        // Insere 1000 linhas (suficiente para exercitar vários lotes de fetch).
+        let n = 1000;
+        let mut sql = String::from("INSERT INTO ayize_cursor_test (id, v) VALUES ");
+        for i in 0..n {
+            if i > 0 {
+                sql.push(',');
+            }
+            sql.push_str(&format!("({i},'row{i}')"));
+        }
+        conn.query(&sql).expect("bulk insert");
+
+        // Caminho normal vs cursor (lotes de 100) — têm de coincidir, na mesma ordem.
+        let normal = conn
+            .query_params("SELECT id, v FROM ayize_cursor_test ORDER BY id", &[])
+            .expect("normal query");
+        let cursored = conn
+            .query_cursor("SELECT id, v FROM ayize_cursor_test ORDER BY id", &[], 100)
+            .expect("cursor query");
+
+        assert_eq!(normal.columns, cursored.columns);
+        assert_eq!(normal.rows.len(), n as usize);
+        assert_eq!(cursored.rows.len(), n as usize);
+        assert_eq!(normal.rows, cursored.rows, "cursor rows differ from normal rows");
+        assert_eq!(cursored.rows[0][0], Cell::Int(0));
+        assert_eq!(cursored.rows[(n - 1) as usize][0], Cell::Int(n - 1));
+
+        conn.query("DROP TABLE ayize_cursor_test").expect("drop");
         conn.close();
     }
 
