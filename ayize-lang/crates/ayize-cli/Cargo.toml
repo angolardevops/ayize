@@ -1,6 +1,6 @@
 [package]
 name = "ayize-cli"
-version = "0.1.98"
+version = "0.1.99"
 edition = "2021"
 description = "A toolchain `ayize`: run, check, fmt, new (Parte 12)."
 
