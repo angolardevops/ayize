@@ -22,6 +22,12 @@ use ayize_parser::ast::{Block, Expr, InterpPart, Pattern, SelectOp, Stmt};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+/// Stack das threads-worker (`parallel.map`/`parallel.go`). Igual ao stack da thread
+/// principal do interpretador (ver `ayize-driver`): garante **paridade de profundidade
+/// de recursão** — o que corre na thread principal corre num worker. Em Linux é memória
+/// virtual (reservada, não comprometida), por isso é barato mesmo com muitos workers.
+const WORKER_STACK: usize = 512 * 1024 * 1024;
+
 /// Espelho `Send` do subconjunto seguro de `Value`. Tudo aqui é `Send` (sem `Rc`):
 /// dados por valor, ponteiros de função (que são `Send`) e closures com o corpo (AST,
 /// `Send`) + as suas capturas já em `SendValue`. Partilhado com o módulo `queue`
@@ -40,7 +46,17 @@ pub(crate) enum SendValue {
     Native(fn(&[Value]) -> Value),
     NativeFn(fn(&[Value]) -> Result<Value, String>),
     Module(String, Vec<(String, SendValue)>),
-    Closure { name: String, params: Vec<String>, body: Box<Block>, captures: Vec<(String, SendValue)> },
+    /// Uma closure isolada. `defs` é a tabela PLANA das funções nomeadas alcançáveis
+    /// (incl. a própria, se recursiva) e `data` as variáveis livres não-closure — na
+    /// reconstrução, todas as `defs` partilham um scope que as contém por nome, o que
+    /// **liga o nó** (tie-the-knot) e suporta recursão e recursão mútua.
+    Closure {
+        name: String,
+        params: Vec<String>,
+        body: Box<Block>,
+        data: Vec<(String, SendValue)>,
+        defs: Vec<(String, ClosureDef)>,
+    },
     EnumCtor { enum_name: String, variant: String, arity: usize },
     Enum { enum_name: String, variant: String, payload: Vec<SendValue> },
     /// Handle de uma fila (`queue`): o id no registo global. Atravessa threads/workers
@@ -49,6 +65,13 @@ pub(crate) enum SendValue {
     /// Handle genérico de um recurso por id (sockets `TcpStream`/`TcpListener`/`UdpSocket`):
     /// `(tag, id)`. Atravessa threads/workers por valor.
     Handle(String, usize),
+}
+
+/// Definição de uma função nomeada (params + corpo AST) na tabela `defs` de um bundle.
+#[derive(Clone)]
+pub(crate) struct ClosureDef {
+    params: Vec<String>,
+    body: Box<Block>,
 }
 
 /// Tags de `Object` que são apenas handles (um `usize`) num registo global, logo
@@ -103,7 +126,11 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     let results: Vec<Result<SendValue, String>> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for chunk in elems.chunks(per) {
-            handles.push(scope.spawn(move || run_chunk(sf, chunk)));
+            let h = std::thread::Builder::new()
+                .stack_size(WORKER_STACK)
+                .spawn_scoped(scope, move || run_chunk(sf, chunk))
+                .expect("spawn parallel.map worker");
+            handles.push(h);
         }
         let mut out = Vec::with_capacity(n);
         for h in handles {
@@ -190,41 +217,7 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
             variant: (**variant).clone(),
             payload: vec_to_send(payload, visiting)?,
         },
-        Value::Closure { name, params, body, env } => {
-            let ptr = Rc::as_ptr(body) as usize;
-            if visiting.contains(&ptr) {
-                return Err("captura uma função recursiva/cíclica (não suportado em paralelo)".to_string());
-            }
-            visiting.push(ptr);
-            // Só as variáveis LIVRES do corpo são capturadas (mantém o snapshot mínimo
-            // e acíclico — não arrasta todo o ambiente global).
-            let analysis = free_analysis(body, params);
-            if !analysis.bad_mut.is_empty() {
-                let mut names: Vec<_> = analysis.bad_mut.into_iter().collect();
-                names.sort();
-                visiting.pop();
-                return Err(format!(
-                    "muta a(s) variável(eis) capturada(s) {{{}}} — a mutação perder-se-ia no worker (a função tem de ser pura)",
-                    names.join(", ")
-                ));
-            }
-            let mut captures = Vec::new();
-            for nm in analysis.free {
-                if let Some(val) = env::lookup(env, &nm) {
-                    captures.push((nm, to_send_guard(&val, visiting)?));
-                }
-                // Um nome livre não encontrado no env é um builtin global ausente do
-                // snapshot; se faltar mesmo, o worker erra com "name not defined" — nunca
-                // um resultado errado.
-            }
-            visiting.pop();
-            SendValue::Closure {
-                name: name.to_string(),
-                params: params.clone(),
-                body: Box::new((**body).clone()),
-                captures,
-            }
-        }
+        Value::Closure { name, params, body, env } => snapshot_closure(name, params, body, env)?,
         Value::Struct { .. } => return Err("é um struct (não suportado em paralelo)".to_string()),
         // Uma fila (`queue`) atravessa por id (handle partilhado), como um canal.
         Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
@@ -299,20 +292,76 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
             variant: Rc::new(variant.clone()),
             payload: Rc::new(payload.iter().map(from_send).collect()),
         },
-        SendValue::Closure { name, params, body, captures } => {
-            // Reconstrói o ambiente da closure só com as suas capturas.
+        SendValue::Closure { name, params, body, data, defs } => {
+            // Reconstrói um scope partilhado com os dados + TODAS as funções nomeadas
+            // alcançáveis. Como as funções partilham este scope (que as contém por nome),
+            // a recursão e a recursão mútua resolvem-se (tie-the-knot).
             let scope = env::global();
-            for (k, val) in captures {
+            for (k, val) in data {
                 scope.borrow_mut().define(k, from_send(val));
+            }
+            for (k, def) in defs {
+                let c = Value::Closure {
+                    name: Rc::from(k.as_str()),
+                    params: def.params.clone(),
+                    body: Rc::new((*def.body).clone()),
+                    env: scope.clone(),
+                };
+                scope.borrow_mut().define(k, c);
             }
             Value::Closure {
                 name: Rc::from(name.as_str()),
                 params: params.clone(),
                 body: Rc::new((**body).clone()),
-                env: scope,
+                env: scope.clone(),
             }
         }
     }
+}
+
+/// Snapshot de uma closure → bundle isolado. Recolhe, por BFS, todas as **funções
+/// nomeadas** alcançáveis pelas variáveis livres (deduplicadas por nome, incl. a própria
+/// se recursiva) e as variáveis livres não-closure (`data`). Erra se alguma função mutar
+/// uma variável capturada.
+fn snapshot_closure(name: &str, params: &[String], body: &Block, env: &crate::env::Env) -> Result<SendValue, String> {
+    use std::collections::HashSet;
+    let mut data: Vec<(String, SendValue)> = Vec::new();
+    let mut data_seen: HashSet<String> = HashSet::new();
+    let mut defs: Vec<(String, ClosureDef)> = Vec::new();
+    let mut def_seen: HashSet<String> = HashSet::new();
+    // funções por processar (params, corpo, env onde resolver as suas variáveis livres).
+    let mut work: Vec<(Vec<String>, Block, crate::env::Env)> = vec![(params.to_vec(), body.clone(), env.clone())];
+    while let Some((ps, bd, ev)) = work.pop() {
+        let fa = free_analysis(&bd, &ps);
+        if !fa.bad_mut.is_empty() {
+            let mut names: Vec<_> = fa.bad_mut.into_iter().collect();
+            names.sort();
+            return Err(format!(
+                "muta a(s) variável(eis) capturada(s) {{{}}} — a mutação perder-se-ia no worker (a função tem de ser pura)",
+                names.join(", ")
+            ));
+        }
+        let mut frees: Vec<String> = fa.free.into_iter().collect();
+        frees.sort(); // ordem determinística
+        for nm in frees {
+            if def_seen.contains(&nm) || data_seen.contains(&nm) {
+                continue;
+            }
+            match env::lookup(&ev, &nm) {
+                Some(Value::Closure { params: p2, body: b2, env: e2, .. }) => {
+                    def_seen.insert(nm.clone());
+                    defs.push((nm, ClosureDef { params: p2.clone(), body: Box::new((*b2).clone()) }));
+                    work.push((p2, (*b2).clone(), e2));
+                }
+                Some(other) => {
+                    data_seen.insert(nm.clone());
+                    data.push((nm, to_send(&other)?));
+                }
+                None => {} // builtin global ausente → o worker erra ao usar (nunca silêncio)
+            }
+        }
+    }
+    Ok(SendValue::Closure { name: name.to_string(), params: params.to_vec(), body: Box::new(body.clone()), data, defs })
 }
 
 fn rc_cell(v: Vec<Value>) -> Rc<std::cell::RefCell<Vec<Value>>> {
@@ -352,13 +401,16 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
         other => return Err(format!("go: o argumento tem de ser uma função, não {}", crate::value::type_name(other))),
     }
     let sf = to_send(f).map_err(|e| format!("go: a função {e}"))?;
-    let handle = std::thread::spawn(move || -> Result<SendValue, String> {
-        let func = from_send(&sf);
-        match crate::eval::call(func, vec![]) {
-            Ok(v) => to_send(&v).map_err(|m| format!("go: o resultado {m}")),
-            Err(c) => Err(c.into_message()),
-        }
-    });
+    let handle = std::thread::Builder::new()
+        .stack_size(WORKER_STACK)
+        .spawn(move || -> Result<SendValue, String> {
+            let func = from_send(&sf);
+            match crate::eval::call(func, vec![]) {
+                Ok(v) => to_send(&v).map_err(|m| format!("go: o resultado {m}")),
+                Err(c) => Err(c.into_message()),
+            }
+        })
+        .map_err(|e| format!("go: falha ao criar a thread da tarefa: {e}"))?;
     let mut t = tlock();
     t.push(Some(handle));
     Ok(t.len() - 1)
@@ -607,6 +659,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             }
         }
         Expr::Recv(e) => walk_expr(e, bound, fa),
+        Expr::Go(e) => walk_expr(e, bound, fa),
         Expr::If { cond, then_block, else_block } => {
             walk_expr(cond, bound, fa);
             walk_block(then_block, bound, fa);

@@ -366,7 +366,12 @@ impl Parser {
                 self.advance();
                 Ok(Stmt::Defer(self.parse_expr(0)?))
             }
-            Some(Token::Spawn) => {
+            // `spawn f()` (statement, CSP cooperativo) vs `spawn go f()` (expressão,
+            // tarefa paralela M:N). Distingue-se pelo `go` a seguir: se vier, deixa o
+            // parser de expressões tratar de `spawn go` (Expr::Go) como statement-expr.
+            Some(Token::Spawn)
+                if !matches!(self.toks.get(self.pos + 1), Some((Token::Ident(g), _)) if g == "go") =>
+            {
                 self.advance();
                 Ok(Stmt::Spawn(self.parse_expr(0)?))
             }

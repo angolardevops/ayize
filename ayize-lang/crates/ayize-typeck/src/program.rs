@@ -210,7 +210,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
         Expr::Ident(n) => {
             names.insert(n.clone());
         }
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) => {
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
             collect_names_expr(expr, names)
         }
         Expr::MakeChan(cap) => {

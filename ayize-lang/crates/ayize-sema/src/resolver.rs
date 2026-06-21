@@ -350,6 +350,7 @@ impl Resolver {
             Expr::Field { base, .. } => self.resolve_expr(base),
             Expr::Try { expr } => self.resolve_expr(expr),
             Expr::Recv(e) => self.resolve_expr(e),
+            Expr::Go(e) => self.resolve_expr(e),
             Expr::MakeChan(cap) => {
                 if let Some(c) = cap {
                     self.resolve_expr(c);

@@ -105,6 +105,9 @@ pub enum Expr {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
     },
+    /// `spawn go <chamada>` — tarefa paralela (M:N, OS-thread real); devolve uma `Task`.
+    /// Açúcar de linguagem que desugara para `parallel.go(fn() => <chamada>)`.
+    Go(Box<Expr>),
 }
 
 /// Um fragmento de uma string interpolada.
