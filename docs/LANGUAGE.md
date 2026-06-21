@@ -121,6 +121,9 @@ let par = (1, "um")        // tuplo
 let mapa = { "a": 1, "b": 2 }
 print("${mapa["a"]}")      // 1
 print("${mapa.keys()}")    // [a, b]   (também .values(), .has(k), .get(k))
+
+let s = set{1, 2, 2, 3}    // conjunto (elementos únicos; a keyword `set` desambigua do mapa)
+print("${2 in s}")         // true     (.add(x)/.remove(x)/.contains(x)/.len()/.union/.inter/.diff)
 ```
 
 Atribuição por índice muta a coleção: `xs[i] = v` (lista, índice válido) e `m[k] = v`
@@ -458,8 +461,21 @@ fn main() {
 }
 ```
 
-Módulos da stdlib: `log`, `crypto`, `hash`, `path`, `time`, `regex`, `random`, `math`,
-`csv`, `json`, `fs`, `io`, `os`, `linalg`, `nn`, `tokenizer`, `gpt`, `http`.
+Módulos da stdlib (catálogo completo, com cada função e método, em
+[`MODULES.md`](MODULES.md) — a referência canónica). Por domínio:
+
+- **Núcleo/sistema:** `math`, `stats`, `random`, `crypto`, `uuid`, `hash`, `encoding`,
+  `time`, `regex`, `complex`, `text`, `collections`, `vec`, `sample`.
+- **Ficheiros/dados/config:** `io`, `fs`, `path`, `os`, `flags`, `csv`, `json`, `toml`,
+  `yaml`, `log`, `error`, `context`.
+- **Bases de dados (sem driver externo):** `sql` (SQLite leitura+escrita+SELECT,
+  PostgreSQL, MySQL/MariaDB — todos com auth/TLS).
+- **Rede:** `net`, `http`, `chat`.
+- **Concorrência:** `parallel` (`parallel.map`/`parallel.go`), `queue`, `retry`.
+- **Tensores/dados analíticos:** `linalg`, `data`/`frame`, `dataset`, `image`, `sci`.
+- **LLMs/treino:** `nn`, `gpt`, `llama`, `tokenizer`, `bpe`, `spm`, `quant`, `kvcache`.
+- **Formatos/interop de modelos:** `gguf`, `onnx`, `dlpack`.
+- **Escala/distribuído:** `dist`, `zero`, `vllm`.
 
 `math` traz `sqrt`/`exp`/`ln`/`log10`/`sin`/`cos`/`tan`, `floor`/`ceil`/`round` (→ int),
 `abs` (preserva int/float), `pow(b, e)`, `min`/`max`. (`**` já é o operador de potência.)

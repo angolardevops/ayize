@@ -12,6 +12,7 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.1.108 (beta-gate) | 2026-06-21 | 8.5 | 8.5 | 8.5 | **6.5** | **9.0** | 9.5 |
 | 0.1.22 (R11b) | 2026-06-19 | 9.3 | 10.0 | 10.0 | **10.0** | 8.5 | 10.0 |
 | 0.1.21 (R11a) | 2026-06-19 | 9.3 | **10.0** | **10.0** | 9.0 | 8.5 | 10.0 |
 | 0.1.20 (R10) | 2026-06-19 | 9.3 | **9.6** | **9.7** | 9.0 | 8.5 | 10.0 |
@@ -26,6 +27,54 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.1.108 — 2026-06-21 (Beta-gate: revisão de todo o painel sobre o estado atual)
+
+Painel completo sobre o estado pós-arco-SQL (v0.1.92→v0.1.108). Média **8.4** (era 9.63).
+**Veredito: CONDITIONAL GO** — 4/6 "conditional", 2/6 "yes" (Hugunin, Raschka). O núcleo
+(ML LLM-native + numérico + concorrência) está beta-grade; os bloqueadores concentram-se na
+**superfície SQL/data** nova.
+
+**Subiram:** Hugunin 8.5→**9.0** (n-d + broadcasting + K-quants reais), o seu objeção
+load-bearing de 0.1.22 está resolvida. **Desceram** (todos por causa do SQL trio):
+Guido 10→8.5, Graydon 10→8.5, Pike 9.3→8.5, McKinney 10→**6.5**, Raschka 10→9.5 (drift de doc).
+
+### Bloqueadores reais (act-now)
+- **BUG (Graydon, segurança):** `sqlite_write::atomic_write` faz `write(tmp)+rename` **sem
+  fsync** (tmp antes do rename, dir depois) e com **temp path FIXO** `{path}.ayize-tmp` →
+  dois escritores concorrentes (trivial via `spawn go`) corrompem; crash/power-loss pode
+  substituir uma BD boa por uma truncada. Contradiz o pilar "nunca corromper". → fsync + nome
+  de temp único + teste de concorrência.
+- **Segurança (Guido+Graydon):** SQLite **não tem queries parametrizadas** — só interpolação
+  de string (footgun de injeção), enquanto Postgres/MySQL têm. → `query/exec(sql, params)` no SQLite.
+- **API pré-beta (Guido+Pike+McKinney):** colisão do verbo `query` — `sqlite.query(tabela)`
+  vs `pg.query(sql)`; spellings de params/bulk divergentes entre os 3. Congelar uma API pública
+  inconsistente = breaking change depois. → unificar `query/exec/rows(sql[,params])`; renomear
+  o dump do SQLite para `read_table`.
+- **Data (McKinney):** **não há ponte `list[map]`→`Frame`** — o resultado do SQL não entra no
+  DataFrame; a workflow DB→wrangle→parquet morre ao 2.º passo. → `data.from_rows`/`from_cols` +
+  construtor de `Column`/Frame vazio.
+- **Segurança (Graydon):** Postgres `sslmode` default `prefer` = downgrade silencioso. → avisar/surface.
+
+### Honestidade de docs (vários reviewers)
+- Loss literal stale em BUILD-AN-LLM.md (Raschka) → re-correr + CI grep; quant.rs diz "f32"
+  mas o core é f64; ARCHITECTURE subvaloriza K-quants (Hugunin); LANGUAGE.md lista 18 de 52
+  módulos (Guido); SPEC tem reserved-words/`queue` por reconciliar (Pike); tags "núcleo (single-
+  process), não runtime" inline no catálogo dist/vllm/zero (Raschka).
+
+### Opiniões de design (roadmap, NÃO bloqueadores)
+- Pike: dois modelos de concorrência (`spawn`/chan coop + `spawn go`/`queue` M:N) — colapsar num
+  só dialeto CSP; feature-gate (ou cortar) os drivers SQL (~10k LOC sempre compilados).
+- Hugunin: broadcasting no autograd + views *strided* (MINOR; manter f64 by-value, não perseguir nº).
+- Pike: registo global de `tasks()` em parallel.rs não encolhe (leak/sem diagnóstico de task não-esperada).
+
+### Alinhamento de propósito
+LLM-native CONTINUA o centro real e alinhado (Raschka: logits de um Llama HF batem PyTorch <1e-3,
+treino byte-exato; McKinney/Hugunin confirmam que numérico/data servem a missão). O **scope creep**
+existe e é real (3 wire-drivers SQL não-LLM, não feature-gated, sem convenção comum) mas não
+descarrila — o silhueta é que derivou.
 
 ---
 
