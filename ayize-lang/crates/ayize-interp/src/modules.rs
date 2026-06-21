@@ -13,6 +13,32 @@ use std::rc::Rc;
 /// Uma função nativa de módulo: recebe os args avaliados, devolve um valor ou erro.
 type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 
+/// Os nomes de todos os módulos *builtin* da stdlib (a base de `ayize doc`).
+/// Mantido em sincronia com os ramos de `load_module`.
+pub const MODULE_NAMES: &[&str] = &[
+    "bpe", "chat", "collections", "complex", "context", "crypto", "csv", "data",
+    "dataset", "dist", "dlpack", "encoding", "error", "flags", "fs", "gguf", "gpt",
+    "hash", "http", "image", "io", "json", "kvcache", "linalg", "llama", "log",
+    "math", "net", "nn", "onnx", "os", "parallel", "path", "quant", "queue",
+    "random", "regex", "retry", "sample", "sci", "spm", "sql", "stats", "text",
+    "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
+];
+
+/// Devolve o catálogo `(módulo, [funções])` da stdlib, ordenado, para gerar a
+/// referência da API (`ayize doc`). Lê as funções de topo de cada `Value::Module`.
+pub fn module_catalog() -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    for &name in MODULE_NAMES {
+        if let Some(Value::Module { items, .. }) = load_module(name) {
+            let mut fns: Vec<String> = items.keys().cloned().collect();
+            fns.sort();
+            out.push((name.to_string(), fns));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
 /// Carrega um módulo da stdlib pelo nome (de um `import`). `None` se não existir.
 pub fn load_module(name: &str) -> Option<Value> {
     match name {

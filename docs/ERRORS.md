@@ -22,6 +22,7 @@ linha. As mensagens são sempre em inglês (pilar de consistência).
 | `E0561` | contrato desconhecido referido num `type` |
 | `W0001` | variável nunca usada (prefixa com `_` se intencional) |
 | `W0002` | código inalcançável (depois de `return`) |
+| `W0003` | módulo importado nunca usado (reportado por `ayize lint`) |
 
 ## Runtime
 
