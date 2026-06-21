@@ -41,22 +41,30 @@ Painel completo sobre o estado pós-arco-SQL (v0.1.92→v0.1.108). Média **8.4*
 load-bearing de 0.1.22 está resolvida. **Desceram** (todos por causa do SQL trio):
 Guido 10→8.5, Graydon 10→8.5, Pike 9.3→8.5, McKinney 10→**6.5**, Raschka 10→9.5 (drift de doc).
 
-### Bloqueadores reais (act-now)
-- **BUG (Graydon, segurança):** `sqlite_write::atomic_write` faz `write(tmp)+rename` **sem
+### Bloqueadores reais (act-now) — ESTADO: TODOS FECHADOS ✅
+> Resolução: o BUG de durabilidade fechou em **v0.1.109** (#283); os restantes 4 em
+> **v0.1.110** (#284 API SQL unificada + params SQLite + sslmode não-silencioso; #285
+> ponte `data.from_rows`/`from_cols` + `to_csv`/`to_json`). Todos validados (cargo test +
+> clippy + Docker PG/MySQL reais + oráculo Python sqlite3). Veredito sobe de
+> **CONDITIONAL GO → GO** para beta pública. Detalhe abaixo, riscado conforme entregue.
+
+- ~~**BUG (Graydon, segurança):** `sqlite_write::atomic_write` faz `write(tmp)+rename` **sem
   fsync** (tmp antes do rename, dir depois) e com **temp path FIXO** `{path}.ayize-tmp` →
   dois escritores concorrentes (trivial via `spawn go`) corrompem; crash/power-loss pode
   substituir uma BD boa por uma truncada. Contradiz o pilar "nunca corromper". → fsync + nome
-  de temp único + teste de concorrência.
-- **Segurança (Guido+Graydon):** SQLite **não tem queries parametrizadas** — só interpolação
-  de string (footgun de injeção), enquanto Postgres/MySQL têm. → `query/exec(sql, params)` no SQLite.
-- **API pré-beta (Guido+Pike+McKinney):** colisão do verbo `query` — `sqlite.query(tabela)`
+  de temp único + teste de concorrência.~~ → **FEITO v0.1.109** (fsync tmp+dir, temp único pid+contador, teste 8 threads).
+- ~~**Segurança (Guido+Graydon):** SQLite **não tem queries parametrizadas** — só interpolação
+  de string (footgun de injeção), enquanto Postgres/MySQL têm. → `query/exec(sql, params)` no SQLite.~~
+  → **FEITO v0.1.110** (`?` ligado ao nível do token a Cell tipada, nunca re-parseado; teste `'; DROP TABLE…`).
+- ~~**API pré-beta (Guido+Pike+McKinney):** colisão do verbo `query` — `sqlite.query(tabela)`
   vs `pg.query(sql)`; spellings de params/bulk divergentes entre os 3. Congelar uma API pública
   inconsistente = breaking change depois. → unificar `query/exec/rows(sql[,params])`; renomear
-  o dump do SQLite para `read_table`.
-- **Data (McKinney):** **não há ponte `list[map]`→`Frame`** — o resultado do SQL não entra no
+  o dump do SQLite para `read_table`.~~ → **FEITO v0.1.110** (verbos idênticos nos 3; `read_table`/`tables`/`columns`).
+- ~~**Data (McKinney):** **não há ponte `list[map]`→`Frame`** — o resultado do SQL não entra no
   DataFrame; a workflow DB→wrangle→parquet morre ao 2.º passo. → `data.from_rows`/`from_cols` +
-  construtor de `Column`/Frame vazio.
-- **Segurança (Graydon):** Postgres `sslmode` default `prefer` = downgrade silencioso. → avisar/surface.
+  construtor de `Column`/Frame vazio.~~ → **FEITO v0.1.110** (`from_rows`/`from_cols`/`frame`/`column` + `to_csv`/`to_json`).
+- ~~**Segurança (Graydon):** Postgres `sslmode` default `prefer` = downgrade silencioso. → avisar/surface.~~
+  → **FEITO v0.1.110** (aviso stderr one-shot quando a ligação fica não-autenticada; `verify-*`/`disable` não avisam).
 
 ### Honestidade de docs (vários reviewers)
 - Loss literal stale em BUILD-AN-LLM.md (Raschka) → re-correr + CI grep; quant.rs diz "f32"
