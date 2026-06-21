@@ -44,6 +44,11 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   `E0521`; nos parsers, `Err`).
 - **Cripto:** nunca *hand-rolled* — TLS via `rustls`; HMAC/SHA via implementações
   testadas contra vetores conhecidos (RFC).
+- **Escrita SQLite durável e atómica:** o *writer* (`sqlite_write`) nunca muta a B-tree
+  *in-place*; serializa um ficheiro válido novo e substitui o original com `atomic_write`
+  — temporário de nome **único** (pid + contador) + `fsync` do ficheiro **antes** do
+  `rename` + `fsync` do diretório. Uma falha de energia/crash deixa ou a versão antiga
+  inteira ou a nova inteira (nunca uma BD truncada); escritores concorrentes não colidem.
 - **Erros como valores, nunca silêncio:** um erro aponta a causa raiz (pilar); não há
   corrupção silenciosa de dados.
 
