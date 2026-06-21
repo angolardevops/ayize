@@ -141,13 +141,15 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 
 ### `sql`
 Bases de dados **sem driver externo** (tudo de raiz): **leitura de SQLite** (formato em
-disco) e **cliente PostgreSQL** (wire protocol v3). AEP-18.
+disco), **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. AEP-18.
 
 | Função | Descrição |
 |---|---|
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) |
 | `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
 | `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
+| `sql.mysql(url) -> Result<MyConn>` | liga a `mysql://user:pass@host:port/db` (MySQL/MariaDB) |
+| `sql.mysql(opts) -> Result<MyConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms}` |
 
 **`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
 `rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
@@ -168,6 +170,17 @@ rustls (sem cripto à mão). Validado contra **PostgreSQL 15 real** (trust/SCRAM
 `pg_stat_ssl.ssl = t`; `verify-full` recusa cert auto-assinado; queries pesadas de 200k+ linhas).
 **Nota** (concorrência): I/O bloqueante numa goroutine bloqueia o escalonador cooperativo
 — use timeouts ou processos/threads (`parallel.go`) para servir em paralelo.
+
+**`MyConn`** (MySQL/MariaDB) — `query(sql [, params]) -> Result<list[map]>`,
+`rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
+afetadas), `insert(sql [, params]) -> Result<int>` (último AUTO_INCREMENT),
+`server_version() -> string`, `close()`. Com `params` (lista) usa *prepared statements* `?`
+(protocolo binário) — **defesa contra injeção**. Autenticação `mysql_native_password` (SHA-1)
+e `caching_sha2_password` (SHA-256 *fast-auth*, default do MySQL 8); cripto via módulo `hash`,
+sem deps. Tipos: int/float/`nil`/texto; BLOB/VARBINARY → lista de bytes; decimal/datetime/json
+como texto fiel. Validado contra **MariaDB 11** e **MySQL 8.4** reais (queries pesadas de 200k+
+linhas). Limitação honesta: o *full-auth* RSA do caching_sha2 (cache fria, sem TLS) ainda não
+é suportado → erro explícito (use um utilizador `mysql_native_password` ou aqueça a cache).
 
 ### `queue`
 **Filas** nativas (job queue) — prioridade, `pop` bloqueante e **consumo paralelo**. Um
