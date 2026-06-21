@@ -22,8 +22,10 @@
 //!   - **Divisão/resto por zero** (e `i64::MIN / -1`): guardados, acendem o mesmo flag
 //!     (→ `E0501`).
 //!   - **Coerção int→float**: vem como `Inst::IntToFloat` explícito → `sitofp`.
-//!   - **`&&`/`||`**: a MIR baixa-os para `BoolBinary` **EAGER** (ambos os lados sempre
-//!     avaliados), espelhando o interpretador tree-walking — que NÃO curto-circuita.
+//!   - **`&&`/`||`**: **curto-circuito**, espelhando o interpretador. A MIR baixa-os
+//!     para um diamante de CFG (`CondBr` + blocos + `Load` na junção); o codegen aqui
+//!     trata cada bloco/terminador como qualquer outro `if`. O `mem2reg` promove o
+//!     `alloca` da junção a phi — o `right` só é avaliado quando o `left` não decide.
 //!   - **Mutação de campo** (`obj.f = v`): a MIR baixa-a para `StructSet`, mantendo a
 //!     cobertura que o JIT baseado na AST tinha. Structs têm semântica de referência.
 
@@ -39,7 +41,7 @@ use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
 
 use crate::mir::{
-    BinOp, BoolOp, CmpOp, Inst, MirFunction, MirProgram, Terminator, Ty, UnOp, ValueId,
+    BinOp, CmpOp, Inst, MirFunction, MirProgram, Terminator, Ty, UnOp, ValueId,
 };
 
 /// O resultado de correr `main()` por JIT — inteiro ou float, conforme o tipo de retorno.
@@ -221,16 +223,6 @@ impl<'ctx> Codegen<'ctx> {
                 rhs,
             } => {
                 let r = self.gen_cmp(*op, operand_ty, *lhs, *rhs, values)?;
-                some(r.into())
-            }
-            Inst::BoolBinary { op, lhs, rhs } => {
-                // EAGER: ambos os operandos já estão materializados.
-                let a = self.ival(values, *lhs)?;
-                let b = self.ival(values, *rhs)?;
-                let r = match op {
-                    BoolOp::And => self.builder.build_and(a, b, "and").ok()?,
-                    BoolOp::Or => self.builder.build_or(a, b, "or").ok()?,
-                };
                 some(r.into())
             }
             Inst::Unary { op, ty, val } => match op {
@@ -970,11 +962,18 @@ mod tests {
     }
 
     #[test]
-    fn jit_and_eager_avalia_ambos() {
-        // O interpretador NÃO curto-circuita: `(10/x)` (com x=0) é avaliado mesmo com o
-        // lado esquerdo falso → E0501. O JIT acende o flag de divisão-por-zero e cai no
-        // interpretador (None) — preserva a regra de ouro (nunca um nativo errado).
+    fn jit_and_short_circuits_rhs() {
+        // `&&` curto-circuita: com x=0, `x != 0` é falso e `(10 / x)` JAMAIS é avaliado.
+        // A `div` por zero está num bloco inalcançável em runtime, por isso o JIT compila
+        // o diamante de CFG (NÃO cai no interpretador) e devolve o valor seguro (7).
         let src = "fn main() -> int {\n  let x = 0\n  if x != 0 && (10 / x) > 1 { return 1 }\n  return 7\n}";
-        assert_eq!(jit_main(src), None);
+        assert_eq!(jit_main(src), Some(JitValue::Int(7)));
+    }
+
+    #[test]
+    fn jit_or_short_circuits_rhs() {
+        // `||` curto-circuita: `x == 5` é verdadeiro, logo `(10 / 0)` nunca executa → 1.
+        let src = "fn main() -> int {\n  let x = 5\n  if x == 5 || (10 / 0) > 1 { return 1 }\n  return 7\n}";
+        assert_eq!(jit_main(src), Some(JitValue::Int(1)));
     }
 }

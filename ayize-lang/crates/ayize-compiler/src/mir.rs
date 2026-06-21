@@ -149,15 +149,6 @@ pub enum CmpOp {
     Ge,
 }
 
-/// Operadores lógicos booleanos (`&&`/`||`). **EAGER** — ambos os operandos são
-/// sempre avaliados, espelhando o interpretador tree-walking (`apply_binop`), que NÃO
-/// faz curto-circuito (avalia `left` e `right` antes de combinar). Produzem `Bool`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BoolOp {
-    And,
-    Or,
-}
-
 /// Operadores unários.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
@@ -193,13 +184,8 @@ pub enum Inst {
         lhs: ValueId,
         rhs: ValueId,
     },
-    /// Combinação booleana EAGER (`&&`/`||`): ambos os operandos (`Bool`) já foram
-    /// avaliados; produz `Bool`. Espelha o interpretador, que NÃO curto-circuita.
-    BoolBinary {
-        op: BoolOp,
-        lhs: ValueId,
-        rhs: ValueId,
-    },
+    // Nota: `&&`/`||` NÃO têm instrução própria — curto-circuitam, baixados para um
+    // diamante de CFG (`CondBr` + blocos + `Load` na junção) por `lower_logical`.
     /// Operação unária, com tipo de resultado `ty`.
     Unary { op: UnOp, ty: Ty, val: ValueId },
     /// Coerção int→float (`sitofp`): consome um `I64`, produz um `F64`. A coerção
@@ -543,13 +529,6 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(*lhs), operand_ty, "Cmp lhs")?;
                     req(ty_of(*rhs), operand_ty, "Cmp rhs")?;
                     req(ty_of(id), &Ty::Bool, "Cmp result")?;
-                }
-                Inst::BoolBinary { lhs, rhs, .. } => {
-                    check_val(*lhs)?;
-                    check_val(*rhs)?;
-                    req(ty_of(*lhs), &Ty::Bool, "BoolBinary lhs")?;
-                    req(ty_of(*rhs), &Ty::Bool, "BoolBinary rhs")?;
-                    req(ty_of(id), &Ty::Bool, "BoolBinary result")?;
                 }
                 Inst::Unary { op, ty, val } => {
                     check_val(*val)?;

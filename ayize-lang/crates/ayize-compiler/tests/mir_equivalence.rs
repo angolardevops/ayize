@@ -138,6 +138,17 @@ const CORPUS: &[(&str, &str)] = &[
         "tuplo via função",
         "fn dist2(a: int, b: int) -> int { let t = (a, b)  let (x, y) = t  return x * x + y * y }\nfn main() -> int { return dist2(3, 4) }\n",
     ),
+    // Curto-circuito com efeito lateral: `(10 / x)` (x=0) e `(10 / 0)` estão no lado
+    // direito e NUNCA são avaliados quando o esquerdo decide → sem E0501, devolve o
+    // valor seguro. MIR e interpretador têm de concordar (ambos curto-circuitam).
+    (
+        "&& curto-circuita rhs com div0",
+        "fn main() -> int {\n  let x = 0\n  if x != 0 && (10 / x) > 1 { return 1 }\n  return 7\n}\n",
+    ),
+    (
+        "|| curto-circuita rhs com div0",
+        "fn main() -> int {\n  let x = 5\n  if x == 5 || (10 / 0) > 1 { return 1 }\n  return 7\n}\n",
+    ),
 ];
 
 #[test]
