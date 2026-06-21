@@ -2,6 +2,7 @@
 name = "ayize-interp"
 version = "0.1.111"
 edition = "2021"
+rust-version.workspace = true
 description = "Interpretador tree-walking da Ayize (Parte 8)."
 
 [features]
@@ -18,3 +19,11 @@ sql = ["ayize-stdlib/sql"]
 ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
 ayize-stdlib = { path = "../ayize-stdlib" }
+
+# criterion é dev-only (benchmarks); fora do build/runtime distribuído.
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "interp_criterion"
+harness = false

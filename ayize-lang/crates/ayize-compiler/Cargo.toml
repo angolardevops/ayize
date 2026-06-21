@@ -2,6 +2,7 @@
 name = "ayize-compiler"
 version = "0.1.111"
 edition = "2021"
+rust-version.workspace = true
 description = "IR própria (SSA) e backend da Ayize (Parte 9), com um JIT LLVM opcional (inkwell)."
 
 [features]
