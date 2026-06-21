@@ -36,6 +36,7 @@ pub mod kvcache;
 pub mod linalg;
 pub mod log;
 pub mod model;
+#[cfg(feature = "sql")]
 pub mod mysql;
 pub mod net;
 pub mod netsec;
@@ -43,6 +44,7 @@ pub mod nn;
 pub mod optim;
 pub mod os;
 pub mod path;
+#[cfg(feature = "sql")]
 pub mod postgres;
 pub mod quant;
 pub mod random;
@@ -50,8 +52,11 @@ pub mod regex;
 pub mod safetensors;
 pub mod sample;
 pub mod sci;
+#[cfg(feature = "sql")]
 pub mod sql_wire;
+#[cfg(feature = "sql")]
 pub mod sqlite;
+#[cfg(feature = "sql")]
 pub mod sqlite_write;
 pub mod stats;
 pub mod serve;

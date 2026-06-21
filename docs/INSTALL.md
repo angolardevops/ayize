@@ -51,6 +51,21 @@ ayize run examples/hello.az      # ou: echo 'fn main(){ print("olá") }' > /tmp/
 > para o subconjunto numérico. Requer compilar com `--features jit` e LLVM
 > instalado; sem isso, `--jit` cai no interpretador.
 
+> **Drivers SQL (feature `sql`, no default).** Os clientes de fio SQLite/Postgres/MySQL
+> (~11k LOC) estão atrás da feature `sql`, que faz parte do *default* do CLI — o binário
+> distribuído continua a trazer SQL. Para um build mais leve (núcleo numérico/LLM sem os
+> drivers), compile com `--no-default-features` (adicionando as features que queira), por ex.:
+>
+> ```bash
+> cargo install --path crates/ayize-cli --no-default-features --force        # sem SQL
+> cargo install --path crates/ayize-cli --no-default-features --features sql  # SQL explícito
+> ```
+>
+> Sem a feature, `import sql` num `.az` dá um erro limpo:
+> `E0426: module \`sql\` not available: built without the 'sql' feature`. O TLS dos drivers
+> (Postgres/MySQL via `rustls`) compõe automaticamente — `rustls` já é mandatório (partilhado
+> com o `http`), por isso não há feature de TLS separada para ligar.
+
 ## 4. Auto-completar do shell
 
 A CLI gera *scripts* de completação para `bash`, `zsh` e `fish`:
