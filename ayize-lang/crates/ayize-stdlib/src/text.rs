@@ -172,9 +172,55 @@ pub fn nfkc(s: &str) -> String {
     to_string(&compose(&decompose(s, true)))
 }
 
+/// Distância de edição de **Levenshtein** entre `a` e `b` (nº mínimo de inserções,
+/// remoções e substituições). Opera sobre *code points* (não bytes). Métrica de
+/// avaliação comum (exact-match difuso, dedup de saídas).
+pub fn levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur = vec![0usize; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = if ca == cb { 0 } else { 1 };
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[b.len()]
+}
+
+/// Similaridade em `[0, 1]`: `1 - distância / max(len)`. `1.0` para strings iguais,
+/// `0.0` para nada em comum (de comprimento igual). Útil como score de fuzzy-match.
+pub fn similarity(a: &str, b: &str) -> f64 {
+    let max = a.chars().count().max(b.chars().count());
+    if max == 0 {
+        return 1.0;
+    }
+    1.0 - levenshtein(a, b) as f64 / max as f64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn levenshtein_e_similaridade() {
+        assert_eq!(levenshtein("kitten", "sitting"), 3); // caso clássico
+        assert_eq!(levenshtein("", "abc"), 3);
+        assert_eq!(levenshtein("abc", "abc"), 0);
+        assert_eq!(levenshtein("café", "cafe"), 1); // 1 substituição (unicode)
+        assert!((similarity("abc", "abc") - 1.0).abs() < 1e-12);
+        assert!((similarity("kitten", "sitting") - (1.0 - 3.0 / 7.0)).abs() < 1e-12);
+        assert!((similarity("", "") - 1.0).abs() < 1e-12);
+    }
 
     #[test]
     fn casos_basicos() {

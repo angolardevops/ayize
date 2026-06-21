@@ -120,7 +120,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "json" => Some(module(
             "json",
-            &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq)],
+            &[("parse", json_parse), ("to_string", json_to_string), ("jq", json_jq), ("repair", json_repair)],
         )),
         "toml" => Some(module(
             "toml",
@@ -266,8 +266,12 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("nfd", text_nfd),
                 ("nfkc", text_nfkc),
                 ("nfkd", text_nfkd),
+                ("levenshtein", text_levenshtein),
+                ("similarity", text_similarity),
             ],
         )),
+        "chat" => Some(module("chat", &[("render", chat_render)])),
+        "retry" => Some(module("retry", &[("run", retry_run)])),
         "vec" => Some(module(
             "vec",
             &[
@@ -2016,6 +2020,14 @@ fn yaml_write(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Nil)
 }
 
+fn json_repair(args: &[Value]) -> Result<Value, String> {
+    let src = arg_str(args, 0, "repair")?;
+    Ok(match ayize_stdlib::json::repair(&src) {
+        Ok(s) => ok(Value::Str(Rc::new(s))),
+        Err(e) => err(format!("json.repair: {e}")),
+    })
+}
+
 fn json_jq(args: &[Value]) -> Result<Value, String> {
     let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "jq expects a value"))?)?;
     let indent = match args.get(1) {
@@ -3350,6 +3362,78 @@ fn text_nfkc(args: &[Value]) -> Result<Value, String> {
 }
 fn text_nfkd(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Str(Rc::new(ayize_stdlib::text::nfkd(arg_str(args, 0, "nfkd")?.as_ref()))))
+}
+
+fn text_levenshtein(args: &[Value]) -> Result<Value, String> {
+    let a = arg_str(args, 0, "levenshtein")?;
+    let b = arg_str(args, 1, "levenshtein")?;
+    Ok(Value::Int(ayize_stdlib::text::levenshtein(&a, &b) as i64))
+}
+fn text_similarity(args: &[Value]) -> Result<Value, String> {
+    let a = arg_str(args, 0, "similarity")?;
+    let b = arg_str(args, 1, "similarity")?;
+    Ok(Value::Float(ayize_stdlib::text::similarity(&a, &b)))
+}
+
+// ── chat (templates de conversa) ─────────────────────────────────────────────
+fn chat_render(args: &[Value]) -> Result<Value, String> {
+    // messages: lista de mapas {role, content}.
+    let msgs = match args.first() {
+        Some(Value::List(xs)) => {
+            let mut v = Vec::new();
+            for m in xs.borrow().iter() {
+                let map = match m {
+                    Value::Map(mm) => mm.borrow(),
+                    _ => return Err(format!("{}: chat.render: cada mensagem tem de ser um mapa {{role, content}}", Code::E0531.as_str())),
+                };
+                let get = |k: &str| -> Result<String, String> {
+                    map.iter().find(|(kk, _)| kk == k).map(|(_, v)| as_str(v, k).map(|s| s.to_string()))
+                        .unwrap_or_else(|| Err(format!("{}: chat.render: mensagem sem `{k}`", Code::E0533.as_str())))
+                };
+                v.push(ayize_stdlib::chat::Msg { role: get("role")?, content: get("content")? });
+            }
+            v
+        }
+        _ => return Err(format!("{}: chat.render: o 1.º argumento tem de ser uma lista de mensagens", Code::E0531.as_str())),
+    };
+    let format = arg_str(args, 1, "render")?;
+    // 3.º arg opcional: add_generation_prompt (bool, default true).
+    let gen = match args.get(2) {
+        Some(Value::Bool(b)) => *b,
+        None => true,
+        Some(_) => return Err(format!("{}: chat.render: add_generation_prompt tem de ser bool", Code::E0531.as_str())),
+    };
+    ayize_stdlib::chat::render(&msgs, &format, gen)
+        .map(|s| Value::Str(Rc::new(s)))
+        .map_err(|e| format!("{}: {e}", Code::E0531.as_str()))
+}
+
+// ── retry (repetição com backoff exponencial) ────────────────────────────────
+fn retry_run(args: &[Value]) -> Result<Value, String> {
+    let attempts = req_count(args, 0, "retry attempts")?.max(1);
+    let base_ms = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "retry expects base_ms"))?, "base_ms")?.max(0) as u64;
+    let f = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "retry expects a function"))?;
+    if !matches!(f, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_)) {
+        return Err(crate::codes::err(Code::E0531, "retry: o 3.º argumento tem de ser uma função"));
+    }
+    let mut last = Value::Nil;
+    for i in 0..attempts {
+        let r = crate::eval::call(f.clone(), vec![]).map_err(|c| c.into_message())?;
+        match r {
+            // Err Result → repete (com backoff), guardando o último.
+            Value::Result(false, _) => {
+                last = r;
+                if i + 1 < attempts && base_ms > 0 {
+                    // backoff exponencial determinístico, com tecto de 60s.
+                    let delay = base_ms.saturating_mul(1u64 << i.min(20)).min(60_000);
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                }
+            }
+            // Ok ou valor não-Result → sucesso, devolve imediatamente.
+            other => return Ok(other),
+        }
+    }
+    Ok(last) // esgotou as tentativas: devolve o último Err
 }
 
 // ── vec (operações de embeddings / RAG) ──────────────────────────────────────
