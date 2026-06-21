@@ -1,8 +1,9 @@
 # Instalar o Ayize
 
 O Ayize distribui-se como código-fonte e compila-se com a *toolchain* do Rust.
-São dois executáveis: **`ayize`** (a CLI: `run`, `new`, `add`, `repl`, …) e
-**`ayize-lsp`** (o *language server*, usado pela extensão do VSCode).
+São dois executáveis: **`ayize`** (a CLI: `run`, `new`, `add`, `build`, `install`,
+`update`, `tree`, `publish`, `bench`, `lint`, `doc`, `repl`, …) e **`ayize-lsp`**
+(o *language server*, usado pela extensão do VSCode).
 
 ## 1. Pré-requisitos
 
@@ -10,7 +11,8 @@ São dois executáveis: **`ayize`** (a CLI: `run`, `new`, `add`, `repl`, …) e
   ```bash
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
   ```
-- **Git** para clonar o repositório.
+- **Git** para clonar o repositório **e** para resolver dependências git
+  (`ayize add --git`, `ayize publish`). O `ayize` invoca o `git` do `PATH`.
 - *(Opcional)* **Node.js ≥ 18** + `npm`, apenas para compilar a extensão do VSCode.
 
 O Ayize **não tem dependências externas em runtime** — a stdlib é toda de raiz.
@@ -85,10 +87,12 @@ ayize completions fish > ~/.config/fish/completions/ayize.fish
 ayize new ola            # cria ola/ com Ayize.toml + src/main.az
 cd ola
 ayize run                # corre o entrypoint do Ayize.toml
+ayize build              # → ./build/ola (executável self-contained)
+ayize install            # → ~/.ayize/bin/ola (estilo go install)
 ```
 
-Para criar e usar **módulos próprios** (`ayize new --lib`, `ayize add`), ver
-[`PACKAGES.md`](PACKAGES.md). Para a referência da linguagem e dos módulos
+Para criar e usar **módulos próprios** (`ayize new --lib`, `ayize add` local ou
+git, `ayize publish`, `Ayize.lock`), ver [`PACKAGES.md`](PACKAGES.md). Para a referência da linguagem e dos módulos
 *builtin*, ver [`LANGUAGE.md`](LANGUAGE.md) e [`MODULES.md`](MODULES.md).
 
 ---

@@ -167,6 +167,13 @@ pub fn run_tests(path: &str) -> Result<Vec<ayize_interp::TestOutcome>, String> {
     on_big_stack("test-runner", move || ayize_interp::try_run_tests(&p))
 }
 
+/// Corre as funções `fn bench_*()` de um ficheiro (na stack grande), `iters`
+/// iterações cada — a base do `ayize bench`.
+pub fn run_benches(path: &str, iters: u32) -> Result<Vec<ayize_interp::BenchOutcome>, String> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("bench-runner", move || ayize_interp::try_run_benches(&p, iters))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -314,6 +314,7 @@ dependencies = [
  "ayize-lexer",
  "ayize-parser",
  "ayize-sema",
+ "ayize-stdlib",
  "clap",
 ]
 

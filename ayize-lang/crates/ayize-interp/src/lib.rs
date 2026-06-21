@@ -263,6 +263,13 @@ fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
     if sibling.is_file() {
         return Some(sibling);
     }
+    // Dependências git/path resolvidas pelo `ayize` (lockfile → cache): a CLI
+    // exporta `AYIZE_MODULE_PATH` com entradas `nome=caminho` (uma por linha)
+    // apontando ao ficheiro de entrada `.az` de cada dependência. Assim um
+    // programa que usa uma dependência git corre, resolvendo via o lock+cache.
+    if let Some(p) = resolve_from_module_path_env(name) {
+        return Some(p);
+    }
     // Sobe a árvore (limite generoso para evitar ciclos em FS estranhos).
     let mut dir = Some(base);
     for _ in 0..64 {
@@ -278,6 +285,25 @@ fn resolve_module_file(name: &str, base: &Path) -> Option<PathBuf> {
             }
         }
         dir = d.parent();
+    }
+    None
+}
+
+/// Consulta o env-var `AYIZE_MODULE_PATH` (exportado pela CLI `ayize`) por uma
+/// entrada `name=caminho`. Permite a `import <name>` resolver dependências git/path
+/// fixadas pelo `Ayize.lock` (materializadas na cache `~/.ayize/cache/git/...`),
+/// sem o interpretador ler manifestos. Cada linha é `nome=caminho-absoluto.az`.
+fn resolve_from_module_path_env(name: &str) -> Option<PathBuf> {
+    let raw = std::env::var("AYIZE_MODULE_PATH").ok()?;
+    for line in raw.lines() {
+        if let Some((n, path)) = line.split_once('=') {
+            if n == name {
+                let p = PathBuf::from(path);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
     }
     None
 }
@@ -463,6 +489,55 @@ pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
         let result = match lookup(&g, &name) {
             Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
             None => Err("test function vanished".to_string()),
+        };
+        out.push((name, result));
+    }
+    Ok(out)
+}
+
+/// O resultado de um benchmark: `(nome, Ok(nanos_por_iteração) | Err(mensagem))`.
+pub type BenchOutcome = (String, Result<u128, String>);
+
+/// Corre as funções de benchmark de um ficheiro (`fn bench_*()`), cada uma um número
+/// determinístico de iterações, e devolve o tempo médio por iteração (nanos). Espelha
+/// `try_run_tests`. Mede `iters` execuções e reporta `total / iters`.
+pub fn try_run_benches(path: &Path, iters: u32) -> Result<Vec<BenchOutcome>, String> {
+    let src = std::fs::read_to_string(path)
+        .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let prog = parse_src(&src)?;
+    let names: Vec<String> = prog
+        .functions
+        .iter()
+        .map(|f| f.name.clone())
+        .filter(|n| n.starts_with("bench_"))
+        .collect();
+    let g = try_load_base(&src, Some(base))?;
+    let mut out = Vec::new();
+    for name in names {
+        let result = match lookup(&g, &name) {
+            Some(f) => {
+                // aquecimento (1 chamada), depois `iters` chamadas medidas.
+                let warm = call(f.clone(), vec![]).map(|_| ()).map_err(|e| e.into_message());
+                match warm {
+                    Ok(()) => {
+                        let start = std::time::Instant::now();
+                        let mut err = None;
+                        for _ in 0..iters {
+                            if let Err(e) = call(f.clone(), vec![]) {
+                                err = Some(e.into_message());
+                                break;
+                            }
+                        }
+                        match err {
+                            Some(e) => Err(e),
+                            None => Ok(start.elapsed().as_nanos() / iters.max(1) as u128),
+                        }
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            None => Err("bench function vanished".to_string()),
         };
         out.push((name, result));
     }

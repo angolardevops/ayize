@@ -5,7 +5,14 @@ API pública. Para além dos [módulos *builtin*](MODULES.md), podes:
 
 1. importar um ficheiro `.az` **ao lado** do teu (`import utils` → `utils.az`);
 2. criar uma **biblioteca** reutilizável (`ayize new --lib`) e **instalá-la**
-   noutro projecto com `ayize add`.
+   noutro projecto com `ayize add` — localmente (`--path`) ou a partir de um
+   **repositório git** (`--git`).
+
+O ecossistema é **descentralizado, ao estilo Go**: não há registo central. Uma
+dependência git é fixada a um **commit exacto** num `Ayize.lock` (reprodutível),
+e "publicar" é simplesmente **empurrar uma tag git** que outros podem `ayize add`.
+
+> **Pré-requisito:** dependências git precisam do comando `git` no `PATH`.
 
 Este guia cobre o caminho completo: criar uma biblioteca do zero, instalá-la e usá-la.
 
@@ -92,6 +99,50 @@ Não há cópias: o *symlink* aponta sempre para a fonte, por isso editar a
 biblioteca reflecte-se de imediato no consumidor (sem reinstalar). O directório
 `ayize_modules/` é gerado e fica no `.gitignore`.
 
+## 3b. Dependências git (descentralizado, estilo Go)
+
+Em vez de um caminho local, podes depender de um repositório git. A biblioteca
+publica-se criando uma **tag semver** (`vX.Y.Z`); o consumidor fixa-a:
+
+```bash
+# por tag (a mais alta compatível, se usares ^):
+ayize add greet --git https://github.com/u/greet --tag v1.2.0
+# por commit exacto:
+ayize add greet --git https://github.com/u/greet --rev <sha>
+# forma curta:
+ayize add greet https://github.com/u/greet@v1.2.0
+```
+
+Isto escreve no `Ayize.toml`:
+
+```toml
+[dependencies]
+greet = { git = "https://github.com/u/greet", tag = "v1.2.0" }
+```
+
+…e gera/atualiza o **`Ayize.lock`** com o **commit exacto** resolvido:
+
+```toml
+[[package]]
+name = "greet"
+source = "git+https://github.com/u/greet"
+tag = "v1.2.0"
+rev = "7a4cccb25d153eced622306199e1b39581a97bfd"
+```
+
+O repositório é clonado uma vez para uma **cache content-addressed** em
+`~/.ayize/cache/git/<host>/<path>/<sha>/` (imutável por SHA). Volta a resolver →
+mesmo SHA → builds reprodutíveis. Comita o `Ayize.lock`.
+
+**Publicar** (modelo Go, sem registo central):
+
+```bash
+ayize publish --tag v1.2.0     # valida build+testes, cria a tag git anotada
+git push --tags                # (ou `ayize publish --tag v1.2.0 --push`)
+```
+
+Quem quiser usar a tua biblioteca faz `ayize add <url>@v1.2.0`.
+
 ## 4. Usar o módulo
 
 Em `ola/src/main.az`:
@@ -115,7 +166,9 @@ Para `import foo`, o interpretador procura, por ordem:
 
 1. **módulo *builtin*** com esse nome (ver [`MODULES.md`](MODULES.md));
 2. **ficheiro irmão** `foo.az` na directoria do ficheiro que importa;
-3. **pacote instalado**: sobe a árvore a partir do ficheiro e, em cada nível,
+3. **dependência fixada pelo lock**: o `ayize` exporta os caminhos resolvidos
+   (lock → cache git) e o `import` resolve por aí;
+4. **pacote instalado**: sobe a árvore a partir do ficheiro e, em cada nível,
    procura `ayize_modules/foo/src/foo.az` (ou `.../src/lib.az`, ou
    `ayize_modules/foo.az`).
 
@@ -131,8 +184,18 @@ caminhos (diamante) é permitido.
 | `ayize new <nome>` | cria um projecto binário (`src/main.az`) |
 | `ayize new <nome> --lib` | cria uma biblioteca (`src/<nome>.az`) |
 | `ayize add <nome> --path <dir>` | instala um pacote local como dependência |
-| `ayize run` | corre o `entry` do `Ayize.toml` |
+| `ayize add <nome> --git <url> [--tag vX.Y.Z\|--rev <sha>]` | dependência git (fixa no lock) |
+| `ayize add <nome> <url>@<tag>` | dependência git (forma curta) |
+| `ayize update` | re-resolve deps para as tags compatíveis mais altas; reescreve o lock |
+| `ayize tree` | imprime o grafo de dependências resolvidas |
+| `ayize run` | corre o `entry` do `Ayize.toml` (resolve deps via lock+cache) |
 | `ayize run <ficheiro.az>` | corre um ficheiro específico |
+| `ayize build` | constrói um executável self-contained em `./build/<nome>` |
+| `ayize install [path]` | constrói e instala em `~/.ayize/bin/<nome>` (estilo `go install`) |
+| `ayize publish [--tag vX.Y.Z] [--push]` | valida e cria a tag git (publicação Go-style) |
+| `ayize bench [ficheiro]` | corre as funções `fn bench_*()` (tempo médio) |
+| `ayize lint [ficheiro]` | linter estático (imports/variáveis não usados, código morto) |
+| `ayize doc [--out dir]` | gera a referência da API (markdown + HTML) |
 
 ## 7. Exemplo completo (copiar-colar)
 
