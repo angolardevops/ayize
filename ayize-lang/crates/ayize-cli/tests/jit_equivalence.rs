@@ -4,8 +4,8 @@
 //! companheiro executável do AEP-5 e a **rede de segurança** da migração do backend para
 //! baixar a partir da MIR tipada.
 //!
-//! Cobre casos adversariais: `&&`/`||` EAGER com efeito lateral (divisão por zero) — que
-//! AMBOS os modos têm de tratar igual (o interpretador NÃO curto-circuita); overflow
+//! Cobre casos adversariais: `&&`/`||` com CURTO-CIRCUITO + efeito lateral (divisão por
+//! zero no lado direito, que nunca é avaliado) — que AMBOS os modos tratam igual; overflow
 //! inteiro (caminho de fallback); divisão por zero; recursão profunda (fib); structs
 //! aninhados + métodos + MUTAÇÃO DE CAMPO; tuplos (desempacotar/indexar); `match` com
 //! catch-all; aritmética e comparação int/float mistas.
@@ -66,12 +66,13 @@ const CORPUS: &[Case] = &[
     c("fn main() -> int { let t = (10, 20, 30)  return t[0] + t[1] + t[2] }\n"),
     c("fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return a + b }\n"),
     c("fn dist2(a: int, b: int) -> int { let t = (a, b)  let (x, y) = t  return x * x + y * y }\nfn main() -> int { return dist2(3, 4) }\n"),
-    // ── `&&`/`||` EAGER com efeito lateral: o interpretador NÃO curto-circuita, por isso
-    //    `(10 / x)` (x=0) ERRA (E0501) mesmo com o lado esquerdo falso. O JIT acende o flag
-    //    de divisão-por-zero e cai no interpretador → AMBOS erram → mesma saída (vazia,
-    //    erro em stderr). É a prova de que não há divergência por curto-circuito. ──
-    fb("fn main() -> int {\n  let x = 0\n  if x != 0 && (10 / x) > 1 { return 1 }\n  return 7\n}\n"),
-    fb("fn main() -> int {\n  let x = 5\n  if x == 5 || (10 / 0) > 1 { return 1 }\n  return 7\n}\n"),
+    // ── `&&`/`||` com CURTO-CIRCUITO + efeito lateral: o lado direito NUNCA é avaliado
+    //    quando o esquerdo decide, por isso `(10 / x)` (x=0) e `(10 / 0)` JAMAIS executam.
+    //    Não há E0501 — o programa devolve o valor seguro (7 / 1). Como o `right` é
+    //    inalcançável em runtime, o JIT compila o diamante de CFG (não cai no interp) e dá
+    //    EXATAMENTE o mesmo resultado que o interpretador. Prova da semântica nova. ──
+    c("fn main() -> int {\n  let x = 0\n  if x != 0 && (10 / x) > 1 { return 1 }\n  return 7\n}\n"),
+    c("fn main() -> int {\n  let x = 5\n  if x == 5 || (10 / 0) > 1 { return 1 }\n  return 7\n}\n"),
     // ── overflow inteiro: o JIT verifica e cai no interpretador → ambos erram (E0521) ──
     fb("fn main() -> int { return 9223372036854775807 + 1 }\n"),
     fb("fn main() -> int { let mut x = 1  let mut i = 0  while i < 64 { x = x * 2  i = i + 1 }  return x }\n"),

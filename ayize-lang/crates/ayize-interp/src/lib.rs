@@ -613,6 +613,68 @@ mod expr_tests {
 }
 
 #[cfg(test)]
+mod short_circuit_tests {
+    use super::*;
+
+    fn boolean(src: &str) -> bool {
+        match try_run(src).unwrap() {
+            Value::Bool(b) => b,
+            v => panic!("expected bool, got {v:?}"),
+        }
+    }
+    fn int(src: &str) -> i64 {
+        match try_run(src).unwrap() {
+            Value::Int(n) => n,
+            v => panic!("expected int, got {v:?}"),
+        }
+    }
+
+    #[test]
+    fn and_or_basic_truth_table_unchanged() {
+        assert!(!boolean("fn main()->bool{ return true && false }"));
+        assert!(boolean("fn main()->bool{ return true && true }"));
+        assert!(boolean("fn main()->bool{ return false || true }"));
+        assert!(!boolean("fn main()->bool{ return false || false }"));
+    }
+
+    #[test]
+    fn and_does_not_evaluate_rhs_when_lhs_false() {
+        // `(10 / 0)` no lado direito JAMAIS é avaliado → sem E0501, devolve false.
+        assert!(!boolean("fn main()->bool{ return false && (10 / 0 > 1) }"));
+    }
+
+    #[test]
+    fn or_does_not_evaluate_rhs_when_lhs_true() {
+        // `(10 / 0)` no lado direito JAMAIS é avaliado → sem E0501, devolve true.
+        assert!(boolean("fn main()->bool{ return true || (10 / 0 > 1) }"));
+    }
+
+    #[test]
+    fn guard_idiom_no_division_by_zero() {
+        // O footgun clássico: `x != 0 && 10 / x > 1` com x==0 deve ser SEGURO.
+        let src = "fn main()->int{\n  let x = 0\n  if x != 0 && 10 / x > 1 { return 1 }\n  return 7\n}\n";
+        assert_eq!(int(src), 7);
+    }
+
+    #[test]
+    fn rhs_is_evaluated_when_lhs_does_not_decide() {
+        // `true && <rhs>` ⇒ avalia o rhs; `false || <rhs>` ⇒ avalia o rhs.
+        assert!(boolean("fn main()->bool{ return true && (2 > 1) }"));
+        assert!(!boolean("fn main()->bool{ return false || (2 < 1) }"));
+        // efeito lateral do rhs deve disparar quando o lhs NÃO curto-circuita.
+        assert!(try_run("fn main()->bool{ return true && (10 / 0 > 1) }").is_err());
+        assert!(try_run("fn main()->bool{ return false || (10 / 0 > 1) }").is_err());
+    }
+
+    #[test]
+    fn type_rules_preserved_when_both_sides_evaluated() {
+        // Operandos não-bool quando AMBOS os lados são avaliados ⇒ E0510 (como hoje).
+        assert!(try_run("fn main()->bool{ return true && 5 }").is_err());
+        assert!(try_run("fn main()->bool{ return false || 5 }").is_err());
+    }
+}
+
+#[cfg(test)]
 mod enum_tests {
     use super::*;
 

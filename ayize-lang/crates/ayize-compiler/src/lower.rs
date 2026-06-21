@@ -14,7 +14,7 @@
 
 use crate::ir::{Inst, IrFunction, IrOp, ValueId};
 use crate::mir::{
-    BinOp as MBin, BlockId, BoolOp as MBoolOp, CmpOp, FnBuilder, Inst as MInst, LocalId,
+    BinOp as MBin, BlockId, CmpOp, FnBuilder, Inst as MInst, LocalId,
     MirFunction, MirProgram, MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
 };
 use ayize_parser::ast::{
@@ -875,26 +875,65 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
 
 /// `&&`/`||` **EAGER** (sem curto-circuito), espelhando o interpretador tree-walking
 /// (`apply_binop` em `ayize-interp/src/eval.rs`), que avalia AMBOS os operandos antes de
-/// os combinar — NÃO faz curto-circuito. (Verificado por sondagem: `false && (10/0 > 1)`
-/// **erra** com E0501 no interpretador.) Por isso o lado direito é sempre avaliado; se
-/// contiver, p.ex., uma divisão por zero, o codegen acende o flag de erro e o JIT cai no
-/// interpretador — preservando a regra de ouro (nunca um resultado nativo errado).
+/// Baixa `&&`/`||` com **curto-circuito**, espelhando o interpretador: `right` só é
+/// avaliado quando `left` não decide o resultado. Emite um diamante de CFG —
+///
+/// ```text
+///   lhs = <left>                 ; no bloco corrente
+///   CondBr lhs ? rhs_bb : short_bb   (&&)   |   CondBr lhs ? short_bb : rhs_bb   (||)
+/// rhs_bb:   r = <right>; store res = r; Br join
+/// short_bb: store res = <const>; Br join     ; && ⇒ false, || ⇒ true
+/// join:     res
+/// ```
+///
+/// O resultado vive num local (`alloca`); o `mem2reg` do LLVM promove-o a SSA/phi.
+/// Como `right` deixa de ser sempre avaliado, uma `div`/`%` por zero do lado direito
+/// nunca chega a executar quando o `left` curto-circuita — exatamente como hoje no
+/// interpretador (sem E0501).
 fn lower_logical(ctx: &mut Ctx, op: &BinOp, left: &Expr, right: &Expr) -> MVal {
     let lhs = lower_cond(ctx, left);
-    let rhs = lower_cond(ctx, right);
-    let bop = match op {
-        BinOp::And => MBoolOp::And,
-        BinOp::Or => MBoolOp::Or,
+
+    // `&&`: continua para `right` quando `lhs` é true; curto-circuita a false.
+    // `||`: continua para `right` quando `lhs` é false; curto-circuita a true.
+    let (short_const, lhs_takes_short) = match op {
+        BinOp::And => (false, false),
+        BinOp::Or => (true, true),
         _ => unreachable!(),
     };
-    ctx.b.emit(
-        MInst::BoolBinary {
-            op: bop,
-            lhs,
-            rhs,
-        },
-        Ty::Bool,
-    )
+
+    let res = ctx.b.new_local("__sc", Ty::Bool);
+    let rhs_bb = ctx.b.new_block();
+    let short_bb = ctx.b.new_block();
+    let join_bb = ctx.b.new_block();
+
+    // `lhs == true` ⇒ ramo `then_blk`. Para `&&` o curto-circuito é no `false`
+    // (else); para `||` é no `true` (then) — colocamos cada bloco no lado certo.
+    let (then_blk, else_blk) = if lhs_takes_short {
+        (short_bb, rhs_bb)
+    } else {
+        (rhs_bb, short_bb)
+    };
+    ctx.b.terminate(Terminator::CondBr {
+        cond: lhs,
+        then_blk,
+        else_blk,
+    });
+
+    // Ramo que avalia o lado direito.
+    ctx.b.switch_to(rhs_bb);
+    let rhs = lower_cond(ctx, right);
+    ctx.b.emit_store(res, rhs);
+    ctx.b.terminate(Terminator::Br(join_bb));
+
+    // Ramo de curto-circuito: o resultado é a constante.
+    ctx.b.switch_to(short_bb);
+    let k = ctx.b.emit(MInst::ConstBool(short_const), Ty::Bool);
+    ctx.b.emit_store(res, k);
+    ctx.b.terminate(Terminator::Br(join_bb));
+
+    // Junção: lê o resultado.
+    ctx.b.switch_to(join_bb);
+    ctx.b.emit(MInst::Load(res), Ty::Bool)
 }
 
 /// Aritmética/comparação binária com a coerção int×float do AEP-5 (aqui, no lowering).
