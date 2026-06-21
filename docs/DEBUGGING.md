@@ -92,7 +92,10 @@ O `ayize lint` (e o `ayize check`) inclui ainda um conjunto de *lints* estilo
 - `W0010` — divisão/módulo por zero literal (`a / 0`, `a % 0`);
 - `W0011` — condição constante (`if true`/`if false`, `while false`);
 - `W0012` — comparação com um literal booleano (`x == true` → `x`);
-- `W0013` — alias de import redundante (`import x as x`).
+- `W0013` — alias de import redundante (`import x as x`);
+- `W0014` — `else` desnecessário após um ramo `if` que diverge;
+- `W0015` — operando booleano literal redundante (`x && true`, `!true`);
+- `W0016` — chave/elemento duplicado num literal de mapa ou `set{...}`.
 
 ```console
 $ ayize lint app.az
