@@ -30,6 +30,9 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [16](AEP-0016.md) | Builtins com foco LLM — auditoria e roadmap (uuid, sample, …) | Process | Ativo |
 | [17](AEP-0017.md) | Filas nativas (queue) — prioridade, pop bloqueante, consumo paralelo | Standards Track | Final |
 | [18](AEP-0018.md) | Bases de dados (sql) — SQLite (leitura); PostgreSQL faseado | Standards Track | Ativo |
+| [19](AEP-0019.md) | Backend AOT LLVM nativo (do JIT-subset ao binário nativo) | Standards Track | Draft |
+| [20](AEP-0020.md) | Kernels GPU de produção (tiling, fusão, quantização, treino residente) | Standards Track | Draft |
+| [21](AEP-0021.md) | Transporte distribuído (trait `Transport`; in-process/MPI/NCCL) | Standards Track | Draft |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o
