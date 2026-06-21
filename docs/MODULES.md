@@ -168,7 +168,13 @@ int/float/texto/`nil`/blob (lista de bytes). Validado contra o `sqlite3` (Python
 **`PgConn`** (PostgreSQL) — `query(sql [, params]) -> Result<list[map]>`,
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
 afetadas), `param(chave) -> string?` (parâmetro do servidor, ex.: `server_version`),
-`close()`. Com `params` (lista) usa *prepared statements* `$1, $2, …` — **defesa contra
+`copy_in(sql, rows) -> Result<int>` (bulk insert via `COPY … FROM STDIN`; `rows` é uma
+lista de listas de escalares; devolve o nº de linhas carregadas),
+`copy_out(sql) -> Result<list[list]>` (bulk export via `COPY … TO STDOUT`; cada célula é
+string ou `nil` para NULL), `close()`. O `copy_in`/`copy_out` usam o sub-protocolo COPY em
+**formato texto** (TAB/`\n` com escaping de `\`/tab/newline/CR, `\N` = NULL) — muito mais
+rápido do que `INSERT`/`SELECT` linha-a-linha (50k linhas carregadas em ~40 ms num Postgres
+15 local). Com `params` (lista) usa *prepared statements* `$1, $2, …` — **defesa contra
 injeção** (os valores vão separados do SQL). O caminho parametrizado (`query(sql, [params])`)
 usa **formato binário por coluna** — descreve o *statement* antes do Bind para escolher
 binário só nos OIDs que sabe descodificar (int2/4/8, oid, float4/8, bool, bytea, **numeric**
@@ -188,6 +194,10 @@ rustls (sem cripto à mão). Validado contra **PostgreSQL 15 real** (trust/SCRAM
 **`MyConn`** (MySQL/MariaDB) — `query(sql [, params]) -> Result<list[map]>`,
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
 afetadas), `insert(sql [, params]) -> Result<int>` (último AUTO_INCREMENT),
+`query_cursor(sql, params, batch) -> Result<list[map]>` (mesma forma que `query`, mas usa um
+**cursor server-side read-only**: `COM_STMT_EXECUTE` com `CURSOR_TYPE_READ_ONLY` + lotes de
+`batch` linhas via `COM_STMT_FETCH`, parando no `SERVER_STATUS_LAST_ROW_SENT` — baixa o pico
+de memória do **servidor** em result-sets grandes; `params` pode ser `[]`, `batch > 0`),
 `server_version() -> string`, `close()`. Com `params` (lista) usa *prepared statements* `?`
 (protocolo binário) — **defesa contra injeção**. Autenticação `mysql_native_password` (SHA-1)
 e `caching_sha2_password` (SHA-256 *fast-auth*, default do MySQL 8); cripto via módulo `hash`,
