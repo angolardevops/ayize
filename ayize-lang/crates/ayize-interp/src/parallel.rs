@@ -46,6 +46,15 @@ pub(crate) enum SendValue {
     /// Handle de uma fila (`queue`): o id no registo global. Atravessa threads/workers
     /// por valor (é só um índice), tal como um canal.
     Queue(usize),
+    /// Handle genérico de um recurso por id (sockets `TcpStream`/`TcpListener`/`UdpSocket`):
+    /// `(tag, id)`. Atravessa threads/workers por valor.
+    Handle(String, usize),
+}
+
+/// Tags de `Object` que são apenas handles (um `usize`) num registo global, logo
+/// atravessam a fronteira de threads por valor.
+fn is_handle_tag(tag: &str) -> bool {
+    matches!(tag, "TcpStream" | "TcpListener" | "UdpSocket")
 }
 
 // SendValue contém apenas tipos Send (incl. ponteiros de função e a AST). A asserção
@@ -224,6 +233,13 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
                 None => return Err("handle de fila corrompido".to_string()),
             }
         }
+        // Sockets (TcpStream/Listener/UdpSocket) também são handles por id.
+        Value::Object { type_name, data } if is_handle_tag(type_name) => {
+            match data.downcast_ref::<usize>() {
+                Some(id) => SendValue::Handle((**type_name).clone(), *id),
+                None => return Err(format!("handle `{type_name}` corrompido")),
+            }
+        }
         Value::Object { type_name, .. } => return Err(format!("é um objeto `{type_name}` não-`Send` (não suportado em paralelo)")),
         Value::Channel(_) => return Err("é um canal (não suportado em paralelo)".to_string()),
         Value::Result(ok, inner) => {
@@ -251,6 +267,7 @@ fn vec_to_send(xs: &[Value], visiting: &mut Vec<usize>) -> Result<Vec<SendValue>
 pub(crate) fn from_send(sv: &SendValue) -> Value {
     match sv {
         SendValue::Queue(id) => Value::Object { type_name: Rc::new("Queue".to_string()), data: Rc::new(*id) },
+        SendValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag.clone()), data: Rc::new(*id) },
         SendValue::Int(n) => Value::Int(*n),
         SendValue::Float(f) => Value::Float(*f),
         SendValue::Bool(b) => Value::Bool(*b),

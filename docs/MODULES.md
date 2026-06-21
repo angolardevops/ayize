@@ -463,9 +463,22 @@ Sockets TCP/UDP — a camada primitiva sob o `http`. **Segurança:** sockets cru
 | `net.listen(addr: string) -> Result<TcpListener>` | escuta TCP (`addr:0` = porta efémera) |
 | `net.udp_bind(addr: string) -> Result<UdpSocket>` | cria um socket UDP |
 
-**`TcpStream`** — `send(bytes: list[int]) -> Result<nil>`, `recv(max: int) -> Result<list[int]>` (vazio = fechado).
-**`TcpListener`** — `accept() -> Result<TcpStream>` (bloqueante).
-**`UdpSocket`** — `send_to(bytes: list[int], addr: string) -> Result<int>`, `recv(max: int) -> Result<(list[int], string)>` (dados, origem).
+Os sockets são **handles** (id num registo global) — atravessam goroutines (`spawn`),
+filas (`queue`) e workers `parallel.map` por valor, para construir servidores e sistemas
+de rede.
+
+**`TcpStream`** — `send(bytes) -> Result<nil>`, `recv(max) -> Result<list[int]>` (vazio =
+fechado), `local_addr()`/`peer_addr() -> Result<string>`, `set_nodelay(on?: bool)`
+(TCP_NODELAY, latência), `set_timeout(ms: int)` (0 = sem timeout), `close()`.
+**`TcpListener`** — `accept() -> Result<(TcpStream, string)>` (stream + endereço do par;
+bloqueante), `local_addr() -> Result<string>` (resolve a porta efémera de `:0`), `close()`.
+**`UdpSocket`** — `send_to(bytes, addr) -> Result<int>`, `recv(max) -> Result<(list[int],
+string)>` (dados, origem), `local_addr()`, `set_timeout(ms)`, `close()`.
+
+> **Nota (concorrência cooperativa):** uma chamada **bloqueante** (`accept`/`recv`) numa
+> goroutine bloqueia o escalonador (modelo cooperativo). Um servidor com cliente no
+> **mesmo** processo deve usar `set_timeout` (sondagem) ou correr cliente/servidor em
+> processos separados; entre processos, o accept-loop funciona normalmente.
 
 ### `http`
 Cliente HTTP e servidor mínimo, seguros por defeito.
