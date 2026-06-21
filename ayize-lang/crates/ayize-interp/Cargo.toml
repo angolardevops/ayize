@@ -1,6 +1,6 @@
 [package]
 name = "ayize-interp"
-version = "0.1.113"
+version = "0.1.114"
 edition = "2021"
 rust-version.workspace = true
 description = "Interpretador tree-walking da Ayize (Parte 8)."
