@@ -149,6 +149,15 @@ pub enum CmpOp {
     Ge,
 }
 
+/// Operadores lógicos booleanos (`&&`/`||`). **EAGER** — ambos os operandos são
+/// sempre avaliados, espelhando o interpretador tree-walking (`apply_binop`), que NÃO
+/// faz curto-circuito (avalia `left` e `right` antes de combinar). Produzem `Bool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoolOp {
+    And,
+    Or,
+}
+
 /// Operadores unários.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnOp {
@@ -184,6 +193,13 @@ pub enum Inst {
         lhs: ValueId,
         rhs: ValueId,
     },
+    /// Combinação booleana EAGER (`&&`/`||`): ambos os operandos (`Bool`) já foram
+    /// avaliados; produz `Bool`. Espelha o interpretador, que NÃO curto-circuita.
+    BoolBinary {
+        op: BoolOp,
+        lhs: ValueId,
+        rhs: ValueId,
+    },
     /// Operação unária, com tipo de resultado `ty`.
     Unary { op: UnOp, ty: Ty, val: ValueId },
     /// Coerção int→float (`sitofp`): consome um `I64`, produz um `F64`. A coerção
@@ -208,6 +224,16 @@ pub enum Inst {
         base: ValueId,
         field_idx: u32,
         field_ty: Ty,
+    },
+    /// Escreve `val` no campo `field_idx` de um struct (`base`). Structs têm semântica
+    /// de referência (como o `Rc` do interpretador / o ponteiro do JIT), por isso isto
+    /// muta o struct partilhado in-place. NÃO produz `ValueId` (é um efeito); o seu
+    /// `inst_id` é um sentinela inutilizado (como o `Store`).
+    StructSet {
+        base: ValueId,
+        field_idx: u32,
+        field_ty: Ty,
+        val: ValueId,
     },
     /// Constrói um tuplo a partir dos valores dos elementos, por ordem (tipo `Tuple`).
     TupleMake { elems: Vec<ValueId> },
@@ -406,6 +432,20 @@ impl FnBuilder {
         self.emit(Inst::Store { local, val }, Ty::Bool);
     }
 
+    /// Emite um `StructSet` (efeito; não produz valor SSA legível), com o mesmo truque
+    /// do sentinela usado pelo `Store`.
+    pub fn emit_struct_set(&mut self, base: ValueId, field_idx: u32, field_ty: Ty, val: ValueId) {
+        self.emit(
+            Inst::StructSet {
+                base,
+                field_idx,
+                field_ty,
+                val,
+            },
+            Ty::Bool,
+        );
+    }
+
     /// Define o terminador do bloco corrente (se ainda for `Unset`).
     pub fn terminate(&mut self, t: Terminator) {
         let blk = &mut self.blocks[self.current.0 as usize];
@@ -504,6 +544,13 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(*rhs), operand_ty, "Cmp rhs")?;
                     req(ty_of(id), &Ty::Bool, "Cmp result")?;
                 }
+                Inst::BoolBinary { lhs, rhs, .. } => {
+                    check_val(*lhs)?;
+                    check_val(*rhs)?;
+                    req(ty_of(*lhs), &Ty::Bool, "BoolBinary lhs")?;
+                    req(ty_of(*rhs), &Ty::Bool, "BoolBinary rhs")?;
+                    req(ty_of(id), &Ty::Bool, "BoolBinary result")?;
+                }
                 Inst::Unary { op, ty, val } => {
                     check_val(*val)?;
                     match op {
@@ -591,6 +638,29 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                         .ok_or_else(|| format!("StructGet field {field_idx} out of range"))?;
                     req(field_ty, declared, "StructGet field type")?;
                     req(ty_of(id), field_ty, "StructGet result")?;
+                }
+                Inst::StructSet {
+                    base,
+                    field_idx,
+                    field_ty,
+                    val,
+                } => {
+                    check_val(*base)?;
+                    check_val(*val)?;
+                    let Ty::Struct(si) = ty_of(*base) else {
+                        return Err(format!(
+                            "StructSet base must be a struct, got {}",
+                            ty_of(*base)
+                        ));
+                    };
+                    let sd = &program.structs[*si as usize];
+                    let (_, declared) = sd
+                        .fields
+                        .get(*field_idx as usize)
+                        .ok_or_else(|| format!("StructSet field {field_idx} out of range"))?;
+                    req(field_ty, declared, "StructSet field type")?;
+                    req(ty_of(*val), field_ty, "StructSet value type")?;
+                    // o sentinela do StructSet não é verificado (nunca é lido).
                 }
                 Inst::TupleMake { elems } => {
                     for e in elems {

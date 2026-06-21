@@ -14,8 +14,8 @@
 
 use crate::ir::{Inst, IrFunction, IrOp, ValueId};
 use crate::mir::{
-    BinOp as MBin, BlockId, CmpOp, FnBuilder, Inst as MInst, LocalId, MirFunction, MirProgram,
-    MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
+    BinOp as MBin, BlockId, BoolOp as MBoolOp, CmpOp, FnBuilder, Inst as MInst, LocalId,
+    MirFunction, MirProgram, MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
 };
 use ayize_parser::ast::{
     BinOp, Block, Expr, Function, Param, Pattern, Program, Stmt, Type, UnOp,
@@ -350,15 +350,34 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             field,
             value,
         } => {
-            // só `ident.campo = v` num struct conhecido. Modelamos o set como uma
-            // reconstrução? Não — o subset do llvm.rs faz store por ponteiro (structs
-            // são referência). A MIR de hoje não tem StructSet; tratamos SetField como
-            // fora do subset (Dynamic) — é raro no corpus e mantém a MIR pequena.
-            // (O lowering visita as sub-expressões para manter os efeitos coerentes.)
-            let _ = lower_expr_mir(ctx, object);
-            let _ = lower_expr_mir(ctx, value);
-            let _ = field;
-            ctx.poison();
+            // `obj.campo = v` num struct conhecido. Structs têm semântica de referência
+            // (como o `Rc` do interpretador / o ponteiro do JIT), por isso baixamos para
+            // `StructSet` (muta o struct partilhado in-place) — preserva a cobertura que
+            // o JIT antigo (baseado na AST) tinha via `Stmt::SetField`.
+            let base = lower_expr_mir(ctx, object);
+            let bty = ctx.b.value_types[base.0 as usize].clone();
+            let Ty::Struct(si) = bty else {
+                ctx.poison();
+                return false;
+            };
+            let sd = &ctx.prog.structs[si as usize];
+            let Some(fidx) = sd.fields.iter().position(|(n, _)| n == field) else {
+                ctx.poison();
+                return false;
+            };
+            let fty = sd.fields[fidx].1.clone();
+            if fty.is_dynamic() {
+                ctx.poison();
+                return false;
+            }
+            let v = lower_expr_mir(ctx, value);
+            // O interpretador NÃO coage int→float ao guardar num campo float (guarda o
+            // int tal-e-qual). Exigimos o tipo EXACTO; divergência → fallback.
+            if ctx.b.value_types[v.0 as usize] != fty {
+                ctx.poison();
+                return false;
+            }
+            ctx.b.emit_struct_set(base, fidx as u32, fty, v);
             false
         }
         Stmt::If {
@@ -854,41 +873,28 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
     }
 }
 
-/// `&&`/`||` com curto-circuito, via blocos + um local booleano (sem phi). Espelha o
-/// interpretador: o lado direito só corre se o esquerdo não decidir o resultado.
+/// `&&`/`||` **EAGER** (sem curto-circuito), espelhando o interpretador tree-walking
+/// (`apply_binop` em `ayize-interp/src/eval.rs`), que avalia AMBOS os operandos antes de
+/// os combinar — NÃO faz curto-circuito. (Verificado por sondagem: `false && (10/0 > 1)`
+/// **erra** com E0501 no interpretador.) Por isso o lado direito é sempre avaliado; se
+/// contiver, p.ex., uma divisão por zero, o codegen acende o flag de erro e o JIT cai no
+/// interpretador — preservando a regra de ouro (nunca um resultado nativo errado).
 fn lower_logical(ctx: &mut Ctx, op: &BinOp, left: &Expr, right: &Expr) -> MVal {
-    let result = ctx.b.new_local("logic", Ty::Bool);
     let lhs = lower_cond(ctx, left);
-    let rhs_bb = ctx.b.new_block();
-    let short_bb = ctx.b.new_block();
-    let cont_bb = ctx.b.new_block();
-
-    // and: lhs falso → curto (short=false); or: lhs verdadeiro → curto (short=true).
-    let (then_blk, else_blk) = match op {
-        BinOp::And => (rhs_bb, short_bb),
-        BinOp::Or => (short_bb, rhs_bb),
+    let rhs = lower_cond(ctx, right);
+    let bop = match op {
+        BinOp::And => MBoolOp::And,
+        BinOp::Or => MBoolOp::Or,
         _ => unreachable!(),
     };
-    ctx.b.terminate(Terminator::CondBr {
-        cond: lhs,
-        then_blk,
-        else_blk,
-    });
-
-    // curto-circuito: o resultado é o valor fixo (and→false, or→true).
-    ctx.b.switch_to(short_bb);
-    let fixed = ctx.b.emit(MInst::ConstBool(matches!(op, BinOp::Or)), Ty::Bool);
-    ctx.b.emit_store(result, fixed);
-    ctx.b.terminate(Terminator::Br(cont_bb));
-
-    // ramo do rhs.
-    ctx.b.switch_to(rhs_bb);
-    let r = lower_cond(ctx, right);
-    ctx.b.emit_store(result, r);
-    ctx.b.terminate(Terminator::Br(cont_bb));
-
-    ctx.b.switch_to(cont_bb);
-    ctx.b.emit(MInst::Load(result), Ty::Bool)
+    ctx.b.emit(
+        MInst::BoolBinary {
+            op: bop,
+            lhs,
+            rhs,
+        },
+        Ty::Bool,
+    )
 }
 
 /// Aritmética/comparação binária com a coerção int×float do AEP-5 (aqui, no lowering).
