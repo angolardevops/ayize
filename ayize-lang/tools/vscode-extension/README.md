@@ -1,7 +1,19 @@
 # Ayize para VSCode
 
 Suporte para a linguagem **Ayize** (`.az`): syntax highlighting (TextMate),
-language server (diagnósticos, autocomplete) e snippets.
+language server (diagnósticos, autocomplete, code actions) e snippets.
+
+## Organize imports ao gravar (estilo Go)
+
+Ao gravar um ficheiro `.az`, a extensão remove automaticamente os **imports não
+usados** (operação segura — imports não têm efeitos colaterais), tal como o
+`gopls` faz em Go. As **variáveis não usadas** NÃO são apagadas: são reportadas
+como diagnósticos com uma quick fix `Prefix with _` que aplicas à mão (apagar
+`let x = call()` poderia descartar um efeito colateral).
+
+Controla o comportamento com a definição `ayize.organizeImportsOnSave` (por
+defeito `true`). O `ayize-lsp` expõe estas correcções via `textDocument/codeAction`
+(kinds `source.organizeImports` e `quickfix`).
 
 ## Instalar (desenvolvimento)
 ```bash

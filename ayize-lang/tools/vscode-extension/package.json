@@ -1,7 +1,7 @@
 {
   "name": "ayize",
   "displayName": "Ayize Language",
-  "description": "Suporte para a linguagem Ayize (.az): syntax highlighting, language server (LSP), snippets.",
+  "description": "Suporte para a linguagem Ayize (.az): syntax highlighting, language server (LSP), snippets, and Go-style organize-imports on save.",
   "version": "0.1.55",
   "publisher": "ayize",
   "license": "MIT",
@@ -36,6 +36,11 @@
           "type": "string",
           "default": "ayize-lsp",
           "description": "Caminho para o executável do language server (no PATH por defeito)."
+        },
+        "ayize.organizeImportsOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Auto-remove unused imports when saving an .az file (Go-style). Unused variables are reported as diagnostics with a 'Prefix with _' quick fix instead, and are never auto-deleted."
         }
       }
     }

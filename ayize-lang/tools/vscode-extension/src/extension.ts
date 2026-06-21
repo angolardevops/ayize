@@ -2,7 +2,21 @@
 // A coloração de sintaxe e os snippets são declarativos (package.json) e funcionam
 // sempre — mesmo sem o `ayize-lsp` instalado. O LSP é opcional: se o executável não
 // existir, arrancamos em silêncio (sem popups de erro).
-import { workspace, ExtensionContext, window } from "vscode";
+//
+// Comportamento ao gravar (estilo Go): ao gravar um `.az`, pedimos ao servidor as
+// acções de código de kind `source.organizeImports` e aplicamos as edições antes da
+// gravação. Só os IMPORTS não usados são removidos automaticamente (operação segura,
+// sem efeitos colaterais). As VARIÁVEIS não usadas NÃO são apagadas: são reportadas
+// como diagnósticos com uma quick fix "Prefix with _" que o utilizador aplica à mão.
+import {
+  workspace,
+  ExtensionContext,
+  window,
+  TextEdit,
+  Range,
+  Position,
+  TextDocument,
+} from "vscode";
 import {
   LanguageClient,
   LanguageClientOptions,
@@ -12,7 +26,7 @@ import {
 
 let client: LanguageClient | undefined;
 
-export function activate(_context: ExtensionContext) {
+export function activate(context: ExtensionContext) {
   // Caminho do servidor: configurável (ayize.lsp.path), por defeito "ayize-lsp" no PATH.
   const command = workspace.getConfiguration("ayize").get<string>("lsp.path", "ayize-lsp");
 
@@ -38,6 +52,54 @@ export function activate(_context: ExtensionContext) {
       8000,
     );
   });
+
+  // Organize-imports ao gravar (Go-like). Usamos onWillSave + waitUntil para
+  // devolver as edições ANTES de o ficheiro ser escrito no disco.
+  context.subscriptions.push(
+    workspace.onWillSaveTextDocument((event) => {
+      const doc = event.document;
+      if (doc.languageId !== "ayize") return;
+      if (!workspace.getConfiguration("ayize").get<boolean>("organizeImportsOnSave", true)) return;
+      if (!client || !client.isRunning()) return;
+      event.waitUntil(organizeImportEdits(doc));
+    }),
+  );
+}
+
+// Pede ao servidor as acções `source.organizeImports` do documento e converte as
+// edições da WorkspaceEdit (changes[uri]) em TextEdit[] para o documento gravado.
+async function organizeImportEdits(doc: TextDocument): Promise<TextEdit[]> {
+  if (!client) return [];
+  const uri = doc.uri.toString();
+  const params = {
+    textDocument: { uri },
+    range: {
+      start: { line: 0, character: 0 },
+      end: { line: 0, character: 0 },
+    },
+    context: { diagnostics: [], only: ["source.organizeImports"] },
+  };
+  try {
+    const actions: any = await client.sendRequest("textDocument/codeAction", params);
+    if (!Array.isArray(actions)) return [];
+    const edits: TextEdit[] = [];
+    for (const action of actions) {
+      const changes = action?.edit?.changes;
+      if (!changes) continue;
+      const docEdits = changes[uri];
+      if (!Array.isArray(docEdits)) continue;
+      for (const e of docEdits) {
+        const range = new Range(
+          new Position(e.range.start.line, e.range.start.character),
+          new Position(e.range.end.line, e.range.end.character),
+        );
+        edits.push(new TextEdit(range, e.newText ?? ""));
+      }
+    }
+    return edits;
+  } catch {
+    return [];
+  }
 }
 
 export function deactivate(): Thenable<void> | undefined {

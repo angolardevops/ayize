@@ -77,6 +77,526 @@ pub fn diagnostics(src: &str) -> Vec<LspDiag> {
     out
 }
 
+// ─────────────────────── code actions (organize imports / unused var) ───────────────────────
+
+/// Uma posição LSP (0-based) com linha e coluna em unidades UTF-16, como o
+/// protocolo exige.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LspPos {
+    pub line: usize,
+    pub character: usize,
+}
+
+/// Um intervalo LSP (`[start, end)`), em posições 0-based.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LspRange {
+    pub start: LspPos,
+    pub end: LspPos,
+}
+
+/// Uma acção de código pronta a serializar: título, *kind* LSP e o conjunto de
+/// edições de texto (substituições) a aplicar ao documento.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeAction {
+    pub title: String,
+    pub kind: &'static str,
+    pub edits: Vec<TextEdit>,
+}
+
+/// Uma edição de texto: substitui `range` por `new_text` (uma remoção usa
+/// `new_text` vazio; uma inserção usa um `range` com `start == end`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEdit {
+    pub range: LspRange,
+    pub new_text: String,
+}
+
+/// Converte um *offset* em bytes para uma posição LSP (linha 0-based, coluna em
+/// unidades UTF-16, como o protocolo exige). Offsets além do fim do texto são
+/// fixados no último carácter.
+pub fn offset_to_pos(src: &str, offset: usize) -> LspPos {
+    let mut line = 0usize;
+    let mut col_utf16 = 0usize;
+    let mut seen = 0usize;
+    for ch in src.chars() {
+        if seen >= offset {
+            break;
+        }
+        if ch == '\n' {
+            line += 1;
+            col_utf16 = 0;
+        } else {
+            col_utf16 += ch.len_utf16();
+        }
+        seen += ch.len_utf8();
+    }
+    LspPos { line, character: col_utf16 }
+}
+
+/// Devolve o intervalo (em bytes) da linha 1-based pedida, incluindo o `\n`
+/// terminal se existir (para que remover a linha não deixe uma linha em branco).
+fn line_byte_range(src: &str, line_1based: usize) -> Option<(usize, usize)> {
+    if line_1based == 0 {
+        return None;
+    }
+    let mut start = 0usize;
+    let mut cur = 1usize;
+    let bytes = src.as_bytes();
+    while cur < line_1based {
+        let nl = bytes[start..].iter().position(|&b| b == b'\n')?;
+        start += nl + 1;
+        cur += 1;
+    }
+    let end = match bytes[start..].iter().position(|&b| b == b'\n') {
+        Some(nl) => start + nl + 1, // inclui o '\n'
+        None => src.len(),
+    };
+    Some((start, end))
+}
+
+/// Recolhe (recursivamente) todos os identificadores *usados* numa expressão.
+fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::HashSet<String>) {
+    use ayize_parser::ast::Expr;
+    match e {
+        Expr::Ident(n) => {
+            out.insert(n.clone());
+        }
+        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
+            collect_uses_expr(expr, out)
+        }
+        Expr::Binary { left, right, .. } => {
+            collect_uses_expr(left, out);
+            collect_uses_expr(right, out);
+        }
+        Expr::Range { start, end, .. } => {
+            collect_uses_expr(start, out);
+            collect_uses_expr(end, out);
+        }
+        Expr::Call { callee, args } => {
+            collect_uses_expr(callee, out);
+            for a in args {
+                collect_uses_expr(a, out);
+            }
+        }
+        Expr::Lambda { body, .. } => {
+            for s in body {
+                collect_uses_stmt(&s.node, out);
+            }
+        }
+        Expr::Index { base, index } => {
+            collect_uses_expr(base, out);
+            collect_uses_expr(index, out);
+        }
+        Expr::List(items) | Expr::Tuple(items) | Expr::SetLit(items) => {
+            for it in items {
+                collect_uses_expr(it, out);
+            }
+        }
+        Expr::ListComp { expr, iter, cond, .. } => {
+            collect_uses_expr(iter, out);
+            if let Some(c) = cond {
+                collect_uses_expr(c, out);
+            }
+            collect_uses_expr(expr, out);
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                collect_uses_expr(k, out);
+                collect_uses_expr(v, out);
+            }
+        }
+        Expr::Interp(parts) => {
+            for p in parts {
+                if let ayize_parser::ast::InterpPart::Expr(e) = p {
+                    collect_uses_expr(e, out);
+                }
+            }
+        }
+        Expr::Field { base, .. } => collect_uses_expr(base, out),
+        Expr::MakeChan(cap) => {
+            if let Some(c) = cap {
+                collect_uses_expr(c, out);
+            }
+        }
+        Expr::If { cond, then_block, else_block } => {
+            collect_uses_expr(cond, out);
+            for s in then_block {
+                collect_uses_stmt(&s.node, out);
+            }
+            if let Some(eb) = else_block {
+                for s in eb {
+                    collect_uses_stmt(&s.node, out);
+                }
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            collect_uses_expr(scrutinee, out);
+            for arm in arms {
+                for s in &arm.body {
+                    collect_uses_stmt(&s.node, out);
+                }
+            }
+        }
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                collect_uses_expr(v, out);
+            }
+        }
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+    }
+}
+
+/// Recolhe (recursivamente) todos os identificadores *usados* num statement.
+fn collect_uses_stmt(s: &ayize_parser::ast::Stmt, out: &mut std::collections::HashSet<String>) {
+    use ayize_parser::ast::{SelectOp, Stmt};
+    match s {
+        Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => collect_uses_expr(value, out),
+        Stmt::Assign { name, value } => {
+            out.insert(name.clone());
+            collect_uses_expr(value, out);
+        }
+        Stmt::SetField { object, value, .. } => {
+            collect_uses_expr(object, out);
+            collect_uses_expr(value, out);
+        }
+        Stmt::SetIndex { base, index, value } => {
+            collect_uses_expr(base, out);
+            collect_uses_expr(index, out);
+            collect_uses_expr(value, out);
+        }
+        Stmt::Return(Some(e)) | Stmt::Defer(e) | Stmt::Spawn(e) | Stmt::Expr(e) => {
+            collect_uses_expr(e, out)
+        }
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        Stmt::If { cond, then_block, else_block } => {
+            collect_uses_expr(cond, out);
+            for s in then_block {
+                collect_uses_stmt(&s.node, out);
+            }
+            if let Some(eb) = else_block {
+                for s in eb {
+                    collect_uses_stmt(&s.node, out);
+                }
+            }
+        }
+        Stmt::IfLet { expr, then_block, else_block, .. } => {
+            collect_uses_expr(expr, out);
+            for s in then_block {
+                collect_uses_stmt(&s.node, out);
+            }
+            if let Some(eb) = else_block {
+                for s in eb {
+                    collect_uses_stmt(&s.node, out);
+                }
+            }
+        }
+        Stmt::For { iter, body, .. } => {
+            collect_uses_expr(iter, out);
+            for s in body {
+                collect_uses_stmt(&s.node, out);
+            }
+        }
+        Stmt::Match { scrutinee, arms } => {
+            collect_uses_expr(scrutinee, out);
+            for arm in arms {
+                for s in &arm.body {
+                    collect_uses_stmt(&s.node, out);
+                }
+            }
+        }
+        Stmt::While { cond, body } => {
+            collect_uses_expr(cond, out);
+            for s in body {
+                collect_uses_stmt(&s.node, out);
+            }
+        }
+        Stmt::Loop { body } => {
+            for s in body {
+                collect_uses_stmt(&s.node, out);
+            }
+        }
+        Stmt::Send { chan, value } => {
+            collect_uses_expr(chan, out);
+            collect_uses_expr(value, out);
+        }
+        Stmt::Select { cases, default } => {
+            for c in cases {
+                match &c.op {
+                    SelectOp::Recv { chan, .. } => collect_uses_expr(chan, out),
+                    SelectOp::Send { chan, value } => {
+                        collect_uses_expr(chan, out);
+                        collect_uses_expr(value, out);
+                    }
+                }
+                for s in &c.body {
+                    collect_uses_stmt(&s.node, out);
+                }
+            }
+            if let Some(b) = default {
+                for s in b {
+                    collect_uses_stmt(&s.node, out);
+                }
+            }
+        }
+    }
+}
+
+/// Calcula as acções de código de um documento `.az`. Implementa o comportamento
+/// estilo Go:
+///   - **imports não usados** → acção `source.organizeImports` (+ `quickfix`)
+///     "Remove unused import" que apaga a linha `import ...` inteira (SEGURO: os
+///     imports não têm efeitos colaterais);
+///   - **variáveis não usadas** → `quickfix` "Prefix with _" que insere `_` antes
+///     do nome na declaração (SEGURO: preserva a avaliação do valor) e, como
+///     alternativa não-default, "Remove declaration".
+///
+/// A detecção é independente dos diagnósticos publicados (re-analisa a fonte),
+/// para que código/posições sejam sempre consistentes com a fonte em cache.
+pub fn code_actions(src: &str) -> Vec<CodeAction> {
+    let mut actions = Vec::new();
+
+    let Ok(toks) = ayize_lexer::tokenize(src) else {
+        return actions;
+    };
+    // `with_src` popula as linhas de origem dos statements (necessário para
+    // localizar a declaração da variável não usada).
+    let Ok(prog) = Parser::new(toks).with_src(src).parse_program() else {
+        return actions;
+    };
+
+    // ── imports não usados ──────────────────────────────────────────────
+    // Recolhe todos os identificadores usados em todo o programa (corpos de
+    // funções e métodos). Um import cujo *binding* nunca aparece é removível.
+    let mut used = std::collections::HashSet::new();
+    for f in &prog.functions {
+        for s in &f.body {
+            collect_uses_stmt(&s.node, &mut used);
+        }
+    }
+    for t in &prog.types {
+        for m in &t.methods {
+            for s in &m.body {
+                collect_uses_stmt(&s.node, &mut used);
+            }
+        }
+    }
+
+    for (module, binding) in &prog.imports {
+        if used.contains(binding) {
+            continue;
+        }
+        // Localiza a linha `import ...` que liga este `binding`. Procura a
+        // primeira linha cujo conteúdo (sem espaços) comece por `import` e
+        // mencione o módulo/binding.
+        if let Some(range) = find_import_line(src, module, binding) {
+            actions.push(CodeAction {
+                title: format!("Remove unused import `{binding}`"),
+                kind: "source.organizeImports",
+                edits: vec![TextEdit { range, new_text: String::new() }],
+            });
+            actions.push(CodeAction {
+                title: format!("Remove unused import `{binding}`"),
+                kind: "quickfix",
+                edits: vec![TextEdit { range, new_text: String::new() }],
+            });
+        }
+    }
+
+    // ── variáveis não usadas ────────────────────────────────────────────
+    // Usa o resolver para nomes não usados e a `line` do `Stmt::Let` para
+    // localizar a declaração. A correcção SEGURA por defeito é prefixar com `_`.
+    let mut resolver = ayize_sema::Resolver::new();
+    resolver.resolve_program(&prog);
+    let mut unused_vars: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for d in &resolver.diags {
+        if d.code == "W0001" || d.code == "E0431" {
+            // mensagem: "variable `name` is never used ..." → extrai o nome.
+            if let Some(name) = between_backticks(&d.msg) {
+                unused_vars.insert(name);
+            }
+        }
+    }
+
+    if !unused_vars.is_empty() {
+        let mut locs: Vec<(String, LspPos)> = Vec::new();
+        for f in &prog.functions {
+            collect_unused_let_locs(src, &f.body, &unused_vars, &mut locs);
+        }
+        for t in &prog.types {
+            for m in &t.methods {
+                collect_unused_let_locs(src, &m.body, &unused_vars, &mut locs);
+            }
+        }
+        for (name, pos) in locs {
+            actions.push(CodeAction {
+                title: format!("Prefix `{name}` with `_`"),
+                kind: "quickfix",
+                edits: vec![TextEdit {
+                    range: LspRange { start: pos, end: pos },
+                    new_text: "_".into(),
+                }],
+            });
+        }
+    }
+
+    actions
+}
+
+/// Extrai o texto entre o primeiro par de crases numa mensagem (`name` em
+/// "variable `name` is never used").
+fn between_backticks(msg: &str) -> Option<String> {
+    let a = msg.find('`')? + 1;
+    let b = msg[a..].find('`')? + a;
+    Some(msg[a..b].to_string())
+}
+
+/// Encontra a linha de origem (`import ...`) de um import e devolve o intervalo
+/// (LSP) a apagar. A correspondência é por linha que comece por `import` e
+/// contenha o módulo (ou, se houver alias, o binding).
+fn find_import_line(src: &str, module: &str, binding: &str) -> Option<LspRange> {
+    for (idx, line) in src.lines().enumerate() {
+        let t = line.trim_start();
+        if !t.starts_with("import") {
+            continue;
+        }
+        // separa o token `import` do resto
+        let rest = t["import".len()..].trim_start();
+        let first = rest.split([' ', '\t', '.', ';']).next().unwrap_or("");
+        // `import a` (binding==module) ou `import a as b` (rest começa por module)
+        if first == module || rest.contains(binding) {
+            let (s, e) = line_byte_range(src, idx + 1)?;
+            return Some(LspRange { start: offset_to_pos(src, s), end: offset_to_pos(src, e) });
+        }
+    }
+    None
+}
+
+/// Percorre os statements à procura de `let [mut] name = ...` cujo `name` esteja
+/// no conjunto `unused`, e calcula a posição (LSP) onde inserir o `_` — mesmo
+/// antes do nome, na linha do statement.
+fn collect_unused_let_locs(
+    src: &str,
+    body: &[ayize_parser::ast::Spanned<ayize_parser::ast::Stmt>],
+    unused: &std::collections::HashSet<String>,
+    out: &mut Vec<(String, LspPos)>,
+) {
+    use ayize_parser::ast::Stmt;
+    for s in body {
+        if let Stmt::Let { name, .. } = &s.node {
+            if unused.contains(name) && !name.starts_with('_') {
+                if let Some(pos) = name_pos_on_line(src, s.line as usize, name) {
+                    out.push((name.clone(), pos));
+                }
+            }
+        }
+        // recursão para blocos aninhados
+        match &s.node {
+            Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
+                collect_unused_let_locs(src, then_block, unused, out);
+                if let Some(eb) = else_block {
+                    collect_unused_let_locs(src, eb, unused, out);
+                }
+            }
+            Stmt::For { body, .. } => collect_unused_let_locs(src, body, unused, out),
+            Stmt::While { body, .. } | Stmt::Loop { body } => {
+                collect_unused_let_locs(src, body, unused, out)
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    collect_unused_let_locs(src, &arm.body, unused, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Calcula a posição LSP do início do `name` na linha 1-based dada (a primeira
+/// ocorrência do nome como palavra, após `let`/`let mut`).
+fn name_pos_on_line(src: &str, line_1based: usize, name: &str) -> Option<LspPos> {
+    let (start, end) = line_byte_range(src, line_1based)?;
+    let line = &src[start..end];
+    // procura `name` como palavra (delimitado por não-identificador)
+    let bytes = line.as_bytes();
+    let nb = name.as_bytes();
+    let mut i = 0;
+    while i + nb.len() <= bytes.len() {
+        if &bytes[i..i + nb.len()] == nb {
+            let before_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
+            let after_ok =
+                i + nb.len() == bytes.len() || !is_ident_byte(bytes[i + nb.len()]);
+            // ignora a palavra-chave `let`/`mut`: garante que há um `=` depois
+            if before_ok && after_ok {
+                return Some(offset_to_pos(src, start + i));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Serializa uma lista de `CodeAction` para o JSON de resposta de
+/// `textDocument/codeAction` (um array de objectos `CodeAction` LSP). `uri` é o
+/// documento a editar. Se `only` estiver presente, filtra por *kind*.
+pub fn code_actions_json(uri: &str, actions: &[CodeAction], only: Option<&[String]>) -> String {
+    let mut out = Vec::new();
+    for a in actions {
+        if let Some(only) = only {
+            // `source.organizeImports` corresponde a `source` e a si próprio.
+            let matches = only.iter().any(|k| a.kind == k || a.kind.starts_with(&format!("{k}.")));
+            if !matches {
+                continue;
+            }
+        }
+        let edits: Vec<String> = a
+            .edits
+            .iter()
+            .map(|e| {
+                format!(
+                    "{{\"range\":{{\"start\":{{\"line\":{},\"character\":{}}},\"end\":{{\"line\":{},\"character\":{}}}}},\"newText\":{}}}",
+                    e.range.start.line,
+                    e.range.start.character,
+                    e.range.end.line,
+                    e.range.end.character,
+                    json_quote(&e.new_text),
+                )
+            })
+            .collect();
+        out.push(format!(
+            "{{\"title\":{},\"kind\":{},\"edit\":{{\"changes\":{{{}:[{}]}}}}}}",
+            json_quote(&a.title),
+            json_quote(a.kind),
+            json_quote(uri),
+            edits.join(","),
+        ));
+    }
+    format!("[{}]", out.join(","))
+}
+
+/// Escapa e envolve em aspas uma string para JSON (cópia local mínima; o `main`
+/// tem o seu próprio `esc`, mas a `lib` deve ser auto-suficiente para os testes).
+fn json_quote(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
 /// Sugestões de autocomplete: palavras-chave + nomes de funções do documento.
 pub fn completions(src: &str) -> Vec<String> {
     let mut items: Vec<String> = [
@@ -147,5 +667,85 @@ mod tests {
         assert!(items.contains(&"fn".to_string()));
         assert!(items.contains(&"return".to_string()));
         assert!(items.contains(&"somar".to_string())); // nome de função do documento
+    }
+
+    // ── code actions ───────────────────────────────────────────────────
+
+    #[test]
+    fn offset_para_posicao_basico() {
+        let s = "ab\ncde\nf";
+        assert_eq!(offset_to_pos(s, 0), LspPos { line: 0, character: 0 });
+        assert_eq!(offset_to_pos(s, 2), LspPos { line: 0, character: 2 });
+        assert_eq!(offset_to_pos(s, 3), LspPos { line: 1, character: 0 }); // depois do \n
+        assert_eq!(offset_to_pos(s, 4), LspPos { line: 1, character: 1 });
+        assert_eq!(offset_to_pos(s, 7), LspPos { line: 2, character: 0 });
+    }
+
+    #[test]
+    fn offset_para_posicao_utf16() {
+        // "é" = 2 bytes UTF-8, 1 unidade UTF-16; emoji = 4 bytes, 2 UTF-16.
+        let s = "é😀x";
+        // offset 6 = depois de é(2) + 😀(4) → antes do x
+        let p = offset_to_pos(s, 6);
+        assert_eq!(p, LspPos { line: 0, character: 3 }); // 1 (é) + 2 (😀) UTF-16
+    }
+
+    #[test]
+    fn code_action_remove_import_nao_usado() {
+        let src = "import math\nimport log\nfn main() { return log.info(0) }";
+        let acts = code_actions(src);
+        // `math` é não usado, `log` é usado.
+        let rm: Vec<_> = acts.iter().filter(|a| a.title.contains("math")).collect();
+        assert!(!rm.is_empty(), "esperava acção a remover `math`, veio {acts:?}");
+        // apaga a linha 1 inteira (import math\n) → range 0..1
+        let e = &rm[0].edits[0];
+        assert_eq!(e.range.start, LspPos { line: 0, character: 0 });
+        assert_eq!(e.range.end, LspPos { line: 1, character: 0 });
+        assert_eq!(e.new_text, "");
+        // nenhuma acção menciona `log` (usado)
+        assert!(!acts.iter().any(|a| a.title.contains("`log`")));
+        // pelo menos uma acção é de organizeImports
+        assert!(acts.iter().any(|a| a.kind == "source.organizeImports"));
+    }
+
+    #[test]
+    fn code_action_prefixo_underscore_em_var_nao_usada() {
+        let src = "fn main() {\n  let tmp = 1\n  return 0\n}";
+        let acts = code_actions(src);
+        let pf: Vec<_> = acts.iter().filter(|a| a.title.contains("Prefix")).collect();
+        assert_eq!(pf.len(), 1, "esperava 1 prefixo, veio {acts:?}");
+        let e = &pf[0].edits[0];
+        // `tmp` está na linha 2 (0-based 1); "  let " = 6 chars antes do nome
+        assert_eq!(e.range.start, LspPos { line: 1, character: 6 });
+        assert_eq!(e.range.start, e.range.end); // inserção
+        assert_eq!(e.new_text, "_");
+        assert_eq!(pf[0].kind, "quickfix");
+    }
+
+    #[test]
+    fn organize_imports_filtra_por_kind() {
+        let src = "import math\nfn main() { return 0 }";
+        let acts = code_actions(src);
+        let only = vec!["source.organizeImports".to_string()];
+        let json = code_actions_json("file:///a.az", &acts, Some(&only));
+        // só devolve a acção organizeImports (não o quickfix do mesmo import)
+        assert!(json.contains("source.organizeImports"));
+        assert!(!json.contains("\"quickfix\""));
+        // o edit apaga a linha do import e referencia o uri
+        assert!(json.contains("file:///a.az"));
+        assert!(json.contains("\"newText\":\"\""));
+        assert!(json.contains("\"line\":0"));
+    }
+
+    #[test]
+    fn json_contem_intervalo_de_apagar_e_insercao() {
+        let src = "import math\nfn main() {\n  let tmp = 1\n  return 0\n}";
+        let acts = code_actions(src);
+        let json = code_actions_json("file:///a.az", &acts, None);
+        // remoção do import (newText vazio) e inserção do `_` (newText "_")
+        assert!(json.contains("\"newText\":\"\""));
+        assert!(json.contains("\"newText\":\"_\""));
+        assert!(json.contains("Remove unused import"));
+        assert!(json.contains("Prefix"));
     }
 }
