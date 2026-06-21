@@ -10,10 +10,10 @@
 //! Suportado: tabelas *rowid* simples (`CREATE TABLE`/`INSERT`/`UPDATE`/`DELETE`/
 //! `DROP TABLE`/`DROP INDEX`, `WHERE` rico), **AUTOINCREMENT** (via `sqlite_sequence`,
 //! rowid monotónico), **índices** (`CREATE [UNIQUE] INDEX` — B-trees reconstruídas de
-//! raiz a cada escrita, com `UNIQUE` aplicado em INSERT/UPDATE) e a **preservação** de
-//! triggers/views (copiados verbatim, rootpage 0). `WITHOUT ROWID` continua **recusado**
-//! com erro explícito (armazenamento diferente; faseado) — nunca se perde estrutura em
-//! silêncio.
+//! raiz a cada escrita, com `UNIQUE` aplicado em INSERT/UPDATE), **tabelas `WITHOUT ROWID`**
+//! (armazenadas na B-tree de índice da PRIMARY KEY, ordenadas/únicas pela PK) e a
+//! **preservação** de triggers/views (copiados verbatim, rootpage 0). O `SELECT` (em
+//! memória) é rico: agregações, `GROUP BY`/`HAVING`, `JOIN` e `ORDER BY` multi-coluna.
 
 use crate::sqlite::{parse_columns, Cell, Db, IndexDef, SchemaDump, TableDump};
 
@@ -528,6 +528,57 @@ fn build_index_btree(pager: &mut Pager, recs: &[Vec<u8>]) -> Result<usize, Strin
     Ok(level[0].page)
 }
 
+/// Serializa uma tabela `WITHOUT ROWID` como B-tree de índice: cada linha vira um registo na
+/// **ordem física** do SQLite (colunas da PK primeiro, na ordem da PK; depois as restantes
+/// pela ordem declarada), os registos são ordenados pela chave da PK (collation BINARY) e a
+/// unicidade da PK é imposta. Devolve a página raiz. Erro claro em colisão de PK ou PK NULL.
+fn serialize_without_rowid(pager: &mut Pager, t: &TableDump, pk: &[usize]) -> Result<usize, String> {
+    let ncols = t.columns.len();
+    // ordem física: PK primeiro, depois as não-PK pela ordem declarada.
+    let mut order: Vec<usize> = pk.to_vec();
+    for i in 0..ncols {
+        if !pk.contains(&i) {
+            order.push(i);
+        }
+    }
+    // monta (chave_pk, registo_físico) por linha, validando NULL e duplicados na PK.
+    let mut entries: Vec<(Vec<Cell>, Vec<u8>)> = Vec::with_capacity(t.rows.len());
+    let mut seen_keys: Vec<Vec<Cell>> = Vec::new();
+    for (_k, row) in &t.rows {
+        let key: Vec<Cell> = pk.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
+        if key.iter().any(|c| matches!(c, Cell::Null)) {
+            return Err(format!(
+                "sqlite write: NOT NULL constraint failed: PRIMARY KEY column of WITHOUT ROWID table `{}`",
+                t.name
+            ));
+        }
+        if seen_keys.iter().any(|k| keys_equal(k, &key)) {
+            return Err(format!(
+                "sqlite write: UNIQUE constraint failed: PRIMARY KEY of WITHOUT ROWID table `{}`",
+                t.name
+            ));
+        }
+        seen_keys.push(key.clone());
+        let phys: Vec<Cell> = order.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
+        entries.push((key, encode_record(&phys, None)));
+    }
+    // ordena pela chave da PK (BINARY), tal como o SQLite numa B-tree de índice.
+    entries.sort_by(|(ka, _), (kb, _)| cmp_index_key_cols(ka, kb));
+    let recs: Vec<Vec<u8>> = entries.into_iter().map(|(_, r)| r).collect();
+    build_index_btree(pager, &recs)
+}
+
+/// Comparação de chaves multi-coluna (sem tiebreak de rowid — WITHOUT ROWID exige PK única).
+fn cmp_index_key_cols(a: &[Cell], b: &[Cell]) -> std::cmp::Ordering {
+    for (x, y) in a.iter().zip(b.iter()) {
+        let o = cmp_index_cell(x, y);
+        if o != std::cmp::Ordering::Equal {
+            return o;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
 /// Escreve o cabeçalho de 100 bytes da BD em `file[0..100]`.
 fn write_db_header(file: &mut [u8], page_size: usize, total_pages: u32) {
     file[0..16].copy_from_slice(SQLITE_HEADER);
@@ -569,13 +620,18 @@ fn serialize(page_size: usize, schema: &SchemaDump) -> Result<Vec<u8>, String> {
         ]);
     };
 
-    // 1) cada tabela → B-tree (páginas ≥ 2).
+    // 1) cada tabela → B-tree (páginas ≥ 2). Tabelas WITHOUT ROWID usam uma B-tree de índice
+    //    (folha 0x0a/interior 0x02) ordenada pela PK; as restantes uma B-tree de tabela.
     let any_autoinc = tables.iter().any(|t| t.autoincrement);
     for t in tables.iter() {
-        let mut recs: Vec<(i64, Vec<u8>)> =
-            t.rows.iter().map(|(rid, cells)| (*rid, encode_record(cells, t.ipk))).collect();
-        recs.sort_by_key(|(rid, _)| *rid);
-        let root = build_table_btree(&mut pager, &recs)?;
+        let root = if let Some(pk) = &t.without_rowid_pk {
+            serialize_without_rowid(&mut pager, t, pk)?
+        } else {
+            let mut recs: Vec<(i64, Vec<u8>)> =
+                t.rows.iter().map(|(rid, cells)| (*rid, encode_record(cells, t.ipk))).collect();
+            recs.sort_by_key(|(rid, _)| *rid);
+            build_table_btree(&mut pager, &recs)?
+        };
         push_master(&mut schema_rows, "table", &t.name, &t.name, root as i64, &t.sql);
     }
 
@@ -979,6 +1035,35 @@ fn check_unique(schema: &SchemaDump, table: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Para uma tabela `WITHOUT ROWID`, valida que a PRIMARY KEY é única e não-NULL em todas as
+/// linhas atuais. Sem efeito em tabelas *rowid* normais.
+fn check_without_rowid_pk(schema: &SchemaDump, table: &str) -> Result<(), String> {
+    let t = match schema.tables.iter().find(|t| t.name.eq_ignore_ascii_case(table)) {
+        Some(t) => t,
+        None => return Ok(()),
+    };
+    let pk = match &t.without_rowid_pk {
+        Some(pk) => pk,
+        None => return Ok(()),
+    };
+    let mut seen: Vec<Vec<Cell>> = Vec::new();
+    for (_k, row) in &t.rows {
+        let key: Vec<Cell> = pk.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
+        if key.iter().any(|c| matches!(c, Cell::Null)) {
+            return Err(format!(
+                "sqlite write: NOT NULL constraint failed: PRIMARY KEY column of WITHOUT ROWID table `{table}`"
+            ));
+        }
+        if seen.iter().any(|k| keys_equal(k, &key)) {
+            return Err(format!(
+                "sqlite write: UNIQUE constraint failed: PRIMARY KEY of WITHOUT ROWID table `{table}`"
+            ));
+        }
+        seen.push(key);
+    }
+    Ok(())
+}
+
 /// Igualdade de chaves de índice (mesma semântica de comparação do índice).
 fn keys_equal(a: &[Cell], b: &[Cell]) -> bool {
     a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| cmp_index_cell(x, y) == std::cmp::Ordering::Equal)
@@ -1148,7 +1233,17 @@ fn parse_operand(p: &mut P) -> Result<Operand, String> {
             p.i += 1;
             Ok(Operand::Lit(Cell::Null))
         }
-        Some(Tok::Word(_)) => Ok(Operand::Col(p.ident()?)),
+        Some(Tok::Word(_)) => {
+            // suporta refs qualificadas `alias.col` (guardadas como "alias.col").
+            let first = p.ident()?;
+            if matches!(p.peek(), Some(Tok::Punct('.'))) {
+                p.i += 1;
+                let second = p.ident()?;
+                Ok(Operand::Col(format!("{first}.{second}")))
+            } else {
+                Ok(Operand::Col(first))
+            }
+        }
         Some(Tok::Str(_)) | Some(Tok::Num(_)) | Some(Tok::Blob(_)) => Ok(Operand::Lit(p.value()?)),
         other => Err(format!("sqlite write: expected a column or literal in WHERE, got {other:?}")),
     }
@@ -1362,14 +1457,50 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                 None => return Err("sqlite write: unterminated CREATE TABLE".to_string()),
             }
         }
+        // o SQL canónico das colunas é o que está entre o nome e o `)` (sem opções de tabela).
         let create_sql = render_tokens(&p.t[start..p.i]);
-        let full_sql = format!("CREATE TABLE {create_sql}");
+        // opções de tabela após o `)`: apanha `WITHOUT ROWID` (a única que suportamos).
+        let mut without_rowid_opt = false;
+        if p.eat_kw("without") {
+            p.expect_kw("rowid")?;
+            without_rowid_opt = true;
+        }
+        // `STRICT` (e outras opções) não é suportada (recusa para não fingir).
+        if let Some(Tok::Word(w)) = p.peek() {
+            if w.eq_ignore_ascii_case("strict") {
+                return Err("sqlite write: STRICT tables are not supported".to_string());
+            }
+        }
+        let full_sql = if without_rowid_opt {
+            format!("CREATE TABLE {create_sql} WITHOUT ROWID")
+        } else {
+            format!("CREATE TABLE {create_sql}")
+        };
         let (columns, ipk, _real) = parse_columns(&full_sql);
         if columns.is_empty() {
             return Err("sqlite write: CREATE TABLE needs at least one column".to_string());
         }
         let autoincrement = full_sql.to_ascii_uppercase().contains("AUTOINCREMENT");
-        schema.tables.push(TableDump { name, sql: full_sql, columns, ipk, autoincrement, rows: Vec::new() });
+        let without_rowid_pk = if crate::sqlite::is_without_rowid(&full_sql) {
+            let pk = crate::sqlite::without_rowid_pk_indices(&full_sql, &columns);
+            if pk.is_empty() {
+                return Err(format!(
+                    "sqlite write: WITHOUT ROWID table `{name}` requires a PRIMARY KEY"
+                ));
+            }
+            Some(pk)
+        } else {
+            None
+        };
+        schema.tables.push(TableDump {
+            name,
+            sql: full_sql,
+            columns,
+            ipk,
+            autoincrement,
+            without_rowid_pk,
+            rows: Vec::new(),
+        });
         Ok(0)
     } else if p.eat_kw("drop") {
         if p.eat_kw("index") {
@@ -1452,23 +1583,31 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                     }
                 }
             }
-            // determina o rowid (com a regra AUTOINCREMENT quando aplicável).
-            let explicit_rowid = match t.ipk.and_then(|i| row.get(i)) {
-                Some(Cell::Int(n)) => Some(*n),
-                _ => None,
-            };
-            let rowid = match explicit_rowid {
-                Some(n) => n,
-                None if autoinc => max_rowid(t).max(new_seq) + 1,
-                None => max_rowid(t) + 1,
-            };
-            if autoinc && rowid > new_seq {
-                new_seq = rowid;
+            if t.without_rowid_pk.is_some() {
+                // WITHOUT ROWID: não há rowid nem alias da ipk — guarda a linha tal-e-qual
+                // (os valores da PK vêm do utilizador). A chave `i64` é só sintética: a
+                // ordem real é imposta pela PK na serialização. Unicidade validada abaixo.
+                let synthetic = max_rowid(t) + 1;
+                t.rows.push((synthetic, row));
+            } else {
+                // determina o rowid (com a regra AUTOINCREMENT quando aplicável).
+                let explicit_rowid = match t.ipk.and_then(|i| row.get(i)) {
+                    Some(Cell::Int(n)) => Some(*n),
+                    _ => None,
+                };
+                let rowid = match explicit_rowid {
+                    Some(n) => n,
+                    None if autoinc => max_rowid(t).max(new_seq) + 1,
+                    None => max_rowid(t) + 1,
+                };
+                if autoinc && rowid > new_seq {
+                    new_seq = rowid;
+                }
+                if let Some(i) = t.ipk {
+                    row[i] = Cell::Int(rowid); // a coluna ipk reflete o rowid
+                }
+                t.rows.push((rowid, row));
             }
-            if let Some(i) = t.ipk {
-                row[i] = Cell::Int(rowid); // a coluna ipk reflete o rowid
-            }
-            t.rows.push((rowid, row));
             count += 1;
             if matches!(p.peek(), Some(Tok::Punct(','))) {
                 p.i += 1;
@@ -1479,9 +1618,10 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
         if autoinc {
             set_seq(schema, &name, new_seq);
         }
-        // valida UNIQUE; em conflito desfaz as linhas adicionadas e o seq (a escrita é
-        // atómica, mas o estado em memória deve ficar limpo para statements seguintes).
-        if let Err(e) = check_unique(schema, &name) {
+        // valida UNIQUE (índices) + PK de WITHOUT ROWID; em conflito desfaz as linhas
+        // adicionadas e o seq (a escrita é atómica, mas o estado em memória deve ficar limpo
+        // para statements seguintes).
+        if let Err(e) = check_unique(schema, &name).and_then(|()| check_without_rowid_pk(schema, &name)) {
             if let Ok(t) = find_table(&mut schema.tables, &name) {
                 t.rows.truncate(rows_before);
             }
@@ -1541,7 +1681,8 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
         for (c, v) in &sets {
             set_idx.push((col_index(t, c)?, v.clone()));
         }
-        let ipk = t.ipk;
+        // WITHOUT ROWID não tem alias da ipk (a `i64` é só sintética) → não sincroniza.
+        let ipk = if t.without_rowid_pk.is_some() { None } else { t.ipk };
         let mut count = 0;
         for (rid, row) in t.rows.iter_mut() {
             if where_keeps(&wc, *rid, row, &cols)? {
@@ -1557,6 +1698,7 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
             }
         }
         check_unique(schema, &name)?;
+        check_without_rowid_pk(schema, &name)?;
         Ok(count)
     } else {
         Err(format!("sqlite write: unsupported statement (starts with {:?})", p.peek()))
@@ -1664,14 +1806,127 @@ fn render_tokens(toks: &[Tok]) -> String {
 
 // ── SELECT (consulta em memória) ─────────────────────────────────────────────
 
-/// Um `SELECT ... FROM ... [WHERE] [ORDER BY] [LIMIT]` já parseado.
-struct SelectStmt {
-    /// `None` = `SELECT *`; senão a lista de colunas projetadas (na ordem pedida).
-    projection: Option<Vec<String>>,
+/// Funções de agregação suportadas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AggFn {
+    Count, // COUNT(*) ou COUNT(col)
+    Sum,
+    Avg,
+    Min,
+    Max,
+    Total,
+}
+
+/// Um item da lista de projeção do SELECT.
+#[derive(Debug, Clone)]
+enum SelItem {
+    /// `*` (todas as colunas de todas as tabelas, na ordem do FROM/JOIN).
+    Star,
+    /// `alias.*` (todas as colunas de uma tabela/alias).
+    QualStar(String),
+    /// Uma coluna (qualificada ou não), com alias de saída opcional (`AS`).
+    Col { name: String, out: Option<String> },
+    /// Uma agregação `FN(*)` ou `FN(col)`, com alias de saída opcional.
+    Agg { func: AggFn, arg: Option<String>, star: bool, out: Option<String> },
+}
+
+/// Uma fonte de tabela no FROM/JOIN: nome real + alias (= nome se não houver `AS`/alias).
+#[derive(Debug, Clone)]
+struct Source {
     table: String,
+    alias: String,
+}
+
+/// Um JOIN: a tabela junta + a condição `ON a.x = b.y` (apenas igualdade de colunas em v1).
+#[derive(Debug, Clone)]
+struct Join {
+    src: Source,
+    /// `(esquerda, direita)` da condição `ON left = right` (refs de coluna qualificadas/não).
+    on: Option<(String, String)>,
+}
+
+/// Um `SELECT ... FROM ... [JOIN ...] [WHERE] [GROUP BY] [HAVING] [ORDER BY] [LIMIT]`.
+struct SelectStmt {
+    items: Vec<SelItem>,
+    from: Source,
+    joins: Vec<Join>,
     where_clause: Option<Expr>,
-    order_by: Option<(String, bool)>, // (coluna, descendente?)
+    group_by: Vec<String>,
+    having: Option<Expr>,
+    order_by: Vec<(String, bool)>, // (coluna, descendente?)
     limit: Option<i64>,
+}
+
+/// Lê uma referência de coluna possivelmente qualificada `alias.col` (ou `col`).
+fn parse_colref(p: &mut P) -> Result<String, String> {
+    let first = p.ident()?;
+    if matches!(p.peek(), Some(Tok::Punct('.'))) {
+        p.i += 1;
+        // `alias.*` é tratado pelo chamador; aqui só `alias.col`.
+        let second = p.ident()?;
+        Ok(format!("{first}.{second}"))
+    } else {
+        Ok(first)
+    }
+}
+
+/// Tenta parsear `FN ( ... )` como agregação. `None` (sem consumir) se não for uma.
+fn try_parse_agg(p: &mut P) -> Result<Option<(AggFn, Option<String>, bool)>, String> {
+    let func = match p.peek() {
+        Some(Tok::Word(w)) => match w.to_ascii_uppercase().as_str() {
+            "COUNT" => AggFn::Count,
+            "SUM" => AggFn::Sum,
+            "AVG" => AggFn::Avg,
+            "MIN" => AggFn::Min,
+            "MAX" => AggFn::Max,
+            "TOTAL" => AggFn::Total,
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    // só é agregação se vier `(` logo a seguir.
+    if !matches!(p.t.get(p.i + 1), Some(Tok::Punct('('))) {
+        return Ok(None);
+    }
+    p.i += 2; // consome FN e (
+    if matches!(p.peek(), Some(Tok::Punct('*'))) {
+        p.i += 1;
+        p.expect_punct(')')?;
+        return Ok(Some((func, None, true)));
+    }
+    let arg = parse_colref(p)?;
+    p.expect_punct(')')?;
+    Ok(Some((func, Some(arg), false)))
+}
+
+/// `AS out` ou um identificador-alias implícito (sem `AS`). `None` se não houver alias.
+fn parse_out_alias(p: &mut P) -> Option<String> {
+    if p.eat_kw("as") {
+        return p.ident().ok();
+    }
+    // alias implícito: um Word que não seja palavra-chave de continuação.
+    if let Some(Tok::Word(w)) = p.peek() {
+        let kw = w.to_ascii_uppercase();
+        if !matches!(kw.as_str(), "FROM" | "WHERE" | "GROUP" | "ORDER" | "HAVING" | "LIMIT" | "JOIN" | "INNER" | "LEFT" | "CROSS" | "ON" | "AND" | "OR") {
+            return p.ident().ok();
+        }
+    }
+    None
+}
+
+/// Lê uma fonte de tabela `nome [AS alias | alias]`.
+fn parse_source(p: &mut P) -> Result<Source, String> {
+    let table = p.ident()?;
+    let mut alias = table.clone();
+    if p.eat_kw("as") {
+        alias = p.ident()?;
+    } else if let Some(Tok::Word(w)) = p.peek() {
+        let kw = w.to_ascii_uppercase();
+        if !matches!(kw.as_str(), "WHERE" | "GROUP" | "ORDER" | "HAVING" | "LIMIT" | "JOIN" | "INNER" | "LEFT" | "CROSS" | "ON") {
+            alias = p.ident()?;
+        }
+    }
+    Ok(Source { table, alias })
 }
 
 /// Parseia um único `SELECT`. Devolve erro se a SQL não for um SELECT suportado.
@@ -1681,39 +1936,115 @@ fn parse_select(sql: &str) -> Result<SelectStmt, String> {
     if !p.eat_kw("select") {
         return Err("sqlite query: only SELECT statements are supported here".to_string());
     }
-    // projeção: `*` ou lista de colunas.
-    let projection = if matches!(p.peek(), Some(Tok::Punct('*'))) {
-        p.i += 1;
-        None
-    } else {
-        let mut cols = Vec::new();
+    let _ = p.eat_kw("all"); // `SELECT ALL` = sem DISTINCT (DISTINCT não suportado).
+    // lista de projeção.
+    let mut items = Vec::new();
+    loop {
+        if matches!(p.peek(), Some(Tok::Punct('*'))) {
+            p.i += 1;
+            items.push(SelItem::Star);
+        } else if let Some((func, arg, star)) = try_parse_agg(&mut p)? {
+            let out = parse_out_alias(&mut p);
+            items.push(SelItem::Agg { func, arg, star, out });
+        } else {
+            // `alias.*` ou `alias.col`/`col` [AS out].
+            let first = p.ident()?;
+            if matches!(p.peek(), Some(Tok::Punct('.'))) && matches!(p.t.get(p.i + 1), Some(Tok::Punct('*'))) {
+                p.i += 2;
+                items.push(SelItem::QualStar(first));
+            } else if matches!(p.peek(), Some(Tok::Punct('.'))) {
+                p.i += 1;
+                let second = p.ident()?;
+                let out = parse_out_alias(&mut p);
+                items.push(SelItem::Col { name: format!("{first}.{second}"), out });
+            } else {
+                let out = parse_out_alias(&mut p);
+                items.push(SelItem::Col { name: first, out });
+            }
+        }
+        if matches!(p.peek(), Some(Tok::Punct(','))) {
+            p.i += 1;
+            continue;
+        }
+        break;
+    }
+    p.expect_kw("from")?;
+    let from = parse_source(&mut p)?;
+    // JOINs (INNER JOIN ... ON ...; `,`-style cross join; CROSS JOIN).
+    let mut joins = Vec::new();
+    loop {
+        if matches!(p.peek(), Some(Tok::Punct(','))) {
+            p.i += 1;
+            let src = parse_source(&mut p)?;
+            joins.push(Join { src, on: None });
+            continue;
+        }
+        // [INNER|CROSS] JOIN src [ON l = r]
+        let is_join = {
+            let save = p.i;
+            let _ = p.eat_kw("inner");
+            let _ = p.eat_kw("cross");
+            if p.eat_kw("join") {
+                true
+            } else {
+                p.i = save;
+                false
+            }
+        };
+        if !is_join {
+            break;
+        }
+        let src = parse_source(&mut p)?;
+        let on = if p.eat_kw("on") {
+            let l = parse_colref(&mut p)?;
+            // só igualdade de colunas: `l = r`.
+            match peek_cmp(&p) {
+                Some(CmpOp::Eq) => p.i += 1,
+                _ => return Err("sqlite query: JOIN ON supports only `a.x = b.y` equality in v1".to_string()),
+            }
+            let r = parse_colref(&mut p)?;
+            Some((l, r))
+        } else {
+            None
+        };
+        joins.push(Join { src, on });
+    }
+    let where_clause = parse_where(&mut p)?;
+    // GROUP BY col[, col...]
+    let mut group_by = Vec::new();
+    if p.eat_kw("group") {
+        p.expect_kw("by")?;
         loop {
-            cols.push(p.ident()?);
+            group_by.push(parse_colref(&mut p)?);
             if matches!(p.peek(), Some(Tok::Punct(','))) {
                 p.i += 1;
                 continue;
             }
             break;
         }
-        Some(cols)
-    };
-    p.expect_kw("from")?;
-    let table = p.ident()?;
-    let where_clause = parse_where(&mut p)?;
-    // ORDER BY col [ASC|DESC]
-    let order_by = if p.eat_kw("order") {
+    }
+    // HAVING <expr> (reusa o motor de WHERE).
+    let having = if p.eat_kw("having") { Some(parse_or(&mut p)?) } else { None };
+    // ORDER BY col [ASC|DESC] [, col [ASC|DESC]]...
+    let mut order_by = Vec::new();
+    if p.eat_kw("order") {
         p.expect_kw("by")?;
-        let col = p.ident()?;
-        let desc = if p.eat_kw("desc") {
-            true
-        } else {
-            let _ = p.eat_kw("asc");
-            false
-        };
-        Some((col, desc))
-    } else {
-        None
-    };
+        loop {
+            let col = parse_colref(&mut p)?;
+            let desc = if p.eat_kw("desc") {
+                true
+            } else {
+                let _ = p.eat_kw("asc");
+                false
+            };
+            order_by.push((col, desc));
+            if matches!(p.peek(), Some(Tok::Punct(','))) {
+                p.i += 1;
+                continue;
+            }
+            break;
+        }
+    }
     // LIMIT n
     let limit = if p.eat_kw("limit") {
         match p.value()? {
@@ -1723,14 +2054,13 @@ fn parse_select(sql: &str) -> Result<SelectStmt, String> {
     } else {
         None
     };
-    // resto (até ; ou fim) tem de estar vazio.
     if matches!(p.peek(), Some(Tok::Punct(';'))) {
         p.i += 1;
     }
     if p.peek().is_some() {
         return Err(format!("sqlite query: unexpected trailing tokens in SELECT (near {:?})", p.peek()));
     }
-    Ok(SelectStmt { projection, table, where_clause, order_by, limit })
+    Ok(SelectStmt { items, from, joins, where_clause, group_by, having, order_by, limit })
 }
 
 /// Ordenação total e estável para o ORDER BY (NULLs primeiro, depois números, depois
@@ -1754,88 +2084,632 @@ fn cmp_for_order(a: &Cell, b: &Cell) -> std::cmp::Ordering {
         .then_with(|| ba.cmp(bb))
 }
 
-/// Executa um `SELECT` contra o ficheiro SQLite em `path`, **em memória**: lê a tabela
-/// via o leitor, filtra pelo WHERE, projeta as colunas, ordena por ORDER BY e aplica
-/// LIMIT. Devolve `(colunas_de_saída, linhas)` para o chamador montar os mapas.
+/// Descritor de uma coluna na linha (potencialmente juntada): `(alias_da_tabela, nome)`.
+#[derive(Clone)]
+struct JoinCol {
+    alias: String,
+    name: String,
+}
+
+/// Resolve uma referência de coluna (`alias.col` ou `col`) num índice na linha juntada.
+/// Erro claro se não existir ou se um nome não-qualificado for ambíguo (em ≥2 tabelas).
+fn resolve_col(cols: &[JoinCol], reference: &str) -> Result<usize, String> {
+    if let Some((a, c)) = reference.split_once('.') {
+        for (i, jc) in cols.iter().enumerate() {
+            if jc.alias.eq_ignore_ascii_case(a) && jc.name.eq_ignore_ascii_case(c) {
+                return Ok(i);
+            }
+        }
+        return Err(format!("sqlite query: no such column `{reference}`"));
+    }
+    let mut found = None;
+    for (i, jc) in cols.iter().enumerate() {
+        if jc.name.eq_ignore_ascii_case(reference) {
+            if found.is_some() {
+                return Err(format!("sqlite query: ambiguous column name `{reference}`"));
+            }
+            found = Some(i);
+        }
+    }
+    found.ok_or_else(|| format!("sqlite query: no such column `{reference}`"))
+}
+
+/// Avalia uma expressão (WHERE/HAVING) sobre uma linha juntada, resolvendo colunas pela
+/// `resolve_col` (suporta `alias.col`). Espelha a lógica ternária de `eval`.
+fn eval_join(expr: &Expr, row: &[Cell], cols: &[JoinCol]) -> Result<Tri, String> {
+    let val = |op: &Operand| -> Result<Cell, String> {
+        match op {
+            Operand::Lit(c) => Ok(c.clone()),
+            Operand::Col(name) => {
+                let idx = resolve_col(cols, name)?;
+                Ok(row.get(idx).cloned().unwrap_or(Cell::Null))
+            }
+        }
+    };
+    match expr {
+        Expr::Cmp(l, op, r) => {
+            let a = val(l)?;
+            let b = val(r)?;
+            Ok(match cmp_cells(&a, &b) {
+                None => Tri::Unknown,
+                Some(ord) => {
+                    use std::cmp::Ordering::*;
+                    let res = match op {
+                        CmpOp::Eq => ord == Equal,
+                        CmpOp::Ne => ord != Equal,
+                        CmpOp::Lt => ord == Less,
+                        CmpOp::Le => ord != Greater,
+                        CmpOp::Gt => ord == Greater,
+                        CmpOp::Ge => ord != Less,
+                    };
+                    Tri::from_bool(res)
+                }
+            })
+        }
+        Expr::IsNull(o, negated) => {
+            let v = val(o)?;
+            let is_null = matches!(v, Cell::Null);
+            Ok(Tri::from_bool(if *negated { !is_null } else { is_null }))
+        }
+        Expr::Like(o, pat, negated) => {
+            let v = val(o)?;
+            let pp = val(pat)?;
+            match (&v, &pp) {
+                (Cell::Text(s), Cell::Text(pattern)) => {
+                    let m = like_match(pattern, s);
+                    Ok(Tri::from_bool(if *negated { !m } else { m }))
+                }
+                _ => Ok(Tri::Unknown),
+            }
+        }
+        Expr::Not(e) => Ok(match eval_join(e, row, cols)? {
+            Tri::True => Tri::False,
+            Tri::False => Tri::True,
+            Tri::Unknown => Tri::Unknown,
+        }),
+        Expr::And(a, b) => {
+            let x = eval_join(a, row, cols)?;
+            if x == Tri::False {
+                return Ok(Tri::False);
+            }
+            let y = eval_join(b, row, cols)?;
+            Ok(match (x, y) {
+                (_, Tri::False) => Tri::False,
+                (Tri::True, Tri::True) => Tri::True,
+                _ => Tri::Unknown,
+            })
+        }
+        Expr::Or(a, b) => {
+            let x = eval_join(a, row, cols)?;
+            if x == Tri::True {
+                return Ok(Tri::True);
+            }
+            let y = eval_join(b, row, cols)?;
+            Ok(match (x, y) {
+                (_, Tri::True) => Tri::True,
+                (Tri::False, Tri::False) => Tri::False,
+                _ => Tri::Unknown,
+            })
+        }
+    }
+}
+
+/// Acumulador de uma agregação sobre um grupo de linhas.
+struct AggState {
+    count: i64,        // nº de valores não-NULL (ou nº de linhas para COUNT(*))
+    sum: f64,          // soma (para SUM/AVG/TOTAL)
+    saw_numeric: bool, // viu pelo menos um valor numérico (SUM devolve NULL se nunca)
+    min: Option<Cell>,
+    max: Option<Cell>,
+}
+impl AggState {
+    fn new() -> Self {
+        AggState { count: 0, sum: 0.0, saw_numeric: false, min: None, max: None }
+    }
+    fn push(&mut self, v: &Cell) {
+        if matches!(v, Cell::Null) {
+            return;
+        }
+        self.count += 1;
+        if let Some(n) = numeric(v) {
+            self.sum += n;
+            self.saw_numeric = true;
+        }
+        self.min = Some(match self.min.take() {
+            None => v.clone(),
+            Some(cur) => if cmp_for_order(v, &cur) == std::cmp::Ordering::Less { v.clone() } else { cur },
+        });
+        self.max = Some(match self.max.take() {
+            None => v.clone(),
+            Some(cur) => if cmp_for_order(v, &cur) == std::cmp::Ordering::Greater { v.clone() } else { cur },
+        });
+    }
+}
+
+/// Valor numérico de uma célula (int/float → f64), `None` se não-numérica.
+fn numeric(c: &Cell) -> Option<f64> {
+    match c {
+        Cell::Int(n) => Some(*n as f64),
+        Cell::Float(f) => Some(*f),
+        _ => None,
+    }
+}
+
+/// Executa um `SELECT` contra o ficheiro SQLite em `path`, **em memória**: lê as tabelas via
+/// o leitor, junta (nested-loop), filtra pelo WHERE, agrupa (GROUP BY/agregações), filtra por
+/// HAVING, ordena (ORDER BY multi-coluna) e aplica LIMIT. Devolve `(colunas_de_saída, linhas)`.
 pub fn query(path: &str, sql: &str) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
     let stmt = parse_select(sql)?;
     let bytes = std::fs::read(path).map_err(|e| format!("sqlite query: could not read '{path}': {e}"))?;
     let db = Db::open(bytes)?;
-    let columns = db.columns(&stmt.table)?;
-    let rows = db.rows(&stmt.table)?;
-    // O leitor não expõe os rowids junto das linhas; para tabelas rowid simples a coluna
-    // INTEGER PRIMARY KEY já contém o rowid, mas para suportar `WHERE rowid = N` quando
-    // não há ipk, relemos com os rowids via dump_for_write.
-    let with_rowid = db.dump_for_write().ok().and_then(|tables| {
-        tables.into_iter().find(|t| t.name.eq_ignore_ascii_case(&stmt.table)).map(|t| t.rows)
-    });
-    // pares (rowid, linha) — usa o dump quando disponível (rowids reais), senão um índice.
-    let indexed: Vec<(i64, Vec<Cell>)> = match with_rowid {
-        Some(r) => r,
-        None => rows.iter().enumerate().map(|(i, r)| ((i + 1) as i64, r.clone())).collect(),
-    };
 
-    // 1) filtra pelo WHERE.
-    let mut kept: Vec<(i64, Vec<Cell>)> = Vec::new();
-    for (rid, row) in &indexed {
-        if where_keeps(&stmt.where_clause, *rid, row, &columns)? {
-            kept.push((*rid, row.clone()));
+    // 1) carrega cada fonte (FROM + JOINs) e constrói o esquema juntado.
+    let mut sources: Vec<&Source> = vec![&stmt.from];
+    for j in &stmt.joins {
+        sources.push(&j.src);
+    }
+    let mut per_source_cols: Vec<Vec<String>> = Vec::new();
+    let mut per_source_rows: Vec<Vec<Vec<Cell>>> = Vec::new();
+    let mut join_cols: Vec<JoinCol> = Vec::new();
+    for s in &sources {
+        let cols = db.columns(&s.table)?;
+        let rows = db.rows(&s.table)?;
+        for c in &cols {
+            join_cols.push(JoinCol { alias: s.alias.clone(), name: c.clone() });
+        }
+        per_source_cols.push(cols);
+        per_source_rows.push(rows);
+    }
+
+    // 2) produto/junção nested-loop. Começa com a 1ª fonte; junta as restantes aplicando a
+    //    condição ON (igualdade de colunas) se existir.
+    let mut joined: Vec<Vec<Cell>> = per_source_rows[0].clone();
+    let mut cols_so_far: Vec<JoinCol> = per_source_cols[0]
+        .iter()
+        .map(|c| JoinCol { alias: sources[0].alias.clone(), name: c.clone() })
+        .collect();
+    for (si, j) in stmt.joins.iter().enumerate() {
+        let right_rows = &per_source_rows[si + 1];
+        let right_cols: Vec<JoinCol> = per_source_cols[si + 1]
+            .iter()
+            .map(|c| JoinCol { alias: sources[si + 1].alias.clone(), name: c.clone() })
+            .collect();
+        // resolve a condição ON em índices (um na esquerda acumulada, outro na direita).
+        let on_idx = match &j.on {
+            None => None,
+            Some((l, r)) => {
+                // descobre qual lado pertence à esquerda acumulada e qual à direita.
+                let (li, ri) = resolve_on_pair(&cols_so_far, &right_cols, l, r)?;
+                Some((li, ri))
+            }
+        };
+        let mut next: Vec<Vec<Cell>> = Vec::new();
+        for lrow in &joined {
+            for rrow in right_rows {
+                let keep = match on_idx {
+                    None => true, // cross join
+                    Some((li, ri)) => {
+                        let a = lrow.get(li).unwrap_or(&Cell::Null);
+                        let b = rrow.get(ri).unwrap_or(&Cell::Null);
+                        cmp_cells(a, b) == Some(std::cmp::Ordering::Equal)
+                    }
+                };
+                if keep {
+                    let mut row = lrow.clone();
+                    row.extend(rrow.iter().cloned());
+                    next.push(row);
+                }
+            }
+        }
+        joined = next;
+        cols_so_far.extend(right_cols);
+    }
+    let cols = join_cols; // esquema final (= cols_so_far)
+    debug_assert_eq!(cols.len(), cols_so_far.len());
+
+    // 3) WHERE.
+    let mut kept: Vec<Vec<Cell>> = Vec::new();
+    for row in joined {
+        let pass = match &stmt.where_clause {
+            None => true,
+            Some(e) => eval_join(e, &row, &cols)? == Tri::True,
+        };
+        if pass {
+            kept.push(row);
         }
     }
 
-    // 2) ORDER BY (estável; chave = coluna pedida, ou rowid).
-    if let Some((col, desc)) = &stmt.order_by {
-        let key_idx = if col.eq_ignore_ascii_case("rowid") {
-            None
-        } else {
-            Some(
-                columns
-                    .iter()
-                    .position(|c| c.eq_ignore_ascii_case(col))
-                    .ok_or_else(|| format!("sqlite query: no such column `{col}` in ORDER BY"))?,
-            )
-        };
-        kept.sort_by(|(ra, a), (rb, b)| {
-            let ord = match key_idx {
-                None => ra.cmp(rb),
-                Some(i) => cmp_for_order(a.get(i).unwrap_or(&Cell::Null), b.get(i).unwrap_or(&Cell::Null)),
-            };
-            if *desc {
-                ord.reverse()
-            } else {
-                ord
+    // determina se há agregações na projeção.
+    let has_agg = stmt.items.iter().any(|it| matches!(it, SelItem::Agg { .. }));
+
+    if has_agg || !stmt.group_by.is_empty() {
+        return finish_grouped(&stmt, &cols, kept);
+    }
+
+    // ── caminho simples (sem agregação/GROUP BY): projeção direta ────────────
+    let (out_cols, plan) = build_projection(&stmt.items, &cols)?;
+
+    // ORDER BY multi-coluna.
+    order_rows(&mut kept, &stmt.order_by, &cols)?;
+    // LIMIT.
+    if let Some(n) = stmt.limit {
+        kept.truncate(n.max(0) as usize);
+    }
+    let out_rows: Vec<Vec<Cell>> = kept
+        .into_iter()
+        .map(|row| project_row(&plan, &row))
+        .collect();
+    Ok((out_cols, out_rows))
+}
+
+/// Resolve `alias.col`/`col` para o lado certo de um JOIN ON (esquerda acumulada vs direita).
+fn resolve_on_pair(left: &[JoinCol], right: &[JoinCol], a: &str, b: &str) -> Result<(usize, usize), String> {
+    // tenta a∈left & b∈right; senão a∈right & b∈left.
+    if let (Ok(li), Ok(ri)) = (resolve_col(left, a), resolve_col(right, b)) {
+        return Ok((li, ri));
+    }
+    if let (Ok(ri), Ok(li)) = (resolve_col(right, a), resolve_col(left, b)) {
+        return Ok((li, ri));
+    }
+    Err(format!("sqlite query: JOIN ON columns `{a}` / `{b}` do not resolve to the two joined tables"))
+}
+
+/// Constrói o plano de projeção (caminho sem agregação): expande `*`/`alias.*` e resolve
+/// cada coluna a um índice na linha juntada. Devolve `(nomes_de_saída, índices)`.
+fn build_projection(items: &[SelItem], cols: &[JoinCol]) -> Result<(Vec<String>, Vec<usize>), String> {
+    let mut names = Vec::new();
+    let mut plan = Vec::new();
+    for it in items {
+        match it {
+            SelItem::Star => {
+                for (i, c) in cols.iter().enumerate() {
+                    names.push(c.name.clone());
+                    plan.push(i);
+                }
             }
+            SelItem::QualStar(alias) => {
+                let mut any = false;
+                for (i, c) in cols.iter().enumerate() {
+                    if c.alias.eq_ignore_ascii_case(alias) {
+                        names.push(c.name.clone());
+                        plan.push(i);
+                        any = true;
+                    }
+                }
+                if !any {
+                    return Err(format!("sqlite query: no such table/alias `{alias}` in `{alias}.*`"));
+                }
+            }
+            SelItem::Col { name, out } => {
+                let idx = resolve_col(cols, name)?;
+                names.push(out.clone().unwrap_or_else(|| display_name(name)));
+                plan.push(idx);
+            }
+            SelItem::Agg { .. } => {
+                return Err("sqlite query: aggregate in a non-aggregated projection".to_string());
+            }
+        }
+    }
+    Ok((names, plan))
+}
+
+/// Nome de saída por omissão de uma coluna (sem o prefixo `alias.`, como o SQLite).
+fn display_name(reference: &str) -> String {
+    match reference.split_once('.') {
+        Some((_, c)) => c.to_string(),
+        None => reference.to_string(),
+    }
+}
+
+fn project_row(plan: &[usize], row: &[Cell]) -> Vec<Cell> {
+    plan.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect()
+}
+
+/// Ordena as linhas por uma lista de `(coluna, descendente)` (multi-coluna, estável).
+fn order_rows(rows: &mut [Vec<Cell>], order_by: &[(String, bool)], cols: &[JoinCol]) -> Result<(), String> {
+    if order_by.is_empty() {
+        return Ok(());
+    }
+    let mut keyed: Vec<(usize, bool)> = Vec::new();
+    for (c, desc) in order_by {
+        keyed.push((resolve_col(cols, c)?, *desc));
+    }
+    rows.sort_by(|a, b| {
+        for (idx, desc) in &keyed {
+            let ord = cmp_for_order(a.get(*idx).unwrap_or(&Cell::Null), b.get(*idx).unwrap_or(&Cell::Null));
+            let ord = if *desc { ord.reverse() } else { ord };
+            if ord != std::cmp::Ordering::Equal {
+                return ord;
+            }
+        }
+        std::cmp::Ordering::Equal
+    });
+    Ok(())
+}
+
+/// Caminho com agregação/GROUP BY: agrupa as linhas, calcula agregados por grupo, aplica
+/// HAVING, projeta, ordena e limita. As colunas de saída referenciáveis por ORDER BY/HAVING
+/// incluem os agregados (por nome de saída) e as colunas do grupo.
+fn finish_grouped(stmt: &SelectStmt, cols: &[JoinCol], rows: Vec<Vec<Cell>>) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
+    // índices das colunas de GROUP BY.
+    let group_idx: Vec<usize> = stmt.group_by.iter().map(|c| resolve_col(cols, c)).collect::<Result<_, _>>()?;
+
+    // agrupa: chave = valores das colunas de GROUP BY (na ordem de chave do SQLite). Sem
+    // GROUP BY → um único grupo com todas as linhas.
+    let mut groups: Vec<(Vec<Cell>, Vec<Vec<Cell>>)> = Vec::new();
+    if group_idx.is_empty() {
+        groups.push((Vec::new(), rows));
+    } else {
+        for row in rows {
+            let key: Vec<Cell> = group_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
+            match groups.iter_mut().find(|(k, _)| keys_equal(k, &key)) {
+                Some((_, g)) => g.push(row),
+                None => groups.push((key, vec![row])),
+            }
+        }
+    }
+
+    // pré-resolve as agregações (índice da coluna do argumento, se houver).
+    struct AggSpec {
+        func: AggFn,
+        arg_idx: Option<usize>,
+        star: bool,
+    }
+    let mut agg_specs: Vec<AggSpec> = Vec::new();
+    // mapa: posição do item Agg → índice em agg_specs.
+    let mut item_agg_pos: Vec<Option<usize>> = Vec::new();
+    for it in &stmt.items {
+        if let SelItem::Agg { func, arg, star, .. } = it {
+            let arg_idx = match arg {
+                Some(a) => Some(resolve_col(cols, a)?),
+                None => None,
+            };
+            item_agg_pos.push(Some(agg_specs.len()));
+            agg_specs.push(AggSpec { func: *func, arg_idx, star: *star });
+        } else {
+            item_agg_pos.push(None);
+        }
+    }
+
+    // nomes de saída + plano (qual valor por coluna de saída).
+    let mut out_names: Vec<String> = Vec::new();
+    enum OutCol {
+        Agg(usize),     // índice em agg_specs
+        Group(usize),   // índice da linha (representativo)
+    }
+    let mut out_plan: Vec<OutCol> = Vec::new();
+    for (pos, it) in stmt.items.iter().enumerate() {
+        match it {
+            SelItem::Agg { func, arg, star, out } => {
+                let default = if *star {
+                    format!("{}(*)", agg_name(*func))
+                } else {
+                    format!("{}({})", agg_name(*func), arg.clone().unwrap_or_default())
+                };
+                out_names.push(out.clone().unwrap_or(default));
+                out_plan.push(OutCol::Agg(item_agg_pos[pos].unwrap()));
+            }
+            SelItem::Col { name, out } => {
+                let idx = resolve_col(cols, name)?;
+                out_names.push(out.clone().unwrap_or_else(|| display_name(name)));
+                out_plan.push(OutCol::Group(idx));
+            }
+            SelItem::Star | SelItem::QualStar(_) => {
+                return Err("sqlite query: `*` is not allowed with aggregation/GROUP BY".to_string());
+            }
+        }
+    }
+
+    // calcula cada grupo → uma linha de saída; mantém também a linha representativa e os
+    // valores de agregação por nome, para HAVING/ORDER referenciarem.
+    // Por grupo: (linha_de_saída_projetada, linha_representante_juntada, [(nome_saída, valor)]).
+    let mut result: Vec<GroupRow> = Vec::new();
+    for (_key, grows) in &groups {
+        // calcula agregados.
+        let mut states: Vec<AggState> = (0..agg_specs.len()).map(|_| AggState::new()).collect();
+        for row in grows {
+            for (si, spec) in agg_specs.iter().enumerate() {
+                if spec.star {
+                    states[si].count += 1; // COUNT(*) conta todas as linhas
+                } else if let Some(ai) = spec.arg_idx {
+                    let v = row.get(ai).unwrap_or(&Cell::Null);
+                    states[si].push(v);
+                }
+            }
+        }
+        let agg_values: Vec<Cell> = agg_specs.iter().zip(&states).map(|(spec, st)| agg_result(spec.func, st)).collect();
+        let rep = grows.first().cloned().unwrap_or_default();
+        // linha de saída.
+        let mut out_row = Vec::with_capacity(out_plan.len());
+        let mut named: Vec<(String, Cell)> = Vec::new();
+        for (ci, oc) in out_plan.iter().enumerate() {
+            let v = match oc {
+                OutCol::Agg(ai) => agg_values[*ai].clone(),
+                OutCol::Group(idx) => rep.get(*idx).cloned().unwrap_or(Cell::Null),
+            };
+            named.push((out_names[ci].clone(), v.clone()));
+            out_row.push(v);
+        }
+        result.push((out_row, rep, named));
+    }
+
+    // HAVING: avalia sobre a linha do grupo. Resolve nomes contra (a) nomes de saída
+    // [agregados/colunas] e (b) colunas do esquema juntado (representante).
+    if let Some(h) = &stmt.having {
+        let mut filtered = Vec::new();
+        for (out_row, rep, named) in result {
+            let keep = eval_having(h, &named, &rep, cols)? == Tri::True;
+            if keep {
+                filtered.push((out_row, rep, named));
+            }
+        }
+        result = filtered;
+    }
+
+    // ORDER BY: resolve cada coluna contra os nomes de saída primeiro, senão contra o
+    // esquema juntado (representante).
+    if !stmt.order_by.is_empty() {
+        let mut keyed: Vec<(OrderRef, bool)> = Vec::new();
+        for (c, desc) in &stmt.order_by {
+            let r = if let Some(pos) = out_names.iter().position(|n| n.eq_ignore_ascii_case(c)) {
+                OrderRef::Out(pos)
+            } else {
+                OrderRef::Rep(resolve_col(cols, c)?)
+            };
+            keyed.push((r, *desc));
+        }
+        result.sort_by(|(oa, ra, _), (ob, rb, _)| {
+            for (r, desc) in &keyed {
+                let (va, vb) = match r {
+                    OrderRef::Out(i) => (oa.get(*i).unwrap_or(&Cell::Null), ob.get(*i).unwrap_or(&Cell::Null)),
+                    OrderRef::Rep(i) => (ra.get(*i).unwrap_or(&Cell::Null), rb.get(*i).unwrap_or(&Cell::Null)),
+                };
+                let ord = cmp_for_order(va, vb);
+                let ord = if *desc { ord.reverse() } else { ord };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            std::cmp::Ordering::Equal
         });
     }
 
-    // 3) LIMIT.
+    // LIMIT.
     if let Some(n) = stmt.limit {
-        let n = n.max(0) as usize;
-        kept.truncate(n);
+        result.truncate(n.max(0) as usize);
     }
+    let out_rows: Vec<Vec<Cell>> = result.into_iter().map(|(o, _, _)| o).collect();
+    Ok((out_names, out_rows))
+}
 
-    // 4) projeção.
-    let (out_cols, proj_idx): (Vec<String>, Vec<usize>) = match &stmt.projection {
-        None => (columns.clone(), (0..columns.len()).collect()),
-        Some(sel) => {
-            let mut names = Vec::with_capacity(sel.len());
-            let mut idxs = Vec::with_capacity(sel.len());
-            for name in sel {
-                let idx = columns
-                    .iter()
-                    .position(|c| c.eq_ignore_ascii_case(name))
-                    .ok_or_else(|| format!("sqlite query: no such column `{name}` in SELECT"))?;
-                names.push(columns[idx].clone());
-                idxs.push(idx);
+enum OrderRef {
+    Out(usize),
+    Rep(usize),
+}
+
+/// Uma linha de grupo calculada: `(linha_saída, linha_representante, [(nome_saída, valor)])`.
+type GroupRow = (Vec<Cell>, Vec<Cell>, Vec<(String, Cell)>);
+
+/// Avalia HAVING: resolve operandos primeiro contra os nomes de saída do grupo (agregados /
+/// colunas projetadas), senão contra o esquema juntado (linha representante do grupo).
+fn eval_having(expr: &Expr, named: &[(String, Cell)], rep: &[Cell], cols: &[JoinCol]) -> Result<Tri, String> {
+    let val = |op: &Operand| -> Result<Cell, String> {
+        match op {
+            Operand::Lit(c) => Ok(c.clone()),
+            Operand::Col(name) => {
+                if let Some((_, v)) = named.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+                    return Ok(v.clone());
+                }
+                let idx = resolve_col(cols, name)?;
+                Ok(rep.get(idx).cloned().unwrap_or(Cell::Null))
             }
-            (names, idxs)
         }
     };
-    let out_rows: Vec<Vec<Cell>> = kept
-        .into_iter()
-        .map(|(_rid, row)| proj_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect())
-        .collect();
-    Ok((out_cols, out_rows))
+    match expr {
+        Expr::Cmp(l, op, r) => {
+            let a = val(l)?;
+            let b = val(r)?;
+            Ok(match cmp_cells(&a, &b) {
+                None => Tri::Unknown,
+                Some(ord) => {
+                    use std::cmp::Ordering::*;
+                    let res = match op {
+                        CmpOp::Eq => ord == Equal,
+                        CmpOp::Ne => ord != Equal,
+                        CmpOp::Lt => ord == Less,
+                        CmpOp::Le => ord != Greater,
+                        CmpOp::Gt => ord == Greater,
+                        CmpOp::Ge => ord != Less,
+                    };
+                    Tri::from_bool(res)
+                }
+            })
+        }
+        Expr::IsNull(o, negated) => {
+            let v = val(o)?;
+            let is_null = matches!(v, Cell::Null);
+            Ok(Tri::from_bool(if *negated { !is_null } else { is_null }))
+        }
+        Expr::Like(o, pat, negated) => {
+            let v = val(o)?;
+            let pp = val(pat)?;
+            match (&v, &pp) {
+                (Cell::Text(s), Cell::Text(pattern)) => {
+                    let m = like_match(pattern, s);
+                    Ok(Tri::from_bool(if *negated { !m } else { m }))
+                }
+                _ => Ok(Tri::Unknown),
+            }
+        }
+        Expr::Not(e) => Ok(match eval_having(e, named, rep, cols)? {
+            Tri::True => Tri::False,
+            Tri::False => Tri::True,
+            Tri::Unknown => Tri::Unknown,
+        }),
+        Expr::And(a, b) => {
+            let x = eval_having(a, named, rep, cols)?;
+            if x == Tri::False {
+                return Ok(Tri::False);
+            }
+            let y = eval_having(b, named, rep, cols)?;
+            Ok(match (x, y) {
+                (_, Tri::False) => Tri::False,
+                (Tri::True, Tri::True) => Tri::True,
+                _ => Tri::Unknown,
+            })
+        }
+        Expr::Or(a, b) => {
+            let x = eval_having(a, named, rep, cols)?;
+            if x == Tri::True {
+                return Ok(Tri::True);
+            }
+            let y = eval_having(b, named, rep, cols)?;
+            Ok(match (x, y) {
+                (_, Tri::True) => Tri::True,
+                (Tri::False, Tri::False) => Tri::False,
+                _ => Tri::Unknown,
+            })
+        }
+    }
+}
+
+fn agg_name(f: AggFn) -> &'static str {
+    match f {
+        AggFn::Count => "COUNT",
+        AggFn::Sum => "SUM",
+        AggFn::Avg => "AVG",
+        AggFn::Min => "MIN",
+        AggFn::Max => "MAX",
+        AggFn::Total => "TOTAL",
+    }
+}
+
+/// Resultado final de uma agregação a partir do seu estado acumulado (semântica do SQLite).
+fn agg_result(f: AggFn, st: &AggState) -> Cell {
+    match f {
+        AggFn::Count => Cell::Int(st.count),
+        // SUM: NULL se nenhum valor numérico; inteiro se a soma for exata e cabe; senão float.
+        AggFn::Sum => {
+            if !st.saw_numeric {
+                Cell::Null
+            } else if st.sum.fract() == 0.0 && st.sum.abs() < 9.007e15 {
+                Cell::Int(st.sum as i64)
+            } else {
+                Cell::Float(st.sum)
+            }
+        }
+        // TOTAL: como SUM mas devolve 0.0 (float) quando não há valores.
+        AggFn::Total => Cell::Float(st.sum),
+        AggFn::Avg => {
+            if st.count == 0 {
+                Cell::Null
+            } else {
+                Cell::Float(st.sum / st.count as f64)
+            }
+        }
+        AggFn::Min => st.min.clone().unwrap_or(Cell::Null),
+        AggFn::Max => st.max.clone().unwrap_or(Cell::Null),
+    }
 }
 
 // ── entrada pública ──────────────────────────────────────────────────────────
@@ -1971,6 +2845,7 @@ mod tests {
             columns: vec!["id".into(), "name".into(), "age".into()],
             ipk: Some(0),
             autoincrement: false,
+            without_rowid_pk: None,
             rows: vec![
                 (1, vec![Cell::Int(1), Cell::Text("Ana".into()), Cell::Int(30)]),
                 (2, vec![Cell::Int(2), Cell::Text("Bruno".into()), Cell::Null]),
@@ -1996,6 +2871,7 @@ mod tests {
             columns: vec!["id".into(), "label".into()],
             ipk: Some(0),
             autoincrement: false,
+            without_rowid_pk: None,
             rows,
         };
         let file = serialize(4096, &schema_with(t)).unwrap();
@@ -2014,6 +2890,7 @@ mod tests {
             columns: vec!["id".into(), "body".into()],
             ipk: Some(0),
             autoincrement: false,
+            without_rowid_pk: None,
             rows: vec![(1, vec![Cell::Int(1), Cell::Text(big.clone())])],
         };
         let file = serialize(4096, &schema_with(t)).unwrap();
@@ -2226,6 +3103,89 @@ mod tests {
     }
 
     #[test]
+    fn select_aggregations_no_group() {
+        let p = make_test_db("agg");
+        // COUNT(*) / COUNT(col) / SUM / AVG / MIN / MAX / TOTAL → uma linha.
+        let (cols, rows) = query(&p, "SELECT COUNT(*), COUNT(score) FROM u").unwrap();
+        assert_eq!(cols, vec!["COUNT(*)", "COUNT(score)"]);
+        assert_eq!(rows, vec![vec![Cell::Int(4), Cell::Int(3)]]); // score tem 1 NULL
+        let (_c, rows) = query(&p, "SELECT SUM(age), AVG(age), MIN(age), MAX(age) FROM u").unwrap();
+        assert_eq!(rows[0][0], Cell::Int(126)); // 30+25+41+30
+        assert_eq!(rows[0][1], Cell::Float(126.0 / 4.0));
+        assert_eq!(rows[0][2], Cell::Int(25));
+        assert_eq!(rows[0][3], Cell::Int(41));
+        // SUM de coluna toda-NULL → NULL; TOTAL → 0.0.
+        let (_c, rows) = query(&p, "SELECT SUM(score) FROM u WHERE score IS NULL").unwrap();
+        assert_eq!(rows[0][0], Cell::Null);
+        let (_c, rows) = query(&p, "SELECT TOTAL(score) FROM u WHERE score IS NULL").unwrap();
+        assert_eq!(rows[0][0], Cell::Float(0.0));
+    }
+
+    #[test]
+    fn select_group_by_having() {
+        let p = make_test_db("group");
+        // agrupa por age, conta; HAVING sobre o agregado.
+        let (cols, rows) = query(&p, "SELECT age, COUNT(*) AS n FROM u GROUP BY age ORDER BY age").unwrap();
+        assert_eq!(cols, vec!["age", "n"]);
+        // ages: 25(1), 30(2), 41(1)
+        assert_eq!(rows, vec![
+            vec![Cell::Int(25), Cell::Int(1)],
+            vec![Cell::Int(30), Cell::Int(2)],
+            vec![Cell::Int(41), Cell::Int(1)],
+        ]);
+        let (_c, rows) = query(&p, "SELECT age, COUNT(*) AS n FROM u GROUP BY age HAVING n > 1").unwrap();
+        assert_eq!(rows, vec![vec![Cell::Int(30), Cell::Int(2)]]);
+    }
+
+    #[test]
+    fn select_inner_join_aliases() {
+        let dir = std::env::temp_dir().join("ayize_sqlite_join_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("j.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)").unwrap();
+        exec(&p, "CREATE TABLE books (id INTEGER PRIMARY KEY, aid INT, title TEXT)").unwrap();
+        exec(&p, "INSERT INTO authors (name) VALUES ('Ana'), ('Bob')").unwrap();
+        exec(&p, "INSERT INTO books (aid, title) VALUES (1, 'X'), (1, 'Y'), (2, 'Z')").unwrap();
+        let (cols, rows) = query(
+            &p,
+            "SELECT a.name, b.title FROM authors a JOIN books b ON a.id = b.aid ORDER BY b.title",
+        )
+        .unwrap();
+        assert_eq!(cols, vec!["name", "title"]);
+        assert_eq!(rows, vec![
+            vec![Cell::Text("Ana".into()), Cell::Text("X".into())],
+            vec![Cell::Text("Ana".into()), Cell::Text("Y".into())],
+            vec![Cell::Text("Bob".into()), Cell::Text("Z".into())],
+        ]);
+        // JOIN + GROUP BY + COUNT.
+        let (cols, rows) = query(
+            &p,
+            "SELECT a.name, COUNT(*) AS n FROM authors a JOIN books b ON a.id = b.aid GROUP BY a.name ORDER BY a.name",
+        )
+        .unwrap();
+        assert_eq!(cols, vec!["name", "n"]);
+        assert_eq!(rows, vec![
+            vec![Cell::Text("Ana".into()), Cell::Int(2)],
+            vec![Cell::Text("Bob".into()), Cell::Int(1)],
+        ]);
+    }
+
+    #[test]
+    fn select_multi_order_by() {
+        let p = make_test_db("multiord");
+        // ORDER BY age ASC, name DESC.
+        let (_c, rows) = query(&p, "SELECT name, age FROM u ORDER BY age ASC, name DESC").unwrap();
+        let names: Vec<String> = rows.iter().map(|r| match &r[0] {
+            Cell::Text(s) => s.clone(),
+            _ => String::new(),
+        }).collect();
+        // age 25:Bruno; age 30:Bia,Ana (name desc); age 41:Alice
+        assert_eq!(names, vec!["Bruno", "Bia", "Ana", "Alice"]);
+    }
+
+    #[test]
     fn delete_update_with_rich_where() {
         let mut schema = empty_schema();
         apply_sql(&mut schema, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, age INT, active INT)").unwrap();
@@ -2317,6 +3277,168 @@ mod tests {
             .lines()
             .map(|l| l.split('\t').map(|s| s.to_string()).collect())
             .collect()
+    }
+
+    // ── WITHOUT ROWID ────────────────────────────────────────────────────────
+
+    #[test]
+    fn without_rowid_round_trip_single_pk() {
+        let dir = std::env::temp_dir().join("ayize_sqlite_wro_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("wro1.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE kv (k TEXT PRIMARY KEY, v INT) WITHOUT ROWID").unwrap();
+        exec(&p, "INSERT INTO kv (k, v) VALUES ('b', 2), ('a', 1), ('c', 3)").unwrap();
+        // lê de volta — ordenado pela PK (k) na B-tree de índice.
+        let db = Db::open(std::fs::read(&path).unwrap()).unwrap();
+        let rows = db.rows("kv").unwrap();
+        assert_eq!(rows, vec![
+            vec![Cell::Text("a".into()), Cell::Int(1)],
+            vec![Cell::Text("b".into()), Cell::Int(2)],
+            vec![Cell::Text("c".into()), Cell::Int(3)],
+        ]);
+        // UPDATE / DELETE.
+        exec(&p, "UPDATE kv SET v = 20 WHERE k = 'b'").unwrap();
+        exec(&p, "DELETE FROM kv WHERE k = 'a'").unwrap();
+        let db = Db::open(std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(db.rows("kv").unwrap(), vec![
+            vec![Cell::Text("b".into()), Cell::Int(20)],
+            vec![Cell::Text("c".into()), Cell::Int(3)],
+        ]);
+        // PK duplicada → erro (não corrompe).
+        assert!(exec(&p, "INSERT INTO kv (k, v) VALUES ('c', 9)").is_err());
+    }
+
+    #[test]
+    fn without_rowid_column_reorder_and_composite() {
+        // colunas não-PK antes da PK + PK composta → ordem física PK-primeiro deve
+        // reordenar de volta para a ordem lógica declarada na leitura.
+        let dir = std::env::temp_dir().join("ayize_sqlite_wro2_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("wro2.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE t (a TEXT, b INT, c TEXT, PRIMARY KEY(c, a)) WITHOUT ROWID").unwrap();
+        exec(&p, "INSERT INTO t (a, b, c) VALUES ('aa', 9, 'cc'), ('zz', 1, 'aa')").unwrap();
+        let db = Db::open(std::fs::read(&path).unwrap()).unwrap();
+        let rows = db.rows("t").unwrap();
+        // ordenado pela PK (c, a): ('zz',1,'aa') antes de ('aa',9,'cc').
+        assert_eq!(rows, vec![
+            vec![Cell::Text("zz".into()), Cell::Int(1), Cell::Text("aa".into())],
+            vec![Cell::Text("aa".into()), Cell::Int(9), Cell::Text("cc".into())],
+        ]);
+    }
+
+    #[test]
+    fn without_rowid_multi_page() {
+        // muitas linhas → B-tree de índice com folhas + interiores (divisores promovidos).
+        let dir = std::env::temp_dir().join("ayize_sqlite_wro3_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("wro3.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE t (k INT PRIMARY KEY, v TEXT) WITHOUT ROWID").unwrap();
+        let vals: Vec<String> = (1..=2000).map(|i| format!("({i}, '{}')", "x".repeat(20))).collect();
+        exec(&p, &format!("INSERT INTO t (k, v) VALUES {}", vals.join(","))).unwrap();
+        let db = Db::open(std::fs::read(&path).unwrap()).unwrap();
+        let rows = db.rows("t").unwrap();
+        assert_eq!(rows.len(), 2000);
+        assert_eq!(rows[0][0], Cell::Int(1));
+        assert_eq!(rows[1999][0], Cell::Int(2000));
+    }
+
+    /// Lê uma tabela `WITHOUT ROWID` criada pelo `sqlite3` do Python (gated). Garante que o
+    /// leitor descodifica o layout real do SQLite (não só o que nós próprios escrevemos).
+    #[test]
+    fn integration_python_without_rowid_read() {
+        if std::env::var("AYIZE_SQLITE_PY").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("ayize_sqlite_wro_pyread");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("pyr.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        let code = "import sqlite3,sys,os\n\
+                    p=sys.argv[1]\n\
+                    c=sqlite3.connect(p)\n\
+                    c.execute('CREATE TABLE t (a TEXT, b INT, c TEXT, PRIMARY KEY(b)) WITHOUT ROWID')\n\
+                    for i in range(1,1001):\n\
+                    \x20c.execute('INSERT INTO t VALUES (?,?,?)',(f'n{i}', i, 'v'*((i%30)+1)))\n\
+                    c.commit()\n";
+        let out = std::process::Command::new("python3").arg("-c").arg(code).arg(&p).output().expect("run python3");
+        assert!(out.status.success(), "python create failed: {}", String::from_utf8_lossy(&out.stderr));
+        let db = Db::open(std::fs::read(&path).unwrap()).unwrap();
+        let rows = db.rows("t").unwrap();
+        assert_eq!(rows.len(), 1000);
+        // ordenado por b (PK); coluna lógica 0 = a, 1 = b, 2 = c (c = 'v'*((i%30)+1)).
+        assert_eq!(rows[0], vec![Cell::Text("n1".into()), Cell::Int(1), Cell::Text("vv".into())]);
+        assert_eq!(rows[999][1], Cell::Int(1000));
+    }
+
+    /// Cria/insere uma tabela `WITHOUT ROWID` via Ayize e valida com Python:
+    /// `PRAGMA integrity_check = ok` + conteúdo correto (gated).
+    #[test]
+    fn integration_python_without_rowid_write() {
+        if std::env::var("AYIZE_SQLITE_PY").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("ayize_sqlite_wro_pywrite");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("pyw.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE t (a TEXT, b INT, c TEXT, PRIMARY KEY(b)) WITHOUT ROWID").unwrap();
+        let vals: Vec<String> = (1..=500).map(|i| format!("('n{i}', {i}, 'v{i}')")).collect();
+        exec(&p, &format!("INSERT INTO t (a, b, c) VALUES {}", vals.join(","))).unwrap();
+        let code = "import sqlite3,sys\n\
+                    c=sqlite3.connect(sys.argv[1])\n\
+                    assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok', 'integrity'\n\
+                    rows=c.execute('SELECT a,b,c FROM t ORDER BY b').fetchall()\n\
+                    assert len(rows)==500, len(rows)\n\
+                    assert rows[0]==('n1',1,'v1'), rows[0]\n\
+                    assert rows[499]==('n500',500,'v500'), rows[499]\n\
+                    print('OK')";
+        let out = std::process::Command::new("python3").arg("-c").arg(code).arg(&p).output().expect("run python3");
+        assert!(out.status.success(), "python validation failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// Validação cruzada de agregações / GROUP BY / HAVING / JOIN / multi-ORDER contra o
+    /// `sqlite3` do Python (gated).
+    #[test]
+    fn integration_python_select_rich() {
+        if std::env::var("AYIZE_SQLITE_PY").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("ayize_sqlite_rich_it");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("rich.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE u (id INTEGER PRIMARY KEY, dept TEXT, age INT, score REAL)").unwrap();
+        exec(
+            &p,
+            "INSERT INTO u (dept, age, score) VALUES \
+             ('eng', 30, 9.5), ('eng', 25, 7.0), ('sales', 41, 2.0), ('sales', 30, 3.0), ('eng', 33, 1.0)",
+        )
+        .unwrap();
+        exec(&p, "CREATE TABLE d (name TEXT, region TEXT)").unwrap();
+        exec(&p, "INSERT INTO d (name, region) VALUES ('eng', 'N'), ('sales', 'S')").unwrap();
+        let cases = [
+            "SELECT COUNT(*), SUM(age), AVG(age), MIN(score), MAX(score) FROM u",
+            "SELECT dept, COUNT(*) AS n, AVG(age) AS a FROM u GROUP BY dept ORDER BY dept",
+            "SELECT dept, COUNT(*) AS n FROM u GROUP BY dept HAVING n > 2 ORDER BY dept",
+            "SELECT age, score FROM u ORDER BY age ASC, score DESC",
+            "SELECT u.id, d.region FROM u JOIN d ON u.dept = d.name ORDER BY u.id",
+            "SELECT d.region, COUNT(*) AS n FROM u JOIN d ON u.dept = d.name GROUP BY d.region ORDER BY d.region",
+        ];
+        for q in cases {
+            let (cols, rows) = query(&p, q).unwrap();
+            let ours = rows_to_py_repr(&cols, &rows);
+            let theirs = python_query(&p, q);
+            assert_eq!(ours, theirs, "mismatch for: {q}");
+        }
     }
 
     #[test]
