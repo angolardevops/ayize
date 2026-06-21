@@ -3914,20 +3914,50 @@ fn my_result_maps(res: &ayize_stdlib::mysql::QueryResult) -> Value {
     list_v(out)
 }
 
+/// Converte um valor Ayize para um parâmetro de bind **MySQL**. Igual ao do Postgres,
+/// exceto o bool: o MySQL converte strings não-numéricas para 0, por isso `true`/`false`
+/// têm de ser `"1"`/`"0"` (`"t"`/`"f"` dariam 0 em ambos os casos → corrupção silenciosa).
+fn my_value_to_param(v: &Value) -> Result<Option<String>, String> {
+    match v {
+        Value::Bool(b) => Ok(Some(if *b { "1".to_string() } else { "0".to_string() })),
+        _ => pg_value_to_param(v),
+    }
+}
+
+/// Lê o argumento de parâmetros (uma lista) → vetor de binds MySQL.
+fn my_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> {
+    match args.get(1) {
+        None => Ok(None),
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for v in xs.borrow().iter() {
+                out.push(my_value_to_param(v)?);
+            }
+            Ok(Some(out))
+        }
+        Some(other) => Err(format!(
+            "{}: mysql params must be a list, got {}",
+            Code::E0531.as_str(),
+            crate::value::type_name(other)
+        )),
+    }
+}
+
 fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
     let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
-    // Com `params` (lista) usa prepared statement (defesa contra injeção); sem, COM_QUERY.
+    // Parseia os params UMA vez (erro de params surge cedo). Com lista → prepared
+    // statement (defesa contra injeção); sem → COM_QUERY.
+    let params = my_params_arg(args)?;
     let run = |sql: &str| -> std::io::Result<ayize_stdlib::mysql::QueryResult> {
-        match pg_params_arg(args) {
-            Ok(Some(params)) => c.query_params(sql, &params),
-            _ => c.query(sql),
+        match &params {
+            Some(p) => c.query_params(sql, p),
+            None => c.query(sql),
         }
     };
     match method {
         // .query(sql [, params]) → lista de mapas {coluna: valor}.
         "query" => {
             let sql = arg_str(args, 0, "query")?;
-            pg_params_arg(args)?;
             Ok(match run(&sql) {
                 Ok(res) => ok(my_result_maps(&res)),
                 Err(e) => io_err(e),
@@ -3936,7 +3966,6 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
         // .rows(sql [, params]) → lista de linhas posicionais (lista de listas).
         "rows" => {
             let sql = arg_str(args, 0, "rows")?;
-            pg_params_arg(args)?;
             Ok(match run(&sql) {
                 Ok(res) => ok(list_v(
                     res.rows.iter().map(|r| list_v(r.iter().map(my_cell_to_value).collect())).collect(),
@@ -3947,7 +3976,6 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
         // .exec(sql [, params]) → nº de linhas afetadas (INSERT/UPDATE/DELETE/DDL).
         "exec" => {
             let sql = arg_str(args, 0, "exec")?;
-            pg_params_arg(args)?;
             Ok(match run(&sql) {
                 Ok(res) => ok(Value::Int(res.affected)),
                 Err(e) => io_err(e),
@@ -3956,7 +3984,6 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
         // .insert(sql [, params]) → último AUTO_INCREMENT (após INSERT).
         "insert" => {
             let sql = arg_str(args, 0, "insert")?;
-            pg_params_arg(args)?;
             Ok(match run(&sql) {
                 Ok(res) => ok(Value::Int(res.last_insert_id)),
                 Err(e) => io_err(e),

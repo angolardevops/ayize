@@ -150,7 +150,8 @@ impl<'a> Reader<'a> {
         Reader { b, pos: 0 }
     }
     fn need(&self, n: usize) -> io::Result<()> {
-        if self.pos + n > self.b.len() {
+        // `pos + n` pode transbordar (n vem de um lenenc até u64): subtrai sem overflow.
+        if n > self.b.len().saturating_sub(self.pos) {
             return Err(proto("truncated server packet"));
         }
         Ok(())
@@ -293,37 +294,43 @@ fn decode_binary(type_code: u8, charset: u16, r: &mut Reader) -> io::Result<Cell
         FLOAT => Cell::Float(r.f32()? as f64),
         DOUBLE => Cell::Float(r.f64()?),
         DATE | DATETIME | TIMESTAMP => {
+            // Consome EXATAMENTE `len` bytes (sub-leitor), para um `len` malformado
+            // não desalinhar as colunas seguintes. DATE não tem componente de hora.
             let len = r.u8()? as usize;
-            if len == 0 {
-                Cell::Text("0000-00-00 00:00:00".to_string())
-            } else {
-                let year = r.u16()?;
-                let month = r.u8()?;
-                let day = r.u8()?;
-                let (mut h, mut mi, mut s, mut micro) = (0u8, 0u8, 0u8, 0u32);
-                if len >= 7 {
-                    h = r.u8()?;
-                    mi = r.u8()?;
-                    s = r.u8()?;
-                }
-                if len >= 11 {
-                    micro = r.u32()?;
-                }
-                let base = format!("{year:04}-{month:02}-{day:02} {h:02}:{mi:02}:{s:02}");
-                Cell::Text(if micro > 0 { format!("{base}.{micro:06}") } else { base })
+            let mut br = Reader::new(r.bytes(len)?);
+            let with_time = type_code != DATE;
+            let year = if len >= 2 { br.u16()? } else { 0 };
+            let month = if len >= 3 { br.u8()? } else { 0 };
+            let day = if len >= 4 { br.u8()? } else { 0 };
+            let (mut h, mut mi, mut s, mut micro) = (0u8, 0u8, 0u8, 0u32);
+            if len >= 7 {
+                h = br.u8()?;
+                mi = br.u8()?;
+                s = br.u8()?;
             }
+            if len >= 11 {
+                micro = br.u32()?;
+            }
+            let date = format!("{year:04}-{month:02}-{day:02}");
+            Cell::Text(if !with_time {
+                date
+            } else {
+                let base = format!("{date} {h:02}:{mi:02}:{s:02}");
+                if micro > 0 { format!("{base}.{micro:06}") } else { base }
+            })
         }
         TIME => {
             let len = r.u8()? as usize;
+            let mut br = Reader::new(r.bytes(len)?);
             if len == 0 {
                 Cell::Text("00:00:00".to_string())
             } else {
-                let neg = r.u8()? != 0;
-                let days = r.u32()?;
-                let h = r.u8()? as u32 + days * 24;
-                let mi = r.u8()?;
-                let s = r.u8()?;
-                let micro = if len >= 12 { r.u32()? } else { 0 };
+                let neg = br.u8()? != 0; // offset 0
+                let days = if len >= 5 { br.u32()? } else { 0 };
+                let h = if len >= 6 { br.u8()? as u32 } else { 0 }.saturating_add(days.saturating_mul(24));
+                let mi = if len >= 7 { br.u8()? } else { 0 };
+                let s = if len >= 8 { br.u8()? } else { 0 };
+                let micro = if len >= 12 { br.u32()? } else { 0 };
                 let sign = if neg { "-" } else { "" };
                 let base = format!("{sign}{h:02}:{mi:02}:{s:02}");
                 Cell::Text(if micro > 0 { format!("{base}.{micro:06}") } else { base })
@@ -409,8 +416,10 @@ impl Conn {
             r.skip(10)?; // reserved
             if server_caps & CLIENT_SECURE_CONNECTION != 0 {
                 // part-2: pelo menos 13 bytes; usamos (auth_data_len - 8) sem o NUL final.
+                // Sem `.min(remaining)`: um handshake truncado → erro explícito (o
+                // `bytes` faz bounds-check), em vez de um scramble curto silencioso.
                 let part2_len = auth_data_len.saturating_sub(8).max(13);
-                let part2 = r.bytes(part2_len.min(r.remaining()))?;
+                let part2 = r.bytes(part2_len)?;
                 // o último byte é um NUL terminador → descarta-se.
                 let take = part2.len().saturating_sub(1);
                 scramble.extend_from_slice(&part2[..take]);
@@ -449,11 +458,14 @@ impl Conn {
             "mysql_native_password" | "" => Ok(native_password_scramble(password, scramble)),
             "caching_sha2_password" => Ok(caching_sha2_scramble(password, scramble)),
             "mysql_clear_password" => {
-                // só seguro sobre TLS; aqui devolve cleartext (NUL-terminado) — o servidor
-                // só o pede explicitamente. Sem TLS isto expõe a password (documentado).
-                let mut v = password.as_bytes().to_vec();
-                v.push(0);
-                Ok(v)
+                // O cleartext só é seguro sobre TLS, que este cliente ainda não negoceia.
+                // Recusamos em vez de enviar a password em claro no socket (proteção
+                // contra MITM / servidor a forçar downgrade) — nunca falha em silêncio.
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "server requested mysql_clear_password, which sends the password in \
+                     cleartext; refused because TLS is not yet supported for MySQL",
+                ))
             }
             other => Err(auth_unsupported(other)),
         }
@@ -550,10 +562,12 @@ impl Conn {
 
         let (_seq, first) = self.read_packet()?;
         match first.first().copied() {
-            Some(0x00) | Some(0xfe) if first.len() < 9 => {
-                // OK packet (sem result set): INSERT/UPDATE/DDL.
-                Ok(self.parse_ok(&first))
-            }
+            // OK packet (sem result set): INSERT/UPDATE/DDL. O header 0x00 é SEMPRE um
+            // OK (a contagem de colunas de um SELECT nunca é 0); o `0xfe` curto é o
+            // EOF/OK (resultado vazio / DEPRECATE_EOF). NÃO usar `len < 9` para o 0x00:
+            // um OK com last_insert_id/affected ≥ 251 ocupa ≥ 9 bytes.
+            Some(0x00) => Ok(self.parse_ok(&first)),
+            Some(0xfe) if first.len() < 9 => Ok(self.parse_ok(&first)),
             Some(0xff) => Err(parse_err_packet(&first[1..])),
             Some(0xfb) => Err(proto("LOCAL INFILE not supported")),
             _ => {
@@ -587,9 +601,9 @@ impl Conn {
             match payload.first().copied() {
                 // Terminador: EOF/OK (0xfe com payload curto).
                 Some(0xfe) if payload.len() < 9 => {
-                    let ok = self.parse_ok(&payload);
-                    res.affected = ok.affected;
-                    res.last_insert_id = ok.last_insert_id;
+                    let (a, lid) = self.terminator_meta(&payload);
+                    res.affected = a;
+                    res.last_insert_id = lid;
                     return Ok(res);
                 }
                 Some(0xff) => return Err(parse_err_packet(&payload[1..])),
@@ -608,15 +622,27 @@ impl Conn {
         }
     }
 
-    /// Analisa um pacote `OK`/`EOF` (afetadas + last_insert_id).
+    /// Analisa um pacote `OK` (afetadas + last_insert_id). O `header` (0x00/0xfe) é o
+    /// 1.º byte e já foi classificado pelo chamador.
     fn parse_ok(&self, payload: &[u8]) -> QueryResult {
         let mut res = QueryResult::default();
-        // header (0x00 ou 0xfe) já consumido pelo chamador via first byte.
         let mut r = Reader::new(payload);
         let _ = r.u8(); // header
         res.affected = r.lenenc_int().ok().flatten().unwrap_or(0) as i64;
         res.last_insert_id = r.lenenc_int().ok().flatten().unwrap_or(0) as i64;
         res
+    }
+
+    /// Metadados de um pacote terminador de result-set. Com `CLIENT_DEPRECATE_EOF` o
+    /// terminador é um OK packet (traz `affected`/`last_insert_id`); sem ele é um EOF
+    /// clássico (só `warnings`+`status`), que não tem essa informação → `(0, 0)`.
+    fn terminator_meta(&self, payload: &[u8]) -> (i64, i64) {
+        if self.capabilities & CLIENT_DEPRECATE_EOF != 0 {
+            let ok = self.parse_ok(payload);
+            (ok.affected, ok.last_insert_id)
+        } else {
+            (0, 0)
+        }
     }
 
     /// **Prepared statement** (`COM_STMT_PREPARE`/`EXECUTE`/`CLOSE`): query
@@ -701,7 +727,8 @@ impl Conn {
         // Resposta: OK (DML) ou result set binário.
         let (_s, first) = self.read_packet()?;
         match first.first().copied() {
-            Some(0x00) | Some(0xfe) if first.len() < 9 => Ok(self.parse_ok(&first)),
+            Some(0x00) => Ok(self.parse_ok(&first)),
+            Some(0xfe) if first.len() < 9 => Ok(self.parse_ok(&first)),
             Some(0xff) => Err(parse_err_packet(&first[1..])),
             _ => {
                 let mut r = Reader::new(&first);
@@ -731,9 +758,9 @@ impl Conn {
             let (_s, payload) = self.read_packet()?;
             match payload.first().copied() {
                 Some(0xfe) if payload.len() < 9 => {
-                    let ok = self.parse_ok(&payload);
-                    res.affected = ok.affected;
-                    res.last_insert_id = ok.last_insert_id;
+                    let (a, lid) = self.terminator_meta(&payload);
+                    res.affected = a;
+                    res.last_insert_id = lid;
                     return Ok(res);
                 }
                 Some(0xff) => return Err(parse_err_packet(&payload[1..])),
@@ -778,6 +805,8 @@ impl Conn {
 
     fn write_packet(&self, payload: &[u8]) -> io::Result<()> {
         // Divide em pacotes de até (2^24 - 1) bytes (raro nos comandos do cliente).
+        // Se o comprimento for múltiplo EXATO de 0xffffff, é preciso um pacote final de
+        // comprimento 0 a marcar o fim — senão o servidor fica à espera de mais.
         let mut rest = payload;
         loop {
             let chunk_len = rest.len().min(0xff_ffff);
@@ -793,9 +822,8 @@ impl Conn {
                 return Ok(());
             }
             rest = &rest[chunk_len..];
-            if rest.is_empty() {
-                return Ok(()); // um pacote vazio final marcaria o fim de um múltiplo exato
-            }
+            // rest vazio aqui ⇒ o último chunk foi exatamente 0xffffff: continua o loop
+            // para emitir o pacote terminador de comprimento 0.
         }
     }
 
@@ -974,6 +1002,34 @@ mod tests {
         assert!(r3.rows.is_empty());
 
         conn.close();
+    }
+
+    #[test]
+    fn decode_binary_datas_e_horas() {
+        // DATE (type 10), len=4: 2024-01-15 → SEM componente de hora.
+        let date = [4u8, 0xE8, 0x07, 1, 15]; // year=2024 (LE), month=1, day=15
+        let mut r = Reader::new(&date);
+        assert_eq!(decode_binary(10, 63, &mut r).unwrap(), Cell::Text("2024-01-15".into()));
+
+        // DATETIME (type 12), len=7: 2024-01-15 10:30:00.
+        let dt = [7u8, 0xE8, 0x07, 1, 15, 10, 30, 0];
+        let mut r = Reader::new(&dt);
+        assert_eq!(decode_binary(12, 63, &mut r).unwrap(), Cell::Text("2024-01-15 10:30:00".into()));
+
+        // DATETIME len=4 (só data) → "... 00:00:00" (com hora, ao contrário do DATE).
+        let dt0 = [4u8, 0xE8, 0x07, 1, 15];
+        let mut r = Reader::new(&dt0);
+        assert_eq!(decode_binary(12, 63, &mut r).unwrap(), Cell::Text("2024-01-15 00:00:00".into()));
+
+        // TIME (type 11), len=8: 10:30:00.
+        let t = [8u8, 0, 0, 0, 0, 0, 10, 30, 0]; // neg=0, days=0(LE 4), h,mi,s
+        let mut r = Reader::new(&t);
+        assert_eq!(decode_binary(11, 63, &mut r).unwrap(), Cell::Text("10:30:00".into()));
+
+        // len malformado curto não entra em pânico nem desalinha (sub-leitor consome `len`).
+        let bad = [2u8, 0xE8, 0x07];
+        let mut r = Reader::new(&bad);
+        assert!(decode_binary(10, 63, &mut r).is_ok());
     }
 
     #[test]
