@@ -140,12 +140,13 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 | `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
 ### `sql`
-Bases de dados **sem driver externo** (tudo de raiz): **leitura de SQLite** (formato em
-disco), **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. AEP-18.
+Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQLite**,
+**cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. AEP-18.
 
 | Função | Descrição |
 |---|---|
-| `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) |
+| `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) para leitura |
+| `sql.sqlite_exec(path, sql) -> Result<int>` | escreve (CREATE/INSERT/UPDATE/DELETE/DROP); cria o ficheiro se não existir; devolve linhas afetadas |
 | `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
 | `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
 | `sql.mysql(url) -> Result<MyConn>` | liga a `mysql://user:pass@host:port/db[?sslmode=required]` (MySQL/MariaDB) |
@@ -153,8 +154,10 @@ disco), **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. A
 
 **`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
 `rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
-`{coluna: valor}`). Tipos: int/float/texto/`nil`/blob (lista de bytes). Validado contra o
-`sqlite3`; parser *fuzz-tested* (à prova de ficheiros corrompidos).
+`{coluna: valor}`), `exec(sql) -> Result<int>` (escrita: CREATE/INSERT/UPDATE/DELETE/DROP,
+reescrita atómica do ficheiro). Tipos: int/float/texto/`nil`/blob (lista de bytes). Validado
+contra o `sqlite3` (Python); parser *fuzz-tested* (à prova de ficheiros corrompidos); a
+escrita recusa esquemas que não preserva (índices/views/triggers/`WITHOUT ROWID`).
 
 **`PgConn`** (PostgreSQL) — `query(sql [, params]) -> Result<list[map]>`,
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas

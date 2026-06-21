@@ -52,6 +52,7 @@ pub mod sample;
 pub mod sci;
 pub mod sql_wire;
 pub mod sqlite;
+pub mod sqlite_write;
 pub mod stats;
 pub mod serve;
 pub mod dist;
