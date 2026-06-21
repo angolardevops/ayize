@@ -375,6 +375,17 @@ pub fn run(model: &Model, inputs: &HashMap<String, Tensor>) -> Result<HashMap<St
     // Seed: initializers FLOAT (ampliados para f64) + os inputs fornecidos.
     for t in &model.initializers {
         if let TensorData::Float(d) = &t.data {
+            // Um modelo forjado pode declarar `dims` que NÃO batem com o nº de elementos
+            // dos dados; sem isto, os ops indexariam fora dos limites (OOB → pânico).
+            // Validamos o produto das dims com multiplicação verificada (também trava um
+            // `dims` enorme que transbordaria usize, anti-DoS) e exigimos == data.len().
+            let mut count: usize = 1;
+            for &dim in &t.dims {
+                count = count.checked_mul(dim).ok_or_else(|| e(format!("initializer `{}`: shape overflow", t.name)))?;
+            }
+            if count != d.len() {
+                return Err(e(format!("initializer `{}`: shape {:?} ({count} elements) does not match {} data values", t.name, t.dims, d.len())));
+            }
             env.insert(t.name.clone(), Tensor { shape: t.dims.clone(), data: d.iter().map(|&x| x as f64).collect() });
         }
     }
@@ -583,6 +594,11 @@ fn op_reshape(t: &Tensor, target: Vec<i64>) -> Result<Tensor, String> {
 fn op_flatten(t: &Tensor, axis: i64) -> Result<Tensor, String> {
     let rank = t.shape.len() as i64;
     let ax = if axis < 0 { (axis + rank).max(0) as usize } else { axis as usize };
+    // `axis` vem de atributos não-confiáveis: `ax > rank` fatiaria `t.shape` fora dos
+    // limites (OOB → pânico). A semântica do Flatten exige 0 <= axis <= rank.
+    if ax > t.shape.len() {
+        return Err(format!("Flatten: axis {axis} fora do intervalo para rank {rank}"));
+    }
     let rows: usize = t.shape[..ax].iter().product::<usize>().max(1);
     let cols: usize = t.shape[ax..].iter().product::<usize>().max(1);
     Ok(Tensor { shape: vec![rows, cols], data: t.data.clone() })
@@ -596,6 +612,11 @@ fn op_transpose(t: &Tensor, perm: Option<Vec<i64>>) -> Result<Tensor, String> {
     };
     if perm.len() != rank {
         return Err(format!("Transpose: perm de tamanho {} para tensor de rank {rank}", perm.len()));
+    }
+    // `perm` vem de atributos não-confiáveis: um índice fora do intervalo indexaria
+    // `t.shape`/`in_strides` fora dos limites (OOB → pânico).
+    if perm.iter().any(|&p| p >= rank) {
+        return Err(format!("Transpose: perm {perm:?} tem índice fora do intervalo para rank {rank}"));
     }
     let out_shape: Vec<usize> = perm.iter().map(|&p| t.shape[p]).collect();
     let in_strides = row_major_strides(&t.shape);
@@ -943,5 +964,123 @@ mod tests {
                 .collect();
             let _ = parse(&bytes);
         }
+    }
+
+    /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.
+    struct Sm(u64);
+    impl Sm {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^ (z >> 31)
+        }
+        fn byte(&mut self) -> u8 {
+            self.next() as u8
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// Constrói um ModelProto estruturalmente-malformado: um grafo cujo único nó é um
+    /// op suportado, mas cujos *initializers* têm `dims` que NÃO batem com o nº de
+    /// elementos dos dados — a classe que apanha OOB na EXECUÇÃO do grafo.
+    fn malformed_model(r: &mut Sm) -> Vec<u8> {
+        let ops: [&[u8]; 9] = [b"Relu", b"Sigmoid", b"Tanh", b"Add", b"Mul", b"MatMul", b"Softmax", b"Transpose", b"Flatten"];
+        let op = ops[r.below(ops.len() as u64) as usize];
+        let ndims = r.below(4);
+        let mut dims = Vec::new();
+        for _ in 0..ndims {
+            dims.push(r.below(8));
+        }
+        let nvals = r.below(6); // dados curtos de propósito (raramente == produto das dims)
+        let vals: Vec<f32> = (0..nvals).map(|_| r.byte() as f32).collect();
+        let a = float_init(b"A", &dims, &vals);
+        let b = float_init(b"B", &dims, &vals);
+
+        let mut node = Vec::new();
+        len_field(&mut node, 1, b"A");
+        if r.below(2) == 0 {
+            len_field(&mut node, 1, b"B");
+        }
+        len_field(&mut node, 2, b"Y");
+        len_field(&mut node, 4, op);
+        // Por vezes um atributo `perm`/`axis` forjado (testa os limites do Transpose/Flatten).
+        if r.below(2) == 0 {
+            len_field(&mut node, 5, &attr_int_pb(b"axis", r.below(10)));
+        }
+
+        let mut graph = Vec::new();
+        len_field(&mut graph, 1, &node);
+        len_field(&mut graph, 5, &a);
+        len_field(&mut graph, 5, &b);
+        len_field(&mut graph, 12, &value_info(b"Y"));
+
+        let mut model = Vec::new();
+        varint_field(&mut model, 1, 7);
+        len_field(&mut model, 7, &graph);
+        model
+    }
+
+    #[test]
+    fn fuzz_robustez_sem_panicos() {
+        // 4 famílias de input → ZERO pânicos. Cobre `parse` E `run` (a execução do
+        // grafo é onde um shape forjado num initializer poderia indexar fora dos limites).
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut panics: Vec<String> = Vec::new();
+
+        let run_once = |bytes: Vec<u8>| {
+            std::panic::catch_unwind(move || {
+                if let Ok(m) = parse(&bytes) {
+                    let _ = run(&m, &HashMap::new());
+                }
+            })
+        };
+
+        let valid = tiny_model();
+
+        // (1) bytes aleatórios (vários comprimentos, incl. 0).
+        let mut r = Sm(0x51);
+        for _ in 0..2000 {
+            let len = r.below(96) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| r.byte()).collect();
+            if run_once(bytes).is_err() {
+                panics.push(format!("random len={len}"));
+            }
+        }
+
+        // (2) truncagens de uma amostra válida.
+        for i in 0..=valid.len() {
+            if run_once(valid[..i].to_vec()).is_err() {
+                panics.push(format!("truncation at {i}"));
+            }
+        }
+
+        // (3) bit-flips de uma amostra válida.
+        let mut r = Sm(0x62);
+        for _ in 0..1500 {
+            let mut b = valid.clone();
+            for _ in 0..(1 + r.below(5)) {
+                let idx = r.below(b.len() as u64) as usize;
+                b[idx] ^= 1 << (r.below(8) as u8);
+            }
+            if run_once(b).is_err() {
+                panics.push("bit-flip".into());
+            }
+        }
+
+        // (4) malformados-estruturais (dims vs dados incompatíveis → testa `run`).
+        let mut r = Sm(0x73);
+        for _ in 0..3000 {
+            if run_once(malformed_model(&mut r)).is_err() {
+                panics.push("structural".into());
+            }
+        }
+
+        std::panic::set_hook(prev);
+        assert!(panics.is_empty(), "ONNX parser/run entrou em pânico para: {panics:?}");
     }
 }

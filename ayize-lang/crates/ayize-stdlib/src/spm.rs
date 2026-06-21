@@ -287,4 +287,79 @@ mod tests {
         }
         assert!(cases >= 5, "deviam ser ≥5 casos, foram {cases}");
     }
+
+    /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.
+    struct Sm(u64);
+    impl Sm {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^ (z >> 31)
+        }
+        fn byte(&mut self) -> u8 {
+            self.next() as u8
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn fuzz_robustez_sem_panicos() {
+        // Corrompe os bytes do protobuf `tokenizer.model` (truncagem/bit-flip) e atira
+        // bytes aleatórios a `from_model`; se carregar, codifica/descodifica. ZERO pânicos.
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut panics: Vec<String> = Vec::new();
+
+        let texts = ["", "a", "Hello", "  spaces  ", "café", "123"];
+        let run = |bytes: Vec<u8>, texts: &[&str]| {
+            let owned: Vec<String> = texts.iter().map(|s| s.to_string()).collect();
+            std::panic::catch_unwind(move || {
+                if let Ok(tok) = SpmTokenizer::from_model(&bytes) {
+                    for t in &owned {
+                        let ids = tok.encode(t);
+                        let _ = tok.decode(&ids);
+                    }
+                    // ids arbitrários no decode (saída de um "modelo" hostil).
+                    let _ = tok.decode(&[-1, 0, 1, i32::MAX, i32::MIN]);
+                }
+            })
+        };
+
+        let valid = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/spm/tokenizer.model")).expect("tokenizer.model");
+
+        // (1) bytes totalmente aleatórios (incl. comprimento 0).
+        let mut r = Sm(0x55);
+        for _ in 0..2000 {
+            let len = r.below(96) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| r.byte()).collect();
+            if run(bytes, &texts).is_err() {
+                panics.push("random".into());
+            }
+        }
+        // (2) truncagens da fixture (passos largos p/ manter rápido).
+        for i in (0..=valid.len()).step_by(53) {
+            if run(valid[..i].to_vec(), &texts).is_err() {
+                panics.push(format!("trunc {i}"));
+            }
+        }
+        // (3) bit-flips da fixture.
+        let mut r = Sm(0x66);
+        for _ in 0..1500 {
+            let mut b = valid.clone();
+            for _ in 0..(1 + r.below(8)) {
+                let idx = r.below(b.len() as u64) as usize;
+                b[idx] ^= 1 << (r.below(8) as u8);
+            }
+            if run(b, &texts).is_err() {
+                panics.push("bit-flip".into());
+            }
+        }
+
+        std::panic::set_hook(prev);
+        assert!(panics.is_empty(), "SPM tokenizer entrou em pânico para: {panics:?}");
+    }
 }

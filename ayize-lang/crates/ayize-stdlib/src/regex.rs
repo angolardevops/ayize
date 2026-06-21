@@ -40,7 +40,7 @@ impl Regex {
     /// Compila um padrão. `Err` (em EN) se a sintaxe for inválida.
     pub fn new(pattern: &str) -> Result<Regex, String> {
         let chars: Vec<char> = pattern.chars().collect();
-        let mut p = PatParser { chars: &chars, pos: 0, groups: 0 };
+        let mut p = PatParser { chars: &chars, pos: 0, groups: 0, depth: 0 };
         let root = p.parse_alt()?;
         if p.pos != chars.len() {
             return Err(format!("{}: unexpected '{}' in regex", Code::E0590.as_str(), chars[p.pos]));
@@ -371,7 +371,18 @@ struct PatParser<'a> {
     chars: &'a [char],
     pos: usize,
     groups: usize, // nº de grupos de captura vistos (numeração 1-based, ordem-fonte)
+    depth: usize,  // profundidade de grupos aninhados (anti stack-overflow)
 }
+
+/// Profundidade máxima de grupos aninhados `(((…)))`. Um padrão hostil com milhares de
+/// `(` deixa de causar *stack overflow* (a descida recursiva do parser **e** do motor
+/// `step`/`m`) e passa a um `Err` limpo (anti-DoS).
+const MAX_REGEX_DEPTH: usize = 200;
+
+/// Teto de expansão dos quantificadores `{n}`/`{n,m}`. O motor não tem contadores
+/// nativos, por isso `a{n}` é desugar para `n` cópias do átomo; sem teto, `a{1000000000}`
+/// alocaria milhares de milhões de nós (OOM/DoS). Acima disto é `Err`.
+const MAX_REPEAT: usize = 10_000;
 
 impl PatParser<'_> {
     fn peek(&self) -> Option<char> {
@@ -454,6 +465,11 @@ impl PatParser<'_> {
                 return Err(err(Code::E0595, "{n,m} quantifier has n > m"));
             }
         }
+        // Teto anti-DoS: o desugar abaixo cria uma cópia do átomo por repetição; um
+        // `{n}`/`{n,m}` gigante esgotaria memória. Recusa com `Err` em vez de OOM.
+        if lo > MAX_REPEAT || hi.is_some_and(|h| h > MAX_REPEAT) {
+            return Err(err(Code::E0595, "regex: {n,m} quantifier bound is too large"));
+        }
         // n cópias obrigatórias, depois opcionais (ou Star se ilimitado).
         let mut items: Vec<Node> = (0..lo).map(|_| atom.clone()).collect();
         match hi {
@@ -488,7 +504,14 @@ impl PatParser<'_> {
                 } else {
                     None
                 };
+                // Guarda de profundidade: grupos muito aninhados fariam a descida
+                // recursiva (parser e motor) estourar a pilha — `Err` limpo (anti-DoS).
+                self.depth += 1;
+                if self.depth > MAX_REGEX_DEPTH {
+                    return Err(err(Code::E0591, "regex: groups nested too deep"));
+                }
                 let inner = self.parse_alt()?;
+                self.depth -= 1;
                 if self.peek() != Some(')') {
                     return Err(err(Code::E0591, "unbalanced '(' in regex"));
                 }
@@ -762,5 +785,79 @@ mod tests {
         assert!(Regex::new("[a-z").is_err()); // classe sem fecho
         assert!(Regex::new("a\\").is_err()); // escape no fim
         assert!(Regex::new("*ab").is_err()); // quantificador sem átomo
+    }
+
+    #[test]
+    fn limites_anti_dos() {
+        // grupos muito aninhados → Err limpo, não stack overflow.
+        let nested = "(".repeat(1000) + "a" + &")".repeat(1000);
+        assert!(Regex::new(&nested).unwrap_err().contains("E0591"));
+        // quantificador gigante → Err, não OOM (não expandir mil milhões de cópias).
+        assert!(Regex::new("a{1000000000}").unwrap_err().contains("E0595"));
+        assert!(Regex::new("a{0,2000000000}").unwrap_err().contains("E0595"));
+        // aninhamento e repetição moderados continuam a compilar e a casar.
+        assert!(Regex::new(&("(".repeat(50) + "a" + &")".repeat(50))).is_ok());
+        assert!(Regex::new("a{3,5}").unwrap().is_match("aaaa"));
+    }
+
+    /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.
+    struct Sm(u64);
+    impl Sm {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^ (z >> 31)
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn fuzz_robustez_sem_panicos() {
+        // Compila padrões aleatórios e, se compilarem, corre TODOS os métodos públicos
+        // contra textos pequenos → ZERO pânicos. Inputs deliberadamente CURTOS: o
+        // catch_unwind NÃO apanha hangs, por isso mantemos padrão e texto pequenos.
+        // O motor de `is_match`/`find`/`split`/`find_all`/`replace_all` é baseado em
+        // conjuntos (sem backtracking ⇒ sem explosão); `captures` tem orçamento (anti-
+        // ReDoS) e devolve None em vez de bloquear. Os caps de profundidade/repetição
+        // (testados acima) impedem stack-overflow/OOM na compilação.
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut panics: Vec<String> = Vec::new();
+
+        // alfabeto de metacaracteres + literais (texto curto para casar).
+        let meta: &[char] = &['a', 'b', 'c', '.', '*', '+', '?', '|', '(', ')', '[', ']', '^', '$', '\\', '-', 'd', 'w', 's', '{', '}', '1', '2', ':'];
+        let texts = ["", "a", "ab", "aaa", "a1b2", "  x ", "()[]", "abcabc"];
+
+        let mut r = Sm(0x9001);
+        let mut iters = 0u32;
+        for _ in 0..4000 {
+            let plen = r.below(12) as usize; // padrão CURTO
+            let pat: String = (0..plen).map(|_| meta[r.below(meta.len() as u64) as usize]).collect();
+            let pat2 = pat.clone();
+            let res = std::panic::catch_unwind(move || {
+                if let Ok(re) = Regex::new(&pat2) {
+                    for t in texts {
+                        let _ = re.is_match(t);
+                        let _ = re.find(t);
+                        let _ = re.find_all(t);
+                        let _ = re.split(t);
+                        let _ = re.captures(t);
+                        let _ = re.replace_all(t, "#");
+                    }
+                }
+            });
+            if res.is_err() {
+                panics.push(format!("pattern {pat:?}"));
+            }
+            iters += 1;
+        }
+        assert!(iters == 4000);
+
+        std::panic::set_hook(prev);
+        assert!(panics.is_empty(), "regex entrou em pânico para: {panics:?}");
     }
 }
