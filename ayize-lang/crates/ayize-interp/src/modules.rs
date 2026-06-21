@@ -3905,6 +3905,258 @@ fn copy_out_to_value(rows: Vec<Vec<Option<String>>>) -> Value {
     )
 }
 
+/// Verdade se o SQL do COPY pede o formato binário (`WITH (FORMAT binary)`), de forma
+/// case-insensitive e tolerante a espaços.
+fn copy_sql_is_binary(sql: &str) -> bool {
+    let low = sql.to_ascii_lowercase();
+    // Procura "format" seguido (com espaços/iguais opcionais) de "binary". O COPY text
+    // não menciona "format binary", por isso esta deteção é suficiente e segura.
+    if let Some(i) = low.find("format") {
+        let rest = low[i + "format".len()..].trim_start_matches([' ', '\t', '=']);
+        return rest.starts_with("binary");
+    }
+    false
+}
+
+/// OIDs comuns do Postgres (espelham `postgres::oid`, que é privado).
+mod pg_oid {
+    pub const BOOL: i32 = 16;
+    pub const BYTEA: i32 = 17;
+    pub const INT8: i32 = 20;
+    pub const FLOAT8: i32 = 701;
+    pub const TEXT: i32 = 25;
+}
+
+/// Converte um valor Ayize numa `Cell` tipada (para o COPY binário). `nil` → `Cell::Null`.
+/// Listas de inteiros (0..=255) viram `Cell::Bytes` (bytea); o resto escalar mapeia
+/// diretamente. Tipos não suportados → erro explícito.
+fn pg_value_to_cell(v: &Value) -> Result<ayize_stdlib::sql_wire::Cell, String> {
+    use ayize_stdlib::sql_wire::Cell;
+    Ok(match v {
+        Value::Nil => Cell::Null,
+        Value::Bool(b) => Cell::Bool(*b),
+        Value::Int(n) => Cell::Int(*n),
+        Value::Float(f) => Cell::Float(*f),
+        Value::Str(s) => Cell::Text((**s).clone()),
+        Value::List(xs) => {
+            let mut bytes = Vec::with_capacity(xs.borrow().len());
+            for item in xs.borrow().iter() {
+                match item {
+                    Value::Int(n) if (0..=255).contains(n) => bytes.push(*n as u8),
+                    _ => {
+                        return Err(format!(
+                            "{}: binary COPY bytea column must be a list of bytes (0..255)",
+                            Code::E0531.as_str()
+                        ))
+                    }
+                }
+            }
+            Cell::Bytes(bytes)
+        }
+        other => {
+            return Err(format!(
+                "{}: binary COPY value must be a scalar or byte-list, got {}",
+                Code::E0531.as_str(),
+                crate::value::type_name(other)
+            ))
+        }
+    })
+}
+
+/// Infere o OID de uma coluna a partir do tipo da `Cell` (para o COPY binário, quando o
+/// chamador não dá OIDs explícitos). Int→int8, Float→float8, Bool→bool, Bytes→bytea,
+/// Text→text. `Null` não informa o tipo (caller usa o 1º valor não-nulo da coluna).
+fn pg_cell_to_oid(cell: &ayize_stdlib::sql_wire::Cell) -> Option<i32> {
+    use ayize_stdlib::sql_wire::Cell;
+    match cell {
+        Cell::Null => None,
+        Cell::Int(_) => Some(pg_oid::INT8),
+        Cell::Float(_) => Some(pg_oid::FLOAT8),
+        Cell::Bool(_) => Some(pg_oid::BOOL),
+        Cell::Bytes(_) => Some(pg_oid::BYTEA),
+        Cell::Text(_) => Some(pg_oid::TEXT),
+    }
+}
+
+/// Constrói as linhas tipadas + os OIDs por coluna a partir do argumento `rows` de
+/// `copy_in` binário. Os OIDs são inferidos do 1º valor não-nulo de cada coluna
+/// (coluna toda-nula → `text`, neutro). Erro se as linhas tiverem larguras diferentes.
+fn pg_binary_rows_and_oids(
+    args: &[Value],
+    i: usize,
+) -> Result<(Vec<Vec<ayize_stdlib::sql_wire::Cell>>, Vec<i32>), String> {
+    let outer = match args.get(i) {
+        Some(Value::List(xs)) => xs,
+        Some(other) => {
+            return Err(format!(
+                "{}: copy rows must be a list of rows, got {}",
+                Code::E0531.as_str(),
+                crate::value::type_name(other)
+            ))
+        }
+        None => return Err(format!("{}: copy rows argument is missing", Code::E0533.as_str())),
+    };
+    let mut rows: Vec<Vec<ayize_stdlib::sql_wire::Cell>> = Vec::new();
+    let mut oids: Vec<Option<i32>> = Vec::new();
+    for row in outer.borrow().iter() {
+        let cells = match row {
+            Value::List(xs) => {
+                let mut cells = Vec::new();
+                for v in xs.borrow().iter() {
+                    cells.push(pg_value_to_cell(v)?);
+                }
+                cells
+            }
+            other => {
+                return Err(format!(
+                    "{}: each copy row must be a list of scalars, got {}",
+                    Code::E0531.as_str(),
+                    crate::value::type_name(other)
+                ))
+            }
+        };
+        if oids.is_empty() {
+            oids = vec![None; cells.len()];
+        } else if cells.len() != oids.len() {
+            return Err(format!(
+                "{}: all binary COPY rows must have the same number of columns",
+                Code::E0531.as_str()
+            ));
+        }
+        for (idx, cell) in cells.iter().enumerate() {
+            if oids[idx].is_none() {
+                oids[idx] = pg_cell_to_oid(cell);
+            }
+        }
+        rows.push(cells);
+    }
+    // Colunas só-nulas → text (neutro; o servidor aceita NULL em qualquer tipo).
+    let oids: Vec<i32> = oids.into_iter().map(|o| o.unwrap_or(pg_oid::TEXT)).collect();
+    Ok((rows, oids))
+}
+
+/// Lê o argumento opcional de OIDs de `copy_out` binário (lista de inteiros). Ausente
+/// → `None` (sem OIDs → cada campo binário é devolvido como texto cru).
+fn pg_oids_arg(args: &[Value], i: usize) -> Result<Vec<i32>, String> {
+    match args.get(i) {
+        None | Some(Value::Nil) => Ok(Vec::new()),
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for v in xs.borrow().iter() {
+                match v {
+                    Value::Int(n) => out.push(*n as i32),
+                    other => {
+                        return Err(format!(
+                            "{}: copy_out binary type-oids must be integers, got {}",
+                            Code::E0531.as_str(),
+                            crate::value::type_name(other)
+                        ))
+                    }
+                }
+            }
+            Ok(out)
+        }
+        Some(other) => Err(format!(
+            "{}: copy_out binary type-oids must be a list of integers, got {}",
+            Code::E0531.as_str(),
+            crate::value::type_name(other)
+        )),
+    }
+}
+
+/// `Vec<Vec<Cell>>` (COPY binário) → lista de listas de valores Ayize (NULL→nil).
+fn copy_out_cells_to_value(rows: Vec<Vec<ayize_stdlib::sql_wire::Cell>>) -> Value {
+    list_v(rows.iter().map(|r| list_v(r.iter().map(sql_cell_to_value).collect())).collect())
+}
+
+/// Um statement de pipeline: o SQL + os parâmetros de bind (texto; `None` = NULL).
+type PipelineStatement = (String, Vec<Option<String>>);
+
+/// Lê o argumento de `pipeline`: uma lista de `[sql, params]` → vetor de (sql, params).
+fn pg_pipeline_arg(args: &[Value]) -> Result<Vec<PipelineStatement>, String> {
+    let outer = match args.first() {
+        Some(Value::List(xs)) => xs,
+        Some(other) => {
+            return Err(format!(
+                "{}: pipeline expects a list of [sql, params] pairs, got {}",
+                Code::E0531.as_str(),
+                crate::value::type_name(other)
+            ))
+        }
+        None => {
+            return Err(format!("{}: pipeline statements argument is missing", Code::E0533.as_str()))
+        }
+    };
+    let mut out = Vec::new();
+    for item in outer.borrow().iter() {
+        match item {
+            // Aceita [sql] ou [sql, params].
+            Value::List(pair) => {
+                let pair = pair.borrow();
+                let sql = match pair.first() {
+                    Some(Value::Str(s)) => (**s).clone(),
+                    _ => {
+                        return Err(format!(
+                            "{}: each pipeline statement must start with a SQL string",
+                            Code::E0531.as_str()
+                        ))
+                    }
+                };
+                let params = match pair.get(1) {
+                    None | Some(Value::Nil) => Vec::new(),
+                    Some(Value::List(ps)) => {
+                        let mut v = Vec::new();
+                        for p in ps.borrow().iter() {
+                            v.push(pg_value_to_param(p)?);
+                        }
+                        v
+                    }
+                    Some(other) => {
+                        return Err(format!(
+                            "{}: pipeline statement params must be a list, got {}",
+                            Code::E0531.as_str(),
+                            crate::value::type_name(other)
+                        ))
+                    }
+                };
+                out.push((sql, params));
+            }
+            // Aceita também só uma string (sem params).
+            Value::Str(s) => out.push(((**s).clone(), Vec::new())),
+            other => {
+                return Err(format!(
+                    "{}: each pipeline statement must be a [sql, params] list or a SQL string, got {}",
+                    Code::E0531.as_str(),
+                    crate::value::type_name(other)
+                ))
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Converte os resultados de um pipeline em uma lista (um por statement). Cada elemento
+/// é um mapa: `{ok: bool, command_tag, affected, rows}` — `rows` é a lista de mapas
+/// `{coluna: valor}` (como `.query`). Um statement falhado tem `ok=false` e a mensagem
+/// no `command_tag`; um saltado tem `ok=false` e `command_tag` a começar por "SKIPPED".
+fn pipeline_results_to_value(results: &[ayize_stdlib::postgres::QueryResult]) -> Value {
+    list_v(
+        results
+            .iter()
+            .map(|r| {
+                let ok_flag = !(r.command_tag.starts_with("ERROR")
+                    || r.command_tag.starts_with("SKIPPED"));
+                map_v(vec![
+                    ("ok".to_string(), Value::Bool(ok_flag)),
+                    ("command_tag".to_string(), Value::Str(Rc::new(r.command_tag.clone()))),
+                    ("affected".to_string(), Value::Int(r.affected)),
+                    ("rows".to_string(), sql_result_maps(&r.columns, &r.rows)),
+                ])
+            })
+            .collect(),
+    )
+}
+
 fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
     let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
     // Executa `sql` com `params` (extended query) ou sem (simple query).
@@ -3950,20 +4202,58 @@ fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value])
             Ok(c.param(&k).map(|v| Value::Str(Rc::new(v))).unwrap_or(Value::Nil))
         }
         // .copy_in(sql, rows) → bulk insert via COPY FROM STDIN. `rows` é uma lista de
-        // listas de escalares; devolve o nº de linhas carregadas.
+        // listas de escalares; devolve o nº de linhas carregadas. Auto-usa o formato
+        // **binário** quando o SQL contém `WITH (FORMAT binary)` (mais rápido e exato
+        // para numerics/timestamps): os OIDs são inferidos dos valores de cada coluna.
         "copy_in" => {
             let sql = arg_str(args, 0, "copy_in")?;
-            let rows = copy_rows_arg(args, 1, pg_value_to_param)?;
-            Ok(match c.copy_in(&sql, &rows) {
-                Ok(n) => ok(Value::Int(n as i64)),
-                Err(e) => io_err(e),
-            })
+            if copy_sql_is_binary(&sql) {
+                let (rows, inferred) = pg_binary_rows_and_oids(args, 1)?;
+                // OIDs explícitos (3º arg) têm prioridade — necessários quando as colunas
+                // não são int8/float8/text (ex.: int4, numeric, timestamp), porque o COPY
+                // binário exige que o formato on-wire bata **exatamente** com o tipo da
+                // coluna. Sem 3º arg, infere-se a partir dos valores (Int→int8, etc.).
+                let explicit = pg_oids_arg(args, 2)?;
+                let oids = if explicit.is_empty() { inferred } else { explicit };
+                Ok(match c.copy_in_binary(&sql, &rows, &oids) {
+                    Ok(n) => ok(Value::Int(n as i64)),
+                    Err(e) => io_err(e),
+                })
+            } else {
+                let rows = copy_rows_arg(args, 1, pg_value_to_param)?;
+                Ok(match c.copy_in(&sql, &rows) {
+                    Ok(n) => ok(Value::Int(n as i64)),
+                    Err(e) => io_err(e),
+                })
+            }
         }
-        // .copy_out(sql) → bulk export via COPY TO STDOUT → lista de listas (NULL→nil).
+        // .copy_out(sql [, type_oids]) → bulk export via COPY TO STDOUT → lista de listas
+        // (NULL→nil). Auto-usa o formato **binário** quando o SQL contém
+        // `WITH (FORMAT binary)`; nesse caso `type_oids` (lista de inteiros, uma por
+        // coluna) permite descodificar por tipo (sem ela, cada campo vem como texto cru).
         "copy_out" => {
             let sql = arg_str(args, 0, "copy_out")?;
-            Ok(match c.copy_out(&sql) {
-                Ok(rows) => ok(copy_out_to_value(rows)),
+            if copy_sql_is_binary(&sql) {
+                let oids = pg_oids_arg(args, 1)?;
+                Ok(match c.copy_out_binary(&sql, &oids) {
+                    Ok(rows) => ok(copy_out_cells_to_value(rows)),
+                    Err(e) => io_err(e),
+                })
+            } else {
+                Ok(match c.copy_out(&sql) {
+                    Ok(rows) => ok(copy_out_to_value(rows)),
+                    Err(e) => io_err(e),
+                })
+            }
+        }
+        // .pipeline(statements) → envia vários extended queries de uma vez (um Sync) e
+        // devolve uma lista de resultados (um por statement), na ordem. `statements` é
+        // uma lista de [sql, params] (ou só uma string). Cada resultado é um mapa
+        // {ok, command_tag, affected, rows}.
+        "pipeline" => {
+            let stmts = pg_pipeline_arg(args)?;
+            Ok(match c.pipeline(&stmts) {
+                Ok(results) => ok(pipeline_results_to_value(&results)),
                 Err(e) => io_err(e),
             })
         }
@@ -3973,7 +4263,7 @@ fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value])
             Ok(Value::Nil)
         }
         other => Err(format!(
-            "{}: PgConn has no method `{other}` (try query/rows/exec/param/copy_in/copy_out/close)",
+            "{}: PgConn has no method `{other}` (try query/rows/exec/param/copy_in/copy_out/pipeline/close)",
             Code::E0542.as_str()
         )),
     }
