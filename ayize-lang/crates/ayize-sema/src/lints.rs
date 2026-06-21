@@ -13,6 +13,9 @@
 //! - W0011: condição constante (`if true`/`if false`, `while false`).
 //! - W0012: comparação com um literal booleano (`x == true`, `x != false`).
 //! - W0013: alias de import redundante (`import x as x`) — detectado na fonte.
+//! - W0014: `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`).
+//! - W0015: operando booleano literal redundante (`x && true`, `x || false`, `!true`).
+//! - W0016: chave duplicada num literal de mapa / elemento duplicado em `set{...}`.
 //!
 //! O W0009 (`mut` desnecessário) vive no resolver, que conhece as re-atribuições.
 //!
@@ -21,7 +24,7 @@
 
 use crate::diag::Diagnostic;
 use ayize_lexer::Token;
-use ayize_parser::ast::{BinOp, Block, Expr, Function, Pattern, Program, SelectOp, Stmt};
+use ayize_parser::ast::{BinOp, Block, Expr, Function, Pattern, Program, SelectOp, Stmt, UnOp};
 use std::collections::HashSet;
 
 /// Corre todos os lints sobre um programa e devolve os avisos encontrados.
@@ -222,6 +225,14 @@ fn lint_stmt(
         } => {
             check_self_compare(cond, out);
             check_const_if_cond(cond, out); // W0011
+            // W0014 — `else` desnecessário: se o ramo `then` diverge sempre
+            // (`return`/`break`/`continue`), o `else` pode sair do bloco.
+            if else_block.is_some() && block_diverges(then_block) {
+                out.push(Diagnostic::warn(
+                    "W0014",
+                    "needless `else` after an `if` branch that always diverges (move it out of the `else`)",
+                ));
+            }
             lint_block(then_block, scopes, result_fns, out);
             if let Some(eb) = else_block {
                 lint_block(eb, scopes, result_fns, out);
@@ -375,6 +386,47 @@ fn check_self_compare(e: &Expr, out: &mut Vec<Diagnostic>) {
                 out.push(d);
             }
         }
+        // W0015 — operando booleano literal redundante em `&&`/`||`.
+        if matches!(op, BinOp::And | BinOp::Or) {
+            if let Some(d) = bool_operand_lint(op, left, right) {
+                out.push(d);
+            }
+        }
+    }
+    // W0015 — `!true` / `!false` (negação de um literal booleano).
+    if let Expr::Unary {
+        op: UnOp::Not,
+        expr,
+    } = e
+    {
+        if let Expr::Bool(b) = expr.as_ref() {
+            out.push(Diagnostic::warn(
+                "W0015",
+                format!("`!{b}` is always {}", !b),
+            ));
+        }
+    }
+    // W0016 — chave duplicada em literal de mapa / elemento duplicado em `set{...}`.
+    match e {
+        Expr::Map(pairs) => {
+            let keys: Vec<&Expr> = pairs.iter().map(|(k, _)| k).collect();
+            if let Some(k) = first_duplicate(&keys) {
+                out.push(Diagnostic::warn(
+                    "W0016",
+                    format!("duplicate key `{}` in map literal (the later value wins)", render(k)),
+                ));
+            }
+        }
+        Expr::SetLit(elems) => {
+            let refs: Vec<&Expr> = elems.iter().collect();
+            if let Some(el) = first_duplicate(&refs) {
+                out.push(Diagnostic::warn(
+                    "W0016",
+                    format!("duplicate element `{}` in set literal (ignored)", render(el)),
+                ));
+            }
+        }
+        _ => {}
     }
     // recorre às sub-expressões (em qualquer variante).
     walk_subexprs(e, &mut |sub| check_self_compare(sub, out));
@@ -662,6 +714,46 @@ fn lvalue_name(e: &Expr) -> String {
 }
 
 /// Renderização compacta de uma expressão para as mensagens dos avisos.
+/// W0014 — um bloco "diverge" se o seu último statement transfere o controlo para
+/// fora (`return`/`break`/`continue`), tornando um `else` que se segue desnecessário.
+fn block_diverges(block: &Block) -> bool {
+    matches!(
+        block.last().map(|s| &s.node),
+        Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue)
+    )
+}
+
+/// W0015 — um operando booleano literal num `&&`/`||` é redundante ou força o
+/// resultado. Devolve o diagnóstico apropriado se algum lado for `true`/`false`.
+fn bool_operand_lint(op: &BinOp, left: &Expr, right: &Expr) -> Option<Diagnostic> {
+    let lit = |e: &Expr| if let Expr::Bool(b) = e { Some(*b) } else { None };
+    let b = lit(left).or_else(|| lit(right))?;
+    let msg = match (op, b) {
+        (BinOp::And, true) => "`&& true` is redundant (drop it)",
+        (BinOp::And, false) => "`&& false` is always false",
+        (BinOp::Or, false) => "`|| false` is redundant (drop it)",
+        (BinOp::Or, true) => "`|| true` is always true",
+        _ => return None,
+    };
+    Some(Diagnostic::warn("W0015", msg))
+}
+
+/// W0016 — devolve o primeiro elemento que aparece duplicado (por igualdade
+/// estrutural, e só se for sem efeitos colaterais — chaves/elementos literais).
+fn first_duplicate<'a>(items: &[&'a Expr]) -> Option<&'a Expr> {
+    for (i, a) in items.iter().enumerate() {
+        if !side_effect_free(a) {
+            continue;
+        }
+        for b in &items[i + 1..] {
+            if exprs_equal(a, b) {
+                return Some(a);
+            }
+        }
+    }
+    None
+}
+
 fn render(e: &Expr) -> String {
     match e {
         Expr::Ident(n) => n.clone(),
@@ -751,6 +843,57 @@ mod tests {
 
     fn codes(src: &str) -> Vec<&'static str> {
         lint(src).into_iter().map(|d| d.code).collect()
+    }
+
+    // --- W0014 needless else after diverging branch ------------------------
+    #[test]
+    fn w0014_else_after_return() {
+        let d = codes("fn f(x) { if x { return 1 } else { return 2 } }");
+        assert!(d.contains(&"W0014"), "esperava W0014, veio {d:?}");
+    }
+    #[test]
+    fn w0014_no_warn_when_branch_does_not_diverge() {
+        let d = codes("fn f(x) { if x { let y = 1 } else { return 2 } }");
+        assert!(!d.contains(&"W0014"), "não devia avisar, veio {d:?}");
+    }
+    #[test]
+    fn w0014_no_warn_without_else() {
+        let d = codes("fn f(x) { if x { return 1 }  return 2 }");
+        assert!(!d.contains(&"W0014"), "não devia avisar, veio {d:?}");
+    }
+
+    // --- W0015 redundant boolean operand -----------------------------------
+    #[test]
+    fn w0015_and_true() {
+        let d = codes("fn f(x) { return x && true }");
+        assert!(d.contains(&"W0015"), "esperava W0015, veio {d:?}");
+    }
+    #[test]
+    fn w0015_or_false_and_not_literal() {
+        assert!(codes("fn f(x) { return x || false }").contains(&"W0015"));
+        assert!(codes("fn f() { return !true }").contains(&"W0015"));
+    }
+    #[test]
+    fn w0015_no_warn_on_real_operands() {
+        let d = codes("fn f(a, b) { return a && b }");
+        assert!(!d.contains(&"W0015"), "não devia avisar, veio {d:?}");
+    }
+
+    // --- W0016 duplicate key / element -------------------------------------
+    #[test]
+    fn w0016_dup_map_key() {
+        let d = codes("fn f() { let m = {\"a\": 1, \"a\": 2}  return m }");
+        assert!(d.contains(&"W0016"), "esperava W0016, veio {d:?}");
+    }
+    #[test]
+    fn w0016_dup_set_elem() {
+        let d = codes("fn f() { let s = set{1, 2, 1}  return s }");
+        assert!(d.contains(&"W0016"), "esperava W0016, veio {d:?}");
+    }
+    #[test]
+    fn w0016_no_warn_distinct() {
+        let d = codes("fn f() { let m = {\"a\": 1, \"b\": 2}  return m }");
+        assert!(!d.contains(&"W0016"), "não devia avisar, veio {d:?}");
     }
 
     // --- W0004 shadowing ---------------------------------------------------

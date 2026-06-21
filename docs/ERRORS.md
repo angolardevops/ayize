@@ -355,10 +355,13 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0011` | condição constante (`if true`/`if false`, `while false`) — ramo redundante ou ciclo morto (`while true` é o ciclo infinito idiomático e **não** dispara) | remove o `if`/ciclo, ou usa uma condição real |
 | `W0012` | comparação com um literal booleano (`x == true`, `x != false`, …) | simplifica para `x` ou `!x` |
 | `W0013` | alias de import redundante (`import x as x` é igual a `import x`) | remove o `as x` |
+| `W0014` | `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`) | tira o corpo do `else` (segue direto a seguir ao `if`) |
+| `W0015` | operando booleano literal redundante (`x && true`, `x || false`, `!true`) | simplifica (`x`, ou o literal) |
+| `W0016` | chave duplicada num literal de mapa, ou elemento duplicado em `set{...}` | remove o duplicado (o último valor ganha / o elemento é ignorado) |
 
 ### Lints estilo `go vet`
 
-`W0002`, `W0004`–`W0013` são *lints* avançados (estilo `go vet`): construções
+`W0002`, `W0004`–`W0016` são *lints* avançados (estilo `go vet`): construções
 legais mas suspeitas, reportadas como **avisos** — nunca bloqueiam `ayize run`;
 aparecem em `ayize lint` e `ayize check`. São computados sobre a AST (sem
 inferência de tipos completa), por isso são fiáveis e sem ruído.
