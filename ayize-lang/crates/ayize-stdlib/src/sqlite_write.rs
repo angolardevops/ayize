@@ -373,7 +373,19 @@ enum Tok {
     Str(String),
     Num(String),
     Blob(Vec<u8>),
-    Punct(char), // ( ) , ; * =
+    Punct(char),    // ( ) , ; * = .
+    Op(CmpOp),      // < <= > >= != <> (= é Punct('='); == normaliza para Eq)
+}
+
+/// Operadores de comparação (partilhados pelo tokenizer e pelo avaliador de WHERE).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
 }
 
 fn tokenize(sql: &str) -> Result<Vec<Tok>, String> {
@@ -451,7 +463,45 @@ fn tokenize(sql: &str) -> Result<Vec<Tok>, String> {
                 i += 1;
             }
             out.push(Tok::Word(sql[start..i].to_string()));
-        } else if matches!(c, b'(' | b')' | b',' | b';' | b'*' | b'=' | b'.') {
+        } else if c == b'<' {
+            // `<`, `<=` ou `<>`.
+            if i + 1 < b.len() && b[i + 1] == b'=' {
+                out.push(Tok::Op(CmpOp::Le));
+                i += 2;
+            } else if i + 1 < b.len() && b[i + 1] == b'>' {
+                out.push(Tok::Op(CmpOp::Ne));
+                i += 2;
+            } else {
+                out.push(Tok::Op(CmpOp::Lt));
+                i += 1;
+            }
+        } else if c == b'>' {
+            // `>` ou `>=`.
+            if i + 1 < b.len() && b[i + 1] == b'=' {
+                out.push(Tok::Op(CmpOp::Ge));
+                i += 2;
+            } else {
+                out.push(Tok::Op(CmpOp::Gt));
+                i += 1;
+            }
+        } else if c == b'!' {
+            // `!=` (o `!` sozinho não é válido).
+            if i + 1 < b.len() && b[i + 1] == b'=' {
+                out.push(Tok::Op(CmpOp::Ne));
+                i += 2;
+            } else {
+                return Err("sqlite write: unexpected `!` (did you mean `!=`?)".to_string());
+            }
+        } else if c == b'=' {
+            // `=` ou `==` — ambos são igualdade. Mantém `Punct('=')` para os SET do UPDATE.
+            if i + 1 < b.len() && b[i + 1] == b'=' {
+                out.push(Tok::Op(CmpOp::Eq));
+                i += 2;
+            } else {
+                out.push(Tok::Punct('='));
+                i += 1;
+            }
+        } else if matches!(c, b'(' | b')' | b',' | b';' | b'*' | b'.') {
             out.push(Tok::Punct(c as char));
             i += 1;
         } else {
@@ -585,45 +635,337 @@ fn max_rowid(t: &TableDump) -> i64 {
     t.rows.iter().map(|(r, _)| *r).max().unwrap_or(0)
 }
 
-/// `WHERE coluna = valor` por parsear (suporta a pseudo-coluna `rowid`).
-type WhereClause = Option<(String, Cell)>;
+// ── motor de expressões WHERE (AST + parser + avaliador) ─────────────────────
+//
+// Gramática (precedência: NOT > AND > OR; comparações entre os dois):
+//   expr    := or
+//   or      := and ( OR and )*
+//   and     := not ( AND not )*
+//   not     := NOT not | predicate
+//   predicate := operand
+//                ( IS [NOT] NULL
+//                | [NOT] LIKE operand
+//                | (= | == | != | <> | < | <= | > | >=) operand )?
+//   operand := '(' expr ')' | column | literal
+//
+// O resultado de um predicado é ternário (SQLite): true / false / "unknown" (NULL).
+// Para filtrar uma linha, só `true` a inclui (unknown e false excluem).
 
-fn parse_where(p: &mut P) -> Result<WhereClause, String> {
+/// Operandos de uma comparação.
+#[derive(Debug, Clone)]
+enum Operand {
+    /// Referência a uma coluna (resolvida para um índice; `rowid` → índice especial).
+    Col(String),
+    /// Literal (int/float/texto/NULL/blob).
+    Lit(Cell),
+}
+
+/// Árvore de sintaxe de uma expressão WHERE.
+#[derive(Debug, Clone)]
+enum Expr {
+    Cmp(Operand, CmpOp, Operand),
+    IsNull(Operand, bool), // bool = negado (IS NOT NULL)
+    Like(Operand, Operand, bool), // bool = negado (NOT LIKE)
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    Not(Box<Expr>),
+}
+
+/// Valor ternário do SQLite: além de true/false existe "unknown" (NULL).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tri {
+    True,
+    False,
+    Unknown,
+}
+impl Tri {
+    fn from_bool(b: bool) -> Tri {
+        if b {
+            Tri::True
+        } else {
+            Tri::False
+        }
+    }
+}
+
+impl CmpOp {
+    fn as_sql(self) -> &'static str {
+        match self {
+            CmpOp::Eq => "=",
+            CmpOp::Ne => "<>",
+            CmpOp::Lt => "<",
+            CmpOp::Le => "<=",
+            CmpOp::Gt => ">",
+            CmpOp::Ge => ">=",
+        }
+    }
+}
+
+/// `WHERE <expr>` opcional. Devolve `None` se não houver cláusula WHERE.
+fn parse_where(p: &mut P) -> Result<Option<Expr>, String> {
     if !p.eat_kw("where") {
         return Ok(None);
     }
-    let col = p.ident()?;
-    p.expect_punct('=')?;
-    let val = p.value()?;
-    Ok(Some((col, val)))
+    Ok(Some(parse_or(p)?))
 }
 
-/// `WHERE` já resolvido contra o esquema da tabela (sem precisar de `&TableDump` no loop).
-enum WhereResolved {
-    All,
-    Never,
-    Rowid(i64),
-    Col(usize, Cell),
+fn parse_or(p: &mut P) -> Result<Expr, String> {
+    let mut left = parse_and(p)?;
+    while p.eat_kw("or") {
+        let right = parse_and(p)?;
+        left = Expr::Or(Box::new(left), Box::new(right));
+    }
+    Ok(left)
 }
 
-fn resolve_where(t: &TableDump, wc: &WhereClause) -> Result<WhereResolved, String> {
-    match wc {
-        None => Ok(WhereResolved::All),
-        Some((col, val)) if col.eq_ignore_ascii_case("rowid") => match val {
-            Cell::Int(n) => Ok(WhereResolved::Rowid(*n)),
-            _ => Ok(WhereResolved::Never), // rowid só compara com inteiro
-        },
-        Some((col, val)) => Ok(WhereResolved::Col(col_index(t, col)?, val.clone())),
+fn parse_and(p: &mut P) -> Result<Expr, String> {
+    let mut left = parse_not(p)?;
+    while p.eat_kw("and") {
+        let right = parse_not(p)?;
+        left = Expr::And(Box::new(left), Box::new(right));
+    }
+    Ok(left)
+}
+
+fn parse_not(p: &mut P) -> Result<Expr, String> {
+    if p.eat_kw("not") {
+        return Ok(Expr::Not(Box::new(parse_not(p)?)));
+    }
+    parse_predicate(p)
+}
+
+fn parse_predicate(p: &mut P) -> Result<Expr, String> {
+    // `( expr )` agrupa; senão é `operand <op?> operand`.
+    if matches!(p.peek(), Some(Tok::Punct('('))) {
+        p.i += 1;
+        let e = parse_or(p)?;
+        p.expect_punct(')')?;
+        return Ok(e);
+    }
+    let left = parse_operand(p)?;
+    // IS [NOT] NULL
+    if p.eat_kw("is") {
+        let negated = p.eat_kw("not");
+        p.expect_kw("null")?;
+        return Ok(Expr::IsNull(left, negated));
+    }
+    // [NOT] LIKE operand
+    if p.eat_kw("not") {
+        p.expect_kw("like")?;
+        let pat = parse_operand(p)?;
+        return Ok(Expr::Like(left, pat, true));
+    }
+    if p.eat_kw("like") {
+        let pat = parse_operand(p)?;
+        return Ok(Expr::Like(left, pat, false));
+    }
+    // operador de comparação
+    if let Some(op) = peek_cmp(p) {
+        p.i += 1;
+        let right = parse_operand(p)?;
+        return Ok(Expr::Cmp(left, op, right));
+    }
+    // `WHERE col` sozinho não é suportado (SQLite trataria como truthiness).
+    Err("sqlite write: expected a comparison operator (=, !=, <, <=, >, >=, LIKE, IS NULL) in WHERE".to_string())
+}
+
+fn peek_cmp(p: &P) -> Option<CmpOp> {
+    match p.peek() {
+        Some(Tok::Op(op)) => Some(*op),
+        Some(Tok::Punct('=')) => Some(CmpOp::Eq),
+        _ => None,
     }
 }
 
-fn row_matches(wr: &WhereResolved, rowid: i64, row: &[Cell]) -> bool {
-    match wr {
-        WhereResolved::All => true,
-        WhereResolved::Never => false,
-        WhereResolved::Rowid(n) => rowid == *n,
-        WhereResolved::Col(i, v) => row.get(*i) == Some(v),
+fn parse_operand(p: &mut P) -> Result<Operand, String> {
+    match p.peek() {
+        Some(Tok::Punct('(')) => {
+            // parêntese a meio de um operando não é suportado (sub-expressões só ao nível
+            // booleano); reporta claramente.
+            Err("sqlite write: unexpected `(` in WHERE operand".to_string())
+        }
+        Some(Tok::Word(w)) if w.eq_ignore_ascii_case("null") => {
+            p.i += 1;
+            Ok(Operand::Lit(Cell::Null))
+        }
+        Some(Tok::Word(_)) => Ok(Operand::Col(p.ident()?)),
+        Some(Tok::Str(_)) | Some(Tok::Num(_)) | Some(Tok::Blob(_)) => Ok(Operand::Lit(p.value()?)),
+        other => Err(format!("sqlite write: expected a column or literal in WHERE, got {other:?}")),
     }
+}
+
+/// Resolve o valor de um operando para uma dada linha. `None` = a coluna não existe.
+fn operand_value(op: &Operand, rowid: i64, row: &[Cell], columns: &[String]) -> Result<Cell, String> {
+    match op {
+        Operand::Lit(c) => Ok(c.clone()),
+        Operand::Col(name) => {
+            if name.eq_ignore_ascii_case("rowid") {
+                return Ok(Cell::Int(rowid));
+            }
+            let idx = columns
+                .iter()
+                .position(|c| c.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("sqlite write: no such column `{name}` in WHERE"))?;
+            Ok(row.get(idx).cloned().unwrap_or(Cell::Null))
+        }
+    }
+}
+
+/// Compara duas células à maneira do SQLite (para os operadores de comparação).
+/// `None` quando o resultado é "unknown" (algum lado é NULL ou os tipos não são
+/// comparáveis numericamente/textualmente).
+fn cmp_cells(a: &Cell, b: &Cell) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    match (a, b) {
+        (Cell::Null, _) | (_, Cell::Null) => None,
+        // numérico vs numérico (int/float em qualquer combinação).
+        (Cell::Int(_) | Cell::Float(_), Cell::Int(_) | Cell::Float(_)) => {
+            let x = match a {
+                Cell::Int(n) => *n as f64,
+                Cell::Float(f) => *f,
+                _ => unreachable!(),
+            };
+            let y = match b {
+                Cell::Int(n) => *n as f64,
+                Cell::Float(f) => *f,
+                _ => unreachable!(),
+            };
+            x.partial_cmp(&y)
+        }
+        // texto vs texto (lexicográfico por bytes, como o BINARY collation por omissão).
+        (Cell::Text(x), Cell::Text(y)) => Some(x.as_bytes().cmp(y.as_bytes())),
+        // blob vs blob.
+        (Cell::Blob(x), Cell::Blob(y)) => Some(x.cmp(y)),
+        // tipos mistos (número vs texto/blob, etc.): para filtragem tratamos como
+        // "unknown" → a linha é excluída (mantém a semântica simples e previsível).
+        _ => {
+            let _ = Ordering::Equal;
+            None
+        }
+    }
+}
+
+/// Avalia uma expressão WHERE para uma linha. Devolve o valor ternário do SQLite.
+fn eval(expr: &Expr, rowid: i64, row: &[Cell], columns: &[String]) -> Result<Tri, String> {
+    match expr {
+        Expr::Cmp(l, op, r) => {
+            let a = operand_value(l, rowid, row, columns)?;
+            let b = operand_value(r, rowid, row, columns)?;
+            Ok(match cmp_cells(&a, &b) {
+                None => Tri::Unknown,
+                Some(ord) => {
+                    use std::cmp::Ordering::*;
+                    let res = match op {
+                        CmpOp::Eq => ord == Equal,
+                        CmpOp::Ne => ord != Equal,
+                        CmpOp::Lt => ord == Less,
+                        CmpOp::Le => ord != Greater,
+                        CmpOp::Gt => ord == Greater,
+                        CmpOp::Ge => ord != Less,
+                    };
+                    Tri::from_bool(res)
+                }
+            })
+        }
+        Expr::IsNull(o, negated) => {
+            let v = operand_value(o, rowid, row, columns)?;
+            let is_null = matches!(v, Cell::Null);
+            Ok(Tri::from_bool(if *negated { !is_null } else { is_null }))
+        }
+        Expr::Like(o, pat, negated) => {
+            let v = operand_value(o, rowid, row, columns)?;
+            let p = operand_value(pat, rowid, row, columns)?;
+            match (&v, &p) {
+                (Cell::Text(s), Cell::Text(pattern)) => {
+                    let m = like_match(pattern, s);
+                    Ok(Tri::from_bool(if *negated { !m } else { m }))
+                }
+                // NULL de qualquer lado → unknown; tipos não-texto → unknown (exclui).
+                _ => Ok(Tri::Unknown),
+            }
+        }
+        Expr::Not(e) => Ok(match eval(e, rowid, row, columns)? {
+            Tri::True => Tri::False,
+            Tri::False => Tri::True,
+            Tri::Unknown => Tri::Unknown,
+        }),
+        Expr::And(a, b) => {
+            // lógica ternária: False domina; senão Unknown domina; senão True.
+            let x = eval(a, rowid, row, columns)?;
+            if x == Tri::False {
+                return Ok(Tri::False);
+            }
+            let y = eval(b, rowid, row, columns)?;
+            Ok(match (x, y) {
+                (_, Tri::False) => Tri::False,
+                (Tri::True, Tri::True) => Tri::True,
+                _ => Tri::Unknown,
+            })
+        }
+        Expr::Or(a, b) => {
+            // lógica ternária: True domina; senão Unknown domina; senão False.
+            let x = eval(a, rowid, row, columns)?;
+            if x == Tri::True {
+                return Ok(Tri::True);
+            }
+            let y = eval(b, rowid, row, columns)?;
+            Ok(match (x, y) {
+                (_, Tri::True) => Tri::True,
+                (Tri::False, Tri::False) => Tri::False,
+                _ => Tri::Unknown,
+            })
+        }
+    }
+}
+
+/// Uma linha passa o filtro só se a expressão for `True` (Unknown/False excluem).
+fn where_keeps(expr: &Option<Expr>, rowid: i64, row: &[Cell], columns: &[String]) -> Result<bool, String> {
+    match expr {
+        None => Ok(true),
+        Some(e) => Ok(eval(e, rowid, row, columns)? == Tri::True),
+    }
+}
+
+/// `LIKE` do SQLite: `%` = qualquer sequência (0+), `_` = exatamente 1 char.
+/// Case-insensitive para ASCII (omissão do SQLite). Compara por chars (não bytes) para
+/// `_` contar 1 caractere unicode.
+fn like_match(pattern: &str, text: &str) -> bool {
+    let pat: Vec<char> = pattern.chars().collect();
+    let txt: Vec<char> = text.chars().collect();
+    like_rec(&pat, &txt)
+}
+
+fn ascii_ci_eq(a: char, b: char) -> bool {
+    a.eq_ignore_ascii_case(&b)
+}
+
+fn like_rec(pat: &[char], txt: &[char]) -> bool {
+    // backtracking simples com memo implícito via avanço de `%`.
+    let mut pi = 0;
+    let mut ti = 0;
+    let mut star_pat: Option<usize> = None;
+    let mut star_txt = 0;
+    while ti < txt.len() {
+        if pi < pat.len() && pat[pi] == '%' {
+            star_pat = Some(pi);
+            star_txt = ti;
+            pi += 1;
+        } else if pi < pat.len() && (pat[pi] == '_' || ascii_ci_eq(pat[pi], txt[ti])) {
+            pi += 1;
+            ti += 1;
+        } else if let Some(sp) = star_pat {
+            // recua até ao último `%` e consome mais um char do texto.
+            pi = sp + 1;
+            star_txt += 1;
+            ti = star_txt;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == '%' {
+        pi += 1;
+    }
+    pi == pat.len()
 }
 
 fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
@@ -747,9 +1089,25 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
         let name = p.ident()?;
         let wc = parse_where(p)?;
         let t = find_table(tables, &name)?;
-        let wr = resolve_where(t, &wc)?;
+        let cols = t.columns.clone();
+        // pré-valida as colunas referidas na primeira linha (erro claro sobre coluna).
+        let mut err: Option<String> = None;
         let before = t.rows.len();
-        t.rows.retain(|(rid, row)| !row_matches(&wr, *rid, row));
+        t.rows.retain(|(rid, row)| {
+            if err.is_some() {
+                return true;
+            }
+            match where_keeps(&wc, *rid, row, &cols) {
+                Ok(keep) => !keep, // apaga quando o filtro casa (keep == true)
+                Err(e) => {
+                    err = Some(e);
+                    true
+                }
+            }
+        });
+        if let Some(e) = err {
+            return Err(e);
+        }
         Ok((before - t.rows.len()) as u64)
     } else if p.eat_kw("update") {
         let name = p.ident()?;
@@ -768,7 +1126,7 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
         }
         let wc = parse_where(p)?;
         let t = find_table(tables, &name)?;
-        let wr = resolve_where(t, &wc)?;
+        let cols = t.columns.clone();
         // pré-resolve índices das colunas a atualizar.
         let mut set_idx = Vec::new();
         for (c, v) in &sets {
@@ -777,7 +1135,7 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
         let ipk = t.ipk;
         let mut count = 0;
         for (rid, row) in t.rows.iter_mut() {
-            if row_matches(&wr, *rid, row) {
+            if where_keeps(&wc, *rid, row, &cols)? {
                 for (i, v) in &set_idx {
                     row[*i] = v.clone();
                 }
@@ -814,6 +1172,7 @@ fn render_tokens(toks: &[Tok]) -> String {
             Tok::Str(x) => format!("'{}'", x.replace('\'', "''")),
             Tok::Blob(b) => format!("x'{}'", b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
             Tok::Punct(c) => c.to_string(),
+            Tok::Op(op) => op.as_sql().to_string(),
         };
         if i > 0 && !matches!(t, Tok::Punct(')') | Tok::Punct(',')) && !matches!(toks[i - 1], Tok::Punct('(')) {
             s.push(' ');
@@ -821,6 +1180,182 @@ fn render_tokens(toks: &[Tok]) -> String {
         s.push_str(&piece);
     }
     s
+}
+
+// ── SELECT (consulta em memória) ─────────────────────────────────────────────
+
+/// Um `SELECT ... FROM ... [WHERE] [ORDER BY] [LIMIT]` já parseado.
+struct SelectStmt {
+    /// `None` = `SELECT *`; senão a lista de colunas projetadas (na ordem pedida).
+    projection: Option<Vec<String>>,
+    table: String,
+    where_clause: Option<Expr>,
+    order_by: Option<(String, bool)>, // (coluna, descendente?)
+    limit: Option<i64>,
+}
+
+/// Parseia um único `SELECT`. Devolve erro se a SQL não for um SELECT suportado.
+fn parse_select(sql: &str) -> Result<SelectStmt, String> {
+    let toks = tokenize(sql)?;
+    let mut p = P { t: toks, i: 0 };
+    if !p.eat_kw("select") {
+        return Err("sqlite query: only SELECT statements are supported here".to_string());
+    }
+    // projeção: `*` ou lista de colunas.
+    let projection = if matches!(p.peek(), Some(Tok::Punct('*'))) {
+        p.i += 1;
+        None
+    } else {
+        let mut cols = Vec::new();
+        loop {
+            cols.push(p.ident()?);
+            if matches!(p.peek(), Some(Tok::Punct(','))) {
+                p.i += 1;
+                continue;
+            }
+            break;
+        }
+        Some(cols)
+    };
+    p.expect_kw("from")?;
+    let table = p.ident()?;
+    let where_clause = parse_where(&mut p)?;
+    // ORDER BY col [ASC|DESC]
+    let order_by = if p.eat_kw("order") {
+        p.expect_kw("by")?;
+        let col = p.ident()?;
+        let desc = if p.eat_kw("desc") {
+            true
+        } else {
+            let _ = p.eat_kw("asc");
+            false
+        };
+        Some((col, desc))
+    } else {
+        None
+    };
+    // LIMIT n
+    let limit = if p.eat_kw("limit") {
+        match p.value()? {
+            Cell::Int(n) => Some(n),
+            _ => return Err("sqlite query: LIMIT expects an integer".to_string()),
+        }
+    } else {
+        None
+    };
+    // resto (até ; ou fim) tem de estar vazio.
+    if matches!(p.peek(), Some(Tok::Punct(';'))) {
+        p.i += 1;
+    }
+    if p.peek().is_some() {
+        return Err(format!("sqlite query: unexpected trailing tokens in SELECT (near {:?})", p.peek()));
+    }
+    Ok(SelectStmt { projection, table, where_clause, order_by, limit })
+}
+
+/// Ordenação total e estável para o ORDER BY (NULLs primeiro, depois números, depois
+/// texto, depois blobs — a ordem do SQLite para a collation por omissão).
+fn order_key(c: &Cell) -> (u8, f64, &str, &[u8]) {
+    match c {
+        Cell::Null => (0, 0.0, "", &[]),
+        Cell::Int(n) => (1, *n as f64, "", &[]),
+        Cell::Float(f) => (1, *f, "", &[]),
+        Cell::Text(s) => (2, 0.0, s.as_str(), &[]),
+        Cell::Blob(b) => (3, 0.0, "", b.as_slice()),
+    }
+}
+
+fn cmp_for_order(a: &Cell, b: &Cell) -> std::cmp::Ordering {
+    let (ka, na, ta, ba) = order_key(a);
+    let (kb, nb, tb, bb) = order_key(b);
+    ka.cmp(&kb)
+        .then_with(|| na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal))
+        .then_with(|| ta.cmp(tb))
+        .then_with(|| ba.cmp(bb))
+}
+
+/// Executa um `SELECT` contra o ficheiro SQLite em `path`, **em memória**: lê a tabela
+/// via o leitor, filtra pelo WHERE, projeta as colunas, ordena por ORDER BY e aplica
+/// LIMIT. Devolve `(colunas_de_saída, linhas)` para o chamador montar os mapas.
+pub fn query(path: &str, sql: &str) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
+    let stmt = parse_select(sql)?;
+    let bytes = std::fs::read(path).map_err(|e| format!("sqlite query: could not read '{path}': {e}"))?;
+    let db = Db::open(bytes)?;
+    let columns = db.columns(&stmt.table)?;
+    let rows = db.rows(&stmt.table)?;
+    // O leitor não expõe os rowids junto das linhas; para tabelas rowid simples a coluna
+    // INTEGER PRIMARY KEY já contém o rowid, mas para suportar `WHERE rowid = N` quando
+    // não há ipk, relemos com os rowids via dump_for_write.
+    let with_rowid = db.dump_for_write().ok().and_then(|tables| {
+        tables.into_iter().find(|t| t.name.eq_ignore_ascii_case(&stmt.table)).map(|t| t.rows)
+    });
+    // pares (rowid, linha) — usa o dump quando disponível (rowids reais), senão um índice.
+    let indexed: Vec<(i64, Vec<Cell>)> = match with_rowid {
+        Some(r) => r,
+        None => rows.iter().enumerate().map(|(i, r)| ((i + 1) as i64, r.clone())).collect(),
+    };
+
+    // 1) filtra pelo WHERE.
+    let mut kept: Vec<(i64, Vec<Cell>)> = Vec::new();
+    for (rid, row) in &indexed {
+        if where_keeps(&stmt.where_clause, *rid, row, &columns)? {
+            kept.push((*rid, row.clone()));
+        }
+    }
+
+    // 2) ORDER BY (estável; chave = coluna pedida, ou rowid).
+    if let Some((col, desc)) = &stmt.order_by {
+        let key_idx = if col.eq_ignore_ascii_case("rowid") {
+            None
+        } else {
+            Some(
+                columns
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(col))
+                    .ok_or_else(|| format!("sqlite query: no such column `{col}` in ORDER BY"))?,
+            )
+        };
+        kept.sort_by(|(ra, a), (rb, b)| {
+            let ord = match key_idx {
+                None => ra.cmp(rb),
+                Some(i) => cmp_for_order(a.get(i).unwrap_or(&Cell::Null), b.get(i).unwrap_or(&Cell::Null)),
+            };
+            if *desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+    }
+
+    // 3) LIMIT.
+    if let Some(n) = stmt.limit {
+        let n = n.max(0) as usize;
+        kept.truncate(n);
+    }
+
+    // 4) projeção.
+    let (out_cols, proj_idx): (Vec<String>, Vec<usize>) = match &stmt.projection {
+        None => (columns.clone(), (0..columns.len()).collect()),
+        Some(sel) => {
+            let mut names = Vec::with_capacity(sel.len());
+            let mut idxs = Vec::with_capacity(sel.len());
+            for name in sel {
+                let idx = columns
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(name))
+                    .ok_or_else(|| format!("sqlite query: no such column `{name}` in SELECT"))?;
+                names.push(columns[idx].clone());
+                idxs.push(idx);
+            }
+            (names, idxs)
+        }
+    };
+    let out_rows: Vec<Vec<Cell>> = kept
+        .into_iter()
+        .map(|(_rid, row)| proj_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect())
+        .collect();
+    Ok((out_cols, out_rows))
 }
 
 // ── entrada pública ──────────────────────────────────────────────────────────
@@ -957,6 +1492,279 @@ mod tests {
                     print('OK')";
         let out = std::process::Command::new("python3").arg("-c").arg(code).arg(p).output().expect("run python3");
         assert!(out.status.success(), "python validation failed: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    // ── WHERE engine ─────────────────────────────────────────────────────────
+
+    /// Avalia uma expressão WHERE contra uma linha de teste.
+    fn where_eval(sql: &str, rowid: i64, row: &[Cell], cols: &[&str]) -> Tri {
+        let toks = tokenize(&format!("WHERE {sql}")).unwrap();
+        let mut p = P { t: toks, i: 0 };
+        let expr = parse_where(&mut p).unwrap().unwrap();
+        let cols: Vec<String> = cols.iter().map(|s| s.to_string()).collect();
+        eval(&expr, rowid, row, &cols).unwrap()
+    }
+
+    #[test]
+    fn where_comparisons_numeric_and_text() {
+        let cols = ["age", "name"];
+        let row = [Cell::Int(30), Cell::Text("Ana".into())];
+        assert_eq!(where_eval("age > 20", 1, &row, &cols), Tri::True);
+        assert_eq!(where_eval("age >= 30", 1, &row, &cols), Tri::True);
+        assert_eq!(where_eval("age < 30", 1, &row, &cols), Tri::False);
+        assert_eq!(where_eval("age <= 29", 1, &row, &cols), Tri::False);
+        assert_eq!(where_eval("age = 30", 1, &row, &cols), Tri::True);
+        assert_eq!(where_eval("age == 30", 1, &row, &cols), Tri::True);
+        assert_eq!(where_eval("age != 30", 1, &row, &cols), Tri::False);
+        assert_eq!(where_eval("age <> 7", 1, &row, &cols), Tri::True);
+        // texto lexicográfico
+        assert_eq!(where_eval("name = 'Ana'", 1, &row, &cols), Tri::True);
+        assert_eq!(where_eval("name < 'Bob'", 1, &row, &cols), Tri::True);
+        // número vs float
+        assert_eq!(where_eval("age > 29.5", 1, &row, &cols), Tri::True);
+    }
+
+    #[test]
+    fn where_rowid_pseudo_column() {
+        let cols = ["name"];
+        let row = [Cell::Text("x".into())];
+        assert_eq!(where_eval("rowid = 5", 5, &row, &cols), Tri::True);
+        assert_eq!(where_eval("rowid <> 2", 5, &row, &cols), Tri::True);
+    }
+
+    #[test]
+    fn where_null_handling() {
+        let cols = ["score"];
+        let row = [Cell::Null];
+        // qualquer comparação com NULL é "unknown" (exclui a linha).
+        assert_eq!(where_eval("score = 1", 1, &row, &cols), Tri::Unknown);
+        assert_eq!(where_eval("score != 1", 1, &row, &cols), Tri::Unknown);
+        assert_eq!(where_eval("score > 0", 1, &row, &cols), Tri::Unknown);
+        assert_eq!(where_eval("score IS NULL", 1, &row, &cols), Tri::True);
+        assert_eq!(where_eval("score IS NOT NULL", 1, &row, &cols), Tri::False);
+        let row2 = [Cell::Int(9)];
+        assert_eq!(where_eval("score IS NULL", 1, &row2, &cols), Tri::False);
+        assert_eq!(where_eval("score IS NOT NULL", 1, &row2, &cols), Tri::True);
+        // where_keeps só mantém quando True.
+        let c = vec!["score".to_string()];
+        let e = {
+            let toks = tokenize("WHERE score = 1").unwrap();
+            let mut p = P { t: toks, i: 0 };
+            parse_where(&mut p).unwrap()
+        };
+        assert!(!where_keeps(&e, 1, &row, &c).unwrap());
+    }
+
+    #[test]
+    fn where_and_or_not_precedence() {
+        let cols = ["age", "active"];
+        // age>30 AND active=1 OR age=10 → (age>30 AND active=1) OR age=10
+        let r1 = [Cell::Int(40), Cell::Int(1)];
+        let r2 = [Cell::Int(40), Cell::Int(0)];
+        let r3 = [Cell::Int(10), Cell::Int(0)];
+        let sql = "age > 30 AND active = 1 OR age = 10";
+        assert_eq!(where_eval(sql, 1, &r1, &cols), Tri::True);
+        assert_eq!(where_eval(sql, 1, &r2, &cols), Tri::False);
+        assert_eq!(where_eval(sql, 1, &r3, &cols), Tri::True);
+        // NOT liga mais que AND: NOT active=1 AND age>0 → (NOT active=1) AND age>0
+        assert_eq!(where_eval("NOT active = 1 AND age > 0", 1, &r2, &cols), Tri::True);
+        assert_eq!(where_eval("NOT active = 1 AND age > 0", 1, &r1, &cols), Tri::False);
+        // parênteses alteram a precedência.
+        assert_eq!(where_eval("age > 30 AND (active = 1 OR age = 40)", 1, &r2, &cols), Tri::True);
+    }
+
+    #[test]
+    fn where_not_with_unknown() {
+        let cols = ["x"];
+        let row = [Cell::Null];
+        // NOT (unknown) == unknown
+        assert_eq!(where_eval("NOT x = 1", 1, &row, &cols), Tri::Unknown);
+    }
+
+    #[test]
+    fn where_like() {
+        let cols = ["name"];
+        let ana = [Cell::Text("Ana".into())];
+        let bob = [Cell::Text("Bob".into())];
+        assert_eq!(where_eval("name LIKE 'A%'", 1, &ana, &cols), Tri::True);
+        assert_eq!(where_eval("name LIKE 'A%'", 1, &bob, &cols), Tri::False);
+        assert_eq!(where_eval("name LIKE '%a'", 1, &ana, &cols), Tri::True);
+        assert_eq!(where_eval("name LIKE '_na'", 1, &ana, &cols), Tri::True);
+        assert_eq!(where_eval("name LIKE '__a'", 1, &ana, &cols), Tri::True);
+        assert_eq!(where_eval("name LIKE '_a'", 1, &ana, &cols), Tri::False);
+        // case-insensitive ASCII (omissão do SQLite).
+        assert_eq!(where_eval("name LIKE 'ana'", 1, &ana, &cols), Tri::True);
+        assert_eq!(where_eval("name NOT LIKE 'B%'", 1, &ana, &cols), Tri::True);
+        // LIKE sobre NULL → unknown.
+        assert_eq!(where_eval("name LIKE 'A%'", 1, &[Cell::Null], &cols), Tri::Unknown);
+    }
+
+    #[test]
+    fn like_match_unit() {
+        assert!(like_match("a%", "abc"));
+        assert!(like_match("%c", "abc"));
+        assert!(like_match("%b%", "abc"));
+        assert!(like_match("a_c", "abc"));
+        assert!(!like_match("a_c", "abbc"));
+        assert!(like_match("%", ""));
+        assert!(like_match("", ""));
+        assert!(!like_match("", "x"));
+        assert!(like_match("ABC", "abc")); // ci
+    }
+
+    // ── SELECT (em memória, via reader) ──────────────────────────────────────
+
+    /// Cria uma BD temporária com dados de teste e devolve o caminho.
+    fn make_test_db(tag: &str) -> String {
+        let dir = std::env::temp_dir().join("ayize_sqlite_select_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("{tag}.db"));
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT, age INT, score REAL)").unwrap();
+        exec(
+            &p,
+            "INSERT INTO u (name, age, score) VALUES \
+             ('Ana', 30, 9.5), ('Bruno', 25, 7.0), ('Alice', 41, NULL), ('Bia', 30, 3.0)",
+        )
+        .unwrap();
+        p
+    }
+
+    #[test]
+    fn select_star_and_projection() {
+        let p = make_test_db("proj");
+        let (cols, rows) = query(&p, "SELECT * FROM u ORDER BY id").unwrap();
+        assert_eq!(cols, vec!["id", "name", "age", "score"]);
+        assert_eq!(rows.len(), 4);
+        let (cols, rows) = query(&p, "SELECT name, age FROM u ORDER BY id").unwrap();
+        assert_eq!(cols, vec!["name", "age"]);
+        assert_eq!(rows[0], vec![Cell::Text("Ana".into()), Cell::Int(30)]);
+    }
+
+    #[test]
+    fn select_where_filters() {
+        let p = make_test_db("where");
+        let (_c, rows) = query(&p, "SELECT name FROM u WHERE age > 30 ORDER BY name").unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("Alice".into())]]);
+        let (_c, rows) = query(&p, "SELECT name FROM u WHERE name LIKE 'A%' ORDER BY name").unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("Alice".into())], vec![Cell::Text("Ana".into())]]);
+        let (_c, rows) = query(&p, "SELECT name FROM u WHERE score IS NOT NULL ORDER BY name").unwrap();
+        assert_eq!(rows.len(), 3);
+        let (_c, rows) =
+            query(&p, "SELECT name FROM u WHERE age = 30 AND name LIKE 'B%' ORDER BY name").unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("Bia".into())]]);
+    }
+
+    #[test]
+    fn select_order_and_limit() {
+        let p = make_test_db("orderlimit");
+        let (_c, rows) = query(&p, "SELECT name FROM u ORDER BY name DESC").unwrap();
+        let names: Vec<String> = rows.iter().map(|r| match &r[0] {
+            Cell::Text(s) => s.clone(),
+            _ => String::new(),
+        }).collect();
+        assert_eq!(names, vec!["Bruno", "Bia", "Ana", "Alice"]);
+        let (_c, rows) = query(&p, "SELECT name FROM u ORDER BY age DESC LIMIT 2").unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0], vec![Cell::Text("Alice".into())]);
+        // ORDER BY com NULLs (score) — NULL primeiro em ASC.
+        let (_c, rows) = query(&p, "SELECT name FROM u ORDER BY score").unwrap();
+        assert_eq!(rows[0], vec![Cell::Text("Alice".into())]); // score NULL
+    }
+
+    #[test]
+    fn delete_update_with_rich_where() {
+        let mut tables = Vec::new();
+        apply_sql(&mut tables, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, age INT, active INT)").unwrap();
+        apply_sql(
+            &mut tables,
+            "INSERT INTO t (name, age, active) VALUES ('Ana', 30, 1), ('Bob', 40, 0), ('Cid', 20, 1), ('Dan', 50, 1)",
+        )
+        .unwrap();
+        // UPDATE com AND/OR
+        let n = apply_sql(&mut tables, "UPDATE t SET active = 0 WHERE age > 35 AND active = 1").unwrap();
+        assert_eq!(n, 1); // só Dan (Bob já está 0)
+        // DELETE com LIKE / OR
+        let n = apply_sql(&mut tables, "DELETE FROM t WHERE name LIKE 'A%' OR age < 25").unwrap();
+        assert_eq!(n, 2); // Ana, Cid
+        assert_eq!(tables[0].rows.len(), 2);
+    }
+
+    /// Validação cruzada do WHERE/SELECT contra o `sqlite3` do Python (gated).
+    #[test]
+    fn integration_python_where_select() {
+        if std::env::var("AYIZE_SQLITE_PY").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("ayize_sqlite_where_it");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("w.db");
+        let p = path.to_str().unwrap();
+        let _ = std::fs::remove_file(&path);
+        exec(p, "CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT, age INT, score REAL)").unwrap();
+        exec(
+            p,
+            "INSERT INTO u (name, age, score) VALUES \
+             ('Ana', 30, 9.5), ('Bruno', 25, 7.0), ('Alice', 41, NULL), ('Bia', 30, 3.0), ('xavier', 33, 1.0)",
+        )
+        .unwrap();
+        let cases = [
+            "SELECT id,name FROM u WHERE age > 30 AND score IS NOT NULL ORDER BY id",
+            "SELECT name FROM u WHERE name LIKE 'A%' ORDER BY name",
+            "SELECT name,score FROM u WHERE score IS NOT NULL ORDER BY score DESC",
+            "SELECT id FROM u WHERE id <> 2 OR name = 'xavier' ORDER BY id",
+            "SELECT * FROM u WHERE age >= 30 ORDER BY id LIMIT 3",
+        ];
+        for q in cases {
+            let (cols, rows) = query(p, q).unwrap();
+            let ours = rows_to_py_repr(&cols, &rows);
+            let theirs = python_query(p, q);
+            assert_eq!(ours, theirs, "mismatch for: {q}");
+        }
+    }
+
+    #[cfg(test)]
+    fn rows_to_py_repr(_cols: &[String], rows: &[Vec<Cell>]) -> Vec<Vec<String>> {
+        rows.iter()
+            .map(|r| {
+                r.iter()
+                    .map(|c| match c {
+                        Cell::Null => "None".to_string(),
+                        Cell::Int(n) => n.to_string(),
+                        Cell::Float(f) => format!("{f:?}"),
+                        Cell::Text(s) => s.clone(),
+                        Cell::Blob(b) => format!("{b:?}"),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn python_query(path: &str, sql: &str) -> Vec<Vec<String>> {
+        let code = "import sqlite3,sys\n\
+                    c=sqlite3.connect(sys.argv[1])\n\
+                    rows=c.execute(sys.argv[2]).fetchall()\n\
+                    def f(v):\n\
+                    \x20if v is None: return 'None'\n\
+                    \x20if isinstance(v,float): return repr(v)\n\
+                    \x20if isinstance(v,bytes): return repr(list(v))\n\
+                    \x20return str(v)\n\
+                    for r in rows:\n\
+                    \x20print('\\t'.join(f(v) for v in r))\n";
+        let out = std::process::Command::new("python3")
+            .arg("-c")
+            .arg(code)
+            .arg(path)
+            .arg(sql)
+            .output()
+            .expect("run python3");
+        assert!(out.status.success(), "python failed: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .map(|l| l.split('\t').map(|s| s.to_string()).collect())
+            .collect()
     }
 
     #[test]
