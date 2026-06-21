@@ -37,7 +37,41 @@ pub(crate) struct TableDump {
     pub sql: String,
     pub columns: Vec<String>,
     pub ipk: Option<usize>,
+    /// A tabela foi declarada com `AUTOINCREMENT` (rowid monotónico via `sqlite_sequence`).
+    pub autoincrement: bool,
     pub rows: Vec<(i64, Vec<Cell>)>,
+}
+
+/// Definição de um índice (`CREATE INDEX`/`CREATE UNIQUE INDEX`). A B-tree do índice é
+/// **reconstruída de raiz** a cada escrita (derivada das linhas da tabela), por isso só
+/// precisamos do SQL de criação, nome, tabela alvo, colunas e o flag UNIQUE.
+#[derive(Clone)]
+pub(crate) struct IndexDef {
+    pub name: String,
+    pub table: String,
+    pub sql: String,
+    pub columns: Vec<String>,
+    pub unique: bool,
+}
+
+/// Linha de `sqlite_master` preservada **verbatim** (triggers/views: rootpage 0, sem
+/// B-tree própria). Copiada tal-e-qual na reescrita.
+#[derive(Clone)]
+pub(crate) struct MasterRow {
+    pub typ: String,
+    pub name: String,
+    pub tbl_name: String,
+    pub sql: String,
+}
+
+/// Captura completa do esquema para reescrita: tabelas (com linhas), índices, entradas
+/// preservadas verbatim (triggers/views) e o estado de `sqlite_sequence` (AUTOINCREMENT).
+pub(crate) struct SchemaDump {
+    pub tables: Vec<TableDump>,
+    pub indexes: Vec<IndexDef>,
+    pub extra: Vec<MasterRow>,
+    /// `(name, seq)` lidos de `sqlite_sequence` (vazio se a tabela não existir).
+    pub sequences: Vec<(String, i64)>,
 }
 
 struct Table {
@@ -100,38 +134,120 @@ impl Db {
     }
 
     /// Extrai TODAS as tabelas (com os seus `rowid`s) para reescrita do ficheiro.
-    /// **Recusa** esquemas que não conseguimos reproduzir fielmente (índices, views,
-    /// triggers, `sqlite_*` internas, `WITHOUT ROWID`) — para nunca perder
-    /// dados/estrutura em silêncio (pilar "nunca falhar em silêncio").
+    /// Conveniência mantida (ex.: `query`): devolve só os `TableDump` do esquema.
     pub(crate) fn dump_for_write(&self) -> Result<Vec<TableDump>, String> {
+        Ok(self.dump_full()?.tables)
+    }
+
+    /// Captura o esquema **completo** para *round-trip* da escrita: tabelas (com linhas),
+    /// índices (definições — a B-tree é reconstruída de raiz), triggers/views (preservados
+    /// verbatim) e `sqlite_sequence` (AUTOINCREMENT). Só lê B-trees de **tabela** (índices
+    /// são derivados; triggers/views não têm B-tree). **Recusa** o que não reproduz
+    /// fielmente — `WITHOUT ROWID` (armazenamento diferente) e tabelas internas que não
+    /// sabe gerar (exceto `sqlite_sequence`) — para nunca perder estrutura em silêncio.
+    pub(crate) fn dump_full(&self) -> Result<SchemaDump, String> {
         let master = self.master_full()?;
+        // 1) validação prévia: recusa o que não conseguimos reproduzir.
         for (name, (typ, _root, sql)) in &master {
-            if typ != "table" {
-                return Err(format!(
-                    "sqlite write: schema contains a `{typ}` (`{name}`); only plain rowid tables are supported"
-                ));
-            }
-            if name.starts_with("sqlite_") {
-                return Err(format!(
-                    "sqlite write: internal table `{name}` is not supported (e.g. AUTOINCREMENT)"
-                ));
-            }
-            if sql.to_ascii_uppercase().replace(' ', "").contains("WITHOUTROWID") {
-                return Err(format!("sqlite write: table `{name}` is WITHOUT ROWID — not supported"));
+            match typ.as_str() {
+                "table" => {
+                    if name == "sqlite_sequence" {
+                        continue; // gerada por nós quando há AUTOINCREMENT
+                    }
+                    if name.starts_with("sqlite_") {
+                        return Err(format!(
+                            "sqlite write: internal table `{name}` is not supported"
+                        ));
+                    }
+                    if sql.to_ascii_uppercase().replace(' ', "").contains("WITHOUTROWID") {
+                        return Err(format!(
+                            "sqlite write: table `{name}` is WITHOUT ROWID — not supported (still phased)"
+                        ));
+                    }
+                }
+                "index" | "trigger" | "view" => {}
+                other => {
+                    return Err(format!(
+                        "sqlite write: schema contains an unsupported entry `{other}` (`{name}`)"
+                    ));
+                }
             }
         }
-        let mut out = Vec::new();
-        for (name, (typ, rootpage, sql)) in master {
+        // 2) tabelas (com linhas) + sqlite_sequence.
+        let mut tables = Vec::new();
+        let mut sequences = Vec::new();
+        for (name, (typ, rootpage, sql)) in &master {
             if typ != "table" {
                 continue;
             }
-            let (columns, ipk, real) = parse_columns(&sql);
+            if name == "sqlite_sequence" {
+                let cols = vec!["name".to_string(), "seq".to_string()];
+                let real = vec![false; cols.len()];
+                let mut rows = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+                self.walk_rowid(*rootpage, None, &cols, &real, &mut rows, &mut seen, 0)?;
+                for (_rid, r) in rows {
+                    let nm = cell_text(r.first());
+                    let seq = match r.get(1) {
+                        Some(Cell::Int(n)) => *n,
+                        _ => 0,
+                    };
+                    if !nm.is_empty() {
+                        sequences.push((nm, seq));
+                    }
+                }
+                continue;
+            }
+            let (columns, ipk, real) = parse_columns(sql);
+            let autoincrement = sql.to_ascii_uppercase().contains("AUTOINCREMENT");
             let mut rows = Vec::new();
             let mut seen = std::collections::HashSet::new();
-            self.walk_rowid(rootpage, ipk, &columns, &real, &mut rows, &mut seen, 0)?;
-            out.push(TableDump { name, sql, columns, ipk, rows });
+            self.walk_rowid(*rootpage, ipk, &columns, &real, &mut rows, &mut seen, 0)?;
+            tables.push(TableDump { name: name.clone(), sql: sql.clone(), columns, ipk, autoincrement, rows });
         }
-        Ok(out)
+        // 3) índices (só auto-criados pelo utilizador via CREATE INDEX têm `sql`; os
+        //    implícitos de UNIQUE/PRIMARY KEY têm `sql` vazio — esses são reconstruídos
+        //    a partir das restrições da tabela, fora deste captador).
+        let mut indexes = Vec::new();
+        let mut extra = Vec::new();
+        for (name, (typ, _root, sql)) in &master {
+            match typ.as_str() {
+                "index" => {
+                    if sql.trim().is_empty() {
+                        // índice implícito (UNIQUE/PRIMARY KEY na tabela) — sem SQL próprio.
+                        // Não o capturamos aqui; é re-derivado das restrições da tabela.
+                        continue;
+                    }
+                    let (table, columns, unique) = parse_index_sql(sql);
+                    indexes.push(IndexDef { name: name.clone(), table, sql: sql.clone(), columns, unique });
+                }
+                "trigger" | "view" => {
+                    extra.push(MasterRow {
+                        typ: typ.clone(),
+                        name: name.clone(),
+                        tbl_name: self.master_tbl_name(name)?,
+                        sql: sql.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(SchemaDump { tables, indexes, extra, sequences })
+    }
+
+    /// Lê o `tbl_name` de uma entrada de `sqlite_master` pelo seu `name`.
+    fn master_tbl_name(&self, name: &str) -> Result<String, String> {
+        let cols = vec!["type".into(), "name".into(), "tbl_name".into(), "rootpage".into(), "sql".into()];
+        let real = vec![false; cols.len()];
+        let mut rows = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        self.walk_table(1, None, &cols, &real, &mut rows, &mut seen, 0)?;
+        for r in rows {
+            if cell_text(r.get(1)) == name {
+                return Ok(cell_text(r.get(2)));
+            }
+        }
+        Ok(name.to_string())
     }
 
     /// Como `walk_table`, mas captura o `rowid` de cada linha (para o *writer*).
@@ -472,6 +588,40 @@ pub(crate) fn parse_columns(sql: &str) -> (Vec<String>, Option<usize>, Vec<bool>
         cols.push(name.to_string());
     }
     (cols, ipk, real)
+}
+
+/// Extrai `(tabela, colunas, unique)` de um `CREATE [UNIQUE] INDEX nome ON tabela (cols)`.
+/// Parser deliberadamente simples (cobre o caso comum, igual ao `parse_columns`).
+pub(crate) fn parse_index_sql(sql: &str) -> (String, Vec<String>, bool) {
+    let upper = sql.to_ascii_uppercase();
+    let unique = upper.contains("UNIQUE");
+    // tabela: o token logo após " ON ".
+    let table = match upper.find(" ON ") {
+        Some(i) => {
+            let rest = &sql[i + 4..];
+            let rest = rest.trim_start();
+            let end = rest.find(|c: char| c.is_whitespace() || c == '(').unwrap_or(rest.len());
+            rest[..end].trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']' || c == '\'').to_string()
+        }
+        None => String::new(),
+    };
+    // colunas: dentro do primeiro `(...)`.
+    let cols = match (sql.find('('), sql.rfind(')')) {
+        (Some(o), Some(c)) if c > o => {
+            let inner = &sql[o + 1..c];
+            inner
+                .split(',')
+                .map(|p| {
+                    // ignora qualificadores tipo ASC/DESC/COLLATE.
+                    let tok = p.split_whitespace().next().unwrap_or("");
+                    tok.trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']' || c == '\'').to_string()
+                })
+                .filter(|s| !s.is_empty())
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    (table, cols, unique)
 }
 
 #[cfg(test)]

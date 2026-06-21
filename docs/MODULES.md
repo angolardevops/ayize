@@ -146,7 +146,7 @@ Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQL
 | Função | Descrição |
 |---|---|
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) para leitura |
-| `sql.sqlite_exec(path, sql) -> Result<int>` | escreve (CREATE/INSERT/UPDATE/DELETE/DROP), com `WHERE` rico; cria o ficheiro se não existir; devolve linhas afetadas |
+| `sql.sqlite_exec(path, sql) -> Result<int>` | escreve (CREATE TABLE/INSERT/UPDATE/DELETE/DROP TABLE, `CREATE [UNIQUE] INDEX`/`DROP INDEX`), com `WHERE` rico, `AUTOINCREMENT` e `UNIQUE`; cria o ficheiro se não existir; devolve linhas afetadas |
 | `sql.sqlite_query(path, sql) -> Result<list[map]>` | corre um `SELECT * \| col,… FROM t [WHERE …] [ORDER BY col [ASC\|DESC]] [LIMIT n]`; linhas como `{coluna: valor}` |
 | `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
 | `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
@@ -156,14 +156,19 @@ Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQL
 **`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
 `rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
 `{coluna: valor}`), `query_sql(sql) -> Result<list[map]>` (um `SELECT` com `WHERE`/`ORDER
-BY`/`LIMIT`), `exec(sql) -> Result<int>` (escrita: CREATE/INSERT/UPDATE/DELETE/DROP,
-reescrita atómica do ficheiro). O `WHERE` (em `UPDATE`/`DELETE`/`SELECT`) é uma expressão
-rica: comparações `= == != <> < <= > >=` (numéricas ou de texto), `IS [NOT] NULL`, `LIKE`
-(`%`/`_`, *case-insensitive* ASCII), `AND`/`OR`/`NOT` e parênteses (NULL numa comparação →
-linha excluída, como no SQLite); a pseudo-coluna `rowid` é suportada. Tipos:
-int/float/texto/`nil`/blob (lista de bytes). Validado contra o `sqlite3` (Python); parser
-*fuzz-tested* (à prova de ficheiros corrompidos); a escrita recusa esquemas que não preserva
-(índices/views/triggers/`WITHOUT ROWID`).
+BY`/`LIMIT`), `exec(sql) -> Result<int>` (escrita: CREATE/INSERT/UPDATE/DELETE/DROP +
+`CREATE [UNIQUE] INDEX`/`DROP INDEX`, reescrita atómica do ficheiro). O `WHERE` (em
+`UPDATE`/`DELETE`/`SELECT`) é uma expressão rica: comparações `= == != <> < <= > >=`
+(numéricas ou de texto), `IS [NOT] NULL`, `LIKE` (`%`/`_`, *case-insensitive* ASCII),
+`AND`/`OR`/`NOT` e parênteses (NULL numa comparação → linha excluída, como no SQLite); a
+pseudo-coluna `rowid` é suportada. Suporta ainda **`AUTOINCREMENT`** (rowid monotónico via
+`sqlite_sequence` — nunca reutiliza um rowid apagado), **índices** (a B-tree do índice é
+reconstruída de raiz a cada escrita) com **`UNIQUE`** (duplicado → erro, ficheiro intacto;
+`NULL`s distintos), e **preserva triggers/views** *verbatim*. Tipos:
+int/float/texto/`nil`/blob (lista de bytes). Validado contra o `sqlite3` (Python) —
+`PRAGMA integrity_check = ok`, `index_list`/`EXPLAIN QUERY PLAN`, *round-trip* de BDs
+com índice + AUTOINCREMENT; parser *fuzz-tested* (à prova de ficheiros corrompidos); a
+escrita recusa `WITHOUT ROWID` (armazenamento diferente; faseado).
 
 **`PgConn`** (PostgreSQL) — `query(sql [, params]) -> Result<list[map]>`,
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas

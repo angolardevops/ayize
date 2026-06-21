@@ -8,11 +8,14 @@
 //! meio da escrita; e uma falha a meio nunca deixa o ficheiro num estado parcial.
 //!
 //! Suportado: tabelas *rowid* simples (`CREATE TABLE`/`INSERT`/`UPDATE`/`DELETE`/
-//! `DROP TABLE`, `WHERE coluna = valor`). Esquemas com índices/views/triggers/
-//! `WITHOUT ROWID`/`AUTOINCREMENT` são **recusados** com erro explícito (ver
-//! `Db::dump_for_write`) — nunca se perde estrutura em silêncio.
+//! `DROP TABLE`/`DROP INDEX`, `WHERE` rico), **AUTOINCREMENT** (via `sqlite_sequence`,
+//! rowid monotónico), **índices** (`CREATE [UNIQUE] INDEX` — B-trees reconstruídas de
+//! raiz a cada escrita, com `UNIQUE` aplicado em INSERT/UPDATE) e a **preservação** de
+//! triggers/views (copiados verbatim, rootpage 0). `WITHOUT ROWID` continua **recusado**
+//! com erro explícito (armazenamento diferente; faseado) — nunca se perde estrutura em
+//! silêncio.
 
-use crate::sqlite::{parse_columns, Cell, Db, TableDump};
+use crate::sqlite::{parse_columns, Cell, Db, IndexDef, SchemaDump, TableDump};
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 const DEFAULT_PAGE_SIZE: usize = 4096;
@@ -298,6 +301,233 @@ fn build_table_btree(pager: &mut Pager, recs: &[(i64, Vec<u8>)]) -> Result<usize
     Ok(level[0].0)
 }
 
+// ── índices: ordenação de chaves + B-tree de índice ──────────────────────────
+//
+// A B-tree de um índice é **derivada por completo** das linhas da tabela + a definição
+// `CREATE INDEX` — por isso é reconstruída de raiz a cada escrita (nunca lemos páginas de
+// índice). Cada entrada é um registo `(valores_indexados..., rowid)`, ordenado pela ordem
+// de chave do SQLite (collation BINARY; NULLs primeiro). Folha = `0x0a`, interior = `0x02`.
+
+/// Chave de ordenação total de uma célula, igual à collation BINARY do SQLite:
+/// NULL < números < texto (bytes) < blobs. Espelha `cmp_for_order` do SELECT.
+fn index_cell_order(c: &Cell) -> (u8, f64, &[u8]) {
+    match c {
+        Cell::Null => (0, 0.0, &[]),
+        Cell::Int(n) => (1, *n as f64, &[]),
+        Cell::Float(f) => (1, *f, &[]),
+        Cell::Text(s) => (2, 0.0, s.as_bytes()),
+        Cell::Blob(b) => (3, 0.0, b.as_slice()),
+    }
+}
+
+fn cmp_index_cell(a: &Cell, b: &Cell) -> std::cmp::Ordering {
+    let (ka, na, ba) = index_cell_order(a);
+    let (kb, nb, bb) = index_cell_order(b);
+    ka.cmp(&kb)
+        .then_with(|| na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal))
+        .then_with(|| ba.cmp(bb))
+}
+
+/// Ordem de chave de índice: compara as colunas e, em empate, o rowid (último valor do
+/// registo). Garante uma ordem total estável e igual à do SQLite.
+fn cmp_index_key(a: &[Cell], b: &[Cell], rowid_a: i64, rowid_b: i64) -> std::cmp::Ordering {
+    for (x, y) in a.iter().zip(b.iter()) {
+        let o = cmp_index_cell(x, y);
+        if o != std::cmp::Ordering::Equal {
+            return o;
+        }
+    }
+    rowid_a.cmp(&rowid_b)
+}
+
+/// Constrói a célula de **folha de índice** (`varint(payload_len)+payload`, com overflow
+/// se grande). Não há campo rowid separado — o rowid é o último valor do registo.
+fn build_index_leaf_cell(pager: &mut Pager, record: &[u8]) -> Vec<u8> {
+    let u = pager.usable;
+    // máximo local numa folha de índice (igual a uma página interior): X = (u-12)*64/255 - 23.
+    let x = (u - 12) * 64 / 255 - 23;
+    let plen = record.len();
+    let mut cell = Vec::new();
+    put_varint(&mut cell, plen as u64);
+    if plen <= x {
+        cell.extend_from_slice(record);
+        return cell;
+    }
+    let m = (u - 12) * 32 / 255 - 23;
+    let k = m + (plen - m) % (u - 4);
+    let local = if k <= x { k } else { m };
+    cell.extend_from_slice(&record[..local]);
+    let rest = &record[local..];
+    let chunk = u - 4;
+    let n_pages = rest.len().div_ceil(chunk);
+    let page_nos: Vec<usize> = (0..n_pages).map(|_| pager.alloc()).collect();
+    let first = page_nos.first().copied().unwrap_or(0);
+    cell.extend_from_slice(&(first as u32).to_be_bytes());
+    for i in 0..n_pages {
+        let next = page_nos.get(i + 1).copied().unwrap_or(0);
+        let start = i * chunk;
+        let end = (start + chunk).min(rest.len());
+        let mut pg = vec![0u8; pager.page_size];
+        pg[0..4].copy_from_slice(&(next as u32).to_be_bytes());
+        pg[4..4 + (end - start)].copy_from_slice(&rest[start..end]);
+        pager.put(page_nos[i], pg);
+    }
+    cell
+}
+
+/// Monta uma página de **folha de índice** (`0x0a`); cabeçalho de 8 bytes como `0x0d`.
+fn assemble_index_leaf(page_size: usize, cells: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+    let mut page = vec![0u8; page_size];
+    page[0] = 0x0a;
+    let n = cells.len();
+    page[3..5].copy_from_slice(&(n as u16).to_be_bytes());
+    let ptr_end = 8 + n * 2;
+    let mut content = page_size;
+    for (i, cell) in cells.iter().enumerate() {
+        content -= cell.len();
+        if content < ptr_end {
+            return Err("sqlite write: index entry too large for one page".to_string());
+        }
+        page[content..content + cell.len()].copy_from_slice(cell);
+        page[8 + i * 2..8 + i * 2 + 2].copy_from_slice(&(content as u16).to_be_bytes());
+    }
+    let cca = if content == 65536 { 0 } else { content as u16 };
+    page[5..7].copy_from_slice(&cca.to_be_bytes());
+    Ok(page)
+}
+
+/// Monta uma página **interior de índice** (`0x02`): cabeçalho de 12 bytes; cada célula é
+/// `4-byte filho + varint(payload_len) + payload` (o payload é a chave que separa filhos);
+/// o ponteiro right-most fica no cabeçalho. `group = [(child, divider_record_opt)…]`: o
+/// último item é só o right-most (sem registo divisor).
+fn assemble_index_interior(page_size: usize, group: &[(usize, Option<Vec<u8>>)]) -> Result<Vec<u8>, String> {
+    let mut page = vec![0u8; page_size];
+    page[0] = 0x02;
+    let ncells = group.len() - 1;
+    page[3..5].copy_from_slice(&(ncells as u16).to_be_bytes());
+    let right = group[group.len() - 1].0 as u32;
+    page[8..12].copy_from_slice(&right.to_be_bytes());
+    let ptr_end = 12 + ncells * 2;
+    let mut content = page_size;
+    for (i, (child, divider)) in group[..ncells].iter().enumerate() {
+        let rec = divider.as_ref().ok_or("sqlite write: internal: interior index cell missing divider")?;
+        let mut cell = Vec::with_capacity(4 + rec.len());
+        cell.extend_from_slice(&(*child as u32).to_be_bytes());
+        put_varint(&mut cell, rec.len() as u64);
+        cell.extend_from_slice(rec);
+        content -= cell.len();
+        if content < ptr_end {
+            return Err("sqlite write: too many child pointers for one interior index page".to_string());
+        }
+        page[content..content + cell.len()].copy_from_slice(&cell);
+        page[12 + i * 2..12 + i * 2 + 2].copy_from_slice(&(content as u16).to_be_bytes());
+    }
+    let cca = if content == 65536 { 0 } else { content as u16 };
+    page[5..7].copy_from_slice(&cca.to_be_bytes());
+    Ok(page)
+}
+
+/// Um nó de um nível da B-tree de índice em construção: a página do filho e, se não for o
+/// **último** filho do seu pai, o registo divisor que SQLite **promove** (sobe ao pai e
+/// NÃO fica em nenhuma folha — a B-tree de índice é uma B-tree verdadeira: cada chave
+/// aparece uma única vez, ao contrário da B+tree de tabela onde a chave interior é só o
+/// rowid duplicado).
+struct IxNode {
+    page: usize,
+    /// Registo divisor que separa este filho do seguinte (promovido para o pai). `None`
+    /// no último filho de cada nível.
+    divider: Option<Vec<u8>>,
+}
+
+/// Constrói a B-tree de um índice a partir de registos já ordenados pela ordem de chave.
+/// Cada `recs[i]` é o registo completo já codificado (valores + rowid). Devolve a raiz.
+///
+/// B-tree verdadeira (não B+tree): ao encher uma folha, o **próximo** registo é *promovido*
+/// como divisor (vai para a página interior, fora das folhas) e a folha seguinte recomeça.
+/// Assim cada chave fica exatamente uma vez (senão o SQLite acusa "wrong # of entries").
+fn build_index_btree(pager: &mut Pager, recs: &[Vec<u8>]) -> Result<usize, String> {
+    let u = pager.usable;
+    let page_size = pager.page_size;
+    // 1) empacota em folhas, promovendo um registo divisor entre folhas consecutivas.
+    let mut leaves: Vec<IxNode> = Vec::new();
+    let mut cur_cells: Vec<Vec<u8>> = Vec::new();
+    let mut cur_bytes = 0usize;
+    let flush_leaf = |pager: &mut Pager,
+                      cur_cells: &mut Vec<Vec<u8>>,
+                      cur_bytes: &mut usize,
+                      leaves: &mut Vec<IxNode>,
+                      divider: Option<Vec<u8>>|
+     -> Result<(), String> {
+        let no = pager.alloc();
+        let page = assemble_index_leaf(page_size, cur_cells)?;
+        pager.put(no, page);
+        leaves.push(IxNode { page: no, divider });
+        cur_cells.clear();
+        *cur_bytes = 0;
+        Ok(())
+    };
+    let mut i = 0;
+    while i < recs.len() {
+        let rec = &recs[i];
+        let cell = build_index_leaf_cell(pager, rec);
+        let need = cur_bytes + cell.len() + 2;
+        if !cur_cells.is_empty() && 8 + need > u {
+            // a folha atual está cheia: PROMOVE este registo como divisor (não entra na
+            // folha) e fecha a folha; a próxima folha começa no registo seguinte.
+            flush_leaf(&mut *pager, &mut cur_cells, &mut cur_bytes, &mut leaves, Some(rec.clone()))?;
+            i += 1;
+            continue;
+        }
+        cur_bytes += cell.len() + 2;
+        cur_cells.push(cell);
+        i += 1;
+    }
+    // última folha (também cobre o índice vazio → uma folha sem células). Sem divisor.
+    flush_leaf(&mut *pager, &mut cur_cells, &mut cur_bytes, &mut leaves, None)?;
+
+    // 2) níveis interiores até sobrar a raiz. Cada página interior consome um grupo de
+    //    nós: os divisores (de todos menos o último do grupo) viram células; o divisor do
+    //    último nó do grupo é PROMOVIDO ao pai (ou `None` se for o último nó do nível).
+    let mut level = leaves;
+    while level.len() > 1 {
+        let mut parents: Vec<IxNode> = Vec::new();
+        let mut idx = 0;
+        while idx < level.len() {
+            let mut group: Vec<(usize, Option<Vec<u8>>)> = Vec::new();
+            let mut bytes = 0usize;
+            // acumula nós no grupo enquanto couberem (a página interior precisa do
+            // divisor de cada filho exceto o right-most → conta-se quando se adiciona o seguinte).
+            loop {
+                if idx >= level.len() {
+                    break;
+                }
+                let node = &level[idx];
+                // ao adicionar este nó, o nó ANTERIOR deixa de ser o right-most: o seu
+                // divisor passa a ser uma célula. Estima o custo.
+                if let Some((_, last_div)) = group.last() {
+                    let dl = last_div.as_ref().map(|d| d.len()).unwrap_or(0);
+                    let cell_len = 4 + varint_len(dl as u64) + dl + 2;
+                    if 12 + bytes + cell_len > u {
+                        // não cabe mais → fecha o grupo aqui (o último nó é o right-most).
+                        break;
+                    }
+                    bytes += cell_len;
+                }
+                group.push((node.page, node.divider.clone()));
+                idx += 1;
+            }
+            // o último nó do grupo é o right-most: o seu divisor sobe ao pai.
+            let promote = group.last_mut().unwrap().1.take();
+            let no = pager.alloc();
+            let page = assemble_index_interior(page_size, &group)?;
+            pager.put(no, page);
+            parents.push(IxNode { page: no, divider: promote });
+        }
+        level = parents;
+    }
+    Ok(level[0].page)
+}
+
 /// Escreve o cabeçalho de 100 bytes da BD em `file[0..100]`.
 fn write_db_header(file: &mut [u8], page_size: usize, total_pages: u32) {
     file[0..16].copy_from_slice(SQLITE_HEADER);
@@ -321,32 +551,106 @@ fn write_db_header(file: &mut [u8], page_size: usize, total_pages: u32) {
     file[96..100].copy_from_slice(&3_045_000u32.to_be_bytes()); // SQLITE_VERSION_NUMBER
 }
 
-/// Serializa um conjunto de tabelas num ficheiro SQLite válido.
-fn serialize(page_size: usize, tables: &[TableDump]) -> Result<Vec<u8>, String> {
+/// Serializa o esquema completo (tabelas + índices + triggers/views + sqlite_sequence)
+/// num ficheiro SQLite válido. As B-trees de índice são **reconstruídas de raiz** a partir
+/// das linhas das tabelas; triggers/views são copiados verbatim (rootpage 0).
+fn serialize(page_size: usize, schema: &SchemaDump) -> Result<Vec<u8>, String> {
+    let tables = &schema.tables;
     let mut pager = Pager::new(page_size);
-    // 1) cada tabela → B-tree (páginas ≥ 2); recolhe as linhas do sqlite_master.
-    let mut schema_rows: Vec<(i64, Vec<Cell>)> = Vec::new();
-    for (i, t) in tables.iter().enumerate() {
+    // Linhas de sqlite_master: (rowid, [type, name, tbl_name, rootpage, sql]).
+    let mut schema_rows: Vec<Vec<Cell>> = Vec::new();
+    let push_master = |rows: &mut Vec<Vec<Cell>>, typ: &str, name: &str, tbl: &str, root: i64, sql: &str| {
+        rows.push(vec![
+            Cell::Text(typ.into()),
+            Cell::Text(name.into()),
+            Cell::Text(tbl.into()),
+            Cell::Int(root),
+            Cell::Text(sql.into()),
+        ]);
+    };
+
+    // 1) cada tabela → B-tree (páginas ≥ 2).
+    let any_autoinc = tables.iter().any(|t| t.autoincrement);
+    for t in tables.iter() {
         let mut recs: Vec<(i64, Vec<u8>)> =
             t.rows.iter().map(|(rid, cells)| (*rid, encode_record(cells, t.ipk))).collect();
         recs.sort_by_key(|(rid, _)| *rid);
         let root = build_table_btree(&mut pager, &recs)?;
-        schema_rows.push((
-            (i + 1) as i64,
-            vec![
-                Cell::Text("table".into()),
-                Cell::Text(t.name.clone()),
-                Cell::Text(t.name.clone()),
-                Cell::Int(root as i64),
-                Cell::Text(t.sql.clone()),
-            ],
-        ));
+        push_master(&mut schema_rows, "table", &t.name, &t.name, root as i64, &t.sql);
     }
-    // 2) sqlite_master na página 1 (folha única — v1; erro claro se não couber).
-    let master_cells: Vec<Vec<u8>> =
-        schema_rows.iter().map(|(rid, cells)| build_leaf_cell(&mut pager, *rid, &encode_record(cells, None))).collect();
+
+    // 2) sqlite_sequence (interna): existe sse houver QUALQUER tabela AUTOINCREMENT. Linhas
+    //    = `(name, seq)` para cada tabela AUTOINCREMENT com seq conhecido.
+    if any_autoinc {
+        let seq_sql = "CREATE TABLE sqlite_sequence(name,seq)";
+        let mut seq_rows: Vec<(i64, Vec<u8>)> = Vec::new();
+        let mut rid = 1i64;
+        for t in tables.iter().filter(|t| t.autoincrement) {
+            let seq = schema.sequences.iter().find(|(n, _)| n == &t.name).map(|(_, s)| *s);
+            // emite só se já houve inserções (seq registado) — igual ao SQLite.
+            if let Some(s) = seq {
+                let cells = vec![Cell::Text(t.name.clone()), Cell::Int(s)];
+                seq_rows.push((rid, encode_record(&cells, None)));
+                rid += 1;
+            }
+        }
+        seq_rows.sort_by_key(|(r, _)| *r);
+        let root = build_table_btree(&mut pager, &seq_rows)?;
+        push_master(&mut schema_rows, "table", "sqlite_sequence", "sqlite_sequence", root as i64, seq_sql);
+    }
+
+    // 3) índices → B-trees reconstruídas de raiz a partir das linhas da tabela.
+    for ix in &schema.indexes {
+        let t = tables.iter().find(|t| t.name.eq_ignore_ascii_case(&ix.table));
+        let t = match t {
+            Some(t) => t,
+            None => return Err(format!("sqlite write: index `{}` references unknown table `{}`", ix.name, ix.table)),
+        };
+        let col_idx: Vec<usize> = ix
+            .columns
+            .iter()
+            .map(|c| {
+                t.columns
+                    .iter()
+                    .position(|tc| tc.eq_ignore_ascii_case(c))
+                    .ok_or_else(|| format!("sqlite write: index `{}` references unknown column `{c}`", ix.name))
+            })
+            .collect::<Result<_, _>>()?;
+        // monta as entradas (valores indexados..., rowid) e ordena pela ordem de chave.
+        let mut entries: Vec<(Vec<Cell>, i64)> = t
+            .rows
+            .iter()
+            .map(|(rid, row)| {
+                let key: Vec<Cell> = col_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
+                (key, *rid)
+            })
+            .collect();
+        entries.sort_by(|(ka, ra), (kb, rb)| cmp_index_key(ka, kb, *ra, *rb));
+        let recs: Vec<Vec<u8>> = entries
+            .iter()
+            .map(|(key, rid)| {
+                let mut cells = key.clone();
+                cells.push(Cell::Int(*rid));
+                encode_record(&cells, None)
+            })
+            .collect();
+        let root = build_index_btree(&mut pager, &recs)?;
+        push_master(&mut schema_rows, "index", &ix.name, &ix.table, root as i64, &ix.sql);
+    }
+
+    // 4) triggers/views preservados verbatim (rootpage 0; sem B-tree própria).
+    for e in &schema.extra {
+        push_master(&mut schema_rows, &e.typ, &e.name, &e.tbl_name, 0, &e.sql);
+    }
+
+    // 5) sqlite_master na página 1 (folha única — v1; erro claro se não couber).
+    let master_cells: Vec<Vec<u8>> = schema_rows
+        .iter()
+        .enumerate()
+        .map(|(i, cells)| build_leaf_cell(&mut pager, (i + 1) as i64, &encode_record(cells, None)))
+        .collect();
     let page1 = assemble_leaf(page_size, 100, &master_cells)
-        .map_err(|_| "sqlite write: schema (sqlite_master) does not fit one page — too many tables".to_string())?;
+        .map_err(|_| "sqlite write: schema (sqlite_master) does not fit one page — too many objects".to_string())?;
 
     // 3) monta o ficheiro: página 1 (header + schema), depois as páginas 2..N.
     let total_pages = pager.pages.len();
@@ -597,8 +901,8 @@ impl P {
     }
 }
 
-/// Aplica uma sequência de statements às tabelas (em memória). Devolve linhas afetadas.
-fn apply_sql(tables: &mut Vec<TableDump>, sql: &str) -> Result<u64, String> {
+/// Aplica uma sequência de statements ao esquema (em memória). Devolve linhas afetadas.
+fn apply_sql(schema: &mut SchemaDump, sql: &str) -> Result<u64, String> {
     let toks = tokenize(sql)?;
     let mut p = P { t: toks, i: 0 };
     let mut affected = 0u64;
@@ -608,7 +912,7 @@ fn apply_sql(tables: &mut Vec<TableDump>, sql: &str) -> Result<u64, String> {
             p.i += 1;
             continue;
         }
-        affected += apply_one(tables, &mut p)?;
+        affected += apply_one(schema, &mut p)?;
         // consome o `;` terminador, se houver.
         if matches!(p.peek(), Some(Tok::Punct(';'))) {
             p.i += 1;
@@ -622,6 +926,62 @@ fn find_table<'a>(tables: &'a mut [TableDump], name: &str) -> Result<&'a mut Tab
         .iter_mut()
         .find(|t| t.name.eq_ignore_ascii_case(name))
         .ok_or_else(|| format!("sqlite write: no such table `{name}`"))
+}
+
+/// Estado do `seq` armazenado para uma tabela AUTOINCREMENT (0 se ainda não registado).
+fn stored_seq(schema: &SchemaDump, table: &str) -> i64 {
+    schema.sequences.iter().find(|(n, _)| n.eq_ignore_ascii_case(table)).map(|(_, s)| *s).unwrap_or(0)
+}
+
+/// Atualiza (ou cria) o `seq` de uma tabela AUTOINCREMENT — monotónico (nunca diminui).
+fn set_seq(schema: &mut SchemaDump, table: &str, seq: i64) {
+    if let Some(e) = schema.sequences.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(table)) {
+        if seq > e.1 {
+            e.1 = seq;
+        }
+    } else {
+        schema.sequences.push((table.to_string(), seq));
+    }
+}
+
+/// Verifica os índices UNIQUE da tabela `table` contra TODAS as suas linhas atuais. Erro
+/// claro no primeiro conflito. NULLs são distintos (como no SQLite) → uma chave com algum
+/// NULL nunca colide. Chamado após INSERT/UPDATE (a escrita é atómica → ficheiro intacto).
+fn check_unique(schema: &SchemaDump, table: &str) -> Result<(), String> {
+    let t = match schema.tables.iter().find(|t| t.name.eq_ignore_ascii_case(table)) {
+        Some(t) => t,
+        None => return Ok(()),
+    };
+    for ix in schema.indexes.iter().filter(|ix| ix.unique && ix.table.eq_ignore_ascii_case(table)) {
+        let col_idx: Vec<usize> = ix
+            .columns
+            .iter()
+            .map(|c| {
+                t.columns
+                    .iter()
+                    .position(|tc| tc.eq_ignore_ascii_case(c))
+                    .ok_or_else(|| format!("sqlite write: unique index `{}` references unknown column `{c}`", ix.name))
+            })
+            .collect::<Result<_, _>>()?;
+        let mut seen: Vec<Vec<Cell>> = Vec::new();
+        for (_rid, row) in &t.rows {
+            let key: Vec<Cell> = col_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
+            // NULLs distintos: se algum componente for NULL, a chave nunca colide.
+            if key.iter().any(|c| matches!(c, Cell::Null)) {
+                continue;
+            }
+            if seen.iter().any(|k| keys_equal(k, &key)) {
+                return Err(format!("sqlite write: UNIQUE constraint failed: index `{}` on table `{}`", ix.name, table));
+            }
+            seen.push(key);
+        }
+    }
+    Ok(())
+}
+
+/// Igualdade de chaves de índice (mesma semântica de comparação do índice).
+fn keys_equal(a: &[Cell], b: &[Cell]) -> bool {
+    a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| cmp_index_cell(x, y) == std::cmp::Ordering::Equal)
 }
 
 fn col_index(t: &TableDump, name: &str) -> Result<usize, String> {
@@ -968,8 +1328,13 @@ fn like_rec(pat: &[char], txt: &[char]) -> bool {
     pi == pat.len()
 }
 
-fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
+fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
     if p.eat_kw("create") {
+        // CREATE [UNIQUE] INDEX … | CREATE TABLE …
+        let unique = p.eat_kw("unique");
+        if unique || matches!(p.peek(), Some(Tok::Word(w)) if w.eq_ignore_ascii_case("index")) {
+            return create_index(schema, p, unique);
+        }
         p.expect_kw("table")?;
         let if_not_exists = p.eat_kw("if") && {
             p.expect_kw("not")?;
@@ -978,7 +1343,7 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
         };
         let start = p.i;
         let name = p.ident()?;
-        if tables.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+        if schema.tables.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
             if if_not_exists {
                 // salta o resto do statement (até ; ou fim) e não faz nada.
                 skip_to_semicolon(p);
@@ -1003,18 +1368,32 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
         if columns.is_empty() {
             return Err("sqlite write: CREATE TABLE needs at least one column".to_string());
         }
-        tables.push(TableDump { name, sql: full_sql, columns, ipk, rows: Vec::new() });
+        let autoincrement = full_sql.to_ascii_uppercase().contains("AUTOINCREMENT");
+        schema.tables.push(TableDump { name, sql: full_sql, columns, ipk, autoincrement, rows: Vec::new() });
         Ok(0)
     } else if p.eat_kw("drop") {
+        if p.eat_kw("index") {
+            let _ = p.eat_kw("if") && {
+                let _ = p.expect_kw("exists");
+                true
+            };
+            let name = p.ident()?;
+            let before = schema.indexes.len();
+            schema.indexes.retain(|ix| !ix.name.eq_ignore_ascii_case(&name));
+            return Ok((before - schema.indexes.len()) as u64);
+        }
         p.expect_kw("table")?;
         let _ = p.eat_kw("if") && {
             let _ = p.expect_kw("exists");
             true
         };
         let name = p.ident()?;
-        let before = tables.len();
-        tables.retain(|t| !t.name.eq_ignore_ascii_case(&name));
-        Ok((before - tables.len()) as u64)
+        let before = schema.tables.len();
+        schema.tables.retain(|t| !t.name.eq_ignore_ascii_case(&name));
+        // ao largar a tabela, larga também os seus índices e a entrada de sqlite_sequence.
+        schema.indexes.retain(|ix| !ix.table.eq_ignore_ascii_case(&name));
+        schema.sequences.retain(|(n, _)| !n.eq_ignore_ascii_case(&name));
+        Ok((before - schema.tables.len()) as u64)
     } else if p.eat_kw("insert") {
         p.expect_kw("into")?;
         let name = p.ident()?;
@@ -1034,8 +1413,14 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
             explicit = Some(cols);
         }
         p.expect_kw("values")?;
-        let t = find_table(tables, &name)?;
+        // AUTOINCREMENT: o próximo rowid é max(maior_rowid_atual, seq_guardado)+1, e o seq
+        // sobe para o maior rowid alguma vez usado (monotónico — nunca reutiliza).
+        let autoinc = find_table(&mut schema.tables, &name)?.autoincrement;
+        let stored = if autoinc { stored_seq(schema, &name) } else { 0 };
+        let mut new_seq = stored;
+        let t = find_table(&mut schema.tables, &name)?;
         let ncols = t.columns.len();
+        let rows_before = t.rows.len();
         let mut count = 0;
         loop {
             p.expect_punct('(')?;
@@ -1067,11 +1452,19 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
                     }
                 }
             }
-            // determina o rowid.
-            let rowid = match t.ipk.and_then(|i| row.get(i)) {
-                Some(Cell::Int(n)) => *n,
-                _ => max_rowid(t) + 1,
+            // determina o rowid (com a regra AUTOINCREMENT quando aplicável).
+            let explicit_rowid = match t.ipk.and_then(|i| row.get(i)) {
+                Some(Cell::Int(n)) => Some(*n),
+                _ => None,
             };
+            let rowid = match explicit_rowid {
+                Some(n) => n,
+                None if autoinc => max_rowid(t).max(new_seq) + 1,
+                None => max_rowid(t) + 1,
+            };
+            if autoinc && rowid > new_seq {
+                new_seq = rowid;
+            }
             if let Some(i) = t.ipk {
                 row[i] = Cell::Int(rowid); // a coluna ipk reflete o rowid
             }
@@ -1083,12 +1476,28 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
             }
             break;
         }
+        if autoinc {
+            set_seq(schema, &name, new_seq);
+        }
+        // valida UNIQUE; em conflito desfaz as linhas adicionadas e o seq (a escrita é
+        // atómica, mas o estado em memória deve ficar limpo para statements seguintes).
+        if let Err(e) = check_unique(schema, &name) {
+            if let Ok(t) = find_table(&mut schema.tables, &name) {
+                t.rows.truncate(rows_before);
+            }
+            if autoinc {
+                if let Some(s) = schema.sequences.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case(&name)) {
+                    s.1 = stored;
+                }
+            }
+            return Err(e);
+        }
         Ok(count)
     } else if p.eat_kw("delete") {
         p.expect_kw("from")?;
         let name = p.ident()?;
         let wc = parse_where(p)?;
-        let t = find_table(tables, &name)?;
+        let t = find_table(&mut schema.tables, &name)?;
         let cols = t.columns.clone();
         // pré-valida as colunas referidas na primeira linha (erro claro sobre coluna).
         let mut err: Option<String> = None;
@@ -1125,7 +1534,7 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
             break;
         }
         let wc = parse_where(p)?;
-        let t = find_table(tables, &name)?;
+        let t = find_table(&mut schema.tables, &name)?;
         let cols = t.columns.clone();
         // pré-resolve índices das colunas a atualizar.
         let mut set_idx = Vec::new();
@@ -1147,10 +1556,81 @@ fn apply_one(tables: &mut Vec<TableDump>, p: &mut P) -> Result<u64, String> {
                 count += 1;
             }
         }
+        check_unique(schema, &name)?;
         Ok(count)
     } else {
         Err(format!("sqlite write: unsupported statement (starts with {:?})", p.peek()))
     }
+}
+
+/// `CREATE [UNIQUE] INDEX [IF NOT EXISTS] name ON table (col, …)`. Regista a definição;
+/// a B-tree é construída na serialização. Aplica UNIQUE imediatamente aos dados atuais.
+fn create_index(schema: &mut SchemaDump, p: &mut P, unique: bool) -> Result<u64, String> {
+    p.expect_kw("index")?;
+    let if_not_exists = p.eat_kw("if") && {
+        p.expect_kw("not")?;
+        p.expect_kw("exists")?;
+        true
+    };
+    let name = p.ident()?;
+    if schema.indexes.iter().any(|ix| ix.name.eq_ignore_ascii_case(&name)) {
+        if if_not_exists {
+            skip_to_semicolon(p);
+            return Ok(0);
+        }
+        return Err(format!("sqlite write: index `{name}` already exists"));
+    }
+    p.expect_kw("on")?;
+    let table = p.ident()?;
+    p.expect_punct('(')?;
+    let mut columns = Vec::new();
+    loop {
+        columns.push(p.ident()?);
+        // ignora ASC/DESC/COLLATE x por coluna.
+        loop {
+            if p.eat_kw("asc") || p.eat_kw("desc") {
+                continue;
+            }
+            if p.eat_kw("collate") {
+                let _ = p.ident()?;
+                continue;
+            }
+            break;
+        }
+        match p.peek() {
+            Some(Tok::Punct(',')) => {
+                p.i += 1;
+                continue;
+            }
+            Some(Tok::Punct(')')) => {
+                p.i += 1;
+                break;
+            }
+            other => return Err(format!("sqlite write: malformed index column list (near {other:?})")),
+        }
+    }
+    // valida tabela/colunas.
+    let t = schema
+        .tables
+        .iter()
+        .find(|t| t.name.eq_ignore_ascii_case(&table))
+        .ok_or_else(|| format!("sqlite write: no such table `{table}` for index `{name}`"))?;
+    for c in &columns {
+        if !t.columns.iter().any(|tc| tc.eq_ignore_ascii_case(c)) {
+            return Err(format!("sqlite write: table `{table}` has no column `{c}` (index `{name}`)"));
+        }
+    }
+    // reconstrói o SQL canónico (guardado em sqlite_master).
+    let cols_sql = columns.join(", ");
+    let sql = if unique {
+        format!("CREATE UNIQUE INDEX {name} ON {table} ({cols_sql})")
+    } else {
+        format!("CREATE INDEX {name} ON {table} ({cols_sql})")
+    };
+    schema.indexes.push(IndexDef { name, table: table.clone(), sql, columns, unique });
+    // aplica UNIQUE aos dados existentes já.
+    check_unique(schema, &table)?;
+    Ok(0)
 }
 
 fn skip_to_semicolon(p: &mut P) {
@@ -1364,16 +1844,16 @@ pub fn query(path: &str, sql: &str) -> Result<(Vec<String>, Vec<Vec<Cell>>), Str
 /// `path`, reescrevendo-o atomicamente. Cria o ficheiro se não existir. Devolve o nº de
 /// linhas afetadas. Esquemas não suportados (índices/views/…) → erro explícito.
 pub fn exec(path: &str, sql: &str) -> Result<u64, String> {
-    let (mut tables, page_size) = if std::path::Path::new(path).exists() {
+    let (mut schema, page_size) = if std::path::Path::new(path).exists() {
         let bytes = std::fs::read(path).map_err(|e| format!("sqlite write: could not read '{path}': {e}"))?;
         let db = Db::open(bytes)?;
         let ps = db.page_size();
-        (db.dump_for_write()?, ps)
+        (db.dump_full()?, ps)
     } else {
-        (Vec::new(), DEFAULT_PAGE_SIZE)
+        (SchemaDump { tables: Vec::new(), indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() }, DEFAULT_PAGE_SIZE)
     };
-    let affected = apply_sql(&mut tables, sql)?;
-    let file = serialize(page_size, &tables)?;
+    let affected = apply_sql(&mut schema, sql)?;
+    let file = serialize(page_size, &schema)?;
     atomic_write(path, &file)?;
     Ok(affected)
 }
@@ -1390,6 +1870,16 @@ fn atomic_write(path: &str, data: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Esquema vazio (para os testes que constroem statements à mão).
+    fn empty_schema() -> SchemaDump {
+        SchemaDump { tables: Vec::new(), indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() }
+    }
+
+    /// Esquema com uma única tabela (para os testes de serialização).
+    fn schema_with(t: TableDump) -> SchemaDump {
+        SchemaDump { tables: vec![t], indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() }
+    }
 
     #[test]
     fn varint_round_trip() {
@@ -1421,12 +1911,13 @@ mod tests {
             sql: "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, age INT)".into(),
             columns: vec!["id".into(), "name".into(), "age".into()],
             ipk: Some(0),
+            autoincrement: false,
             rows: vec![
                 (1, vec![Cell::Int(1), Cell::Text("Ana".into()), Cell::Int(30)]),
                 (2, vec![Cell::Int(2), Cell::Text("Bruno".into()), Cell::Null]),
             ],
         };
-        let file = serialize(4096, &[t]).unwrap();
+        let file = serialize(4096, &schema_with(t)).unwrap();
         let db = Db::open(file).unwrap();
         assert_eq!(db.tables().unwrap(), vec!["users".to_string()]);
         let rows = db.rows("users").unwrap();
@@ -1445,9 +1936,10 @@ mod tests {
             sql: "CREATE TABLE big (id INTEGER PRIMARY KEY, label TEXT)".into(),
             columns: vec!["id".into(), "label".into()],
             ipk: Some(0),
+            autoincrement: false,
             rows,
         };
-        let file = serialize(4096, &[t]).unwrap();
+        let file = serialize(4096, &schema_with(t)).unwrap();
         let db = Db::open(file).unwrap();
         let got = db.rows("big").unwrap();
         assert_eq!(got.len(), 5000);
@@ -1462,9 +1954,10 @@ mod tests {
             sql: "CREATE TABLE docs (id INTEGER PRIMARY KEY, body TEXT)".into(),
             columns: vec!["id".into(), "body".into()],
             ipk: Some(0),
+            autoincrement: false,
             rows: vec![(1, vec![Cell::Int(1), Cell::Text(big.clone())])],
         };
-        let file = serialize(4096, &[t]).unwrap();
+        let file = serialize(4096, &schema_with(t)).unwrap();
         let db = Db::open(file).unwrap();
         assert_eq!(db.rows("docs").unwrap()[0][1], Cell::Text(big));
     }
@@ -1675,20 +2168,20 @@ mod tests {
 
     #[test]
     fn delete_update_with_rich_where() {
-        let mut tables = Vec::new();
-        apply_sql(&mut tables, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, age INT, active INT)").unwrap();
+        let mut schema = empty_schema();
+        apply_sql(&mut schema, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, age INT, active INT)").unwrap();
         apply_sql(
-            &mut tables,
+            &mut schema,
             "INSERT INTO t (name, age, active) VALUES ('Ana', 30, 1), ('Bob', 40, 0), ('Cid', 20, 1), ('Dan', 50, 1)",
         )
         .unwrap();
         // UPDATE com AND/OR
-        let n = apply_sql(&mut tables, "UPDATE t SET active = 0 WHERE age > 35 AND active = 1").unwrap();
+        let n = apply_sql(&mut schema, "UPDATE t SET active = 0 WHERE age > 35 AND active = 1").unwrap();
         assert_eq!(n, 1); // só Dan (Bob já está 0)
         // DELETE com LIKE / OR
-        let n = apply_sql(&mut tables, "DELETE FROM t WHERE name LIKE 'A%' OR age < 25").unwrap();
+        let n = apply_sql(&mut schema, "DELETE FROM t WHERE name LIKE 'A%' OR age < 25").unwrap();
         assert_eq!(n, 2); // Ana, Cid
-        assert_eq!(tables[0].rows.len(), 2);
+        assert_eq!(schema.tables[0].rows.len(), 2);
     }
 
     /// Validação cruzada do WHERE/SELECT contra o `sqlite3` do Python (gated).
@@ -1769,17 +2262,235 @@ mod tests {
 
     #[test]
     fn sql_create_insert_update_delete() {
-        let mut tables = Vec::new();
-        apply_sql(&mut tables, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, active INT)").unwrap();
-        let n = apply_sql(&mut tables, "INSERT INTO t (name, active) VALUES ('a', 1), ('b', 0)").unwrap();
+        let mut schema = empty_schema();
+        apply_sql(&mut schema, "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, active INT)").unwrap();
+        let n = apply_sql(&mut schema, "INSERT INTO t (name, active) VALUES ('a', 1), ('b', 0)").unwrap();
         assert_eq!(n, 2);
-        assert_eq!(tables[0].rows.len(), 2);
-        assert_eq!(tables[0].rows[0].0, 1); // rowid auto
-        let n = apply_sql(&mut tables, "UPDATE t SET active = 1 WHERE name = 'b'").unwrap();
+        assert_eq!(schema.tables[0].rows.len(), 2);
+        assert_eq!(schema.tables[0].rows[0].0, 1); // rowid auto
+        let n = apply_sql(&mut schema, "UPDATE t SET active = 1 WHERE name = 'b'").unwrap();
         assert_eq!(n, 1);
-        let n = apply_sql(&mut tables, "DELETE FROM t WHERE id = 1").unwrap();
+        let n = apply_sql(&mut schema, "DELETE FROM t WHERE id = 1").unwrap();
         assert_eq!(n, 1);
-        assert_eq!(tables[0].rows.len(), 1);
-        assert_eq!(tables[0].rows[0].1[1], Cell::Text("b".into()));
+        assert_eq!(schema.tables[0].rows.len(), 1);
+        assert_eq!(schema.tables[0].rows[0].1[1], Cell::Text("b".into()));
+    }
+
+    // ── AUTOINCREMENT / índices / UNIQUE ─────────────────────────────────────
+
+    #[test]
+    fn autoincrement_rowid_monotonic() {
+        let mut schema = empty_schema();
+        apply_sql(&mut schema, "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)").unwrap();
+        assert!(schema.tables[0].autoincrement);
+        apply_sql(&mut schema, "INSERT INTO t (name) VALUES ('a'), ('b'), ('c')").unwrap();
+        assert_eq!(stored_seq(&schema, "t"), 3);
+        // apaga a última linha; o seq NÃO recua.
+        apply_sql(&mut schema, "DELETE FROM t WHERE id = 3").unwrap();
+        assert_eq!(stored_seq(&schema, "t"), 3);
+        // novo INSERT não reutiliza o rowid 3 → vai para 4.
+        apply_sql(&mut schema, "INSERT INTO t (name) VALUES ('d')").unwrap();
+        let last = schema.tables[0].rows.iter().map(|(r, _)| *r).max().unwrap();
+        assert_eq!(last, 4);
+        assert_eq!(stored_seq(&schema, "t"), 4);
+    }
+
+    #[test]
+    fn unique_index_rejects_duplicate() {
+        let mut schema = empty_schema();
+        apply_sql(&mut schema, "CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT)").unwrap();
+        apply_sql(&mut schema, "CREATE UNIQUE INDEX ix_email ON u (email)").unwrap();
+        assert_eq!(schema.indexes.len(), 1);
+        assert!(schema.indexes[0].unique);
+        apply_sql(&mut schema, "INSERT INTO u (email) VALUES ('a@x'), ('b@x')").unwrap();
+        // duplicado → erro.
+        let e = apply_sql(&mut schema, "INSERT INTO u (email) VALUES ('a@x')").unwrap_err();
+        assert!(e.contains("UNIQUE constraint failed"), "got: {e}");
+        // NULLs são distintos: vários NULL não colidem.
+        apply_sql(&mut schema, "INSERT INTO u (email) VALUES (NULL), (NULL)").unwrap();
+    }
+
+    /// Round-trip pelo leitor próprio: serializa um esquema com índice + AUTOINCREMENT,
+    /// reabre, e confirma que as definições (índice, seq, autoincrement) são recuperadas.
+    /// (As páginas de índice não são lidas — são re-derivadas; validamos a B-tree de índice
+    /// contra o Python no teste integração.)
+    #[test]
+    fn schema_round_trip_via_reader() {
+        let mut schema = empty_schema();
+        apply_sql(&mut schema, "CREATE TABLE u (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT)").unwrap();
+        apply_sql(&mut schema, "CREATE UNIQUE INDEX ix_email ON u (email)").unwrap();
+        apply_sql(&mut schema, "CREATE INDEX ix_id ON u (id)").unwrap();
+        apply_sql(&mut schema, "INSERT INTO u (email) VALUES ('a@x'), ('b@x')").unwrap();
+        let file = serialize(4096, &schema).unwrap();
+        let db = Db::open(file).unwrap();
+        let dump = db.dump_full().unwrap();
+        // tabela + dados.
+        assert_eq!(dump.tables.len(), 1);
+        assert!(dump.tables[0].autoincrement);
+        assert_eq!(dump.tables[0].rows.len(), 2);
+        // índices recuperados (nome, unique, colunas).
+        let mut ix: Vec<_> = dump.indexes.iter().map(|i| (i.name.clone(), i.unique, i.columns.clone())).collect();
+        ix.sort();
+        assert_eq!(ix, vec![
+            ("ix_email".to_string(), true, vec!["email".to_string()]),
+            ("ix_id".to_string(), false, vec!["id".to_string()]),
+        ]);
+        // sqlite_sequence recuperado (seq = maior rowid usado = 2).
+        assert_eq!(dump.sequences, vec![("u".to_string(), 2)]);
+    }
+
+    #[test]
+    fn index_key_order_nulls_first_then_num_text_blob() {
+        // ordem total de chaves: NULL < número < texto < blob; rowid desempata.
+        let mut keys = [
+            (vec![Cell::Text("b".into())], 1i64),
+            (vec![Cell::Null], 2),
+            (vec![Cell::Int(5)], 3),
+            (vec![Cell::Blob(vec![0])], 4),
+            (vec![Cell::Text("a".into())], 5),
+            (vec![Cell::Int(-1)], 6),
+        ];
+        keys.sort_by(|(ka, ra), (kb, rb)| cmp_index_key(ka, kb, *ra, *rb));
+        let rids: Vec<i64> = keys.iter().map(|(_, r)| *r).collect();
+        assert_eq!(rids, vec![2, 6, 3, 5, 1, 4]);
+    }
+
+    #[test]
+    fn index_key_rowid_tiebreak() {
+        let a = [Cell::Int(7)];
+        let b = [Cell::Int(7)];
+        assert_eq!(cmp_index_key(&a, &b, 1, 2), std::cmp::Ordering::Less);
+        assert_eq!(cmp_index_key(&a, &b, 5, 5), std::cmp::Ordering::Equal);
+    }
+
+    #[test]
+    fn drop_index_and_drop_table_cascade() {
+        let mut schema = empty_schema();
+        apply_sql(&mut schema, "CREATE TABLE t (id INTEGER PRIMARY KEY, x TEXT)").unwrap();
+        apply_sql(&mut schema, "CREATE INDEX ix ON t (x)").unwrap();
+        assert_eq!(schema.indexes.len(), 1);
+        apply_sql(&mut schema, "DROP INDEX ix").unwrap();
+        assert_eq!(schema.indexes.len(), 0);
+        // DROP TABLE também remove índices e sequência da tabela.
+        apply_sql(&mut schema, "CREATE INDEX ix2 ON t (x)").unwrap();
+        apply_sql(&mut schema, "DROP TABLE t").unwrap();
+        assert!(schema.tables.is_empty());
+        assert!(schema.indexes.is_empty());
+    }
+
+    /// Validação cruzada AUTOINCREMENT + índice/UNIQUE + round-trip, contra o `sqlite3`
+    /// do Python (gated por `AYIZE_SQLITE_PY`).
+    #[test]
+    fn integration_python_schema() {
+        if std::env::var("AYIZE_SQLITE_PY").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("ayize_sqlite_schema_it");
+        let _ = std::fs::create_dir_all(&dir);
+
+        // (a) AUTOINCREMENT: insere, apaga a última, insere de novo → não reutiliza.
+        {
+            let path = dir.join("ai.db");
+            let p = path.to_str().unwrap();
+            let _ = std::fs::remove_file(&path);
+            exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)").unwrap();
+            exec(p, "INSERT INTO t (name) VALUES ('a'), ('b'), ('c')").unwrap();
+            exec(p, "DELETE FROM t WHERE id = 3").unwrap();
+            exec(p, "INSERT INTO t (name) VALUES ('d')").unwrap();
+            let code = "import sqlite3,sys\n\
+                        c=sqlite3.connect(sys.argv[1])\n\
+                        assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'\n\
+                        ids=[r[0] for r in c.execute('SELECT id FROM t ORDER BY id')]\n\
+                        assert ids==[1,2,4], ids\n\
+                        seq=c.execute(\"SELECT seq FROM sqlite_sequence WHERE name='t'\").fetchone()[0]\n\
+                        assert seq==4, seq\n\
+                        print('OK')";
+            let out = std::process::Command::new("python3").arg("-c").arg(code).arg(p).output().expect("python3");
+            assert!(out.status.success(), "AUTOINCREMENT validation failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
+
+        // (b) UNIQUE index: rejeita duplicado; Python confirma índice + integridade + uso.
+        {
+            let path = dir.join("uq.db");
+            let p = path.to_str().unwrap();
+            let _ = std::fs::remove_file(&path);
+            exec(p, "CREATE TABLE u (id INTEGER PRIMARY KEY, email TEXT)").unwrap();
+            exec(p, "CREATE UNIQUE INDEX ix_email ON u (email)").unwrap();
+            exec(p, "INSERT INTO u (email) VALUES ('a@x'), ('b@x')").unwrap();
+            let dup = exec(p, "INSERT INTO u (email) VALUES ('a@x')");
+            assert!(dup.is_err(), "duplicate should be rejected");
+            assert!(dup.unwrap_err().contains("UNIQUE"));
+            let code = "import sqlite3,sys\n\
+                        c=sqlite3.connect(sys.argv[1])\n\
+                        assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'\n\
+                        il=c.execute('PRAGMA index_list(u)').fetchall()\n\
+                        assert any(r[1]=='ix_email' and r[2]==1 for r in il), il\n\
+                        plan=c.execute(\"EXPLAIN QUERY PLAN SELECT id FROM u WHERE email='b@x'\").fetchall()\n\
+                        assert any('ix_email' in str(r) for r in plan), plan\n\
+                        rid=c.execute(\"SELECT id FROM u WHERE email='b@x'\").fetchone()[0]\n\
+                        assert rid==2, rid\n\
+                        print('OK')";
+            let out = std::process::Command::new("python3").arg("-c").arg(code).arg(p).output().expect("python3");
+            assert!(out.status.success(), "UNIQUE validation failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
+
+        // (c) round-trip: BD criada pelo Python (índice + AUTOINCREMENT), INSERT via Ayize,
+        //     reaberta no Python → integridade ok, índice presente, dados corretos.
+        {
+            let path = dir.join("rt.db");
+            let p = path.to_str().unwrap();
+            let _ = std::fs::remove_file(&path);
+            let setup = "import sqlite3,sys\n\
+                         c=sqlite3.connect(sys.argv[1])\n\
+                         c.execute('CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT)')\n\
+                         c.execute('CREATE INDEX ix_k ON t (k)')\n\
+                         c.execute(\"INSERT INTO t (k) VALUES ('x'),('y')\")\n\
+                         c.commit()";
+            let out = std::process::Command::new("python3").arg("-c").arg(setup).arg(p).output().expect("python3");
+            assert!(out.status.success(), "python setup failed: {}", String::from_utf8_lossy(&out.stderr));
+            exec(p, "INSERT INTO t (k) VALUES ('z')").unwrap();
+            let code = "import sqlite3,sys\n\
+                        c=sqlite3.connect(sys.argv[1])\n\
+                        assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'\n\
+                        il=c.execute('PRAGMA index_list(t)').fetchall()\n\
+                        assert any(r[1]=='ix_k' for r in il), il\n\
+                        rows=c.execute('SELECT id,k FROM t ORDER BY id').fetchall()\n\
+                        assert rows==[(1,'x'),(2,'y'),(3,'z')], rows\n\
+                        seq=c.execute(\"SELECT seq FROM sqlite_sequence WHERE name='t'\").fetchone()[0]\n\
+                        assert seq==3, seq\n\
+                        print('OK')";
+            let out = std::process::Command::new("python3").arg("-c").arg(code).arg(p).output().expect("python3");
+            assert!(out.status.success(), "round-trip validation failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
+
+        // (d) índice multi-página: muitas linhas forçam folhas + interiores no índice; a
+        //     B-tree reconstruída tem de passar `integrity_check` e ter todas as entradas.
+        {
+            let path = dir.join("bigidx.db");
+            let p = path.to_str().unwrap();
+            let _ = std::fs::remove_file(&path);
+            exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INT)").unwrap();
+            exec(p, "CREATE INDEX ix_n ON t (n)").unwrap();
+            // 30000 entradas → folhas + DOIS níveis de interiores (raiz com vários filhos).
+            let mut vals = String::new();
+            for i in 0..30000 {
+                if i > 0 {
+                    vals.push(',');
+                }
+                vals.push_str(&format!("({})", i * 3));
+            }
+            exec(p, &format!("INSERT INTO t (n) VALUES {vals}")).unwrap();
+            let code = "import sqlite3,sys\n\
+                        c=sqlite3.connect(sys.argv[1])\n\
+                        assert c.execute('PRAGMA integrity_check').fetchone()[0]=='ok'\n\
+                        assert c.execute('SELECT count(*) FROM t').fetchone()[0]==30000\n\
+                        plan=c.execute('EXPLAIN QUERY PLAN SELECT id FROM t WHERE n=4500').fetchall()\n\
+                        assert any('ix_n' in str(r) for r in plan), plan\n\
+                        assert c.execute('SELECT id FROM t WHERE n=4500').fetchone()[0]==1501\n\
+                        assert c.execute('SELECT count(*) FROM t WHERE n>45000').fetchone()[0]==14999\n\
+                        print('OK')";
+            let out = std::process::Command::new("python3").arg("-c").arg(code).arg(p).output().expect("python3");
+            assert!(out.status.success(), "multi-page index validation failed: {}", String::from_utf8_lossy(&out.stderr));
+        }
     }
 }
