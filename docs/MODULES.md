@@ -506,8 +506,17 @@ idêntico ao `map` serial.
 | Função | Descrição |
 |---|---|
 | `parallel.map(xs: list, f: fn) -> list` | aplica `f` a cada elemento, repartido pelos cores |
+| `parallel.go(f: fn) -> Task` | corre `f()` (0 args) numa **thread real** (M:N, estilo Go), isolada |
 
-Erros explícitos (nunca silêncio): se `f` capturar algo não-`Send` (objeto/canal),
+**`Task`** — `wait() -> any` (espera e devolve o resultado; só uma vez), `done() -> bool`
+(terminou?, não bloqueia). Comunicação entre `go`-tarefas: por `queue`/sockets (handles
+que atravessam threads).
+
+> **`spawn` vs `parallel.go`:** `spawn`/`chan`/`select` são **cooperativos deterministas**
+> (uma tarefa de cada vez, reprodutível); `parallel.go` é **paralelo real M:N** (várias ao
+> mesmo tempo, não-determinista) — os dois modelos lado a lado.
+
+Erros explícitos (nunca silêncio): se `f` capturar algo não-`Send` (struct/canal),
 **mutar** uma variável capturada, ou capturar uma função recursiva/cíclica.
 
 ---

@@ -319,6 +319,70 @@ fn rc_cell(v: Vec<Value>) -> Rc<std::cell::RefCell<Vec<Value>>> {
     Rc::new(std::cell::RefCell::new(v))
 }
 
+// ── go: tarefas paralelas M:N (estilo Go), isoladas ──────────────────────────
+//
+// `parallel.go(f)` corre `f` (uma closure de 0 args) numa **OS-thread real** — paralelo
+// de verdade, escalonado pelo SO (M:N) —, ao contrário do `spawn` cooperativo. `f` é
+// **isolada** (snapshot `Send` das suas variáveis livres, como no `parallel.map`); a
+// comunicação faz-se por `queue` (que atravessa threads). Devolve uma `Task`; `task.wait()`
+// junta e devolve o resultado. É o "share by communicating" do Go, sem partilhar `Rc`.
+
+use std::sync::{Mutex as SMutex, OnceLock};
+use std::thread::JoinHandle;
+
+/// Uma tarefa em curso: a thread devolve o resultado já em `SendValue` (ou um erro).
+type TaskHandle = JoinHandle<Result<SendValue, String>>;
+type TaskReg = SMutex<Vec<Option<TaskHandle>>>;
+
+fn tasks() -> &'static TaskReg {
+    static T: OnceLock<TaskReg> = OnceLock::new();
+    T.get_or_init(|| SMutex::new(Vec::new()))
+}
+fn tlock() -> std::sync::MutexGuard<'static, Vec<Option<TaskHandle>>> {
+    tasks().lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Lança `f` numa thread real (paralelo M:N) e devolve o id da `Task`. `f` tem de ser uma
+/// função de 0 argumentos e Send-safe (capturas no subconjunto seguro).
+pub(crate) fn go(f: &Value) -> Result<usize, String> {
+    match f {
+        Value::Closure { params, .. } if params.is_empty() => {}
+        Value::Native(_) | Value::NativeFn(_) => {}
+        Value::Closure { params, .. } => return Err(format!("go: a função tem de ter 0 argumentos, tem {}", params.len())),
+        other => return Err(format!("go: o argumento tem de ser uma função, não {}", crate::value::type_name(other))),
+    }
+    let sf = to_send(f).map_err(|e| format!("go: a função {e}"))?;
+    let handle = std::thread::spawn(move || -> Result<SendValue, String> {
+        let func = from_send(&sf);
+        match crate::eval::call(func, vec![]) {
+            Ok(v) => to_send(&v).map_err(|m| format!("go: o resultado {m}")),
+            Err(c) => Err(c.into_message()),
+        }
+    });
+    let mut t = tlock();
+    t.push(Some(handle));
+    Ok(t.len() - 1)
+}
+
+/// Espera que a `Task` termine e devolve o seu resultado (ou um `Err` da linguagem se
+/// a função falhou / a thread entrou em pânico). Só pode ser chamado uma vez.
+pub(crate) fn wait(id: usize) -> Result<Value, String> {
+    let handle = tlock().get_mut(id).and_then(|o| o.take());
+    match handle {
+        Some(h) => match h.join() {
+            Ok(Ok(sv)) => Ok(from_send(&sv)),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err("go: a tarefa entrou em pânico".to_string()),
+        },
+        None => Err("go: tarefa inválida ou já esperada".to_string()),
+    }
+}
+
+/// `true` se a tarefa já terminou (não bloqueia). `false` se ainda a correr ou já esperada.
+pub(crate) fn done(id: usize) -> bool {
+    tlock().get(id).and_then(|o| o.as_ref()).map(|h| h.is_finished()).unwrap_or(false)
+}
+
 // ── Análise de variáveis livres do corpo da closure ──────────────────────────
 
 struct FreeAnalysis {
@@ -593,6 +657,32 @@ mod tests {
         let got = as_ints(&out);
         let want: Vec<i64> = xs.iter().map(|n| n * 2).collect();
         assert_eq!(got, want);
+    }
+
+    fn ret42(_a: &[Value]) -> Value {
+        Value::Int(42)
+    }
+
+    #[test]
+    fn go_corre_em_paralelo_e_wait_devolve_resultado() {
+        // lança 16 tarefas; cada uma devolve 42; wait recolhe todas.
+        let ids: Vec<usize> = (0..16).map(|_| go(&Value::Native(ret42)).unwrap()).collect();
+        let mut total = 0i64;
+        for id in ids {
+            match wait(id).unwrap() {
+                Value::Int(n) => total += n,
+                _ => panic!("esperado int"),
+            }
+        }
+        assert_eq!(total, 16 * 42);
+    }
+
+    #[test]
+    fn go_argumento_invalido_e_wait_duplicado() {
+        assert!(go(&Value::Int(1)).is_err()); // não-função
+        let id = go(&Value::Native(ret42)).unwrap();
+        assert!(wait(id).is_ok());
+        assert!(wait(id).is_err()); // segunda espera → erro (já consumida)
     }
 
     #[test]
