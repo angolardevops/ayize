@@ -506,6 +506,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
         Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
         Expr::Recv(e) => format!("<- {}", fmt_expr(e, 13)),
+        Expr::Go(e) => format!("spawn go {}", fmt_expr(e, 13)),
         Expr::MakeChan(cap) => match cap {
             Some(c) => format!("chan({})", fmt_expr(c, 0)),
             None => "chan()".to_string(),
