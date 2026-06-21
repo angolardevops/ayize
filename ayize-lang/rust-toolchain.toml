@@ -1,0 +1,11 @@
+# Pinned toolchain for the Ayize workspace.
+#
+# We pin an explicit stable channel so every contributor and the CI matrix build
+# with the same compiler — this is the de-facto MSRV of the project. The version
+# below is the stable release the tree is verified to compile, clippy-clean and
+# test-green with. Bump it deliberately (and re-run the full validation) rather
+# than tracking a floating `stable`.
+[toolchain]
+channel = "1.96.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

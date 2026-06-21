@@ -2,12 +2,23 @@
 name = "ayize-lexer"
 version = "0.1.111"
 edition = "2021"
+rust-version.workspace = true
 description = "Lexer da linguagem Ayize (Parte 4 do tutor)."
 
 [dependencies]
 logos = { workspace = true }
 
+# criterion é dev-only (benchmarks); não entra no build/runtime distribuído.
+# default-features=false evita arrastar plotters/HTML/rayon — só o núcleo de medição.
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
 # Benchmark sem dependências externas (std::time) — corre com `cargo bench`.
 [[bench]]
 name = "lexer_bench"
+harness = false
+
+# Benchmark criterion (estatístico) — corre com `cargo bench -p ayize-lexer`.
+[[bench]]
+name = "lexer_criterion"
 harness = false

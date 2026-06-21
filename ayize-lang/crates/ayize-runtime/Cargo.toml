@@ -2,6 +2,7 @@
 name = "ayize-runtime"
 version = "0.1.111"
 edition = "2021"
+rust-version.workspace = true
 description = "Runtime da Ayize: executor paralelo (Parte 10). O scheduler M:N work-stealing é referência."
 
 [dependencies]

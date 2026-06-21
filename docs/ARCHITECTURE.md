@@ -58,6 +58,44 @@ O `eval` é um interpretador *tree-walking* determinístico. Não há, hoje, bac
 `ayize-compiler` é uma demonstração de *lowering*; a geração de LLVM IR mostrada no curso é
 referência (ver `ROADMAP.md`).
 
+### 3.1 Fronteira frontend → IR → backend
+
+O pipeline divide-se em três camadas com responsabilidades bem definidas. Esta separação é
+a base sobre a qual um futuro backend AOT nativo assentaria sem tocar no frontend.
+
+```
+  ┌── FRONTEND ──────────────┐   ┌── IR ───────────────┐   ┌── BACKEND ─────────────┐
+  lexer → parser → sema → typeck → (lower) ir.rs (SSA)  →  { interp (default)        }
+  (tokens) (AST)  (nomes) (tipos)                          { llvm.rs (JIT, opt-in)   }
+  └──────────────────────────┘   └─────────────────────┘   └────────────────────────┘
+```
+
+- **Frontend** (`ayize-lexer` → `ayize-parser` → `ayize-sema` → `ayize-typeck`): produz uma
+  AST resolvida e (gradualmente) tipada. É **independente de backend** — não conhece nem o
+  interpretador nem o LLVM. É a única camada que reporta erros de sintaxe/nome/tipo.
+
+- **IR** (`ayize-compiler`: `ir.rs` + `lower.rs`): uma IR própria em **SSA** (cada instrução
+  define um valor único `%0`, `%1`, …), e o *lowering* da AST para essa IR (`lower.rs`).
+  **Honestidade:** hoje o `lower.rs` cobre apenas um **subset numérico** (aritmética/controlo
+  de fluxo sobre `int`/`float`/structs numéricos) — é uma demonstração, não uma IR completa
+  da linguagem. As estruturas de dados (`Set`, `Map`, closures, canais) não têm representação
+  em IR.
+
+- **Backend** — dois, com a mesma fronteira de entrada (AST hoje; IR à medida que a IR
+  crescer):
+  - **`ayize-interp` (default, real):** o avaliador *tree-walking*; o backend de produção
+    atual. Toda a linguagem corre aqui.
+  - **`ayize-compiler/llvm.rs` (opt-in `jit`, parcial):** um **JIT** via LLVM/inkwell que
+    compila o subset numérico para código nativo e executa `main`; fora do subset devolve
+    `None` e o chamador **cai no interpretador** (modo híbrido). Validado pelo teste
+    diferencial *compilado ≡ interpretado* (`jit_equivalence.rs`, AEP-5).
+
+**Preparação para AOT nativo.** Um backend *ahead-of-time* nativo entraria como um terceiro
+consumidor desta mesma fronteira: reutiliza frontend + IR e substitui o passo de execução
+(emitir um objeto/executável em vez de JIT-ar `main`). O trabalho que falta é **alargar a
+cobertura da IR** (do subset numérico para a linguagem inteira) — não reescrever o frontend.
+Ver `ROADMAP.md` para o estado do backend nativo.
+
 ## 4. Modelo de valores (`ayize-interp/src/value.rs`)
 
 `Value` é o tipo central do runtime:

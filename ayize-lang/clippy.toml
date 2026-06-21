@@ -1,0 +1,11 @@
+# Clippy configuration for the Ayize workspace.
+#
+# Modest, non-intrusive settings: they must NOT introduce new warnings on the
+# current tree (which is already clippy-clean with `-D warnings`). The MSRV here
+# matches rust-toolchain.toml so clippy won't suggest lints gated on newer Rust.
+msrv = "1.96.0"
+
+# The default cognitive-complexity threshold is 25; the interpreter's eval loop
+# and a few stdlib parsers are intentionally large state machines. Keep the lint
+# available but at a threshold that doesn't fire on the existing code.
+cognitive-complexity-threshold = 100

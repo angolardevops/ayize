@@ -2,6 +2,7 @@
 name = "ayize-hal"
 version = "0.1.111"
 edition = "2021"
+rust-version.workspace = true
 description = "Hardware Abstraction Layer da Ayize: Device + CpuDevice, e um device GPU opcional (wgpu)."
 
 [features]
@@ -16,3 +17,11 @@ gpu-cuda = []
 wgpu = { version = "22", optional = true }
 pollster = { version = "0.3", optional = true }
 bytemuck = { version = "1", optional = true, features = ["derive"] }
+
+# criterion é dev-only (benchmarks); fora do build/runtime distribuído.
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "matmul_criterion"
+harness = false

@@ -2,6 +2,7 @@
 name = "ayize-lsp"
 version = "0.1.111"
 edition = "2021"
+rust-version.workspace = true
 description = "Motor de análise para o Language Server da Ayize (Parte 13). O servidor tower-lsp é a camada fina por cima."
 
 [dependencies]

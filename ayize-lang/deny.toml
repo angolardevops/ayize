@@ -1,0 +1,70 @@
+# cargo-deny configuration for the Ayize workspace.
+#
+# Run in CI (and locally) with:  cargo deny check
+# This is an EXTERNAL tool — it is NOT a build/runtime dependency of the project.
+#
+# Goal: supply-chain hygiene (license allow-list, RustSec advisories, source and
+# duplicate bans) that PASSES on the current dependency set across the feature
+# matrix (default, sql, jit/llvm via inkwell, gpu-wgpu, parquet/arrow). The schema
+# targets a recent cargo-deny (>= 0.16).
+
+[graph]
+# Check the host target plus the common CI/release targets. all-features below
+# pulls every optional dependency (inkwell, wgpu, arrow/parquet, ...).
+all-features = true
+
+[advisories]
+# Use the default RustSec database. Unmaintained/yanked crates are surfaced but
+# we keep them as warnings so a newly-published advisory does not hard-break CI
+# without a human looking. Upgrade `unmaintained`/`yanked` to "deny" once the
+# tree is pinned.
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "warn"
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+# Permissive allow-list covering every license observed in the dependency graph
+# across all features. Everything is OSI-permissive (no copyleft obligations on
+# our distributed binaries). LGPL-2.1-or-later only appears inside a permissive
+# OR expression and is never the chosen term.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    "MPL-2.0",
+]
+# Crates with a non-SPDX or file-based license get a low confidence score; raise
+# the threshold so only clearly-matched licenses pass.
+confidence-threshold = 0.8
+
+# Some crates ship a license file without machine-readable SPDX metadata. Clarify
+# them explicitly if cargo-deny cannot resolve them (none required today).
+exceptions = []
+
+[bans]
+# Be lenient on duplicates (the wider dependency trees — wgpu, arrow, inkwell —
+# legitimately pull multiple semver-major versions of small crates). Surface them
+# as warnings rather than failing the build.
+multiple-versions = "warn"
+wildcards = "warn"
+# No crates are explicitly banned; add proc-macro/runtime offenders here if needed.
+deny = []
+allow = []
+skip = []
+skip-tree = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Only crates.io is allowed as a registry; the workspace crates are path deps.
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
