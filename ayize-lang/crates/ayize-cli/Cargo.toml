@@ -1,6 +1,6 @@
 [package]
 name = "ayize-cli"
-version = "0.1.112"
+version = "0.1.113"
 edition = "2021"
 rust-version.workspace = true
 description = "A toolchain `ayize`: run, check, fmt, new (Parte 12)."
