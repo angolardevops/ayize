@@ -7,6 +7,7 @@
 
 pub mod autograd;
 pub mod bpe;
+pub mod chat;
 pub mod checkpoint;
 #[cfg(feature = "parquet")]
 pub mod arrow_io;
