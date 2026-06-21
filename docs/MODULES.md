@@ -146,8 +146,8 @@ disco) e **cliente PostgreSQL** (wire protocol v3). AEP-18.
 | Função | Descrição |
 |---|---|
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) |
-| `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db` |
-| `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms}` |
+| `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
+| `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
 
 **`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
 `rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
@@ -161,7 +161,11 @@ afetadas), `param(chave) -> string?` (parâmetro do servidor, ex.: `server_versi
 injeção** (os valores vão separados do SQL). Autenticação `trust`/`cleartext`/`MD5`/
 **SCRAM-SHA-256** (cripto via módulo `hash`, sem deps). Tipos descodificados por OID:
 int/float/bool/`nil`/bytea (lista de bytes); numeric/timestamp/json/array como texto fiel.
-Validado contra **PostgreSQL 15 real** (trust/SCRAM/MD5; queries pesadas de 200k+ linhas).
+**TLS** via `sslmode` (semântica `libpq`): `disable`, `prefer` (default), `require`,
+`verify-ca`, `verify-full`. `require` cifra sem verificar o certificado (igual ao `libpq`);
+`verify-full` valida cadeia + *hostname* contra os *roots* do SO (o modo seguro). Handshake
+rustls (sem cripto à mão). Validado contra **PostgreSQL 15 real** (trust/SCRAM/MD5; TLS com
+`pg_stat_ssl.ssl = t`; `verify-full` recusa cert auto-assinado; queries pesadas de 200k+ linhas).
 **Nota** (concorrência): I/O bloqueante numa goroutine bloqueia o escalonador cooperativo
 — use timeouts ou processos/threads (`parallel.go`) para servir em paralelo.
 
