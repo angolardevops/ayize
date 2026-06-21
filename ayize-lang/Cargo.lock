@@ -322,6 +322,7 @@ dependencies = [
 name = "ayize-compiler"
 version = "0.1.118"
 dependencies = [
+ "ayize-interp",
  "ayize-lexer",
  "ayize-parser",
  "inkwell",

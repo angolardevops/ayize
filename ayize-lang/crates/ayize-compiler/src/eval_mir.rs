@@ -1,0 +1,296 @@
+//! Interpretador da MIR tipada (AEP-0019 Fase 2).
+//!
+//! Executa o CFG bloco-a-bloco: um ciclo que avalia as instruções de um bloco, mantém
+//! os locais num mapa e segue o terminador para o bloco seguinte. Devolve o resultado
+//! de `main`, num `MirValue` comparável com a saída do interpretador tree-walking
+//! (`ayize_interp`).
+//!
+//! **Semântica idêntica ao interpretador** (a fonte de verdade do AEP-5):
+//!   - overflow de inteiros (`+ - * ** /`) → erro (`E0521`);
+//!   - divisão/resto por zero → erro (`E0501`);
+//!   - expoente inteiro negativo → erro (`E0512`);
+//!   - floats seguem IEEE-754 (div por 0.0 → ±inf/NaN, sem erro).
+//!
+//! Programas que contenham QUALQUER `Dynamic` são recusados (`Err`) — são os casos de
+//! *fallback* (o interpretador é a verdade). Isto prova que a decisão de fallback está
+//! localizada na MIR.
+
+use crate::mir::{
+    BinOp, BlockId, CmpOp, Inst, LocalId, MirFunction, MirProgram, Terminator, Ty, UnOp, ValueId,
+};
+
+/// Um valor de runtime da MIR. Pequeno — só o que o subset produz.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MirValue {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Tuple(Vec<MirValue>),
+    /// Um struct: índice do tipo + campos por ordem.
+    Struct(u32, Vec<MirValue>),
+}
+
+impl MirValue {
+    /// Representação textual igual à do `value::display` do interpretador (para o
+    /// teste de equivalência comparar saídas).
+    pub fn display(&self) -> String {
+        match self {
+            MirValue::Int(n) => n.to_string(),
+            MirValue::Float(x) => {
+                if x.is_finite() && x.fract() == 0.0 {
+                    format!("{x:.1}")
+                } else {
+                    x.to_string()
+                }
+            }
+            MirValue::Bool(b) => b.to_string(),
+            MirValue::Tuple(xs) => {
+                let parts: Vec<String> = xs.iter().map(MirValue::display).collect();
+                format!("({})", parts.join(", "))
+            }
+            MirValue::Struct(_, fs) => {
+                let parts: Vec<String> = fs.iter().map(MirValue::display).collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+        }
+    }
+}
+
+/// Avalia a MIR a partir de `main`. `Err` se o programa contiver `Dynamic` (fallback),
+/// se não houver `main`, ou se um erro de runtime ocorrer (com a mesma classe do
+/// interpretador, ex.: `E0521 integer overflow`).
+pub fn eval_mir(program: &MirProgram) -> Result<MirValue, String> {
+    if program.has_dynamic() {
+        return Err("program contains Dynamic nodes (fallback to interpreter)".to_string());
+    }
+    let main_idx = *program
+        .func_idx
+        .get("main")
+        .ok_or_else(|| "missing the `fn main` function".to_string())?;
+    let main = &program.functions[main_idx as usize];
+    eval_function(program, main, Vec::new())
+}
+
+/// Avalia uma função da MIR com os argumentos dados (já no tipo dos parâmetros).
+fn eval_function(
+    program: &MirProgram,
+    f: &MirFunction,
+    args: Vec<MirValue>,
+) -> Result<MirValue, String> {
+    // os valores SSA produzidos (indexados por ValueId.0).
+    let mut values: Vec<Option<MirValue>> = vec![None; f.value_types.len()];
+    // os locais (indexados por LocalId.0). Os parâmetros inicializam os primeiros locais.
+    let mut locals: Vec<Option<MirValue>> = vec![None; f.locals.len()];
+    for (i, a) in args.into_iter().enumerate() {
+        locals[i] = Some(a);
+    }
+
+    let get = |values: &Vec<Option<MirValue>>, v: ValueId| -> Result<MirValue, String> {
+        values[v.0 as usize]
+            .clone()
+            .ok_or_else(|| format!("value %{} used before defined", v.0))
+    };
+
+    let mut cur: BlockId = f.entry;
+    let mut steps = 0usize;
+    let limit = 50_000_000usize; // guarda anti-loop-infinito (o interp tem limites próprios)
+    loop {
+        steps += 1;
+        if steps > limit {
+            return Err("MIR evaluation step limit exceeded".to_string());
+        }
+        let block = &f.blocks[cur.0 as usize];
+        for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
+            let result: Option<MirValue> = match inst {
+                Inst::ConstInt(n) => Some(MirValue::Int(*n)),
+                Inst::ConstFloat(x) => Some(MirValue::Float(*x)),
+                Inst::ConstBool(b) => Some(MirValue::Bool(*b)),
+                Inst::Binary { op, ty, lhs, rhs } => {
+                    let a = get(&values, *lhs)?;
+                    let b = get(&values, *rhs)?;
+                    Some(eval_binary(*op, ty, a, b)?)
+                }
+                Inst::Cmp {
+                    op, operand_ty, lhs, rhs,
+                } => {
+                    let a = get(&values, *lhs)?;
+                    let b = get(&values, *rhs)?;
+                    Some(MirValue::Bool(eval_cmp(*op, operand_ty, a, b)))
+                }
+                Inst::Unary { op, ty, val } => {
+                    let v = get(&values, *val)?;
+                    Some(eval_unary(*op, ty, v)?)
+                }
+                Inst::IntToFloat(v) => {
+                    let MirValue::Int(n) = get(&values, *v)? else {
+                        return Err("IntToFloat on non-int".to_string());
+                    };
+                    Some(MirValue::Float(n as f64))
+                }
+                Inst::Load(l) => Some(read_local(&locals, *l)?),
+                Inst::Store { local, val } => {
+                    let v = get(&values, *val)?;
+                    locals[local.0 as usize] = Some(v);
+                    None // efeito: não produz valor legível
+                }
+                Inst::Call { func, args, .. } => {
+                    let argv: Vec<MirValue> =
+                        args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                    let callee = &program.functions[*func as usize];
+                    Some(eval_function(program, callee, argv)?)
+                }
+                Inst::StructMake { struct_idx, fields } => {
+                    let fs: Vec<MirValue> =
+                        fields.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                    Some(MirValue::Struct(*struct_idx, fs))
+                }
+                Inst::StructGet { base, field_idx, .. } => {
+                    let MirValue::Struct(_, fs) = get(&values, *base)? else {
+                        return Err("StructGet on non-struct".to_string());
+                    };
+                    Some(fs[*field_idx as usize].clone())
+                }
+                Inst::TupleMake { elems } => {
+                    let es: Vec<MirValue> =
+                        elems.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                    Some(MirValue::Tuple(es))
+                }
+                Inst::TupleExtract { base, index, .. } => {
+                    let MirValue::Tuple(es) = get(&values, *base)? else {
+                        return Err("TupleExtract on non-tuple".to_string());
+                    };
+                    Some(es[*index].clone())
+                }
+                Inst::Dynamic => {
+                    return Err("Dynamic node reached (should be fallback)".to_string())
+                }
+            };
+            values[id.0 as usize] = result;
+        }
+
+        match &block.term {
+            Terminator::Br(t) => cur = *t,
+            Terminator::CondBr {
+                cond,
+                then_blk,
+                else_blk,
+            } => {
+                let MirValue::Bool(c) = get(&values, *cond)? else {
+                    return Err("CondBr on non-bool".to_string());
+                };
+                cur = if c { *then_blk } else { *else_blk };
+            }
+            Terminator::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => {
+                let MirValue::Int(s) = get(&values, *scrutinee)? else {
+                    return Err("Switch on non-int".to_string());
+                };
+                cur = cases
+                    .iter()
+                    .find(|(v, _)| *v == s)
+                    .map(|(_, b)| *b)
+                    .unwrap_or(*default);
+            }
+            Terminator::Ret(v) => {
+                return match v {
+                    Some(v) => get(&values, *v),
+                    None => Err("Ret without value".to_string()),
+                };
+            }
+            Terminator::Unset => return Err("reached block without terminator".to_string()),
+        }
+    }
+}
+
+fn read_local(locals: &[Option<MirValue>], l: LocalId) -> Result<MirValue, String> {
+    locals[l.0 as usize]
+        .clone()
+        .ok_or_else(|| format!("local ${} read before written", l.0))
+}
+
+/// Aritmética — espelha `int_binop`/`float_binop` do interpretador.
+fn eval_binary(op: BinOp, ty: &Ty, a: MirValue, b: MirValue) -> Result<MirValue, String> {
+    match ty {
+        Ty::I64 => {
+            let (MirValue::Int(a), MirValue::Int(b)) = (a, b) else {
+                return Err("integer op on non-int operands".to_string());
+            };
+            let ovf = |sym: &str| format!("E0521 integer overflow: {a} {sym} {b}");
+            Ok(MirValue::Int(match op {
+                BinOp::Add => a.checked_add(b).ok_or_else(|| ovf("+"))?,
+                BinOp::Sub => a.checked_sub(b).ok_or_else(|| ovf("-"))?,
+                BinOp::Mul => a.checked_mul(b).ok_or_else(|| ovf("*"))?,
+                BinOp::Div => {
+                    if b == 0 {
+                        return Err(format!("E0501 division by zero: {a} / 0"));
+                    }
+                    a.checked_div(b).ok_or_else(|| ovf("/"))?
+                }
+                BinOp::Mod => {
+                    if b == 0 {
+                        return Err(format!("E0501 modulo by zero: {a} % 0"));
+                    }
+                    a.checked_rem(b).ok_or_else(|| ovf("%"))?
+                }
+                BinOp::Pow => {
+                    if b < 0 {
+                        return Err(format!("E0512 negative exponent ({b}) in integer power"));
+                    }
+                    let exp = u32::try_from(b).map_err(|_| ovf("**"))?;
+                    a.checked_pow(exp).ok_or_else(|| ovf("**"))?
+                }
+            }))
+        }
+        Ty::F64 => {
+            let (MirValue::Float(a), MirValue::Float(b)) = (a, b) else {
+                return Err("float op on non-float operands".to_string());
+            };
+            Ok(MirValue::Float(match op {
+                BinOp::Add => a + b,
+                BinOp::Sub => a - b,
+                BinOp::Mul => a * b,
+                BinOp::Div => a / b,
+                BinOp::Pow => a.powf(b),
+                BinOp::Mod => return Err("modulo on floats not in subset".to_string()),
+            }))
+        }
+        _ => Err(format!("Binary on non-numeric type {ty}")),
+    }
+}
+
+/// Comparação — produz sempre `Bool`. Espelha o interpretador.
+fn eval_cmp(op: CmpOp, operand_ty: &Ty, a: MirValue, b: MirValue) -> bool {
+    macro_rules! cmp {
+        ($a:expr, $b:expr) => {
+            match op {
+                CmpOp::Eq => $a == $b,
+                CmpOp::Ne => $a != $b,
+                CmpOp::Lt => $a < $b,
+                CmpOp::Gt => $a > $b,
+                CmpOp::Le => $a <= $b,
+                CmpOp::Ge => $a >= $b,
+            }
+        };
+    }
+    match (operand_ty, a, b) {
+        (Ty::I64, MirValue::Int(a), MirValue::Int(b)) => cmp!(a, b),
+        (Ty::F64, MirValue::Float(a), MirValue::Float(b)) => cmp!(a, b),
+        (Ty::Bool, MirValue::Bool(a), MirValue::Bool(b)) => cmp!(a, b),
+        _ => false,
+    }
+}
+
+fn eval_unary(op: UnOp, ty: &Ty, v: MirValue) -> Result<MirValue, String> {
+    match (op, v) {
+        (UnOp::Neg, MirValue::Int(n)) => n
+            .checked_neg()
+            .map(MirValue::Int)
+            .ok_or_else(|| format!("E0521 integer overflow: -({n})")),
+        (UnOp::Neg, MirValue::Float(x)) => Ok(MirValue::Float(-x)),
+        (UnOp::Not, MirValue::Bool(b)) => Ok(MirValue::Bool(!b)),
+        _ => Err(format!("invalid unary {op:?} on type {ty}")),
+    }
+}

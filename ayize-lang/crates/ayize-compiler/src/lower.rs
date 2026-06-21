@@ -1,10 +1,28 @@
-//! Baixar (lower) a AST aritmética para a IR SSA.
+//! Baixar (lower) a AST para IR.
+//!
+//! Dois alvos:
+//!   - `lower_expr` → a **IR aritmética** da demo (`ir.rs`), inalterada (o JIT/AEP-5
+//!     ainda lhe toca).
+//!   - `lower_to_mir` → a **MIR tipada** (`mir.rs`), AEP-0019 Fase 2: baixa
+//!     `Program`/`Function`/`Block`/`Stmt`/`Expr` do subset compilável, com resolução
+//!     de tipos por anotação + inferência local. **A coerção int×float vive aqui.**
+//!
+//! Tudo o que esteja fora do subset (strings, listas, closures, `?`/Result, enums,
+//! chamadas a não-lowráveis, …) baixa para um nó `Inst::Dynamic` (tipo `Ty::Dynamic`).
+//! A presença de QUALQUER `Dynamic` numa função marca-a como não-compilável — é a
+//! decisão de fallback única (ver `MirFunction::has_dynamic`).
 
 use crate::ir::{Inst, IrFunction, IrOp, ValueId};
-use ayize_parser::ast::{BinOp, Expr};
+use crate::mir::{
+    BinOp as MBin, BlockId, CmpOp, FnBuilder, Inst as MInst, LocalId, MirFunction, MirProgram,
+    MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
+};
+use ayize_parser::ast::{
+    BinOp, Block, Expr, Function, Param, Pattern, Program, Stmt, Type, UnOp,
+};
+use std::collections::HashMap;
 
-/// Baixa uma expressão para IR, devolvendo o `ValueId` do resultado.
-/// (Nesta fase tratamos a aritmética inteira; o resto expande-se depois.)
+/// Baixa uma expressão para a IR aritmética da demo (inalterado — usado pela demo).
 pub fn lower_expr(e: &Expr, f: &mut IrFunction) -> Option<ValueId> {
     match e {
         Expr::Int(n) => Some(f.push(Inst::ConstInt(*n))),
@@ -24,4 +42,994 @@ pub fn lower_expr(e: &Expr, f: &mut IrFunction) -> Option<ValueId> {
         }
         _ => None,
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+//  MIR — AEP-0019 Fase 2
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Resolve uma anotação de tipo da AST para uma `Ty` da MIR. Tipos fora do subset
+/// → `Ty::Dynamic` (fallback). Sem anotação → `None` (o chamador infere).
+fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty> {
+    match t {
+        None => None,
+        Some(Type::Named(n)) if n == "float" || n == "f64" || n == "f32" => Some(Ty::F64),
+        Some(Type::Named(n)) if n == "int" => Some(Ty::I64),
+        Some(Type::Named(n)) if n == "bool" => Some(Ty::Bool),
+        // `Ty::Str`/`List`/… estão DEFINIDOS na MIR mas ainda NÃO são produzidos pelo
+        // lowering (fases seguintes). Por agora, qualquer anotação destes tipos baixa
+        // para `Dynamic` (fallback ao interpretador).
+        Some(Type::Named(n)) if n == "string" || n == "str" => Some(Ty::Dynamic),
+        Some(Type::Named(n)) => match struct_idx.get(n) {
+            Some(&i) => Some(Ty::Struct(i)),
+            None => Some(Ty::Dynamic),
+        },
+        _ => Some(Ty::Dynamic),
+    }
+}
+
+/// O tipo de um parâmetro: anotação resolvida, ou `I64` por omissão (como o `llvm.rs`).
+fn param_ty(struct_idx: &HashMap<String, u32>, p: &Param) -> Ty {
+    resolve_ty(struct_idx, p.ty.as_ref()).unwrap_or(Ty::I64)
+}
+
+/// Baixa um `Program` para a `MirProgram`. Sempre devolve um programa (nunca falha):
+/// o que não compila vira `Dynamic`, registado na MIR — a decisão é localizada.
+pub fn lower_to_mir(prog: &Program) -> MirProgram {
+    let mut out = MirProgram::default();
+
+    // 0) regista structs com campos numéricos/booleanos. Um campo fora do subset
+    //    torna o tipo do campo `Dynamic` → qualquer uso do struct vira fallback.
+    let mut struct_idx: HashMap<String, u32> = HashMap::new();
+    for t in &prog.types {
+        struct_idx.insert(t.name.clone(), out.structs.len() as u32);
+        let fields = t
+            .fields
+            .iter()
+            .map(|fld| {
+                let ty = resolve_ty(&struct_idx, fld.ty.as_ref()).unwrap_or(Ty::Dynamic);
+                (fld.name.clone(), ty)
+            })
+            .collect();
+        out.structs.push(MirStruct {
+            name: t.name.clone(),
+            fields,
+        });
+    }
+
+    // 1) índice + ASSINATURA (params/ret) de cada função (topo + métodos), ANTES de
+    //    baixar qualquer corpo — para que uma chamada saiba a assinatura do alvo mesmo
+    //    que o seu corpo ainda não tenha sido baixado (ex.: `main` chama `fib`).
+    let mut sigs: Vec<(Vec<Ty>, Ty)> = Vec::new();
+    for f in &prog.functions {
+        let idx = out.func_idx.len() as u32;
+        out.func_idx.insert(f.name.clone(), idx);
+        sigs.push(fn_signature(&struct_idx, f, None));
+    }
+    for t in &prog.types {
+        let self_ty = struct_idx.get(&t.name).copied();
+        for m in &t.methods {
+            let name = format!("{}.{}", t.name, m.name);
+            let idx = out.func_idx.len() as u32;
+            out.func_idx.insert(name, idx);
+            sigs.push(fn_signature(&struct_idx, m, self_ty));
+        }
+    }
+
+    // 2) baixa os corpos (na MESMA ordem em que os índices foram atribuídos).
+    for f in &prog.functions {
+        let mf = lower_function(&out, &sigs, &struct_idx, &f.name, f, None);
+        out.functions.push(mf);
+    }
+    for t in &prog.types {
+        let self_ty = struct_idx.get(&t.name).copied();
+        for m in &t.methods {
+            let name = format!("{}.{}", t.name, m.name);
+            let mf = lower_function(&out, &sigs, &struct_idx, &name, m, self_ty);
+            out.functions.push(mf);
+        }
+    }
+
+    out
+}
+
+/// A assinatura `(tipos dos params, tipo de retorno)` de uma função/método. O 1º
+/// parâmetro de um método é `self` (o struct). Sem anotações → `I64` (como o `llvm.rs`).
+fn fn_signature(
+    struct_idx: &HashMap<String, u32>,
+    f: &Function,
+    self_ty: Option<u32>,
+) -> (Vec<Ty>, Ty) {
+    let mut params: Vec<Ty> = Vec::new();
+    if let Some(si) = self_ty {
+        if f.params.is_empty() {
+            // método sem self → assinatura "envenenada" (Dynamic) para forçar fallback.
+            return (vec![Ty::Dynamic], Ty::Dynamic);
+        }
+        params.push(Ty::Struct(si));
+        for p in &f.params[1..] {
+            params.push(param_ty(struct_idx, p));
+        }
+    } else {
+        for p in &f.params {
+            params.push(param_ty(struct_idx, p));
+        }
+    }
+    let ret = resolve_ty(struct_idx, f.ret.as_ref()).unwrap_or(Ty::I64);
+    (params, ret)
+}
+
+/// O contexto de lowering de UMA função.
+struct Ctx<'a> {
+    prog: &'a MirProgram,
+    /// assinaturas `(params, ret)` indexadas por `func_idx` — para resolver chamadas
+    /// antes de os corpos-alvo terem sido baixados.
+    sigs: &'a [(Vec<Ty>, Ty)],
+    struct_idx: &'a HashMap<String, u32>,
+    b: FnBuilder,
+    /// nome-fonte → o local que o guarda + o tipo do local.
+    scope: Vec<HashMap<String, (LocalId, Ty)>>,
+    /// pilha de ciclos: `(bloco de continuação/cabeça, bloco de saída)`.
+    loops: Vec<(BlockId, BlockId)>,
+    /// dispara assim que algo fora do subset é encontrado — a função vira fallback.
+    poisoned: bool,
+}
+
+impl Ctx<'_> {
+    fn lookup(&self, name: &str) -> Option<(LocalId, Ty)> {
+        for s in self.scope.iter().rev() {
+            if let Some(v) = s.get(name) {
+                return Some(v.clone());
+            }
+        }
+        None
+    }
+    fn define(&mut self, name: &str, local: LocalId, ty: Ty) {
+        self.scope
+            .last_mut()
+            .unwrap()
+            .insert(name.to_string(), (local, ty));
+    }
+    fn push_scope(&mut self) {
+        self.scope.push(HashMap::new());
+    }
+    fn pop_scope(&mut self) {
+        self.scope.pop();
+    }
+    /// Marca a função como não-compilável e devolve um valor `Dynamic`.
+    fn poison(&mut self) -> MVal {
+        self.poisoned = true;
+        self.b.emit(MInst::Dynamic, Ty::Dynamic)
+    }
+}
+
+fn lower_function(
+    prog: &MirProgram,
+    sigs: &[(Vec<Ty>, Ty)],
+    struct_idx: &HashMap<String, u32>,
+    name: &str,
+    f: &Function,
+    self_ty: Option<u32>,
+) -> MirFunction {
+    let (params, ret) = fn_signature(struct_idx, f, self_ty);
+    let poisoned_sig = params.iter().any(Ty::is_dynamic) || ret.is_dynamic();
+
+    let mut ctx = Ctx {
+        prog,
+        sigs,
+        struct_idx,
+        b: FnBuilder::new(name.to_string(), params.clone(), ret.clone()),
+        scope: vec![HashMap::new()],
+        loops: Vec::new(),
+        poisoned: poisoned_sig,
+    };
+
+    // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
+    // modelamos cada parâmetro como um local inicializado; o codegen do llvm.rs
+    // fará o store do argumento. Aqui basta declarar o local e ligá-lo ao nome.
+    for (i, p) in f.params.iter().enumerate() {
+        let ty = params.get(i).cloned().unwrap_or(Ty::Dynamic);
+        let l = ctx.b.new_local(&p.name, ty.clone());
+        ctx.define(&p.name, l, ty);
+    }
+
+    let terminated = lower_block(&mut ctx, &f.body);
+    // se a função "cai fora" sem retornar, fechamos o bloco corrente. Para o subset
+    // isto é um erro de programa, mas para a MIR basta um terminador válido; marcamos
+    // Dynamic para que a função seja fallback (o interpretador é a verdade).
+    if !terminated && !ctx.b.is_terminated() {
+        ctx.poisoned = true;
+        let d = ctx.b.emit(MInst::Dynamic, Ty::Dynamic);
+        ctx.b.terminate(Terminator::Ret(Some(d)));
+    }
+
+    // Se a função foi envenenada, garantimos que has_dynamic dispara: o retorno
+    // passa a Dynamic. (Os nós Dynamic já marcam, mas isto torna o sinal robusto
+    // mesmo que o envenenamento venha só da assinatura.)
+    let mut mf = ctx.b.finish();
+    if ctx.poisoned {
+        mf.ret = Ty::Dynamic;
+    }
+    mf
+}
+
+/// Baixa um bloco. Devolve `true` se o bloco terminou (todos os caminhos retornaram/
+/// saltaram), de modo que o chamador não emite um fall-through.
+fn lower_block(ctx: &mut Ctx, block: &Block) -> bool {
+    ctx.push_scope();
+    let mut terminated = false;
+    for sp in block {
+        if ctx.b.is_terminated() {
+            // código após um terminador é inalcançável — ignora.
+            terminated = true;
+            break;
+        }
+        if lower_stmt(ctx, &sp.node) {
+            terminated = true;
+            break;
+        }
+    }
+    ctx.pop_scope();
+    terminated
+}
+
+/// Baixa um statement. Devolve `true` se terminou o fluxo do bloco (return/break/…).
+fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
+    match s {
+        Stmt::Return(Some(e)) => {
+            let v = lower_expr_mir(ctx, e);
+            // O interpretador NÃO coage o valor de retorno ao tipo declarado (devolve o
+            // valor tal-e-qual). Exigimos tipo exacto; divergência → fallback.
+            let ret = ctx.b.ret.clone();
+            if ctx.b.value_types[v.0 as usize] != ret {
+                ctx.poisoned = true;
+            }
+            ctx.b.terminate(Terminator::Ret(Some(v)));
+            true
+        }
+        Stmt::Return(None) => {
+            // funções do subset retornam sempre um valor; sem ele → fallback.
+            let d = ctx.poison();
+            ctx.b.terminate(Terminator::Ret(Some(d)));
+            true
+        }
+        Stmt::Let { name, value, .. } => {
+            // O interpretador NÃO coage o valor à anotação de tipo (`let x: float = 7`
+            // guarda Int(7); só a aritmética int×float promove). Por isso o tipo do
+            // local é o tipo INFERIDO do valor, não a anotação.
+            let v = lower_expr_mir(ctx, value);
+            let vty = ctx.b.value_types[v.0 as usize].clone();
+            let l = ctx.b.new_local(name, vty.clone());
+            ctx.b.emit_store(l, v);
+            ctx.define(name, l, vty);
+            false
+        }
+        Stmt::LetTuple { names, value } => {
+            let v = lower_expr_mir(ctx, value);
+            let vty = ctx.b.value_types[v.0 as usize].clone();
+            match vty {
+                Ty::Tuple(elems) if elems.len() == names.len() => {
+                    for (i, name) in names.iter().enumerate() {
+                        let elem_ty = elems[i].clone();
+                        let ev = ctx.b.emit(
+                            MInst::TupleExtract {
+                                base: v,
+                                index: i,
+                                elem_ty: elem_ty.clone(),
+                            },
+                            elem_ty.clone(),
+                        );
+                        let l = ctx.b.new_local(name, elem_ty.clone());
+                        ctx.b.emit_store(l, ev);
+                        ctx.define(name, l, elem_ty);
+                    }
+                }
+                _ => {
+                    // aridade errada ou não-tuplo → fallback (o interpretador é a verdade).
+                    ctx.poison();
+                }
+            }
+            false
+        }
+        Stmt::Assign { name, value } => {
+            let Some((l, lty)) = ctx.lookup(name) else {
+                ctx.poison();
+                return false;
+            };
+            let v = lower_expr_mir(ctx, value);
+            // O interpretador NÃO coage na atribuição. O tipo tem de bater com o do
+            // local (que veio da inferência do valor inicial); divergência → fallback.
+            if ctx.b.value_types[v.0 as usize] != lty {
+                ctx.poisoned = true;
+            }
+            ctx.b.emit_store(l, v);
+            false
+        }
+        Stmt::SetField {
+            object,
+            field,
+            value,
+        } => {
+            // só `ident.campo = v` num struct conhecido. Modelamos o set como uma
+            // reconstrução? Não — o subset do llvm.rs faz store por ponteiro (structs
+            // são referência). A MIR de hoje não tem StructSet; tratamos SetField como
+            // fora do subset (Dynamic) — é raro no corpus e mantém a MIR pequena.
+            // (O lowering visita as sub-expressões para manter os efeitos coerentes.)
+            let _ = lower_expr_mir(ctx, object);
+            let _ = lower_expr_mir(ctx, value);
+            let _ = field;
+            ctx.poison();
+            false
+        }
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+        } => lower_if(ctx, cond, then_block, else_block.as_ref()),
+        Stmt::While { cond, body } => {
+            let head = ctx.b.new_block();
+            let body_bb = ctx.b.new_block();
+            let exit = ctx.b.new_block();
+            ctx.b.terminate(Terminator::Br(head));
+            ctx.b.switch_to(head);
+            let c = lower_cond(ctx, cond);
+            ctx.b.terminate(Terminator::CondBr {
+                cond: c,
+                then_blk: body_bb,
+                else_blk: exit,
+            });
+            ctx.b.switch_to(body_bb);
+            ctx.loops.push((head, exit));
+            let term = lower_block(ctx, body);
+            ctx.loops.pop();
+            if !term && !ctx.b.is_terminated() {
+                ctx.b.terminate(Terminator::Br(head));
+            }
+            ctx.b.switch_to(exit);
+            false
+        }
+        Stmt::Loop { body } => {
+            let body_bb = ctx.b.new_block();
+            let exit = ctx.b.new_block();
+            ctx.b.terminate(Terminator::Br(body_bb));
+            ctx.b.switch_to(body_bb);
+            ctx.loops.push((body_bb, exit));
+            let term = lower_block(ctx, body);
+            ctx.loops.pop();
+            if !term && !ctx.b.is_terminated() {
+                ctx.b.terminate(Terminator::Br(body_bb));
+            }
+            ctx.b.switch_to(exit);
+            false
+        }
+        Stmt::Break => {
+            if let Some(&(_, exit)) = ctx.loops.last() {
+                ctx.b.terminate(Terminator::Br(exit));
+            } else {
+                ctx.poison();
+            }
+            true
+        }
+        Stmt::Continue => {
+            if let Some(&(head, _)) = ctx.loops.last() {
+                ctx.b.terminate(Terminator::Br(head));
+            } else {
+                ctx.poison();
+            }
+            true
+        }
+        Stmt::For { vars, iter, body } => lower_for(ctx, vars, iter, body),
+        Stmt::Match { scrutinee, arms } => lower_match(ctx, scrutinee, arms),
+        Stmt::Expr(e) => {
+            let _ = lower_expr_mir(ctx, e);
+            false
+        }
+        // construtos fora do subset → fallback.
+        _ => {
+            ctx.poison();
+            false
+        }
+    }
+}
+
+fn lower_if(
+    ctx: &mut Ctx,
+    cond: &Expr,
+    then_block: &Block,
+    else_block: Option<&Block>,
+) -> bool {
+    let c = lower_cond(ctx, cond);
+    let then_bb = ctx.b.new_block();
+    let cont_bb = ctx.b.new_block();
+    let else_bb = if else_block.is_some() {
+        ctx.b.new_block()
+    } else {
+        cont_bb
+    };
+    ctx.b.terminate(Terminator::CondBr {
+        cond: c,
+        then_blk: then_bb,
+        else_blk: else_bb,
+    });
+
+    ctx.b.switch_to(then_bb);
+    let t_term = lower_block(ctx, then_block);
+    if !t_term && !ctx.b.is_terminated() {
+        ctx.b.terminate(Terminator::Br(cont_bb));
+    }
+
+    let mut e_term = false;
+    if let Some(eb) = else_block {
+        ctx.b.switch_to(else_bb);
+        e_term = lower_block(ctx, eb);
+        if !e_term && !ctx.b.is_terminated() {
+            ctx.b.terminate(Terminator::Br(cont_bb));
+        }
+    }
+
+    // Se ambos os ramos terminaram (return/break) e havia else, `cont_bb` é
+    // inalcançável. Damos-lhe um terminador trivial (Br para si próprio) só para o
+    // `verify` o aceitar — `eval_mir` nunca o alcança — e sinalizamos terminação.
+    if else_block.is_some() && t_term && e_term {
+        ctx.b.switch_to(cont_bb);
+        ctx.b.terminate(Terminator::Br(cont_bb));
+        return true;
+    }
+
+    ctx.b.switch_to(cont_bb);
+    false
+}
+
+fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool {
+    // só `for i in start..end` (uma variável, range inteiro) entra no subset.
+    let [var] = vars else {
+        ctx.poison();
+        return false;
+    };
+    let Expr::Range {
+        start,
+        end,
+        inclusive,
+    } = iter
+    else {
+        ctx.poison();
+        return false;
+    };
+    let start_v = lower_expr_mir(ctx, start);
+    let end_v = lower_expr_mir(ctx, end);
+    if ctx.b.value_types[start_v.0 as usize] != Ty::I64
+        || ctx.b.value_types[end_v.0 as usize] != Ty::I64
+    {
+        ctx.poison();
+        return false;
+    }
+    let i_local = ctx.b.new_local(var, Ty::I64);
+    ctx.b.emit_store(i_local, start_v);
+
+    let head = ctx.b.new_block();
+    let body_bb = ctx.b.new_block();
+    let incr = ctx.b.new_block();
+    let exit = ctx.b.new_block();
+    ctx.b.terminate(Terminator::Br(head));
+
+    ctx.b.switch_to(head);
+    let cur = ctx.b.emit(MInst::Load(i_local), Ty::I64);
+    let op = if *inclusive { CmpOp::Le } else { CmpOp::Lt };
+    let c = ctx.b.emit(
+        MInst::Cmp {
+            op,
+            operand_ty: Ty::I64,
+            lhs: cur,
+            rhs: end_v,
+        },
+        Ty::Bool,
+    );
+    ctx.b.terminate(Terminator::CondBr {
+        cond: c,
+        then_blk: body_bb,
+        else_blk: exit,
+    });
+
+    ctx.b.switch_to(body_bb);
+    ctx.push_scope();
+    ctx.define(var, i_local, Ty::I64);
+    ctx.loops.push((incr, exit)); // continue → incr; break → exit
+    let term = lower_block(ctx, body);
+    ctx.loops.pop();
+    ctx.pop_scope();
+    if !term && !ctx.b.is_terminated() {
+        ctx.b.terminate(Terminator::Br(incr));
+    }
+
+    ctx.b.switch_to(incr);
+    let cur2 = ctx.b.emit(MInst::Load(i_local), Ty::I64);
+    let one = ctx.b.emit(MInst::ConstInt(1), Ty::I64);
+    let nxt = ctx.b.emit(
+        MInst::Binary {
+            op: MBin::Add,
+            ty: Ty::I64,
+            lhs: cur2,
+            rhs: one,
+        },
+        Ty::I64,
+    );
+    ctx.b.emit_store(i_local, nxt);
+    ctx.b.terminate(Terminator::Br(head));
+
+    ctx.b.switch_to(exit);
+    false
+}
+
+fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::MatchArm]) -> bool {
+    // subset: match sobre inteiro/bool com um catch-all (_/nome), sem padrões string/ctor.
+    let has_catchall = arms
+        .iter()
+        .any(|a| matches!(a.pattern, Pattern::Wildcard | Pattern::Binding(_)));
+    let unsupported = arms.iter().any(|a| {
+        matches!(a.pattern, Pattern::Str(_) | Pattern::Ctor(_, _))
+    });
+    if !has_catchall || unsupported {
+        ctx.poison();
+        return false;
+    }
+    let scrut = lower_expr_mir(ctx, scrutinee);
+    if ctx.b.value_types[scrut.0 as usize] != Ty::I64 {
+        ctx.poison();
+        return false;
+    }
+
+    // Cria os blocos: um por braço-literal + o catch-all + o "after".
+    let after = ctx.b.new_block();
+    let mut cases: Vec<(i64, BlockId)> = Vec::new();
+    let mut default_blk: Option<BlockId> = None;
+    let mut arm_plan: Vec<(BlockId, &Block, Option<&str>)> = Vec::new();
+
+    for arm in arms {
+        match &arm.pattern {
+            Pattern::Int(n) => {
+                let bb = ctx.b.new_block();
+                cases.push((*n, bb));
+                arm_plan.push((bb, &arm.body, None));
+            }
+            Pattern::Bool(b) => {
+                let bb = ctx.b.new_block();
+                cases.push((i64::from(*b), bb));
+                arm_plan.push((bb, &arm.body, None));
+            }
+            Pattern::Wildcard => {
+                let bb = ctx.b.new_block();
+                default_blk = Some(bb);
+                arm_plan.push((bb, &arm.body, None));
+                break; // braços após o catch-all são inalcançáveis
+            }
+            Pattern::Binding(name) => {
+                let bb = ctx.b.new_block();
+                default_blk = Some(bb);
+                arm_plan.push((bb, &arm.body, Some(name)));
+                break;
+            }
+            Pattern::Str(_) | Pattern::Ctor(_, _) => unreachable!("filtrado acima"),
+        }
+    }
+
+    let default = default_blk.expect("há catch-all (verificado acima)");
+    ctx.b.terminate(Terminator::Switch {
+        scrutinee: scrut,
+        cases,
+        default,
+    });
+
+    let mut any_fallthrough = false;
+    for (bb, body, bind) in arm_plan {
+        ctx.b.switch_to(bb);
+        ctx.push_scope();
+        if let Some(name) = bind {
+            // liga o nome ao valor do scrutinee (um local I64).
+            let l = ctx.b.new_local(name, Ty::I64);
+            ctx.b.emit_store(l, scrut);
+            ctx.define(name, l, Ty::I64);
+        }
+        let term = lower_block(ctx, body);
+        ctx.pop_scope();
+        if !term && !ctx.b.is_terminated() {
+            ctx.b.terminate(Terminator::Br(after));
+            any_fallthrough = true;
+        }
+    }
+
+    if any_fallthrough {
+        ctx.b.switch_to(after);
+        false
+    } else {
+        // todos os braços terminaram: `after` é inalcançável; damos-lhe um terminador
+        // trivial para o verify aceitar (eval_mir nunca o alcança).
+        ctx.b.switch_to(after);
+        ctx.b.terminate(Terminator::Br(after));
+        true
+    }
+}
+
+/// Baixa uma condição (`if`/`while`) para um `Bool`. Int/float → `!= 0`; bool → o
+/// próprio. Curto-circuito de `&&`/`||` é tratado em `lower_logical`.
+fn lower_cond(ctx: &mut Ctx, e: &Expr) -> MVal {
+    let v = lower_expr_mir(ctx, e);
+    let ty = ctx.b.value_types[v.0 as usize].clone();
+    match ty {
+        Ty::Bool => v,
+        Ty::I64 => {
+            let z = ctx.b.emit(MInst::ConstInt(0), Ty::I64);
+            ctx.b.emit(
+                MInst::Cmp {
+                    op: CmpOp::Ne,
+                    operand_ty: Ty::I64,
+                    lhs: v,
+                    rhs: z,
+                },
+                Ty::Bool,
+            )
+        }
+        Ty::F64 => {
+            let z = ctx.b.emit(MInst::ConstFloat(0.0), Ty::F64);
+            ctx.b.emit(
+                MInst::Cmp {
+                    op: CmpOp::Ne,
+                    operand_ty: Ty::F64,
+                    lhs: v,
+                    rhs: z,
+                },
+                Ty::Bool,
+            )
+        }
+        _ => {
+            // condição não-escalar → fallback; devolvemos um Bool dynamic-ish.
+            ctx.poisoned = true;
+            ctx.b.emit(MInst::ConstBool(false), Ty::Bool)
+        }
+    }
+}
+
+/// Coerção de um valor para o tipo `want`. Int→float emite `IntToFloat` (a coerção
+/// do AEP-5, aqui no lowering). Outras incompatibilidades → fallback (poison).
+fn coerce(ctx: &mut Ctx, v: MVal, want: &Ty) -> MVal {
+    let got = ctx.b.value_types[v.0 as usize].clone();
+    if &got == want {
+        return v;
+    }
+    match (&got, want) {
+        (Ty::I64, Ty::F64) => ctx.b.emit(MInst::IntToFloat(v), Ty::F64),
+        _ => {
+            // qualquer outra coerção (float→int, struct mismatch, dynamic) → fallback.
+            ctx.poisoned = true;
+            v
+        }
+    }
+}
+
+/// Baixa uma expressão para a MIR, devolvendo o `ValueId` do resultado. Tudo o que
+/// esteja fora do subset → um nó `Dynamic` (poison).
+fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
+    match e {
+        Expr::Int(n) => ctx.b.emit(MInst::ConstInt(*n), Ty::I64),
+        Expr::Float(x) => ctx.b.emit(MInst::ConstFloat(*x), Ty::F64),
+        Expr::Bool(b) => ctx.b.emit(MInst::ConstBool(*b), Ty::Bool),
+        Expr::Ident(name) => match ctx.lookup(name) {
+            Some((l, ty)) => ctx.b.emit(MInst::Load(l), ty),
+            None => ctx.poison(),
+        },
+        Expr::Unary { op: UnOp::Neg, expr } => {
+            let v = lower_expr_mir(ctx, expr);
+            let ty = ctx.b.value_types[v.0 as usize].clone();
+            if matches!(ty, Ty::I64 | Ty::F64) {
+                ctx.b.emit(
+                    MInst::Unary {
+                        op: MUn::Neg,
+                        ty: ty.clone(),
+                        val: v,
+                    },
+                    ty,
+                )
+            } else {
+                ctx.poison()
+            }
+        }
+        Expr::Unary { op: UnOp::Not, expr } => {
+            let c = lower_cond(ctx, expr);
+            ctx.b.emit(
+                MInst::Unary {
+                    op: MUn::Not,
+                    ty: Ty::Bool,
+                    val: c,
+                },
+                Ty::Bool,
+            )
+        }
+        Expr::Binary {
+            op: op @ (BinOp::And | BinOp::Or),
+            left,
+            right,
+        } => lower_logical(ctx, op, left, right),
+        Expr::Binary { op, left, right } => {
+            let a = lower_expr_mir(ctx, left);
+            let b = lower_expr_mir(ctx, right);
+            lower_binop(ctx, op, a, b)
+        }
+        Expr::StructLit { name, fields } => {
+            let Some(&sidx) = ctx.struct_idx.get(name) else {
+                return ctx.poison();
+            };
+            // o struct tem de estar todo no subset (campos não-Dynamic).
+            let sd = &ctx.prog.structs[sidx as usize];
+            if sd.fields.iter().any(|(_, t)| t.is_dynamic()) {
+                return ctx.poison();
+            }
+            let field_specs: Vec<(String, Ty)> = sd.fields.clone();
+            let mut field_vals: Vec<MVal> = Vec::with_capacity(field_specs.len());
+            for (fname, fty) in &field_specs {
+                let Some((_, fexpr)) = fields.iter().find(|(n, _)| n == fname) else {
+                    return ctx.poison();
+                };
+                let v = lower_expr_mir(ctx, fexpr);
+                // O interpretador NÃO coage int→float ao guardar num campo float (guarda
+                // o int). Para não divergir, exigimos o tipo EXACTO; um valor de tipo
+                // diferente do campo → fallback (o interpretador é a verdade).
+                if &ctx.b.value_types[v.0 as usize] != fty {
+                    return ctx.poison();
+                }
+                field_vals.push(v);
+            }
+            ctx.b.emit(
+                MInst::StructMake {
+                    struct_idx: sidx,
+                    fields: field_vals,
+                },
+                Ty::Struct(sidx),
+            )
+        }
+        Expr::Field { base, name } => {
+            let bv = lower_expr_mir(ctx, base);
+            let bty = ctx.b.value_types[bv.0 as usize].clone();
+            let Ty::Struct(si) = bty else {
+                return ctx.poison();
+            };
+            let sd = &ctx.prog.structs[si as usize];
+            let Some(fidx) = sd.fields.iter().position(|(n, _)| n == name) else {
+                return ctx.poison();
+            };
+            let fty = sd.fields[fidx].1.clone();
+            if fty.is_dynamic() {
+                return ctx.poison();
+            }
+            ctx.b.emit(
+                MInst::StructGet {
+                    base: bv,
+                    field_idx: fidx as u32,
+                    field_ty: fty.clone(),
+                },
+                fty,
+            )
+        }
+        Expr::Tuple(items) => {
+            if items.is_empty() {
+                return ctx.poison(); // tuplo vazio () — fora do subset
+            }
+            let mut vals = Vec::with_capacity(items.len());
+            let mut tys = Vec::with_capacity(items.len());
+            for it in items {
+                let v = lower_expr_mir(ctx, it);
+                let ty = ctx.b.value_types[v.0 as usize].clone();
+                if !matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool) {
+                    return ctx.poison(); // só elementos escalares
+                }
+                tys.push(ty);
+                vals.push(v);
+            }
+            ctx.b.emit(MInst::TupleMake { elems: vals }, Ty::Tuple(tys))
+        }
+        Expr::Index { base, index } => {
+            let bv = lower_expr_mir(ctx, base);
+            let bty = ctx.b.value_types[bv.0 as usize].clone();
+            let Ty::Tuple(elems) = bty else {
+                return ctx.poison(); // só tuplos indexáveis no subset
+            };
+            let Expr::Int(n) = index.as_ref() else {
+                return ctx.poison(); // índice tem de ser literal
+            };
+            if *n < 0 || (*n as usize) >= elems.len() {
+                return ctx.poison();
+            }
+            let idx = *n as usize;
+            let elem_ty = elems[idx].clone();
+            ctx.b.emit(
+                MInst::TupleExtract {
+                    base: bv,
+                    index: idx,
+                    elem_ty: elem_ty.clone(),
+                },
+                elem_ty,
+            )
+        }
+        Expr::Call { callee, args } => lower_call(ctx, callee, args),
+        // strings, listas, sets, maps, ranges soltos, if-expr, closures, ?, etc.
+        _ => ctx.poison(),
+    }
+}
+
+/// `&&`/`||` com curto-circuito, via blocos + um local booleano (sem phi). Espelha o
+/// interpretador: o lado direito só corre se o esquerdo não decidir o resultado.
+fn lower_logical(ctx: &mut Ctx, op: &BinOp, left: &Expr, right: &Expr) -> MVal {
+    let result = ctx.b.new_local("logic", Ty::Bool);
+    let lhs = lower_cond(ctx, left);
+    let rhs_bb = ctx.b.new_block();
+    let short_bb = ctx.b.new_block();
+    let cont_bb = ctx.b.new_block();
+
+    // and: lhs falso → curto (short=false); or: lhs verdadeiro → curto (short=true).
+    let (then_blk, else_blk) = match op {
+        BinOp::And => (rhs_bb, short_bb),
+        BinOp::Or => (short_bb, rhs_bb),
+        _ => unreachable!(),
+    };
+    ctx.b.terminate(Terminator::CondBr {
+        cond: lhs,
+        then_blk,
+        else_blk,
+    });
+
+    // curto-circuito: o resultado é o valor fixo (and→false, or→true).
+    ctx.b.switch_to(short_bb);
+    let fixed = ctx.b.emit(MInst::ConstBool(matches!(op, BinOp::Or)), Ty::Bool);
+    ctx.b.emit_store(result, fixed);
+    ctx.b.terminate(Terminator::Br(cont_bb));
+
+    // ramo do rhs.
+    ctx.b.switch_to(rhs_bb);
+    let r = lower_cond(ctx, right);
+    ctx.b.emit_store(result, r);
+    ctx.b.terminate(Terminator::Br(cont_bb));
+
+    ctx.b.switch_to(cont_bb);
+    ctx.b.emit(MInst::Load(result), Ty::Bool)
+}
+
+/// Aritmética/comparação binária com a coerção int×float do AEP-5 (aqui, no lowering).
+fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
+    let aty = ctx.b.value_types[a.0 as usize].clone();
+    let bty = ctx.b.value_types[b.0 as usize].clone();
+
+    // se algum é float → opera em float (promove o int).
+    let float = matches!(aty, Ty::F64) || matches!(bty, Ty::F64);
+    let (a, b, oper_ty) = if float {
+        let a = coerce(ctx, a, &Ty::F64);
+        let b = coerce(ctx, b, &Ty::F64);
+        (a, b, Ty::F64)
+    } else if matches!(aty, Ty::I64) && matches!(bty, Ty::I64) {
+        (a, b, Ty::I64)
+    } else {
+        // bool×bool ou tipos não-numéricos: comparações de bool são ok, resto fallback.
+        if matches!(aty, Ty::Bool) && matches!(bty, Ty::Bool) {
+            // só ==/!= entre bools (cmp); aritmética sobre bool → fallback.
+            match op {
+                BinOp::Eq | BinOp::Ne => {
+                    let cop = if matches!(op, BinOp::Eq) { CmpOp::Eq } else { CmpOp::Ne };
+                    return ctx.b.emit(
+                        MInst::Cmp {
+                            op: cop,
+                            operand_ty: Ty::Bool,
+                            lhs: a,
+                            rhs: b,
+                        },
+                        Ty::Bool,
+                    );
+                }
+                _ => return ctx.poison(),
+            }
+        }
+        return ctx.poison();
+    };
+
+    // comparações → Bool.
+    let cmp = |op: CmpOp| (op,);
+    let cmp_op = match op {
+        BinOp::Lt => Some(cmp(CmpOp::Lt).0),
+        BinOp::Gt => Some(cmp(CmpOp::Gt).0),
+        BinOp::Le => Some(cmp(CmpOp::Le).0),
+        BinOp::Ge => Some(cmp(CmpOp::Ge).0),
+        BinOp::Eq => Some(cmp(CmpOp::Eq).0),
+        BinOp::Ne => Some(cmp(CmpOp::Ne).0),
+        _ => None,
+    };
+    if let Some(cop) = cmp_op {
+        return ctx.b.emit(
+            MInst::Cmp {
+                op: cop,
+                operand_ty: oper_ty,
+                lhs: a,
+                rhs: b,
+            },
+            Ty::Bool,
+        );
+    }
+
+    // aritmética.
+    let bop = match op {
+        BinOp::Add => MBin::Add,
+        BinOp::Sub => MBin::Sub,
+        BinOp::Mul => MBin::Mul,
+        BinOp::Div => MBin::Div,
+        BinOp::Mod => {
+            if matches!(oper_ty, Ty::F64) {
+                // o interpretador não define `%` para floats no subset → fallback.
+                return ctx.poison();
+            }
+            MBin::Mod
+        }
+        BinOp::Pow => MBin::Pow,
+        _ => return ctx.poison(),
+    };
+    ctx.b.emit(
+        MInst::Binary {
+            op: bop,
+            ty: oper_ty.clone(),
+            lhs: a,
+            rhs: b,
+        },
+        oper_ty,
+    )
+}
+
+/// Chamada: função de topo `f(args)` ou método `obj.m(args)`.
+fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
+    let (fname, self_val): (String, Option<MVal>) = match callee {
+        Expr::Ident(n) => (n.clone(), None),
+        Expr::Field { base, name } => {
+            let bv = lower_expr_mir(ctx, base);
+            let bty = ctx.b.value_types[bv.0 as usize].clone();
+            let Ty::Struct(si) = bty else {
+                return ctx.poison();
+            };
+            let tname = ctx.prog.structs[si as usize].name.clone();
+            (format!("{tname}.{name}"), Some(bv))
+        }
+        _ => return ctx.poison(),
+    };
+
+    let Some(&fidx) = ctx.prog.func_idx.get(&fname) else {
+        return ctx.poison(); // chamada a algo não-lowrável (nativo, etc.)
+    };
+    let (param_tys, ret_ty) = ctx.sigs[fidx as usize].clone();
+    if ret_ty.is_dynamic() || param_tys.iter().any(Ty::is_dynamic) {
+        return ctx.poison(); // a função-alvo é ela própria fallback
+    }
+
+    let mut argv: Vec<MVal> = Vec::with_capacity(param_tys.len());
+    let mut pi = 0;
+    if let Some(sv) = self_val {
+        // o 1º parâmetro é self (um struct); tem de bater.
+        if param_tys.first() != Some(&ctx.b.value_types[sv.0 as usize].clone()) {
+            return ctx.poison();
+        }
+        argv.push(sv);
+        pi = 1;
+    }
+    if param_tys.len() - pi != args.len() {
+        return ctx.poison();
+    }
+    for (a, pty) in args.iter().zip(&param_tys[pi..]) {
+        let v = lower_expr_mir(ctx, a);
+        // O interpretador NÃO coage argumentos ao tipo do parâmetro. Tipo exacto, ou
+        // fallback (o interpretador é a verdade).
+        if &ctx.b.value_types[v.0 as usize] != pty {
+            return ctx.poison();
+        }
+        argv.push(v);
+    }
+
+    ctx.b.emit(
+        MInst::Call {
+            func: fidx,
+            args: argv,
+            ret_ty: ret_ty.clone(),
+        },
+        ret_ty,
+    )
 }
