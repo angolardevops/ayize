@@ -50,6 +50,7 @@ pub mod regex;
 pub mod safetensors;
 pub mod sample;
 pub mod sci;
+pub mod sql_wire;
 pub mod sqlite;
 pub mod stats;
 pub mod serve;
