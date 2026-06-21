@@ -27,13 +27,19 @@ da linguagem em [docs/LANGUAGE.md](docs/LANGUAGE.md).
 
 ## Antes de submeter um PR
 
-A CI corre estas duas verificações — corre-as localmente primeiro (a partir de
-`ayize-lang/`):
+A CI corre as verificações abaixo numa matriz de *features* — corre as essenciais
+localmente primeiro (a partir de `ayize-lang/`):
 
 ```console
 $ cargo test --workspace --all-targets
 $ cargo clippy --workspace --all-targets -- -D warnings   # a árvore mantém 0 avisos
+$ cargo bench --no-run --workspace                         # os benches têm de compilar
 ```
+
+A matriz de CI tem ainda: `conformance` (AEP-2), `jit-equiv` (AEP-5, com LLVM 18),
+`fuzz-smoke` (testes `fuzz_*` de input hostil) e `cargo-deny` (licenças/advisories/
+*supply-chain*; ver `deny.toml`). O *toolchain* está fixo em `rust-toolchain.toml`
+(MSRV = canal estável pinado), com `rustfmt.toml`/`clippy.toml` no mesmo nível.
 
 > **Features opcionais (GPU/JIT):** `gpu-wgpu` (em `ayize-hal`) e `llvm`/`jit`
 > (backend compilado) são opcionais e fora do build base/CI. O backend JIT requer o

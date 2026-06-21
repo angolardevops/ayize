@@ -8,6 +8,8 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.9"
 edition = "2021"
+# MSRV / pinned stable — keep in sync with rust-toolchain.toml and clippy.toml.
+rust-version = "1.96.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/angolardevops/ayize"
 authors = ["Walter Angolar <angolar.devops@gamil.com>"]

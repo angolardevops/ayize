@@ -1,0 +1,9 @@
+# rustfmt configuration for the Ayize workspace.
+#
+# NOTE: the existing tree is NOT fully rustfmt-clean — some files use deliberate
+# manual alignment (e.g. the `enum Token` in ayize-lexer/src/token.rs) and many
+# call sites are hand-wrapped. We therefore keep close-to-default settings and do
+# NOT mass-reformat. The `fmt` CI job is informational going forward; format only
+# the files you touch and follow the surrounding style. See CONTRIBUTING.md.
+edition = "2021"
+max_width = 100

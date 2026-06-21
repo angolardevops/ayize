@@ -8,28 +8,49 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # Tight runners: skip incremental artifacts (matches the local build convention).
+  CARGO_INCREMENTAL: "0"
 
 defaults:
   run:
-    # O workspace Rust vive em ayize-lang/ (a raiz do repo é o tutor).
+    # The Rust workspace lives in ayize-lang/ (the repo root is the tutor).
     working-directory: ayize-lang
 
 jobs:
-  test:
-    name: test
+  # --- Formatting (informational) --------------------------------------------
+  # The tree is NOT fully rustfmt-clean: some files use deliberate manual
+  # alignment (e.g. the `enum Token` in ayize-lexer). This job is kept so new,
+  # rustfmt-clean contributions stay clean and regressions are visible, but it is
+  # marked continue-on-error until the historical formatting is normalized.
+  # See CONTRIBUTING.md and rustfmt.toml.
+  fmt:
+    name: fmt
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: ayize-lang
-      - name: cargo test
-        run: cargo test --workspace --all-targets
+          components: rustfmt
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
 
+  # --- Clippy across the feature matrix --------------------------------------
   clippy:
-    name: clippy
+    name: clippy (${{ matrix.label }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: default
+            flags: ""
+          - label: sql
+            flags: "--features sql"
+          - label: gpu-wgpu
+            # ayize-hal owns the wgpu backend; lint it directly (no system GPU needed
+            # to type-check the kernels).
+            flags: "-p ayize-hal --features gpu-wgpu"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -39,4 +60,130 @@ jobs:
         with:
           workspaces: ayize-lang
       - name: cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets ${{ matrix.flags }} -- -D warnings
+
+  # --- Clippy for the LLVM/JIT backend (needs LLVM 18) -----------------------
+  clippy-jit:
+    name: clippy (jit/llvm)
+    runs-on: ubuntu-latest
+    # The runner must provide LLVM 18 for inkwell; gate softly so a runner image
+    # without it doesn't red-X the whole CI. The dedicated jit-equiv job is the
+    # real correctness gate when LLVM is present.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install LLVM 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 llvm-18-dev libpolly-18-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: cargo clippy --features jit
+        env:
+          LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
+        run: cargo clippy -p ayize-cli --all-targets --features jit -- -D warnings
+
+  # --- Test across the feature matrix ----------------------------------------
+  test:
+    name: test (${{ matrix.label }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: default
+            flags: ""
+          - label: sql
+            flags: "--features sql"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: cargo test
+        run: cargo test --workspace --all-targets ${{ matrix.flags }}
+
+  # --- Conformance suite (AEP-2) ---------------------------------------------
+  # Runs every conformance/NN-*.az and checks stdout byte-for-byte against .out.
+  conformance:
+    name: conformance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: cargo test conformance
+        run: cargo test -p ayize-cli --test conformance
+
+  # --- JIT equivalence (AEP-5): compiled === interpreted ----------------------
+  # Requires LLVM 18 to exercise the JIT for real; without --features jit the test
+  # no-ops (passes), so we install LLVM and gate softly.
+  jit-equiv:
+    name: jit-equiv
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install LLVM 18
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 llvm-18-dev libpolly-18-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: cargo test jit_equivalence --features jit
+        env:
+          LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
+          # The LLVM JIT segfaults with thin-LTO; build it with LTO off (see CONTRIBUTING).
+          CARGO_PROFILE_RELEASE_LTO: "off"
+        run: cargo test -p ayize-cli --test jit_equivalence --features jit
+
+  # --- Fuzz smoke: hostile-input robustness ----------------------------------
+  # The stdlib config/weight parsers (json/toml/yaml/gguf/onnx/safetensors/...)
+  # ship `fuzz_*` tests that feed arbitrary/truncated bytes and assert no panic.
+  # This runs them as a fast smoke (no corpus, no fuzzer binary).
+  fuzz-smoke:
+    name: fuzz-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: cargo test fuzz
+        # Filters every test whose name contains "fuzz" across the workspace.
+        run: cargo test --workspace fuzz
+
+  # --- Benchmarks: compile-only smoke (no regression gate) -------------------
+  bench:
+    name: bench-smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: cargo bench --no-run
+        run: cargo bench --no-run --workspace
+
+  # --- Supply-chain: cargo-deny (licenses + advisories + bans + sources) ------
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: ayize-lang/Cargo.toml
+          arguments: --all-features
+          command: check

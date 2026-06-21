@@ -2,7 +2,16 @@
 name = "ayize-parser"
 version = "0.1.111"
 edition = "2021"
+rust-version.workspace = true
 description = "Parser (recursive descent + Pratt) e AST da linguagem Ayize (Parte 5 do tutor)."
 
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }
+
+# criterion é dev-only (benchmarks); fora do build/runtime distribuído.
+[dev-dependencies]
+criterion = { version = "0.5", default-features = false }
+
+[[bench]]
+name = "parser_criterion"
+harness = false
