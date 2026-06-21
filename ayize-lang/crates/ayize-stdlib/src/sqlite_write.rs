@@ -735,6 +735,17 @@ enum Tok {
     Blob(Vec<u8>),
     Punct(char),    // ( ) , ; * = .
     Op(CmpOp),      // < <= > >= != <> (= é Punct('='); == normaliza para Eq)
+    Op2(Op2),       // + - / % || (aritmética e concatenação; `*` continua Punct('*'))
+}
+
+/// Operadores aritméticos / de concatenação ao nível do tokenizer (`*` é `Punct('*')`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Op2 {
+    Add,
+    Sub,
+    Div,
+    Mod,
+    Concat,
 }
 
 /// Operadores de comparação (partilhados pelo tokenizer e pelo avaliador de WHERE).
@@ -810,13 +821,43 @@ fn tokenize(sql: &str) -> Result<Vec<Tok>, String> {
             }
             out.push(Tok::Word(sql[start..i].to_string()));
             i += 1;
-        } else if c.is_ascii_digit() || (c == b'-' && i + 1 < b.len() && b[i + 1].is_ascii_digit()) || c == b'+' {
+        } else if c.is_ascii_digit() || (c == b'.' && i + 1 < b.len() && b[i + 1].is_ascii_digit()) {
+            // literal numérico (o sinal `+`/`-` é tratado como operador unário pelo parser).
+            // O `e+`/`e-` da notação científica é absorvido aqui (só logo após um `e`/`E`).
             let start = i;
             i += 1;
-            while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.' || b[i] == b'e' || b[i] == b'E' || b[i] == b'+' || b[i] == b'-') {
-                i += 1;
+            while i < b.len() {
+                let d = b[i];
+                let is_digit_part = d.is_ascii_digit() || d == b'.' || d == b'e' || d == b'E';
+                // o sinal `+`/`-` só faz parte do número logo após um expoente (`e`/`E`).
+                let is_exp_sign = (d == b'+' || d == b'-') && (b[i - 1] == b'e' || b[i - 1] == b'E');
+                if is_digit_part || is_exp_sign {
+                    i += 1;
+                } else {
+                    break;
+                }
             }
             out.push(Tok::Num(sql[start..i].to_string()));
+        } else if c == b'+' {
+            out.push(Tok::Op2(Op2::Add));
+            i += 1;
+        } else if c == b'-' {
+            out.push(Tok::Op2(Op2::Sub));
+            i += 1;
+        } else if c == b'/' {
+            out.push(Tok::Op2(Op2::Div));
+            i += 1;
+        } else if c == b'%' {
+            out.push(Tok::Op2(Op2::Mod));
+            i += 1;
+        } else if c == b'|' {
+            // `||` = concatenação (o `|` sozinho — bitwise-or — não é suportado).
+            if i + 1 < b.len() && b[i + 1] == b'|' {
+                out.push(Tok::Op2(Op2::Concat));
+                i += 2;
+            } else {
+                return Err("sqlite write: unexpected `|` (did you mean `||`?)".to_string());
+            }
         } else if c.is_ascii_alphabetic() || c == b'_' {
             let start = i;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -939,15 +980,30 @@ impl P {
         }
     }
     fn value(&mut self) -> Result<Cell, String> {
+        // sinal opcional `+`/`-` antes de um número (o tokenizer emite-o como operador).
+        let mut sign = 1i64;
+        loop {
+            match self.peek() {
+                Some(Tok::Op2(Op2::Sub)) => {
+                    sign = -sign;
+                    self.i += 1;
+                }
+                Some(Tok::Op2(Op2::Add)) => {
+                    self.i += 1;
+                }
+                _ => break,
+            }
+        }
+        let signed = sign < 0;
         match self.next() {
-            Some(Tok::Str(s)) => Ok(Cell::Text(s)),
-            Some(Tok::Blob(b)) => Ok(Cell::Blob(b)),
-            Some(Tok::Word(w)) if w.eq_ignore_ascii_case("null") => Ok(Cell::Null),
+            Some(Tok::Str(s)) if !signed => Ok(Cell::Text(s)),
+            Some(Tok::Blob(b)) if !signed => Ok(Cell::Blob(b)),
+            Some(Tok::Word(w)) if !signed && w.eq_ignore_ascii_case("null") => Ok(Cell::Null),
             Some(Tok::Num(n)) => {
                 if let Ok(i) = n.parse::<i64>() {
-                    Ok(Cell::Int(i))
+                    Ok(Cell::Int(if signed { -i } else { i }))
                 } else if let Ok(f) = n.parse::<f64>() {
-                    Ok(Cell::Float(f))
+                    Ok(Cell::Float(if signed { -f } else { f }))
                 } else {
                     Err(format!("sqlite write: invalid numeric literal `{n}`"))
                 }
@@ -1096,21 +1152,54 @@ fn max_rowid(t: &TableDump) -> i64 {
 // O resultado de um predicado é ternário (SQLite): true / false / "unknown" (NULL).
 // Para filtrar uma linha, só `true` a inclui (unknown e false excluem).
 
-/// Operandos de uma comparação.
-#[derive(Debug, Clone)]
-enum Operand {
-    /// Referência a uma coluna (resolvida para um índice; `rowid` → índice especial).
-    Col(String),
-    /// Literal (int/float/texto/NULL/blob).
-    Lit(Cell),
+/// Operador aritmético binário usado em expressões de valor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum ArithOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Concat, // `||` (concatenação de texto)
 }
 
-/// Árvore de sintaxe de uma expressão WHERE.
+/// Expressão de **valor** (avalia para um `Cell`): literais, colunas, aritmética, `||`,
+/// menos unário, parênteses e subconsultas escalares. Usada em projeções, WHERE, HAVING e
+/// ORDER BY (substitui o antigo `Operand`, que era só coluna/literal).
+#[derive(Debug, Clone)]
+enum ValExpr {
+    /// Literal (int/float/texto/NULL/blob).
+    Lit(Cell),
+    /// Referência a uma coluna (`alias.col` ou `col`; `rowid` é pseudo-coluna).
+    Col(String),
+    /// Menos unário (`-x`).
+    Neg(Box<ValExpr>),
+    /// Operação binária aritmética ou `||`.
+    Bin(ArithOp, Box<ValExpr>, Box<ValExpr>),
+    /// Subconsulta escalar `( SELECT ... )` — devolve o 1.º valor da 1.ª linha (ou NULL).
+    Scalar(Box<SelectStmt>),
+    /// Agregação `FN(*)` / `FN(expr)` (pode envolver uma expressão: `SUM(a*b)`). Resolvida
+    /// no caminho agrupado; fora desse caminho é um erro.
+    Agg { func: AggFn, arg: Option<Box<ValExpr>>, star: bool },
+}
+
+/// Lado direito de um `IN`/`NOT IN`: uma lista de valores literais ou uma subconsulta.
+#[derive(Debug, Clone)]
+enum InRhs {
+    /// `IN (v1, v2, ...)` — lista de expressões de valor.
+    List(Vec<ValExpr>),
+    /// `IN (SELECT ...)` — subconsulta (usa a 1.ª coluna de cada linha).
+    Sub(Box<SelectStmt>),
+}
+
+/// Árvore de sintaxe de uma expressão WHERE/HAVING (resultado ternário).
 #[derive(Debug, Clone)]
 enum Expr {
-    Cmp(Operand, CmpOp, Operand),
-    IsNull(Operand, bool), // bool = negado (IS NOT NULL)
-    Like(Operand, Operand, bool), // bool = negado (NOT LIKE)
+    Cmp(ValExpr, CmpOp, ValExpr),
+    IsNull(ValExpr, bool),    // bool = negado (IS NOT NULL)
+    Like(ValExpr, ValExpr, bool), // bool = negado (NOT LIKE)
+    In(ValExpr, InRhs, bool), // bool = negado (NOT IN)
+    Exists(Box<SelectStmt>, bool), // bool = negado (NOT EXISTS)
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
@@ -1180,38 +1269,132 @@ fn parse_not(p: &mut P) -> Result<Expr, String> {
 }
 
 fn parse_predicate(p: &mut P) -> Result<Expr, String> {
-    // `( expr )` agrupa; senão é `operand <op?> operand`.
-    if matches!(p.peek(), Some(Tok::Punct('('))) {
+    // EXISTS ( SELECT ... )
+    if let Some(Tok::Word(w)) = p.peek() {
+        if w.eq_ignore_ascii_case("exists") {
+            p.i += 1;
+            let sub = parse_paren_select(p)?;
+            return Ok(Expr::Exists(Box::new(sub), false));
+        }
+    }
+    // `( <bool-expr> )` agrupa ao nível booleano — mas só quando o conteúdo é mesmo uma
+    // expressão booleana (contém AND/OR de topo, ou um predicado), e não um valor `(a+b)`
+    // nem uma subconsulta escalar `(SELECT...)`. A heurística olha para os tokens dentro
+    // dos parênteses.
+    if matches!(p.peek(), Some(Tok::Punct('('))) && paren_is_bool_group(p) {
         p.i += 1;
         let e = parse_or(p)?;
         p.expect_punct(')')?;
         return Ok(e);
     }
-    let left = parse_operand(p)?;
+    let left = parse_valexpr(p)?;
     // IS [NOT] NULL
     if p.eat_kw("is") {
         let negated = p.eat_kw("not");
         p.expect_kw("null")?;
         return Ok(Expr::IsNull(left, negated));
     }
-    // [NOT] LIKE operand
+    // [NOT] LIKE operand | [NOT] IN (...)
     if p.eat_kw("not") {
-        p.expect_kw("like")?;
-        let pat = parse_operand(p)?;
-        return Ok(Expr::Like(left, pat, true));
+        if p.eat_kw("like") {
+            let pat = parse_valexpr(p)?;
+            return Ok(Expr::Like(left, pat, true));
+        }
+        if p.eat_kw("in") {
+            let rhs = parse_in_rhs(p)?;
+            return Ok(Expr::In(left, rhs, true));
+        }
+        return Err("sqlite write: expected LIKE or IN after NOT".to_string());
     }
     if p.eat_kw("like") {
-        let pat = parse_operand(p)?;
+        let pat = parse_valexpr(p)?;
         return Ok(Expr::Like(left, pat, false));
+    }
+    if p.eat_kw("in") {
+        let rhs = parse_in_rhs(p)?;
+        return Ok(Expr::In(left, rhs, false));
     }
     // operador de comparação
     if let Some(op) = peek_cmp(p) {
         p.i += 1;
-        let right = parse_operand(p)?;
+        let right = parse_valexpr(p)?;
         return Ok(Expr::Cmp(left, op, right));
     }
     // `WHERE col` sozinho não é suportado (SQLite trataria como truthiness).
-    Err("sqlite write: expected a comparison operator (=, !=, <, <=, >, >=, LIKE, IS NULL) in WHERE".to_string())
+    Err("sqlite write: expected a comparison operator (=, !=, <, <=, >, >=, LIKE, IN, IS NULL) in WHERE".to_string())
+}
+
+/// Heurística: o `(` atual abre um grupo BOOLEANO (e não um valor `(a+b)` nem `(SELECT…)`)?
+/// Verdadeiro se, dentro dos parênteses equilibrados, existir ao nível de topo um `AND`/`OR`
+/// ou um operador de comparação (`=`,`<`,… , IS, LIKE, IN). Não consome tokens.
+fn paren_is_bool_group(p: &P) -> bool {
+    debug_assert!(matches!(p.t.get(p.i), Some(Tok::Punct('('))));
+    // `( SELECT ...` nunca é um grupo booleano (é subconsulta escalar).
+    if let Some(Tok::Word(w)) = p.t.get(p.i + 1) {
+        if w.eq_ignore_ascii_case("select") {
+            return false;
+        }
+    }
+    let mut depth = 0i32;
+    let mut j = p.i;
+    while let Some(tok) = p.t.get(j) {
+        match tok {
+            Tok::Punct('(') => depth += 1,
+            Tok::Punct(')') => {
+                depth -= 1;
+                if depth == 0 {
+                    return false;
+                }
+            }
+            Tok::Op(_) if depth == 1 => return true,
+            Tok::Punct('=') if depth == 1 => return true,
+            Tok::Word(w) if depth == 1 => {
+                let kw = w.to_ascii_uppercase();
+                if matches!(kw.as_str(), "AND" | "OR" | "IS" | "LIKE" | "IN" | "NOT" | "EXISTS") {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    false
+}
+
+/// Parseia o lado direito de `IN`: `( v1, v2, ... )` (lista) ou `( SELECT ... )` (subconsulta).
+fn parse_in_rhs(p: &mut P) -> Result<InRhs, String> {
+    if !matches!(p.peek(), Some(Tok::Punct('('))) {
+        return Err("sqlite write: expected `(` after IN".to_string());
+    }
+    // subconsulta?
+    if matches!(p.t.get(p.i + 1), Some(Tok::Word(w)) if w.eq_ignore_ascii_case("select")) {
+        let sub = parse_paren_select(p)?;
+        return Ok(InRhs::Sub(Box::new(sub)));
+    }
+    p.expect_punct('(')?;
+    let mut items = Vec::new();
+    if matches!(p.peek(), Some(Tok::Punct(')'))) {
+        // `IN ()` — lista vazia (sempre falso/unknown como no SQLite).
+        p.i += 1;
+        return Ok(InRhs::List(items));
+    }
+    loop {
+        items.push(parse_valexpr(p)?);
+        match p.next() {
+            Some(Tok::Punct(',')) => continue,
+            Some(Tok::Punct(')')) => break,
+            other => return Err(format!("sqlite write: malformed IN list (near {other:?})")),
+        }
+    }
+    Ok(InRhs::List(items))
+}
+
+/// Parseia `( SELECT ... )` e devolve o `SelectStmt` (subconsulta). Consome ambos os parênteses.
+fn parse_paren_select(p: &mut P) -> Result<SelectStmt, String> {
+    p.expect_punct('(')?;
+    let sub = parse_select_from(p)?;
+    p.expect_punct(')')?;
+    Ok(sub)
 }
 
 fn peek_cmp(p: &P) -> Option<CmpOp> {
@@ -1222,47 +1405,104 @@ fn peek_cmp(p: &P) -> Option<CmpOp> {
     }
 }
 
-fn parse_operand(p: &mut P) -> Result<Operand, String> {
+// ── parser de expressões de valor (aritmética, `||`, menos unário, subconsulta escalar) ──
+//
+// Precedência (do mais fraco ao mais forte):
+//   concat (`||`)  <  add/sub (`+ -`)  <  mul/div/mod (`* / %`)  <  unário (`-`)  <  primário
+// (segue o SQLite: `||` é mais fraco que `+`; `*` mais forte que `+`.)
+
+fn parse_valexpr(p: &mut P) -> Result<ValExpr, String> {
+    parse_concat(p)
+}
+
+fn parse_concat(p: &mut P) -> Result<ValExpr, String> {
+    let mut left = parse_addsub(p)?;
+    while matches!(p.peek(), Some(Tok::Op2(Op2::Concat))) {
+        p.i += 1;
+        let right = parse_addsub(p)?;
+        left = ValExpr::Bin(ArithOp::Concat, Box::new(left), Box::new(right));
+    }
+    Ok(left)
+}
+
+fn parse_addsub(p: &mut P) -> Result<ValExpr, String> {
+    let mut left = parse_muldiv(p)?;
+    loop {
+        let op = match p.peek() {
+            Some(Tok::Op2(Op2::Add)) => ArithOp::Add,
+            Some(Tok::Op2(Op2::Sub)) => ArithOp::Sub,
+            _ => break,
+        };
+        p.i += 1;
+        let right = parse_muldiv(p)?;
+        left = ValExpr::Bin(op, Box::new(left), Box::new(right));
+    }
+    Ok(left)
+}
+
+fn parse_muldiv(p: &mut P) -> Result<ValExpr, String> {
+    let mut left = parse_unary(p)?;
+    loop {
+        let op = match p.peek() {
+            Some(Tok::Punct('*')) => ArithOp::Mul,
+            Some(Tok::Op2(Op2::Div)) => ArithOp::Div,
+            Some(Tok::Op2(Op2::Mod)) => ArithOp::Mod,
+            _ => break,
+        };
+        p.i += 1;
+        let right = parse_unary(p)?;
+        left = ValExpr::Bin(op, Box::new(left), Box::new(right));
+    }
+    Ok(left)
+}
+
+fn parse_unary(p: &mut P) -> Result<ValExpr, String> {
+    if matches!(p.peek(), Some(Tok::Op2(Op2::Sub))) {
+        p.i += 1;
+        return Ok(ValExpr::Neg(Box::new(parse_unary(p)?)));
+    }
+    // `+x` (menos-unário positivo) é um no-op no SQLite.
+    if matches!(p.peek(), Some(Tok::Op2(Op2::Add))) {
+        p.i += 1;
+        return parse_unary(p);
+    }
+    parse_primary(p)
+}
+
+fn parse_primary(p: &mut P) -> Result<ValExpr, String> {
     match p.peek() {
         Some(Tok::Punct('(')) => {
-            // parêntese a meio de um operando não é suportado (sub-expressões só ao nível
-            // booleano); reporta claramente.
-            Err("sqlite write: unexpected `(` in WHERE operand".to_string())
+            // subconsulta escalar `( SELECT ... )` ou agrupamento `( valexpr )`.
+            if matches!(p.t.get(p.i + 1), Some(Tok::Word(w)) if w.eq_ignore_ascii_case("select")) {
+                let sub = parse_paren_select(p)?;
+                return Ok(ValExpr::Scalar(Box::new(sub)));
+            }
+            p.i += 1;
+            let e = parse_valexpr(p)?;
+            p.expect_punct(')')?;
+            Ok(e)
         }
         Some(Tok::Word(w)) if w.eq_ignore_ascii_case("null") => {
             p.i += 1;
-            Ok(Operand::Lit(Cell::Null))
+            Ok(ValExpr::Lit(Cell::Null))
         }
         Some(Tok::Word(_)) => {
-            // suporta refs qualificadas `alias.col` (guardadas como "alias.col").
+            // agregação `FN(...)`?
+            if let Some(agg) = try_parse_agg(p)? {
+                return Ok(agg);
+            }
+            // refs qualificadas `alias.col` (guardadas como "alias.col").
             let first = p.ident()?;
             if matches!(p.peek(), Some(Tok::Punct('.'))) {
                 p.i += 1;
                 let second = p.ident()?;
-                Ok(Operand::Col(format!("{first}.{second}")))
+                Ok(ValExpr::Col(format!("{first}.{second}")))
             } else {
-                Ok(Operand::Col(first))
+                Ok(ValExpr::Col(first))
             }
         }
-        Some(Tok::Str(_)) | Some(Tok::Num(_)) | Some(Tok::Blob(_)) => Ok(Operand::Lit(p.value()?)),
-        other => Err(format!("sqlite write: expected a column or literal in WHERE, got {other:?}")),
-    }
-}
-
-/// Resolve o valor de um operando para uma dada linha. `None` = a coluna não existe.
-fn operand_value(op: &Operand, rowid: i64, row: &[Cell], columns: &[String]) -> Result<Cell, String> {
-    match op {
-        Operand::Lit(c) => Ok(c.clone()),
-        Operand::Col(name) => {
-            if name.eq_ignore_ascii_case("rowid") {
-                return Ok(Cell::Int(rowid));
-            }
-            let idx = columns
-                .iter()
-                .position(|c| c.eq_ignore_ascii_case(name))
-                .ok_or_else(|| format!("sqlite write: no such column `{name}` in WHERE"))?;
-            Ok(row.get(idx).cloned().unwrap_or(Cell::Null))
-        }
+        Some(Tok::Str(_)) | Some(Tok::Num(_)) | Some(Tok::Blob(_)) => Ok(ValExpr::Lit(p.value()?)),
+        other => Err(format!("sqlite write: expected a value expression, got {other:?}")),
     }
 }
 
@@ -1300,57 +1540,297 @@ fn cmp_cells(a: &Cell, b: &Cell) -> Option<std::cmp::Ordering> {
     }
 }
 
-/// Avalia uma expressão WHERE para uma linha. Devolve o valor ternário do SQLite.
-fn eval(expr: &Expr, rowid: i64, row: &[Cell], columns: &[String]) -> Result<Tri, String> {
-    match expr {
-        Expr::Cmp(l, op, r) => {
-            let a = operand_value(l, rowid, row, columns)?;
-            let b = operand_value(r, rowid, row, columns)?;
-            Ok(match cmp_cells(&a, &b) {
-                None => Tri::Unknown,
-                Some(ord) => {
-                    use std::cmp::Ordering::*;
-                    let res = match op {
-                        CmpOp::Eq => ord == Equal,
-                        CmpOp::Ne => ord != Equal,
-                        CmpOp::Lt => ord == Less,
-                        CmpOp::Le => ord != Greater,
-                        CmpOp::Gt => ord == Greater,
-                        CmpOp::Ge => ord != Less,
-                    };
-                    Tri::from_bool(res)
-                }
+/// Contexto de avaliação de uma expressão: resolve nomes de coluna a valores e (quando
+/// disponível) corre subconsultas contra a BD aberta. Unifica os três caminhos antigos
+/// (WHERE plano de UPDATE/DELETE, WHERE de JOIN, HAVING).
+struct EvalCtx<'a> {
+    /// Resolve uma referência de coluna (`alias.col`/`col`/`rowid`) ao seu valor.
+    lookup: &'a dyn Fn(&str) -> Result<Cell, String>,
+    /// BD aberta para subconsultas (`None` → subconsultas não suportadas neste contexto).
+    db: Option<&'a Db>,
+}
+
+/// Constrói um `EvalCtx` para o caminho plano (UPDATE/DELETE): colunas + rowid, sem subconsultas.
+fn flat_ctx<'a>(
+    rowid: i64,
+    row: &'a [Cell],
+    columns: &'a [String],
+) -> impl Fn(&str) -> Result<Cell, String> + 'a {
+    move |name: &str| {
+        if name.eq_ignore_ascii_case("rowid") {
+            return Ok(Cell::Int(rowid));
+        }
+        let idx = columns
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(name))
+            .ok_or_else(|| format!("sqlite write: no such column `{name}` in WHERE"))?;
+        Ok(row.get(idx).cloned().unwrap_or(Cell::Null))
+    }
+}
+
+/// Avalia uma expressão de valor (`ValExpr`) → `Cell`.
+fn eval_val(ve: &ValExpr, ctx: &EvalCtx) -> Result<Cell, String> {
+    match ve {
+        ValExpr::Lit(c) => Ok(c.clone()),
+        ValExpr::Col(name) => (ctx.lookup)(name),
+        ValExpr::Neg(inner) => {
+            let v = eval_val(inner, ctx)?;
+            Ok(match v {
+                Cell::Int(n) => Cell::Int(n.wrapping_neg()),
+                Cell::Float(f) => Cell::Float(-f),
+                Cell::Null => Cell::Null,
+                // texto/blob: o SQLite aplica afinidade numérica (0 por omissão) → -0.
+                other => match numeric_affinity(&other) {
+                    Some(NumAff::Int(n)) => Cell::Int(n.wrapping_neg()),
+                    Some(NumAff::Float(f)) => Cell::Float(-f),
+                    None => Cell::Int(0),
+                },
             })
         }
+        ValExpr::Bin(op, l, r) => {
+            let a = eval_val(l, ctx)?;
+            let b = eval_val(r, ctx)?;
+            apply_arith(*op, &a, &b)
+        }
+        ValExpr::Scalar(sub) => {
+            let db = ctx
+                .db
+                .ok_or("sqlite write: scalar subqueries are only supported inside SELECT")?;
+            let (_cols, rows) = query_db(db, sub)?;
+            // 1.º valor da 1.ª linha; nenhuma linha → NULL (como o SQLite).
+            Ok(rows.first().and_then(|r| r.first()).cloned().unwrap_or(Cell::Null))
+        }
+        ValExpr::Agg { .. } => {
+            // No caminho agrupado os agregados são pré-calculados e substituídos por
+            // literais antes da avaliação; chegar aqui significa um agregado fora de um
+            // contexto de agregação.
+            Err("sqlite query: aggregate function used outside an aggregated query".to_string())
+        }
+    }
+}
+
+/// Resultado da afinidade numérica do SQLite ao avaliar aritmética sobre texto/blob.
+enum NumAff {
+    Int(i64),
+    Float(f64),
+}
+
+/// Afinidade numérica do SQLite para aritmética: texto que pareça um número converte-se;
+/// caso contrário, `None` (tratado como 0 pelos operadores). Blob → `None`.
+fn numeric_affinity(c: &Cell) -> Option<NumAff> {
+    match c {
+        Cell::Int(n) => Some(NumAff::Int(*n)),
+        Cell::Float(f) => Some(NumAff::Float(*f)),
+        Cell::Text(s) => {
+            let t = s.trim();
+            if let Ok(n) = t.parse::<i64>() {
+                Some(NumAff::Int(n))
+            } else {
+                t.parse::<f64>().ok().map(NumAff::Float)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Aplica uma operação aritmética/concat à maneira do SQLite.
+/// - Qualquer operando NULL → NULL (exceto `||`, onde NULL também dá NULL).
+/// - `+ - *`: inteiro se ambos forem inteiros (sem overflow), senão real.
+/// - `/`: divisão inteira quando ambos são inteiros; real se algum for real. ÷0 → NULL.
+/// - `%`: módulo inteiro; %0 → NULL.
+/// - `||`: concatenação textual (operandos convertidos a texto).
+fn apply_arith(op: ArithOp, a: &Cell, b: &Cell) -> Result<Cell, String> {
+    if op == ArithOp::Concat {
+        // `||`: NULL em qualquer lado → NULL; senão concatena a representação textual.
+        if matches!(a, Cell::Null) || matches!(b, Cell::Null) {
+            return Ok(Cell::Null);
+        }
+        return Ok(Cell::Text(format!("{}{}", cell_to_concat_str(a), cell_to_concat_str(b))));
+    }
+    // aritmética: NULL → NULL.
+    if matches!(a, Cell::Null) || matches!(b, Cell::Null) {
+        return Ok(Cell::Null);
+    }
+    let na = numeric_affinity(a);
+    let nb = numeric_affinity(b);
+    // se ambos forem inteiros (após afinidade), o resultado de + - * é inteiro.
+    let both_int = matches!(na, Some(NumAff::Int(_))) && matches!(nb, Some(NumAff::Int(_)));
+    let xi = match &na {
+        Some(NumAff::Int(n)) => *n,
+        _ => 0,
+    };
+    let yi = match &nb {
+        Some(NumAff::Int(n)) => *n,
+        _ => 0,
+    };
+    let xf = af_to_f64(&na);
+    let yf = af_to_f64(&nb);
+    Ok(match op {
+        ArithOp::Add => {
+            if both_int {
+                xi.checked_add(yi).map(Cell::Int).unwrap_or(Cell::Float(xf + yf))
+            } else {
+                Cell::Float(xf + yf)
+            }
+        }
+        ArithOp::Sub => {
+            if both_int {
+                xi.checked_sub(yi).map(Cell::Int).unwrap_or(Cell::Float(xf - yf))
+            } else {
+                Cell::Float(xf - yf)
+            }
+        }
+        ArithOp::Mul => {
+            if both_int {
+                xi.checked_mul(yi).map(Cell::Int).unwrap_or(Cell::Float(xf * yf))
+            } else {
+                Cell::Float(xf * yf)
+            }
+        }
+        ArithOp::Div => {
+            if both_int {
+                if yi == 0 {
+                    Cell::Null // divisão inteira por zero → NULL (como o SQLite)
+                } else {
+                    Cell::Int(xi.wrapping_div(yi))
+                }
+            } else if yf == 0.0 {
+                Cell::Null
+            } else {
+                Cell::Float(xf / yf)
+            }
+        }
+        ArithOp::Mod => {
+            if both_int {
+                if yi == 0 {
+                    Cell::Null
+                } else {
+                    Cell::Int(xi.wrapping_rem(yi))
+                }
+            } else if yf == 0.0 {
+                Cell::Null
+            } else {
+                // o SQLite calcula `%` com afinidade inteira sobre os reais truncados.
+                let (xt, yt) = (xf.trunc() as i64, yf.trunc() as i64);
+                if yt == 0 {
+                    Cell::Null
+                } else {
+                    Cell::Int(xt.wrapping_rem(yt))
+                }
+            }
+        }
+        ArithOp::Concat => unreachable!(),
+    })
+}
+
+fn af_to_f64(n: &Option<NumAff>) -> f64 {
+    match n {
+        Some(NumAff::Int(i)) => *i as f64,
+        Some(NumAff::Float(f)) => *f,
+        None => 0.0,
+    }
+}
+
+/// Representação textual de um `Cell` para `||` (como o SQLite: inteiros/reais → dígitos).
+fn cell_to_concat_str(c: &Cell) -> String {
+    match c {
+        Cell::Null => String::new(),
+        Cell::Int(n) => n.to_string(),
+        Cell::Float(f) => format_float_sqlite(*f),
+        Cell::Text(s) => s.clone(),
+        Cell::Blob(b) => String::from_utf8_lossy(b).into_owned(),
+    }
+}
+
+/// Formata um real como o SQLite faz na conversão para texto (ex.: `1.5`, `3.0`).
+fn format_float_sqlite(f: f64) -> String {
+    if f == f.trunc() && f.is_finite() && f.abs() < 1e15 {
+        format!("{f:.1}")
+    } else {
+        let s = format!("{f}");
+        s
+    }
+}
+
+/// Avalia uma expressão booleana (`Expr`) → valor ternário do SQLite.
+fn eval_expr(expr: &Expr, ctx: &EvalCtx) -> Result<Tri, String> {
+    match expr {
+        Expr::Cmp(l, op, r) => {
+            let a = eval_val(l, ctx)?;
+            let b = eval_val(r, ctx)?;
+            Ok(cmp_to_tri(*op, &a, &b))
+        }
         Expr::IsNull(o, negated) => {
-            let v = operand_value(o, rowid, row, columns)?;
+            let v = eval_val(o, ctx)?;
             let is_null = matches!(v, Cell::Null);
             Ok(Tri::from_bool(if *negated { !is_null } else { is_null }))
         }
         Expr::Like(o, pat, negated) => {
-            let v = operand_value(o, rowid, row, columns)?;
-            let p = operand_value(pat, rowid, row, columns)?;
+            let v = eval_val(o, ctx)?;
+            let p = eval_val(pat, ctx)?;
             match (&v, &p) {
                 (Cell::Text(s), Cell::Text(pattern)) => {
                     let m = like_match(pattern, s);
                     Ok(Tri::from_bool(if *negated { !m } else { m }))
                 }
-                // NULL de qualquer lado → unknown; tipos não-texto → unknown (exclui).
                 _ => Ok(Tri::Unknown),
             }
         }
-        Expr::Not(e) => Ok(match eval(e, rowid, row, columns)? {
-            Tri::True => Tri::False,
-            Tri::False => Tri::True,
-            Tri::Unknown => Tri::Unknown,
-        }),
+        Expr::In(o, rhs, negated) => {
+            let v = eval_val(o, ctx)?;
+            // recolhe os valores candidatos do lado direito.
+            let candidates: Vec<Cell> = match rhs {
+                InRhs::List(items) => items.iter().map(|e| eval_val(e, ctx)).collect::<Result<_, _>>()?,
+                InRhs::Sub(sub) => {
+                    let db = ctx
+                        .db
+                        .ok_or("sqlite write: IN (subquery) is only supported inside SELECT")?;
+                    let (_c, rows) = query_db(db, sub)?;
+                    rows.iter().map(|r| r.first().cloned().unwrap_or(Cell::Null)).collect()
+                }
+            };
+            // semântica ternária do IN: NULL no lado esquerdo → unknown; senão procura
+            // igualdade; se não houver match mas existir um NULL no conjunto → unknown.
+            let tri = if matches!(v, Cell::Null) {
+                Tri::Unknown
+            } else {
+                let mut saw_null = false;
+                let mut found = false;
+                for c in &candidates {
+                    if matches!(c, Cell::Null) {
+                        saw_null = true;
+                        continue;
+                    }
+                    if cmp_cells(&v, c) == Some(std::cmp::Ordering::Equal) {
+                        found = true;
+                        break;
+                    }
+                }
+                if found {
+                    Tri::True
+                } else if saw_null {
+                    Tri::Unknown
+                } else {
+                    Tri::False
+                }
+            };
+            Ok(if *negated { tri_not(tri) } else { tri })
+        }
+        Expr::Exists(sub, negated) => {
+            let db = ctx
+                .db
+                .ok_or("sqlite write: EXISTS (subquery) is only supported inside SELECT")?;
+            let (_c, rows) = query_db(db, sub)?;
+            let exists = !rows.is_empty();
+            Ok(Tri::from_bool(if *negated { !exists } else { exists }))
+        }
+        Expr::Not(e) => Ok(tri_not(eval_expr(e, ctx)?)),
         Expr::And(a, b) => {
-            // lógica ternária: False domina; senão Unknown domina; senão True.
-            let x = eval(a, rowid, row, columns)?;
+            let x = eval_expr(a, ctx)?;
             if x == Tri::False {
                 return Ok(Tri::False);
             }
-            let y = eval(b, rowid, row, columns)?;
+            let y = eval_expr(b, ctx)?;
             Ok(match (x, y) {
                 (_, Tri::False) => Tri::False,
                 (Tri::True, Tri::True) => Tri::True,
@@ -1358,12 +1838,11 @@ fn eval(expr: &Expr, rowid: i64, row: &[Cell], columns: &[String]) -> Result<Tri
             })
         }
         Expr::Or(a, b) => {
-            // lógica ternária: True domina; senão Unknown domina; senão False.
-            let x = eval(a, rowid, row, columns)?;
+            let x = eval_expr(a, ctx)?;
             if x == Tri::True {
                 return Ok(Tri::True);
             }
-            let y = eval(b, rowid, row, columns)?;
+            let y = eval_expr(b, ctx)?;
             Ok(match (x, y) {
                 (_, Tri::True) => Tri::True,
                 (Tri::False, Tri::False) => Tri::False,
@@ -1373,11 +1852,42 @@ fn eval(expr: &Expr, rowid: i64, row: &[Cell], columns: &[String]) -> Result<Tri
     }
 }
 
-/// Uma linha passa o filtro só se a expressão for `True` (Unknown/False excluem).
+fn tri_not(t: Tri) -> Tri {
+    match t {
+        Tri::True => Tri::False,
+        Tri::False => Tri::True,
+        Tri::Unknown => Tri::Unknown,
+    }
+}
+
+/// Aplica um operador de comparação a dois valores → ternário (NULL/tipos incompatíveis → unknown).
+fn cmp_to_tri(op: CmpOp, a: &Cell, b: &Cell) -> Tri {
+    match cmp_cells(a, b) {
+        None => Tri::Unknown,
+        Some(ord) => {
+            use std::cmp::Ordering::*;
+            let res = match op {
+                CmpOp::Eq => ord == Equal,
+                CmpOp::Ne => ord != Equal,
+                CmpOp::Lt => ord == Less,
+                CmpOp::Le => ord != Greater,
+                CmpOp::Gt => ord == Greater,
+                CmpOp::Ge => ord != Less,
+            };
+            Tri::from_bool(res)
+        }
+    }
+}
+
+/// Uma linha passa o filtro (caminho plano UPDATE/DELETE) só se a expressão for `True`.
 fn where_keeps(expr: &Option<Expr>, rowid: i64, row: &[Cell], columns: &[String]) -> Result<bool, String> {
     match expr {
         None => Ok(true),
-        Some(e) => Ok(eval(e, rowid, row, columns)? == Tri::True),
+        Some(e) => {
+            let lookup = flat_ctx(rowid, row, columns);
+            let ctx = EvalCtx { lookup: &lookup, db: None };
+            Ok(eval_expr(e, &ctx)? == Tri::True)
+        }
     }
 }
 
@@ -1795,6 +2305,14 @@ fn render_tokens(toks: &[Tok]) -> String {
             Tok::Blob(b) => format!("x'{}'", b.iter().map(|x| format!("{x:02x}")).collect::<String>()),
             Tok::Punct(c) => c.to_string(),
             Tok::Op(op) => op.as_sql().to_string(),
+            Tok::Op2(o) => match o {
+                Op2::Add => "+",
+                Op2::Sub => "-",
+                Op2::Div => "/",
+                Op2::Mod => "%",
+                Op2::Concat => "||",
+            }
+            .to_string(),
         };
         if i > 0 && !matches!(t, Tok::Punct(')') | Tok::Punct(',')) && !matches!(toks[i - 1], Tok::Punct('(')) {
             s.push(' ');
@@ -1824,37 +2342,52 @@ enum SelItem {
     Star,
     /// `alias.*` (todas as colunas de uma tabela/alias).
     QualStar(String),
-    /// Uma coluna (qualificada ou não), com alias de saída opcional (`AS`).
-    Col { name: String, out: Option<String> },
-    /// Uma agregação `FN(*)` ou `FN(col)`, com alias de saída opcional.
-    Agg { func: AggFn, arg: Option<String>, star: bool, out: Option<String> },
+    /// Uma expressão de valor (coluna, aritmética, `||`, agregação, subconsulta escalar),
+    /// com alias de saída opcional (`AS`).
+    Expr { expr: ValExpr, out: Option<String> },
 }
 
-/// Uma fonte de tabela no FROM/JOIN: nome real + alias (= nome se não houver `AS`/alias).
+/// Uma fonte de tabela no FROM/JOIN: ou uma tabela real, ou uma subconsulta `(SELECT…) AS s`.
 #[derive(Debug, Clone)]
 struct Source {
+    /// Nome da tabela real (`""` quando a fonte é uma subconsulta).
     table: String,
+    /// Alias da fonte (= nome da tabela se não houver `AS`/alias; obrigatório p/ subconsulta).
     alias: String,
+    /// Subconsulta `FROM (SELECT …)` (quando presente, `table` é vazio).
+    subquery: Option<Box<SelectStmt>>,
+}
+
+/// Tipo de junção: interna (descarta não-correspondências) ou esquerda (preenche NULL).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum JoinKind {
+    Inner,
+    Left,
 }
 
 /// Um JOIN: a tabela junta + a condição `ON a.x = b.y` (apenas igualdade de colunas em v1).
 #[derive(Debug, Clone)]
 struct Join {
+    kind: JoinKind,
     src: Source,
     /// `(esquerda, direita)` da condição `ON left = right` (refs de coluna qualificadas/não).
     on: Option<(String, String)>,
 }
 
-/// Um `SELECT ... FROM ... [JOIN ...] [WHERE] [GROUP BY] [HAVING] [ORDER BY] [LIMIT]`.
+/// Um `SELECT [DISTINCT] ... FROM ... [JOIN ...] [WHERE] [GROUP BY] [HAVING] [ORDER BY]
+/// [LIMIT n [OFFSET m]]`.
+#[derive(Debug, Clone)]
 struct SelectStmt {
+    distinct: bool,
     items: Vec<SelItem>,
     from: Source,
     joins: Vec<Join>,
     where_clause: Option<Expr>,
-    group_by: Vec<String>,
+    group_by: Vec<ValExpr>,
     having: Option<Expr>,
-    order_by: Vec<(String, bool)>, // (coluna, descendente?)
+    order_by: Vec<(ValExpr, bool)>, // (expressão, descendente?)
     limit: Option<i64>,
+    offset: i64,
 }
 
 /// Lê uma referência de coluna possivelmente qualificada `alias.col` (ou `col`).
@@ -1870,8 +2403,10 @@ fn parse_colref(p: &mut P) -> Result<String, String> {
     }
 }
 
-/// Tenta parsear `FN ( ... )` como agregação. `None` (sem consumir) se não for uma.
-fn try_parse_agg(p: &mut P) -> Result<Option<(AggFn, Option<String>, bool)>, String> {
+/// Tenta parsear `FN ( ... )` como agregação → `ValExpr::Agg`. `None` (sem consumir) se o
+/// `Word` atual não for uma função de agregação seguida de `(`. O argumento pode ser uma
+/// expressão de valor inteira (`SUM(a*b)`), não apenas uma coluna.
+fn try_parse_agg(p: &mut P) -> Result<Option<ValExpr>, String> {
     let func = match p.peek() {
         Some(Tok::Word(w)) => match w.to_ascii_uppercase().as_str() {
             "COUNT" => AggFn::Count,
@@ -1892,11 +2427,11 @@ fn try_parse_agg(p: &mut P) -> Result<Option<(AggFn, Option<String>, bool)>, Str
     if matches!(p.peek(), Some(Tok::Punct('*'))) {
         p.i += 1;
         p.expect_punct(')')?;
-        return Ok(Some((func, None, true)));
+        return Ok(Some(ValExpr::Agg { func, arg: None, star: true }));
     }
-    let arg = parse_colref(p)?;
+    let arg = parse_valexpr(p)?;
     p.expect_punct(')')?;
-    Ok(Some((func, Some(arg), false)))
+    Ok(Some(ValExpr::Agg { func, arg: Some(Box::new(arg)), star: false }))
 }
 
 /// `AS out` ou um identificador-alias implícito (sem `AS`). `None` se não houver alias.
@@ -1907,60 +2442,90 @@ fn parse_out_alias(p: &mut P) -> Option<String> {
     // alias implícito: um Word que não seja palavra-chave de continuação.
     if let Some(Tok::Word(w)) = p.peek() {
         let kw = w.to_ascii_uppercase();
-        if !matches!(kw.as_str(), "FROM" | "WHERE" | "GROUP" | "ORDER" | "HAVING" | "LIMIT" | "JOIN" | "INNER" | "LEFT" | "CROSS" | "ON" | "AND" | "OR") {
+        if !matches!(
+            kw.as_str(),
+            "FROM" | "WHERE" | "GROUP" | "ORDER" | "HAVING" | "LIMIT" | "OFFSET" | "JOIN" | "INNER"
+                | "LEFT" | "RIGHT" | "FULL" | "OUTER" | "CROSS" | "ON" | "AND" | "OR" | "IS" | "LIKE" | "IN"
+        ) {
             return p.ident().ok();
         }
     }
     None
 }
 
-/// Lê uma fonte de tabela `nome [AS alias | alias]`.
+/// Lê uma fonte de tabela: `nome [AS alias | alias]` ou subconsulta `(SELECT…) [AS] alias`.
 fn parse_source(p: &mut P) -> Result<Source, String> {
+    // subconsulta no FROM: `( SELECT ... ) [AS] alias`.
+    if matches!(p.peek(), Some(Tok::Punct('(')))
+        && matches!(p.t.get(p.i + 1), Some(Tok::Word(w)) if w.eq_ignore_ascii_case("select"))
+    {
+        let sub = parse_paren_select(p)?;
+        let _ = p.eat_kw("as");
+        let alias = p
+            .ident()
+            .map_err(|_| "sqlite query: subquery in FROM requires an alias".to_string())?;
+        return Ok(Source { table: String::new(), alias, subquery: Some(Box::new(sub)) });
+    }
     let table = p.ident()?;
     let mut alias = table.clone();
     if p.eat_kw("as") {
         alias = p.ident()?;
     } else if let Some(Tok::Word(w)) = p.peek() {
         let kw = w.to_ascii_uppercase();
-        if !matches!(kw.as_str(), "WHERE" | "GROUP" | "ORDER" | "HAVING" | "LIMIT" | "JOIN" | "INNER" | "LEFT" | "CROSS" | "ON") {
+        if !matches!(
+            kw.as_str(),
+            "WHERE" | "GROUP" | "ORDER" | "HAVING" | "LIMIT" | "OFFSET" | "JOIN" | "INNER" | "LEFT"
+                | "RIGHT" | "FULL" | "OUTER" | "CROSS" | "ON"
+        ) {
             alias = p.ident()?;
         }
     }
-    Ok(Source { table, alias })
+    Ok(Source { table, alias, subquery: None })
 }
 
-/// Parseia um único `SELECT`. Devolve erro se a SQL não for um SELECT suportado.
+/// Parseia um único `SELECT` a partir de uma string (tokeniza e exige consumir tudo).
 fn parse_select(sql: &str) -> Result<SelectStmt, String> {
     let toks = tokenize(sql)?;
     let mut p = P { t: toks, i: 0 };
+    let stmt = parse_select_from(&mut p)?;
+    if matches!(p.peek(), Some(Tok::Punct(';'))) {
+        p.i += 1;
+    }
+    if p.peek().is_some() {
+        return Err(format!("sqlite query: unexpected trailing tokens in SELECT (near {:?})", p.peek()));
+    }
+    Ok(stmt)
+}
+
+/// Parseia um `SELECT` a partir de um cursor de tokens (não exige fim; usado por subconsultas).
+fn parse_select_from(p: &mut P) -> Result<SelectStmt, String> {
     if !p.eat_kw("select") {
         return Err("sqlite query: only SELECT statements are supported here".to_string());
     }
-    let _ = p.eat_kw("all"); // `SELECT ALL` = sem DISTINCT (DISTINCT não suportado).
+    let mut distinct = false;
+    if p.eat_kw("distinct") {
+        distinct = true;
+    } else {
+        let _ = p.eat_kw("all"); // `SELECT ALL` = sem DISTINCT.
+    }
     // lista de projeção.
     let mut items = Vec::new();
     loop {
         if matches!(p.peek(), Some(Tok::Punct('*'))) {
             p.i += 1;
             items.push(SelItem::Star);
-        } else if let Some((func, arg, star)) = try_parse_agg(&mut p)? {
-            let out = parse_out_alias(&mut p);
-            items.push(SelItem::Agg { func, arg, star, out });
-        } else {
-            // `alias.*` ou `alias.col`/`col` [AS out].
+        } else if matches!(p.peek(), Some(Tok::Word(_)))
+            && matches!(p.t.get(p.i + 1), Some(Tok::Punct('.')))
+            && matches!(p.t.get(p.i + 2), Some(Tok::Punct('*')))
+        {
+            // `alias.*`
             let first = p.ident()?;
-            if matches!(p.peek(), Some(Tok::Punct('.'))) && matches!(p.t.get(p.i + 1), Some(Tok::Punct('*'))) {
-                p.i += 2;
-                items.push(SelItem::QualStar(first));
-            } else if matches!(p.peek(), Some(Tok::Punct('.'))) {
-                p.i += 1;
-                let second = p.ident()?;
-                let out = parse_out_alias(&mut p);
-                items.push(SelItem::Col { name: format!("{first}.{second}"), out });
-            } else {
-                let out = parse_out_alias(&mut p);
-                items.push(SelItem::Col { name: first, out });
-            }
+            p.i += 2; // consome `.` e `*`
+            items.push(SelItem::QualStar(first));
+        } else {
+            let expr = parse_valexpr(p)?;
+            let out = parse_out_alias(p);
+            items.push(SelItem::Expr { expr, out });
         }
         if matches!(p.peek(), Some(Tok::Punct(','))) {
             p.i += 1;
@@ -1969,53 +2534,68 @@ fn parse_select(sql: &str) -> Result<SelectStmt, String> {
         break;
     }
     p.expect_kw("from")?;
-    let from = parse_source(&mut p)?;
-    // JOINs (INNER JOIN ... ON ...; `,`-style cross join; CROSS JOIN).
+    let from = parse_source(p)?;
+    // JOINs (INNER/LEFT [OUTER] JOIN ... ON ...; `,`-style cross join; CROSS JOIN).
     let mut joins = Vec::new();
     loop {
         if matches!(p.peek(), Some(Tok::Punct(','))) {
             p.i += 1;
-            let src = parse_source(&mut p)?;
-            joins.push(Join { src, on: None });
+            let src = parse_source(p)?;
+            joins.push(Join { kind: JoinKind::Inner, src, on: None });
             continue;
         }
-        // [INNER|CROSS] JOIN src [ON l = r]
-        let is_join = {
-            let save = p.i;
-            let _ = p.eat_kw("inner");
-            let _ = p.eat_kw("cross");
-            if p.eat_kw("join") {
-                true
-            } else {
-                p.i = save;
-                false
-            }
-        };
-        if !is_join {
+        // [INNER | LEFT [OUTER] | RIGHT [OUTER] | FULL [OUTER] | CROSS] JOIN src [ON l = r]
+        let save = p.i;
+        let mut kind = JoinKind::Inner;
+        let mut emulate_right = false;
+        let mut emulate_full = false;
+        if p.eat_kw("inner") {
+            // INNER JOIN
+        } else if p.eat_kw("cross") {
+            // CROSS JOIN
+        } else if p.eat_kw("left") {
+            let _ = p.eat_kw("outer");
+            kind = JoinKind::Left;
+        } else if p.eat_kw("right") {
+            let _ = p.eat_kw("outer");
+            emulate_right = true;
+        } else if p.eat_kw("full") {
+            let _ = p.eat_kw("outer");
+            emulate_full = true;
+        }
+        if !p.eat_kw("join") {
+            p.i = save;
             break;
         }
-        let src = parse_source(&mut p)?;
+        if emulate_right || emulate_full {
+            return Err(
+                "sqlite query: RIGHT/FULL JOIN are not supported yet (use LEFT JOIN)".to_string(),
+            );
+        }
+        let src = parse_source(p)?;
         let on = if p.eat_kw("on") {
-            let l = parse_colref(&mut p)?;
-            // só igualdade de colunas: `l = r`.
-            match peek_cmp(&p) {
+            let l = parse_colref(p)?;
+            match peek_cmp(p) {
                 Some(CmpOp::Eq) => p.i += 1,
                 _ => return Err("sqlite query: JOIN ON supports only `a.x = b.y` equality in v1".to_string()),
             }
-            let r = parse_colref(&mut p)?;
+            let r = parse_colref(p)?;
             Some((l, r))
         } else {
+            if kind == JoinKind::Left {
+                return Err("sqlite query: LEFT JOIN requires an ON clause".to_string());
+            }
             None
         };
-        joins.push(Join { src, on });
+        joins.push(Join { kind, src, on });
     }
-    let where_clause = parse_where(&mut p)?;
-    // GROUP BY col[, col...]
+    let where_clause = parse_where(p)?;
+    // GROUP BY expr[, expr...]
     let mut group_by = Vec::new();
     if p.eat_kw("group") {
         p.expect_kw("by")?;
         loop {
-            group_by.push(parse_colref(&mut p)?);
+            group_by.push(parse_valexpr(p)?);
             if matches!(p.peek(), Some(Tok::Punct(','))) {
                 p.i += 1;
                 continue;
@@ -2024,20 +2604,20 @@ fn parse_select(sql: &str) -> Result<SelectStmt, String> {
         }
     }
     // HAVING <expr> (reusa o motor de WHERE).
-    let having = if p.eat_kw("having") { Some(parse_or(&mut p)?) } else { None };
-    // ORDER BY col [ASC|DESC] [, col [ASC|DESC]]...
+    let having = if p.eat_kw("having") { Some(parse_or(p)?) } else { None };
+    // ORDER BY expr [ASC|DESC] [, expr [ASC|DESC]]...
     let mut order_by = Vec::new();
     if p.eat_kw("order") {
         p.expect_kw("by")?;
         loop {
-            let col = parse_colref(&mut p)?;
+            let e = parse_valexpr(p)?;
             let desc = if p.eat_kw("desc") {
                 true
             } else {
                 let _ = p.eat_kw("asc");
                 false
             };
-            order_by.push((col, desc));
+            order_by.push((e, desc));
             if matches!(p.peek(), Some(Tok::Punct(','))) {
                 p.i += 1;
                 continue;
@@ -2045,22 +2625,34 @@ fn parse_select(sql: &str) -> Result<SelectStmt, String> {
             break;
         }
     }
-    // LIMIT n
-    let limit = if p.eat_kw("limit") {
-        match p.value()? {
-            Cell::Int(n) => Some(n),
+    // LIMIT n [OFFSET m] | LIMIT m, n (sintaxe MySQL aceite pelo SQLite).
+    let mut limit = None;
+    let mut offset = 0i64;
+    if p.eat_kw("limit") {
+        let first = match p.value()? {
+            Cell::Int(n) => n,
             _ => return Err("sqlite query: LIMIT expects an integer".to_string()),
+        };
+        if matches!(p.peek(), Some(Tok::Punct(','))) {
+            // `LIMIT m, n` → offset = m, limit = n.
+            p.i += 1;
+            let n = match p.value()? {
+                Cell::Int(n) => n,
+                _ => return Err("sqlite query: LIMIT expects an integer".to_string()),
+            };
+            offset = first.max(0);
+            limit = Some(n);
+        } else {
+            limit = Some(first);
+            if p.eat_kw("offset") {
+                offset = match p.value()? {
+                    Cell::Int(n) => n.max(0),
+                    _ => return Err("sqlite query: OFFSET expects an integer".to_string()),
+                };
+            }
         }
-    } else {
-        None
-    };
-    if matches!(p.peek(), Some(Tok::Punct(';'))) {
-        p.i += 1;
     }
-    if p.peek().is_some() {
-        return Err(format!("sqlite query: unexpected trailing tokens in SELECT (near {:?})", p.peek()));
-    }
-    Ok(SelectStmt { items, from, joins, where_clause, group_by, having, order_by, limit })
+    Ok(SelectStmt { distinct, items, from, joins, where_clause, group_by, having, order_by, limit, offset })
 }
 
 /// Ordenação total e estável para o ORDER BY (NULLs primeiro, depois números, depois
@@ -2114,84 +2706,21 @@ fn resolve_col(cols: &[JoinCol], reference: &str) -> Result<usize, String> {
     found.ok_or_else(|| format!("sqlite query: no such column `{reference}`"))
 }
 
-/// Avalia uma expressão (WHERE/HAVING) sobre uma linha juntada, resolvendo colunas pela
-/// `resolve_col` (suporta `alias.col`). Espelha a lógica ternária de `eval`.
-fn eval_join(expr: &Expr, row: &[Cell], cols: &[JoinCol]) -> Result<Tri, String> {
-    let val = |op: &Operand| -> Result<Cell, String> {
-        match op {
-            Operand::Lit(c) => Ok(c.clone()),
-            Operand::Col(name) => {
-                let idx = resolve_col(cols, name)?;
-                Ok(row.get(idx).cloned().unwrap_or(Cell::Null))
-            }
-        }
-    };
-    match expr {
-        Expr::Cmp(l, op, r) => {
-            let a = val(l)?;
-            let b = val(r)?;
-            Ok(match cmp_cells(&a, &b) {
-                None => Tri::Unknown,
-                Some(ord) => {
-                    use std::cmp::Ordering::*;
-                    let res = match op {
-                        CmpOp::Eq => ord == Equal,
-                        CmpOp::Ne => ord != Equal,
-                        CmpOp::Lt => ord == Less,
-                        CmpOp::Le => ord != Greater,
-                        CmpOp::Gt => ord == Greater,
-                        CmpOp::Ge => ord != Less,
-                    };
-                    Tri::from_bool(res)
-                }
-            })
-        }
-        Expr::IsNull(o, negated) => {
-            let v = val(o)?;
-            let is_null = matches!(v, Cell::Null);
-            Ok(Tri::from_bool(if *negated { !is_null } else { is_null }))
-        }
-        Expr::Like(o, pat, negated) => {
-            let v = val(o)?;
-            let pp = val(pat)?;
-            match (&v, &pp) {
-                (Cell::Text(s), Cell::Text(pattern)) => {
-                    let m = like_match(pattern, s);
-                    Ok(Tri::from_bool(if *negated { !m } else { m }))
-                }
-                _ => Ok(Tri::Unknown),
-            }
-        }
-        Expr::Not(e) => Ok(match eval_join(e, row, cols)? {
-            Tri::True => Tri::False,
-            Tri::False => Tri::True,
-            Tri::Unknown => Tri::Unknown,
-        }),
-        Expr::And(a, b) => {
-            let x = eval_join(a, row, cols)?;
-            if x == Tri::False {
-                return Ok(Tri::False);
-            }
-            let y = eval_join(b, row, cols)?;
-            Ok(match (x, y) {
-                (_, Tri::False) => Tri::False,
-                (Tri::True, Tri::True) => Tri::True,
-                _ => Tri::Unknown,
-            })
-        }
-        Expr::Or(a, b) => {
-            let x = eval_join(a, row, cols)?;
-            if x == Tri::True {
-                return Ok(Tri::True);
-            }
-            let y = eval_join(b, row, cols)?;
-            Ok(match (x, y) {
-                (_, Tri::True) => Tri::True,
-                (Tri::False, Tri::False) => Tri::False,
-                _ => Tri::Unknown,
-            })
-        }
+/// Constrói uma closure de resolução de coluna para uma linha juntada (suporta `alias.col`,
+/// `col` e a pseudo-coluna `rowid` quando há uma única fonte sem qualificação ambígua).
+fn join_lookup<'a>(row: &'a [Cell], cols: &'a [JoinCol]) -> impl Fn(&str) -> Result<Cell, String> + 'a {
+    move |name: &str| {
+        let idx = resolve_col(cols, name)?;
+        Ok(row.get(idx).cloned().unwrap_or(Cell::Null))
     }
+}
+
+/// Avalia uma expressão booleana (WHERE) sobre uma linha juntada, com a BD aberta disponível
+/// para subconsultas.
+fn eval_join(expr: &Expr, row: &[Cell], cols: &[JoinCol], db: &Db) -> Result<Tri, String> {
+    let lookup = join_lookup(row, cols);
+    let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+    eval_expr(expr, &ctx)
 }
 
 /// Acumulador de uma agregação sobre um grupo de linhas.
@@ -2238,54 +2767,36 @@ fn numeric(c: &Cell) -> Option<f64> {
 /// Executa um `SELECT` contra o ficheiro SQLite em `path`, **em memória**: lê as tabelas via
 /// o leitor, junta (nested-loop), filtra pelo WHERE, agrupa (GROUP BY/agregações), filtra por
 /// HAVING, ordena (ORDER BY multi-coluna) e aplica LIMIT. Devolve `(colunas_de_saída, linhas)`.
+/// Executa um `SELECT` contra o ficheiro SQLite em `path`, **em memória**. Abre a BD e
+/// delega em `query_db`. Devolve `(colunas_de_saída, linhas)`.
 pub fn query(path: &str, sql: &str) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
     let stmt = parse_select(sql)?;
     let bytes = std::fs::read(path).map_err(|e| format!("sqlite query: could not read '{path}': {e}"))?;
     let db = Db::open(bytes)?;
+    query_db(&db, &stmt)
+}
 
-    // 1) carrega cada fonte (FROM + JOINs) e constrói o esquema juntado.
-    let mut sources: Vec<&Source> = vec![&stmt.from];
+/// Executa um `SELECT` (já parseado) contra uma BD aberta. Recursivo: subconsultas no FROM /
+/// escalares / IN / EXISTS reentram aqui com a mesma `db`. Faz junção (nested-loop, com LEFT
+/// JOIN a preencher NULL), filtra (WHERE), agrupa (GROUP BY/agregados), filtra (HAVING),
+/// projeta (expressões), ordena (ORDER BY), aplica DISTINCT e LIMIT/OFFSET.
+fn query_db(db: &Db, stmt: &SelectStmt) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
+    // 1) carrega a 1.ª fonte (tabela ou subconsulta) → linhas + colunas (com alias).
+    let (mut joined, mut cols) = load_source(db, &stmt.from)?;
+
+    // 2) junta as fontes seguintes (nested-loop). INNER descarta não-correspondências; LEFT
+    //    preenche as colunas do lado direito com NULL quando nenhuma linha casa.
     for j in &stmt.joins {
-        sources.push(&j.src);
-    }
-    let mut per_source_cols: Vec<Vec<String>> = Vec::new();
-    let mut per_source_rows: Vec<Vec<Vec<Cell>>> = Vec::new();
-    let mut join_cols: Vec<JoinCol> = Vec::new();
-    for s in &sources {
-        let cols = db.columns(&s.table)?;
-        let rows = db.rows(&s.table)?;
-        for c in &cols {
-            join_cols.push(JoinCol { alias: s.alias.clone(), name: c.clone() });
-        }
-        per_source_cols.push(cols);
-        per_source_rows.push(rows);
-    }
-
-    // 2) produto/junção nested-loop. Começa com a 1ª fonte; junta as restantes aplicando a
-    //    condição ON (igualdade de colunas) se existir.
-    let mut joined: Vec<Vec<Cell>> = per_source_rows[0].clone();
-    let mut cols_so_far: Vec<JoinCol> = per_source_cols[0]
-        .iter()
-        .map(|c| JoinCol { alias: sources[0].alias.clone(), name: c.clone() })
-        .collect();
-    for (si, j) in stmt.joins.iter().enumerate() {
-        let right_rows = &per_source_rows[si + 1];
-        let right_cols: Vec<JoinCol> = per_source_cols[si + 1]
-            .iter()
-            .map(|c| JoinCol { alias: sources[si + 1].alias.clone(), name: c.clone() })
-            .collect();
-        // resolve a condição ON em índices (um na esquerda acumulada, outro na direita).
+        let (right_rows, right_cols) = load_source(db, &j.src)?;
         let on_idx = match &j.on {
             None => None,
-            Some((l, r)) => {
-                // descobre qual lado pertence à esquerda acumulada e qual à direita.
-                let (li, ri) = resolve_on_pair(&cols_so_far, &right_cols, l, r)?;
-                Some((li, ri))
-            }
+            Some((l, r)) => Some(resolve_on_pair(&cols, &right_cols, l, r)?),
         };
+        let nright = right_cols.len();
         let mut next: Vec<Vec<Cell>> = Vec::new();
         for lrow in &joined {
-            for rrow in right_rows {
+            let mut matched = false;
+            for rrow in &right_rows {
                 let keep = match on_idx {
                     None => true, // cross join
                     Some((li, ri)) => {
@@ -2298,53 +2809,100 @@ pub fn query(path: &str, sql: &str) -> Result<(Vec<String>, Vec<Vec<Cell>>), Str
                     let mut row = lrow.clone();
                     row.extend(rrow.iter().cloned());
                     next.push(row);
+                    matched = true;
                 }
+            }
+            // LEFT JOIN sem correspondência → linha esquerda + NULLs no lado direito.
+            if !matched && j.kind == JoinKind::Left {
+                let mut row = lrow.clone();
+                row.extend(std::iter::repeat_n(Cell::Null, nright));
+                next.push(row);
             }
         }
         joined = next;
-        cols_so_far.extend(right_cols);
+        cols.extend(right_cols);
     }
-    let cols = join_cols; // esquema final (= cols_so_far)
-    debug_assert_eq!(cols.len(), cols_so_far.len());
 
     // 3) WHERE.
     let mut kept: Vec<Vec<Cell>> = Vec::new();
     for row in joined {
         let pass = match &stmt.where_clause {
             None => true,
-            Some(e) => eval_join(e, &row, &cols)? == Tri::True,
+            Some(e) => eval_join(e, &row, &cols, db)? == Tri::True,
         };
         if pass {
             kept.push(row);
         }
     }
 
-    // determina se há agregações na projeção.
-    let has_agg = stmt.items.iter().any(|it| matches!(it, SelItem::Agg { .. }));
+    // 4) agregação/GROUP BY vs projeção simples.
+    let has_agg = stmt.items.iter().any(|it| matches!(it, SelItem::Expr { expr, .. } if expr_has_agg(expr)))
+        || stmt.having.as_ref().map(having_has_agg).unwrap_or(false);
+    let (out_names, mut out_rows) = if has_agg || !stmt.group_by.is_empty() {
+        finish_grouped(stmt, &cols, kept, db)?
+    } else {
+        finish_simple(stmt, &cols, kept, db)?
+    };
 
-    if has_agg || !stmt.group_by.is_empty() {
-        return finish_grouped(&stmt, &cols, kept);
+    // 5) DISTINCT (após projeção; igualdade/tipo à maneira do SQLite).
+    if stmt.distinct {
+        dedup_rows(&mut out_rows);
     }
 
-    // ── caminho simples (sem agregação/GROUP BY): projeção direta ────────────
-    let (out_cols, plan) = build_projection(&stmt.items, &cols)?;
+    // 6) OFFSET / LIMIT (após ORDER BY, que já foi aplicado dentro de finish_*).
+    apply_limit_offset(&mut out_rows, stmt.limit, stmt.offset);
+    Ok((out_names, out_rows))
+}
 
-    // ORDER BY multi-coluna.
-    order_rows(&mut kept, &stmt.order_by, &cols)?;
-    // LIMIT.
-    if let Some(n) = stmt.limit {
-        kept.truncate(n.max(0) as usize);
+/// Carrega uma fonte (tabela real ou subconsulta `(SELECT…) AS s`) → (linhas, colunas com alias).
+fn load_source(db: &Db, s: &Source) -> Result<(Vec<Vec<Cell>>, Vec<JoinCol>), String> {
+    if let Some(sub) = &s.subquery {
+        let (sub_cols, sub_rows) = query_db(db, sub)?;
+        let cols: Vec<JoinCol> =
+            sub_cols.iter().map(|c| JoinCol { alias: s.alias.clone(), name: c.clone() }).collect();
+        Ok((sub_rows, cols))
+    } else {
+        let names = db.columns(&s.table)?;
+        let rows = db.rows(&s.table)?;
+        let cols: Vec<JoinCol> =
+            names.iter().map(|c| JoinCol { alias: s.alias.clone(), name: c.clone() }).collect();
+        Ok((rows, cols))
     }
-    let out_rows: Vec<Vec<Cell>> = kept
-        .into_iter()
-        .map(|row| project_row(&plan, &row))
-        .collect();
-    Ok((out_cols, out_rows))
+}
+
+/// Aplica OFFSET (salta `m` linhas) e depois LIMIT (`n` linhas, `n < 0` = sem limite).
+fn apply_limit_offset(rows: &mut Vec<Vec<Cell>>, limit: Option<i64>, offset: i64) {
+    let off = offset.max(0) as usize;
+    if off > 0 {
+        if off >= rows.len() {
+            rows.clear();
+        } else {
+            rows.drain(0..off);
+        }
+    }
+    if let Some(n) = limit {
+        if n < 0 {
+            return; // LIMIT negativo = sem limite (semântica do SQLite)
+        }
+        rows.truncate(n as usize);
+    }
+}
+
+/// Remove linhas duplicadas preservando a 1.ª ocorrência (igualdade da collation BINARY).
+fn dedup_rows(rows: &mut Vec<Vec<Cell>>) {
+    let mut seen: Vec<Vec<Cell>> = Vec::new();
+    rows.retain(|r| {
+        if seen.iter().any(|s| keys_equal(s, r)) {
+            false
+        } else {
+            seen.push(r.clone());
+            true
+        }
+    });
 }
 
 /// Resolve `alias.col`/`col` para o lado certo de um JOIN ON (esquerda acumulada vs direita).
 fn resolve_on_pair(left: &[JoinCol], right: &[JoinCol], a: &str, b: &str) -> Result<(usize, usize), String> {
-    // tenta a∈left & b∈right; senão a∈right & b∈left.
     if let (Ok(li), Ok(ri)) = (resolve_col(left, a), resolve_col(right, b)) {
         return Ok((li, ri));
     }
@@ -2352,45 +2910,6 @@ fn resolve_on_pair(left: &[JoinCol], right: &[JoinCol], a: &str, b: &str) -> Res
         return Ok((li, ri));
     }
     Err(format!("sqlite query: JOIN ON columns `{a}` / `{b}` do not resolve to the two joined tables"))
-}
-
-/// Constrói o plano de projeção (caminho sem agregação): expande `*`/`alias.*` e resolve
-/// cada coluna a um índice na linha juntada. Devolve `(nomes_de_saída, índices)`.
-fn build_projection(items: &[SelItem], cols: &[JoinCol]) -> Result<(Vec<String>, Vec<usize>), String> {
-    let mut names = Vec::new();
-    let mut plan = Vec::new();
-    for it in items {
-        match it {
-            SelItem::Star => {
-                for (i, c) in cols.iter().enumerate() {
-                    names.push(c.name.clone());
-                    plan.push(i);
-                }
-            }
-            SelItem::QualStar(alias) => {
-                let mut any = false;
-                for (i, c) in cols.iter().enumerate() {
-                    if c.alias.eq_ignore_ascii_case(alias) {
-                        names.push(c.name.clone());
-                        plan.push(i);
-                        any = true;
-                    }
-                }
-                if !any {
-                    return Err(format!("sqlite query: no such table/alias `{alias}` in `{alias}.*`"));
-                }
-            }
-            SelItem::Col { name, out } => {
-                let idx = resolve_col(cols, name)?;
-                names.push(out.clone().unwrap_or_else(|| display_name(name)));
-                plan.push(idx);
-            }
-            SelItem::Agg { .. } => {
-                return Err("sqlite query: aggregate in a non-aggregated projection".to_string());
-            }
-        }
-    }
-    Ok((names, plan))
 }
 
 /// Nome de saída por omissão de uma coluna (sem o prefixo `alias.`, como o SQLite).
@@ -2401,22 +2920,188 @@ fn display_name(reference: &str) -> String {
     }
 }
 
-fn project_row(plan: &[usize], row: &[Cell]) -> Vec<Cell> {
-    plan.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect()
+/// Nome de saída por omissão de um item de projeção (`SELECT expr`): coluna → nome simples;
+/// outra expressão → o seu texto canónico reconstruído (como o SQLite faz aproximadamente).
+fn item_default_name(expr: &ValExpr) -> String {
+    match expr {
+        ValExpr::Col(name) => display_name(name),
+        other => valexpr_text(other),
+    }
 }
 
-/// Ordena as linhas por uma lista de `(coluna, descendente)` (multi-coluna, estável).
-fn order_rows(rows: &mut [Vec<Cell>], order_by: &[(String, bool)], cols: &[JoinCol]) -> Result<(), String> {
+/// Texto canónico aproximado de uma expressão de valor (para o nome de coluna por omissão).
+fn valexpr_text(e: &ValExpr) -> String {
+    match e {
+        ValExpr::Lit(c) => match c {
+            Cell::Null => "NULL".to_string(),
+            Cell::Int(n) => n.to_string(),
+            Cell::Float(f) => format_float_sqlite(*f),
+            Cell::Text(s) => format!("'{s}'"),
+            Cell::Blob(_) => "?".to_string(),
+        },
+        ValExpr::Col(name) => name.clone(),
+        ValExpr::Neg(x) => format!("-{}", valexpr_text(x)),
+        ValExpr::Bin(op, l, r) => {
+            let o = match op {
+                ArithOp::Add => "+",
+                ArithOp::Sub => "-",
+                ArithOp::Mul => "*",
+                ArithOp::Div => "/",
+                ArithOp::Mod => "%",
+                ArithOp::Concat => "||",
+            };
+            format!("{}{}{}", valexpr_text(l), o, valexpr_text(r))
+        }
+        ValExpr::Scalar(_) => "(subquery)".to_string(),
+        ValExpr::Agg { func, arg, star } => {
+            if *star {
+                format!("{}(*)", agg_name(*func))
+            } else {
+                format!("{}({})", agg_name(*func), arg.as_ref().map(|a| valexpr_text(a)).unwrap_or_default())
+            }
+        }
+    }
+}
+
+/// `true` se a expressão contém alguma agregação (em qualquer nível).
+fn expr_has_agg(e: &ValExpr) -> bool {
+    match e {
+        ValExpr::Agg { .. } => true,
+        ValExpr::Neg(x) => expr_has_agg(x),
+        ValExpr::Bin(_, l, r) => expr_has_agg(l) || expr_has_agg(r),
+        // subconsultas têm os seus próprios agregados (não contam para este SELECT).
+        ValExpr::Scalar(_) | ValExpr::Lit(_) | ValExpr::Col(_) => false,
+    }
+}
+
+/// `true` se um predicado HAVING contém alguma agregação.
+fn having_has_agg(e: &Expr) -> bool {
+    match e {
+        Expr::Cmp(l, _, r) => expr_has_agg(l) || expr_has_agg(r),
+        Expr::IsNull(o, _) => expr_has_agg(o),
+        Expr::Like(o, p, _) => expr_has_agg(o) || expr_has_agg(p),
+        Expr::In(o, rhs, _) => {
+            expr_has_agg(o)
+                || matches!(rhs, InRhs::List(items) if items.iter().any(expr_has_agg))
+        }
+        Expr::Exists(_, _) => false,
+        Expr::Not(x) => having_has_agg(x),
+        Expr::And(a, b) | Expr::Or(a, b) => having_has_agg(a) || having_has_agg(b),
+    }
+}
+
+/// Caminho sem agregação/GROUP BY: ordena, projeta cada item (expressão) por linha. ORDER BY
+/// é aplicado ANTES da projeção (pode referir colunas não projetadas), exceto alias de saída.
+fn finish_simple(
+    stmt: &SelectStmt,
+    cols: &[JoinCol],
+    mut rows: Vec<Vec<Cell>>,
+    db: &Db,
+) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
+    // nomes de saída.
+    let out_names = projection_names(&stmt.items, cols)?;
+    // ORDER BY: ordena pela avaliação das expressões (resolve alias de saída → expressão).
+    order_simple(&mut rows, &stmt.order_by, &stmt.items, &out_names, cols, db)?;
+    // projeta.
+    let mut out_rows = Vec::with_capacity(rows.len());
+    for row in &rows {
+        out_rows.push(project_items(&stmt.items, row, cols, db)?);
+    }
+    Ok((out_names, out_rows))
+}
+
+/// Nomes das colunas de saída para uma lista de itens de projeção (expande `*`/`alias.*`).
+fn projection_names(items: &[SelItem], cols: &[JoinCol]) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for it in items {
+        match it {
+            SelItem::Star => {
+                for c in cols {
+                    names.push(c.name.clone());
+                }
+            }
+            SelItem::QualStar(alias) => {
+                let mut any = false;
+                for c in cols {
+                    if c.alias.eq_ignore_ascii_case(alias) {
+                        names.push(c.name.clone());
+                        any = true;
+                    }
+                }
+                if !any {
+                    return Err(format!("sqlite query: no such table/alias `{alias}` in `{alias}.*`"));
+                }
+            }
+            SelItem::Expr { expr, out } => {
+                names.push(out.clone().unwrap_or_else(|| item_default_name(expr)));
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// Projeta uma linha juntada → linha de saída (caminho simples), avaliando cada expressão.
+fn project_items(items: &[SelItem], row: &[Cell], cols: &[JoinCol], db: &Db) -> Result<Vec<Cell>, String> {
+    let lookup = join_lookup(row, cols);
+    let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+    let mut out = Vec::new();
+    for it in items {
+        match it {
+            SelItem::Star => {
+                for (i, _c) in cols.iter().enumerate() {
+                    out.push(row.get(i).cloned().unwrap_or(Cell::Null));
+                }
+            }
+            SelItem::QualStar(alias) => {
+                for (i, c) in cols.iter().enumerate() {
+                    if c.alias.eq_ignore_ascii_case(alias) {
+                        out.push(row.get(i).cloned().unwrap_or(Cell::Null));
+                    }
+                }
+            }
+            SelItem::Expr { expr, .. } => {
+                out.push(eval_val(expr, &ctx)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// ORDER BY do caminho simples: cada chave é uma expressão; um nome simples que case um alias
+/// de saída usa a expressão correspondente. Estável e multi-coluna.
+fn order_simple(
+    rows: &mut [Vec<Cell>],
+    order_by: &[(ValExpr, bool)],
+    items: &[SelItem],
+    out_names: &[String],
+    cols: &[JoinCol],
+    db: &Db,
+) -> Result<(), String> {
     if order_by.is_empty() {
         return Ok(());
     }
-    let mut keyed: Vec<(usize, bool)> = Vec::new();
-    for (c, desc) in order_by {
-        keyed.push((resolve_col(cols, c)?, *desc));
+    // resolve cada expressão de ORDER BY para uma expressão avaliável: se for um nome simples
+    // que case um alias de saída (e não uma coluna), usa a expressão projetada com esse alias.
+    let mut keys: Vec<(ValExpr, bool)> = Vec::new();
+    for (e, desc) in order_by {
+        let resolved = resolve_order_expr(e, items, out_names, cols);
+        keys.push((resolved, *desc));
     }
-    rows.sort_by(|a, b| {
-        for (idx, desc) in &keyed {
-            let ord = cmp_for_order(a.get(*idx).unwrap_or(&Cell::Null), b.get(*idx).unwrap_or(&Cell::Null));
+    // pré-calcula as chaves de cada linha (evita reavaliar subconsultas no comparador) e
+    // ordena por índices (a permutação é aplicada a `rows` no fim).
+    let mut idx_keys: Vec<(usize, Vec<Cell>)> = Vec::with_capacity(rows.len());
+    for (i, row) in rows.iter().enumerate() {
+        let lookup = join_lookup(row, cols);
+        let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+        let mut k = Vec::with_capacity(keys.len());
+        for (e, _) in &keys {
+            k.push(eval_val(e, &ctx)?);
+        }
+        idx_keys.push((i, k));
+    }
+    idx_keys.sort_by(|(_, ka), (_, kb)| {
+        for (col, (_, desc)) in keys.iter().enumerate() {
+            let ord = cmp_for_order(&ka[col], &kb[col]);
             let ord = if *desc { ord.reverse() } else { ord };
             if ord != std::cmp::Ordering::Equal {
                 return ord;
@@ -2424,24 +3109,60 @@ fn order_rows(rows: &mut [Vec<Cell>], order_by: &[(String, bool)], cols: &[JoinC
         }
         std::cmp::Ordering::Equal
     });
+    // reordena `rows` segundo a permutação estável obtida.
+    let order: Vec<usize> = idx_keys.iter().map(|(i, _)| *i).collect();
+    let snapshot: Vec<Vec<Cell>> = rows.to_vec();
+    for (dst, &src) in order.iter().enumerate() {
+        rows[dst] = snapshot[src].clone();
+    }
     Ok(())
 }
 
-/// Caminho com agregação/GROUP BY: agrupa as linhas, calcula agregados por grupo, aplica
-/// HAVING, projeta, ordena e limita. As colunas de saída referenciáveis por ORDER BY/HAVING
-/// incluem os agregados (por nome de saída) e as colunas do grupo.
-fn finish_grouped(stmt: &SelectStmt, cols: &[JoinCol], rows: Vec<Vec<Cell>>) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
-    // índices das colunas de GROUP BY.
-    let group_idx: Vec<usize> = stmt.group_by.iter().map(|c| resolve_col(cols, c)).collect::<Result<_, _>>()?;
+/// Se uma expressão de ORDER BY é um nome simples que NÃO é uma coluna mas casa um alias de
+/// saída, devolve a expressão projetada com esse alias; senão devolve a própria expressão.
+fn resolve_order_expr(e: &ValExpr, items: &[SelItem], out_names: &[String], cols: &[JoinCol]) -> ValExpr {
+    if let ValExpr::Col(name) = e {
+        // se é uma coluna real, usa-a tal-e-qual.
+        if resolve_col(cols, name).is_ok() {
+            return e.clone();
+        }
+        // senão, procura um alias de saída com esse nome → usa a expressão projetada.
+        if let Some(pos) = out_names.iter().position(|n| n.eq_ignore_ascii_case(name)) {
+            if let Some(SelItem::Expr { expr, .. }) = items.get(pos) {
+                return expr.clone();
+            }
+        }
+    }
+    e.clone()
+}
 
-    // agrupa: chave = valores das colunas de GROUP BY (na ordem de chave do SQLite). Sem
-    // GROUP BY → um único grupo com todas as linhas.
+/// Uma linha de grupo já calculada: `(linha_de_saída, [(nome_saída, valor)], linha_representante)`.
+type GroupComputed = (Vec<Cell>, Vec<(String, Cell)>, Vec<Cell>);
+
+/// Caminho com agregação/GROUP BY: agrupa as linhas, calcula os agregados de cada grupo, e
+/// avalia as expressões de projeção/HAVING/ORDER BY com os agregados substituídos por valores.
+fn finish_grouped(
+    stmt: &SelectStmt,
+    cols: &[JoinCol],
+    rows: Vec<Vec<Cell>>,
+    db: &Db,
+) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
+    // `*`/`alias.*` não fazem sentido numa projeção agregada.
+    if stmt.items.iter().any(|it| matches!(it, SelItem::Star | SelItem::QualStar(_))) {
+        return Err("sqlite query: `*` is not allowed with aggregation/GROUP BY".to_string());
+    }
+
+    // agrupa: chave = valores das expressões de GROUP BY (na ordem de chave do SQLite).
     let mut groups: Vec<(Vec<Cell>, Vec<Vec<Cell>>)> = Vec::new();
-    if group_idx.is_empty() {
+    if stmt.group_by.is_empty() {
         groups.push((Vec::new(), rows));
     } else {
         for row in rows {
-            let key: Vec<Cell> = group_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
+            let key: Vec<Cell> = {
+                let lookup = join_lookup(&row, cols);
+                let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+                stmt.group_by.iter().map(|e| eval_val(e, &ctx)).collect::<Result<_, _>>()?
+            };
             match groups.iter_mut().find(|(k, _)| keys_equal(k, &key)) {
                 Some((_, g)) => g.push(row),
                 None => groups.push((key, vec![row])),
@@ -2449,122 +3170,48 @@ fn finish_grouped(stmt: &SelectStmt, cols: &[JoinCol], rows: Vec<Vec<Cell>>) -> 
         }
     }
 
-    // pré-resolve as agregações (índice da coluna do argumento, se houver).
-    struct AggSpec {
-        func: AggFn,
-        arg_idx: Option<usize>,
-        star: bool,
-    }
-    let mut agg_specs: Vec<AggSpec> = Vec::new();
-    // mapa: posição do item Agg → índice em agg_specs.
-    let mut item_agg_pos: Vec<Option<usize>> = Vec::new();
-    for it in &stmt.items {
-        if let SelItem::Agg { func, arg, star, .. } = it {
-            let arg_idx = match arg {
-                Some(a) => Some(resolve_col(cols, a)?),
-                None => None,
-            };
-            item_agg_pos.push(Some(agg_specs.len()));
-            agg_specs.push(AggSpec { func: *func, arg_idx, star: *star });
-        } else {
-            item_agg_pos.push(None);
-        }
-    }
+    let out_names = projection_names(&stmt.items, cols)?;
 
-    // nomes de saída + plano (qual valor por coluna de saída).
-    let mut out_names: Vec<String> = Vec::new();
-    enum OutCol {
-        Agg(usize),     // índice em agg_specs
-        Group(usize),   // índice da linha (representativo)
-    }
-    let mut out_plan: Vec<OutCol> = Vec::new();
-    for (pos, it) in stmt.items.iter().enumerate() {
-        match it {
-            SelItem::Agg { func, arg, star, out } => {
-                let default = if *star {
-                    format!("{}(*)", agg_name(*func))
-                } else {
-                    format!("{}({})", agg_name(*func), arg.clone().unwrap_or_default())
-                };
-                out_names.push(out.clone().unwrap_or(default));
-                out_plan.push(OutCol::Agg(item_agg_pos[pos].unwrap()));
-            }
-            SelItem::Col { name, out } => {
-                let idx = resolve_col(cols, name)?;
-                out_names.push(out.clone().unwrap_or_else(|| display_name(name)));
-                out_plan.push(OutCol::Group(idx));
-            }
-            SelItem::Star | SelItem::QualStar(_) => {
-                return Err("sqlite query: `*` is not allowed with aggregation/GROUP BY".to_string());
-            }
-        }
-    }
-
-    // calcula cada grupo → uma linha de saída; mantém também a linha representativa e os
-    // valores de agregação por nome, para HAVING/ORDER referenciarem.
-    // Por grupo: (linha_de_saída_projetada, linha_representante_juntada, [(nome_saída, valor)]).
-    let mut result: Vec<GroupRow> = Vec::new();
+    // por grupo: calcula a linha de saída avaliando cada item; mantém também (nome→valor) para
+    // o ORDER BY por alias e a linha representante (para colunas não agregadas).
+    let mut computed: Vec<GroupComputed> = Vec::new();
     for (_key, grows) in &groups {
-        // calcula agregados.
-        let mut states: Vec<AggState> = (0..agg_specs.len()).map(|_| AggState::new()).collect();
-        for row in grows {
-            for (si, spec) in agg_specs.iter().enumerate() {
-                if spec.star {
-                    states[si].count += 1; // COUNT(*) conta todas as linhas
-                } else if let Some(ai) = spec.arg_idx {
-                    let v = row.get(ai).unwrap_or(&Cell::Null);
-                    states[si].push(v);
-                }
-            }
-        }
-        let agg_values: Vec<Cell> = agg_specs.iter().zip(&states).map(|(spec, st)| agg_result(spec.func, st)).collect();
         let rep = grows.first().cloned().unwrap_or_default();
-        // linha de saída.
-        let mut out_row = Vec::with_capacity(out_plan.len());
+        // calcula a linha de saída primeiro (HAVING pode referir alias de saída).
+        let mut out_row = Vec::with_capacity(stmt.items.len());
         let mut named: Vec<(String, Cell)> = Vec::new();
-        for (ci, oc) in out_plan.iter().enumerate() {
-            let v = match oc {
-                OutCol::Agg(ai) => agg_values[*ai].clone(),
-                OutCol::Group(idx) => rep.get(*idx).cloned().unwrap_or(Cell::Null),
+        for (ci, it) in stmt.items.iter().enumerate() {
+            let v = match it {
+                SelItem::Expr { expr, .. } => eval_grouped_val(expr, grows, cols, db, &rep, &named)?,
+                SelItem::Star | SelItem::QualStar(_) => unreachable!(),
             };
             named.push((out_names[ci].clone(), v.clone()));
             out_row.push(v);
         }
-        result.push((out_row, rep, named));
-    }
-
-    // HAVING: avalia sobre a linha do grupo. Resolve nomes contra (a) nomes de saída
-    // [agregados/colunas] e (b) colunas do esquema juntado (representante).
-    if let Some(h) = &stmt.having {
-        let mut filtered = Vec::new();
-        for (out_row, rep, named) in result {
-            let keep = eval_having(h, &named, &rep, cols)? == Tri::True;
-            if keep {
-                filtered.push((out_row, rep, named));
+        // avalia HAVING (agregados sobre o grupo; nomes simples casam alias de saída).
+        if let Some(h) = &stmt.having {
+            if eval_having_grouped(h, grows, cols, db, &rep, &named)? != Tri::True {
+                continue;
             }
         }
-        result = filtered;
+        computed.push((out_row, named, rep));
     }
 
-    // ORDER BY: resolve cada coluna contra os nomes de saída primeiro, senão contra o
-    // esquema juntado (representante).
+    // ORDER BY: resolve cada expressão; nomes simples casam alias de saída → valor já calculado.
     if !stmt.order_by.is_empty() {
-        let mut keyed: Vec<(OrderRef, bool)> = Vec::new();
-        for (c, desc) in &stmt.order_by {
-            let r = if let Some(pos) = out_names.iter().position(|n| n.eq_ignore_ascii_case(c)) {
-                OrderRef::Out(pos)
-            } else {
-                OrderRef::Rep(resolve_col(cols, c)?)
-            };
-            keyed.push((r, *desc));
+        // pré-calcula chaves por grupo.
+        let mut idx_keys: Vec<(usize, Vec<Cell>)> = Vec::with_capacity(computed.len());
+        for (i, (_out, named, rep)) in computed.iter().enumerate() {
+            let mut k = Vec::with_capacity(stmt.order_by.len());
+            for (e, _desc) in &stmt.order_by {
+                k.push(order_grouped_value(e, named, &groups, i, cols, db, rep)?);
+            }
+            idx_keys.push((i, k));
         }
-        result.sort_by(|(oa, ra, _), (ob, rb, _)| {
-            for (r, desc) in &keyed {
-                let (va, vb) = match r {
-                    OrderRef::Out(i) => (oa.get(*i).unwrap_or(&Cell::Null), ob.get(*i).unwrap_or(&Cell::Null)),
-                    OrderRef::Rep(i) => (ra.get(*i).unwrap_or(&Cell::Null), rb.get(*i).unwrap_or(&Cell::Null)),
-                };
-                let ord = cmp_for_order(va, vb);
+        let descs: Vec<bool> = stmt.order_by.iter().map(|(_, d)| *d).collect();
+        idx_keys.sort_by(|(_, ka), (_, kb)| {
+            for (col, desc) in descs.iter().enumerate() {
+                let ord = cmp_for_order(&ka[col], &kb[col]);
                 let ord = if *desc { ord.reverse() } else { ord };
                 if ord != std::cmp::Ordering::Equal {
                     return ord;
@@ -2572,68 +3219,121 @@ fn finish_grouped(stmt: &SelectStmt, cols: &[JoinCol], rows: Vec<Vec<Cell>>) -> 
             }
             std::cmp::Ordering::Equal
         });
+        let order: Vec<usize> = idx_keys.iter().map(|(i, _)| *i).collect();
+        let snapshot = computed.clone();
+        for (dst, &src) in order.iter().enumerate() {
+            computed[dst] = snapshot[src].clone();
+        }
     }
 
-    // LIMIT.
-    if let Some(n) = stmt.limit {
-        result.truncate(n.max(0) as usize);
-    }
-    let out_rows: Vec<Vec<Cell>> = result.into_iter().map(|(o, _, _)| o).collect();
+    let out_rows: Vec<Vec<Cell>> = computed.into_iter().map(|(o, _, _)| o).collect();
     Ok((out_names, out_rows))
 }
 
-enum OrderRef {
-    Out(usize),
-    Rep(usize),
-}
-
-/// Uma linha de grupo calculada: `(linha_saída, linha_representante, [(nome_saída, valor)])`.
-type GroupRow = (Vec<Cell>, Vec<Cell>, Vec<(String, Cell)>);
-
-/// Avalia HAVING: resolve operandos primeiro contra os nomes de saída do grupo (agregados /
-/// colunas projetadas), senão contra o esquema juntado (linha representante do grupo).
-fn eval_having(expr: &Expr, named: &[(String, Cell)], rep: &[Cell], cols: &[JoinCol]) -> Result<Tri, String> {
-    let val = |op: &Operand| -> Result<Cell, String> {
-        match op {
-            Operand::Lit(c) => Ok(c.clone()),
-            Operand::Col(name) => {
-                if let Some((_, v)) = named.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
-                    return Ok(v.clone());
-                }
-                let idx = resolve_col(cols, name)?;
-                Ok(rep.get(idx).cloned().unwrap_or(Cell::Null))
+/// Avalia uma chave de ORDER BY no caminho agrupado: nome simples que case um alias de saída
+/// usa o valor já calculado; senão avalia a expressão sobre o grupo `gi`.
+fn order_grouped_value(
+    e: &ValExpr,
+    named: &[(String, Cell)],
+    groups: &[(Vec<Cell>, Vec<Vec<Cell>>)],
+    gi: usize,
+    cols: &[JoinCol],
+    db: &Db,
+    rep: &[Cell],
+) -> Result<Cell, String> {
+    if let ValExpr::Col(name) = e {
+        if let Some((_, v)) = named.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) {
+            // só usa o alias de saída se não for também uma coluna real do esquema.
+            if resolve_col(cols, name).is_err() {
+                return Ok(v.clone());
             }
         }
-    };
-    match expr {
-        Expr::Cmp(l, op, r) => {
-            let a = val(l)?;
-            let b = val(r)?;
-            Ok(match cmp_cells(&a, &b) {
-                None => Tri::Unknown,
-                Some(ord) => {
-                    use std::cmp::Ordering::*;
-                    let res = match op {
-                        CmpOp::Eq => ord == Equal,
-                        CmpOp::Ne => ord != Equal,
-                        CmpOp::Lt => ord == Less,
-                        CmpOp::Le => ord != Greater,
-                        CmpOp::Gt => ord == Greater,
-                        CmpOp::Ge => ord != Less,
-                    };
-                    Tri::from_bool(res)
-                }
+    }
+    eval_grouped_val(e, &groups[gi].1, cols, db, rep, named)
+}
+
+/// Avalia uma expressão de valor no contexto de um grupo: agregados são calculados sobre as
+/// linhas do grupo; colunas não-agregadas vêm da linha representante.
+fn eval_grouped_val(e: &ValExpr, grows: &[Vec<Cell>], cols: &[JoinCol], db: &Db, rep: &[Cell], named: &[(String, Cell)]) -> Result<Cell, String> {
+    match e {
+        ValExpr::Agg { func, arg, star } => Ok(compute_agg(*func, arg.as_deref(), *star, grows, cols, db)?),
+        ValExpr::Lit(c) => Ok(c.clone()),
+        ValExpr::Col(name) => {
+            // coluna real (da linha representante) tem prioridade; senão um alias de saída.
+            match (join_lookup(rep, cols))(name) {
+                Ok(v) => Ok(v),
+                Err(e) => named
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v.clone())
+                    .ok_or(e),
+            }
+        }
+        ValExpr::Neg(x) => {
+            let v = eval_grouped_val(x, grows, cols, db, rep, named)?;
+            Ok(match v {
+                Cell::Int(n) => Cell::Int(n.wrapping_neg()),
+                Cell::Float(f) => Cell::Float(-f),
+                Cell::Null => Cell::Null,
+                other => match numeric_affinity(&other) {
+                    Some(NumAff::Int(n)) => Cell::Int(n.wrapping_neg()),
+                    Some(NumAff::Float(f)) => Cell::Float(-f),
+                    None => Cell::Int(0),
+                },
             })
         }
+        ValExpr::Bin(op, l, r) => {
+            let a = eval_grouped_val(l, grows, cols, db, rep, named)?;
+            let b = eval_grouped_val(r, grows, cols, db, rep, named)?;
+            apply_arith(*op, &a, &b)
+        }
+        ValExpr::Scalar(sub) => {
+            let (_c, rows) = query_db(db, sub)?;
+            Ok(rows.first().and_then(|r| r.first()).cloned().unwrap_or(Cell::Null))
+        }
+    }
+}
+
+/// Calcula uma agregação sobre as linhas de um grupo (avaliando o argumento por linha).
+fn compute_agg(
+    func: AggFn,
+    arg: Option<&ValExpr>,
+    star: bool,
+    grows: &[Vec<Cell>],
+    cols: &[JoinCol],
+    db: &Db,
+) -> Result<Cell, String> {
+    let mut st = AggState::new();
+    if star {
+        st.count = grows.len() as i64; // COUNT(*) conta todas as linhas do grupo
+    } else if let Some(a) = arg {
+        for row in grows {
+            let lookup = join_lookup(row, cols);
+            let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+            let v = eval_val(a, &ctx)?;
+            st.push(&v);
+        }
+    }
+    Ok(agg_result(func, &st))
+}
+
+/// HAVING no caminho agrupado: avalia o predicado com agregados calculados sobre o grupo.
+fn eval_having_grouped(expr: &Expr, grows: &[Vec<Cell>], cols: &[JoinCol], db: &Db, rep: &[Cell], named: &[(String, Cell)]) -> Result<Tri, String> {
+    match expr {
+        Expr::Cmp(l, op, r) => {
+            let a = eval_grouped_val(l, grows, cols, db, rep, named)?;
+            let b = eval_grouped_val(r, grows, cols, db, rep, named)?;
+            Ok(cmp_to_tri(*op, &a, &b))
+        }
         Expr::IsNull(o, negated) => {
-            let v = val(o)?;
+            let v = eval_grouped_val(o, grows, cols, db, rep, named)?;
             let is_null = matches!(v, Cell::Null);
             Ok(Tri::from_bool(if *negated { !is_null } else { is_null }))
         }
         Expr::Like(o, pat, negated) => {
-            let v = val(o)?;
-            let pp = val(pat)?;
-            match (&v, &pp) {
+            let v = eval_grouped_val(o, grows, cols, db, rep, named)?;
+            let p = eval_grouped_val(pat, grows, cols, db, rep, named)?;
+            match (&v, &p) {
                 (Cell::Text(s), Cell::Text(pattern)) => {
                     let m = like_match(pattern, s);
                     Ok(Tri::from_bool(if *negated { !m } else { m }))
@@ -2641,17 +3341,53 @@ fn eval_having(expr: &Expr, named: &[(String, Cell)], rep: &[Cell], cols: &[Join
                 _ => Ok(Tri::Unknown),
             }
         }
-        Expr::Not(e) => Ok(match eval_having(e, named, rep, cols)? {
-            Tri::True => Tri::False,
-            Tri::False => Tri::True,
-            Tri::Unknown => Tri::Unknown,
-        }),
+        Expr::In(o, rhs, negated) => {
+            let v = eval_grouped_val(o, grows, cols, db, rep, named)?;
+            let candidates: Vec<Cell> = match rhs {
+                InRhs::List(items) => items
+                    .iter()
+                    .map(|e| eval_grouped_val(e, grows, cols, db, rep, named))
+                    .collect::<Result<_, _>>()?,
+                InRhs::Sub(sub) => {
+                    let (_c, rows) = query_db(db, sub)?;
+                    rows.iter().map(|r| r.first().cloned().unwrap_or(Cell::Null)).collect()
+                }
+            };
+            let tri = if matches!(v, Cell::Null) {
+                Tri::Unknown
+            } else {
+                let mut saw_null = false;
+                let mut found = false;
+                for c in &candidates {
+                    if matches!(c, Cell::Null) {
+                        saw_null = true;
+                    } else if cmp_cells(&v, c) == Some(std::cmp::Ordering::Equal) {
+                        found = true;
+                        break;
+                    }
+                }
+                if found {
+                    Tri::True
+                } else if saw_null {
+                    Tri::Unknown
+                } else {
+                    Tri::False
+                }
+            };
+            Ok(if *negated { tri_not(tri) } else { tri })
+        }
+        Expr::Exists(sub, negated) => {
+            let (_c, rows) = query_db(db, sub)?;
+            let exists = !rows.is_empty();
+            Ok(Tri::from_bool(if *negated { !exists } else { exists }))
+        }
+        Expr::Not(e) => Ok(tri_not(eval_having_grouped(e, grows, cols, db, rep, named)?)),
         Expr::And(a, b) => {
-            let x = eval_having(a, named, rep, cols)?;
+            let x = eval_having_grouped(a, grows, cols, db, rep, named)?;
             if x == Tri::False {
                 return Ok(Tri::False);
             }
-            let y = eval_having(b, named, rep, cols)?;
+            let y = eval_having_grouped(b, grows, cols, db, rep, named)?;
             Ok(match (x, y) {
                 (_, Tri::False) => Tri::False,
                 (Tri::True, Tri::True) => Tri::True,
@@ -2659,11 +3395,11 @@ fn eval_having(expr: &Expr, named: &[(String, Cell)], rep: &[Cell], cols: &[Join
             })
         }
         Expr::Or(a, b) => {
-            let x = eval_having(a, named, rep, cols)?;
+            let x = eval_having_grouped(a, grows, cols, db, rep, named)?;
             if x == Tri::True {
                 return Ok(Tri::True);
             }
-            let y = eval_having(b, named, rep, cols)?;
+            let y = eval_having_grouped(b, grows, cols, db, rep, named)?;
             Ok(match (x, y) {
                 (_, Tri::True) => Tri::True,
                 (Tri::False, Tri::False) => Tri::False,
@@ -2931,7 +3667,9 @@ mod tests {
         let mut p = P { t: toks, i: 0 };
         let expr = parse_where(&mut p).unwrap().unwrap();
         let cols: Vec<String> = cols.iter().map(|s| s.to_string()).collect();
-        eval(&expr, rowid, row, &cols).unwrap()
+        let lookup = flat_ctx(rowid, row, &cols);
+        let ctx = EvalCtx { lookup: &lookup, db: None };
+        eval_expr(&expr, &ctx).unwrap()
     }
 
     #[test]
@@ -3185,6 +3923,214 @@ mod tests {
         assert_eq!(names, vec!["Bruno", "Bia", "Ana", "Alice"]);
     }
 
+    // ── SELECT extras (DISTINCT, OFFSET, OUTER JOIN, aritmética, subconsultas) ──
+
+    #[test]
+    fn select_distinct_dedups() {
+        let p = make_test_db("distinct");
+        // age tem 30 duas vezes → DISTINCT colapsa.
+        let (_c, rows) = query(&p, "SELECT DISTINCT age FROM u ORDER BY age").unwrap();
+        let ages: Vec<i64> = rows.iter().map(|r| match r[0] { Cell::Int(n) => n, _ => -1 }).collect();
+        assert_eq!(ages, vec![25, 30, 41]);
+        // sem DISTINCT são 4 linhas.
+        let (_c, rows) = query(&p, "SELECT age FROM u").unwrap();
+        assert_eq!(rows.len(), 4);
+    }
+
+    #[test]
+    fn select_limit_offset_both_syntaxes() {
+        let p = make_test_db("offset");
+        // ORDER BY id; LIMIT 2 OFFSET 1 → 2.ª e 3.ª linhas.
+        let (_c, rows) = query(&p, "SELECT id FROM u ORDER BY id LIMIT 2 OFFSET 1").unwrap();
+        let ids: Vec<i64> = rows.iter().map(|r| match r[0] { Cell::Int(n) => n, _ => -1 }).collect();
+        assert_eq!(ids, vec![2, 3]);
+        // sintaxe `LIMIT m, n` (= OFFSET m LIMIT n).
+        let (_c, rows) = query(&p, "SELECT id FROM u ORDER BY id LIMIT 1, 2").unwrap();
+        let ids: Vec<i64> = rows.iter().map(|r| match r[0] { Cell::Int(n) => n, _ => -1 }).collect();
+        assert_eq!(ids, vec![2, 3]);
+        // OFFSET além do fim → vazio.
+        let (_c, rows) = query(&p, "SELECT id FROM u ORDER BY id LIMIT 5 OFFSET 10").unwrap();
+        assert!(rows.is_empty());
+    }
+
+    /// Cria duas tabelas com uma linha sem correspondência para testar LEFT JOIN.
+    fn make_join_db(tag: &str) -> String {
+        let dir = std::env::temp_dir().join("ayize_sqlite_ljoin_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("{tag}.db"));
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)").unwrap();
+        exec(&p, "CREATE TABLE books (id INTEGER PRIMARY KEY, aid INT, title TEXT)").unwrap();
+        // Ana(1) e Bob(2); Carol(3) não tem livros.
+        exec(&p, "INSERT INTO authors (name) VALUES ('Ana'), ('Bob'), ('Carol')").unwrap();
+        exec(&p, "INSERT INTO books (aid, title) VALUES (1, 'X'), (1, 'Y'), (2, 'Z')").unwrap();
+        p
+    }
+
+    #[test]
+    fn select_left_join_fills_null() {
+        let p = make_join_db("left");
+        let (cols, rows) = query(
+            &p,
+            "SELECT a.name, b.title FROM authors a LEFT JOIN books b ON a.id = b.aid ORDER BY a.name, b.title",
+        )
+        .unwrap();
+        assert_eq!(cols, vec!["name", "title"]);
+        // Carol sem livros → title NULL.
+        assert_eq!(rows, vec![
+            vec![Cell::Text("Ana".into()), Cell::Text("X".into())],
+            vec![Cell::Text("Ana".into()), Cell::Text("Y".into())],
+            vec![Cell::Text("Bob".into()), Cell::Text("Z".into())],
+            vec![Cell::Text("Carol".into()), Cell::Null],
+        ]);
+        // `LEFT OUTER JOIN` é equivalente.
+        let (_c, rows2) = query(
+            &p,
+            "SELECT a.name, b.title FROM authors a LEFT OUTER JOIN books b ON a.id = b.aid ORDER BY a.name, b.title",
+        )
+        .unwrap();
+        assert_eq!(rows2.len(), 4);
+    }
+
+    #[test]
+    fn arith_div_is_integer_when_both_ints() {
+        let p = make_test_db("arith");
+        // 7/2 = 3 (divisão inteira); 7.0/2 = 3.5 (real); 7%3 = 1.
+        let (_c, rows) = query(&p, "SELECT 7/2, 7.0/2, 7%3, 2+3*4 FROM u LIMIT 1").unwrap();
+        assert_eq!(rows[0][0], Cell::Int(3));
+        assert_eq!(rows[0][1], Cell::Float(3.5));
+        assert_eq!(rows[0][2], Cell::Int(1));
+        assert_eq!(rows[0][3], Cell::Int(14)); // precedência: 3*4 antes de +
+        // divisão por zero → NULL.
+        let (_c, rows) = query(&p, "SELECT 1/0 FROM u LIMIT 1").unwrap();
+        assert_eq!(rows[0][0], Cell::Null);
+        // menos unário e parênteses.
+        let (_c, rows) = query(&p, "SELECT -(2+3) FROM u LIMIT 1").unwrap();
+        assert_eq!(rows[0][0], Cell::Int(-5));
+    }
+
+    #[test]
+    fn arith_in_select_and_order_by() {
+        let dir = std::env::temp_dir().join("ayize_sqlite_arith_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("a.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE items (id INTEGER PRIMARY KEY, price INT, qty INT)").unwrap();
+        exec(&p, "INSERT INTO items (price, qty) VALUES (10, 2), (5, 5), (3, 1)").unwrap();
+        // price*qty: 20, 25, 3 → ORDER BY DESC.
+        let (cols, rows) = query(&p, "SELECT id, price*qty AS total FROM items ORDER BY total DESC").unwrap();
+        assert_eq!(cols, vec!["id", "total"]);
+        let totals: Vec<i64> = rows.iter().map(|r| match r[1] { Cell::Int(n) => n, _ => -1 }).collect();
+        assert_eq!(totals, vec![25, 20, 3]);
+    }
+
+    #[test]
+    fn string_concat() {
+        let p = make_test_db("concat");
+        let (_c, rows) = query(&p, "SELECT name || '!' FROM u WHERE name = 'Ana'").unwrap();
+        assert_eq!(rows[0][0], Cell::Text("Ana!".into()));
+        // NULL em qualquer lado → NULL.
+        let (_c, rows) = query(&p, "SELECT score || 'x' FROM u WHERE name = 'Alice'").unwrap();
+        assert_eq!(rows[0][0], Cell::Null);
+        // número concatenado vira texto.
+        let (_c, rows) = query(&p, "SELECT 'age=' || age FROM u WHERE name = 'Ana'").unwrap();
+        assert_eq!(rows[0][0], Cell::Text("age=30".into()));
+    }
+
+    #[test]
+    fn agg_over_expression() {
+        let dir = std::env::temp_dir().join("ayize_sqlite_aggexpr_ut");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("a.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE s (id INTEGER PRIMARY KEY, a INT, b INT)").unwrap();
+        exec(&p, "INSERT INTO s (a, b) VALUES (2, 3), (4, 5)").unwrap();
+        // SUM(a*b) = 6 + 20 = 26.
+        let (_c, rows) = query(&p, "SELECT SUM(a*b) FROM s").unwrap();
+        assert_eq!(rows[0][0], Cell::Int(26));
+    }
+
+    #[test]
+    fn scalar_subquery_in_where_and_select() {
+        let p = make_test_db("scalar");
+        // WHERE age = (SELECT MAX(age) ...) → Alice(41).
+        let (_c, rows) = query(&p, "SELECT name FROM u WHERE age = (SELECT MAX(age) FROM u)").unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("Alice".into())]]);
+        // subconsulta escalar na projeção.
+        let (_c, rows) = query(&p, "SELECT name, (SELECT COUNT(*) FROM u) AS total FROM u WHERE name = 'Ana'").unwrap();
+        assert_eq!(rows[0][1], Cell::Int(4));
+    }
+
+    #[test]
+    fn in_subquery_and_list() {
+        let p = make_join_db("insub");
+        // autores que TÊM livros: IN (SELECT aid FROM books).
+        let (_c, rows) = query(
+            &p,
+            "SELECT name FROM authors WHERE id IN (SELECT aid FROM books) ORDER BY name",
+        )
+        .unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("Ana".into())], vec![Cell::Text("Bob".into())]]);
+        // NOT IN → Carol.
+        let (_c, rows) = query(
+            &p,
+            "SELECT name FROM authors WHERE id NOT IN (SELECT aid FROM books) ORDER BY name",
+        )
+        .unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("Carol".into())]]);
+        // IN com lista literal.
+        let (_c, rows) = query(&p, "SELECT name FROM authors WHERE id IN (1, 3) ORDER BY name").unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("Ana".into())], vec![Cell::Text("Carol".into())]]);
+    }
+
+    #[test]
+    fn exists_subquery() {
+        let p = make_join_db("exists");
+        // EXISTS correlacionado não é suportado; usamos EXISTS não-correlacionado.
+        let (_c, rows) = query(
+            &p,
+            "SELECT name FROM authors WHERE EXISTS (SELECT 1 FROM books WHERE aid = 2) ORDER BY name",
+        )
+        .unwrap();
+        // a subconsulta tem linhas → todos os autores passam.
+        assert_eq!(rows.len(), 3);
+        // EXISTS de um conjunto vazio → nenhum.
+        let (_c, rows) = query(
+            &p,
+            "SELECT name FROM authors WHERE EXISTS (SELECT 1 FROM books WHERE aid = 99)",
+        )
+        .unwrap();
+        assert!(rows.is_empty());
+    }
+
+    #[test]
+    fn subquery_in_from() {
+        let p = make_test_db("fromsub");
+        let (cols, rows) = query(
+            &p,
+            "SELECT s.name FROM (SELECT name, age FROM u WHERE age >= 30) AS s ORDER BY s.name",
+        )
+        .unwrap();
+        assert_eq!(cols, vec!["name"]);
+        let names: Vec<String> = rows.iter().map(|r| match &r[0] { Cell::Text(t) => t.clone(), _ => String::new() }).collect();
+        assert_eq!(names, vec!["Alice", "Ana", "Bia"]);
+    }
+
+    #[test]
+    fn arith_int_division_semantics_unit() {
+        // documenta a escolha: `/` inteiro quando ambos inteiros; real se algum real.
+        assert_eq!(apply_arith(ArithOp::Div, &Cell::Int(7), &Cell::Int(2)).unwrap(), Cell::Int(3));
+        assert_eq!(apply_arith(ArithOp::Div, &Cell::Int(-7), &Cell::Int(2)).unwrap(), Cell::Int(-3));
+        assert_eq!(apply_arith(ArithOp::Div, &Cell::Float(7.0), &Cell::Int(2)).unwrap(), Cell::Float(3.5));
+        assert_eq!(apply_arith(ArithOp::Div, &Cell::Int(1), &Cell::Int(0)).unwrap(), Cell::Null);
+        assert_eq!(apply_arith(ArithOp::Mod, &Cell::Int(7), &Cell::Int(3)).unwrap(), Cell::Int(1));
+        assert_eq!(apply_arith(ArithOp::Add, &Cell::Int(2), &Cell::Null).unwrap(), Cell::Null);
+        assert_eq!(apply_arith(ArithOp::Concat, &Cell::Text("a".into()), &Cell::Int(3)).unwrap(), Cell::Text("a3".into()));
+    }
+
     #[test]
     fn delete_update_with_rich_where() {
         let mut schema = empty_schema();
@@ -3432,6 +4378,63 @@ mod tests {
             "SELECT age, score FROM u ORDER BY age ASC, score DESC",
             "SELECT u.id, d.region FROM u JOIN d ON u.dept = d.name ORDER BY u.id",
             "SELECT d.region, COUNT(*) AS n FROM u JOIN d ON u.dept = d.name GROUP BY d.region ORDER BY d.region",
+        ];
+        for q in cases {
+            let (cols, rows) = query(&p, q).unwrap();
+            let ours = rows_to_py_repr(&cols, &rows);
+            let theirs = python_query(&p, q);
+            assert_eq!(ours, theirs, "mismatch for: {q}");
+        }
+    }
+
+    /// Validação cruzada dos *extras* (DISTINCT, OFFSET, LEFT JOIN, aritmética, `||`, scalar
+    /// subquery, IN (SELECT…), EXISTS, FROM (SELECT…)) contra o `sqlite3` do Python (gated).
+    #[test]
+    fn integration_python_select_extras() {
+        if std::env::var("AYIZE_SQLITE_PY").is_err() {
+            return;
+        }
+        let dir = std::env::temp_dir().join("ayize_sqlite_extras_it");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("ex.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT)").unwrap();
+        exec(&p, "CREATE TABLE books (id INTEGER PRIMARY KEY, aid INT, price INT, qty INT, title TEXT)").unwrap();
+        exec(&p, "INSERT INTO authors (name) VALUES ('Ana'), ('Bob'), ('Carol')").unwrap();
+        exec(
+            &p,
+            "INSERT INTO books (aid, price, qty, title) VALUES \
+             (1, 10, 2, 'X'), (1, 5, 5, 'Y'), (2, 3, 1, 'Z'), (2, 3, 4, 'Z')",
+        )
+        .unwrap();
+        let cases = [
+            // DISTINCT
+            "SELECT DISTINCT price FROM books ORDER BY price",
+            "SELECT DISTINCT aid, price FROM books ORDER BY aid, price",
+            // LIMIT/OFFSET (ambas as sintaxes)
+            "SELECT id FROM books ORDER BY id LIMIT 2 OFFSET 1",
+            "SELECT id FROM books ORDER BY id LIMIT 1, 2",
+            // LEFT JOIN com NULLs (Carol não tem livros)
+            "SELECT a.name, b.title FROM authors a LEFT JOIN books b ON a.id = b.aid ORDER BY a.name, b.title",
+            // aritmética em SELECT + ORDER BY
+            "SELECT id, price*qty AS total FROM books ORDER BY total DESC, id",
+            "SELECT 7/2, 7.0/2, 7%3, 2+3*4, -(1+2) FROM books LIMIT 1",
+            // concatenação
+            "SELECT title || '-' || aid FROM books ORDER BY id",
+            "SELECT 'p=' || price FROM books ORDER BY id",
+            // agregação sobre expressão
+            "SELECT aid, SUM(price*qty) AS rev FROM books GROUP BY aid ORDER BY aid",
+            // subconsulta escalar
+            "SELECT name FROM authors WHERE id = (SELECT MAX(aid) FROM books)",
+            "SELECT id, (SELECT COUNT(*) FROM books) AS n FROM books ORDER BY id LIMIT 1",
+            // IN (SELECT…) / NOT IN
+            "SELECT name FROM authors WHERE id IN (SELECT aid FROM books) ORDER BY name",
+            "SELECT name FROM authors WHERE id NOT IN (SELECT aid FROM books) ORDER BY name",
+            // EXISTS (não-correlacionado)
+            "SELECT name FROM authors WHERE EXISTS (SELECT 1 FROM books WHERE aid = 2) ORDER BY name",
+            // FROM (SELECT…)
+            "SELECT s.aid, s.total FROM (SELECT aid, price*qty AS total FROM books) AS s ORDER BY s.total DESC, s.aid",
         ];
         for q in cases {
             let (cols, rows) = query(&p, q).unwrap();
