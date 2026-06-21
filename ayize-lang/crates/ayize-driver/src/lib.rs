@@ -64,6 +64,18 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     let mut resolver = Resolver::new();
     resolver.resolve_program(&prog);
     let mut diags = resolver.diags;
+    // Imports não usados → ERRO E0432 (estilo Go). Heurística conservadora: um import
+    // `binding` é considerado usado sse `binding.` aparecer em qualquer parte do código
+    // (uso por membro, ex.: `math.sqrt(..)`). Só erra quando NUNCA aparece — seguro.
+    for (_module, binding) in &prog.imports {
+        let needle = format!("{binding}.");
+        if !src.contains(&needle) {
+            diags.push(Diagnostic::error(
+                "E0432",
+                format!("imported module `{binding}` is never used"),
+            ));
+        }
+    }
     for f in &prog.functions {
         if let Some(d) = check_function(f) {
             diags.push(d);
@@ -908,6 +920,32 @@ fn main() {
         let src = "fn main() { return desconhecido }";
         let diags = analyse(src).unwrap();
         assert!(diags.iter().any(|d| d.code == "E0425"));
+    }
+
+    #[test]
+    fn analise_apanha_variavel_local_nao_usada_e0431() {
+        // Estilo Go: ligação local não usada → ERRO E0431 (bloqueia run/check).
+        let diags = analyse("fn main() { let x = 1  return 0 }").unwrap();
+        assert!(diags.iter().any(|d| d.code == "E0431" && d.is_error()), "diags: {diags:?}");
+        // `_`-prefixo é a escotilha de fuga: sem erro.
+        assert!(analyse("fn main() { let _x = 1  return 0 }").unwrap().iter().all(|d| !d.is_error()));
+    }
+
+    #[test]
+    fn analise_param_nao_usado_nao_bloqueia() {
+        // Parâmetro não usado é tolerado (Go): no máximo um aviso, nunca erro.
+        let diags = analyse("fn f(a, b) { return a } fn main() { return f(1, 2) }").unwrap();
+        assert!(diags.iter().all(|d| !d.is_error()), "diags: {diags:?}");
+    }
+
+    #[test]
+    fn analise_apanha_import_nao_usado_e0432() {
+        // Estilo Go: import nunca referenciado (`math.`) → ERRO E0432.
+        let diags = analyse("import math\nfn main() { return 0 }").unwrap();
+        assert!(diags.iter().any(|d| d.code == "E0432" && d.is_error()), "diags: {diags:?}");
+        // import usado (`math.sqrt`) → sem erro.
+        let ok = analyse("import math\nfn main() { return math.sqrt(4.0) }").unwrap();
+        assert!(ok.iter().all(|d| !d.is_error()), "diags: {ok:?}");
     }
 
     #[test]

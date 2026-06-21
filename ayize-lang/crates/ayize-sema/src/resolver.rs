@@ -22,8 +22,24 @@ const BUILTINS: &[&str] = &[
     "recv_ok",
 ];
 
+/// Categoria de um símbolo declarado num escopo. Distingue parâmetros de funções
+/// (que, à imagem do Go, PODEM ficar por usar sem erro) de ligações locais (`let`,
+/// variáveis de `for`/`match`, etc.) cujo não-uso é um ERRO de compilação.
+#[derive(Clone, Copy, PartialEq)]
+enum SymKind {
+    /// Parâmetro de função/método/lambda — não-uso é tolerado (aviso, nunca erro).
+    Param,
+    /// Ligação local (`let`, `for`, `match`, `if let`, comprehension, `select`) —
+    /// não-uso é um erro E0431 (estilo Go).
+    Local,
+    /// Nome global (builtin, função, import, variante de enum) — descartado sem
+    /// reportar; o não-uso de imports é tratado à parte no driver (E0432).
+    Global,
+}
+
 struct Sym {
     used: bool,
+    kind: SymKind,
 }
 
 #[derive(Default)]
@@ -46,20 +62,37 @@ impl Resolver {
     fn end(&mut self) {
         let scope = self.scopes.pop().expect("escopo desbalanceado");
         for (name, sym) in scope {
-            if !sym.used && !name.starts_with('_') {
-                self.diags.push(Diagnostic::warn(
-                    "W0001",
+            if sym.used || name.starts_with('_') {
+                continue; // usado, ou intencionalmente não usado (`_`).
+            }
+            match sym.kind {
+                // Ligação local não usada → ERRO E0431 (estilo Go).
+                SymKind::Local => self.diags.push(Diagnostic::error(
+                    "E0431",
                     format!("variable `{name}` is never used (prefix with `_` if intentional)"),
-                ));
+                )),
+                // Parâmetro não usado → apenas aviso (Go permite-o; não bloqueia).
+                SymKind::Param => self.diags.push(Diagnostic::warn(
+                    "W0001",
+                    format!("parameter `{name}` is never used (prefix with `_` if intentional)"),
+                )),
+                // Globais (builtins, funções, imports, variantes) não são reportados aqui.
+                SymKind::Global => {}
             }
         }
     }
 
-    fn declare(&mut self, name: &str) {
+    /// Declara um nome no escopo actual com uma categoria explícita.
+    fn declare_kind(&mut self, name: &str, kind: SymKind) {
         self.scopes
             .last_mut()
             .expect("sem escopo")
-            .insert(name.to_string(), Sym { used: false });
+            .insert(name.to_string(), Sym { used: false, kind });
+    }
+
+    /// Declara uma ligação LOCAL (`let`/`for`/`match`/…): não-uso é erro E0431.
+    fn declare(&mut self, name: &str) {
+        self.declare_kind(name, SymKind::Local);
     }
 
     /// Declara as ligações de um padrão (incl. as dos campos de um construtor).
@@ -94,18 +127,20 @@ impl Resolver {
     pub fn resolve_program(&mut self, prog: &Program) {
         self.begin(); // escopo global
         for &builtin in BUILTINS {
-            self.declare(builtin); // funções nativas embutidas (ver ayize-interp)
+            self.declare_kind(builtin, SymKind::Global); // funções nativas embutidas
         }
         for (_module, binding) in &prog.imports {
-            self.declare(binding); // `import log` põe `log` (ou o alias `as`) em scope
+            // `import log` põe `log` (ou o alias `as`) em scope. O não-uso de imports
+            // é tratado no driver (E0432), não aqui — por isso é Global.
+            self.declare_kind(binding, SymKind::Global);
         }
         for f in &prog.functions {
-            self.declare(&f.name);
+            self.declare_kind(&f.name, SymKind::Global);
         }
         // Variantes de `enum` (`Circle`, `Empty`) — construtores/valores globais.
         for e in &prog.enums {
             for v in &e.variants {
-                self.declare(&v.name);
+                self.declare_kind(&v.name, SymKind::Global);
             }
         }
         for f in &prog.functions {
@@ -126,7 +161,7 @@ impl Resolver {
     fn resolve_fn_body(&mut self, f: &Function) {
         self.begin();
         for p in &f.params {
-            self.declare(&p.name);
+            self.declare_kind(&p.name, SymKind::Param); // params: não-uso é só aviso (Go).
         }
         for s in &f.body {
             self.resolve_stmt(&s.node);
@@ -306,7 +341,7 @@ impl Resolver {
             Expr::Lambda { params, body } => {
                 self.begin();
                 for p in params {
-                    self.declare(p);
+                    self.declare_kind(p, SymKind::Param); // params de lambda: aviso, não erro.
                 }
                 for s in body {
                     self.resolve_stmt(&s.node);
