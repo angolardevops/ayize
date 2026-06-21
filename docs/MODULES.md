@@ -120,6 +120,22 @@ texto. Validado contra o `unicodedata` do Python.
 | `text.nfc(s: string) -> string` | composição canónica (a forma mais comum) |
 | `text.nfd(s: string) -> string` | decomposição canónica |
 | `text.nfkc(s: string) -> string` · `text.nfkd(s) -> string` | formas de compatibilidade (ex.: `ﬁ`→`fi`, `½`→`1⁄2`) |
+| `text.levenshtein(a, b) -> int` · `text.similarity(a, b) -> float` | distância de edição (code points) · score `[0,1]` |
+
+### `chat`
+Templates de **conversa** — renderiza `[{role, content}, …]` no formato de prompt de um
+modelo (sem o motor Jinja completo).
+
+| Função | Descrição |
+|---|---|
+| `chat.render(messages: list[map], format: string, add_generation_prompt?: bool) -> Result<string>` | formatos: `chatml`, `llama2`, `plain` |
+
+### `retry`
+Repetição com **backoff exponencial** para chamadas de rede/API.
+
+| Função | Descrição |
+|---|---|
+| `retry.run(attempts: int, base_ms: int, f: fn) -> any` | corre `f()` (0 args); repete enquanto devolver `Err`, recuo `base_ms·2ⁱ` (tecto 60 s); devolve o `Ok` ou o último `Err` |
 
 ### `vec`
 Operações de **vetores/embeddings** — a base do *retrieval* (RAG). Sobre `list[float]`.
@@ -343,6 +359,7 @@ Faz *parse* do `argv` (`--chave=valor`, `--flag`) num objecto `Args`.
 | `json.parse(text) -> Result<any>` | JSON → nil/bool/int/float/string/list/map |
 | `json.to_string(v) -> Result<string>` | serializa compacto |
 | `json.jq(v, indent?: int = 2) -> Result<string>` | *pretty-print* com indentação |
+| `json.repair(s: string) -> Result<string>` | repara JSON quase-válido de um LLM (*code fences*, prosa, vírgulas finais) → JSON canónico |
 
 ### `toml`
 Config TOML (sobre a mesma árvore do JSON).

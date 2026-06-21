@@ -45,6 +45,77 @@ pub fn parse(src: &str) -> Result<Json, String> {
     Ok(v)
 }
 
+/// **Repara** JSON quase-válido (tipicamente produzido por um LLM) e devolve a forma
+/// canónica re-serializada. Aplica, por esta ordem: remoção de *code fences* markdown
+/// (```` ```json … ``` ````), extração do valor JSON (do 1.º `{`/`[` ao `}`/`]` que
+/// fecha), e remoção de **vírgulas finais** antes de `}`/`]` (respeitando strings).
+/// Depois faz o parse normal — se ainda assim falhar, devolve `Err` (não inventa dados).
+pub fn repair(src: &str) -> Result<String, String> {
+    let mut s = src.trim();
+    // 1. remove code fences ```json ... ``` ou ``` ... ```
+    if let Some(rest) = s.strip_prefix("```") {
+        // salta a info de linguagem até à primeira newline
+        let after = rest.find('\n').map(|i| &rest[i + 1..]).unwrap_or(rest);
+        s = after.strip_suffix("```").unwrap_or(after).trim();
+    }
+    // 2. extrai do 1.º { ou [ até ao } ou ] correspondente (ignora prosa à volta).
+    let start = s.find(['{', '[']);
+    let end = s.rfind(['}', ']']);
+    let core = match (start, end) {
+        (Some(a), Some(b)) if b >= a => &s[a..=b],
+        _ => s,
+    };
+    // 3. remove vírgulas finais (`,` seguida de `}`/`]`), fora de strings.
+    let cleaned = strip_trailing_commas(core);
+    // 4. valida com o parser normal; devolve a forma canónica.
+    let v = parse(&cleaned)?;
+    Ok(to_string(&v))
+}
+
+/// Remove vírgulas finais antes de `}`/`]`, ignorando o que está dentro de strings.
+fn strip_trailing_commas(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut in_str = false;
+    let mut esc = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if in_str {
+            out.push(c);
+            if esc {
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+            } else if c == '"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '"' {
+            in_str = true;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == ',' {
+            // olha o próximo não-espaço: se for } ou ], salta a vírgula.
+            let mut j = i + 1;
+            while j < chars.len() && chars[j].is_whitespace() {
+                j += 1;
+            }
+            if j < chars.len() && (chars[j] == '}' || chars[j] == ']') {
+                i += 1; // descarta a vírgula
+                continue;
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
 /// Serializa um valor JSON para texto (compacto).
 pub fn to_string(v: &Json) -> String {
     let mut out = String::new();
@@ -384,6 +455,22 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repair_corrige_saida_de_llm() {
+        // code fence + prosa à volta.
+        assert_eq!(repair("Here is the JSON:\n```json\n{\"a\": 1}\n```\nDone.").unwrap(), "{\"a\":1}");
+        // vírgula final em objeto e array.
+        assert_eq!(repair("{\"a\": 1, \"b\": [2, 3,],}").unwrap(), "{\"a\":1,\"b\":[2,3]}");
+        // prosa antes/depois sem fence.
+        assert_eq!(repair("sure! [1, 2, 3] hope that helps").unwrap(), "[1,2,3]");
+        // vírgula dentro de string NÃO é tocada.
+        assert_eq!(repair("{\"x\": \"a, b,\"}").unwrap(), "{\"x\":\"a, b,\"}");
+        // já válido passa intacto (normalizado).
+        assert_eq!(repair("{\"k\":true}").unwrap(), "{\"k\":true}");
+        // irreparável → Err (não inventa).
+        assert!(repair("not json at all").is_err());
+    }
 
     /// LCG determinista (sem deps, sem Date/rand) para os testes de propriedade.
     struct Lcg(u64);
