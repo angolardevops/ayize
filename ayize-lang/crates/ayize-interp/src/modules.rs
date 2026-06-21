@@ -196,6 +196,10 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[
                 ("read_csv", data_read_csv),
                 ("from_csv", data_from_csv),
+                ("from_rows", data_from_rows),
+                ("from_cols", data_from_cols),
+                ("frame", data_frame),
+                ("column", data_column),
                 ("read_parquet", data_read_parquet),
             ],
         )),
@@ -2995,6 +2999,65 @@ fn data_from_csv(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Frame", Frame::from_csv_rows(rows)?))
 }
 
+/// `data.from_rows(rows)` onde `rows` é `list[map]` (cada mapa = uma linha,
+/// nome→valor já tipado) → Frame. É a ponte SQL→Frame: o `list[map]` que os clientes
+/// SQL devolvem materializa-se num Frame colunar (união de chaves, falta → null,
+/// tipos preservados/promovidos).
+fn data_from_rows(args: &[Value]) -> Result<Value, String> {
+    let rows = match args.first() {
+        Some(Value::List(xs)) => xs
+            .borrow()
+            .iter()
+            .map(|row| match row {
+                Value::Map(m) => Ok(m
+                    .borrow()
+                    .iter()
+                    .map(|(k, v)| (k.clone(), value_to_cell(v)))
+                    .collect::<Vec<_>>()),
+                _ => Err(crate::codes::err(Code::E0531, "from_rows expects a list of maps (one map per row)")),
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+        _ => return Err(crate::codes::err(Code::E0533, "from_rows expects a list of maps")),
+    };
+    Ok(obj("Frame", Frame::from_rows(rows)))
+}
+
+/// `data.from_cols(cols)` onde `cols` é `map[string -> list]` (nome→valores) → Frame.
+/// Todas as listas têm de ter o mesmo comprimento (erro claro se não).
+fn data_from_cols(args: &[Value]) -> Result<Value, String> {
+    let cols = match args.first() {
+        Some(Value::Map(m)) => m
+            .borrow()
+            .iter()
+            .map(|(name, v)| match v {
+                Value::List(xs) => {
+                    Ok((name.clone(), xs.borrow().iter().map(value_to_cell).collect::<Vec<_>>()))
+                }
+                _ => Err(crate::codes::err(Code::E0531, "from_cols expects a map of name -> list")),
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+        _ => return Err(crate::codes::err(Code::E0533, "from_cols expects a map of name -> list")),
+    };
+    Ok(obj("Frame", Frame::from_cols(cols)?))
+}
+
+/// `data.frame()` → Frame vazio (zero colunas, zero linhas).
+fn data_frame(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Frame", Frame::empty()))
+}
+
+/// `data.column(list)` → uma Column (série tipada) a partir de uma lista de valores.
+/// É o mesmo tipo `Column` que `frame.col(...)` devolve.
+fn data_column(args: &[Value]) -> Result<Value, String> {
+    match args.first() {
+        Some(Value::List(xs)) => {
+            let col: Vec<Cell> = frame::coerce_column(xs.borrow().iter().map(value_to_cell).collect());
+            Ok(obj("Column", col))
+        }
+        _ => Err(crate::codes::err(Code::E0533, "column expects a list of values")),
+    }
+}
+
 /// `data.read_parquet(path)` → Frame. Requer a feature `parquet` (Arrow); sem ela,
 /// erro claro a dizer como recompilar.
 fn data_read_parquet(args: &[Value]) -> Result<Value, String> {
@@ -3138,6 +3201,8 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             }
             Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
         }
+        "to_csv" => Ok(Value::Str(Rc::new(f.to_csv()))),
+        "to_json" => Ok(Value::Str(Rc::new(f.to_json()))),
         _ => Err(format!("Frame has no method `{method}`")),
     }
 }

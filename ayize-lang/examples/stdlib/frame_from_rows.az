@@ -1,0 +1,32 @@
+// SQL→Frame→export: o que um cliente SQL devolve é uma list[map] (uma linha por
+// mapa, nome→valor já tipado). data.from_rows materializa-a num Frame colunar e
+// fecha o caminho DB→Frame→CSV/JSON (sem precisar de Parquet).
+import data
+
+fn main() {
+    // Simula o resultado de uma query: list[map] com chaves irregulares e tipos
+    // mistos (a 3ª linha não tem `bonus` → null nessa coluna).
+    let rows = [
+        {"regiao": "norte", "valor": 100, "bonus": 5},
+        {"regiao": "sul",   "valor": 200, "bonus": 10},
+        {"regiao": "norte", "valor": 50},
+        {"regiao": "sul",   "valor": 75,  "bonus": 3},
+    ]
+
+    let df = data.from_rows(rows)
+    print("schema = ${df.schema()}")
+    print("shape  = ${df.shape()}")
+
+    // filter (vetorizado por coluna) + group_by, como num pipeline de dados.
+    let grandes = df.filter(df.col("valor").ge(75))
+    let por_regiao = grandes.group_by("regiao", {"valor": "sum"})
+
+    // exporta sem Parquet: CSV e JSON.
+    print("CSV:")
+    print(por_regiao.to_csv())
+    print("JSON = ${df.to_json()}")
+
+    // from_cols: o caminho colunar (map[string -> list]).
+    let g = data.from_cols({"x": [1, 2, 3], "y": [1.5, 2.5, 3.5]})
+    print("from_cols schema = ${g.schema()}")
+}
