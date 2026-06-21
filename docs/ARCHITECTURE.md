@@ -122,8 +122,9 @@ valores entre tarefas. "Não comunicar partilhando memória; partilhar memória 
 - **modelos** — `gpt` (nanoGPT: treina + gera; LoRA via `enable_lora`), `tokenizer`
   (char/BPE), `dataset` (text/lines/jsonl/split).
 - **pesos** — `safetensors`, `checkpoint`, `quant` (Q4), **`gguf`** (ler F32/F16 + dequant
-  Q8_0/Q4_0/Q4_1/Q5_0/Q5_1; dims revertidas de ggml para row-major), **`onnx`** (parser de
-  protobuf próprio: grafo + pesos), `kvcache`.
+  dos quants de bloco lineares Q8_0/Q4_0/Q4_1/Q5_0/Q5_1 **e dos K-quants Q2_K…Q6_K**
+  — super-blocos de 256, *bit-a-bit* validados contra a referência ggml; dims revertidas de
+  ggml para row-major), **`onnx`** (parser de protobuf próprio: grafo + pesos), `kvcache`.
 - **escala** (núcleos) — **`dist`** (all_reduce/all_gather/broadcast; data-parallel ≡
   full-batch), **`vllm`** (KV-cache paginado + continuous batching), **`zero`**
   (sharding do optimizador estilo DeepSpeed; ZeRO-1 ≡ Adam, 1/N memória).
@@ -154,7 +155,7 @@ Implementado e testado é o **algoritmo**; o *runtime* de produção é integra�
 | Serving | KV-cache paginado + escalonador (`vllm`) | kernels de atenção GPU sobre os blocos |
 | ZeRO | sharding + modelo de memória (`zero`) | scatter/gather entre nós |
 | ONNX | leitor (grafo + pesos) | execução completa de todos os ops |
-| GGUF | F32/F16 + quants de bloco lineares | K-quants (Q2_K…Q6_K) |
+| GGUF | F32/F16 + quants lineares (Q8_0…Q5_1) + **K-quants Q2_K…Q6_K** (bit-a-bit vs ggml) | — |
 | Config | JSON/TOML/YAML | YAML avançado (âncoras, escalares de bloco, multi-doc) |
 
 ## 11. Invariantes mantidos

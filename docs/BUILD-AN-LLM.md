@@ -139,8 +139,9 @@ fn main() {
 ```console
 $ ayize run ayize-lang/examples/stdlib/nanogpt.az
 vocab = 13, 56 tokens
-treino: loss 2.66607666015625 → 0.00004830928810406476
-gerado = ayize treina llms. ayize tre
+treino: loss 2.666077006435755 → 0.0000482977955949459
+prompt  = ayize
+gerado  = ayize treina llms. ayize tre
 ```
 
 Treinaste um LLM de ponta a ponta — tokenização, atenção, transformer, pré-treino

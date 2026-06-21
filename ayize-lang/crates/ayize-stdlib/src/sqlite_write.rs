@@ -2,10 +2,14 @@
 //!
 //! Em vez de mutar B-trees *in-place* (a operação propensa a corromper o ficheiro), o
 //! *writer* faz: lê toda a BD (via `sqlite::Db`) → aplica a mutação SQL em memória →
-//! **serializa um ficheiro SQLite válido novo** → substitui o original **atomicamente**
-//! (escreve `.tmp` + `rename`). Assim o pior caso de um bug é um ficheiro malformado
-//! (apanhado pelos testes de *round-trip* contra o `sqlite3` real), nunca corrupção a
-//! meio da escrita; e uma falha a meio nunca deixa o ficheiro num estado parcial.
+//! **serializa um ficheiro SQLite válido novo** → substitui o original de forma **durável
+//! e atómica** (`atomic_write`: temp único + `fsync` do ficheiro antes do `rename` +
+//! `fsync` do diretório). Garantias: (a) um *bug* no serializador dá no pior caso um
+//! ficheiro malformado (apanhado pelos testes de *round-trip* contra o `sqlite3` real),
+//! não corrupção a meio; (b) uma **falha de energia/crash** não troca uma BD boa por uma
+//! truncada — ou se vê a versão antiga inteira, ou a nova inteira; (c) escritores
+//! **concorrentes** ao mesmo ficheiro não colidem no temporário (são *last-writer-wins*
+//! ao nível dos dados, mas o ficheiro fica sempre num estado válido).
 //!
 //! Suportado: tabelas *rowid* simples (`CREATE TABLE`/`INSERT`/`UPDATE`/`DELETE`/
 //! `DROP TABLE`/`DROP INDEX`, `WHERE` rico), **AUTOINCREMENT** (via `sqlite_sequence`,
@@ -3488,18 +3492,94 @@ pub fn vacuum(path: &str) -> Result<(), String> {
     atomic_write(path, &file)
 }
 
+/// Escreve `data` em `path` de forma **durável e atómica**:
+/// 1. escreve para um ficheiro temporário com nome **único** (pid + contador) — dois
+///    escritores concorrentes não colidem no mesmo `.tmp`;
+/// 2. `fsync` do temporário **antes** do `rename` (os dados ficam no disco, não só na
+///    page cache) — uma falha de energia não troca uma BD boa por uma truncada;
+/// 3. `rename` (atómico no mesmo sistema de ficheiros);
+/// 4. `fsync` do **diretório** (best-effort) — torna o próprio `rename` durável.
+///
+/// Escritores concorrentes ao mesmo ficheiro são *last-writer-wins* ao nível dos dados
+/// (cada escrita reescreve o ficheiro inteiro), mas o ficheiro fica **sempre** num estado
+/// válido — nunca parcial.
 fn atomic_write(path: &str, data: &[u8]) -> Result<(), String> {
-    let tmp = format!("{path}.ayize-tmp");
-    std::fs::write(&tmp, data).map_err(|e| format!("sqlite write: could not write temp file: {e}"))?;
+    use std::io::Write as _;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let tmp = format!("{path}.ayize-tmp.{}.{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
+
+    // escreve + fsync do temporário ANTES do rename.
+    {
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|e| format!("sqlite write: could not create temp file: {e}"))?;
+        let cleanup = |e: std::io::Error, what: &str| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("sqlite write: could not {what} temp file: {e}")
+        };
+        f.write_all(data).map_err(|e| cleanup(e, "write"))?;
+        f.sync_all().map_err(|e| cleanup(e, "fsync"))?;
+    }
+
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("sqlite write: could not replace '{path}': {e}")
-    })
+    })?;
+
+    // fsync do diretório → o rename fica durável (best-effort; alguns FS não o permitem).
+    let parent = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty());
+    let dir = parent.unwrap_or_else(|| std::path::Path::new("."));
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_writers_keep_db_valid_and_no_temp_leftover() {
+        // Vários escritores em paralelo no MESMO ficheiro: last-writer-wins ao nível dos
+        // dados, mas o ficheiro tem de ficar SEMPRE legível (rename atómico + temp único),
+        // e nenhum `.ayize-tmp` pode sobrar.
+        let dir = std::env::temp_dir().join("ayize_sqlite_concurrent");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.db");
+        let p = path.to_str().unwrap().to_string();
+        let _ = std::fs::remove_file(&path);
+        exec(&p, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INT)").unwrap();
+        exec(&p, "INSERT INTO t (n) VALUES (1)").unwrap();
+
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        // INSERT e VACUUM concorrentes; ignoramos erros transitórios de corrida,
+                        // o que importa é que nunca deixam o ficheiro inválido.
+                        let _ = exec(&p, &format!("INSERT INTO t (n) VALUES ({i})"));
+                        let _ = vacuum(&p);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // o ficheiro tem de abrir e ler sem erro (sempre um estado válido).
+        let db = Db::open(std::fs::read(&path).unwrap()).unwrap();
+        assert!(db.rows("t").is_ok());
+        // nenhum temporário deixado para trás.
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".ayize-tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+    }
 
     #[test]
     fn noop_exec_leaves_file_untouched() {
