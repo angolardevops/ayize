@@ -174,4 +174,65 @@ mod tests {
         let bpe = Bpe::train("hello", 260);
         assert_eq!(bpe.decode(&bpe.encode("café ☕")), "café ☕");
     }
+
+    /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.
+    struct Sm(u64);
+    impl Sm {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^ (z >> 31)
+        }
+        fn byte(&mut self) -> u8 {
+            self.next() as u8
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    #[test]
+    fn fuzz_robustez_sem_panicos() {
+        // Treina o BPE (minbpe) com corpora aleatórios e vocab_size variável (incl. < 256
+        // e gigante), codifica/descodifica strings aleatórias e ids arbitrários; idem
+        // para o CharTokenizer. ZERO pânicos — só resultados.
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut panics: Vec<String> = Vec::new();
+
+        let mut r = Sm(0x77);
+        for _ in 0..2000 {
+            // corpus aleatório (bytes → String lossy, comprimento variável incl. 0).
+            let clen = r.below(40) as usize;
+            let raw: Vec<u8> = (0..clen).map(|_| r.byte()).collect();
+            let corpus = String::from_utf8_lossy(&raw).into_owned();
+            // vocab_size: às vezes < 256 (saturating_sub trata), às vezes grande.
+            let vsize = match r.below(3) {
+                0 => r.below(256) as usize,
+                1 => 256 + r.below(64) as usize,
+                _ => 100_000, // grande: num_merges limitado pelo corpus (sai cedo)
+            };
+            let tlen = r.below(40) as usize;
+            let traw: Vec<u8> = (0..tlen).map(|_| r.byte()).collect();
+            let text = String::from_utf8_lossy(&traw).into_owned();
+
+            let res = std::panic::catch_unwind(move || {
+                let bpe = Bpe::train(&corpus, vsize);
+                let ids = bpe.encode(&text);
+                let _ = bpe.decode(&ids);
+                let _ = bpe.decode(&[0, 255, 256, u32::MAX]); // ids arbitrários
+                let ch = CharTokenizer::from_text(&corpus);
+                let _ = ch.decode(&ch.encode(&text));
+                let _ = ch.decode(&[0, usize::MAX]);
+            });
+            if res.is_err() {
+                panics.push("train/encode/decode".into());
+            }
+        }
+
+        std::panic::set_hook(prev);
+        assert!(panics.is_empty(), "tokenizer entrou em pânico para: {panics:?}");
+    }
 }

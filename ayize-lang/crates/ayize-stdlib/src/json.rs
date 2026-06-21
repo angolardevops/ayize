@@ -642,4 +642,57 @@ mod tests {
         assert!(parse("tru").is_err());
         assert!(parse("1 2").is_err()); // lixo após o valor
     }
+
+    #[test]
+    fn fuzz_robustez_sem_panicos() {
+        // Sweep com catch_unwind sobre `parse` E `repair` (a entrada que limpa saída de
+        // LLM, com fatiamento de strings) → ZERO pânicos. Complementa o fuzz acima.
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut panics: Vec<String> = Vec::new();
+
+        let run = |s: String| {
+            std::panic::catch_unwind(move || {
+                let _ = parse(&s);
+                let _ = repair(&s);
+            })
+        };
+
+        let mut r = Lcg(0xDEADBEEF);
+        // (1) strings aleatórias (ASCII imprimível + pontuação JSON), vários comprimentos.
+        let alphabet: &[u8] = b"{}[]\":,0123456789.eE-+tfnul \t\n\\/abcxyz`";
+        for _ in 0..3000 {
+            let len = r.below(64) as usize;
+            let s: String = (0..len).map(|_| alphabet[r.below(alphabet.len() as u64) as usize] as char).collect();
+            if run(s).is_err() {
+                panics.push("random-jsonish".into());
+            }
+        }
+        // (2) bit-flips de uma amostra válida (mantendo UTF-8 ASCII).
+        let valid = r#"{"a":[1,2.5,{"b":true,"c":null}],"d":"hi \"x\""}"#;
+        for _ in 0..1500 {
+            let mut bytes = valid.as_bytes().to_vec();
+            for _ in 0..(1 + r.below(4)) {
+                let idx = r.below(bytes.len() as u64) as usize;
+                bytes[idx] = (bytes[idx] ^ (1 << (r.below(7) as u8))) & 0x7f; // fica ASCII
+            }
+            if let Ok(s) = std::str::from_utf8(&bytes) {
+                if run(s.to_string()).is_err() {
+                    panics.push("bit-flip".into());
+                }
+            }
+        }
+        // (3) markdown/prosa à volta (caminho do `repair`) com lixo.
+        for _ in 0..500 {
+            let len = r.below(40) as usize;
+            let inner: String = (0..len).map(|_| alphabet[r.below(alphabet.len() as u64) as usize] as char).collect();
+            let wrapped = format!("Sure!\n```json\n{inner}\n```\nDone.");
+            if run(wrapped).is_err() {
+                panics.push("repair-wrapped".into());
+            }
+        }
+
+        std::panic::set_hook(prev);
+        assert!(panics.is_empty(), "JSON parse/repair entrou em pânico para: {panics:?}");
+    }
 }

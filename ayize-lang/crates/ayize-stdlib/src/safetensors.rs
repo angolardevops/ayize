@@ -218,4 +218,89 @@ mod tests {
         assert!(load(&[0, 1, 2]).is_err()); // < 8 bytes
         assert!(load(&[255; 8]).is_err()); // header_len gigante → truncado
     }
+
+    /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.
+    struct Sm(u64);
+    impl Sm {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^ (z >> 31)
+        }
+        fn byte(&mut self) -> u8 {
+            self.next() as u8
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// safetensors válido com header forjado: data_offsets absurdos / dtypes/shapes
+    /// estranhos — a classe que apanha offsets fora dos limites e overflow de soma.
+    fn malformed(r: &mut Sm) -> Vec<u8> {
+        let s = (r.next() as i64).wrapping_abs() % 1_000_000;
+        let e = (r.next() as i64).wrapping_abs() % 1_000_000;
+        let header = format!(
+            "{{\"t\":{{\"dtype\":\"F32\",\"shape\":[{}],\"data_offsets\":[{s},{e}]}}}}",
+            r.below(100)
+        );
+        let mut out = Vec::new();
+        out.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        out.extend_from_slice(header.as_bytes());
+        for _ in 0..r.below(64) {
+            out.push(r.byte());
+        }
+        out
+    }
+
+    #[test]
+    fn fuzz_robustez_sem_panicos() {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut panics: Vec<String> = Vec::new();
+
+        let run = |bytes: Vec<u8>| std::panic::catch_unwind(move || { let _ = load(&bytes); });
+
+        let valid = save(&[tensor("x", vec![2, 2], &[1.0, 2.0, 3.0, 4.0])]);
+
+        // (1) bytes aleatórios (vários comprimentos, incl. 0).
+        let mut r = Sm(0x11);
+        for _ in 0..2000 {
+            let len = r.below(128) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| r.byte()).collect();
+            if run(bytes).is_err() {
+                panics.push("random".into());
+            }
+        }
+        // (2) truncagens da amostra válida.
+        for i in 0..=valid.len() {
+            if run(valid[..i].to_vec()).is_err() {
+                panics.push(format!("trunc {i}"));
+            }
+        }
+        // (3) bit-flips da amostra válida.
+        let mut r = Sm(0x22);
+        for _ in 0..1500 {
+            let mut b = valid.clone();
+            for _ in 0..(1 + r.below(5)) {
+                let idx = r.below(b.len() as u64) as usize;
+                b[idx] ^= 1 << (r.below(8) as u8);
+            }
+            if run(b).is_err() {
+                panics.push("bit-flip".into());
+            }
+        }
+        // (4) headers estruturalmente-malformados (offsets/shape absurdos).
+        let mut r = Sm(0x33);
+        for _ in 0..2000 {
+            if run(malformed(&mut r)).is_err() {
+                panics.push("structural".into());
+            }
+        }
+
+        std::panic::set_hook(prev);
+        assert!(panics.is_empty(), "safetensors load entrou em pânico para: {panics:?}");
+    }
 }

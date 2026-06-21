@@ -358,6 +358,11 @@ fn dequantize(dtype: u32, raw: &[u8], n: usize) -> Result<Vec<f32>, String> {
 /// como o ggml. `n` é múltiplo de 256.
 fn dequant_kquant(dtype: u32, raw: &[u8], n: usize, out: &mut Vec<f32>) -> Result<(), String> {
     let nblocks = n / QK_K;
+    // Um shape forjado pode dar `n` < 256 (nblocks == 0) — evita divisão por zero e
+    // `chunks_exact(0)` (ambos entrariam em pânico). K-quants exigem super-blocos de 256.
+    if nblocks == 0 {
+        return Err(fmt(format!("k-quant tensor element count ({n}) is not a multiple of {QK_K}")));
+    }
     let ts = type_raw_bytes(dtype, n).ok_or_else(|| fmt("k-quant size overflow".to_string()))? / nblocks;
     for blk in raw.chunks_exact(ts) {
         match dtype {
@@ -625,6 +630,141 @@ mod tests {
     fn magic_invalido_e_erro() {
         let mut c = Cursor::new(vec![0u8; 32]);
         assert!(read_header(&mut c).is_err());
+    }
+
+    /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.
+    struct Sm(u64);
+    impl Sm {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+            z ^ (z >> 31)
+        }
+        fn byte(&mut self) -> u8 {
+            self.next() as u8
+        }
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// Constrói um GGUF estruturalmente-malformado: magic/versão válidos, mas com um
+    /// tensor de contagens/dtypes/offsets absurdos — a classe que apanha OOB/overflow.
+    fn malformed_gguf(r: &mut Sm) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&MAGIC.to_le_bytes());
+        b.extend_from_slice(&(2 + r.below(2) as u32).to_le_bytes()); // v2/v3
+        b.extend_from_slice(&1u64.to_le_bytes()); // n_tensors
+        b.extend_from_slice(&0u64.to_le_bytes()); // n_meta
+        let put_str = |b: &mut Vec<u8>, s: &str| {
+            b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        };
+        put_str(&mut b, "w");
+        // Por vezes força a classe-armadilha: 1 dim que é múltipla de 32 (passa a
+        // verificação de QK) mas < 256 (nblocks dos K-quants == 0) — apanha a divisão
+        // por zero / `chunks_exact(0)` no dequant dos K-quants.
+        let trap = r.below(3) == 0;
+        if trap {
+            b.extend_from_slice(&1u32.to_le_bytes()); // n_dims = 1
+            let dim = 32 * (1 + r.below(7)); // 32,64,…,224 (múltiplo de 32, < 256)
+            b.extend_from_slice(&dim.to_le_bytes());
+            b.extend_from_slice(&(10 + r.below(5) as u32).to_le_bytes()); // dtype K-quant 10..14
+        } else {
+            let n_dims = r.below(4) as u32;
+            b.extend_from_slice(&n_dims.to_le_bytes());
+            for _ in 0..n_dims {
+                // dimensões pequenas (incl. as que NÃO são múltiplas de 256: força os K-quants).
+                b.extend_from_slice(&r.below(300).to_le_bytes());
+            }
+            b.extend_from_slice(&(r.below(16) as u32).to_le_bytes()); // dtype 0..15 (inclui K-quants)
+        }
+        // offset 0 na armadilha (p/ o `read_tensor_f32` passar a verificação de limites do
+        // ficheiro e chegar ao dequant — raw_bytes == 0 para K-quant com nblocks == 0);
+        // offset absurdo nos restantes (exercita o overflow/limites do offset).
+        let offset = if trap { 0 } else { r.next() };
+        b.extend_from_slice(&offset.to_le_bytes());
+        while b.len() % 32 != 0 {
+            b.push(r.byte());
+        }
+        for _ in 0..r.below(512) {
+            b.push(r.byte());
+        }
+        b
+    }
+
+    #[test]
+    fn fuzz_robustez_sem_panicos() {
+        // Varre 4 famílias de input (aleatório, truncado, bit-flip, malformado-estrutural)
+        // e exige ZERO pânicos — só Ok/Err. Espelha o sweep do sqlite.rs.
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {})); // silencia backtraces durante a varredura
+        let mut panics: Vec<String> = Vec::new();
+
+        let run = |bytes: Vec<u8>| {
+            std::panic::catch_unwind(move || {
+                let mut c = Cursor::new(bytes);
+                if let Ok(h) = read_header(&mut c) {
+                    for t in h.tensors.clone() {
+                        let _ = read_tensor_f32(&mut c, &h, &t.name);
+                    }
+                }
+            })
+        };
+
+        let valid = tiny_gguf();
+
+        // (1) bytes aleatórios (vários comprimentos, incl. 0) com o magic correto.
+        let mut r = Sm(0xA1);
+        for _ in 0..2000 {
+            let len = r.below(256) as usize;
+            let mut bytes = MAGIC.to_le_bytes().to_vec();
+            bytes.extend((0..len).map(|_| r.byte()));
+            if run(bytes.clone()).is_err() {
+                panics.push(format!("random len={len}"));
+            }
+        }
+        // bytes totalmente aleatórios (incl. comprimento 0).
+        for _ in 0..500 {
+            let len = r.below(64) as usize;
+            let bytes: Vec<u8> = (0..len).map(|_| r.byte()).collect();
+            if run(bytes).is_err() {
+                panics.push("fully random".into());
+            }
+        }
+
+        // (2) truncagens de uma amostra válida.
+        for i in 0..=valid.len() {
+            if run(valid[..i].to_vec()).is_err() {
+                panics.push(format!("truncation at {i}"));
+            }
+        }
+
+        // (3) bit-flips / substituições de bytes de uma amostra válida.
+        let mut r = Sm(0xB2);
+        for _ in 0..1500 {
+            let mut b = valid.clone();
+            for _ in 0..(1 + r.below(6)) {
+                let idx = r.below(b.len() as u64) as usize;
+                b[idx] ^= 1 << (r.below(8) as u8);
+            }
+            if run(b).is_err() {
+                panics.push("bit-flip".into());
+            }
+        }
+
+        // (4) malformados-estruturais (magic ok, contagens/offsets absurdos).
+        let mut r = Sm(0xC3);
+        for _ in 0..2000 {
+            if run(malformed_gguf(&mut r)).is_err() {
+                panics.push("structural".into());
+            }
+        }
+
+        std::panic::set_hook(prev);
+        assert!(panics.is_empty(), "GGUF parser entrou em pânico para: {panics:?}");
     }
 
     #[test]
