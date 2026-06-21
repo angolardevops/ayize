@@ -28,6 +28,9 @@ pub enum OwnedValue {
     /// Um canal viaja como o seu **id** — o `Scheduler` é partilhado por todas as
     /// tarefas, por isso o id continua válido na tarefa de destino.
     Chan(usize),
+    /// Um recurso por handle (fila `Queue`, sockets `TcpStream`/`TcpListener`/`UdpSocket`):
+    /// `(tag, id)`. O registo é global, por isso o id continua válido na tarefa de destino.
+    Handle(String, usize),
 }
 
 /// Em que é que uma tarefa está bloqueada (para decidir se já é executável).
