@@ -121,6 +121,7 @@ texto. Validado contra o `unicodedata` do Python.
 | `text.nfd(s: string) -> string` | decomposição canónica |
 | `text.nfkc(s: string) -> string` · `text.nfkd(s) -> string` | formas de compatibilidade (ex.: `ﬁ`→`fi`, `½`→`1⁄2`) |
 | `text.levenshtein(a, b) -> int` · `text.similarity(a, b) -> float` | distância de edição (code points) · score `[0,1]` |
+| `text.wrap(s: string, width: int) -> string` | *word-wrap* greedy (quebra em espaços, preserva parágrafos) |
 
 ### `chat`
 Templates de **conversa** — renderiza `[{role, content}, …]` no formato de prompt de um
@@ -129,6 +130,14 @@ modelo (sem o motor Jinja completo).
 | Função | Descrição |
 |---|---|
 | `chat.render(messages: list[map], format: string, add_generation_prompt?: bool) -> Result<string>` | formatos: `chatml`, `llama2`, `plain` |
+
+### `collections`
+Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m[k] = v`.)
+
+| Função | Descrição |
+|---|---|
+| `collections.counter(xs: list) -> map` | frequências por elemento (chave = texto do elemento) |
+| `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
 ### `retry`
 Repetição com **backoff exponencial** para chamadas de rede/API.
