@@ -1,20 +1,54 @@
 # Roteiro — backend compilado (LLVM) e GPU
 
 Este documento é honesto sobre o **estado actual** e sobre o **trabalho real** que
-falta. Nada aqui está implementado ainda; é o plano.
+falta. Mantém a moldura **núcleo vs. produção** da [`ARCHITECTURE.md`](ARCHITECTURE.md)
+§10: implementado e testado é o **algoritmo/subset**; o *runtime de produção* (binário
+nativo, kernels GPU de topo, transporte de rede) é o plano.
+
+## Roadmap da plataforma nativa — os três AEPs
+
+O trabalho de produção do backend nativo está agora especificado em **três AEPs** de
+desenho (estado `Draft`), que consolidam e substituem as notas vagas de "roteiro" deste
+documento. Cada um é concreto ao ponto de um engenheiro poder arrancar a fase 1:
+
+- **[AEP-19 — Backend AOT LLVM nativo](aep/AEP-0019.md).** Do JIT-subset de hoje
+  (`crates/ayize-compiler/src/llvm.rs`: escalares + structs numéricos) a strings/listas/
+  tuplos/enums/closures; uma **IR tipada de nível médio** (CFG/SSA) que substitui o
+  `ir.rs` aritmético; **AOT** (`ayize build --native`: objecto + binário); um **runtime
+  nativo** com contagem de referências a espelhar o `Rc`/`RefCell` do interpretador; e
+  ABI/C-interop. Os *milestones* removem o *fallback* ao interpretador incrementalmente.
+- **[AEP-20 — Kernels GPU de produção](aep/AEP-0020.md).** Sobre os kernels wgpu+CUDA já
+  validados: **tiling autosintonizado** (vs os blocos fixos 8×8 wgpu / 16×16 CUDA),
+  **kernels fundidos** (matmul+bias+act; flash-attention; softmax+cross-entropy), **GEMM
+  int8**, *batched*, acumulação de gradiente no kernel, **treino device-resident** (loop
+  `gpt`, não só inferência) e o **kernel de paged-attention** do `vllm` (hoje só há gestão
+  de memória).
+- **[AEP-21 — Transporte distribuído](aep/AEP-0021.md).** Um trait **`Transport`** que
+  abstrai as colectivas hoje *hard-coded* em memória no `dist.rs`/`zero.rs`; *backends*
+  in-process (hoje), **MPI** (FFI `libmpi`) e **NCCL** (FFI `libnccl`, multi-GPU); ring
+  all-reduce, sobreposição comm/compute, bootstrap de ranks, data-parallel + ZeRO
+  multi-nó. A aceitação eleva os testes de equivalência a **multi-processo**.
 
 ## Onde estamos hoje
 
 - A linguagem corre num **interpretador tree-walking** (`ayize-interp`) — correto,
   determinístico, mas não rápido como código nativo.
-- `ayize-compiler` é um **IR mínimo de demonstração** (lowering de expressões
-  aritméticas + um avaliador do IR). **Não há backend LLVM** — o `inkwell` nem é
-  dependência; a geração de IR LLVM mostrada na Parte 9 do curso é *referência*.
-- `ayize-hal` é **CPU-only** (`best_device()` devolve sempre um `CpuDevice`); os
-  devices GPU/NPU da Parte 10 são *design de referência*.
+- `ayize-compiler` tem um **JIT LLVM real** (feature `llvm`/`jit`, `inkwell`,
+  `src/llvm.rs`) que compila um **subset numérico** — `i64`/`f64`, aritmética verificada,
+  controlo de fluxo, recursão, structs numéricos, métodos — e cai no interpretador fora
+  do subset (modo híbrido, [AEP-5](aep/AEP-0005.md)). O `ir.rs`/`lower.rs` próprios
+  continuam mínimos (aritméticos); unificá-los numa IR tipada é a fase 2 do
+  [AEP-19](aep/AEP-0019.md). **Falta AOT** (`ayize build --native`).
+- `ayize-hal` tem **GPU real em dois backends**: wgpu/WGSL (`gpu-wgpu`) e CUDA/NVRTC
+  (`gpu-cuda`, FFI zero-dep), com matmul/add/relu/gelu/transpose/softmax/layernorm +
+  *backward*; `best_device()` tenta CUDA→wgpu→CPU. Os kernels são **funcionais mas
+  ingénuos** (blocos fixos, sem fusão) — a produção é o [AEP-20](aep/AEP-0020.md).
 - `ayize-runtime` faz **paralelismo de CPU** (work-stealing com `std::thread`).
-- A stack de IA (`linalg`, `nn`, `autograd`, `gpt`) é **real e testada**, mas corre
-  em **CPU** (com `matmul_parallel` multi-thread).
+- A stack de IA (`linalg`, `nn`, `autograd`, `gpt`) é **real e testada**; o autograd é
+  **device-aware** (forward+backward de um bloco transformer correm residentes na GPU). O
+  núcleo é `f64`; os kernels GPU são `f32` (conversão na fronteira — ver AEP-20 §dtype).
+- A escala (`dist`/`zero`/`vllm`) é **algoritmicamente correcta mas em-processo**: o
+  transporte de rede é o [AEP-21](aep/AEP-0021.md).
 
 O tutor reflecte tudo isto com notas de honestidade — não há sobre-promessa.
 
@@ -192,3 +226,8 @@ LLM trainers** — a ordem de maior ROI é:
 O backend LLVM completo é necessário-mas-não-suficiente para o pitch; a GPU é o
 bloqueador real. Ambas as frentes são grandes e precisam das decisões de dependência
 acima antes de arrancar.
+
+O **plano concreto** de cada frente vive agora nos AEPs de desenho: a Frente A em
+[AEP-19](aep/AEP-0019.md) (AOT LLVM nativo), a Frente B em [AEP-20](aep/AEP-0020.md)
+(kernels GPU de produção), e o transporte distribuído (a peça que falta ao `dist`/`zero`)
+em [AEP-21](aep/AEP-0021.md).
