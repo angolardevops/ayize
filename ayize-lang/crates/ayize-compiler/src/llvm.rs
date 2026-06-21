@@ -22,9 +22,10 @@ use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
-use inkwell::types::StructType;
+use inkwell::types::{BasicTypeEnum, StructType};
 use inkwell::values::{BasicMetadataValueEnum, FloatValue, FunctionValue, IntValue, PointerValue};
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// O resultado de correr `main()` por JIT — inteiro ou float, conforme o tipo de retorno.
@@ -51,6 +52,11 @@ enum Val<'ctx> {
     I(IntValue<'ctx>),
     F(FloatValue<'ctx>),
     S(PointerValue<'ctx>, u32),
+    /// Um **tuplo** (por-valor, imutável, elementos escalares): ponteiro para a `alloca`
+    /// que guarda o agregado LLVM + o índice da sua *forma* (kinds dos elementos) no
+    /// registo `tuple_shapes`. Imutável → a `alloca` é só uma cópia local; não há
+    /// semântica de referência (ao contrário dos structs).
+    T(PointerValue<'ctx>, u32),
 }
 impl Val<'_> {
     fn is_float(&self) -> bool {
@@ -63,6 +69,7 @@ impl Val<'_> {
 enum Slot {
     Scalar(bool), // is_float
     Struct(u32),  // índice no registo de structs
+    Tuple(u32),   // índice no registo `tuple_shapes` (formas de tuplo)
 }
 
 /// Variáveis em escopo: nome → (ponteiro, tipo). Para escalares o ponteiro é a `alloca`
@@ -103,6 +110,11 @@ struct Codegen<'ctx> {
     /// Structs compiláveis (campos numéricos), por índice; + mapa nome→índice.
     structs: Vec<StructDef<'ctx>>,
     struct_idx: HashMap<String, u32>,
+    /// Formas de tuplo descobertas durante o *lowering*: cada entrada é a lista dos
+    /// kinds (`is_float`) dos elementos, por ordem. O índice nesta lista é o que um
+    /// `Slot::Tuple`/`Val::T` carrega — mantém-nos `Copy` apesar de o tamanho variar.
+    /// `RefCell` porque os corpos baixam-se sob `&self`.
+    tuple_shapes: RefCell<Vec<Vec<bool>>>,
     /// Flag global `i32` de overflow/erro de divisão (ver `checked`/`checked_div`).
     overflow: PointerValue<'ctx>,
 }
@@ -149,7 +161,9 @@ impl<'ctx> Codegen<'ctx> {
             match s {
                 Slot::Scalar(true) => f64t.into(),
                 Slot::Scalar(false) => i64t.into(),
-                Slot::Struct(_) => ptr_t.into(),
+                // structs e tuplos passam por ponteiro; tuplos não são, porém, anotáveis
+                // como tipo (não há sintaxe), por isso nunca chegam aqui via `classify_ty`.
+                Slot::Struct(_) | Slot::Tuple(_) => ptr_t.into(),
             }
         };
 
@@ -165,7 +179,8 @@ impl<'ctx> Codegen<'ctx> {
                 .collect::<Option<Vec<Slot>>>()?;
             let rfloat = match classify_ty(&struct_idx, f.ret.as_ref())? {
                 Slot::Scalar(b) => b,
-                Slot::Struct(_) => return None, // retornar struct (alloca local) → dangling
+                // retornar struct (alloca local) → dangling; tuplo não é anotável.
+                Slot::Struct(_) | Slot::Tuple(_) => return None,
             };
             let params: Vec<_> = pslots.iter().map(|&s| slot_ty(s)).collect();
             let fty = if rfloat {
@@ -191,7 +206,7 @@ impl<'ctx> Codegen<'ctx> {
                 }
                 let rfloat = match classify_ty(&struct_idx, m.ret.as_ref())? {
                     Slot::Scalar(b) => b,
-                    Slot::Struct(_) => return None,
+                    Slot::Struct(_) | Slot::Tuple(_) => return None,
                 };
                 let params: Vec<_> = pslots.iter().map(|&s| slot_ty(s)).collect();
                 let fty = if rfloat {
@@ -226,6 +241,7 @@ impl<'ctx> Codegen<'ctx> {
             sigs,
             structs,
             struct_idx,
+            tuple_shapes: RefCell::new(Vec::new()),
             overflow,
         };
 
@@ -270,6 +286,9 @@ impl<'ctx> Codegen<'ctx> {
                 Slot::Struct(_) => {
                     scope.insert(p.name.clone(), (val.into_pointer_value(), slot));
                 }
+                // tuplos não são anotáveis como tipo → nunca são parâmetros (classify_ty
+                // nunca devolve Slot::Tuple). Defensivo: fora do subset.
+                Slot::Tuple(_) => return None,
             }
         }
         let mut loops: Loops = Vec::new();
@@ -309,7 +328,7 @@ impl<'ctx> Codegen<'ctx> {
                     .ok()?,
             )),
             (Val::F(_), false) => None,
-            (Val::S(..), _) => None, // um struct não é um escalar
+            (Val::S(..), _) | (Val::T(..), _) => None, // struct/tuplo não são escalares
         }
     }
 
@@ -328,7 +347,9 @@ impl<'ctx> Codegen<'ctx> {
                     match v {
                         Val::I(i) => self.builder.build_return(Some(&i)).ok()?,
                         Val::F(f) => self.builder.build_return(Some(&f)).ok()?,
-                        Val::S(..) => return None, // funções não retornam structs
+                        // funções não retornam structs nem tuplos no subset (o tipo de
+                        // retorno vem da anotação e não há sintaxe de tipo tuplo).
+                        Val::S(..) | Val::T(..) => return None,
                     };
                     return Some(true);
                 }
@@ -337,6 +358,10 @@ impl<'ctx> Codegen<'ctx> {
                     Val::S(ptr, idx) => {
                         scope.insert(name.clone(), (ptr, Slot::Struct(idx)));
                     }
+                    // tuplo: imutável; o nome liga à `alloca` que guarda o agregado.
+                    Val::T(ptr, shape) => {
+                        scope.insert(name.clone(), (ptr, Slot::Tuple(shape)));
+                    }
                     scalar => {
                         let isf = scalar.is_float();
                         let ptr = self.entry_alloca(func, name, isf);
@@ -344,6 +369,27 @@ impl<'ctx> Codegen<'ctx> {
                         scope.insert(name.clone(), (ptr, Slot::Scalar(isf)));
                     }
                 },
+                // `let (a, b, ...) = tuplo` — desempacota um tuplo escalar nas variáveis.
+                // O valor TEM de ser um tuplo (no subset) com a aridade exacta; cada
+                // elemento extraído fica numa `alloca` escalar própria. Outros valores
+                // (listas, etc.) → fallback ao interpretador.
+                Stmt::LetTuple { names, value } => {
+                    let (ptr, shape) = match self.gen_expr(value, scope)? {
+                        Val::T(p, s) => (p, s),
+                        _ => return None,
+                    };
+                    let (len, _) = self.tuple_elem(shape, 0)?;
+                    if len != names.len() {
+                        return None; // aridade não bate → fallback (o interp reporta o erro)
+                    }
+                    for (i, name) in names.iter().enumerate() {
+                        let v = self.tuple_extract(ptr, shape, i)?;
+                        let isf = v.is_float();
+                        let aptr = self.entry_alloca(func, name, isf);
+                        self.store(aptr, v)?;
+                        scope.insert(name.clone(), (aptr, Slot::Scalar(isf)));
+                    }
+                }
                 Stmt::Assign { name, value } => {
                     let entry = *scope.get(name)?;
                     match entry.1 {
@@ -353,6 +399,13 @@ impl<'ctx> Codegen<'ctx> {
                         }
                         Slot::Struct(idx) => match self.gen_expr(value, scope)? {
                             Val::S(np, ni) if ni == idx => {
+                                scope.insert(name.clone(), (np, entry.1));
+                            }
+                            _ => return None,
+                        },
+                        // reatribuir um tuplo: liga à nova `alloca`, com a forma idêntica.
+                        Slot::Tuple(shape) => match self.gen_expr(value, scope)? {
+                            Val::T(np, ns) if ns == shape => {
                                 scope.insert(name.clone(), (np, entry.1));
                             }
                             _ => return None,
@@ -589,7 +642,7 @@ impl<'ctx> Codegen<'ctx> {
         match v {
             Val::I(i) => self.builder.build_store(ptr, i).ok()?,
             Val::F(f) => self.builder.build_store(ptr, f).ok()?,
-            Val::S(..) => return None, // structs não se guardam por valor aqui
+            Val::S(..) | Val::T(..) => return None, // structs/tuplos não se guardam aqui
         };
         Some(())
     }
@@ -614,6 +667,62 @@ impl<'ctx> Codegen<'ctx> {
         self.builder.build_struct_gep(ty, ptr, fidx, "fld").ok()
     }
 
+    /// Regista uma forma de tuplo (kinds dos elementos), deduplicando, e devolve o seu
+    /// índice — o que `Slot::Tuple`/`Val::T` carregam.
+    fn intern_tuple_shape(&self, kinds: Vec<bool>) -> u32 {
+        let mut shapes = self.tuple_shapes.borrow_mut();
+        if let Some(i) = shapes.iter().position(|s| *s == kinds) {
+            return i as u32;
+        }
+        shapes.push(kinds);
+        (shapes.len() - 1) as u32
+    }
+
+    /// O tipo LLVM agregado de uma forma de tuplo (`{ T0, T1, ... }`, elementos escalares).
+    fn tuple_llvm_ty(&self, shape: u32) -> Option<StructType<'ctx>> {
+        let shapes = self.tuple_shapes.borrow();
+        let kinds = shapes.get(shape as usize)?;
+        let tys: Vec<BasicTypeEnum> = kinds
+            .iter()
+            .map(|&isf| {
+                if isf {
+                    self.ctx.f64_type().into()
+                } else {
+                    self.ctx.i64_type().into()
+                }
+            })
+            .collect();
+        Some(self.ctx.struct_type(&tys, false))
+    }
+
+    /// `(número de elementos, kind do elemento `idx`)` de uma forma de tuplo.
+    fn tuple_elem(&self, shape: u32, idx: usize) -> Option<(usize, bool)> {
+        let shapes = self.tuple_shapes.borrow();
+        let kinds = shapes.get(shape as usize)?;
+        kinds.get(idx).map(|&isf| (kinds.len(), isf))
+    }
+
+    /// Carrega o elemento `idx` de um tuplo residente em `ptr` (com forma `shape`).
+    fn tuple_extract(&self, ptr: PointerValue<'ctx>, shape: u32, idx: usize) -> Option<Val<'ctx>> {
+        let (_, isf) = self.tuple_elem(shape, idx)?;
+        let ty = self.tuple_llvm_ty(shape)?;
+        let eptr = self
+            .builder
+            .build_struct_gep(ty, ptr, idx as u32, "telem")
+            .ok()?;
+        let elem_ty: BasicTypeEnum = if isf {
+            self.ctx.f64_type().into()
+        } else {
+            self.ctx.i64_type().into()
+        };
+        let v = self.builder.build_load(elem_ty, eptr, "tload").ok()?;
+        Some(if isf {
+            Val::F(v.into_float_value())
+        } else {
+            Val::I(v.into_int_value())
+        })
+    }
+
     /// Avalia `e` e converte-o para um argumento do tipo `slot` (coerção escalar, ou
     /// struct do tipo certo). Devolve o valor pronto para uma chamada LLVM.
     fn arg_for(
@@ -626,12 +735,14 @@ impl<'ctx> Codegen<'ctx> {
             Slot::Scalar(isf) => match self.coerce(self.gen_expr(e, scope)?, isf)? {
                 Val::I(i) => Some(i.into()),
                 Val::F(f) => Some(f.into()),
-                Val::S(..) => None,
+                Val::S(..) | Val::T(..) => None,
             },
             Slot::Struct(idx) => match self.gen_expr(e, scope)? {
                 Val::S(p, i) if i == idx => Some(p.into()),
                 _ => None,
             },
+            // tuplos não são parâmetros anotáveis → nunca chegam aqui.
+            Slot::Tuple(_) => None,
         }
     }
 
@@ -656,7 +767,7 @@ impl<'ctx> Codegen<'ctx> {
                     "tobool",
                 )
                 .ok(),
-            Val::S(..) => None, // um struct não é uma condição
+            Val::S(..) | Val::T(..) => None, // struct/tuplo não são condições
         }
     }
 
@@ -716,11 +827,13 @@ impl<'ctx> Codegen<'ctx> {
                 }
                 // struct: o "valor" é o próprio ponteiro (referência).
                 (ptr, Slot::Struct(idx)) => Some(Val::S(ptr, idx)),
+                // tuplo: o "valor" é o ponteiro para a `alloca` do agregado + a forma.
+                (ptr, Slot::Tuple(shape)) => Some(Val::T(ptr, shape)),
             },
             Expr::Unary { op: UnOp::Neg, expr } => match self.gen_expr(expr, scope)? {
                 Val::I(i) => Some(Val::I(self.builder.build_int_neg(i, "neg").ok()?)),
                 Val::F(f) => Some(Val::F(self.builder.build_float_neg(f, "fneg").ok()?)),
-                Val::S(..) => None,
+                Val::S(..) | Val::T(..) => None,
             },
             // `not e`: negação booleana → i64 0/1 (a representação de bool no subset).
             Expr::Unary { op: UnOp::Not, expr } => {
@@ -774,6 +887,59 @@ impl<'ctx> Codegen<'ctx> {
                 } else {
                     Val::I(v.into_int_value())
                 })
+            }
+            // Literal de tuplo: `(e0, e1, ...)` com elementos escalares (int/float). Cada
+            // elemento é avaliado e o agregado é construído por-valor (numa `alloca`
+            // local — imutável, sem semântica de referência). Elementos não-escalares
+            // (tuplos aninhados, structs, strings, ...) → fora do subset → fallback.
+            Expr::Tuple(items) => {
+                if items.is_empty() {
+                    return None; // tuplo vazio `()` (unit) — fora do subset
+                }
+                let mut vals = Vec::with_capacity(items.len());
+                let mut kinds = Vec::with_capacity(items.len());
+                for it in items {
+                    match self.gen_expr(it, scope)? {
+                        Val::I(i) => {
+                            kinds.push(false);
+                            vals.push(Val::I(i));
+                        }
+                        Val::F(f) => {
+                            kinds.push(true);
+                            vals.push(Val::F(f));
+                        }
+                        Val::S(..) | Val::T(..) => return None,
+                    }
+                }
+                let shape = self.intern_tuple_shape(kinds);
+                let ty = self.tuple_llvm_ty(shape)?;
+                let ptr = self.builder.build_alloca(ty, "tuple").ok()?;
+                for (i, v) in vals.into_iter().enumerate() {
+                    let eptr = self
+                        .builder
+                        .build_struct_gep(ty, ptr, i as u32, "tfld")
+                        .ok()?;
+                    self.store(eptr, v)?;
+                }
+                Some(Val::T(ptr, shape))
+            }
+            // Indexação de tuplo por índice CONSTANTE: `t[0]`, `t[1]`. O índice tem de ser
+            // um literal inteiro dentro dos limites (extractvalue precisa de índice fixo);
+            // índices dinâmicos ou listas/strings → fallback ao interpretador.
+            Expr::Index { base, index } => {
+                let (ptr, shape) = match self.gen_expr(base, scope)? {
+                    Val::T(p, s) => (p, s),
+                    _ => return None, // só tuplos são indexáveis no subset
+                };
+                let Expr::Int(n) = index.as_ref() else {
+                    return None; // índice não-constante → fallback
+                };
+                if *n < 0 {
+                    return None;
+                }
+                let (len, _) = self.tuple_elem(shape, *n as usize)?; // None se fora dos limites
+                let _ = len;
+                self.tuple_extract(ptr, shape, *n as usize)
             }
             Expr::Call { callee, args } => self.gen_call(callee, args, scope),
             _ => None,
@@ -1205,6 +1371,73 @@ mod tests {
         // break/continue dentro do for-range: soma os pares de 0..10, pára em i>=6 → 0+2+4 = 6.
         let src = "fn main() -> int {\n  let mut s = 0\n  for i in 0..10 {\n    if i >= 6 { break }\n    if i % 2 != 0 { continue }\n    s = s + i\n  }\n  return s\n}";
         assert_eq!(jit_main(src), Some(JitValue::Int(6)));
+    }
+
+    #[test]
+    fn jit_tuple_destructure() {
+        // constrói um tuplo e desempacota-o com `let (a, b) = t`; combina os elementos.
+        let src = "fn main() -> int { let t = (3, 4)  let (a, b) = t  return a + b }";
+        assert_eq!(jit_main(src), Some(JitValue::Int(7)));
+    }
+
+    #[test]
+    fn jit_tuple_index() {
+        // indexação por índice constante: `t[0]`, `t[1]`.
+        let src = "fn main() -> int { let t = (10, 20, 30)  return t[0] + t[1] + t[2] }";
+        assert_eq!(jit_main(src), Some(JitValue::Int(60)));
+    }
+
+    #[test]
+    fn jit_tuple_mixto_int_float() {
+        // tuplo heterogéneo (int, float): o elemento float mantém o seu kind ao extrair.
+        let src = "fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return a + b }";
+        // a=2 (int) promovido a float ao somar com b=1.5 → 3.5
+        assert_eq!(jit_main(src), Some(JitValue::Float(3.5)));
+    }
+
+    #[test]
+    fn jit_tuple_inline_index() {
+        // o tuplo não precisa de estar ligado a uma variável: `(1, 2)[1]`.
+        let src = "fn main() -> int { return (1, 2, 3)[1] }";
+        assert_eq!(jit_main(src), Some(JitValue::Int(2)));
+    }
+
+    #[test]
+    fn jit_tuple_em_funcao_local() {
+        // tuplo usado dentro de uma função (não cruza a fronteira da chamada).
+        let src = "fn dist(a: int, b: int) -> int {\n  let t = (a, b)\n  let (x, y) = t\n  return x * x + y * y\n}\nfn main() -> int { return dist(3, 4) }";
+        assert_eq!(jit_main(src), Some(JitValue::Int(25)));
+    }
+
+    #[test]
+    fn jit_tuple_aninhado_cai_no_interp() {
+        // tuplo com um elemento não-escalar (outro tuplo) → fora do subset → None.
+        let src = "fn main() -> int { let t = (1, (2, 3))  return 0 }";
+        assert_eq!(jit_main(src), None);
+    }
+
+    #[test]
+    fn jit_tuple_com_string_cai_no_interp() {
+        // tuplo com uma string → fora do subset → None (fallback ao interpretador).
+        let src = "fn main() -> int { let t = (1, \"x\")  let (a, b) = t  return a }";
+        assert_eq!(jit_main(src), None);
+    }
+
+    #[test]
+    fn jit_tuple_aridade_errada_cai_no_interp() {
+        // `let (a, b, c) = (1, 2)` — aridade não bate → None (o interp reporta o erro).
+        let src = "fn main() -> int { let (a, b, c) = (1, 2)  return a }";
+        assert_eq!(jit_main(src), None);
+    }
+
+    #[test]
+    fn jit_result_e_try_caem_no_interp() {
+        // Result/`?` ainda NÃO estão no subset (payload dinamicamente tipado, sem anotação
+        // fiável) → fallback ao interpretador. `Ok`/`Err` são builtins (não declarados) e
+        // `?` (Expr::Try) não tem baixagem → None. (AEP-0019 Fase 1: diferido.)
+        let src = "fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) } \
+                   fn main() -> int { let r = safe(5)? return r }";
+        assert_eq!(jit_main(src), None);
     }
 
     #[test]
