@@ -48,6 +48,7 @@ pub mod regex;
 pub mod safetensors;
 pub mod sample;
 pub mod sci;
+pub mod sqlite;
 pub mod stats;
 pub mod serve;
 pub mod dist;

@@ -29,6 +29,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [15](AEP-0015.md) | Tokenizer SentencePiece (tokenizer.model — Llama-1/2, Mistral) | Standards Track | Final |
 | [16](AEP-0016.md) | Builtins com foco LLM — auditoria e roadmap (uuid, sample, …) | Process | Ativo |
 | [17](AEP-0017.md) | Filas nativas (queue) — prioridade, pop bloqueante, consumo paralelo | Standards Track | Final |
+| [18](AEP-0018.md) | Bases de dados (sql) — SQLite (leitura); PostgreSQL faseado | Standards Track | Ativo |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o
