@@ -22,6 +22,16 @@ const CORPUS: &[&str] = &[
     "fn main() -> int { let x = 7  return match x { 0 => 100, 7 => 777, _ => -1 } }\n",
     "type P { x: int  y: int\n  fn soma(self) -> int { return self.x + self.y } }\nfn main() -> int { let p = P { x: 3, y: 4 }  return p.soma() }\n",
     "fn main() -> int { return 2 ** 10 + 17 % 5 }\n",
+    // ── tuplos (AEP-0019 Fase 1) — construção, desempacotamento, indexação ──
+    "fn main() -> int { let t = (3, 4)  let (a, b) = t  return a + b }\n",
+    "fn main() -> int { let t = (10, 20, 30)  return t[0] + t[1] + t[2] }\n",
+    "fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return a + b }\n",
+    "fn dist2(a: int, b: int) -> int { let t = (a, b)  let (x, y) = t  return x * x + y * y }\nfn main() -> int { return dist2(3, 4) }\n",
+    // tuplo com string → fora do subset → o JIT cai no interpretador; AMBOS os modos
+    // têm de dar o mesmo resultado (a regra de ouro: nunca um nativo errado).
+    "fn main() -> int { let t = (1, \"x\")  let (a, b) = t  return a }\n",
+    // Result/`?` ainda diferido → fallback; equivalência mantém-se via interpretador.
+    "fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) }\nfn main() -> int { let r = safe(7)?  return r }\n",
 ];
 
 fn run(bin: &str, jit: bool, path: &std::path::Path) -> String {
