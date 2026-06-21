@@ -27,7 +27,7 @@ Commands:
   serve        Serve a documentação oficial num browser (`ayize serve doc`)
   completions  Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`)
   repl         Abre um REPL interativo (read-eval-print) com estado persistente
-  build        Constrói um executável self-contained em `./build/<name>`
+  build        Constrói um executável self-contained em `./build/<name>` (ou, com --native, um binário nativo AOT)
   install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
   update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
@@ -399,6 +399,38 @@ $ /tmp/app-standalone
 hello, world, from greet!
 HELLO, AYIZE!
 ```
+
+#### `build --native` (AOT)
+
+Com `--native`, compila um `.az` para um **binário nativo** (AOT, AEP-0019 Fase 3) via
+ficheiro-objecto LLVM + o linker do sistema (`cc`/`clang`/`gcc`) — um ELF que corre sem
+qualquer toolchain Ayize.
+
+```
+Usage: ayize build --native [FICHEIRO] [-o OUT]
+```
+
+```console
+$ ayize build --native fib.az -o fib
+built native binary → fib
+$ ./fib
+Int(6765)
+```
+
+A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT (`ayize run
+--jit`).
+
+**Limitação (subset compilável):** só programas no subset numérico/controlo/struct/tuplo,
+com `main` a devolver um **escalar** (`int`/`float`/`bool`). Strings, `print`, listas/heap
+são a Fase 4. Um programa fora do subset dá um **erro claro** e NÃO produz binário (o AOT é
+*opt-in*, sem fallback silencioso):
+
+```console
+$ ayize build --native hello.az
+ayize build --native: native build: this program uses features outside the compiled subset …
+```
+
+Requer um build com a feature `jit` (LLVM 18). Sem ela, `--native` recusa de forma limpa.
 
 ### `install`
 

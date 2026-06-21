@@ -35,7 +35,9 @@ use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::passes::PassBuilderOptions;
-use inkwell::targets::{CodeModel, InitializationConfig, RelocMode, Target, TargetMachine};
+use inkwell::targets::{
+    CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine,
+};
 use inkwell::types::{BasicType, BasicTypeEnum, StructType};
 use inkwell::values::{BasicValueEnum, FunctionValue, IntValue, PointerValue};
 use inkwell::{AddressSpace, FloatPredicate, IntPredicate, OptimizationLevel};
@@ -67,6 +69,76 @@ pub fn jit_main(src: &str) -> Option<JitValue> {
     let context = Context::create();
     let cg = Codegen::new(&context, &mir)?;
     cg.run_main()
+}
+
+/// **AOT** (AEP-0019 Fase 3): compila `src` para um **binário nativo** em `out_path`.
+///
+/// Ao contrário do `jit_main` (que cai no interpretador quando algo está fora do subset),
+/// o AOT é *opt-in* e **honesto**: um programa fora do subset compilável devolve um ERRO
+/// claro em vez de cair silenciosamente no interpretador. As limitações actuais:
+///   - `main` tem de devolver um ESCALAR (`int`/`float`/`bool`) — não há runtime nativo
+///     para strings/`print`/heap (isso é a Fase 4);
+///   - o programa inteiro tem de estar no subset compilável (sem `Dynamic`).
+///
+/// Pipeline: parse → MIR → (gating) → módulo LLVM (reutiliza o `Codegen` do JIT) → entrada
+/// C-ABI `int main()` que formata o resultado de `main` e o imprime via `printf` (igual à
+/// `Debug` de `Value`: `Int(..)`/`Float(..)`/`Bool(..)`) → ficheiro-objecto
+/// (`TargetMachine::write_to_file`) → linkagem com o `cc`/`clang`/`gcc` do sistema.
+pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), String> {
+    let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lex error: {e:?}"))?;
+    let prog = Parser::new(toks)
+        .with_src(src)
+        .parse_program()
+        .map_err(|e| format!("parse error: {e:?}"))?;
+    let mir = crate::lower::lower_to_mir(&prog);
+
+    // (1) gating ÚNICO e localizado: fora do subset compilável → erro claro, SEM fallback.
+    if mir.has_dynamic() {
+        return Err(
+            "native build: this program uses features outside the compiled subset \
+             (only numeric/control-flow/struct/tuple programs compile to native; strings, \
+             print, lists, closures and Result/? are not yet supported). AOT is opt-in — run \
+             it with `ayize run` (interpreter) instead."
+                .to_string(),
+        );
+    }
+    crate::mir::verify(&mir).map_err(|e| format!("internal: MIR failed verification: {e:?}"))?;
+
+    // (2) `main` tem de existir, não ter parâmetros e devolver um ESCALAR (sem runtime
+    //     nativo para strings/print/heap — Fase 4).
+    let main_idx = *mir
+        .func_idx
+        .get("main")
+        .ok_or_else(|| "native build: no `main` function found".to_string())?;
+    let main_mir = &mir.functions[main_idx as usize];
+    if !main_mir.params.is_empty() {
+        return Err("native build: `main` must take no parameters".to_string());
+    }
+    let main_ret = match main_mir.ret {
+        Ty::I64 => ScalarRet::Int,
+        Ty::F64 => ScalarRet::Float,
+        Ty::Bool => ScalarRet::Bool,
+        ref other => {
+            return Err(format!(
+                "native build currently supports programs whose main returns int/float/bool; \
+                 main returns {other:?} (no native runtime for strings/print/heap yet — that is \
+                 Phase 4)"
+            ));
+        }
+    };
+
+    let context = Context::create();
+    let cg = Codegen::new(&context, &mir)
+        .ok_or_else(|| "native build: code generation failed".to_string())?;
+    cg.emit_native(out_path, main_ret)
+}
+
+/// O tipo escalar de retorno de `main` para a formatação na entrada C-ABI.
+#[derive(Clone, Copy)]
+enum ScalarRet {
+    Int,
+    Float,
+    Bool,
 }
 
 struct Codegen<'ctx> {
@@ -709,6 +781,155 @@ impl<'ctx> Codegen<'ctx> {
         }
         Some(result)
     }
+
+    /// **AOT**: emite um ficheiro-objecto a partir do módulo (com uma entrada C-ABI
+    /// `int main()`) e liga-o num binário nativo em `out_path` via o linker do sistema.
+    fn emit_native(self, out_path: &std::path::Path, main_ret: ScalarRet) -> Result<(), String> {
+        // A função `main` da Ayize colide com a entrada C `main`. Renomeia-a para
+        // `ayize_main` (os locais de chamada referenciam o `FunctionValue`, não o nome,
+        // por isso a renomeação é segura).
+        let ayize_main = self
+            .module
+            .get_function("main")
+            .ok_or_else(|| "native build: missing main".to_string())?;
+        ayize_main.as_global_value().set_name("ayize_main");
+
+        // Constrói a entrada C-ABI que chama `ayize_main`, formata e imprime o resultado.
+        self.build_c_entry(ayize_main, main_ret)
+            .ok_or_else(|| "native build: failed to emit the C entry point".to_string())?;
+
+        // TargetMachine para o host (objecto nativo; reloc PIC para um executável PIE).
+        Target::initialize_native(&InitializationConfig::default())
+            .map_err(|e| format!("native build: target init failed: {e}"))?;
+        let triple = TargetMachine::get_default_triple();
+        let target = Target::from_triple(&triple)
+            .map_err(|e| format!("native build: no target for {triple:?}: {e}"))?;
+        let tm = target
+            .create_target_machine(
+                &triple,
+                TargetMachine::get_host_cpu_name().to_str().unwrap_or("generic"),
+                TargetMachine::get_host_cpu_features().to_str().unwrap_or(""),
+                OptimizationLevel::Default,
+                RelocMode::PIC,
+                CodeModel::Default,
+            )
+            .ok_or_else(|| "native build: could not create the target machine".to_string())?;
+        self.module.set_triple(&triple);
+        self.module
+            .set_data_layout(&tm.get_target_data().get_data_layout());
+        // LTO desligado (interacção conhecida LLVM/LTO documentada em build.rs); um O2
+        // simples ao módulo basta.
+        self.module
+            .run_passes("default<O2>", &tm, PassBuilderOptions::create())
+            .map_err(|e| format!("native build: optimization passes failed: {e}"))?;
+        self.module
+            .verify()
+            .map_err(|e| format!("native build: module verification failed: {e}"))?;
+
+        // Emite o ficheiro-objecto para um temporário irmão do binário.
+        let obj_path = out_path.with_extension("o");
+        tm.write_to_file(&self.module, FileType::Object, &obj_path)
+            .map_err(|e| format!("native build: object emission failed: {e}"))?;
+
+        // Liga com o linker do sistema (cc → clang → gcc). Limpa o objecto no fim.
+        let link = link_object(&obj_path, out_path);
+        let _ = std::fs::remove_file(&obj_path);
+        link
+    }
+
+    /// Emite uma função C-ABI `int main()` que chama `ayize_main`, formata o resultado como
+    /// a `Debug` de `Value` (`Int(..)`/`Float(..)`/`Bool(..)`) e o imprime via `printf`,
+    /// devolvendo 0. (Gerar a entrada em IR evita um ficheiro `.c` separado — só se liga
+    /// contra a libc.)
+    fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: ScalarRet) -> Option<()> {
+        let i32t = self.ctx.i32_type();
+        let i8ptr = self.ctx.ptr_type(AddressSpace::default());
+
+        // declara `int printf(const char*, ...)`.
+        let printf_ty = i32t.fn_type(&[i8ptr.into()], true);
+        let printf = self.module.add_function("printf", printf_ty, None);
+
+        // `int main()`.
+        let main_fn = self.module.add_function("main", i32t.fn_type(&[], false), None);
+        let entry = self.ctx.append_basic_block(main_fn, "entry");
+        self.builder.position_at_end(entry);
+
+        // chama a `main` da Ayize.
+        let call = self.builder.build_call(ayize_main, &[], "r").ok()?;
+        let ret = call.try_as_basic_value().left()?;
+
+        match main_ret {
+            ScalarRet::Int => {
+                let fmt = self.global_cstr("Int(%lld)\n", "fmt_int")?;
+                self.builder
+                    .build_call(printf, &[fmt.into(), ret.into()], "p")
+                    .ok()?;
+            }
+            ScalarRet::Float => {
+                // `%g` espelha o `Display` de f64 do interpretador para resultados simples
+                // (6 dígitos significativos / forma curta).
+                let fmt = self.global_cstr("Float(%g)\n", "fmt_float")?;
+                self.builder
+                    .build_call(printf, &[fmt.into(), ret.into()], "p")
+                    .ok()?;
+            }
+            ScalarRet::Bool => {
+                // selecciona "true"/"false" e imprime `Bool(%s)\n`.
+                let fmt = self.global_cstr("Bool(%s)\n", "fmt_bool")?;
+                let t = self.global_cstr("true", "s_true")?;
+                let fls = self.global_cstr("false", "s_false")?;
+                let b = ret.into_int_value();
+                let cond = self
+                    .builder
+                    .build_int_compare(IntPredicate::NE, b, self.ctx.bool_type().const_zero(), "tobool")
+                    .ok()?;
+                let word = self.builder.build_select(cond, t, fls, "word").ok()?;
+                self.builder
+                    .build_call(printf, &[fmt.into(), word.into()], "p")
+                    .ok()?;
+            }
+        }
+
+        self.builder.build_return(Some(&i32t.const_zero())).ok()?;
+        Some(())
+    }
+
+    /// Cria uma string C global (NUL-terminada) e devolve um ponteiro para o seu início.
+    fn global_cstr(&self, s: &str, name: &str) -> Option<PointerValue<'ctx>> {
+        let gv = self.builder.build_global_string_ptr(s, name).ok()?;
+        Some(gv.as_pointer_value())
+    }
+}
+
+/// Liga um ficheiro-objecto num executável nativo via o linker C do sistema. Tenta `cc`,
+/// depois `clang`, depois `gcc`. Devolve um erro claro (com o stderr) se nenhum existir ou
+/// se a linkagem falhar.
+fn link_object(obj_path: &std::path::Path, out_path: &std::path::Path) -> Result<(), String> {
+    use std::process::Command;
+    let linkers = ["cc", "clang", "gcc"];
+    let mut last_err = String::new();
+    for linker in linkers {
+        let result = Command::new(linker)
+            .arg(obj_path)
+            .arg("-o")
+            .arg(out_path)
+            .output();
+        match result {
+            Ok(out) if out.status.success() => return Ok(()),
+            Ok(out) => {
+                last_err = format!(
+                    "linker `{linker}` failed:\n{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+            Err(e) => {
+                last_err = format!("could not run linker `{linker}`: {e}");
+            }
+        }
+    }
+    Err(format!(
+        "native build: linking failed (tried cc/clang/gcc). {last_err}"
+    ))
 }
 
 /// O tipo LLVM de um tipo MIR ESCALAR (i64/f64/bool). `None` se não for escalar.
