@@ -447,6 +447,9 @@ impl Parser {
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
         let mut prog = Program::default();
         while self.peek().is_some() {
+            if self.eat(&Token::Semicolon) {
+                continue; // `;` opcional entre declarações de topo (não-op)
+            }
             self.parse_item_into(&mut prog)?;
         }
         Ok(prog)
