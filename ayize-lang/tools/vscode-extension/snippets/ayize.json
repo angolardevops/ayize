@@ -49,6 +49,11 @@
     "body": ["spawn ${1:worker}(${2:c})"],
     "description": "Corre uma função numa tarefa concorrente"
   },
+  "Spawn go": {
+    "prefix": "spawngo",
+    "body": ["spawn go ${1:f}(${2})"],
+    "description": "Corre uma chamada numa goroutine (spawn go)"
+  },
   "Select": {
     "prefix": "select",
     "body": ["select {", "\tcase ${1:v} = <- ${2:a}: { $3 }", "\tdefault: { $4 }", "}"],

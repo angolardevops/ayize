@@ -5,6 +5,7 @@
   "patterns": [
     { "include": "#comments" },
     { "include": "#strings" },
+    { "include": "#spawn-go" },
     { "include": "#keywords" },
     { "include": "#types" },
     { "include": "#constants" },
@@ -13,6 +14,11 @@
     { "include": "#functions" }
   ],
   "repository": {
+    "spawn-go": {
+      "patterns": [
+        { "name": "keyword.control.ayize", "match": "\\bspawn\\s+go\\b" }
+      ]
+    },
     "comments": {
       "patterns": [
         { "name": "comment.line.double-slash.ayize", "match": "//.*$" },
