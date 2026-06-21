@@ -460,6 +460,10 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             let ch = eval_expr(e, env)?;
             crate::conc::recv(&ch).map_err(native_err)
         }
+        // `spawn go <chamada>` — açúcar para `parallel.go(fn() => <chamada>)`. Factorado
+        // num helper `#[inline(never)]` para não engordar o frame de `eval_expr` (a
+        // recursão profunda do interpretador depende de frames pequenos — ver H2).
+        Expr::Go(e) => eval_go(e, env),
         // `if`/`match` como expressões (produzem valor).
         Expr::If { cond, then_block, else_block } => {
             eval_if_value(cond, then_block, else_block, env)
@@ -1729,6 +1733,28 @@ fn eval_block_value(block: &Block, env: &Env) -> EvalResult<Value> {
 
 /// Avalia um `if` como expressão (valor do ramo, ou `nil` sem `else`). Partilhado
 /// pelo `Expr::If` e pelo `if`-statement na cauda de um bloco-expressão.
+/// `spawn go <chamada>` — desugara para `parallel.go(fn() => <chamada>)`: envolve a
+/// expressão numa closure de 0 args e lança-a numa OS-thread real (M:N), isolada por
+/// snapshot `Send`; devolve uma `Task` (`.wait()` / `.done()`). `#[inline(never)]` para
+/// manter o frame de `eval_expr` pequeno (recursão profunda — H2).
+#[inline(never)]
+fn eval_go(e: &Expr, env: &Env) -> EvalResult<Value> {
+    let f = Value::Closure {
+        name: Rc::from("<spawn go>"),
+        params: vec![],
+        body: Rc::new(vec![Spanned {
+            line: 0,
+            node: Stmt::Return(Some(e.clone())),
+        }]),
+        env: env.clone(),
+    };
+    let id = crate::parallel::go(&f).map_err(native_err)?;
+    Ok(Value::Object {
+        type_name: Rc::new("Task".to_string()),
+        data: Rc::new(id),
+    })
+}
+
 fn eval_if_value(
     cond: &Expr,
     then_block: &Block,

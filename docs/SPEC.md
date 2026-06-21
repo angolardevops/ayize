@@ -91,7 +91,8 @@ cmp         = range { ('==' | '!=' | '<' | '<=' | '>' | '>=' | 'is') range } ;
 range       = add [ ( '..' | '..=' ) add ] ;
 add         = mul { ('+' | '-') mul } ;
 mul         = unary { ('*' | '/' | '%' | '@') unary } ;   (* '@' = matmul *)
-unary       = ('!' | '-') unary | power ;
+unary       = ('!' | '-') unary | go_expr | power ;
+go_expr     = 'spawn' 'go' unary ;                       (* tarefa paralela M:N → Task *)
 power       = postfix [ '**' unary ] ;                    (* associativo à direita *)
 postfix     = primary { call | index | field | method } ;
 call        = '(' [ args ] ')' ;

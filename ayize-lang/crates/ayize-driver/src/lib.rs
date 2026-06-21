@@ -792,6 +792,25 @@ mod tests {
     }
 
     #[test]
+    fn spawn_go_tarefa_paralela_com_resultado_e_recursao() {
+        // `spawn go <chamada>` lança numa OS-thread real (M:N) e devolve uma `Task`;
+        // `.wait()` junta o resultado. A função recursiva é capturada por snapshot e
+        // reconstruída (tie-the-knot) no worker — `fib` corre lá com paridade de stack.
+        let src = "fn fib(n) { if n < 2 { return n } return fib(n-1) + fib(n-2) } \
+                   fn main() { let t = spawn go fib(20) return t.wait() }";
+        assert_eq!(run_str_display(src).unwrap(), "Int(6765)");
+    }
+
+    #[test]
+    fn spawn_go_isola_variaveis_livres_por_copia() {
+        // Variável livre capturada por valor (snapshot Send); o worker vê o valor no
+        // momento do `spawn go`, sem partilhar `Rc` com a thread principal.
+        let src = "fn dobro(x) { return x * 2 } \
+                   fn main() { let k = 21 let t = spawn go dobro(k) return t.wait() }";
+        assert_eq!(run_str_display(src).unwrap(), "Int(42)");
+    }
+
+    #[test]
     fn erro_de_runtime_traz_traceback_com_funcao_e_linha() {
         // Um erro lançado no fundo de chamadas aninhadas reporta o CAMINHO completo
         // (função + linha), não só a causa — "most recent call last" como o Python.

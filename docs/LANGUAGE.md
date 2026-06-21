@@ -394,6 +394,35 @@ Só tipos de **dados** (int/float/bool/string/nil/lista/tuplo/mapa/canal) atrave
 canal — enviar uma closure ou struct é erro (`E0571`). Um *deadlock* (todas as tarefas
 bloqueadas) é detetado e reportado (`E0576`), nunca pendura.
 
+### Paralelismo real: `spawn go`
+
+`spawn f()` é **concorrência cooperativa** (CSP determinista, um núcleo de cada vez).
+Para **paralelismo real** (vários núcleos ao mesmo tempo, estilo Go), use **`spawn go`**:
+
+- `spawn go f(args)` — corre `f` numa **OS-thread real** (M:N, escalonada pelo SO) e
+  devolve uma **`Task`**. A função é **isolada**: as variáveis livres que captura são
+  copiadas por *snapshot* (não partilha `Rc` com a thread-mãe — o modelo *"share by
+  communicating"*). A comunicação faz-se por `queue`/sockets.
+- `t.wait()` — bloqueia, junta a tarefa e devolve o seu resultado (ou propaga o erro).
+- `t.done()` — `true` se já terminou (não bloqueia).
+
+```ayize
+fn fib(n) {
+    if n < 2 { return n }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn main() {
+    let a = spawn go fib(30)        // corre em paralelo...
+    let b = spawn go fib(31)        // ...com esta
+    return a.wait() + b.wait()      // 832040 + 1346269
+}
+```
+
+`spawn go f()` é açúcar para `parallel.go(fn() => f())` (não precisa de `import`). Os
+*workers* têm a mesma profundidade de recursão da thread principal, e funções recursivas
+(incl. mutuamente recursivas) são capturadas corretamente.
+
 ## Destructuring
 
 Desempacota um tuplo ou lista em vários nomes (a aridade tem de bater, senão
