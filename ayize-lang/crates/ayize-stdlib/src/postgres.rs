@@ -15,10 +15,93 @@
 use std::cell::{Cell as StdCell, RefCell};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Versão do protocolo: 3.0 = `(3 << 16) | 0` = 196608.
 const PROTOCOL_V3: i32 = 196_608;
+
+/// Código do `SSLRequest` (RFC: `(1234 << 16) | 5679` = 80877103). Vai no lugar do
+/// número de versão, num pacote sem *tag* de 8 bytes (`int32 len=8 | int32 code`).
+const SSL_REQUEST_CODE: i32 = 80_877_103;
+
+/// O modo TLS pedido (semântica `libpq`). `Prefer` é o default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SslMode {
+    /// Nunca pede TLS — texto-em-claro sempre.
+    Disable,
+    /// Pede TLS; se o servidor recusar, cai para texto-em-claro (sem verificação).
+    Prefer,
+    /// Exige TLS encriptado, **sem** verificar o certificado (igual ao `libpq`).
+    Require,
+    /// Exige TLS + verifica a cadeia contra os *roots* do SO.
+    VerifyCa,
+    /// Exige TLS + verifica a cadeia **e** o *hostname* (modo seguro).
+    VerifyFull,
+}
+
+impl SslMode {
+    /// Converte o valor textual (`disable`/`prefer`/`require`/`verify-ca`/`verify-full`).
+    /// Valor desconhecido → `Err` explícito (nunca um *fallback* silencioso).
+    pub fn parse(s: &str) -> io::Result<SslMode> {
+        match s {
+            "disable" => Ok(SslMode::Disable),
+            "prefer" => Ok(SslMode::Prefer),
+            "require" => Ok(SslMode::Require),
+            "verify-ca" => Ok(SslMode::VerifyCa),
+            "verify-full" => Ok(SslMode::VerifyFull),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "unknown sslmode `{other}` (expected one of: disable, prefer, require, verify-ca, verify-full)"
+                ),
+            )),
+        }
+    }
+
+    /// Verdade se este modo verifica a cadeia de certificados.
+    fn verifies_chain(self) -> bool {
+        matches!(self, SslMode::VerifyCa | SslMode::VerifyFull)
+    }
+}
+
+/// Túnel TLS já estabelecido sobre o `TcpStream`.
+type TlsStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
+
+/// O transporte por baixo das mensagens: ou um socket em claro, ou um túnel TLS.
+/// Os métodos tomam `&self` (mutabilidade interior no ramo TLS via `RefCell`) para
+/// manter as assinaturas `&self` do `Conn` (modelo de objetos da Ayize).
+enum Transport {
+    Plain(TcpStream),
+    Tls(RefCell<Box<TlsStream>>),
+}
+
+impl Transport {
+    fn write_all(&self, buf: &[u8]) -> io::Result<()> {
+        match self {
+            Transport::Plain(s) => (&*s).write_all(buf),
+            Transport::Tls(c) => c.borrow_mut().write_all(buf),
+        }
+    }
+
+    fn read_exact(&self, buf: &mut [u8]) -> io::Result<()> {
+        match self {
+            Transport::Plain(s) => (&*s).read_exact(buf),
+            Transport::Tls(c) => c.borrow_mut().read_exact(buf),
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Transport::Plain(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            Transport::Tls(c) => {
+                let _ = c.borrow_mut().sock.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+}
 
 /// Uma célula de um resultado — o valor de uma coluna numa linha.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,7 +128,7 @@ pub struct QueryResult {
 /// `Read`/`Write`), por isso os métodos tomam `&self` — encaixa no modelo de objetos
 /// da Ayize (`Rc<dyn Any>`, partilhado/imutável) sem `RefCell` à volta do socket.
 pub struct Conn {
-    stream: TcpStream,
+    transport: Transport,
     /// Parâmetros do servidor (`server_version`, `client_encoding`, …) de `ParameterStatus`.
     params: RefCell<Vec<(String, String)>>,
     /// PID e chave secreta do backend (para `CancelRequest`, fase futura).
@@ -206,8 +289,9 @@ fn decode_bytea_hex(s: &str) -> Vec<u8> {
 
 impl Conn {
     /// Liga-se a um servidor PostgreSQL e completa o *handshake* de arranque.
-    /// `password` é `None` para `trust` (fase 1); a autenticação por palavra-passe
-    /// chega na fase 2. `connect_timeout_ms`/`read_timeout_ms` = 0 → sem timeout.
+    /// `password` é `None` para `trust`. `connect_timeout_ms`/`read_timeout_ms` = 0
+    /// → sem timeout. `sslmode` rege a negociação TLS (semântica `libpq`).
+    #[allow(clippy::too_many_arguments)]
     pub fn connect(
         host: &str,
         port: u16,
@@ -216,8 +300,9 @@ impl Conn {
         password: Option<&str>,
         connect_timeout_ms: u64,
         read_timeout_ms: u64,
+        sslmode: SslMode,
     ) -> io::Result<Conn> {
-        let stream = if connect_timeout_ms > 0 {
+        let tcp = if connect_timeout_ms > 0 {
             let addr = (host, port)
                 .to_socket_addrs_first()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("cannot resolve {host}:{port}")))?;
@@ -225,12 +310,14 @@ impl Conn {
         } else {
             TcpStream::connect((host, port))?
         };
-        stream.set_nodelay(true).ok();
+        tcp.set_nodelay(true).ok();
         if read_timeout_ms > 0 {
-            stream.set_read_timeout(Some(Duration::from_millis(read_timeout_ms)))?;
+            tcp.set_read_timeout(Some(Duration::from_millis(read_timeout_ms)))?;
         }
+        // Negociação SSL (antes do StartupMessage) → devolve o transporte final.
+        let transport = negotiate_ssl(tcp, host, sslmode)?;
         let conn = Conn {
-            stream,
+            transport,
             params: RefCell::new(Vec::new()),
             backend_pid: StdCell::new(0),
             backend_key: StdCell::new(0),
@@ -521,7 +608,7 @@ impl Conn {
     /// Fecha a ligação de forma limpa (`Terminate`).
     pub fn close(&self) {
         let _ = self.send_tagged(b'X', &[]);
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        self.transport.shutdown();
     }
 
     /// Aloca um nome único para um *prepared statement*/portal (fase 3).
@@ -541,7 +628,7 @@ impl Conn {
         let mut out = Vec::with_capacity(body.len() + 4);
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(body);
-        (&self.stream).write_all(&out)
+        self.transport.write_all(&out)
     }
 
     /// Mensagem normal: `u8 tag | i32 len | corpo` (`len` inclui os 4 bytes).
@@ -551,14 +638,14 @@ impl Conn {
         out.push(tag);
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(body);
-        (&self.stream).write_all(&out)
+        self.transport.write_all(&out)
     }
 
     /// Lê uma mensagem do servidor: `u8 tag | i32 len | corpo (len-4 bytes)`.
     /// Limita o comprimento (teto anti-DoS) e devolve `(tag, corpo)`.
     fn read_message(&self) -> io::Result<(u8, Vec<u8>)> {
         let mut hdr = [0u8; 5];
-        (&self.stream).read_exact(&mut hdr)?;
+        self.transport.read_exact(&mut hdr)?;
         let tag = hdr[0];
         let len = i32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
         if len < 4 {
@@ -570,7 +657,7 @@ impl Conn {
             return Err(proto("server message too large"));
         }
         let mut body = vec![0u8; body_len];
-        (&self.stream).read_exact(&mut body)?;
+        self.transport.read_exact(&mut body)?;
         Ok((tag, body))
     }
 
@@ -596,6 +683,223 @@ impl Conn {
         }
         let sev = if severity.is_empty() { "ERROR".to_string() } else { severity };
         io::Error::other(format!("Postgres {sev} [{code}]: {message}"))
+    }
+}
+
+// ── Negociação SSL/TLS (antes do StartupMessage) ─────────────────────────────
+
+/// Faz a negociação SSL conforme o `sslmode` e devolve o transporte a usar.
+///
+/// Fluxo do protocolo: enviamos um `SSLRequest` (`int32 len=8 | int32 code`) e o
+/// servidor responde com **um único byte cru** (não emoldurado): `S` = aceita TLS,
+/// `N` = sem TLS. Em `disable` nem enviamos o pedido.
+fn negotiate_ssl(tcp: TcpStream, host: &str, sslmode: SslMode) -> io::Result<Transport> {
+    if sslmode == SslMode::Disable {
+        return Ok(Transport::Plain(tcp));
+    }
+
+    // SSLRequest: 00 00 00 08 04 d2 16 2f.
+    let mut req = Vec::with_capacity(8);
+    req.extend_from_slice(&8i32.to_be_bytes());
+    req.extend_from_slice(&SSL_REQUEST_CODE.to_be_bytes());
+    (&tcp).write_all(&req)?;
+
+    // Resposta: exatamente 1 byte cru.
+    let mut resp = [0u8; 1];
+    (&tcp).read_exact(&mut resp)?;
+    match resp[0] {
+        b'S' => {
+            // Servidor aceita TLS → faz o *handshake* sobre o mesmo socket.
+            let verify = sslmode.verifies_chain();
+            let verify_hostname = sslmode == SslMode::VerifyFull;
+            let tls = tls_wrap(tcp, host, verify, verify_hostname)?;
+            Ok(Transport::Tls(RefCell::new(Box::new(tls))))
+        }
+        b'N' => {
+            // Servidor recusa TLS.
+            match sslmode {
+                SslMode::Prefer => Ok(Transport::Plain(tcp)), // cai para texto-em-claro
+                _ => Err(io::Error::new(
+                    io::ErrorKind::ConnectionRefused,
+                    "server does not support SSL, but sslmode requires it",
+                )),
+            }
+        }
+        other => Err(proto(&format!(
+            "unexpected SSLRequest response byte: 0x{other:02x}"
+        ))),
+    }
+}
+
+/// Estabelece o túnel TLS sobre o TCP já ligado.
+///
+/// `verify=false` (modos `require`/`prefer`): instala um verificador que aceita
+/// qualquer certificado.
+///
+/// SECURITY: nos modos `require`/`prefer` o TLS é **só encriptação** — não há
+/// proteção contra MITM (não se valida a cadeia nem o *hostname*), exatamente como
+/// o `libpq` faz nesses modos. O modo seguro é o `verify-full` (cadeia contra os
+/// *roots* do SO + *hostname*); `verify-ca` valida a cadeia mas não o *hostname*.
+fn tls_wrap(
+    tcp: TcpStream,
+    host: &str,
+    verify: bool,
+    verify_hostname: bool,
+) -> io::Result<TlsStream> {
+    // Garante um provider de cripto instalado (idempotente).
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let config = if verify {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls_native_certs::load_native_certs().certs {
+            let _ = roots.add(cert);
+        }
+        if verify_hostname {
+            // verify-full: cadeia + hostname (verificador WebPKI default).
+            rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+        } else {
+            // verify-ca: cadeia sim, hostname não → verificador que salta o nome.
+            let inner = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
+                .build()
+                .map_err(|e| io::Error::other(format!("TLS verifier setup failed: {e}")))?;
+            rustls::ClientConfig::builder()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoHostnameVerifier { inner }))
+                .with_no_client_auth()
+        }
+    } else {
+        // require/prefer: aceita qualquer certificado (só encriptação).
+        rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert::new()))
+            .with_no_client_auth()
+    };
+
+    // O `ServerName` tem de ser válido mesmo quando não verificamos o hostname
+    // (rustls exige-o no SNI); um IP/nome inválido cai para um placeholder seguro.
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .or_else(|_| rustls::pki_types::ServerName::try_from("localhost".to_string()))
+        .map_err(|_| proto(&format!("invalid TLS server name: {host}")))?;
+    let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|e| io::Error::other(format!("TLS setup failed: {e}")))?;
+    Ok(rustls::StreamOwned::new(conn, tcp))
+}
+
+/// Verificador que aceita **qualquer** certificado de servidor (sem validar cadeia
+/// nem *hostname*). As verificações de assinatura delegam no provider `ring` por via
+/// de um `WebPkiServerVerifier` (só para reusar a lista de esquemas + a verificação
+/// criptográfica das assinaturas do *handshake*, que continua a ser real).
+///
+/// SECURITY: usado só nos modos `require`/`prefer` (só encriptação, igual ao `libpq`).
+/// Não protege contra MITM. Para proteção total use `verify-full`.
+#[derive(Debug)]
+struct AcceptAnyServerCert {
+    /// Esquemas de assinatura suportados pelo provider de cripto ativo.
+    schemes: Vec<rustls::SignatureScheme>,
+}
+
+impl AcceptAnyServerCert {
+    fn new() -> Self {
+        let schemes = rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes();
+        AcceptAnyServerCert { schemes }
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // SECURITY: aceita sem validar (só encriptação).
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.schemes.clone()
+    }
+}
+
+/// Verificador para `verify-ca`: valida a cadeia (delegando no WebPKI) mas ignora
+/// o erro de *hostname* (não validamos o nome do servidor).
+#[derive(Debug)]
+struct NoHostnameVerifier {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for NoHostnameVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        match self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now) {
+            Ok(v) => Ok(v),
+            // verify-ca: aceita uma falha de *hostname* (a cadeia já foi validada);
+            // qualquer outro erro (cadeia inválida/expirada) propaga-se.
+            Err(rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName)) => {
+                Ok(rustls::client::danger::ServerCertVerified::assertion())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
     }
 }
 
@@ -821,7 +1125,7 @@ mod tests {
         let db = std::env::var("AYIZE_PG_DB").unwrap_or_else(|_| user.clone());
         let pw = std::env::var("AYIZE_PG_PASSWORD").ok();
 
-        let conn = Conn::connect(&host, port, &user, &db, pw.as_deref(), 5000, 5000)
+        let conn = Conn::connect(&host, port, &user, &db, pw.as_deref(), 5000, 5000, SslMode::Prefer)
             .expect("connect failed");
 
         // simple query + tipos (2.5 sem cast é `numeric` → texto fiel; com ::float8 → Float)
@@ -853,5 +1157,55 @@ mod tests {
         assert_eq!(big.rows[9999][0], Cell::Int(10_000));
 
         conn.close();
+    }
+
+    #[test]
+    fn sslmode_parse() {
+        assert_eq!(SslMode::parse("disable").unwrap(), SslMode::Disable);
+        assert_eq!(SslMode::parse("prefer").unwrap(), SslMode::Prefer);
+        assert_eq!(SslMode::parse("require").unwrap(), SslMode::Require);
+        assert_eq!(SslMode::parse("verify-ca").unwrap(), SslMode::VerifyCa);
+        assert_eq!(SslMode::parse("verify-full").unwrap(), SslMode::VerifyFull);
+        assert!(SslMode::parse("bananas").is_err());
+    }
+
+    #[test]
+    fn sslrequest_bytes_exatos() {
+        // O SSLRequest tem de ser exatamente `int32 len=8 | int32 code=80877103`.
+        let mut req = Vec::new();
+        req.extend_from_slice(&8i32.to_be_bytes());
+        req.extend_from_slice(&SSL_REQUEST_CODE.to_be_bytes());
+        assert_eq!(req, vec![0x00, 0x00, 0x00, 0x08, 0x04, 0xd2, 0x16, 0x2f]);
+    }
+
+    /// Teste de integração TLS contra um servidor PostgreSQL **real com SSL**. Só
+    /// corre se `AYIZE_PG_SSL_HOST` estiver definida (CI sem servidor ignora-o).
+    /// Prova: `require` liga sobre TLS encriptado; `verify-full` contra um cert
+    /// auto-assinado **falha** (o modo seguro recusa certificados não-confiáveis).
+    #[test]
+    fn integration_tls_servidor_real() {
+        let Ok(host) = std::env::var("AYIZE_PG_SSL_HOST") else {
+            return; // sem servidor TLS configurado → ignora
+        };
+        let port: u16 =
+            std::env::var("AYIZE_PG_SSL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5432);
+        let user = std::env::var("AYIZE_PG_SSL_USER").unwrap_or_else(|_| "postgres".into());
+        let db = std::env::var("AYIZE_PG_SSL_DB").unwrap_or_else(|_| user.clone());
+        let pw = std::env::var("AYIZE_PG_SSL_PASSWORD").ok();
+
+        // require → TLS encriptado (sem verificação de cert).
+        let conn =
+            Conn::connect(&host, port, &user, &db, pw.as_deref(), 5000, 5000, SslMode::Require)
+                .expect("require connect failed");
+        let res = conn
+            .simple_query("SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()")
+            .expect("pg_stat_ssl query failed");
+        assert_eq!(res.rows[0][0], Cell::Bool(true), "connection is not encrypted");
+        conn.close();
+
+        // verify-full contra cert auto-assinado → tem de falhar.
+        let bad =
+            Conn::connect(&host, port, &user, &db, pw.as_deref(), 5000, 5000, SslMode::VerifyFull);
+        assert!(bad.is_err(), "verify-full must reject an untrusted self-signed cert");
     }
 }
