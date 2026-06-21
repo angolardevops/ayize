@@ -15,7 +15,7 @@ fn main() {
     let b = nn.param(linalg.vector([0.0]))               // bias [out=1] — broadcast por linha
     let opt = nn.sgd([w, b], 0.05)
 
-    for step in 0..600 {
+    for _step in 0..600 {
         opt.zero_grad()
         let pred = nn.add(nn.matmul(x, w), b)   // [4,1] + [1] → broadcast → [4,1]
         let loss = nn.mse(pred, t)
