@@ -11,9 +11,10 @@
 
 use crate::sql_wire::{proto, FirstAddr};
 pub use crate::sql_wire::Cell; // tipo de célula partilhado; re-exportado como `mysql::Cell`
-use std::cell::Cell as StdCell;
+use std::cell::{Cell as StdCell, RefCell};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::Arc;
 use std::time::Duration;
 
 // ── Capability flags (subconjunto que usamos) ────────────────────────────────
@@ -21,11 +22,95 @@ const CLIENT_LONG_PASSWORD: u32 = 0x0000_0001;
 const CLIENT_LONG_FLAG: u32 = 0x0000_0004;
 const CLIENT_CONNECT_WITH_DB: u32 = 0x0000_0008;
 const CLIENT_PROTOCOL_41: u32 = 0x0000_0200;
+const CLIENT_SSL: u32 = 0x0000_0800;
 const CLIENT_TRANSACTIONS: u32 = 0x0000_2000;
 const CLIENT_SECURE_CONNECTION: u32 = 0x0000_8000;
 const CLIENT_PLUGIN_AUTH: u32 = 0x0008_0000;
 const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x0020_0000;
 const CLIENT_DEPRECATE_EOF: u32 = 0x0100_0000;
+
+/// O modo TLS pedido (nomes do `libmysqlclient`). `Preferred` é o default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SslMode {
+    /// Nunca pede TLS — texto-em-claro sempre.
+    Disabled,
+    /// Pede TLS se o servidor o suportar; senão cai para texto-em-claro (sem verificação).
+    Preferred,
+    /// Exige TLS encriptado, **sem** verificar o certificado.
+    Required,
+    /// Exige TLS + verifica a cadeia contra os *roots* do SO.
+    VerifyCa,
+    /// Exige TLS + verifica a cadeia **e** o *hostname* (modo seguro).
+    VerifyIdentity,
+}
+
+impl SslMode {
+    /// Converte o valor textual (`disabled`/`preferred`/`required`/`verify_ca`/`verify_identity`).
+    /// Valor desconhecido → `Err` explícito (nunca um *fallback* silencioso).
+    pub fn parse(s: &str) -> io::Result<SslMode> {
+        match s {
+            "disabled" => Ok(SslMode::Disabled),
+            "preferred" => Ok(SslMode::Preferred),
+            "required" => Ok(SslMode::Required),
+            "verify_ca" => Ok(SslMode::VerifyCa),
+            "verify_identity" => Ok(SslMode::VerifyIdentity),
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "unknown sslmode `{other}` (expected one of: disabled, preferred, required, verify_ca, verify_identity)"
+                ),
+            )),
+        }
+    }
+
+    /// Verdade se este modo verifica a cadeia de certificados.
+    fn verifies_chain(self) -> bool {
+        matches!(self, SslMode::VerifyCa | SslMode::VerifyIdentity)
+    }
+}
+
+/// Túnel TLS já estabelecido sobre o `TcpStream`.
+type TlsStream = rustls::StreamOwned<rustls::ClientConnection, TcpStream>;
+
+/// O transporte por baixo dos pacotes: ou um socket em claro, ou um túnel TLS.
+/// Os métodos tomam `&self` (mutabilidade interior no ramo TLS via `RefCell`) para
+/// manter as assinaturas `&self` do `Conn` (modelo de objetos da Ayize).
+enum Transport {
+    Plain(TcpStream),
+    Tls(RefCell<Box<TlsStream>>),
+}
+
+impl Transport {
+    fn write_all(&self, buf: &[u8]) -> io::Result<()> {
+        match self {
+            Transport::Plain(s) => (&*s).write_all(buf),
+            Transport::Tls(c) => c.borrow_mut().write_all(buf),
+        }
+    }
+
+    fn read_exact(&self, buf: &mut [u8]) -> io::Result<()> {
+        match self {
+            Transport::Plain(s) => (&*s).read_exact(buf),
+            Transport::Tls(c) => c.borrow_mut().read_exact(buf),
+        }
+    }
+
+    fn shutdown(&self) {
+        match self {
+            Transport::Plain(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            Transport::Tls(c) => {
+                let _ = c.borrow_mut().sock.shutdown(std::net::Shutdown::Both);
+            }
+        }
+    }
+
+    /// Verdade se a ligação está encriptada (TLS).
+    fn is_tls(&self) -> bool {
+        matches!(self, Transport::Tls(_))
+    }
+}
 
 /// Charset `binary` — distingue BLOB (bytes) de TEXT (string) no protocolo de texto.
 const CHARSET_BINARY: u16 = 63;
@@ -75,7 +160,7 @@ struct ColumnDef {
 /// Uma ligação MySQL/MariaDB ativa. I/O por `&TcpStream` (que implementa `Read`/`Write`),
 /// por isso os métodos tomam `&self` — encaixa no modelo de objetos da Ayize.
 pub struct Conn {
-    stream: TcpStream,
+    transport: Transport,
     /// Sequência de pacote (o MySQL exige que o cliente espelhe/incremente o `seq`).
     seq: StdCell<u8>,
     /// Capacidades negociadas (cliente ∩ servidor).
@@ -343,6 +428,8 @@ fn decode_binary(type_code: u8, charset: u16, r: &mut Reader) -> io::Result<Cell
 
 impl Conn {
     /// Liga-se a um servidor MySQL/MariaDB e completa o *handshake* + autenticação.
+    /// `sslmode` rege a negociação TLS (semântica do `libmysqlclient`).
+    #[allow(clippy::too_many_arguments)]
     pub fn connect(
         host: &str,
         port: u16,
@@ -351,6 +438,7 @@ impl Conn {
         password: &str,
         connect_timeout_ms: u64,
         read_timeout_ms: u64,
+        sslmode: SslMode,
     ) -> io::Result<Conn> {
         let stream = if connect_timeout_ms > 0 {
             let addr = (host, port)
@@ -365,12 +453,12 @@ impl Conn {
             stream.set_read_timeout(Some(Duration::from_millis(read_timeout_ms)))?;
         }
         let mut conn = Conn {
-            stream,
+            transport: Transport::Plain(stream),
             seq: StdCell::new(0),
             capabilities: 0,
             server_version: String::new(),
         };
-        conn.handshake(user, database, password)?;
+        conn.handshake(host, user, database, password, sslmode)?;
         Ok(conn)
     }
 
@@ -380,7 +468,14 @@ impl Conn {
     }
 
     // ── Handshake + autenticação ─────────────────────────────────────────────
-    fn handshake(&mut self, user: &str, database: &str, password: &str) -> io::Result<()> {
+    fn handshake(
+        &mut self,
+        host: &str,
+        user: &str,
+        database: &str,
+        password: &str,
+        sslmode: SslMode,
+    ) -> io::Result<()> {
         let (_seq, payload) = self.read_packet()?;
         let mut r = Reader::new(&payload);
 
@@ -434,6 +529,24 @@ impl Conn {
         if !database.is_empty() && server_caps & CLIENT_CONNECT_WITH_DB != 0 {
             caps |= CLIENT_CONNECT_WITH_DB;
         }
+
+        // ── Negociação TLS (entre o Handshake v10 e o HandshakeResponse41) ──────
+        // Se o modo quer TLS e o servidor anuncia CLIENT_SSL, enviamos um SSLRequest
+        // (os primeiros 32 bytes do HandshakeResponse41, sem user/auth) e fazemos o
+        // *handshake* rustls sobre o mesmo socket antes da resposta completa.
+        let server_supports_ssl = server_caps & CLIENT_SSL != 0;
+        let want_tls = sslmode != SslMode::Disabled;
+        if want_tls && server_supports_ssl {
+            caps |= CLIENT_SSL;
+            self.send_ssl_request(caps)?;
+            self.upgrade_to_tls(host, sslmode)?;
+        } else if want_tls && sslmode != SslMode::Preferred {
+            // required/verify_* sem suporte do servidor → erro explícito (sem downgrade).
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionRefused,
+                "server does not advertise CLIENT_SSL, but sslmode requires TLS",
+            ));
+        }
         self.capabilities = caps;
 
         let auth_response = self.compute_auth(&auth_plugin, password, &scramble)?;
@@ -443,20 +556,53 @@ impl Conn {
         self.read_auth_result(password, &auth_plugin)
     }
 
+    /// Envia o **SSLRequest**: os primeiros 32 bytes do HandshakeResponse41 só —
+    /// `capability_flags (4 LE, com CLIENT_SSL) | max_packet (4 LE) | charset (1) |
+    /// 23 bytes a zero`. Sem username nem auth-data. Vai com o `seq` corrente (1).
+    fn send_ssl_request(&self, caps: u32) -> io::Result<()> {
+        let mut b = Buf::default();
+        b.u32(caps);
+        b.u32(16 * 1024 * 1024); // max packet
+        b.u8(45); // charset utf8mb4_general_ci
+        b.zeros(23); // reserved
+        debug_assert_eq!(b.b.len(), 32);
+        self.write_packet(&b.b)
+    }
+
+    /// Faz o *handshake* rustls sobre o `TcpStream` atual e substitui o transporte
+    /// pelo túnel TLS. Só chamado quando o transporte ainda é `Plain`.
+    fn upgrade_to_tls(&mut self, host: &str, sslmode: SslMode) -> io::Result<()> {
+        let tcp = match &self.transport {
+            Transport::Plain(s) => s.try_clone()?, // clona o handle do socket (mesmo FD)
+            Transport::Tls(_) => return Ok(()),    // já encriptado (não deveria acontecer)
+        };
+        let verify = sslmode.verifies_chain();
+        let verify_hostname = sslmode == SslMode::VerifyIdentity;
+        let tls = tls_wrap(tcp, host, verify, verify_hostname)?;
+        self.transport = Transport::Tls(RefCell::new(Box::new(tls)));
+        Ok(())
+    }
+
     /// Calcula a resposta de autenticação para o *plugin* pedido.
     fn compute_auth(&self, plugin: &str, password: &str, scramble: &[u8]) -> io::Result<Vec<u8>> {
         match plugin {
             "mysql_native_password" | "" => Ok(native_password_scramble(password, scramble)),
             "caching_sha2_password" => Ok(caching_sha2_scramble(password, scramble)),
             "mysql_clear_password" => {
-                // O cleartext só é seguro sobre TLS, que este cliente ainda não negoceia.
-                // Recusamos em vez de enviar a password em claro no socket (proteção
-                // contra MITM / servidor a forçar downgrade) — nunca falha em silêncio.
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "server requested mysql_clear_password, which sends the password in \
-                     cleartext; refused because TLS is not yet supported for MySQL",
-                ))
+                // O cleartext só é seguro sobre TLS. Sobre um canal encriptado enviamos a
+                // password com NUL terminador (o servidor confia no canal). Sobre texto-em-
+                // claro recusamos (proteção contra MITM) — nunca falha em silêncio.
+                if self.transport.is_tls() {
+                    let mut resp = password.as_bytes().to_vec();
+                    resp.push(0);
+                    Ok(resp)
+                } else {
+                    Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "server requested mysql_clear_password, which sends the password in \
+                         cleartext; refused on a non-TLS connection (use sslmode=required or higher)",
+                    ))
+                }
             }
             other => Err(auth_unsupported(other)),
         }
@@ -518,12 +664,22 @@ impl Conn {
                     match status {
                         0x03 => { /* fast auth success → segue para o OK */ }
                         0x04 => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::Unsupported,
-                                "caching_sha2_password full authentication requires TLS or RSA \
-                                 (not yet supported over plain TCP) — use a user with \
-                                 mysql_native_password, or connect after the server cached the password",
-                            ));
+                            // Full authentication: o servidor não tinha a password em cache.
+                            // Sobre TLS, basta enviar a password em claro (NUL-terminada) —
+                            // o canal encriptado dispensa o RSA. Sobre texto-em-claro recusamos.
+                            if self.transport.is_tls() {
+                                let mut resp = password.as_bytes().to_vec();
+                                resp.push(0);
+                                self.write_packet(&resp)?;
+                            } else {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::Unsupported,
+                                    "caching_sha2_password full authentication requires TLS or RSA \
+                                     (RSA not supported over plain TCP) — use sslmode=required or \
+                                     higher, a user with mysql_native_password, or connect after the \
+                                     server cached the password",
+                                ));
+                            }
                         }
                         other => {
                             return Err(proto(&format!("unexpected caching_sha2 status 0x{other:02x}")));
@@ -789,7 +945,7 @@ impl Conn {
     pub fn close(&self) {
         self.seq.set(0);
         let _ = self.write_packet(&[0x01]); // COM_QUIT
-        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        self.transport.shutdown();
     }
 
     // ── Camada de pacotes (framing: 3 bytes len LE + 1 byte seq) ─────────────
@@ -807,8 +963,8 @@ impl Conn {
             hdr[2] = ((chunk_len >> 16) & 0xff) as u8;
             hdr[3] = self.seq.get();
             self.seq.set(self.seq.get().wrapping_add(1));
-            (&self.stream).write_all(&hdr)?;
-            (&self.stream).write_all(&rest[..chunk_len])?;
+            self.transport.write_all(&hdr)?;
+            self.transport.write_all(&rest[..chunk_len])?;
             if chunk_len < 0xff_ffff {
                 return Ok(());
             }
@@ -823,7 +979,7 @@ impl Conn {
         let mut out = Vec::new();
         loop {
             let mut hdr = [0u8; 4];
-            (&self.stream).read_exact(&mut hdr)?;
+            self.transport.read_exact(&mut hdr)?;
             let len = (hdr[0] as usize) | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
             self.seq.set(hdr[3].wrapping_add(1));
             // Teto anti-DoS: um pacote lógico acima de 256 MiB é recusado.
@@ -832,7 +988,7 @@ impl Conn {
             }
             let start = out.len();
             out.resize(start + len, 0);
-            (&self.stream).read_exact(&mut out[start..])?;
+            self.transport.read_exact(&mut out[start..])?;
             if len < 0xff_ffff {
                 return Ok((hdr[3], out));
             }
@@ -902,8 +1058,180 @@ fn parse_err_packet(body: &[u8]) -> io::Error {
 fn auth_unsupported(plugin: &str) -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        format!("authentication plugin not supported: {plugin} (supported: mysql_native_password, caching_sha2_password fast-auth)"),
+        format!("authentication plugin not supported: {plugin} (supported: mysql_native_password, caching_sha2_password, mysql_clear_password over TLS)"),
     )
+}
+
+// ── TLS (rustls) ─────────────────────────────────────────────────────────────
+
+/// Estabelece o túnel TLS sobre o TCP já ligado (após o SSLRequest).
+///
+/// `verify=false` (modo `required`): instala um verificador que aceita qualquer
+/// certificado.
+///
+/// SECURITY: no modo `required` o TLS é **só encriptação** — não há proteção contra
+/// MITM (não se valida a cadeia nem o *hostname*), tal como o `libmysqlclient` faz
+/// nesse modo. O modo seguro é o `verify_identity` (cadeia contra os *roots* do SO +
+/// *hostname*); `verify_ca` valida a cadeia mas não o *hostname*.
+fn tls_wrap(
+    tcp: TcpStream,
+    host: &str,
+    verify: bool,
+    verify_hostname: bool,
+) -> io::Result<TlsStream> {
+    // Garante um provider de cripto instalado (idempotente).
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    let config = if verify {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in rustls_native_certs::load_native_certs().certs {
+            let _ = roots.add(cert);
+        }
+        if verify_hostname {
+            // verify_identity: cadeia + hostname (verificador WebPKI default).
+            rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+        } else {
+            // verify_ca: cadeia sim, hostname não → verificador que salta o nome.
+            let inner = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
+                .build()
+                .map_err(|e| io::Error::other(format!("TLS verifier setup failed: {e}")))?;
+            rustls::ClientConfig::builder()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoHostnameVerifier { inner }))
+                .with_no_client_auth()
+        }
+    } else {
+        // required: aceita qualquer certificado (só encriptação).
+        rustls::ClientConfig::builder()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert::new()))
+            .with_no_client_auth()
+    };
+
+    // O `ServerName` tem de ser válido mesmo quando não verificamos o hostname
+    // (rustls exige-o no SNI); um IP/nome inválido cai para um placeholder seguro.
+    let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .or_else(|_| rustls::pki_types::ServerName::try_from("localhost".to_string()))
+        .map_err(|_| proto(&format!("invalid TLS server name: {host}")))?;
+    let conn = rustls::ClientConnection::new(Arc::new(config), server_name)
+        .map_err(|e| io::Error::other(format!("TLS setup failed: {e}")))?;
+    Ok(rustls::StreamOwned::new(conn, tcp))
+}
+
+/// Verificador que aceita **qualquer** certificado de servidor (sem validar cadeia
+/// nem *hostname*). As verificações de assinatura delegam no provider `ring`.
+///
+/// SECURITY: usado só no modo `required` (só encriptação). Não protege contra MITM.
+/// Para proteção total use `verify_identity`.
+#[derive(Debug)]
+struct AcceptAnyServerCert {
+    /// Esquemas de assinatura suportados pelo provider de cripto ativo.
+    schemes: Vec<rustls::SignatureScheme>,
+}
+
+impl AcceptAnyServerCert {
+    fn new() -> Self {
+        let schemes = rustls::crypto::ring::default_provider()
+            .signature_verification_algorithms
+            .supported_schemes();
+        AcceptAnyServerCert { schemes }
+    }
+}
+
+impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        _server_name: &rustls::pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // SECURITY: aceita sem validar (só encriptação).
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.schemes.clone()
+    }
+}
+
+/// Verificador para `verify_ca`: valida a cadeia (delegando no WebPKI) mas ignora o
+/// erro de *hostname* (não validamos o nome do servidor).
+#[derive(Debug)]
+struct NoHostnameVerifier {
+    inner: Arc<rustls::client::WebPkiServerVerifier>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for NoHostnameVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        match self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now) {
+            Ok(v) => Ok(v),
+            // verify_ca: aceita uma falha de *hostname* (a cadeia já foi validada);
+            // qualquer outro erro (cadeia inválida/expirada) propaga-se.
+            Err(rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName)) => {
+                Ok(rustls::client::danger::ServerCertVerified::assertion())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
 }
 
 #[cfg(test)]
@@ -937,6 +1265,36 @@ mod tests {
     }
 
     #[test]
+    fn sslmode_parse() {
+        assert_eq!(SslMode::parse("disabled").unwrap(), SslMode::Disabled);
+        assert_eq!(SslMode::parse("preferred").unwrap(), SslMode::Preferred);
+        assert_eq!(SslMode::parse("required").unwrap(), SslMode::Required);
+        assert_eq!(SslMode::parse("verify_ca").unwrap(), SslMode::VerifyCa);
+        assert_eq!(SslMode::parse("verify_identity").unwrap(), SslMode::VerifyIdentity);
+        assert!(SslMode::parse("bananas").is_err());
+        assert!(SslMode::parse("verify-ca").is_err()); // só o nome libmysqlclient (underscore)
+    }
+
+    #[test]
+    fn sslrequest_first_32_bytes_layout() {
+        // O SSLRequest é EXATAMENTE os primeiros 32 bytes do HandshakeResponse41:
+        // capability_flags (4 LE, com CLIENT_SSL) | max_packet (4 LE) | charset (1) |
+        // 23 bytes a zero. Sem username nem auth-data.
+        let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH | CLIENT_SSL;
+        let mut b = Buf::default();
+        b.u32(caps);
+        b.u32(16 * 1024 * 1024);
+        b.u8(45);
+        b.zeros(23);
+        assert_eq!(b.b.len(), 32, "SSLRequest must be exactly 32 bytes");
+        // os 4 bytes de capacidades em LE têm o CLIENT_SSL (0x0800) ligado no byte baixo.
+        let cap_le = u32::from_le_bytes([b.b[0], b.b[1], b.b[2], b.b[3]]);
+        assert_eq!(cap_le & CLIENT_SSL, CLIENT_SSL, "CLIENT_SSL must be set");
+        assert_eq!(b.b[1] & 0x08, 0x08, "CLIENT_SSL lives in the second LE byte (0x0800)");
+        assert_eq!(&b.b[9..32], &[0u8; 23], "23 reserved zero bytes after charset");
+    }
+
+    #[test]
     fn reader_e_bounds_checked() {
         let mut r = Reader::new(&[1, 0, 2, 0]);
         assert_eq!(r.u16().unwrap(), 1);
@@ -958,7 +1316,8 @@ mod tests {
         let db = std::env::var("AYIZE_MY_DB").unwrap_or_default();
         let pw = std::env::var("AYIZE_MY_PASSWORD").unwrap_or_default();
 
-        let conn = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000).expect("connect failed");
+        let conn = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000, SslMode::Preferred)
+            .expect("connect failed");
 
         // simple query + tipos
         let res = conn
@@ -1023,4 +1382,38 @@ mod tests {
         assert_eq!(decode_text(BLOB, 33, b"texto"), Cell::Text("texto".into())); // TEXT
     }
     const VAR_STRING_FOR_TEST: u8 = 253;
+
+    /// Integração TLS contra um MySQL/MariaDB **real com SSL**. Só corre se
+    /// `AYIZE_MY_SSL_HOST` estiver definida (CI sem servidor ignora-o). Prova:
+    /// `required` liga sobre TLS encriptado (full-auth caching_sha2 sobre TLS);
+    /// `verify_identity` contra um cert auto-assinado **falha**.
+    #[test]
+    fn integration_tls_servidor_real() {
+        let Ok(host) = std::env::var("AYIZE_MY_SSL_HOST") else {
+            return; // sem servidor TLS configurado → ignora
+        };
+        let port: u16 =
+            std::env::var("AYIZE_MY_SSL_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3306);
+        let user = std::env::var("AYIZE_MY_SSL_USER").unwrap_or_else(|_| "root".into());
+        let db = std::env::var("AYIZE_MY_SSL_DB").unwrap_or_default();
+        let pw = std::env::var("AYIZE_MY_SSL_PASSWORD").unwrap_or_default();
+
+        // required → TLS encriptado (sem verificação de cert).
+        let conn = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000, SslMode::Required)
+            .expect("required connect failed");
+        let res = conn
+            .query("SHOW STATUS LIKE 'Ssl_cipher'")
+            .expect("Ssl_cipher query failed");
+        // valor (coluna 1) deve ser não-vazio se a ligação está encriptada.
+        let cipher = match &res.rows[0][1] {
+            Cell::Text(s) => s.clone(),
+            other => panic!("unexpected Ssl_cipher cell: {other:?}"),
+        };
+        assert!(!cipher.is_empty(), "connection is not encrypted (Ssl_cipher empty)");
+        conn.close();
+
+        // verify_identity contra cert auto-assinado → tem de falhar.
+        let bad = Conn::connect(&host, port, &user, &db, &pw, 5000, 5000, SslMode::VerifyIdentity);
+        assert!(bad.is_err(), "verify_identity must reject an untrusted self-signed cert");
+    }
 }
