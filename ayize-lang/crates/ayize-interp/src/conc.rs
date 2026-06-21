@@ -107,6 +107,19 @@ fn chan_id(v: &Value) -> Result<usize, String> {
     }
 }
 
+/// Se `v` for uma `queue` (fila M:N), devolve o seu id no registo global. As `queue`
+/// partilham os operadores CSP (`<-`, `c <- v`, `close`, `for v in c`) com os canais — a
+/// ÚNICA diferença é o backend de execução (cooperativo determinista para `chan`, threads
+/// reais M:N para `queue`). Ver `send`/`recv`/`recv_opt`/`close` abaixo.
+fn queue_id(v: &Value) -> Option<usize> {
+    match v {
+        Value::Object { type_name, data } if type_name.as_str() == "Queue" => {
+            data.downcast_ref::<usize>().copied()
+        }
+        _ => None,
+    }
+}
+
 // ── operações chamadas pelo avaliador ──
 
 pub fn make_chan(cap: usize) -> Result<Value, String> {
@@ -114,11 +127,22 @@ pub fn make_chan(cap: usize) -> Result<Value, String> {
 }
 
 pub fn close(chan: &Value) -> Result<(), String> {
+    if let Some(qid) = queue_id(chan) {
+        crate::queue::close(qid);
+        return Ok(());
+    }
     let id = chan_id(chan)?;
     with_ctx(|e| e.ctx.close(id))
 }
 
 pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
+    // `queue` partilha o operador `c <- v` com `chan` (backend M:N em vez de cooperativo).
+    if let Some(qid) = queue_id(chan) {
+        let sv = crate::parallel::to_send(value)
+            .map_err(|e| format!("{}: a value sent on a queue {e}", Code::E0571.as_str()))?;
+        return crate::queue::push(qid, sv, 0)
+            .map_err(|_| err(Code::E0572, "send on a closed queue"));
+    }
     let id = chan_id(chan)?;
     let ov = to_owned(value)?;
     if with_ctx(|e| e.ctx.send(id, ov))? {
@@ -131,6 +155,12 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
 }
 
 pub fn recv(chan: &Value) -> Result<Value, String> {
+    // `<- q`: pop bloqueante; fila fechada e vazia → `nil` (igual a um canal fechado).
+    if let Some(qid) = queue_id(chan) {
+        return Ok(crate::queue::pop_blocking(qid)
+            .map(|sv| crate::parallel::from_send(&sv))
+            .unwrap_or(Value::Nil));
+    }
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
         Some(o) => Ok(from_owned(o)),
@@ -140,9 +170,12 @@ pub fn recv(chan: &Value) -> Result<Value, String> {
     }
 }
 
-/// Como `recv`, mas distingue "canal fechado" (`None`) de "recebeu um valor" (mesmo
+/// Como `recv`, mas distingue "canal/fila fechada" (`None`) de "recebeu um valor" (mesmo
 /// que esse valor seja `nil`). Usado por `for v in canal` (stream até fechar).
 pub fn recv_opt(chan: &Value) -> Result<Option<Value>, String> {
+    if let Some(qid) = queue_id(chan) {
+        return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
+    }
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
         Some(o) => Ok(Some(from_owned(o))),
@@ -354,6 +387,46 @@ mod tests {
     fn lazy_range_sums() {
         assert_eq!(run_int("fn main(){ let mut s=0  for i in 0..100 { s += i }  return s }"), 4950);
         assert_eq!(run_int("fn main(){ let mut s=0  for i in 1..=5 { s += i }  return s }"), 15);
+    }
+
+    /// Superfície UNIFICADA: uma `queue` aceita os operadores CSP do canal
+    /// (`q <- v`, `<- q`, `close(q)`). Mesma API, backend M:N em vez de cooperativo.
+    #[test]
+    fn queue_uses_channel_operators() {
+        let src = "import queue \
+                   fn main(){ let q = queue.new()  q <- 10  q <- 20  close(q) \
+                              let a = <- q  let b = <- q  return a + b }";
+        assert_eq!(run_int(src), 30);
+    }
+
+    /// `for v in q` faz stream de uma fila até fechar, igual a `for v in canal`.
+    #[test]
+    fn for_over_queue_streams_until_closed() {
+        let src = "import queue \
+                   fn fill(q, n){ for i in 0..n { q <- i * i }  close(q) } \
+                   fn main(){ let q = queue.new()  spawn go fill(q, 5)  \
+                              let mut t = 0  for v in q { t += v }  return t }";
+        assert_eq!(run_int(src), 30);
+    }
+
+    /// O caso central da unificação: UMA fila partilhada entre um produtor M:N
+    /// (`spawn go`) e o consumidor cooperativo (a main), usando os MESMOS operadores
+    /// de um canal. (Um `chan` não pode cruzar a fronteira M:N — ver doc da unificação.)
+    #[test]
+    fn queue_bridges_spawn_go_producer_and_cooperative_consumer() {
+        let src = "import queue \
+                   fn produce(q){ q <- 7  q <- 35  close(q) } \
+                   fn main(){ let q = queue.new()  let t = spawn go produce(q) \
+                              let mut s = 0  for v in q { s += v }  t.wait()  return s }";
+        assert_eq!(run_int(src), 42);
+    }
+
+    /// Enviar para uma fila FECHADA é um erro (não silêncio), tal como num canal fechado.
+    #[test]
+    fn send_on_closed_queue_is_an_error() {
+        let src = "import queue \
+                   fn main(){ let q = queue.new()  close(q)  q <- 1  return 0 }";
+        assert!(crate::try_run(src).is_err());
     }
 
     #[test]

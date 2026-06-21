@@ -381,13 +381,32 @@ use std::thread::JoinHandle;
 
 /// Uma tarefa em curso: a thread devolve o resultado já em `SendValue` (ou um erro).
 type TaskHandle = JoinHandle<Result<SendValue, String>>;
-type TaskReg = SMutex<Vec<Option<TaskHandle>>>;
 
-fn tasks() -> &'static TaskReg {
-    static T: OnceLock<TaskReg> = OnceLock::new();
-    T.get_or_init(|| SMutex::new(Vec::new()))
+/// Registo global das tarefas M:N (`spawn go` / `parallel.go`).
+///
+/// Antes era um `Vec<Option<TaskHandle>>` que **só crescia** — cada `spawn go` empurrava
+/// uma entrada e o `wait` punha-a a `None`, mas nunca a removia: o id era o índice, por
+/// isso o `Vec` não podia encolher (memória crescia sem limite; #3 da crítica do Pike).
+///
+/// Agora é um `HashMap<id, TaskHandle>` com um contador monótono para os ids. Assim:
+/// - `wait(id)` **remove** a entrada após o `join` → a memória volta à linha de base;
+/// - uma tarefa que terminou mas ainda não foi esperada FICA no registo, para o seu
+///   resultado/erro continuar observável (nunca se descarta em silêncio um pânico ou um
+///   valor — pilar da Ayize);
+/// - o tamanho do registo fica assim limitado a {tarefas em curso} ∪ {terminadas-não-
+///   esperadas}, e NÃO ao total histórico de tarefas lançadas.
+struct TaskReg {
+    tasks: HashMap<u64, TaskHandle>,
+    next_id: u64,
 }
-fn tlock() -> std::sync::MutexGuard<'static, Vec<Option<TaskHandle>>> {
+
+type Reg = SMutex<TaskReg>;
+
+fn tasks() -> &'static Reg {
+    static T: OnceLock<Reg> = OnceLock::new();
+    T.get_or_init(|| SMutex::new(TaskReg { tasks: HashMap::new(), next_id: 0 }))
+}
+fn tlock() -> std::sync::MutexGuard<'static, TaskReg> {
     tasks().lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -412,14 +431,19 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
         })
         .map_err(|e| format!("go: falha ao criar a thread da tarefa: {e}"))?;
     let mut t = tlock();
-    t.push(Some(handle));
-    Ok(t.len() - 1)
+    let id = t.next_id;
+    t.next_id += 1;
+    t.tasks.insert(id, handle);
+    Ok(id as usize)
 }
 
 /// Espera que a `Task` termine e devolve o seu resultado (ou um `Err` da linguagem se
-/// a função falhou / a thread entrou em pânico). Só pode ser chamado uma vez.
+/// a função falhou / a thread entrou em pânico). Só pode ser chamado uma vez: ao esperar,
+/// a entrada é **removida** do registo (memória limitada).
 pub(crate) fn wait(id: usize) -> Result<Value, String> {
-    let handle = tlock().get_mut(id).and_then(|o| o.take());
+    // Remove a entrada SOB o lock, mas faz o `join` (bloqueante) FORA do lock — senão uma
+    // tarefa demorada prenderia o registo a todas as outras (`go`/`done`/`wait`).
+    let handle = tlock().tasks.remove(&(id as u64));
     match handle {
         Some(h) => match h.join() {
             Ok(Ok(sv)) => Ok(from_send(&sv)),
@@ -432,7 +456,14 @@ pub(crate) fn wait(id: usize) -> Result<Value, String> {
 
 /// `true` se a tarefa já terminou (não bloqueia). `false` se ainda a correr ou já esperada.
 pub(crate) fn done(id: usize) -> bool {
-    tlock().get(id).and_then(|o| o.as_ref()).map(|h| h.is_finished()).unwrap_or(false)
+    tlock().tasks.get(&(id as u64)).map(|h| h.is_finished()).unwrap_or(false)
+}
+
+/// Nº de tarefas vivas no registo (em curso + terminadas-não-esperadas). Usado pelos testes
+/// para confirmar que o registo NÃO cresce sem limite (volta à linha de base após `wait`).
+#[cfg(test)]
+pub(crate) fn registry_len() -> usize {
+    tlock().tasks.len()
 }
 
 // ── Análise de variáveis livres do corpo da closure ──────────────────────────
@@ -736,6 +767,42 @@ mod tests {
         let id = go(&Value::Native(ret42)).unwrap();
         assert!(wait(id).is_ok());
         assert!(wait(id).is_err()); // segunda espera → erro (já consumida)
+    }
+
+    fn boom(_a: &[Value]) -> Value {
+        panic!("worker on fire");
+    }
+
+    /// #3 (crítica do Pike): o registo de tarefas M:N CRESCIA sem limite. Lançar muitas
+    /// tarefas num ciclo, esperando cada uma, tem de manter o registo limitado — volta à
+    /// linha de base após o `wait` (a entrada é removida no `join`).
+    #[test]
+    fn registry_nao_cresce_sem_limite() {
+        let baseline = registry_len();
+        for _ in 0..2000 {
+            let id = go(&Value::Native(ret42)).unwrap();
+            assert_eq!(wait(id).unwrap(), Value::Int(42)); // resultado observável
+        }
+        // Sem a correção, isto seria ~2000 (o Vec só crescia). Agora volta à base. A folga
+        // (+64) cobre tarefas em curso de OUTROS testes a correr em paralelo no mesmo registo
+        // global — continua a apanhar um leak de ~2000 entradas.
+        let after = registry_len();
+        assert!(
+            after <= baseline + 64,
+            "registo de tarefas cresceu sem limite: base {baseline}, depois {after}"
+        );
+    }
+
+    /// O erro/pânico de uma tarefa continua observável após o `wait` (não cai em silêncio),
+    /// E a entrada é igualmente removida (registo limitado mesmo no caminho de erro).
+    #[test]
+    fn erro_de_tarefa_e_observavel_e_entrada_removida() {
+        let baseline = registry_len();
+        let id = go(&Value::Native(boom)).unwrap();
+        let r = wait(id); // junta a thread em pânico → erro visível
+        assert!(r.is_err(), "um pânico da tarefa tem de ser observável");
+        assert!(wait(id).is_err()); // já removida → segunda espera erra
+        assert!(registry_len() <= baseline + 64, "entrada não foi reclamada após erro");
     }
 
     #[test]
