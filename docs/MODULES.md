@@ -143,6 +143,10 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQLite**,
 **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. AEP-18.
 
+> Atrás da feature **`sql`** (no *default* do CLI; removível com `--no-default-features`).
+> Num build sem ela, `import sql` dá `E0426: module \`sql\` not available: built without the
+> 'sql' feature`.
+
 | Função | Descrição |
 |---|---|
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) |

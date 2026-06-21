@@ -10,7 +10,10 @@ mantém** — e é honesto sobre a fronteira entre o que está implementado e o 
 
 1. **Sem dependências de terceiros.** A stdlib é construída de raiz. As únicas exceções,
    *opcionais* e ligadas por *feature*, são: `rustls` (TLS) e Arrow/Parquet (formato de
-   ficheiro). Tudo o resto — JSON/TOML/YAML, protobuf (ONNX), GGUF, autograd, HTTP — é
+   ficheiro). A feature `sql` é opcional mas *não* arrasta dependências novas — apenas
+   liga/desliga a compilação dos ~11k LOC dos drivers SQL de fio (SQLite/Postgres/MySQL),
+   que de outro modo seriam sempre compilados mesmo para quem só quer o núcleo numérico/LLM.
+   Tudo o resto — JSON/TOML/YAML, protobuf (ONNX), GGUF, autograd, HTTP — é
    parser/algoritmo próprio.
 2. **Erros como valores.** Não há exceções. As funções devolvem `Result` (valor) com um
    código `E0xxx` (ver `ERRORS.md`); o operador `?` propaga. Nada falha em silêncio — uma
@@ -164,7 +167,8 @@ Implementado e testado é o **algoritmo**; o *runtime* de produção é integra�
 
 ## 11. Invariantes mantidos
 
-- **Sem deps** (exceto rustls/parquet opcionais).
+- **Sem deps** (exceto rustls/parquet opcionais). A feature `sql` é opcional sem deps novas
+  (gate de compilação dos drivers); está no *default* do CLI, removível com `--no-default-features`.
 - **Sem pânico em input não-confiável**: `gguf`/`toml`/`yaml`/`json`/`onnx` têm *fuzz* +
   limites de profundidade (`MAX_DEPTH`) e de alocação (caps; aritmética `checked_*`).
 - **Inteiros lossless**: JSON/TOML/YAML preservam `i64` (variante `Json::Int`); floats

@@ -19,6 +19,13 @@ gpu-resident = []
 # Interop Arrow/Parquet para o `Frame` (McKinney). Fora do build base (deps pesadas);
 # liga com `--features parquet`. Exceção à regra "só rustls", aprovada só para isto.
 parquet = ["dep:arrow", "dep:parquet"]
+# Os três clientes SQL de fio escritos do zero (~11k LOC: sqlite + writer, postgres,
+# mysql, e o `sql_wire` partilhado). Caros de compilar e inúteis para quem só quer o
+# núcleo numérico/LLM, por isso ficam atrás desta feature opcional. NÃO arrasta deps
+# novas (o TLS usa o `rustls` que já é mandatório, partilhado com o `http`); apenas
+# liga/desliga a compilação dos módulos. Faz parte do default do CLI (ver ayize-cli),
+# mas um consumidor da lib pode tirá-la com `--no-default-features`.
+sql = []
 
 # A ÚNICA dependência de terceiros do projeto: TLS. Cripto NÃO se faz à mão —
 # `rustls` (puro-Rust, vetado) é a forma responsável de ter HTTPS seguro.

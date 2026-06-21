@@ -10,6 +10,9 @@ default = []
 gpu = ["ayize-stdlib/gpu"]
 gpu-cuda = ["ayize-stdlib/gpu-cuda"]
 parquet = ["ayize-stdlib/parquet"]
+# Liga as ligações do módulo `sql` (drivers SQLite/Postgres/MySQL). Opcional —
+# encaminha para `ayize-stdlib/sql`. Sem ela, `import sql` dá um erro limpo.
+sql = ["ayize-stdlib/sql"]
 
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }
