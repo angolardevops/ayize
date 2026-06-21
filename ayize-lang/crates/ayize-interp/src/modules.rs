@@ -284,6 +284,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("sqlite", sql_sqlite),
                 ("sqlite_exec", sql_sqlite_exec),
                 ("sqlite_query", sql_sqlite_query),
+                ("sqlite_vacuum", sql_sqlite_vacuum),
                 ("postgres", sql_postgres),
                 ("mysql", sql_mysql),
             ],
@@ -3522,6 +3523,15 @@ fn sql_sqlite_exec(args: &[Value]) -> Result<Value, String> {
     })
 }
 
+/// `sql.sqlite_vacuum(path) -> Result<nil>` — compacta/desfragmenta um ficheiro SQLite.
+fn sql_sqlite_vacuum(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "sqlite_vacuum")?;
+    Ok(match ayize_stdlib::sqlite_write::vacuum(&path) {
+        Ok(()) => ok(Value::Nil),
+        Err(e) => err(e),
+    })
+}
+
 /// `sql.sqlite_query(path, sql) -> Result<list[map]>` — corre um `SELECT ... [WHERE]
 /// [ORDER BY] [LIMIT]` sobre um ficheiro SQLite (em memória) e devolve linhas como mapas
 /// `{coluna: valor}` (mesma forma que `db.query(table)`).
@@ -3625,7 +3635,18 @@ fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) ->
                 Err(e) => err(e),
             })
         }
-        other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query/query_sql/exec)", Code::E0542.as_str())),
+        // .vacuum() → compacta/desfragmenta o ficheiro.
+        "vacuum" => {
+            let path = match db.path() {
+                Some(p) => p.to_string(),
+                None => return Ok(err("sqlite vacuum: this SqliteDb has no file path (opened from bytes)".to_string())),
+            };
+            Ok(match ayize_stdlib::sqlite_write::vacuum(&path) {
+                Ok(()) => ok(Value::Nil),
+                Err(e) => err(e),
+            })
+        }
+        other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query/query_sql/exec/vacuum)", Code::E0542.as_str())),
     }
 }
 
