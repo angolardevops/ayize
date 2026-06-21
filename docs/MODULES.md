@@ -160,7 +160,12 @@ disco), **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. A
 `rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
 afetadas), `param(chave) -> string?` (parâmetro do servidor, ex.: `server_version`),
 `close()`. Com `params` (lista) usa *prepared statements* `$1, $2, …` — **defesa contra
-injeção** (os valores vão separados do SQL). Autenticação `trust`/`cleartext`/`MD5`/
+injeção** (os valores vão separados do SQL). O caminho parametrizado (`query(sql, [params])`)
+usa **formato binário por coluna** — descreve o *statement* antes do Bind para escolher
+binário só nos OIDs que sabe descodificar (int2/4/8, oid, float4/8, bool, bytea, **numeric**
+exato, **date**, **timestamp/timestamptz**, época Postgres 2000-01-01) e texto nos restantes
+(json/array/uuid → `decode_text`); o *simple query* (`query(sql)`) continua em texto.
+Autenticação `trust`/`cleartext`/`MD5`/
 **SCRAM-SHA-256** (cripto via módulo `hash`, sem deps). Tipos descodificados por OID:
 int/float/bool/`nil`/bytea (lista de bytes); numeric/timestamp/json/array como texto fiel.
 **TLS** via `sslmode` (semântica `libpq`): `disable`, `prefer` (default), `require`,
