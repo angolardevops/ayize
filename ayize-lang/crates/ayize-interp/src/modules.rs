@@ -52,7 +52,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "parallel" => Some(module(
             "parallel",
-            &[("map", crate::parallel::par_map)],
+            &[("map", crate::parallel::par_map), ("go", parallel_go)],
         )),
         "encoding" => Some(module(
             "encoding",
@@ -412,6 +412,7 @@ pub fn call_method(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
         "Spm" => data.downcast_ref::<ayize_stdlib::spm::SpmTokenizer>().map(|t| spm_method(t, method, args)),
         "Classifier" => {
@@ -3431,6 +3432,25 @@ fn text_wrap(args: &[Value]) -> Result<Value, String> {
     let s = arg_str(args, 0, "wrap")?;
     let width = req_count(args, 1, "wrap width")?;
     Ok(Value::Str(Rc::new(ayize_stdlib::text::wrap(&s, width))))
+}
+
+// ── parallel.go: tarefas M:N paralelas (estilo Go), isoladas ─────────────────
+fn parallel_go(args: &[Value]) -> Result<Value, String> {
+    let f = args.first().ok_or_else(|| crate::codes::err(Code::E0533, "go expects a function"))?;
+    match crate::parallel::go(f) {
+        Ok(id) => Ok(obj("Task", id)),
+        Err(e) => Err(format!("{}: {e}", Code::E0531.as_str())),
+    }
+}
+
+fn task_method(id: usize, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .wait() → espera e devolve o resultado (ou propaga o erro da tarefa).
+        "wait" => crate::parallel::wait(id).map_err(|e| format!("{}: {e}", Code::E0531.as_str())),
+        // .done() → true se já terminou (não bloqueia).
+        "done" => Ok(Value::Bool(crate::parallel::done(id))),
+        other => Err(format!("{}: Task has no method `{other}` (try wait/done)", Code::E0542.as_str())),
+    }
 }
 
 // ── queue (filas nativas com prioridade + pop bloqueante + paralelismo) ──────
