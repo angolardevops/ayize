@@ -40,6 +40,11 @@ enum SymKind {
 struct Sym {
     used: bool,
     kind: SymKind,
+    /// Declarado com `mut` (`let mut x = ...`)? Só relevante para `Local`.
+    mutable: bool,
+    /// Alguma vez foi alvo de uma re-atribuição (`x = ...`, ou compound `x += ...`
+    /// que desugara para `x = x + ...`)? Usado pelo W0009 (`mut` desnecessário).
+    reassigned: bool,
 }
 
 #[derive(Default)]
@@ -62,11 +67,25 @@ impl Resolver {
     fn end(&mut self) {
         let scope = self.scopes.pop().expect("escopo desbalanceado");
         for (name, sym) in scope {
+            // W0009 — `mut` desnecessário: uma ligação local declarada `mut` que
+            // NUNCA foi re-atribuída. Em Ayize a mutação de contentores
+            // (`lista.push(..)`) passa por `Rc<RefCell>` e NÃO exige `mut` — só a
+            // re-atribuição da ligação (`x = ..`, ou compound `x += ..`) o exige.
+            // Avisa mesmo que a variável esteja `used` (o `_`-prefixo silencia).
+            if sym.kind == SymKind::Local
+                && sym.mutable
+                && !sym.reassigned
+                && !name.starts_with('_')
+            {
+                self.diags.push(Diagnostic::warn(
+                    "W0009",
+                    format!("variable `{name}` is declared `mut` but never reassigned (use `let`)"),
+                ));
+            }
             if sym.used || name.starts_with('_') {
                 continue; // usado, ou intencionalmente não usado (`_`).
             }
             match sym.kind {
-                // Ligação local não usada → ERRO E0431 (estilo Go).
                 SymKind::Local => self.diags.push(Diagnostic::error(
                     "E0431",
                     format!("variable `{name}` is never used (prefix with `_` if intentional)"),
@@ -84,15 +103,46 @@ impl Resolver {
 
     /// Declara um nome no escopo actual com uma categoria explícita.
     fn declare_kind(&mut self, name: &str, kind: SymKind) {
-        self.scopes
-            .last_mut()
-            .expect("sem escopo")
-            .insert(name.to_string(), Sym { used: false, kind });
+        self.scopes.last_mut().expect("sem escopo").insert(
+            name.to_string(),
+            Sym {
+                used: false,
+                kind,
+                mutable: false,
+                reassigned: false,
+            },
+        );
     }
 
     /// Declara uma ligação LOCAL (`let`/`for`/`match`/…): não-uso é erro E0431.
     fn declare(&mut self, name: &str) {
         self.declare_kind(name, SymKind::Local);
+    }
+
+    /// Declara uma ligação LOCAL `let` registando se foi declarada `mut` (para o
+    /// W0009). Re-`let` no mesmo escopo substitui a entrada (o shadowing é tratado
+    /// pelo W0004 noutro sítio).
+    fn declare_local_mut(&mut self, name: &str, mutable: bool) {
+        self.scopes.last_mut().expect("sem escopo").insert(
+            name.to_string(),
+            Sym {
+                used: false,
+                kind: SymKind::Local,
+                mutable,
+                reassigned: false,
+            },
+        );
+    }
+
+    /// Marca o nome como re-atribuído (alvo de um `x = ..`) no escopo onde está
+    /// visível — informa o W0009 que o `mut` é, de facto, necessário.
+    fn mark_reassigned(&mut self, name: &str) {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(sym) = scope.get_mut(name) {
+                sym.reassigned = true;
+                return;
+            }
+        }
     }
 
     /// Declara as ligações de um padrão (incl. as dos campos de um construtor).
@@ -180,9 +230,14 @@ impl Resolver {
 
     fn resolve_stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { name, value, .. } => {
+            Stmt::Let {
+                name,
+                value,
+                mutable,
+                ..
+            } => {
                 self.resolve_expr(value); // o valor é resolvido ANTES de declarar (apanha `let y = y`)
-                self.declare(name);
+                self.declare_local_mut(name, *mutable);
             }
             Stmt::LetTuple { names, value } => {
                 self.resolve_expr(value); // resolve o valor antes de declarar os nomes
@@ -193,6 +248,7 @@ impl Resolver {
             Stmt::Assign { name, value } => {
                 self.resolve_expr(value);
                 self.use_name(name); // atribuir a um nome conta como usá-lo (tem de existir)
+                self.mark_reassigned(name); // re-atribuição → o `mut` é necessário (W0009)
             }
             Stmt::SetField { object, value, .. } => {
                 self.resolve_expr(object); // o campo não é um nome livre; o objecto é que tem de existir

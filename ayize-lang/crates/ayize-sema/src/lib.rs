@@ -9,7 +9,7 @@ pub mod returns;
 
 pub use contracts::{check_contracts, missing_methods, satisfies};
 pub use diag::{Diagnostic, Severity};
-pub use lints::run_lints;
+pub use lints::{run_lints, run_source_lints};
 pub use resolver::Resolver;
 pub use returns::{always_returns, check_function};
 pub use deadcode::check_dead_code;
@@ -137,5 +137,66 @@ mod tests {
         check_dead_code(&f.body, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].code, "W0002");
+    }
+
+    // --- W0009 `mut` desnecessário ----------------------------------------
+    #[test]
+    fn w0009_mut_nunca_reatribuido() {
+        // `let mut x` que nunca é re-atribuído (só lido) → W0009.
+        let d = resolve("fn f() { let mut x = 1  return x }");
+        assert!(
+            d.iter().any(|x| x.code == "W0009"),
+            "esperava W0009, veio {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0009_reatribuido_nao_dispara() {
+        // re-atribuído (`x = x + 1`) → o `mut` é necessário, sem W0009.
+        let d = resolve("fn f() { let mut x = 1  x = x + 1  return x }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0009"),
+            "re-atribuído não deve disparar: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0009_compound_assign_conta_como_reatribuicao() {
+        // `x += 1` desugara para `x = x + 1` → re-atribuição, sem W0009.
+        let d = resolve("fn f() { let mut x = 1  x += 1  return x }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0009"),
+            "compound assign é re-atribuição: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0009_let_nao_mut_nao_dispara() {
+        let d = resolve("fn f() { let x = 1  return x }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0009"),
+            "`let` (sem mut) nunca dispara: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0009_underscore_silencia() {
+        // `_`-prefixo silencia o W0009 (tal como o E0431).
+        let d = resolve("fn f() { let mut _x = 1  return 0 }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0009"),
+            "`_`-prefixo silencia W0009: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0009_mutacao_de_contentor_nao_e_reatribuicao() {
+        // Em Ayize, `lista.push(..)` muta via Rc<RefCell> e NÃO re-atribui a ligação:
+        // um `let mut` cuja única "mutação" é via método de contentor AINDA dispara W0009.
+        let d = resolve("fn f() { let mut xs = [1]  xs.push(2)  return xs }");
+        assert!(
+            d.iter().any(|x| x.code == "W0009"),
+            "mutação de contentor não é re-atribuição → W0009: {d:?}"
+        );
     }
 }
