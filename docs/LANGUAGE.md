@@ -111,6 +111,23 @@ tensor        @           (multiplicação de matrizes — ver Tensores)
 propagação    ?           (sufixo, em Result — ver Erros)
 ```
 
+`&&` e `||` **curto-circuitam**, como em qualquer linguagem mainstream: o lado
+direito só é avaliado quando o esquerdo não decide o resultado.
+
+- `a && b`: avalia `a`; se `a` for `false`, o resultado é `false` e **`b` não é
+  avaliado**.
+- `a || b`: avalia `a`; se `a` for `true`, o resultado é `true` e **`b` não é
+  avaliado**.
+
+Isto torna os guardas seguros — `b` pode depender de `a`:
+
+```ayize
+if x != 0 && 10 / x > 1 { ... }   // x == 0 ⇒ `10 / x` nunca corre (sem erro)
+```
+
+Ambos os operandos têm de ser `bool`. A semântica é idêntica nos três motores
+(interpretador, MIR e JIT).
+
 ## Strings e interpolação
 
 `${expr}` avalia a expressão e converte para texto. Aspas e chamadas funcionam

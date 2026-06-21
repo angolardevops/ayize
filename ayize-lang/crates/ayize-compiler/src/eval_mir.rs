@@ -16,7 +16,7 @@
 //! localizada na MIR.
 
 use crate::mir::{
-    BinOp, BlockId, BoolOp, CmpOp, Inst, LocalId, MirFunction, MirProgram, Terminator, Ty, UnOp,
+    BinOp, BlockId, CmpOp, Inst, LocalId, MirFunction, MirProgram, Terminator, Ty, UnOp,
     ValueId,
 };
 use std::cell::RefCell;
@@ -145,19 +145,6 @@ fn eval_function(
                         args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
                     let callee = &program.functions[*func as usize];
                     Some(eval_function(program, callee, argv)?)
-                }
-                Inst::BoolBinary { op, lhs, rhs } => {
-                    // EAGER: ambos os operandos já foram avaliados (espelha o interpretador).
-                    let MirValue::Bool(a) = get(&values, *lhs)? else {
-                        return Err("BoolBinary lhs not bool".to_string());
-                    };
-                    let MirValue::Bool(b) = get(&values, *rhs)? else {
-                        return Err("BoolBinary rhs not bool".to_string());
-                    };
-                    Some(MirValue::Bool(match op {
-                        BoolOp::And => a && b,
-                        BoolOp::Or => a || b,
-                    }))
                 }
                 Inst::StructMake { struct_idx, fields } => {
                     let fs: Vec<MirValue> =

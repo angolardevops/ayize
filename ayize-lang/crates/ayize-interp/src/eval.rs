@@ -234,6 +234,29 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             if matches!(op, BinOp::Pipe) {
                 return eval_pipe(left, right, env);
             }
+            // `&&`/`||` curto-circuitam: avalia `left`; só avalia `right` quando o
+            // resultado ainda não está decidido. `false && b` ⇒ `false` sem tocar
+            // em `b`; `true || b` ⇒ `true` sem tocar em `b`. Isto evita o footgun
+            // de `x != 0 && 10 / x > 1` rebentar (E0501) quando `x == 0`.
+            if matches!(op, BinOp::And | BinOp::Or) {
+                let l = eval_expr(left, env)?;
+                // `left` tem de ser bool para decidir. Se não for, avalia também o
+                // `right` e cai no `apply_binop` para reproduzir o erro E0510 exato
+                // de hoje ("invalid operation ... between ...").
+                if let Value::Bool(lb) = l {
+                    let short = matches!(op, BinOp::Or);
+                    if lb == short {
+                        // `false && _` ou `true || _` ⇒ decidido pelo `left`.
+                        return Ok(Value::Bool(short));
+                    }
+                    // O resultado é o `right` — mas as regras de tipo são as de
+                    // hoje: `right` também tem de ser bool (E0510 caso contrário).
+                    let r = eval_expr(right, env)?;
+                    return apply_binop(op, l, r);
+                }
+                let r = eval_expr(right, env)?;
+                return apply_binop(op, l, r);
+            }
             let l = eval_expr(left, env)?;
             let r = eval_expr(right, env)?;
             apply_binop(op, l, r)
