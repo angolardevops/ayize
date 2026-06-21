@@ -44,6 +44,20 @@ fn main() {
 /// doc-comment (documenta a declaração seguinte)
 ```
 
+## Separação de statements
+
+Os statements separam-se por **nova linha** — não é preciso `;`. O ponto-e-vírgula é,
+ainda assim, um separador/terminador **opcional**: podes pôr vários statements na mesma
+linha (`a = a + 1; b = b + 1`), terminar um statement com `;`, ou tê-lo a mais — é sempre
+um no-op. Útil para quem cola código habituado a `;`.
+
+```ayize
+fn main() {
+    let mut a = 0; a = a + 1   // dois statements, uma linha
+    print(a);                  // ; final opcional
+}
+```
+
 ## Valores e tipos
 
 | Tipo | Exemplos | Notas |

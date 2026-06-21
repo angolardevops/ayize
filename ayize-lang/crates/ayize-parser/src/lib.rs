@@ -137,6 +137,9 @@ impl Parser {
         self.expect(Token::LBrace)?;
         let mut stmts = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            if self.eat(&Token::Semicolon) {
+                continue; // `;` é separador/terminador opcional de statements (não-op)
+            }
             if matches!(self.peek(), Some(Token::DocComment(_))) {
                 self.advance(); // descarta doc-comment solto
                 continue;
@@ -476,6 +479,27 @@ mod tests {
         assert_eq!(t.fields[0].name, "name");
         assert_eq!(t.methods.len(), 1);
         assert_eq!(t.methods[0].name, "greet");
+    }
+
+    #[test]
+    fn semicolon_e_separador_e_terminador_opcional() {
+        // `;` separa statements na mesma linha, termina um statement, e
+        // `;` extra / final / entre declarações de topo são no-ops.
+        let src = "import a;\nfn main() { let mut x = 0; x = x + 1;; let y = x + 1\n return y; }";
+        let toks = ayize_lexer::tokenize(src).unwrap();
+        let prog = Parser::new(toks).parse_program().unwrap();
+        assert_eq!(prog.functions.len(), 1);
+        // 3 statements reais no corpo (os `;` extra não geram statements vazios)
+        assert_eq!(prog.functions[0].body.len(), 4);
+        // sem `;`, a mesma semântica continua a funcionar
+        let toks2 =
+            ayize_lexer::tokenize("fn main() { let mut x = 0\n x = x + 1\n return x }").unwrap();
+        assert_eq!(
+            Parser::new(toks2).parse_program().unwrap().functions[0]
+                .body
+                .len(),
+            3
+        );
     }
 
     #[test]
