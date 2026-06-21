@@ -148,8 +148,8 @@ disco), **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. A
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) |
 | `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
 | `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
-| `sql.mysql(url) -> Result<MyConn>` | liga a `mysql://user:pass@host:port/db` (MySQL/MariaDB) |
-| `sql.mysql(opts) -> Result<MyConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms}` |
+| `sql.mysql(url) -> Result<MyConn>` | liga a `mysql://user:pass@host:port/db[?sslmode=required]` (MySQL/MariaDB) |
+| `sql.mysql(opts) -> Result<MyConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
 
 **`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
 `rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
@@ -183,9 +183,19 @@ afetadas), `insert(sql [, params]) -> Result<int>` (último AUTO_INCREMENT),
 (protocolo binário) — **defesa contra injeção**. Autenticação `mysql_native_password` (SHA-1)
 e `caching_sha2_password` (SHA-256 *fast-auth*, default do MySQL 8); cripto via módulo `hash`,
 sem deps. Tipos: int/float/`nil`/texto; BLOB/VARBINARY → lista de bytes; decimal/datetime/json
-como texto fiel. Validado contra **MariaDB 11** e **MySQL 8.4** reais (queries pesadas de 200k+
-linhas). Limitação honesta: o *full-auth* RSA do caching_sha2 (cache fria, sem TLS) ainda não
-é suportado → erro explícito (use um utilizador `mysql_native_password` ou aqueça a cache).
+como texto fiel.
+**TLS** via `sslmode` (nomes do `libmysqlclient`): `disabled`, `preferred` (default),
+`required`, `verify_ca`, `verify_identity`. O *handshake* envia um **SSLRequest** (os
+primeiros 32 bytes do HandshakeResponse41, com `CLIENT_SSL`) e cifra o socket com rustls
+antes da resposta completa. `required` cifra sem verificar o certificado; `verify_ca` valida
+a cadeia contra os *roots* do SO; `verify_identity` valida cadeia **+** *hostname* (o modo
+seguro). Sobre TLS o **full-auth** do `caching_sha2_password` funciona com **cache fria**
+(envia a password em claro pelo canal cifrado, sem RSA) — o default do MySQL 8 liga numa
+cache vazia; também aceita `mysql_clear_password` sobre TLS. Sobre texto-em-claro o full-auth
+e o `mysql_clear_password` são recusados com erro explícito (proteção contra MITM). Validado
+contra **MariaDB 11** e **MySQL 8.4** reais (queries pesadas de 200k+ linhas; TLS com
+`Ssl_cipher` não-vazio sobre um utilizador caching_sha2 de cache fria; `verify_identity`
+recusa cert auto-assinado).
 
 ### `queue`
 **Filas** nativas (job queue) — prioridade, `pop` bloqueante e **consumo paralelo**. Um
