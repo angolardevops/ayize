@@ -148,6 +148,7 @@ Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQL
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) para leitura |
 | `sql.sqlite_exec(path, sql) -> Result<int>` | escreve (CREATE TABLE/INSERT/UPDATE/DELETE/DROP TABLE, `CREATE [UNIQUE] INDEX`/`DROP INDEX`), com `WHERE` rico, `AUTOINCREMENT` e `UNIQUE`; cria o ficheiro se não existir; devolve linhas afetadas |
 | `sql.sqlite_query(path, sql) -> Result<list[map]>` | corre um `SELECT * \| col,… FROM t [WHERE …] [ORDER BY col [ASC\|DESC]] [LIMIT n]`; linhas como `{coluna: valor}` |
+| `sql.sqlite_vacuum(path) -> Result<nil>` | compacta/desfragmenta o ficheiro (reescrita densa e atómica) |
 | `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db?sslmode=require` |
 | `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms, sslmode}` |
 | `sql.mysql(url) -> Result<MyConn>` | liga a `mysql://user:pass@host:port/db[?sslmode=required]` (MySQL/MariaDB) |
@@ -164,7 +165,9 @@ BY`/`LIMIT`), `exec(sql) -> Result<int>` (escrita: CREATE/INSERT/UPDATE/DELETE/D
 pseudo-coluna `rowid` é suportada. Suporta ainda **`AUTOINCREMENT`** (rowid monotónico via
 `sqlite_sequence` — nunca reutiliza um rowid apagado), **índices** (a B-tree do índice é
 reconstruída de raiz a cada escrita) com **`UNIQUE`** (duplicado → erro, ficheiro intacto;
-`NULL`s distintos), e **preserva triggers/views** *verbatim*. Tipos:
+`NULL`s distintos), e **preserva triggers/views** *verbatim*. `vacuum() -> Result<nil>`
+compacta o ficheiro; uma mutação que não altera nada **não** reescreve o ficheiro
+(caminho rápido no-op). Tipos:
 int/float/texto/`nil`/blob (lista de bytes). Validado contra o `sqlite3` (Python) —
 `PRAGMA integrity_check = ok`, `index_list`/`EXPLAIN QUERY PLAN`, *round-trip* de BDs
 com índice + AUTOINCREMENT; parser *fuzz-tested* (à prova de ficheiros corrompidos); a

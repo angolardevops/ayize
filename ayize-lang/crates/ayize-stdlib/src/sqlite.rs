@@ -32,6 +32,7 @@ type MasterRows = Vec<(String, (String, usize, String))>;
 /// Dados de uma tabela para reescrita do ficheiro (ver `sqlite_write`): nome, SQL de
 /// criação original, colunas, índice da `INTEGER PRIMARY KEY` (alias do rowid) e as
 /// linhas com o seu `rowid`. A coluna `ipk`, se existir, guarda o valor = rowid.
+#[derive(Clone, PartialEq)]
 pub(crate) struct TableDump {
     pub name: String,
     pub sql: String,
@@ -45,7 +46,7 @@ pub(crate) struct TableDump {
 /// Definição de um índice (`CREATE INDEX`/`CREATE UNIQUE INDEX`). A B-tree do índice é
 /// **reconstruída de raiz** a cada escrita (derivada das linhas da tabela), por isso só
 /// precisamos do SQL de criação, nome, tabela alvo, colunas e o flag UNIQUE.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct IndexDef {
     pub name: String,
     pub table: String,
@@ -56,7 +57,7 @@ pub(crate) struct IndexDef {
 
 /// Linha de `sqlite_master` preservada **verbatim** (triggers/views: rootpage 0, sem
 /// B-tree própria). Copiada tal-e-qual na reescrita.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct MasterRow {
     pub typ: String,
     pub name: String,
@@ -66,6 +67,7 @@ pub(crate) struct MasterRow {
 
 /// Captura completa do esquema para reescrita: tabelas (com linhas), índices, entradas
 /// preservadas verbatim (triggers/views) e o estado de `sqlite_sequence` (AUTOINCREMENT).
+#[derive(Clone, PartialEq)]
 pub(crate) struct SchemaDump {
     pub tables: Vec<TableDump>,
     pub indexes: Vec<IndexDef>,

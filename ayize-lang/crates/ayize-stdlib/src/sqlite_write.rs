@@ -1852,10 +1852,30 @@ pub fn exec(path: &str, sql: &str) -> Result<u64, String> {
     } else {
         (SchemaDump { tables: Vec::new(), indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() }, DEFAULT_PAGE_SIZE)
     };
+    let before = schema.clone();
     let affected = apply_sql(&mut schema, sql)?;
+    // Caminho rápido: se a mutação não alterou nada (ex.: UPDATE/DELETE que não casou
+    // nenhuma linha, `CREATE ... IF NOT EXISTS` já existente), não reescreve o ficheiro
+    // — poupa o I/O (e o risco) de uma escrita desnecessária.
+    if schema == before {
+        return Ok(affected);
+    }
     let file = serialize(page_size, &schema)?;
     atomic_write(path, &file)?;
     Ok(affected)
+}
+
+/// Compacta/desfragmenta um ficheiro SQLite (estilo `VACUUM`): relê os dados e
+/// reserializa-os densamente (sem páginas livres/fragmentação), substituindo o ficheiro
+/// **atomicamente**. Recusa esquemas não reproduzíveis (índices preservados; ver
+/// `dump_full`). O ficheiro tem de existir.
+pub fn vacuum(path: &str) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("sqlite vacuum: could not read '{path}': {e}"))?;
+    let db = Db::open(bytes)?;
+    let page_size = db.page_size();
+    let schema = db.dump_full()?;
+    let file = serialize(page_size, &schema)?;
+    atomic_write(path, &file)
 }
 
 fn atomic_write(path: &str, data: &[u8]) -> Result<(), String> {
@@ -1870,6 +1890,45 @@ fn atomic_write(path: &str, data: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noop_exec_leaves_file_untouched() {
+        let dir = std::env::temp_dir().join("ayize_sqlite_noop");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.db");
+        let p = path.to_str().unwrap();
+        let _ = std::fs::remove_file(&path);
+        exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT)").unwrap();
+        exec(p, "INSERT INTO t (n) VALUES ('a'), ('b')").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // DELETE/UPDATE que não casam nada → nº afetadas 0 e ficheiro intacto.
+        assert_eq!(exec(p, "DELETE FROM t WHERE id = 999999").unwrap(), 0);
+        assert_eq!(exec(p, "UPDATE t SET n = 'z' WHERE id = 999999").unwrap(), 0);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "no-op exec must not rewrite the file");
+        // uma mutação real volta a escrever.
+        assert_eq!(exec(p, "DELETE FROM t WHERE n = 'a'").unwrap(), 1);
+        assert_ne!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn vacuum_preserves_data_and_compacts() {
+        let dir = std::env::temp_dir().join("ayize_sqlite_vac");
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("t.db");
+        let p = path.to_str().unwrap();
+        let _ = std::fs::remove_file(&path);
+        exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY, blob TEXT)").unwrap();
+        let vals: Vec<String> = (1..=500).map(|_| format!("('{}')", "x".repeat(100))).collect();
+        exec(p, &format!("INSERT INTO t (blob) VALUES {}", vals.join(","))).unwrap();
+        exec(p, "DELETE FROM t WHERE id > 10").unwrap();
+        let big = std::fs::metadata(&path).unwrap().len();
+        vacuum(p).unwrap();
+        let small = std::fs::metadata(&path).unwrap().len();
+        assert!(small <= big, "vacuum should not grow the file ({small} vs {big})");
+        // dados preservados.
+        let db = Db::open(std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(db.rows("t").unwrap().len(), 10);
+    }
 
     /// Esquema vazio (para os testes que constroem statements à mão).
     fn empty_schema() -> SchemaDump {
