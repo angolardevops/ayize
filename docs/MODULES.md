@@ -139,6 +139,19 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 | `collections.counter(xs: list) -> map` | frequências por elemento (chave = texto do elemento) |
 | `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
+### `queue`
+**Filas** nativas (job queue) — prioridade, `pop` bloqueante e **consumo paralelo**. Um
+*handle* de fila atravessa goroutines (`spawn`) e workers `parallel.map` (como um canal),
+para produtor/consumidor com paralelismo. Itens têm de ser *Send-safe*.
+
+| Função | Descrição |
+|---|---|
+| `queue.new() -> Queue` | cria uma fila |
+
+**`Queue`** — `push(item, priority?=0) -> Result` (maior prioridade sai 1.º; fechada → `Err`),
+`pop() -> item` (**bloqueia**; `nil` se fechada+vazia), `try_pop() -> item?`,
+`peek() -> item?`, `len() -> int`, `close()`, `is_closed() -> bool`.
+
 ### `retry`
 Repetição com **backoff exponencial** para chamadas de rede/API.
 
