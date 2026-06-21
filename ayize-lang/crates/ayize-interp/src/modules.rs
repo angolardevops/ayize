@@ -282,6 +282,11 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
+        // O módulo `sql` só existe quando o crate é compilado com a feature `sql`.
+        // Sem ela, o `load_module` devolve `None` para `"sql"`, mas o interpretador
+        // dá um erro dedicado e legível em vez do genérico "unknown module" — ver
+        // `feature_gated_module` e o seu uso em `define_program_into`.
+        #[cfg(feature = "sql")]
         "sql" => Some(module(
             "sql",
             &[
@@ -353,6 +358,19 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("adam", nn_adam),
             ],
         )),
+        _ => None,
+    }
+}
+
+/// Um módulo da stdlib que **existe** mas foi excluído por uma Cargo feature
+/// desligada neste build. Devolve `Some(feature)` com o nome da feature em falta,
+/// para o interpretador dar um erro dedicado ("built without the '<feature>'
+/// feature") em vez do genérico `unknown module`. `None` para módulos que existem
+/// sempre ou que nunca existiram.
+pub fn feature_gated_module(name: &str) -> Option<&'static str> {
+    match name {
+        // `sql` (drivers SQLite/Postgres/MySQL) está atrás da feature `sql`.
+        "sql" if cfg!(not(feature = "sql")) => Some("sql"),
         _ => None,
     }
 }
@@ -432,8 +450,11 @@ pub fn call_method(
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
         "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
+        #[cfg(feature = "sql")]
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
+        #[cfg(feature = "sql")]
         "PgConn" => data.downcast_ref::<ayize_stdlib::postgres::Conn>().map(|c| pgconn_method(c, method, args)),
+        #[cfg(feature = "sql")]
         "MyConn" => data.downcast_ref::<ayize_stdlib::mysql::Conn>().map(|c| myconn_method(c, method, args)),
         "Spm" => data.downcast_ref::<ayize_stdlib::spm::SpmTokenizer>().map(|t| spm_method(t, method, args)),
         "Classifier" => {
@@ -3573,7 +3594,18 @@ fn queue_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String
 }
 
 // ── sql (SQLite reader + writer, sem driver externo) ─────────────────────────
-fn sql_sqlite(args: &[Value]) -> Result<Value, String> {
+// Todo o bloco SQL (SQLite/Postgres/MySQL) vive atrás da feature `sql`. Sem ela, o
+// crate compila sem os ~11k LOC dos drivers e `import sql` dá um erro limpo (ver
+// `load_module`). O `use super::*` traz os helpers do scope-pai (Value, ok, err, …);
+// o `use self::sql_bindings::*` reexpõe estas funções no scope-pai para os call sites
+// (`load_module`, `call_method`) ficarem inalterados.
+#[cfg(feature = "sql")]
+use self::sql_bindings::*;
+#[cfg(feature = "sql")]
+mod sql_bindings {
+    use super::*;
+
+pub(super) fn sql_sqlite(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "sqlite")?;
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
     Ok(match ayize_stdlib::sqlite::Db::open(bytes) {
@@ -3585,7 +3617,7 @@ fn sql_sqlite(args: &[Value]) -> Result<Value, String> {
 /// `sql.sqlite_exec(path, sql [, params]) -> Result<int>` — escreve (CREATE/INSERT/UPDATE/
 /// DELETE/DROP) num ficheiro SQLite, criando-o se não existir. Os `?` no SQL são ligados de
 /// forma segura a partir de `params`. Devolve as linhas afetadas.
-fn sql_sqlite_exec(args: &[Value]) -> Result<Value, String> {
+pub(super) fn sql_sqlite_exec(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "sqlite_exec")?;
     let sql = arg_str(args, 1, "sqlite_exec")?;
     // params opcionais em args[2] (ligados aos `?` de forma segura).
@@ -3598,7 +3630,7 @@ fn sql_sqlite_exec(args: &[Value]) -> Result<Value, String> {
 
 /// Lê o argumento opcional de parâmetros (uma lista) em `args[i]` → vetor de `Cell` (para
 /// as free functions `sqlite_query`/`sqlite_exec`, onde os params vêm depois de path+sql).
-fn sqlite_free_params_arg(args: &[Value], i: usize) -> Result<Vec<ayize_stdlib::sqlite::Cell>, String> {
+pub(super) fn sqlite_free_params_arg(args: &[Value], i: usize) -> Result<Vec<ayize_stdlib::sqlite::Cell>, String> {
     match args.get(i) {
         None | Some(Value::Nil) => Ok(Vec::new()),
         Some(Value::List(xs)) => xs.borrow().iter().map(sqlite_value_to_cell).collect(),
@@ -3611,7 +3643,7 @@ fn sqlite_free_params_arg(args: &[Value], i: usize) -> Result<Vec<ayize_stdlib::
 }
 
 /// `sql.sqlite_vacuum(path) -> Result<nil>` — compacta/desfragmenta um ficheiro SQLite.
-fn sql_sqlite_vacuum(args: &[Value]) -> Result<Value, String> {
+pub(super) fn sql_sqlite_vacuum(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "sqlite_vacuum")?;
     Ok(match ayize_stdlib::sqlite_write::vacuum(&path) {
         Ok(()) => ok(Value::Nil),
@@ -3622,7 +3654,7 @@ fn sql_sqlite_vacuum(args: &[Value]) -> Result<Value, String> {
 /// `sql.sqlite_query(path, sql [, params]) -> Result<list[map]>` — corre um `SELECT ...
 /// [WHERE] [ORDER BY] [LIMIT]` sobre um ficheiro SQLite (em memória) e devolve linhas como
 /// mapas `{coluna: valor}`. Os `?` no SQL são ligados de forma segura a partir de `params`.
-fn sql_sqlite_query(args: &[Value]) -> Result<Value, String> {
+pub(super) fn sql_sqlite_query(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "sqlite_query")?;
     let sql = arg_str(args, 1, "sqlite_query")?;
     let params = sqlite_free_params_arg(args, 2)?;
@@ -3633,7 +3665,7 @@ fn sql_sqlite_query(args: &[Value]) -> Result<Value, String> {
 }
 
 /// Constrói uma `list[map]` a partir de colunas + linhas (partilhado por query/read_table).
-fn sqlite_rows_to_maps(cols: &[String], rows: &[Vec<ayize_stdlib::sqlite::Cell>]) -> Value {
+pub(super) fn sqlite_rows_to_maps(cols: &[String], rows: &[Vec<ayize_stdlib::sqlite::Cell>]) -> Value {
     let out: Vec<Value> = rows
         .iter()
         .map(|r| {
@@ -3645,7 +3677,7 @@ fn sqlite_rows_to_maps(cols: &[String], rows: &[Vec<ayize_stdlib::sqlite::Cell>]
     list_v(out)
 }
 
-fn sqlite_cell_to_value(c: &ayize_stdlib::sqlite::Cell) -> Value {
+pub(super) fn sqlite_cell_to_value(c: &ayize_stdlib::sqlite::Cell) -> Value {
     use ayize_stdlib::sqlite::Cell;
     match c {
         Cell::Null => Value::Nil,
@@ -3659,7 +3691,7 @@ fn sqlite_cell_to_value(c: &ayize_stdlib::sqlite::Cell) -> Value {
 /// Converte um `Value` da Ayize numa `Cell` da SQLite (para um `?` ligado). Escalares:
 /// int/float/string/bool/nil. Uma lista de inteiros 0..=255 vira um BLOB (espelha
 /// `sqlite_cell_to_value`, que mapeia `Cell::Blob` → lista de inteiros).
-fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Cell, String> {
+pub(super) fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Cell, String> {
     use ayize_stdlib::sqlite::Cell;
     Ok(match v {
         Value::Nil => Cell::Null,
@@ -3694,7 +3726,7 @@ fn sqlite_value_to_cell(v: &Value) -> Result<ayize_stdlib::sqlite::Cell, String>
 
 /// Lê o argumento opcional de parâmetros (uma lista) em `args[1]` → vetor de `Cell`. `None`
 /// se ausente; erro se não for uma lista.
-fn sqlite_params_arg(args: &[Value]) -> Result<Vec<ayize_stdlib::sqlite::Cell>, String> {
+pub(super) fn sqlite_params_arg(args: &[Value]) -> Result<Vec<ayize_stdlib::sqlite::Cell>, String> {
     match args.get(1) {
         None | Some(Value::Nil) => Ok(Vec::new()),
         Some(Value::List(xs)) => xs.borrow().iter().map(sqlite_value_to_cell).collect(),
@@ -3708,7 +3740,7 @@ fn sqlite_params_arg(args: &[Value]) -> Result<Vec<ayize_stdlib::sqlite::Cell>, 
 
 /// O caminho de ficheiro associado a uma `SqliteDb`, ou um erro pronto a devolver se a BD
 /// foi aberta a partir de bytes (sem caminho).
-fn sqlite_db_path(db: &ayize_stdlib::sqlite::Db, op: &str) -> Result<String, Value> {
+pub(super) fn sqlite_db_path(db: &ayize_stdlib::sqlite::Db, op: &str) -> Result<String, Value> {
     match db.path() {
         Some(p) => Ok(p.to_string()),
         None => Err(err(format!("sqlite {op}: this SqliteDb has no file path (opened from bytes)"))),
@@ -3718,7 +3750,7 @@ fn sqlite_db_path(db: &ayize_stdlib::sqlite::Db, op: &str) -> Result<String, Val
 /// Reabre a BD a partir do seu ficheiro (se tiver caminho) para que a leitura reflita
 /// escritas feitas por `exec` (que reescreve o ficheiro). Sem caminho (aberta de bytes),
 /// usa o snapshot `db` tal-e-qual. `f` recebe a BD a usar.
-fn with_fresh_sqlite<T>(
+pub(super) fn with_fresh_sqlite<T>(
     db: &ayize_stdlib::sqlite::Db,
     f: impl FnOnce(&ayize_stdlib::sqlite::Db) -> Result<T, String>,
 ) -> Result<T, String> {
@@ -3732,7 +3764,7 @@ fn with_fresh_sqlite<T>(
     }
 }
 
-fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) -> Result<Value, String> {
+pub(super) fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         // ── introspeção (relê do ficheiro p/ refletir escritas) ───────────────────
         "tables" => Ok(match with_fresh_sqlite(db, |d| d.tables()) {
@@ -3820,11 +3852,11 @@ fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) ->
 // ── sql.postgres (cliente PostgreSQL wire protocol, sem driver externo) ───────
 
 /// Opções de ligação resolvidas: host, port, user, database, password, timeouts, sslmode.
-type PgOpts = (String, u16, String, String, Option<String>, u64, u64, String);
+pub(super) type PgOpts = (String, u16, String, String, Option<String>, u64, u64, String);
 
 /// Lê as opções de `sql.postgres(...)`: ou uma URL `postgres://user:pass@host:port/db`,
 /// ou um mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms}`.
-fn parse_pg_opts(args: &[Value]) -> Result<PgOpts, String> {
+pub(super) fn parse_pg_opts(args: &[Value]) -> Result<PgOpts, String> {
     let first = args.first().ok_or_else(|| {
         format!("{}: postgres expects a URL string or an options map", Code::E0533.as_str())
     })?;
@@ -3871,7 +3903,7 @@ fn parse_pg_opts(args: &[Value]) -> Result<PgOpts, String> {
 }
 
 /// Parser mínimo de URL `postgres://[user[:pass]@]host[:port][/db]`.
-fn parse_pg_url(url: &str) -> Result<PgOpts, String> {
+pub(super) fn parse_pg_url(url: &str) -> Result<PgOpts, String> {
     let rest = url
         .strip_prefix("postgres://")
         .or_else(|| url.strip_prefix("postgresql://"))
@@ -3912,7 +3944,7 @@ fn parse_pg_url(url: &str) -> Result<PgOpts, String> {
 }
 
 /// `sql.postgres(url_ou_opts) -> Result<PgConn>` — liga-se a um servidor PostgreSQL.
-fn sql_postgres(args: &[Value]) -> Result<Value, String> {
+pub(super) fn sql_postgres(args: &[Value]) -> Result<Value, String> {
     let (host, port, user, database, password, conn_to, read_to, sslmode) = parse_pg_opts(args)?;
     let sslmode = match ayize_stdlib::postgres::SslMode::parse(&sslmode) {
         Ok(m) => m,
@@ -3936,7 +3968,7 @@ fn sql_postgres(args: &[Value]) -> Result<Value, String> {
 }
 
 /// Converte uma `Cell` (tipo partilhado pelos clientes SQL) para um `Value` da Ayize.
-fn sql_cell_to_value(c: &ayize_stdlib::sql_wire::Cell) -> Value {
+pub(super) fn sql_cell_to_value(c: &ayize_stdlib::sql_wire::Cell) -> Value {
     use ayize_stdlib::sql_wire::Cell;
     match c {
         Cell::Null => Value::Nil,
@@ -3950,7 +3982,7 @@ fn sql_cell_to_value(c: &ayize_stdlib::sql_wire::Cell) -> Value {
 
 /// Linhas → lista de mapas `{coluna: valor}` (ergonómico, como `sqlite.query`).
 /// Partilhado por todos os clientes SQL (Postgres/MySQL).
-fn sql_result_maps(columns: &[String], rows: &[Vec<ayize_stdlib::sql_wire::Cell>]) -> Value {
+pub(super) fn sql_result_maps(columns: &[String], rows: &[Vec<ayize_stdlib::sql_wire::Cell>]) -> Value {
     let out: Vec<Value> = rows
         .iter()
         .map(|r| {
@@ -3963,13 +3995,13 @@ fn sql_result_maps(columns: &[String], rows: &[Vec<ayize_stdlib::sql_wire::Cell>
 }
 
 /// Linhas → lista de listas posicionais. Partilhado por todos os clientes SQL.
-fn sql_result_rows(rows: &[Vec<ayize_stdlib::sql_wire::Cell>]) -> Value {
+pub(super) fn sql_result_rows(rows: &[Vec<ayize_stdlib::sql_wire::Cell>]) -> Value {
     list_v(rows.iter().map(|r| list_v(r.iter().map(sql_cell_to_value).collect())).collect())
 }
 
 /// Converte um valor Ayize para um parâmetro de bind (formato texto; `None` = NULL).
 /// Só tipos escalares atravessam — listas/mapas/objetos → erro explícito.
-fn pg_value_to_param(v: &Value) -> Result<Option<String>, String> {
+pub(super) fn pg_value_to_param(v: &Value) -> Result<Option<String>, String> {
     Ok(match v {
         Value::Nil => None,
         Value::Bool(b) => Some(if *b { "t".to_string() } else { "f".to_string() }),
@@ -3993,7 +4025,7 @@ fn pg_value_to_param(v: &Value) -> Result<Option<String>, String> {
 }
 
 /// Lê o argumento de parâmetros (uma lista) → vetor de parâmetros de bind.
-fn pg_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> {
+pub(super) fn pg_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> {
     match args.get(1) {
         None => Ok(None),
         Some(Value::List(xs)) => {
@@ -4014,7 +4046,7 @@ fn pg_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> 
 /// Converte o argumento `rows` (uma lista de listas de escalares) num vetor de linhas
 /// de células de texto/NULL, reutilizando `cell_fn` (pg/my) para cada valor. Erro
 /// explícito se a forma não for uma lista-de-listas de escalares.
-fn copy_rows_arg(
+pub(super) fn copy_rows_arg(
     args: &[Value],
     i: usize,
     cell_fn: fn(&Value) -> Result<Option<String>, String>,
@@ -4055,7 +4087,7 @@ fn copy_rows_arg(
 
 /// `Vec<Vec<Option<String>>>` (texto/NULL do COPY out) → lista de listas de valores
 /// Ayize (string ou nil). Mantém a convenção NULL→nil dos outros clientes SQL.
-fn copy_out_to_value(rows: Vec<Vec<Option<String>>>) -> Value {
+pub(super) fn copy_out_to_value(rows: Vec<Vec<Option<String>>>) -> Value {
     list_v(
         rows.into_iter()
             .map(|row| {
@@ -4074,7 +4106,7 @@ fn copy_out_to_value(rows: Vec<Vec<Option<String>>>) -> Value {
 
 /// Verdade se o SQL do COPY pede o formato binário (`WITH (FORMAT binary)`), de forma
 /// case-insensitive e tolerante a espaços.
-fn copy_sql_is_binary(sql: &str) -> bool {
+pub(super) fn copy_sql_is_binary(sql: &str) -> bool {
     let low = sql.to_ascii_lowercase();
     // Procura "format" seguido (com espaços/iguais opcionais) de "binary". O COPY text
     // não menciona "format binary", por isso esta deteção é suficiente e segura.
@@ -4097,7 +4129,7 @@ mod pg_oid {
 /// Converte um valor Ayize numa `Cell` tipada (para o COPY binário). `nil` → `Cell::Null`.
 /// Listas de inteiros (0..=255) viram `Cell::Bytes` (bytea); o resto escalar mapeia
 /// diretamente. Tipos não suportados → erro explícito.
-fn pg_value_to_cell(v: &Value) -> Result<ayize_stdlib::sql_wire::Cell, String> {
+pub(super) fn pg_value_to_cell(v: &Value) -> Result<ayize_stdlib::sql_wire::Cell, String> {
     use ayize_stdlib::sql_wire::Cell;
     Ok(match v {
         Value::Nil => Cell::Null,
@@ -4133,7 +4165,7 @@ fn pg_value_to_cell(v: &Value) -> Result<ayize_stdlib::sql_wire::Cell, String> {
 /// Infere o OID de uma coluna a partir do tipo da `Cell` (para o COPY binário, quando o
 /// chamador não dá OIDs explícitos). Int→int8, Float→float8, Bool→bool, Bytes→bytea,
 /// Text→text. `Null` não informa o tipo (caller usa o 1º valor não-nulo da coluna).
-fn pg_cell_to_oid(cell: &ayize_stdlib::sql_wire::Cell) -> Option<i32> {
+pub(super) fn pg_cell_to_oid(cell: &ayize_stdlib::sql_wire::Cell) -> Option<i32> {
     use ayize_stdlib::sql_wire::Cell;
     match cell {
         Cell::Null => None,
@@ -4148,7 +4180,7 @@ fn pg_cell_to_oid(cell: &ayize_stdlib::sql_wire::Cell) -> Option<i32> {
 /// Constrói as linhas tipadas + os OIDs por coluna a partir do argumento `rows` de
 /// `copy_in` binário. Os OIDs são inferidos do 1º valor não-nulo de cada coluna
 /// (coluna toda-nula → `text`, neutro). Erro se as linhas tiverem larguras diferentes.
-fn pg_binary_rows_and_oids(
+pub(super) fn pg_binary_rows_and_oids(
     args: &[Value],
     i: usize,
 ) -> Result<(Vec<Vec<ayize_stdlib::sql_wire::Cell>>, Vec<i32>), String> {
@@ -4204,7 +4236,7 @@ fn pg_binary_rows_and_oids(
 
 /// Lê o argumento opcional de OIDs de `copy_out` binário (lista de inteiros). Ausente
 /// → `None` (sem OIDs → cada campo binário é devolvido como texto cru).
-fn pg_oids_arg(args: &[Value], i: usize) -> Result<Vec<i32>, String> {
+pub(super) fn pg_oids_arg(args: &[Value], i: usize) -> Result<Vec<i32>, String> {
     match args.get(i) {
         None | Some(Value::Nil) => Ok(Vec::new()),
         Some(Value::List(xs)) => {
@@ -4232,15 +4264,15 @@ fn pg_oids_arg(args: &[Value], i: usize) -> Result<Vec<i32>, String> {
 }
 
 /// `Vec<Vec<Cell>>` (COPY binário) → lista de listas de valores Ayize (NULL→nil).
-fn copy_out_cells_to_value(rows: Vec<Vec<ayize_stdlib::sql_wire::Cell>>) -> Value {
+pub(super) fn copy_out_cells_to_value(rows: Vec<Vec<ayize_stdlib::sql_wire::Cell>>) -> Value {
     list_v(rows.iter().map(|r| list_v(r.iter().map(sql_cell_to_value).collect())).collect())
 }
 
 /// Um statement de pipeline: o SQL + os parâmetros de bind (texto; `None` = NULL).
-type PipelineStatement = (String, Vec<Option<String>>);
+pub(super) type PipelineStatement = (String, Vec<Option<String>>);
 
 /// Lê o argumento de `pipeline`: uma lista de `[sql, params]` → vetor de (sql, params).
-fn pg_pipeline_arg(args: &[Value]) -> Result<Vec<PipelineStatement>, String> {
+pub(super) fn pg_pipeline_arg(args: &[Value]) -> Result<Vec<PipelineStatement>, String> {
     let outer = match args.first() {
         Some(Value::List(xs)) => xs,
         Some(other) => {
@@ -4306,7 +4338,7 @@ fn pg_pipeline_arg(args: &[Value]) -> Result<Vec<PipelineStatement>, String> {
 /// é um mapa: `{ok: bool, command_tag, affected, rows}` — `rows` é a lista de mapas
 /// `{coluna: valor}` (como `.query`). Um statement falhado tem `ok=false` e a mensagem
 /// no `command_tag`; um saltado tem `ok=false` e `command_tag` a começar por "SKIPPED".
-fn pipeline_results_to_value(results: &[ayize_stdlib::postgres::QueryResult]) -> Value {
+pub(super) fn pipeline_results_to_value(results: &[ayize_stdlib::postgres::QueryResult]) -> Value {
     list_v(
         results
             .iter()
@@ -4324,7 +4356,7 @@ fn pipeline_results_to_value(results: &[ayize_stdlib::postgres::QueryResult]) ->
     )
 }
 
-fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
+pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
     let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
     // Executa `sql` com `params` (extended query) ou sem (simple query).
     let run = |sql: &str| -> std::io::Result<ayize_stdlib::postgres::QueryResult> {
@@ -4439,9 +4471,9 @@ fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value])
 // ── sql.mysql (cliente MySQL/MariaDB wire protocol, sem driver externo) ───────
 
 /// Opções de ligação MySQL resolvidas: host, port, user, database, password, timeouts, sslmode.
-type MyOpts = (String, u16, String, String, String, u64, u64, String);
+pub(super) type MyOpts = (String, u16, String, String, String, u64, u64, String);
 
-fn parse_my_opts(args: &[Value]) -> Result<MyOpts, String> {
+pub(super) fn parse_my_opts(args: &[Value]) -> Result<MyOpts, String> {
     let first = args.first().ok_or_else(|| {
         format!("{}: mysql expects a URL string or an options map", Code::E0533.as_str())
     })?;
@@ -4489,7 +4521,7 @@ fn parse_my_opts(args: &[Value]) -> Result<MyOpts, String> {
 }
 
 /// Parser mínimo de URL `mysql://[user[:pass]@]host[:port][/db]`.
-fn parse_my_url(url: &str) -> Result<MyOpts, String> {
+pub(super) fn parse_my_url(url: &str) -> Result<MyOpts, String> {
     let rest = url
         .strip_prefix("mysql://")
         .or_else(|| url.strip_prefix("mariadb://"))
@@ -4528,7 +4560,7 @@ fn parse_my_url(url: &str) -> Result<MyOpts, String> {
 }
 
 /// `sql.mysql(url_ou_opts) -> Result<MyConn>` — liga-se a um servidor MySQL/MariaDB.
-fn sql_mysql(args: &[Value]) -> Result<Value, String> {
+pub(super) fn sql_mysql(args: &[Value]) -> Result<Value, String> {
     let (host, port, user, database, password, conn_to, read_to, sslmode) = parse_my_opts(args)?;
     let sslmode = match ayize_stdlib::mysql::SslMode::parse(&sslmode) {
         Ok(m) => m,
@@ -4548,7 +4580,7 @@ fn sql_mysql(args: &[Value]) -> Result<Value, String> {
 /// Converte um valor Ayize para um parâmetro de bind **MySQL**. Igual ao do Postgres,
 /// exceto o bool: o MySQL converte strings não-numéricas para 0, por isso `true`/`false`
 /// têm de ser `"1"`/`"0"` (`"t"`/`"f"` dariam 0 em ambos os casos → corrupção silenciosa).
-fn my_value_to_param(v: &Value) -> Result<Option<String>, String> {
+pub(super) fn my_value_to_param(v: &Value) -> Result<Option<String>, String> {
     match v {
         Value::Bool(b) => Ok(Some(if *b { "1".to_string() } else { "0".to_string() })),
         _ => pg_value_to_param(v),
@@ -4556,7 +4588,7 @@ fn my_value_to_param(v: &Value) -> Result<Option<String>, String> {
 }
 
 /// Lê o argumento de parâmetros (uma lista) → vetor de binds MySQL.
-fn my_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> {
+pub(super) fn my_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> {
     match args.get(1) {
         None => Ok(None),
         Some(Value::List(xs)) => {
@@ -4577,7 +4609,7 @@ fn my_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> 
 /// Lê o 3º argumento opcional do `load_data` — um mapa de opções — para um
 /// `LoadDataOpts`. Chaves aceites (todas opcionais): `field_term`/`escape`/`line_term`
 /// (strings) e `columns` (lista de strings). `escape` tem de ser um único caráter.
-fn my_load_opts_arg(args: &[Value], i: usize) -> Result<ayize_stdlib::mysql::LoadDataOpts, String> {
+pub(super) fn my_load_opts_arg(args: &[Value], i: usize) -> Result<ayize_stdlib::mysql::LoadDataOpts, String> {
     let mut opts = ayize_stdlib::mysql::LoadDataOpts::default();
     match args.get(i) {
         None | Some(Value::Nil) => return Ok(opts),
@@ -4634,7 +4666,7 @@ fn my_load_opts_arg(args: &[Value], i: usize) -> Result<ayize_stdlib::mysql::Loa
     Ok(opts)
 }
 
-fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
+pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
     let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
 
     // .load_data(table, rows [, opts]) → bulk load via LOAD DATA LOCAL INFILE; devolve o
@@ -4725,6 +4757,7 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
         )),
     }
 }
+} // mod sql_bindings (feature = "sql")
 
 // ── collections (Counter / frequências) ──────────────────────────────────────
 /// Conta as ocorrências dos elementos de uma lista, com a chave = representação textual

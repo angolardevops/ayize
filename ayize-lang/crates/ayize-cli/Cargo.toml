@@ -9,7 +9,10 @@ name = "ayize"
 path = "src/main.rs"
 
 [features]
-default = []
+# O `sql` está no default para o binário distribuído continuar a trazer os drivers
+# SQLite/Postgres/MySQL (sem quebrar utilizadores atuais). Remove-se com
+# `--no-default-features` (+ as features que se queiram) para um build mais leve.
+default = ["sql"]
 # Liga o backend JIT (LLVM via inkwell) ao `ayize run --jit`. Opcional — requer
 # LLVM 18 para compilar. Sem esta feature, `--jit` apenas avisa e interpreta.
 jit = ["dep:ayize-compiler", "ayize-compiler/llvm"]
@@ -18,6 +21,9 @@ jit = ["dep:ayize-compiler", "ayize-compiler/llvm"]
 gpu = ["ayize-driver/gpu"]
 gpu-cuda = ["ayize-driver/gpu-cuda"]
 parquet = ["ayize-driver/parquet"]
+# Drivers SQL de fio (SQLite/Postgres/MySQL). No default; tira-se com
+# `--no-default-features`. Encaminha para `ayize-driver/sql`.
+sql = ["ayize-driver/sql"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

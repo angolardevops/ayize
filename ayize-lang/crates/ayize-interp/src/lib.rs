@@ -194,6 +194,13 @@ pub(crate) fn define_program_into(
     for (module, binding) in &prog.imports {
         if let Some(m) = modules::load_module(module) {
             env.borrow_mut().define(binding, m); // módulo da stdlib (ligado a `binding`)
+        } else if let Some(feature) = modules::feature_gated_module(module) {
+            // Módulo da stdlib que existe, mas foi compilado para fora deste binário
+            // por uma feature desligada. Erro dedicado (não "unknown module").
+            return Err(format!(
+                "{}: module `{module}` not available: built without the '{feature}' feature",
+                Code::E0426.as_str()
+            ));
         } else if let Some(base) = base {
             let m = load_user_module(module, base, visited)?; // ficheiro `<base>/<module>.az`
             env.borrow_mut().define(binding, m);
