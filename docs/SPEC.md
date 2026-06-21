@@ -60,7 +60,8 @@ type        = ident [ '<' type { ',' type } '>' ]   (* genéricos: parseados, gr
             | '?' type                                (* opcional *)
             | 'dyn' ;
 
-block       = '{' { stmt } '}' ;
+block       = '{' { ';' | stmt } '}' ;   (* ';' é separador/terminador OPCIONAL *)
+program     = { ';' | item } ;
 stmt        = let_stmt | assign_stmt | expr_stmt | return_stmt
             | if_stmt | while_stmt | loop_stmt | for_stmt | match_stmt
             | 'break' | 'continue' | 'defer' expr | spawn_stmt | select_stmt ;
