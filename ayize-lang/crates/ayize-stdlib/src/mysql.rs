@@ -9,6 +9,8 @@
 //! Segurança (pilar "nunca falhar em silêncio"): **toda** a resposta de rede é
 //! *bounds-checked* — um pacote truncado/malicioso devolve `Err`, nunca um pânico.
 
+use crate::sql_wire::{proto, FirstAddr};
+pub use crate::sql_wire::Cell; // tipo de célula partilhado; re-exportado como `mysql::Cell`
 use std::cell::Cell as StdCell;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -51,15 +53,8 @@ mod coltype {
     pub const STRING: u8 = 254;
 }
 
-/// Uma célula de um resultado — o valor de uma coluna numa linha.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Cell {
-    Null,
-    Int(i64),
-    Float(f64),
-    Text(String),
-    Bytes(Vec<u8>),
-}
+// `Cell` é o tipo partilhado `crate::sql_wire::Cell` (re-exportado acima). O MySQL
+// nunca produz `Cell::Bool` (não tem tipo booleano nativo) — usa Int 0/1.
 
 /// O resultado de uma query: colunas + linhas + linhas afetadas + último id inserido.
 #[derive(Debug, Clone, Default)]
@@ -86,10 +81,6 @@ pub struct Conn {
     /// Capacidades negociadas (cliente ∩ servidor).
     capabilities: u32,
     server_version: String,
-}
-
-fn proto(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
 // ── Construção de payloads (cliente → servidor) ──────────────────────────────
@@ -913,17 +904,6 @@ fn auth_unsupported(plugin: &str) -> io::Error {
         io::ErrorKind::Unsupported,
         format!("authentication plugin not supported: {plugin} (supported: mysql_native_password, caching_sha2_password fast-auth)"),
     )
-}
-
-/// Resolve `host:port` ao primeiro `SocketAddr` (para `connect_timeout`).
-trait FirstAddr {
-    fn to_socket_addrs_first(&self) -> Option<std::net::SocketAddr>;
-}
-impl FirstAddr for (&str, u16) {
-    fn to_socket_addrs_first(&self) -> Option<std::net::SocketAddr> {
-        use std::net::ToSocketAddrs;
-        self.to_socket_addrs().ok().and_then(|mut it| it.next())
-    }
 }
 
 #[cfg(test)]

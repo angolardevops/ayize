@@ -12,6 +12,8 @@
 //! Fase 1 (este ficheiro): ligação + `trust` + *simple query* (`Query`). As fases
 //! seguintes acrescentam autenticação com palavra-passe e *extended query*.
 
+use crate::sql_wire::{proto, FirstAddr};
+pub use crate::sql_wire::Cell; // tipo de célula partilhado; re-exportado como `postgres::Cell`
 use std::cell::{Cell as StdCell, RefCell};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -103,16 +105,7 @@ impl Transport {
     }
 }
 
-/// Uma célula de um resultado — o valor de uma coluna numa linha.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Cell {
-    Null,
-    Int(i64),
-    Float(f64),
-    Bool(bool),
-    Text(String),
-    Bytes(Vec<u8>),
-}
+// `Cell` é o tipo partilhado `crate::sql_wire::Cell` (re-exportado acima).
 
 /// O resultado de uma query: nomes das colunas + linhas + a *tag* de comando
 /// (ex.: `SELECT 4`, `INSERT 0 1`) e o número de linhas afetadas (DML).
@@ -227,10 +220,6 @@ impl<'a> Reader<'a> {
         self.pos += n;
         Ok(s)
     }
-}
-
-fn proto(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, msg.to_string())
 }
 
 // ── OIDs dos tipos comuns do Postgres (de `pg_type`) ─────────────────────────
@@ -1029,17 +1018,6 @@ fn auth_unsupported(method: &str) -> io::Error {
 /// → 5; `UPDATE 3` → 3; `SELECT 4` → 4; `CREATE TABLE` → 0.
 fn parse_affected(tag: &str) -> i64 {
     tag.rsplit(' ').next().and_then(|n| n.parse::<i64>().ok()).unwrap_or(0)
-}
-
-/// Resolve `host:port` ao primeiro `SocketAddr` (para `connect_timeout`).
-trait FirstAddr {
-    fn to_socket_addrs_first(&self) -> Option<std::net::SocketAddr>;
-}
-impl FirstAddr for (&str, u16) {
-    fn to_socket_addrs_first(&self) -> Option<std::net::SocketAddr> {
-        use std::net::ToSocketAddrs;
-        self.to_socket_addrs().ok().and_then(|mut it| it.next())
-    }
 }
 
 #[cfg(test)]

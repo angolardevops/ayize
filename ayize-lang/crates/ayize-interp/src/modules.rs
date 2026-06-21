@@ -3678,8 +3678,9 @@ fn sql_postgres(args: &[Value]) -> Result<Value, String> {
     )
 }
 
-fn pg_cell_to_value(c: &ayize_stdlib::postgres::Cell) -> Value {
-    use ayize_stdlib::postgres::Cell;
+/// Converte uma `Cell` (tipo partilhado pelos clientes SQL) para um `Value` da Ayize.
+fn sql_cell_to_value(c: &ayize_stdlib::sql_wire::Cell) -> Value {
+    use ayize_stdlib::sql_wire::Cell;
     match c {
         Cell::Null => Value::Nil,
         Cell::Int(n) => Value::Int(*n),
@@ -3690,18 +3691,23 @@ fn pg_cell_to_value(c: &ayize_stdlib::postgres::Cell) -> Value {
     }
 }
 
-/// Resultado → lista de mapas `{coluna: valor}` (ergonómico, como `sqlite.query`).
-fn pg_result_maps(res: &ayize_stdlib::postgres::QueryResult) -> Value {
-    let out: Vec<Value> = res
-        .rows
+/// Linhas → lista de mapas `{coluna: valor}` (ergonómico, como `sqlite.query`).
+/// Partilhado por todos os clientes SQL (Postgres/MySQL).
+fn sql_result_maps(columns: &[String], rows: &[Vec<ayize_stdlib::sql_wire::Cell>]) -> Value {
+    let out: Vec<Value> = rows
         .iter()
         .map(|r| {
             let pairs: Vec<(String, Value)> =
-                res.columns.iter().zip(r.iter()).map(|(c, v)| (c.clone(), pg_cell_to_value(v))).collect();
+                columns.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sql_cell_to_value(v))).collect();
             map_v(pairs)
         })
         .collect();
     list_v(out)
+}
+
+/// Linhas → lista de listas posicionais. Partilhado por todos os clientes SQL.
+fn sql_result_rows(rows: &[Vec<ayize_stdlib::sql_wire::Cell>]) -> Value {
+    list_v(rows.iter().map(|r| list_v(r.iter().map(sql_cell_to_value).collect())).collect())
 }
 
 /// Converte um valor Ayize para um parâmetro de bind (formato texto; `None` = NULL).
@@ -3765,7 +3771,7 @@ fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value])
             let sql = arg_str(args, 0, "query")?;
             pg_params_arg(args)?; // valida os params cedo (erro claro)
             Ok(match run(&sql) {
-                Ok(res) => ok(pg_result_maps(&res)),
+                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
                 Err(e) => io_err(e),
             })
         }
@@ -3774,9 +3780,7 @@ fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value])
             let sql = arg_str(args, 0, "rows")?;
             pg_params_arg(args)?;
             Ok(match run(&sql) {
-                Ok(res) => ok(list_v(
-                    res.rows.iter().map(|r| list_v(r.iter().map(pg_cell_to_value).collect())).collect(),
-                )),
+                Ok(res) => ok(sql_result_rows(&res.rows)),
                 Err(e) => io_err(e),
             })
         }
@@ -3890,29 +3894,6 @@ fn sql_mysql(args: &[Value]) -> Result<Value, String> {
     )
 }
 
-fn my_cell_to_value(c: &ayize_stdlib::mysql::Cell) -> Value {
-    use ayize_stdlib::mysql::Cell;
-    match c {
-        Cell::Null => Value::Nil,
-        Cell::Int(n) => Value::Int(*n),
-        Cell::Float(f) => Value::Float(*f),
-        Cell::Text(s) => Value::Str(Rc::new(s.clone())),
-        Cell::Bytes(b) => list_v(b.iter().map(|&x| Value::Int(x as i64)).collect()),
-    }
-}
-
-fn my_result_maps(res: &ayize_stdlib::mysql::QueryResult) -> Value {
-    let out: Vec<Value> = res
-        .rows
-        .iter()
-        .map(|r| {
-            let pairs: Vec<(String, Value)> =
-                res.columns.iter().zip(r.iter()).map(|(c, v)| (c.clone(), my_cell_to_value(v))).collect();
-            map_v(pairs)
-        })
-        .collect();
-    list_v(out)
-}
 
 /// Converte um valor Ayize para um parâmetro de bind **MySQL**. Igual ao do Postgres,
 /// exceto o bool: o MySQL converte strings não-numéricas para 0, por isso `true`/`false`
@@ -3959,7 +3940,7 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
         "query" => {
             let sql = arg_str(args, 0, "query")?;
             Ok(match run(&sql) {
-                Ok(res) => ok(my_result_maps(&res)),
+                Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
                 Err(e) => io_err(e),
             })
         }
@@ -3967,9 +3948,7 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
         "rows" => {
             let sql = arg_str(args, 0, "rows")?;
             Ok(match run(&sql) {
-                Ok(res) => ok(list_v(
-                    res.rows.iter().map(|r| list_v(r.iter().map(my_cell_to_value).collect())).collect(),
-                )),
+                Ok(res) => ok(sql_result_rows(&res.rows)),
                 Err(e) => io_err(e),
             })
         }
