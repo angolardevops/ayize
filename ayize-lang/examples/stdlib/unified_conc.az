@@ -1,0 +1,55 @@
+// Superfície CSP UNIFICADA na Ayize: os MESMOS operadores (`c <- v`, `<- c`,
+// `close(c)`, `for v in c`) servem os DOIS backends de execução:
+//
+//   • `chan`  — escalonador cooperativo DETERMINISTA (uma tarefa de cada vez);
+//   • `queue` — paralelismo REAL M:N (threads do SO), via `import queue`.
+//
+// A única diferença é o backend (e o determinismo do `chan`), NÃO a API de
+// comunicação. "Share by communicating" (Pike) em ambos os casos.
+//
+// Corre com:  ayize run examples/stdlib/unified_conc.az
+
+import queue
+
+// ── 1. chan: produtor cooperativo → consumidor (determinista) ─────────────────
+fn produz_chan(c, n) {
+    for i in 0..n {
+        c <- i * i
+    }
+    close(c)
+}
+
+// ── 2. queue: o MESMO código de stream, mas o produtor corre em paralelo (M:N) ─
+//     Repare-se: o corpo é IDÊNTICO ao `produz_chan` — os operadores `c <- v` e
+//     `close(c)` servem tanto um canal como uma fila.
+fn produz_queue(q, n) {
+    for i in 0..n {
+        q <- i * i
+    }
+    close(q)
+}
+
+fn main() {
+    // (1) canal cooperativo — operadores CSP clássicos
+    let c = chan(2)
+    spawn produz_chan(c, 5)
+    let mut soma_chan = 0
+    for v in c { soma_chan += v }                 // 0+1+4+9+16 = 30
+    print("chan  (cooperativo): ${soma_chan}")
+
+    // (2) fila M:N — um produtor em OS-thread real (`spawn go`) alimenta a fila
+    //     com os MESMOS operadores `q <- v` / `close`; a main consome com `<- q`
+    //     e `for v in q`, exatamente como num canal.
+    let q = queue.new()
+    let p = spawn go produz_queue(q, 5)           // produtor em OS-thread REAL (M:N)
+
+    let mut soma_q = 0
+    for v in q { soma_q += v }                     // mesmo `for v in c` (stream até fechar)
+    print("queue (paralelo M:N): ${soma_q}")       // também 30
+
+    p.wait()                                        // junta o produtor M:N (resultado observável)
+
+    // (3) prova de que UM canal liga um `spawn` (cooperativo) e a main, enquanto
+    //     UMA fila liga um `spawn go` (M:N) e a main — superfície idêntica.
+    print("feito")
+}

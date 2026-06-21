@@ -426,6 +426,46 @@ fn main() {
 *workers* têm a mesma profundidade de recursão da thread principal, e funções recursivas
 (incl. mutuamente recursivas) são capturadas corretamente.
 
+### Uma superfície CSP, dois backends
+
+Os operadores de comunicação são **os mesmos** nos dois backends. A diferença está só no
+backend (e no determinismo): um `chan` é cooperativo e determinista; uma `queue` (de
+`import queue`) é o canal do paralelismo real M:N. Uma `queue` aceita exatamente os
+operadores de um canal:
+
+- `q <- v` — envia (igual a `c <- v`; erro se a fila estiver fechada).
+- `<- q` — recebe, bloqueando (igual a `<- c`; `nil` se fechada e vazia).
+- `close(q)` — fecha a fila.
+- `for v in q` — faz *stream* da fila até fechar (igual a `for v in c`).
+
+```ayize
+import queue
+
+fn produz(q, n) {
+    for i in 0..n { q <- i * i }    // mesmos operadores de um canal...
+    close(q)
+}
+
+fn main() {
+    let q = queue.new()
+    let t = spawn go produz(q, 5)   // ...mas o produtor corre em PARALELO (OS-thread)
+    let mut soma = 0
+    for v in q { soma += v }        // a main consome em stream (cooperativa)
+    t.wait()
+    return soma                      // 30
+}
+```
+
+Além dos operadores, a `queue` mantém os métodos `q.push(item, prio)` (com prioridade),
+`q.try_pop()` (não-bloqueante), `q.peek()`, `q.len()`, `q.is_closed()`.
+
+**Diferença irredutível (intencional):** um `chan` **não** atravessa a fronteira M:N. O
+determinismo do `chan` assenta em "uma tarefa de cada vez" (token do escalonador
+cooperativo); uma thread M:N corre verdadeiramente em paralelo, fora desse token, e ficaria
+invisível à deteção de deadlock e à ordem reprodutível. Por isso a comunicação com `spawn
+go` usa a `queue` (registo global *thread-safe*), e o `select` é exclusivo do `chan` (para
+sondar uma `queue` sem bloquear usa-se `q.try_pop()`).
+
 ## Destructuring
 
 Desempacota um tuplo ou lista em vários nomes (a aridade tem de bater, senão
