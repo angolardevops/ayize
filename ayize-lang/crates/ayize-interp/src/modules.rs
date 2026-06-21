@@ -4407,8 +4407,83 @@ fn my_params_arg(args: &[Value]) -> Result<Option<Vec<Option<String>>>, String> 
     }
 }
 
+/// Lê o 3º argumento opcional do `load_data` — um mapa de opções — para um
+/// `LoadDataOpts`. Chaves aceites (todas opcionais): `field_term`/`escape`/`line_term`
+/// (strings) e `columns` (lista de strings). `escape` tem de ser um único caráter.
+fn my_load_opts_arg(args: &[Value], i: usize) -> Result<ayize_stdlib::mysql::LoadDataOpts, String> {
+    let mut opts = ayize_stdlib::mysql::LoadDataOpts::default();
+    match args.get(i) {
+        None | Some(Value::Nil) => return Ok(opts),
+        Some(Value::Map(m)) => {
+            for (k, v) in m.borrow().iter() {
+                match k.as_str() {
+                    "field_term" => opts.field_term = as_str(v, "field_term")?.to_string(),
+                    "line_term" => opts.line_term = as_str(v, "line_term")?.to_string(),
+                    "escape" => {
+                        let s = as_str(v, "escape")?;
+                        let mut chars = s.chars();
+                        match (chars.next(), chars.next()) {
+                            (Some(c), None) => opts.escape = c,
+                            _ => {
+                                return Err(format!(
+                                    "{}: load_data escape must be a single character",
+                                    Code::E0531.as_str()
+                                ))
+                            }
+                        }
+                    }
+                    "columns" => {
+                        if let Value::List(xs) = v {
+                            let mut cols = Vec::new();
+                            for c in xs.borrow().iter() {
+                                cols.push(as_str(c, "column name")?.to_string());
+                            }
+                            opts.columns = cols;
+                        } else {
+                            return Err(format!(
+                                "{}: load_data columns must be a list of strings",
+                                Code::E0531.as_str()
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Some(other) => {
+            return Err(format!(
+                "{}: load_data options must be a map, got {}",
+                Code::E0531.as_str(),
+                crate::value::type_name(other)
+            ))
+        }
+    }
+    if opts.field_term.is_empty() || opts.line_term.is_empty() {
+        return Err(format!(
+            "{}: load_data field_term and line_term must be non-empty",
+            Code::E0534.as_str()
+        ));
+    }
+    Ok(opts)
+}
+
 fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
     let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
+
+    // .load_data(table, rows [, opts]) → bulk load via LOAD DATA LOCAL INFILE; devolve o
+    // nº de linhas carregadas. `rows` é uma lista de listas de escalares (NULL→nil);
+    // `opts` (opcional) é um mapa com field_term/escape/line_term/columns. Tratado antes
+    // do parse de `params` (args[1] aqui é uma lista de listas, não de escalares).
+    if method == "load_data" {
+        let table = arg_str(args, 0, "load_data")?;
+        let rows = copy_rows_arg(args, 1, my_value_to_param)?;
+        let opts = my_load_opts_arg(args, 2)?;
+        return Ok(match c.load_data(&table, &rows, &opts) {
+            Ok(n) => ok(Value::Int(n)),
+            Err(e) => io_err(e),
+        });
+    }
+
     // Parseia os params UMA vez (erro de params surge cedo). Com lista → prepared
     // statement (defesa contra injeção); sem → COM_QUERY.
     let params = my_params_arg(args)?;
@@ -4478,7 +4553,7 @@ fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &[Value]) ->
             Ok(Value::Nil)
         }
         other => Err(format!(
-            "{}: MyConn has no method `{other}` (try query/rows/exec/insert/query_cursor/server_version/close)",
+            "{}: MyConn has no method `{other}` (try query/rows/exec/insert/load_data/query_cursor/server_version/close)",
             Code::E0542.as_str()
         )),
     }
