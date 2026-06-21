@@ -331,11 +331,16 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("param", nn_param),
                 ("matmul", nn_matmul),
                 ("add", nn_add),
+                ("sub", nn_sub),
+                ("div", nn_div),
                 ("add_bias", nn_add_bias),
                 ("relu", nn_relu),
                 ("gelu", nn_gelu),
                 ("silu", nn_silu),
                 ("mul", nn_mul),
+                ("reshape", nn_reshape),
+                ("permute", nn_permute),
+                ("transpose", nn_transpose),
                 ("rms_norm", nn_rms_norm),
                 ("rope", nn_rope),
                 ("softmax_rows", nn_softmax_rows),
@@ -5337,6 +5342,25 @@ fn nn_silu(args: &[Value]) -> Result<Value, String> {
 }
 fn nn_mul(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::mul(arg_var(args, 0, "mul")?, arg_var(args, 1, "mul")?)))
+}
+fn nn_sub(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::sub(arg_var(args, 0, "sub")?, arg_var(args, 1, "sub")?)))
+}
+fn nn_div(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::div(arg_var(args, 0, "div")?, arg_var(args, 1, "div")?)))
+}
+fn nn_reshape(args: &[Value]) -> Result<Value, String> {
+    let x = arg_var(args, 0, "reshape")?;
+    let shape = arg_shape(args.get(1), "reshape")?;
+    Ok(obj("Var", ag::reshape(x, shape)))
+}
+fn nn_permute(args: &[Value]) -> Result<Value, String> {
+    let x = arg_var(args, 0, "permute")?;
+    let axes = arg_shape(args.get(1), "permute")?;
+    Ok(obj("Var", ag::permute(x, &axes)))
+}
+fn nn_transpose(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::transpose(arg_var(args, 0, "transpose")?)))
 }
 fn nn_rms_norm(args: &[Value]) -> Result<Value, String> {
     let x = arg_var(args, 0, "rms_norm")?;
