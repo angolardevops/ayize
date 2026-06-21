@@ -22,10 +22,23 @@ pub struct Db {
     bytes: Vec<u8>,
     page_size: usize,
     usable: usize,
+    /// Caminho do ficheiro (quando aberto de disco) — necessário para a escrita.
+    path: Option<String>,
 }
 
 /// Entradas de `sqlite_master`: `(name, (type, rootpage, sql))`.
 type MasterRows = Vec<(String, (String, usize, String))>;
+
+/// Dados de uma tabela para reescrita do ficheiro (ver `sqlite_write`): nome, SQL de
+/// criação original, colunas, índice da `INTEGER PRIMARY KEY` (alias do rowid) e as
+/// linhas com o seu `rowid`. A coluna `ipk`, se existir, guarda o valor = rowid.
+pub(crate) struct TableDump {
+    pub name: String,
+    pub sql: String,
+    pub columns: Vec<String>,
+    pub ipk: Option<usize>,
+    pub rows: Vec<(i64, Vec<Cell>)>,
+}
 
 struct Table {
     rootpage: usize,
@@ -49,7 +62,17 @@ impl Db {
         }
         let reserved = bytes[20] as usize;
         let usable = page_size - reserved;
-        Ok(Db { bytes, page_size, usable })
+        Ok(Db { bytes, page_size, usable, path: None })
+    }
+
+    /// Associa o caminho do ficheiro (para o `db.exec(...)` de escrita saber onde gravar).
+    pub fn with_path(mut self, path: String) -> Self {
+        self.path = Some(path);
+        self
+    }
+    /// O caminho associado (se aberto de disco).
+    pub fn path(&self) -> Option<&str> {
+        self.path.as_deref()
     }
 
     /// Nomes das tabelas (de `sqlite_master`), excluindo as internas `sqlite_*`.
@@ -69,6 +92,90 @@ impl Db {
         let mut seen = std::collections::HashSet::new();
         self.walk_table(def.rootpage, def.ipk, &def.columns, &def.real, &mut out, &mut seen, 0)?;
         Ok(out)
+    }
+
+    /// Tamanho de página do ficheiro (para o *writer* preservar o mesmo).
+    pub(crate) fn page_size(&self) -> usize {
+        self.page_size
+    }
+
+    /// Extrai TODAS as tabelas (com os seus `rowid`s) para reescrita do ficheiro.
+    /// **Recusa** esquemas que não conseguimos reproduzir fielmente (índices, views,
+    /// triggers, `sqlite_*` internas, `WITHOUT ROWID`) — para nunca perder
+    /// dados/estrutura em silêncio (pilar "nunca falhar em silêncio").
+    pub(crate) fn dump_for_write(&self) -> Result<Vec<TableDump>, String> {
+        let master = self.master_full()?;
+        for (name, (typ, _root, sql)) in &master {
+            if typ != "table" {
+                return Err(format!(
+                    "sqlite write: schema contains a `{typ}` (`{name}`); only plain rowid tables are supported"
+                ));
+            }
+            if name.starts_with("sqlite_") {
+                return Err(format!(
+                    "sqlite write: internal table `{name}` is not supported (e.g. AUTOINCREMENT)"
+                ));
+            }
+            if sql.to_ascii_uppercase().replace(' ', "").contains("WITHOUTROWID") {
+                return Err(format!("sqlite write: table `{name}` is WITHOUT ROWID — not supported"));
+            }
+        }
+        let mut out = Vec::new();
+        for (name, (typ, rootpage, sql)) in master {
+            if typ != "table" {
+                continue;
+            }
+            let (columns, ipk, real) = parse_columns(&sql);
+            let mut rows = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            self.walk_rowid(rootpage, ipk, &columns, &real, &mut rows, &mut seen, 0)?;
+            out.push(TableDump { name, sql, columns, ipk, rows });
+        }
+        Ok(out)
+    }
+
+    /// Como `walk_table`, mas captura o `rowid` de cada linha (para o *writer*).
+    #[allow(clippy::too_many_arguments)]
+    fn walk_rowid(
+        &self, pageno: usize, ipk: Option<usize>, cols: &[String], real: &[bool],
+        out: &mut Vec<(i64, Vec<Cell>)>, seen: &mut std::collections::HashSet<usize>, depth: usize,
+    ) -> Result<(), String> {
+        if depth > 100_000 || !seen.insert(pageno) {
+            return Err("sqlite: B-tree cíclica ou demasiado profunda".to_string());
+        }
+        let page = self.page(pageno)?;
+        let hoff = if pageno == 1 { 100 } else { 0 };
+        let ptype = *page.get(hoff).ok_or("sqlite: página truncada")?;
+        let ncells = u16::from_be_bytes([page[hoff + 3], page[hoff + 4]]) as usize;
+        match ptype {
+            0x0d => {
+                let ptr_base = hoff + 8;
+                for i in 0..ncells {
+                    let p = ptr_base + i * 2;
+                    let off = u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize;
+                    let (_plen, n1) = varint(page, off)?;
+                    let (rowid, _n2) = varint(page, off + n1)?;
+                    let row = self.leaf_cell(pageno, off, ipk, cols, real)?;
+                    out.push((rowid, row));
+                }
+            }
+            0x05 => {
+                let ptr_base = hoff + 12;
+                for i in 0..ncells {
+                    let p = ptr_base + i * 2;
+                    let off = u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize;
+                    if off + 4 > page.len() {
+                        return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
+                    }
+                    let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
+                    self.walk_rowid(child, ipk, cols, real, out, seen, depth + 1)?;
+                }
+                let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
+                self.walk_rowid(right, ipk, cols, real, out, seen, depth + 1)?;
+            }
+            _ => return Err(format!("sqlite: tipo de página {ptype} não suportado")),
+        }
+        Ok(())
     }
 
     // ── interno ──────────────────────────────────────────────────────────────
@@ -316,7 +423,7 @@ fn cell_text(c: Option<&Cell>) -> String {
 
 /// Extrai os nomes de coluna e a coluna `INTEGER PRIMARY KEY` (alias do rowid) de um
 /// `CREATE TABLE`. Parser deliberadamente simples (cobre o caso comum).
-fn parse_columns(sql: &str) -> (Vec<String>, Option<usize>, Vec<bool>) {
+pub(crate) fn parse_columns(sql: &str) -> (Vec<String>, Option<usize>, Vec<bool>) {
     let open = match sql.find('(') {
         Some(i) => i,
         None => return (Vec::new(), None, Vec::new()),

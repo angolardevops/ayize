@@ -278,7 +278,10 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
-        "sql" => Some(module("sql", &[("sqlite", sql_sqlite), ("postgres", sql_postgres), ("mysql", sql_mysql)])),
+        "sql" => Some(module(
+            "sql",
+            &[("sqlite", sql_sqlite), ("sqlite_exec", sql_sqlite_exec), ("postgres", sql_postgres), ("mysql", sql_mysql)],
+        )),
         "vec" => Some(module(
             "vec",
             &[
@@ -3492,12 +3495,23 @@ fn queue_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String
     }
 }
 
-// ── sql (SQLite reader, sem driver externo) ──────────────────────────────────
+// ── sql (SQLite reader + writer, sem driver externo) ─────────────────────────
 fn sql_sqlite(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "sqlite")?;
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
     Ok(match ayize_stdlib::sqlite::Db::open(bytes) {
-        Ok(db) => ok(obj("SqliteDb", db)),
+        Ok(db) => ok(obj("SqliteDb", db.with_path(path))),
+        Err(e) => err(e),
+    })
+}
+
+/// `sql.sqlite_exec(path, sql) -> Result<int>` — escreve (CREATE/INSERT/UPDATE/DELETE/
+/// DROP) num ficheiro SQLite, criando-o se não existir. Devolve as linhas afetadas.
+fn sql_sqlite_exec(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "sqlite_exec")?;
+    let sql = arg_str(args, 1, "sqlite_exec")?;
+    Ok(match ayize_stdlib::sqlite_write::exec(&path, &sql) {
+        Ok(n) => ok(Value::Int(n as i64)),
         Err(e) => err(e),
     })
 }
@@ -3556,7 +3570,19 @@ fn sqlite_method(db: &ayize_stdlib::sqlite::Db, method: &str, args: &[Value]) ->
                 Err(e) => err(e),
             })
         }
-        other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query)", Code::E0542.as_str())),
+        // .exec(sql) → escreve no ficheiro (CREATE/INSERT/UPDATE/DELETE/DROP); nº de linhas afetadas.
+        "exec" => {
+            let sql = arg_str(args, 0, "exec")?;
+            let path = match db.path() {
+                Some(p) => p.to_string(),
+                None => return Ok(err("sqlite write: this SqliteDb has no file path (opened from bytes)".to_string())),
+            };
+            Ok(match ayize_stdlib::sqlite_write::exec(&path, &sql) {
+                Ok(n) => ok(Value::Int(n as i64)),
+                Err(e) => err(e),
+            })
+        }
+        other => Err(format!("{}: SqliteDb has no method `{other}` (try tables/columns/rows/query/exec)", Code::E0542.as_str())),
     }
 }
 
