@@ -140,17 +140,30 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 | `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
 ### `sql`
-Bases de dados **sem driver externo** (tudo de raiz). Hoje: **leitura de SQLite**
-(formato em disco); cliente PostgreSQL faseado (AEP-18).
+Bases de dados **sem driver externo** (tudo de raiz): **leitura de SQLite** (formato em
+disco) e **cliente PostgreSQL** (wire protocol v3). AEP-18.
 
 | Função | Descrição |
 |---|---|
 | `sql.sqlite(path) -> Result<SqliteDb>` | abre um ficheiro SQLite (`.db`/`.sqlite`) |
+| `sql.postgres(url) -> Result<PgConn>` | liga a `postgres://user:pass@host:port/db` |
+| `sql.postgres(opts) -> Result<PgConn>` | liga via mapa `{host, port, user, database, password, connect_timeout_ms, read_timeout_ms}` |
 
 **`SqliteDb`** — `tables() -> Result<list[string]>`, `columns(t) -> Result<list[string]>`,
 `rows(t) -> Result<list[list]>` (posicional), `query(t) -> Result<list[map]>` (linhas como
 `{coluna: valor}`). Tipos: int/float/texto/`nil`/blob (lista de bytes). Validado contra o
 `sqlite3`; parser *fuzz-tested* (à prova de ficheiros corrompidos).
+
+**`PgConn`** (PostgreSQL) — `query(sql [, params]) -> Result<list[map]>`,
+`rows(sql [, params]) -> Result<list[list]>`, `exec(sql [, params]) -> Result<int>` (linhas
+afetadas), `param(chave) -> string?` (parâmetro do servidor, ex.: `server_version`),
+`close()`. Com `params` (lista) usa *prepared statements* `$1, $2, …` — **defesa contra
+injeção** (os valores vão separados do SQL). Autenticação `trust`/`cleartext`/`MD5`/
+**SCRAM-SHA-256** (cripto via módulo `hash`, sem deps). Tipos descodificados por OID:
+int/float/bool/`nil`/bytea (lista de bytes); numeric/timestamp/json/array como texto fiel.
+Validado contra **PostgreSQL 15 real** (trust/SCRAM/MD5; queries pesadas de 200k+ linhas).
+**Nota** (concorrência): I/O bloqueante numa goroutine bloqueia o escalonador cooperativo
+— use timeouts ou processos/threads (`parallel.go`) para servir em paralelo.
 
 ### `queue`
 **Filas** nativas (job queue) — prioridade, `pop` bloqueante e **consumo paralelo**. Um
