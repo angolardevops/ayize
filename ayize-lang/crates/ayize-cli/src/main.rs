@@ -79,7 +79,20 @@ enum Cmd {
     Repl,
     /// Constrói um executável self-contained em `./build/<name>` (não precisa do
     /// código-fonte para correr — embebe o programa e as dependências resolvidas).
-    Build,
+    /// Com `--native`, compila para um binário nativo (AOT, AEP-0019 Fase 3) via
+    /// ficheiro-objecto + linker do sistema — só para o subset compilável.
+    Build {
+        /// Compila um ficheiro `.az` para um binário nativo (AOT) em vez do bundle.
+        /// Só o subset compilável (numérico/controlo/struct/tuplo) com `main` a devolver
+        /// um escalar (int/float/bool). Requer build `--features jit` (LLVM 18).
+        #[arg(long)]
+        native: bool,
+        /// Ficheiro `.az` a compilar (só com `--native`). Default: o entrypoint do projecto.
+        ficheiro: Option<String>,
+        /// Caminho de saída do binário (só com `--native`). Default: o nome-base da fonte.
+        #[arg(long, short = 'o')]
+        output: Option<String>,
+    },
     /// Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`).
     Install {
         /// Caminho de um projecto a instalar (default: o projecto actual).
@@ -133,7 +146,13 @@ fn main() -> ExitCode {
         Cmd::Serve { what, port } => cmd_serve(&what, port),
         Cmd::Completions { shell } => cmd_completions(&shell),
         Cmd::Repl => cmd_repl(),
-        Cmd::Build => cmd_build(),
+        Cmd::Build { native, ficheiro, output } => {
+            if native {
+                cmd_build_native(ficheiro, output)
+            } else {
+                cmd_build()
+            }
+        }
         Cmd::Install { path } => cmd_install(path),
         Cmd::Update => cmd_update(),
         Cmd::Tree => cmd_tree(),
@@ -321,6 +340,7 @@ _ayize() {
         new)         COMPREPLY=( $(compgen -W "--lib" -- "$cur") ) ;;
         add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev" -- "$cur") ) ;;
         run)         COMPREPLY=( $(compgen -W "--jit" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        build)       COMPREPLY=( $(compgen -W "--native -o --output" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         fmt)         COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         check|test|bench|lint) COMPREPLY=( $(compgen -f -X '!*.az' -- "$cur") ) ;;
         publish)     COMPREPLY=( $(compgen -W "--tag --push" -- "$cur") ) ;;
@@ -345,6 +365,7 @@ case ${words[2]} in
     new)         _arguments '--lib[criar biblioteca]' ;;
     add)         _arguments '--path[caminho local]:dir:_files -/' '--git[url git]:' '--tag[tag semver]:' '--rev[commit]:' ;;
     run)         _arguments '--jit[backend JIT]' '*:ficheiro:_files -g "*.az"' ;;
+    build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '*:ficheiro:_files -g "*.az"' ;;
     fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
     check|test|bench|lint) _arguments '*:ficheiro:_files -g "*.az"' ;;
     publish)     _arguments '--tag[tag]:' '--push[empurra]' ;;
@@ -379,6 +400,8 @@ complete -c ayize -n '__fish_seen_subcommand_from add' -l git    -d 'url git'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l tag    -d 'tag semver'
 complete -c ayize -n '__fish_seen_subcommand_from add' -l rev    -d 'commit'
 complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
+complete -c ayize -n '__fish_seen_subcommand_from build' -l native -d 'binário nativo AOT'
+complete -c ayize -n '__fish_seen_subcommand_from build' -s o -l output -d 'output' -r
 complete -c ayize -n '__fish_seen_subcommand_from fmt' -l check -d 'so verifica'
 complete -c ayize -n '__fish_seen_subcommand_from publish' -l tag  -d 'tag'
 complete -c ayize -n '__fish_seen_subcommand_from publish' -l push -d 'empurra tags'
@@ -848,6 +871,80 @@ fn cmd_build() -> ExitCode {
     }
     println!("built {} → {}", name, out.display());
     ExitCode::SUCCESS
+}
+
+/// Compila `src` para um binário nativo em `out`. Sem a feature `jit`, recusa de forma
+/// limpa (igual ao `--jit`), sem cair noutro caminho.
+#[cfg(feature = "jit")]
+fn try_compile_native(src: &str, out: &std::path::Path) -> Result<(), String> {
+    ayize_compiler::llvm::compile_to_native(src, out)
+}
+
+#[cfg(not(feature = "jit"))]
+fn try_compile_native(_src: &str, _out: &std::path::Path) -> Result<(), String> {
+    Err(
+        "native build requires the 'jit' feature (rebuild with --features jit; needs LLVM 18)"
+            .to_string(),
+    )
+}
+
+/// `ayize build --native [file] [-o out]` — compilação AOT para um binário nativo
+/// (AEP-0019 Fase 3). Default do ficheiro: o entrypoint do projecto; default do output:
+/// o nome-base da fonte (ex.: `fib.az` → `./fib`).
+fn cmd_build_native(ficheiro: Option<String>, output: Option<String>) -> ExitCode {
+    // resolve a fonte (ficheiro explícito ou o entrypoint do projecto via Ayize.toml).
+    let path = match resolve_entry(ficheiro) {
+        Ok(p) => std::path::PathBuf::from(p),
+        Err(e) => {
+            eprintln!("ayize build --native: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let src = match std::fs::read_to_string(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("ayize build --native: error reading '{}': {e}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    // análise estática primeiro: recusa compilar se houver ERROS (avisos não bloqueiam).
+    match analyse(&src) {
+        Ok(diags) => {
+            let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
+            if !erros.is_empty() {
+                eprintln!("{}: will not build — {} error(s):", path.display(), erros.len());
+                for d in erros {
+                    eprintln!("  [{}] {}", d.code, d.msg);
+                }
+                return ExitCode::FAILURE;
+            }
+        }
+        Err(e) => {
+            eprintln!("{e:?}");
+            return ExitCode::FAILURE;
+        }
+    }
+    // output: explícito, ou o nome-base da fonte (sem extensão), no directório actual.
+    let out = match output {
+        Some(o) => std::path::PathBuf::from(o),
+        None => {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("a.out");
+            std::path::PathBuf::from(stem)
+        }
+    };
+    match try_compile_native(&src, &out) {
+        Ok(()) => {
+            println!("built native binary → {}", out.display());
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ayize build --native: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `ayize install [path]` — constrói e instala em `~/.ayize/bin/<name>`.
