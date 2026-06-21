@@ -111,6 +111,16 @@ UUIDs (RFC 9562), inspirado no `google/uuid` do Go. Forma canónica `8-4-4-4-12`
 | `uuid.parse(s: string) -> Result<string>` | valida e normaliza (aceita maiúsculas, sem hífens, `urn:uuid:`) |
 | `uuid.is_valid(s: string) -> bool` · `uuid.version(s) -> Result<int>` · `uuid.nil() -> string` | utilitários |
 
+### `text`
+Normalização **Unicode** (UAX #15) — fidelidade de tokenização e comparação robusta de
+texto. Validado contra o `unicodedata` do Python.
+
+| Função | Descrição |
+|---|---|
+| `text.nfc(s: string) -> string` | composição canónica (a forma mais comum) |
+| `text.nfd(s: string) -> string` | decomposição canónica |
+| `text.nfkc(s: string) -> string` · `text.nfkd(s) -> string` | formas de compatibilidade (ex.: `ﬁ`→`fi`, `½`→`1⁄2`) |
+
 ### `vec`
 Operações de **vetores/embeddings** — a base do *retrieval* (RAG). Sobre `list[float]`.
 Validado contra o numpy.
