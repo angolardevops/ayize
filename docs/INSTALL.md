@@ -87,13 +87,22 @@ ayize completions fish > ~/.config/fish/completions/ayize.fish
 ayize new ola            # cria ola/ com Ayize.toml + src/main.az
 cd ola
 ayize run                # corre o entrypoint do Ayize.toml
+ayize check              # análise estática (nomes, tipos, retornos)
+ayize lint               # avisos: imports/variáveis não usados, código morto
+ayize test               # corre as funções fn test_*()
+ayize bench              # corre as funções fn bench_*() (mede ns/iter)
+ayize doc                # gera a referência da API (markdown + HTML)
 ayize build              # → ./build/ola (executável self-contained)
 ayize install            # → ~/.ayize/bin/ola (estilo go install)
 ```
 
+Depois de instalar, segue o [tour da linguagem](GETTING-STARTED.md) para um
+arranque guiado (cada exemplo corre).
+
 Para criar e usar **módulos próprios** (`ayize new --lib`, `ayize add` local ou
-git, `ayize publish`, `Ayize.lock`), ver [`PACKAGES.md`](PACKAGES.md). Para a referência da linguagem e dos módulos
-*builtin*, ver [`LANGUAGE.md`](LANGUAGE.md) e [`MODULES.md`](MODULES.md).
+git, `ayize update`/`tree`/`publish`, `Ayize.lock`), ver [`PACKAGES.md`](PACKAGES.md).
+Para a referência da linguagem e dos módulos *builtin*, ver
+[`LANGUAGE.md`](LANGUAGE.md) e [`MODULES.md`](MODULES.md).
 
 ---
 
