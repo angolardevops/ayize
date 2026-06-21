@@ -96,9 +96,38 @@ gradual: sem anotação, não há erro estático.
 
 ## 7. Concorrência (CSP)
 
-Modelo estilo Go: `spawn`, `chan<T>`, `<-` (send/recv), `select`, `close`, `for v in c`. O
-escalonador é cooperativo (`sched.rs`); a fronteira `Value`↔`OwnedValue` (`conc.rs`) move
-valores entre tarefas. "Não comunicar partilhando memória; partilhar memória comunicando."
+Modelo estilo Go com **uma só superfície CSP** e **dois backends de execução**. Os
+operadores de comunicação são os mesmos em ambos os backends — `c <- v` (send), `<- c`
+(recv), `close(c)`, `for v in c` (stream até fechar):
+
+| | Backend | `spawn`/lançamento | Comunicação | Determinismo |
+|---|---|---|---|---|
+| **`chan`** | escalonador cooperativo (`sched.rs`) | `spawn f(args)` | `chan` / `chan(n)` | **determinista** (uma tarefa de cada vez) |
+| **`queue`** | threads do SO, paralelo M:N (`parallel.rs`) | `spawn go f(args)` → `Task` (`.wait()`/`.done()`) | `queue.new()` (`import queue`) | não-determinista (paralelo real) |
+
+A fronteira `Value`↔`OwnedValue` (`conc.rs`) move valores entre tarefas cooperativas; a
+fronteira `Value`↔`SendValue` (`parallel.rs`) tira um *snapshot* `Send` por cópia para
+cruzar a fronteira de OS-thread. Em ambos viajam só **dados** (nunca `Rc` partilhado):
+"não comunicar partilhando memória; partilhar memória comunicando."
+
+**A única diferença irredutível** é o tipo de comunicação ligado a cada backend, e é
+intencional. Um `chan` é um *id* no escalonador cooperativo cujo determinismo depende de
+**uma só tarefa correr de cada vez** (token); a deteção de deadlock e a ordem reprodutível
+são calculadas apenas sobre as tarefas cooperativas. Uma thread M:N corre verdadeiramente
+em paralelo, fora desse token — se pudesse `send`/`recv` num `chan`, ficaria invisível ao
+escalonador e **quebraria silenciosamente o determinismo e a deteção de deadlock**. Por
+isso o backend M:N usa a `queue` (registo global, *thread-safe*), e não se força um colapso
+inseguro. O que **está** unificado é a *API*: a `queue` aceita exatamente os mesmos
+operadores do canal (`q <- v`, `<- q`, `close`, `for v in q`), em vez de uma API de métodos
+à parte — uma `queue` partilhada entre um `spawn go` (produtor M:N) e a `main` cooperativa
+usa o mesmo código que um `chan` entre dois `spawn`. Os métodos `queue.push(item, prio)` /
+`.try_pop()` / `.peek()` continuam disponíveis para prioridade e *pop* não-bloqueante.
+`select` é exclusivo do `chan` (a sua prontidão é a do escalonador cooperativo; para sondar
+uma `queue` sem bloquear usa-se `.try_pop()`).
+
+O registo global das tarefas M:N (`parallel.rs`) é um `HashMap<id, JoinHandle>`: `wait`
+**remove** a entrada após o `join`, por isso a memória volta à linha de base (antes era um
+`Vec` que só crescia — tarefas terminadas vazavam).
 
 ## 8. Catálogo da stdlib por domínio
 

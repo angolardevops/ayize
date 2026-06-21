@@ -332,6 +332,11 @@ para produtor/consumidor com paralelismo. Itens têm de ser *Send-safe*.
 `pop() -> item` (**bloqueia**; `nil` se fechada+vazia), `try_pop() -> item?`,
 `peek() -> item?`, `len() -> int`, `close()`, `is_closed() -> bool`.
 
+Uma `Queue` também aceita os **operadores CSP de um canal** (mesma superfície, backend M:N):
+`q <- v` (push, prioridade 0), `<- q` (pop bloqueante), `close(q)`, `for v in q` (stream até
+fechar). É como a comunicação de um `spawn go` (paralelo real) espelha a de um `chan`
+(cooperativo). Ver [LANGUAGE.md → Concorrência](LANGUAGE.md#concorrência).
+
 ### `retry`
 Repetição com **backoff exponencial** para chamadas de rede/API.
 

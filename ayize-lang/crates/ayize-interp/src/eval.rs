@@ -1576,9 +1576,12 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
                 return Ok(None);
             }
-            // Caso 2 — canal como STREAM: recebe até o canal fechar.
+            // Caso 2 — canal OU fila (`queue`) como STREAM: recebe até fechar. Ambos
+            // partilham o operador de stream `for v in c` (a fila é o backend M:N).
             let iterable = eval_expr(iter, env)?;
-            if let Value::Channel(_) = &iterable {
+            let is_stream = matches!(&iterable, Value::Channel(_))
+                || matches!(&iterable, Value::Object { type_name, .. } if type_name.as_str() == "Queue");
+            if is_stream {
                 while let Some(v) = crate::conc::recv_opt(&iterable).map_err(native_err)? {
                     let scope = child(env);
                     bind_vars(&scope, vars, v)?;
