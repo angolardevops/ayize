@@ -360,6 +360,47 @@ pub enum Inst {
     /// `r.is_ok()`/`is_ok(r)` → `Bool` (`ayize_rt_result_is_ok`; i8→i1 no codegen). `r` é um
     /// `AyValue` Result (`Ty::Dynamic`); tag errado (não-Result) acende E0510 (→ fallback/abort).
     ResultIsOk { value: ValueId },
+    // ── Mapas e conjuntos (AEP-0019 Fase 4) ─────────────────────────────────────────
+    /// Literal de mapa `{k: v, ...}` → um `AyValue` com tag Map (`Ty::Dynamic`). Cada par é
+    /// `(chave Str, valor Dynamic)` — a chave é uma `Str`, o valor já boxado para `AyValue` no
+    /// lowering. Constrói via `ayize_rt_map_new` + `ayize_rt_map_insert` (ordem de inserção,
+    /// chave-repetida atualiza no lugar). Temporário-dono (libertado no fim do bloco).
+    MapNew { pairs: Vec<(ValueId, ValueId)> },
+    /// `m[k]` — leitura por chave VERIFICADA (chave em falta → E0553, como o interpretador).
+    /// `key` é uma `Str`; resultado `AyValue` (`Ty::Dynamic`), temporário-dono. Via `ayize_rt_map_get`.
+    MapGet { map: ValueId, key: ValueId },
+    /// `m.get(k)` — leitura SUAVE: valor ou `nil` (sem erro). Resultado `Dynamic`, dono. `ayize_rt_map_get_or_nil`.
+    MapGetOrNil { map: ValueId, key: ValueId },
+    /// `m[k] = v` — inserção/atualização (efeito). `key` Str, `value` Dynamic. `ayize_rt_map_insert`.
+    MapInsert { map: ValueId, key: ValueId, value: ValueId },
+    /// `m.len()` → I64. `ayize_rt_map_len`.
+    MapLen { map: ValueId },
+    /// `m.contains(k)`/`m.has(k)` → Bool. `key` Str. `ayize_rt_map_contains`.
+    MapContains { map: ValueId, key: ValueId },
+    /// `m.remove(k)` → o valor removido ou `nil` (Dynamic, dono). `ayize_rt_map_remove`.
+    MapRemove { map: ValueId, key: ValueId },
+    /// `m.keys()`/`m.values()` → `List(Dynamic)` (dono). `which`: keys se `true`, senão values.
+    MapKeysValues { map: ValueId, keys: bool },
+    /// A chave `index` do mapa como `AyValue` Str (dono) — usada pela iteração `for k in m`.
+    /// `ayize_rt_map_key_at`.
+    MapKeyAt { map: ValueId, index: ValueId },
+    /// Literal de conjunto `set{...}` → um `AyValue` com tag Set (`Ty::Dynamic`). Cada elemento já
+    /// boxado para `AyValue`. `ayize_rt_set_new` + `ayize_rt_set_add` (dedup por igualdade, ordem).
+    SetNew { elems: Vec<ValueId> },
+    /// `s.len()` → I64. `ayize_rt_set_len`.
+    SetLen { set: ValueId },
+    /// `s.add(x)` → Bool (1=inserido). `value` Dynamic. `ayize_rt_set_add`.
+    SetAdd { set: ValueId, value: ValueId },
+    /// `s.contains(x)` → Bool. `ayize_rt_set_contains`.
+    SetContains { set: ValueId, value: ValueId },
+    /// `s.remove(x)` → Bool. `ayize_rt_set_remove`.
+    SetRemove { set: ValueId, value: ValueId },
+    /// `s.union/inter/diff(o)` → um NOVO conjunto (Dynamic, dono). `op`: 0=union,1=inter,2=diff.
+    SetBinOp { set: ValueId, other: ValueId, op: u8 },
+    /// `s.to_list()` → `List(Dynamic)` (dono). `ayize_rt_set_to_list`.
+    SetToList { set: ValueId },
+    /// O elemento `index` do conjunto como `AyValue` (dono) — usado pela iteração `for x in s`.
+    SetElemAt { set: ValueId, index: ValueId },
     /// O `AyValue` interior de um Result (o `v` em `Ok(v)`/`Err(v)`), via `ayize_rt_result_payload`.
     /// É um temporário-DONO: o codegen RETÉM o interior (+1) para que sobreviva para lá da vida do
     /// Result (libertado no fim do bloco). Resultado `Ty::Dynamic`. Usado por `?` (desempacotar o
@@ -592,6 +633,11 @@ impl FnBuilder {
     /// Emite um `DynListSet` (efeito; `xs[i] = v` dinâmico), com o mesmo truque do sentinela.
     pub fn emit_dyn_list_set(&mut self, list: ValueId, index: ValueId, value: ValueId) {
         self.emit(Inst::DynListSet { list, index, value }, Ty::Bool);
+    }
+
+    /// Emite um `MapInsert` (efeito; `m[k] = v`), com o mesmo truque do sentinela.
+    pub fn emit_map_insert(&mut self, map: ValueId, key: ValueId, value: ValueId) {
+        self.emit(Inst::MapInsert { map, key, value }, Ty::Bool);
     }
 
     /// Define o terminador do bloco corrente (se ainda for `Unset`).
@@ -1013,6 +1059,101 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     check_val(*value)?;
                     req(ty_of(*value), &Ty::Dynamic, "ResultPayload value")?;
                     req(ty_of(id), &Ty::Dynamic, "ResultPayload result")?;
+                }
+                Inst::MapNew { pairs } => {
+                    for (k, v) in pairs {
+                        check_val(*k)?;
+                        check_val(*v)?;
+                        req(ty_of(*k), &Ty::Str, "MapNew key")?;
+                        req(ty_of(*v), &Ty::Dynamic, "MapNew value")?;
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "MapNew result")?;
+                }
+                Inst::MapGet { map, key } | Inst::MapGetOrNil { map, key } => {
+                    check_val(*map)?;
+                    check_val(*key)?;
+                    req(ty_of(*map), &Ty::Dynamic, "MapGet base")?;
+                    req(ty_of(*key), &Ty::Str, "MapGet key")?;
+                    req(ty_of(id), &Ty::Dynamic, "MapGet result")?;
+                }
+                Inst::MapInsert { map, key, value } => {
+                    check_val(*map)?;
+                    check_val(*key)?;
+                    check_val(*value)?;
+                    req(ty_of(*map), &Ty::Dynamic, "MapInsert base")?;
+                    req(ty_of(*key), &Ty::Str, "MapInsert key")?;
+                    req(ty_of(*value), &Ty::Dynamic, "MapInsert value")?;
+                }
+                Inst::MapLen { map } => {
+                    check_val(*map)?;
+                    req(ty_of(*map), &Ty::Dynamic, "MapLen base")?;
+                    req(ty_of(id), &Ty::I64, "MapLen result")?;
+                }
+                Inst::MapContains { map, key } => {
+                    check_val(*map)?;
+                    check_val(*key)?;
+                    req(ty_of(*map), &Ty::Dynamic, "MapContains base")?;
+                    req(ty_of(*key), &Ty::Str, "MapContains key")?;
+                    req(ty_of(id), &Ty::Bool, "MapContains result")?;
+                }
+                Inst::MapRemove { map, key } => {
+                    check_val(*map)?;
+                    check_val(*key)?;
+                    req(ty_of(*map), &Ty::Dynamic, "MapRemove base")?;
+                    req(ty_of(*key), &Ty::Str, "MapRemove key")?;
+                    req(ty_of(id), &Ty::Dynamic, "MapRemove result")?;
+                }
+                Inst::MapKeysValues { map, .. } => {
+                    check_val(*map)?;
+                    req(ty_of(*map), &Ty::Dynamic, "MapKeysValues base")?;
+                    req(ty_of(id), &Ty::List(Box::new(Ty::Dynamic)), "MapKeysValues result")?;
+                }
+                Inst::MapKeyAt { map, index } => {
+                    check_val(*map)?;
+                    check_val(*index)?;
+                    req(ty_of(*map), &Ty::Dynamic, "MapKeyAt base")?;
+                    req(ty_of(*index), &Ty::I64, "MapKeyAt index")?;
+                    req(ty_of(id), &Ty::Dynamic, "MapKeyAt result")?;
+                }
+                Inst::SetNew { elems } => {
+                    for e in elems {
+                        check_val(*e)?;
+                        req(ty_of(*e), &Ty::Dynamic, "SetNew element")?;
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "SetNew result")?;
+                }
+                Inst::SetLen { set } => {
+                    check_val(*set)?;
+                    req(ty_of(*set), &Ty::Dynamic, "SetLen base")?;
+                    req(ty_of(id), &Ty::I64, "SetLen result")?;
+                }
+                Inst::SetAdd { set, value }
+                | Inst::SetContains { set, value }
+                | Inst::SetRemove { set, value } => {
+                    check_val(*set)?;
+                    check_val(*value)?;
+                    req(ty_of(*set), &Ty::Dynamic, "Set op base")?;
+                    req(ty_of(*value), &Ty::Dynamic, "Set op value")?;
+                    req(ty_of(id), &Ty::Bool, "Set op result")?;
+                }
+                Inst::SetBinOp { set, other, .. } => {
+                    check_val(*set)?;
+                    check_val(*other)?;
+                    req(ty_of(*set), &Ty::Dynamic, "SetBinOp base")?;
+                    req(ty_of(*other), &Ty::Dynamic, "SetBinOp other")?;
+                    req(ty_of(id), &Ty::Dynamic, "SetBinOp result")?;
+                }
+                Inst::SetToList { set } => {
+                    check_val(*set)?;
+                    req(ty_of(*set), &Ty::Dynamic, "SetToList base")?;
+                    req(ty_of(id), &Ty::List(Box::new(Ty::Dynamic)), "SetToList result")?;
+                }
+                Inst::SetElemAt { set, index } => {
+                    check_val(*set)?;
+                    check_val(*index)?;
+                    req(ty_of(*set), &Ty::Dynamic, "SetElemAt base")?;
+                    req(ty_of(*index), &Ty::I64, "SetElemAt index")?;
+                    req(ty_of(id), &Ty::Dynamic, "SetElemAt result")?;
                 }
                 Inst::Unsupported => req(ty_of(id), &Ty::Unsupported, "Unsupported")?,
             }

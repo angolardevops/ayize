@@ -153,6 +153,47 @@ const CORPUS: &[Case] = &[
     c("fn main() { let xs = [Ok(1), Err(\"e\")]  print(xs[0])  print(xs[1]) }\n"),
     // ── Result/`?` cujo `main` devolve o payload (Dynamic) → fallback; mesma saída ──
     fb("fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) }\nfn main() -> int { let r = safe(7)?  return r }\n"),
+    // ── Mapas (AEP-0019 Fase 4): literal, índice, len, for-iteração (chaves), index-assign ──
+    c("fn main() { let m = {\"a\": 1, \"b\": 2}  print(m[\"a\"])  print(m.len())  for k in m { print(k) } }\n"),
+    // index-assign + update-in-place (re-atribuir uma chave existente mantém a ordem).
+    c("fn main() { let m = {\"a\": 1, \"b\": 2}  m[\"a\"] = 99  m[\"c\"] = 3  for k in m { print(k) }  print(m[\"a\"]) }\n"),
+    // chave nova por index-assign.
+    c("fn main() { let m = {\"x\": 1}  m[\"y\"] = 2  print(m.len())  print(m[\"y\"]) }\n"),
+    // chave repetida no literal: a última prevalece, mantém a 1ª posição.
+    c("fn main() { let m = {\"a\": 1, \"b\": 2, \"a\": 9}  print(m.len())  print(m[\"a\"])  for k in m { print(k) } }\n"),
+    // métodos de mapa: contains/has/get/remove/keys/values/is_empty.
+    c("fn main() { let m = {\"a\": 1, \"b\": 2}  print(m.contains(\"a\"))  print(m.contains(\"z\"))  print(m.get(\"b\"))  print(m.get(\"z\")) }\n"),
+    c("fn main() { let m = {\"a\": 1, \"b\": 2}  print(m.remove(\"a\"))  print(m.len())  print(m.is_empty()) }\n"),
+    c("fn main() { let m = {\"a\": 1, \"b\": 2}  for k in m.keys() { print(k) }  for v in m.values() { print(v) } }\n"),
+    // valores mistos (int/string) num mapa.
+    c("fn main() { let m = {\"n\": 1, \"s\": \"hi\"}  print(m[\"n\"])  print(m[\"s\"]) }\n"),
+    // mapa vazio.
+    c("fn main() { let m = {\"a\": 1}  m.remove(\"a\")  print(m.len())  print(m.is_empty()) }\n"),
+    // chave em falta → erro (E0553), igual ao interpretador (ambos sem saída antes do erro).
+    fb("fn main() { let m = {\"a\": 1}  print(m[\"nope\"]) }\n"),
+    // ── Conjuntos (AEP-0019 Fase 4): literal, dedup, len, contains, for-iteração ──
+    c("fn main() { let s = set{3, 1, 3, 2}  print(s.len())  print(s.contains(1))  for x in s { print(x) } }\n"),
+    c("fn main() { let s = set{1, 2, 3}  print(s.contains(2))  print(s.contains(9))  print(s.is_empty()) }\n"),
+    // add/remove (mutação).
+    c("fn main() { let s = set{1, 2}  print(s.add(3))  print(s.add(2))  print(s.len())  print(s.remove(1))  print(s.len()) }\n"),
+    // union/inter/diff (novos conjuntos), iterados por ordem.
+    c("fn main() { let a = set{1, 2, 3}  let b = set{2, 3, 4}  for x in a.union(b) { print(x) } }\n"),
+    c("fn main() { let a = set{1, 2, 3}  let b = set{2, 3, 4}  for x in a.inter(b) { print(x) } }\n"),
+    c("fn main() { let a = set{1, 2, 3}  let b = set{2, 3, 4}  for x in a.diff(b) { print(x) } }\n"),
+    // to_list.
+    c("fn main() { let s = set{10, 20, 30}  for x in s.to_list() { print(x) } }\n"),
+    // conjunto de strings.
+    c("fn main() { let s = set{\"a\", \"b\", \"a\"}  print(s.len())  for x in s { print(x) } }\n"),
+    // ── print(map)/print(set) directo: compila (DynPrint → ay_display do runtime, idêntico) ──
+    c("fn main() { let m = {\"a\": 1, \"b\": 2}  print(m) }\n"),
+    c("fn main() { let s = set{1, 2, 3}  print(s) }\n"),
+    // lista escalar dentro de um valor de mapa: o valor `List(int)` não é boxável nesta fatia
+    // (só `List(Dynamic)`), por isso o literal cai no interpretador; mesma saída.
+    fb("fn main() { let m = {\"xs\": [1, 2, 3]}  print(m.len()) }\n"),
+    // lista HETEROGÉNEA (List(Dynamic)) como valor de mapa: boxável → compila.
+    c("fn main() { let m = {\"xs\": [1, \"a\", 2]}  print(m.len()) }\n"),
+    // ── fallback: chave não-string (E0548) → ambos caem no interpretador ──
+    fb("fn main() { let m = {1: 2}  print(m.len()) }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

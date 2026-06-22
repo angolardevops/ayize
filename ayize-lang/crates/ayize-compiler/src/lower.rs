@@ -288,6 +288,24 @@ struct Ctx<'a> {
     loops: Vec<(BlockId, BlockId)>,
     /// dispara assim que algo fora do subset é encontrado — a função vira fallback.
     poisoned: bool,
+    /// Mapas/conjuntos circulam como `Ty::Dynamic` (um `AyValue` com tag Map/Set), por isso o
+    /// sistema de tipos da MIR não os distingue. Esta tabela rastreia qual `ValueId` é um
+    /// mapa/conjunto CONHECIDO em compile-time (pelo literal ou método que o produziu), para
+    /// despachar `m[k]`/`.keys()`/`for k in m`/etc. — só onde a forma é inequívoca. Um
+    /// `Dynamic` ausente da tabela é tratado como um valor dinâmico genérico (Result/escalar/…).
+    dyn_kind: HashMap<u32, DynKind>,
+    /// O `DynKind` rastreado por LOCAL (slot) — para o `Load` reconstituir o kind de um mapa/
+    /// conjunto guardado num `let`. Indexado por `LocalId.0`.
+    local_kind: HashMap<u32, DynKind>,
+}
+
+/// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
+/// mapa ou um conjunto (pelo literal/método que o criou). Permite despachar as operações
+/// específicas (índice de mapa, métodos de conjunto, iteração) sem um novo tipo na MIR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DynKind {
+    Map,
+    Set,
 }
 
 impl Ctx<'_> {
@@ -342,6 +360,16 @@ impl Ctx<'_> {
         }
     }
 
+    /// Marca um `ValueId` como um mapa/conjunto conhecido (para o despacho específico).
+    fn mark_kind(&mut self, v: MVal, k: DynKind) -> MVal {
+        self.dyn_kind.insert(v.0, k);
+        v
+    }
+
+    /// O `DynKind` rastreado de um `ValueId` (se for um mapa/conjunto conhecido).
+    fn kind_of(&self, v: MVal) -> Option<DynKind> {
+        self.dyn_kind.get(&v.0).copied()
+    }
 }
 
 fn lower_function(
@@ -363,6 +391,8 @@ fn lower_function(
         scope: vec![HashMap::new()],
         loops: Vec::new(),
         poisoned: poisoned_sig,
+        dyn_kind: HashMap::new(),
+        local_kind: HashMap::new(),
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -452,6 +482,11 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             let vty = ctx.b.value_types[v.0 as usize].clone();
             let l = ctx.b.new_local(name, vty.clone());
             ctx.b.emit_store(l, v);
+            // se o valor é um mapa/conjunto conhecido, propaga o kind ao slot (o `Load` o
+            // reconstitui) — para que `let m = {...}  m["a"]`/`for k in m` despachem certo.
+            if let Some(k) = ctx.kind_of(v) {
+                ctx.local_kind.insert(l.0, k);
+            }
             ctx.define(name, l, vty);
             false
         }
@@ -598,6 +633,22 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             // diferente do elemento → fallback (o interpretador é a verdade).
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
+            // Mapa conhecido: `m[k] = v` → `MapInsert` (chave Str, valor boxado). Insere/atualiza
+            // no lugar (como o interpretador). Chave não-Str → fallback.
+            if ctx.kind_of(bv) == Some(DynKind::Map) {
+                let iv = lower_expr_mir(ctx, index);
+                if ctx.ty_of(iv) != Ty::Str {
+                    ctx.poison();
+                    return false;
+                }
+                let vv = lower_expr_mir(ctx, value);
+                let bvv = ctx.box_to_dynamic(vv);
+                if ctx.poisoned {
+                    return false;
+                }
+                ctx.b.emit_map_insert(bv, iv, bvv);
+                return false;
+            }
             let Ty::List(elem) = bty else {
                 ctx.poison();
                 return false;
@@ -715,6 +766,12 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
         // lista (imutável nesta fatia, por isso o índice-loop coincide).
         let iter_v = lower_expr_mir(ctx, iter);
         let ity = ctx.b.value_types[iter_v.0 as usize].clone();
+        // `for k in map` (itera as CHAVES, como o interpretador) / `for x in set` (elementos).
+        match ctx.kind_of(iter_v) {
+            Some(DynKind::Map) => return lower_for_map_or_set(ctx, var, iter_v, body, true),
+            Some(DynKind::Set) => return lower_for_map_or_set(ctx, var, iter_v, body, false),
+            None => {}
+        }
         return match ity {
             Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
             _ => {
@@ -879,6 +936,76 @@ fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Bl
             lhs: cur2,
             rhs: one,
         },
+        Ty::I64,
+    );
+    ctx.b.emit_store(i_local, nxt);
+    ctx.b.terminate(Terminator::Br(head));
+
+    ctx.b.switch_to(exit);
+    false
+}
+
+/// `for k in map` (itera as CHAVES, como o interpretador) ou `for x in set` (itera os
+/// elementos). Baixa para um laço POR ÍNDICE (`0 <= i < len`) ligando a variável a cada chave/
+/// elemento (`AyValue`/`Ty::Dynamic`) via `MapKeyAt`/`SetElemAt`. O mapa/conjunto é guardado num
+/// slot (retido pelo Store; libertado no fim da função). `is_map` escolhe len/elem-at.
+fn lower_for_map_or_set(ctx: &mut Ctx, var: &str, coll_v: MVal, body: &Block, is_map: bool) -> bool {
+    // guarda a coleção num slot dedicado (Dynamic — retida pelo Store, libertada no fim da fn).
+    let coll_local = ctx.b.new_local("__forcoll", Ty::Dynamic);
+    ctx.b.emit_store(coll_local, coll_v);
+
+    let i_local = ctx.b.new_local("__fori", Ty::I64);
+    let zero = ctx.b.emit(MInst::ConstInt(0), Ty::I64);
+    ctx.b.emit_store(i_local, zero);
+
+    let head = ctx.b.new_block();
+    let body_bb = ctx.b.new_block();
+    let incr = ctx.b.new_block();
+    let exit = ctx.b.new_block();
+    ctx.b.terminate(Terminator::Br(head));
+
+    // head: i < len ?
+    ctx.b.switch_to(head);
+    let coll_h = ctx.b.emit(MInst::Load(coll_local), Ty::Dynamic);
+    let n = if is_map {
+        ctx.b.emit(MInst::MapLen { map: coll_h }, Ty::I64)
+    } else {
+        ctx.b.emit(MInst::SetLen { set: coll_h }, Ty::I64)
+    };
+    let cur = ctx.b.emit(MInst::Load(i_local), Ty::I64);
+    let c = ctx.b.emit(
+        MInst::Cmp { op: CmpOp::Lt, operand_ty: Ty::I64, lhs: cur, rhs: n },
+        Ty::Bool,
+    );
+    ctx.b.terminate(Terminator::CondBr { cond: c, then_blk: body_bb, else_blk: exit });
+
+    // body: x = coll[i]; <body>
+    ctx.b.switch_to(body_bb);
+    ctx.push_scope();
+    let coll_b = ctx.b.emit(MInst::Load(coll_local), Ty::Dynamic);
+    let i_b = ctx.b.emit(MInst::Load(i_local), Ty::I64);
+    let elem = if is_map {
+        ctx.b.emit(MInst::MapKeyAt { map: coll_b, index: i_b }, Ty::Dynamic)
+    } else {
+        ctx.b.emit(MInst::SetElemAt { set: coll_b, index: i_b }, Ty::Dynamic)
+    };
+    let var_local = ctx.b.new_local(var, Ty::Dynamic);
+    ctx.b.emit_store(var_local, elem);
+    ctx.define(var, var_local, Ty::Dynamic);
+    ctx.loops.push((incr, exit));
+    let term = lower_block(ctx, body);
+    ctx.loops.pop();
+    ctx.pop_scope();
+    if !term && !ctx.b.is_terminated() {
+        ctx.b.terminate(Terminator::Br(incr));
+    }
+
+    // incr: i = i + 1
+    ctx.b.switch_to(incr);
+    let cur2 = ctx.b.emit(MInst::Load(i_local), Ty::I64);
+    let one = ctx.b.emit(MInst::ConstInt(1), Ty::I64);
+    let nxt = ctx.b.emit(
+        MInst::Binary { op: MBin::Add, ty: Ty::I64, lhs: cur2, rhs: one },
         Ty::I64,
     );
     ctx.b.emit_store(i_local, nxt);
@@ -1158,7 +1285,14 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         Expr::Float(x) => ctx.b.emit(MInst::ConstFloat(*x), Ty::F64),
         Expr::Bool(b) => ctx.b.emit(MInst::ConstBool(*b), Ty::Bool),
         Expr::Ident(name) => match ctx.lookup(name) {
-            Some((l, ty)) => ctx.b.emit(MInst::Load(l), ty),
+            Some((l, ty)) => {
+                let v = ctx.b.emit(MInst::Load(l), ty);
+                // reconstitui o kind (mapa/conjunto) guardado no slot, se houver.
+                if let Some(k) = ctx.local_kind.get(&l.0).copied() {
+                    ctx.mark_kind(v, k);
+                }
+                v
+            }
             None => ctx.poison(),
         },
         Expr::Unary { op: UnOp::Neg, expr } => {
@@ -1319,9 +1453,53 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 Ty::List(Box::new(Ty::Dynamic)),
             )
         }
+        // Literal de mapa `{k: v, ...}` (AEP-0019 Fase 4) → um `AyValue` Map (`Ty::Dynamic`).
+        // As chaves TÊM de ser strings (como o interpretador, E0548 caso contrário) — chave
+        // não-Str → fallback. Os valores são boxados para `AyValue`. Ordem de inserção + regra
+        // de chave-repetida tratadas pelo runtime (`ayize_rt_map_insert`).
+        Expr::Map(pairs) => {
+            let mut out: Vec<(MVal, MVal)> = Vec::with_capacity(pairs.len());
+            for (kexpr, vexpr) in pairs {
+                let kv = lower_expr_mir(ctx, kexpr);
+                if ctx.ty_of(kv) != Ty::Str {
+                    return ctx.poison(); // chave não-string → interpretador (E0548)
+                }
+                let vv = lower_expr_mir(ctx, vexpr);
+                let bvv = ctx.box_to_dynamic(vv);
+                if ctx.poisoned {
+                    return bvv;
+                }
+                out.push((kv, bvv));
+            }
+            let m = ctx.b.emit(MInst::MapNew { pairs: out }, Ty::Dynamic);
+            ctx.mark_kind(m, DynKind::Map)
+        }
+        // Literal de conjunto `set{...}` → um `AyValue` Set (`Ty::Dynamic`). Elementos boxados;
+        // dedup + ordem tratados pelo runtime (`ayize_rt_set_add`).
+        Expr::SetLit(items) => {
+            let mut elems: Vec<MVal> = Vec::with_capacity(items.len());
+            for it in items {
+                let v = lower_expr_mir(ctx, it);
+                let bv = ctx.box_to_dynamic(v);
+                if ctx.poisoned {
+                    return bv;
+                }
+                elems.push(bv);
+            }
+            let s = ctx.b.emit(MInst::SetNew { elems }, Ty::Dynamic);
+            ctx.mark_kind(s, DynKind::Set)
+        }
         Expr::Index { base, index } => {
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
+            // Mapa conhecido: `m[k]` → `MapGet` (verificado, E0553 em falta). Chave tem de ser Str.
+            if ctx.kind_of(bv) == Some(DynKind::Map) {
+                let iv = lower_expr_mir(ctx, index);
+                if ctx.ty_of(iv) != Ty::Str {
+                    return ctx.poison();
+                }
+                return ctx.b.emit(MInst::MapGet { map: bv, key: iv }, Ty::Dynamic);
+            }
             match bty {
                 // Lista: `list[i]` → `ListGet` (escalar) ou `DynListGet` (`List(Dynamic)`),
                 // ambos VERIFICADOS por limites (negativos do fim, como o interpretador). O
@@ -1810,6 +1988,121 @@ fn lower_print(ctx: &mut Ctx, args: &[Expr]) -> MVal {
     }
 }
 
+/// Argumento de chave string (posicional 0) para um método de mapa. Fallback se não-Str.
+fn map_key_arg(ctx: &mut Ctx, args: &[Expr]) -> Option<MVal> {
+    if args.len() != 1 {
+        return None;
+    }
+    let kv = lower_expr_mir(ctx, &args[0]);
+    if ctx.ty_of(kv) != Ty::Str {
+        return None;
+    }
+    Some(kv)
+}
+
+/// `m.len()` → I64 (comparação == 0 para `is_empty`).
+fn map_len_eq_zero(ctx: &mut Ctx, m: MVal) -> MVal {
+    let len = ctx.b.emit(MInst::MapLen { map: m }, Ty::I64);
+    let zero = ctx.b.emit(MInst::ConstInt(0), Ty::I64);
+    ctx.b.emit(
+        MInst::Cmp { op: CmpOp::Eq, operand_ty: Ty::I64, lhs: len, rhs: zero },
+        Ty::Bool,
+    )
+}
+
+/// Despacha um método de MAPA (`m` é um `AyValue` Map). Espelha `map_method`/`builtin_method`
+/// do interpretador. Métodos fora do subset nativo (`entries`/`merge`) → fallback.
+fn lower_map_method(ctx: &mut Ctx, m: MVal, name: &str, args: &[Expr]) -> MVal {
+    match (name, args.len()) {
+        ("len", 0) => ctx.b.emit(MInst::MapLen { map: m }, Ty::I64),
+        ("is_empty", 0) => map_len_eq_zero(ctx, m),
+        ("keys", 0) => ctx
+            .b
+            .emit(MInst::MapKeysValues { map: m, keys: true }, Ty::List(Box::new(Ty::Dynamic))),
+        ("values", 0) => ctx
+            .b
+            .emit(MInst::MapKeysValues { map: m, keys: false }, Ty::List(Box::new(Ty::Dynamic))),
+        ("contains", 1) => match map_key_arg(ctx, args) {
+            Some(k) => ctx.b.emit(MInst::MapContains { map: m, key: k }, Ty::Bool),
+            None => ctx.poison(),
+        },
+        ("get", 1) => match map_key_arg(ctx, args) {
+            Some(k) => ctx.b.emit(MInst::MapGetOrNil { map: m, key: k }, Ty::Dynamic),
+            None => ctx.poison(),
+        },
+        ("remove", 1) => match map_key_arg(ctx, args) {
+            Some(k) => ctx.b.emit(MInst::MapRemove { map: m, key: k }, Ty::Dynamic),
+            None => ctx.poison(),
+        },
+        // entries()/merge() e outros → interpretador (fora do subset nativo desta fatia).
+        _ => ctx.poison(),
+    }
+}
+
+/// `s.len()` → I64.
+fn set_len(ctx: &mut Ctx, s: MVal) -> MVal {
+    ctx.b.emit(MInst::SetLen { set: s }, Ty::I64)
+}
+
+/// Despacha um método de CONJUNTO (`s` é um `AyValue` Set). Espelha `set_method`/`builtin_method`.
+/// `clear` (muta) está fora do subset desta fatia → fallback.
+fn lower_set_method(ctx: &mut Ctx, s: MVal, name: &str, args: &[Expr]) -> MVal {
+    match (name, args.len()) {
+        ("len", 0) => set_len(ctx, s),
+        ("is_empty", 0) => {
+            let len = set_len(ctx, s);
+            let zero = ctx.b.emit(MInst::ConstInt(0), Ty::I64);
+            ctx.b.emit(
+                MInst::Cmp { op: CmpOp::Eq, operand_ty: Ty::I64, lhs: len, rhs: zero },
+                Ty::Bool,
+            )
+        }
+        ("add", 1) => {
+            let v = lower_expr_mir(ctx, &args[0]);
+            let bv = ctx.box_to_dynamic(v);
+            if ctx.poisoned {
+                return bv;
+            }
+            ctx.b.emit(MInst::SetAdd { set: s, value: bv }, Ty::Bool)
+        }
+        ("contains", 1) => {
+            let v = lower_expr_mir(ctx, &args[0]);
+            let bv = ctx.box_to_dynamic(v);
+            if ctx.poisoned {
+                return bv;
+            }
+            ctx.b.emit(MInst::SetContains { set: s, value: bv }, Ty::Bool)
+        }
+        ("remove", 1) => {
+            let v = lower_expr_mir(ctx, &args[0]);
+            let bv = ctx.box_to_dynamic(v);
+            if ctx.poisoned {
+                return bv;
+            }
+            ctx.b.emit(MInst::SetRemove { set: s, value: bv }, Ty::Bool)
+        }
+        ("to_list", 0) => ctx
+            .b
+            .emit(MInst::SetToList { set: s }, Ty::List(Box::new(Ty::Dynamic))),
+        ("union" | "inter" | "diff", 1) => {
+            let other = lower_expr_mir(ctx, &args[0]);
+            // o argumento tem de ser um conjunto conhecido (o interpretador aceita set ou list;
+            // aqui exigimos um set para fixar o kind — list → fallback).
+            if ctx.kind_of(other) != Some(DynKind::Set) {
+                return ctx.poison();
+            }
+            let op = match name {
+                "union" => 0u8,
+                "inter" => 1u8,
+                _ => 2u8,
+            };
+            let r = ctx.b.emit(MInst::SetBinOp { set: s, other, op }, Ty::Dynamic);
+            ctx.mark_kind(r, DynKind::Set)
+        }
+        _ => ctx.poison(),
+    }
+}
+
 /// Chamada: função de topo `f(args)` ou método `obj.m(args)`.
 fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     // `print(x)` — builtin nativo (AEP-0019 Fase 4). Suportamos UM argumento de tipo
@@ -1840,6 +2133,13 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         Expr::Field { base, name } => {
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
+            // Métodos de mapa/conjunto (AEP-0019 Fase 4) — despacho pelo kind rastreado, já que
+            // ambos são `Ty::Dynamic`. A forma (literal/método/`for`) fixou o kind em compile-time.
+            match ctx.kind_of(bv) {
+                Some(DynKind::Map) => return lower_map_method(ctx, bv, name, args),
+                Some(DynKind::Set) => return lower_set_method(ctx, bv, name, args),
+                None => {}
+            }
             // Métodos nativos de lista (AEP-0019 Fase 4):
             //   `list.len()`        → `ListLen`  (sem argumentos);
             //   `list.push(v)`      → `ListPush` (1 arg escalar do tipo do elemento).
