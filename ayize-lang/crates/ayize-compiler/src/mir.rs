@@ -406,6 +406,24 @@ pub enum Inst {
     /// Result (libertado no fim do bloco). Resultado `Ty::Dynamic`. Usado por `?` (desempacotar o
     /// Ok), `r.unwrap_or(d)` e o `match Ok(x)/Err(e)`. `r` é um Result (tag errado → E0510).
     ResultPayload { value: ValueId },
+    // ── Enums (tipos-soma) + match (AEP-0019 Fase 4) ─────────────────────────────────
+    /// Construção de uma variante de enum (`Circle(2.0)`, `Empty`) → um `AyValue` com tag Enum
+    /// (`Ty::Dynamic`). `type_id`/`variant_id` identificam o enum/variante (índices nos registos
+    /// da MIR). `args` são os campos JÁ boxados para `AyValue` (no lowering). Constrói via
+    /// `ayize_rt_enum_new` + `ayize_rt_enum_set_field` por campo. Temporário-dono (libertado no
+    /// fim do bloco; o release recursivo solta os payloads). Espelha `Value::Enum{..}` do interp.
+    EnumNew { type_id: u32, variant_id: u32, args: Vec<ValueId> },
+    /// O `variant_id` (I64) de um valor de enum (`value`, um `AyValue` Enum/`Ty::Dynamic`) — para o
+    /// `match` despachar por variante num switch. Via `ayize_rt_enum_variant`; tag errado → E0510.
+    EnumVariant { value: ValueId },
+    /// O campo `index` do payload de um enum como `AyValue` (`Ty::Dynamic`), via `ayize_rt_enum_field`.
+    /// É um temporário-DONO: o runtime RETÉM o campo (+1) para sobreviver para lá da vida do enum
+    /// (libertado no fim do bloco). Usado pelo `match` para ligar os campos da variante às variáveis.
+    EnumField { value: ValueId, index: u32 },
+    /// Acende o flag de erro E0547 (`ayize_rt_match_fail`) — usado no ramo `default` de um
+    /// `match-expr` de enum EXAUSTIVO sem `_` (provavelmente inalcançável; garante a mesma
+    /// semântica do interpretador se um valor inesperado lá chegar). Efeito (sem valor SSA legível).
+    MatchFail,
     /// Um nó **genuinamente não suportado** — qualquer construto fora do subset (incl. dinâmico
     /// não suportado, ex.: struct/closure como payload, chamada a stdlib). Carrega a `Ty`
     /// `Unsupported`; a sua presença marca a função como fallback ao interpretador.
@@ -510,10 +528,24 @@ pub struct MirStruct {
     pub fields: Vec<(String, Ty)>,
 }
 
-/// Um programa em MIR: o registo de structs + as funções (topo + métodos).
+/// Um enum (tipo-soma) registado na MIR: nome do tipo + as variantes por ordem de declaração.
+/// O índice no `enums` do `MirProgram` é o `type_id`; o índice de uma variante neste vector é o
+/// seu `variant_id` (ambos os ids usados pelo runtime — ver `AyEnum`). Espelha `EnumDecl` do AST.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirEnum {
+    pub name: String,
+    /// As variantes por ordem de declaração: `(nome, aridade)`. A aridade é o nº de campos
+    /// (`Circle(float)` → 1, `Empty` → 0). Os tipos dos campos NÃO são guardados: os campos
+    /// fluem sempre como `AyValue` (`Ty::Dynamic`), como o `Rc<Vec<Value>>` do interpretador.
+    pub variants: Vec<(String, usize)>,
+}
+
+/// Um programa em MIR: o registo de structs + enums + as funções (topo + métodos).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct MirProgram {
     pub structs: Vec<MirStruct>,
+    /// O registo de enums (tipos-soma). O índice é o `type_id` usado pelo runtime/codegen.
+    pub enums: Vec<MirEnum>,
     pub functions: Vec<MirFunction>,
     /// nome (função de topo ou `"Tipo.metodo"`) → índice em `functions`.
     pub func_idx: HashMap<String, u32>,
@@ -1155,6 +1187,24 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(*index), &Ty::I64, "SetElemAt index")?;
                     req(ty_of(id), &Ty::Dynamic, "SetElemAt result")?;
                 }
+                Inst::EnumNew { args, .. } => {
+                    for a in args {
+                        check_val(*a)?;
+                        req(ty_of(*a), &Ty::Dynamic, "EnumNew field")?;
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "EnumNew result")?;
+                }
+                Inst::EnumVariant { value } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "EnumVariant value")?;
+                    req(ty_of(id), &Ty::I64, "EnumVariant result")?;
+                }
+                Inst::EnumField { value, .. } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "EnumField value")?;
+                    req(ty_of(id), &Ty::Dynamic, "EnumField result")?;
+                }
+                Inst::MatchFail => req(ty_of(id), &Ty::Unit, "MatchFail result")?,
                 Inst::Unsupported => req(ty_of(id), &Ty::Unsupported, "Unsupported")?,
             }
         }
