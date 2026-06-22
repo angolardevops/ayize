@@ -46,11 +46,16 @@ use crate::mir::{
     BinOp, CmpOp, Inst, MirFunction, MirProgram, Terminator, Ty, UnOp, ValueId,
 };
 
-/// O resultado de correr `main()` por JIT — inteiro ou float, conforme o tipo de retorno.
+/// O resultado de correr `main()` por JIT — inteiro/float (retorno escalar) ou unidade
+/// (um `main` sem valor de retorno, ex.: `fn main() { print(...) }`, que já produziu a
+/// sua saída via `print` ao executar).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum JitValue {
     Int(i64),
     Float(f64),
+    /// `main` devolveu unidade: já correu (e os `print` escreveram no stdout); não há
+    /// valor para o chamador imprimir.
+    Unit,
 }
 
 /// Compila o programa e corre `main()` por JIT. `None` se algo estiver fora do subset
@@ -96,9 +101,9 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
     if mir.has_dynamic() {
         return Err(
             "native build: this program uses features outside the compiled subset \
-             (only numeric/control-flow/struct/tuple programs compile to native; strings, \
-             print, lists, closures and Result/? are not yet supported). AOT is opt-in — run \
-             it with `ayize run` (interpreter) instead."
+             (numeric/control-flow/struct/tuple plus strings and `print` compile to native; \
+             lists, sets, maps, closures, string interpolation and Result/? are not yet \
+             supported). AOT is opt-in — run it with `ayize run` (interpreter) instead."
                 .to_string(),
         );
     }
@@ -115,14 +120,18 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
         return Err("native build: `main` must take no parameters".to_string());
     }
     let main_ret = match main_mir.ret {
-        Ty::I64 => ScalarRet::Int,
-        Ty::F64 => ScalarRet::Float,
-        Ty::Bool => ScalarRet::Bool,
+        Ty::I64 => MainRet::Int,
+        Ty::F64 => MainRet::Float,
+        Ty::Bool => MainRet::Bool,
+        // `fn main() { print(...) }` — sem valor de retorno. O binário só corre `main`
+        // (os `print` produzem a saída); não há nada a formatar/imprimir na entrada C.
+        Ty::Unit => MainRet::Unit,
         ref other => {
             return Err(format!(
-                "native build currently supports programs whose main returns int/float/bool; \
-                 main returns {other:?} (no native runtime for strings/print/heap yet — that is \
-                 Phase 4)"
+                "native build currently supports programs whose main returns \
+                 int/float/bool or nothing (unit); main returns {other:?}. \
+                 (Strings as a main RETURN value, lists, closures and Result/? are not yet \
+                 supported natively — that is the next slice.)"
             ));
         }
     };
@@ -133,12 +142,14 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
     cg.emit_native(out_path, main_ret)
 }
 
-/// O tipo escalar de retorno de `main` para a formatação na entrada C-ABI.
+/// O tipo de retorno de `main` para a entrada C-ABI: escalar (formatado e impresso, como
+/// na Fase 3) ou unidade (`main` só corre — os `print` já produziram a saída).
 #[derive(Clone, Copy)]
-enum ScalarRet {
+enum MainRet {
     Int,
     Float,
     Bool,
+    Unit,
 }
 
 struct Codegen<'ctx> {
@@ -182,10 +193,21 @@ impl<'ctx> Codegen<'ctx> {
                 .iter()
                 .map(|t| llvm_ty(ctx, &struct_tys, t).map(Into::into))
                 .collect::<Option<Vec<_>>>()?;
-            let ret_ty = llvm_ty(ctx, &struct_tys, &f.ret)?;
-            let fty = ret_ty.fn_type(&params, false);
+            // `Unit` → função `void` (ex.: `fn main() { print(...) }`); o resto tem um
+            // tipo de retorno por valor.
+            let fty = if matches!(f.ret, Ty::Unit) {
+                ctx.void_type().fn_type(&params, false)
+            } else {
+                llvm_ty(ctx, &struct_tys, &f.ret)?.fn_type(&params, false)
+            };
             funcs.push(module.add_function(&f.name, fty, None));
         }
+
+        // 1b) declara os símbolos do runtime nativo (`ayize_rt_*`). No JIT são resolvidos
+        //     por `add_global_mapping` (ver `bind_runtime`); no AOT ligam contra
+        //     `libayize_rt.a`. Declaram-se sempre; o DCE do LLVM remove os não usados, por
+        //     isso só os que o programa referencia sobrevivem (e precisam de resolução).
+        declare_runtime(ctx, &module);
 
         // flag de overflow + getter para o ler após o JIT.
         let ovf_global = module.add_global(i32t, None, "ayize_overflow");
@@ -339,17 +361,35 @@ impl<'ctx> Codegen<'ctx> {
             }
             Inst::Store { local, val } => {
                 let v = self.val(values, *val)?;
+                // Estratégia de refcount CONSERVADORA (leak-not-UAF): quando uma string é
+                // guardada num local, o local passa a ser um detentor → `retain`. NÃO
+                // emitimos `release` (ver nota de módulo): no pior caso a string vaza no
+                // fim do processo, NUNCA há use-after-free/double-free.
+                if matches!(f.type_of(*val), Ty::Str) {
+                    self.rt_retain(v)?;
+                }
                 self.builder.build_store(local_ptrs[local.0 as usize], v).ok()?;
                 Some(None)
             }
-            Inst::Call { func, args, .. } => {
+            Inst::Call { func, args, ret_ty } => {
                 let fv = self.funcs[*func as usize];
+                // `retain` em cada argumento string (o callee passa a deter uma ref) —
+                // conservador (leak-not-UAF), sem `release` correspondente.
+                for a in args {
+                    if matches!(f.type_of(*a), Ty::Str) {
+                        let av = self.val(values, *a)?;
+                        self.rt_retain(av)?;
+                    }
+                }
                 let argv: Vec<inkwell::values::BasicMetadataValueEnum> = args
                     .iter()
                     .map(|a| self.val(values, *a).map(Into::into))
                     .collect::<Option<Vec<_>>>()?;
                 let call = self.builder.build_call(fv, &argv, "call").ok()?;
-                // funções do subset retornam sempre um valor escalar/struct.
+                // funções `Unit` (ex.: `print`-only) não devolvem valor legível.
+                if matches!(ret_ty, Ty::Unit) {
+                    return Some(None);
+                }
                 let r = call.try_as_basic_value().left()?;
                 some(r)
             }
@@ -444,9 +484,98 @@ impl<'ctx> Codegen<'ctx> {
                 let v = self.builder.build_load(ety, eptr, "tload").ok()?;
                 some(v)
             }
+            // ── Strings + print (AEP-0019 Fase 4) ───────────────────────────────────
+            Inst::StrConst(bytes) => {
+                // os bytes como um array global; chama `ayize_rt_str_from(ptr, len)`.
+                let data = self.global_bytes(bytes, "strlit")?;
+                let len = self.ctx.i64_type().const_int(bytes.len() as u64, false);
+                let from = self.module.get_function("ayize_rt_str_from")?;
+                let s = self
+                    .builder
+                    .build_call(from, &[data.into(), len.into()], "strfrom")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(s)
+            }
+            Inst::StrConcat { lhs, rhs } => {
+                let a = self.val(values, *lhs)?;
+                let b = self.val(values, *rhs)?;
+                let cat = self.module.get_function("ayize_rt_str_concat")?;
+                let s = self
+                    .builder
+                    .build_call(cat, &[a.into(), b.into()], "strcat")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(s)
+            }
+            Inst::StrEq { lhs, rhs, negate } => {
+                let a = self.val(values, *lhs)?;
+                let b = self.val(values, *rhs)?;
+                let eqfn = self.module.get_function("ayize_rt_str_eq")?;
+                let r = self
+                    .builder
+                    .build_call(eqfn, &[a.into(), b.into()], "streq")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?
+                    .into_int_value(); // i8 (0/1)
+                // converte i8 → i1 (`!= 0`), negando se preciso.
+                let zero = self.ctx.i8_type().const_zero();
+                let pred = if *negate { IntPredicate::EQ } else { IntPredicate::NE };
+                let b1 = self.builder.build_int_compare(pred, r, zero, "streqb").ok()?;
+                some(b1.into())
+            }
+            Inst::Print { value, ty } => {
+                let v = self.val(values, *value)?;
+                let fname = match ty {
+                    Ty::I64 => "ayize_rt_print_int",
+                    Ty::F64 => "ayize_rt_print_float",
+                    Ty::Bool => "ayize_rt_print_bool",
+                    Ty::Str => "ayize_rt_print_str",
+                    _ => return None,
+                };
+                // bool chega como i1; o runtime espera i8 — estende.
+                let arg: inkwell::values::BasicMetadataValueEnum = if matches!(ty, Ty::Bool) {
+                    let i8v = self
+                        .builder
+                        .build_int_z_extend(v.into_int_value(), self.ctx.i8_type(), "b8")
+                        .ok()?;
+                    i8v.into()
+                } else {
+                    v.into()
+                };
+                let pf = self.module.get_function(fname)?;
+                self.builder.build_call(pf, &[arg], "print").ok()?;
+                Some(None) // efeito; o valor SSA (Unit) nunca é lido
+            }
             // Não deveria chegar aqui (has_dynamic() já filtrou); defensivo.
             Inst::Dynamic => None,
         }
+    }
+
+    /// Emite uma chamada a `ayize_rt_retain(obj)` (incrementa a contagem de referências).
+    fn rt_retain(&self, obj: BasicValueEnum<'ctx>) -> Option<()> {
+        let retain = self.module.get_function("ayize_rt_retain")?;
+        self.builder.build_call(retain, &[obj.into()], "retain").ok()?;
+        Some(())
+    }
+
+    /// Cria um array global `i8` com os `bytes` (sem NUL extra) e devolve um ponteiro para
+    /// o seu início — usado por `StrConst` (os bytes UTF-8 do literal).
+    fn global_bytes(&self, bytes: &[u8], name: &str) -> Option<PointerValue<'ctx>> {
+        let i8t = self.ctx.i8_type();
+        let vals: Vec<_> = bytes
+            .iter()
+            .map(|b| i8t.const_int(u64::from(*b), false))
+            .collect();
+        let arr = i8t.const_array(&vals);
+        let gv = self.module.add_global(arr.get_type(), None, name);
+        gv.set_initializer(&arr);
+        gv.set_constant(true);
+        gv.set_linkage(inkwell::module::Linkage::Private);
+        Some(gv.as_pointer_value())
     }
 
     /// O tipo `Tuple(..)` de uma lista de elementos (a partir dos tipos dos `ValueId`).
@@ -559,7 +688,7 @@ impl<'ctx> Codegen<'ctx> {
 
     fn gen_terminator(
         &self,
-        _f: &MirFunction,
+        f: &MirFunction,
         term: &Terminator,
         values: &[Option<BasicValueEnum<'ctx>>],
         blocks: &[BasicBlock<'ctx>],
@@ -596,6 +725,11 @@ impl<'ctx> Codegen<'ctx> {
             Terminator::Ret(v) => match v {
                 Some(v) => {
                     let val = self.val(values, *v)?;
+                    // `retain` num retorno string (o chamador passa a deter a ref) —
+                    // conservador (leak-not-UAF), sem `release` correspondente.
+                    if matches!(f.type_of(*v), Ty::Str) {
+                        self.rt_retain(val)?;
+                    }
                     self.builder.build_return(Some(&val)).ok()?;
                 }
                 None => {
@@ -727,9 +861,11 @@ impl<'ctx> Codegen<'ctx> {
             return None;
         }
         let ret_float = matches!(main_mir.ret, Ty::F64);
-        // só int/float são extraíveis como resultado do JIT (o interpretador formata o
-        // resto); main com retorno struct/tuplo/bool → fallback.
-        if !matches!(main_mir.ret, Ty::I64 | Ty::F64) {
+        let ret_unit = matches!(main_mir.ret, Ty::Unit);
+        // int/float são extraíveis como resultado; `Unit` (main que só faz `print`) é
+        // executado pelos seus efeitos. O resto (struct/tuplo/bool/string) → fallback ao
+        // interpretador (que formata esses valores).
+        if !matches!(main_mir.ret, Ty::I64 | Ty::F64 | Ty::Unit) {
             return None;
         }
         Target::initialize_native(&InitializationConfig::default()).ok()?;
@@ -754,9 +890,20 @@ impl<'ctx> Codegen<'ctx> {
             .create_jit_execution_engine(OptimizationLevel::None)
             .ok()?;
 
+        // Resolve os símbolos do runtime nativo (`ayize_rt_*`) para os endereços das fns
+        // Rust do crate `ayize-rt` (strings/print). Sem isto, um `main` que use strings/
+        // `print` falharia a resolução no JIT.
+        bind_runtime(&engine, &self.module)?;
+
         // SAFETY: a assinatura bate com a declarada, e o módulo foi verificado.
         let result = unsafe {
-            if ret_float {
+            if ret_unit {
+                let f = engine
+                    .get_function::<unsafe extern "C" fn()>("main")
+                    .ok()?;
+                f.call();
+                JitValue::Unit
+            } else if ret_float {
                 let f = engine
                     .get_function::<unsafe extern "C" fn() -> f64>("main")
                     .ok()?;
@@ -784,7 +931,7 @@ impl<'ctx> Codegen<'ctx> {
 
     /// **AOT**: emite um ficheiro-objecto a partir do módulo (com uma entrada C-ABI
     /// `int main()`) e liga-o num binário nativo em `out_path` via o linker do sistema.
-    fn emit_native(self, out_path: &std::path::Path, main_ret: ScalarRet) -> Result<(), String> {
+    fn emit_native(self, out_path: &std::path::Path, main_ret: MainRet) -> Result<(), String> {
         // A função `main` da Ayize colide com a entrada C `main`. Renomeia-a para
         // `ayize_main` (os locais de chamada referenciam o `FunctionValue`, não o nome,
         // por isso a renomeação é segura).
@@ -831,23 +978,31 @@ impl<'ctx> Codegen<'ctx> {
         tm.write_to_file(&self.module, FileType::Object, &obj_path)
             .map_err(|e| format!("native build: object emission failed: {e}"))?;
 
+        // Resolve a `libayize_rt.a` (o runtime nativo: strings/print/refcount). Tem de
+        // ser ligada ao binário para os símbolos `ayize_rt_*` resolverem.
+        let rt_lib = locate_runtime_staticlib().ok_or_else(|| {
+            "native build: could not locate libayize_rt.a (the native runtime staticlib). \
+             Build the workspace with `--features jit` so cargo emits it under target/<profile>/."
+                .to_string()
+        })?;
+
         // Liga com o linker do sistema (cc → clang → gcc). Limpa o objecto no fim.
-        let link = link_object(&obj_path, out_path);
+        let link = link_object(&obj_path, out_path, &rt_lib);
         let _ = std::fs::remove_file(&obj_path);
         link
     }
 
-    /// Emite uma função C-ABI `int main()` que chama `ayize_main`, formata o resultado como
-    /// a `Debug` de `Value` (`Int(..)`/`Float(..)`/`Bool(..)`) e o imprime via `printf`,
-    /// devolvendo 0. (Gerar a entrada em IR evita um ficheiro `.c` separado — só se liga
-    /// contra a libc.)
-    fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: ScalarRet) -> Option<()> {
+    /// Emite uma função C-ABI `int main()` que chama `ayize_main` e:
+    ///   - para um retorno ESCALAR (int/float/bool): formata o resultado como a `Debug` de
+    ///     `Value` (`Int(..)`/`Float(..)`/`Bool(..)`) e imprime-o via `printf` — comportamento
+    ///     da Fase 3, para um `main` que devolve um escalar;
+    ///   - para um retorno UNIDADE (`fn main() { print(...) }`): apenas chama `ayize_main`
+    ///     (os `print` já produziram a saída) e devolve 0 — sem formatar nada.
+    ///
+    /// Gerar a entrada em IR evita um ficheiro `.c` separado — liga-se à libc + runtime.
+    fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: MainRet) -> Option<()> {
         let i32t = self.ctx.i32_type();
         let i8ptr = self.ctx.ptr_type(AddressSpace::default());
-
-        // declara `int printf(const char*, ...)`.
-        let printf_ty = i32t.fn_type(&[i8ptr.into()], true);
-        let printf = self.module.add_function("printf", printf_ty, None);
 
         // `int main()`.
         let main_fn = self.module.add_function("main", i32t.fn_type(&[], false), None);
@@ -856,37 +1011,43 @@ impl<'ctx> Codegen<'ctx> {
 
         // chama a `main` da Ayize.
         let call = self.builder.build_call(ayize_main, &[], "r").ok()?;
-        let ret = call.try_as_basic_value().left()?;
 
-        match main_ret {
-            ScalarRet::Int => {
-                let fmt = self.global_cstr("Int(%lld)\n", "fmt_int")?;
-                self.builder
-                    .build_call(printf, &[fmt.into(), ret.into()], "p")
-                    .ok()?;
-            }
-            ScalarRet::Float => {
-                // `%g` espelha o `Display` de f64 do interpretador para resultados simples
-                // (6 dígitos significativos / forma curta).
-                let fmt = self.global_cstr("Float(%g)\n", "fmt_float")?;
-                self.builder
-                    .build_call(printf, &[fmt.into(), ret.into()], "p")
-                    .ok()?;
-            }
-            ScalarRet::Bool => {
-                // selecciona "true"/"false" e imprime `Bool(%s)\n`.
-                let fmt = self.global_cstr("Bool(%s)\n", "fmt_bool")?;
-                let t = self.global_cstr("true", "s_true")?;
-                let fls = self.global_cstr("false", "s_false")?;
-                let b = ret.into_int_value();
-                let cond = self
-                    .builder
-                    .build_int_compare(IntPredicate::NE, b, self.ctx.bool_type().const_zero(), "tobool")
-                    .ok()?;
-                let word = self.builder.build_select(cond, t, fls, "word").ok()?;
-                self.builder
-                    .build_call(printf, &[fmt.into(), word.into()], "p")
-                    .ok()?;
+        if !matches!(main_ret, MainRet::Unit) {
+            // declara `int printf(const char*, ...)` (só preciso no caminho escalar).
+            let printf_ty = i32t.fn_type(&[i8ptr.into()], true);
+            let printf = self.module.add_function("printf", printf_ty, None);
+            let ret = call.try_as_basic_value().left()?;
+            match main_ret {
+                MainRet::Int => {
+                    let fmt = self.global_cstr("Int(%lld)\n", "fmt_int")?;
+                    self.builder
+                        .build_call(printf, &[fmt.into(), ret.into()], "p")
+                        .ok()?;
+                }
+                MainRet::Float => {
+                    // `%g` espelha o `Display` de f64 do interpretador para resultados simples
+                    // (6 dígitos significativos / forma curta).
+                    let fmt = self.global_cstr("Float(%g)\n", "fmt_float")?;
+                    self.builder
+                        .build_call(printf, &[fmt.into(), ret.into()], "p")
+                        .ok()?;
+                }
+                MainRet::Bool => {
+                    // selecciona "true"/"false" e imprime `Bool(%s)\n`.
+                    let fmt = self.global_cstr("Bool(%s)\n", "fmt_bool")?;
+                    let t = self.global_cstr("true", "s_true")?;
+                    let fls = self.global_cstr("false", "s_false")?;
+                    let b = ret.into_int_value();
+                    let cond = self
+                        .builder
+                        .build_int_compare(IntPredicate::NE, b, self.ctx.bool_type().const_zero(), "tobool")
+                        .ok()?;
+                    let word = self.builder.build_select(cond, t, fls, "word").ok()?;
+                    self.builder
+                        .build_call(printf, &[fmt.into(), word.into()], "p")
+                        .ok()?;
+                }
+                MainRet::Unit => unreachable!("handled above"),
             }
         }
 
@@ -901,16 +1062,25 @@ impl<'ctx> Codegen<'ctx> {
     }
 }
 
-/// Liga um ficheiro-objecto num executável nativo via o linker C do sistema. Tenta `cc`,
-/// depois `clang`, depois `gcc`. Devolve um erro claro (com o stderr) se nenhum existir ou
-/// se a linkagem falhar.
-fn link_object(obj_path: &std::path::Path, out_path: &std::path::Path) -> Result<(), String> {
+/// Liga o ficheiro-objecto + a `libayize_rt.a` (runtime nativo) num executável via o linker
+/// C do sistema. Tenta `cc`, depois `clang`, depois `gcc`. A staticlib do runtime é uma
+/// staticlib de Rust — auto-contida exceto pelas libs de sistema que a `std` usa
+/// (libm/pthread/dl), por isso passamo-las explicitamente. Erro claro (com stderr) se
+/// nenhum linker existir ou a linkagem falhar.
+fn link_object(
+    obj_path: &std::path::Path,
+    out_path: &std::path::Path,
+    rt_lib: &std::path::Path,
+) -> Result<(), String> {
     use std::process::Command;
     let linkers = ["cc", "clang", "gcc"];
     let mut last_err = String::new();
     for linker in linkers {
         let result = Command::new(linker)
             .arg(obj_path)
+            .arg(rt_lib)
+            // libs de sistema de que a staticlib de Rust depende.
+            .args(["-lpthread", "-ldl", "-lm"])
             .arg("-o")
             .arg(out_path)
             .output();
@@ -932,6 +1102,131 @@ fn link_object(obj_path: &std::path::Path, out_path: &std::path::Path) -> Result
     ))
 }
 
+/// Localiza a staticlib do runtime nativo emitida pelo cargo. Como `ayize-rt` é uma
+/// DEPENDÊNCIA (não o crate de topo), o cargo emite a sua staticlib em
+/// `target/<profile>/deps/libayize_rt-<hash>.a` (nome com hash). Procuramos, por ordem:
+/// (1) um `libayize_rt.a` "limpo" no directório do executável e no seu pai; (2) o ficheiro
+/// `deps/libayize_rt-*.a` mais recente (o nome com hash do cargo).
+///
+/// A pesquisa parte do directório do executável corrente (`target/<profile>/[deps/]`) e,
+/// como fallback, de `target/{debug,release}` relativo ao manifesto do workspace.
+fn locate_runtime_staticlib() -> Option<std::path::PathBuf> {
+    // Directórios onde procurar (target/<profile> e o seu deps/).
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.to_path_buf());
+            dirs.push(dir.join("deps"));
+            if let Some(parent) = dir.parent() {
+                dirs.push(parent.to_path_buf()); // deps/<bin> → target/<profile>
+                dirs.push(parent.join("deps"));
+            }
+        }
+    }
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(ws) = here.parent().and_then(|p| p.parent()) {
+        for prof in ["debug", "release"] {
+            dirs.push(ws.join("target").join(prof));
+            dirs.push(ws.join("target").join(prof).join("deps"));
+        }
+    }
+    dirs.dedup();
+
+    // 1) nome limpo.
+    for d in &dirs {
+        let clean = d.join("libayize_rt.a");
+        if clean.exists() {
+            return Some(clean);
+        }
+    }
+    // 2) nome com hash (`libayize_rt-<hash>.a`) — escolhe o mais recente.
+    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
+    for d in &dirs {
+        let Ok(entries) = std::fs::read_dir(d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with("libayize_rt-") && name.ends_with(".a") {
+                let mtime = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                if best.as_ref().is_none_or(|(t, _)| mtime >= *t) {
+                    best = Some((mtime, e.path()));
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// Liga, no JIT, cada símbolo `ayize_rt_*` declarado no módulo ao endereço da função Rust
+/// correspondente do crate `ayize-rt`, via `add_global_mapping`. Só mapeia os símbolos
+/// que o módulo realmente declara (os outros foram removidos pelo DCE). Devolve `None` se
+/// um símbolo declarado não tiver mapeamento conhecido (não devia acontecer).
+///
+/// As funções são referenciadas pelo seu endereço (`as usize`), o que impede o linker de
+/// as remover por dead-stripping (estão referenciadas a partir deste código).
+fn bind_runtime<'ctx>(
+    engine: &inkwell::execution_engine::ExecutionEngine<'ctx>,
+    module: &Module<'ctx>,
+) -> Option<()> {
+    // (nome do símbolo, endereço da fn Rust). A ordem não importa.
+    let table: &[(&str, usize)] = &[
+        ("ayize_rt_str_from", ayize_rt::ayize_rt_str_from as *const () as usize),
+        ("ayize_rt_str_concat", ayize_rt::ayize_rt_str_concat as *const () as usize),
+        ("ayize_rt_str_eq", ayize_rt::ayize_rt_str_eq as *const () as usize),
+        ("ayize_rt_str_len", ayize_rt::ayize_rt_str_len as *const () as usize),
+        ("ayize_rt_retain", ayize_rt::ayize_rt_retain as *const () as usize),
+        ("ayize_rt_release", ayize_rt::ayize_rt_release as *const () as usize),
+        ("ayize_rt_print_str", ayize_rt::ayize_rt_print_str as *const () as usize),
+        ("ayize_rt_print_int", ayize_rt::ayize_rt_print_int as *const () as usize),
+        ("ayize_rt_print_float", ayize_rt::ayize_rt_print_float as *const () as usize),
+        ("ayize_rt_print_bool", ayize_rt::ayize_rt_print_bool as *const () as usize),
+    ];
+    for (name, addr) in table {
+        if let Some(fv) = module.get_function(name) {
+            engine.add_global_mapping(&fv, *addr);
+        }
+    }
+    Some(())
+}
+
+/// Declara os protótipos das funções do runtime nativo (`ayize_rt_*`) no módulo, com as
+/// assinaturas que batem com o `extern "C"` do crate `ayize-rt`. Idempotente-ish: só
+/// adiciona as que ainda não existem. As strings (`AyStr*`) e objectos refcontados são
+/// ponteiros opacos (`ptr`) nesta ABI.
+fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
+    let ptr = ctx.ptr_type(AddressSpace::default());
+    let i64t = ctx.i64_type();
+    let i8t = ctx.i8_type();
+    let f64t = ctx.f64_type();
+    let void = ctx.void_type();
+    let decl = |name: &str, fty: inkwell::types::FunctionType<'ctx>| {
+        if module.get_function(name).is_none() {
+            module.add_function(name, fty, None);
+        }
+    };
+    // ayize_rt_str_from(bytes: ptr, len: i64) -> ptr
+    decl("ayize_rt_str_from", ptr.fn_type(&[ptr.into(), i64t.into()], false));
+    // ayize_rt_str_concat(a: ptr, b: ptr) -> ptr
+    decl("ayize_rt_str_concat", ptr.fn_type(&[ptr.into(), ptr.into()], false));
+    // ayize_rt_str_eq(a: ptr, b: ptr) -> i8
+    decl("ayize_rt_str_eq", i8t.fn_type(&[ptr.into(), ptr.into()], false));
+    // ayize_rt_str_len(s: ptr) -> i64
+    decl("ayize_rt_str_len", i64t.fn_type(&[ptr.into()], false));
+    // ayize_rt_retain(obj: ptr); ayize_rt_release(obj: ptr)
+    decl("ayize_rt_retain", void.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_release", void.fn_type(&[ptr.into()], false));
+    // ayize_rt_print_str(ptr); _int(i64); _float(f64); _bool(i8)
+    decl("ayize_rt_print_str", void.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_print_int", void.fn_type(&[i64t.into()], false));
+    decl("ayize_rt_print_float", void.fn_type(&[f64t.into()], false));
+    decl("ayize_rt_print_bool", void.fn_type(&[i8t.into()], false));
+}
+
 /// O tipo LLVM de um tipo MIR ESCALAR (i64/f64/bool). `None` se não for escalar.
 fn scalar_llvm_ty<'ctx>(ctx: &'ctx Context, t: &Ty) -> Option<BasicTypeEnum<'ctx>> {
     match t {
@@ -942,9 +1237,10 @@ fn scalar_llvm_ty<'ctx>(ctx: &'ctx Context, t: &Ty) -> Option<BasicTypeEnum<'ctx
     }
 }
 
-/// O tipo LLVM de QUALQUER tipo MIR do subset: escalares directos; struct/tuplo por
-/// ponteiro (semântica de referência para structs; agregado por-valor para tuplos, mas
-/// passado/guardado como ponteiro). `None` para tipos não-compiláveis.
+/// O tipo LLVM de QUALQUER tipo MIR do subset: escalares directos; struct/tuplo/string
+/// por ponteiro (semântica de referência para structs e strings refcontadas; agregado
+/// por-valor para tuplos, mas passado/guardado como ponteiro). `None` para tipos
+/// não-compiláveis (incl. `Unit`, que não tem representação de VALOR — só de retorno).
 fn llvm_ty<'ctx>(
     ctx: &'ctx Context,
     _struct_tys: &[StructType<'ctx>],
@@ -952,7 +1248,10 @@ fn llvm_ty<'ctx>(
 ) -> Option<BasicTypeEnum<'ctx>> {
     match t {
         Ty::I64 | Ty::F64 | Ty::Bool => scalar_llvm_ty(ctx, t),
-        Ty::Struct(_) | Ty::Tuple(_) => Some(ctx.ptr_type(AddressSpace::default()).into()),
+        // A `AyStr` é opaca para o codegen — só um ponteiro que se passa aos `ayize_rt_*`.
+        Ty::Str | Ty::Struct(_) | Ty::Tuple(_) => {
+            Some(ctx.ptr_type(AddressSpace::default()).into())
+        }
         _ => None,
     }
 }
@@ -1189,6 +1488,41 @@ mod tests {
         // o diamante de CFG (NÃO cai no interpretador) e devolve o valor seguro (7).
         let src = "fn main() -> int {\n  let x = 0\n  if x != 0 && (10 / x) > 1 { return 1 }\n  return 7\n}";
         assert_eq!(jit_main(src), Some(JitValue::Int(7)));
+    }
+
+    #[test]
+    fn jit_print_string_main_corre_e_devolve_unit() {
+        // `fn main() { print("hello") }` — retorno unidade; o JIT executa-o (o `print`
+        // escreve no stdout) e devolve `Unit` (não há valor para o chamador imprimir).
+        let src = "fn main() { print(\"hello\") }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_print_concat_corre() {
+        let src = "fn main() { let s = \"a\" + \"b\"  print(s) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_print_scalars_corre() {
+        assert_eq!(jit_main("fn main() { print(42) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main("fn main() { print(3.5) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main("fn main() { print(true) }"), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_string_eq_em_funcao() {
+        // string `==` num corpo, com retorno escalar extraível.
+        let src = "fn main() -> int { let s = \"abc\"  if s == \"abc\" { return 1 } return 0 }";
+        assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+    }
+
+    #[test]
+    fn jit_string_concat_em_funcao() {
+        let src = "fn eq() -> bool { let s = \"foo\" + \"bar\"  return s == \"foobar\" } \
+                   fn main() -> int { if eq() { return 1 } return 0 }";
+        assert_eq!(jit_main(src), Some(JitValue::Int(1)));
     }
 
     #[test]

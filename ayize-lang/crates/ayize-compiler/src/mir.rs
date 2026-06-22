@@ -50,6 +50,10 @@ pub enum Ty {
     I64,
     F64,
     Bool,
+    /// O tipo "unidade" (`()`/`nil`) — o retorno de uma função sem `return` de valor
+    /// (ex.: `fn main() { print(...) }`). Produzido pelo lowering desde a Fase 4 para
+    /// permitir um `main` que só faz `print`; no codegen mapeia para `void`.
+    Unit,
     Str,
     List(Box<Ty>),
     Tuple(Vec<Ty>),
@@ -97,6 +101,7 @@ impl fmt::Display for Ty {
             Ty::I64 => write!(f, "i64"),
             Ty::F64 => write!(f, "f64"),
             Ty::Bool => write!(f, "bool"),
+            Ty::Unit => write!(f, "unit"),
             Ty::Str => write!(f, "str"),
             Ty::List(t) => write!(f, "list<{t}>"),
             Ty::Tuple(ts) => {
@@ -229,6 +234,24 @@ pub enum Inst {
         index: usize,
         elem_ty: Ty,
     },
+    // ── Strings + print (AEP-0019 Fase 4) ───────────────────────────────────────
+    /// Constante string (literal): os bytes UTF-8. Produz uma `AyStr` refcontada (tipo
+    /// `Str`) via `ayize_rt_str_from` no codegen.
+    StrConst(Vec<u8>),
+    /// `a + b` entre strings → concatenação (`Str`), via `ayize_rt_str_concat`.
+    StrConcat { lhs: ValueId, rhs: ValueId },
+    /// `a == b` / `a != b` entre strings → `Bool`, via `ayize_rt_str_eq` (com negação se
+    /// `negate`). Igualdade byte-a-byte, como o interpretador.
+    StrEq {
+        lhs: ValueId,
+        rhs: ValueId,
+        negate: bool,
+    },
+    /// `print(value)` — imprime um valor escalar/string (Display, com `\n`), via
+    /// `ayize_rt_print_{int,float,bool,str}`. NÃO produz valor SSA legível (é um
+    /// efeito; o seu `inst_id` é um sentinela inutilizado, como o `Store`). `ty` é o
+    /// tipo do argumento (`I64`/`F64`/`Bool`/`Str`).
+    Print { value: ValueId, ty: Ty },
     /// Um nó **não-compilável** — qualquer construto fora do subset. Carrega a `Ty`
     /// `Dynamic`; a sua presença marca a função como fallback ao interpretador.
     Dynamic,
@@ -430,6 +453,12 @@ impl FnBuilder {
             },
             Ty::Bool,
         );
+    }
+
+    /// Emite um `Print` (efeito; não produz valor SSA legível), com o mesmo truque do
+    /// sentinela usado pelo `Store`.
+    pub fn emit_print(&mut self, value: ValueId, ty: Ty) {
+        self.emit(Inst::Print { value, ty }, Ty::Bool);
     }
 
     /// Define o terminador do bloco corrente (se ainda for `Unset`).
@@ -663,6 +692,29 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(elem_ty, declared, "TupleExtract elem type")?;
                     req(ty_of(id), elem_ty, "TupleExtract result")?;
                 }
+                Inst::StrConst(_) => req(ty_of(id), &Ty::Str, "StrConst")?,
+                Inst::StrConcat { lhs, rhs } => {
+                    check_val(*lhs)?;
+                    check_val(*rhs)?;
+                    req(ty_of(*lhs), &Ty::Str, "StrConcat lhs")?;
+                    req(ty_of(*rhs), &Ty::Str, "StrConcat rhs")?;
+                    req(ty_of(id), &Ty::Str, "StrConcat result")?;
+                }
+                Inst::StrEq { lhs, rhs, .. } => {
+                    check_val(*lhs)?;
+                    check_val(*rhs)?;
+                    req(ty_of(*lhs), &Ty::Str, "StrEq lhs")?;
+                    req(ty_of(*rhs), &Ty::Str, "StrEq rhs")?;
+                    req(ty_of(id), &Ty::Bool, "StrEq result")?;
+                }
+                Inst::Print { value, ty } => {
+                    check_val(*value)?;
+                    if !matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) {
+                        return Err(format!("Print of unsupported type {ty}"));
+                    }
+                    req(ty_of(*value), ty, "Print value")?;
+                    // o sentinela do Print não é verificado (nunca é lido).
+                }
                 Inst::Dynamic => req(ty_of(id), &Ty::Dynamic, "Dynamic")?,
             }
         }
@@ -695,10 +747,10 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                 if let Some(v) = v {
                     check_val(*v)?;
                     req(ty_of(*v), &f.ret, "Ret value")?;
-                } else if f.ret != Ty::Dynamic {
-                    // void-ish: aceitamos só se o retorno declarado for compatível.
-                    // No subset, main e funções têm sempre retorno escalar/struct/tuplo;
-                    // um Ret(None) numa função com retorno concreto é um erro.
+                } else if !matches!(f.ret, Ty::Dynamic | Ty::Unit) {
+                    // void-ish: aceitamos só se o retorno declarado for `Unit` (função sem
+                    // valor de retorno, ex.: `fn main() { print(...) }`) ou `Dynamic`.
+                    // Um `Ret(None)` numa função com retorno concreto (escalar/struct) é erro.
                     return Err(format!("Ret without value but function returns {}", f.ret));
                 }
             }

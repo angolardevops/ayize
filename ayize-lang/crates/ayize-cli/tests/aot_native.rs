@@ -37,6 +37,16 @@ fn native_binary_matches_interpreter() {
         "fn fib(n: int) -> int { if n < 2 { return n } return fib(n-1) + fib(n-2) }\nfn main() -> int { return fib(20) }\n",
         "fn area(r: float) -> float { return 3.0 * r * r }\nfn main() -> float { return area(2.0) / 2.0 }\n",
         "fn main() -> bool { let a = 3 > 1 && 2 < 5  return a }\n",
+        // hello-world (string concat + print), retorno unidade.
+        "fn main() { print(\"hello, \" + \"world\") }\n",
+        // print de escalares (Display, com `\n`).
+        "fn main() { print(42)  print(3.0)  print(true) }\n",
+        // float shortest-round-trip (o `%g` daria `0.3`).
+        "fn main() { print(0.1 + 0.2) }\n",
+        // string em parâmetro/retorno + igualdade.
+        "fn echo(s: string) -> string { return s }\nfn main() { print(echo(\"a\" + \"b\"))  if \"x\" == \"x\" { print(\"eq\") } }\n",
+        // laço que constrói/concatena strings (smoke test de refcount — sem double-free).
+        "fn main() {\n  let mut i = 0\n  while i < 100 {\n    let s = \"x\" + \"y\"\n    print(s)\n    i = i + 1\n  }\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
