@@ -3,6 +3,29 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.4.0] — 2026-06-22
+
+Início do projecto **stdlib no backend nativo** (AEP-0022): chamadas à stdlib começam a compilar
+para nativo, reutilizando a stdlib Rust existente — o caminho para a cobertura AOT total.
+
+### Backend nativo — AEP-0022 Fase 1 (módulos value-pure)
+- **Chamadas a módulos *value-pure* compilam para nativo** (JIT + AOT): `math`, `stats`, `json`,
+  `toml`, `yaml`, `csv`, `encoding`, `hash`, `crypto`, `text`, `uuid`. Ex.: `math.sqrt(16.0)`,
+  `json.parse/to_string`, `stats.mean`, `encoding.base64_*`, `hash.sha256_hex` — todos
+  `native ≡ interpretador`. (#334)
+- **Ponte C-ABI de *marshalling*** (`ayize-rt-std`): `ayize_rt_call`/`ayize_rt_method` roteiam pela
+  **mesma dispatch que o interpretador** (`modules.rs`), com conversão `AyValue ↔ Value` — uma só
+  ponte reutiliza toda a stdlib (sem reimplementar). *Allow-list* de funções value-pure em tempo
+  de compilação; o resto continua em *fallback* (interpretador) / erro claro no `build --native`,
+  nunca um resultado errado.
+- O binário AOT que usa a stdlib liga a `libayize_rt_std.a` (≈46 MB) — programas só-núcleo
+  continuam a ligar a pequena `libayize_rt.a` (≈6 MB). A selecção de módulos por build (para
+  reduzir tamanho) é a Fase 5 da AEP-0022.
+
+> Continuam em *fallback* (próximas fases): módulos que devolvem *handles* opacos (`linalg`/`nn`/
+> `gpt`/`frame`/`regex`/`random`/`time` — Fase 2), *callbacks* através da fronteira (`parallel.map`
+> — Fase 3), e módulos com efeitos (`io`/`fs`/`net`/`http`/`sql` — Fase 4).
+
 ## [0.3.1] — 2026-06-22
 
 ### Backend nativo (AEP-0019 Fase 4)
@@ -154,6 +177,7 @@ equivalência *compilado ≡ interpretado* como contrato.
 - Estabilidade do *frame* de `eval_expr` (o limite de recursão E0522 volta a disparar antes de um
   stack overflow). (#314)
 
+[0.4.0]: https://github.com/angolardevops/ayize/releases/tag/v0.4.0
 [0.3.1]: https://github.com/angolardevops/ayize/releases/tag/v0.3.1
 [0.3.0]: https://github.com/angolardevops/ayize/releases/tag/v0.3.0
 [0.2.1]: https://github.com/angolardevops/ayize/releases/tag/v0.2.1
