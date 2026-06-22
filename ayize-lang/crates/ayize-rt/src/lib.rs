@@ -165,6 +165,9 @@ pub const KIND_SET: i64 = 5;
 /// `kind` de um `AyEnum` (valor de um enum/tipo-soma: `type_id` + `variant_id` + payload de
 /// `AyValue`). O `release` usa-o para libertar recursivamente os campos do payload antes da célula.
 pub const KIND_ENUM: i64 = 6;
+/// `kind` de um `AyClosure` (função anónima com ambiente capturado). O `release` usa-o para libertar
+/// recursivamente as capturas (`AyValue`s) do ambiente antes da célula.
+pub const KIND_CLOSURE: i64 = 7;
 
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
@@ -527,6 +530,11 @@ pub const TAG_SET: i64 = 8;
 /// de uma célula `AyEnum` refcontada (`KIND_ENUM`) que guarda `type_id`+`variant_id`+os campos.
 /// Boxar/retain/release de um Enum retém/liberta essa célula (e o seu payload, recursivamente).
 pub const TAG_ENUM: i64 = 9;
+/// Tag de uma `Closure` (função anónima `fn(x) => ...` com ambiente capturado). O payload é o
+/// PONTEIRO de uma célula `AyClosure` refcontada (`KIND_CLOSURE`) que guarda o `fn_ptr` da função
+/// içada (lambda-lifted) + o ambiente de capturas (`AyValue`s). Boxar/retain/release de uma
+/// Closure retém/liberta essa célula (e as suas capturas, recursivamente).
+pub const TAG_CLOSURE: i64 = 10;
 
 /// O valor dinâmico *tagged*. `#[repr(C)]` + dois `i64` = dois eightbytes → passado em dois
 /// registos pela ABI System V (e por `inkwell` como um `{i64,i64}` por valor).
@@ -706,7 +714,7 @@ pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
 /// Retém o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE) {
         // SAFETY: o payload de um Str/List/Result é um ponteiro de objecto válido (ou NULL→Nil).
         unsafe { ayize_rt_retain(v.as_ptr()) };
     }
@@ -714,7 +722,7 @@ pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
 /// Liberta o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_release(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE) {
         // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
         unsafe { ayize_rt_release(v.as_ptr()) };
     }
@@ -813,6 +821,10 @@ unsafe fn ay_display(v: AyValue) -> String {
                 format!("{name}({})", parts.join(", "))
             }
         }
+        // `<fn>` — IDÊNTICO ao `value::display` do interpretador para uma `Closure` (o `print`
+        // usa `display`, que devolve `<fn>`; o `Display` directo daria `<closure>`, mas esse
+        // caminho não é o usado por `print`).
+        TAG_CLOSURE => "<fn>".to_string(),
         _ => "nil".to_string(),
     }
 }
@@ -1898,6 +1910,114 @@ fn enum_variant_name(type_id: i64, variant_id: i64) -> String {
         .unwrap_or_else(|| format!("Variant#{variant_id}"))
 }
 
+// ── Closures (funções anónimas com ambiente capturado) — AEP-0019 Fase 4 ─────────────
+//
+// Uma `Closure` é um `AyValue` com `tag == TAG_CLOSURE` cujo `payload` é o ponteiro de uma célula
+// `AyClosure` refcontada (`KIND_CLOSURE`). Espelha `Value::Closure { params, body, env }` do
+// interpretador, mas em forma içada (lambda-lifted): o `body` é uma FUNÇÃO de topo gerada pelo
+// codegen (assinatura `fn(env: *AyClosure, args: AyValue...) -> AyValue`), e o `env` é o vector de
+// capturas (os valores das variáveis livres no momento da CRIAÇÃO — *snapshot* por valor; ver a
+// nota de semântica no AEP). A célula DETÉM cada captura (+1 do payload de heap), libertada por
+// `release` recursivamente — disciplina leak-free idêntica a `AyEnum`.
+
+/// Uma célula de closure: o ponteiro da função içada + as capturas (ambiente). O `Vec<AyValue>`
+/// vive numa alocação à parte (`Box<Vec>`) — handle de tamanho fixo (como `AyEnum`).
+#[repr(C)]
+pub struct AyClosure {
+    pub header: AyHeader,
+    /// O ponteiro da função içada (lambda-lifted). Chamado como
+    /// `fn(env: *const AyClosure, args: AyValue...) -> AyValue` pelo código gerado (chamada
+    /// indirecta). O runtime guarda-o opaco (`*const ()`); o codegen faz o bitcast para o tipo certo.
+    pub fn_ptr: *const (),
+    /// As capturas (variáveis livres), cada uma um `AyValue` que a célula DETÉM (+1 do payload de
+    /// heap). Alocação à parte (`Box<Vec>`). A ordem é a fixada pela análise de capturas do lowering.
+    captures: *mut Vec<AyValue>,
+}
+
+/// Cria uma célula de closure com `fn_ptr` e capacidade para `n_captures` capturas (por preencher).
+/// O codegen acrescenta cada captura a seguir com `ayize_rt_closure_set_capture` (na ordem da
+/// análise). refcount = 1; é um `AyValue` `TAG_CLOSURE` (dono).
+///
+/// # Safety
+/// FFI; `fn_ptr` tem de ser o endereço de uma função içada válida (do código gerado).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_new(fn_ptr: *const (), n_captures: i64) -> AyValue {
+    let p = alloc(Layout::new::<AyClosure>()) as *mut AyClosure;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_CLOSURE;
+    (*p).fn_ptr = fn_ptr;
+    let cap = if n_captures < 0 { 0 } else { n_captures as usize };
+    (*p).captures = Box::into_raw(Box::new(Vec::with_capacity(cap)));
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    AyValue { tag: TAG_CLOSURE, payload: p as usize as i64 }
+}
+
+/// Acrescenta uma captura ao ambiente de uma closure (na ordem da análise de capturas). RETÉM o
+/// payload de heap do valor (a célula passa a detê-lo). Tag errado → E0510 (defensivo).
+///
+/// # Safety
+/// `c` tem de ser um `AyValue` `TAG_CLOSURE` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_set_capture(c: AyValue, v: AyValue) {
+    if c.tag != TAG_CLOSURE {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    let p = c.as_ptr() as *mut AyClosure;
+    ayize_rt_val_retain(v);
+    let caps = &mut *(*p).captures;
+    caps.push(v);
+}
+
+/// O `fn_ptr` (ponteiro da função içada) de uma closure. Tag errado → E0510, devolve NULL.
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_fn(v: AyValue) -> *const () {
+    if v.tag != TAG_CLOSURE {
+        set_dyn_error(ERR_TYPE);
+        return std::ptr::null();
+    }
+    let c = v.as_ptr() as *const AyClosure;
+    (*c).fn_ptr
+}
+
+/// A captura `i` do ambiente de uma closure como `AyValue` — *borrow* (NÃO retém; a célula mantém a
+/// sua +1, e a função içada não guarda a captura para lá da sua própria vida). Tag errado / OOB →
+/// E0510, Nil. Usada pela função içada para ler as variáveis livres.
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_capture(v: AyValue, i: i64) -> AyValue {
+    if v.tag != TAG_CLOSURE {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    let c = v.as_ptr() as *const AyClosure;
+    let caps = &*(*c).captures;
+    if i < 0 || i as usize >= caps.len() {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    caps[i as usize]
+}
+
+/// Liberta o conteúdo de uma closure (capturas, recursivo) e depois o `Vec`.
+///
+/// # Safety
+/// `c` válido.
+unsafe fn closure_release_contents(c: *mut AyClosure) {
+    let boxed = Box::from_raw((*c).captures);
+    for cap in boxed.iter() {
+        ayize_rt_val_release(*cap);
+    }
+}
+
 // ── Result (Ok/Err) como AyValue de primeira classe (AEP-0019 Fase 4) ────────────────
 //
 // Um `Result` é um `AyValue` com `tag == TAG_RESULT` cujo `payload` é o ponteiro de uma célula
@@ -2043,6 +2163,14 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 let e = obj as *mut AyEnum;
                 enum_release_contents(e);
                 dealloc(obj, Layout::new::<AyEnum>());
+            }
+            KIND_CLOSURE => {
+                // Closure: liberta PRIMEIRO as capturas do ambiente (recursivo — solta o Str/List/…
+                // que cada captura detinha) + o Vec, depois a célula. Sem isto, as capturas de heap
+                // vazariam. O `fn_ptr` é código estático (içado), nada a libertar.
+                let c = obj as *mut AyClosure;
+                closure_release_contents(c);
+                dealloc(obj, Layout::new::<AyClosure>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
             _ => {
@@ -3151,5 +3279,93 @@ mod tests {
         ayize_rt_print_float(3.5);
         ayize_rt_print_int(42);
         ayize_rt_print_bool(1);
+    }
+
+    // ── Closures ─────────────────────────────────────────────────────────────────────
+    // Uma função içada de exemplo: `fn(x) => x + n`, com `n` capturado no slot 0.
+    // Assinatura da ABI das closures: `fn(env: *const AyClosure, AyValue...) -> AyValue`.
+    unsafe extern "C" fn lifted_add_n(env: *const (), x: AyValue) -> AyValue {
+        let c = AyValue { tag: TAG_CLOSURE, payload: env as usize as i64 };
+        let n = ayize_rt_closure_capture(c, 0);
+        ayize_rt_dyn_add(x, n)
+    }
+
+    #[test]
+    fn closure_chamada_indirecta_basica() {
+        unsafe {
+            // let n = 10; let add = fn(x) => x + n; add(5) == 15
+            let clo = ayize_rt_closure_new(lifted_add_n as *const (), 1);
+            ayize_rt_closure_set_capture(clo, ayize_rt_box_int(10));
+            let f = ayize_rt_closure_fn(clo);
+            assert!(!f.is_null());
+            let fp: unsafe extern "C" fn(*const (), AyValue) -> AyValue = std::mem::transmute(f);
+            let env = clo.as_ptr() as *const ();
+            let r = fp(env, ayize_rt_box_int(5));
+            assert_eq!(ayize_rt_unbox_int(r), 15);
+            ayize_rt_val_release(clo);
+        }
+    }
+
+    #[test]
+    fn closure_display_e_fn() {
+        unsafe {
+            let clo = ayize_rt_closure_new(lifted_add_n as *const (), 0);
+            let s = ayize_rt_dyn_to_str(clo);
+            assert_eq!(read(s), "<fn>"); // bate `value::display` do interpretador
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_val_release(clo);
+        }
+    }
+
+    #[test]
+    fn closure_captura_capture_oob_acende_erro() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            let clo = ayize_rt_closure_new(lifted_add_n as *const (), 0);
+            let v = ayize_rt_closure_capture(clo, 0); // sem capturas → OOB
+            assert_eq!(v.tag, TAG_NIL);
+            ayize_rt_val_release(clo);
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
+        ayize_rt_dyn_error_clear();
+        // tag errado também acende.
+        unsafe {
+            assert!(ayize_rt_closure_fn(ayize_rt_box_int(1)).is_null());
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn closure_leakfree_captura_heap() {
+        assert_leak_free(|| {
+            for _ in 0..50_000 {
+                unsafe {
+                    // Uma closure que captura uma STRING e uma LISTA (payloads de heap) → o
+                    // release recursivo da célula tem de soltar ambas, sem fuga nem double-free.
+                    let s = mk("captured");
+                    let vs = ayize_rt_box_str(s);
+                    let lst = ayize_rt_dyn_list_new(1);
+                    ayize_rt_dyn_list_init(lst, 0, ayize_rt_box_int(7));
+                    let vlst = AyValue { tag: TAG_LIST, payload: lst as usize as i64 };
+
+                    let clo = ayize_rt_closure_new(lifted_add_n as *const (), 2);
+                    ayize_rt_closure_set_capture(clo, vs);
+                    ayize_rt_closure_set_capture(clo, vlst);
+                    // As referências originais já não são necessárias (a closure reteve as suas).
+                    ayize_rt_val_release(vs);
+                    ayize_rt_release(s as *mut u8);
+                    ayize_rt_release(lst as *mut u8);
+
+                    // borrow de uma captura (não retém a closure nem a captura).
+                    let _c0 = ayize_rt_closure_capture(clo, 0);
+                    // a closure também vive numa lista (alias) e é libertada via release recursivo.
+                    let holder = ayize_rt_dyn_list_new(1);
+                    ayize_rt_dyn_list_init(holder, 0, clo);
+                    ayize_rt_val_release(clo);
+                    ayize_rt_release(holder as *mut u8);
+                }
+            }
+        });
     }
 }

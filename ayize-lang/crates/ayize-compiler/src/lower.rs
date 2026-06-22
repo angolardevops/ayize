@@ -21,7 +21,7 @@ use crate::mir::{
     MirEnum, MirFunction, MirProgram, MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
 };
 use ayize_parser::ast::{
-    BinOp, Block, Expr, Function, InterpPart, Param, Pattern, Program, Stmt, Type, UnOp,
+    BinOp, Block, Expr, Function, InterpPart, Param, Pattern, Program, SelectOp, Stmt, Type, UnOp,
 };
 use std::collections::HashMap;
 
@@ -94,6 +94,407 @@ fn param_ty(struct_idx: &HashMap<String, u32>, p: &Param) -> Ty {
     resolve_ty(struct_idx, p.ty.as_ref()).unwrap_or(Ty::Dynamic)
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+//  Análise de variáveis livres (capturas) de uma lambda — AEP-0019 Fase 4.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Coleta as variáveis LIVRES de uma lambda `fn(params) body`: identificadores usados no corpo
+/// que NÃO são parâmetros da lambda nem locais declarados dentro dela (e que não são funções de
+/// topo/builtins/variantes de enum — esses resolvem-se globalmente, não capturam). A ordem do
+/// resultado é determinista (1ª ocorrência), para que a indexação das capturas seja estável entre
+/// a construção (`ClosureNew`) e o corpo içado (`Capture`).
+fn lambda_free_vars(params: &[String], body: &Block) -> Vec<String> {
+    let mut bound: Vec<String> = params.to_vec();
+    let mut out: Vec<String> = Vec::new();
+    free_in_block(body, &mut bound, &mut out);
+    out
+}
+
+/// Acrescenta `name` a `out` se ainda não lá estiver e não estiver ligado localmente.
+fn record_free(name: &str, bound: &[String], out: &mut Vec<String>) {
+    if !bound.iter().any(|b| b == name) && !out.iter().any(|o| o == name) {
+        out.push(name.to_string());
+    }
+}
+
+fn free_in_block(block: &Block, bound: &mut Vec<String>, out: &mut Vec<String>) {
+    // Um bloco abre um escopo: os `let` declarados aqui são locais; restauramos no fim.
+    let mark = bound.len();
+    for sp in block {
+        free_in_stmt(&sp.node, bound, out);
+    }
+    bound.truncate(mark);
+}
+
+fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
+    match s {
+        Stmt::Let { name, value, .. } => {
+            free_in_expr(value, bound, out);
+            bound.push(name.clone());
+        }
+        Stmt::LetTuple { names, value } => {
+            free_in_expr(value, bound, out);
+            for n in names {
+                bound.push(n.clone());
+            }
+        }
+        Stmt::Assign { name, value } => {
+            // O alvo de uma atribuição a um nome NÃO-local é uma referência livre (lê+escreve a
+            // variável capturada). Mas as closures com captura MUTÁVEL caem em fallback (ver a nota
+            // de semântica); aqui só precisamos de o registar como livre para a análise de captura.
+            record_free(name, bound, out);
+            free_in_expr(value, bound, out);
+        }
+        Stmt::SetField { object, value, .. } => {
+            free_in_expr(object, bound, out);
+            free_in_expr(value, bound, out);
+        }
+        Stmt::SetIndex { base, index, value } => {
+            free_in_expr(base, bound, out);
+            free_in_expr(index, bound, out);
+            free_in_expr(value, bound, out);
+        }
+        Stmt::Return(Some(e)) | Stmt::Defer(e) | Stmt::Spawn(e) | Stmt::Expr(e) => {
+            free_in_expr(e, bound, out);
+        }
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        Stmt::If { cond, then_block, else_block } => {
+            free_in_expr(cond, bound, out);
+            free_in_block(then_block, bound, out);
+            if let Some(eb) = else_block {
+                free_in_block(eb, bound, out);
+            }
+        }
+        Stmt::IfLet { name, expr, then_block, else_block } => {
+            free_in_expr(expr, bound, out);
+            let mark = bound.len();
+            bound.push(name.clone());
+            free_in_block(then_block, bound, out);
+            bound.truncate(mark);
+            if let Some(eb) = else_block {
+                free_in_block(eb, bound, out);
+            }
+        }
+        Stmt::For { vars, iter, body } => {
+            free_in_expr(iter, bound, out);
+            let mark = bound.len();
+            for v in vars {
+                bound.push(v.clone());
+            }
+            free_in_block(body, bound, out);
+            bound.truncate(mark);
+        }
+        Stmt::While { cond, body } => {
+            free_in_expr(cond, bound, out);
+            free_in_block(body, bound, out);
+        }
+        Stmt::Loop { body } => free_in_block(body, bound, out),
+        Stmt::Match { scrutinee, arms } => {
+            free_in_expr(scrutinee, bound, out);
+            for a in arms {
+                let mark = bound.len();
+                pattern_bindings(&a.pattern, bound);
+                free_in_block(&a.body, bound, out);
+                bound.truncate(mark);
+            }
+        }
+        Stmt::Send { chan, value } => {
+            free_in_expr(chan, bound, out);
+            free_in_expr(value, bound, out);
+        }
+        Stmt::Select { cases, default } => {
+            for c in cases {
+                match &c.op {
+                    SelectOp::Recv { var, chan } => {
+                        free_in_expr(chan, bound, out);
+                        let mark = bound.len();
+                        if let Some(v) = var {
+                            bound.push(v.clone());
+                        }
+                        free_in_block(&c.body, bound, out);
+                        bound.truncate(mark);
+                    }
+                    SelectOp::Send { chan, value } => {
+                        free_in_expr(chan, bound, out);
+                        free_in_expr(value, bound, out);
+                        free_in_block(&c.body, bound, out);
+                    }
+                }
+            }
+            if let Some(d) = default {
+                free_in_block(d, bound, out);
+            }
+        }
+    }
+}
+
+/// Acrescenta a `bound` os nomes que um padrão de `match` liga (variantes ligam os seus campos).
+fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
+    match p {
+        Pattern::Binding(n) => bound.push(n.clone()),
+        Pattern::Ctor(_, fields) => {
+            for f in fields {
+                pattern_bindings(f, bound);
+            }
+        }
+        Pattern::Int(_) | Pattern::Str(_) | Pattern::Bool(_) | Pattern::Wildcard => {}
+    }
+}
+
+fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
+    match e {
+        Expr::Ident(n) => record_free(n, bound, out),
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
+        Expr::Unary { expr, .. } => free_in_expr(expr, bound, out),
+        Expr::Binary { left, right, .. } => {
+            free_in_expr(left, bound, out);
+            free_in_expr(right, bound, out);
+        }
+        Expr::Call { callee, args } => {
+            free_in_expr(callee, bound, out);
+            for a in args {
+                free_in_expr(a, bound, out);
+            }
+        }
+        Expr::Lambda { params, body } => {
+            // Lambda aninhada: os seus params são locais ao seu corpo; as suas variáveis livres
+            // que não sejam locais a ESTA lambda também são livres aqui (capturas transitivas).
+            let mark = bound.len();
+            for p in params {
+                bound.push(p.clone());
+            }
+            free_in_block(body, bound, out);
+            bound.truncate(mark);
+        }
+        Expr::Index { base, index } => {
+            free_in_expr(base, bound, out);
+            free_in_expr(index, bound, out);
+        }
+        Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
+            for e in es {
+                free_in_expr(e, bound, out);
+            }
+        }
+        Expr::ListComp { expr, var, iter, cond } => {
+            free_in_expr(iter, bound, out);
+            let mark = bound.len();
+            bound.push(var.clone());
+            free_in_expr(expr, bound, out);
+            if let Some(c) = cond {
+                free_in_expr(c, bound, out);
+            }
+            bound.truncate(mark);
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                free_in_expr(k, bound, out);
+                free_in_expr(v, bound, out);
+            }
+        }
+        Expr::Interp(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    free_in_expr(e, bound, out);
+                }
+            }
+        }
+        Expr::Field { base, .. } => free_in_expr(base, bound, out),
+        Expr::Try { expr } => free_in_expr(expr, bound, out),
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                free_in_expr(v, bound, out);
+            }
+        }
+        Expr::MakeChan(c) => {
+            if let Some(c) = c {
+                free_in_expr(c, bound, out);
+            }
+        }
+        Expr::Recv(e) | Expr::Go(e) => free_in_expr(e, bound, out),
+        Expr::Range { start, end, .. } => {
+            free_in_expr(start, bound, out);
+            free_in_expr(end, bound, out);
+        }
+        Expr::If { cond, then_block, else_block } => {
+            free_in_expr(cond, bound, out);
+            free_in_block(then_block, bound, out);
+            if let Some(eb) = else_block {
+                free_in_block(eb, bound, out);
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            free_in_expr(scrutinee, bound, out);
+            for a in arms {
+                let mark = bound.len();
+                pattern_bindings(&a.pattern, bound);
+                free_in_block(&a.body, bound, out);
+                bound.truncate(mark);
+            }
+        }
+    }
+}
+
+/// Coleta os nomes que são ALVO de uma `Stmt::Assign` em qualquer ponto de um bloco (recursivo,
+/// incluindo dentro de lambdas aninhadas). Uma variável capturada que esteja neste conjunto tem
+/// semântica de captura VIVA/partilhada no interpretador (snapshot ≠ live) — uma closure que a
+/// capture cai em FALLBACK (ver a nota de semântica no AEP). Conservador: detecta a PRESENÇA.
+fn assigned_names_in_block(block: &Block, out: &mut std::collections::HashSet<String>) {
+    for sp in block {
+        assigned_names_in_stmt(&sp.node, out);
+    }
+}
+
+fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
+    match s {
+        Stmt::Assign { name, value } => {
+            out.insert(name.clone());
+            assigned_names_in_expr(value, out);
+        }
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::Return(Some(value))
+        | Stmt::Defer(value)
+        | Stmt::Spawn(value)
+        | Stmt::Expr(value) => assigned_names_in_expr(value, out),
+        Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+        Stmt::SetField { object, value, .. } => {
+            assigned_names_in_expr(object, out);
+            assigned_names_in_expr(value, out);
+        }
+        Stmt::SetIndex { base, index, value } => {
+            assigned_names_in_expr(base, out);
+            assigned_names_in_expr(index, out);
+            assigned_names_in_expr(value, out);
+        }
+        Stmt::If { cond, then_block, else_block } => {
+            assigned_names_in_expr(cond, out);
+            assigned_names_in_block(then_block, out);
+            if let Some(eb) = else_block {
+                assigned_names_in_block(eb, out);
+            }
+        }
+        Stmt::IfLet { expr, then_block, else_block, .. } => {
+            assigned_names_in_expr(expr, out);
+            assigned_names_in_block(then_block, out);
+            if let Some(eb) = else_block {
+                assigned_names_in_block(eb, out);
+            }
+        }
+        Stmt::For { iter, body, .. } => {
+            assigned_names_in_expr(iter, out);
+            assigned_names_in_block(body, out);
+        }
+        Stmt::While { cond, body } => {
+            assigned_names_in_expr(cond, out);
+            assigned_names_in_block(body, out);
+        }
+        Stmt::Loop { body } => assigned_names_in_block(body, out),
+        Stmt::Match { scrutinee, arms } => {
+            assigned_names_in_expr(scrutinee, out);
+            for a in arms {
+                assigned_names_in_block(&a.body, out);
+            }
+        }
+        Stmt::Send { chan, value } => {
+            assigned_names_in_expr(chan, out);
+            assigned_names_in_expr(value, out);
+        }
+        Stmt::Select { cases, default } => {
+            for c in cases {
+                match &c.op {
+                    SelectOp::Recv { chan, .. } => assigned_names_in_expr(chan, out),
+                    SelectOp::Send { chan, value } => {
+                        assigned_names_in_expr(chan, out);
+                        assigned_names_in_expr(value, out);
+                    }
+                }
+                assigned_names_in_block(&c.body, out);
+            }
+            if let Some(d) = default {
+                assigned_names_in_block(d, out);
+            }
+        }
+    }
+}
+
+fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
+    match e {
+        Expr::Ident(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_)
+        | Expr::Nil => {}
+        Expr::Unary { expr, .. } => assigned_names_in_expr(expr, out),
+        Expr::Binary { left, right, .. } => {
+            assigned_names_in_expr(left, out);
+            assigned_names_in_expr(right, out);
+        }
+        Expr::Call { callee, args } => {
+            assigned_names_in_expr(callee, out);
+            for a in args {
+                assigned_names_in_expr(a, out);
+            }
+        }
+        Expr::Lambda { body, .. } => assigned_names_in_block(body, out),
+        Expr::Index { base, index } => {
+            assigned_names_in_expr(base, out);
+            assigned_names_in_expr(index, out);
+        }
+        Expr::List(es) | Expr::SetLit(es) | Expr::Tuple(es) => {
+            for e in es {
+                assigned_names_in_expr(e, out);
+            }
+        }
+        Expr::ListComp { expr, iter, cond, .. } => {
+            assigned_names_in_expr(expr, out);
+            assigned_names_in_expr(iter, out);
+            if let Some(c) = cond {
+                assigned_names_in_expr(c, out);
+            }
+        }
+        Expr::Map(pairs) => {
+            for (k, v) in pairs {
+                assigned_names_in_expr(k, out);
+                assigned_names_in_expr(v, out);
+            }
+        }
+        Expr::Interp(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    assigned_names_in_expr(e, out);
+                }
+            }
+        }
+        Expr::Field { base, .. } => assigned_names_in_expr(base, out),
+        Expr::Try { expr } => assigned_names_in_expr(expr, out),
+        Expr::StructLit { fields, .. } => {
+            for (_, v) in fields {
+                assigned_names_in_expr(v, out);
+            }
+        }
+        Expr::MakeChan(c) => {
+            if let Some(c) = c {
+                assigned_names_in_expr(c, out);
+            }
+        }
+        Expr::Recv(e) | Expr::Go(e) => assigned_names_in_expr(e, out),
+        Expr::Range { start, end, .. } => {
+            assigned_names_in_expr(start, out);
+            assigned_names_in_expr(end, out);
+        }
+        Expr::If { cond, then_block, else_block } => {
+            assigned_names_in_expr(cond, out);
+            assigned_names_in_block(then_block, out);
+            if let Some(eb) = else_block {
+                assigned_names_in_block(eb, out);
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            assigned_names_in_expr(scrutinee, out);
+            for a in arms {
+                assigned_names_in_block(&a.body, out);
+            }
+        }
+    }
+}
+
 /// Baixa um `Program` para a `MirProgram`. Sempre devolve um programa (nunca falha):
 /// o que não compila vira `Dynamic`, registado na MIR — a decisão é localizada.
 pub fn lower_to_mir(prog: &Program) -> MirProgram {
@@ -161,18 +562,30 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
         }
     }
 
-    // 2) baixa os corpos (na MESMA ordem em que os índices foram atribuídos).
+    // 2) baixa os corpos (na MESMA ordem em que os índices foram atribuídos). As lambdas
+    //    descobertas durante o lowering são ICADAS para funções de topo, acumuladas no `lifted`
+    //    com índices `base + i` (acima de TODAS as funções/métodos), e anexadas no fim — por isso
+    //    o `base` é o nº total de funções+métodos já registadas.
+    let base = out.func_idx.len() as u32;
+    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new() });
     for f in &prog.functions {
-        let mf = lower_function(&out, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
+        let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
     }
     for t in &prog.types {
         let self_ty = struct_idx.get(&t.name).copied();
         for m in &t.methods {
             let name = format!("{}.{}", t.name, m.name);
-            let mf = lower_function(&out, &sigs, &struct_idx, &variant_idx, &name, m, self_ty);
+            let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &name, m, self_ty);
             out.functions.push(mf);
         }
+    }
+
+    // 3) anexa as funções içadas (lambda-lifted), por ordem de índice. `out.functions.len()` é
+    //    agora exactamente `base`, por isso os índices `base + i` que o lowering atribuiu batem.
+    debug_assert_eq!(out.functions.len() as u32, base);
+    for mf in lifted.into_inner().funcs {
+        out.functions.push(mf);
     }
 
     out
@@ -306,9 +719,23 @@ fn expr_has_try(e: &Expr) -> bool {
     }
 }
 
+/// O acumulador PARTILHADO das funções içadas (lambda-lifted). Vive em `lower_to_mir` e é
+/// referenciado por todos os `Ctx` (via `RefCell`, para mutação partilhada durante o lowering).
+/// As lambdas são descobertas durante o lowering dos corpos; cada uma recebe um índice
+/// `base + posição` (acima dos índices das funções de topo/métodos), e o seu `MirFunction` içado é
+/// acumulado aqui para ser anexado a `MirProgram.functions` no fim, na MESMA ordem dos índices.
+struct LiftAccum {
+    /// Nº de funções de topo + métodos (a base dos índices das funções içadas).
+    base: u32,
+    /// As funções içadas, por ordem de índice (`base + i`).
+    funcs: Vec<MirFunction>,
+}
+
 /// O contexto de lowering de UMA função.
 struct Ctx<'a> {
     prog: &'a MirProgram,
+    /// O acumulador partilhado das lambdas içadas (ver `LiftAccum`).
+    lifted: &'a std::cell::RefCell<LiftAccum>,
     /// assinaturas `(params, ret)` indexadas por `func_idx` — para resolver chamadas
     /// antes de os corpos-alvo terem sido baixados.
     sigs: &'a [(Vec<Ty>, Ty)],
@@ -333,6 +760,10 @@ struct Ctx<'a> {
     /// O `DynKind` rastreado por LOCAL (slot) — para o `Load` reconstituir o kind de um mapa/
     /// conjunto guardado num `let`. Indexado por `LocalId.0`.
     local_kind: HashMap<u32, DynKind>,
+    /// Os nomes que são ALVO de uma `Stmt::Assign` neste corpo de função (recursivo). Uma lambda
+    /// que capture um destes nomes cai em fallback: a captura tem semântica VIVA/partilhada no
+    /// interpretador (snapshot ≠ live), que o backend nativo não modela (captura por valor).
+    assigned: std::collections::HashSet<String>,
 }
 
 /// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
@@ -408,8 +839,10 @@ impl Ctx<'_> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_function(
     prog: &MirProgram,
+    lifted: &std::cell::RefCell<LiftAccum>,
     sigs: &[(Vec<Ty>, Ty)],
     struct_idx: &HashMap<String, u32>,
     variant_idx: &HashMap<String, (u32, u32, usize)>,
@@ -420,8 +853,14 @@ fn lower_function(
     let (params, ret) = fn_signature(struct_idx, f, self_ty);
     let poisoned_sig = params.iter().any(Ty::is_unsupported) || ret.is_unsupported();
 
+    // Os nomes ALVO de uma atribuição neste corpo: uma lambda que capture um deles cai em
+    // fallback (captura viva ≠ snapshot). Calculado uma vez por função.
+    let mut assigned: std::collections::HashSet<String> = std::collections::HashSet::new();
+    assigned_names_in_block(&f.body, &mut assigned);
+
     let mut ctx = Ctx {
         prog,
+        lifted,
         sigs,
         struct_idx,
         variant_idx,
@@ -431,6 +870,7 @@ fn lower_function(
         poisoned: poisoned_sig,
         dyn_kind: HashMap::new(),
         local_kind: HashMap::new(),
+        assigned,
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -2027,7 +2467,9 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         Expr::Try { expr } => lower_try(ctx, expr),
         // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
         Expr::Interp(parts) => lower_interp(ctx, parts),
-        // listas, sets, maps, ranges soltos, if-expr, closures, ?, etc. → fora desta fatia
+        // closure `fn(x) => ...` → lambda içada + `ClosureNew` (AEP-0019 Fase 4).
+        Expr::Lambda { params, body } => lower_lambda(ctx, params, body),
+        // listas, sets, maps, ranges soltos, if-expr, ?, etc. → fora desta fatia
         // (fallback ao interpretador).
         _ => ctx.poison(),
     }
@@ -2637,6 +3079,21 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         if let Some(&(type_id, variant_id, arity)) = ctx.variant_idx.get(n.as_str()) {
             return lower_enum_ctor(ctx, type_id, variant_id, arity, args);
         }
+        // Chamada de ordem superior por VARIÁVEL: `g(args)` onde `g` é um LOCAL `Dynamic` (uma
+        // closure guardada num `let`/parâmetro). Tem precedência sobre a resolução de fn de topo
+        // SÓ se não houver fn de topo com esse nome (uma variável-shadow de uma fn é rara; o
+        // interpretador procura primeiro o binding local — aqui o local existe no escopo, por isso
+        // é o que conta). Não-closure em runtime → erro de tag (fallback/abort), como E0530.
+        if let Some((_, Ty::Dynamic)) = ctx.lookup(n) {
+            return lower_closure_call(ctx, callee, args);
+        }
+    }
+
+    // Chamada directa de uma lambda — `(fn(x) => x + 1)(5)` — ou de qualquer expressão que produza
+    // um `Dynamic` (closure): `fns[0](x)`, `make()(y)`, etc. (Os callees `Ident`/`Field`
+    // tratam-se a seguir; aqui apanhamos só o `Lambda` directo, que não é nenhum dos dois.)
+    if matches!(callee, Expr::Lambda { .. }) {
+        return lower_closure_call(ctx, callee, args);
     }
 
     let (fname, self_val): (String, Option<MVal>) = match callee {
@@ -2724,7 +3181,9 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             let tname = ctx.prog.structs[si as usize].name.clone();
             (format!("{tname}.{name}"), Some(bv))
         }
-        _ => return ctx.poison(),
+        // Qualquer outro callee (`fns[0](x)`, `make()(y)`, …): se produzir um `Dynamic` (uma
+        // closure), é uma chamada de ordem superior; senão, fora do subset → fallback.
+        _ => return lower_closure_call(ctx, callee, args),
     };
 
     let Some(&fidx) = ctx.prog.func_idx.get(&fname) else {
@@ -2775,4 +3234,191 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         },
         ret_ty,
     )
+}
+
+/// Baixa uma chamada de ordem superior `f(args...)` onde `f` é (ou avalia para) uma closure
+/// (`AyValue` `Dynamic`). Lowra o callee; se não for `Dynamic`, fora do subset → fallback. Boxa
+/// cada argumento para `AyValue` e emite `ClosureCall` (que carrega o `fn_ptr`+env da célula e
+/// chama indirectamente). Tag errado / aridade errada em runtime → flag de erro (fallback/abort),
+/// como o interpretador (E0530 "cannot call …" / E0581 aridade).
+fn lower_closure_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
+    let cv = lower_expr_mir(ctx, callee);
+    if ctx.poisoned {
+        return cv;
+    }
+    if !ctx.ty_of(cv).is_dynamic() {
+        // não é uma closure (escalar/struct/…): fora do subset.
+        return ctx.poison();
+    }
+    let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
+    for a in args {
+        let v = lower_expr_mir(ctx, a);
+        let boxed = ctx.box_to_dynamic(v);
+        if ctx.poisoned {
+            return boxed;
+        }
+        argv.push(boxed);
+    }
+    ctx.b.emit(MInst::ClosureCall { callee: cv, args: argv }, Ty::Dynamic)
+}
+
+/// Baixa uma lambda `fn(params) body` (closure). Estratégia (AEP-0019 Fase 4):
+///   1. **Análise de capturas:** as variáveis livres do corpo que resolvem para um LOCAL do
+///      escopo envolvente são as capturas. Nomes que resolvem globalmente (funções de topo,
+///      builtins, variantes de enum) NÃO capturam — resolvem-se dentro da função içada.
+///   2. **Semântica de captura:** capturamos por VALOR no momento da criação (*snapshot*). Isto só
+///      é observávelmente igual ao interpretador (que partilha o binding VIVO) quando a variável
+///      capturada NUNCA é reatribuída. Se ALGUMA captura for alvo de `Stmt::Assign` no corpo
+///      envolvente ou na própria lambda → FALLBACK (não dar um resultado errado).
+///   3. **Lambda lifting:** o corpo vira uma função de topo `(env, params...) -> Dynamic`, com os
+///      params e as capturas como locais `Dynamic` (as capturas inicializadas por `Inst::Capture`).
+///   4. **Construção:** `ClosureNew` com os valores actuais das capturas (boxados para `AyValue`).
+fn lower_lambda(ctx: &mut Ctx, params: &[String], body: &Block) -> MVal {
+    // 1) variáveis livres → só as que resolvem para um LOCAL envolvente são capturas.
+    let free = lambda_free_vars(params, body);
+    let mut captures: Vec<(String, LocalId, Ty)> = Vec::new();
+    for name in &free {
+        // Se o nome resolve para um LOCAL envolvente, é uma captura; caso contrário resolve-se
+        // globalmente (fn de topo / variante / builtin) dentro da função içada — não captura. (Se
+        // afinal não existir, o lowering da função içada envenena-se lá.)
+        if let Some((local, ty)) = ctx.lookup(name) {
+            // 2) captura reatribuída algures → semântica viva ≠ snapshot → fallback.
+            if ctx.assigned.contains(name) {
+                return ctx.poison();
+            }
+            captures.push((name.clone(), local, ty));
+        }
+    }
+
+    // 3) lambda lifting: reserva o índice e baixa o corpo numa função içada nova.
+    let lifted_idx = {
+        let acc = ctx.lifted.borrow();
+        acc.base + acc.funcs.len() as u32
+    };
+    // empurra um placeholder para reservar a posição (preenchido a seguir, mesma ordem de índice).
+    {
+        let mut acc = ctx.lifted.borrow_mut();
+        acc.funcs.push(placeholder_fn());
+    }
+    let pos = (lifted_idx - ctx.lifted.borrow().base) as usize;
+
+    let capture_tys: Vec<Ty> = captures.iter().map(|(_, _, t)| t.clone()).collect();
+    let lifted = lower_lifted_lambda(
+        ctx.prog,
+        ctx.lifted,
+        ctx.sigs,
+        ctx.struct_idx,
+        ctx.variant_idx,
+        lifted_idx,
+        params,
+        body,
+        &captures.iter().map(|(n, _, _)| n.clone()).collect::<Vec<_>>(),
+        &capture_tys,
+    );
+    let lifted_poisoned = lifted.has_unsupported();
+    {
+        let mut acc = ctx.lifted.borrow_mut();
+        acc.funcs[pos] = lifted;
+    }
+    // se o corpo da lambda não é compilável, a closure inteira cai em fallback.
+    if lifted_poisoned {
+        return ctx.poison();
+    }
+
+    // 4) construção: boxa o valor ACTUAL de cada captura para `AyValue` e emite `ClosureNew`.
+    let mut cap_vals: Vec<MVal> = Vec::with_capacity(captures.len());
+    for (_, local, ty) in &captures {
+        let loaded = ctx.b.emit(MInst::Load(*local), ty.clone());
+        let boxed = ctx.box_to_dynamic(loaded);
+        if ctx.poisoned {
+            return boxed;
+        }
+        cap_vals.push(boxed);
+    }
+    ctx.b.emit(
+        MInst::ClosureNew { lifted_fn: lifted_idx, captures: cap_vals },
+        Ty::Dynamic,
+    )
+}
+
+/// Uma função-placeholder vazia (só para reservar uma posição no acumulador de lambdas içadas; é
+/// sempre substituída de imediato pela função içada real).
+fn placeholder_fn() -> MirFunction {
+    let mut b = FnBuilder::new("<lifted-placeholder>".to_string(), Vec::new(), Ty::Unit);
+    b.terminate(Terminator::Ret(None));
+    let mut mf = b.finish();
+    mf.lifted_captures = Some(0);
+    mf
+}
+
+/// Baixa o corpo de uma lambda numa **função de topo içada** (lambda-lifted). A função tem:
+///   - `params`: cada parâmetro da lambda como um local `Dynamic` (as lambdas são dinâmicas);
+///   - `captures`: cada variável livre como um local `Dynamic`, inicializado no prólogo por
+///     `Inst::Capture { index }` (lido do env implícito);
+///   - retorno `Dynamic` (o `return` boxa; cair fora devolve `nil`).
+#[allow(clippy::too_many_arguments)]
+fn lower_lifted_lambda(
+    prog: &MirProgram,
+    lifted: &std::cell::RefCell<LiftAccum>,
+    sigs: &[(Vec<Ty>, Ty)],
+    struct_idx: &HashMap<String, u32>,
+    variant_idx: &HashMap<String, (u32, u32, usize)>,
+    lifted_idx: u32,
+    params: &[String],
+    body: &Block,
+    capture_names: &[String],
+    _capture_tys: &[Ty],
+) -> MirFunction {
+    let n_captures = capture_names.len() as u32;
+    // assinatura: os params da lambda são todos Dynamic; o retorno é Dynamic.
+    let param_tys: Vec<Ty> = params.iter().map(|_| Ty::Dynamic).collect();
+
+    let mut assigned: std::collections::HashSet<String> = std::collections::HashSet::new();
+    assigned_names_in_block(body, &mut assigned);
+
+    let name = format!("<lambda#{lifted_idx}>");
+    let mut b = FnBuilder::new(name, param_tys.clone(), Ty::Dynamic);
+    b.lifted_captures = Some(n_captures);
+
+    let mut ctx = Ctx {
+        prog,
+        lifted,
+        sigs,
+        struct_idx,
+        variant_idx,
+        b,
+        scope: vec![HashMap::new()],
+        loops: Vec::new(),
+        poisoned: false,
+        dyn_kind: HashMap::new(),
+        local_kind: HashMap::new(),
+        assigned,
+    };
+
+    // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.
+    // (A ordem dos índices das capturas bate com a da `ClosureNew`, ambas da `lambda_free_vars`.)
+    for (i, name) in capture_names.iter().enumerate() {
+        let cap = ctx.b.emit(MInst::Capture { index: i as u32 }, Ty::Dynamic);
+        let l = ctx.b.new_local(name, Ty::Dynamic);
+        ctx.b.emit_store(l, cap);
+        ctx.define(name, l, Ty::Dynamic);
+    }
+    // depois os PARÂMETROS da lambda (locais `Dynamic`, preenchidos pelo codegen a partir dos args).
+    for p in params {
+        let l = ctx.b.new_local(p, Ty::Dynamic);
+        ctx.define(p, l, Ty::Dynamic);
+    }
+
+    let terminated = lower_block(&mut ctx, body);
+    // cair fora sem `return` → o interpretador devolve `nil`. Emitimos um `nil` dinâmico e retornamos.
+    if !terminated && !ctx.b.is_terminated() {
+        let nil = ctx.b.emit(MInst::BoxNil, Ty::Dynamic);
+        ctx.b.terminate(Terminator::Ret(Some(nil)));
+    }
+
+    let mut mf = ctx.b.finish();
+    if ctx.poisoned {
+        mf.ret = Ty::Unsupported;
+    }
+    mf
 }

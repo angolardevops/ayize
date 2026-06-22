@@ -192,11 +192,15 @@ impl<'ctx> Codegen<'ctx> {
         // 1) declara TODAS as funções (assinaturas vêm da MIR).
         let mut funcs: Vec<FunctionValue> = Vec::with_capacity(mir.functions.len());
         for f in &mir.functions {
-            let params: Vec<inkwell::types::BasicMetadataTypeEnum> = f
-                .params
-                .iter()
-                .map(|t| llvm_ty(ctx, &struct_tys, t).map(Into::into))
-                .collect::<Option<Vec<_>>>()?;
+            let mut params: Vec<inkwell::types::BasicMetadataTypeEnum> = Vec::new();
+            // Uma função ICADA (lambda) recebe um parâmetro-env (`*AyClosure`) ANTES dos params da
+            // lambda — a ABI das closures: `fn(env: ptr, AyValue...) -> AyValue`.
+            if f.lifted_captures.is_some() {
+                params.push(ctx.ptr_type(AddressSpace::default()).into());
+            }
+            for t in &f.params {
+                params.push(llvm_ty(ctx, &struct_tys, t).map(Into::into)?);
+            }
             // `Unit` → função `void` (ex.: `fn main() { print(...) }`); o resto tem um
             // tipo de retorno por valor.
             let fty = if matches!(f.ret, Ty::Unit) {
@@ -272,8 +276,19 @@ impl<'ctx> Codegen<'ctx> {
         // `val_release(Nil)` são no-ops. Os primeiros `f.params.len()` locais são os parâmetros.
         let nullptr = self.ctx.ptr_type(AddressSpace::default()).const_null();
         let nil_val = self.ayval_const_nil();
+        // Layout dos locais: numa função NORMAL os `f.params.len()` primeiros locais são os
+        // parâmetros. Numa função ICADA (lambda) são as `n` capturas (locais 0..n) e depois os
+        // parâmetros da lambda (locais n..n+np); as capturas são inicializadas no prólogo do CORPO
+        // (via `Capture`+`Store`), por isso aqui também precisam do nil-init (para o 1º `Store` ao
+        // slot poder libertar o "valor antigo" sem ler memória não inicializada).
+        let n_captures = f.lifted_captures.unwrap_or(0) as usize;
+        // os locais que recebem um valor de PARÂMETRO directamente (não são inicializados a nil):
+        // [param_base, param_base + n_params).
+        let param_base = n_captures;
+        let n_params = f.params.len();
         for (i, l) in f.locals.iter().enumerate() {
-            if i >= f.params.len() {
+            let is_param_local = i >= param_base && i < param_base + n_params;
+            if !is_param_local {
                 if matches!(l.ty, Ty::Dynamic) {
                     self.builder.build_store(local_ptrs[i], nil_val).ok()?;
                 } else if is_ref_ty(&l.ty) {
@@ -281,14 +296,22 @@ impl<'ctx> Codegen<'ctx> {
                 }
             }
         }
-        // os parâmetros inicializam os primeiros locais (a MIR modela cada parâmetro como
-        // um local que o lowering define com o nome do parâmetro, por ordem). Um parâmetro
-        // string chega já com a sua +1 (o chamador fez `retain` antes da chamada); o slot
-        // passa a detê-la — o `release` de fim de função equilibra-a.
-        for (i, _p) in f.params.iter().enumerate() {
-            let pv = fv.get_nth_param(i as u32)?;
-            self.builder.build_store(local_ptrs[i], pv).ok()?;
+        // o parâmetro-env (só nas funções içadas) é o LLVM-param 0; os args da lambda seguem-se.
+        // Numa função normal os args começam no LLVM-param 0.
+        let llvm_arg_base = u32::from(f.lifted_captures.is_some());
+        // os parâmetros inicializam os locais [param_base..]. Um parâmetro string chega já com a sua
+        // +1 (o chamador fez `retain` antes da chamada); o slot passa a detê-la — o `release` de fim
+        // de função equilibra-a.
+        for i in 0..n_params {
+            let pv = fv.get_nth_param(llvm_arg_base + i as u32)?;
+            self.builder.build_store(local_ptrs[param_base + i], pv).ok()?;
         }
+        // o env (para o `Capture` reconstituir um `AyValue` Closure e ler as capturas).
+        let env_ptr: Option<PointerValue> = if f.lifted_captures.is_some() {
+            Some(fv.get_nth_param(0)?.into_pointer_value())
+        } else {
+            None
+        };
 
         // mapa ValueId → valor LLVM produzido.
         let mut values: Vec<Option<BasicValueEnum>> = vec![None; f.value_types.len()];
@@ -301,7 +324,7 @@ impl<'ctx> Codegen<'ctx> {
             // NÃO entra aqui (é um *borrow*: alias do ponteiro do slot, sem refcount).
             let mut owned_tmps: Vec<(BasicValueEnum, Ty)> = Vec::new();
             for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
-                let produced = self.gen_inst(f, inst, &mut values, &local_ptrs)?;
+                let produced = self.gen_inst(f, inst, &mut values, &local_ptrs, env_ptr)?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
                     if inst_owns_ref(inst) {
@@ -385,6 +408,7 @@ impl<'ctx> Codegen<'ctx> {
         inst: &Inst,
         values: &mut [Option<BasicValueEnum<'ctx>>],
         local_ptrs: &[PointerValue<'ctx>],
+        env_ptr: Option<PointerValue<'ctx>>,
     ) -> Option<Option<BasicValueEnum<'ctx>>> {
         let some = |v: BasicValueEnum<'ctx>| Some(Some(v));
         match inst {
@@ -816,6 +840,17 @@ impl<'ctx> Codegen<'ctx> {
                     .left()?;
                 some(r)
             }
+            Inst::BoxNil => {
+                // box_nil() -> AyValue (Nil; sem heap, no-op no release).
+                let f = self.module.get_function("ayize_rt_box_nil")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[], "boxnil")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
             Inst::Unbox { value, to_ty } => {
                 let v = self.val(values, *value)?;
                 let fname = match to_ty {
@@ -1105,6 +1140,121 @@ impl<'ctx> Codegen<'ctx> {
                 let f = self.module.get_function("ayize_rt_match_fail")?;
                 self.builder.build_call(f, &[], "matchfail").ok()?;
                 Some(None)
+            }
+            // ── Closures + chamadas de ordem superior (AEP-0019 Fase 4) ──────────────
+            Inst::ClosureNew { lifted_fn, captures } => {
+                // closure_new(fn_ptr, n)->AyValue (Closure; +1, dono); depois set_capture por
+                // captura (que RETÉM o payload de heap de cada uma). O `fn_ptr` é o endereço da
+                // função LLVM içada.
+                let i64t = self.ctx.i64_type();
+                let fn_ptr = self.funcs[*lifted_fn as usize].as_global_value().as_pointer_value();
+                let new = self.module.get_function("ayize_rt_closure_new")?;
+                let cv = self
+                    .builder
+                    .build_call(
+                        new,
+                        &[fn_ptr.into(), i64t.const_int(captures.len() as u64, false).into()],
+                        "closnew",
+                    )
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let setc = self.module.get_function("ayize_rt_closure_set_capture")?;
+                for c in captures {
+                    let av = self.val(values, *c)?; // AyValue (Dynamic)
+                    self.builder
+                        .build_call(setc, &[cv.into(), av.into()], "closcap")
+                        .ok()?;
+                }
+                some(cv)
+            }
+            Inst::Capture { index } => {
+                // Reconstitui um AyValue Closure `{ TAG_CLOSURE, env_ptr }` a partir do env recebido
+                // e lê a captura `index` (borrow; não retém). `env_ptr` só existe numa função içada.
+                let i64t = self.ctx.i64_type();
+                let env = env_ptr?;
+                let env_int = self
+                    .builder
+                    .build_ptr_to_int(env, i64t, "envint")
+                    .ok()?;
+                let ayv_ty = ayval_ty(self.ctx);
+                let undef = ayv_ty.get_undef();
+                let with_tag = self
+                    .builder
+                    .build_insert_value(undef, i64t.const_int(10 /* TAG_CLOSURE */, false), 0, "clostag")
+                    .ok()?;
+                let clo = self
+                    .builder
+                    .build_insert_value(with_tag, env_int, 1, "closval")
+                    .ok()?;
+                let f = self.module.get_function("ayize_rt_closure_capture")?;
+                let r = self
+                    .builder
+                    .build_call(
+                        f,
+                        &[
+                            clo.into_struct_value().into(),
+                            i64t.const_int(u64::from(*index), false).into(),
+                        ],
+                        "capget",
+                    )
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::ClosureCall { callee, args } => {
+                // Chamada indirecta: carrega o `fn_ptr` da célula e chama `fn_ptr(env, args...)`.
+                // O `env` é o ponteiro da própria célula (o payload do AyValue Closure), que a função
+                // içada reembrulha num AyValue Closure para ler as capturas.
+                let i64t = self.ctx.i64_type();
+                let ptr_ty = self.ctx.ptr_type(AddressSpace::default());
+                let cv = self.val(values, *callee)?; // AyValue Closure
+                // fn_ptr = closure_fn(cv)
+                let fnf = self.module.get_function("ayize_rt_closure_fn")?;
+                let fn_ptr = self
+                    .builder
+                    .build_call(fnf, &[cv.into()], "closfn")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?
+                    .into_pointer_value();
+                // env = (ptr) cv.payload  (o ponteiro da célula AyClosure)
+                let payload = self
+                    .builder
+                    .build_extract_value(cv.into_struct_value(), 1, "clospay")
+                    .ok()?
+                    .into_int_value();
+                let env = self
+                    .builder
+                    .build_int_to_ptr(payload, ptr_ty, "closenv")
+                    .ok()?;
+                // o tipo da função içada: (env: ptr, AyValue...) -> AyValue.
+                let ayv = ayval_ty(self.ctx);
+                let mut param_tys: Vec<inkwell::types::BasicMetadataTypeEnum> =
+                    Vec::with_capacity(args.len() + 1);
+                param_tys.push(ptr_ty.into());
+                for _ in args {
+                    param_tys.push(ayv.into());
+                }
+                let fty = ayv.fn_type(&param_tys, false);
+                // argumentos: o env primeiro, depois cada AyValue (já boxado). Cada arg refcontado
+                // recebe a sua PRÓPRIA +1 (o callee guarda-a no slot do param e liberta no Ret).
+                let mut argv: Vec<inkwell::values::BasicMetadataValueEnum> =
+                    Vec::with_capacity(args.len() + 1);
+                argv.push(env.into());
+                for a in args {
+                    let av = self.val(values, *a)?;
+                    self.retain_ty(&Ty::Dynamic, av)?;
+                    argv.push(av.into());
+                }
+                let _ = i64t;
+                let call = self
+                    .builder
+                    .build_indirect_call(fty, fn_ptr, &argv, "closcall")
+                    .ok()?;
+                let r = call.try_as_basic_value().left()?;
+                some(r)
             }
             // ── Mapas e conjuntos (AEP-0019 Fase 4) ──────────────────────────────────
             Inst::MapNew { pairs } => {
@@ -2379,6 +2529,10 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_enum_field", ayize_rt::ayize_rt_enum_field as *const () as usize),
         ("ayize_rt_enum_register", ayize_rt::ayize_rt_enum_register as *const () as usize),
         ("ayize_rt_match_fail", ayize_rt::ayize_rt_match_fail as *const () as usize),
+        ("ayize_rt_closure_new", ayize_rt::ayize_rt_closure_new as *const () as usize),
+        ("ayize_rt_closure_set_capture", ayize_rt::ayize_rt_closure_set_capture as *const () as usize),
+        ("ayize_rt_closure_fn", ayize_rt::ayize_rt_closure_fn as *const () as usize),
+        ("ayize_rt_closure_capture", ayize_rt::ayize_rt_closure_capture as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -2540,6 +2694,13 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         void.fn_type(&[i64t.into(), i64t.into(), ptr.into(), i64t.into()], false),
     );
     decl("ayize_rt_match_fail", void.fn_type(&[], false));
+    // ── Closures (AEP-0019 Fase 4) ──
+    // closure_new(fn_ptr, n_captures)->AyValue; closure_set_capture(AyValue, AyValue);
+    // closure_fn(AyValue)->ptr (fn_ptr); closure_capture(AyValue, i64)->AyValue.
+    decl("ayize_rt_closure_new", ayv.fn_type(&[ptr.into(), i64t.into()], false));
+    decl("ayize_rt_closure_set_capture", void.fn_type(&[ayvt.into(), ayvt.into()], false));
+    decl("ayize_rt_closure_fn", ptr.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_closure_capture", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -2591,7 +2752,12 @@ fn inst_owns_ref(inst: &Inst) -> bool {
         | Inst::SetNew { .. }
         | Inst::SetBinOp { .. }
         | Inst::SetToList { .. }
-        | Inst::SetElemAt { .. } => true,
+        | Inst::SetElemAt { .. }
+        // Closures (AEP-0019 Fase 4): `ClosureNew` aloca a célula (+1); `ClosureCall` devolve um
+        // `AyValue` que a função içada JÁ reteve no seu `Ret` (+1). Ambos `Dynamic` → libertados
+        // por `val_release` no fim do bloco. `Capture` é um *borrow* (não retém) — NÃO é dono.
+        | Inst::ClosureNew { .. }
+        | Inst::ClosureCall { .. } => true,
         Inst::Call { ret_ty, .. } => is_ref_ty(ret_ty),
         _ => false,
     }
