@@ -259,6 +259,23 @@ pub enum Inst {
     /// efeito; o seu `inst_id` é um sentinela inutilizado, como o `Store`). `ty` é o
     /// tipo do argumento (`I64`/`F64`/`Bool`/`Str`).
     Print { value: ValueId, ty: Ty },
+    // ── Listas escalares homogéneas imutáveis (AEP-0019 Fase 4) ──────────────────
+    /// Literal de lista `[e1, e2, ...]` com TODOS os elementos do MESMO tipo escalar
+    /// (`elem_ty` ∈ {I64, F64}). Aloca uma `AyList` (refcount +1) e guarda cada elemento
+    /// por ordem (via `ayize_rt_list_new` + `ayize_rt_list_set_raw`). É um temporário-dono
+    /// (libertado no fim do bloco, como `StrConst`). Tipo do resultado: `List(elem_ty)`.
+    ListNew { elem_ty: Ty, elems: Vec<ValueId> },
+    /// `list[index]` — leitura indexada, VERIFICADA por limites (negativos contam do fim,
+    /// como o interpretador). Em OOB acende o flag de erro do runtime (como a div-por-zero)
+    /// → fallback no JIT / erro no AOT (mesmo código que o interpretador, E0502). Produz um
+    /// escalar de tipo `elem_ty`.
+    ListGet {
+        list: ValueId,
+        index: ValueId,
+        elem_ty: Ty,
+    },
+    /// `list.len()` → I64 (nº de elementos), via `ayize_rt_list_len`.
+    ListLen { list: ValueId },
     /// Um nó **não-compilável** — qualquer construto fora do subset. Carrega a `Ty`
     /// `Dynamic`; a sua presença marca a função como fallback ao interpretador.
     Dynamic,
@@ -729,6 +746,37 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     }
                     req(ty_of(*value), ty, "Print value")?;
                     // o sentinela do Print não é verificado (nunca é lido).
+                }
+                Inst::ListNew { elem_ty, elems } => {
+                    if !matches!(elem_ty, Ty::I64 | Ty::F64) {
+                        return Err(format!("ListNew element type must be i64/f64, got {elem_ty}"));
+                    }
+                    for e in elems {
+                        check_val(*e)?;
+                        req(ty_of(*e), elem_ty, "ListNew element")?;
+                    }
+                    req(ty_of(id), &Ty::List(Box::new(elem_ty.clone())), "ListNew result")?;
+                }
+                Inst::ListGet {
+                    list,
+                    index,
+                    elem_ty,
+                } => {
+                    check_val(*list)?;
+                    check_val(*index)?;
+                    let Ty::List(declared) = ty_of(*list) else {
+                        return Err(format!("ListGet base must be a list, got {}", ty_of(*list)));
+                    };
+                    req(declared, elem_ty, "ListGet element type")?;
+                    req(ty_of(*index), &Ty::I64, "ListGet index")?;
+                    req(ty_of(id), elem_ty, "ListGet result")?;
+                }
+                Inst::ListLen { list } => {
+                    check_val(*list)?;
+                    if !matches!(ty_of(*list), Ty::List(_)) {
+                        return Err(format!("ListLen base must be a list, got {}", ty_of(*list)));
+                    }
+                    req(ty_of(id), &Ty::I64, "ListLen result")?;
                 }
                 Inst::Dynamic => req(ty_of(id), &Ty::Dynamic, "Dynamic")?,
             }

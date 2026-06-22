@@ -36,6 +36,10 @@ pub enum MirValue {
     /// runtime nativo.
     Str(Rc<String>),
     Tuple(Vec<MirValue>),
+    /// Uma lista escalar homogénea IMUTÁVEL (AEP-0019 Fase 4), partilhada por `Rc`
+    /// (semântica de referência, como o `Value::List(Rc<RefCell<Vec<Value>>>)` do
+    /// interpretador, mas imutável nesta fatia — espelha a `AyList` refcontada do runtime).
+    List(std::rc::Rc<Vec<MirValue>>),
     /// Um struct: índice do tipo + campos por ordem. Os campos vivem num
     /// `Rc<RefCell<…>>` para dar **semântica de referência** (como o `Rc` do
     /// interpretador e o ponteiro do JIT): `StructSet` muta o struct partilhado
@@ -63,6 +67,10 @@ impl MirValue {
             MirValue::Tuple(xs) => {
                 let parts: Vec<String> = xs.iter().map(MirValue::display).collect();
                 format!("({})", parts.join(", "))
+            }
+            MirValue::List(xs) => {
+                let parts: Vec<String> = xs.iter().map(MirValue::display).collect();
+                format!("[{}]", parts.join(", "))
             }
             MirValue::Struct(_, fs) => {
                 let parts: Vec<String> = fs.borrow().iter().map(MirValue::display).collect();
@@ -219,6 +227,36 @@ fn eval_function(
                     let s = get(&values, *value)?.display();
                     Some(MirValue::Str(Rc::new(s)))
                 }
+                Inst::ListNew { elems, .. } => {
+                    let xs: Vec<MirValue> =
+                        elems.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                    Some(MirValue::List(std::rc::Rc::new(xs)))
+                }
+                Inst::ListGet { list, index, .. } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("ListGet on non-list".to_string());
+                    };
+                    let MirValue::Int(idx) = get(&values, *index)? else {
+                        return Err("ListGet index is not an int".to_string());
+                    };
+                    // negativos contam do fim (`-1` = último) — IGUAL ao interpretador
+                    // (`norm_index`); OOB = E0502, com a MESMA mensagem.
+                    let len = xs.len();
+                    match norm_index(idx, len) {
+                        Some(i) => Some(xs[i].clone()),
+                        None => {
+                            return Err(format!(
+                                "E0502 index {idx} out of range: the list has {len} elements"
+                            ))
+                        }
+                    }
+                }
+                Inst::ListLen { list } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("ListLen on non-list".to_string());
+                    };
+                    Some(MirValue::Int(xs.len() as i64))
+                }
                 Inst::Print { value, .. } => {
                     // efeito: imprime no stdout (Display, com `\n`), igual ao interpretador.
                     // Devolve `Unit` (o `print` do interpretador devolve `nil`).
@@ -267,6 +305,17 @@ fn eval_function(
             }
             Terminator::Unset => return Err("reached block without terminator".to_string()),
         }
+    }
+}
+
+/// Normaliza um índice (negativos contam do fim) — IDÊNTICO ao `norm_index` do
+/// interpretador (`ayize-interp/src/eval.rs`). `None` = fora de limites.
+fn norm_index(idx: i64, len: usize) -> Option<usize> {
+    let i = if idx < 0 { idx + len as i64 } else { idx };
+    if i < 0 || i as usize >= len {
+        None
+    } else {
+        Some(i as usize)
     }
 }
 

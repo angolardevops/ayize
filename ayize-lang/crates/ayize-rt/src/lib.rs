@@ -7,21 +7,38 @@
 //!
 //! ## ABI / layout de memória
 //!
-//! Cada objecto refcontado começa por um **cabeçalho** `AyHeader { refcount: i64 }`.
-//! O "ponteiro do objecto" que circula no código gerado aponta para o INÍCIO do
+//! Cada objecto refcontado começa por um **cabeçalho** `AyHeader { refcount: i64,
+//! kind: i64 }`. O `kind` discrimina o tipo do objecto (string vs lista) para o
+//! `release` saber reconstruir o `Layout` certo no `free` — sem isto, um `release` de
+//! uma lista interpretá-la-ia como `AyStr` (free com o tamanho errado = UB). O
+//! "ponteiro do objecto" que circula no código gerado aponta para o INÍCIO do
 //! cabeçalho; o *payload* segue-se imediatamente (alinhado a 8 bytes). Decrementar a
 //! contagem a 0 liberta o bloco inteiro com um único `free`.
 //!
-//! Uma string (`AyStr`) é:
+//! Uma string (`AyStr`, `kind == KIND_STR`) é:
 //!
 //! ```text
-//!   offset 0 : AyHeader { refcount: i64 }   (8 bytes)
-//!   offset 8 : len: usize                    (8 bytes em alvos de 64 bits)
-//!   offset16 : bytes UTF-8 [len]             (o payload)
+//!   offset 0 : AyHeader { refcount: i64, kind: i64 }  (16 bytes)
+//!   offset16 : len: usize                              (8 bytes em alvos de 64 bits)
+//!   offset24 : bytes UTF-8 [len]                       (o payload)
 //! ```
 //!
 //! As strings são **imutáveis** e **UTF-8** (como o `Value::Str(Rc<String>)` do
 //! interpretador). `concat` aloca uma string nova; nunca muta as de entrada.
+//!
+//! Uma lista (`AyList`, `kind == KIND_LIST`) — AEP-0019 Fase 4, fatia de listas
+//! escalares homogéneas imutáveis — é:
+//!
+//! ```text
+//!   offset 0 : AyHeader { refcount: i64, kind: i64 }  (16 bytes)
+//!   offset16 : len: i64                                (nº de elementos)
+//!   offset24 : payload de `len` slots de 8 bytes       (i64 OU f64 — ambos cabem em 8 bytes)
+//! ```
+//!
+//! Como I64 e F64 cabem ambos em 8 bytes, UM só `AyList` (buffer de slots de 8 bytes)
+//! serve para os dois; o codegen sabe o tipo do elemento e reinterpreta o slot. Os
+//! elementos são escalares, por isso o `release` da lista não tem nada a libertar
+//! recursivamente (só o cabeçalho+buffer). Listas são IMUTÁVEIS nesta fatia.
 //!
 //! ## Estratégia de refcount (balanceada — leak-free, sem UAF/double-free)
 //!
@@ -68,11 +85,19 @@ pub extern "C" fn ayize_rt_live_count() -> i64 {
     LIVE.load(Ordering::Relaxed)
 }
 
+/// Discriminador de tipo de objecto (`AyHeader::kind`). O `release` usa-o para escolher
+/// como reconstruir o `Layout` no `free`. Uma string é `KIND_STR`; uma lista `KIND_LIST`.
+pub const KIND_STR: i64 = 0;
+/// Ver [`KIND_STR`].
+pub const KIND_LIST: i64 = 1;
+
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
 pub struct AyHeader {
     /// Contagem de referências vivas. Começa em 1 (a referência do criador).
     pub refcount: i64,
+    /// O tipo do objecto (`KIND_STR`/`KIND_LIST`) — para o `release` despachar o `free`.
+    pub kind: i64,
 }
 
 /// Uma string imutável UTF-8 refcontada. `bytes` é um *flexible array member*: os
@@ -82,6 +107,16 @@ pub struct AyStr {
     pub header: AyHeader,
     pub len: usize,
     // bytes: [u8; len]  — seguem-se em memória; acedidos via `str_bytes_ptr`.
+}
+
+/// Uma lista imutável de escalares (I64 ou F64) refcontada. `slots` é um *flexible array
+/// member*: os `len` slots de 8 bytes seguem-se a este cabeçalho (ver `list_layout`).
+/// I64 e F64 cabem ambos em 8 bytes; o codegen sabe qual e reinterpreta o slot.
+#[repr(C)]
+pub struct AyList {
+    pub header: AyHeader,
+    pub len: i64,
+    // slots: [i64; len]  — seguem-se em memória; acedidos via `list_slots_ptr`.
 }
 
 /// O `Layout` de uma alocação de `payload` bytes precedida pelo cabeçalho. O alinhamento
@@ -117,6 +152,9 @@ pub extern "C" fn ayize_rt_alloc(payload: usize) -> *mut u8 {
     // SAFETY: `p` aponta para `>= size_of::<AyHeader>()` bytes alinhados.
     unsafe {
         (*(p as *mut AyHeader)).refcount = 1;
+        // `ayize_rt_alloc` é o alocador cru de string (a única forma que reconstrói o
+        // layout a partir do `len`); marca-se como `KIND_STR`.
+        (*(p as *mut AyHeader)).kind = KIND_STR;
     }
     LIVE.fetch_add(1, Ordering::Relaxed);
     p
@@ -147,6 +185,7 @@ pub unsafe extern "C" fn ayize_rt_str_from(bytes: *const u8, len: usize) -> *mut
         std::process::abort();
     }
     (*p).header.refcount = 1;
+    (*p).header.kind = KIND_STR;
     (*p).len = len;
     if len > 0 {
         let dst = (p as *mut u8).add(std::mem::size_of::<AyStr>());
@@ -171,6 +210,7 @@ pub unsafe extern "C" fn ayize_rt_str_concat(a: *const AyStr, b: *const AyStr) -
         std::process::abort();
     }
     (*p).header.refcount = 1;
+    (*p).header.kind = KIND_STR;
     (*p).len = total;
     let dst = (p as *mut u8).add(std::mem::size_of::<AyStr>());
     if la > 0 {
@@ -248,6 +288,90 @@ pub unsafe extern "C" fn ayize_rt_str_len(s: *const AyStr) -> i64 {
     (*s).len as i64
 }
 
+// ── Listas escalares homogéneas imutáveis (AEP-0019 Fase 4) ──────────────────────────
+
+/// O `Layout` exacto de uma `AyList` com `len` slots de 8 bytes (cabeçalho + len + slots).
+/// Usa-se tanto na alocação como no `release` (reconstrução a partir do `len`).
+///
+/// Alocamos sempre PELO MENOS 1 slot (mesmo numa lista vazia): o codegen do `list[i]`
+/// verificado lê o slot 0 "seguro" no caminho de OOB sem ramificar, por isso o slot 0 tem
+/// de existir sempre (evita uma leitura fora do buffer numa lista vazia). O valor lido é
+/// descartado (o flag de erro já disparou); só precisa de ser memória válida.
+fn list_cap(len: usize) -> usize {
+    len.max(1)
+}
+fn list_layout(len: usize) -> Layout {
+    // cabeçalho de `AyList` = AyHeader + i64 len; o payload são `cap` slots de 8 bytes.
+    let header = std::mem::size_of::<AyList>();
+    let align = std::mem::align_of::<AyList>();
+    Layout::from_size_align(header + list_cap(len) * 8, align).expect("list layout")
+}
+
+/// Ponteiro para o primeiro slot de 8 bytes do payload de uma `AyList`.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` válida.
+unsafe fn list_slots_ptr(l: *mut AyList) -> *mut u8 {
+    (l as *mut u8).add(std::mem::size_of::<AyList>())
+}
+
+/// Aloca uma `AyList` de `len` elementos (slots de 8 bytes), refcount = 1. O conteúdo dos
+/// slots fica por inicializar — o código gerado faz `ayize_rt_list_set` de cada elemento
+/// logo a seguir (como na construção de um literal). `elem_is_float` é guardado APENAS
+/// como documentação/sanidade futura — o buffer é o mesmo (8 bytes) para I64 e F64; o
+/// codegen sabe o tipo. Mantém-se na ABI para o caso de uma introspecção futura.
+///
+/// # Safety
+/// `extern "C"`: chamada pelo código gerado. `len >= 0`.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_list_new(len: i64, _elem_is_float: i8) -> *mut AyList {
+    let n = if len < 0 { 0 } else { len as usize };
+    let layout = list_layout(n);
+    let p = alloc(layout) as *mut AyList;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_LIST;
+    (*p).len = n as i64;
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    p
+}
+
+/// O número de elementos de uma lista (`.len()` → `int`). Espelha `xs.borrow().len()`.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_list_len(l: *const AyList) -> i64 {
+    (*l).len
+}
+
+/// Escreve o slot de 8 bytes `i` (os bits crus de um i64/f64). Usado pelo codegen na
+/// construção de um literal. Sem verificação de limites (o codegen só chama com `i` válido,
+/// `0 <= i < len`, ao construir o literal).
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` válida com `len > i`.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_list_set_raw(l: *mut AyList, i: i64, bits: i64) {
+    let slot = (list_slots_ptr(l) as *mut i64).add(i as usize);
+    *slot = bits;
+}
+
+/// Lê o slot de 8 bytes `i` (os bits crus) SEM verificação de limites — o codegen faz a
+/// verificação de limites in-line (acende o flag de erro e bifurca, como a div-por-zero),
+/// para que a leitura aqui seja sempre dentro dos limites. Devolve os bits crus; o codegen
+/// reinterpreta-os como i64 ou f64 conforme o tipo do elemento.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` válida com `len > i` (garantido pelo codegen).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_list_get_raw(l: *const AyList, i: i64) -> i64 {
+    let slot = ((l as *const u8).add(std::mem::size_of::<AyList>()) as *const i64).add(i as usize);
+    *slot
+}
+
 /// Incrementa a contagem de referências de um objecto refcontado (`Rc::clone`).
 ///
 /// # Safety
@@ -261,13 +385,14 @@ pub unsafe extern "C" fn ayize_rt_retain(obj: *mut u8) {
     (*h).refcount += 1;
 }
 
-/// Decrementa a contagem; a 0, liberta o bloco. ESTA FATIA: o único objecto é a `AyStr`,
-/// por isso o `Layout` é reconstruído a partir do seu `len`. (Quando houver mais tipos
-/// de objecto, o `release` despachará por uma *tag* no cabeçalho — trabalho futuro.)
+/// Decrementa a contagem; a 0, liberta o bloco. O `Layout` exacto é reconstruído a partir
+/// do `kind` do cabeçalho: `KIND_STR` → a partir do `len` da `AyStr`; `KIND_LIST` → a
+/// partir do `len` da `AyList` (`len` slots de 8 bytes). Como os elementos de uma lista
+/// nesta fatia são escalares, não há nada a libertar recursivamente — só o cabeçalho+buffer.
 ///
 /// # Safety
-/// `obj` tem de apontar para uma `AyStr` válida (ou ser nulo → no-op). Após libertar,
-/// `obj` fica pendente — o chamador não o pode voltar a usar.
+/// `obj` tem de apontar para uma `AyStr`/`AyList` válida (ou ser nulo → no-op). Após
+/// libertar, `obj` fica pendente — o chamador não o pode voltar a usar.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
     if obj.is_null() {
@@ -276,8 +401,17 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
     let h = obj as *mut AyHeader;
     (*h).refcount -= 1;
     if (*h).refcount <= 0 {
-        let s = obj as *mut AyStr;
-        let layout = str_layout((*s).len);
+        let layout = match (*h).kind {
+            KIND_LIST => {
+                let l = obj as *mut AyList;
+                list_layout((*l).len as usize)
+            }
+            // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
+            _ => {
+                let s = obj as *mut AyStr;
+                str_layout((*s).len)
+            }
+        };
         dealloc(obj, layout);
         LIVE.fetch_sub(1, Ordering::Relaxed);
     }
@@ -321,9 +455,33 @@ pub extern "C" fn ayize_rt_print_bool(b: i8) {
     println!("{}", b != 0);
 }
 
+/// Aborta o programa com um erro de runtime VERIFICADO (overflow / divisão-por-zero /
+/// índice fora de limites). Só o AOT a chama: o binário nativo não tem o interpretador
+/// para reportar o código de erro exacto, por isso, quando o flag de erro disparou, esta
+/// função escreve uma mensagem para o stderr e sai com código != 0 — fazendo o programa
+/// FALHAR de forma observável, como o interpretador (que reporta E0501/E0502/E0521…). A
+/// mensagem é genérica (o AOT não distingue qual dos erros verificados ocorreu); ver a nota
+/// de gap no AEP-0019. (No JIT, o caminho é outro: `run_main` lê o flag e cai no
+/// interpretador, que dá a mensagem exacta.)
+#[no_mangle]
+pub extern "C" fn ayize_rt_abort_error() -> ! {
+    eprintln!(
+        "runtime error: a checked operation failed (integer overflow, division by zero, \
+         or list index out of range). Run with the interpreter (`ayize run`) for the exact \
+         error code and message."
+    );
+    std::process::exit(1);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Mutex que SERIALIZA os testes de leak. O contador `LIVE` é global ao processo; os
+    /// testes de leak lêem `base`/`after` à volta de um bloco que aloca/liberta. Como o
+    /// `cargo test` corre testes em paralelo por omissão, dois testes de leak a alocar ao
+    /// mesmo tempo enviesariam a leitura um do outro — este lock impede-o.
+    static LEAK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Cria uma `AyStr` a partir de um `&str` Rust (helper de teste).
     fn mk(s: &str) -> *mut AyStr {
@@ -426,6 +584,7 @@ mod tests {
     /// contador de volta à base que leu antes de começar) — usamos um delta relativo.
     #[test]
     fn live_count_regressa_a_base_num_laco_de_concat() {
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let base = ayize_rt_live_count();
         // Emula `let mut slot = NULL; loop N { let a; let b; let c = a+b; slot = c }`.
         let mut slot: *mut AyStr = std::ptr::null_mut();
@@ -504,6 +663,79 @@ mod tests {
             ayize_rt_release(t as *mut u8);
             ayize_rt_release(fa as *mut u8);
         }
+    }
+
+    // ── Listas escalares (AEP-0019 Fase 4) ──────────────────────────────────────────
+
+    #[test]
+    fn list_new_len_e_get_i64() {
+        unsafe {
+            let l = ayize_rt_list_new(3, 0);
+            assert_eq!(ayize_rt_list_len(l), 3);
+            assert_eq!((*l).header.kind, KIND_LIST);
+            ayize_rt_list_set_raw(l, 0, 10);
+            ayize_rt_list_set_raw(l, 1, 20);
+            ayize_rt_list_set_raw(l, 2, 30);
+            assert_eq!(ayize_rt_list_get_raw(l, 0), 10);
+            assert_eq!(ayize_rt_list_get_raw(l, 1), 20);
+            assert_eq!(ayize_rt_list_get_raw(l, 2), 30);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn list_guarda_bits_de_float() {
+        unsafe {
+            let l = ayize_rt_list_new(2, 1);
+            // os slots guardam os BITS crus; o codegen reinterpreta como f64.
+            ayize_rt_list_set_raw(l, 0, 1.5f64.to_bits() as i64);
+            ayize_rt_list_set_raw(l, 1, 2.5f64.to_bits() as i64);
+            assert_eq!(f64::from_bits(ayize_rt_list_get_raw(l, 0) as u64), 1.5);
+            assert_eq!(f64::from_bits(ayize_rt_list_get_raw(l, 1) as u64), 2.5);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn list_vazia() {
+        unsafe {
+            let l = ayize_rt_list_new(0, 0);
+            assert_eq!(ayize_rt_list_len(l), 0);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn list_retain_release_liberta_a_zero() {
+        unsafe {
+            let l = ayize_rt_list_new(1, 0);
+            assert_eq!((*l).header.refcount, 1);
+            ayize_rt_retain(l as *mut u8);
+            assert_eq!((*l).header.refcount, 2);
+            ayize_rt_release(l as *mut u8);
+            assert_eq!((*l).header.refcount, 1);
+            assert_eq!(ayize_rt_list_len(l), 1); // ainda viva
+            ayize_rt_release(l as *mut u8); // liberta a 0
+        }
+    }
+
+    #[test]
+    fn list_live_count_regressa_a_base() {
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = ayize_rt_live_count();
+        for _ in 0..50_000 {
+            unsafe {
+                let l = ayize_rt_list_new(4, 0);
+                ayize_rt_list_set_raw(l, 0, 1);
+                ayize_rt_list_set_raw(l, 3, 4);
+                ayize_rt_release(l as *mut u8);
+            }
+        }
+        assert_eq!(
+            ayize_rt_live_count(),
+            base,
+            "list live count must return to baseline — no leaks"
+        );
     }
 
     #[test]
