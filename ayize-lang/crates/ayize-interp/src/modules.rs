@@ -2470,8 +2470,15 @@ fn http_stream(args: &[Value]) -> Result<Value, String> {
 }
 
 /// Constrói o mapa de pedido `{method, path, body}` e chama o handler `.az`.
+/// Aceita qualquer forma chamável: uma closure `.az` (`Value::Closure`), uma função nomeada/nativa
+/// (`Value::Native`/`NativeFn`) ou uma `Value::NativeClosure` — esta última é o trampolim de um
+/// callback vindo do backend nativo (AEP-0022 Fase 3/4), por isso aceitá-la deixa `http.dispatch`/
+/// `http.serve` compilar para nativo (o handler corre na MESMA thread, igual ao interpretador).
 fn call_handler(handler: &Value, req: Value) -> Result<Value, String> {
-    if !matches!(handler, Value::Closure { .. }) {
+    if !matches!(
+        handler,
+        Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)
+    ) {
         return Err(crate::codes::err(Code::E0531, "handler must be a function"));
     }
     // callback nativo → interpretador: corre a closure `.az` com o pedido.

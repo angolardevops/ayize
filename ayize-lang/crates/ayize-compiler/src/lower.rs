@@ -3316,6 +3316,14 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     if crate::stdlib_allow::is_callback_fn(m, name) {
                         return lower_std_call(ctx, m, name, args);
                     }
+                    // Função EFEITOSA (io/fs/os/net/http/sql — AEP-0022 Fase 4): baixa para a MESMA
+                    // ponte. O binário nativo executa o efeito de SO em tempo de execução (o mesmo
+                    // código de `ayize-stdlib` que o interpretador). Os construtores de conexão/
+                    // socket devolvem `Result<Object>` — NÃO se marca o kind (sai um Result; o Object
+                    // emerge após `?`/`unwrap`, como em `regex.new`/`net.dial`).
+                    if crate::stdlib_allow::is_effect_fn(m, name) {
+                        return lower_std_call(ctx, m, name, args);
+                    }
                     if crate::stdlib_allow::is_object_fn(m, name) {
                         let r = lower_std_call(ctx, m, name, args);
                         if !ctx.poisoned && crate::stdlib_allow::fn_returns_object(m, name) {

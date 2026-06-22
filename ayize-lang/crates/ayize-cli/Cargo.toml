@@ -24,7 +24,7 @@ gpu-cuda = ["ayize-driver/gpu-cuda"]
 parquet = ["ayize-driver/parquet"]
 # Drivers SQL de fio (SQLite/Postgres/MySQL). No default; tira-se com
 # `--no-default-features`. Encaminha para `ayize-driver/sql`.
-sql = ["ayize-driver/sql"]
+sql = ["ayize-driver/sql", "ayize-compiler?/sql"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }

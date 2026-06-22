@@ -63,13 +63,98 @@ pub fn is_value_pure_fn(module: &str, func: &str) -> bool {
 }
 
 /// `true` se `module.func` é uma função de MÓDULO que recebe um CALLBACK (uma closure) e o chama na
-/// MESMA thread (síncrono) — AEP-0022 Fase 3. Baixa para a ponte (`StdCall`); o callback marshala
-/// como um `Value::NativeClosure` (trampolim). Verificado contra `modules.rs`: `retry.run(attempts,
-/// base_ms, f)` chama `f()` (aridade 0) por tentativa via `eval::call`, na thread do chamador. NÃO
-/// incluímos `parallel.map`/`parallel.go` (correm o callback em threads-worker → o `to_send` recusa
-/// um callback nativo, fallback honesto) nem os efeitosos `http.stream`/`http.dispatch` (Fase 4).
+/// MESMA thread (síncrono) — AEP-0022 Fase 3 + Fase 4. Baixa para a ponte (`StdCall`); o callback
+/// marshala como um `Value::NativeClosure` (trampolim). Verificado contra `modules.rs`: `retry.run(
+/// attempts, base_ms, f)` chama `f()` (aridade 0) por tentativa via `eval::call`, na thread do
+/// chamador. Fase 4 (efeitosos, mas com callback SÍNCRONO na thread do chamador): `http.dispatch(
+/// handler, req)` chama `handler(req)` (aridade 1) sincronamente; `http.serve(addr, handler)` e
+/// `http.stream(url, opts, cb)` correm o handler/callback na MESMA thread (servidor/cliente
+/// single-thread, por decisão — ver os comentários em `http_serve`/`http_stream`). NÃO incluímos
+/// `parallel.map`/`parallel.go` (correm o callback em threads-worker → o `to_send` recusa um callback
+/// nativo, fallback honesto).
 pub fn is_callback_fn(module: &str, func: &str) -> bool {
-    matches!((module, func), ("retry", "run"))
+    matches!(
+        (module, func),
+        ("retry", "run")
+            | ("http", "dispatch")
+            | ("http", "stream")
+            | ("http", "serve")
+    )
+}
+
+/// `true` se `module.func` é uma função EFEITOSA (io/fs/os/net/http/sql) chamável no nativo via a
+/// ponte (AEP-0022 Fase 4). O binário nativo executa o MESMO efeito de SO que o interpretador, pois
+/// ambos despacham pelo MESMO código Rust de `ayize-stdlib` (já ligado em `libayize_rt_std.a`); o
+/// contrato AOT é "o MESMO efeito dado o MESMO ambiente". Cada entrada foi verificada em
+/// `ayize-interp/src/modules.rs` a (a) receber só tipos de VALOR (Int/Float/Bool/Str/Nil/List/Map/
+/// Result) — sem callbacks (os de callback estão em `is_callback_fn`) — e (b) devolver só tipos de
+/// VALOR ou um `Result<Object>` (handle de conexão/socket — marshalado pela ponte de Objects da
+/// Fase 2). Funções que devolvem (ou cujos métodos devolvem) um `Tuple` ficam de FORA enquanto o
+/// `AyValue` não tiver tag de Tuple (ver a nota em baixo) → fallback honesto.
+///
+/// FORA por design (fallback honesto):
+///   * métodos de socket que devolvem TUPLOS — `TcpListener.accept` → `(stream, peer)` e
+///     `UdpSocket.recv` → `(bytes, from)`: o `AyValue` ainda não tem tag de Tuple, por isso a ponte
+///     acende E0598 e cai em fallback (JIT) / aborta limpo (AOT). As FUNÇÕES de construção
+///     (`net.dial`/`listen`/`udp_bind`) e os métodos sem-tuplo (`send`/`recv`-de-stream/`close`/…)
+///     marshalam normalmente.
+///   * nada de `os.exit` fica de fora — termina o processo (sem retorno), o que é idêntico nos dois.
+pub fn is_effect_fn(module: &str, func: &str) -> bool {
+    let allowed: &[&str] = match module {
+        // ── io: leitura/escrita de ficheiros + stdin (valores → valores) ──────────
+        "io" => &[
+            "read_to_string",
+            "write",
+            "read_lines",
+            "read_bytes",
+            "write_bytes",
+            "append",
+            "read_line",
+        ],
+        // ── fs: metadados/listagem/manipulação do sistema de ficheiros ────────────
+        "fs" => &[
+            "exists",
+            "is_dir",
+            "is_file",
+            "size",
+            "read_dir",
+            "create_dir_all",
+            "remove_file",
+            "remove_dir_all",
+            "walk",
+        ],
+        // ── os: ambiente/argumentos/subprocessos ──────────────────────────────────
+        // `exec` devolve um Map {code, stdout, stderr, ok}; `vars` um Map; `args`/`read` uma List;
+        // `exit` não devolve (termina o processo); `env` um ?Str; `set_env`/`cwd` valores.
+        "os" => &[
+            "env", "set_env", "vars", "args", "cwd", "exec", "exit",
+        ],
+        // ── net: construtores de socket → `Result<Object>` (TcpStream/TcpListener/UdpSocket) ──
+        // Os métodos sobre o Object despacham por `ayize_rt_method` (`call_method`) — EXCEPTO os
+        // que devolvem tuplos (`accept`/`recv`-de-UDP/-listener), que ficam em fallback.
+        "net" => &["dial", "listen", "udp_bind"],
+        // ── http: cliente seguro (valores → Map {status, body, ok}) ───────────────
+        // get/post/request/put/delete não tomam callback; stream/dispatch/serve estão em
+        // `is_callback_fn` (callback síncrono na thread do chamador).
+        "http" => &["get", "post", "request", "put", "delete"],
+        // ── sql: SQLite (auto-contido, sem servidor) + Postgres/MySQL (Result<Object>) ───────
+        // sqlite → Result<SqliteDb>; sqlite_exec → Result<Int>; sqlite_query → Result<list[map]>;
+        // sqlite_vacuum → Result<nil>; postgres/mysql → Result<Conn>. Os métodos das conexões
+        // (`db.query`/`conn.exec`/…) só despacham por `StdMethod` se o receptor for ESTATICAMENTE um
+        // Object; como os construtores devolvem `Result<Object>` (não um Object nu), o `?`/`unwrap`
+        // não rastreia o kind → o método cai em fallback honesto. O caminho NATIVO determinístico
+        // para SQLite é o das free functions `sqlite_exec`/`sqlite_query` (path-based, sem conexão).
+        "sql" => &[
+            "sqlite",
+            "sqlite_exec",
+            "sqlite_query",
+            "sqlite_vacuum",
+            "postgres",
+            "mysql",
+        ],
+        _ => return false,
+    };
+    allowed.contains(&func)
 }
 
 /// `true` se `module.func` é uma função de módulo que lida em VALORES+OBJECTOS (handles opacos),

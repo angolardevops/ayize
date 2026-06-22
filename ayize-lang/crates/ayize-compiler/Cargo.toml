@@ -13,6 +13,11 @@ default = []
 # símbolos `ayize_rt_*`/`ayize_rt_call`/`ayize_rt_method` no JIT (via `add_global_mapping`)
 # e para o AOT ligar a `libayize_rt.a`/`libayize_rt_std.a`.
 llvm = ["dep:inkwell", "dep:ayize-rt", "dep:ayize-rt-std"]
+# Inclui os drivers SQL na ponte nativa (AEP-0022 Fase 4): encaminha para
+# `ayize-rt-std/sql` (que liga `ayize-interp/sql` → `ayize-stdlib/sql`). Só tem efeito
+# com a feature `llvm` (a ponte só existe aí). Sem ela, `import sql` no nativo cai em
+# fallback (JIT) / erro limpo (AOT) — igual ao interpretador sem a feature `sql`.
+sql = ["ayize-rt-std?/sql"]
 
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }

@@ -525,3 +525,190 @@ fn trampoline_leak_free_loop() {
     }
     assert!(best <= 0, "callback loop must return to baseline — trampoline must not leak (delta {best})");
 }
+
+// ── AEP-0022 Fase 4: módulos EFEITOSOS (io/fs/os/sql) a cruzar a fronteira ────────────────
+//
+// Estas chamadas executam efeitos de SO REAIS (escrever/ler ficheiros, env, SQLite) pelo MESMO
+// código de `ayize-stdlib` que o interpretador usa — a ponte só marshala os valores. Os caminhos
+// são DETERMINÍSTICOS e auto-contidos (ficheiros/DB em `std::env::temp_dir()` com nomes únicos),
+// por isso não dependem da rede nem de um servidor.
+
+/// Constrói um `AyValue` Str a partir de um `&str` (dono do chamador).
+unsafe fn ay_str(s: &str) -> AyValue {
+    let raw = ayize_rt_str_from(s.as_ptr(), s.len());
+    let v = ayize_rt_box_str(raw);
+    ayize_rt::ayize_rt_release(raw as *mut u8);
+    v
+}
+
+/// Caminho temporário único (PID + contador atómico) para um teste efeitoso isolado.
+fn temp_path(suffix: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    let mut p = std::env::temp_dir();
+    p.push(format!("ayz_rtstd_p4_{}_{}_{}", std::process::id(), n, suffix));
+    p.to_string_lossy().into_owned()
+}
+
+#[test]
+fn effect_io_write_then_read() {
+    unsafe {
+        let path = temp_path("io.txt");
+        // io.write(path, "hi from p4") → Ok(nil); o ficheiro fica com o conteúdo.
+        let pa = ay_str(&path);
+        let ca = ay_str("hi from p4");
+        let w = call("io", "write", &[pa, ca]);
+        assert_eq!(ayize_rt_dyn_error(), 0, "io.write must not error");
+        assert!(matches!(ayvalue_to_value(w).unwrap(), Value::Result(true, _)));
+        ayize_rt_val_release(w);
+        // Efeito real: o ficheiro existe com o conteúdo escrito.
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hi from p4");
+        // io.read_to_string(path) → Ok("hi from p4").
+        let r = call("io", "read_to_string", &[pa]);
+        assert_eq!(ayize_rt_dyn_error(), 0);
+        match ayvalue_to_value(r).unwrap() {
+            Value::Result(true, inner) => {
+                assert!(matches!(&*inner, Value::Str(s) if &***s == "hi from p4"));
+            }
+            other => panic!("expected Ok(str), got {other:?}"),
+        }
+        ayize_rt_val_release(r);
+        ayize_rt_val_release(pa);
+        ayize_rt_val_release(ca);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[test]
+fn effect_fs_exists_and_size() {
+    unsafe {
+        let path = temp_path("fs.txt");
+        std::fs::write(&path, "abcde").unwrap();
+        let pa = ay_str(&path);
+        // fs.exists(path) → true
+        let e = call("fs", "exists", &[pa]);
+        assert_eq!(ayize_rt_dyn_error(), 0);
+        assert!(matches!(ayvalue_to_value(e).unwrap(), Value::Bool(true)));
+        ayize_rt_val_release(e);
+        // fs.size(path) → Ok(5)
+        let s = call("fs", "size", &[pa]);
+        match ayvalue_to_value(s).unwrap() {
+            Value::Result(true, inner) => assert!(matches!(&*inner, Value::Int(5))),
+            other => panic!("expected Ok(5), got {other:?}"),
+        }
+        ayize_rt_val_release(s);
+        ayize_rt_val_release(pa);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[test]
+fn effect_os_env_roundtrip() {
+    unsafe {
+        // os.set_env(k, v) (efeito no processo) → os.env(k) lê de volta.
+        let key = format!("AYZ_RTSTD_P4_{}", std::process::id());
+        let ka = ay_str(&key);
+        let va = ay_str("env-value");
+        let set = call("os", "set_env", &[ka, va]);
+        assert_eq!(ayize_rt_dyn_error(), 0, "os.set_env must not error");
+        ayize_rt_val_release(set);
+        // os.env(k) → "env-value" (Str, não Result — API ?string).
+        let got = call("os", "env", &[ka]);
+        assert!(matches!(ayvalue_to_value(got).unwrap(), Value::Str(s) if &**s == "env-value"));
+        ayize_rt_val_release(got);
+        ayize_rt_val_release(ka);
+        ayize_rt_val_release(va);
+    }
+}
+
+#[cfg(feature = "sql")]
+#[test]
+fn effect_sqlite_create_insert_query() {
+    unsafe {
+        // O caminho NATIVO determinístico mais forte: CREATE + INSERT + SELECT sobre um ficheiro
+        // SQLite real, sem servidor. As três free functions (`sqlite_exec`/`sqlite_query`) baixam
+        // pela ponte; o efeito (o ficheiro .db) é idêntico ao do interpretador.
+        let db = temp_path("db.sqlite");
+        let _ = std::fs::remove_file(&db);
+        let dba = ay_str(&db);
+
+        let exec = |sql: &str| -> i64 {
+            let s = ay_str(sql);
+            let r = call("sql", "sqlite_exec", &[dba, s]);
+            assert_eq!(ayize_rt_dyn_error(), 0, "sqlite_exec must not error: {sql}");
+            let n = match ayvalue_to_value(r).unwrap() {
+                Value::Result(true, inner) => match &*inner {
+                    Value::Int(n) => *n,
+                    other => panic!("exec Ok inner not Int: {other:?}"),
+                },
+                other => panic!("exec not Ok: {other:?}"),
+            };
+            ayize_rt_val_release(r);
+            ayize_rt_val_release(s);
+            n
+        };
+        exec("CREATE TABLE t (id INTEGER, name TEXT)");
+        exec("INSERT INTO t (id, name) VALUES (1, 'alice')");
+        exec("INSERT INTO t (id, name) VALUES (2, 'bob')");
+
+        // sqlite_query → Ok(list[map]) com 2 linhas.
+        let qsql = ay_str("SELECT id, name FROM t ORDER BY id");
+        let q = call("sql", "sqlite_query", &[dba, qsql]);
+        assert_eq!(ayize_rt_dyn_error(), 0, "sqlite_query must not error");
+        match ayvalue_to_value(q).unwrap() {
+            Value::Result(true, inner) => match &*inner {
+                Value::List(rows) => {
+                    let rows = rows.borrow();
+                    assert_eq!(rows.len(), 2, "expected 2 rows");
+                    // primeira linha {id: 1, name: "alice"}
+                    if let Value::Map(p) = &rows[0] {
+                        let p = p.borrow();
+                        assert_eq!(p[0].0, "id");
+                        assert!(matches!(p[0].1, Value::Int(1)));
+                        assert_eq!(p[1].0, "name");
+                        assert!(matches!(&p[1].1, Value::Str(s) if &***s == "alice"));
+                    } else {
+                        panic!("row 0 not a map");
+                    }
+                }
+                other => panic!("query Ok inner not List: {other:?}"),
+            },
+            other => panic!("query not Ok: {other:?}"),
+        }
+        ayize_rt_val_release(q);
+        ayize_rt_val_release(qsql);
+        ayize_rt_val_release(dba);
+        let _ = std::fs::remove_file(&db);
+    }
+}
+
+#[test]
+fn effect_leak_free_loop() {
+    let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Um laço de write/read de ficheiro pela ponte tem de regressar à linha de base — as strings de
+    // caminho/conteúdo e os Results marshalados são todos net 0. Mesma técnica do `leak_free_loop`.
+    let path = temp_path("leak.txt");
+    let mut best = i64::MAX;
+    for _ in 0..50 {
+        let base = ayize_rt_live_count();
+        unsafe {
+            for _ in 0..20 {
+                let pa = ay_str(&path);
+                let ca = ay_str("loop-content");
+                let w = call("io", "write", &[pa, ca]);
+                ayize_rt_val_release(w);
+                let r = call("io", "read_to_string", &[pa]);
+                ayize_rt_val_release(r);
+                ayize_rt_val_release(pa);
+                ayize_rt_val_release(ca);
+            }
+        }
+        best = best.min(ayize_rt_live_count() - base);
+        if best <= 0 {
+            break;
+        }
+    }
+    let _ = std::fs::remove_file(&path);
+    assert!(best <= 0, "effect loop must return to baseline — no leaks in the bridge (delta {best})");
+}
