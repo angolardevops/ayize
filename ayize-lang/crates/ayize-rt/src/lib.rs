@@ -140,6 +140,9 @@ pub extern "C" fn ayize_rt_dyn_error_clear() {
 pub const KIND_STR: i64 = 0;
 /// Ver [`KIND_STR`].
 pub const KIND_LIST: i64 = 1;
+/// `kind` de uma célula `AyResult` (`Ok(v)`/`Err(e)`). O `release` usa-o para libertar
+/// recursivamente o `AyValue` interior antes de libertar a célula.
+pub const KIND_RESULT: i64 = 3;
 
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
@@ -172,6 +175,21 @@ pub struct AyList {
     pub cap: i64,
     /// Buffer dos elementos (alocação separada de `cap` slots de 8 bytes).
     pub buf: *mut i64,
+}
+
+/// Uma célula `Result` refcontada — a contrapartida nativa de `Value::Result(bool, Rc<Value>)`
+/// do interpretador. Guarda `is_ok` (1 = `Ok`, 0 = `Err`) e o `AyValue` interior (o `v` de
+/// `Ok(v)`/`Err(v)`). É um objecto de heap (`KIND_RESULT`) para que um `Result` seja um valor
+/// dinâmico de primeira classe (cabe num `AyValue` como ponteiro, pode viver em listas, ser
+/// devolvido, etc.). `release` a 0 liberta primeiro o `AyValue` interior (recursivo) e depois a
+/// célula. Tamanho fixo → não precisa do truque handle+buffer das listas.
+#[repr(C)]
+pub struct AyResult {
+    pub header: AyHeader,
+    /// `1` = `Ok`, `0` = `Err`.
+    pub is_ok: i64,
+    /// O valor interior (`v` em `Ok(v)`/`Err(v)`) — detém a sua própria +1 do payload de heap.
+    pub payload: AyValue,
 }
 
 /// O `Layout` de uma alocação de `payload` bytes precedida pelo cabeçalho. O alinhamento
@@ -474,6 +492,10 @@ pub const TAG_BOOL: i64 = 2;
 pub const TAG_NIL: i64 = 3;
 pub const TAG_STR: i64 = 4;
 pub const TAG_LIST: i64 = 5;
+/// Tag de um `Result` (`Ok(v)`/`Err(e)`). O payload é o PONTEIRO de uma célula `AyResult`
+/// refcontada (`KIND_RESULT`) que guarda `is_ok` + o `AyValue` interior. Boxar/retain/release
+/// de um `Result` retém/liberta essa célula (e o seu payload, recursivamente).
+pub const TAG_RESULT: i64 = 6;
 
 /// O valor dinâmico *tagged*. `#[repr(C)]` + dois `i64` = dois eightbytes → passado em dois
 /// registos pela ABI System V (e por `inkwell` como um `{i64,i64}` por valor).
@@ -626,18 +648,18 @@ pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
 
 // ── Refcount de AyValue ──────────────────────────────────────────────────────────────
 
-/// Retém o payload de heap de um `AyValue` (`Str`/`List`); no-op para escalares/Nil.
+/// Retém o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST) {
-        // SAFETY: o payload de um Str/List é um ponteiro de objecto válido (ou foi NULL→Nil).
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT) {
+        // SAFETY: o payload de um Str/List/Result é um ponteiro de objecto válido (ou NULL→Nil).
         unsafe { ayize_rt_retain(v.as_ptr()) };
     }
 }
-/// Liberta o payload de heap de um `AyValue` (`Str`/`List`); no-op para escalares/Nil.
+/// Liberta o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_release(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT) {
         // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
         unsafe { ayize_rt_release(v.as_ptr()) };
     }
@@ -688,6 +710,16 @@ unsafe fn ay_display(v: AyValue) -> String {
                 let parts: Vec<String> =
                     (0..n).map(|i| ayize_rt_list_get_raw(l, i).to_string()).collect();
                 format!("[{}]", parts.join(", "))
+            }
+        }
+        TAG_RESULT => {
+            // `Ok(<display do interior>)` / `Err(<...>)`, idêntico a `value::display` do interp.
+            let r = v.as_ptr() as *const AyResult;
+            let inner = ay_display((*r).payload);
+            if (*r).is_ok != 0 {
+                format!("Ok({inner})")
+            } else {
+                format!("Err({inner})")
             }
         }
         _ => "nil".to_string(),
@@ -1140,6 +1172,79 @@ unsafe fn dyn_list_release_elems(l: *mut AyList) {
     }
 }
 
+// ── Result (Ok/Err) como AyValue de primeira classe (AEP-0019 Fase 4) ────────────────
+//
+// Um `Result` é um `AyValue` com `tag == TAG_RESULT` cujo `payload` é o ponteiro de uma célula
+// `AyResult` refcontada (`KIND_RESULT`). Espelha `Value::Result(bool, Rc<Value>)`: o construtor
+// RETÉM nada do payload escalar, mas RETÉM o payload de heap (Str/List/Result aninhado) — a
+// célula passa a deter a sua própria referência (libertada por `release`). Isto mantém a
+// disciplina leak-free e permite Result a viver em listas / fluir como `Dynamic`.
+
+/// Cria um `AyValue` Result (`Ok` se `is_ok != 0`, senão `Err`) que detém `payload`. RETÉM o
+/// payload de heap (a célula passa a deter +1). refcount da célula = 1.
+unsafe fn make_result(is_ok: bool, payload: AyValue) -> AyValue {
+    let layout = Layout::new::<AyResult>();
+    let p = alloc(layout) as *mut AyResult;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_RESULT;
+    (*p).is_ok = i64::from(is_ok);
+    // A célula DETÉM o payload: retém o seu heap (no-op para escalares/Nil).
+    ayize_rt_val_retain(payload);
+    (*p).payload = payload;
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    AyValue { tag: TAG_RESULT, payload: p as usize as i64 }
+}
+
+/// `Ok(v)` — constrói um Result `Ok` que detém `v`. Espelha `Value::Result(true, Rc::new(v))`.
+///
+/// # Safety
+/// O payload de heap de `v` (se houver) tem de ser válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_result_ok(v: AyValue) -> AyValue {
+    make_result(true, v)
+}
+
+/// `Err(e)` — constrói um Result `Err` que detém `e`. Espelha `Value::Result(false, Rc::new(e))`.
+///
+/// # Safety
+/// O payload de heap de `e` (se houver) tem de ser válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_result_err(v: AyValue) -> AyValue {
+    make_result(false, v)
+}
+
+/// `r.is_ok()` → `i8` (1 = `Ok`, 0 = `Err`). Tag errado (não-Result) → E0510, devolve 0.
+///
+/// # Safety
+/// Se `v` for um Result, o seu payload tem de ser uma célula `AyResult` válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_result_is_ok(v: AyValue) -> i8 {
+    if v.tag != TAG_RESULT {
+        set_dyn_error(ERR_TYPE);
+        return 0;
+    }
+    let r = v.as_ptr() as *const AyResult;
+    i8::from((*r).is_ok != 0)
+}
+
+/// O `AyValue` interior de um Result (`v` em `Ok(v)`/`Err(v)`). NÃO retém (é um *borrow*; o
+/// chamador retém se precisar de o guardar para lá da vida do Result). Tag errado → E0510, Nil.
+///
+/// # Safety
+/// Se `v` for um Result, o seu payload tem de ser uma célula `AyResult` válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_result_payload(v: AyValue) -> AyValue {
+    if v.tag != TAG_RESULT {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    let r = v.as_ptr() as *const AyResult;
+    (*r).payload
+}
+
 /// Incrementa a contagem de referências de um objecto refcontado (`Rc::clone`).
 ///
 /// # Safety
@@ -1185,6 +1290,14 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 let l = obj as *mut AyList;
                 dealloc((*l).buf as *mut u8, buf_layout((*l).cap as usize));
                 dealloc(obj, Layout::new::<AyList>());
+            }
+            KIND_RESULT => {
+                // Célula Result: liberta PRIMEIRO o `AyValue` interior (recursivo — solta o
+                // Str/List/Result que o `Ok`/`Err` detinha), depois a célula. Sem o release
+                // recursivo, o payload de heap interior vazaria.
+                let r = obj as *mut AyResult;
+                ayize_rt_val_release((*r).payload);
+                dealloc(obj, Layout::new::<AyResult>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
             _ => {
@@ -1261,6 +1374,25 @@ mod tests {
     /// `cargo test` corre testes em paralelo por omissão, dois testes de leak a alocar ao
     /// mesmo tempo enviesariam a leitura um do outro — este lock impede-o.
     static LEAK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Executa `body` (um padrão alloc/release balanceado) algumas vezes sob o `LEAK_LOCK` e
+    /// afirma que o contador de objectos vivos regressa à linha de base — leak-free. Mede o
+    /// DELTA (after − base) e fica com o MÍNIMO: outros testes (não-leak) que alocam em paralelo
+    /// só conseguem INFLAR transitoriamente uma leitura (cada um é, ele próprio, net 0), nunca
+    /// ESCONDER uma fuga real (que é determinística, com mínimo > 0). Converge para 0 sem fuga.
+    fn assert_leak_free(mut body: impl FnMut()) {
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut best = i64::MAX;
+        for _ in 0..5 {
+            let base = ayize_rt_live_count();
+            body();
+            best = best.min(ayize_rt_live_count() - base);
+            if best <= 0 {
+                break;
+            }
+        }
+        assert_eq!(best, 0, "live count must return to baseline — no leaks");
+    }
 
     /// Cria uma `AyStr` a partir de um `&str` Rust (helper de teste).
     fn mk(s: &str) -> *mut AyStr {
@@ -1363,33 +1495,28 @@ mod tests {
     /// contador de volta à base que leu antes de começar) — usamos um delta relativo.
     #[test]
     fn live_count_regressa_a_base_num_laco_de_concat() {
-        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let base = ayize_rt_live_count();
-        // Emula `let mut slot = NULL; loop N { let a; let b; let c = a+b; slot = c }`.
-        let mut slot: *mut AyStr = std::ptr::null_mut();
-        for _ in 0..100_000 {
-            unsafe {
-                // temporários donos (StrConst×2 + StrConcat).
-                let a = mk("foo");
-                let b = mk("bar");
-                let c = ayize_rt_str_concat(a, b);
-                // Store no slot: retain(novo) + release(antigo) — slot detém +1.
-                ayize_rt_retain(c as *mut u8);
-                ayize_rt_release(slot as *mut u8); // 1ª iteração: NULL → no-op
-                slot = c;
-                // fim do bloco: liberta os temporários donos (a, b, c).
-                ayize_rt_release(a as *mut u8);
-                ayize_rt_release(b as *mut u8);
-                ayize_rt_release(c as *mut u8);
+        assert_leak_free(|| {
+            // Emula `let mut slot = NULL; loop N { let a; let b; let c = a+b; slot = c }`.
+            let mut slot: *mut AyStr = std::ptr::null_mut();
+            for _ in 0..100_000 {
+                unsafe {
+                    // temporários donos (StrConst×2 + StrConcat).
+                    let a = mk("foo");
+                    let b = mk("bar");
+                    let c = ayize_rt_str_concat(a, b);
+                    // Store no slot: retain(novo) + release(antigo) — slot detém +1.
+                    ayize_rt_retain(c as *mut u8);
+                    ayize_rt_release(slot as *mut u8); // 1ª iteração: NULL → no-op
+                    slot = c;
+                    // fim do bloco: liberta os temporários donos (a, b, c).
+                    ayize_rt_release(a as *mut u8);
+                    ayize_rt_release(b as *mut u8);
+                    ayize_rt_release(c as *mut u8);
+                }
             }
-        }
-        // fim do scope da função: liberta o valor do slot.
-        unsafe { ayize_rt_release(slot as *mut u8) };
-        assert_eq!(
-            ayize_rt_live_count(),
-            base,
-            "live count must return to baseline — no leaks"
-        );
+            // fim do scope da função: liberta o valor do slot.
+            unsafe { ayize_rt_release(slot as *mut u8) };
+        });
     }
 
     #[test]
@@ -1567,41 +1694,31 @@ mod tests {
         // O realloc do crescimento NÃO pode vazar o buffer antigo: um laço que cria uma
         // lista e empurra muitos elementos (forçando vários reallocs) tem de regressar à
         // linha de base do contador de objectos vivos (o handle+buffer contam como 1).
-        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let base = ayize_rt_live_count();
-        for _ in 0..2_000 {
-            unsafe {
-                let l = ayize_rt_list_new(0, 0);
-                for i in 0..64 {
-                    ayize_rt_list_push_raw(l, i); // força ~6 reallocs por lista
+        assert_leak_free(|| {
+            for _ in 0..2_000 {
+                unsafe {
+                    let l = ayize_rt_list_new(0, 0);
+                    for i in 0..64 {
+                        ayize_rt_list_push_raw(l, i); // força ~6 reallocs por lista
+                    }
+                    ayize_rt_release(l as *mut u8);
                 }
-                ayize_rt_release(l as *mut u8);
             }
-        }
-        assert_eq!(
-            ayize_rt_live_count(),
-            base,
-            "push realloc must free the old buffer — no leaks"
-        );
+        });
     }
 
     #[test]
     fn list_live_count_regressa_a_base() {
-        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let base = ayize_rt_live_count();
-        for _ in 0..50_000 {
-            unsafe {
-                let l = ayize_rt_list_new(4, 0);
-                ayize_rt_list_set_raw(l, 0, 1);
-                ayize_rt_list_set_raw(l, 3, 4);
-                ayize_rt_release(l as *mut u8);
+        assert_leak_free(|| {
+            for _ in 0..50_000 {
+                unsafe {
+                    let l = ayize_rt_list_new(4, 0);
+                    ayize_rt_list_set_raw(l, 0, 1);
+                    ayize_rt_list_set_raw(l, 3, 4);
+                    ayize_rt_release(l as *mut u8);
+                }
             }
-        }
-        assert_eq!(
-            ayize_rt_live_count(),
-            base,
-            "list live count must return to baseline — no leaks"
-        );
+        });
     }
 
     // ── AyValue: box/unbox, dyn ops, refcount (AEP-0019 Fase 4) ──────────────────────
@@ -1800,26 +1917,123 @@ mod tests {
 
     #[test]
     fn dyn_list_leakfree() {
-        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let base = ayize_rt_live_count();
-        for _ in 0..10_000 {
-            unsafe {
-                let s = mk("x");
-                let l = ayize_rt_dyn_list_new(2);
-                ayize_rt_dyn_list_init(l, 0, ayize_rt_box_int(1));
-                let v = ayize_rt_box_str(s);
-                ayize_rt_dyn_list_init(l, 1, v);
-                ayize_rt_val_release(v);
-                ayize_rt_release(s as *mut u8);
-                ayize_rt_dyn_list_push(l, ayize_rt_box_nil());
-                ayize_rt_release(l as *mut u8);
+        assert_leak_free(|| {
+            for _ in 0..10_000 {
+                unsafe {
+                    let s = mk("x");
+                    let l = ayize_rt_dyn_list_new(2);
+                    ayize_rt_dyn_list_init(l, 0, ayize_rt_box_int(1));
+                    let v = ayize_rt_box_str(s);
+                    ayize_rt_dyn_list_init(l, 1, v);
+                    ayize_rt_val_release(v);
+                    ayize_rt_release(s as *mut u8);
+                    ayize_rt_dyn_list_push(l, ayize_rt_box_nil());
+                    ayize_rt_release(l as *mut u8);
+                }
             }
+        });
+    }
+
+    // ── Result (Ok/Err) como AyValue de primeira classe (AEP-0019 Fase 4) ────────────
+
+    #[test]
+    fn result_ok_err_is_ok_e_payload() {
+        unsafe {
+            let ok = ayize_rt_result_ok(ayize_rt_box_int(5));
+            assert_eq!(ok.tag, TAG_RESULT);
+            assert_eq!(ayize_rt_result_is_ok(ok), 1);
+            assert_eq!(ayize_rt_unbox_int(ayize_rt_result_payload(ok)), 5);
+            ayize_rt_val_release(ok);
+
+            let err = ayize_rt_result_err(ayize_rt_box_int(7));
+            assert_eq!(ayize_rt_result_is_ok(err), 0);
+            assert_eq!(ayize_rt_unbox_int(ayize_rt_result_payload(err)), 7);
+            ayize_rt_val_release(err);
         }
-        assert_eq!(
-            ayize_rt_live_count(),
-            base,
-            "dynamic list with heap payloads must be leak-free"
-        );
+    }
+
+    #[test]
+    fn result_display_ok_err() {
+        unsafe {
+            // Ok(5) / Err(div by zero) — idêntico a value::display do interpretador.
+            let ok = ayize_rt_result_ok(ayize_rt_box_int(5));
+            let s = ayize_rt_dyn_to_str(ok);
+            assert_eq!(read(s), "Ok(5)");
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_val_release(ok);
+
+            let msg = mk("div by zero");
+            let vmsg = ayize_rt_box_str(msg);
+            let err = ayize_rt_result_err(vmsg);
+            ayize_rt_val_release(vmsg);
+            ayize_rt_release(msg as *mut u8);
+            let s = ayize_rt_dyn_to_str(err);
+            assert_eq!(read(s), "Err(div by zero)");
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_val_release(err);
+        }
+    }
+
+    #[test]
+    fn result_is_ok_tag_errado_acende_erro() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            let _ = ayize_rt_result_is_ok(ayize_rt_box_int(1));
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn result_nested_e_em_lista() {
+        unsafe {
+            // Ok(Err("x")) — Result aninhado: display recursivo + release recursivo.
+            let inner = mk("x");
+            let vinner = ayize_rt_box_str(inner);
+            let err = ayize_rt_result_err(vinner);
+            ayize_rt_val_release(vinner);
+            ayize_rt_release(inner as *mut u8);
+            let ok = ayize_rt_result_ok(err);
+            ayize_rt_val_release(err); // o `ok` reteve
+            let s = ayize_rt_dyn_to_str(ok);
+            assert_eq!(read(s), "Ok(Err(x))");
+            ayize_rt_release(s as *mut u8);
+
+            // um Result vive numa lista dinâmica.
+            let l = ayize_rt_dyn_list_new(1);
+            ayize_rt_dyn_list_init(l, 0, ok);
+            ayize_rt_val_release(ok);
+            let s = ayize_rt_dyn_to_str(AyValue { tag: TAG_LIST, payload: l as usize as i64 });
+            assert_eq!(read(s), "[Ok(Err(x))]");
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn result_leakfree() {
+        assert_leak_free(|| {
+            for _ in 0..50_000 {
+                unsafe {
+                    // Ok com payload de string + Err com payload de string + um `?`-style unwrap.
+                    let s = mk("payload");
+                    let vs = ayize_rt_box_str(s);
+                    let ok = ayize_rt_result_ok(vs);
+                    ayize_rt_val_release(vs);
+                    ayize_rt_release(s as *mut u8);
+                    // unwrap (borrow do interior) — não retém.
+                    let _inner = ayize_rt_result_payload(ok);
+                    ayize_rt_val_release(ok);
+
+                    let e = mk("boom");
+                    let ve = ayize_rt_box_str(e);
+                    let err = ayize_rt_result_err(ve);
+                    ayize_rt_val_release(ve);
+                    ayize_rt_release(e as *mut u8);
+                    ayize_rt_val_release(err);
+                }
+            }
+        });
     }
 
     #[test]

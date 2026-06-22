@@ -48,6 +48,10 @@ pub enum MirValue {
     /// atribuição indexada mutam o `Vec` partilhado, por isso todos os aliases vêem a
     /// mudança (mesmo aliasing que o JIT/AOT preservam pelo handle que nunca se move).
     List(Rc<RefCell<Vec<MirValue>>>),
+    /// Um `Result` (`Ok(v)`/`Err(v)`) — espelha `Value::Result(bool, Rc<Value>)` do
+    /// interpretador (`true` = `Ok`). Um valor dinâmico de primeira classe; mostra-se como
+    /// `Ok(..)`/`Err(..)`, igual a `value::display`. Espelha a célula `AyResult` do runtime.
+    Result(bool, Rc<MirValue>),
     /// Um struct: índice do tipo + campos por ordem. Os campos vivem num
     /// `Rc<RefCell<…>>` para dar **semântica de referência** (como o `Rc` do
     /// interpretador e o ponteiro do JIT): `StructSet` muta o struct partilhado
@@ -84,6 +88,8 @@ impl MirValue {
                 let parts: Vec<String> = fs.borrow().iter().map(MirValue::display).collect();
                 format!("{{{}}}", parts.join(", "))
             }
+            MirValue::Result(true, v) => format!("Ok({})", v.display()),
+            MirValue::Result(false, v) => format!("Err({})", v.display()),
         }
     }
 }
@@ -404,6 +410,30 @@ fn eval_function(
                         }
                     }
                 }
+                Inst::ResultOk { value } => {
+                    Some(MirValue::Result(true, Rc::new(get(&values, *value)?)))
+                }
+                Inst::ResultErr { value } => {
+                    Some(MirValue::Result(false, Rc::new(get(&values, *value)?)))
+                }
+                Inst::ResultIsOk { value } => match get(&values, *value)? {
+                    MirValue::Result(ok, _) => Some(MirValue::Bool(ok)),
+                    other => {
+                        return Err(format!(
+                            "E0510 `is_ok` on a non-Result value (got {})",
+                            dyn_type_name(&other)
+                        ))
+                    }
+                },
+                Inst::ResultPayload { value } => match get(&values, *value)? {
+                    MirValue::Result(_, inner) => Some((*inner).clone()),
+                    other => {
+                        return Err(format!(
+                            "E0510 cannot unwrap a non-Result value (got {})",
+                            dyn_type_name(&other)
+                        ))
+                    }
+                },
                 Inst::Unsupported => {
                     return Err("Unsupported node reached (should be fallback)".to_string())
                 }
@@ -561,6 +591,7 @@ fn dyn_type_name(v: &MirValue) -> &'static str {
         MirValue::List(_) => "list",
         MirValue::Tuple(_) => "tuple",
         MirValue::Struct(..) => "struct",
+        MirValue::Result(..) => "result",
     }
 }
 
@@ -651,6 +682,8 @@ fn mir_equal(a: &MirValue, b: &MirValue) -> bool {
             let (x, y) = (x.borrow(), y.borrow());
             x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| mir_equal(p, q))
         }
+        // Result: igual variante (Ok/Err) + interior igual — espelha `Value::eq` do interp.
+        (Result(oa, a), Result(ob, b)) => oa == ob && mir_equal(a, b),
         _ => false,
     }
 }

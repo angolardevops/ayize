@@ -132,7 +132,26 @@ const CORPUS: &[Case] = &[
     fb("fn main() { let xs = [1, 2, 3]  print(\"xs = ${xs}\") }\n"),
     // ── fora do subset: tuplo com string → JIT cai no interpretador; mesma saída ──
     fb("fn main() -> int { let t = (1, \"x\")  let (a, b) = t  return a }\n"),
-    // ── Result/`?` diferido → fallback; equivalência mantém-se via interpretador ──
+    // ── Result + `?` (AEP-0019 Fase 4): compilam pelo JIT (não caem no interp) ──────────
+    // o guarda clássico: `Ok(5)` / `Err(div by zero)` (Display idêntico ao interpretador).
+    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { let r = checked_div(10, 2)  print(r) }\n"),
+    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { let r = checked_div(10, 0)  print(r) }\n"),
+    // `?` propaga o Err para uma fn que devolve Result, que o passa a `main` (que imprime).
+    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() {\n  let x = checked_div(10, 0)?\n  return Ok(x + 1)\n}\nfn main() { print(run()) }\n"),
+    // `?` em Ok desempacota e continua.
+    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() {\n  let x = checked_div(20, 4)?\n  return Ok(x + 100)\n}\nfn main() { print(run()) }\n"),
+    // is_ok / is_err (forma livre e fluente).
+    c("fn main() { let r = Ok(1)  print(is_ok(r))  print(is_err(r)) }\n"),
+    c("fn main() { let r = Err(\"x\")  print(r.is_ok())  print(r.is_err()) }\n"),
+    // unwrap_or (forma livre e fluente) — Ok → interior; Err → default.
+    c("fn main() { let r = Ok(42)  print(unwrap_or(r, 0)) }\n"),
+    c("fn main() { let r = Err(\"boom\")  print(r.unwrap_or(7)) }\n"),
+    // match Ok(x)/Err(e) sobre um Result.
+    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  let r = checked_div(9, 3)\n  match r {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n"),
+    c("fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  let r = checked_div(9, 0)\n  match r {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n"),
+    // Result a viver numa lista heterogénea (valor de primeira classe).
+    c("fn main() { let xs = [Ok(1), Err(\"e\")]  print(xs[0])  print(xs[1]) }\n"),
+    // ── Result/`?` cujo `main` devolve o payload (Dynamic) → fallback; mesma saída ──
     fb("fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) }\nfn main() -> int { let r = safe(7)?  return r }\n"),
 ];
 

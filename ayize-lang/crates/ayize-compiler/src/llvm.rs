@@ -104,10 +104,10 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
         return Err(
             "native build: this program uses features outside the compiled subset \
              (numeric/control-flow/struct/tuple plus strings, `print`, scalar/string \
-             interpolation and dynamic/heterogeneous scalar/string/list values compile to \
-             native; sets, maps, closures, struct/tuple as dynamic payloads, stdlib calls \
-             and Result/? are not yet supported). AOT is opt-in — run it with `ayize run` \
-             (interpreter) instead."
+             interpolation, dynamic/heterogeneous scalar/string/list values and Result/`?` \
+             (Ok/Err/?/is_ok/is_err/unwrap_or/match) compile to native; sets, maps, closures, \
+             struct/tuple as dynamic payloads and stdlib calls are not yet supported). AOT is \
+             opt-in — run it with `ayize run` (interpreter) instead."
                 .to_string(),
         );
     }
@@ -996,6 +996,51 @@ impl<'ctx> Codegen<'ctx> {
                 Some(None)
             }
             // Não deveria chegar aqui (has_unsupported() já filtrou); defensivo.
+            // ── Result (Ok/Err) + `?` (AEP-0019 Fase 4) ──────────────────────────────
+            Inst::ResultOk { value } | Inst::ResultErr { value } => {
+                // ayize_rt_result_ok/_err(AyValue) -> AyValue (Dynamic, tag Result; +1, dono).
+                let fname = if matches!(inst, Inst::ResultOk { .. }) {
+                    "ayize_rt_result_ok"
+                } else {
+                    "ayize_rt_result_err"
+                };
+                let f = self.module.get_function(fname)?;
+                let v = self.val(values, *value)?;
+                let r = self.builder.build_call(f, &[v.into()], "result").ok()?;
+                some(r.try_as_basic_value().left()?)
+            }
+            Inst::ResultIsOk { value } => {
+                // ayize_rt_result_is_ok(AyValue) -> i8; trunca para i1 (Bool).
+                let f = self.module.get_function("ayize_rt_result_is_ok")?;
+                let v = self.val(values, *value)?;
+                let i8v = self
+                    .builder
+                    .build_call(f, &[v.into()], "is_ok")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?
+                    .into_int_value();
+                let b = self
+                    .builder
+                    .build_int_truncate(i8v, self.ctx.bool_type(), "tobool")
+                    .ok()?;
+                some(b.into())
+            }
+            Inst::ResultPayload { value } => {
+                // ayize_rt_result_payload(AyValue) -> AyValue (BORROW: não retém). Para ser um
+                // temporário-DONO (sobreviver para lá do Result), RETEMOS aqui (+1) — equilibrado
+                // pelo release de fim de bloco (ver `inst_owns_ref`).
+                let f = self.module.get_function("ayize_rt_result_payload")?;
+                let v = self.val(values, *value)?;
+                let p = self
+                    .builder
+                    .build_call(f, &[v.into()], "payload")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                self.retain_ty(&Ty::Dynamic, p)?; // toma a sua própria +1
+                some(p)
+            }
             Inst::Unsupported => None,
         }
     }
@@ -1934,6 +1979,10 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_dyn_list_push", ayize_rt::ayize_rt_dyn_list_push as *const () as usize),
         ("ayize_rt_dyn_error", ayize_rt::ayize_rt_dyn_error as *const () as usize),
         ("ayize_rt_dyn_error_clear", ayize_rt::ayize_rt_dyn_error_clear as *const () as usize),
+        ("ayize_rt_result_ok", ayize_rt::ayize_rt_result_ok as *const () as usize),
+        ("ayize_rt_result_err", ayize_rt::ayize_rt_result_err as *const () as usize),
+        ("ayize_rt_result_is_ok", ayize_rt::ayize_rt_result_is_ok as *const () as usize),
+        ("ayize_rt_result_payload", ayize_rt::ayize_rt_result_payload as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -2048,6 +2097,12 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     // flag de erro dinâmico: dyn_error()->i64; dyn_error_clear()
     decl("ayize_rt_dyn_error", i64t.fn_type(&[], false));
     decl("ayize_rt_dyn_error_clear", void.fn_type(&[], false));
+    // ── Result (Ok/Err) + `?` (AEP-0019 Fase 4) ──
+    // result_ok/_err(AyValue)->AyValue; result_is_ok(AyValue)->i8; result_payload(AyValue)->AyValue
+    decl("ayize_rt_result_ok", ayv.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_result_err", ayv.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_result_is_ok", i8t.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_result_payload", ayv.fn_type(&[ayvt.into()], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -2071,7 +2126,14 @@ fn inst_owns_ref(inst: &Inst) -> bool {
         | Inst::DynToStr { .. }
         | Inst::DynListNew { .. }
         | Inst::DynBinary { .. }
-        | Inst::DynUnary { .. } => true,
+        | Inst::DynUnary { .. }
+        // Result (AEP-0019 Fase 4): `ResultOk`/`ResultErr` alocam uma célula Result (+1);
+        // `ResultPayload` RETÉM o interior (+1, ver gen_inst). Todos são `Dynamic` → o release
+        // de fim de bloco usa `val_release` (que liberta a célula/o payload de heap). `ResultIsOk`
+        // produz um Bool (não é dono).
+        | Inst::ResultOk { .. }
+        | Inst::ResultErr { .. }
+        | Inst::ResultPayload { .. } => true,
         Inst::Call { ret_ty, .. } => is_ref_ty(ret_ty),
         _ => false,
     }
@@ -2753,6 +2815,70 @@ mod tests {
     #[test]
     fn leakfree_dyn_for_print() {
         let src = "fn main() { let xs = [1, \"two\", true]  for x in xs { print(x) } }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    // ── Result (Ok/Err) + `?` (AEP-0019 Fase 4) ──────────────────────────────────────
+
+    // NOTA: estes testes usam `print` (main devolve Unit, a regra escalar/unit-main do AOT).
+    // O valor escalar é unboxado das condições/`is_ok`; um `main` que devolva o PAYLOAD escalar
+    // de um Result directamente (ex.: `return unwrap_or(r, 0)` num `-> int`) tem `Ret(Dynamic)`
+    // ≠ `I64` → fallback (a equivalência mantém-se via interpretador). A correcção do valor
+    // impresso é validada contra o interpretador no `ayize-cli/tests/jit_equivalence.rs`.
+
+    #[test]
+    fn jit_result_is_ok_unwrap() {
+        // is_ok/is_err sobre Ok/Err → bool extraível para uma condição.
+        assert_eq!(int("fn main() -> int { let r = Ok(1)  if is_ok(r) { return 1 } return 0 }"), Some(1));
+        assert_eq!(int("fn main() -> int { let r = Err(\"x\")  if r.is_err() { return 1 } return 0 }"), Some(1));
+        // unwrap_or imprime (main devolve Unit) — compila e corre.
+        assert_eq!(jit_main("fn main() { let r = Ok(42)  print(unwrap_or(r, 0)) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main("fn main() { let r = Err(\"e\")  print(r.unwrap_or(7)) }"), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_try_ok_unwraps() {
+        // `?` num Ok desempacota e continua; `run` devolve Ok, main imprime o Result.
+        let src = "fn checked_div(a: int, b: int) { if b == 0 { return Err(\"div by zero\") } return Ok(a / b) } \
+                   fn run() { let x = checked_div(20, 4)?  return Ok(x + 100) } \
+                   fn main() { print(run()) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_try_err_propaga() {
+        // `?` num Err propaga o Err para fora de `run`; main imprime `Err(div by zero)`.
+        let src = "fn checked_div(a: int, b: int) { if b == 0 { return Err(\"div by zero\") } return Ok(a / b) } \
+                   fn run() { let x = checked_div(10, 0)?  return Ok(x + 1) } \
+                   fn main() { print(run()) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_match_result() {
+        let div = "fn checked_div(a: int, b: int) { if b == 0 { return Err(\"div by zero\") } return Ok(a / b) } ";
+        // match liga `v` (Ok) / `e` (Err); o corpo imprime → main devolve Unit.
+        let ok = format!("{div} fn main() {{ let r = checked_div(9, 3)  match r {{ Ok(v) => {{ print(v) }}, Err(e) => {{ print(e) }} }} }}");
+        assert_eq!(jit_main(&ok), Some(JitValue::Unit));
+        let err = format!("{div} fn main() {{ let r = checked_div(9, 0)  match r {{ Ok(v) => {{ print(v) }}, Err(e) => {{ print(e) }} }} }}");
+        assert_eq!(jit_main(&err), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn leakfree_result_loop() {
+        // STRESS: cria Ok/Err com payloads de STRING + `?` (Err early-return) num laço → o
+        // release recursivo da célula Result (e do payload de heap) e o caminho de `?`-on-Err
+        // têm de a deixar leak-free. Um double-free no early-return faria crash.
+        let src = "fn checked(s: string, b: int) { if b == 0 { return Err(\"boom: \" + s) } return Ok(b) } \
+                   fn run(i: int) { let x = checked(\"x\", i % 2)?  return Ok(x + 1) } \
+                   fn main() {\n  let mut i = 0\n  while i < 50000 { let r = run(i)  i = i + 1 }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_result_in_list() {
+        // Result a viver numa lista heterogénea, construída a cada iteração → release recursivo.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 50000 {\n    let xs = [Ok(i), Err(\"e\")]\n    i = i + 1\n  }\n}";
         assert_eq!(live_delta(src), 0);
     }
 
