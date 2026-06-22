@@ -58,6 +58,12 @@ pub enum MirValue {
     /// in-place, e leituras subsequentes (mesmo através de outra binding/`self`)
     /// veem a alteração.
     Struct(u32, Rc<RefCell<Vec<MirValue>>>),
+    /// Um mapa com ordem de inserção (chaves string → valores) — espelha
+    /// `Value::Map(Rc<RefCell<Vec<(String, Value)>>>)` do interpretador e o `AyMap` do runtime.
+    Map(Rc<RefCell<Vec<(String, MirValue)>>>),
+    /// Um conjunto com ordem de inserção (elementos únicos por igualdade) — espelha
+    /// `Value::Set(Rc<RefCell<Vec<Value>>>)` e o `AySet` do runtime.
+    Set(Rc<RefCell<Vec<MirValue>>>),
 }
 
 impl MirValue {
@@ -90,6 +96,15 @@ impl MirValue {
             }
             MirValue::Result(true, v) => format!("Ok({})", v.display()),
             MirValue::Result(false, v) => format!("Err({})", v.display()),
+            MirValue::Map(m) => {
+                let parts: Vec<String> =
+                    m.borrow().iter().map(|(k, v)| format!("{k}: {}", v.display())).collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+            MirValue::Set(s) => {
+                let parts: Vec<String> = s.borrow().iter().map(MirValue::display).collect();
+                format!("set{{{}}}", parts.join(", "))
+            }
         }
     }
 }
@@ -434,6 +449,173 @@ fn eval_function(
                         ))
                     }
                 },
+                // ── Mapas e conjuntos (AEP-0019 Fase 4) ──────────────────────────────
+                Inst::MapNew { pairs } => {
+                    let mut m: Vec<(String, MirValue)> = Vec::with_capacity(pairs.len());
+                    for (k, v) in pairs {
+                        let key = match get(&values, *k)? {
+                            MirValue::Str(s) => (*s).clone(),
+                            other => {
+                                return Err(format!(
+                                    "E0548 map keys must be strings, got {}",
+                                    dyn_type_name(&other)
+                                ))
+                            }
+                        };
+                        let val = get(&values, *v)?;
+                        // chave repetida: a última prevalece (mantém a 1ª posição).
+                        if let Some(slot) = m.iter_mut().find(|(kk, _)| *kk == key) {
+                            slot.1 = val;
+                        } else {
+                            m.push((key, val));
+                        }
+                    }
+                    Some(MirValue::Map(Rc::new(RefCell::new(m))))
+                }
+                Inst::MapGet { map, key } => {
+                    let m = as_map(&get(&values, *map)?)?;
+                    let k = key_str(&get(&values, *key)?)?;
+                    let found = m.borrow().iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone());
+                    match found {
+                        Some(v) => Some(v),
+                        None => return Err(format!("E0553 key `{k}` not found in map")),
+                    }
+                }
+                Inst::MapGetOrNil { map, key } => {
+                    let m = as_map(&get(&values, *map)?)?;
+                    let k = key_str(&get(&values, *key)?)?;
+                    let found = m.borrow().iter().find(|(kk, _)| *kk == k).map(|(_, v)| v.clone());
+                    Some(found.unwrap_or(MirValue::Nil))
+                }
+                Inst::MapInsert { map, key, value } => {
+                    let m = as_map(&get(&values, *map)?)?;
+                    let k = key_str(&get(&values, *key)?)?;
+                    let v = get(&values, *value)?;
+                    let mut b = m.borrow_mut();
+                    if let Some(slot) = b.iter_mut().find(|(kk, _)| *kk == k) {
+                        slot.1 = v;
+                    } else {
+                        b.push((k, v));
+                    }
+                    None
+                }
+                Inst::MapLen { map } => {
+                    let m = as_map(&get(&values, *map)?)?;
+                    let n = m.borrow().len() as i64;
+                    Some(MirValue::Int(n))
+                }
+                Inst::MapContains { map, key } => {
+                    let m = as_map(&get(&values, *map)?)?;
+                    let k = key_str(&get(&values, *key)?)?;
+                    let has = m.borrow().iter().any(|(kk, _)| *kk == k);
+                    Some(MirValue::Bool(has))
+                }
+                Inst::MapRemove { map, key } => {
+                    let m = as_map(&get(&values, *map)?)?;
+                    let k = key_str(&get(&values, *key)?)?;
+                    let mut b = m.borrow_mut();
+                    match b.iter().position(|(kk, _)| *kk == k) {
+                        Some(pos) => Some(b.remove(pos).1),
+                        None => Some(MirValue::Nil),
+                    }
+                }
+                Inst::MapKeysValues { map, keys } => {
+                    let m = as_map(&get(&values, *map)?)?;
+                    let out: Vec<MirValue> = if *keys {
+                        m.borrow().iter().map(|(k, _)| MirValue::Str(Rc::new(k.clone()))).collect()
+                    } else {
+                        m.borrow().iter().map(|(_, v)| v.clone()).collect()
+                    };
+                    Some(MirValue::List(Rc::new(RefCell::new(out))))
+                }
+                Inst::MapKeyAt { map, index } => {
+                    let m = as_map(&get(&values, *map)?)?;
+                    let MirValue::Int(i) = get(&values, *index)? else {
+                        return Err("MapKeyAt index is not an int".to_string());
+                    };
+                    let b = m.borrow();
+                    match b.get(i as usize) {
+                        Some((k, _)) => Some(MirValue::Str(Rc::new(k.clone()))),
+                        None => Some(MirValue::Nil),
+                    }
+                }
+                Inst::SetNew { elems } => {
+                    let mut s: Vec<MirValue> = Vec::new();
+                    for e in elems {
+                        let v = get(&values, *e)?;
+                        if !s.iter().any(|x| mir_equal(x, &v)) {
+                            s.push(v);
+                        }
+                    }
+                    Some(MirValue::Set(Rc::new(RefCell::new(s))))
+                }
+                Inst::SetLen { set } => {
+                    let s = as_set(&get(&values, *set)?)?;
+                    let n = s.borrow().len() as i64;
+                    Some(MirValue::Int(n))
+                }
+                Inst::SetAdd { set, value } => {
+                    let s = as_set(&get(&values, *set)?)?;
+                    let v = get(&values, *value)?;
+                    let mut b = s.borrow_mut();
+                    if b.iter().any(|x| mir_equal(x, &v)) {
+                        Some(MirValue::Bool(false))
+                    } else {
+                        b.push(v);
+                        Some(MirValue::Bool(true))
+                    }
+                }
+                Inst::SetContains { set, value } => {
+                    let s = as_set(&get(&values, *set)?)?;
+                    let v = get(&values, *value)?;
+                    let has = s.borrow().iter().any(|x| mir_equal(x, &v));
+                    Some(MirValue::Bool(has))
+                }
+                Inst::SetRemove { set, value } => {
+                    let s = as_set(&get(&values, *set)?)?;
+                    let v = get(&values, *value)?;
+                    let mut b = s.borrow_mut();
+                    match b.iter().position(|x| mir_equal(x, &v)) {
+                        Some(pos) => {
+                            b.remove(pos);
+                            Some(MirValue::Bool(true))
+                        }
+                        None => Some(MirValue::Bool(false)),
+                    }
+                }
+                Inst::SetBinOp { set, other, op } => {
+                    let s = as_set(&get(&values, *set)?)?;
+                    let o = as_set(&get(&values, *other)?)?;
+                    let (sb, ob) = (s.borrow(), o.borrow());
+                    let out: Vec<MirValue> = match op {
+                        0 => {
+                            // union: elementos de s + os de o que faltam.
+                            let mut out = sb.clone();
+                            for v in ob.iter() {
+                                if !out.iter().any(|x| mir_equal(x, v)) {
+                                    out.push(v.clone());
+                                }
+                            }
+                            out
+                        }
+                        1 => sb.iter().filter(|e| ob.iter().any(|x| mir_equal(x, e))).cloned().collect(),
+                        _ => sb.iter().filter(|e| !ob.iter().any(|x| mir_equal(x, e))).cloned().collect(),
+                    };
+                    Some(MirValue::Set(Rc::new(RefCell::new(out))))
+                }
+                Inst::SetToList { set } => {
+                    let s = as_set(&get(&values, *set)?)?;
+                    let copy = s.borrow().clone();
+                    Some(MirValue::List(Rc::new(RefCell::new(copy))))
+                }
+                Inst::SetElemAt { set, index } => {
+                    let s = as_set(&get(&values, *set)?)?;
+                    let MirValue::Int(i) = get(&values, *index)? else {
+                        return Err("SetElemAt index is not an int".to_string());
+                    };
+                    let e = s.borrow().get(i as usize).cloned().unwrap_or(MirValue::Nil);
+                    Some(e)
+                }
                 Inst::Unsupported => {
                     return Err("Unsupported node reached (should be fallback)".to_string())
                 }
@@ -592,6 +774,8 @@ fn dyn_type_name(v: &MirValue) -> &'static str {
         MirValue::Tuple(_) => "tuple",
         MirValue::Struct(..) => "struct",
         MirValue::Result(..) => "result",
+        MirValue::Map(_) => "map",
+        MirValue::Set(_) => "set",
     }
 }
 
@@ -668,6 +852,31 @@ fn dyn_cmp(op: CmpOp, a: MirValue, b: MirValue) -> Result<bool, String> {
 
 /// Igualdade estrutural de dois `MirValue` — espelha `Value::eq` do interpretador (numéricos
 /// com coerção Int/Float, strings, listas elemento-a-elemento, nil==nil; resto ⇒ false).
+/// O armazenamento partilhado de um mapa da MIR (pares chave→valor por ordem de inserção).
+type MapCell = Rc<RefCell<Vec<(String, MirValue)>>>;
+
+/// Extrai o `Rc` de um mapa (erro se não for um `Map`).
+fn as_map(v: &MirValue) -> Result<MapCell, String> {
+    match v {
+        MirValue::Map(m) => Ok(m.clone()),
+        other => Err(format!("expected a map, got {}", dyn_type_name(other))),
+    }
+}
+/// Extrai o `Rc` de um conjunto (erro se não for um `Set`).
+fn as_set(v: &MirValue) -> Result<Rc<RefCell<Vec<MirValue>>>, String> {
+    match v {
+        MirValue::Set(s) => Ok(s.clone()),
+        other => Err(format!("expected a set, got {}", dyn_type_name(other))),
+    }
+}
+/// Extrai a chave string de um valor (erro se não for `Str`).
+fn key_str(v: &MirValue) -> Result<String, String> {
+    match v {
+        MirValue::Str(s) => Ok((**s).clone()),
+        other => Err(format!("map key must be a string, got {}", dyn_type_name(other))),
+    }
+}
+
 fn mir_equal(a: &MirValue, b: &MirValue) -> bool {
     use MirValue::*;
     match (a, b) {
@@ -684,6 +893,17 @@ fn mir_equal(a: &MirValue, b: &MirValue) -> bool {
         }
         // Result: igual variante (Ok/Err) + interior igual — espelha `Value::eq` do interp.
         (Result(oa, a), Result(ob, b)) => oa == ob && mir_equal(a, b),
+        // Mapas iguais = mesmos pares na MESMA ordem (Vec, como o interpretador).
+        (Map(x), Map(y)) => {
+            let (x, y) = (x.borrow(), y.borrow());
+            x.len() == y.len()
+                && x.iter().zip(y.iter()).all(|((kx, vx), (ky, vy))| kx == ky && mir_equal(vx, vy))
+        }
+        // Conjuntos iguais = mesmos elementos, SEM ordem (como o interpretador).
+        (Set(x), Set(y)) => {
+            let (x, y) = (x.borrow(), y.borrow());
+            x.len() == y.len() && x.iter().all(|e| y.iter().any(|o| mir_equal(e, o)))
+        }
         _ => false,
     }
 }

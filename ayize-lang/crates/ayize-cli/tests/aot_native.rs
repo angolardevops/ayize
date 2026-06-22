@@ -88,6 +88,21 @@ fn native_binary_matches_interpreter() {
         "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  match checked_div(9, 3) {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n  match checked_div(9, 0) {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n",
         // Result a viver numa lista heterogénea (valor de primeira classe).
         "fn main() { let xs = [Ok(1), Err(\"e\")]  print(xs[0])  print(xs[1]) }\n",
+        // ── Mapas (AEP-0019 Fase 4): literal, índice, len, for-chaves, index-assign, print ──
+        "fn main() { let m = {\"a\": 1, \"b\": 2}  print(m[\"a\"])  print(m.len())  for k in m { print(k) } }\n",
+        "fn main() { let m = {\"a\": 1, \"b\": 2}  m[\"a\"] = 99  m[\"c\"] = 3  for k in m { print(k) }  print(m[\"a\"]) }\n",
+        "fn main() { let m = {\"a\": 1, \"b\": 2}  print(m.contains(\"a\"))  print(m.get(\"b\"))  print(m.get(\"z\"))  print(m.remove(\"a\"))  print(m.len()) }\n",
+        "fn main() { let m = {\"a\": 1, \"b\": 2}  print(m) }\n",
+        "fn main() { let m = {\"a\": 1, \"b\": 2}  for k in m.keys() { print(k) }  for v in m.values() { print(v) } }\n",
+        // mapa construído num laço (smoke de refcount nativo — sem double-free).
+        "fn main() {\n  let mut n = 0\n  let mut i = 0\n  while i < 100 {\n    let m = {\"a\": \"x\", \"b\": \"y\"}\n    n = n + m.len()\n    i = i + 1\n  }\n  print(n)\n}\n",
+        // ── Conjuntos (AEP-0019 Fase 4): literal, dedup, len, contains, for, union/inter/diff ──
+        "fn main() { let s = set{3, 1, 3, 2}  print(s.len())  print(s.contains(1))  for x in s { print(x) } }\n",
+        "fn main() { let s = set{1, 2}  print(s.add(3))  print(s.add(2))  print(s.len())  print(s.remove(1)) }\n",
+        "fn main() { let a = set{1, 2, 3}  let b = set{2, 3, 4}  for x in a.union(b) { print(x) }  for x in a.inter(b) { print(x) }  for x in a.diff(b) { print(x) } }\n",
+        "fn main() { let s = set{\"a\", \"b\", \"a\"}  print(s.len())  print(s) }\n",
+        // conjunto construído num laço (smoke de refcount nativo).
+        "fn main() {\n  let mut n = 0\n  let mut i = 0\n  while i < 100 {\n    let s = set{\"a\", \"b\", \"a\", \"c\"}\n    n = n + s.len()\n    i = i + 1\n  }\n  print(n)\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
