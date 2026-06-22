@@ -137,6 +137,19 @@ fn native_binary_matches_interpreter() {
         "import text\nfn main() { print(text.levenshtein(\"kitten\", \"sitting\")) }\n",
         // chamadas à stdlib num laço (smoke de refcount nativo — sem double-free, memória limitada).
         "import hash\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    print(hash.sha256_hex([97, 98, 99]))\n    i = i + 1\n  }\n}\n",
+        // ── AEP-0022 Fase 3: callbacks de ordem superior compilam para nativo (native ≡ interp) ──
+        // NOTA: imprimimos via interpolação (não `print(<lista>)` nu) porque o harness filtra linhas
+        // que começam por `[` (diagnóstico) — uma lista impressa nua colidiria. A interpolação põe
+        // a lista no meio da string, validando o mesmo resultado sem a colisão de filtro.
+        // lista `map(f)` com callback nativo (trampolim) → [2, 4, 6].
+        "fn main() { let xs = [1, 2, 3]  print(\"r = ${xs.map(fn(x) => x * 2)}\") }\n",
+        // callback que CAPTURA + `filter`.
+        "fn main() { let k = 100  let xs = [1, 2, 3]  print(\"r = ${xs.map(fn(x) => x + k)}\") }\n",
+        "fn main() { let xs = [1, 2, 3, 4, 5, 6]  print(\"r = ${xs.filter(fn(x) => x % 2 == 0)}\") }\n",
+        // `reduce` (callback de aridade 2) → escalar 10.
+        "fn main() { let xs = [1, 2, 3, 4]  print(xs.reduce(fn(a, b) => a + b, 0)) }\n",
+        // `retry.run` (callback de módulo, síncrono) → Ok(42).
+        "import retry\nfn main() { print(retry.run(3, 0, fn() => Ok(42))) }\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {

@@ -498,6 +498,22 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
     }
 }
 
+/// Despacho PÚBLICO de um método built-in sobre um valor nativo (lista/conjunto/mapa/string/…)
+/// — o MESMO `builtin_method` que `eval_expr` usa, exposto para a ponte de marshalling do backend
+/// nativo (`ayize-rt-std`, AEP-0022 Fase 3). É o caminho honesto para as funções de ordem superior
+/// de lista (`map`/`filter`/`reduce`/`find`/`sort_by`/`flat_map`/…): o nativo marshala o receptor e
+/// o callback (este último como um `Value::NativeClosure` trampolim) e chama esta função, que corre
+/// EXACTAMENTE a lógica do interpretador (`map` chama `call` por elemento, etc.) — equivalência por
+/// construção. `Err(msg)` com o código `E05xx`/`E0542` se o método for desconhecido ou falhar.
+pub fn dispatch_builtin_method(recv: &Value, name: &str, args: &[Value]) -> Result<Value, String> {
+    match builtin_method(recv, name, args) {
+        Some(r) => r.map_err(|c| c.into_message()),
+        None => Err(crate::codes::err(Code::E0542,
+            format!("`{}` has no method `{name}`", crate::value::type_name(recv)),
+        )),
+    }
+}
+
 /// Métodos built-in sobre valores nativos (listas, strings, tuplos). Devolve
 /// `None` se `name` não for um método built-in do tipo de `recv` (segue para o
 /// despacho de métodos de `type`). `Some(Err)` se for o método certo com aridade
@@ -1181,6 +1197,12 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
         }
         Value::Native(nf) => Ok(nf(&args)),
         Value::NativeFn(nf) => nf(&args).map_err(native_err),
+        // Callback nativo (trampolim, AEP-0022 Fase 3): invoca o thunk, que marshala os args
+        // para o `fn_ptr` nativo (despachando pela aridade real, 1 ou 2) e de volta. A função
+        // içada nativa usa só os params que declara; uma aridade não suportada → `Err` no thunk
+        // (idêntico ao erro de aridade de uma closure `.az`). `nc.arity` fica reservado (a célula
+        // nativa não expõe a aridade declarada) — por isso a validação é no thunk.
+        Value::NativeClosure(nc) => (nc.thunk)(&args).map_err(native_err),
         // Construtor de variante com campos: `Circle(2.0)` → Value::Enum.
         Value::EnumCtor { enum_name, variant, arity } => {
             if args.len() != arity {

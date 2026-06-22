@@ -630,13 +630,13 @@ fn eval_function(
                 Inst::StdCall { module, func, args } => {
                     let argv: Vec<MirValue> =
                         args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
-                    Some(eval_std_call(module, func, &argv)?)
+                    Some(eval_std_call(program, module, func, &argv)?)
                 }
                 Inst::StdMethod { recv, name, args } => {
                     let r = get(&values, *recv)?;
                     let argv: Vec<MirValue> =
                         args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
-                    Some(eval_std_method(&r, name, &argv)?)
+                    Some(eval_std_method(program, &r, name, &argv)?)
                 }
                 Inst::MatchFail => {
                     // ramo default de um match-expr de enum exaustivo: como o interpretador, é E0547.
@@ -1254,9 +1254,16 @@ fn value_to_mir(v: &ayize_interp::Value) -> Result<MirValue, String> {
 }
 
 /// Avalia `module.func(args)` reusando o despacho do interpretador. Espelha `ayize_rt_call`.
-fn eval_std_call(module: &str, func: &str, args: &[MirValue]) -> Result<MirValue, String> {
+fn eval_std_call(
+    program: &MirProgram,
+    module: &str,
+    func: &str,
+    args: &[MirValue],
+) -> Result<MirValue, String> {
     use ayize_interp::Value as V;
-    let argv: Vec<V> = args.iter().map(mir_to_value).collect();
+    // Um arg callback (`retry.run`, AEP-0022 Fase 3) marshala como `Value::NativeClosure` (trampolim),
+    // como na ponte nativa; os outros pelo marshalling de valor normal.
+    let argv: Vec<V> = args.iter().map(|a| mir_arg_to_value(program, a)).collect();
     let module_val = ayize_interp::modules::load_module(module)
         .ok_or_else(|| format!("E0510 unknown module `{module}`"))?;
     let V::Module { items, .. } = &module_val else {
@@ -1275,10 +1282,19 @@ fn eval_std_call(module: &str, func: &str, args: &[MirValue]) -> Result<MirValue
 
 /// Avalia `recv.method(args)` para um receptor `Object` reusando `call_method`. Espelha
 /// `ayize_rt_method`. FASE 1: o lowering não emite `StdMethod` (só Fase 2), mas o caminho existe.
-fn eval_std_method(recv: &MirValue, name: &str, args: &[MirValue]) -> Result<MirValue, String> {
+fn eval_std_method(
+    program: &MirProgram,
+    recv: &MirValue,
+    name: &str,
+    args: &[MirValue],
+) -> Result<MirValue, String> {
     use ayize_interp::Value as V;
     let rv = mir_to_value(recv);
-    let argv: Vec<V> = args.iter().map(mir_to_value).collect();
+    // Os args marshalam para `Value`; um `MirValue::Closure` (callback de ordem superior, AEP-0022
+    // Fase 3) vira um `Value::NativeClosure` (trampolim) que re-entra `eval_function` — espelha o
+    // trampolim nativo da ponte. O `MirProgram` vive durante toda a chamada síncrona (a closure não
+    // escapa do `dispatch_builtin_method`), por isso o ponteiro cru é válido enquanto o thunk corre.
+    let argv: Vec<V> = args.iter().map(|a| mir_arg_to_value(program, a)).collect();
     if let V::Object { type_name, data } = &rv {
         return match ayize_interp::modules::call_method(type_name, name, data, &argv) {
             Some(Ok(v)) => value_to_mir(&v),
@@ -1286,5 +1302,39 @@ fn eval_std_method(recv: &MirValue, name: &str, args: &[MirValue]) -> Result<Mir
             None => Err(format!("E0542 `{type_name}` has no method `{name}`")),
         };
     }
+    // Funções de ordem superior de colecção (lista/conjunto/mapa) — o MESMO despacho do interpretador.
+    if matches!(rv, V::List(_) | V::Set(_) | V::Map(_)) {
+        return match ayize_interp::eval::dispatch_builtin_method(&rv, name, &argv) {
+            Ok(v) => value_to_mir(&v),
+            Err(msg) => Err(msg),
+        };
+    }
     Err("E0598 stdlib method on a non-object receiver (Phase 2)".to_string())
+}
+
+/// Marshala um `MirValue` arg → `Value`, com o caso especial do callback (`MirValue::Closure` →
+/// `Value::NativeClosure` trampolim que re-entra `eval_function`). É o análogo, no oráculo MIR, do
+/// trampolim nativo da ponte (`ayize-rt-std`). O `program` é capturado por ponteiro cru — válido
+/// porque a HOF chama o callback de forma SÍNCRONA (a closure nunca escapa desta chamada).
+fn mir_arg_to_value(program: &MirProgram, v: &MirValue) -> ayize_interp::Value {
+    use ayize_interp::value::NativeClosure;
+    use ayize_interp::Value as V;
+    if let MirValue::Closure { lifted_fn, captures } = v {
+        let lifted_fn = *lifted_fn;
+        let captures2 = captures.clone();
+        let prog_ptr = program as *const MirProgram as usize;
+        let thunk = move |cargs: &[V]| -> Result<V, String> {
+            // SAFETY: `prog_ptr` aponta para o `MirProgram` que está vivo enquanto a HOF síncrona
+            // corre (o callback não escapa de `dispatch_builtin_method`).
+            let program: &MirProgram = unsafe { &*(prog_ptr as *const MirProgram) };
+            let lifted = &program.functions[lifted_fn as usize];
+            let margs: Vec<MirValue> = cargs.iter().map(value_to_mir).collect::<Result<_, _>>()?;
+            match eval_function(program, lifted, margs, &captures2) {
+                Ok(r) => Ok(mir_to_value(&r)),
+                Err(e) => Err(e),
+            }
+        };
+        return V::NativeClosure(Rc::new(NativeClosure { thunk: Box::new(thunk) }));
+    }
+    mir_to_value(v)
 }
