@@ -286,3 +286,108 @@ fn leak_free_loop() {
     }
     assert!(best <= 0, "live count must return to baseline — no leaks in the bridge (delta {best})");
 }
+
+// ── AEP-0022 Fase 2: handles OPACOS (Object) ─────────────────────────────────────────────
+
+/// Chama `recv.method(argv)` pela ponte. Limpa o flag de erro antes; o chamador é dono do resultado.
+unsafe fn method(recv: AyValue, name: &str, argv: &[AyValue]) -> AyValue {
+    ayize_rt_dyn_error_clear();
+    ayize_rt_method(recv, name.as_ptr(), name.len() as i64, argv.as_ptr(), argv.len() as i64)
+}
+
+/// `linalg.arange(n)` → um `AyValue::Object` (Tensor) que o chamador detém.
+unsafe fn make_tensor(n: i64) -> AyValue {
+    let r = call("linalg", "arange", &[ayize_rt_box_int(n)]);
+    assert_eq!(ayize_rt_dyn_error(), 0, "arange should not error");
+    assert_eq!(ayize_rt_val_tag(r), TAG_OBJECT, "arange must return an Object");
+    r
+}
+
+#[test]
+fn object_roundtrip_and_method() {
+    unsafe {
+        // construir um Tensor pela ponte e marshallá-lo de volta para um `Value::Object`.
+        let t = make_tensor(4);
+        let val = ayvalue_to_value(t).unwrap();
+        assert!(matches!(&val, Value::Object { type_name, .. } if type_name.as_str() == "Tensor"));
+
+        // método que devolve um VALOR (lista): `shape` → [4].
+        let shape = method(t, "shape", &[]);
+        assert_eq!(ayize_rt_dyn_error(), 0);
+        let sv = ayvalue_to_value(shape).unwrap();
+        assert!(matches!(&sv, Value::List(xs) if xs.borrow().len() == 1));
+        ayize_rt_val_release(shape);
+
+        // método que devolve um OBJECT (Tensor): `reshape([2,2])` — depois `shape` → [2, 2].
+        let dims = ayize_rt_dyn_list_new(2);
+        ayize_rt_dyn_list_init(dims, 0, ayize_rt_box_int(2));
+        ayize_rt_dyn_list_init(dims, 1, ayize_rt_box_int(2));
+        let dims_v = ayize_rt_box_list(dims);
+        ayize_rt::ayize_rt_release(dims as *mut u8);
+        let reshaped = method(t, "reshape", &[dims_v]);
+        ayize_rt_val_release(dims_v);
+        assert_eq!(ayize_rt_dyn_error(), 0, "reshape should not error");
+        assert_eq!(ayize_rt_val_tag(reshaped), TAG_OBJECT, "reshape must return an Object");
+        let shape2 = method(reshaped, "shape", &[]);
+        let sv2 = ayvalue_to_value(shape2).unwrap();
+        assert!(matches!(&sv2, Value::List(xs) if xs.borrow().len() == 2));
+        ayize_rt_val_release(shape2);
+        ayize_rt_val_release(reshaped);
+
+        ayize_rt_val_release(t);
+    }
+}
+
+#[test]
+fn object_aliasing_shares_underlying() {
+    unsafe {
+        // Aliasar um `AyValue::Object` (retain) partilha a MESMA célula → o MESMO objecto. Marshallar
+        // ambos para `Value::Object` deve dar dois `Rc` que apontam para o MESMO `data` (Rc::clone).
+        let a = make_tensor(3);
+        ayize_rt::ayize_rt_val_retain(a); // segundo alias `b` (mesma célula)
+        let b = a;
+        let va = ayvalue_to_value(a).unwrap();
+        let vb = ayvalue_to_value(b).unwrap();
+        let (Value::Object { data: da, .. }, Value::Object { data: db, .. }) = (&va, &vb) else {
+            panic!("expected two Objects");
+        };
+        assert!(Rc::ptr_eq(da, db), "aliased AyValue::Object must share the same underlying Rc data");
+        // largar os dois aliases (dois `release` da célula → drop_fn corre uma vez).
+        ayize_rt_val_release(a);
+        ayize_rt_val_release(b);
+    }
+}
+
+#[test]
+fn object_leak_free_loop() {
+    let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Um laço que cria Tensors (Objects) e os larga tem de regressar à linha de base — prova de que
+    // o `drop_fn` solta o `Box<Value>` (o `Rc` do interpretador) em cada `release`. Mede o DELTA e
+    // fica com o MÍNIMO (mesma técnica do `leak_free_loop`).
+    let mut best = i64::MAX;
+    for _ in 0..50 {
+        let base = ayize_rt_live_count();
+        unsafe {
+            for _ in 0..50 {
+                let t = make_tensor(8);
+                // um método que devolve outro Object (reshape para [2, 4]) + um que devolve valor.
+                let dims = ayize_rt_dyn_list_new(2);
+                ayize_rt_dyn_list_init(dims, 0, ayize_rt_box_int(2));
+                ayize_rt_dyn_list_init(dims, 1, ayize_rt_box_int(4));
+                let dims_v = ayize_rt_box_list(dims);
+                ayize_rt::ayize_rt_release(dims as *mut u8);
+                let r = method(t, "reshape", &[dims_v]);
+                ayize_rt_val_release(dims_v);
+                let s = method(r, "shape", &[]);
+                ayize_rt_val_release(s);
+                ayize_rt_val_release(r);
+                ayize_rt_val_release(t);
+            }
+        }
+        best = best.min(ayize_rt_live_count() - base);
+        if best <= 0 {
+            break;
+        }
+    }
+    assert!(best <= 0, "object loop must return to baseline — drop_fn must release the Rc (delta {best})");
+}

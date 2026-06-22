@@ -29,11 +29,12 @@ use ayize_rt::{
     ayize_rt_box_nil, ayize_rt_box_set, ayize_rt_box_str, ayize_rt_dyn_list_get,
     ayize_rt_dyn_list_init, ayize_rt_dyn_list_len, ayize_rt_dyn_list_new, ayize_rt_map_insert,
     ayize_rt_map_key_at, ayize_rt_map_len, ayize_rt_map_new, ayize_rt_map_val_at,
-    ayize_rt_result_err, ayize_rt_result_is_ok, ayize_rt_result_ok, ayize_rt_result_payload,
-    ayize_rt_set_add, ayize_rt_set_elem_at, ayize_rt_set_len, ayize_rt_set_new,
-    ayize_rt_set_dyn_error, ayize_rt_str_bytes, ayize_rt_str_from, ayize_rt_str_len,
-    ayize_rt_val_release, AyStr, AyValue, KIND_DYNLIST, TAG_BOOL, TAG_FLOAT, TAG_INT, TAG_LIST,
-    TAG_MAP, TAG_NIL, TAG_RESULT, TAG_SET, TAG_STR,
+    ayize_rt_object_new, ayize_rt_object_payload, ayize_rt_result_err, ayize_rt_result_is_ok,
+    ayize_rt_result_ok, ayize_rt_result_payload, ayize_rt_set_add, ayize_rt_set_elem_at,
+    ayize_rt_set_len, ayize_rt_set_new, ayize_rt_set_dyn_error, ayize_rt_set_object_display,
+    ayize_rt_str_bytes, ayize_rt_str_from, ayize_rt_str_len, ayize_rt_val_release, AyStr, AyValue,
+    KIND_DYNLIST, TAG_BOOL, TAG_FLOAT, TAG_INT, TAG_LIST, TAG_MAP, TAG_NIL, TAG_OBJECT, TAG_RESULT,
+    TAG_SET, TAG_STR,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -57,6 +58,68 @@ fn code_of(msg: &str) -> i64 {
         }
     }
     ERR_TYPE
+}
+
+// ── Marshalling de handles OPACOS (`Value::Object ↔ AyValue::Object`) — AEP-0022 Fase 2 ─────
+//
+// ## Modelo de tempo de vida
+// Um `AyValue::Object` é uma célula `AyObject` refcontada do `ayize-rt` cujo ponteiro opaco é um
+// `Box<Value>` (um `Value::Object` cujo `Rc` interior é UM dono partilhado do objecto do
+// interpretador). Construir o Object (`value_to_ayvalue` de um `Value::Object`) faz `Box::into_raw`
+// de um CLONE do `Value` (que `Rc::clone`a o `data` interior) e cria a célula com `drop_fn =
+// object_drop`. Marshallar de volta (`ayize_rt_object_payload` → `&Value`) CLONA o `Value::Object`
+// (outra `Rc::clone`) para entregar ao despacho do interpretador — sem mover/consumir a célula.
+// `retain`/`release` da célula (feitos pelo codegen ao aliasar/largar o `AyValue`) só mexem no
+// refcount da CÉLULA; o `object_drop` corre UMA vez (refcount 0) e larga o `Box<Value>` → solta
+// exactamente um dono `Rc`. Aliasar o `AyValue::Object` partilha a MESMA célula → o MESMO objecto
+// (igual ao `Rc::clone` do interpretador); sem use-after-free, sem double-free, sem leak.
+
+/// O `drop_fn` da célula `AyObject`: reconstrói o `Box<Value>` a partir do ponteiro opaco e larga-o
+/// (soltando um dono `Rc` do objecto do interpretador). Chamado UMA vez pelo `ayize_rt_release`
+/// quando a célula chega a refcount 0.
+///
+/// # Safety
+/// `payload` tem de ser um `Box<Value>` tornado cru por `value_to_ayvalue` (via `Box::into_raw`),
+/// largado no máximo uma vez (garantido pelo refcount da célula).
+extern "C" fn object_drop(payload: *mut ()) {
+    if payload.is_null() {
+        return;
+    }
+    // SAFETY: `payload` veio de `Box::into_raw(Box<Value>)`; reconstruir e largar uma vez.
+    unsafe {
+        drop(Box::from_raw(payload as *mut Value));
+    }
+}
+
+/// `Display` de um `AyValue::Object` para o `ay_display` do `ayize-rt` (registado no arranque via
+/// `ayize_rt_set_object_display`). Lê o `&Value` da célula e devolve `value::display` numa `AyStr`
+/// (+1, que o chamador larga). Espelha `print(<object>)` do interpretador (`<Tensor>`, etc.).
+///
+/// # Safety
+/// `v` tem de ser um `AyValue::Object` válido (a célula guarda um `Box<Value>`).
+extern "C" fn object_display(v: AyValue) -> *mut AyStr {
+    if v.tag != TAG_OBJECT {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: o payload da célula é um `Box<Value>` vivo; lê-se por referência (não se consome).
+    unsafe {
+        let p = ayize_rt_object_payload(v) as *const Value;
+        if p.is_null() {
+            return std::ptr::null_mut();
+        }
+        let s = ayize_interp::value::display(&*p);
+        ayize_rt_str_from(s.as_ptr(), s.len())
+    }
+}
+
+/// Regista os callbacks da ponte no `ayize-rt` (o `Display` de Objects). Idempotente; chamado pelo
+/// código gerado UMA vez no arranque do `main` (antes de correr o corpo), via `ayize_rt_std_init`.
+///
+/// # Safety
+/// FFI; chamado uma vez no arranque.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_std_init() {
+    ayize_rt_set_object_display(object_display);
 }
 
 /// Lê os bytes UTF-8 de uma `AyStr` (ponteiro do payload de um `AyValue` Str) para uma `String`.
@@ -138,7 +201,17 @@ unsafe fn ayvalue_to_value(v: AyValue) -> Result<Value, i64> {
             let inner = ayvalue_to_value(payload)?;
             Ok(Value::Result(is_ok, Rc::new(inner)))
         }
-        // Enum/Struct/Closure/Object e qualquer outro tag → fora do valor-puro (Fase 2/3).
+        // Object (handle opaco: Tensor/Var/Frame/… — AEP-0022 Fase 2): a célula guarda um
+        // `Box<Value>` (um `Value::Object`); CLONA-mo-lo (`Rc::clone` do `data` interior) para o
+        // entregar ao despacho do interpretador, SEM consumir a célula (que continua dona).
+        TAG_OBJECT => {
+            let p = ayize_rt_object_payload(v) as *const Value;
+            if p.is_null() {
+                return Err(ERR_TYPE);
+            }
+            Ok((*p).clone())
+        }
+        // Enum/Struct/Closure e qualquer outro tag → fora do valor-puro/objecto (Fase 3).
         _ => Err(ERR_OBJECT_UNSUPPORTED),
     }
 }
@@ -209,7 +282,16 @@ unsafe fn value_to_ayvalue(v: &Value) -> AyValue {
             ayize_rt_val_release(iv); // larga a +1 do interior temporário
             av
         }
-        // Tuple/Struct/Enum/Object/Closure/Module/… → fora do valor-puro (Fase 2/3).
+        // Object (handle opaco: Tensor/Var/Frame/… — AEP-0022 Fase 2): boxa um CLONE do
+        // `Value::Object` (que `Rc::clone`a o `data` interior, dando UM dono partilhado) atrás de um
+        // ponteiro opaco numa célula `AyObject` com `drop_fn = object_drop`. O `AyValue` resultante
+        // detém a célula (+1); aliasá-lo partilha o MESMO objecto; `release` a 0 larga o `Box<Value>`.
+        Value::Object { .. } => {
+            let boxed: Box<Value> = Box::new(v.clone());
+            let payload = Box::into_raw(boxed) as *mut ();
+            ayize_rt_object_new(payload, object_drop)
+        }
+        // Tuple/Struct/Enum/Closure/Module/… → fora do valor-puro/objecto (Fase 3).
         _ => {
             ayize_rt_set_dyn_error(ERR_OBJECT_UNSUPPORTED);
             ayize_rt_box_nil()

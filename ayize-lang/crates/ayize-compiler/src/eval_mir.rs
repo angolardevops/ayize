@@ -81,6 +81,12 @@ pub enum MirValue {
         lifted_fn: u32,
         captures: Rc<Vec<MirValue>>,
     },
+    /// Um handle OPACO da stdlib (Tensor/Var/Frame/Regex/Rng/… — AEP-0022 Fase 2). O avaliador da
+    /// MIR é o ORÁCULO de equivalência: para encaminhar Objects pelo MESMO despacho do interpretador
+    /// (`StdCall`/`StdMethod` → `call_method`), guarda o `Value::Object` do interpretador tal-e-qual
+    /// (partilhado por `Rc`, igual ao nativo que partilha a célula refcontada). `Display` = o do
+    /// interpretador (`<Tensor>`). NÃO há comparação estrutural (objectos opacos nunca são `==`).
+    Object(Rc<ayize_interp::Value>),
 }
 
 impl MirValue {
@@ -133,6 +139,8 @@ impl MirValue {
             }
             // `<fn>`, igual a `value::display` do interpretador para uma `Closure`.
             MirValue::Closure { .. } => "<fn>".to_string(),
+            // handle opaco: `<Tensor>`/`<Frame>`/… — delega ao `value::display` do interpretador.
+            MirValue::Object(v) => ayize_interp::value::display(v),
         }
     }
 }
@@ -963,6 +971,7 @@ fn dyn_type_name(v: &MirValue) -> &'static str {
         MirValue::Set(_) => "set",
         MirValue::Enum { .. } => "enum",
         MirValue::Closure { .. } => "function",
+        MirValue::Object(_) => "object",
     }
 }
 
@@ -1202,7 +1211,10 @@ fn mir_to_value(v: &MirValue) -> ayize_interp::Value {
             m.borrow().iter().map(|(k, val)| (k.clone(), mir_to_value(val))).collect(),
         ))),
         MirValue::Result(ok, inner) => V::Result(*ok, Rc::new(mir_to_value(inner))),
-        // Struct/Enum/Closure não são valor-puro da stdlib Fase 1 → defensivo.
+        // handle opaco (AEP-0022 Fase 2): entrega o `Value::Object` partilhado tal-e-qual (o `Rc`
+        // interior do `data` é partilhado → aliasing como o nativo/interpretador).
+        MirValue::Object(v) => (**v).clone(),
+        // Struct/Enum/Closure não são valor-puro/objecto da stdlib → defensivo.
         _ => V::Nil,
     }
 }
@@ -1233,8 +1245,11 @@ fn value_to_mir(v: &ayize_interp::Value) -> Result<MirValue, String> {
                 .collect::<Result<_, String>>()?,
         ))),
         V::Result(ok, inner) => MirValue::Result(*ok, Rc::new(value_to_mir(inner)?)),
-        // Fora do valor-puro (Object/Closure/Module/…) — Fase 2/3.
-        _ => return Err("E0598 stdlib returned a non-value-pure value (object handle)".to_string()),
+        // handle opaco (AEP-0022 Fase 2): embrulha o `Value::Object` partilhado (`Rc::clone` do
+        // `data` interior) — espelha o nativo que boxa um `Box<Value>` refcontado.
+        obj @ V::Object { .. } => MirValue::Object(Rc::new(obj.clone())),
+        // Fora do valor-puro/objecto (Closure/Module/Tuple-de-não-valores/…) — Fase 3.
+        _ => return Err("E0598 stdlib returned a non-marshalable value".to_string()),
     })
 }
 

@@ -305,7 +305,7 @@ fn native_build_rejects_non_allowlisted_stdlib_call() {
     let _ = std::fs::remove_file(&bin_path);
     std::fs::write(
         &src_path,
-        "import complex\nfn main() { let z = complex.new(3.0, 4.0)  print(z.abs()) }\n",
+        "import http\nfn main() { print(http.get(\"http://x\")) }\n",
     )
     .unwrap();
 
