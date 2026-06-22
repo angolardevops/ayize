@@ -3,6 +3,39 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.3.0] — 2026-06-22
+
+Marco do backend nativo: a **Fase 4 do AEP-0019** trouxe **todos os tipos de valor do núcleo**
+para a compilação AOT/JIT — cada um compila para binário nativo (`native ≡ interpretador`,
+leak-free, verificado por equivalência), construídos sobre um valor *tagged* (`AyValue`) e o
+runtime `ayize-rt` (refcount + malloc, sem dependências de terceiros).
+
+### Backend nativo — Fase 4 completa (núcleo da linguagem)
+- **Valor *tagged* `AyValue`** — torna o `Dynamic` compilável: valores dinâmicos e **coleções
+  heterogéneas** (`[1, "a", true]`) compilam para nativo (antes caíam para o interpretador). (#324)
+- **`Result` + `?`** (Ok/Err, propagação, is_ok/is_err/unwrap_or, `match Ok/Err`). (#325)
+- **Maps e Sets** — ordenados por inserção (a casar com o `Rc<RefCell<Vec>>` do interpretador):
+  literais, index, `for`, `.len`, `.contains`, `union/inter/diff`, etc. (#326)
+- **Enums** (tipos-soma) + `match` com binding de payload e exaustividade. (#327)
+- **Closures** + chamadas de ordem superior (captura por *snapshot*; *fallback* se uma captura
+  for reatribuída, para casar com a ligação viva do interpretador). (#328)
+- **Structs com campos heap** (string/list/map/…): literais, acesso/mutação de campo com
+  aliasing partilhado, métodos. (#329)
+- Listas escalares **mutáveis** (`.push`/`x[i]=v`) com aliasing correto. (#322)
+- Tudo *leak-free* (refcount balanceado, `release` no fim de escopo; provado por contagem de
+  objectos vivos a regressar ao baseline em 100k+ iterações).
+
+> **Cobertura honesta.** Todos os tipos do núcleo compilam para nativo. Continuam a usar o
+> interpretador (por *fallback* automático no `run`, ou erro claro no `build --native`): as
+> **chamadas à stdlib** (`http`/`gpt`/`sql`/… — a stdlib ainda não está ligada nativamente — é o
+> teto real para "100% de qualquer programa"), e algumas **interações cruzadas** (closure que
+> captura uma struct, struct aninhada como campo de struct, captura viva mutável). Nunca um
+> resultado errado: o que não compila corre no interpretador.
+
+### Outras
+- O binário é construído com `--features jit` (LLVM estaticamente ligado), portanto
+  `ayize build --native` funciona de raiz, sem LLVM em runtime.
+
 ## [0.2.1] — 2026-06-22
 
 ### Backend nativo (AEP-0019 Fase 4)
@@ -112,5 +145,6 @@ equivalência *compilado ≡ interpretado* como contrato.
 - Estabilidade do *frame* de `eval_expr` (o limite de recursão E0522 volta a disparar antes de um
   stack overflow). (#314)
 
+[0.3.0]: https://github.com/angolardevops/ayize/releases/tag/v0.3.0
 [0.2.1]: https://github.com/angolardevops/ayize/releases/tag/v0.2.1
 [0.2.0]: https://github.com/angolardevops/ayize/releases/tag/v0.2.0
