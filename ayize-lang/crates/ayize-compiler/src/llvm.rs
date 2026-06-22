@@ -727,6 +727,55 @@ impl<'ctx> Codegen<'ctx> {
                     .left()?;
                 some(n)
             }
+            // `xs.push(v)` — muta o handle in-place (cresce o buffer). É um efeito; muta
+            // através do ponteiro do handle, por isso os aliases (outros locais a deter o
+            // MESMO ponteiro) vêem o crescimento. Sem mudança de refcount (não cria um
+            // temporário da lista).
+            Inst::ListPush {
+                list,
+                value,
+                elem_ty,
+            } => {
+                let lv = self.val(values, *list)?;
+                let v = self.val(values, *value)?;
+                // i64 directo; f64 → bitcast para os mesmos 8 bytes (como ListNew/set).
+                let bits: IntValue<'ctx> = if matches!(elem_ty, Ty::F64) {
+                    self.builder
+                        .build_bit_cast(v.into_float_value(), self.ctx.i64_type(), "f2i")
+                        .ok()?
+                        .into_int_value()
+                } else {
+                    v.into_int_value()
+                };
+                let pushfn = self.module.get_function("ayize_rt_list_push_raw")?;
+                self.builder
+                    .build_call(pushfn, &[lv.into(), bits.into()], "listpush")
+                    .ok()?;
+                Some(None) // efeito; o valor SSA (Unit) nunca é lido
+            }
+            // `xs[i] = v` — atribuição indexada VERIFICADA por limites (mesmo flag de erro
+            // que o ListGet OOB → E0502). Muta o buffer in-place através do handle, por isso
+            // os aliases vêem a alteração. Sem mudança de refcount.
+            Inst::ListSet {
+                list,
+                index,
+                value,
+                elem_ty,
+            } => {
+                let lv = self.val(values, *list)?;
+                let iv = self.ival(values, *index)?;
+                let v = self.val(values, *value)?;
+                let bits: IntValue<'ctx> = if matches!(elem_ty, Ty::F64) {
+                    self.builder
+                        .build_bit_cast(v.into_float_value(), self.ctx.i64_type(), "f2i")
+                        .ok()?
+                        .into_int_value()
+                } else {
+                    v.into_int_value()
+                };
+                self.list_set_checked(lv, iv, bits)?;
+                Some(None) // efeito; o valor SSA (Unit) nunca é lido
+            }
             // Não deveria chegar aqui (has_dynamic() já filtrou); defensivo.
             Inst::Dynamic => None,
         }
@@ -1028,6 +1077,47 @@ impl<'ctx> Codegen<'ctx> {
             .left()?
             .into_int_value();
         Some(got)
+    }
+
+    /// `xs[i] = bits` VERIFICADO por limites — espelho de escrita do `list_get_checked`.
+    /// Normaliza negativos (do fim), acende o MESMO flag de erro global em OOB (E0502 igual
+    /// ao interpretador) e usa um índice seguro (0) quando inválido, escrevendo no slot 0 (que
+    /// existe sempre — a `AyList` aloca >= 1 slot). Numa escrita OOB o flag já disparou, por
+    /// isso a escrita "segura" no slot 0 é inofensiva (o programa cai no fallback/aborta).
+    fn list_set_checked(
+        &self,
+        list: BasicValueEnum<'ctx>,
+        index: IntValue<'ctx>,
+        bits: IntValue<'ctx>,
+    ) -> Option<()> {
+        let bd = &self.builder;
+        let (i64t, i32t) = (self.ctx.i64_type(), self.ctx.i32_type());
+        let lenfn = self.module.get_function("ayize_rt_list_len")?;
+        let len = bd
+            .build_call(lenfn, &[list.into()], "len")
+            .ok()?
+            .try_as_basic_value()
+            .left()?
+            .into_int_value();
+        // norm = index < 0 ? index + len : index
+        let zero = i64t.const_zero();
+        let is_neg = bd.build_int_compare(IntPredicate::SLT, index, zero, "ineg").ok()?;
+        let plus = bd.build_int_add(index, len, "iplus").ok()?;
+        let norm = bd.build_select(is_neg, plus, index, "norm").ok()?.into_int_value();
+        // bad = norm < 0 || norm >= len → acende o flag global (igual ao ListGet OOB).
+        let lt0 = bd.build_int_compare(IntPredicate::SLT, norm, zero, "lt0").ok()?;
+        let gelen = bd.build_int_compare(IntPredicate::SGE, norm, len, "gelen").ok()?;
+        let bad = bd.build_or(lt0, gelen, "oob").ok()?;
+        let cur = bd.build_load(i32t, self.overflow, "ofl").ok()?.into_int_value();
+        let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
+        let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
+        bd.build_store(self.overflow, merged).ok()?;
+        // índice seguro: 0 quando inválido (o slot 0 existe sempre — evita escrever fora).
+        let safe_idx = bd.build_select(bad, zero, norm, "safeidx").ok()?.into_int_value();
+        let setfn = self.module.get_function("ayize_rt_list_set_raw")?;
+        bd.build_call(setfn, &[list.into(), safe_idx.into(), bits.into()], "lset")
+            .ok()?;
+        Some(())
     }
 
     /// Potência inteira VERIFICADA: espelha `a.checked_pow` do interpretador. Expoente
@@ -1450,6 +1540,7 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_list_len", ayize_rt::ayize_rt_list_len as *const () as usize),
         ("ayize_rt_list_set_raw", ayize_rt::ayize_rt_list_set_raw as *const () as usize),
         ("ayize_rt_list_get_raw", ayize_rt::ayize_rt_list_get_raw as *const () as usize),
+        ("ayize_rt_list_push_raw", ayize_rt::ayize_rt_list_push_raw as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -1505,6 +1596,8 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_list_set_raw", void.fn_type(&[ptr.into(), i64t.into(), i64t.into()], false));
     // ayize_rt_list_get_raw(l: ptr, i: i64) -> i64
     decl("ayize_rt_list_get_raw", i64t.fn_type(&[ptr.into(), i64t.into()], false));
+    // ayize_rt_list_push_raw(l: ptr, bits: i64)
+    decl("ayize_rt_list_push_raw", void.fn_type(&[ptr.into(), i64t.into()], false));
     // ayize_rt_abort_error() -> ! (noreturn) — usado SÓ pelo AOT no caminho de erro.
     decl("ayize_rt_abort_error", void.fn_type(&[], false));
 }
@@ -2009,10 +2102,72 @@ mod tests {
         assert_eq!(jit_main("fn main() -> int { let xs = []  return xs.len() }"), None);
     }
 
+    // ── Mutação de listas escalares: push + atribuição indexada (AEP-0019 Fase 4) ──────
+
     #[test]
-    fn jit_list_push_cai_no_interp() {
-        // mutação (`push`) está fora desta fatia → Dynamic → fallback.
-        assert_eq!(jit_main("fn main() -> int { let mut xs = [1, 2]  xs.push(3)  return xs.len() }"), None);
+    fn jit_list_push_len_e_get() {
+        // push cresce a lista; len e o índice do novo elemento batem.
+        let src = "fn main() -> int { let mut xs = [1, 2]  xs.push(3)  xs.push(4)  return xs.len() + xs[3] }";
+        assert_eq!(int(src), Some(8)); // 4 (len) + 4 (xs[3])
+    }
+
+    #[test]
+    fn jit_list_index_assign() {
+        let src = "fn main() -> int { let mut xs = [10, 20, 30]  xs[1] = 99  return xs[1] }";
+        assert_eq!(int(src), Some(99));
+    }
+
+    #[test]
+    fn jit_list_aliasing_push() {
+        // CRÍTICO: aliasing. `ys = xs` partilha o handle; `ys.push` faz o `xs` ver o
+        // crescimento (igual ao `Rc<RefCell>` do interpretador).
+        let src = "fn main() -> int { let xs = [1, 2]  let ys = xs  ys.push(3)  return xs.len() }";
+        assert_eq!(int(src), Some(3));
+    }
+
+    #[test]
+    fn jit_list_aliasing_index_assign() {
+        // aliasing também na atribuição indexada: muta através do handle partilhado.
+        let src = "fn main() -> int { let xs = [1, 2, 3]  let ys = xs  ys[0] = 42  return xs[0] }";
+        assert_eq!(int(src), Some(42));
+    }
+
+    #[test]
+    fn jit_list_push_loop_1000() {
+        // crescimento ao longo de muitos pushes (vários reallocs), depois soma via for.
+        let src = "fn main() -> int { let mut xs = [0]  let mut i = 1  while i < 1000 { xs.push(i)  i = i + 1 }  let mut s = 0  for x in xs { s = s + x }  return s }";
+        assert_eq!(int(src), Some((0..1000).sum()));
+    }
+
+    #[test]
+    fn jit_list_push_float() {
+        let src = "fn main() -> float { let mut ys = [1.5]  ys.push(2.5)  return ys[0] + ys[1] }";
+        assert_eq!(jit_main(src), Some(JitValue::Float(4.0)));
+    }
+
+    #[test]
+    fn jit_list_index_assign_oob_cai_no_interp() {
+        // OOB na atribuição indexada acende o flag → fallback (E0502 no interp).
+        assert_eq!(jit_main("fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }"), None);
+    }
+
+    #[test]
+    fn jit_list_push_string_cai_no_interp() {
+        // push de string numa lista escalar (ou list-of-strings) → Dynamic → fallback.
+        assert_eq!(jit_main("fn main() { let mut xs = [\"a\"]  xs.push(\"b\") }"), None);
+    }
+
+    #[test]
+    fn leakfree_list_push_no_loop() {
+        // STRESS leak: a cada iteração cria uma lista e empurra-lhe elementos (forçando
+        // reallocs); o realloc tem de libertar o buffer antigo → leak-free no fim.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 5000 {\n    let mut xs = [i]\n    xs.push(i + 1)\n    xs.push(i + 2)\n    xs.push(i + 3)\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_list_index_assign() {
+        assert_eq!(live_delta("fn main() -> int { let mut xs = [1, 2, 3]  xs[0] = 9  return xs[0] }"), 0);
     }
 
     #[test]

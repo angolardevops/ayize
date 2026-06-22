@@ -36,10 +36,12 @@ pub enum MirValue {
     /// runtime nativo.
     Str(Rc<String>),
     Tuple(Vec<MirValue>),
-    /// Uma lista escalar homogénea IMUTÁVEL (AEP-0019 Fase 4), partilhada por `Rc`
-    /// (semântica de referência, como o `Value::List(Rc<RefCell<Vec<Value>>>)` do
-    /// interpretador, mas imutável nesta fatia — espelha a `AyList` refcontada do runtime).
-    List(std::rc::Rc<Vec<MirValue>>),
+    /// Uma lista escalar homogénea MUTÁVEL (AEP-0019 Fase 4), partilhada por
+    /// `Rc<RefCell<…>>` (semântica de referência, IGUAL ao `Value::List(Rc<RefCell<Vec>>)`
+    /// do interpretador — espelha a `AyList` handle+buffer refcontada do runtime). `push`/
+    /// atribuição indexada mutam o `Vec` partilhado, por isso todos os aliases vêem a
+    /// mudança (mesmo aliasing que o JIT/AOT preservam pelo handle que nunca se move).
+    List(Rc<RefCell<Vec<MirValue>>>),
     /// Um struct: índice do tipo + campos por ordem. Os campos vivem num
     /// `Rc<RefCell<…>>` para dar **semântica de referência** (como o `Rc` do
     /// interpretador e o ponteiro do JIT): `StructSet` muta o struct partilhado
@@ -69,7 +71,7 @@ impl MirValue {
                 format!("({})", parts.join(", "))
             }
             MirValue::List(xs) => {
-                let parts: Vec<String> = xs.iter().map(MirValue::display).collect();
+                let parts: Vec<String> = xs.borrow().iter().map(MirValue::display).collect();
                 format!("[{}]", parts.join(", "))
             }
             MirValue::Struct(_, fs) => {
@@ -230,7 +232,7 @@ fn eval_function(
                 Inst::ListNew { elems, .. } => {
                     let xs: Vec<MirValue> =
                         elems.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
-                    Some(MirValue::List(std::rc::Rc::new(xs)))
+                    Some(MirValue::List(Rc::new(RefCell::new(xs))))
                 }
                 Inst::ListGet { list, index, .. } => {
                     let MirValue::List(xs) = get(&values, *list)? else {
@@ -241,9 +243,9 @@ fn eval_function(
                     };
                     // negativos contam do fim (`-1` = último) — IGUAL ao interpretador
                     // (`norm_index`); OOB = E0502, com a MESMA mensagem.
-                    let len = xs.len();
+                    let len = xs.borrow().len();
                     match norm_index(idx, len) {
-                        Some(i) => Some(xs[i].clone()),
+                        Some(i) => Some(xs.borrow()[i].clone()),
                         None => {
                             return Err(format!(
                                 "E0502 index {idx} out of range: the list has {len} elements"
@@ -255,7 +257,41 @@ fn eval_function(
                     let MirValue::List(xs) = get(&values, *list)? else {
                         return Err("ListLen on non-list".to_string());
                     };
-                    Some(MirValue::Int(xs.len() as i64))
+                    let n = xs.borrow().len() as i64;
+                    Some(MirValue::Int(n))
+                }
+                Inst::ListPush { list, value, .. } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("ListPush on non-list".to_string());
+                    };
+                    let v = get(&values, *value)?;
+                    // muta o `Vec` partilhado — todos os aliases vêem (Rc<RefCell>).
+                    xs.borrow_mut().push(v);
+                    None // efeito
+                }
+                Inst::ListSet {
+                    list, index, value, ..
+                } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("ListSet on non-list".to_string());
+                    };
+                    let MirValue::Int(idx) = get(&values, *index)? else {
+                        return Err("ListSet index is not an int".to_string());
+                    };
+                    let v = get(&values, *value)?;
+                    // negativos contam do fim; OOB = E0502, MESMA mensagem que o interpretador.
+                    let len = xs.borrow().len();
+                    match norm_index(idx, len) {
+                        Some(i) => {
+                            xs.borrow_mut()[i] = v;
+                            None // efeito
+                        }
+                        None => {
+                            return Err(format!(
+                                "E0502 index {idx} out of range: the list has {len} elements"
+                            ))
+                        }
+                    }
                 }
                 Inst::Print { value, .. } => {
                     // efeito: imprime no stdout (Display, com `\n`), igual ao interpretador.
