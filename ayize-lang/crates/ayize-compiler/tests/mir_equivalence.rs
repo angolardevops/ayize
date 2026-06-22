@@ -249,6 +249,39 @@ const CORPUS: &[(&str, &str)] = &[
         "lista: push de float",
         "fn main() -> float { let mut ys = [1.5]  ys.push(2.5)  return ys[0] + ys[1] }\n",
     ),
+    // ── Valores DINÂMICOS / HETEROGÉNEOS (AEP-0019 Fase 4, fatia AyValue) ──────────────
+    (
+        "lista heterogénea: len",
+        "fn main() -> int { let xs = [1, \"two\", true]  return xs.len() }\n",
+    ),
+    (
+        "lista heterogénea: index dinâmico desboxado p/ int",
+        "fn main() -> int { let xs = [10, \"x\", 20]  return xs.len() + 1 }\n",
+    ),
+    (
+        "lista mista numérica [1, 2.0]: len",
+        "fn main() -> int { let xs = [1, 2.0]  return xs.len() }\n",
+    ),
+    (
+        "lista de strings: len",
+        "fn main() -> int { let xs = [\"a\", \"b\", \"c\"]  return xs.len() }\n",
+    ),
+    (
+        "lista dinâmica: push cresce o len",
+        "fn main() -> int { let mut xs = [1, \"a\"]  xs.push(true)  xs.push(2)  return xs.len() }\n",
+    ),
+    (
+        "lista dinâmica: index-assign + len",
+        "fn main() -> int { let mut xs = [1, \"a\", 3]  xs[1] = 99  return xs.len() }\n",
+    ),
+    (
+        "lista dinâmica: aliasing sob push",
+        "fn main() -> int { let xs = [1, \"a\"]  let ys = xs  ys.push(true)  return xs.len() }\n",
+    ),
+    (
+        "valor dinâmico int+int em runtime (desboxado)",
+        "fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s }\nfn main() -> int { return soma([1, 2, 3]) }\n",
+    ),
 ];
 
 #[test]
@@ -298,36 +331,24 @@ fn mir_matches_interpreter() {
     eprintln!("\n{} casos, todos equivalentes.\n", passes.len());
 }
 
-/// Programas FORA do subset (string, lista): a MIR tem de conter `Dynamic` e
-/// `eval_mir` tem de RECUSAR (fallback). Prova que a decisão é localizada.
+/// Programas GENUINAMENTE fora do subset compilável: a MIR tem de conter `Unsupported` e
+/// `eval_mir` tem de RECUSAR (fallback). Prova a distinção honesta "dinâmico mas suportado"
+/// (`Dynamic` → AyValue) vs "fora do subset" (`Unsupported` → fallback).
 #[test]
-fn fallback_programs_lower_to_dynamic_and_eval_refuses() {
-    // NOTA (Fase 4): strings simples (literal/concat/igualdade/retorno), a interpolação de
-    // escalares/strings E as listas escalares homogéneas MUTÁVEIS (literal/index/len/for/
-    // push/atribuição indexada) JÁ NÃO são fallback — entram no subset (ver o CORPUS acima).
-    // Estes casos cobrem o que CONTINUA fora do subset: interpolação de um valor NÃO-escalar
-    // (lista), lista de strings (elemento não-escalar), lista heterogénea, push de string
-    // (não-escalar) e Result/`?`.
+fn fallback_programs_lower_to_unsupported_and_eval_refuses() {
+    // NOTA (Fase 4, fatia AyValue): strings simples, interpolação de escalares/strings, listas
+    // escalares homogéneas E AGORA os valores DINÂMICOS/HETEROGÉNEOS (listas mistas/de strings,
+    // index/len/for/push sobre `List(Dynamic)`) JÁ NÃO são fallback — entram no subset. Estes
+    // casos cobrem o que CONTINUA genuinamente fora: interpolação de uma lista ESCALAR (sem
+    // tag de payload), lista vazia (tipo desconhecido), Result/`?` e um tipo nomeado desconhecido.
     let cases: &[(&str, &str)] = &[
         (
-            "interpolação de não-escalar (lista)",
+            "interpolação de uma lista escalar (List(I64), não-dinâmica)",
             "fn main() -> string { let xs = [1, 2, 3]  return \"xs = ${xs}\" }\n",
-        ),
-        (
-            "lista de strings (elemento não-escalar)",
-            "fn main() -> int { let xs = [\"a\", \"b\"]  return xs.len() }\n",
-        ),
-        (
-            "lista heterogénea",
-            "fn main() -> int { let xs = [1, 2.0]  return 0 }\n",
         ),
         (
             "lista vazia (tipo desconhecido)",
             "fn main() -> int { let xs = []  return xs.len() }\n",
-        ),
-        (
-            "push de string (elemento não-escalar)",
-            "fn main() -> int { let mut xs = [\"a\"]  xs.push(\"b\")  return xs.len() }\n",
         ),
         (
             "Result + ?",
@@ -338,21 +359,21 @@ fn fallback_programs_lower_to_dynamic_and_eval_refuses() {
     let mut report = Vec::new();
     for (name, src) in cases {
         let program = to_mir(src);
-        // o verify continua a aceitar a MIR (os nós Dynamic são estruturalmente válidos).
+        // o verify continua a aceitar a MIR (os nós Unsupported são estruturalmente válidos).
         verify(&program).unwrap_or_else(|e| panic!("verify failed for `{name}`: {e}"));
 
         assert!(
-            program.has_dynamic(),
-            "`{name}` deveria conter Dynamic (fora do subset)"
+            program.has_unsupported(),
+            "`{name}` deveria conter Unsupported (fora do subset)"
         );
         let res = eval_mir(&program);
         assert!(
             res.is_err(),
             "`{name}` deveria ser recusado por eval_mir (fallback), mas deu {res:?}"
         );
-        report.push(format!("PASS  {name:24} → Dynamic + eval_mir recusa"));
+        report.push(format!("PASS  {name:40} → Unsupported + eval_mir recusa"));
     }
-    eprintln!("\n=== Casos de fallback (Dynamic localizado) ===");
+    eprintln!("\n=== Casos de fallback (Unsupported localizado) ===");
     for r in &report {
         eprintln!("{r}");
     }

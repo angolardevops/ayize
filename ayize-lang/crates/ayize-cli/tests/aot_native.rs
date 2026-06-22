@@ -222,19 +222,22 @@ fn native_build_rejects_out_of_subset() {
     let _ = std::fs::remove_file(&src_path);
 }
 
-/// Lista FORA do subset (lista de strings) → build error nativo limpo, SEM binário.
+/// Programa GENUINAMENTE fora do subset (chamada a stdlib `math.sqrt`) → build error nativo
+/// limpo, SEM binário. (Listas de strings/heterogéneas JÁ NÃO são rejeitadas — compilam como
+/// `List(Dynamic)`; ver `native_dynamic_list_builds_and_runs`.) Confirma a distinção
+/// suportado-dinâmico vs genuinamente-não-suportado também no AOT.
 #[test]
-fn native_build_rejects_list_of_strings() {
+fn native_build_rejects_stdlib_call() {
     if !cfg!(feature = "jit") {
         eprintln!("feature `jit` desligada — a saltar");
         return;
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
     let dir = std::env::temp_dir();
-    let src_path = dir.join("ayize_aot_list_str.az");
-    let bin_path = dir.join("ayize_aot_list_str.bin");
+    let src_path = dir.join("ayize_aot_stdlib.az");
+    let bin_path = dir.join("ayize_aot_stdlib.bin");
     let _ = std::fs::remove_file(&bin_path);
-    std::fs::write(&src_path, "fn main() -> int { let xs = [\"a\", \"b\"]  return xs.len() }\n").unwrap();
+    std::fs::write(&src_path, "import math\nfn main() -> float { return math.sqrt(16.0) }\n").unwrap();
 
     let out = Command::new(bin)
         .args(["build", "--native"])
@@ -243,14 +246,53 @@ fn native_build_rejects_list_of_strings() {
         .arg(&bin_path)
         .output()
         .expect("failed to launch ayize build --native");
-    assert!(!out.status.success(), "list-of-strings should NOT build to native");
-    assert!(!bin_path.exists(), "no binary for out-of-subset list");
+    assert!(!out.status.success(), "a stdlib call should NOT build to native");
+    assert!(!bin_path.exists(), "no binary for out-of-subset program");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("outside the compiled subset"),
         "expected a clean out-of-subset error, got: {stderr}"
     );
     let _ = std::fs::remove_file(&src_path);
+}
+
+/// Lista DINÂMICA / HETEROGÉNEA → compila a binário nativo e corre (AEP-0019 Fase 4, AyValue).
+#[test]
+fn native_dynamic_list_builds_and_runs() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_dynlist.az");
+    let bin_path = dir.join("ayize_aot_dynlist.bin");
+    let _ = std::fs::remove_file(&bin_path);
+    // imprime cada elemento de uma lista heterogénea (retorno unidade) — caso canónico.
+    std::fs::write(
+        &src_path,
+        "fn main() { let xs = [1, \"two\", true]  for x in xs { print(x) } }\n",
+    )
+    .unwrap();
+
+    let out = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "dynamic list should build to native, stderr: {stderr}");
+    assert!(bin_path.exists(), "expected a native binary");
+
+    let run = Command::new(&bin_path).output().expect("failed to run native binary");
+    assert!(run.status.success(), "native binary should run cleanly");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(stdout, "1\ntwo\ntrue\n", "native output must match the interpreter");
+
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
 }
 
 /// Índice de lista fora de limites no binário NATIVO: o programa tem de FALHAR de forma

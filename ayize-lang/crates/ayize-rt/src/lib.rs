@@ -100,6 +100,41 @@ pub extern "C" fn ayize_rt_live_count() -> i64 {
     LIVE.load(Ordering::Relaxed)
 }
 
+/// Flag de erro de runtime dos valores DINÂMICOS (`AyValue`). As operações `ayize_rt_dyn_*`
+/// e `ayize_rt_unbox_*` acendem-no (guardando o código de erro) em vez de entrar em pânico —
+/// porque correm dentro do código gerado (JIT/AOT), onde um pânico de Rust seria UB ao cruzar
+/// a fronteira FFI. O caminho de erro espelha o mecanismo do flag de overflow do `llvm.rs`:
+/// depois de `main` correr, o código gerado lê este flag; != 0 → no JIT cai no interpretador
+/// (que reporta o código/mensagem exactos), no AOT aborta. Guarda o CÓDIGO numérico (501/510/
+/// 521) do erro que disparou (o último a disparar; basta para distinguir a classe).
+static DYN_ERROR: AtomicI64 = AtomicI64::new(0);
+
+/// Códigos de erro de runtime, alinhados com o interpretador (`ayize-interp/src/codes.rs`):
+/// `E0501` divisão/resto por zero, `E0510` operação/tipo inválido, `E0521` overflow inteiro.
+const ERR_DIV0: i64 = 501;
+const ERR_TYPE: i64 = 510;
+const ERR_OVERFLOW: i64 = 521;
+
+/// Acende o flag de erro dinâmico com o `code` dado (não sobrescreve um erro já presente —
+/// fica com o PRIMEIRO, que é o que o utilizador vê primeiro ao correr passo-a-passo).
+fn set_dyn_error(code: i64) {
+    let _ = DYN_ERROR.compare_exchange(0, code, Ordering::Relaxed, Ordering::Relaxed);
+}
+
+/// Lê o flag de erro dinâmico (0 = sem erro; senão o código E05xx). O código gerado lê-o
+/// depois de correr `main` (como o flag de overflow). Chamável pelo JIT/AOT e pelos testes.
+#[no_mangle]
+pub extern "C" fn ayize_rt_dyn_error() -> i64 {
+    DYN_ERROR.load(Ordering::Relaxed)
+}
+
+/// Limpa o flag de erro dinâmico (volta a 0). Os testes chamam-no entre execuções; o JIT
+/// (`run_main`) chama-o ANTES de correr `main` para partir de um estado limpo.
+#[no_mangle]
+pub extern "C" fn ayize_rt_dyn_error_clear() {
+    DYN_ERROR.store(0, Ordering::Relaxed);
+}
+
 /// Discriminador de tipo de objecto (`AyHeader::kind`). O `release` usa-o para escolher
 /// como reconstruir o `Layout` no `free`. Uma string é `KIND_STR`; uma lista `KIND_LIST`.
 pub const KIND_STR: i64 = 0;
@@ -414,6 +449,697 @@ pub unsafe extern "C" fn ayize_rt_list_push_raw(l: *mut AyList, bits: i64) {
     (*l).len = (len + 1) as i64;
 }
 
+// ── Valor dinâmico *tagged* `AyValue` (AEP-0019 Fase 4) ──────────────────────────────
+//
+// O `AyValue` é a contrapartida nativa do `Value` do interpretador para os nós cujo tipo
+// estático é `Dynamic`: um par `{ tag, payload }` de 16 bytes (dois eightbytes), passado por
+// valor no código gerado (a ABI System V coloca-o em dois registos). O `tag` discrimina o
+// conteúdo; o `payload` guarda os 8 bytes do valor:
+//   - escalares (Int/Float/Bool) INLINE (bit-reinterpretados);
+//   - Nil sem payload (0);
+//   - Str/List o PONTEIRO do objecto refcontado (a `AyStr`/`AyList` existente).
+// Boxar um objecto de heap RETÉM-no (+1); `val_release` de um Str/List liberta o payload —
+// é o que mantém a disciplina leak-free para os dinâmicos que carregam heap.
+//
+// As operações `ayize_rt_dyn_*` espelham EXACTAMENTE o `apply_binop` do interpretador
+// (`ayize-interp/src/eval.rs`): mesma coerção Int↔Float, mesmos erros (E0501 div0, E0510
+// tipo, E0521 overflow), mesma igualdade estrutural de `==`/`!=`. Em erro, acendem o flag
+// `DYN_ERROR` (em vez de pânico) e devolvem Nil — o código gerado lê o flag e cai no
+// interpretador (JIT) / aborta (AOT), igual ao caminho do overflow.
+
+/// Discriminadores do `AyValue::tag`. Têm de bater com os usados pelo codegen (`llvm.rs`).
+pub const TAG_INT: i64 = 0;
+pub const TAG_FLOAT: i64 = 1;
+pub const TAG_BOOL: i64 = 2;
+pub const TAG_NIL: i64 = 3;
+pub const TAG_STR: i64 = 4;
+pub const TAG_LIST: i64 = 5;
+
+/// O valor dinâmico *tagged*. `#[repr(C)]` + dois `i64` = dois eightbytes → passado em dois
+/// registos pela ABI System V (e por `inkwell` como um `{i64,i64}` por valor).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AyValue {
+    /// Discriminador (`TAG_*`).
+    pub tag: i64,
+    /// Os 8 bytes do valor: escalar inline (bits de i64/f64/bool) ou ponteiro do objecto.
+    pub payload: i64,
+}
+
+impl AyValue {
+    fn int(n: i64) -> AyValue {
+        AyValue { tag: TAG_INT, payload: n }
+    }
+    fn float(x: f64) -> AyValue {
+        AyValue { tag: TAG_FLOAT, payload: x.to_bits() as i64 }
+    }
+    fn boolean(b: bool) -> AyValue {
+        AyValue { tag: TAG_BOOL, payload: i64::from(b) }
+    }
+    fn nil() -> AyValue {
+        AyValue { tag: TAG_NIL, payload: 0 }
+    }
+    fn as_int(&self) -> i64 {
+        self.payload
+    }
+    fn as_float(&self) -> f64 {
+        f64::from_bits(self.payload as u64)
+    }
+    fn as_bool(&self) -> bool {
+        self.payload != 0
+    }
+    fn as_ptr(&self) -> *mut u8 {
+        self.payload as usize as *mut u8
+    }
+}
+
+// ── Boxing: tipado → AyValue ─────────────────────────────────────────────────────────
+
+/// Embrulha um inteiro num `AyValue` (`Int`). Sem refcount (inline).
+#[no_mangle]
+pub extern "C" fn ayize_rt_box_int(n: i64) -> AyValue {
+    AyValue::int(n)
+}
+/// Embrulha um float (`Float`).
+#[no_mangle]
+pub extern "C" fn ayize_rt_box_float(x: f64) -> AyValue {
+    AyValue::float(x)
+}
+/// Embrulha um booleano (recebido como `i8`, 0/1) (`Bool`).
+#[no_mangle]
+pub extern "C" fn ayize_rt_box_bool(b: i8) -> AyValue {
+    AyValue::boolean(b != 0)
+}
+/// O valor `nil` (`Nil`).
+#[no_mangle]
+pub extern "C" fn ayize_rt_box_nil() -> AyValue {
+    AyValue::nil()
+}
+/// Embrulha uma `AyStr` (`Str`). RETÉM o objecto (+1): o `AyValue` passa a deter a sua
+/// própria referência (libertada por `val_release`). NULL → `Nil` (defensivo).
+///
+/// # Safety
+/// `s` tem de apontar para uma `AyStr` válida (ou ser nulo).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_box_str(s: *mut AyStr) -> AyValue {
+    if s.is_null() {
+        return AyValue::nil();
+    }
+    ayize_rt_retain(s as *mut u8);
+    AyValue { tag: TAG_STR, payload: s as usize as i64 }
+}
+/// Embrulha uma `AyList` (`List`). RETÉM o objecto (+1).
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` válida (ou ser nulo).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_box_list(l: *mut AyList) -> AyValue {
+    if l.is_null() {
+        return AyValue::nil();
+    }
+    ayize_rt_retain(l as *mut u8);
+    AyValue { tag: TAG_LIST, payload: l as usize as i64 }
+}
+
+// ── Unboxing / typecheck ─────────────────────────────────────────────────────────────
+
+/// O tag de um `AyValue` (`TAG_*`). Permite ao código gerado ramificar pelo tipo dinâmico.
+#[no_mangle]
+pub extern "C" fn ayize_rt_val_tag(v: AyValue) -> i64 {
+    v.tag
+}
+
+/// Desembrulha um `Int`; tag errado → acende E0510 e devolve 0 (o código gerado abandona).
+#[no_mangle]
+pub extern "C" fn ayize_rt_unbox_int(v: AyValue) -> i64 {
+    if v.tag == TAG_INT {
+        v.as_int()
+    } else {
+        set_dyn_error(ERR_TYPE);
+        0
+    }
+}
+/// Desembrulha um `Float` (com coerção Int→Float, como o interpretador ao usar um int onde
+/// se espera float). Tag não-numérico → E0510, devolve 0.0.
+#[no_mangle]
+pub extern "C" fn ayize_rt_unbox_float(v: AyValue) -> f64 {
+    match v.tag {
+        TAG_FLOAT => v.as_float(),
+        TAG_INT => v.as_int() as f64,
+        _ => {
+            set_dyn_error(ERR_TYPE);
+            0.0
+        }
+    }
+}
+/// Desembrulha um `Bool` → `i8` (0/1). Tag errado → E0510, devolve 0.
+#[no_mangle]
+pub extern "C" fn ayize_rt_unbox_bool(v: AyValue) -> i8 {
+    if v.tag == TAG_BOOL {
+        i8::from(v.as_bool())
+    } else {
+        set_dyn_error(ERR_TYPE);
+        0
+    }
+}
+/// Desembrulha uma `Str` → ponteiro `AyStr`. NÃO transfere posse (é um *borrow*: o `AyValue`
+/// mantém a sua +1). Tag errado → E0510, devolve NULL.
+#[no_mangle]
+pub extern "C" fn ayize_rt_unbox_str(v: AyValue) -> *mut AyStr {
+    if v.tag == TAG_STR {
+        v.as_ptr() as *mut AyStr
+    } else {
+        set_dyn_error(ERR_TYPE);
+        std::ptr::null_mut()
+    }
+}
+/// Desembrulha uma `List` → ponteiro `AyList` (*borrow*). Tag errado → E0510, devolve NULL.
+#[no_mangle]
+pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
+    if v.tag == TAG_LIST {
+        v.as_ptr() as *mut AyList
+    } else {
+        set_dyn_error(ERR_TYPE);
+        std::ptr::null_mut()
+    }
+}
+
+// ── Refcount de AyValue ──────────────────────────────────────────────────────────────
+
+/// Retém o payload de heap de um `AyValue` (`Str`/`List`); no-op para escalares/Nil.
+#[no_mangle]
+pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
+    if matches!(v.tag, TAG_STR | TAG_LIST) {
+        // SAFETY: o payload de um Str/List é um ponteiro de objecto válido (ou foi NULL→Nil).
+        unsafe { ayize_rt_retain(v.as_ptr()) };
+    }
+}
+/// Liberta o payload de heap de um `AyValue` (`Str`/`List`); no-op para escalares/Nil.
+#[no_mangle]
+pub extern "C" fn ayize_rt_val_release(v: AyValue) {
+    if matches!(v.tag, TAG_STR | TAG_LIST) {
+        // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
+        unsafe { ayize_rt_release(v.as_ptr()) };
+    }
+}
+
+// ── Helpers de coerção (espelham `apply_binop` do interpretador) ──────────────────────
+
+/// Lê os bytes UTF-8 de uma `AyStr` num `&str` (para as ops de string dinâmicas).
+///
+/// # Safety
+/// `s` tem de apontar para uma `AyStr` válida.
+unsafe fn ay_str_as_str<'a>(s: *const AyStr) -> &'a str {
+    let bytes = std::slice::from_raw_parts(str_bytes_ptr(s), (*s).len);
+    std::str::from_utf8_unchecked(bytes)
+}
+
+/// `Display` de um `AyValue`, IDÊNTICO ao `value::display` do interpretador (incl. listas
+/// `[a, b]`, `nil`, floats com `.0`). Usado por `dyn_to_str`/`dyn_print`.
+///
+/// # Safety
+/// Os payloads de heap (`Str`/`List`) têm de apontar para objectos válidos.
+unsafe fn ay_display(v: AyValue) -> String {
+    match v.tag {
+        TAG_INT => v.as_int().to_string(),
+        TAG_FLOAT => {
+            let x = v.as_float();
+            if x.is_finite() && x.fract() == 0.0 {
+                format!("{x:.1}")
+            } else {
+                x.to_string()
+            }
+        }
+        TAG_BOOL => v.as_bool().to_string(),
+        TAG_NIL => "nil".to_string(),
+        TAG_STR => ay_str_as_str(v.as_ptr() as *const AyStr).to_string(),
+        TAG_LIST => {
+            // Uma lista dinâmica (`KIND_DYNLIST`) tem elementos AyValue (2 slots cada); uma
+            // lista escalar (`KIND_LIST`) tem i64/f64 crus. Distinguimos pelo `kind`.
+            let l = v.as_ptr() as *mut AyList;
+            if (*l).header.kind == KIND_DYNLIST {
+                let n = ayize_rt_dyn_list_len(l);
+                let parts: Vec<String> =
+                    (0..n).map(|i| ay_display(ayize_rt_dyn_list_get(l, i))).collect();
+                format!("[{}]", parts.join(", "))
+            } else {
+                // lista escalar embrulhada como dinâmica (raro nesta fatia): mostra os i64.
+                let n = (*l).len;
+                let parts: Vec<String> =
+                    (0..n).map(|i| ayize_rt_list_get_raw(l, i).to_string()).collect();
+                format!("[{}]", parts.join(", "))
+            }
+        }
+        _ => "nil".to_string(),
+    }
+}
+
+// ── Ops aritméticas/comparação dinâmicas (espelham `apply_binop`) ─────────────────────
+
+/// Soma o operador `op` (0=Add,1=Sub,2=Mul,3=Div,4=Mod,5=Pow) entre dois `AyValue` numéricos,
+/// com a MESMA coerção Int↔Float e os MESMOS erros do interpretador. Tipos não-numéricos →
+/// `+` entre strings concatena; o resto → E0510.
+unsafe fn dyn_arith(op: i64, a: AyValue, b: AyValue) -> AyValue {
+    match (a.tag, b.tag) {
+        (TAG_INT, TAG_INT) => dyn_int_arith(op, a.as_int(), b.as_int()),
+        (TAG_FLOAT, TAG_FLOAT) => dyn_float_arith(op, a.as_float(), b.as_float()),
+        (TAG_INT, TAG_FLOAT) => dyn_float_arith(op, a.as_int() as f64, b.as_float()),
+        (TAG_FLOAT, TAG_INT) => dyn_float_arith(op, a.as_float(), b.as_int() as f64),
+        // strings: só `+` concatena (como `str_binop`); o resto é E0510.
+        (TAG_STR, TAG_STR) if op == 0 => {
+            let s = ayize_rt_str_concat(a.as_ptr() as *const AyStr, b.as_ptr() as *const AyStr);
+            // `box_str` retém; depois larga a referência do `concat` (+1) → o AyValue fica +1.
+            let v = ayize_rt_box_str(s);
+            ayize_rt_release(s as *mut u8);
+            v
+        }
+        _ => {
+            set_dyn_error(ERR_TYPE);
+            AyValue::nil()
+        }
+    }
+}
+
+fn dyn_int_arith(op: i64, a: i64, b: i64) -> AyValue {
+    let checked = match op {
+        0 => a.checked_add(b),
+        1 => a.checked_sub(b),
+        2 => a.checked_mul(b),
+        3 => {
+            if b == 0 {
+                set_dyn_error(ERR_DIV0);
+                return AyValue::nil();
+            }
+            a.checked_div(b)
+        }
+        4 => {
+            if b == 0 {
+                set_dyn_error(ERR_DIV0);
+                return AyValue::nil();
+            }
+            a.checked_rem(b)
+        }
+        5 => {
+            if b < 0 {
+                // expoente inteiro negativo: o interpretador dá E0512; aqui reportamos a classe
+                // de tipo/operação inválida (E0510) — o JIT cai no interpretador, que dá o
+                // código/mensagem exactos. (Em AOT aborta — comportamento observável igual.)
+                set_dyn_error(ERR_TYPE);
+                return AyValue::nil();
+            }
+            u32::try_from(b).ok().and_then(|e| a.checked_pow(e))
+        }
+        _ => None,
+    };
+    match checked {
+        Some(n) => AyValue::int(n),
+        None => {
+            set_dyn_error(ERR_OVERFLOW);
+            AyValue::nil()
+        }
+    }
+}
+
+fn dyn_float_arith(op: i64, a: f64, b: f64) -> AyValue {
+    match op {
+        0 => AyValue::float(a + b),
+        1 => AyValue::float(a - b),
+        2 => AyValue::float(a * b),
+        3 => AyValue::float(a / b), // IEEE-754 (±inf/NaN), como o interpretador
+        5 => AyValue::float(a.powf(b)),
+        // `%` de floats não está definido no subset do interpretador → E0510.
+        _ => {
+            set_dyn_error(ERR_TYPE);
+            AyValue::nil()
+        }
+    }
+}
+
+/// `a + b` dinâmico (`apply_binop` Add). Coerção e erros idênticos ao interpretador.
+///
+/// # Safety
+/// Os payloads de heap têm de ser válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_add(a: AyValue, b: AyValue) -> AyValue {
+    dyn_arith(0, a, b)
+}
+/// `a - b` dinâmico.
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_sub(a: AyValue, b: AyValue) -> AyValue {
+    dyn_arith(1, a, b)
+}
+/// `a * b` dinâmico.
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_mul(a: AyValue, b: AyValue) -> AyValue {
+    dyn_arith(2, a, b)
+}
+/// `a / b` dinâmico (int → E0501 em /0; float → IEEE).
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_div(a: AyValue, b: AyValue) -> AyValue {
+    dyn_arith(3, a, b)
+}
+/// `a % b` dinâmico (int → E0501 em %0; float → E0510).
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_mod(a: AyValue, b: AyValue) -> AyValue {
+    dyn_arith(4, a, b)
+}
+/// `a ** b` dinâmico.
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_pow(a: AyValue, b: AyValue) -> AyValue {
+    dyn_arith(5, a, b)
+}
+
+/// Igualdade ESTRUTURAL de dois `AyValue` — espelha `Value::eq` do interpretador: numéricos
+/// comparam por valor (com coerção Int/Float), strings byte-a-byte, listas elemento-a-elemento,
+/// nil==nil; tipos diferentes ⇒ não-iguais (NÃO é erro, como `==`/`!=` do interpretador).
+///
+/// # Safety
+/// Os payloads de heap têm de ser válidos.
+unsafe fn dyn_equal(a: AyValue, b: AyValue) -> bool {
+    match (a.tag, b.tag) {
+        (TAG_INT, TAG_INT) => a.as_int() == b.as_int(),
+        (TAG_FLOAT, TAG_FLOAT) => a.as_float() == b.as_float(),
+        (TAG_INT, TAG_FLOAT) => (a.as_int() as f64) == b.as_float(),
+        (TAG_FLOAT, TAG_INT) => a.as_float() == (b.as_int() as f64),
+        (TAG_BOOL, TAG_BOOL) => a.as_bool() == b.as_bool(),
+        (TAG_NIL, TAG_NIL) => true,
+        (TAG_STR, TAG_STR) => {
+            ayize_rt_str_eq(a.as_ptr() as *const AyStr, b.as_ptr() as *const AyStr) != 0
+        }
+        (TAG_LIST, TAG_LIST) => {
+            let la = a.as_ptr() as *const AyList;
+            let lb = b.as_ptr() as *const AyList;
+            if (*la).len != (*lb).len {
+                return false;
+            }
+            for i in 0..(*la).len {
+                if !dyn_equal(ayize_rt_dyn_list_get(la, i), ayize_rt_dyn_list_get(lb, i)) {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `a == b` dinâmico → `i8` (0/1). Igualdade estrutural; tipos diferentes ⇒ 0 (não erro).
+///
+/// # Safety
+/// Os payloads de heap têm de ser válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_eq(a: AyValue, b: AyValue) -> i8 {
+    i8::from(dyn_equal(a, b))
+}
+/// `a != b` dinâmico → `i8`.
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_ne(a: AyValue, b: AyValue) -> i8 {
+    i8::from(!dyn_equal(a, b))
+}
+
+/// Ordenação dinâmica (`< <= > >=`): só entre numéricos (com coerção) ou strings
+/// (lexicográfica) — espelha o interpretador, que só define `<`/`>`… para int/float (e o
+/// `str_binop` NÃO define ordem → tipos não-ordenáveis dão E0510). `which`: 0=Lt,1=Le,2=Gt,3=Ge.
+unsafe fn dyn_order(which: i64, a: AyValue, b: AyValue) -> i8 {
+    let ord: Option<std::cmp::Ordering> = match (a.tag, b.tag) {
+        (TAG_INT, TAG_INT) => Some(a.as_int().cmp(&b.as_int())),
+        (TAG_FLOAT, TAG_FLOAT) => a.as_float().partial_cmp(&b.as_float()),
+        (TAG_INT, TAG_FLOAT) => (a.as_int() as f64).partial_cmp(&b.as_float()),
+        (TAG_FLOAT, TAG_INT) => a.as_float().partial_cmp(&(b.as_int() as f64)),
+        _ => {
+            set_dyn_error(ERR_TYPE);
+            return 0;
+        }
+    };
+    let Some(ord) = ord else {
+        // NaN: comparações dão `false` (IEEE), como o interpretador (`a < b` com NaN é false).
+        return 0;
+    };
+    use std::cmp::Ordering::*;
+    let r = match which {
+        0 => ord == Less,
+        1 => ord == Less || ord == Equal,
+        2 => ord == Greater,
+        3 => ord == Greater || ord == Equal,
+        _ => false,
+    };
+    i8::from(r)
+}
+
+/// `a < b` dinâmico → `i8`.
+/// # Safety
+/// Os payloads de heap têm de ser válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_lt(a: AyValue, b: AyValue) -> i8 {
+    dyn_order(0, a, b)
+}
+/// `a <= b` dinâmico → `i8`.
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_le(a: AyValue, b: AyValue) -> i8 {
+    dyn_order(1, a, b)
+}
+/// `a > b` dinâmico → `i8`.
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_gt(a: AyValue, b: AyValue) -> i8 {
+    dyn_order(2, a, b)
+}
+/// `a >= b` dinâmico → `i8`.
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_ge(a: AyValue, b: AyValue) -> i8 {
+    dyn_order(3, a, b)
+}
+
+/// `a && b` dinâmico EAGER (sem curto-circuito — o curto-circuito é feito no MIR/codegen;
+/// estas são o fallback eager). Ambos têm de ser `Bool` (E0510 caso contrário), como
+/// `bool_binop` do interpretador.
+///
+/// # Safety
+/// FFI; sem deref de ponteiros.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_and(a: AyValue, b: AyValue) -> AyValue {
+    match (a.tag, b.tag) {
+        (TAG_BOOL, TAG_BOOL) => AyValue::boolean(a.as_bool() && b.as_bool()),
+        _ => {
+            set_dyn_error(ERR_TYPE);
+            AyValue::nil()
+        }
+    }
+}
+/// `a || b` dinâmico EAGER.
+/// # Safety
+/// Idem.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_or(a: AyValue, b: AyValue) -> AyValue {
+    match (a.tag, b.tag) {
+        (TAG_BOOL, TAG_BOOL) => AyValue::boolean(a.as_bool() || b.as_bool()),
+        _ => {
+            set_dyn_error(ERR_TYPE);
+            AyValue::nil()
+        }
+    }
+}
+/// `!a` dinâmico. `a` tem de ser `Bool` (E0510 caso contrário, como `apply_unop`).
+/// # Safety
+/// FFI; sem deref de ponteiros.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_not(a: AyValue) -> AyValue {
+    if a.tag == TAG_BOOL {
+        AyValue::boolean(!a.as_bool())
+    } else {
+        set_dyn_error(ERR_TYPE);
+        AyValue::nil()
+    }
+}
+
+/// Negação aritmética `-a` dinâmica: int (verificado, E0521 em i64::MIN) / float; outro → E0510.
+/// # Safety
+/// FFI; sem deref de ponteiros.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_neg(a: AyValue) -> AyValue {
+    match a.tag {
+        TAG_INT => match a.as_int().checked_neg() {
+            Some(n) => AyValue::int(n),
+            None => {
+                set_dyn_error(ERR_OVERFLOW);
+                AyValue::nil()
+            }
+        },
+        TAG_FLOAT => AyValue::float(-a.as_float()),
+        _ => {
+            set_dyn_error(ERR_TYPE);
+            AyValue::nil()
+        }
+    }
+}
+
+/// Veracidade de um `AyValue` para uma condição (`if`/`while`) → `i8` (0/1). A Ayize é
+/// ESTRITA: só `Bool` é uma condição válida (ver `eval_cond`, E0505 caso contrário). Um
+/// não-bool acende E0510 (a classe de tipo/operação inválida — o JIT cai no interpretador, que
+/// reporta o E0505 exacto) e devolve 0.
+///
+/// # Safety
+/// FFI; sem deref de ponteiros.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_truthy(v: AyValue) -> i8 {
+    if v.tag == TAG_BOOL {
+        i8::from(v.as_bool())
+    } else {
+        set_dyn_error(ERR_TYPE);
+        0
+    }
+}
+
+/// `print(v)` para um valor dinâmico: `Display` (com `\n`), idêntico ao interpretador.
+///
+/// Se o flag de erro dinâmico JÁ disparou (uma op anterior falhou — ex.: um type-error que
+/// produziu `Nil`), NÃO imprime: o programa vai cair no fallback/abort e o interpretador
+/// reportará o erro a partir do início, por isso emitir aqui o valor de erro (`nil`)
+/// poluiria o stdout com uma linha que o interpretador não emite. Espelha a semântica
+/// observável: ou o JIT corre limpo (e imprime), ou um erro dispara e o caminho de erro toma
+/// conta — sem saída parcial divergente.
+///
+/// # Safety
+/// Os payloads de heap têm de ser válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_print(v: AyValue) {
+    if ayize_rt_dyn_error() != 0 {
+        return;
+    }
+    println!("{}", ay_display(v));
+}
+
+/// `${v}` / conversão de um valor dinâmico para uma `AyStr` nova (refcount = 1), `Display`
+/// idêntico ao interpretador. O chamador detém a +1 (liberta com `release`).
+///
+/// # Safety
+/// Os payloads de heap têm de ser válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_to_str(v: AyValue) -> *mut AyStr {
+    ay_str_from_rust(&ay_display(v))
+}
+
+// ── Listas DINÂMICAS (elementos AyValue) ─────────────────────────────────────────────
+//
+// Uma `List(Dynamic)` reutiliza a `AyList` (handle+buffer), mas cada elemento é um `AyValue`
+// de 16 bytes → ocupa DOIS slots de 8 bytes consecutivos (slot 2i = tag, slot 2i+1 = payload).
+// Por isso o `len`/`cap` da `AyList` contam SLOTS (= 2× nº de elementos). As funções abaixo
+// fazem a conversão índice→slot e tratam o refcount dos elementos de heap. O `release` da
+// `AyList` (em `ayize_rt_release`) liberta o buffer escalar mas NÃO os payloads de heap dos
+// elementos — por isso o `release` recursivo dos elementos dinâmicos é feito por
+// `ayize_rt_dyn_list_clear` ANTES de libertar o handle (ver a integração no codegen e o
+// `KIND_DYNLIST`). Para distinguir uma lista escalar de uma dinâmica no `release`, marcamos
+// as dinâmicas com `KIND_DYNLIST`.
+
+/// `kind` de uma lista DINÂMICA (elementos AyValue). O `release` usa-o para libertar
+/// recursivamente os payloads de heap dos elementos antes de libertar handle+buffer.
+pub const KIND_DYNLIST: i64 = 2;
+
+/// Cria uma `AyList` para `n` elementos DINÂMICOS (2 slots cada). refcount = 1, marcada
+/// `KIND_DYNLIST`. Os slots ficam por inicializar — o codegen faz `dyn_list_set` de cada um.
+///
+/// # Safety
+/// FFI; `n >= 0`.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_list_new(n: i64) -> *mut AyList {
+    let elems = if n < 0 { 0 } else { n as usize };
+    let slots = elems * 2;
+    let l = ayize_rt_list_new(slots as i64, 0);
+    (*l).header.kind = KIND_DYNLIST;
+    l
+}
+
+/// O número de ELEMENTOS de uma lista dinâmica (`len` em slots / 2).
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` dinâmica válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_list_len(l: *const AyList) -> i64 {
+    (*l).len / 2
+}
+
+/// Lê o elemento `i` (um `AyValue`) de uma lista dinâmica. NÃO retém (é um *borrow*; o codegen
+/// retém se precisar de o guardar). Sem verificação de limites (o codegen verifica in-line).
+///
+/// # Safety
+/// `l` válida com `len > 2*i+1`.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_list_get(l: *const AyList, i: i64) -> AyValue {
+    let tag = ayize_rt_list_get_raw(l, 2 * i);
+    let payload = ayize_rt_list_get_raw(l, 2 * i + 1);
+    AyValue { tag, payload }
+}
+
+/// Escreve o elemento `i` de uma lista dinâmica (na construção de um literal). RETÉM o payload
+/// de heap do novo valor (a lista passa a detê-lo). NÃO liberta o valor anterior (assume um
+/// slot ainda não inicializado — uso de construção). Para reescrita (`xs[i] = v`) usa
+/// `ayize_rt_dyn_list_set` (que liberta o antigo).
+///
+/// # Safety
+/// `l` válida com `len > 2*i+1`.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_list_init(l: *mut AyList, i: i64, v: AyValue) {
+    ayize_rt_val_retain(v);
+    ayize_rt_list_set_raw(l, 2 * i, v.tag);
+    ayize_rt_list_set_raw(l, 2 * i + 1, v.payload);
+}
+
+/// `xs[i] = v` numa lista dinâmica: liberta o valor ANTIGO do slot e retém o novo (semântica
+/// de reatribuição, leak-free).
+///
+/// # Safety
+/// `l` válida com `len > 2*i+1`.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_list_set(l: *mut AyList, i: i64, v: AyValue) {
+    let old = ayize_rt_dyn_list_get(l, i);
+    ayize_rt_val_retain(v);
+    ayize_rt_list_set_raw(l, 2 * i, v.tag);
+    ayize_rt_list_set_raw(l, 2 * i + 1, v.payload);
+    ayize_rt_val_release(old);
+}
+
+/// `xs.push(v)` numa lista dinâmica: empurra os 2 slots do `AyValue` (tag, payload) e RETÉM o
+/// payload de heap. Espelha `xs.borrow_mut().push(v)`.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` dinâmica válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_list_push(l: *mut AyList, v: AyValue) {
+    ayize_rt_val_retain(v);
+    ayize_rt_list_push_raw(l, v.tag);
+    ayize_rt_list_push_raw(l, v.payload);
+}
+
+/// Liberta recursivamente os payloads de heap de TODOS os elementos de uma lista dinâmica.
+/// Chamada pelo `ayize_rt_release` quando uma lista `KIND_DYNLIST` chega a refcount 0, ANTES de
+/// libertar handle+buffer — para não vazar os Str/List que os elementos detinham.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` dinâmica válida.
+unsafe fn dyn_list_release_elems(l: *mut AyList) {
+    let n = ayize_rt_dyn_list_len(l);
+    for i in 0..n {
+        ayize_rt_val_release(ayize_rt_dyn_list_get(l, i));
+    }
+}
+
 /// Incrementa a contagem de referências de um objecto refcontado (`Rc::clone`).
 ///
 /// # Safety
@@ -444,6 +1170,15 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
     (*h).refcount -= 1;
     if (*h).refcount <= 0 {
         match (*h).kind {
+            KIND_DYNLIST => {
+                // Lista DINÂMICA: liberta PRIMEIRO os payloads de heap de cada elemento
+                // (Str/List que os AyValue detinham), depois o buffer e o handle. Sem o
+                // release recursivo, os elementos de heap vazariam.
+                let l = obj as *mut AyList;
+                dyn_list_release_elems(l);
+                dealloc((*l).buf as *mut u8, buf_layout((*l).cap as usize));
+                dealloc(obj, Layout::new::<AyList>());
+            }
             KIND_LIST => {
                 // Liberta PRIMEIRO o buffer (alocação separada de `cap` slots), depois o
                 // handle (tamanho fixo). Sem isto, o buffer vazaria.
@@ -867,6 +1602,236 @@ mod tests {
             base,
             "list live count must return to baseline — no leaks"
         );
+    }
+
+    // ── AyValue: box/unbox, dyn ops, refcount (AEP-0019 Fase 4) ──────────────────────
+
+    #[test]
+    fn box_unbox_roundtrip_escalares() {
+        assert_eq!(ayize_rt_unbox_int(ayize_rt_box_int(42)), 42);
+        assert_eq!(ayize_rt_unbox_int(ayize_rt_box_int(-7)), -7);
+        assert_eq!(ayize_rt_unbox_float(ayize_rt_box_float(3.5)), 3.5);
+        assert_eq!(ayize_rt_unbox_bool(ayize_rt_box_bool(1)), 1);
+        assert_eq!(ayize_rt_unbox_bool(ayize_rt_box_bool(0)), 0);
+        assert_eq!(ayize_rt_val_tag(ayize_rt_box_nil()), TAG_NIL);
+        assert_eq!(ayize_rt_val_tag(ayize_rt_box_int(1)), TAG_INT);
+        // unbox_float coage int→float (como o interpretador).
+        assert_eq!(ayize_rt_unbox_float(ayize_rt_box_int(4)), 4.0);
+    }
+
+    #[test]
+    fn box_unbox_str_retem_e_liberta() {
+        unsafe {
+            let s = mk("hi");
+            assert_eq!((*s).header.refcount, 1);
+            let v = ayize_rt_box_str(s); // retém → 2
+            assert_eq!((*s).header.refcount, 2);
+            assert_eq!(ayize_rt_val_tag(v), TAG_STR);
+            let back = ayize_rt_unbox_str(v); // borrow (sem retain)
+            assert_eq!(read(back), "hi");
+            ayize_rt_val_release(v); // → 1
+            assert_eq!((*s).header.refcount, 1);
+            ayize_rt_release(s as *mut u8); // → 0, liberta
+        }
+    }
+
+    #[test]
+    fn unbox_tag_errado_acende_erro() {
+        ayize_rt_dyn_error_clear();
+        let _ = ayize_rt_unbox_int(ayize_rt_box_bool(1));
+        assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn dyn_add_int_e_coercao() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            let r = ayize_rt_dyn_add(ayize_rt_box_int(2), ayize_rt_box_int(3));
+            assert_eq!(ayize_rt_unbox_int(r), 5);
+            // int + float → float (coerção, como apply_binop).
+            let r = ayize_rt_dyn_add(ayize_rt_box_int(1), ayize_rt_box_float(0.5));
+            assert_eq!(r.tag, TAG_FLOAT);
+            assert_eq!(ayize_rt_unbox_float(r), 1.5);
+        }
+        assert_eq!(ayize_rt_dyn_error(), 0);
+    }
+
+    #[test]
+    fn dyn_div_por_zero_acende_e0501() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            let _ = ayize_rt_dyn_div(ayize_rt_box_int(10), ayize_rt_box_int(0));
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_DIV0);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn dyn_overflow_acende_e0521() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            let _ = ayize_rt_dyn_add(ayize_rt_box_int(i64::MAX), ayize_rt_box_int(1));
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_OVERFLOW);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn dyn_type_error_acende_e0510() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            // string + int → E0510 (tipos incompatíveis para `+`).
+            let s = mk("a");
+            let v = ayize_rt_box_str(s);
+            let _ = ayize_rt_dyn_add(v, ayize_rt_box_int(1));
+            ayize_rt_val_release(v);
+            ayize_rt_release(s as *mut u8);
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn dyn_str_concat() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            let a = mk("foo");
+            let b = mk("bar");
+            let va = ayize_rt_box_str(a);
+            let vb = ayize_rt_box_str(b);
+            let r = ayize_rt_dyn_add(va, vb);
+            assert_eq!(r.tag, TAG_STR);
+            assert_eq!(read(ayize_rt_unbox_str(r)), "foobar");
+            ayize_rt_val_release(r);
+            ayize_rt_val_release(va);
+            ayize_rt_val_release(vb);
+            ayize_rt_release(a as *mut u8);
+            ayize_rt_release(b as *mut u8);
+        }
+        assert_eq!(ayize_rt_dyn_error(), 0);
+    }
+
+    #[test]
+    fn dyn_eq_estrutural() {
+        unsafe {
+            assert_eq!(ayize_rt_dyn_eq(ayize_rt_box_int(3), ayize_rt_box_int(3)), 1);
+            // tipos diferentes ⇒ não iguais (NÃO erro).
+            ayize_rt_dyn_error_clear();
+            assert_eq!(ayize_rt_dyn_eq(ayize_rt_box_int(3), ayize_rt_box_bool(1)), 0);
+            assert_eq!(ayize_rt_dyn_error(), 0);
+            // int == float coage.
+            assert_eq!(ayize_rt_dyn_eq(ayize_rt_box_int(2), ayize_rt_box_float(2.0)), 1);
+            assert_eq!(ayize_rt_dyn_ne(ayize_rt_box_int(1), ayize_rt_box_int(2)), 1);
+        }
+    }
+
+    #[test]
+    fn dyn_truthy_so_bool() {
+        unsafe {
+            assert_eq!(ayize_rt_dyn_truthy(ayize_rt_box_bool(1)), 1);
+            assert_eq!(ayize_rt_dyn_truthy(ayize_rt_box_bool(0)), 0);
+            ayize_rt_dyn_error_clear();
+            let _ = ayize_rt_dyn_truthy(ayize_rt_box_int(1));
+            assert_eq!(ayize_rt_dyn_error(), ERR_TYPE); // int não é condição (E0505/E0510)
+            ayize_rt_dyn_error_clear();
+        }
+    }
+
+    #[test]
+    fn dyn_to_str_display() {
+        unsafe {
+            let s = ayize_rt_dyn_to_str(ayize_rt_box_int(7));
+            assert_eq!(read(s), "7");
+            ayize_rt_release(s as *mut u8);
+            let s = ayize_rt_dyn_to_str(ayize_rt_box_float(2.0));
+            assert_eq!(read(s), "2.0");
+            ayize_rt_release(s as *mut u8);
+            let s = ayize_rt_dyn_to_str(ayize_rt_box_bool(1));
+            assert_eq!(read(s), "true");
+            ayize_rt_release(s as *mut u8);
+            let s = ayize_rt_dyn_to_str(ayize_rt_box_nil());
+            assert_eq!(read(s), "nil");
+            ayize_rt_release(s as *mut u8);
+        }
+    }
+
+    #[test]
+    fn dyn_list_heterogenea_e_display() {
+        unsafe {
+            // [1, "two", true] — uma lista dinâmica.
+            let two = mk("two");
+            let l = ayize_rt_dyn_list_new(3);
+            ayize_rt_dyn_list_init(l, 0, ayize_rt_box_int(1));
+            let vstr = ayize_rt_box_str(two);
+            ayize_rt_dyn_list_init(l, 1, vstr);
+            ayize_rt_dyn_list_init(l, 2, ayize_rt_box_bool(1));
+            ayize_rt_val_release(vstr); // o init reteve; largamos a nossa
+            ayize_rt_release(two as *mut u8); // largamos a string original (a lista detém)
+
+            assert_eq!(ayize_rt_dyn_list_len(l), 3);
+            let e0 = ayize_rt_dyn_list_get(l, 0);
+            assert_eq!(ayize_rt_unbox_int(e0), 1);
+            let e1 = ayize_rt_dyn_list_get(l, 1);
+            assert_eq!(read(ayize_rt_unbox_str(e1)), "two");
+
+            let lv = AyValue { tag: TAG_LIST, payload: l as usize as i64 };
+            let s = ayize_rt_dyn_to_str(lv);
+            assert_eq!(read(s), "[1, two, true]");
+            ayize_rt_release(s as *mut u8);
+
+            ayize_rt_release(l as *mut u8); // liberta a lista (e o "two" interno)
+        }
+    }
+
+    #[test]
+    fn dyn_list_push_e_set() {
+        unsafe {
+            let l = ayize_rt_dyn_list_new(1);
+            ayize_rt_dyn_list_init(l, 0, ayize_rt_box_int(10));
+            ayize_rt_dyn_list_push(l, ayize_rt_box_int(20));
+            assert_eq!(ayize_rt_dyn_list_len(l), 2);
+            assert_eq!(ayize_rt_unbox_int(ayize_rt_dyn_list_get(l, 1)), 20);
+            ayize_rt_dyn_list_set(l, 0, ayize_rt_box_int(99));
+            assert_eq!(ayize_rt_unbox_int(ayize_rt_dyn_list_get(l, 0)), 99);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn dyn_list_leakfree() {
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = ayize_rt_live_count();
+        for _ in 0..10_000 {
+            unsafe {
+                let s = mk("x");
+                let l = ayize_rt_dyn_list_new(2);
+                ayize_rt_dyn_list_init(l, 0, ayize_rt_box_int(1));
+                let v = ayize_rt_box_str(s);
+                ayize_rt_dyn_list_init(l, 1, v);
+                ayize_rt_val_release(v);
+                ayize_rt_release(s as *mut u8);
+                ayize_rt_dyn_list_push(l, ayize_rt_box_nil());
+                ayize_rt_release(l as *mut u8);
+            }
+        }
+        assert_eq!(
+            ayize_rt_live_count(),
+            base,
+            "dynamic list with heap payloads must be leak-free"
+        );
+    }
+
+    #[test]
+    fn val_retain_release_escalar_e_noop() {
+        // escalares/Nil não têm heap → retain/release são no-ops seguros (não tocam num
+        // ponteiro nem entram em pânico). O efeito no contador LIVE é coberto pelo teste
+        // serializado `dyn_list_leakfree` (aqui não lemos LIVE — corre em paralelo com os
+        // outros testes, que o inflam transitoriamente).
+        ayize_rt_val_retain(ayize_rt_box_int(1));
+        ayize_rt_val_release(ayize_rt_box_int(1));
+        ayize_rt_val_retain(ayize_rt_box_nil());
+        ayize_rt_val_release(ayize_rt_box_nil());
     }
 
     #[test]

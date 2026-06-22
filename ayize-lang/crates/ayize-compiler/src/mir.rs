@@ -65,9 +65,18 @@ pub enum Ty {
     Closure(Box<ClosureSig>),
     /// Um `Result(T)` — `Ok(T)`/`Err`. (Definido; ainda não produzido.)
     Result(Box<Ty>),
-    /// O valor *tagged* do interpretador — o que não se consegue tipar/compilar.
-    /// A sua presença num nó marca a função como **não-compilável** (fallback).
+    /// O valor *tagged* (`AyValue`) — a contrapartida nativa do `Value` do interpretador para
+    /// nós cujo tipo estático NÃO se consegue fixar num escalar/string/lista homogénea (ex.:
+    /// elemento de uma lista heterogénea, valor que flui de algo que o sistema de tipos não
+    /// fixa). Desde AEP-0019 Fase 4 (esta fatia) é **codegen-able**: um `AyValue` no runtime
+    /// nativo (box/unbox + `ayize_rt_dyn_*`). NÃO força fallback (ao contrário de `Unsupported`).
     Dynamic,
+    /// Um nó **genuinamente não suportado** pelo backend nativo (struct/tuplo/map/set/enum/
+    /// closure como payload dinâmico, chamadas a stdlib/funções desconhecidas, …). A sua
+    /// presença marca a função como **não-compilável** → fallback ao interpretador (JIT) /
+    /// erro limpo (AOT). É a distinção honesta entre "dinâmico mas suportado" (`Dynamic` →
+    /// AyValue) e "fora do subset" (`Unsupported` → fallback).
+    Unsupported,
 }
 
 /// A assinatura de uma closure: tipos dos parâmetros + tipo de retorno.
@@ -78,13 +87,21 @@ pub struct ClosureSig {
 }
 
 impl Ty {
-    /// `true` se este tipo é (ou contém) `Dynamic` — o gatilho de fallback.
+    /// `true` se este tipo É o `AyValue` dinâmico (`Dynamic`) ou uma lista directa de
+    /// dinâmicos. Usado pelo lowering para decidir quando boxar/desboxar. NÃO é o gatilho de
+    /// fallback (ver `is_unsupported`) — `Dynamic` é suportado nativamente desde esta fatia.
     pub fn is_dynamic(&self) -> bool {
+        matches!(self, Ty::Dynamic)
+    }
+
+    /// `true` se este tipo é (ou contém) `Unsupported` — o gatilho de **fallback** ao
+    /// interpretador. Distingue "fora do subset" de "dinâmico mas suportado" (`Dynamic`).
+    pub fn is_unsupported(&self) -> bool {
         match self {
-            Ty::Dynamic => true,
-            Ty::List(t) | Ty::Result(t) => t.is_dynamic(),
-            Ty::Tuple(ts) => ts.iter().any(Ty::is_dynamic),
-            Ty::Closure(s) => s.ret.is_dynamic() || s.params.iter().any(Ty::is_dynamic),
+            Ty::Unsupported => true,
+            Ty::List(t) | Ty::Result(t) => t.is_unsupported(),
+            Ty::Tuple(ts) => ts.iter().any(Ty::is_unsupported),
+            Ty::Closure(s) => s.ret.is_unsupported() || s.params.iter().any(Ty::is_unsupported),
             _ => false,
         }
     }
@@ -116,6 +133,7 @@ impl fmt::Display for Ty {
             }
             Ty::Result(t) => write!(f, "Result<{t}>"),
             Ty::Dynamic => write!(f, "dynamic"),
+            Ty::Unsupported => write!(f, "unsupported"),
         }
     }
 }
@@ -295,9 +313,46 @@ pub enum Inst {
         value: ValueId,
         elem_ty: Ty,
     },
-    /// Um nó **não-compilável** — qualquer construto fora do subset. Carrega a `Ty`
-    /// `Dynamic`; a sua presença marca a função como fallback ao interpretador.
-    Dynamic,
+    // ── Valores DINÂMICOS *tagged* `AyValue` (AEP-0019 Fase 4) ───────────────────────
+    /// Embrulha um valor tipado (`from_ty` ∈ {I64,F64,Bool,Str,List,…}) num `AyValue`
+    /// (tipo `Dynamic`), via `ayize_rt_box_*`. Boxar um Str/List RETÉM-no. É um temporário-
+    /// dono (libertado por `val_release` no fim do bloco, como `StrConst`).
+    Box { value: ValueId, from_ty: Ty },
+    /// Desembrulha um `AyValue` (`value`, tipo `Dynamic`) para o tipo tipado `to_ty`,
+    /// VERIFICADO em runtime (tag errado → E0510 via flag). Via `ayize_rt_unbox_*`.
+    Unbox { value: ValueId, to_ty: Ty },
+    /// Aritmética binária dinâmica (`ayize_rt_dyn_{add,sub,…}`) — ambos os operandos são
+    /// `AyValue`; resultado `AyValue`. Coerção/erros idênticos ao `apply_binop` do interp.
+    DynBinary { op: BinOp, lhs: ValueId, rhs: ValueId },
+    /// Comparação dinâmica (`ayize_rt_dyn_{eq,ne,lt,le,gt,ge}`) — operandos `AyValue`;
+    /// resultado `Bool` (i8→i1 no codegen). `==`/`!=` estruturais; ordem só numérica.
+    DynCmp { op: CmpOp, lhs: ValueId, rhs: ValueId },
+    /// Unária dinâmica: `Neg` (`ayize_rt_dyn_neg`, `AyValue`→`AyValue`) ou `Not`
+    /// (`ayize_rt_dyn_not`, idem). Resultado `AyValue`.
+    DynUnary { op: UnOp, val: ValueId },
+    /// `print(v)` de um `AyValue` (`ayize_rt_dyn_print`) — efeito (Display, com `\n`).
+    DynPrint { value: ValueId },
+    /// Veracidade de um `AyValue` para uma condição (`ayize_rt_dyn_truthy`, `AyValue`→`Bool`).
+    /// A Ayize é estrita: não-bool → erro (E0505) via flag.
+    DynTruthy { value: ValueId },
+    /// `${v}` / conversão de um `AyValue` para `Str` (`ayize_rt_dyn_to_str`). Temporário-dono.
+    DynToStr { value: ValueId },
+    /// Literal de lista HETEROGÉNEA `[1, "a", true]` → uma `List(Dynamic)` de `AyValue`
+    /// (`ayize_rt_dyn_list_new` + `_init`). Cada `elem` é já um `AyValue` (boxado no lowering).
+    /// Temporário-dono (libertado no fim do bloco; o release recursivo liberta os payloads).
+    DynListNew { elems: Vec<ValueId> },
+    /// `list[index]` numa `List(Dynamic)` — leitura VERIFICADA por limites; resultado `AyValue`.
+    DynListGet { list: ValueId, index: ValueId },
+    /// `list.len()` numa `List(Dynamic)` → I64 (`ayize_rt_dyn_list_len`).
+    DynListLen { list: ValueId },
+    /// `list.push(v)` numa `List(Dynamic)` — efeito; `v` é um `AyValue` (retido pela lista).
+    DynListPush { list: ValueId, value: ValueId },
+    /// `list[index] = v` numa `List(Dynamic)` — efeito VERIFICADO; liberta o antigo, retém o novo.
+    DynListSet { list: ValueId, index: ValueId, value: ValueId },
+    /// Um nó **genuinamente não suportado** — qualquer construto fora do subset (incl. dinâmico
+    /// não suportado, ex.: struct/closure como payload, chamada a stdlib). Carrega a `Ty`
+    /// `Unsupported`; a sua presença marca a função como fallback ao interpretador.
+    Unsupported,
 }
 
 /// O terminador de um basic block — o controlo de fluxo de saída.
@@ -367,21 +422,22 @@ pub struct MirFunction {
 }
 
 impl MirFunction {
-    /// `true` se a função contém algum nó `Dynamic` (ou tipo `Dynamic`) → fallback.
-    /// É a decisão de fallback **única e localizada** que o `llvm.rs` vai consultar.
-    pub fn has_dynamic(&self) -> bool {
-        if self.ret.is_dynamic() || self.params.iter().any(Ty::is_dynamic) {
+    /// `true` se a função contém algum nó `Unsupported` (ou tipo `Unsupported`) → fallback.
+    /// É a decisão de fallback **única e localizada** que o `llvm.rs` vai consultar. Nós
+    /// `Dynamic` (AyValue) NÃO contam — são suportados nativamente desde esta fatia.
+    pub fn has_unsupported(&self) -> bool {
+        if self.ret.is_unsupported() || self.params.iter().any(Ty::is_unsupported) {
             return true;
         }
-        if self.locals.iter().any(|l| l.ty.is_dynamic()) {
+        if self.locals.iter().any(|l| l.ty.is_unsupported()) {
             return true;
         }
-        if self.value_types.iter().any(Ty::is_dynamic) {
+        if self.value_types.iter().any(Ty::is_unsupported) {
             return true;
         }
         self.blocks
             .iter()
-            .any(|b| b.insts.iter().any(|i| matches!(i, Inst::Dynamic)))
+            .any(|b| b.insts.iter().any(|i| matches!(i, Inst::Unsupported)))
     }
 
     /// O tipo de um `ValueId`.
@@ -407,9 +463,9 @@ pub struct MirProgram {
 }
 
 impl MirProgram {
-    /// `true` se ALGUMA função do programa é não-compilável (tem `Dynamic`).
-    pub fn has_dynamic(&self) -> bool {
-        self.functions.iter().any(MirFunction::has_dynamic)
+    /// `true` se ALGUMA função do programa é não-compilável (tem `Unsupported`).
+    pub fn has_unsupported(&self) -> bool {
+        self.functions.iter().any(MirFunction::has_unsupported)
     }
 }
 
@@ -517,6 +573,11 @@ impl FnBuilder {
         );
     }
 
+    /// Emite um `DynListSet` (efeito; `xs[i] = v` dinâmico), com o mesmo truque do sentinela.
+    pub fn emit_dyn_list_set(&mut self, list: ValueId, index: ValueId, value: ValueId) {
+        self.emit(Inst::DynListSet { list, index, value }, Ty::Bool);
+    }
+
     /// Define o terminador do bloco corrente (se ainda for `Unset`).
     pub fn terminate(&mut self, t: Terminator) {
         let blk = &mut self.blocks[self.current.0 as usize];
@@ -559,10 +620,10 @@ pub fn verify(program: &MirProgram) -> Result<(), String> {
 }
 
 fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
-    // Funções não-compiláveis (contêm `Dynamic`) são fallback ao interpretador — só
+    // Funções não-compiláveis (contêm `Unsupported`) são fallback ao interpretador — só
     // exigimos integridade estrutural mínima (cada bloco tem terminador), não o
     // type-check completo (os seus tipos podem estar incoerentes por desenho).
-    if f.has_dynamic() {
+    if f.has_unsupported() {
         for (bi, block) in f.blocks.iter().enumerate() {
             if matches!(block.term, Terminator::Unset) {
                 return Err(format!("block #{bi} has no terminator"));
@@ -845,7 +906,84 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(*index), &Ty::I64, "ListSet index")?;
                     req(ty_of(*value), elem_ty, "ListSet value")?;
                 }
-                Inst::Dynamic => req(ty_of(id), &Ty::Dynamic, "Dynamic")?,
+                Inst::Box { value, from_ty } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), from_ty, "Box value")?;
+                    req(ty_of(id), &Ty::Dynamic, "Box result")?;
+                }
+                Inst::Unbox { value, to_ty } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "Unbox value")?;
+                    req(ty_of(id), to_ty, "Unbox result")?;
+                }
+                Inst::DynBinary { lhs, rhs, .. } => {
+                    check_val(*lhs)?;
+                    check_val(*rhs)?;
+                    req(ty_of(*lhs), &Ty::Dynamic, "DynBinary lhs")?;
+                    req(ty_of(*rhs), &Ty::Dynamic, "DynBinary rhs")?;
+                    req(ty_of(id), &Ty::Dynamic, "DynBinary result")?;
+                }
+                Inst::DynCmp { lhs, rhs, .. } => {
+                    check_val(*lhs)?;
+                    check_val(*rhs)?;
+                    req(ty_of(*lhs), &Ty::Dynamic, "DynCmp lhs")?;
+                    req(ty_of(*rhs), &Ty::Dynamic, "DynCmp rhs")?;
+                    req(ty_of(id), &Ty::Bool, "DynCmp result")?;
+                }
+                Inst::DynUnary { val, .. } => {
+                    check_val(*val)?;
+                    req(ty_of(*val), &Ty::Dynamic, "DynUnary operand")?;
+                    req(ty_of(id), &Ty::Dynamic, "DynUnary result")?;
+                }
+                Inst::DynPrint { value } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "DynPrint value")?;
+                    // sentinela do efeito não verificado.
+                }
+                Inst::DynTruthy { value } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "DynTruthy value")?;
+                    req(ty_of(id), &Ty::Bool, "DynTruthy result")?;
+                }
+                Inst::DynToStr { value } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "DynToStr value")?;
+                    req(ty_of(id), &Ty::Str, "DynToStr result")?;
+                }
+                Inst::DynListNew { elems } => {
+                    for e in elems {
+                        check_val(*e)?;
+                        req(ty_of(*e), &Ty::Dynamic, "DynListNew element")?;
+                    }
+                    req(ty_of(id), &Ty::List(Box::new(Ty::Dynamic)), "DynListNew result")?;
+                }
+                Inst::DynListGet { list, index } => {
+                    check_val(*list)?;
+                    check_val(*index)?;
+                    req(ty_of(*list), &Ty::List(Box::new(Ty::Dynamic)), "DynListGet base")?;
+                    req(ty_of(*index), &Ty::I64, "DynListGet index")?;
+                    req(ty_of(id), &Ty::Dynamic, "DynListGet result")?;
+                }
+                Inst::DynListLen { list } => {
+                    check_val(*list)?;
+                    req(ty_of(*list), &Ty::List(Box::new(Ty::Dynamic)), "DynListLen base")?;
+                    req(ty_of(id), &Ty::I64, "DynListLen result")?;
+                }
+                Inst::DynListPush { list, value } => {
+                    check_val(*list)?;
+                    check_val(*value)?;
+                    req(ty_of(*list), &Ty::List(Box::new(Ty::Dynamic)), "DynListPush base")?;
+                    req(ty_of(*value), &Ty::Dynamic, "DynListPush value")?;
+                }
+                Inst::DynListSet { list, index, value } => {
+                    check_val(*list)?;
+                    check_val(*index)?;
+                    check_val(*value)?;
+                    req(ty_of(*list), &Ty::List(Box::new(Ty::Dynamic)), "DynListSet base")?;
+                    req(ty_of(*index), &Ty::I64, "DynListSet index")?;
+                    req(ty_of(*value), &Ty::Dynamic, "DynListSet value")?;
+                }
+                Inst::Unsupported => req(ty_of(id), &Ty::Unsupported, "Unsupported")?,
             }
         }
         // terminador
@@ -877,10 +1015,11 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                 if let Some(v) = v {
                     check_val(*v)?;
                     req(ty_of(*v), &f.ret, "Ret value")?;
-                } else if !matches!(f.ret, Ty::Dynamic | Ty::Unit) {
+                } else if !matches!(f.ret, Ty::Unit | Ty::Unsupported) {
                     // void-ish: aceitamos só se o retorno declarado for `Unit` (função sem
-                    // valor de retorno, ex.: `fn main() { print(...) }`) ou `Dynamic`.
-                    // Um `Ret(None)` numa função com retorno concreto (escalar/struct) é erro.
+                    // valor de retorno, ex.: `fn main() { print(...) }`) ou `Unsupported`
+                    // (fallback). Um `Ret(None)` numa função com retorno concreto (escalar/
+                    // struct/dynamic) é erro — uma fn `Dynamic` tem de devolver um AyValue.
                     return Err(format!("Ret without value but function returns {}", f.ret));
                 }
             }
