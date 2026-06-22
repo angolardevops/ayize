@@ -276,6 +276,25 @@ pub enum Inst {
     },
     /// `list.len()` → I64 (nº de elementos), via `ayize_rt_list_len`.
     ListLen { list: ValueId },
+    /// `list.push(value)` — acrescenta `value` (escalar do tipo do elemento) ao FIM da lista
+    /// MUTÁVEL, in-place (via `ayize_rt_list_push_raw`). É um efeito (não produz valor SSA
+    /// legível); muta o handle partilhado, por isso todos os aliases vêem o crescimento.
+    /// `elem_ty` ∈ {I64, F64} (escolhe o bitcast f64→bits). Espelha `xs.borrow_mut().push(v)`.
+    ListPush {
+        list: ValueId,
+        value: ValueId,
+        elem_ty: Ty,
+    },
+    /// `list[index] = value` — atribuição indexada VERIFICADA por limites (negativos contam
+    /// do fim, como o interpretador). Em OOB acende o flag de erro (mesmo E0502 que o
+    /// `ListGet`/o interpretador). É um efeito (não produz valor SSA legível); muta o buffer
+    /// partilhado in-place. `elem_ty` ∈ {I64, F64}. Espelha `xs.borrow_mut()[i] = v`.
+    ListSet {
+        list: ValueId,
+        index: ValueId,
+        value: ValueId,
+        elem_ty: Ty,
+    },
     /// Um nó **não-compilável** — qualquer construto fora do subset. Carrega a `Ty`
     /// `Dynamic`; a sua presença marca a função como fallback ao interpretador.
     Dynamic,
@@ -483,6 +502,19 @@ impl FnBuilder {
     /// sentinela usado pelo `Store`.
     pub fn emit_print(&mut self, value: ValueId, ty: Ty) {
         self.emit(Inst::Print { value, ty }, Ty::Bool);
+    }
+
+    /// Emite um `ListSet` (efeito; `xs[i] = v`), com o mesmo truque do sentinela.
+    pub fn emit_list_set(&mut self, list: ValueId, index: ValueId, value: ValueId, elem_ty: Ty) {
+        self.emit(
+            Inst::ListSet {
+                list,
+                index,
+                value,
+                elem_ty,
+            },
+            Ty::Bool,
+        );
     }
 
     /// Define o terminador do bloco corrente (se ainda for `Unset`).
@@ -777,6 +809,41 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                         return Err(format!("ListLen base must be a list, got {}", ty_of(*list)));
                     }
                     req(ty_of(id), &Ty::I64, "ListLen result")?;
+                }
+                Inst::ListPush {
+                    list,
+                    value,
+                    elem_ty,
+                } => {
+                    check_val(*list)?;
+                    check_val(*value)?;
+                    if !matches!(elem_ty, Ty::I64 | Ty::F64) {
+                        return Err(format!("ListPush element type must be i64/f64, got {elem_ty}"));
+                    }
+                    let Ty::List(declared) = ty_of(*list) else {
+                        return Err(format!("ListPush base must be a list, got {}", ty_of(*list)));
+                    };
+                    req(declared, elem_ty, "ListPush element type")?;
+                    req(ty_of(*value), elem_ty, "ListPush value")?;
+                }
+                Inst::ListSet {
+                    list,
+                    index,
+                    value,
+                    elem_ty,
+                } => {
+                    check_val(*list)?;
+                    check_val(*index)?;
+                    check_val(*value)?;
+                    if !matches!(elem_ty, Ty::I64 | Ty::F64) {
+                        return Err(format!("ListSet element type must be i64/f64, got {elem_ty}"));
+                    }
+                    let Ty::List(declared) = ty_of(*list) else {
+                        return Err(format!("ListSet base must be a list, got {}", ty_of(*list)));
+                    };
+                    req(declared, elem_ty, "ListSet element type")?;
+                    req(ty_of(*index), &Ty::I64, "ListSet index")?;
+                    req(ty_of(*value), elem_ty, "ListSet value")?;
                 }
                 Inst::Dynamic => req(ty_of(id), &Ty::Dynamic, "Dynamic")?,
             }

@@ -224,6 +224,31 @@ const CORPUS: &[(&str, &str)] = &[
         "lista: passada e retornada de função",
         "fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s }\nfn faz() -> [int] { return [1, 2, 3, 4] }\nfn main() -> int { return soma(faz()) }\n",
     ),
+    // ── mutação de listas escalares: push + atribuição indexada (AEP-0019 Fase 4) ──
+    (
+        "lista: push + len",
+        "fn main() -> int { let mut xs = [1, 2]  xs.push(3)  xs.push(4)  return xs.len() + xs[3] }\n",
+    ),
+    (
+        "lista: atribuição indexada",
+        "fn main() -> int { let mut xs = [10, 20, 30]  xs[1] = 99  return xs[1] }\n",
+    ),
+    (
+        "lista: aliasing sob push (Rc<RefCell>)",
+        "fn main() -> int { let xs = [1, 2]  let ys = xs  ys.push(3)  return xs.len() }\n",
+    ),
+    (
+        "lista: aliasing sob atribuição indexada",
+        "fn main() -> int { let xs = [1, 2, 3]  let ys = xs  ys[0] = 42  return xs[0] }\n",
+    ),
+    (
+        "lista: push num laço + soma",
+        "fn main() -> int { let mut xs = [0]  let mut i = 1  while i < 100 { xs.push(i)  i = i + 1 }  let mut s = 0  for x in xs { s = s + x }  return s }\n",
+    ),
+    (
+        "lista: push de float",
+        "fn main() -> float { let mut ys = [1.5]  ys.push(2.5)  return ys[0] + ys[1] }\n",
+    ),
 ];
 
 #[test]
@@ -278,10 +303,11 @@ fn mir_matches_interpreter() {
 #[test]
 fn fallback_programs_lower_to_dynamic_and_eval_refuses() {
     // NOTA (Fase 4): strings simples (literal/concat/igualdade/retorno), a interpolação de
-    // escalares/strings E as listas escalares homogéneas imutáveis (literal/index/len/for)
-    // JÁ NÃO são fallback — entram no subset (ver o CORPUS acima). Estes casos cobrem o que
-    // CONTINUA fora do subset: interpolação de um valor NÃO-escalar (lista), lista de
-    // strings (elemento não-escalar), lista heterogénea, mutação de lista e Result/`?`.
+    // escalares/strings E as listas escalares homogéneas MUTÁVEIS (literal/index/len/for/
+    // push/atribuição indexada) JÁ NÃO são fallback — entram no subset (ver o CORPUS acima).
+    // Estes casos cobrem o que CONTINUA fora do subset: interpolação de um valor NÃO-escalar
+    // (lista), lista de strings (elemento não-escalar), lista heterogénea, push de string
+    // (não-escalar) e Result/`?`.
     let cases: &[(&str, &str)] = &[
         (
             "interpolação de não-escalar (lista)",
@@ -300,8 +326,8 @@ fn fallback_programs_lower_to_dynamic_and_eval_refuses() {
             "fn main() -> int { let xs = []  return xs.len() }\n",
         ),
         (
-            "mutação de lista (push)",
-            "fn main() -> int { let mut xs = [1, 2]  xs.push(3)  return xs.len() }\n",
+            "push de string (elemento não-escalar)",
+            "fn main() -> int { let mut xs = [\"a\"]  xs.push(\"b\")  return xs.len() }\n",
         ),
         (
             "Result + ?",
@@ -348,6 +374,10 @@ fn runtime_errors_match() {
         (
             "índice de lista fora de limites (E0502)",
             "fn main() -> int { let xs = [1, 2]  return xs[5] }\n",
+        ),
+        (
+            "atribuição indexada fora de limites (E0502)",
+            "fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }\n",
         ),
     ];
     for (name, src) in cases {

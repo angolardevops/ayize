@@ -114,10 +114,20 @@ const CORPUS: &[Case] = &[
     // (mesma limitação que a div-por-zero com efeito lateral antes) — por isso o caso usa um
     // `return`, sem efeito lateral prévio. Ver a nota de gap no AEP-0019.
     fb("fn main() -> int { let xs = [1, 2]  return xs[5] }\n"),
-    // lista de strings / heterogénea / vazia / mutação → fora do subset: JIT cai no interp.
+    // ── mutação de listas escalares (AEP-0019 Fase 4): compilam pelo JIT ──
+    c("fn main() { let mut xs = [1, 2]  xs.push(3)  xs.push(4)  print(xs.len())  print(xs[3]) }\n"),
+    c("fn main() { let mut xs = [10, 20, 30]  xs[1] = 99  print(xs[1]) }\n"),
+    // aliasing (Rc<RefCell>): `ys = xs` partilha o handle; push/atribuição vistos por ambos.
+    c("fn main() { let xs = [1, 2]  let ys = xs  ys.push(3)  print(xs.len()) }\n"),
+    c("fn main() { let xs = [1, 2, 3]  let ys = xs  ys[0] = 42  print(xs[0]) }\n"),
+    c("fn main() { let mut xs = [0]  let mut i = 1  while i < 1000 { xs.push(i)  i = i + 1 }  let mut s = 0  for x in xs { s = s + x }  print(s) }\n"),
+    c("fn main() { let mut ys = [1.5]  ys.push(2.5)  print(ys[0] + ys[1]) }\n"),
+    // atribuição indexada OOB: flag dispara, cai no interp → ambos erram (E0502), sem efeito prévio.
+    fb("fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }\n"),
+    // lista de strings / heterogénea / push de string → fora do subset: JIT cai no interp.
     fb("fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }\n"),
     fb("fn main() { let xs = [1, 2.0]  print(xs.len()) }\n"),
-    fb("fn main() { let mut xs = [1, 2]  xs.push(3)  print(xs.len()) }\n"),
+    fb("fn main() { let mut xs = [\"a\"]  xs.push(\"b\")  print(xs.len()) }\n"),
     // interpolação de um NÃO-escalar (lista) → AINDA fora do subset: JIT cai no interp.
     fb("fn main() { let xs = [1, 2, 3]  print(\"xs = ${xs}\") }\n"),
     // ── fora do subset: tuplo com string → JIT cai no interpretador; mesma saída ──

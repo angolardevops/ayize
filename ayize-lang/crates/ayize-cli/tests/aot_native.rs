@@ -63,6 +63,17 @@ fn native_binary_matches_interpreter() {
         "fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s }\nfn faz() -> [int] { return [1, 2, 3, 4] }\nfn main() -> int { return soma(faz()) }\n",
         // lista construída/iterada num laço (smoke test de refcount nativo — sem double-free).
         "fn main() -> int {\n  let mut i = 0\n  let mut acc = 0\n  while i < 100 {\n    let xs = [i, i + 1, i + 2]\n    for x in xs { acc = acc + x }\n    i = i + 1\n  }\n  return acc\n}\n",
+        // ── mutação de listas escalares (AEP-0019 Fase 4): push + atribuição indexada ──
+        "fn main() { let mut xs = [1, 2]  xs.push(3)  xs.push(4)  print(xs.len())  print(xs[3]) }\n",
+        "fn main() { let mut xs = [10, 20, 30]  xs[1] = 99  print(xs[1]) }\n",
+        // aliasing (Rc<RefCell>): o `xs` vê o push/atribuição feitos via `ys` (handle partilhado).
+        "fn main() { let xs = [1, 2]  let ys = xs  ys.push(3)  print(xs.len()) }\n",
+        "fn main() { let xs = [1, 2, 3]  let ys = xs  ys[0] = 42  print(xs[0]) }\n",
+        // crescimento ao longo de muitos pushes (vários reallocs) + soma.
+        "fn main() { let mut xs = [0]  let mut i = 1  while i < 1000 { xs.push(i)  i = i + 1 }  let mut s = 0  for x in xs { s = s + x }  print(s) }\n",
+        "fn main() { let mut ys = [1.5]  ys.push(2.5)  print(ys[0] + ys[1]) }\n",
+        // push num laço (smoke test de refcount nativo + realloc liberta o buffer antigo).
+        "fn main() {\n  let mut i = 0\n  while i < 100 {\n    let mut xs = [i]\n    xs.push(i + 1)\n    xs.push(i + 2)\n    i = i + 1\n  }\n  print(i)\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
