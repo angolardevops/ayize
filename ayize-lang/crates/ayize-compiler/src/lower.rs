@@ -61,6 +61,9 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
         Some(Type::Named(n)) if n == "bool" => Some(Ty::Bool),
         // Strings nativas: `string`/`str` → `Ty::Str` (refcontada no runtime).
         Some(Type::Named(n)) if n == "string" || n == "str" => Some(Ty::Str),
+        // `Result` (com ou sem parâmetro de tipo) → o `AyValue` dinâmico de primeira classe
+        // (tag Result no runtime). Um `Result` é sempre `Dynamic` no backend nativo.
+        Some(Type::Named(n)) if n == "Result" => Some(Ty::Dynamic),
         Some(Type::Named(n)) => match struct_idx.get(n) {
             Some(&i) => Some(Ty::Struct(i)),
             // tipo nomeado desconhecido (não é struct nosso) → fora do subset.
@@ -176,6 +179,11 @@ fn fn_signature(
     // `main` que só faz `print` (retorno unidade) sem mudar funções escalares existentes.
     let ret = match resolve_ty(struct_idx, f.ret.as_ref()) {
         Some(t) => t,
+        // Uma função que devolve `Ok(..)`/`Err(..)` ou usa `?` produz um `Result` (Dynamic):
+        // o interpretador re-embrulha um `?`-propagado como `Err(e)`, por isso o retorno é
+        // sempre um Result. Inferimos `Dynamic` para que `Ret(Result)` tipe e o `?` possa
+        // propagar. (Verificado ANTES do default I64 para não divergir.)
+        None if body_returns_result(&f.body) => Ty::Dynamic,
         None if body_has_value_return(&f.body) => Ty::I64,
         None => Ty::Unit,
     };
@@ -204,6 +212,64 @@ fn stmt_has_value_return(s: &Stmt) -> bool {
             body_has_value_return(body)
         }
         Stmt::Match { arms, .. } => arms.iter().any(|a| body_has_value_return(&a.body)),
+        _ => false,
+    }
+}
+
+/// `true` se o corpo da função produz um `Result` como valor de retorno: tem um `return
+/// Ok(..)`/`return Err(..)`, OU usa o operador `?` em qualquer ponto (o `?` propaga um `Err`
+/// para FORA da função, logo o retorno é um Result). Usado por `fn_signature` para inferir o
+/// tipo de retorno `Dynamic` (Result) quando não há anotação. Varre statements + expressões.
+fn body_returns_result(block: &Block) -> bool {
+    block.iter().any(|sp| stmt_returns_result(&sp.node))
+}
+
+fn stmt_returns_result(s: &Stmt) -> bool {
+    match s {
+        Stmt::Return(Some(e)) => expr_is_result_ctor(e) || expr_has_try(e),
+        Stmt::Return(None) => false,
+        Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr(value) => {
+            expr_has_try(value)
+        }
+        Stmt::LetTuple { value, .. } => expr_has_try(value),
+        Stmt::SetField { value, .. } | Stmt::SetIndex { value, .. } => expr_has_try(value),
+        Stmt::If {
+            cond,
+            then_block,
+            else_block,
+        } => {
+            expr_has_try(cond)
+                || body_returns_result(then_block)
+                || else_block.as_ref().is_some_and(body_returns_result)
+        }
+        Stmt::While { cond, body } => expr_has_try(cond) || body_returns_result(body),
+        Stmt::Loop { body } => body_returns_result(body),
+        Stmt::For { iter, body, .. } => expr_has_try(iter) || body_returns_result(body),
+        Stmt::Match { scrutinee, arms } => {
+            expr_has_try(scrutinee) || arms.iter().any(|a| body_returns_result(&a.body))
+        }
+        _ => false,
+    }
+}
+
+/// `true` se `e` é um construtor de Result `Ok(..)`/`Err(..)` (chamada a `Ok`/`Err`).
+fn expr_is_result_ctor(e: &Expr) -> bool {
+    matches!(e, Expr::Call { callee, .. }
+        if matches!(callee.as_ref(), Expr::Ident(n) if n == "Ok" || n == "Err"))
+}
+
+/// `true` se `e` contém um operador `?` (`Expr::Try`) em qualquer subexpressão. Conservador:
+/// só precisa de detectar a PRESENÇA de `?` (que torna o retorno da função um Result).
+fn expr_has_try(e: &Expr) -> bool {
+    match e {
+        Expr::Try { .. } => true,
+        Expr::Binary { left, right, .. } => expr_has_try(left) || expr_has_try(right),
+        Expr::Unary { expr, .. } => expr_has_try(expr),
+        Expr::Call { callee, args } => {
+            expr_has_try(callee) || args.iter().any(expr_has_try)
+        }
+        Expr::Field { base, .. } => expr_has_try(base),
+        Expr::Index { base, index } => expr_has_try(base) || expr_has_try(index),
         _ => false,
     }
 }
@@ -822,7 +888,121 @@ fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Bl
     false
 }
 
+/// `match r { Ok(x) => ..., Err(e) => ..., _ => ... }` sobre um Result (AEP-0019 Fase 4).
+/// Baixa para um diamante de CFG sobre `is_ok`. Suporta os braços `Ok(p)`/`Err(p)` (com `p`
+/// um nome a ligar ou `_`) e um `_`/nome catch-all. O nome ligado recebe o PAYLOAD do Result
+/// (um `AyValue`/Dynamic) — espelha `match_ctor` do interpretador (que liga o interior). Formas
+/// fora disto (Ok/Err com aridade != 1, padrões aninhados, scrutinee não-Result) → fallback.
+fn lower_match_result(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::MatchArm]) -> bool {
+    let scrut = lower_expr_mir(ctx, scrutinee);
+    let sty = ctx.ty_of(scrut);
+    if !sty.is_dynamic() {
+        ctx.poison();
+        return false;
+    }
+    // Classifica os braços: o de `Ok`, o de `Err`, e/ou um catch-all (`_`/nome).
+    // Cada braço de ctor liga, no máximo, UM nome (`Ok(x)`); `Ok(_)` não liga. Catch-all
+    // (`_`/nome) cobre o ramo que não tiver um braço próprio.
+    let mut ok_arm: Option<(Option<&str>, &Block)> = None;
+    let mut err_arm: Option<(Option<&str>, &Block)> = None;
+    let mut catch_arm: Option<&Block> = None;
+    for a in arms {
+        if catch_arm.is_some() {
+            break; // braços após o catch-all são inalcançáveis
+        }
+        match &a.pattern {
+            Pattern::Ctor(n, pats) if (n == "Ok" || n == "Err") && pats.len() == 1 => {
+                let bind = match &pats[0] {
+                    Pattern::Wildcard => None,
+                    Pattern::Binding(name) => Some(name.as_str()),
+                    _ => {
+                        ctx.poison(); // padrão aninhado (`Ok(Ok(x))`, `Ok(1)`) fora do subset
+                        return false;
+                    }
+                };
+                if n == "Ok" {
+                    ok_arm = Some((bind, &a.body));
+                } else {
+                    err_arm = Some((bind, &a.body));
+                }
+            }
+            Pattern::Wildcard => catch_arm = Some(&a.body),
+            Pattern::Binding(_) => catch_arm = Some(&a.body),
+            _ => {
+                ctx.poison();
+                return false;
+            }
+        }
+    }
+    // Tem de haver cobertura de AMBOS os ramos (Ok e Err): cada um por um braço próprio ou
+    // pelo catch-all. Senão, fallback (o interpretador erraria com "no arm matched").
+    if (ok_arm.is_none() || err_arm.is_none()) && catch_arm.is_none() {
+        ctx.poison();
+        return false;
+    }
+
+    // guarda o Result num slot (sobrevive ao diamante; detém +1).
+    let rslot = ctx.b.new_local("__m_r", Ty::Dynamic);
+    ctx.b.emit_store(rslot, scrut);
+
+    let r1 = ctx.b.emit(MInst::Load(rslot), Ty::Dynamic);
+    let is_ok = ctx.b.emit(MInst::ResultIsOk { value: r1 }, Ty::Bool);
+    let ok_bb = ctx.b.new_block();
+    let err_bb = ctx.b.new_block();
+    let after = ctx.b.new_block();
+    ctx.b.terminate(Terminator::CondBr {
+        cond: is_ok,
+        then_blk: ok_bb,
+        else_blk: err_bb,
+    });
+
+    // Emite um ramo (ok ou err): liga o payload (se houver nome) e baixa o corpo.
+    let mut any_fallthrough = false;
+    let mut emit_branch =
+        |ctx: &mut Ctx, bb: BlockId, arm: Option<(Option<&str>, &Block)>| {
+            ctx.b.switch_to(bb);
+            let (bind, body) = match arm {
+                Some(x) => x,
+                None => (None, catch_arm.expect("coberto acima")),
+            };
+            ctx.push_scope();
+            if let Some(name) = bind {
+                // liga o nome ao PAYLOAD do Result (um AyValue/Dynamic), como `match_ctor`.
+                let r = ctx.b.emit(MInst::Load(rslot), Ty::Dynamic);
+                let p = ctx.b.emit(MInst::ResultPayload { value: r }, Ty::Dynamic);
+                let l = ctx.b.new_local(name, Ty::Dynamic);
+                ctx.b.emit_store(l, p);
+                ctx.define(name, l, Ty::Dynamic);
+            }
+            let term = lower_block(ctx, body);
+            ctx.pop_scope();
+            if !term && !ctx.b.is_terminated() {
+                ctx.b.terminate(Terminator::Br(after));
+                any_fallthrough = true;
+            }
+        };
+    emit_branch(ctx, ok_bb, ok_arm);
+    emit_branch(ctx, err_bb, err_arm);
+
+    if any_fallthrough {
+        ctx.b.switch_to(after);
+        false
+    } else {
+        ctx.b.switch_to(after);
+        ctx.b.terminate(Terminator::Br(after));
+        true
+    }
+}
+
 fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::MatchArm]) -> bool {
+    // `match r { Ok(x) => ..., Err(e) => ... }` sobre um Result (AEP-0019 Fase 4): se algum
+    // braço é um construtor `Ok`/`Err`, este é um match de Result → caminho dedicado.
+    if arms
+        .iter()
+        .any(|a| matches!(&a.pattern, Pattern::Ctor(n, _) if n == "Ok" || n == "Err"))
+    {
+        return lower_match_result(ctx, scrutinee, arms);
+    }
     // subset: match sobre inteiro/bool com um catch-all (_/nome), sem padrões string/ctor.
     let has_catchall = arms
         .iter()
@@ -1192,6 +1372,8 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             .b
             .emit(MInst::StrConst(s.clone().into_bytes()), Ty::Str),
         Expr::Call { callee, args } => lower_call(ctx, callee, args),
+        // operador `?` (`Expr::Try`) → diamante de CFG sobre `is_ok` (AEP-0019 Fase 4).
+        Expr::Try { expr } => lower_try(ctx, expr),
         // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
         Expr::Interp(parts) => lower_interp(ctx, parts),
         // listas, sets, maps, ranges soltos, if-expr, closures, ?, etc. → fora desta fatia
@@ -1252,6 +1434,160 @@ fn lower_interp(ctx: &mut Ctx, parts: &[InterpPart]) -> MVal {
     }
     // Interpolação vazia (`parts` vazio, raríssimo) → string vazia.
     acc.unwrap_or_else(|| ctx.b.emit(MInst::StrConst(Vec::new()), Ty::Str))
+}
+
+/// Operador `?` (`Expr::Try`) — desempacota `Ok(v)` → `v`; em `Err(e)`, RETORNA o `Err` da
+/// função envolvente (que tem de devolver `Result`/`Dynamic` — senão fallback, como a verdade
+/// do interpretador). Baixa para um **diamante de CFG** sobre `is_ok`:
+///
+/// ```text
+///   r = <expr>                 ; um AyValue Result (Dynamic)
+///   store __try = r            ; o slot detém +1; sobrevive aos blocos do diamante
+///   ok = is_ok(load __try)
+///   CondBr ok ? ok_bb : err_bb
+/// err_bb: Ret(load __try)      ; devolve o MESMO Err — idêntico a re-embrulhar Propagate(e)
+/// ok_bb:  p = payload(load __try)  ; o interior do Ok (+1, temporário-dono); CONTINUA aqui
+/// ```
+///
+/// O Err-path passa pelo `gen_block_exit` normal (`Ret`): retém o valor devolvido + liberta
+/// todos os slots refcontados da função → leak-free na saída antecipada. O Ok-path continua no
+/// `ok_bb` com `p` (o payload desempacotado) como valor do `?`.
+///
+/// Pré-condição: a função envolvente devolve `Dynamic` (Result). Caso contrário, `Ret` de um
+/// Dynamic não tipa → `poison` (fallback ao interpretador, que é a verdade).
+fn lower_try(ctx: &mut Ctx, expr: &Expr) -> MVal {
+    let v = lower_expr_mir(ctx, expr);
+    if ctx.poisoned {
+        return v;
+    }
+    // o `?` exige um Result (Dynamic). Se o tipo estático não for Dynamic, tentamos boxar
+    // (ex.: já é um Result mas chegou tipado) — mas na prática um Result é sempre Dynamic.
+    let vty = ctx.ty_of(v);
+    let rv = if vty.is_dynamic() {
+        v
+    } else {
+        // não-dinâmico: o `?` aplicado a um valor que não pode ser Result → o interpretador
+        // dá E0523. Box para Dynamic se possível, senão poison; o runtime `result_is_ok`
+        // acende E0510 (tag errado) → fallback no JIT que dá o erro exacto.
+        let b = ctx.box_to_dynamic(v);
+        if ctx.poisoned {
+            return b;
+        }
+        b
+    };
+    // a função TEM de devolver um Result (Dynamic) para o `?` propagar. Senão, fallback.
+    if !matches!(ctx.b.ret, Ty::Dynamic) {
+        return ctx.poison();
+    }
+
+    // guarda o Result num slot (detém +1; sobrevive ao diamante).
+    let slot = ctx.b.new_local("__try", Ty::Dynamic);
+    ctx.b.emit_store(slot, rv);
+
+    let r1 = ctx.b.emit(MInst::Load(slot), Ty::Dynamic);
+    let ok = ctx.b.emit(MInst::ResultIsOk { value: r1 }, Ty::Bool);
+    let ok_bb = ctx.b.new_block();
+    let err_bb = ctx.b.new_block();
+    ctx.b.terminate(Terminator::CondBr {
+        cond: ok,
+        then_blk: ok_bb,
+        else_blk: err_bb,
+    });
+
+    // err_bb: devolve o Err (o MESMO Result) — re-embrulhar Propagate(e) dá `Err(e)`, igual.
+    ctx.b.switch_to(err_bb);
+    let r_err = ctx.b.emit(MInst::Load(slot), Ty::Dynamic);
+    ctx.b.terminate(Terminator::Ret(Some(r_err)));
+
+    // ok_bb: desempacota o payload (temporário-dono, +1) e CONTINUA aqui.
+    ctx.b.switch_to(ok_bb);
+    let r_ok = ctx.b.emit(MInst::Load(slot), Ty::Dynamic);
+    ctx.b.emit(MInst::ResultPayload { value: r_ok }, Ty::Dynamic)
+}
+
+/// `Ok(e)`/`Err(e)` — boxa `e` para `AyValue` e constrói o Result (`ResultOk`/`ResultErr`).
+/// O resultado é um `AyValue` Result (Dynamic). Um payload não boxável (struct/tuplo/…) →
+/// `box_to_dynamic` faz poison (fallback). Espelha `ayize_ok`/`ayize_err` do interpretador.
+fn lower_result_ctor(ctx: &mut Ctx, is_ok: bool, payload: &Expr) -> MVal {
+    let p = lower_expr_mir(ctx, payload);
+    let bp = ctx.box_to_dynamic(p);
+    if ctx.poisoned {
+        return bp;
+    }
+    let inst = if is_ok {
+        MInst::ResultOk { value: bp }
+    } else {
+        MInst::ResultErr { value: bp }
+    };
+    ctx.b.emit(inst, Ty::Dynamic)
+}
+
+/// `is_ok(r)`/`is_err(r)` (forma livre) → `ResultIsOk` (negado para `is_err`). `r` boxado p/
+/// Dynamic se necessário (deve já ser um Result/Dynamic). Espelha `ayize_is_ok`/`ayize_is_err`.
+fn lower_result_is_ok(ctx: &mut Ctx, arg: &Expr, negate: bool) -> MVal {
+    let v = lower_expr_mir(ctx, arg);
+    let rv = ctx.box_to_dynamic(v);
+    if ctx.poisoned {
+        return rv;
+    }
+    let ok = ctx.b.emit(MInst::ResultIsOk { value: rv }, Ty::Bool);
+    if negate {
+        ctx.b.emit(MInst::Unary { op: MUn::Not, ty: Ty::Bool, val: ok }, Ty::Bool)
+    } else {
+        ok
+    }
+}
+
+/// `unwrap_or(r, d)` (forma livre) → diamante `is_ok ? payload(r) : d`. Ver `lower_unwrap_or_on`.
+fn lower_result_unwrap_or(ctx: &mut Ctx, rarg: &Expr, darg: &Expr) -> MVal {
+    let v = lower_expr_mir(ctx, rarg);
+    let rv = ctx.box_to_dynamic(v);
+    if ctx.poisoned {
+        return rv;
+    }
+    lower_unwrap_or_on(ctx, rv, darg)
+}
+
+/// `r.unwrap_or(d)` — o interior do `Ok`, ou `d` se `Err`. `r` (`base`) é um `AyValue` Result.
+/// Diamante de CFG sobre `is_ok`, escrevendo o resultado (Dynamic) num slot, espelhando
+/// `ayize_unwrap_or` do interpretador (`Ok` → interior; senão → default). Tanto o payload como
+/// `d` são boxados para Dynamic (o default pode ser de qualquer tipo).
+fn lower_unwrap_or_on(ctx: &mut Ctx, base: MVal, darg: &Expr) -> MVal {
+    // guarda o Result num slot (sobrevive ao diamante; detém +1).
+    let rslot = ctx.b.new_local("__uo_r", Ty::Dynamic);
+    ctx.b.emit_store(rslot, base);
+    let res = ctx.b.new_local("__uo", Ty::Dynamic);
+
+    let r1 = ctx.b.emit(MInst::Load(rslot), Ty::Dynamic);
+    let ok = ctx.b.emit(MInst::ResultIsOk { value: r1 }, Ty::Bool);
+    let ok_bb = ctx.b.new_block();
+    let else_bb = ctx.b.new_block();
+    let join_bb = ctx.b.new_block();
+    ctx.b.terminate(Terminator::CondBr {
+        cond: ok,
+        then_blk: ok_bb,
+        else_blk: else_bb,
+    });
+
+    // ok_bb: res = payload(r) (temporário-dono +1; o Store retém de novo, o tmp é solto no fim).
+    ctx.b.switch_to(ok_bb);
+    let r_ok = ctx.b.emit(MInst::Load(rslot), Ty::Dynamic);
+    let p = ctx.b.emit(MInst::ResultPayload { value: r_ok }, Ty::Dynamic);
+    ctx.b.emit_store(res, p);
+    ctx.b.terminate(Terminator::Br(join_bb));
+
+    // else_bb: res = box(d).
+    ctx.b.switch_to(else_bb);
+    let d = lower_expr_mir(ctx, darg);
+    let bd = ctx.box_to_dynamic(d);
+    if ctx.poisoned {
+        return bd;
+    }
+    ctx.b.emit_store(res, bd);
+    ctx.b.terminate(Terminator::Br(join_bb));
+
+    ctx.b.switch_to(join_bb);
+    ctx.b.emit(MInst::Load(res), Ty::Dynamic)
 }
 
 /// `&&`/`||` **EAGER** (sem curto-circuito), espelhando o interpretador tree-walking
@@ -1483,6 +1819,20 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         if n == "print" {
             return lower_print(ctx, args);
         }
+        // Construtores/predicados de Result (builtins nativos, AEP-0019 Fase 4):
+        //   `Ok(e)`/`Err(e)`     → ResultOk/ResultErr (e boxado para AyValue);
+        //   `is_ok(r)`/`is_err(r)` → ResultIsOk (negado p/ is_err);
+        //   `unwrap_or(r, d)`    → diamante is_ok ? payload : d.
+        match n.as_str() {
+            "Ok" | "Err" if args.len() == 1 => return lower_result_ctor(ctx, n == "Ok", &args[0]),
+            "is_ok" | "is_err" if args.len() == 1 => {
+                return lower_result_is_ok(ctx, &args[0], n == "is_err");
+            }
+            "unwrap_or" if args.len() == 2 => {
+                return lower_result_unwrap_or(ctx, &args[0], &args[1]);
+            }
+            _ => {}
+        }
     }
 
     let (fname, self_val): (String, Option<MVal>) = match callee {
@@ -1537,6 +1887,25 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     );
                 }
                 return ctx.poison();
+            }
+            // Métodos fluentes de Result sobre um valor DINÂMICO (`r.is_ok()`, `r.is_err()`,
+            // `r.unwrap_or(d)`) — AEP-0019 Fase 4. `bv` já é um `AyValue`; o runtime verifica o
+            // tag (não-Result → E0510 → fallback/abort). Espelha `builtin_method` do interp.
+            if matches!(bty, Ty::Dynamic) {
+                match (name.as_str(), args.len()) {
+                    ("is_ok", 0) => return ctx.b.emit(MInst::ResultIsOk { value: bv }, Ty::Bool),
+                    ("is_err", 0) => {
+                        let ok = ctx.b.emit(MInst::ResultIsOk { value: bv }, Ty::Bool);
+                        return ctx.b.emit(
+                            MInst::Unary { op: MUn::Not, ty: Ty::Bool, val: ok },
+                            Ty::Bool,
+                        );
+                    }
+                    ("unwrap_or", 1) => {
+                        return lower_unwrap_or_on(ctx, bv, &args[0]);
+                    }
+                    _ => return ctx.poison(),
+                }
             }
             let Ty::Struct(si) = bty else {
                 return ctx.poison();

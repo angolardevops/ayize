@@ -349,6 +349,22 @@ pub enum Inst {
     DynListPush { list: ValueId, value: ValueId },
     /// `list[index] = v` numa `List(Dynamic)` — efeito VERIFICADO; liberta o antigo, retém o novo.
     DynListSet { list: ValueId, index: ValueId, value: ValueId },
+    // ── Result (Ok/Err) + `?` (AEP-0019 Fase 4) ─────────────────────────────────────
+    /// `Ok(e)` — constrói um Result `Ok` cujo payload é o `AyValue` `value` (`Ty::Dynamic`).
+    /// O resultado é um `AyValue` com tag `Result` (`Ty::Dynamic`), via `ayize_rt_result_ok` —
+    /// um valor dinâmico de primeira classe (pode viver em listas, ser devolvido, etc.).
+    /// Temporário-dono (libertado no fim do bloco; o release recursivo solta o payload).
+    ResultOk { value: ValueId },
+    /// `Err(e)` — como `ResultOk` mas constrói um `Err` (via `ayize_rt_result_err`).
+    ResultErr { value: ValueId },
+    /// `r.is_ok()`/`is_ok(r)` → `Bool` (`ayize_rt_result_is_ok`; i8→i1 no codegen). `r` é um
+    /// `AyValue` Result (`Ty::Dynamic`); tag errado (não-Result) acende E0510 (→ fallback/abort).
+    ResultIsOk { value: ValueId },
+    /// O `AyValue` interior de um Result (o `v` em `Ok(v)`/`Err(v)`), via `ayize_rt_result_payload`.
+    /// É um temporário-DONO: o codegen RETÉM o interior (+1) para que sobreviva para lá da vida do
+    /// Result (libertado no fim do bloco). Resultado `Ty::Dynamic`. Usado por `?` (desempacotar o
+    /// Ok), `r.unwrap_or(d)` e o `match Ok(x)/Err(e)`. `r` é um Result (tag errado → E0510).
+    ResultPayload { value: ValueId },
     /// Um nó **genuinamente não suportado** — qualquer construto fora do subset (incl. dinâmico
     /// não suportado, ex.: struct/closure como payload, chamada a stdlib). Carrega a `Ty`
     /// `Unsupported`; a sua presença marca a função como fallback ao interpretador.
@@ -982,6 +998,21 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(*list), &Ty::List(Box::new(Ty::Dynamic)), "DynListSet base")?;
                     req(ty_of(*index), &Ty::I64, "DynListSet index")?;
                     req(ty_of(*value), &Ty::Dynamic, "DynListSet value")?;
+                }
+                Inst::ResultOk { value } | Inst::ResultErr { value } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "Result constructor payload")?;
+                    req(ty_of(id), &Ty::Dynamic, "Result constructor result")?;
+                }
+                Inst::ResultIsOk { value } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "ResultIsOk value")?;
+                    req(ty_of(id), &Ty::Bool, "ResultIsOk result")?;
+                }
+                Inst::ResultPayload { value } => {
+                    check_val(*value)?;
+                    req(ty_of(*value), &Ty::Dynamic, "ResultPayload value")?;
+                    req(ty_of(id), &Ty::Dynamic, "ResultPayload result")?;
                 }
                 Inst::Unsupported => req(ty_of(id), &Ty::Unsupported, "Unsupported")?,
             }
