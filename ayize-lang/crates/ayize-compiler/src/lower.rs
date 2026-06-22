@@ -494,6 +494,36 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
         }
         Stmt::For { vars, iter, body } => lower_for(ctx, vars, iter, body),
         Stmt::Match { scrutinee, arms } => lower_match(ctx, scrutinee, arms),
+        Stmt::SetIndex { base, index, value } => {
+            // `xs[i] = v` (AEP-0019 Fase 4): atribuição indexada numa lista escalar mutável
+            // → `ListSet` (verificado por limites; negativos contam do fim, OOB = E0502 igual
+            // ao interpretador). Base não-lista (map, etc.), índice não-I64 ou valor com tipo
+            // diferente do elemento → fallback (o interpretador é a verdade).
+            let bv = lower_expr_mir(ctx, base);
+            let bty = ctx.b.value_types[bv.0 as usize].clone();
+            let Ty::List(elem) = bty else {
+                ctx.poison();
+                return false;
+            };
+            let elem_ty = (*elem).clone();
+            if !matches!(elem_ty, Ty::I64 | Ty::F64) {
+                ctx.poison();
+                return false;
+            }
+            let iv = lower_expr_mir(ctx, index);
+            if ctx.b.value_types[iv.0 as usize] != Ty::I64 {
+                ctx.poison();
+                return false;
+            }
+            let vv = lower_expr_mir(ctx, value);
+            // O interpretador NÃO coage int→float ao guardar; tipo EXACTO ou fallback.
+            if ctx.b.value_types[vv.0 as usize] != elem_ty {
+                ctx.poison();
+                return false;
+            }
+            ctx.b.emit_list_set(bv, iv, vv, elem_ty);
+            false
+        }
         Stmt::Expr(e) => {
             let _ = lower_expr_mir(ctx, e);
             false
@@ -1340,12 +1370,37 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         Expr::Field { base, name } => {
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
-            // `list.len()` (AEP-0019 Fase 4): método nativo de lista → `ListLen`. Só sem
-            // argumentos; qualquer outro método de lista (`push`/`map`/…) fica fora desta
-            // fatia → fallback ao interpretador.
-            if let Ty::List(_) = bty {
+            // Métodos nativos de lista (AEP-0019 Fase 4):
+            //   `list.len()`        → `ListLen`  (sem argumentos);
+            //   `list.push(v)`      → `ListPush` (1 arg escalar do tipo do elemento).
+            // Qualquer outro método (`map`/`pop`/…) fica fora desta fatia → fallback.
+            if let Ty::List(elem) = bty {
                 if name == "len" && args.is_empty() {
                     return ctx.b.emit(MInst::ListLen { list: bv }, Ty::I64);
+                }
+                if name == "push" && args.len() == 1 {
+                    let elem_ty = (*elem).clone();
+                    // só listas escalares (I64/F64) — o resto é fallback.
+                    if !matches!(elem_ty, Ty::I64 | Ty::F64) {
+                        return ctx.poison();
+                    }
+                    let v = lower_expr_mir(ctx, &args[0]);
+                    // O interpretador NÃO coage; o tipo do argumento tem de bater com o do
+                    // elemento (push de int em list<int>); divergência → fallback.
+                    if ctx.b.value_types[v.0 as usize] != elem_ty {
+                        return ctx.poison();
+                    }
+                    // `push` é um efeito que devolve `nil` no interpretador. Emitimos o
+                    // `ListPush` com tipo `Unit` (o seu valor SSA nunca é lido em codegen; um
+                    // eventual `Stmt::Expr`/`let` descarta-o sem envenenar — como o `Print`).
+                    return ctx.b.emit(
+                        MInst::ListPush {
+                            list: bv,
+                            value: v,
+                            elem_ty,
+                        },
+                        Ty::Unit,
+                    );
                 }
                 return ctx.poison();
             }

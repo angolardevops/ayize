@@ -27,18 +27,33 @@
 //! interpretador). `concat` aloca uma string nova; nunca muta as de entrada.
 //!
 //! Uma lista (`AyList`, `kind == KIND_LIST`) — AEP-0019 Fase 4, fatia de listas
-//! escalares homogéneas imutáveis — é:
+//! escalares homogéneas MUTÁVEIS (push + atribuição indexada) — é um **handle de tamanho
+//! fixo** com um **buffer alocado à parte**:
 //!
 //! ```text
-//!   offset 0 : AyHeader { refcount: i64, kind: i64 }  (16 bytes)
-//!   offset16 : len: i64                                (nº de elementos)
-//!   offset24 : payload de `len` slots de 8 bytes       (i64 OU f64 — ambos cabem em 8 bytes)
+//!   AyList (handle, NUNCA se move):
+//!     offset 0 : AyHeader { refcount: i64, kind: i64 }  (16 bytes)
+//!     offset16 : len: i64                                (nº de elementos usados)
+//!     offset24 : cap: i64                                (slots alocados em `buf`)
+//!     offset32 : buf: *mut slot                          (buffer de `cap` slots de 8 bytes)
+//!
+//!   buffer (alocação SEPARADA, realocável):
+//!     [i64; cap]  — `len` slots usados; pode crescer (realloc) sem mover o handle.
 //! ```
 //!
-//! Como I64 e F64 cabem ambos em 8 bytes, UM só `AyList` (buffer de slots de 8 bytes)
-//! serve para os dois; o codegen sabe o tipo do elemento e reinterpreta o slot. Os
-//! elementos são escalares, por isso o `release` da lista não tem nada a libertar
-//! recursivamente (só o cabeçalho+buffer). Listas são IMUTÁVEIS nesta fatia.
+//! ### Porquê handle+buffer (aliasing sob crescimento)
+//!
+//! As listas da Ayize são `Rc<RefCell<Vec>>` (semântica de referência partilhada): em
+//! `let a = [1,2]  let b = a  b.push(3)`, o `a` TEM de ver `[1,2,3]`. Se o objecto guardasse
+//! os elementos inline (header+len+slots contíguos), crescer obrigaria a MOVER o objecto —
+//! invalidando o `a` (que ainda apontava para o sítio antigo). Com o handle de tamanho fixo,
+//! o `push` realoca só o `buf` e actualiza `len`/`cap`/`buf` DENTRO do handle; o handle nunca
+//! se move, por isso todos os aliases (que detêm o MESMO ponteiro de handle) vêem a mudança.
+//!
+//! Como I64 e F64 cabem ambos em 8 bytes, UM só buffer (slots de 8 bytes) serve para os
+//! dois; o codegen sabe o tipo do elemento e reinterpreta o slot. Os elementos são
+//! escalares, por isso o `release` da lista liberta o buffer E o handle — sem nada a
+//! libertar recursivamente por elemento.
 //!
 //! ## Estratégia de refcount (balanceada — leak-free, sem UAF/double-free)
 //!
@@ -109,14 +124,19 @@ pub struct AyStr {
     // bytes: [u8; len]  — seguem-se em memória; acedidos via `str_bytes_ptr`.
 }
 
-/// Uma lista imutável de escalares (I64 ou F64) refcontada. `slots` é um *flexible array
-/// member*: os `len` slots de 8 bytes seguem-se a este cabeçalho (ver `list_layout`).
+/// Uma lista MUTÁVEL de escalares (I64 ou F64) refcontada. É um **handle de tamanho fixo**:
+/// o buffer dos elementos vive numa alocação SEPARADA (`buf`), realocável, para que `push`
+/// possa crescer a lista sem mover o handle — preservando o aliasing (`Rc<RefCell<Vec>>`).
 /// I64 e F64 cabem ambos em 8 bytes; o codegen sabe qual e reinterpreta o slot.
 #[repr(C)]
 pub struct AyList {
     pub header: AyHeader,
+    /// Número de elementos usados.
     pub len: i64,
-    // slots: [i64; len]  — seguem-se em memória; acedidos via `list_slots_ptr`.
+    /// Slots de 8 bytes alocados em `buf` (`cap >= len`, sempre `>= 1`).
+    pub cap: i64,
+    /// Buffer dos elementos (alocação separada de `cap` slots de 8 bytes).
+    pub buf: *mut i64,
 }
 
 /// O `Layout` de uma alocação de `payload` bytes precedida pelo cabeçalho. O alinhamento
@@ -290,8 +310,8 @@ pub unsafe extern "C" fn ayize_rt_str_len(s: *const AyStr) -> i64 {
 
 // ── Listas escalares homogéneas imutáveis (AEP-0019 Fase 4) ──────────────────────────
 
-/// O `Layout` exacto de uma `AyList` com `len` slots de 8 bytes (cabeçalho + len + slots).
-/// Usa-se tanto na alocação como no `release` (reconstrução a partir do `len`).
+/// O `Layout` de um buffer de `cap` slots de 8 bytes (a alocação SEPARADA dos elementos).
+/// Usa-se na alocação inicial, no realloc do `push` e no `free` do buffer (no `release`).
 ///
 /// Alocamos sempre PELO MENOS 1 slot (mesmo numa lista vazia): o codegen do `list[i]`
 /// verificado lê o slot 0 "seguro" no caminho de OOB sem ramificar, por isso o slot 0 tem
@@ -300,40 +320,38 @@ pub unsafe extern "C" fn ayize_rt_str_len(s: *const AyStr) -> i64 {
 fn list_cap(len: usize) -> usize {
     len.max(1)
 }
-fn list_layout(len: usize) -> Layout {
-    // cabeçalho de `AyList` = AyHeader + i64 len; o payload são `cap` slots de 8 bytes.
-    let header = std::mem::size_of::<AyList>();
-    let align = std::mem::align_of::<AyList>();
-    Layout::from_size_align(header + list_cap(len) * 8, align).expect("list layout")
+fn buf_layout(cap: usize) -> Layout {
+    Layout::from_size_align(cap * 8, 8).expect("list buffer layout")
 }
 
-/// Ponteiro para o primeiro slot de 8 bytes do payload de uma `AyList`.
-///
-/// # Safety
-/// `l` tem de apontar para uma `AyList` válida.
-unsafe fn list_slots_ptr(l: *mut AyList) -> *mut u8 {
-    (l as *mut u8).add(std::mem::size_of::<AyList>())
-}
-
-/// Aloca uma `AyList` de `len` elementos (slots de 8 bytes), refcount = 1. O conteúdo dos
-/// slots fica por inicializar — o código gerado faz `ayize_rt_list_set` de cada elemento
-/// logo a seguir (como na construção de um literal). `elem_is_float` é guardado APENAS
-/// como documentação/sanidade futura — o buffer é o mesmo (8 bytes) para I64 e F64; o
-/// codegen sabe o tipo. Mantém-se na ABI para o caso de uma introspecção futura.
+/// Aloca uma `AyList` (handle de tamanho fixo) de `len` elementos, com um buffer SEPARADO de
+/// `cap >= len` slots de 8 bytes. refcount = 1. O conteúdo dos slots fica por inicializar — o
+/// código gerado faz `ayize_rt_list_set_raw` de cada elemento logo a seguir (como na
+/// construção de um literal). `elem_is_float` é guardado APENAS como documentação/sanidade
+/// futura — o buffer é o mesmo (8 bytes) para I64 e F64; o codegen sabe o tipo. Mantém-se na
+/// ABI para o caso de uma introspecção futura.
 ///
 /// # Safety
 /// `extern "C"`: chamada pelo código gerado. `len >= 0`.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_list_new(len: i64, _elem_is_float: i8) -> *mut AyList {
     let n = if len < 0 { 0 } else { len as usize };
-    let layout = list_layout(n);
-    let p = alloc(layout) as *mut AyList;
+    let cap = list_cap(n);
+    // O handle tem tamanho fixo (`size_of::<AyList>()`); o buffer é uma alocação à parte.
+    let handle_layout = Layout::new::<AyList>();
+    let p = alloc(handle_layout) as *mut AyList;
     if p.is_null() {
+        std::process::abort();
+    }
+    let buf = alloc(buf_layout(cap)) as *mut i64;
+    if buf.is_null() {
         std::process::abort();
     }
     (*p).header.refcount = 1;
     (*p).header.kind = KIND_LIST;
     (*p).len = n as i64;
+    (*p).cap = cap as i64;
+    (*p).buf = buf;
     LIVE.fetch_add(1, Ordering::Relaxed);
     p
 }
@@ -347,20 +365,19 @@ pub unsafe extern "C" fn ayize_rt_list_len(l: *const AyList) -> i64 {
     (*l).len
 }
 
-/// Escreve o slot de 8 bytes `i` (os bits crus de um i64/f64). Usado pelo codegen na
-/// construção de um literal. Sem verificação de limites (o codegen só chama com `i` válido,
-/// `0 <= i < len`, ao construir o literal).
+/// Escreve o slot de 8 bytes `i` (os bits crus de um i64/f64) no buffer. Usado pelo codegen na
+/// construção de um literal e na atribuição indexada (`xs[i] = v`). Sem verificação de limites
+/// (o codegen verifica os limites in-line, como no `get`).
 ///
 /// # Safety
 /// `l` tem de apontar para uma `AyList` válida com `len > i`.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_list_set_raw(l: *mut AyList, i: i64, bits: i64) {
-    let slot = (list_slots_ptr(l) as *mut i64).add(i as usize);
-    *slot = bits;
+    *(*l).buf.add(i as usize) = bits;
 }
 
-/// Lê o slot de 8 bytes `i` (os bits crus) SEM verificação de limites — o codegen faz a
-/// verificação de limites in-line (acende o flag de erro e bifurca, como a div-por-zero),
+/// Lê o slot de 8 bytes `i` (os bits crus) do buffer SEM verificação de limites — o codegen
+/// faz a verificação de limites in-line (acende o flag de erro e bifurca, como a div-por-zero),
 /// para que a leitura aqui seja sempre dentro dos limites. Devolve os bits crus; o codegen
 /// reinterpreta-os como i64 ou f64 conforme o tipo do elemento.
 ///
@@ -368,8 +385,33 @@ pub unsafe extern "C" fn ayize_rt_list_set_raw(l: *mut AyList, i: i64, bits: i64
 /// `l` tem de apontar para uma `AyList` válida com `len > i` (garantido pelo codegen).
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_list_get_raw(l: *const AyList, i: i64) -> i64 {
-    let slot = ((l as *const u8).add(std::mem::size_of::<AyList>()) as *const i64).add(i as usize);
-    *slot
+    *(*l).buf.add(i as usize)
+}
+
+/// `xs.push(v)` — acrescenta o slot de 8 bytes `bits` ao FIM da lista, IN-PLACE no handle.
+/// Quando `len == cap`, duplica a capacidade (realloc do buffer; o handle nunca se move, por
+/// isso todos os aliases vêem o crescimento). Depois grava o elemento e incrementa `len`.
+/// Espelha `xs.borrow_mut().push(v)` do interpretador.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_list_push_raw(l: *mut AyList, bits: i64) {
+    let len = (*l).len as usize;
+    let cap = (*l).cap as usize;
+    if len == cap {
+        // duplica a capacidade (cap >= 1 sempre, por isso `cap * 2 >= 2`).
+        let new_cap = cap * 2;
+        let old = (*l).buf as *mut u8;
+        let new_buf = std::alloc::realloc(old, buf_layout(cap), new_cap * 8) as *mut i64;
+        if new_buf.is_null() {
+            std::process::abort();
+        }
+        (*l).buf = new_buf;
+        (*l).cap = new_cap as i64;
+    }
+    *(*l).buf.add(len) = bits;
+    (*l).len = (len + 1) as i64;
 }
 
 /// Incrementa a contagem de referências de um objecto refcontado (`Rc::clone`).
@@ -401,18 +443,20 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
     let h = obj as *mut AyHeader;
     (*h).refcount -= 1;
     if (*h).refcount <= 0 {
-        let layout = match (*h).kind {
+        match (*h).kind {
             KIND_LIST => {
+                // Liberta PRIMEIRO o buffer (alocação separada de `cap` slots), depois o
+                // handle (tamanho fixo). Sem isto, o buffer vazaria.
                 let l = obj as *mut AyList;
-                list_layout((*l).len as usize)
+                dealloc((*l).buf as *mut u8, buf_layout((*l).cap as usize));
+                dealloc(obj, Layout::new::<AyList>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
             _ => {
                 let s = obj as *mut AyStr;
-                str_layout((*s).len)
+                dealloc(obj, str_layout((*s).len));
             }
-        };
-        dealloc(obj, layout);
+        }
         LIVE.fetch_sub(1, Ordering::Relaxed);
     }
 }
@@ -717,6 +761,93 @@ mod tests {
             assert_eq!(ayize_rt_list_len(l), 1); // ainda viva
             ayize_rt_release(l as *mut u8); // liberta a 0
         }
+    }
+
+    #[test]
+    fn list_push_cresce_e_duplica_cap() {
+        unsafe {
+            // lista vazia: cap arranca em 1.
+            let l = ayize_rt_list_new(0, 0);
+            assert_eq!(ayize_rt_list_len(l), 0);
+            assert_eq!((*l).cap, 1);
+            // 1.º push cabe (len 0 < cap 1); cap fica 1.
+            ayize_rt_list_push_raw(l, 10);
+            assert_eq!(ayize_rt_list_len(l), 1);
+            assert_eq!((*l).cap, 1);
+            // 2.º push: len 1 == cap 1 → duplica para 2.
+            ayize_rt_list_push_raw(l, 20);
+            assert_eq!(ayize_rt_list_len(l), 2);
+            assert_eq!((*l).cap, 2);
+            // 3.º push: len 2 == cap 2 → duplica para 4.
+            ayize_rt_list_push_raw(l, 30);
+            assert_eq!(ayize_rt_list_len(l), 3);
+            assert_eq!((*l).cap, 4);
+            // get/set depois do crescimento lêem os valores certos (buffer realocado).
+            assert_eq!(ayize_rt_list_get_raw(l, 0), 10);
+            assert_eq!(ayize_rt_list_get_raw(l, 1), 20);
+            assert_eq!(ayize_rt_list_get_raw(l, 2), 30);
+            ayize_rt_list_set_raw(l, 1, 99);
+            assert_eq!(ayize_rt_list_get_raw(l, 1), 99);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn list_push_a_partir_de_literal_preserva_elementos() {
+        unsafe {
+            // como o codegen: list_new(2) + set_raw + push.
+            let l = ayize_rt_list_new(2, 0);
+            ayize_rt_list_set_raw(l, 0, 1);
+            ayize_rt_list_set_raw(l, 1, 2);
+            assert_eq!((*l).cap, 2);
+            // push: len 2 == cap 2 → realloc para 4; os 2 elementos antigos sobrevivem.
+            ayize_rt_list_push_raw(l, 3);
+            assert_eq!(ayize_rt_list_len(l), 3);
+            assert_eq!(ayize_rt_list_get_raw(l, 0), 1);
+            assert_eq!(ayize_rt_list_get_raw(l, 1), 2);
+            assert_eq!(ayize_rt_list_get_raw(l, 2), 3);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn list_push_muitos_elementos() {
+        unsafe {
+            let l = ayize_rt_list_new(0, 0);
+            for i in 0..1000 {
+                ayize_rt_list_push_raw(l, i);
+            }
+            assert_eq!(ayize_rt_list_len(l), 1000);
+            let mut sum = 0i64;
+            for i in 0..1000 {
+                sum += ayize_rt_list_get_raw(l, i);
+            }
+            assert_eq!(sum, (0..1000).sum());
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn list_push_liberta_buffer_antigo_no_realloc() {
+        // O realloc do crescimento NÃO pode vazar o buffer antigo: um laço que cria uma
+        // lista e empurra muitos elementos (forçando vários reallocs) tem de regressar à
+        // linha de base do contador de objectos vivos (o handle+buffer contam como 1).
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let base = ayize_rt_live_count();
+        for _ in 0..2_000 {
+            unsafe {
+                let l = ayize_rt_list_new(0, 0);
+                for i in 0..64 {
+                    ayize_rt_list_push_raw(l, i); // força ~6 reallocs por lista
+                }
+                ayize_rt_release(l as *mut u8);
+            }
+        }
+        assert_eq!(
+            ayize_rt_live_count(),
+            base,
+            "push realloc must free the old buffer — no leaks"
+        );
     }
 
     #[test]
