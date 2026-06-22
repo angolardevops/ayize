@@ -291,7 +291,7 @@ impl<'ctx> Codegen<'ctx> {
             if !is_param_local {
                 if matches!(l.ty, Ty::Dynamic) {
                     self.builder.build_store(local_ptrs[i], nil_val).ok()?;
-                } else if is_ref_ty(&l.ty) {
+                } else if is_ref_ty(self.mir, &l.ty) {
                     self.builder.build_store(local_ptrs[i], nullptr).ok()?;
                 }
             }
@@ -327,7 +327,7 @@ impl<'ctx> Codegen<'ctx> {
                 let produced = self.gen_inst(f, inst, &mut values, &local_ptrs, env_ptr)?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
-                    if inst_owns_ref(inst) {
+                    if inst_owns_ref(self.mir, inst) {
                         owned_tmps.push((v, f.type_of(id).clone()));
                     }
                 }
@@ -361,7 +361,7 @@ impl<'ctx> Codegen<'ctx> {
         // (1) retain do valor devolvido + (2) release dos slots refcontados — só num `Ret`.
         if let Terminator::Ret(ret) = term {
             let returned = match ret {
-                Some(v) if is_ref_ty(f.type_of(*v)) => {
+                Some(v) if is_ref_ty(self.mir, f.type_of(*v)) => {
                     let rty = f.type_of(*v).clone();
                     let rv = self.val(values, *v)?;
                     self.retain_ty(&rty, rv)?; // o chamador passa a deter +1
@@ -373,7 +373,7 @@ impl<'ctx> Codegen<'ctx> {
             // devolvido já foi retido em (1), por isso libertar o slot que o contém deixa-o
             // em +1 (do chamador) — nunca a 0.
             for (i, l) in f.locals.iter().enumerate() {
-                if is_ref_ty(&l.ty) {
+                if is_ref_ty(self.mir, &l.ty) {
                     let storage = local_storage_ty(self.ctx, &self.struct_tys, &l.ty)?;
                     let slot = self
                         .builder
@@ -477,7 +477,7 @@ impl<'ctx> Codegen<'ctx> {
                 // mantém a memória limitada num laço que reatribui o mesmo local a cada
                 // iteração (o valor antigo é libertado logo no `Store` seguinte).
                 let vty = f.type_of(*val).clone();
-                if is_ref_ty(&vty) {
+                if is_ref_ty(self.mir, &vty) {
                     self.retain_ty(&vty, v)?; // o slot toma a sua +1
                     let storage = local_storage_ty(self.ctx, &self.struct_tys, &vty)?;
                     let old = self
@@ -497,7 +497,7 @@ impl<'ctx> Codegen<'ctx> {
                 // libertado no fim deste bloco (se for dono) ou é um *borrow* (Load de local).
                 for a in args {
                     let aty = f.type_of(*a).clone();
-                    if is_ref_ty(&aty) {
+                    if is_ref_ty(self.mir, &aty) {
                         let av = self.val(values, *a)?;
                         self.retain_ty(&aty, av)?;
                     }
@@ -515,17 +515,44 @@ impl<'ctx> Codegen<'ctx> {
                 some(r)
             }
             Inst::StructMake { struct_idx, fields } => {
-                let sty = self.struct_ty(*struct_idx);
-                let sptr = self.builder.build_alloca(sty, "struct").ok()?;
-                for (fi, fv) in fields.iter().enumerate() {
-                    let v = self.val(values, *fv)?;
-                    let fptr = self
+                if self.mir.structs[*struct_idx as usize].is_heap() {
+                    // Caminho de HEAP: aloca uma célula `AyStruct` (+1, dono) e acrescenta cada
+                    // campo (já um `AyValue`) por ordem — `struct_set_field` RETÉM o payload de
+                    // heap de cada um. O ValueId resulta no PONTEIRO da célula (Ty::Struct circula
+                    // por ponteiro); o release de fim de bloco (struct dono) liberta-a.
+                    let new = self.module.get_function("ayize_rt_struct_new")?;
+                    let tid = self.ctx.i64_type().const_int(u64::from(*struct_idx), false);
+                    let nf = self.ctx.i64_type().const_int(fields.len() as u64, false);
+                    let sval = self
                         .builder
-                        .build_struct_gep(sty, sptr, fi as u32, "fld")
-                        .ok()?;
-                    self.builder.build_store(fptr, v).ok()?;
+                        .build_call(new, &[tid.into(), nf.into()], "structnew")
+                        .ok()?
+                        .try_as_basic_value()
+                        .left()?;
+                    let setf = self.module.get_function("ayize_rt_struct_set_field")?;
+                    for fv in fields {
+                        let av = self.val(values, *fv)?;
+                        self.builder
+                            .build_call(setf, &[sval.into(), av.into()], "structfield")
+                            .ok()?;
+                    }
+                    // a célula circula por PONTEIRO (como Str/List): extrai o payload do AyValue.
+                    let ptr = self.ayval_payload_ptr(sval)?;
+                    some(ptr.into())
+                } else {
+                    // Caminho RÁPIDO (campos escalares): agregado numa `alloca` por valor.
+                    let sty = self.struct_ty(*struct_idx);
+                    let sptr = self.builder.build_alloca(sty, "struct").ok()?;
+                    for (fi, fv) in fields.iter().enumerate() {
+                        let v = self.val(values, *fv)?;
+                        let fptr = self
+                            .builder
+                            .build_struct_gep(sty, sptr, fi as u32, "fld")
+                            .ok()?;
+                        self.builder.build_store(fptr, v).ok()?;
+                    }
+                    some(sptr.into())
                 }
-                some(sptr.into())
             }
             Inst::StructGet {
                 base,
@@ -535,15 +562,32 @@ impl<'ctx> Codegen<'ctx> {
                 let Ty::Struct(si) = f.type_of(*base) else {
                     return None;
                 };
-                let sty = self.struct_ty(*si);
-                let sptr = self.val(values, *base)?.into_pointer_value();
-                let fptr = self
-                    .builder
-                    .build_struct_gep(sty, sptr, *field_idx, "fld")
-                    .ok()?;
-                let fty = scalar_llvm_ty(self.ctx, field_ty)?;
-                let v = self.builder.build_load(fty, fptr, "fget").ok()?;
-                some(v)
+                if self.mir.structs[*si as usize].is_heap() {
+                    // Caminho de HEAP: reconstrói o `AyValue` Struct a partir do ponteiro e lê o
+                    // campo (`struct_field` RETÉM-o → é um temporário-dono, libertado no fim do
+                    // bloco). O `field_ty` é `Dynamic` (todos os campos de um struct de heap o são).
+                    let sptr = self.val(values, *base)?.into_pointer_value();
+                    let sval = self.struct_ayval(sptr)?;
+                    let getf = self.module.get_function("ayize_rt_struct_field")?;
+                    let idx = self.ctx.i64_type().const_int(u64::from(*field_idx), false);
+                    let v = self
+                        .builder
+                        .build_call(getf, &[sval.into(), idx.into()], "structget")
+                        .ok()?
+                        .try_as_basic_value()
+                        .left()?;
+                    some(v)
+                } else {
+                    let sty = self.struct_ty(*si);
+                    let sptr = self.val(values, *base)?.into_pointer_value();
+                    let fptr = self
+                        .builder
+                        .build_struct_gep(sty, sptr, *field_idx, "fld")
+                        .ok()?;
+                    let fty = scalar_llvm_ty(self.ctx, field_ty)?;
+                    let v = self.builder.build_load(fty, fptr, "fget").ok()?;
+                    some(v)
+                }
             }
             Inst::StructSet {
                 base,
@@ -556,15 +600,29 @@ impl<'ctx> Codegen<'ctx> {
                 let Ty::Struct(si) = f.type_of(*base) else {
                     return None;
                 };
-                let sty = self.struct_ty(*si);
-                let sptr = self.val(values, *base)?.into_pointer_value();
-                let fptr = self
-                    .builder
-                    .build_struct_gep(sty, sptr, *field_idx, "fld")
-                    .ok()?;
-                let v = self.val(values, *val)?;
-                self.builder.build_store(fptr, v).ok()?;
-                Some(None)
+                if self.mir.structs[*si as usize].is_heap() {
+                    // Caminho de HEAP: `struct_set_at` muta o slot in-place (todos os aliases
+                    // vêem), libertando o valor ANTIGO + retendo o novo — espelha o interpretador.
+                    let sptr = self.val(values, *base)?.into_pointer_value();
+                    let sval = self.struct_ayval(sptr)?;
+                    let setat = self.module.get_function("ayize_rt_struct_set_at")?;
+                    let idx = self.ctx.i64_type().const_int(u64::from(*field_idx), false);
+                    let v = self.val(values, *val)?;
+                    self.builder
+                        .build_call(setat, &[sval.into(), idx.into(), v.into()], "structset")
+                        .ok()?;
+                    Some(None)
+                } else {
+                    let sty = self.struct_ty(*si);
+                    let sptr = self.val(values, *base)?.into_pointer_value();
+                    let fptr = self
+                        .builder
+                        .build_struct_gep(sty, sptr, *field_idx, "fld")
+                        .ok()?;
+                    let v = self.val(values, *val)?;
+                    self.builder.build_store(fptr, v).ok()?;
+                    Some(None)
+                }
             }
             Inst::TupleMake { elems } => {
                 let Ty::Tuple(elem_tys) = self.tuple_ty_of(f, elems, values) else {
@@ -813,6 +871,15 @@ impl<'ctx> Codegen<'ctx> {
             }
             // ── Valores DINÂMICOS *tagged* `AyValue` (AEP-0019 Fase 4) ──────────────────
             Inst::Box { value, from_ty } => {
+                // Struct de heap: reconstrói o `AyValue` Struct a partir do ponteiro e RETÉM-no
+                // (+1) — o AyValue passa a deter a sua própria referência (libertada por
+                // val_release no fim do bloco), espelhando `box_str`/`box_list`.
+                if matches!(from_ty, Ty::Struct(_)) {
+                    let ptr = self.val(values, *value)?.into_pointer_value();
+                    let av = self.struct_ayval(ptr)?;
+                    self.retain_ty(&Ty::Dynamic, av)?;
+                    return some(av);
+                }
                 let v = self.val(values, *value)?;
                 let fname = match from_ty {
                     Ty::I64 => "ayize_rt_box_int",
@@ -1522,6 +1589,43 @@ impl<'ctx> Codegen<'ctx> {
         ayval_ty(self.ctx).const_named_struct(&[nil_tag.into(), zero.into()]).into()
     }
 
+    /// Extrai o ponteiro de objecto (payload, 2.º campo) de um `AyValue` por VALOR (não por
+    /// ValueId), reinterpretando-o como ponteiro. Usado para fazer circular um struct de heap
+    /// como PONTEIRO da célula `AyStruct` (como Str/List) a partir do `AyValue` que `struct_new`
+    /// devolve.
+    fn ayval_payload_ptr(&self, av: BasicValueEnum<'ctx>) -> Option<PointerValue<'ctx>> {
+        let payload = self
+            .builder
+            .build_extract_value(av.into_struct_value(), 1, "spayload")
+            .ok()?
+            .into_int_value();
+        self.builder
+            .build_int_to_ptr(payload, self.ctx.ptr_type(AddressSpace::default()), "structptr")
+            .ok()
+    }
+
+    /// Reconstrói o `AyValue` Struct (`{ tag = TAG_STRUCT, payload = ptr }`) a partir do ponteiro
+    /// de uma célula `AyStruct` (a forma como um struct de heap circula). É a inversa de
+    /// `ayval_payload_ptr` — usada por `StructGet`/`StructSet`/`box_to_dynamic` para chamar as
+    /// funções de runtime, que recebem o `AyValue` por valor.
+    fn struct_ayval(&self, ptr: PointerValue<'ctx>) -> Option<BasicValueEnum<'ctx>> {
+        let i64t = self.ctx.i64_type();
+        let tag = i64t.const_int(11 /* TAG_STRUCT */, false);
+        let pint = self.builder.build_ptr_to_int(ptr, i64t, "p2i").ok()?;
+        let mut agg = ayval_ty(self.ctx).get_undef();
+        agg = self
+            .builder
+            .build_insert_value(agg, tag, 0, "sttag")
+            .ok()?
+            .into_struct_value();
+        agg = self
+            .builder
+            .build_insert_value(agg, pint, 1, "stpay")
+            .ok()?
+            .into_struct_value();
+        Some(agg.into())
+    }
+
     /// Emite uma chamada a `ayize_rt_retain(obj)` (incrementa a contagem de referências).
     fn rt_retain(&self, obj: BasicValueEnum<'ctx>) -> Option<()> {
         let retain = self.module.get_function("ayize_rt_retain")?;
@@ -2080,6 +2184,30 @@ impl<'ctx> Codegen<'ctx> {
             }
         }
 
+        // Idem para os nomes (tipo + campos) dos structs de HEAP — o `Display` rende
+        // `User { age: 30, name: "Ana" }` igual ao interpretador (campos por ordem alfabética).
+        for (type_id, sd) in self.mir.structs.iter().enumerate() {
+            if !sd.is_heap() {
+                continue;
+            }
+            // os pares (ptr, len) dos nomes dos campos; mantêm-se vivos durante a chamada.
+            let field_names: Vec<ayize_rt::FieldName> = sd
+                .fields
+                .iter()
+                .map(|(n, _)| ayize_rt::FieldName { ptr: n.as_ptr(), len: n.len() as i64 })
+                .collect();
+            // SAFETY: ponteiros/len válidos enquanto durar a chamada (vivem em `self.mir`/`field_names`).
+            unsafe {
+                ayize_rt::ayize_rt_struct_register(
+                    type_id as i64,
+                    sd.name.as_ptr(),
+                    sd.name.len() as i64,
+                    field_names.len() as i64,
+                    field_names.as_ptr(),
+                );
+            }
+        }
+
         // SAFETY: a assinatura bate com a declarada, e o módulo foi verificado.
         let result = unsafe {
             if ret_unit {
@@ -2221,6 +2349,59 @@ impl<'ctx> Codegen<'ctx> {
         Some(())
     }
 
+    /// AOT: emite uma chamada a `ayize_rt_struct_register` por cada struct de HEAP — injeta a
+    /// tabela de nomes (type_id → nome-do-tipo + nomes-dos-campos) que o `Display` do runtime usa.
+    /// Para cada struct constrói um array global de `FieldName` (`{ i8* ptr, i64 len }`) com os
+    /// nomes dos campos. No-op se o programa não tem structs de heap.
+    fn emit_struct_registration(&self) -> Option<()> {
+        let reg = self.module.get_function("ayize_rt_struct_register")?;
+        let i64t = self.ctx.i64_type();
+        let ptrt = self.ctx.ptr_type(AddressSpace::default());
+        // o tipo LLVM de `FieldName` (`#[repr(C)] { *const u8, i64 }`).
+        let fname_ty = self.ctx.struct_type(&[ptrt.into(), i64t.into()], false);
+        for (type_id, sd) in self.mir.structs.iter().enumerate() {
+            if !sd.is_heap() {
+                continue;
+            }
+            // array global dos `FieldName` dos campos (ponteiro para o nome + comprimento).
+            let mut entries: Vec<inkwell::values::StructValue> = Vec::with_capacity(sd.fields.len());
+            for (fi, (fname, _)) in sd.fields.iter().enumerate() {
+                let bytes = fname.as_bytes();
+                let gname = format!("structfld_{type_id}_{fi}");
+                let p = self.global_bytes(bytes, &gname)?;
+                let entry = fname_ty.const_named_struct(&[
+                    p.into(),
+                    i64t.const_int(bytes.len() as u64, false).into(),
+                ]);
+                entries.push(entry);
+            }
+            let arr = fname_ty.const_array(&entries);
+            let arr_g = self
+                .module
+                .add_global(arr.get_type(), None, &format!("structflds_{type_id}"));
+            arr_g.set_initializer(&arr);
+            arr_g.set_constant(true);
+            arr_g.set_linkage(inkwell::module::Linkage::Private);
+
+            let tname_bytes = sd.name.as_bytes();
+            let tname_ptr = self.global_bytes(tname_bytes, &format!("structname_{type_id}"))?;
+            self.builder
+                .build_call(
+                    reg,
+                    &[
+                        i64t.const_int(type_id as u64, false).into(),
+                        tname_ptr.into(),
+                        i64t.const_int(tname_bytes.len() as u64, false).into(),
+                        i64t.const_int(sd.fields.len() as u64, false).into(),
+                        arr_g.as_pointer_value().into(),
+                    ],
+                    "structreg",
+                )
+                .ok()?;
+        }
+        Some(())
+    }
+
     fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: MainRet) -> Option<()> {
         let i32t = self.ctx.i32_type();
         let i8ptr = self.ctx.ptr_type(AddressSpace::default());
@@ -2233,6 +2414,8 @@ impl<'ctx> Codegen<'ctx> {
         // regista os nomes das variantes dos enums ANTES de correr `main` (o `Display` precisa
         // deles para imprimir `Circle(2.0)`/`Empty` igual ao interpretador).
         self.emit_enum_registration()?;
+        // idem para os nomes (tipo + campos) dos structs de heap (`User { age: 30, name: "Ana" }`).
+        self.emit_struct_registration()?;
 
         // chama a `main` da Ayize.
         let call = self.builder.build_call(ayize_main, &[], "r").ok()?;
@@ -2533,6 +2716,11 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_closure_set_capture", ayize_rt::ayize_rt_closure_set_capture as *const () as usize),
         ("ayize_rt_closure_fn", ayize_rt::ayize_rt_closure_fn as *const () as usize),
         ("ayize_rt_closure_capture", ayize_rt::ayize_rt_closure_capture as *const () as usize),
+        ("ayize_rt_struct_new", ayize_rt::ayize_rt_struct_new as *const () as usize),
+        ("ayize_rt_struct_set_field", ayize_rt::ayize_rt_struct_set_field as *const () as usize),
+        ("ayize_rt_struct_set_at", ayize_rt::ayize_rt_struct_set_at as *const () as usize),
+        ("ayize_rt_struct_field", ayize_rt::ayize_rt_struct_field as *const () as usize),
+        ("ayize_rt_struct_register", ayize_rt::ayize_rt_struct_register as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -2701,6 +2889,18 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_closure_set_capture", void.fn_type(&[ayvt.into(), ayvt.into()], false));
     decl("ayize_rt_closure_fn", ptr.fn_type(&[ayvt.into()], false));
     decl("ayize_rt_closure_capture", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
+    // ── Structs com campos de heap/dinâmicos (AEP-0019 Fase 4) ──
+    // struct_new(type_id, nfields)->AyValue; struct_set_field(AyValue, AyValue) [construção];
+    // struct_set_at(AyValue, i64, AyValue) [mutação in-place]; struct_field(AyValue, i64)->AyValue;
+    // struct_register(type_id, type_name_ptr, type_len, nfields, FieldName*).
+    decl("ayize_rt_struct_new", ayv.fn_type(&[i64t.into(), i64t.into()], false));
+    decl("ayize_rt_struct_set_field", void.fn_type(&[ayvt.into(), ayvt.into()], false));
+    decl("ayize_rt_struct_set_at", void.fn_type(&[ayvt.into(), i64t.into(), ayvt.into()], false));
+    decl("ayize_rt_struct_field", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
+    decl(
+        "ayize_rt_struct_register",
+        void.fn_type(&[i64t.into(), ptr.into(), i64t.into(), i64t.into(), ptr.into()], false),
+    );
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -2709,7 +2909,7 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
 /// callee fez `retain` no seu `Ret`). `Load` de um local NÃO é dono (é um *borrow*: alias do
 /// ponteiro do slot, sem refcount próprio), por isso não conta — libertá-lo seria
 /// double-free. `ListGet`/`ListLen` produzem ESCALARES (sem refcount).
-fn inst_owns_ref(inst: &Inst) -> bool {
+fn inst_owns_ref(mir: &MirProgram, inst: &Inst) -> bool {
     match inst {
         Inst::StrConst(_)
         | Inst::StrConcat { .. }
@@ -2758,7 +2958,12 @@ fn inst_owns_ref(inst: &Inst) -> bool {
         // por `val_release` no fim do bloco. `Capture` é um *borrow* (não retém) — NÃO é dono.
         | Inst::ClosureNew { .. }
         | Inst::ClosureCall { .. } => true,
-        Inst::Call { ret_ty, .. } => is_ref_ty(ret_ty),
+        // `StructMake` de um struct de HEAP aloca uma célula `AyStruct` nova (+1, dono); a do
+        // caminho rápido só faz uma `alloca` (não-dono). `StructGet` de um campo de heap devolve
+        // um `AyValue` que o runtime JÁ reteve (+1) → dono (libertado por release de fim de bloco).
+        Inst::StructMake { struct_idx, .. } => mir.structs[*struct_idx as usize].is_heap(),
+        Inst::StructGet { field_ty, .. } => is_ref_ty(mir, field_ty),
+        Inst::Call { ret_ty, .. } => is_ref_ty(mir, ret_ty),
         _ => false,
     }
 }
@@ -2804,11 +3009,17 @@ fn llvm_ty<'ctx>(
 
 /// `true` se `ty` carrega uma referência refcontada que tem de ser retida/libertada pela
 /// disciplina de refcount (slot detém +1; temporário-dono libertado no fim do bloco; arg/
-/// retorno transferem posse). São: `Str`/`List` (`AyStr`/`AyList`) e `Dynamic` (um `AyValue`
-/// pode carregar um Str/List no payload — `val_retain`/`val_release` tratam-no, no-op para
-/// escalares). Structs/tuplos NÃO são refcontados (vivem numa `alloca` por valor).
-fn is_ref_ty(ty: &Ty) -> bool {
-    matches!(ty, Ty::Str | Ty::List(_) | Ty::Dynamic)
+/// retorno transferem posse). São: `Str`/`List` (`AyStr`/`AyList`), `Dynamic` (um `AyValue`
+/// pode carregar um payload de heap — `val_retain`/`val_release` tratam-no, no-op para
+/// escalares) e os structs de HEAP (`AyStruct` refcontado — circulam por ponteiro, como uma
+/// `AyStr`/`AyList`). Os structs do CAMINHO RÁPIDO (campos escalares) e os tuplos NÃO são
+/// refcontados (vivem numa `alloca` por valor).
+fn is_ref_ty(mir: &MirProgram, ty: &Ty) -> bool {
+    match ty {
+        Ty::Str | Ty::List(_) | Ty::Dynamic => true,
+        Ty::Struct(idx) => mir.structs[*idx as usize].is_heap(),
+        _ => false,
+    }
 }
 
 /// O tipo de ARMAZENAMENTO de um local (a `alloca`): escalares directos; struct/tuplo
@@ -2906,9 +3117,57 @@ mod tests {
     }
 
     #[test]
-    fn jit_struct_com_campo_string_cai_no_interpretador() {
-        let src = "type U { nome: string } fn main() -> int { let u = U { nome: \"a\" } return 1 }";
-        assert_eq!(jit_main(src), None);
+    fn struct_numerico_usa_caminho_rapido_nao_heap() {
+        // CONFIRMA que o caminho rápido (agregado escalar numa `alloca`) NÃO regrediu: um struct
+        // com TODOS os campos escalares é `is_heap() == false` (não passa a célula `AyStruct`); um
+        // struct com um campo de heap é `is_heap() == true`.
+        let src = "type V { a: int  b: float  c: bool } type W { a: int  s: string } \
+                   fn main() -> int { let v = V { a: 1, b: 2.0, c: true }  return v.a }";
+        let toks = ayize_lexer::tokenize(src).unwrap();
+        let prog = Parser::new(toks).with_src(src).parse_program().unwrap();
+        let mir = crate::lower::lower_to_mir(&prog);
+        assert!(!mir.structs[0].is_heap(), "all-scalar struct V must stay on the fast path");
+        assert!(mir.structs[1].is_heap(), "struct W with a string field must be heap");
+        assert_eq!(int(src), Some(1));
+    }
+
+    #[test]
+    fn jit_struct_campo_heap_compila_nativamente() {
+        // um struct com um campo string COMPILA nativamente (caminho de heap, `AyStruct`):
+        // lê-se um campo escalar (age) e devolve-se.
+        let src = "type User { name: string  age: int } \
+                   fn main() -> int { let u = User { name: \"Ana\", age: 30 }  return u.age }";
+        assert_eq!(int(src), Some(30));
+    }
+
+    #[test]
+    fn jit_struct_heap_mutacao_e_aliasing() {
+        // semântica de referência: `let v = u` partilha a célula; `v.age = 31` é visto por `u`.
+        let src = "type User { name: string  age: int } \
+                   fn main() -> int { let u = User { name: \"Ana\", age: 30 } \
+                     let v = u  v.age = 31  return u.age }";
+        assert_eq!(int(src), Some(31));
+    }
+
+    #[test]
+    fn jit_struct_heap_print_e_metodo() {
+        // `print(u)` (Display do struct) + um método (`bday`, dentro do `type`) sobre um struct
+        // com campo string: muta `self.age` (campo escalar) e devolve-o.
+        let src = "type User { name: string  age: int \
+                     fn bday(self) -> int { self.age = self.age + 1  return self.age } } \
+                   fn main() { let u = User { name: \"Ana\", age: 30 }  print(u)  print(u.bday()) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_struct_heap_com_lista_e_igualdade() {
+        // struct com campo lista + igualdade estrutural entre dois structs de heap.
+        let src = "type Bag { items: [int]  n: int } \
+                   fn main() -> int { let a = Bag { items: [1, 2], n: 2 } \
+                     let b = Bag { items: [1, 2], n: 2 } \
+                     let c = Bag { items: [1, 3], n: 2 } \
+                     if a == b { if a == c { return 0 } return 1 } return 9 }";
+        assert_eq!(int(src), Some(1));
     }
 
     #[test]
@@ -3158,6 +3417,31 @@ mod tests {
         // STRESS: ~100k concatenações num laço. Memória limitada (cada iteração liberta o
         // valor anterior no `Store`) e leak-free no fim. Um double-free faria crash.
         let src = "fn main() {\n  let mut s = \"x\"\n  let mut i = 0\n  while i < 100000 {\n    s = s + \"y\"\n    i = i + 1\n  }\n  print(s)\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_struct_heap_simples() {
+        // um struct de heap (campo string) construído + lido + impresso → leak-free no fim
+        // (a célula `AyStruct` é um temporário-dono libertada no fim do bloco, e liberta o
+        // campo string recursivamente).
+        let src = "type User { name: string  age: int } \
+                   fn main() { let u = User { name: \"Ana\", age: 30 }  print(u.name)  print(u.age) }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_struct_heap_loop_com_mutacao() {
+        // STRESS: ~50k structs com campos string/lista construídos + MUTADOS num laço. Cada
+        // iteração: aloca uma célula `AyStruct`, muta um campo string (release do antigo +
+        // retain do novo) e um campo lista. Memória limitada e leak-free no fim — um
+        // double-free/UAF faria crash do teste (JIT in-process).
+        let src = "type Rec { tag: string  xs: [int] } \
+                   fn main() {\n  let mut i = 0\n  while i < 50000 {\n    \
+                     let r = Rec { tag: \"a\", xs: [1, 2, 3] }\n    \
+                     r.tag = \"b\" + \"c\"\n    \
+                     r.xs = [4, 5]\n    \
+                     i = i + 1\n  }\n}";
         assert_eq!(live_delta(src), 0);
     }
 

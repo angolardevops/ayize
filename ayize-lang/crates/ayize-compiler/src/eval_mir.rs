@@ -409,7 +409,7 @@ fn eval_function(
                     Some(dyn_unary(*op, v)?)
                 }
                 Inst::DynPrint { value } => {
-                    println!("{}", get(&values, *value)?.display());
+                    println!("{}", display_val(program, &get(&values, *value)?));
                     Some(MirValue::Unit)
                 }
                 Inst::DynTruthy { value } => {
@@ -425,7 +425,7 @@ fn eval_function(
                     }
                 }
                 Inst::DynToStr { value } => {
-                    let s = get(&values, *value)?.display();
+                    let s = display_val(program, &get(&values, *value)?);
                     Some(MirValue::Str(Rc::new(s)))
                 }
                 Inst::DynListNew { elems } => {
@@ -994,6 +994,62 @@ fn key_str(v: &MirValue) -> Result<String, String> {
     }
 }
 
+/// `Display` de um `MirValue` COM acesso ao programa — necessário para os structs, cujo `MirValue`
+/// só guarda o `type_id` (não os nomes do tipo/campos). Rende `T { a: 1, name: "x" }` com os campos
+/// por ordem ALFABÉTICA do nome, IDÊNTICO ao `value::display` do interpretador. Para os outros
+/// valores delega no `MirValue::display` (recursão pelos campos via este helper, para que um struct
+/// ANINHADO dentro de uma lista/mapa/struct também use os nomes).
+fn display_val(program: &MirProgram, v: &MirValue) -> String {
+    match v {
+        MirValue::Struct(idx, fs) => {
+            let sd = &program.structs[*idx as usize];
+            let f = fs.borrow();
+            // pares (nome-do-campo, valor) na ordem de declaração; depois ordena por nome.
+            let mut parts: Vec<(String, String)> = sd
+                .fields
+                .iter()
+                .zip(f.iter())
+                .map(|((name, _), val)| (name.clone(), display_val(program, val)))
+                .collect();
+            parts.sort_by(|a, b| a.0.cmp(&b.0));
+            let body: Vec<String> = parts.iter().map(|(k, val)| format!("{k}: {val}")).collect();
+            format!("{} {{ {} }}", sd.name, body.join(", "))
+        }
+        MirValue::List(xs) => {
+            let parts: Vec<String> = xs.borrow().iter().map(|e| display_val(program, e)).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        MirValue::Tuple(xs) => {
+            let parts: Vec<String> = xs.iter().map(|e| display_val(program, e)).collect();
+            format!("({})", parts.join(", "))
+        }
+        MirValue::Map(m) => {
+            let parts: Vec<String> = m
+                .borrow()
+                .iter()
+                .map(|(k, val)| format!("{k}: {}", display_val(program, val)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        MirValue::Set(s) => {
+            let parts: Vec<String> = s.borrow().iter().map(|e| display_val(program, e)).collect();
+            format!("set{{{}}}", parts.join(", "))
+        }
+        MirValue::Result(true, v) => format!("Ok({})", display_val(program, v)),
+        MirValue::Result(false, v) => format!("Err({})", display_val(program, v)),
+        MirValue::Enum { variant, payload, .. } => {
+            if payload.is_empty() {
+                (**variant).clone()
+            } else {
+                let parts: Vec<String> = payload.iter().map(|e| display_val(program, e)).collect();
+                format!("{variant}({})", parts.join(", "))
+            }
+        }
+        // escalares/string/nil/closure: sem campos a recorrer → o `display` directo basta.
+        other => other.display(),
+    }
+}
+
 fn mir_equal(a: &MirValue, b: &MirValue) -> bool {
     use MirValue::*;
     match (a, b) {
@@ -1020,6 +1076,14 @@ fn mir_equal(a: &MirValue, b: &MirValue) -> bool {
         (Set(x), Set(y)) => {
             let (x, y) = (x.borrow(), y.borrow());
             x.len() == y.len() && x.iter().all(|e| y.iter().any(|o| mir_equal(e, o)))
+        }
+        // Structs iguais = mesmo type_id + campos iguais (ordem de declaração; equivale a comparar
+        // os mapas, como o `PartialEq` do interpretador `type_name == && fields ==`).
+        (Struct(tx, x), Struct(ty, y)) => {
+            tx == ty && {
+                let (x, y) = (x.borrow(), y.borrow());
+                x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| mir_equal(p, q))
+            }
         }
         _ => false,
     }

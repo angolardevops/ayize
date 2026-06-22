@@ -500,8 +500,16 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
 pub fn lower_to_mir(prog: &Program) -> MirProgram {
     let mut out = MirProgram::default();
 
-    // 0) regista structs com campos numéricos/booleanos. Um campo fora do subset
-    //    torna o tipo do campo `Dynamic` → qualquer uso do struct vira fallback.
+    // 0) regista os structs. Cada campo guarda o seu tipo MIR DECLARADO:
+    //    - se TODOS os campos forem escalares (int/float/bool) → caminho RÁPIDO (agregado escalar
+    //      numa `alloca`, sem refcount; `MirStruct::is_heap() == false`);
+    //    - se ALGUM campo for não-escalar mas suportado (string/lista/…) → caminho de HEAP
+    //      (`AyStruct` refcontado). Os campos guardam o tipo declarado (Str/List/I64/…); o codegen
+    //      do caminho de heap BOXA cada campo num `AyValue` na construção (slot uniforme na célula)
+    //      e DESBOXA-o de volta ao tipo declarado na leitura. Assim `u.age` continua a ser um
+    //      `int` (não um `Dynamic`), e o resto do lowering trata-o como antes.
+    //    - um campo GENUINAMENTE fora do subset (`Unsupported`, ex.: tipo nomeado desconhecido)
+    //      continua a envenenar QUALQUER uso do struct (fallback).
     let mut struct_idx: HashMap<String, u32> = HashMap::new();
     for t in &prog.types {
         struct_idx.insert(t.name.clone(), out.structs.len() as u32);
@@ -821,9 +829,41 @@ impl Ctx<'_> {
             {
                 self.b.emit(MInst::Box { value: v, from_ty: from }, Ty::Dynamic)
             }
-            // listas escalares (`List(I64/F64)`), structs, tuplos, etc. não têm tag de payload
-            // de `AyValue` nesta fatia → fallback.
+            // um struct de HEAP já é um objecto refcontado (`AyStruct`, tag Struct); boxá-lo é
+            // só embrulhar o ponteiro num `AyValue` (+1). Os de caminho rápido (campos escalares)
+            // não têm representação dinâmica → fallback.
+            Ty::Struct(idx) if self.prog.structs[idx as usize].is_heap() => {
+                self.b.emit(MInst::Box { value: v, from_ty: from }, Ty::Dynamic)
+            }
+            // listas escalares (`List(I64/F64)`), structs de caminho rápido, tuplos, etc. não têm
+            // tag de payload de `AyValue` → fallback.
             _ => self.poison(),
+        }
+    }
+
+    /// Boxa o valor de um CAMPO de um struct de heap num `AyValue` para o slot uniforme da célula.
+    /// Aceita tudo o que o `box_to_dynamic` aceita E AINDA as listas escalares (`List(I64/F64)`) —
+    /// o runtime (`box_list`/`unbox_list`) trata qualquer `AyList` (escalar ou dinâmica) pelo
+    /// `kind` do cabeçalho. Um campo não-boxável (struct/tuplo aninhado) → fallback.
+    fn box_field(&mut self, v: MVal) -> MVal {
+        let from = self.ty_of(v);
+        match from {
+            Ty::List(_) => self.b.emit(MInst::Box { value: v, from_ty: from }, Ty::Dynamic),
+            _ => self.box_to_dynamic(v),
+        }
+    }
+
+    /// Desboxa um `AyValue` (`Dynamic`) de volta ao tipo `want`, se este for desboxável
+    /// (escalar/`Str`/qualquer `List`). Para os outros tipos (struct aninhado) devolve o `Dynamic`
+    /// tal-e-qual — fica utilizável onde um `Dynamic` o é. Usado pela leitura de um campo de um
+    /// struct de heap (o slot é um `AyValue`).
+    fn unbox_from_dynamic(&mut self, v: MVal, want: &Ty) -> MVal {
+        match want {
+            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::List(_) => {
+                self.b.emit(MInst::Unbox { value: v, to_ty: want.clone() }, want.clone())
+            }
+            // já é `Dynamic`, ou um tipo sem desboxe directo → mantém o `AyValue`.
+            _ => v,
         }
     }
 
@@ -1039,19 +1079,30 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 return false;
             };
             let fty = sd.fields[fidx].1.clone();
-            // o codegen de structs só suporta campos escalares (sem heap/refcount no agregado).
-            if !fty.is_scalar() {
+            let heap = sd.is_heap();
+            // campo `Unsupported` (sem representação) → fallback.
+            if fty.is_unsupported() {
                 ctx.poison();
                 return false;
             }
             let v = lower_expr_mir(ctx, value);
-            // O interpretador NÃO coage int→float ao guardar num campo float (guarda o
-            // int tal-e-qual). Exigimos o tipo EXACTO; divergência → fallback.
-            if ctx.b.value_types[v.0 as usize] != fty {
-                ctx.poison();
-                return false;
+            if heap {
+                // caminho de heap: o campo é um `AyValue`. Boxa o valor novo (um não-boxável →
+                // fallback). O runtime liberta o valor ANTIGO + retém o novo (`struct_set_at`).
+                let bv = ctx.box_field(v);
+                if ctx.poisoned {
+                    return false;
+                }
+                ctx.b.emit_struct_set(base, fidx as u32, Ty::Dynamic, bv);
+            } else {
+                // caminho rápido (campo escalar): o interpretador NÃO coage int→float ao guardar
+                // num campo float (guarda o int tal-e-qual). Exigimos o tipo EXACTO.
+                if ctx.b.value_types[v.0 as usize] != fty {
+                    ctx.poison();
+                    return false;
+                }
+                ctx.b.emit_struct_set(base, fidx as u32, fty, v);
             }
-            ctx.b.emit_struct_set(base, fidx as u32, fty, v);
             false
         }
         Stmt::If {
@@ -2238,11 +2289,14 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             let Some(&sidx) = ctx.struct_idx.get(name) else {
                 return ctx.poison();
             };
-            // o codegen de structs só suporta campos escalares (campos heap/dynamic → fallback).
+            // Um campo GENUINAMENTE fora do subset (`Unsupported`) ainda envenena. Os structs de
+            // HEAP (campo não-escalar) têm TODOS os campos como `Dynamic` no registo — boxamos
+            // cada valor para `AyValue`. Os de CAMINHO RÁPIDO mantêm os campos escalares.
             let sd = &ctx.prog.structs[sidx as usize];
-            if sd.fields.iter().any(|(_, t)| !t.is_scalar()) {
+            if sd.fields.iter().any(|(_, t)| t.is_unsupported()) {
                 return ctx.poison();
             }
+            let heap = sd.is_heap();
             let field_specs: Vec<(String, Ty)> = sd.fields.clone();
             let mut field_vals: Vec<MVal> = Vec::with_capacity(field_specs.len());
             for (fname, fty) in &field_specs {
@@ -2250,13 +2304,18 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                     return ctx.poison();
                 };
                 let v = lower_expr_mir(ctx, fexpr);
-                // O interpretador NÃO coage int→float ao guardar num campo float (guarda
-                // o int). Para não divergir, exigimos o tipo EXACTO; um valor de tipo
-                // diferente do campo → fallback (o interpretador é a verdade).
-                if &ctx.b.value_types[v.0 as usize] != fty {
-                    return ctx.poison();
+                if heap {
+                    // caminho de heap: cada campo é um `AyValue` (`Ty::Dynamic`). Boxa o valor;
+                    // um valor não-boxável (struct/tuplo aninhado) → fallback.
+                    field_vals.push(ctx.box_field(v));
+                } else {
+                    // caminho rápido: o interpretador NÃO coage int→float ao guardar num campo
+                    // float (guarda o int). Para não divergir, exigimos o tipo EXACTO.
+                    if &ctx.b.value_types[v.0 as usize] != fty {
+                        return ctx.poison();
+                    }
+                    field_vals.push(v);
                 }
-                field_vals.push(v);
             }
             ctx.b.emit(
                 MInst::StructMake {
@@ -2277,8 +2336,24 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 return ctx.poison();
             };
             let fty = sd.fields[fidx].1.clone();
-            if !fty.is_scalar() {
+            // campo `Unsupported` (não há representação) → fallback.
+            if fty.is_unsupported() {
                 return ctx.poison();
+            }
+            if sd.is_heap() {
+                // caminho de HEAP: o slot é um `AyValue` → `StructGet` produz `Dynamic`; depois
+                // desboxa de volta ao tipo DECLARADO do campo, para que o resto do lowering o trate
+                // como antes (`u.age` continua a ser um `int`). Tipos não-desboxáveis (struct/lista
+                // escalar aninhada) ficam `Dynamic` (suportados onde um `Dynamic` o é).
+                let dynv = ctx.b.emit(
+                    MInst::StructGet {
+                        base: bv,
+                        field_idx: fidx as u32,
+                        field_ty: Ty::Dynamic,
+                    },
+                    Ty::Dynamic,
+                );
+                return ctx.unbox_from_dynamic(dynv, &fty);
             }
             ctx.b.emit(
                 MInst::StructGet {
@@ -2819,6 +2894,29 @@ fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
         return ctx.b.emit(MInst::DynBinary { op: bop, lhs: da, rhs: db }, Ty::Dynamic);
     }
 
+    // Structs de HEAP: `==`/`!=` comparam estruturalmente (type_id + campos), via `DynCmp`
+    // (`ayize_rt_dyn_eq` sobre os `AyValue` Struct) — idêntico ao `PartialEq` do interpretador.
+    // Qualquer outro operador entre structs é erro no interpretador → fallback. (Os structs de
+    // caminho rápido não têm representação dinâmica → caem no fallback, como antes.)
+    if let (Ty::Struct(ia), Ty::Struct(ib)) = (&aty, &bty) {
+        if ia == ib && ctx.prog.structs[*ia as usize].is_heap() {
+            let cop = match op {
+                BinOp::Eq => Some(CmpOp::Eq),
+                BinOp::Ne => Some(CmpOp::Ne),
+                _ => None,
+            };
+            if let Some(cop) = cop {
+                let da = ctx.box_to_dynamic(a);
+                let db = ctx.box_to_dynamic(b);
+                if ctx.poisoned {
+                    return db;
+                }
+                return ctx.b.emit(MInst::DynCmp { op: cop, lhs: da, rhs: db }, Ty::Bool);
+            }
+        }
+        return ctx.poison();
+    }
+
     // Strings (AEP-0019 Fase 4): `+` concatena; `==`/`!=` comparam byte-a-byte. Qualquer
     // outro operador entre strings é erro no interpretador (E0510) → fallback.
     if matches!(aty, Ty::Str) && matches!(bty, Ty::Str) {
@@ -2932,6 +3030,15 @@ fn lower_print(ctx: &mut Ctx, args: &[Expr]) -> MVal {
         // listas/nil). Cobre `for x in [1, "a", true] { print(x) }`. É um efeito; damos-lhe
         // tipo `Unit` (o seu valor SSA nunca é lido em codegen), como o `Print`.
         Ty::Dynamic => ctx.b.emit(MInst::DynPrint { value: v }, Ty::Unit),
+        // um struct de HEAP boxa-se para `AyValue` (TAG_STRUCT) e imprime via `DynPrint` — o
+        // `ay_display` do runtime rende-o `T { a: 1, name: "x" }`, idêntico ao interpretador.
+        Ty::Struct(idx) if ctx.prog.structs[idx as usize].is_heap() => {
+            let bv = ctx.box_to_dynamic(v);
+            if ctx.poisoned {
+                return bv;
+            }
+            ctx.b.emit(MInst::DynPrint { value: bv }, Ty::Unit)
+        }
         _ => ctx.poison(),
     }
 }
