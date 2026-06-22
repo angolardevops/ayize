@@ -3,6 +3,24 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.7.0] — 2026-06-23
+
+### Backend nativo — AEP-0022 Fase 4 (módulos com efeitos)
+- **Programas REAIS compilam para nativo** (JIT + AOT): os módulos com efeitos `io`, `fs`, `os`,
+  `net`, `http` e `sql` passam pela mesma ponte (a stdlib Rust ligada faz o IO em *run time*).
+  Suportado: io (read/write/append/lines/bytes), fs (exists/size/read_dir/create_dir_all/remove*/
+  walk), os (env/set_env/args/cwd/exec/exit), http (get/post/put/delete/request + handlers
+  síncronos), sql (sqlite/sqlite_exec/sqlite_query/postgres/mysql por caminho). (#343)
+- **Equivalência provada** (mesmo output E mesmo efeito, com IO determinista): `fs.write`+`fs.read`;
+  `os.env`; **SQLite CREATE+INSERT+SELECT → ficheiro `.db` byte-a-byte idêntico** (mesmo sha256) +
+  mesmas linhas; um ELF nativo standalone a fazer fs+sqlite reais; `http.serve` respondeu a `curl`
+  igual ao interpretador.
+- *Fallback* (documentado): métodos de socket que devolvem tuplos (`AyValue` ainda sem tag de
+  tuplo), `db.query` num Object de ligação, e `parallel.*` multi-thread.
+- **Contrato AOT para efeitos**: "mesmo efeito dado o mesmo ambiente"; o binário nativo faz o IO ao
+  CORRER, não ao compilar. Programas auto-contidos (sem *callbacks* `parallel.*` multi-thread) são
+  agora compiláveis para nativo de ponta a ponta.
+
 ## [0.6.0] — 2026-06-22
 
 ### Backend nativo — AEP-0022 Fase 3 (callbacks através da fronteira)
@@ -206,6 +224,7 @@ equivalência *compilado ≡ interpretado* como contrato.
 - Estabilidade do *frame* de `eval_expr` (o limite de recursão E0522 volta a disparar antes de um
   stack overflow). (#314)
 
+[0.7.0]: https://github.com/angolardevops/ayize/releases/tag/v0.7.0
 [0.6.0]: https://github.com/angolardevops/ayize/releases/tag/v0.6.0
 [0.5.0]: https://github.com/angolardevops/ayize/releases/tag/v0.5.0
 [0.4.0]: https://github.com/angolardevops/ayize/releases/tag/v0.4.0
