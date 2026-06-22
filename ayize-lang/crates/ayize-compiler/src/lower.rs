@@ -64,6 +64,16 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
             Some(&i) => Some(Ty::Struct(i)),
             None => Some(Ty::Dynamic),
         },
+        // Listas escalares homogéneas (AEP-0019 Fase 4, fatia de listas): `[int]`/`[float]`
+        // baixam para `Ty::List(I64|F64)`. Qualquer outro elemento (string/lista/struct/
+        // dynamic) → `List(Dynamic)`, que `is_dynamic()` marca como fallback.
+        Some(Type::List(elem)) => {
+            let et = resolve_ty(struct_idx, Some(elem)).unwrap_or(Ty::Dynamic);
+            match et {
+                Ty::I64 | Ty::F64 => Some(Ty::List(Box::new(et))),
+                _ => Some(Ty::List(Box::new(Ty::Dynamic))),
+            }
+        }
         _ => Some(Ty::Dynamic),
     }
 }
@@ -545,19 +555,31 @@ fn lower_if(
 }
 
 fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool {
-    // só `for i in start..end` (uma variável, range inteiro) entra no subset.
+    // só uma variável de laço entra no subset (`for k, v in map` etc. são fallback).
     let [var] = vars else {
         ctx.poison();
         return false;
     };
+    // `for i in start..end` (range inteiro) — contador preguiçoso (caso histórico).
     let Expr::Range {
         start,
         end,
         inclusive,
     } = iter
     else {
-        ctx.poison();
-        return false;
+        // Não é um range: pode ser `for x in <lista escalar>` (AEP-0019 Fase 4). Tenta
+        // baixar o iterável; se for `Ty::List(escalar)`, gera um laço por índice (0..len)
+        // com `ListGet` — semântica idêntica ao interpretador, que itera uma cópia da
+        // lista (imutável nesta fatia, por isso o índice-loop coincide).
+        let iter_v = lower_expr_mir(ctx, iter);
+        let ity = ctx.b.value_types[iter_v.0 as usize].clone();
+        return match ity {
+            Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
+            _ => {
+                ctx.poison();
+                false
+            }
+        };
     };
     let start_v = lower_expr_mir(ctx, start);
     let end_v = lower_expr_mir(ctx, end);
@@ -605,6 +627,96 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
         ctx.b.terminate(Terminator::Br(incr));
     }
 
+    ctx.b.switch_to(incr);
+    let cur2 = ctx.b.emit(MInst::Load(i_local), Ty::I64);
+    let one = ctx.b.emit(MInst::ConstInt(1), Ty::I64);
+    let nxt = ctx.b.emit(
+        MInst::Binary {
+            op: MBin::Add,
+            ty: Ty::I64,
+            lhs: cur2,
+            rhs: one,
+        },
+        Ty::I64,
+    );
+    ctx.b.emit_store(i_local, nxt);
+    ctx.b.terminate(Terminator::Br(head));
+
+    ctx.b.switch_to(exit);
+    false
+}
+
+/// `for x in <lista escalar>` (AEP-0019 Fase 4). Baixa para um laço POR ÍNDICE
+/// (`0 <= i < list.len()`), ligando `x = list[i]` (via `ListGet`) a cada iteração.
+/// Semântica idêntica ao interpretador: lista imutável nesta fatia, por isso iterar por
+/// índice é o mesmo que iterar a cópia que o interpretador faz (`xs.borrow().clone()`).
+///
+/// A lista (`list_v`) é guardada num local (slot) — o `Store` retém-na (+1) e o fim da
+/// função liberta-a; isto cobre tanto `for x in xs` (borrow de um local) como
+/// `for x in [1,2,3]` (temporário-dono, libertado no fim do bloco onde nasce, mas
+/// retido pelo slot enquanto o laço corre). Cada `ListGet` produz um escalar (sem
+/// refcount), por isso o laço é leak-free.
+fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Block) -> bool {
+    // guarda a lista num slot dedicado (retida pelo Store; libertada no fim da função).
+    let list_local = ctx.b.new_local("__forlist", Ty::List(Box::new(elem_ty.clone())));
+    ctx.b.emit_store(list_local, list_v);
+
+    // i = 0; n = list.len()
+    let i_local = ctx.b.new_local("__fori", Ty::I64);
+    let zero = ctx.b.emit(MInst::ConstInt(0), Ty::I64);
+    ctx.b.emit_store(i_local, zero);
+
+    let head = ctx.b.new_block();
+    let body_bb = ctx.b.new_block();
+    let incr = ctx.b.new_block();
+    let exit = ctx.b.new_block();
+    ctx.b.terminate(Terminator::Br(head));
+
+    // head: i < list.len() ?
+    ctx.b.switch_to(head);
+    let list_h = ctx.b.emit(MInst::Load(list_local), Ty::List(Box::new(elem_ty.clone())));
+    let n = ctx.b.emit(MInst::ListLen { list: list_h }, Ty::I64);
+    let cur = ctx.b.emit(MInst::Load(i_local), Ty::I64);
+    let c = ctx.b.emit(
+        MInst::Cmp {
+            op: CmpOp::Lt,
+            operand_ty: Ty::I64,
+            lhs: cur,
+            rhs: n,
+        },
+        Ty::Bool,
+    );
+    ctx.b.terminate(Terminator::CondBr {
+        cond: c,
+        then_blk: body_bb,
+        else_blk: exit,
+    });
+
+    // body: x = list[i]; <body>
+    ctx.b.switch_to(body_bb);
+    ctx.push_scope();
+    let list_b = ctx.b.emit(MInst::Load(list_local), Ty::List(Box::new(elem_ty.clone())));
+    let i_b = ctx.b.emit(MInst::Load(i_local), Ty::I64);
+    let elem = ctx.b.emit(
+        MInst::ListGet {
+            list: list_b,
+            index: i_b,
+            elem_ty: elem_ty.clone(),
+        },
+        elem_ty.clone(),
+    );
+    let var_local = ctx.b.new_local(var, elem_ty.clone());
+    ctx.b.emit_store(var_local, elem);
+    ctx.define(var, var_local, elem_ty);
+    ctx.loops.push((incr, exit)); // continue → incr; break → exit
+    let term = lower_block(ctx, body);
+    ctx.loops.pop();
+    ctx.pop_scope();
+    if !term && !ctx.b.is_terminated() {
+        ctx.b.terminate(Terminator::Br(incr));
+    }
+
+    // incr: i = i + 1
     ctx.b.switch_to(incr);
     let cur2 = ctx.b.emit(MInst::Load(i_local), Ty::I64);
     let one = ctx.b.emit(MInst::ConstInt(1), Ty::I64);
@@ -889,28 +1001,82 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             }
             ctx.b.emit(MInst::TupleMake { elems: vals }, Ty::Tuple(tys))
         }
+        // Literal de lista escalar homogénea `[e1, e2, ...]` (AEP-0019 Fase 4). Todos os
+        // elementos têm de baixar para o MESMO tipo escalar (I64 OU F64). Lista vazia,
+        // elementos mistos ou não-escalares (string/lista/struct/dynamic) → fallback.
+        Expr::List(items) => {
+            if items.is_empty() {
+                // lista vazia: tipo de elemento desconhecido → fora desta fatia.
+                return ctx.poison();
+            }
+            let mut vals = Vec::with_capacity(items.len());
+            let mut elem_ty: Option<Ty> = None;
+            for it in items {
+                let v = lower_expr_mir(ctx, it);
+                let ty = ctx.b.value_types[v.0 as usize].clone();
+                if !matches!(ty, Ty::I64 | Ty::F64) {
+                    return ctx.poison(); // só elementos escalares I64/F64
+                }
+                match &elem_ty {
+                    None => elem_ty = Some(ty),
+                    // O interpretador NÃO coage elementos; uma lista heterogénea
+                    // (`[1, 2.0]`) é dinâmica → fallback (o interpretador é a verdade).
+                    Some(t) if t != &ty => return ctx.poison(),
+                    _ => {}
+                }
+                vals.push(v);
+            }
+            let et = elem_ty.expect("non-empty list has an element type");
+            ctx.b.emit(
+                MInst::ListNew {
+                    elem_ty: et.clone(),
+                    elems: vals,
+                },
+                Ty::List(Box::new(et)),
+            )
+        }
         Expr::Index { base, index } => {
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
-            let Ty::Tuple(elems) = bty else {
-                return ctx.poison(); // só tuplos indexáveis no subset
-            };
-            let Expr::Int(n) = index.as_ref() else {
-                return ctx.poison(); // índice tem de ser literal
-            };
-            if *n < 0 || (*n as usize) >= elems.len() {
-                return ctx.poison();
+            match bty {
+                // Lista escalar: `list[i]` → `ListGet` (verificado por limites; negativos
+                // contam do fim, como o interpretador). O índice tem de ser I64.
+                Ty::List(elem) => {
+                    let iv = lower_expr_mir(ctx, index);
+                    if ctx.b.value_types[iv.0 as usize] != Ty::I64 {
+                        return ctx.poison();
+                    }
+                    let elem_ty = (*elem).clone();
+                    ctx.b.emit(
+                        MInst::ListGet {
+                            list: bv,
+                            index: iv,
+                            elem_ty: elem_ty.clone(),
+                        },
+                        elem_ty,
+                    )
+                }
+                // Tuplo: índice literal constante (tamanho/tipos fixos em compile-time).
+                Ty::Tuple(elems) => {
+                    let Expr::Int(n) = index.as_ref() else {
+                        return ctx.poison(); // índice tem de ser literal
+                    };
+                    if *n < 0 || (*n as usize) >= elems.len() {
+                        return ctx.poison();
+                    }
+                    let idx = *n as usize;
+                    let elem_ty = elems[idx].clone();
+                    ctx.b.emit(
+                        MInst::TupleExtract {
+                            base: bv,
+                            index: idx,
+                            elem_ty: elem_ty.clone(),
+                        },
+                        elem_ty,
+                    )
+                }
+                _ => ctx.poison(), // só listas/tuplos indexáveis no subset
             }
-            let idx = *n as usize;
-            let elem_ty = elems[idx].clone();
-            ctx.b.emit(
-                MInst::TupleExtract {
-                    base: bv,
-                    index: idx,
-                    elem_ty: elem_ty.clone(),
-                },
-                elem_ty,
-            )
         }
         // Literal de string → `StrConst` (uma `AyStr` refcontada no codegen).
         Expr::Str(s) => ctx
@@ -1174,6 +1340,15 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         Expr::Field { base, name } => {
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
+            // `list.len()` (AEP-0019 Fase 4): método nativo de lista → `ListLen`. Só sem
+            // argumentos; qualquer outro método de lista (`push`/`map`/…) fica fora desta
+            // fatia → fallback ao interpretador.
+            if let Ty::List(_) = bty {
+                if name == "len" && args.is_empty() {
+                    return ctx.b.emit(MInst::ListLen { list: bv }, Ty::I64);
+                }
+                return ctx.poison();
+            }
             let Ty::Struct(si) = bty else {
                 return ctx.poison();
             };

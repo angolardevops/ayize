@@ -55,6 +55,14 @@ fn native_binary_matches_interpreter() {
         "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
         // interpolação num laço (smoke test de refcount — sem double-free, memória limitada).
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    print(\"i = ${i}, double = ${i * 2}\")\n    i = i + 1\n  }\n}\n",
+        // ── listas escalares (AEP-0019 Fase 4): índice, len, for, float, passar/retornar ──
+        "fn main() -> int { let xs = [10, 20, 30, 40]  let mut s = 0  for x in xs { s = s + x }  return s }\n",
+        "fn main() -> int { let xs = [5, 6, 7]  return xs[1] }\n",
+        "fn main() -> int { let xs = [5, 6, 7]  return xs.len() }\n",
+        "fn main() -> float { let ys = [1.5, 2.5]  return ys[0] + ys[1] }\n",
+        "fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s }\nfn faz() -> [int] { return [1, 2, 3, 4] }\nfn main() -> int { return soma(faz()) }\n",
+        // lista construída/iterada num laço (smoke test de refcount nativo — sem double-free).
+        "fn main() -> int {\n  let mut i = 0\n  let mut acc = 0\n  while i < 100 {\n    let xs = [i, i + 1, i + 2]\n    for x in xs { acc = acc + x }\n    i = i + 1\n  }\n  return acc\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
@@ -201,4 +209,83 @@ fn native_build_rejects_out_of_subset() {
         "expected a clean out-of-subset error, got: {stderr}"
     );
     let _ = std::fs::remove_file(&src_path);
+}
+
+/// Lista FORA do subset (lista de strings) → build error nativo limpo, SEM binário.
+#[test]
+fn native_build_rejects_list_of_strings() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_list_str.az");
+    let bin_path = dir.join("ayize_aot_list_str.bin");
+    let _ = std::fs::remove_file(&bin_path);
+    std::fs::write(&src_path, "fn main() -> int { let xs = [\"a\", \"b\"]  return xs.len() }\n").unwrap();
+
+    let out = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(!out.status.success(), "list-of-strings should NOT build to native");
+    assert!(!bin_path.exists(), "no binary for out-of-subset list");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("outside the compiled subset"),
+        "expected a clean out-of-subset error, got: {stderr}"
+    );
+    let _ = std::fs::remove_file(&src_path);
+}
+
+/// Índice de lista fora de limites no binário NATIVO: o programa tem de FALHAR de forma
+/// observável (exit != 0), como o interpretador (que reporta E0502). A mensagem/forma
+/// difere (o AOT não tem o interpretador para dar o código exacto — ver a nota de gap no
+/// AEP-0019); o que se exige aqui é a equivalência OBSERVÁVEL "ambos falham".
+#[test]
+fn native_list_oob_aborts_like_interpreter() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_oob.az");
+    let bin_path = dir.join("ayize_aot_oob.bin");
+    let src = "fn main() -> int { let xs = [1, 2]  return xs[5] }\n";
+    std::fs::write(&src_path, src).unwrap();
+
+    let build = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(
+        build.status.success(),
+        "OOB program is IN-subset and must build:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    // o binário nativo tem de FALHAR (exit != 0) ao atingir o índice fora de limites.
+    let native = Command::new(&bin_path).output().expect("failed to run native binary");
+    assert!(
+        !native.status.success(),
+        "native OOB binary should fail (exit != 0), like the interpreter errors"
+    );
+    // o interpretador também erra (exit != 0).
+    let interp = Command::new(bin)
+        .arg("run")
+        .arg(&src_path)
+        .output()
+        .expect("failed to run interpreter");
+    assert!(!interp.status.success(), "interpreter should error on OOB too");
+
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
 }

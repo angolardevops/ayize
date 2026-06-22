@@ -199,6 +199,31 @@ const CORPUS: &[(&str, &str)] = &[
         "interp: só texto (sem ${})",
         "fn main() -> string { return \"plain text\" }\n",
     ),
+    // ── listas escalares homogéneas imutáveis (AEP-0019 Fase 4) ──
+    (
+        "lista: indexar",
+        "fn main() -> int { let xs = [5, 6, 7]  return xs[1] }\n",
+    ),
+    (
+        "lista: .len()",
+        "fn main() -> int { let xs = [5, 6, 7]  return xs.len() }\n",
+    ),
+    (
+        "lista: índice negativo (do fim)",
+        "fn main() -> int { let xs = [5, 6, 7]  return xs[-1] }\n",
+    ),
+    (
+        "lista: soma com for",
+        "fn main() -> int { let xs = [10, 20, 30, 40]  let mut s = 0  for x in xs { s = s + x }  return s }\n",
+    ),
+    (
+        "lista: float",
+        "fn main() -> float { let ys = [1.5, 2.5]  return ys[0] + ys[1] }\n",
+    ),
+    (
+        "lista: passada e retornada de função",
+        "fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s }\nfn faz() -> [int] { return [1, 2, 3, 4] }\nfn main() -> int { return soma(faz()) }\n",
+    ),
 ];
 
 #[test]
@@ -252,18 +277,31 @@ fn mir_matches_interpreter() {
 /// `eval_mir` tem de RECUSAR (fallback). Prova que a decisão é localizada.
 #[test]
 fn fallback_programs_lower_to_dynamic_and_eval_refuses() {
-    // NOTA (Fase 4): strings simples (literal/concat/igualdade/retorno) E a interpolação de
-    // escalares/strings JÁ NÃO são fallback — entram no subset (ver o CORPUS acima). Estes
-    // casos cobrem o que CONTINUA fora do subset: interpolação de um valor NÃO-escalar
-    // (lista), listas soltas e Result/`?`.
+    // NOTA (Fase 4): strings simples (literal/concat/igualdade/retorno), a interpolação de
+    // escalares/strings E as listas escalares homogéneas imutáveis (literal/index/len/for)
+    // JÁ NÃO são fallback — entram no subset (ver o CORPUS acima). Estes casos cobrem o que
+    // CONTINUA fora do subset: interpolação de um valor NÃO-escalar (lista), lista de
+    // strings (elemento não-escalar), lista heterogénea, mutação de lista e Result/`?`.
     let cases: &[(&str, &str)] = &[
         (
             "interpolação de não-escalar (lista)",
             "fn main() -> string { let xs = [1, 2, 3]  return \"xs = ${xs}\" }\n",
         ),
         (
-            "lista",
-            "fn main() -> int { let xs = [1, 2, 3]  return 1 }\n",
+            "lista de strings (elemento não-escalar)",
+            "fn main() -> int { let xs = [\"a\", \"b\"]  return xs.len() }\n",
+        ),
+        (
+            "lista heterogénea",
+            "fn main() -> int { let xs = [1, 2.0]  return 0 }\n",
+        ),
+        (
+            "lista vazia (tipo desconhecido)",
+            "fn main() -> int { let xs = []  return xs.len() }\n",
+        ),
+        (
+            "mutação de lista (push)",
+            "fn main() -> int { let mut xs = [1, 2]  xs.push(3)  return xs.len() }\n",
         ),
         (
             "Result + ?",
@@ -306,6 +344,10 @@ fn runtime_errors_match() {
         (
             "overflow na multiplicação",
             "fn main() -> int { let mut x = 1  let mut i = 0  while i < 100 { x = x * 10  i = i + 1 }  return x }\n",
+        ),
+        (
+            "índice de lista fora de limites (E0502)",
+            "fn main() -> int { let xs = [1, 2]  return xs[5] }\n",
         ),
     ];
     for (name, src) in cases {

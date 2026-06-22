@@ -262,14 +262,14 @@ impl<'ctx> Codegen<'ctx> {
             let lty = local_storage_ty(self.ctx, &self.struct_tys, &l.ty)?;
             local_ptrs.push(self.builder.build_alloca(lty, &l.name).ok()?);
         }
-        // Inicializa a NULL cada slot de local de tipo `Str` que NÃO seja um parâmetro
-        // (os parâmetros são inicializados a seguir pelo argumento recebido). Isto garante
-        // que o primeiro `Store` a um slot string consegue libertar o "valor antigo" sem
-        // ler memória não inicializada — `ayize_rt_release(NULL)` é um no-op. Os primeiros
-        // `f.params.len()` locais são os parâmetros (ver lowering).
+        // Inicializa a NULL cada slot de local REFCONTADO (Str/List) que NÃO seja um
+        // parâmetro (os parâmetros são inicializados a seguir pelo argumento recebido). Isto
+        // garante que o primeiro `Store` a um slot refcontado consegue libertar o "valor
+        // antigo" sem ler memória não inicializada — `ayize_rt_release(NULL)` é um no-op. Os
+        // primeiros `f.params.len()` locais são os parâmetros (ver lowering).
         let nullptr = self.ctx.ptr_type(AddressSpace::default()).const_null();
         for (i, l) in f.locals.iter().enumerate() {
-            if matches!(l.ty, Ty::Str) && i >= f.params.len() {
+            if is_ref_ty(&l.ty) && i >= f.params.len() {
                 self.builder.build_store(local_ptrs[i], nullptr).ok()?;
             }
         }
@@ -296,7 +296,7 @@ impl<'ctx> Codegen<'ctx> {
                 let produced = self.gen_inst(f, inst, &mut values, &local_ptrs)?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
-                    if inst_owns_string(inst) {
+                    if inst_owns_ref(inst) {
                         owned_tmps.push(v);
                     }
                 }
@@ -327,21 +327,21 @@ impl<'ctx> Codegen<'ctx> {
         local_ptrs: &[PointerValue<'ctx>],
         owned_tmps: &[BasicValueEnum<'ctx>],
     ) -> Option<()> {
-        // (1) retain do valor devolvido + (2) release dos slots string — só num `Ret`.
+        // (1) retain do valor devolvido + (2) release dos slots refcontados — só num `Ret`.
         if let Terminator::Ret(ret) = term {
             let returned = match ret {
-                Some(v) if matches!(f.type_of(*v), Ty::Str) => {
+                Some(v) if is_ref_ty(f.type_of(*v)) => {
                     let rv = self.val(values, *v)?;
                     self.rt_retain(rv)?; // o chamador passa a deter +1
                     Some(rv)
                 }
                 _ => None,
             };
-            // (2) liberta o valor de cada slot de local string. O valor devolvido já foi
-            // retido em (1), por isso libertar o slot que o contém deixa-o em +1 (do
-            // chamador) — nunca a 0.
+            // (2) liberta o valor de cada slot de local refcontado (Str/List). O valor
+            // devolvido já foi retido em (1), por isso libertar o slot que o contém deixa-o
+            // em +1 (do chamador) — nunca a 0.
             for (i, l) in f.locals.iter().enumerate() {
-                if matches!(l.ty, Ty::Str) {
+                if is_ref_ty(&l.ty) {
                     let ptr = self.ctx.ptr_type(AddressSpace::default());
                     let slot = self
                         .builder
@@ -437,13 +437,13 @@ impl<'ctx> Codegen<'ctx> {
             }
             Inst::Store { local, val } => {
                 let v = self.val(values, *val)?;
-                // Refcount balanceado: um slot de local string detém +1. Ao guardar um novo
-                // valor, o slot toma a sua própria referência (`retain(novo)`) e larga a do
-                // valor anterior (`release(antigo)`). O slot é inicializado a NULL no
+                // Refcount balanceado: um slot de local refcontado detém +1. Ao guardar um
+                // novo valor, o slot toma a sua própria referência (`retain(novo)`) e larga a
+                // do valor anterior (`release(antigo)`). O slot é inicializado a NULL no
                 // prólogo, por isso o primeiro `release(antigo)` é um no-op seguro. Isto
                 // mantém a memória limitada num laço que reatribui o mesmo local a cada
                 // iteração (o valor antigo é libertado logo no `Store` seguinte).
-                if matches!(f.type_of(*val), Ty::Str) {
+                if is_ref_ty(f.type_of(*val)) {
                     self.rt_retain(v)?; // o slot toma a sua +1
                     let ptr = self.ctx.ptr_type(AddressSpace::default());
                     let old = self
@@ -457,12 +457,12 @@ impl<'ctx> Codegen<'ctx> {
             }
             Inst::Call { func, args, ret_ty } => {
                 let fv = self.funcs[*func as usize];
-                // `retain` em cada argumento string: o callee recebe a sua PRÓPRIA +1, que
-                // o seu prólogo guarda no slot do parâmetro e o seu epílogo (`Ret`) liberta
-                // — balanceado. O temporário do argumento aqui é, ele próprio, libertado no
-                // fim deste bloco (se for dono) ou é um *borrow* (Load de um local).
+                // `retain` em cada argumento refcontado: o callee recebe a sua PRÓPRIA +1,
+                // que o seu prólogo guarda no slot do parâmetro e o seu epílogo (`Ret`)
+                // liberta — balanceado. O temporário do argumento aqui é, ele próprio,
+                // libertado no fim deste bloco (se for dono) ou é um *borrow* (Load de local).
                 for a in args {
-                    if matches!(f.type_of(*a), Ty::Str) {
+                    if is_ref_ty(f.type_of(*a)) {
                         let av = self.val(values, *a)?;
                         self.rt_retain(av)?;
                     }
@@ -662,6 +662,70 @@ impl<'ctx> Codegen<'ctx> {
                 let pf = self.module.get_function(fname)?;
                 self.builder.build_call(pf, &[arg], "print").ok()?;
                 Some(None) // efeito; o valor SSA (Unit) nunca é lido
+            }
+            // ── Listas escalares (AEP-0019 Fase 4) ──────────────────────────────────
+            Inst::ListNew { elem_ty, elems } => {
+                let is_float = matches!(elem_ty, Ty::F64);
+                let n = self.ctx.i64_type().const_int(elems.len() as u64, false);
+                let is_float_arg = self
+                    .ctx
+                    .i8_type()
+                    .const_int(u64::from(is_float), false);
+                let new = self.module.get_function("ayize_rt_list_new")?;
+                let list = self
+                    .builder
+                    .build_call(new, &[n.into(), is_float_arg.into()], "listnew")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                // guarda cada elemento (os BITS crus de 8 bytes) via `ayize_rt_list_set_raw`.
+                let set = self.module.get_function("ayize_rt_list_set_raw")?;
+                for (i, e) in elems.iter().enumerate() {
+                    let v = self.val(values, *e)?;
+                    // i64 directo; f64 → bitcast para i64 (os mesmos 8 bytes).
+                    let bits: IntValue<'ctx> = if is_float {
+                        self.builder
+                            .build_bit_cast(v.into_float_value(), self.ctx.i64_type(), "f2i")
+                            .ok()?
+                            .into_int_value()
+                    } else {
+                        v.into_int_value()
+                    };
+                    let idx = self.ctx.i64_type().const_int(i as u64, false);
+                    self.builder
+                        .build_call(set, &[list.into(), idx.into(), bits.into()], "listset")
+                        .ok()?;
+                }
+                some(list)
+            }
+            Inst::ListGet {
+                list,
+                index,
+                elem_ty,
+            } => {
+                let lv = self.val(values, *list)?;
+                let iv = self.ival(values, *index)?;
+                let raw = self.list_get_checked(lv, iv)?; // i64 bits (limites verificados)
+                // reinterpreta os bits: f64 → bitcast; i64 → directo.
+                let out: BasicValueEnum<'ctx> = if matches!(elem_ty, Ty::F64) {
+                    self.builder
+                        .build_bit_cast(raw, self.ctx.f64_type(), "i2f")
+                        .ok()?
+                } else {
+                    raw.into()
+                };
+                some(out)
+            }
+            Inst::ListLen { list } => {
+                let lv = self.val(values, *list)?;
+                let lenfn = self.module.get_function("ayize_rt_list_len")?;
+                let n = self
+                    .builder
+                    .build_call(lenfn, &[lv.into()], "listlen")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(n)
             }
             // Não deveria chegar aqui (has_dynamic() já filtrou); defensivo.
             Inst::Dynamic => None,
@@ -915,6 +979,57 @@ impl<'ctx> Codegen<'ctx> {
         Some(r)
     }
 
+    /// `list[index]` VERIFICADO por limites — espelha `norm_index` do interpretador
+    /// (negativos contam do fim: `-1` = último) e o seu erro de OOB (E0502). Um índice fora
+    /// de limites acende o MESMO flag global que a div-por-zero → no JIT, `run_main` devolve
+    /// `None` e o interpretador reporta o erro exacto; no AOT, ver a nota de gap em
+    /// `build_c_entry`. Sem UB: quando o índice é inválido, lê-se o slot 0 "seguro" (a lista
+    /// pode ser vazia → o slot 0 não existe; por isso também só se lê quando `len > 0`,
+    /// devolvendo 0 numa lista vazia — o valor é descartado de qualquer forma porque o flag
+    /// já disparou).
+    fn list_get_checked(
+        &self,
+        list: BasicValueEnum<'ctx>,
+        index: IntValue<'ctx>,
+    ) -> Option<IntValue<'ctx>> {
+        let bd = &self.builder;
+        let (i64t, i32t) = (self.ctx.i64_type(), self.ctx.i32_type());
+        let lenfn = self.module.get_function("ayize_rt_list_len")?;
+        let len = bd
+            .build_call(lenfn, &[list.into()], "len")
+            .ok()?
+            .try_as_basic_value()
+            .left()?
+            .into_int_value();
+        // norm = index < 0 ? index + len : index
+        let zero = i64t.const_zero();
+        let is_neg = bd.build_int_compare(IntPredicate::SLT, index, zero, "ineg").ok()?;
+        let plus = bd.build_int_add(index, len, "iplus").ok()?;
+        let norm = bd.build_select(is_neg, plus, index, "norm").ok()?.into_int_value();
+        // bad = norm < 0 || norm >= len
+        let lt0 = bd.build_int_compare(IntPredicate::SLT, norm, zero, "lt0").ok()?;
+        let gelen = bd.build_int_compare(IntPredicate::SGE, norm, len, "gelen").ok()?;
+        let bad = bd.build_or(lt0, gelen, "oob").ok()?; // i1
+        // acende o flag global (igual à div-por-zero).
+        let cur = bd.build_load(i32t, self.overflow, "ofl").ok()?.into_int_value();
+        let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
+        let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
+        bd.build_store(self.overflow, merged).ok()?;
+        // índice seguro: 0 quando inválido (evita ler fora do buffer). A `AyList` aloca
+        // sempre >= 1 slot (ver `ayize_rt_list_new`/`list_layout`), por isso o slot 0
+        // existe mesmo numa lista vazia — a leitura é válida; o valor é descartado (o flag
+        // de erro já disparou).
+        let safe_idx = bd.build_select(bad, zero, norm, "safeidx").ok()?.into_int_value();
+        let getfn = self.module.get_function("ayize_rt_list_get_raw")?;
+        let got = bd
+            .build_call(getfn, &[list.into(), safe_idx.into()], "lget")
+            .ok()?
+            .try_as_basic_value()
+            .left()?
+            .into_int_value();
+        Some(got)
+    }
+
     /// Potência inteira VERIFICADA: espelha `a.checked_pow` do interpretador. Expoente
     /// negativo (`E0512`) e overflow acendem o flag → fallback. Faz-se por um laço de
     /// multiplicações verificadas (o expoente é um valor de runtime).
@@ -1091,6 +1206,9 @@ impl<'ctx> Codegen<'ctx> {
             .verify()
             .map_err(|e| format!("native build: module verification failed: {e}"))?;
 
+        if std::env::var("AYIZE_DUMP_IR").is_ok() {
+            eprintln!("{}", self.module.print_to_string().to_string());
+        }
         // Emite o ficheiro-objecto para um temporário irmão do binário.
         let obj_path = out_path.with_extension("o");
         tm.write_to_file(&self.module, FileType::Object, &obj_path)
@@ -1129,6 +1247,27 @@ impl<'ctx> Codegen<'ctx> {
 
         // chama a `main` da Ayize.
         let call = self.builder.build_call(ayize_main, &[], "r").ok()?;
+
+        // Verifica o flag de erro de runtime (overflow / div-por-zero / índice OOB). No AOT
+        // não há interpretador para reportar o código exacto, por isso, se o flag disparou,
+        // chamamos `ayize_rt_abort_error` (escreve para stderr e sai != 0) — o programa FALHA
+        // de forma observável, como o interpretador. Faz-se DEPOIS de `ayize_main` (o flag já
+        // reflecte tudo o que correu) e ANTES de formatar/imprimir o resultado.
+        let flag = self.builder.build_load(i32t, self.overflow, "errflag").ok()?.into_int_value();
+        let errored = self
+            .builder
+            .build_int_compare(IntPredicate::NE, flag, i32t.const_zero(), "haserr")
+            .ok()?;
+        let err_bb = self.ctx.append_basic_block(main_fn, "rt_error");
+        let ok_bb = self.ctx.append_basic_block(main_fn, "rt_ok");
+        self.builder.build_conditional_branch(errored, err_bb, ok_bb).ok()?;
+        // bloco de erro: aborta (noreturn).
+        self.builder.position_at_end(err_bb);
+        let abort = self.module.get_function("ayize_rt_abort_error")?;
+        self.builder.build_call(abort, &[], "abort").ok()?;
+        self.builder.build_unreachable().ok()?;
+        // bloco normal: continua com a formatação/impressão do resultado.
+        self.builder.position_at_end(ok_bb);
 
         if !matches!(main_ret, MainRet::Unit) {
             // declara `int printf(const char*, ...)` (só preciso no caminho escalar).
@@ -1307,6 +1446,10 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_print_float", ayize_rt::ayize_rt_print_float as *const () as usize),
         ("ayize_rt_print_bool", ayize_rt::ayize_rt_print_bool as *const () as usize),
         ("ayize_rt_live_count", ayize_rt::ayize_rt_live_count as *const () as usize),
+        ("ayize_rt_list_new", ayize_rt::ayize_rt_list_new as *const () as usize),
+        ("ayize_rt_list_len", ayize_rt::ayize_rt_list_len as *const () as usize),
+        ("ayize_rt_list_set_raw", ayize_rt::ayize_rt_list_set_raw as *const () as usize),
+        ("ayize_rt_list_get_raw", ayize_rt::ayize_rt_list_get_raw as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -1353,17 +1496,32 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_print_bool", void.fn_type(&[i8t.into()], false));
     // ayize_rt_live_count() -> i64  (instrumentação de leak para os testes)
     decl("ayize_rt_live_count", i64t.fn_type(&[], false));
+    // ── Listas escalares (AEP-0019 Fase 4) ──
+    // ayize_rt_list_new(len: i64, elem_is_float: i8) -> ptr
+    decl("ayize_rt_list_new", ptr.fn_type(&[i64t.into(), i8t.into()], false));
+    // ayize_rt_list_len(l: ptr) -> i64
+    decl("ayize_rt_list_len", i64t.fn_type(&[ptr.into()], false));
+    // ayize_rt_list_set_raw(l: ptr, i: i64, bits: i64)
+    decl("ayize_rt_list_set_raw", void.fn_type(&[ptr.into(), i64t.into(), i64t.into()], false));
+    // ayize_rt_list_get_raw(l: ptr, i: i64) -> i64
+    decl("ayize_rt_list_get_raw", i64t.fn_type(&[ptr.into(), i64t.into()], false));
+    // ayize_rt_abort_error() -> ! (noreturn) — usado SÓ pelo AOT no caminho de erro.
+    decl("ayize_rt_abort_error", void.fn_type(&[], false));
 }
 
-/// `true` se a instrução PRODUZ um temporário string DONO (refcount +1) que precisa de um
-/// `release` a casar no fim do bloco. São as que ALOCAM uma `AyStr` nova (StrConst,
-/// StrConcat) ou recebem a posse de uma (Call cujo `ret_ty == Str` — o callee fez `retain`
-/// no seu `Ret`). `Load` de um local NÃO é dono (é um *borrow*: alias do ponteiro do slot,
-/// sem refcount próprio), por isso não conta — libertá-lo seria um double-free.
-fn inst_owns_string(inst: &Inst) -> bool {
+/// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
+/// um `release` a casar no fim do bloco. São as que ALOCAM um objecto novo (StrConst,
+/// StrConcat, ToStr, ListNew) ou recebem a posse de um (Call cujo `ret_ty` é refcontado — o
+/// callee fez `retain` no seu `Ret`). `Load` de um local NÃO é dono (é um *borrow*: alias do
+/// ponteiro do slot, sem refcount próprio), por isso não conta — libertá-lo seria
+/// double-free. `ListGet`/`ListLen` produzem ESCALARES (sem refcount).
+fn inst_owns_ref(inst: &Inst) -> bool {
     match inst {
-        Inst::StrConst(_) | Inst::StrConcat { .. } | Inst::ToStr { .. } => true,
-        Inst::Call { ret_ty, .. } => matches!(ret_ty, Ty::Str),
+        Inst::StrConst(_)
+        | Inst::StrConcat { .. }
+        | Inst::ToStr { .. }
+        | Inst::ListNew { .. } => true,
+        Inst::Call { ret_ty, .. } => is_ref_ty(ret_ty),
         _ => false,
     }
 }
@@ -1389,12 +1547,21 @@ fn llvm_ty<'ctx>(
 ) -> Option<BasicTypeEnum<'ctx>> {
     match t {
         Ty::I64 | Ty::F64 | Ty::Bool => scalar_llvm_ty(ctx, t),
-        // A `AyStr` é opaca para o codegen — só um ponteiro que se passa aos `ayize_rt_*`.
-        Ty::Str | Ty::Struct(_) | Ty::Tuple(_) => {
+        // A `AyStr`/`AyList` é opaca para o codegen — só um ponteiro que se passa aos
+        // `ayize_rt_*`. Structs/tuplos também circulam por ponteiro.
+        Ty::Str | Ty::List(_) | Ty::Struct(_) | Ty::Tuple(_) => {
             Some(ctx.ptr_type(AddressSpace::default()).into())
         }
         _ => None,
     }
+}
+
+/// `true` se `ty` é um tipo REFCONTADO (uma `AyStr` ou `AyList`): tem de ser retido/
+/// libertado pela disciplina de refcount (slot detém +1; temporário-dono libertado no fim
+/// do bloco; arg/retorno transferem posse). Structs/tuplos NÃO são refcontados (vivem numa
+/// `alloca` por valor, semântica de referência via ponteiro mas sem heap/refcount).
+fn is_ref_ty(ty: &Ty) -> bool {
+    matches!(ty, Ty::Str | Ty::List(_))
 }
 
 /// O tipo de ARMAZENAMENTO de um local (a `alloca`): escalares directos; struct/tuplo
@@ -1775,6 +1942,103 @@ mod tests {
     fn leakfree_string_arg_passada_a_funcao() {
         let src = "fn len_ok(s: string) -> bool { return s == \"foobar\" } \
                    fn main() -> int { let s = \"foo\" + \"bar\"  if len_ok(s) { return 1 } return 0 }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    // ── Listas escalares (AEP-0019 Fase 4) ──────────────────────────────────────────
+
+    #[test]
+    fn jit_list_sum_for() {
+        let src = "fn main() -> int { let xs = [10, 20, 30, 40]  let mut s = 0  for x in xs { s = s + x }  return s }";
+        assert_eq!(int(src), Some(100));
+    }
+
+    #[test]
+    fn jit_list_index_e_len() {
+        assert_eq!(int("fn main() -> int { let xs = [5, 6, 7]  return xs[1] }"), Some(6));
+        assert_eq!(int("fn main() -> int { let xs = [5, 6, 7]  return xs.len() }"), Some(3));
+    }
+
+    #[test]
+    fn jit_list_index_negativo() {
+        // negativos contam do fim, como o interpretador (`-1` = último).
+        assert_eq!(int("fn main() -> int { let xs = [5, 6, 7]  return xs[-1] }"), Some(7));
+    }
+
+    #[test]
+    fn jit_list_float() {
+        let src = "fn main() -> float { let ys = [1.5, 2.5]  return ys[0] + ys[1] }";
+        assert_eq!(jit_main(src), Some(JitValue::Float(4.0)));
+    }
+
+    #[test]
+    fn jit_list_passada_e_retornada() {
+        // lista passada a função (soma por iteração) e uma função que devolve uma lista.
+        let src = "fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s } \
+                   fn faz() -> [int] { return [1, 2, 3, 4] } \
+                   fn main() -> int { return soma(faz()) }";
+        assert_eq!(int(src), Some(10));
+    }
+
+    #[test]
+    fn jit_list_literal_no_for() {
+        let src = "fn main() -> int { let mut s = 0  for x in [2, 4, 6] { s = s + x }  return s }";
+        assert_eq!(int(src), Some(12));
+    }
+
+    #[test]
+    fn jit_list_oob_cai_no_interp() {
+        // índice fora de limites acende o flag → `jit_main` devolve None (fallback ao interp,
+        // que reporta E0502). Não compila/corre como sucesso.
+        assert_eq!(jit_main("fn main() -> int { let xs = [1, 2]  return xs[5] }"), None);
+    }
+
+    #[test]
+    fn jit_list_de_strings_cai_no_interp() {
+        // lista de strings: elemento não-escalar → Dynamic → fallback.
+        assert_eq!(jit_main("fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }"), None);
+    }
+
+    #[test]
+    fn jit_list_heterogenea_cai_no_interp() {
+        assert_eq!(jit_main("fn main() -> int { let xs = [1, 2.0]  return 0 }"), None);
+    }
+
+    #[test]
+    fn jit_list_vazia_cai_no_interp() {
+        assert_eq!(jit_main("fn main() -> int { let xs = []  return xs.len() }"), None);
+    }
+
+    #[test]
+    fn jit_list_push_cai_no_interp() {
+        // mutação (`push`) está fora desta fatia → Dynamic → fallback.
+        assert_eq!(jit_main("fn main() -> int { let mut xs = [1, 2]  xs.push(3)  return xs.len() }"), None);
+    }
+
+    #[test]
+    fn leakfree_list_index_e_len() {
+        assert_eq!(live_delta("fn main() -> int { let xs = [5, 6, 7]  return xs[1] + xs.len() }"), 0);
+    }
+
+    #[test]
+    fn leakfree_list_for_sum() {
+        let src = "fn main() -> int { let xs = [10, 20, 30, 40]  let mut s = 0  for x in xs { s = s + x }  return s }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_list_construida_no_loop() {
+        // STRESS: constrói uma lista a CADA iteração de um laço grande; cada uma é um
+        // temporário-dono libertado no fim do bloco → memória limitada, leak-free no fim.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 100000 {\n    let xs = [i, i + 1, i + 2]\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_list_passada_e_retornada() {
+        let src = "fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s } \
+                   fn faz() -> [int] { return [1, 2, 3, 4] } \
+                   fn main() -> int { return soma(faz()) }";
         assert_eq!(live_delta(src), 0);
     }
 }
