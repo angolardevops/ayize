@@ -118,6 +118,10 @@ const ERR_OVERFLOW: i64 = 521;
 const ERR_KEY: i64 = 553;
 /// `E0547` — nenhum braço de `match` casou com o valor, igual ao interpretador.
 const ERR_NO_MATCH: i64 = 547;
+/// `E0540` — acesso a um campo num valor que NÃO é um struct (`x.f` com `x` não-struct).
+const ERR_FIELD_ON_NONSTRUCT: i64 = 540;
+/// `E0541` — o struct não tem o campo pedido (`s.f` com `f` inexistente no tipo).
+const ERR_NO_FIELD: i64 = 541;
 
 /// Acende o flag de erro dinâmico com o `code` dado (não sobrescreve um erro já presente —
 /// fica com o PRIMEIRO, que é o que o utilizador vê primeiro ao correr passo-a-passo).
@@ -2303,6 +2307,82 @@ fn struct_field_name(type_id: i64, field_idx: i64) -> String {
         .unwrap_or_else(|| format!("f{field_idx}"))
 }
 
+/// O índice (por ordem de declaração) do campo chamado `name` no struct `type_id`, segundo o registo
+/// de nomes (`ayize_rt_struct_register`). `None` se o struct não tem esse campo — o que o chamador
+/// traduz no MESMO erro do interpretador (E0541). Espelha o `fields.get(name)` do interpretador.
+fn struct_field_index(type_id: i64, name: &str) -> Option<i64> {
+    let reg = STRUCT_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    reg.iter()
+        .find(|(t, _, _)| *t == type_id)
+        .and_then(|(_, _, fs)| fs.iter().position(|f| f == name))
+        .map(|i| i as i64)
+}
+
+/// Acesso a um campo POR NOME num valor DINÂMICO (`s.f` onde `s` é um `AyValue` — ex.: uma variável
+/// capturada numa closure, ou um struct que flui como `Dynamic`). Se `v` é um struct, procura o
+/// campo `name` no registo do seu tipo e devolve o `AyValue` do campo, RETIDO (o leitor fica dono de
+/// uma +1, sobrevive para lá da vida do struct/borrow — como `ayize_rt_struct_field`). Se `v` não é
+/// um struct → E0540; se o campo não existe → E0541 (os MESMOS códigos do interpretador). Espelha o
+/// braço `Expr::Field` do interpretador (`eval.rs`).
+///
+/// `name`/`len` descrevem o nome do campo (string-constante UTF-8 do código gerado).
+///
+/// # Safety
+/// FFI; `name` aponta para `len` bytes UTF-8 válidos (ou `len <= 0`).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_field(v: AyValue, name: *const u8, len: i64) -> AyValue {
+    if v.tag != TAG_STRUCT {
+        set_dyn_error(ERR_FIELD_ON_NONSTRUCT);
+        return AyValue::nil();
+    }
+    let p = v.as_ptr() as *const AyStruct;
+    let fname = read_c_str(name, len);
+    match struct_field_index((*p).type_id, &fname) {
+        Some(i) if i >= 0 && i < struct_nfields(p) => {
+            let f = struct_field_at(p, i);
+            ayize_rt_val_retain(f);
+            f
+        }
+        _ => {
+            set_dyn_error(ERR_NO_FIELD);
+            AyValue::nil()
+        }
+    }
+}
+
+/// Atribuição a um campo POR NOME num valor DINÂMICO (`s.f = newval` onde `s` é um `AyValue`).
+/// Semântica de referência: muta a célula partilhada in-place (todos os aliases vêem a mudança).
+/// Liberta o valor ANTIGO (recursivo) e RETÉM o novo, como o `*slot = v` do interpretador. Se `s`
+/// não é struct → E0540; campo inexistente → E0541 (os MESMOS códigos do interpretador). É um efeito
+/// (não devolve valor).
+///
+/// # Safety
+/// FFI; `name` aponta para `len` bytes UTF-8 válidos (ou `len <= 0`).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_set_field(
+    s: AyValue,
+    name: *const u8,
+    len: i64,
+    newval: AyValue,
+) {
+    if s.tag != TAG_STRUCT {
+        set_dyn_error(ERR_FIELD_ON_NONSTRUCT);
+        return;
+    }
+    let p = s.as_ptr() as *mut AyStruct;
+    let fname = read_c_str(name, len);
+    match struct_field_index((*p).type_id, &fname) {
+        Some(i) if i >= 0 && (i as usize) < (*(*p).fields).len() => {
+            ayize_rt_val_retain(newval);
+            let fields = &mut *(*p).fields;
+            let old = fields[i as usize];
+            fields[i as usize] = newval;
+            ayize_rt_val_release(old);
+        }
+        _ => set_dyn_error(ERR_NO_FIELD),
+    }
+}
+
 // ── Result (Ok/Err) como AyValue de primeira classe (AEP-0019 Fase 4) ────────────────
 //
 // Um `Result` é um `AyValue` com `tag == TAG_RESULT` cujo `payload` é o ponteiro de uma célula
@@ -3473,6 +3553,139 @@ mod tests {
         }
         assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
         ayize_rt_dyn_error_clear();
+    }
+
+    /// `s.f` por NOME num valor dinâmico devolve o campo (retido), igual a `ayize_rt_struct_field`
+    /// por índice (campo 0 = name, 1 = age, por ordem de declaração).
+    #[test]
+    fn dyn_field_por_nome() {
+        register_user();
+        unsafe {
+            let nm = mk("Ana");
+            let vn = ayize_rt_box_str(nm);
+            let s = ayize_rt_struct_new(1, 2);
+            ayize_rt_struct_set_field(s, vn);
+            ayize_rt_struct_set_field(s, ayize_rt_box_int(30));
+            ayize_rt_val_release(vn);
+            ayize_rt_release(nm as *mut u8);
+            ayize_rt_dyn_error_clear();
+
+            // campo string `name`.
+            let nf = "name";
+            let f0 = ayize_rt_dyn_field(s, nf.as_ptr(), nf.len() as i64);
+            assert_eq!(read(ayize_rt_unbox_str(f0)), "Ana");
+            ayize_rt_val_release(f0);
+            // campo int `age`.
+            let af = "age";
+            let f1 = ayize_rt_dyn_field(s, af.as_ptr(), af.len() as i64);
+            assert_eq!(ayize_rt_unbox_int(f1), 30);
+            assert_eq!(ayize_rt_dyn_error(), 0);
+            ayize_rt_val_release(s);
+        }
+    }
+
+    /// `s.f` num campo INEXISTENTE → E0541; `x.f` num NÃO-struct → E0540 (mesmos códigos do interp).
+    #[test]
+    fn dyn_field_erros() {
+        register_user();
+        unsafe {
+            let s = ayize_rt_struct_new(1, 2);
+            ayize_rt_struct_set_field(s, ayize_rt_box_int(1));
+            ayize_rt_struct_set_field(s, ayize_rt_box_int(30));
+
+            // campo inexistente → E0541, devolve nil.
+            ayize_rt_dyn_error_clear();
+            let bad = "weight";
+            let r = ayize_rt_dyn_field(s, bad.as_ptr(), bad.len() as i64);
+            assert_eq!(r.tag, TAG_NIL);
+            assert_eq!(ayize_rt_dyn_error(), ERR_NO_FIELD);
+            ayize_rt_val_release(s);
+
+            // acesso a campo num não-struct → E0540.
+            ayize_rt_dyn_error_clear();
+            let nf = "age";
+            let r2 = ayize_rt_dyn_field(ayize_rt_box_int(7), nf.as_ptr(), nf.len() as i64);
+            assert_eq!(r2.tag, TAG_NIL);
+            assert_eq!(ayize_rt_dyn_error(), ERR_FIELD_ON_NONSTRUCT);
+            ayize_rt_dyn_error_clear();
+        }
+    }
+
+    /// `s.f = v` por NOME num valor dinâmico muta in-place (release do antigo, retain do novo).
+    #[test]
+    fn dyn_set_field_por_nome() {
+        register_user();
+        unsafe {
+            let nm = mk("Ana");
+            let vn = ayize_rt_box_str(nm);
+            let s = ayize_rt_struct_new(1, 2);
+            ayize_rt_struct_set_field(s, vn);
+            ayize_rt_struct_set_field(s, ayize_rt_box_int(30));
+            ayize_rt_val_release(vn);
+            ayize_rt_release(nm as *mut u8);
+            ayize_rt_dyn_error_clear();
+
+            // muta age 30 → 31.
+            let af = "age";
+            ayize_rt_dyn_set_field(s, af.as_ptr(), af.len() as i64, ayize_rt_box_int(31));
+            let f1 = ayize_rt_dyn_field(s, af.as_ptr(), af.len() as i64);
+            assert_eq!(ayize_rt_unbox_int(f1), 31);
+
+            // muta name "Ana" → "Bia" (heap: antigo libertado, novo retido).
+            let bm = mk("Bia");
+            let vb = ayize_rt_box_str(bm);
+            let nf = "name";
+            ayize_rt_dyn_set_field(s, nf.as_ptr(), nf.len() as i64, vb);
+            ayize_rt_val_release(vb);
+            ayize_rt_release(bm as *mut u8);
+            let f0 = ayize_rt_dyn_field(s, nf.as_ptr(), nf.len() as i64);
+            assert_eq!(read(ayize_rt_unbox_str(f0)), "Bia");
+            ayize_rt_val_release(f0);
+
+            // campo inexistente → E0541; não-struct → E0540.
+            ayize_rt_dyn_error_clear();
+            let bad = "weight";
+            ayize_rt_dyn_set_field(s, bad.as_ptr(), bad.len() as i64, ayize_rt_box_int(0));
+            assert_eq!(ayize_rt_dyn_error(), ERR_NO_FIELD);
+            ayize_rt_dyn_error_clear();
+            ayize_rt_dyn_set_field(ayize_rt_box_int(1), nf.as_ptr(), nf.len() as i64, ayize_rt_box_int(0));
+            assert_eq!(ayize_rt_dyn_error(), ERR_FIELD_ON_NONSTRUCT);
+            ayize_rt_dyn_error_clear();
+            ayize_rt_val_release(s);
+        }
+    }
+
+    /// Sem fugas: criar structs, ler/escrever campos POR NOME (dyn), libertar, em ciclo.
+    #[test]
+    fn dyn_field_leakfree() {
+        register_user();
+        assert_leak_free(|| {
+            for _ in 0..50_000 {
+                unsafe {
+                    let nm = mk("Ana");
+                    let vn = ayize_rt_box_str(nm);
+                    let s = ayize_rt_struct_new(1, 2);
+                    ayize_rt_struct_set_field(s, vn);
+                    ayize_rt_struct_set_field(s, ayize_rt_box_int(30));
+                    ayize_rt_val_release(vn);
+                    ayize_rt_release(nm as *mut u8);
+
+                    // ler campo de heap por nome (retém → liberta).
+                    let nf = "name";
+                    let f = ayize_rt_dyn_field(s, nf.as_ptr(), nf.len() as i64);
+                    ayize_rt_val_release(f);
+
+                    // escrever um campo de heap por nome (release do antigo, retain do novo).
+                    let bm = mk("Bia");
+                    let vb = ayize_rt_box_str(bm);
+                    ayize_rt_dyn_set_field(s, nf.as_ptr(), nf.len() as i64, vb);
+                    ayize_rt_val_release(vb);
+                    ayize_rt_release(bm as *mut u8);
+
+                    ayize_rt_val_release(s);
+                }
+            }
+        });
     }
 
     #[test]

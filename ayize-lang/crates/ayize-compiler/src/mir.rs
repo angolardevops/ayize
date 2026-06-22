@@ -423,6 +423,27 @@ pub enum Inst {
     /// É um temporário-DONO: o runtime RETÉM o campo (+1) para sobreviver para lá da vida do enum
     /// (libertado no fim do bloco). Usado pelo `match` para ligar os campos da variante às variáveis.
     EnumField { value: ValueId, index: u32 },
+    // ── Acesso a campos num valor DINÂMICO (AEP-0019 Fase 4) ──────────────────────────────
+    /// `base.field` quando `base` é estaticamente `Ty::Dynamic` (ex.: uma variável capturada numa
+    /// closure, ou um struct que flui como valor dinâmico). Procura o campo POR NOME no registo do
+    /// tipo do struct em runtime (`ayize_rt_dyn_field`), devolvendo o `AyValue` do campo RETIDO
+    /// (`Ty::Dynamic`, temporário-dono — libertado no fim do bloco). Não-struct → E0540; campo
+    /// inexistente → E0541 (os MESMOS códigos do interpretador). Espelha `Expr::Field` do interp
+    /// quando o tipo estático não é um struct conhecido. O caminho rápido tipado (`StructGet`)
+    /// continua a tratar os casos em que `base` é estaticamente um struct conhecido.
+    DynField { base: ValueId, name: String },
+    /// Boxa um struct de CAMINHO RÁPIDO (`struct_idx`, agregado escalar numa `alloca`) num `AyValue`
+    /// Struct refcontado (`AyStruct`), para poder fluir como `Dynamic` (ex.: ser capturado por uma
+    /// closure). Aloca uma célula `AyStruct` (+1, dono), lê cada campo escalar do agregado, boxa-o e
+    /// acrescenta-o por ordem. Temporário-dono (libertado no fim do bloco). Os structs de heap já SÃO
+    /// `AyValue` → boxam-se directamente por `Box` (sem esta instrução). Espelha o `Rc::clone` do
+    /// interpretador (o struct passa a um valor dinâmico de primeira classe).
+    StructBoxDyn { struct_idx: u32, base: ValueId },
+    /// `base.field = val` quando `base` é estaticamente `Ty::Dynamic`. Muta a célula partilhada
+    /// in-place por NOME (`ayize_rt_dyn_set_field`): liberta o antigo, retém o novo. `val` é já um
+    /// `AyValue` (boxado no lowering). É um efeito (não produz `ValueId` legível, como `StructSet`).
+    /// Não-struct → E0540; campo inexistente → E0541.
+    DynSetField { base: ValueId, name: String, val: ValueId },
     // ── Closures (funções anónimas com captura) + chamadas de ordem superior (AEP-0019 Fase 4) ──
     /// Constrói uma closure (`fn(x) => ...`) → um `AyValue` com tag Closure (`Ty::Dynamic`).
     /// `lifted_fn` é o índice (em `MirProgram.functions`) da função ICADA (lambda-lifted) que
@@ -681,6 +702,12 @@ impl FnBuilder {
             },
             Ty::Bool,
         );
+    }
+
+    /// Emite um `DynSetField` (efeito; `obj.f = v` num base dinâmico), com o mesmo truque do
+    /// sentinela usado pelo `Store`.
+    pub fn emit_dyn_set_field(&mut self, base: ValueId, name: String, val: ValueId) {
+        self.emit(Inst::DynSetField { base, name, val }, Ty::Bool);
     }
 
     /// Emite um `Print` (efeito; não produz valor SSA legível), com o mesmo truque do
@@ -1254,6 +1281,33 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     check_val(*value)?;
                     req(ty_of(*value), &Ty::Dynamic, "EnumField value")?;
                     req(ty_of(id), &Ty::Dynamic, "EnumField result")?;
+                }
+                Inst::DynField { base, .. } => {
+                    check_val(*base)?;
+                    req(ty_of(*base), &Ty::Dynamic, "DynField base")?;
+                    req(ty_of(id), &Ty::Dynamic, "DynField result")?;
+                }
+                Inst::StructBoxDyn { struct_idx, base } => {
+                    check_val(*base)?;
+                    let Ty::Struct(si) = ty_of(*base) else {
+                        return Err(format!(
+                            "StructBoxDyn base must be a struct, got {}",
+                            ty_of(*base)
+                        ));
+                    };
+                    if *si != *struct_idx {
+                        return Err(format!(
+                            "StructBoxDyn struct_idx {struct_idx} != base type {si}"
+                        ));
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "StructBoxDyn result")?;
+                }
+                Inst::DynSetField { base, val, .. } => {
+                    check_val(*base)?;
+                    check_val(*val)?;
+                    req(ty_of(*base), &Ty::Dynamic, "DynSetField base")?;
+                    req(ty_of(*val), &Ty::Dynamic, "DynSetField value")?;
+                    // o sentinela do DynSetField não é verificado (nunca é lido).
                 }
                 Inst::ClosureNew { lifted_fn, captures } => {
                     let callee = program.functions.get(*lifted_fn as usize).ok_or_else(|| {
