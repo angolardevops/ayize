@@ -28,6 +28,13 @@ pub enum MirValue {
     Int(i64),
     Float(f64),
     Bool(bool),
+    /// O valor unidade (`nil`/`()`), o retorno de uma função sem `return` de valor.
+    /// Mostra-se como `nil` (igual ao `Value::Nil` do interpretador).
+    Unit,
+    /// Uma string imutável, partilhada por `Rc` (semântica de referência, como o
+    /// `Value::Str(Rc<String>)` do interpretador). Espelha a `AyStr` refcontada do
+    /// runtime nativo.
+    Str(Rc<String>),
     Tuple(Vec<MirValue>),
     /// Um struct: índice do tipo + campos por ordem. Os campos vivem num
     /// `Rc<RefCell<…>>` para dar **semântica de referência** (como o `Rc` do
@@ -51,6 +58,8 @@ impl MirValue {
                 }
             }
             MirValue::Bool(b) => b.to_string(),
+            MirValue::Unit => "nil".to_string(),
+            MirValue::Str(s) => (**s).clone(),
             MirValue::Tuple(xs) => {
                 let parts: Vec<String> = xs.iter().map(MirValue::display).collect();
                 format!("({})", parts.join(", "))
@@ -182,6 +191,34 @@ fn eval_function(
                     };
                     Some(es[*index].clone())
                 }
+                Inst::StrConst(bytes) => {
+                    let s = String::from_utf8(bytes.clone())
+                        .map_err(|_| "StrConst: invalid UTF-8".to_string())?;
+                    Some(MirValue::Str(Rc::new(s)))
+                }
+                Inst::StrConcat { lhs, rhs } => {
+                    let (MirValue::Str(a), MirValue::Str(b)) =
+                        (get(&values, *lhs)?, get(&values, *rhs)?)
+                    else {
+                        return Err("StrConcat on non-string operands".to_string());
+                    };
+                    Some(MirValue::Str(Rc::new(format!("{a}{b}"))))
+                }
+                Inst::StrEq { lhs, rhs, negate } => {
+                    let (MirValue::Str(a), MirValue::Str(b)) =
+                        (get(&values, *lhs)?, get(&values, *rhs)?)
+                    else {
+                        return Err("StrEq on non-string operands".to_string());
+                    };
+                    let eq = a == b;
+                    Some(MirValue::Bool(if *negate { !eq } else { eq }))
+                }
+                Inst::Print { value, .. } => {
+                    // efeito: imprime no stdout (Display, com `\n`), igual ao interpretador.
+                    // Devolve `Unit` (o `print` do interpretador devolve `nil`).
+                    println!("{}", get(&values, *value)?.display());
+                    Some(MirValue::Unit)
+                }
                 Inst::Dynamic => {
                     return Err("Dynamic node reached (should be fallback)".to_string())
                 }
@@ -218,7 +255,8 @@ fn eval_function(
             Terminator::Ret(v) => {
                 return match v {
                     Some(v) => get(&values, *v),
-                    None => Err("Ret without value".to_string()),
+                    // `Ret(None)` = retorno de unidade (função sem valor, ex.: só `print`).
+                    None => Ok(MirValue::Unit),
                 };
             }
             Terminator::Unset => return Err("reached block without terminator".to_string()),

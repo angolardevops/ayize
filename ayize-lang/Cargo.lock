@@ -325,6 +325,7 @@ dependencies = [
  "ayize-interp",
  "ayize-lexer",
  "ayize-parser",
+ "ayize-rt",
  "inkwell",
 ]
 
@@ -383,6 +384,10 @@ dependencies = [
  "ayize-lexer",
  "criterion",
 ]
+
+[[package]]
+name = "ayize-rt"
+version = "0.1.119"
 
 [[package]]
 name = "ayize-runtime"

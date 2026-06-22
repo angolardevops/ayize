@@ -79,6 +79,19 @@ const CORPUS: &[Case] = &[
     // ── divisão por zero: ambos erram (E0501) ──
     fb("fn main() -> int { let z = 0  return 10 / z }\n"),
     fb("fn main() -> int { let z = 0  return 10 % z }\n"),
+    // ── strings + print (AEP-0019 Fase 4): compilam pelo JIT (não caem no interp) ──
+    c("fn main() { print(\"hello\") }\n"),
+    c("fn main() { let s = \"a\" + \"b\"  print(s) }\n"),
+    c("fn main() { print(42) }\n"),
+    c("fn main() { print(3.5) }\n"),
+    // float que o `%g` mangaria (forma curta de round-trip — fix do print de float).
+    c("fn main() { print(0.1 + 0.2) }\n"),
+    c("fn main() { print(true) }\n"),
+    // string num parâmetro/retorno + igualdade.
+    c("fn echo(s: string) -> string { return s }\nfn main() { print(echo(\"x\" + \"y\")) }\n"),
+    c("fn main() {\n  if \"abc\" == \"abc\" { print(\"eq\") }\n  if \"a\" != \"b\" { print(\"ne\") }\n}\n"),
+    // ── string interpolação: AINDA fora do subset → JIT cai no interp; mesma saída ──
+    fb("fn main() { let n = 3  print(\"n=${n}\") }\n"),
     // ── fora do subset: tuplo com string → JIT cai no interpretador; mesma saída ──
     fb("fn main() -> int { let t = (1, \"x\")  let (a, b) = t  return a }\n"),
     // ── Result/`?` diferido → fallback; equivalência mantém-se via interpretador ──

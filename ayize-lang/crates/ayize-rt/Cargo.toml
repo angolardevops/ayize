@@ -1,0 +1,18 @@
+# Runtime nativo mínimo da Ayize (AEP-0019, Fase 4 — primeira fatia).
+#
+# Expõe funções `extern "C"` (`ayize_rt_*`) que o backend compilado (JIT/AOT) chama
+# para strings refcontadas e `print`. SEM dependências de terceiros — o runtime é
+# código NOSSO; usar `malloc`/`free`/stdout via a std do Rust não é uma crate externa.
+[package]
+name = "ayize-rt"
+version = "0.1.119"
+edition = "2021"
+rust-version.workspace = true
+description = "Runtime nativo mínimo da Ayize: refcount + alocador (malloc) + strings + print (Fase 4)."
+
+[lib]
+# `staticlib` → `libayize_rt.a` para o AOT ligar; `rlib` → ligação directa pelo
+# `ayize-compiler` (JIT, via `add_global_mapping` aos símbolos `ayize_rt_*`).
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]

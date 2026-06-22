@@ -8,12 +8,15 @@ description = "IR própria (SSA) e backend da Ayize (Parte 9), com um JIT LLVM o
 [features]
 default = []
 # Backend compilado: JIT de um subset numérico via LLVM (inkwell). Opcional — fora
-# do build base. Requer o LLVM 18 instalado (llvm-config no PATH).
-llvm = ["dep:inkwell"]
+# do build base. Requer o LLVM 18 instalado (llvm-config no PATH). Puxa o runtime
+# nativo (`ayize-rt`) para resolver os símbolos `ayize_rt_*` (strings/print) no JIT
+# (via `add_global_mapping`) e para o AOT ligar a `libayize_rt.a`.
+llvm = ["dep:inkwell", "dep:ayize-rt"]
 
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }
 ayize-parser = { path = "../ayize-parser" }
+ayize-rt = { path = "../ayize-rt", optional = true }
 inkwell = { version = "0.5", features = ["llvm18-0"], optional = true }
 
 [dev-dependencies]
