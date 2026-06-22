@@ -90,8 +90,18 @@ const CORPUS: &[Case] = &[
     // string num parâmetro/retorno + igualdade.
     c("fn echo(s: string) -> string { return s }\nfn main() { print(echo(\"x\" + \"y\")) }\n"),
     c("fn main() {\n  if \"abc\" == \"abc\" { print(\"eq\") }\n  if \"a\" != \"b\" { print(\"ne\") }\n}\n"),
-    // ── string interpolação: AINDA fora do subset → JIT cai no interp; mesma saída ──
-    fb("fn main() { let n = 3  print(\"n=${n}\") }\n"),
+    // ── string interpolação (AEP-0019 Fase 4): compila pelo JIT (fold StrConcat + ToStr) ──
+    c("fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n"),
+    // float interpolado == forma curta de round-trip do interpretador (não `%g`).
+    c("fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n"),
+    c("fn main() { let x = 2.0  print(\"${x}\") }\n"),
+    c("fn main() { let b = 3 > 2  print(\"b = ${b}\") }\n"),
+    c("fn main() { let s = \"foo\"  print(\"s = ${s}!\") }\n"),
+    c("fn main() { let a = 1  let b = 2  print(\"${a} and ${b}\") }\n"),
+    // interpolação num laço (string construída a cada iteração) — sem crash, memória limitada.
+    c("fn main() {\n  let mut i = 0\n  while i < 5 { print(\"i = ${i}, double = ${i * 2}\")  i = i + 1 }\n}\n"),
+    // interpolação de um NÃO-escalar (lista) → AINDA fora do subset: JIT cai no interp.
+    fb("fn main() { let xs = [1, 2, 3]  print(\"xs = ${xs}\") }\n"),
     // ── fora do subset: tuplo com string → JIT cai no interpretador; mesma saída ──
     fb("fn main() -> int { let t = (1, \"x\")  let (a, b) = t  return a }\n"),
     // ── Result/`?` diferido → fallback; equivalência mantém-se via interpretador ──

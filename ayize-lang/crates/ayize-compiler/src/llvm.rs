@@ -101,9 +101,10 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
     if mir.has_dynamic() {
         return Err(
             "native build: this program uses features outside the compiled subset \
-             (numeric/control-flow/struct/tuple plus strings and `print` compile to native; \
-             lists, sets, maps, closures, string interpolation and Result/? are not yet \
-             supported). AOT is opt-in — run it with `ayize run` (interpreter) instead."
+             (numeric/control-flow/struct/tuple plus strings, `print` and scalar/string \
+             interpolation compile to native; lists, sets, maps, closures, interpolation of \
+             non-scalar values and Result/? are not yet supported). AOT is opt-in — run it \
+             with `ayize run` (interpreter) instead."
                 .to_string(),
         );
     }
@@ -611,6 +612,33 @@ impl<'ctx> Codegen<'ctx> {
                 let pred = if *negate { IntPredicate::EQ } else { IntPredicate::NE };
                 let b1 = self.builder.build_int_compare(pred, r, zero, "streqb").ok()?;
                 some(b1.into())
+            }
+            Inst::ToStr { value, from_ty } => {
+                let v = self.val(values, *value)?;
+                let fname = match from_ty {
+                    Ty::I64 => "ayize_rt_int_to_str",
+                    Ty::F64 => "ayize_rt_float_to_str",
+                    Ty::Bool => "ayize_rt_bool_to_str",
+                    _ => return None,
+                };
+                // bool chega como i1; o runtime espera i8 — estende (como no `Print`).
+                let arg: inkwell::values::BasicMetadataValueEnum = if matches!(from_ty, Ty::Bool) {
+                    let i8v = self
+                        .builder
+                        .build_int_z_extend(v.into_int_value(), self.ctx.i8_type(), "b8")
+                        .ok()?;
+                    i8v.into()
+                } else {
+                    v.into()
+                };
+                let f = self.module.get_function(fname)?;
+                let s = self
+                    .builder
+                    .build_call(f, &[arg], "tostr")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(s)
             }
             Inst::Print { value, ty } => {
                 let v = self.val(values, *value)?;
@@ -1269,6 +1297,9 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_str_concat", ayize_rt::ayize_rt_str_concat as *const () as usize),
         ("ayize_rt_str_eq", ayize_rt::ayize_rt_str_eq as *const () as usize),
         ("ayize_rt_str_len", ayize_rt::ayize_rt_str_len as *const () as usize),
+        ("ayize_rt_int_to_str", ayize_rt::ayize_rt_int_to_str as *const () as usize),
+        ("ayize_rt_float_to_str", ayize_rt::ayize_rt_float_to_str as *const () as usize),
+        ("ayize_rt_bool_to_str", ayize_rt::ayize_rt_bool_to_str as *const () as usize),
         ("ayize_rt_retain", ayize_rt::ayize_rt_retain as *const () as usize),
         ("ayize_rt_release", ayize_rt::ayize_rt_release as *const () as usize),
         ("ayize_rt_print_str", ayize_rt::ayize_rt_print_str as *const () as usize),
@@ -1311,6 +1342,10 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     // ayize_rt_retain(obj: ptr); ayize_rt_release(obj: ptr)
     decl("ayize_rt_retain", void.fn_type(&[ptr.into()], false));
     decl("ayize_rt_release", void.fn_type(&[ptr.into()], false));
+    // ayize_rt_int_to_str(i64) -> ptr; _float(f64) -> ptr; _bool(i8) -> ptr  (interpolação)
+    decl("ayize_rt_int_to_str", ptr.fn_type(&[i64t.into()], false));
+    decl("ayize_rt_float_to_str", ptr.fn_type(&[f64t.into()], false));
+    decl("ayize_rt_bool_to_str", ptr.fn_type(&[i8t.into()], false));
     // ayize_rt_print_str(ptr); _int(i64); _float(f64); _bool(i8)
     decl("ayize_rt_print_str", void.fn_type(&[ptr.into()], false));
     decl("ayize_rt_print_int", void.fn_type(&[i64t.into()], false));
@@ -1327,7 +1362,7 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
 /// sem refcount próprio), por isso não conta — libertá-lo seria um double-free.
 fn inst_owns_string(inst: &Inst) -> bool {
     match inst {
-        Inst::StrConst(_) | Inst::StrConcat { .. } => true,
+        Inst::StrConst(_) | Inst::StrConcat { .. } | Inst::ToStr { .. } => true,
         Inst::Call { ret_ty, .. } => matches!(ret_ty, Ty::Str),
         _ => false,
     }
@@ -1709,6 +1744,23 @@ mod tests {
         // STRESS: ~100k concatenações num laço. Memória limitada (cada iteração liberta o
         // valor anterior no `Store`) e leak-free no fim. Um double-free faria crash.
         let src = "fn main() {\n  let mut s = \"x\"\n  let mut i = 0\n  while i < 100000 {\n    s = s + \"y\"\n    i = i + 1\n  }\n  print(s)\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_interp_simples() {
+        // interpolação de um int: ToStr + StrConcat são temporários-donos libertados no fim
+        // do bloco — net 0 vivos depois de correr.
+        let src = "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_interp_dentro_do_loop() {
+        // STRESS: interpolação (ToStr int + concats) construída a CADA iteração de um laço de
+        // 100k — memória limitada (os temporários-donos são libertados no fim do bloco a cada
+        // iteração) e leak-free no fim. Prova que a interpolação não vaza num laço.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 100000 {\n    let s = \"i = ${i}, double = ${i * 2}\"\n    i = i + 1\n  }\n}";
         assert_eq!(live_delta(src), 0);
     }
 

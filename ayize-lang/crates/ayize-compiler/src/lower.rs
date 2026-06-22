@@ -18,7 +18,7 @@ use crate::mir::{
     MirFunction, MirProgram, MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
 };
 use ayize_parser::ast::{
-    BinOp, Block, Expr, Function, Param, Pattern, Program, Stmt, Type, UnOp,
+    BinOp, Block, Expr, Function, InterpPart, Param, Pattern, Program, Stmt, Type, UnOp,
 };
 use std::collections::HashMap;
 
@@ -917,10 +917,64 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             .b
             .emit(MInst::StrConst(s.clone().into_bytes()), Ty::Str),
         Expr::Call { callee, args } => lower_call(ctx, callee, args),
-        // interpolação de string (`"...${x}..."`), listas, sets, maps, ranges soltos,
-        // if-expr, closures, ?, etc. → fora desta fatia (fallback ao interpretador).
+        // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
+        Expr::Interp(parts) => lower_interp(ctx, parts),
+        // listas, sets, maps, ranges soltos, if-expr, closures, ?, etc. → fora desta fatia
+        // (fallback ao interpretador).
         _ => ctx.poison(),
     }
+}
+
+/// Baixa uma string interpolada (`"...${e}..."`) para um **fold à esquerda de `StrConcat`**,
+/// espelhando o interpretador (`eval.rs::Expr::Interp`, que faz `out.push_str` por parte na
+/// ordem). Cada parte vira uma `Str`:
+///
+/// - `Text(s)` → `StrConst(s)`;
+/// - `Expr(e)` → baixa `e`; se já é `Str`, usa-se directamente; se é escalar
+///   (`I64`/`F64`/`Bool`), insere-se um `ToStr` (formatação == `Display` do interpretador);
+///   qualquer outro tipo (lista/tuplo/struct/dynamic) → `poison` (a interpolação inteira
+///   vira `Dynamic`: fallback no JIT, erro limpo no AOT).
+///
+/// Concatena tudo por ordem. Uma interpolação vazia ou só-texto colapsa numa só `StrConst`
+/// (não há fold). Cada `ToStr` e cada `StrConcat` intermédio é um temporário-dono (+1) que o
+/// codegen liberta no fim do bloco — por isso a interpolação num laço fica limitada (sem fuga).
+fn lower_interp(ctx: &mut Ctx, parts: &[InterpPart]) -> MVal {
+    // Baixa cada parte para uma `Str` (ou poison se fora do subset).
+    let mut acc: Option<MVal> = None;
+    for part in parts {
+        let piece = match part {
+            InterpPart::Text(t) => ctx
+                .b
+                .emit(MInst::StrConst(t.clone().into_bytes()), Ty::Str),
+            InterpPart::Expr(e) => {
+                let v = lower_expr_mir(ctx, e);
+                let ty = ctx.b.value_types[v.0 as usize].clone();
+                match ty {
+                    Ty::Str => v,
+                    Ty::I64 | Ty::F64 | Ty::Bool => ctx.b.emit(
+                        MInst::ToStr {
+                            value: v,
+                            from_ty: ty,
+                        },
+                        Ty::Str,
+                    ),
+                    // listas/tuplos/structs/dynamic → a interpolação inteira é fallback.
+                    _ => return ctx.poison(),
+                }
+            }
+        };
+        if ctx.poisoned {
+            return piece;
+        }
+        acc = Some(match acc {
+            None => piece,
+            Some(prev) => ctx
+                .b
+                .emit(MInst::StrConcat { lhs: prev, rhs: piece }, Ty::Str),
+        });
+    }
+    // Interpolação vazia (`parts` vazio, raríssimo) → string vazia.
+    acc.unwrap_or_else(|| ctx.b.emit(MInst::StrConst(Vec::new()), Ty::Str))
 }
 
 /// `&&`/`||` **EAGER** (sem curto-circuito), espelhando o interpretador tree-walking

@@ -183,6 +183,46 @@ pub unsafe extern "C" fn ayize_rt_str_concat(a: *const AyStr, b: *const AyStr) -
     p
 }
 
+/// Helper interno: cria uma `AyStr` nova (refcount = 1) a partir de um `&str` Rust.
+/// Usado pelas conversões `*_to_str` da interpolação. (`ayize_rt_str_from` é a versão
+/// `extern "C"` com ponteiro+len cru; esta é o açúcar interno para uma `&str` segura.)
+fn ay_str_from_rust(s: &str) -> *mut AyStr {
+    // SAFETY: `s.as_ptr()`/`s.len()` descrevem um buffer UTF-8 válido para ler.
+    unsafe { ayize_rt_str_from(s.as_ptr(), s.len()) }
+}
+
+/// `${i}` — converte um inteiro para uma `AyStr` nova (refcount = 1), formatado EXACTAMENTE
+/// como o `Display` do interpretador (`value::display`: `Value::Int(n) => n.to_string()`) e
+/// como `ayize_rt_print_int`. É a forma usada na interpolação de strings no backend
+/// compilado. O chamador detém a referência (+1) e liberta-a (`ayize_rt_release`).
+#[no_mangle]
+pub extern "C" fn ayize_rt_int_to_str(i: i64) -> *mut AyStr {
+    ay_str_from_rust(&i.to_string())
+}
+
+/// `${x}` — converte um float para uma `AyStr` nova (refcount = 1), com a MESMA formatação
+/// do `Display` do interpretador (`value::display`) e do `ayize_rt_print_float`: floats com
+/// valor inteiro mostram `.0` (ex.: `2.0`); o resto usa a forma curta de round-trip do Rust
+/// (`{}`), p. ex. `0.1 + 0.2` → `0.30000000000000004` (igual ao interpretador, não `%g`).
+/// O chamador detém a referência (+1).
+#[no_mangle]
+pub extern "C" fn ayize_rt_float_to_str(x: f64) -> *mut AyStr {
+    let s = if x.is_finite() && x.fract() == 0.0 {
+        format!("{x:.1}")
+    } else {
+        x.to_string()
+    };
+    ay_str_from_rust(&s)
+}
+
+/// `${b}` — converte um booleano (recebido como `i8`, 0/1) para uma `AyStr` nova
+/// (refcount = 1): `true`/`false`, igual ao `Display` do interpretador e ao
+/// `ayize_rt_print_bool`. O chamador detém a referência (+1).
+#[no_mangle]
+pub extern "C" fn ayize_rt_bool_to_str(b: i8) -> *mut AyStr {
+    ay_str_from_rust(if b != 0 { "true" } else { "false" })
+}
+
 /// Igualdade de strings (byte-a-byte) — espelha `a == b` do interpretador. `1` = iguais.
 ///
 /// # Safety
@@ -412,6 +452,58 @@ mod tests {
             base,
             "live count must return to baseline — no leaks"
         );
+    }
+
+    #[test]
+    fn int_to_str_formata_como_display() {
+        let s = ayize_rt_int_to_str(42);
+        unsafe {
+            assert_eq!(read(s), "42");
+            ayize_rt_release(s as *mut u8);
+        }
+        let s = ayize_rt_int_to_str(-7);
+        unsafe {
+            assert_eq!(read(s), "-7");
+            ayize_rt_release(s as *mut u8);
+        }
+        let s = ayize_rt_int_to_str(0);
+        unsafe {
+            assert_eq!(read(s), "0");
+            ayize_rt_release(s as *mut u8);
+        }
+    }
+
+    #[test]
+    fn float_to_str_formata_como_display() {
+        // valor inteiro → `.0` (distinguível de um int), igual ao interpretador.
+        let s = ayize_rt_float_to_str(2.0);
+        unsafe {
+            assert_eq!(read(s), "2.0");
+            ayize_rt_release(s as *mut u8);
+        }
+        // forma curta de round-trip: 0.1 + 0.2 == 0.30000000000000004 (NÃO `%g`).
+        let s = ayize_rt_float_to_str(0.1 + 0.2);
+        unsafe {
+            assert_eq!(read(s), "0.30000000000000004");
+            ayize_rt_release(s as *mut u8);
+        }
+        let s = ayize_rt_float_to_str(3.5);
+        unsafe {
+            assert_eq!(read(s), "3.5");
+            ayize_rt_release(s as *mut u8);
+        }
+    }
+
+    #[test]
+    fn bool_to_str_formata_como_display() {
+        let t = ayize_rt_bool_to_str(1);
+        let fa = ayize_rt_bool_to_str(0);
+        unsafe {
+            assert_eq!(read(t), "true");
+            assert_eq!(read(fa), "false");
+            ayize_rt_release(t as *mut u8);
+            ayize_rt_release(fa as *mut u8);
+        }
     }
 
     #[test]
