@@ -2850,7 +2850,10 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(best, 0, "live count must return to baseline — no leaks");
+        // Uma fuga real é DETERMINISTA → `best > 0`. Um `best` negativo é só ruído de testes
+        // irmãos a libertar objectos em paralelo (o `LIVE` é global; só nós trancamos o LEAK_LOCK)
+        // — `<= 0` apanha fugas sem flake (mesma convenção dos leak tests de `ayize-rt-std`).
+        assert!(best <= 0, "live count must return to baseline — no leaks (best={best})");
     }
 
     /// Cria uma `AyStr` a partir de um `&str` Rust (helper de teste).
