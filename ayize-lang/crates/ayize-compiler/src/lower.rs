@@ -7,10 +7,13 @@
 //!     `Program`/`Function`/`Block`/`Stmt`/`Expr` do subset compilável, com resolução
 //!     de tipos por anotação + inferência local. **A coerção int×float vive aqui.**
 //!
-//! Tudo o que esteja fora do subset (strings, listas, closures, `?`/Result, enums,
-//! chamadas a não-lowráveis, …) baixa para um nó `Inst::Dynamic` (tipo `Ty::Dynamic`).
-//! A presença de QUALQUER `Dynamic` numa função marca-a como não-compilável — é a
-//! decisão de fallback única (ver `MirFunction::has_dynamic`).
+//! Valores cujo tipo estático NÃO se fixa num escalar/string/lista homogénea (ex.: elemento
+//! de uma lista heterogénea) baixam para o `AyValue` dinâmico (`Ty::Dynamic`) — box/unbox +
+//! `Dyn*` — e são compilados nativamente (AEP-0019 Fase 4). O que está GENUINAMENTE fora do
+//! subset (closures, `?`/Result, enums, maps/sets, chamadas a não-lowráveis, struct como
+//! payload dinâmico, …) baixa para `Inst::Unsupported` (tipo `Ty::Unsupported`); a presença de
+//! QUALQUER `Unsupported` numa função marca-a como não-compilável — é a decisão de fallback
+//! única (ver `MirFunction::has_unsupported`).
 
 use crate::ir::{Inst, IrFunction, IrOp, ValueId};
 use crate::mir::{
@@ -48,33 +51,34 @@ pub fn lower_expr(e: &Expr, f: &mut IrFunction) -> Option<ValueId> {
 //  MIR — AEP-0019 Fase 2
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Resolve uma anotação de tipo da AST para uma `Ty` da MIR. Tipos fora do subset
-/// → `Ty::Dynamic` (fallback). Sem anotação → `None` (o chamador infere).
+/// Resolve uma anotação de tipo da AST para uma `Ty` da MIR. Tipos genuinamente fora do
+/// subset → `Ty::Unsupported` (fallback). Sem anotação → `None` (o chamador infere).
 fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty> {
     match t {
         None => None,
         Some(Type::Named(n)) if n == "float" || n == "f64" || n == "f32" => Some(Ty::F64),
         Some(Type::Named(n)) if n == "int" => Some(Ty::I64),
         Some(Type::Named(n)) if n == "bool" => Some(Ty::Bool),
-        // Strings nativas (AEP-0019 Fase 4): `string`/`str` baixam para `Ty::Str`
-        // (refcontada no runtime). Listas/sets/maps/closures continuam fora do subset
-        // (fatias seguintes) — caem em `Dynamic` no braço `_` abaixo.
+        // Strings nativas: `string`/`str` → `Ty::Str` (refcontada no runtime).
         Some(Type::Named(n)) if n == "string" || n == "str" => Some(Ty::Str),
         Some(Type::Named(n)) => match struct_idx.get(n) {
             Some(&i) => Some(Ty::Struct(i)),
-            None => Some(Ty::Dynamic),
+            // tipo nomeado desconhecido (não é struct nosso) → fora do subset.
+            None => Some(Ty::Unsupported),
         },
-        // Listas escalares homogéneas (AEP-0019 Fase 4, fatia de listas): `[int]`/`[float]`
-        // baixam para `Ty::List(I64|F64)`. Qualquer outro elemento (string/lista/struct/
-        // dynamic) → `List(Dynamic)`, que `is_dynamic()` marca como fallback.
+        // Listas (AEP-0019 Fase 4): `[int]`/`[float]` escalares homogéneas → `List(I64|F64)`
+        // (caminho rápido, sem boxing). `[string]` ou outro elemento boxável → `List(Dynamic)`
+        // (lista de `AyValue`, suportada nativamente). Só um elemento GENUINAMENTE fora do
+        // subset (struct/closure/…) → `List(Unsupported)` (fallback).
         Some(Type::List(elem)) => {
-            let et = resolve_ty(struct_idx, Some(elem)).unwrap_or(Ty::Dynamic);
+            let et = resolve_ty(struct_idx, Some(elem)).unwrap_or(Ty::Unsupported);
             match et {
                 Ty::I64 | Ty::F64 => Some(Ty::List(Box::new(et))),
-                _ => Some(Ty::List(Box::new(Ty::Dynamic))),
+                Ty::Str | Ty::Bool | Ty::Dynamic => Some(Ty::List(Box::new(Ty::Dynamic))),
+                _ => Some(Ty::List(Box::new(Ty::Unsupported))),
             }
         }
-        _ => Some(Ty::Dynamic),
+        _ => Some(Ty::Unsupported),
     }
 }
 
@@ -97,7 +101,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
             .fields
             .iter()
             .map(|fld| {
-                let ty = resolve_ty(&struct_idx, fld.ty.as_ref()).unwrap_or(Ty::Dynamic);
+                let ty = resolve_ty(&struct_idx, fld.ty.as_ref()).unwrap_or(Ty::Unsupported);
                 (fld.name.clone(), ty)
             })
             .collect();
@@ -153,8 +157,8 @@ fn fn_signature(
     let mut params: Vec<Ty> = Vec::new();
     if let Some(si) = self_ty {
         if f.params.is_empty() {
-            // método sem self → assinatura "envenenada" (Dynamic) para forçar fallback.
-            return (vec![Ty::Dynamic], Ty::Dynamic);
+            // método sem self → assinatura "envenenada" (Unsupported) para forçar fallback.
+            return (vec![Ty::Unsupported], Ty::Unsupported);
         }
         params.push(Ty::Struct(si));
         for p in &f.params[1..] {
@@ -241,11 +245,37 @@ impl Ctx<'_> {
     fn pop_scope(&mut self) {
         self.scope.pop();
     }
-    /// Marca a função como não-compilável e devolve um valor `Dynamic`.
+    /// Marca a função como não-compilável (fallback ao interpretador) e devolve um valor
+    /// `Unsupported`.
     fn poison(&mut self) -> MVal {
         self.poisoned = true;
-        self.b.emit(MInst::Dynamic, Ty::Dynamic)
+        self.b.emit(MInst::Unsupported, Ty::Unsupported)
     }
+
+    /// O tipo de um `ValueId` já emitido.
+    fn ty_of(&self, v: MVal) -> Ty {
+        self.b.value_types[v.0 as usize].clone()
+    }
+
+    /// Embrulha `v` (de tipo `from`) num `AyValue` (`Ty::Dynamic`). Se já for `Dynamic`,
+    /// devolve-o tal-e-qual. Tipos boxáveis: escalares, `Str`, `List(Dynamic)`. Caso
+    /// contrário (struct/tuplo/lista escalar/…) → `poison` (não há tag de payload nesta fatia).
+    fn box_to_dynamic(&mut self, v: MVal) -> MVal {
+        let from = self.ty_of(v);
+        match from {
+            Ty::Dynamic => v,
+            Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str | Ty::List(_)
+                if matches!(from, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str)
+                    || matches!(&from, Ty::List(e) if e.is_dynamic()) =>
+            {
+                self.b.emit(MInst::Box { value: v, from_ty: from }, Ty::Dynamic)
+            }
+            // listas escalares (`List(I64/F64)`), structs, tuplos, etc. não têm tag de payload
+            // de `AyValue` nesta fatia → fallback.
+            _ => self.poison(),
+        }
+    }
+
 }
 
 fn lower_function(
@@ -257,7 +287,7 @@ fn lower_function(
     self_ty: Option<u32>,
 ) -> MirFunction {
     let (params, ret) = fn_signature(struct_idx, f, self_ty);
-    let poisoned_sig = params.iter().any(Ty::is_dynamic) || ret.is_dynamic();
+    let poisoned_sig = params.iter().any(Ty::is_unsupported) || ret.is_unsupported();
 
     let mut ctx = Ctx {
         prog,
@@ -273,7 +303,7 @@ fn lower_function(
     // modelamos cada parâmetro como um local inicializado; o codegen do llvm.rs
     // fará o store do argumento. Aqui basta declarar o local e ligá-lo ao nome.
     for (i, p) in f.params.iter().enumerate() {
-        let ty = params.get(i).cloned().unwrap_or(Ty::Dynamic);
+        let ty = params.get(i).cloned().unwrap_or(Ty::Unsupported);
         let l = ctx.b.new_local(&p.name, ty.clone());
         ctx.define(&p.name, l, ty);
     }
@@ -282,23 +312,23 @@ fn lower_function(
     // se a função "cai fora" sem retornar:
     //   - retorno `Unit` → fecha com `Ret(None)` (função sem valor, ex.: só `print`);
     //   - retorno concreto (escalar/struct/…) → é um erro de programa no subset; marcamos
-    //     Dynamic para cair no interpretador (a verdade).
+    //     Unsupported para cair no interpretador (a verdade).
     if !terminated && !ctx.b.is_terminated() {
         if matches!(ctx.b.ret, Ty::Unit) {
             ctx.b.terminate(Terminator::Ret(None));
         } else {
             ctx.poisoned = true;
-            let d = ctx.b.emit(MInst::Dynamic, Ty::Dynamic);
+            let d = ctx.b.emit(MInst::Unsupported, Ty::Unsupported);
             ctx.b.terminate(Terminator::Ret(Some(d)));
         }
     }
 
-    // Se a função foi envenenada, garantimos que has_dynamic dispara: o retorno
-    // passa a Dynamic. (Os nós Dynamic já marcam, mas isto torna o sinal robusto
+    // Se a função foi envenenada, garantimos que has_unsupported dispara: o retorno
+    // passa a Unsupported. (Os nós Unsupported já marcam, mas isto torna o sinal robusto
     // mesmo que o envenenamento venha só da assinatura.)
     let mut mf = ctx.b.finish();
     if ctx.poisoned {
-        mf.ret = Ty::Dynamic;
+        mf.ret = Ty::Unsupported;
     }
     mf
 }
@@ -421,7 +451,8 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 return false;
             };
             let fty = sd.fields[fidx].1.clone();
-            if fty.is_dynamic() {
+            // o codegen de structs só suporta campos escalares (sem heap/refcount no agregado).
+            if !fty.is_scalar() {
                 ctx.poison();
                 return false;
             }
@@ -506,6 +537,21 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                 return false;
             };
             let elem_ty = (*elem).clone();
+            // lista DINÂMICA: `xs[i] = v` boxa o valor e escreve um `AyValue`.
+            if elem_ty.is_dynamic() {
+                let iv = lower_expr_mir(ctx, index);
+                if ctx.b.value_types[iv.0 as usize] != Ty::I64 {
+                    ctx.poison();
+                    return false;
+                }
+                let vv = lower_expr_mir(ctx, value);
+                let bvv = ctx.box_to_dynamic(vv);
+                if ctx.poisoned {
+                    return false;
+                }
+                ctx.b.emit_dyn_list_set(bv, iv, bvv);
+                return false;
+            }
             if !matches!(elem_ty, Ty::I64 | Ty::F64) {
                 ctx.poison();
                 return false;
@@ -702,10 +748,16 @@ fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Bl
     let exit = ctx.b.new_block();
     ctx.b.terminate(Terminator::Br(head));
 
+    let dynamic = elem_ty.is_dynamic();
+
     // head: i < list.len() ?
     ctx.b.switch_to(head);
     let list_h = ctx.b.emit(MInst::Load(list_local), Ty::List(Box::new(elem_ty.clone())));
-    let n = ctx.b.emit(MInst::ListLen { list: list_h }, Ty::I64);
+    let n = if dynamic {
+        ctx.b.emit(MInst::DynListLen { list: list_h }, Ty::I64)
+    } else {
+        ctx.b.emit(MInst::ListLen { list: list_h }, Ty::I64)
+    };
     let cur = ctx.b.emit(MInst::Load(i_local), Ty::I64);
     let c = ctx.b.emit(
         MInst::Cmp {
@@ -727,14 +779,18 @@ fn lower_for_list(ctx: &mut Ctx, var: &str, list_v: MVal, elem_ty: Ty, body: &Bl
     ctx.push_scope();
     let list_b = ctx.b.emit(MInst::Load(list_local), Ty::List(Box::new(elem_ty.clone())));
     let i_b = ctx.b.emit(MInst::Load(i_local), Ty::I64);
-    let elem = ctx.b.emit(
-        MInst::ListGet {
-            list: list_b,
-            index: i_b,
-            elem_ty: elem_ty.clone(),
-        },
-        elem_ty.clone(),
-    );
+    let elem = if dynamic {
+        ctx.b.emit(MInst::DynListGet { list: list_b, index: i_b }, Ty::Dynamic)
+    } else {
+        ctx.b.emit(
+            MInst::ListGet {
+                list: list_b,
+                index: i_b,
+                elem_ty: elem_ty.clone(),
+            },
+            elem_ty.clone(),
+        )
+    };
     let var_local = ctx.b.new_local(var, elem_ty.clone());
     ctx.b.emit_store(var_local, elem);
     ctx.define(var, var_local, elem_ty);
@@ -886,6 +942,9 @@ fn lower_cond(ctx: &mut Ctx, e: &Expr) -> MVal {
                 Ty::Bool,
             )
         }
+        // condição DINÂMICA → `ayize_rt_dyn_truthy` (a Ayize é estrita: não-bool acende
+        // E0505/E0510 no runtime → fallback no JIT que dá o erro exacto, aborta no AOT).
+        Ty::Dynamic => ctx.b.emit(MInst::DynTruthy { value: v }, Ty::Bool),
         _ => {
             // condição não-escalar → fallback; devolvemos um Bool dynamic-ish.
             ctx.poisoned = true;
@@ -934,6 +993,9 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                     },
                     ty,
                 )
+            } else if matches!(ty, Ty::Dynamic) {
+                // `-x` dinâmico → `ayize_rt_dyn_neg` (int verificado/float; outro → E0510).
+                ctx.b.emit(MInst::DynUnary { op: MUn::Neg, val: v }, Ty::Dynamic)
             } else {
                 ctx.poison()
             }
@@ -963,9 +1025,9 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             let Some(&sidx) = ctx.struct_idx.get(name) else {
                 return ctx.poison();
             };
-            // o struct tem de estar todo no subset (campos não-Dynamic).
+            // o codegen de structs só suporta campos escalares (campos heap/dynamic → fallback).
             let sd = &ctx.prog.structs[sidx as usize];
-            if sd.fields.iter().any(|(_, t)| t.is_dynamic()) {
+            if sd.fields.iter().any(|(_, t)| !t.is_scalar()) {
                 return ctx.poison();
             }
             let field_specs: Vec<(String, Ty)> = sd.fields.clone();
@@ -1002,7 +1064,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 return ctx.poison();
             };
             let fty = sd.fields[fidx].1.clone();
-            if fty.is_dynamic() {
+            if !fty.is_scalar() {
                 return ctx.poison();
             }
             ctx.b.emit(
@@ -1031,60 +1093,77 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             }
             ctx.b.emit(MInst::TupleMake { elems: vals }, Ty::Tuple(tys))
         }
-        // Literal de lista escalar homogénea `[e1, e2, ...]` (AEP-0019 Fase 4). Todos os
-        // elementos têm de baixar para o MESMO tipo escalar (I64 OU F64). Lista vazia,
-        // elementos mistos ou não-escalares (string/lista/struct/dynamic) → fallback.
+        // Literal de lista `[e1, e2, ...]` (AEP-0019 Fase 4).
+        //   - TODOS os elementos do MESMO tipo escalar (I64 ou F64) → `List(I64/F64)` —
+        //     CAMINHO RÁPIDO, sem boxing (inalterado).
+        //   - Caso contrário (mistos `[1, 2.0]`, strings/bools, heterogéneos `[1, "a", true]`)
+        //     → `List(Dynamic)`: cada elemento boxado num `AyValue` (`DynListNew`). Suportado
+        //     nativamente desde esta fatia.
+        //   - Lista vazia (tipo de elemento desconhecido) ou elemento GENUINAMENTE não
+        //     suportado (struct/closure/lista aninhada) → fallback.
         Expr::List(items) => {
             if items.is_empty() {
                 // lista vazia: tipo de elemento desconhecido → fora desta fatia.
                 return ctx.poison();
             }
+            // baixa todos os elementos primeiro.
             let mut vals = Vec::with_capacity(items.len());
-            let mut elem_ty: Option<Ty> = None;
             for it in items {
-                let v = lower_expr_mir(ctx, it);
-                let ty = ctx.b.value_types[v.0 as usize].clone();
-                if !matches!(ty, Ty::I64 | Ty::F64) {
-                    return ctx.poison(); // só elementos escalares I64/F64
-                }
-                match &elem_ty {
-                    None => elem_ty = Some(ty),
-                    // O interpretador NÃO coage elementos; uma lista heterogénea
-                    // (`[1, 2.0]`) é dinâmica → fallback (o interpretador é a verdade).
-                    Some(t) if t != &ty => return ctx.poison(),
-                    _ => {}
-                }
-                vals.push(v);
+                vals.push(lower_expr_mir(ctx, it));
             }
-            let et = elem_ty.expect("non-empty list has an element type");
+            if ctx.poisoned {
+                return *vals.last().unwrap();
+            }
+            // caminho rápido: todos do MESMO tipo escalar I64/F64.
+            let tys: Vec<Ty> = vals.iter().map(|v| ctx.ty_of(*v)).collect();
+            let first = tys[0].clone();
+            let all_same_scalar = matches!(first, Ty::I64 | Ty::F64)
+                && tys.iter().all(|t| t == &first);
+            if all_same_scalar {
+                return ctx.b.emit(
+                    MInst::ListNew {
+                        elem_ty: first.clone(),
+                        elems: vals,
+                    },
+                    Ty::List(Box::new(first)),
+                );
+            }
+            // caminho dinâmico: boxa cada elemento (escalar/str/list-dyn) num AyValue. Um
+            // elemento não boxável (struct/tuplo/lista escalar) → `box_to_dynamic` faz poison.
+            let boxed: Vec<MVal> = vals.iter().map(|v| ctx.box_to_dynamic(*v)).collect();
+            if ctx.poisoned {
+                return *boxed.last().unwrap();
+            }
             ctx.b.emit(
-                MInst::ListNew {
-                    elem_ty: et.clone(),
-                    elems: vals,
-                },
-                Ty::List(Box::new(et)),
+                MInst::DynListNew { elems: boxed },
+                Ty::List(Box::new(Ty::Dynamic)),
             )
         }
         Expr::Index { base, index } => {
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
             match bty {
-                // Lista escalar: `list[i]` → `ListGet` (verificado por limites; negativos
-                // contam do fim, como o interpretador). O índice tem de ser I64.
+                // Lista: `list[i]` → `ListGet` (escalar) ou `DynListGet` (`List(Dynamic)`),
+                // ambos VERIFICADOS por limites (negativos do fim, como o interpretador). O
+                // índice tem de ser I64.
                 Ty::List(elem) => {
                     let iv = lower_expr_mir(ctx, index);
                     if ctx.b.value_types[iv.0 as usize] != Ty::I64 {
                         return ctx.poison();
                     }
                     let elem_ty = (*elem).clone();
-                    ctx.b.emit(
-                        MInst::ListGet {
-                            list: bv,
-                            index: iv,
-                            elem_ty: elem_ty.clone(),
-                        },
-                        elem_ty,
-                    )
+                    if elem_ty.is_dynamic() {
+                        ctx.b.emit(MInst::DynListGet { list: bv, index: iv }, Ty::Dynamic)
+                    } else {
+                        ctx.b.emit(
+                            MInst::ListGet {
+                                list: bv,
+                                index: iv,
+                                elem_ty: elem_ty.clone(),
+                            },
+                            elem_ty,
+                        )
+                    }
                 }
                 // Tuplo: índice literal constante (tamanho/tipos fixos em compile-time).
                 Ty::Tuple(elems) => {
@@ -1154,7 +1233,9 @@ fn lower_interp(ctx: &mut Ctx, parts: &[InterpPart]) -> MVal {
                         },
                         Ty::Str,
                     ),
-                    // listas/tuplos/structs/dynamic → a interpolação inteira é fallback.
+                    // valor dinâmico (`AyValue`) → `DynToStr` (Display idêntico ao interp).
+                    Ty::Dynamic => ctx.b.emit(MInst::DynToStr { value: v }, Ty::Str),
+                    // tuplos/structs/listas escalares → a interpolação inteira é fallback.
                     _ => return ctx.poison(),
                 }
             }
@@ -1240,6 +1321,41 @@ fn lower_logical(ctx: &mut Ctx, op: &BinOp, left: &Expr, right: &Expr) -> MVal {
 fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
     let aty = ctx.b.value_types[a.0 as usize].clone();
     let bty = ctx.b.value_types[b.0 as usize].clone();
+
+    // Operação DINÂMICA: se algum operando é `AyValue`, boxa o outro e despacha para as ops
+    // `ayize_rt_dyn_*` (coerção/erros idênticos ao `apply_binop`). Cobre o caso "o tipo não se
+    // fixa num escalar mas em runtime é int+int" (ex.: elemento de lista heterogénea).
+    if matches!(aty, Ty::Dynamic) || matches!(bty, Ty::Dynamic) {
+        let da = ctx.box_to_dynamic(a);
+        let db = ctx.box_to_dynamic(b);
+        if ctx.poisoned {
+            return db;
+        }
+        // comparações → Bool (DynCmp); aritmética → AyValue (DynBinary).
+        let cmp = match op {
+            BinOp::Eq => Some(CmpOp::Eq),
+            BinOp::Ne => Some(CmpOp::Ne),
+            BinOp::Lt => Some(CmpOp::Lt),
+            BinOp::Gt => Some(CmpOp::Gt),
+            BinOp::Le => Some(CmpOp::Le),
+            BinOp::Ge => Some(CmpOp::Ge),
+            _ => None,
+        };
+        if let Some(cop) = cmp {
+            return ctx.b.emit(MInst::DynCmp { op: cop, lhs: da, rhs: db }, Ty::Bool);
+        }
+        let bop = match op {
+            BinOp::Add => MBin::Add,
+            BinOp::Sub => MBin::Sub,
+            BinOp::Mul => MBin::Mul,
+            BinOp::Div => MBin::Div,
+            BinOp::Mod => MBin::Mod,
+            BinOp::Pow => MBin::Pow,
+            // `&&`/`||`/`|>` não chegam aqui (são tratados antes); defensivo.
+            _ => return ctx.poison(),
+        };
+        return ctx.b.emit(MInst::DynBinary { op: bop, lhs: da, rhs: db }, Ty::Dynamic);
+    }
 
     // Strings (AEP-0019 Fase 4): `+` concatena; `==`/`!=` comparam byte-a-byte. Qualquer
     // outro operador entre strings é erro no interpretador (E0510) → fallback.
@@ -1345,13 +1461,17 @@ fn lower_print(ctx: &mut Ctx, args: &[Expr]) -> MVal {
     }
     let v = lower_expr_mir(ctx, &args[0]);
     let ty = ctx.b.value_types[v.0 as usize].clone();
-    if !matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) {
-        return ctx.poison();
+    match ty {
+        // escalares/string → `Print` directo (caminho rápido, inalterado).
+        Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str => {
+            ctx.b.emit(MInst::Print { value: v, ty }, Ty::Unit)
+        }
+        // valor dinâmico (`AyValue`) → `DynPrint` (Display idêntico ao interpretador, incl.
+        // listas/nil). Cobre `for x in [1, "a", true] { print(x) }`. É um efeito; damos-lhe
+        // tipo `Unit` (o seu valor SSA nunca é lido em codegen), como o `Print`.
+        Ty::Dynamic => ctx.b.emit(MInst::DynPrint { value: v }, Ty::Unit),
+        _ => ctx.poison(),
     }
-    // Emite o efeito `Print` e devolve um valor `Unit` (o resultado de `print`). O
-    // `Print` é um efeito (o seu valor SSA nunca é lido em codegen); damos-lhe tipo
-    // `Unit` para que um eventual `Stmt::Expr` o descarte sem envenenar.
-    ctx.b.emit(MInst::Print { value: v, ty }, Ty::Unit)
 }
 
 /// Chamada: função de topo `f(args)` ou método `obj.m(args)`.
@@ -1375,12 +1495,26 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             //   `list.push(v)`      → `ListPush` (1 arg escalar do tipo do elemento).
             // Qualquer outro método (`map`/`pop`/…) fica fora desta fatia → fallback.
             if let Ty::List(elem) = bty {
+                let elem_ty = (*elem).clone();
                 if name == "len" && args.is_empty() {
-                    return ctx.b.emit(MInst::ListLen { list: bv }, Ty::I64);
+                    // `len` é igual para listas escalares e dinâmicas (conta elementos).
+                    return if elem_ty.is_dynamic() {
+                        ctx.b.emit(MInst::DynListLen { list: bv }, Ty::I64)
+                    } else {
+                        ctx.b.emit(MInst::ListLen { list: bv }, Ty::I64)
+                    };
                 }
                 if name == "push" && args.len() == 1 {
-                    let elem_ty = (*elem).clone();
-                    // só listas escalares (I64/F64) — o resto é fallback.
+                    // lista DINÂMICA: boxa o argumento e empurra um `AyValue`.
+                    if elem_ty.is_dynamic() {
+                        let v = lower_expr_mir(ctx, &args[0]);
+                        let bv2 = ctx.box_to_dynamic(v);
+                        if ctx.poisoned {
+                            return bv2;
+                        }
+                        return ctx.b.emit(MInst::DynListPush { list: bv, value: bv2 }, Ty::Unit);
+                    }
+                    // lista ESCALAR (I64/F64) — caminho rápido (inalterado).
                     if !matches!(elem_ty, Ty::I64 | Ty::F64) {
                         return ctx.poison();
                     }
@@ -1417,7 +1551,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
         return ctx.poison(); // chamada a algo não-lowrável (nativo, etc.)
     };
     let (param_tys, ret_ty) = ctx.sigs[fidx as usize].clone();
-    if ret_ty.is_dynamic() || param_tys.iter().any(Ty::is_dynamic) {
+    if ret_ty.is_unsupported() || param_tys.iter().any(Ty::is_unsupported) {
         return ctx.poison(); // a função-alvo é ela própria fallback
     }
 
@@ -1436,12 +1570,21 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     }
     for (a, pty) in args.iter().zip(&param_tys[pi..]) {
         let v = lower_expr_mir(ctx, a);
-        // O interpretador NÃO coage argumentos ao tipo do parâmetro. Tipo exacto, ou
-        // fallback (o interpretador é a verdade).
-        if &ctx.b.value_types[v.0 as usize] != pty {
+        let vty = ctx.ty_of(v);
+        let arg = if &vty == pty {
+            v
+        } else if pty.is_dynamic() {
+            // contexto dinâmico recebe um valor tipado → Box.
+            ctx.box_to_dynamic(v)
+        } else if vty.is_dynamic() && matches!(pty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) {
+            // contexto tipado recebe um valor dinâmico → Unbox (verificado em runtime; tag
+            // errado acende E0510, igual ao type-error do interpretador ao passar o tipo errado).
+            ctx.b.emit(MInst::Unbox { value: v, to_ty: pty.clone() }, pty.clone())
+        } else {
+            // O interpretador NÃO coage argumentos (ex.: int→float); tipo incompatível → fallback.
             return ctx.poison();
-        }
-        argv.push(v);
+        };
+        argv.push(arg);
     }
 
     ctx.b.emit(

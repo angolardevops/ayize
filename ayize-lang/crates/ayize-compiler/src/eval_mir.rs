@@ -31,6 +31,12 @@ pub enum MirValue {
     /// O valor unidade (`nil`/`()`), o retorno de uma função sem `return` de valor.
     /// Mostra-se como `nil` (igual ao `Value::Nil` do interpretador).
     Unit,
+    /// `nil` — o valor `Nil` dinâmico (resultado de uma op dinâmica em erro, ou um `nil`
+    /// literal num contexto dinâmico). Distinto de `Unit` na representação interna, mas com o
+    /// mesmo `Display` (`nil`). Os valores `AyValue` boxados são representados pelo seu
+    /// MirValue subjacente (o tag é implícito na variante); `Box`/`Unbox` são (quase) identidade
+    /// na avaliação da MIR — a verificação de tag do `Unbox` espelha o runtime.
+    Nil,
     /// Uma string imutável, partilhada por `Rc` (semântica de referência, como o
     /// `Value::Str(Rc<String>)` do interpretador). Espelha a `AyStr` refcontada do
     /// runtime nativo.
@@ -64,7 +70,7 @@ impl MirValue {
                 }
             }
             MirValue::Bool(b) => b.to_string(),
-            MirValue::Unit => "nil".to_string(),
+            MirValue::Unit | MirValue::Nil => "nil".to_string(),
             MirValue::Str(s) => (**s).clone(),
             MirValue::Tuple(xs) => {
                 let parts: Vec<String> = xs.iter().map(MirValue::display).collect();
@@ -86,8 +92,8 @@ impl MirValue {
 /// se não houver `main`, ou se um erro de runtime ocorrer (com a mesma classe do
 /// interpretador, ex.: `E0521 integer overflow`).
 pub fn eval_mir(program: &MirProgram) -> Result<MirValue, String> {
-    if program.has_dynamic() {
-        return Err("program contains Dynamic nodes (fallback to interpreter)".to_string());
+    if program.has_unsupported() {
+        return Err("program contains Unsupported nodes (fallback to interpreter)".to_string());
     }
     let main_idx = *program
         .func_idx
@@ -299,8 +305,107 @@ fn eval_function(
                     println!("{}", get(&values, *value)?.display());
                     Some(MirValue::Unit)
                 }
-                Inst::Dynamic => {
-                    return Err("Dynamic node reached (should be fallback)".to_string())
+                // ── Valores DINÂMICOS (AyValue): box/unbox são (quase) identidade na MIR;
+                //    o tag é implícito na variante do MirValue (ver `MirValue::Nil`). ──────
+                Inst::Box { value, .. } => Some(get(&values, *value)?),
+                Inst::Unbox { value, to_ty } => {
+                    let v = get(&values, *value)?;
+                    Some(unbox_check(v, to_ty)?)
+                }
+                Inst::DynBinary { op, lhs, rhs } => {
+                    let a = get(&values, *lhs)?;
+                    let b = get(&values, *rhs)?;
+                    Some(dyn_binary(*op, a, b)?)
+                }
+                Inst::DynCmp { op, lhs, rhs } => {
+                    let a = get(&values, *lhs)?;
+                    let b = get(&values, *rhs)?;
+                    Some(MirValue::Bool(dyn_cmp(*op, a, b)?))
+                }
+                Inst::DynUnary { op, val } => {
+                    let v = get(&values, *val)?;
+                    Some(dyn_unary(*op, v)?)
+                }
+                Inst::DynPrint { value } => {
+                    println!("{}", get(&values, *value)?.display());
+                    Some(MirValue::Unit)
+                }
+                Inst::DynTruthy { value } => {
+                    // a Ayize é estrita: só Bool é condição (E0505 caso contrário).
+                    match get(&values, *value)? {
+                        MirValue::Bool(b) => Some(MirValue::Bool(b)),
+                        other => {
+                            return Err(format!(
+                                "E0505 condition must be a boolean, but it is {}",
+                                dyn_type_name(&other)
+                            ))
+                        }
+                    }
+                }
+                Inst::DynToStr { value } => {
+                    let s = get(&values, *value)?.display();
+                    Some(MirValue::Str(Rc::new(s)))
+                }
+                Inst::DynListNew { elems } => {
+                    let xs: Vec<MirValue> =
+                        elems.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                    Some(MirValue::List(Rc::new(RefCell::new(xs))))
+                }
+                Inst::DynListGet { list, index } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("DynListGet on non-list".to_string());
+                    };
+                    let MirValue::Int(idx) = get(&values, *index)? else {
+                        return Err("DynListGet index is not an int".to_string());
+                    };
+                    let len = xs.borrow().len();
+                    match norm_index(idx, len) {
+                        Some(i) => Some(xs.borrow()[i].clone()),
+                        None => {
+                            return Err(format!(
+                                "E0502 index {idx} out of range: the list has {len} elements"
+                            ))
+                        }
+                    }
+                }
+                Inst::DynListLen { list } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("DynListLen on non-list".to_string());
+                    };
+                    let n = xs.borrow().len() as i64;
+                    Some(MirValue::Int(n))
+                }
+                Inst::DynListPush { list, value } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("DynListPush on non-list".to_string());
+                    };
+                    let v = get(&values, *value)?;
+                    xs.borrow_mut().push(v);
+                    None
+                }
+                Inst::DynListSet { list, index, value } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("DynListSet on non-list".to_string());
+                    };
+                    let MirValue::Int(idx) = get(&values, *index)? else {
+                        return Err("DynListSet index is not an int".to_string());
+                    };
+                    let v = get(&values, *value)?;
+                    let len = xs.borrow().len();
+                    match norm_index(idx, len) {
+                        Some(i) => {
+                            xs.borrow_mut()[i] = v;
+                            None
+                        }
+                        None => {
+                            return Err(format!(
+                                "E0502 index {idx} out of range: the list has {len} elements"
+                            ))
+                        }
+                    }
+                }
+                Inst::Unsupported => {
+                    return Err("Unsupported node reached (should be fallback)".to_string())
                 }
             };
             values[id.0 as usize] = result;
@@ -442,5 +547,126 @@ fn eval_unary(op: UnOp, ty: &Ty, v: MirValue) -> Result<MirValue, String> {
         (UnOp::Neg, MirValue::Float(x)) => Ok(MirValue::Float(-x)),
         (UnOp::Not, MirValue::Bool(b)) => Ok(MirValue::Bool(!b)),
         _ => Err(format!("invalid unary {op:?} on type {ty}")),
+    }
+}
+
+/// Nome do tipo de um `MirValue` (para mensagens de erro dinâmicas) — espelha `type_name`.
+fn dyn_type_name(v: &MirValue) -> &'static str {
+    match v {
+        MirValue::Int(_) => "integer",
+        MirValue::Float(_) => "float",
+        MirValue::Bool(_) => "boolean",
+        MirValue::Str(_) => "string",
+        MirValue::Nil | MirValue::Unit => "nil",
+        MirValue::List(_) => "list",
+        MirValue::Tuple(_) => "tuple",
+        MirValue::Struct(..) => "struct",
+    }
+}
+
+/// `Unbox`: verifica o tag do `AyValue` (a variante do MirValue), com coerção Int→Float (como
+/// o runtime `unbox_float`). Tag errado → E0510, igual ao `ayize_rt_unbox_*`.
+fn unbox_check(v: MirValue, to_ty: &Ty) -> Result<MirValue, String> {
+    match (to_ty, &v) {
+        (Ty::I64, MirValue::Int(_))
+        | (Ty::F64, MirValue::Float(_))
+        | (Ty::Bool, MirValue::Bool(_))
+        | (Ty::Str, MirValue::Str(_)) => Ok(v),
+        // unbox para float coage int (como o runtime).
+        (Ty::F64, MirValue::Int(n)) => Ok(MirValue::Float(*n as f64)),
+        _ => Err(format!(
+            "E0510 cannot use a {} where a {to_ty} is required",
+            dyn_type_name(&v)
+        )),
+    }
+}
+
+/// Aritmética dinâmica — espelha EXACTAMENTE `apply_binop` (`ayize-interp/src/eval.rs`):
+/// mesma coerção Int↔Float, mesmos erros (E0501 div0, E0510 tipo, E0521 overflow), `+` entre
+/// strings concatena.
+fn dyn_binary(op: BinOp, a: MirValue, b: MirValue) -> Result<MirValue, String> {
+    use MirValue::*;
+    match (&a, &b) {
+        (Int(x), Int(y)) => eval_binary(op, &Ty::I64, Int(*x), Int(*y)),
+        (Float(x), Float(y)) => eval_binary(op, &Ty::F64, Float(*x), Float(*y)),
+        (Int(x), Float(y)) => eval_binary(op, &Ty::F64, Float(*x as f64), Float(*y)),
+        (Float(x), Int(y)) => eval_binary(op, &Ty::F64, Float(*x), Float(*y as f64)),
+        (Str(x), Str(y)) if matches!(op, BinOp::Add) => {
+            Ok(Str(Rc::new(format!("{x}{y}"))))
+        }
+        _ => Err(format!(
+            "E0510 invalid operation between {} and {}",
+            dyn_type_name(&a),
+            dyn_type_name(&b)
+        )),
+    }
+}
+
+/// Comparação dinâmica — espelha `apply_binop`: `==`/`!=` ESTRUTURAIS para qualquer par;
+/// ordem (`< <= > >=`) só entre numéricos (com coerção) — outros → E0510.
+fn dyn_cmp(op: CmpOp, a: MirValue, b: MirValue) -> Result<bool, String> {
+    use MirValue::*;
+    // `==`/`!=` estruturais (tipos diferentes ⇒ não-iguais; NÃO erro).
+    if matches!(op, CmpOp::Eq | CmpOp::Ne) {
+        let eq = mir_equal(&a, &b);
+        return Ok(if matches!(op, CmpOp::Eq) { eq } else { !eq });
+    }
+    // ordem: só numéricos (com coerção).
+    let pair: Option<(f64, f64)> = match (&a, &b) {
+        (Int(x), Int(y)) => Some((*x as f64, *y as f64)),
+        (Float(x), Float(y)) => Some((*x, *y)),
+        (Int(x), Float(y)) => Some((*x as f64, *y)),
+        (Float(x), Int(y)) => Some((*x, *y as f64)),
+        _ => None,
+    };
+    let Some((x, y)) = pair else {
+        return Err(format!(
+            "E0510 invalid comparison between {} and {}",
+            dyn_type_name(&a),
+            dyn_type_name(&b)
+        ));
+    };
+    Ok(match op {
+        CmpOp::Lt => x < y,
+        CmpOp::Le => x <= y,
+        CmpOp::Gt => x > y,
+        CmpOp::Ge => x >= y,
+        _ => unreachable!(),
+    })
+}
+
+/// Igualdade estrutural de dois `MirValue` — espelha `Value::eq` do interpretador (numéricos
+/// com coerção Int/Float, strings, listas elemento-a-elemento, nil==nil; resto ⇒ false).
+fn mir_equal(a: &MirValue, b: &MirValue) -> bool {
+    use MirValue::*;
+    match (a, b) {
+        (Int(x), Int(y)) => x == y,
+        (Float(x), Float(y)) => x == y,
+        (Int(x), Float(y)) => (*x as f64) == *y,
+        (Float(x), Int(y)) => *x == (*y as f64),
+        (Bool(x), Bool(y)) => x == y,
+        (Str(x), Str(y)) => x == y,
+        (Nil, Nil) | (Unit, Unit) | (Nil, Unit) | (Unit, Nil) => true,
+        (List(x), List(y)) => {
+            let (x, y) = (x.borrow(), y.borrow());
+            x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| mir_equal(p, q))
+        }
+        _ => false,
+    }
+}
+
+/// Unária dinâmica — espelha `apply_unop`: `-int` (verificado, E0521) / `-float`; `!bool`.
+fn dyn_unary(op: UnOp, v: MirValue) -> Result<MirValue, String> {
+    match (op, &v) {
+        (UnOp::Neg, MirValue::Int(n)) => n
+            .checked_neg()
+            .map(MirValue::Int)
+            .ok_or_else(|| format!("E0521 integer overflow: -({n})")),
+        (UnOp::Neg, MirValue::Float(x)) => Ok(MirValue::Float(-x)),
+        (UnOp::Not, MirValue::Bool(b)) => Ok(MirValue::Bool(!b)),
+        _ => Err(format!(
+            "E0510/E0511 invalid unary operator on {}",
+            dyn_type_name(&v)
+        )),
     }
 }

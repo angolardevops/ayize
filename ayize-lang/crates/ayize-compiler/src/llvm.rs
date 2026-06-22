@@ -65,8 +65,9 @@ pub fn jit_main(src: &str) -> Option<JitValue> {
     let toks = ayize_lexer::tokenize(src).ok()?;
     let prog = Parser::new(toks).with_src(src).parse_program().ok()?;
     let mir = crate::lower::lower_to_mir(&prog);
-    // (1) decisão de fallback ÚNICA e localizada: qualquer `Dynamic` → interpretador.
-    if mir.has_dynamic() {
+    // (1) decisão de fallback ÚNICA e localizada: qualquer `Unsupported` → interpretador.
+    // Nós `Dynamic` (AyValue) NÃO caem aqui — são compilados nativamente (esta fatia).
+    if mir.has_unsupported() {
         return None;
     }
     // (2) a MIR tem de passar o verificador de tipos (defensivo; não devia falhar aqui).
@@ -98,13 +99,15 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
     let mir = crate::lower::lower_to_mir(&prog);
 
     // (1) gating ÚNICO e localizado: fora do subset compilável → erro claro, SEM fallback.
-    if mir.has_dynamic() {
+    // Nós `Dynamic` (AyValue) são suportados nativamente (esta fatia); só `Unsupported` falha.
+    if mir.has_unsupported() {
         return Err(
             "native build: this program uses features outside the compiled subset \
-             (numeric/control-flow/struct/tuple plus strings, `print` and scalar/string \
-             interpolation compile to native; lists, sets, maps, closures, interpolation of \
-             non-scalar values and Result/? are not yet supported). AOT is opt-in — run it \
-             with `ayize run` (interpreter) instead."
+             (numeric/control-flow/struct/tuple plus strings, `print`, scalar/string \
+             interpolation and dynamic/heterogeneous scalar/string/list values compile to \
+             native; sets, maps, closures, struct/tuple as dynamic payloads, stdlib calls \
+             and Result/? are not yet supported). AOT is opt-in — run it with `ayize run` \
+             (interpreter) instead."
                 .to_string(),
         );
     }
@@ -262,15 +265,20 @@ impl<'ctx> Codegen<'ctx> {
             let lty = local_storage_ty(self.ctx, &self.struct_tys, &l.ty)?;
             local_ptrs.push(self.builder.build_alloca(lty, &l.name).ok()?);
         }
-        // Inicializa a NULL cada slot de local REFCONTADO (Str/List) que NÃO seja um
-        // parâmetro (os parâmetros são inicializados a seguir pelo argumento recebido). Isto
-        // garante que o primeiro `Store` a um slot refcontado consegue libertar o "valor
-        // antigo" sem ler memória não inicializada — `ayize_rt_release(NULL)` é um no-op. Os
-        // primeiros `f.params.len()` locais são os parâmetros (ver lowering).
+        // Inicializa cada slot de local REFCONTADO que NÃO seja um parâmetro (os parâmetros são
+        // inicializados a seguir pelo argumento recebido) a um valor "vazio": NULL para Str/List
+        // (ponteiro), um AyValue `Nil` para Dynamic. Isto garante que o primeiro `Store` ao slot
+        // consegue libertar o "valor antigo" sem ler memória não inicializada — `release(NULL)`/
+        // `val_release(Nil)` são no-ops. Os primeiros `f.params.len()` locais são os parâmetros.
         let nullptr = self.ctx.ptr_type(AddressSpace::default()).const_null();
+        let nil_val = self.ayval_const_nil();
         for (i, l) in f.locals.iter().enumerate() {
-            if is_ref_ty(&l.ty) && i >= f.params.len() {
-                self.builder.build_store(local_ptrs[i], nullptr).ok()?;
+            if i >= f.params.len() {
+                if matches!(l.ty, Ty::Dynamic) {
+                    self.builder.build_store(local_ptrs[i], nil_val).ok()?;
+                } else if is_ref_ty(&l.ty) {
+                    self.builder.build_store(local_ptrs[i], nullptr).ok()?;
+                }
             }
         }
         // os parâmetros inicializam os primeiros locais (a MIR modela cada parâmetro como
@@ -291,13 +299,13 @@ impl<'ctx> Codegen<'ctx> {
             // de Call com `ret_ty == Str`), cada um com +1. São libertados no fim do bloco
             // (antes do terminador) — equilibrando o +1 da sua criação. `Load` de um local
             // NÃO entra aqui (é um *borrow*: alias do ponteiro do slot, sem refcount).
-            let mut owned_tmps: Vec<BasicValueEnum> = Vec::new();
+            let mut owned_tmps: Vec<(BasicValueEnum, Ty)> = Vec::new();
             for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
                 let produced = self.gen_inst(f, inst, &mut values, &local_ptrs)?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
                     if inst_owns_ref(inst) {
-                        owned_tmps.push(v);
+                        owned_tmps.push((v, f.type_of(id).clone()));
                     }
                 }
             }
@@ -325,36 +333,37 @@ impl<'ctx> Codegen<'ctx> {
         values: &[Option<BasicValueEnum<'ctx>>],
         blocks: &[BasicBlock<'ctx>],
         local_ptrs: &[PointerValue<'ctx>],
-        owned_tmps: &[BasicValueEnum<'ctx>],
+        owned_tmps: &[(BasicValueEnum<'ctx>, Ty)],
     ) -> Option<()> {
         // (1) retain do valor devolvido + (2) release dos slots refcontados — só num `Ret`.
         if let Terminator::Ret(ret) = term {
             let returned = match ret {
                 Some(v) if is_ref_ty(f.type_of(*v)) => {
+                    let rty = f.type_of(*v).clone();
                     let rv = self.val(values, *v)?;
-                    self.rt_retain(rv)?; // o chamador passa a deter +1
+                    self.retain_ty(&rty, rv)?; // o chamador passa a deter +1
                     Some(rv)
                 }
                 _ => None,
             };
-            // (2) liberta o valor de cada slot de local refcontado (Str/List). O valor
+            // (2) liberta o valor de cada slot de local refcontado (Str/List/Dynamic). O valor
             // devolvido já foi retido em (1), por isso libertar o slot que o contém deixa-o
             // em +1 (do chamador) — nunca a 0.
             for (i, l) in f.locals.iter().enumerate() {
                 if is_ref_ty(&l.ty) {
-                    let ptr = self.ctx.ptr_type(AddressSpace::default());
+                    let storage = local_storage_ty(self.ctx, &self.struct_tys, &l.ty)?;
                     let slot = self
                         .builder
-                        .build_load(ptr, local_ptrs[i], "slotld")
+                        .build_load(storage, local_ptrs[i], "slotld")
                         .ok()?;
-                    self.rt_release(slot)?;
+                    self.release_ty(&l.ty, slot)?;
                 }
             }
             let _ = returned;
         }
         // (3) liberta os temporários-donos criados neste bloco (toda a saída).
-        for t in owned_tmps {
-            self.rt_release(*t)?;
+        for (t, ty) in owned_tmps {
+            self.release_ty(ty, *t)?;
         }
         // (4) o terminador.
         self.gen_terminator(term, values, blocks)
@@ -443,14 +452,15 @@ impl<'ctx> Codegen<'ctx> {
                 // prólogo, por isso o primeiro `release(antigo)` é um no-op seguro. Isto
                 // mantém a memória limitada num laço que reatribui o mesmo local a cada
                 // iteração (o valor antigo é libertado logo no `Store` seguinte).
-                if is_ref_ty(f.type_of(*val)) {
-                    self.rt_retain(v)?; // o slot toma a sua +1
-                    let ptr = self.ctx.ptr_type(AddressSpace::default());
+                let vty = f.type_of(*val).clone();
+                if is_ref_ty(&vty) {
+                    self.retain_ty(&vty, v)?; // o slot toma a sua +1
+                    let storage = local_storage_ty(self.ctx, &self.struct_tys, &vty)?;
                     let old = self
                         .builder
-                        .build_load(ptr, local_ptrs[local.0 as usize], "oldslot")
+                        .build_load(storage, local_ptrs[local.0 as usize], "oldslot")
                         .ok()?;
-                    self.rt_release(old)?; // larga a +1 do valor anterior (NULL → no-op)
+                    self.release_ty(&vty, old)?; // larga a +1 do valor anterior (NULL/Nil → no-op)
                 }
                 self.builder.build_store(local_ptrs[local.0 as usize], v).ok()?;
                 Some(None)
@@ -462,9 +472,10 @@ impl<'ctx> Codegen<'ctx> {
                 // liberta — balanceado. O temporário do argumento aqui é, ele próprio,
                 // libertado no fim deste bloco (se for dono) ou é um *borrow* (Load de local).
                 for a in args {
-                    if is_ref_ty(f.type_of(*a)) {
+                    let aty = f.type_of(*a).clone();
+                    if is_ref_ty(&aty) {
                         let av = self.val(values, *a)?;
-                        self.rt_retain(av)?;
+                        self.retain_ty(&aty, av)?;
                     }
                 }
                 let argv: Vec<inkwell::values::BasicMetadataValueEnum> = args
@@ -776,9 +787,226 @@ impl<'ctx> Codegen<'ctx> {
                 self.list_set_checked(lv, iv, bits)?;
                 Some(None) // efeito; o valor SSA (Unit) nunca é lido
             }
-            // Não deveria chegar aqui (has_dynamic() já filtrou); defensivo.
-            Inst::Dynamic => None,
+            // ── Valores DINÂMICOS *tagged* `AyValue` (AEP-0019 Fase 4) ──────────────────
+            Inst::Box { value, from_ty } => {
+                let v = self.val(values, *value)?;
+                let fname = match from_ty {
+                    Ty::I64 => "ayize_rt_box_int",
+                    Ty::F64 => "ayize_rt_box_float",
+                    Ty::Bool => "ayize_rt_box_bool",
+                    Ty::Str => "ayize_rt_box_str",
+                    Ty::List(_) => "ayize_rt_box_list",
+                    _ => return None,
+                };
+                // bool chega como i1; o runtime espera i8 — estende.
+                let arg: inkwell::values::BasicMetadataValueEnum = if matches!(from_ty, Ty::Bool) {
+                    self.builder
+                        .build_int_z_extend(v.into_int_value(), self.ctx.i8_type(), "b8")
+                        .ok()?
+                        .into()
+                } else {
+                    v.into()
+                };
+                let f = self.module.get_function(fname)?;
+                let r = self
+                    .builder
+                    .build_call(f, &[arg], "box")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::Unbox { value, to_ty } => {
+                let v = self.val(values, *value)?;
+                let fname = match to_ty {
+                    Ty::I64 => "ayize_rt_unbox_int",
+                    Ty::F64 => "ayize_rt_unbox_float",
+                    Ty::Bool => "ayize_rt_unbox_bool",
+                    Ty::Str => "ayize_rt_unbox_str",
+                    Ty::List(_) => "ayize_rt_unbox_list",
+                    _ => return None,
+                };
+                let f = self.module.get_function(fname)?;
+                let r = self
+                    .builder
+                    .build_call(f, &[v.into()], "unbox")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                // bool: o runtime devolve i8; o resto da MIR usa i1 — trunca (`!= 0`).
+                if matches!(to_ty, Ty::Bool) {
+                    let zero = self.ctx.i8_type().const_zero();
+                    let b1 = self
+                        .builder
+                        .build_int_compare(IntPredicate::NE, r.into_int_value(), zero, "ub1")
+                        .ok()?;
+                    some(b1.into())
+                } else {
+                    some(r)
+                }
+            }
+            Inst::DynBinary { op, lhs, rhs } => {
+                let a = self.val(values, *lhs)?;
+                let b = self.val(values, *rhs)?;
+                let fname = match op {
+                    BinOp::Add => "ayize_rt_dyn_add",
+                    BinOp::Sub => "ayize_rt_dyn_sub",
+                    BinOp::Mul => "ayize_rt_dyn_mul",
+                    BinOp::Div => "ayize_rt_dyn_div",
+                    BinOp::Mod => "ayize_rt_dyn_mod",
+                    BinOp::Pow => "ayize_rt_dyn_pow",
+                };
+                let f = self.module.get_function(fname)?;
+                let r = self
+                    .builder
+                    .build_call(f, &[a.into(), b.into()], "dynbin")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::DynCmp { op, lhs, rhs } => {
+                let a = self.val(values, *lhs)?;
+                let b = self.val(values, *rhs)?;
+                let fname = match op {
+                    CmpOp::Eq => "ayize_rt_dyn_eq",
+                    CmpOp::Ne => "ayize_rt_dyn_ne",
+                    CmpOp::Lt => "ayize_rt_dyn_lt",
+                    CmpOp::Le => "ayize_rt_dyn_le",
+                    CmpOp::Gt => "ayize_rt_dyn_gt",
+                    CmpOp::Ge => "ayize_rt_dyn_ge",
+                };
+                let f = self.module.get_function(fname)?;
+                let r = self
+                    .builder
+                    .build_call(f, &[a.into(), b.into()], "dyncmp")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?
+                    .into_int_value(); // i8 (0/1)
+                let zero = self.ctx.i8_type().const_zero();
+                let b1 = self
+                    .builder
+                    .build_int_compare(IntPredicate::NE, r, zero, "dyncmpb")
+                    .ok()?;
+                some(b1.into())
+            }
+            Inst::DynUnary { op, val } => {
+                let v = self.val(values, *val)?;
+                let fname = match op {
+                    UnOp::Neg => "ayize_rt_dyn_neg",
+                    UnOp::Not => "ayize_rt_dyn_not",
+                };
+                let f = self.module.get_function(fname)?;
+                let r = self
+                    .builder
+                    .build_call(f, &[v.into()], "dynun")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::DynPrint { value } => {
+                let v = self.val(values, *value)?;
+                let f = self.module.get_function("ayize_rt_dyn_print")?;
+                self.builder.build_call(f, &[v.into()], "dynprint").ok()?;
+                Some(None) // efeito
+            }
+            Inst::DynTruthy { value } => {
+                let v = self.val(values, *value)?;
+                let f = self.module.get_function("ayize_rt_dyn_truthy")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[v.into()], "dyntruthy")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?
+                    .into_int_value(); // i8 (0/1)
+                let zero = self.ctx.i8_type().const_zero();
+                let b1 = self
+                    .builder
+                    .build_int_compare(IntPredicate::NE, r, zero, "truthyb")
+                    .ok()?;
+                some(b1.into())
+            }
+            Inst::DynToStr { value } => {
+                let v = self.val(values, *value)?;
+                let f = self.module.get_function("ayize_rt_dyn_to_str")?;
+                let s = self
+                    .builder
+                    .build_call(f, &[v.into()], "dyntostr")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(s)
+            }
+            // ── Listas DINÂMICAS (elementos AyValue) ────────────────────────────────
+            Inst::DynListNew { elems } => {
+                let n = self.ctx.i64_type().const_int(elems.len() as u64, false);
+                let new = self.module.get_function("ayize_rt_dyn_list_new")?;
+                let list = self
+                    .builder
+                    .build_call(new, &[n.into()], "dynlistnew")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let init = self.module.get_function("ayize_rt_dyn_list_init")?;
+                for (i, e) in elems.iter().enumerate() {
+                    let v = self.val(values, *e)?;
+                    let idx = self.ctx.i64_type().const_int(i as u64, false);
+                    self.builder
+                        .build_call(init, &[list.into(), idx.into(), v.into()], "dynlistinit")
+                        .ok()?;
+                }
+                some(list)
+            }
+            Inst::DynListGet { list, index } => {
+                let lv = self.val(values, *list)?;
+                let iv = self.ival(values, *index)?;
+                // verificação de limites (negativos do fim, OOB → flag), como `list_get_checked`,
+                // mas com o `len`/`get` dinâmicos.
+                let r = self.dyn_list_get_checked(lv, iv)?;
+                some(r)
+            }
+            Inst::DynListLen { list } => {
+                let lv = self.val(values, *list)?;
+                let lenfn = self.module.get_function("ayize_rt_dyn_list_len")?;
+                let n = self
+                    .builder
+                    .build_call(lenfn, &[lv.into()], "dynlistlen")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(n)
+            }
+            Inst::DynListPush { list, value } => {
+                let lv = self.val(values, *list)?;
+                let v = self.val(values, *value)?;
+                let pushfn = self.module.get_function("ayize_rt_dyn_list_push")?;
+                self.builder
+                    .build_call(pushfn, &[lv.into(), v.into()], "dynlistpush")
+                    .ok()?;
+                Some(None)
+            }
+            Inst::DynListSet { list, index, value } => {
+                let lv = self.val(values, *list)?;
+                let iv = self.ival(values, *index)?;
+                let v = self.val(values, *value)?;
+                self.dyn_list_set_checked(lv, iv, v)?;
+                Some(None)
+            }
+            // Não deveria chegar aqui (has_unsupported() já filtrou); defensivo.
+            Inst::Unsupported => None,
         }
+    }
+
+    /// Um `AyValue` constante `Nil` (`{ tag = TAG_NIL, payload = 0 }`) para inicializar slots
+    /// dinâmicos. Tem de bater com `TAG_NIL` do `ayize-rt`.
+    fn ayval_const_nil(&self) -> BasicValueEnum<'ctx> {
+        let i64t = self.ctx.i64_type();
+        let nil_tag = i64t.const_int(3 /* TAG_NIL */, false);
+        let zero = i64t.const_zero();
+        ayval_ty(self.ctx).const_named_struct(&[nil_tag.into(), zero.into()]).into()
     }
 
     /// Emite uma chamada a `ayize_rt_retain(obj)` (incrementa a contagem de referências).
@@ -794,6 +1022,29 @@ impl<'ctx> Codegen<'ctx> {
         let release = self.module.get_function("ayize_rt_release")?;
         self.builder.build_call(release, &[obj.into()], "release").ok()?;
         Some(())
+    }
+
+    /// `retain` de um valor refcontado conforme o seu TIPO MIR: `Str`/`List` → `ayize_rt_retain`
+    /// (ponteiro); `Dynamic` → `ayize_rt_val_retain` (AyValue por valor, no-op para escalares).
+    fn retain_ty(&self, ty: &Ty, v: BasicValueEnum<'ctx>) -> Option<()> {
+        if matches!(ty, Ty::Dynamic) {
+            let f = self.module.get_function("ayize_rt_val_retain")?;
+            self.builder.build_call(f, &[v.into()], "valretain").ok()?;
+            Some(())
+        } else {
+            self.rt_retain(v)
+        }
+    }
+
+    /// `release` de um valor refcontado conforme o seu TIPO MIR (ver `retain_ty`).
+    fn release_ty(&self, ty: &Ty, v: BasicValueEnum<'ctx>) -> Option<()> {
+        if matches!(ty, Ty::Dynamic) {
+            let f = self.module.get_function("ayize_rt_val_release")?;
+            self.builder.build_call(f, &[v.into()], "valrelease").ok()?;
+            Some(())
+        } else {
+            self.rt_release(v)
+        }
     }
 
     /// Cria um array global `i8` com os `bytes` (sem NUL extra) e devolve um ponteiro para
@@ -1120,6 +1371,82 @@ impl<'ctx> Codegen<'ctx> {
         Some(())
     }
 
+    /// `list[index]` numa lista DINÂMICA, VERIFICADO por limites — espelho do
+    /// `list_get_checked` mas com `ayize_rt_dyn_list_len`/`ayize_rt_dyn_list_get` (elementos
+    /// `AyValue`). OOB acende o MESMO flag de overflow/erro → fallback (E0502). Devolve um
+    /// `AyValue` (borrow — o `dyn_list_get` não retém; o consumidor retém se guardar).
+    fn dyn_list_get_checked(
+        &self,
+        list: BasicValueEnum<'ctx>,
+        index: IntValue<'ctx>,
+    ) -> Option<BasicValueEnum<'ctx>> {
+        let bd = &self.builder;
+        let (i64t, i32t) = (self.ctx.i64_type(), self.ctx.i32_type());
+        let lenfn = self.module.get_function("ayize_rt_dyn_list_len")?;
+        let len = bd
+            .build_call(lenfn, &[list.into()], "dlen")
+            .ok()?
+            .try_as_basic_value()
+            .left()?
+            .into_int_value();
+        let zero = i64t.const_zero();
+        let is_neg = bd.build_int_compare(IntPredicate::SLT, index, zero, "ineg").ok()?;
+        let plus = bd.build_int_add(index, len, "iplus").ok()?;
+        let norm = bd.build_select(is_neg, plus, index, "norm").ok()?.into_int_value();
+        let lt0 = bd.build_int_compare(IntPredicate::SLT, norm, zero, "lt0").ok()?;
+        let gelen = bd.build_int_compare(IntPredicate::SGE, norm, len, "gelen").ok()?;
+        let bad = bd.build_or(lt0, gelen, "oob").ok()?;
+        let cur = bd.build_load(i32t, self.overflow, "ofl").ok()?.into_int_value();
+        let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
+        let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
+        bd.build_store(self.overflow, merged).ok()?;
+        // índice seguro: 0 quando inválido (a lista dinâmica aloca >= 2 slots → o elemento 0
+        // existe sempre; o valor é descartado porque o flag de erro já disparou).
+        let safe_idx = bd.build_select(bad, zero, norm, "safeidx").ok()?.into_int_value();
+        let getfn = self.module.get_function("ayize_rt_dyn_list_get")?;
+        let got = bd
+            .build_call(getfn, &[list.into(), safe_idx.into()], "dget")
+            .ok()?
+            .try_as_basic_value()
+            .left()?;
+        Some(got)
+    }
+
+    /// `xs[i] = v` numa lista DINÂMICA, VERIFICADO por limites — espelho do `list_set_checked`
+    /// com `ayize_rt_dyn_list_set` (liberta o antigo, retém o novo). OOB → mesmo flag (E0502).
+    fn dyn_list_set_checked(
+        &self,
+        list: BasicValueEnum<'ctx>,
+        index: IntValue<'ctx>,
+        v: BasicValueEnum<'ctx>,
+    ) -> Option<()> {
+        let bd = &self.builder;
+        let (i64t, i32t) = (self.ctx.i64_type(), self.ctx.i32_type());
+        let lenfn = self.module.get_function("ayize_rt_dyn_list_len")?;
+        let len = bd
+            .build_call(lenfn, &[list.into()], "dlen")
+            .ok()?
+            .try_as_basic_value()
+            .left()?
+            .into_int_value();
+        let zero = i64t.const_zero();
+        let is_neg = bd.build_int_compare(IntPredicate::SLT, index, zero, "ineg").ok()?;
+        let plus = bd.build_int_add(index, len, "iplus").ok()?;
+        let norm = bd.build_select(is_neg, plus, index, "norm").ok()?.into_int_value();
+        let lt0 = bd.build_int_compare(IntPredicate::SLT, norm, zero, "lt0").ok()?;
+        let gelen = bd.build_int_compare(IntPredicate::SGE, norm, len, "gelen").ok()?;
+        let bad = bd.build_or(lt0, gelen, "oob").ok()?;
+        let cur = bd.build_load(i32t, self.overflow, "ofl").ok()?.into_int_value();
+        let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
+        let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
+        bd.build_store(self.overflow, merged).ok()?;
+        let safe_idx = bd.build_select(bad, zero, norm, "safeidx").ok()?.into_int_value();
+        let setfn = self.module.get_function("ayize_rt_dyn_list_set")?;
+        bd.build_call(setfn, &[list.into(), safe_idx.into(), v.into()], "dset")
+            .ok()?;
+        Some(())
+    }
+
     /// Potência inteira VERIFICADA: espelha `a.checked_pow` do interpretador. Expoente
     /// negativo (`E0512`) e overflow acendem o flag → fallback. Faz-se por um laço de
     /// multiplicações verificadas (o expoente é um valor de runtime).
@@ -1218,6 +1545,11 @@ impl<'ctx> Codegen<'ctx> {
         // `print` falharia a resolução no JIT.
         bind_runtime(&engine, &self.module)?;
 
+        // Limpa o flag de erro DINÂMICO (estado global do runtime, partilhado in-process com
+        // este teste/CLI) antes de correr `main` — para que um erro de uma execução anterior
+        // não contamine esta. (O flag de overflow é por-módulo, reiniciado a cada JIT.)
+        ayize_rt::ayize_rt_dyn_error_clear();
+
         // SAFETY: a assinatura bate com a declarada, e o módulo foi verificado.
         let result = unsafe {
             if ret_unit {
@@ -1246,7 +1578,11 @@ impl<'ctx> Codegen<'ctx> {
                 .call()
                 != 0
         };
-        if overflowed {
+        // erro DINÂMICO (tipo/div0/overflow numa op `AyValue`) → None (fallback ao interp, que
+        // dá o código/mensagem exactos). Lê-se DIRECTO da fn Rust do `ayize-rt` (in-process).
+        let dyn_errored = ayize_rt::ayize_rt_dyn_error() != 0;
+        if overflowed || dyn_errored {
+            ayize_rt::ayize_rt_dyn_error_clear();
             return None;
         }
         Some(result)
@@ -1344,10 +1680,25 @@ impl<'ctx> Codegen<'ctx> {
         // de forma observável, como o interpretador. Faz-se DEPOIS de `ayize_main` (o flag já
         // reflecte tudo o que correu) e ANTES de formatar/imprimir o resultado.
         let flag = self.builder.build_load(i32t, self.overflow, "errflag").ok()?.into_int_value();
-        let errored = self
+        let ovf_err = self
             .builder
             .build_int_compare(IntPredicate::NE, flag, i32t.const_zero(), "haserr")
             .ok()?;
+        // também o flag de erro DINÂMICO (`ayize_rt_dyn_error()` != 0): erro de tipo/div0/
+        // overflow numa op `AyValue`. No AOT não há interpretador para o código exacto → aborta.
+        let dyn_err_fn = self.module.get_function("ayize_rt_dyn_error")?;
+        let dyn_flag = self
+            .builder
+            .build_call(dyn_err_fn, &[], "dynerr")
+            .ok()?
+            .try_as_basic_value()
+            .left()?
+            .into_int_value();
+        let dyn_errored = self
+            .builder
+            .build_int_compare(IntPredicate::NE, dyn_flag, self.ctx.i64_type().const_zero(), "hasdynerr")
+            .ok()?;
+        let errored = self.builder.build_or(ovf_err, dyn_errored, "anyerr").ok()?;
         let err_bb = self.ctx.append_basic_block(main_fn, "rt_error");
         let ok_bb = self.ctx.append_basic_block(main_fn, "rt_ok");
         self.builder.build_conditional_branch(errored, err_bb, ok_bb).ok()?;
@@ -1541,6 +1892,48 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_list_set_raw", ayize_rt::ayize_rt_list_set_raw as *const () as usize),
         ("ayize_rt_list_get_raw", ayize_rt::ayize_rt_list_get_raw as *const () as usize),
         ("ayize_rt_list_push_raw", ayize_rt::ayize_rt_list_push_raw as *const () as usize),
+        // ── AyValue dinâmico (AEP-0019 Fase 4) ──
+        ("ayize_rt_box_int", ayize_rt::ayize_rt_box_int as *const () as usize),
+        ("ayize_rt_box_float", ayize_rt::ayize_rt_box_float as *const () as usize),
+        ("ayize_rt_box_bool", ayize_rt::ayize_rt_box_bool as *const () as usize),
+        ("ayize_rt_box_nil", ayize_rt::ayize_rt_box_nil as *const () as usize),
+        ("ayize_rt_box_str", ayize_rt::ayize_rt_box_str as *const () as usize),
+        ("ayize_rt_box_list", ayize_rt::ayize_rt_box_list as *const () as usize),
+        ("ayize_rt_val_tag", ayize_rt::ayize_rt_val_tag as *const () as usize),
+        ("ayize_rt_unbox_int", ayize_rt::ayize_rt_unbox_int as *const () as usize),
+        ("ayize_rt_unbox_float", ayize_rt::ayize_rt_unbox_float as *const () as usize),
+        ("ayize_rt_unbox_bool", ayize_rt::ayize_rt_unbox_bool as *const () as usize),
+        ("ayize_rt_unbox_str", ayize_rt::ayize_rt_unbox_str as *const () as usize),
+        ("ayize_rt_unbox_list", ayize_rt::ayize_rt_unbox_list as *const () as usize),
+        ("ayize_rt_val_retain", ayize_rt::ayize_rt_val_retain as *const () as usize),
+        ("ayize_rt_val_release", ayize_rt::ayize_rt_val_release as *const () as usize),
+        ("ayize_rt_dyn_add", ayize_rt::ayize_rt_dyn_add as *const () as usize),
+        ("ayize_rt_dyn_sub", ayize_rt::ayize_rt_dyn_sub as *const () as usize),
+        ("ayize_rt_dyn_mul", ayize_rt::ayize_rt_dyn_mul as *const () as usize),
+        ("ayize_rt_dyn_div", ayize_rt::ayize_rt_dyn_div as *const () as usize),
+        ("ayize_rt_dyn_mod", ayize_rt::ayize_rt_dyn_mod as *const () as usize),
+        ("ayize_rt_dyn_pow", ayize_rt::ayize_rt_dyn_pow as *const () as usize),
+        ("ayize_rt_dyn_and", ayize_rt::ayize_rt_dyn_and as *const () as usize),
+        ("ayize_rt_dyn_or", ayize_rt::ayize_rt_dyn_or as *const () as usize),
+        ("ayize_rt_dyn_eq", ayize_rt::ayize_rt_dyn_eq as *const () as usize),
+        ("ayize_rt_dyn_ne", ayize_rt::ayize_rt_dyn_ne as *const () as usize),
+        ("ayize_rt_dyn_lt", ayize_rt::ayize_rt_dyn_lt as *const () as usize),
+        ("ayize_rt_dyn_le", ayize_rt::ayize_rt_dyn_le as *const () as usize),
+        ("ayize_rt_dyn_gt", ayize_rt::ayize_rt_dyn_gt as *const () as usize),
+        ("ayize_rt_dyn_ge", ayize_rt::ayize_rt_dyn_ge as *const () as usize),
+        ("ayize_rt_dyn_neg", ayize_rt::ayize_rt_dyn_neg as *const () as usize),
+        ("ayize_rt_dyn_not", ayize_rt::ayize_rt_dyn_not as *const () as usize),
+        ("ayize_rt_dyn_truthy", ayize_rt::ayize_rt_dyn_truthy as *const () as usize),
+        ("ayize_rt_dyn_print", ayize_rt::ayize_rt_dyn_print as *const () as usize),
+        ("ayize_rt_dyn_to_str", ayize_rt::ayize_rt_dyn_to_str as *const () as usize),
+        ("ayize_rt_dyn_list_new", ayize_rt::ayize_rt_dyn_list_new as *const () as usize),
+        ("ayize_rt_dyn_list_len", ayize_rt::ayize_rt_dyn_list_len as *const () as usize),
+        ("ayize_rt_dyn_list_get", ayize_rt::ayize_rt_dyn_list_get as *const () as usize),
+        ("ayize_rt_dyn_list_init", ayize_rt::ayize_rt_dyn_list_init as *const () as usize),
+        ("ayize_rt_dyn_list_set", ayize_rt::ayize_rt_dyn_list_set as *const () as usize),
+        ("ayize_rt_dyn_list_push", ayize_rt::ayize_rt_dyn_list_push as *const () as usize),
+        ("ayize_rt_dyn_error", ayize_rt::ayize_rt_dyn_error as *const () as usize),
+        ("ayize_rt_dyn_error_clear", ayize_rt::ayize_rt_dyn_error_clear as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -1600,6 +1993,61 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_list_push_raw", void.fn_type(&[ptr.into(), i64t.into()], false));
     // ayize_rt_abort_error() -> ! (noreturn) — usado SÓ pelo AOT no caminho de erro.
     decl("ayize_rt_abort_error", void.fn_type(&[], false));
+
+    // ── Valores DINÂMICOS *tagged* `AyValue` (AEP-0019 Fase 4) ──
+    // O `AyValue` é o agregado `{ i64, i64 }` passado/devolvido por valor.
+    let ayv = ayval_ty(ctx);
+    let ayvt: inkwell::types::BasicTypeEnum = ayv.into();
+    // boxing: box_int(i64)->AyValue, _float(f64), _bool(i8), _nil(), _str(ptr), _list(ptr)
+    decl("ayize_rt_box_int", ayv.fn_type(&[i64t.into()], false));
+    decl("ayize_rt_box_float", ayv.fn_type(&[f64t.into()], false));
+    decl("ayize_rt_box_bool", ayv.fn_type(&[i8t.into()], false));
+    decl("ayize_rt_box_nil", ayv.fn_type(&[], false));
+    decl("ayize_rt_box_str", ayv.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_box_list", ayv.fn_type(&[ptr.into()], false));
+    // unbox/typecheck: tag(AyValue)->i64; unbox_int(AyValue)->i64; _float->f64; _bool->i8;
+    //                  _str->ptr; _list->ptr
+    decl("ayize_rt_val_tag", i64t.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_unbox_int", i64t.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_unbox_float", f64t.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_unbox_bool", i8t.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_unbox_str", ptr.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_unbox_list", ptr.fn_type(&[ayvt.into()], false));
+    // refcount: val_retain(AyValue); val_release(AyValue)
+    decl("ayize_rt_val_retain", void.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_val_release", void.fn_type(&[ayvt.into()], false));
+    // dyn arith: dyn_add/sub/mul/div/mod/pow(AyValue, AyValue) -> AyValue
+    for name in [
+        "ayize_rt_dyn_add", "ayize_rt_dyn_sub", "ayize_rt_dyn_mul", "ayize_rt_dyn_div",
+        "ayize_rt_dyn_mod", "ayize_rt_dyn_pow", "ayize_rt_dyn_and", "ayize_rt_dyn_or",
+    ] {
+        decl(name, ayv.fn_type(&[ayvt.into(), ayvt.into()], false));
+    }
+    // dyn cmp: dyn_eq/ne/lt/le/gt/ge(AyValue, AyValue) -> i8
+    for name in [
+        "ayize_rt_dyn_eq", "ayize_rt_dyn_ne", "ayize_rt_dyn_lt", "ayize_rt_dyn_le",
+        "ayize_rt_dyn_gt", "ayize_rt_dyn_ge",
+    ] {
+        decl(name, i8t.fn_type(&[ayvt.into(), ayvt.into()], false));
+    }
+    // dyn unary: dyn_neg(AyValue)->AyValue; dyn_not(AyValue)->AyValue
+    decl("ayize_rt_dyn_neg", ayv.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_dyn_not", ayv.fn_type(&[ayvt.into()], false));
+    // dyn_truthy(AyValue)->i8; dyn_print(AyValue); dyn_to_str(AyValue)->ptr
+    decl("ayize_rt_dyn_truthy", i8t.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_dyn_print", void.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_dyn_to_str", ptr.fn_type(&[ayvt.into()], false));
+    // listas dinâmicas: new(i64)->ptr; len(ptr)->i64; get(ptr,i64)->AyValue;
+    //                   init(ptr,i64,AyValue); set(ptr,i64,AyValue); push(ptr,AyValue)
+    decl("ayize_rt_dyn_list_new", ptr.fn_type(&[i64t.into()], false));
+    decl("ayize_rt_dyn_list_len", i64t.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_dyn_list_get", ayv.fn_type(&[ptr.into(), i64t.into()], false));
+    decl("ayize_rt_dyn_list_init", void.fn_type(&[ptr.into(), i64t.into(), ayvt.into()], false));
+    decl("ayize_rt_dyn_list_set", void.fn_type(&[ptr.into(), i64t.into(), ayvt.into()], false));
+    decl("ayize_rt_dyn_list_push", void.fn_type(&[ptr.into(), ayvt.into()], false));
+    // flag de erro dinâmico: dyn_error()->i64; dyn_error_clear()
+    decl("ayize_rt_dyn_error", i64t.fn_type(&[], false));
+    decl("ayize_rt_dyn_error_clear", void.fn_type(&[], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -1613,7 +2061,17 @@ fn inst_owns_ref(inst: &Inst) -> bool {
         Inst::StrConst(_)
         | Inst::StrConcat { .. }
         | Inst::ToStr { .. }
-        | Inst::ListNew { .. } => true,
+        | Inst::ListNew { .. }
+        // valores dinâmicos NOVOS com +1: `Box` (retém o payload), `DynToStr`/`DynListNew`
+        // (alocam), `DynBinary` (ex.: concat de strings devolve um AyValue Str com +1; para
+        // resultados escalares o `val_release` é no-op). `DynListGet`/`Unbox` são *borrows*
+        // (não retêm) — NÃO são donos. `DynUnary` produz só escalares (val_release no-op),
+        // mas marcamo-lo também por uniformidade (no-op seguro).
+        | Inst::Box { .. }
+        | Inst::DynToStr { .. }
+        | Inst::DynListNew { .. }
+        | Inst::DynBinary { .. }
+        | Inst::DynUnary { .. } => true,
         Inst::Call { ret_ty, .. } => is_ref_ty(ret_ty),
         _ => false,
     }
@@ -1629,9 +2087,16 @@ fn scalar_llvm_ty<'ctx>(ctx: &'ctx Context, t: &Ty) -> Option<BasicTypeEnum<'ctx
     }
 }
 
-/// O tipo LLVM de QUALQUER tipo MIR do subset: escalares directos; struct/tuplo/string
-/// por ponteiro (semântica de referência para structs e strings refcontadas; agregado
-/// por-valor para tuplos, mas passado/guardado como ponteiro). `None` para tipos
+/// O tipo LLVM do `AyValue` dinâmico: um agregado `{ i64 tag, i64 payload }` (dois eightbytes),
+/// passado por valor (a ABI System V coloca-o em dois registos i64) — tem de bater com o
+/// `#[repr(C)] struct AyValue { tag: i64, payload: i64 }` do `ayize-rt`.
+fn ayval_ty(ctx: &Context) -> StructType<'_> {
+    let i64t = ctx.i64_type();
+    ctx.struct_type(&[i64t.into(), i64t.into()], false)
+}
+
+/// O tipo LLVM de QUALQUER tipo MIR do subset: escalares directos; struct/tuplo/string/lista
+/// por ponteiro; `Dynamic` como o agregado `AyValue` por valor. `None` para tipos
 /// não-compiláveis (incl. `Unit`, que não tem representação de VALOR — só de retorno).
 fn llvm_ty<'ctx>(
     ctx: &'ctx Context,
@@ -1645,16 +2110,19 @@ fn llvm_ty<'ctx>(
         Ty::Str | Ty::List(_) | Ty::Struct(_) | Ty::Tuple(_) => {
             Some(ctx.ptr_type(AddressSpace::default()).into())
         }
+        // valor dinâmico → o agregado `AyValue` (passado/guardado por valor).
+        Ty::Dynamic => Some(ayval_ty(ctx).into()),
         _ => None,
     }
 }
 
-/// `true` se `ty` é um tipo REFCONTADO (uma `AyStr` ou `AyList`): tem de ser retido/
-/// libertado pela disciplina de refcount (slot detém +1; temporário-dono libertado no fim
-/// do bloco; arg/retorno transferem posse). Structs/tuplos NÃO são refcontados (vivem numa
-/// `alloca` por valor, semântica de referência via ponteiro mas sem heap/refcount).
+/// `true` se `ty` carrega uma referência refcontada que tem de ser retida/libertada pela
+/// disciplina de refcount (slot detém +1; temporário-dono libertado no fim do bloco; arg/
+/// retorno transferem posse). São: `Str`/`List` (`AyStr`/`AyList`) e `Dynamic` (um `AyValue`
+/// pode carregar um Str/List no payload — `val_retain`/`val_release` tratam-no, no-op para
+/// escalares). Structs/tuplos NÃO são refcontados (vivem numa `alloca` por valor).
 fn is_ref_ty(ty: &Ty) -> bool {
-    matches!(ty, Ty::Str | Ty::List(_))
+    matches!(ty, Ty::Str | Ty::List(_) | Ty::Dynamic)
 }
 
 /// O tipo de ARMAZENAMENTO de um local (a `alloca`): escalares directos; struct/tuplo
@@ -2087,14 +2555,19 @@ mod tests {
     }
 
     #[test]
-    fn jit_list_de_strings_cai_no_interp() {
-        // lista de strings: elemento não-escalar → Dynamic → fallback.
-        assert_eq!(jit_main("fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }"), None);
+    fn jit_list_de_strings_compila() {
+        // lista de strings → `List(Dynamic)` (AyValue), suportada nativamente (esta fatia).
+        assert_eq!(jit_main("fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }"), Some(JitValue::Unit));
+        // index/len de uma lista de strings, devolvendo um int.
+        assert_eq!(int("fn main() -> int { let xs = [\"a\", \"b\", \"c\"]  return xs.len() }"), Some(3));
     }
 
     #[test]
-    fn jit_list_heterogenea_cai_no_interp() {
-        assert_eq!(jit_main("fn main() -> int { let xs = [1, 2.0]  return 0 }"), None);
+    fn jit_list_heterogenea_compila() {
+        // lista heterogénea `[1, "a", true]` → `List(Dynamic)`, compila nativamente.
+        assert_eq!(int("fn main() -> int { let xs = [1, \"a\", true]  return xs.len() }"), Some(3));
+        // mista numérica `[1, 2.0]` também (não coage → dinâmica).
+        assert_eq!(int("fn main() -> int { let xs = [1, 2.0]  return xs.len() }"), Some(2));
     }
 
     #[test]
@@ -2152,9 +2625,9 @@ mod tests {
     }
 
     #[test]
-    fn jit_list_push_string_cai_no_interp() {
-        // push de string numa lista escalar (ou list-of-strings) → Dynamic → fallback.
-        assert_eq!(jit_main("fn main() { let mut xs = [\"a\"]  xs.push(\"b\") }"), None);
+    fn jit_list_push_dinamica_compila() {
+        // push numa lista de strings (`List(Dynamic)`) → boxa o argumento; suportado nativo.
+        assert_eq!(int("fn main() -> int { let mut xs = [\"a\"]  xs.push(\"b\")  return xs.len() }"), Some(2));
     }
 
     #[test]
@@ -2195,5 +2668,107 @@ mod tests {
                    fn faz() -> [int] { return [1, 2, 3, 4] } \
                    fn main() -> int { return soma(faz()) }";
         assert_eq!(live_delta(src), 0);
+    }
+
+    // ── Valores DINÂMICOS / HETEROGÉNEOS — AyValue (AEP-0019 Fase 4) ──────────────────
+
+    #[test]
+    fn jit_heterogeneous_list_for_print() {
+        // o caso canónico do AEP: itera uma lista heterogénea e imprime cada elemento.
+        let src = "fn main() { let xs = [1, \"two\", true]  for x in xs { print(x) } }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_dyn_list_index_e_len() {
+        assert_eq!(int("fn main() -> int { let xs = [1, \"a\", true]  return xs.len() }"), Some(3));
+    }
+
+    #[test]
+    fn jit_dyn_list_index_negativo() {
+        // index dinâmico (negativo do fim) de uma lista heterogénea, depois print.
+        let src = "fn main() { let xs = [1, \"a\", true]  print(xs[-1]) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_dyn_list_push_e_index_assign() {
+        let src = "fn main() -> int { let mut xs = [1, \"a\"]  xs.push(true)  xs[0] = 9  return xs.len() }";
+        assert_eq!(int(src), Some(3));
+    }
+
+    #[test]
+    fn jit_dyn_list_aliasing_push() {
+        // aliasing preservado também numa lista dinâmica (handle partilhado).
+        let src = "fn main() -> int { let xs = [1, \"a\"]  let ys = xs  ys.push(true)  return xs.len() }";
+        assert_eq!(int(src), Some(3));
+    }
+
+    #[test]
+    fn jit_dyn_list_oob_cai_no_interp() {
+        // OOB numa lista dinâmica acende o flag → fallback (E0502 no interp).
+        assert_eq!(jit_main("fn main() { let xs = [1, \"a\"]  print(xs[9]) }"), None);
+    }
+
+    #[test]
+    fn jit_dyn_type_error_cai_no_interp() {
+        // somar um valor dinâmico string a um int em runtime → E0510 (flag dinâmico) → fallback.
+        let src = "fn main() -> int { let xs = [1, \"a\"]  let total = xs[0] + xs[1]  return 0 }";
+        assert_eq!(jit_main(src), None);
+    }
+
+    #[test]
+    fn jit_dyn_arith_int_em_runtime() {
+        // os elementos são dinâmicos (lista heterogénea), mas em runtime são int+int: a soma
+        // dinâmica devolve um int e NÃO cai no interpretador (compila via DynBinary).
+        let src = "fn main() -> int { let xs = [10, \"a\", 20]  let s = xs[0] + xs[2]  if s == 30 { return 1 } return 0 }";
+        assert_eq!(int(src), Some(1));
+    }
+
+    #[test]
+    fn jit_dyn_nil_print() {
+        // um nil dinâmico (op de runtime em erro produz nil; aqui via lista com nil literal
+        // não existe — usamos uma comparação dinâmica que é false e imprime via interp). Em vez
+        // disso, testamos o print de uma string dinâmica concatenada.
+        let src = "fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn leakfree_heterogeneous_list_loop() {
+        // STRESS: constrói uma lista heterogénea (com strings) a cada iteração → o release
+        // recursivo dos AyValue de heap tem de a deixar leak-free.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 50000 {\n    let xs = [i, \"x\", true]\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_dyn_list_push_strings_loop() {
+        // STRESS: empurra strings (boxadas) para uma lista dinâmica num laço (vários reallocs +
+        // payloads de heap) → leak-free.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 5000 {\n    let mut xs = [\"a\", i]\n    xs.push(\"b\")\n    xs.push(\"c\")\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_dyn_for_print() {
+        let src = "fn main() { let xs = [1, \"two\", true]  for x in xs { print(x) } }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    // ── Genuinamente NÃO suportado: continua a cair no interpretador (distinção honesta) ──
+
+    #[test]
+    fn stdlib_call_cai_no_interp() {
+        // chamada a uma fn de stdlib (math.sqrt) — fora do subset nativo → fallback (NÃO um
+        // resultado errado). Confirma a distinção suportado-dinâmico vs genuinamente-não-suportado.
+        let src = "import math\nfn main() -> float { return math.sqrt(16.0) }";
+        assert_eq!(jit_main(src), None);
+    }
+
+    #[test]
+    fn empty_list_cai_no_interp() {
+        // lista vazia: tipo de elemento desconhecido → fallback.
+        assert_eq!(jit_main("fn main() -> int { let xs = []  return xs.len() }"), None);
     }
 }
