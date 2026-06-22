@@ -9,6 +9,7 @@ pub mod eval_mir;
 pub mod ir;
 pub mod lower;
 pub mod mir;
+pub mod stdlib_allow;
 
 #[cfg(feature = "llvm")]
 pub mod llvm;

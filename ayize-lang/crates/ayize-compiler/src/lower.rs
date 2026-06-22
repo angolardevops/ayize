@@ -613,7 +613,11 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     //    com índices `base + i` (acima de TODAS as funções/métodos), e anexadas no fim — por isso
     //    o `base` é o nº total de funções+métodos já registadas.
     let base = out.func_idx.len() as u32;
-    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new() });
+    // os nomes dos módulos importados (`import math` → `"math"`), para o lowering reconhecer
+    // `math.sqrt(...)` como uma chamada à stdlib (AEP-0022). O 1º elemento de cada par é o nome.
+    let imports: std::collections::HashSet<String> =
+        prog.imports.iter().map(|(name, _)| name.clone()).collect();
+    let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports });
     for f in &prog.functions {
         let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
@@ -775,6 +779,11 @@ struct LiftAccum {
     base: u32,
     /// As funções içadas, por ordem de índice (`base + i`).
     funcs: Vec<MirFunction>,
+    /// Os módulos IMPORTADOS pelo programa (`import math` → `"math"`) — para o lowering decidir se
+    /// `math.sqrt(...)` é uma chamada à stdlib (AEP-0022). Partilhado por todos os `Ctx` via o
+    /// mesmo `RefCell` que já transporta as funções içadas (evita threadar um novo argumento por
+    /// toda a cadeia de lowering). Só-lido durante o lowering dos corpos.
+    imports: std::collections::HashSet<String>,
 }
 
 /// O contexto de lowering de UMA função.
@@ -847,6 +856,13 @@ impl Ctx<'_> {
     fn pop_scope(&mut self) {
         self.scope.pop();
     }
+    /// `true` se `name` é um módulo IMPORTADO pelo programa (`import math` → reconhece `"math"`).
+    /// Usado para decidir se `math.sqrt(...)` é uma chamada à stdlib (AEP-0022). Um nome que
+    /// também é um local (shadow) NÃO conta — o chamador verifica o escopo primeiro.
+    fn is_imported_module(&self, name: &str) -> bool {
+        self.lifted.borrow().imports.contains(name)
+    }
+
     /// Marca a função como não-compilável (fallback ao interpretador) e devolve um valor
     /// `Unsupported`.
     fn poison(&mut self) -> MVal {
@@ -3275,6 +3291,18 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     let (fname, self_val): (String, Option<MVal>) = match callee {
         Expr::Ident(n) => (n.clone(), None),
         Expr::Field { base, name } => {
+            // Chamada à stdlib VALOR-PURA: `math.sqrt(x)`, `json.parse(s)` — onde `base` é um módulo
+            // IMPORTADO (não um local shadow) e `(module, func)` está na allow-list (AEP-0022 Fase 1).
+            // Baixa para `StdCall` (a ponte de marshalling) em vez de envenenar. Fora da allow-list
+            // (ou módulo não-importado) → cai nos caminhos seguintes (métodos nativos / fallback).
+            if let Expr::Ident(m) = base.as_ref() {
+                if ctx.lookup(m).is_none()
+                    && ctx.is_imported_module(m)
+                    && crate::stdlib_allow::is_value_pure_fn(m, name)
+                {
+                    return lower_std_call(ctx, m, name, args);
+                }
+            }
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
             // Métodos de mapa/conjunto (AEP-0019 Fase 4) — despacho pelo kind rastreado, já que
@@ -3409,6 +3437,46 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             ret_ty: ret_ty.clone(),
         },
         ret_ty,
+    )
+}
+
+/// Baixa uma chamada à stdlib VALOR-PURA `module.func(args...)` para a ponte de marshalling
+/// (`Inst::StdCall`) — AEP-0022 Fase 1. Lowra cada argumento, boxa-o para `AyValue` (`Dynamic`)
+/// — convertendo uma lista ESCALAR numa dinâmica *tagged* primeiro (`ScalarListToDyn`), para a
+/// ponte a conseguir marshallar — e emite `StdCall { module, func, args }`. O resultado é
+/// `Ty::Dynamic` (a stdlib é dinâmica). Um argumento não-boxável (struct/tuplo aninhado) → o
+/// `box_to_dynamic` envenena (fallback honesto). O pré-requisito (módulo importado + allow-list)
+/// já foi verificado pelo chamador.
+fn lower_std_call(ctx: &mut Ctx, module: &str, func: &str, args: &[Expr]) -> MVal {
+    let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
+    for a in args {
+        let v = lower_expr_mir(ctx, a);
+        if ctx.poisoned {
+            return v;
+        }
+        let vty = ctx.ty_of(v);
+        let boxed = match &vty {
+            // lista ESCALAR (I64/F64): converte para uma dinâmica *tagged* antes de boxar — a ponte
+            // só marshala listas com tag por elemento.
+            Ty::List(elem) if matches!(**elem, Ty::I64 | Ty::F64) => {
+                let elem_is_float = matches!(**elem, Ty::F64);
+                ctx.b.emit(MInst::ScalarListToDyn { list: v, elem_is_float }, Ty::Dynamic)
+            }
+            // tudo o resto (escalar/Str/List(Dynamic)/Map/Set/Result/Dynamic) → o box uniforme.
+            _ => ctx.box_to_dynamic(v),
+        };
+        if ctx.poisoned {
+            return boxed;
+        }
+        argv.push(boxed);
+    }
+    ctx.b.emit(
+        MInst::StdCall {
+            module: module.to_string(),
+            func: func.to_string(),
+            args: argv,
+        },
+        Ty::Dynamic,
     )
 }
 

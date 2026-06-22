@@ -143,6 +143,19 @@ pub extern "C" fn ayize_rt_dyn_error_clear() {
     DYN_ERROR.store(0, Ordering::Relaxed);
 }
 
+/// Acende o flag de erro dinâmico com um `code` E05xx arbitrário, a partir de OUTRO crate (a
+/// ponte da stdlib `ayize-rt-std`, AEP-0022). É a forma pública de `set_dyn_error`: a ponte
+/// `ayize_rt_call`/`ayize_rt_method` mapeia um `Err(code_msg)` da stdlib para o MESMO flag
+/// global (`DYN_ERROR`) que o resto do runtime já usa, para que o JIT caia no interpretador e o
+/// AOT aborte como em qualquer outro erro de runtime. O `code` é o número E05xx (ex.: 533);
+/// `0` é ignorado (não há erro). Não sobrescreve um erro já presente (fica com o primeiro).
+#[no_mangle]
+pub extern "C" fn ayize_rt_set_dyn_error(code: i64) {
+    if code != 0 {
+        set_dyn_error(code);
+    }
+}
+
 /// Acende o flag E0547 (nenhum braço de `match` casou). Chamado pelo código gerado no ramo
 /// `default` de um `match-expr` de enum EXAUSTIVO (sem `_`): provavelmente inalcançável, mas se um
 /// valor de tipo inesperado lá chegar, o native sinaliza o MESMO erro que o interpretador (E0547),
@@ -391,6 +404,18 @@ pub unsafe extern "C" fn ayize_rt_str_eq(a: *const AyStr, b: *const AyStr) -> i8
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_str_len(s: *const AyStr) -> i64 {
     (*s).len as i64
+}
+
+/// Ponteiro para o primeiro byte UTF-8 do payload de uma `AyStr` (acessor PÚBLICO, para a ponte
+/// `ayize-rt-std` ler os bytes de uma string ao marshallar `AyValue` → `Value` — AEP-0022). Os
+/// bytes vivem na MESMA alocação, logo a seguir ao cabeçalho; ler `ayize_rt_str_len` bytes a
+/// partir deste ponteiro dá a string completa. NÃO transfere posse (é um *borrow*).
+///
+/// # Safety
+/// `s` tem de apontar para uma `AyStr` válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_str_bytes(s: *const AyStr) -> *const u8 {
+    str_bytes_ptr(s)
 }
 
 // ── Listas escalares homogéneas imutáveis (AEP-0019 Fase 4) ──────────────────────────
@@ -1380,6 +1405,31 @@ pub unsafe extern "C" fn ayize_rt_dyn_list_push(l: *mut AyList, v: AyValue) {
     ayize_rt_list_push_raw(l, v.payload);
 }
 
+/// Converte uma lista ESCALAR (`KIND_LIST`, slots i64/f64 crus) numa lista DINÂMICA NOVA
+/// (`KIND_DYNLIST`, elementos `AyValue`), boxando cada slot como `Int` (se `elem_is_float == 0`)
+/// ou `Float` (se `!= 0`). Necessária para a ponte da stdlib (AEP-0022): uma lista escalar não
+/// guarda o tipo do elemento por-slot, por isso o lowering, que SABE o tipo estático do elemento,
+/// chama isto antes de boxar a lista para `ayize_rt_call`, dando à ponte uma lista *tagged* que
+/// ela consegue marshallar sem ambiguidade. Devolve uma `AyList` dinâmica nova (refcount = 1, dono).
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` ESCALAR válida (`KIND_LIST`).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_scalar_list_to_dyn(l: *const AyList, elem_is_float: i8) -> *mut AyList {
+    let n = (*l).len;
+    let out = ayize_rt_dyn_list_new(n);
+    for i in 0..n {
+        let bits = ayize_rt_list_get_raw(l, i);
+        let v = if elem_is_float != 0 {
+            AyValue { tag: TAG_FLOAT, payload: bits }
+        } else {
+            AyValue { tag: TAG_INT, payload: bits }
+        };
+        ayize_rt_dyn_list_init(out, i, v);
+    }
+    out
+}
+
 /// Liberta recursivamente os payloads de heap de TODOS os elementos de uma lista dinâmica.
 /// Chamada pelo `ayize_rt_release` quando uma lista `KIND_DYNLIST` chega a refcount 0, ANTES de
 /// libertar handle+buffer — para não vazar os Str/List que os elementos detinham.
@@ -1484,6 +1534,20 @@ pub unsafe extern "C" fn ayize_rt_map_key_at(m: *const AyMap, i: i64) -> AyValue
         return AyValue::nil();
     }
     ayize_rt_box_str(map_key_at(m, i) as *mut AyStr)
+}
+
+/// O valor (`AyValue`) do par `i` (ordem de inserção), como acessor PÚBLICO para a ponte
+/// `ayize-rt-std` marshallar `AyValue` Map → `Value::Map` (AEP-0022). NÃO retém (é um *borrow*:
+/// a ponte lê e converte, sem guardar a referência). Nil se OOB.
+///
+/// # Safety
+/// `m` tem de apontar para um `AyMap` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_val_at(m: *const AyMap, i: i64) -> AyValue {
+    if i < 0 || i >= ayize_rt_map_len(m) {
+        return AyValue::nil();
+    }
+    map_val_at(m, i)
 }
 
 /// `m[k] = v` / inserção de literal: se a chave já existir, ATUALIZA no lugar (mantém a posição);

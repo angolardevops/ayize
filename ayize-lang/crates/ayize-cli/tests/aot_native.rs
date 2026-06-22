@@ -128,6 +128,15 @@ fn native_binary_matches_interpreter() {
         "fn main() { let f = fn(x) => x + 1  print(f) }\n",
         // factory de closures que capturam uma string, em laço — smoke de refcount (env release).
         "fn mkgreeter(prefix) { return fn(name) => prefix + name }\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n",
+        // ── AEP-0022 Fase 1: chamadas à stdlib VALOR-PURA compilam para nativo (native ≡ interp) ──
+        "import math\nfn main() { print(math.sqrt(16.0))  print(math.pow(2.0, 10.0)) }\n",
+        "import stats\nfn main() { print(stats.mean([1.0, 2.0, 3.0])) }\n",
+        "import json\nfn main() { print(json.to_string({\"a\": 1, \"b\": 2})) }\n",
+        "import encoding\nfn main() { print(encoding.base64_encode([104, 105])) }\n",
+        "import hash\nfn main() { print(hash.sha256_hex([97, 98, 99])) }\n",
+        "import text\nfn main() { print(text.levenshtein(\"kitten\", \"sitting\")) }\n",
+        // chamadas à stdlib num laço (smoke de refcount nativo — sem double-free, memória limitada).
+        "import hash\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    print(hash.sha256_hex([97, 98, 99]))\n    i = i + 1\n  }\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
@@ -278,12 +287,13 @@ fn native_build_rejects_out_of_subset() {
     let _ = std::fs::remove_file(&src_path);
 }
 
-/// Programa GENUINAMENTE fora do subset (chamada a stdlib `math.sqrt`) → build error nativo
-/// limpo, SEM binário. (Listas de strings/heterogéneas JÁ NÃO são rejeitadas — compilam como
-/// `List(Dynamic)`; ver `native_dynamic_list_builds_and_runs`.) Confirma a distinção
-/// suportado-dinâmico vs genuinamente-não-suportado também no AOT.
+/// Programa GENUINAMENTE fora do subset Fase 1 (chamada a stdlib que devolve um Object opaco —
+/// `complex.new` → Complex; é Fase 2, AEP-0022) → build error nativo limpo, SEM binário. (As
+/// funções de stdlib VALOR-PURA — math/stats/json/… — JÁ compilam; ver os casos do harness de
+/// equivalência.) Confirma que uma chamada FORA da allow-list cai num erro limpo, não num
+/// resultado errado, também no AOT.
 #[test]
-fn native_build_rejects_stdlib_call() {
+fn native_build_rejects_non_allowlisted_stdlib_call() {
     if !cfg!(feature = "jit") {
         eprintln!("feature `jit` desligada — a saltar");
         return;
@@ -293,7 +303,11 @@ fn native_build_rejects_stdlib_call() {
     let src_path = dir.join("ayize_aot_stdlib.az");
     let bin_path = dir.join("ayize_aot_stdlib.bin");
     let _ = std::fs::remove_file(&bin_path);
-    std::fs::write(&src_path, "import math\nfn main() -> float { return math.sqrt(16.0) }\n").unwrap();
+    std::fs::write(
+        &src_path,
+        "import complex\nfn main() { let z = complex.new(3.0, 4.0)  print(z.abs()) }\n",
+    )
+    .unwrap();
 
     let out = Command::new(bin)
         .args(["build", "--native"])
@@ -302,7 +316,7 @@ fn native_build_rejects_stdlib_call() {
         .arg(&bin_path)
         .output()
         .expect("failed to launch ayize build --native");
-    assert!(!out.status.success(), "a stdlib call should NOT build to native");
+    assert!(!out.status.success(), "a non-allow-listed stdlib call should NOT build to native");
     assert!(!bin_path.exists(), "no binary for out-of-subset program");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
