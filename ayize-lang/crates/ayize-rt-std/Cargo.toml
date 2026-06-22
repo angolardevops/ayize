@@ -1,0 +1,27 @@
+# Ponte de marshalling C-ABI stdlib → backend nativo da Ayize (AEP-0022, Fase 1).
+#
+# Reutiliza a stdlib Rust já existente (`ayize-stdlib` + a cola de despacho em
+# `ayize-interp::modules`) em vez de a reimplementar em nativo. Expõe duas funções
+# `extern "C"` — `ayize_rt_call`/`ayize_rt_method` — que marshalam os `AyValue` do
+# runtime nativo (`ayize-rt`) para os `Value` do interpretador, invocam o MESMO
+# despacho que o interpretador usa (`load_module`/`call_method`) e remarshalam o
+# resultado. Mantém o `ayize-rt` "puro" sem deps: a ponte vive NESTE crate separado
+# (os programas core-only ligam só `libayize_rt.a`).
+#
+# As deps são TODAS in-workspace (código nosso) — não há deps de terceiros novas.
+[package]
+name = "ayize-rt-std"
+version = "0.3.1"
+edition = "2021"
+rust-version.workspace = true
+description = "Ponte de marshalling C-ABI stdlib → backend nativo da Ayize (AEP-0022): reutiliza a stdlib Rust."
+
+[lib]
+# `staticlib` → `libayize_rt_std.a` para o AOT ligar (embute interp+stdlib);
+# `rlib` → ligação directa pelo `ayize-compiler` (JIT, via `add_global_mapping`).
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+ayize-rt = { path = "../ayize-rt" }
+ayize-interp = { path = "../ayize-interp" }
+ayize-stdlib = { path = "../ayize-stdlib" }

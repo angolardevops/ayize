@@ -250,6 +250,28 @@ const CORPUS: &[Case] = &[
     fb("fn main() { let n = 10  let f = fn() => n  n = 20  print(f()) }\n"),
     // ── fallback: contador com estado (a closure MUTA a variável capturada). ──
     fb("fn make() { let c = 0  let inc = fn() { c = c + 1  return c }  return inc }\nfn main() { let f = make()  print(f())  print(f())  print(f()) }\n"),
+
+    // ── AEP-0022 Fase 1: chamadas à stdlib VALOR-PURA pela ponte de marshalling (compilam) ──
+    // math: escalares → Float (4.0 / 1024.0).
+    c("import math\nfn main() { print(math.sqrt(16.0))  print(math.pow(2.0, 10.0)) }\n"),
+    // json: to_string de um map → string (round-trip de valor pela stdlib, in-subset).
+    c("import json\nfn main() { print(json.to_string({\"a\": 1})) }\n"),
+    // json: parse → Ok(map); o `match` que liga o payload do Result cai no interpretador (forma
+    // fora do subset), mas o VALOR round-trippa pela stdlib e ambos imprimem `1`.
+    fb("import json\nfn main() {\n  match json.parse(\"{\\\"a\\\": 1}\") {\n    Ok(o) => print(o[\"a\"]),\n    Err(_e) => print(\"err\"),\n  }\n}\n"),
+    // stats: agregado sobre uma lista escalar de floats (→ 2.0).
+    c("import stats\nfn main() { print(stats.mean([1.0, 2.0, 3.0])) }\n"),
+    // encoding: base64 de uma byte-list (→ "aGk=").
+    c("import encoding\nfn main() { print(encoding.base64_encode([104, 105])) }\n"),
+    // hash: sha256 hex de uma byte-list ("abc") → hash conhecido.
+    c("import hash\nfn main() { print(hash.sha256_hex([97, 98, 99])) }\n"),
+    // text: levenshtein (str, str) → int.
+    c("import text\nfn main() { print(text.levenshtein(\"kitten\", \"sitting\")) }\n"),
+    // ── AEP-0022: NÃO-allow-listed → fallback honesto (mesma saída), nunca um resultado errado ──
+    // `complex.new` devolve um Object (handle opaco) → Fase 2 → fallback no JIT.
+    fb("import complex\nfn main() { let z = complex.new(3.0, 4.0)  print(z.abs()) }\n"),
+    // `random.new`/`Rng` devolve um Object → fallback.
+    fb("import random\nfn main() { let r = random.Rng(42)  print(r.next_u64()) }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

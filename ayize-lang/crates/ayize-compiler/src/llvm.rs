@@ -104,9 +104,11 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
         return Err(
             "native build: this program uses features outside the compiled subset \
              (numeric/control-flow/struct/tuple plus strings, `print`, scalar/string \
-             interpolation, dynamic/heterogeneous scalar/string/list values and Result/`?` \
-             (Ok/Err/?/is_ok/is_err/unwrap_or/match) compile to native; sets, maps, closures, \
-             struct/tuple as dynamic payloads and stdlib calls are not yet supported). AOT is \
+             interpolation, dynamic/heterogeneous scalar/string/list values, Result/`?` \
+             (Ok/Err/?/is_ok/is_err/unwrap_or/match), sets/maps/closures, and value-pure \
+             stdlib calls (math/stats/json/encoding/hash/… — AEP-0022 Phase 1) compile to \
+             native; stdlib functions that return object handles (Tensor/Frame/Regex/…) or take \
+             callbacks, and effectful modules (io/fs/os/net/http), are not yet supported). AOT is \
              opt-in — run it with `ayize run` (interpreter) instead."
                 .to_string(),
         );
@@ -1406,6 +1408,157 @@ impl<'ctx> Codegen<'ctx> {
                 let r = call.try_as_basic_value().left()?;
                 some(r)
             }
+            // ── Chamadas à stdlib pela ponte de marshalling (AEP-0022 Fase 1) ────────────
+            Inst::StdCall { module, func, args } => {
+                // ayize_rt_call(module_ptr, mlen, func_ptr, flen, args_ptr, nargs) -> AyValue.
+                // Os args (já AyValue) vão num array na pilha; a ponte LÊ-os (não consome a posse),
+                // por isso não retemos aqui — os temporários-dono dos args libertam-se no fim do
+                // bloco como sempre. O resultado é um AyValue dono (libertado no fim do bloco).
+                let ayv = ayval_ty(self.ctx);
+                let i64t = self.ctx.i64_type();
+                let n = args.len() as u64;
+                let arr_ty = ayv.array_type(n as u32);
+                let arr = self.builder.build_alloca(arr_ty, "stdargs").ok()?;
+                for (i, a) in args.iter().enumerate() {
+                    let av = self.val(values, *a)?;
+                    let gep = unsafe {
+                        self.builder
+                            .build_in_bounds_gep(
+                                arr_ty,
+                                arr,
+                                &[
+                                    i64t.const_zero(),
+                                    i64t.const_int(i as u64, false),
+                                ],
+                                "stdarg",
+                            )
+                            .ok()?
+                    };
+                    self.builder.build_store(gep, av).ok()?;
+                }
+                // ponteiro para o 1º elemento (ou um ponteiro qualquer não-nulo se nargs == 0).
+                let args_ptr = if n == 0 {
+                    arr // array vazio: o ponteiro é válido, a ponte lê 0 elementos
+                } else {
+                    unsafe {
+                        self.builder
+                            .build_in_bounds_gep(
+                                arr_ty,
+                                arr,
+                                &[i64t.const_zero(), i64t.const_zero()],
+                                "stdargs0",
+                            )
+                            .ok()?
+                    }
+                };
+                let mbytes = module.as_bytes();
+                let mptr = self.global_bytes(mbytes, "stdmod")?;
+                let mlen = i64t.const_int(mbytes.len() as u64, false);
+                let fbytes = func.as_bytes();
+                let fptr = self.global_bytes(fbytes, "stdfn")?;
+                let flen = i64t.const_int(fbytes.len() as u64, false);
+                let nargs = i64t.const_int(n, false);
+                let callf = self.module.get_function("ayize_rt_call")?;
+                let r = self
+                    .builder
+                    .build_call(
+                        callf,
+                        &[
+                            mptr.into(),
+                            mlen.into(),
+                            fptr.into(),
+                            flen.into(),
+                            args_ptr.into(),
+                            nargs.into(),
+                        ],
+                        "stdcall",
+                    )
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::StdMethod { recv, name, args } => {
+                // ayize_rt_method(recv: AyValue, name_ptr, nlen, args_ptr, nargs) -> AyValue.
+                // Mesmo empacotamento dos args que `StdCall`; o receptor passa-se por valor.
+                let ayv = ayval_ty(self.ctx);
+                let i64t = self.ctx.i64_type();
+                let rv = self.val(values, *recv)?;
+                let n = args.len() as u64;
+                let arr_ty = ayv.array_type(n as u32);
+                let arr = self.builder.build_alloca(arr_ty, "stdmargs").ok()?;
+                for (i, a) in args.iter().enumerate() {
+                    let av = self.val(values, *a)?;
+                    let gep = unsafe {
+                        self.builder
+                            .build_in_bounds_gep(
+                                arr_ty,
+                                arr,
+                                &[i64t.const_zero(), i64t.const_int(i as u64, false)],
+                                "stdmarg",
+                            )
+                            .ok()?
+                    };
+                    self.builder.build_store(gep, av).ok()?;
+                }
+                let args_ptr = if n == 0 {
+                    arr
+                } else {
+                    unsafe {
+                        self.builder
+                            .build_in_bounds_gep(
+                                arr_ty,
+                                arr,
+                                &[i64t.const_zero(), i64t.const_zero()],
+                                "stdmargs0",
+                            )
+                            .ok()?
+                    }
+                };
+                let nbytes = name.as_bytes();
+                let nptr = self.global_bytes(nbytes, "stdmname")?;
+                let nlen = i64t.const_int(nbytes.len() as u64, false);
+                let nargs = i64t.const_int(n, false);
+                let methf = self.module.get_function("ayize_rt_method")?;
+                let r = self
+                    .builder
+                    .build_call(
+                        methf,
+                        &[rv.into(), nptr.into(), nlen.into(), args_ptr.into(), nargs.into()],
+                        "stdmethod",
+                    )
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::ScalarListToDyn { list, elem_is_float } => {
+                // ayize_rt_scalar_list_to_dyn(list_ptr, elem_is_float) -> *AyList (dinâmica);
+                // depois box_list para AyValue (+1). O resultado é dono (libertado no fim do bloco);
+                // a lista dinâmica intermédia larga-se a seguir ao box (`box_list` retém).
+                let lv = self.val(values, *list)?.into_pointer_value();
+                let i8t = self.ctx.i8_type();
+                let flag = i8t.const_int(u64::from(*elem_is_float), false);
+                let conv = self.module.get_function("ayize_rt_scalar_list_to_dyn")?;
+                let dynl = self
+                    .builder
+                    .build_call(conv, &[lv.into(), flag.into()], "scal2dyn")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?
+                    .into_pointer_value();
+                let boxf = self.module.get_function("ayize_rt_box_list")?;
+                let av = self
+                    .builder
+                    .build_call(boxf, &[dynl.into()], "scal2dynbox")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                // larga a +1 da lista dinâmica intermédia (o box reteve a sua própria).
+                let rel = self.module.get_function("ayize_rt_release")?;
+                self.builder.build_call(rel, &[dynl.into()], "scal2dynrel").ok()?;
+                some(av)
+            }
             // ── Mapas e conjuntos (AEP-0019 Fase 4) ──────────────────────────────────
             Inst::MapNew { pairs } => {
                 let new = self.module.get_function("ayize_rt_map_new")?;
@@ -2380,13 +2533,24 @@ impl<'ctx> Codegen<'ctx> {
         tm.write_to_file(&self.module, FileType::Object, &obj_path)
             .map_err(|e| format!("native build: object emission failed: {e}"))?;
 
-        // Resolve a `libayize_rt.a` (o runtime nativo: strings/print/refcount). Tem de
-        // ser ligada ao binário para os símbolos `ayize_rt_*` resolverem.
-        let rt_lib = locate_runtime_staticlib().ok_or_else(|| {
-            "native build: could not locate libayize_rt.a (the native runtime staticlib). \
-             Build the workspace with `--features jit` so cargo emits it under target/<profile>/."
-                .to_string()
-        })?;
+        // Escolhe a staticlib do runtime a ligar:
+        //   - se o programa chama a stdlib (`StdCall`/`StdMethod`, AEP-0022) → `libayize_rt_std.a`,
+        //     que embute interp+stdlib + reexporta TODOS os símbolos `ayize_rt_*` (puxa o `ayize-rt`);
+        //   - senão → a `libayize_rt.a` "pura" (binário pequeno, core-only).
+        let uses_std = mir_uses_stdlib(self.mir);
+        let rt_lib = if uses_std {
+            locate_runtime_std_staticlib().ok_or_else(|| {
+                "native build: could not locate libayize_rt_std.a (the stdlib bridge staticlib). \
+                 Build the workspace with `--features jit` so cargo emits it under target/<profile>/."
+                    .to_string()
+            })?
+        } else {
+            locate_runtime_staticlib().ok_or_else(|| {
+                "native build: could not locate libayize_rt.a (the native runtime staticlib). \
+                 Build the workspace with `--features jit` so cargo emits it under target/<profile>/."
+                    .to_string()
+            })?
+        };
 
         // Liga com o linker do sistema (cc → clang → gcc). Limpa o objecto no fim.
         let link = link_object(&obj_path, out_path, &rt_lib);
@@ -2635,6 +2799,31 @@ fn link_object(
 /// A pesquisa parte do directório do executável corrente (`target/<profile>/[deps/]`) e,
 /// como fallback, de `target/{debug,release}` relativo ao manifesto do workspace.
 fn locate_runtime_staticlib() -> Option<std::path::PathBuf> {
+    locate_staticlib("libayize_rt")
+}
+
+/// Localiza a `libayize_rt_std.a` (a ponte da stdlib, AEP-0022) — mesma lógica de
+/// `locate_runtime_staticlib`, com o stem `libayize_rt_std`. Esta staticlib embute o interp+stdlib
+/// (é grande), por isso só se liga quando o programa chama a stdlib.
+fn locate_runtime_std_staticlib() -> Option<std::path::PathBuf> {
+    locate_staticlib("libayize_rt_std")
+}
+
+/// `true` se a MIR contém alguma chamada à stdlib pela ponte (`StdCall`/`StdMethod`, AEP-0022) —
+/// o que decide se o AOT liga `libayize_rt_std.a` (grande) em vez de `libayize_rt.a` (pequena).
+fn mir_uses_stdlib(mir: &MirProgram) -> bool {
+    mir.functions.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i, Inst::StdCall { .. } | Inst::StdMethod { .. }))
+        })
+    })
+}
+
+/// Implementação partilhada de `locate_*_staticlib`: procura `<stem>.a` (nome limpo) e, em
+/// fallback, `<stem>-<hash>.a` (o nome com hash do cargo) nos directórios de target conhecidos.
+fn locate_staticlib(stem: &str) -> Option<std::path::PathBuf> {
     // Directórios onde procurar (target/<profile> e o seu deps/).
     let mut dirs: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -2657,13 +2846,15 @@ fn locate_runtime_staticlib() -> Option<std::path::PathBuf> {
     dirs.dedup();
 
     // 1) nome limpo.
+    let clean_name = format!("{stem}.a");
     for d in &dirs {
-        let clean = d.join("libayize_rt.a");
+        let clean = d.join(&clean_name);
         if clean.exists() {
             return Some(clean);
         }
     }
-    // 2) nome com hash (`libayize_rt-<hash>.a`) — escolhe o mais recente.
+    // 2) nome com hash (`<stem>-<hash>.a`) — escolhe o mais recente.
+    let hash_prefix = format!("{stem}-");
     let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
     for d in &dirs {
         let Ok(entries) = std::fs::read_dir(d) else {
@@ -2672,7 +2863,7 @@ fn locate_runtime_staticlib() -> Option<std::path::PathBuf> {
         for e in entries.flatten() {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            if name.starts_with("libayize_rt-") && name.ends_with(".a") {
+            if name.starts_with(&hash_prefix) && name.ends_with(".a") {
                 let mtime = e
                     .metadata()
                     .and_then(|m| m.modified())
@@ -2803,6 +2994,11 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_struct_register", ayize_rt::ayize_rt_struct_register as *const () as usize),
         ("ayize_rt_dyn_field", ayize_rt::ayize_rt_dyn_field as *const () as usize),
         ("ayize_rt_dyn_set_field", ayize_rt::ayize_rt_dyn_set_field as *const () as usize),
+        // ── Ponte da stdlib (AEP-0022): `ayize_rt_call`/`ayize_rt_method` vivem no crate
+        // `ayize-rt-std` (que puxa interp+stdlib); `ayize_rt_scalar_list_to_dyn` no `ayize-rt`. ──
+        ("ayize_rt_call", ayize_rt_std::ayize_rt_call as *const () as usize),
+        ("ayize_rt_method", ayize_rt_std::ayize_rt_method as *const () as usize),
+        ("ayize_rt_scalar_list_to_dyn", ayize_rt::ayize_rt_scalar_list_to_dyn as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -2990,6 +3186,23 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         "ayize_rt_dyn_set_field",
         void.fn_type(&[ayvt.into(), ptr.into(), i64t.into(), ayvt.into()], false),
     );
+
+    // ── Ponte da stdlib (AEP-0022 Fase 1) ──
+    // ayize_rt_call(module_ptr, mlen, func_ptr, flen, args_ptr, nargs) -> AyValue;
+    // ayize_rt_method(recv: AyValue, name_ptr, nlen, args_ptr, nargs) -> AyValue;
+    // ayize_rt_scalar_list_to_dyn(list_ptr, elem_is_float: i8) -> ptr (lista dinâmica).
+    decl(
+        "ayize_rt_call",
+        ayv.fn_type(
+            &[ptr.into(), i64t.into(), ptr.into(), i64t.into(), ptr.into(), i64t.into()],
+            false,
+        ),
+    );
+    decl(
+        "ayize_rt_method",
+        ayv.fn_type(&[ayvt.into(), ptr.into(), i64t.into(), ptr.into(), i64t.into()], false),
+    );
+    decl("ayize_rt_scalar_list_to_dyn", ptr.fn_type(&[ptr.into(), i8t.into()], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -3052,7 +3265,13 @@ fn inst_owns_ref(mir: &MirProgram, inst: &Inst) -> bool {
         // `AyValue` que a função içada JÁ reteve no seu `Ret` (+1). Ambos `Dynamic` → libertados
         // por `val_release` no fim do bloco. `Capture` é um *borrow* (não retém) — NÃO é dono.
         | Inst::ClosureNew { .. }
-        | Inst::ClosureCall { .. } => true,
+        | Inst::ClosureCall { .. }
+        // Stdlib (AEP-0022): `StdCall`/`StdMethod` devolvem um AyValue que a ponte marshalou com
+        // +1 (dono); `ScalarListToDyn` aloca uma lista dinâmica boxada (+1). Todos `Dynamic` →
+        // libertados por `val_release` no fim do bloco.
+        | Inst::StdCall { .. }
+        | Inst::StdMethod { .. }
+        | Inst::ScalarListToDyn { .. } => true,
         // `StructMake` de um struct de HEAP aloca uma célula `AyStruct` nova (+1, dono); a do
         // caminho rápido só faz uma `alloca` (não-dono). `StructGet` de um campo de heap devolve
         // um `AyValue` que o runtime JÁ reteve (+1) → dono (libertado por release de fim de bloco).
@@ -3974,11 +4193,45 @@ mod tests {
     // ── Genuinamente NÃO suportado: continua a cair no interpretador (distinção honesta) ──
 
     #[test]
-    fn stdlib_call_cai_no_interp() {
-        // chamada a uma fn de stdlib (math.sqrt) — fora do subset nativo → fallback (NÃO um
-        // resultado errado). Confirma a distinção suportado-dinâmico vs genuinamente-não-suportado.
-        let src = "import math\nfn main() -> float { return math.sqrt(16.0) }";
+    fn stdlib_value_pure_call_compila() {
+        // AEP-0022 Fase 1: uma chamada à stdlib VALOR-PURA (math.sqrt/pow) num `print` COMPILA
+        // nativamente pela ponte de marshalling (devolve `Unit` — `main` correu, não fallback).
+        let src = "import math\nfn main() { print(math.sqrt(16.0))  print(math.pow(2.0, 10.0)) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn stdlib_value_pure_stats_json_hash_compila() {
+        // stats.mean (lista→float), json.to_string (map→str), hash.sha256_hex (byte-list→str).
+        assert_eq!(
+            jit_main("import stats\nfn main() { print(stats.mean([1.0, 2.0, 3.0])) }"),
+            Some(JitValue::Unit)
+        );
+        assert_eq!(
+            jit_main("import json\nfn main() { print(json.to_string({\"a\": 1})) }"),
+            Some(JitValue::Unit)
+        );
+        assert_eq!(
+            jit_main("import hash\nfn main() { print(hash.sha256_hex([97, 98, 99])) }"),
+            Some(JitValue::Unit)
+        );
+    }
+
+    #[test]
+    fn stdlib_non_allowlisted_cai_no_interp() {
+        // chamada a uma fn de stdlib FORA da allow-list (complex.new devolve um Object = Fase 2) →
+        // fallback (NÃO um resultado errado). Distingue valor-puro (compila) de Object (Fase 2).
+        let src = "import complex\nfn main() { let z = complex.new(3.0, 4.0)  print(z.abs()) }";
         assert_eq!(jit_main(src), None);
+    }
+
+    #[test]
+    fn leakfree_stdlib_loop() {
+        // STRESS: chamadas à stdlib que devolvem strings/listas a CADA iteração — os temporários
+        // marshallados (o AyValue resultado, as listas-arg dinâmicas) são libertados no fim do
+        // bloco; memória limitada e leak-free no fim (um double-free faria crash no JIT in-process).
+        let src = "import hash\nimport json\nfn main() {\n  let mut i = 0\n  while i < 5000 {\n    let h = hash.sha256_hex([97, 98, 99])\n    let s = json.to_string({\"a\": 1, \"b\": 2})\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
     }
 
     #[test]

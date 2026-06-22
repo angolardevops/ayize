@@ -610,6 +610,26 @@ fn eval_function(
                         ))
                     }
                 },
+                // ── Chamadas à stdlib pela ponte (AEP-0022 Fase 1) ───────────────────────────
+                // Reutiliza o MESMO despacho do interpretador (`modules::load_module`/`NativeFn`),
+                // convertendo `MirValue ↔ ayize_interp::Value` na fronteira — `MIR ≡ interpretador`
+                // por construção (é o mesmo código Rust da stdlib).
+                Inst::ScalarListToDyn { list, .. } => {
+                    // No interpretador da MIR uma lista já é um `Rc<RefCell<Vec<MirValue>>>` com os
+                    // valores tipados — "tornar dinâmica" é identidade (o tag é implícito na variante).
+                    Some(get(&values, *list)?)
+                }
+                Inst::StdCall { module, func, args } => {
+                    let argv: Vec<MirValue> =
+                        args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                    Some(eval_std_call(module, func, &argv)?)
+                }
+                Inst::StdMethod { recv, name, args } => {
+                    let r = get(&values, *recv)?;
+                    let argv: Vec<MirValue> =
+                        args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                    Some(eval_std_method(&r, name, &argv)?)
+                }
                 Inst::MatchFail => {
                     // ramo default de um match-expr de enum exaustivo: como o interpretador, é E0547.
                     return Err("E0547 no match arm matched the value (add a `_` arm)".to_string());
@@ -1153,4 +1173,103 @@ fn dyn_unary(op: UnOp, v: MirValue) -> Result<MirValue, String> {
             dyn_type_name(&v)
         )),
     }
+}
+
+// ── Ponte da stdlib no interpretador da MIR (AEP-0022 Fase 1) ───────────────────────────────
+//
+// `eval_std_call`/`eval_std_method` reutilizam o MESMO despacho que o interpretador tree-walking
+// (`ayize_interp::modules`), convertendo `MirValue ↔ ayize_interp::Value` na fronteira. Assim a
+// avaliação da MIR de uma chamada à stdlib é, byte-a-byte, a do interpretador — `MIR ≡ interp`.
+
+/// Converte um `MirValue` (valor-puro) para um `ayize_interp::Value`. Os tipos fora do valor-puro
+/// (Closure/…) não devem chegar aqui (a allow-list garante-o); mapeiam para `Nil` defensivamente.
+fn mir_to_value(v: &MirValue) -> ayize_interp::Value {
+    use ayize_interp::Value as V;
+    match v {
+        MirValue::Int(n) => V::Int(*n),
+        MirValue::Float(x) => V::Float(*x),
+        MirValue::Bool(b) => V::Bool(*b),
+        MirValue::Unit | MirValue::Nil => V::Nil,
+        MirValue::Str(s) => V::Str(Rc::new((**s).clone())),
+        MirValue::List(xs) => {
+            V::List(Rc::new(RefCell::new(xs.borrow().iter().map(mir_to_value).collect())))
+        }
+        MirValue::Set(s) => {
+            V::Set(Rc::new(RefCell::new(s.borrow().iter().map(mir_to_value).collect())))
+        }
+        MirValue::Tuple(xs) => V::Tuple(Rc::new(xs.iter().map(mir_to_value).collect())),
+        MirValue::Map(m) => V::Map(Rc::new(RefCell::new(
+            m.borrow().iter().map(|(k, val)| (k.clone(), mir_to_value(val))).collect(),
+        ))),
+        MirValue::Result(ok, inner) => V::Result(*ok, Rc::new(mir_to_value(inner))),
+        // Struct/Enum/Closure não são valor-puro da stdlib Fase 1 → defensivo.
+        _ => V::Nil,
+    }
+}
+
+/// Converte um `ayize_interp::Value` (devolvido pela stdlib) de volta para um `MirValue`. Um
+/// `Object`/`Closure`/… (fora do valor-puro) → `Err` (acende o caminho de fallback, como o nativo).
+fn value_to_mir(v: &ayize_interp::Value) -> Result<MirValue, String> {
+    use ayize_interp::Value as V;
+    Ok(match v {
+        V::Int(n) => MirValue::Int(*n),
+        V::Float(x) => MirValue::Float(*x),
+        V::Bool(b) => MirValue::Bool(*b),
+        V::Nil => MirValue::Nil,
+        V::Str(s) => MirValue::Str(Rc::new((**s).clone())),
+        V::List(xs) => MirValue::List(Rc::new(RefCell::new(
+            xs.borrow().iter().map(value_to_mir).collect::<Result<_, _>>()?,
+        ))),
+        V::Set(s) => MirValue::Set(Rc::new(RefCell::new(
+            s.borrow().iter().map(value_to_mir).collect::<Result<_, _>>()?,
+        ))),
+        V::Tuple(xs) => {
+            MirValue::Tuple(xs.iter().map(value_to_mir).collect::<Result<_, _>>()?)
+        }
+        V::Map(m) => MirValue::Map(Rc::new(RefCell::new(
+            m.borrow()
+                .iter()
+                .map(|(k, val)| Ok((k.clone(), value_to_mir(val)?)))
+                .collect::<Result<_, String>>()?,
+        ))),
+        V::Result(ok, inner) => MirValue::Result(*ok, Rc::new(value_to_mir(inner)?)),
+        // Fora do valor-puro (Object/Closure/Module/…) — Fase 2/3.
+        _ => return Err("E0598 stdlib returned a non-value-pure value (object handle)".to_string()),
+    })
+}
+
+/// Avalia `module.func(args)` reusando o despacho do interpretador. Espelha `ayize_rt_call`.
+fn eval_std_call(module: &str, func: &str, args: &[MirValue]) -> Result<MirValue, String> {
+    use ayize_interp::Value as V;
+    let argv: Vec<V> = args.iter().map(mir_to_value).collect();
+    let module_val = ayize_interp::modules::load_module(module)
+        .ok_or_else(|| format!("E0510 unknown module `{module}`"))?;
+    let V::Module { items, .. } = &module_val else {
+        return Err("E0510 not a module".to_string());
+    };
+    let result = match items.get(func) {
+        Some(V::NativeFn(nf)) => nf(&argv),
+        Some(V::Native(nf)) => Ok(nf(&argv)),
+        _ => return Err(format!("E0544 module `{module}` has no member `{func}`")),
+    };
+    match result {
+        Ok(v) => value_to_mir(&v),
+        Err(msg) => Err(msg), // o `Err` da stdlib embute o código E05xx (fallback honesto)
+    }
+}
+
+/// Avalia `recv.method(args)` para um receptor `Object` reusando `call_method`. Espelha
+/// `ayize_rt_method`. FASE 1: o lowering não emite `StdMethod` (só Fase 2), mas o caminho existe.
+fn eval_std_method(recv: &MirValue, name: &str, args: &[MirValue]) -> Result<MirValue, String> {
+    use ayize_interp::Value as V;
+    let rv = mir_to_value(recv);
+    let argv: Vec<V> = args.iter().map(mir_to_value).collect();
+    if let V::Object { type_name, data } = &rv {
+        return match ayize_interp::modules::call_method(type_name, name, data, &argv) {
+            Some(Ok(v)) => value_to_mir(&v),
+            Some(Err(msg)) => Err(msg),
+            None => Err(format!("E0542 `{type_name}` has no method `{name}`")),
+        };
+    }
+    Err("E0598 stdlib method on a non-object receiver (Phase 2)".to_string())
 }

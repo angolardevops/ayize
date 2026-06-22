@@ -462,6 +462,27 @@ pub enum Inst {
     /// o resultado é `AyValue` (`Ty::Dynamic`). Tag errado (não-Closure) / aridade errada → erro de
     /// runtime (flag → fallback/abort), como o interpretador (E0530/E0581). Temporário-dono.
     ClosureCall { callee: ValueId, args: Vec<ValueId> },
+    // ── Chamadas à stdlib pela ponte de marshalling (AEP-0022 Fase 1) ──────────────────────────
+    /// `module.func(args)` para um `module` IMPORTADO e VALOR-PURO (allow-list de
+    /// `stdlib_allow`) — ex.: `math.sqrt(x)`, `json.parse(s)`. Os `args` são já `AyValue`
+    /// (boxados no lowering). O codegen empacota-os num array na pilha e chama
+    /// `ayize_rt_call(module_ptr, mlen, func_ptr, flen, args_ptr, nargs) -> AyValue`, que
+    /// reencaminha pelo MESMO despacho do interpretador (`load_module`/`NativeFn`). O resultado é
+    /// um `AyValue` (`Ty::Dynamic`, temporário-dono — libertado no fim do bloco). Um `Err` da
+    /// stdlib acende o flag de erro (→ fallback/abort, com o código `E05xx` exacto). Uma chamada
+    /// que NÃO está na allow-list NÃO usa esta instrução — fica `Unsupported` (fallback honesto).
+    StdCall { module: String, func: String, args: Vec<ValueId> },
+    /// `recv.method(args)` despachado pela ponte (`ayize_rt_method`). FASE 1: reservado para os
+    /// métodos de `Object` (Fase 2); o lowering ainda NÃO o emite (métodos de valor são instruções
+    /// nativas dedicadas). Definido para fechar a ABI/codegen sem mexer no `enum` na Fase 2. `recv`
+    /// e `args` são `AyValue`; o resultado é `AyValue` (`Ty::Dynamic`).
+    StdMethod { recv: ValueId, name: String, args: Vec<ValueId> },
+    /// Converte uma lista ESCALAR (`List(I64)`/`List(F64)`) num `AyValue` lista DINÂMICA
+    /// (`Ty::Dynamic`), boxando cada slot conforme `elem_is_float`. Necessária para passar uma
+    /// lista escalar a uma `StdCall` (a ponte marshala listas *tagged*; uma escalar não guarda o
+    /// tipo do elemento por-slot). Codegen: `ayize_rt_scalar_list_to_dyn` + `ayize_rt_box_list`.
+    /// Temporário-dono (`AyValue`, libertado no fim do bloco).
+    ScalarListToDyn { list: ValueId, elem_is_float: bool },
     /// Acende o flag de erro E0547 (`ayize_rt_match_fail`) — usado no ramo `default` de um
     /// `match-expr` de enum EXAUSTIVO sem `_` (provavelmente inalcançável; garante a mesma
     /// semântica do interpretador se um valor inesperado lá chegar). Efeito (sem valor SSA legível).
@@ -1350,6 +1371,30 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                         req(ty_of(*a), &Ty::Dynamic, "ClosureCall argument")?;
                     }
                     req(ty_of(id), &Ty::Dynamic, "ClosureCall result")?;
+                }
+                Inst::StdCall { args, .. } => {
+                    // os args são já `AyValue` (boxados no lowering); o resultado é `Dynamic`.
+                    for a in args {
+                        check_val(*a)?;
+                        req(ty_of(*a), &Ty::Dynamic, "StdCall argument")?;
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "StdCall result")?;
+                }
+                Inst::StdMethod { recv, args, .. } => {
+                    check_val(*recv)?;
+                    req(ty_of(*recv), &Ty::Dynamic, "StdMethod receiver")?;
+                    for a in args {
+                        check_val(*a)?;
+                        req(ty_of(*a), &Ty::Dynamic, "StdMethod argument")?;
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "StdMethod result")?;
+                }
+                Inst::ScalarListToDyn { list, .. } => {
+                    check_val(*list)?;
+                    if !matches!(ty_of(*list), Ty::List(_)) {
+                        return Err("ScalarListToDyn input must be a list".to_string());
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "ScalarListToDyn result")?;
                 }
                 Inst::MatchFail => req(ty_of(id), &Ty::Unit, "MatchFail result")?,
                 Inst::Unsupported => req(ty_of(id), &Ty::Unsupported, "Unsupported")?,
