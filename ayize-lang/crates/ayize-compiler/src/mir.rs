@@ -318,6 +318,9 @@ pub enum Inst {
     /// (tipo `Dynamic`), via `ayize_rt_box_*`. Boxar um Str/List RETÉM-no. É um temporário-
     /// dono (libertado por `val_release` no fim do bloco, como `StrConst`).
     Box { value: ValueId, from_ty: Ty },
+    /// O valor dinâmico `nil` (`AyValue` Nil), via `ayize_rt_box_nil`. Temporário sem heap (no-op no
+    /// release). Usado quando uma função `Dynamic` cai fora sem `return` (devolve `nil`, como o interp).
+    BoxNil,
     /// Desembrulha um `AyValue` (`value`, tipo `Dynamic`) para o tipo tipado `to_ty`,
     /// VERIFICADO em runtime (tag errado → E0510 via flag). Via `ayize_rt_unbox_*`.
     Unbox { value: ValueId, to_ty: Ty },
@@ -420,6 +423,24 @@ pub enum Inst {
     /// É um temporário-DONO: o runtime RETÉM o campo (+1) para sobreviver para lá da vida do enum
     /// (libertado no fim do bloco). Usado pelo `match` para ligar os campos da variante às variáveis.
     EnumField { value: ValueId, index: u32 },
+    // ── Closures (funções anónimas com captura) + chamadas de ordem superior (AEP-0019 Fase 4) ──
+    /// Constrói uma closure (`fn(x) => ...`) → um `AyValue` com tag Closure (`Ty::Dynamic`).
+    /// `lifted_fn` é o índice (em `MirProgram.functions`) da função ICADA (lambda-lifted) que
+    /// contém o corpo da lambda. `captures` são os valores ACTUAIS das variáveis livres, JÁ boxados
+    /// para `AyValue` (no lowering), na ordem da análise de capturas — *snapshot* por valor no
+    /// momento da criação. Constrói via `ayize_rt_closure_new` + `ayize_rt_closure_set_capture` por
+    /// captura. Temporário-dono (libertado no fim do bloco; o release recursivo solta as capturas).
+    ClosureNew { lifted_fn: u32, captures: Vec<ValueId> },
+    /// Lê a captura `index` do ambiente da função ICADA actual (`ayize_rt_closure_capture` sobre o
+    /// parâmetro-env implícito). Resultado `AyValue` (`Ty::Dynamic`) — *borrow*, não retém. Só é
+    /// emitida no prólogo de uma função içada, para inicializar os locais das variáveis livres.
+    Capture { index: u32 },
+    /// Chamada de uma closure por VALOR (chamada de ordem superior): `f(args...)` onde `f` é um
+    /// `AyValue` Closure (`Ty::Dynamic`). Carrega o `fn_ptr` + o env da célula e chama
+    /// `fn_ptr(env, args...)` (chamada indirecta). Os `args` são já `AyValue` (boxados no lowering);
+    /// o resultado é `AyValue` (`Ty::Dynamic`). Tag errado (não-Closure) / aridade errada → erro de
+    /// runtime (flag → fallback/abort), como o interpretador (E0530/E0581). Temporário-dono.
+    ClosureCall { callee: ValueId, args: Vec<ValueId> },
     /// Acende o flag de erro E0547 (`ayize_rt_match_fail`) — usado no ramo `default` de um
     /// `match-expr` de enum EXAUSTIVO sem `_` (provavelmente inalcançável; garante a mesma
     /// semântica do interpretador se um valor inesperado lá chegar). Efeito (sem valor SSA legível).
@@ -494,6 +515,11 @@ pub struct MirFunction {
     pub value_types: Vec<Ty>,
     /// O bloco de entrada (sempre `BlockId(0)`, mas explícito).
     pub entry: BlockId,
+    /// `Some(n)` se esta é uma função ICADA de uma lambda (lambda-lifted) com `n` capturas. O
+    /// codegen dá-lhe a assinatura especial das closures: um parâmetro-env (`*AyClosure`) ANTES dos
+    /// `params` (todos `Dynamic`), e o prólogo inicializa os locais das capturas via `Inst::Capture`.
+    /// `None` para funções de topo/métodos normais. Não chamável por `Inst::Call` (só `ClosureCall`).
+    pub lifted_captures: Option<u32>,
 }
 
 impl MirFunction {
@@ -572,6 +598,8 @@ pub struct FnBuilder {
     pub value_types: Vec<Ty>,
     /// O bloco onde as próximas instruções são emitidas.
     pub current: BlockId,
+    /// `Some(n)` se esta função é uma lambda içada com `n` capturas (ver `MirFunction`).
+    pub lifted_captures: Option<u32>,
 }
 
 impl FnBuilder {
@@ -584,6 +612,7 @@ impl FnBuilder {
             blocks: Vec::new(),
             value_types: Vec::new(),
             current: BlockId(0),
+            lifted_captures: None,
         };
         let entry = b.new_block();
         b.current = entry;
@@ -695,6 +724,7 @@ impl FnBuilder {
             blocks: self.blocks,
             value_types: self.value_types,
             entry: BlockId(0),
+            lifted_captures: self.lifted_captures,
         }
     }
 }
@@ -1005,6 +1035,7 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(*value), from_ty, "Box value")?;
                     req(ty_of(id), &Ty::Dynamic, "Box result")?;
                 }
+                Inst::BoxNil => req(ty_of(id), &Ty::Dynamic, "BoxNil result")?,
                 Inst::Unbox { value, to_ty } => {
                     check_val(*value)?;
                     req(ty_of(*value), &Ty::Dynamic, "Unbox value")?;
@@ -1203,6 +1234,48 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     check_val(*value)?;
                     req(ty_of(*value), &Ty::Dynamic, "EnumField value")?;
                     req(ty_of(id), &Ty::Dynamic, "EnumField result")?;
+                }
+                Inst::ClosureNew { lifted_fn, captures } => {
+                    let callee = program.functions.get(*lifted_fn as usize).ok_or_else(|| {
+                        format!("ClosureNew of undefined function index {lifted_fn}")
+                    })?;
+                    // A função alvo TEM de ser uma lambda içada com a aridade de capturas certa.
+                    match callee.lifted_captures {
+                        Some(n) if n as usize == captures.len() => {}
+                        Some(n) => {
+                            return Err(format!(
+                                "ClosureNew `{}`: expected {n} captures, got {}",
+                                callee.name,
+                                captures.len()
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "ClosureNew target `{}` is not a lifted lambda",
+                                callee.name
+                            ));
+                        }
+                    }
+                    for c in captures {
+                        check_val(*c)?;
+                        req(ty_of(*c), &Ty::Dynamic, "ClosureNew capture")?;
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "ClosureNew result")?;
+                }
+                Inst::Capture { .. } => {
+                    if f.lifted_captures.is_none() {
+                        return Err("Capture outside a lifted lambda".to_string());
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "Capture result")?;
+                }
+                Inst::ClosureCall { callee, args } => {
+                    check_val(*callee)?;
+                    req(ty_of(*callee), &Ty::Dynamic, "ClosureCall callee")?;
+                    for a in args {
+                        check_val(*a)?;
+                        req(ty_of(*a), &Ty::Dynamic, "ClosureCall argument")?;
+                    }
+                    req(ty_of(id), &Ty::Dynamic, "ClosureCall result")?;
                 }
                 Inst::MatchFail => req(ty_of(id), &Ty::Unit, "MatchFail result")?,
                 Inst::Unsupported => req(ty_of(id), &Ty::Unsupported, "Unsupported")?,
