@@ -5,9 +5,9 @@ falta. Mantém a moldura **núcleo vs. produção** da [`ARCHITECTURE.md`](ARCHI
 §10: implementado e testado é o **algoritmo/subset**; o *runtime de produção* (binário
 nativo, kernels GPU de topo, transporte de rede) é o plano.
 
-## Roadmap da plataforma nativa — os três AEPs
+## Roadmap da plataforma nativa — os quatro AEPs
 
-O trabalho de produção do backend nativo está agora especificado em **três AEPs** de
+O trabalho de produção do backend nativo está agora especificado em **quatro AEPs** de
 desenho (estado `Draft`), que consolidam e substituem as notas vagas de "roteiro" deste
 documento. Cada um é concreto ao ponto de um engenheiro poder arrancar a fase 1:
 
@@ -17,6 +17,17 @@ documento. Cada um é concreto ao ponto de um engenheiro poder arrancar a fase 1
   `ir.rs` aritmético; **AOT** (`ayize build --native`: objecto + binário); um **runtime
   nativo** com contagem de referências a espelhar o `Rc`/`RefCell` do interpretador; e
   ABI/C-interop. Os *milestones* removem o *fallback* ao interpretador incrementalmente.
+  O núcleo da linguagem está fechado (dez fatias); o último grande bloco — **chamadas à
+  stdlib em código compilado** — é o [AEP-22](aep/AEP-0022.md).
+- **[AEP-22 — Stdlib no backend nativo](aep/AEP-0022.md).** O caminho para a **cobertura
+  AOT total**, depois do AEP-19. Uma **ponte de *marshalling* C-ABI única**
+  (`ayize_rt_call`/`ayize_rt_method`) que **reutiliza a stdlib Rust já existente**
+  (`ayize-stdlib` + o despacho de `crates/ayize-interp/src/modules.rs`): marshalla
+  `AyValue ↔ Value`, invoca o MESMO `load_module`/`call_method` que o interpretador, e
+  re-empacota — uma só ponte destrava a stdlib INTEIRA. Inclui os **handles `Object`**
+  (Tensor/Var/Gpt/Frame) por *Rc-bridge* e o **trampolim** de closures
+  (`parallel.map`). Hoje, um programa que chame a stdlib cai no interpretador (JIT) / dá
+  erro de build (AOT); este AEP fecha esse gap.
 - **[AEP-20 — Kernels GPU de produção](aep/AEP-0020.md).** Sobre os kernels wgpu+CUDA já
   validados: **tiling autosintonizado** (vs os blocos fixos 8×8 wgpu / 16×16 CUDA),
   **kernels fundidos** (matmul+bias+act; flash-attention; softmax+cross-entropy), **GEMM
@@ -38,7 +49,11 @@ documento. Cada um é concreto ao ponto de um engenheiro poder arrancar a fase 1
   controlo de fluxo, recursão, structs numéricos, métodos — e cai no interpretador fora
   do subset (modo híbrido, [AEP-5](aep/AEP-0005.md)). O `ir.rs`/`lower.rs` próprios
   continuam mínimos (aritméticos); unificá-los numa IR tipada é a fase 2 do
-  [AEP-19](aep/AEP-0019.md). **Falta AOT** (`ayize build --native`).
+  [AEP-19](aep/AEP-0019.md). O **AOT** (`ayize build --native`) e a **MIR tipada** já
+  existem, e o backend cobre todo o núcleo da linguagem (escalares, controlo de fluxo,
+  strings, listas, mapas, conjuntos, tuplos, enums + `match`, `Result`/`?`, closures,
+  structs). **Falta a stdlib no nativo** — uma chamada a `math`/`json`/`linalg`/… cai no
+  interpretador (JIT) ou dá erro de build (AOT); é o [AEP-22](aep/AEP-0022.md).
 - `ayize-hal` tem **GPU real em dois backends**: wgpu/WGSL (`gpu-wgpu`) e CUDA/NVRTC
   (`gpu-cuda`, FFI zero-dep), com matmul/add/relu/gelu/transpose/softmax/layernorm +
   *backward*; `best_device()` tenta CUDA→wgpu→CPU. Os kernels são **funcionais mas
@@ -228,6 +243,7 @@ bloqueador real. Ambas as frentes são grandes e precisam das decisões de depen
 acima antes de arrancar.
 
 O **plano concreto** de cada frente vive agora nos AEPs de desenho: a Frente A em
-[AEP-19](aep/AEP-0019.md) (AOT LLVM nativo), a Frente B em [AEP-20](aep/AEP-0020.md)
+[AEP-19](aep/AEP-0019.md) (AOT LLVM nativo) e [AEP-22](aep/AEP-0022.md) (stdlib no
+nativo — o caminho para a cobertura AOT total), a Frente B em [AEP-20](aep/AEP-0020.md)
 (kernels GPU de produção), e o transporte distribuído (a peça que falta ao `dist`/`zero`)
 em [AEP-21](aep/AEP-0021.md).
