@@ -560,6 +560,56 @@ fn eval_function(
                         ))
                     }
                 },
+                // Acesso a um campo POR NOME num valor dinâmico (ex.: variável capturada): procura o
+                // nome no registo do tipo do struct, espelhando `Expr::Field` do interpretador.
+                Inst::DynField { base, name } => match get(&values, *base)? {
+                    MirValue::Struct(idx, fs) => {
+                        let sd = &program.structs[idx as usize];
+                        match sd.fields.iter().position(|(n, _)| n == name) {
+                            Some(i) => Some(fs.borrow()[i].clone()),
+                            None => {
+                                return Err(format!(
+                                    "E0541 struct `{}` has no field `{name}`",
+                                    sd.name
+                                ))
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "E0540 cannot access field `{name}` on {}",
+                            dyn_type_name(&other)
+                        ))
+                    }
+                },
+                // Boxa um struct de caminho rápido num valor dinâmico: no interpretador da MIR um
+                // struct já é um `Rc<RefCell<..>>` partilhado → boxar é só clonar o handle.
+                Inst::StructBoxDyn { base, .. } => Some(get(&values, *base)?),
+                // `obj.f = v` por NOME num valor dinâmico (semântica de referência: muta in-place).
+                Inst::DynSetField { base, name, val } => match get(&values, *base)? {
+                    MirValue::Struct(idx, fs) => {
+                        let sd = &program.structs[idx as usize];
+                        match sd.fields.iter().position(|(n, _)| n == name) {
+                            Some(i) => {
+                                let v = get(&values, *val)?;
+                                fs.borrow_mut()[i] = v;
+                                None // efeito: muta o struct partilhado
+                            }
+                            None => {
+                                return Err(format!(
+                                    "E0541 struct `{}` has no field `{name}`",
+                                    sd.name
+                                ))
+                            }
+                        }
+                    }
+                    other => {
+                        return Err(format!(
+                            "E0540 cannot access field `{name}` on {}",
+                            dyn_type_name(&other)
+                        ))
+                    }
+                },
                 Inst::MatchFail => {
                     // ramo default de um match-expr de enum exaustivo: como o interpretador, é E0547.
                     return Err("E0547 no match arm matched the value (add a `_` arm)".to_string());

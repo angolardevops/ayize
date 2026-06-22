@@ -1202,6 +1202,89 @@ impl<'ctx> Codegen<'ctx> {
                     .left()?;
                 some(r)
             }
+            Inst::DynField { base, name } => {
+                // dyn_field(AyValue, name_ptr, len) -> AyValue. Procura o campo POR NOME no registo
+                // do tipo do struct (RETÉM o campo +1) → temporário-DONO (libertado no fim do bloco).
+                // O nome é uma string-constante global (ptr + len).
+                let v = self.val(values, *base)?;
+                let bytes = name.as_bytes();
+                let nptr = self.global_bytes(bytes, "fldname")?;
+                let nlen = self.ctx.i64_type().const_int(bytes.len() as u64, false);
+                let f = self.module.get_function("ayize_rt_dyn_field")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[v.into(), nptr.into(), nlen.into()], "dynfld")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::DynSetField { base, name, val } => {
+                // dyn_set_field(AyValue, name_ptr, len, AyValue) — efeito; muta in-place por NOME
+                // (release do antigo + retain do novo). Não produz valor SSA legível.
+                let b = self.val(values, *base)?;
+                let v = self.val(values, *val)?;
+                let bytes = name.as_bytes();
+                let nptr = self.global_bytes(bytes, "fldname")?;
+                let nlen = self.ctx.i64_type().const_int(bytes.len() as u64, false);
+                let f = self.module.get_function("ayize_rt_dyn_set_field")?;
+                self.builder
+                    .build_call(f, &[b.into(), nptr.into(), nlen.into(), v.into()], "dynsetfld")
+                    .ok()?;
+                Some(None)
+            }
+            Inst::StructBoxDyn { struct_idx, base } => {
+                // Materializa um struct de caminho rápido (agregado escalar numa `alloca`) numa
+                // célula `AyStruct` (+1, dono): aloca, lê cada campo escalar, boxa-o (int/float/bool)
+                // e acrescenta-o por ordem. A célula circula por PONTEIRO; devolvemos o `AyValue`
+                // Struct (dono), libertado por `val_release` no fim do bloco.
+                let sd = &self.mir.structs[*struct_idx as usize];
+                let sty = self.struct_ty(*struct_idx);
+                let sptr = self.val(values, *base)?.into_pointer_value();
+                let new = self.module.get_function("ayize_rt_struct_new")?;
+                let tid = self.ctx.i64_type().const_int(u64::from(*struct_idx), false);
+                let nf = self.ctx.i64_type().const_int(sd.fields.len() as u64, false);
+                let sval = self
+                    .builder
+                    .build_call(new, &[tid.into(), nf.into()], "sboxnew")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let setf = self.module.get_function("ayize_rt_struct_set_field")?;
+                for (fi, (_, fty)) in sd.fields.iter().enumerate() {
+                    let fptr = self
+                        .builder
+                        .build_struct_gep(sty, sptr, fi as u32, "sboxfld")
+                        .ok()?;
+                    let lty = scalar_llvm_ty(self.ctx, fty)?;
+                    let fv = self.builder.build_load(lty, fptr, "sboxget").ok()?;
+                    let bfname = match fty {
+                        Ty::I64 => "ayize_rt_box_int",
+                        Ty::F64 => "ayize_rt_box_float",
+                        Ty::Bool => "ayize_rt_box_bool",
+                        _ => return None, // fast-path struct só tem campos escalares
+                    };
+                    let arg: inkwell::values::BasicMetadataValueEnum = if matches!(fty, Ty::Bool) {
+                        self.builder
+                            .build_int_z_extend(fv.into_int_value(), self.ctx.i8_type(), "b8")
+                            .ok()?
+                            .into()
+                    } else {
+                        fv.into()
+                    };
+                    let bf = self.module.get_function(bfname)?;
+                    let av = self
+                        .builder
+                        .build_call(bf, &[arg], "sboxbox")
+                        .ok()?
+                        .try_as_basic_value()
+                        .left()?;
+                    self.builder
+                        .build_call(setf, &[sval.into(), av.into()], "sboxset")
+                        .ok()?;
+                }
+                some(sval)
+            }
             Inst::MatchFail => {
                 // acende o flag E0547 (ramo default inalcançável de um match-expr exaustivo).
                 let f = self.module.get_function("ayize_rt_match_fail")?;
@@ -2184,12 +2267,11 @@ impl<'ctx> Codegen<'ctx> {
             }
         }
 
-        // Idem para os nomes (tipo + campos) dos structs de HEAP — o `Display` rende
-        // `User { age: 30, name: "Ana" }` igual ao interpretador (campos por ordem alfabética).
+        // Idem para os nomes (tipo + campos) de TODOS os structs — o `Display` rende
+        // `User { age: 30, name: "Ana" }` igual ao interpretador (campos por ordem alfabética), e o
+        // `DynField` precisa do registo de nomes mesmo para structs de caminho rápido que sejam
+        // boxados (`StructBoxDyn`) para fluir como `Dynamic` (ex.: capturados por uma closure).
         for (type_id, sd) in self.mir.structs.iter().enumerate() {
-            if !sd.is_heap() {
-                continue;
-            }
             // os pares (ptr, len) dos nomes dos campos; mantêm-se vivos durante a chamada.
             let field_names: Vec<ayize_rt::FieldName> = sd
                 .fields
@@ -2349,10 +2431,11 @@ impl<'ctx> Codegen<'ctx> {
         Some(())
     }
 
-    /// AOT: emite uma chamada a `ayize_rt_struct_register` por cada struct de HEAP — injeta a
-    /// tabela de nomes (type_id → nome-do-tipo + nomes-dos-campos) que o `Display` do runtime usa.
-    /// Para cada struct constrói um array global de `FieldName` (`{ i8* ptr, i64 len }`) com os
-    /// nomes dos campos. No-op se o programa não tem structs de heap.
+    /// AOT: emite uma chamada a `ayize_rt_struct_register` por cada struct — injeta a tabela de
+    /// nomes (type_id → nome-do-tipo + nomes-dos-campos) que o `Display` do runtime usa E que o
+    /// `DynField` precisa para a procura por nome (mesmo num struct de caminho rápido boxado por
+    /// `StructBoxDyn`). Para cada struct constrói um array global de `FieldName`
+    /// (`{ i8* ptr, i64 len }`) com os nomes dos campos. No-op se o programa não tem structs.
     fn emit_struct_registration(&self) -> Option<()> {
         let reg = self.module.get_function("ayize_rt_struct_register")?;
         let i64t = self.ctx.i64_type();
@@ -2360,9 +2443,6 @@ impl<'ctx> Codegen<'ctx> {
         // o tipo LLVM de `FieldName` (`#[repr(C)] { *const u8, i64 }`).
         let fname_ty = self.ctx.struct_type(&[ptrt.into(), i64t.into()], false);
         for (type_id, sd) in self.mir.structs.iter().enumerate() {
-            if !sd.is_heap() {
-                continue;
-            }
             // array global dos `FieldName` dos campos (ponteiro para o nome + comprimento).
             let mut entries: Vec<inkwell::values::StructValue> = Vec::with_capacity(sd.fields.len());
             for (fi, (fname, _)) in sd.fields.iter().enumerate() {
@@ -2721,6 +2801,8 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_struct_set_at", ayize_rt::ayize_rt_struct_set_at as *const () as usize),
         ("ayize_rt_struct_field", ayize_rt::ayize_rt_struct_field as *const () as usize),
         ("ayize_rt_struct_register", ayize_rt::ayize_rt_struct_register as *const () as usize),
+        ("ayize_rt_dyn_field", ayize_rt::ayize_rt_dyn_field as *const () as usize),
+        ("ayize_rt_dyn_set_field", ayize_rt::ayize_rt_dyn_set_field as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -2901,6 +2983,13 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         "ayize_rt_struct_register",
         void.fn_type(&[i64t.into(), ptr.into(), i64t.into(), i64t.into(), ptr.into()], false),
     );
+    // dyn_field(AyValue, name_ptr, len)->AyValue [acesso por NOME num valor dinâmico];
+    // dyn_set_field(AyValue, name_ptr, len, AyValue) [mutação por NOME num valor dinâmico].
+    decl("ayize_rt_dyn_field", ayv.fn_type(&[ayvt.into(), ptr.into(), i64t.into()], false));
+    decl(
+        "ayize_rt_dyn_set_field",
+        void.fn_type(&[ayvt.into(), ptr.into(), i64t.into(), ayvt.into()], false),
+    );
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -2937,6 +3026,12 @@ fn inst_owns_ref(mir: &MirProgram, inst: &Inst) -> bool {
         // `EnumVariant` produz um I64 (não é dono).
         | Inst::EnumNew { .. }
         | Inst::EnumField { .. }
+        // `DynField` devolve um campo que o runtime JÁ reteve (+1) → `Dynamic`, dono; libertado por
+        // `val_release` no fim do bloco (como `StructGet` de campo de heap / `EnumField`).
+        | Inst::DynField { .. }
+        // `StructBoxDyn` aloca uma célula `AyStruct` nova (+1) → `Dynamic`, dono; libertada por
+        // `val_release` no fim do bloco.
+        | Inst::StructBoxDyn { .. }
         // Mapas/conjuntos (AEP-0019 Fase 4): `MapNew`/`SetNew`/`SetBinOp` alocam um objecto novo
         // boxado num `AyValue` (+1); `MapGet`/`MapGetOrNil`/`MapRemove`/`MapKeyAt`/`SetElemAt`
         // devolvem um `AyValue` cujo payload de heap o runtime JÁ reteve (+1) → todos `Dynamic`,
@@ -3441,6 +3536,21 @@ mod tests {
                      let r = Rec { tag: \"a\", xs: [1, 2, 3] }\n    \
                      r.tag = \"b\" + \"c\"\n    \
                      r.xs = [4, 5]\n    \
+                     i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_closure_captura_struct_loop() {
+        // STRESS: ~50k structs construídos + capturados por closures + chamados, num laço. Cada
+        // iteração aloca uma célula `AyStruct` (StructBoxDyn), o env da closure e o campo lido
+        // (DynField retém-no); todos libertados no fim do bloco. Leak-free e memória limitada —
+        // um double-free/UAF faria crash do teste (JIT in-process).
+        let src = "type U { name: string  age: int } \
+                   fn main() {\n  let mut i = 0\n  while i < 50000 {\n    \
+                     let u = U { name: \"Ana\", age: 30 }\n    \
+                     let g = fn() => u.name\n    \
+                     print(g())\n    \
                      i = i + 1\n  }\n}";
         assert_eq!(live_delta(src), 0);
     }

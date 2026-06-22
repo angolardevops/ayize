@@ -344,6 +344,44 @@ fn assigned_names_in_block(block: &Block, out: &mut std::collections::HashSet<St
     }
 }
 
+/// Os nomes cujo CAMPO é mutado (`x.f = ...`) algures no bloco, recolhendo o IDENT base de cada
+/// `Stmt::SetField`. Um struct de CAMINHO RÁPIDO (valor, não refcontado) capturado por uma closure
+/// E mutado por campo divergiria do interpretador (que dá semântica de referência) se boxado por
+/// cópia (`StructBoxDyn`) → esse caso cai em fallback. (Os structs de HEAP são refcontados — partilham
+/// a célula — por isso a mutação por campo é visível, como no interpretador; não precisam disto.)
+fn field_mutated_names_in_block(block: &Block, out: &mut std::collections::HashSet<String>) {
+    for sp in block {
+        field_mutated_names_in_stmt(&sp.node, out);
+    }
+}
+
+fn field_mutated_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
+    match s {
+        Stmt::SetField { object: Expr::Ident(n), .. } => {
+            out.insert(n.clone());
+        }
+        Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
+            field_mutated_names_in_block(then_block, out);
+            if let Some(eb) = else_block {
+                field_mutated_names_in_block(eb, out);
+            }
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body } => {
+            field_mutated_names_in_block(body, out);
+        }
+        Stmt::Expr(e)
+        | Stmt::Let { value: e, .. }
+        | Stmt::Return(Some(e))
+        | Stmt::Defer(e)
+        | Stmt::Spawn(e) => {
+            if let Expr::Lambda { body, .. } = e {
+                field_mutated_names_in_block(body, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
     match s {
         Stmt::Assign { name, value } => {
@@ -772,6 +810,11 @@ struct Ctx<'a> {
     /// que capture um destes nomes cai em fallback: a captura tem semântica VIVA/partilhada no
     /// interpretador (snapshot ≠ live), que o backend nativo não modela (captura por valor).
     assigned: std::collections::HashSet<String>,
+    /// Os nomes cujo CAMPO é mutado (`x.f = ...`) neste corpo de função (recursivo, inclui os corpos
+    /// das lambdas). Usado para decidir se um struct de CAMINHO RÁPIDO capturado por uma closure pode
+    /// ser boxado por cópia (`StructBoxDyn`): se for mutado por campo, a cópia divergiria do
+    /// interpretador (semântica de referência) → fallback. (Os de heap são refcontados — partilham.)
+    field_mutated: std::collections::HashSet<String>,
 }
 
 /// O "sabor" de um valor `Ty::Dynamic` que o lowering CONSEGUE identificar estaticamente: um
@@ -830,13 +873,17 @@ impl Ctx<'_> {
                 self.b.emit(MInst::Box { value: v, from_ty: from }, Ty::Dynamic)
             }
             // um struct de HEAP já é um objecto refcontado (`AyStruct`, tag Struct); boxá-lo é
-            // só embrulhar o ponteiro num `AyValue` (+1). Os de caminho rápido (campos escalares)
-            // não têm representação dinâmica → fallback.
+            // só embrulhar o ponteiro num `AyValue` (+1).
             Ty::Struct(idx) if self.prog.structs[idx as usize].is_heap() => {
                 self.b.emit(MInst::Box { value: v, from_ty: from }, Ty::Dynamic)
             }
-            // listas escalares (`List(I64/F64)`), structs de caminho rápido, tuplos, etc. não têm
-            // tag de payload de `AyValue` → fallback.
+            // um struct de CAMINHO RÁPIDO (campos escalares numa `alloca`) não é um objecto
+            // refcontado → materializa-o numa célula `AyStruct` (`StructBoxDyn`) para fluir como
+            // `Dynamic` (ex.: capturado por uma closure que acede aos seus campos via `DynField`).
+            Ty::Struct(idx) => self
+                .b
+                .emit(MInst::StructBoxDyn { struct_idx: idx, base: v }, Ty::Dynamic),
+            // listas escalares (`List(I64/F64)`), tuplos, etc. não têm tag de payload → fallback.
             _ => self.poison(),
         }
     }
@@ -897,6 +944,8 @@ fn lower_function(
     // fallback (captura viva ≠ snapshot). Calculado uma vez por função.
     let mut assigned: std::collections::HashSet<String> = std::collections::HashSet::new();
     assigned_names_in_block(&f.body, &mut assigned);
+    let mut field_mutated: std::collections::HashSet<String> = std::collections::HashSet::new();
+    field_mutated_names_in_block(&f.body, &mut field_mutated);
 
     let mut ctx = Ctx {
         prog,
@@ -911,6 +960,7 @@ fn lower_function(
         dyn_kind: HashMap::new(),
         local_kind: HashMap::new(),
         assigned,
+        field_mutated,
     };
 
     // parâmetros → locais (carregados a partir do valor de entrada). Na MIR
@@ -1069,6 +1119,17 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             // o JIT antigo (baseado na AST) tinha via `Stmt::SetField`.
             let base = lower_expr_mir(ctx, object);
             let bty = ctx.b.value_types[base.0 as usize].clone();
+            // base DINÂMICO (struct a fluir como `Dynamic`): muta por NOME em runtime (`DynSetField`),
+            // espelhando o `Stmt::SetField` do interpretador (semântica de referência).
+            if matches!(bty, Ty::Dynamic) {
+                let v = lower_expr_mir(ctx, value);
+                let bv = ctx.box_to_dynamic(v);
+                if ctx.poisoned {
+                    return false;
+                }
+                ctx.b.emit_dyn_set_field(base, field.clone(), bv);
+                return false;
+            }
             let Ty::Struct(si) = bty else {
                 ctx.poison();
                 return false;
@@ -2328,6 +2389,14 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         Expr::Field { base, name } => {
             let bv = lower_expr_mir(ctx, base);
             let bty = ctx.b.value_types[bv.0 as usize].clone();
+            // base DINÂMICO (ex.: variável capturada numa closure, ou struct a fluir como `Dynamic`):
+            // o tipo do struct só se conhece em runtime → procura o campo POR NOME (`DynField`),
+            // espelhando o `Expr::Field` do interpretador. O resultado é `Dynamic` (temporário-dono).
+            if matches!(bty, Ty::Dynamic) {
+                return ctx
+                    .b
+                    .emit(MInst::DynField { base: bv, name: name.clone() }, Ty::Dynamic);
+            }
             let Ty::Struct(si) = bty else {
                 return ctx.poison();
             };
@@ -3393,6 +3462,15 @@ fn lower_lambda(ctx: &mut Ctx, params: &[String], body: &Block) -> MVal {
             if ctx.assigned.contains(name) {
                 return ctx.poison();
             }
+            // 2b) um struct de CAMINHO RÁPIDO capturado e MUTADO por campo (`x.f = ...`) divergiria
+            // do interpretador (que dá semântica de referência) se boxado por cópia (`StructBoxDyn`)
+            // → fallback. Os structs de HEAP são refcontados (partilham a célula) — mutação visível,
+            // como no interpretador — por isso ESSES não precisam de cair em fallback.
+            if let Ty::Struct(si) = &ty {
+                if !ctx.prog.structs[*si as usize].is_heap() && ctx.field_mutated.contains(name) {
+                    return ctx.poison();
+                }
+            }
             captures.push((name.clone(), local, ty));
         }
     }
@@ -3482,6 +3560,8 @@ fn lower_lifted_lambda(
 
     let mut assigned: std::collections::HashSet<String> = std::collections::HashSet::new();
     assigned_names_in_block(body, &mut assigned);
+    let mut field_mutated: std::collections::HashSet<String> = std::collections::HashSet::new();
+    field_mutated_names_in_block(body, &mut field_mutated);
 
     let name = format!("<lambda#{lifted_idx}>");
     let mut b = FnBuilder::new(name, param_tys.clone(), Ty::Dynamic);
@@ -3500,6 +3580,7 @@ fn lower_lifted_lambda(
         dyn_kind: HashMap::new(),
         local_kind: HashMap::new(),
         assigned,
+        field_mutated,
     };
 
     // prólogo: as CAPTURAS primeiro — cada uma um local `Dynamic` inicializado por `Capture{i}`.
