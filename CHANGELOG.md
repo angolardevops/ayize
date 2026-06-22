@@ -3,6 +3,20 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.6.0] — 2026-06-22
+
+### Backend nativo — AEP-0022 Fase 3 (callbacks através da fronteira)
+- **Funções de ordem superior da stdlib compilam para nativo** (JIT + AOT): uma *closure* nativa
+  pode ser passada a uma função da stdlib que a chama de volta. Suportado (same-thread,
+  `native ≡ interpretador`): list `map`/`filter`/`reduce`/`find`/`position`/`sort_by`/`flat_map`
+  e `retry.run` — incluindo *closures* que capturam o ambiente. (#340)
+- **Trampolim**: `AyValue::Closure → Value::NativeClosure` — o thunk marshala os argumentos
+  `Value→AyValue`, chama a *closure* nativa por aridade, propaga erros da *callback*, e devolve o
+  resultado; a célula da *closure* é libertada uma vez no `Drop` (leak-free, sem use-after-free).
+- **`parallel.map`/`parallel.go` ficam em *fallback*** (interpretador) **de propósito**: o ambiente
+  da *closure* nativa tem *refcount* não-atómico, inseguro em threads de trabalho — correção acima
+  de cobertura. Multi-thread seguro é uma fatia futura.
+
 ## [0.5.0] — 2026-06-22
 
 ### Backend nativo — AEP-0022 Fase 2 (handles de objecto)
@@ -192,6 +206,7 @@ equivalência *compilado ≡ interpretado* como contrato.
 - Estabilidade do *frame* de `eval_expr` (o limite de recursão E0522 volta a disparar antes de um
   stack overflow). (#314)
 
+[0.6.0]: https://github.com/angolardevops/ayize/releases/tag/v0.6.0
 [0.5.0]: https://github.com/angolardevops/ayize/releases/tag/v0.5.0
 [0.4.0]: https://github.com/angolardevops/ayize/releases/tag/v0.4.0
 [0.3.1]: https://github.com/angolardevops/ayize/releases/tag/v0.3.1
