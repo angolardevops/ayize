@@ -417,16 +417,34 @@ $ ./fib
 Int(6765)
 ```
 
-A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT (`ayize run
---jit`).
-
-**Limitação (subset compilável):** só programas no subset numérico/controlo/struct/tuplo,
-com `main` a devolver um **escalar** (`int`/`float`/`bool`). Strings, `print`, listas/heap
-são a Fase 4. Um programa fora do subset dá um **erro claro** e NÃO produz binário (o AOT é
-*opt-in*, sem fallback silencioso):
+Desde a **Fase 4** (1.ª fatia), `--native` também suporta **strings** e **`print`** — um
+hello-world compila para nativo. O binário liga contra um runtime mínimo (`libayize_rt.a`,
+refcount + alocador) que é embebido no ELF; corre standalone (só libc + runtime):
 
 ```console
-$ ayize build --native hello.az
+$ cat hello.az
+fn main() { print("hello, " + "world") }
+$ ayize build --native hello.az -o hello
+built native binary → hello
+$ ./hello
+hello, world
+$ ayize run hello.az            # interpretador — MESMA saída
+hello, world
+```
+
+A saída do binário é EXACTAMENTE a do interpretador (`ayize run`) e a do JIT (`ayize run
+--jit`) — incluindo a formatação de floats (forma curta de round-trip; `print(0.1 + 0.2)` →
+`0.30000000000000004`).
+
+**Limitação (subset compilável):** programas no subset numérico/controlo/struct/tuplo
+**mais strings e `print`**, com `main` a devolver um **escalar** (`int`/`float`/`bool`) ou
+**nada** (unidade — ex.: `fn main() { print(...) }`). Listas/sets/maps, closures,
+interpolação de string (`"...${x}..."`) e Result/`?` são a próxima fatia. Um programa fora
+do subset dá um **erro claro** e NÃO produz binário (o AOT é *opt-in*, sem fallback
+silencioso):
+
+```console
+$ ayize build --native uses_a_list.az
 ayize build --native: native build: this program uses features outside the compiled subset …
 ```
 

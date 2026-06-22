@@ -149,6 +149,27 @@ const CORPUS: &[(&str, &str)] = &[
         "|| curto-circuita rhs com div0",
         "fn main() -> int {\n  let x = 5\n  if x == 5 || (10 / 0) > 1 { return 1 }\n  return 7\n}\n",
     ),
+    // ── strings (AEP-0019 Fase 4): retorno, concatenação, igualdade ──
+    (
+        "string: retorno de literal",
+        "fn main() -> string { return \"hello\" }\n",
+    ),
+    (
+        "string: concatenação",
+        "fn join() -> string { let a = \"foo\"  let b = \"bar\"  return a + b }\nfn main() -> string { return join() }\n",
+    ),
+    (
+        "string: igualdade (true)",
+        "fn main() -> bool { let s = \"abc\"  return s == \"abc\" }\n",
+    ),
+    (
+        "string: desigualdade",
+        "fn main() -> bool { return \"a\" != \"b\" }\n",
+    ),
+    (
+        "string: param e retorno",
+        "fn echo(s: string) -> string { return s }\nfn main() -> string { return echo(\"x\" + \"y\") }\n",
+    ),
 ];
 
 #[test]
@@ -202,18 +223,17 @@ fn mir_matches_interpreter() {
 /// `eval_mir` tem de RECUSAR (fallback). Prova que a decisão é localizada.
 #[test]
 fn fallback_programs_lower_to_dynamic_and_eval_refuses() {
+    // NOTA (Fase 4): strings simples (literal/concat/igualdade/retorno) JÁ NÃO são
+    // fallback — entram no subset (ver o CORPUS acima). Estes casos cobrem o que CONTINUA
+    // fora do subset nesta fatia: interpolação de string, listas e Result/`?`.
     let cases: &[(&str, &str)] = &[
         (
-            "string",
-            "fn main() -> int { let s = \"hello\"  return 1 }\n",
+            "interpolação de string",
+            "fn main() -> string { let n = 3  return \"n=${n}\" }\n",
         ),
         (
             "lista",
             "fn main() -> int { let xs = [1, 2, 3]  return 1 }\n",
-        ),
-        (
-            "retorno de string",
-            "fn greet() -> string { return \"hi\" }\nfn main() -> int { let s = greet()  return 0 }\n",
         ),
         (
             "Result + ?",

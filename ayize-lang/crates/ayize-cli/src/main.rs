@@ -484,9 +484,13 @@ fn resolve_entry(explicit: Option<String>) -> Result<String, String> {
 // esperado, não um defeito.
 #[cfg_attr(not(feature = "jit"), allow(dead_code))]
 enum JitOutcome {
-    /// O JIT compilou e executou; o `main` devolveu este valor (já formatado, ex.:
-    /// `Int(55)` ou `Float(6)`), igual ao que o interpretador mostraria.
+    /// O JIT compilou e executou; o `main` devolveu este valor ESCALAR (já formatado,
+    /// ex.: `Int(55)` ou `Float(6)`), igual ao que o interpretador mostraria.
     Ran(String),
+    /// O JIT compilou e executou um `main` de retorno UNIDADE (ex.: `fn main() {
+    /// print(...) }`): os `print` já escreveram a saída durante a execução; não há valor
+    /// para imprimir.
+    RanUnit,
     /// Fora do caminho compilado — cair no interpretador (com a razão).
     Fallback(String),
 }
@@ -497,6 +501,7 @@ fn try_jit(src: &str) -> JitOutcome {
     match ayize_compiler::llvm::jit_main(src) {
         Some(JitValue::Int(n)) => JitOutcome::Ran(format!("Int({n})")),
         Some(JitValue::Float(x)) => JitOutcome::Ran(format!("Float({x})")),
+        Some(JitValue::Unit) => JitOutcome::RanUnit,
         None => JitOutcome::Fallback("programa fora do subset compilável".to_string()),
     }
 }
@@ -537,6 +542,11 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
             JitOutcome::Ran(value) => {
                 eprintln!("[compilado e executado via LLVM JIT]");
                 println!("{value}");
+                return ExitCode::SUCCESS;
+            }
+            JitOutcome::RanUnit => {
+                // `main` de retorno unidade: os `print` já escreveram a saída ao executar.
+                eprintln!("[compilado e executado via LLVM JIT]");
                 return ExitCode::SUCCESS;
             }
             JitOutcome::Fallback(reason) => {

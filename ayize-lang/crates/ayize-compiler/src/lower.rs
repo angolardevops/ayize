@@ -56,10 +56,10 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
         Some(Type::Named(n)) if n == "float" || n == "f64" || n == "f32" => Some(Ty::F64),
         Some(Type::Named(n)) if n == "int" => Some(Ty::I64),
         Some(Type::Named(n)) if n == "bool" => Some(Ty::Bool),
-        // `Ty::Str`/`List`/… estão DEFINIDOS na MIR mas ainda NÃO são produzidos pelo
-        // lowering (fases seguintes). Por agora, qualquer anotação destes tipos baixa
-        // para `Dynamic` (fallback ao interpretador).
-        Some(Type::Named(n)) if n == "string" || n == "str" => Some(Ty::Dynamic),
+        // Strings nativas (AEP-0019 Fase 4): `string`/`str` baixam para `Ty::Str`
+        // (refcontada no runtime). Listas/sets/maps/closures continuam fora do subset
+        // (fatias seguintes) — caem em `Dynamic` no braço `_` abaixo.
+        Some(Type::Named(n)) if n == "string" || n == "str" => Some(Ty::Str),
         Some(Type::Named(n)) => match struct_idx.get(n) {
             Some(&i) => Some(Ty::Struct(i)),
             None => Some(Ty::Dynamic),
@@ -155,8 +155,43 @@ fn fn_signature(
             params.push(param_ty(struct_idx, p));
         }
     }
-    let ret = resolve_ty(struct_idx, f.ret.as_ref()).unwrap_or(Ty::I64);
+    // Sem anotação de retorno, INFERIMOS: se o corpo não tem nenhum `return <valor>`,
+    // a função devolve unidade (`Ty::Unit`) — ex.: `fn main() { print(...) }`. Se tiver
+    // algum `return <valor>`, mantemos o default histórico `I64` (o type-check do
+    // lowering envenena depois se o valor de retorno não for I64). Isto destrava um
+    // `main` que só faz `print` (retorno unidade) sem mudar funções escalares existentes.
+    let ret = match resolve_ty(struct_idx, f.ret.as_ref()) {
+        Some(t) => t,
+        None if body_has_value_return(&f.body) => Ty::I64,
+        None => Ty::Unit,
+    };
     (params, ret)
+}
+
+/// `true` se o bloco contém algum `return <expr>` (recursivamente, dentro de
+/// if/while/loop/for/match). Usado para inferir o retorno unidade de funções sem
+/// anotação (`fn main() { ... }`).
+fn body_has_value_return(block: &Block) -> bool {
+    block.iter().any(|sp| stmt_has_value_return(&sp.node))
+}
+
+fn stmt_has_value_return(s: &Stmt) -> bool {
+    match s {
+        Stmt::Return(Some(_)) => true,
+        Stmt::If {
+            then_block,
+            else_block,
+            ..
+        } => {
+            body_has_value_return(then_block)
+                || else_block.as_ref().is_some_and(body_has_value_return)
+        }
+        Stmt::While { body, .. } | Stmt::Loop { body } | Stmt::For { body, .. } => {
+            body_has_value_return(body)
+        }
+        Stmt::Match { arms, .. } => arms.iter().any(|a| body_has_value_return(&a.body)),
+        _ => false,
+    }
 }
 
 /// O contexto de lowering de UMA função.
@@ -234,13 +269,18 @@ fn lower_function(
     }
 
     let terminated = lower_block(&mut ctx, &f.body);
-    // se a função "cai fora" sem retornar, fechamos o bloco corrente. Para o subset
-    // isto é um erro de programa, mas para a MIR basta um terminador válido; marcamos
-    // Dynamic para que a função seja fallback (o interpretador é a verdade).
+    // se a função "cai fora" sem retornar:
+    //   - retorno `Unit` → fecha com `Ret(None)` (função sem valor, ex.: só `print`);
+    //   - retorno concreto (escalar/struct/…) → é um erro de programa no subset; marcamos
+    //     Dynamic para cair no interpretador (a verdade).
     if !terminated && !ctx.b.is_terminated() {
-        ctx.poisoned = true;
-        let d = ctx.b.emit(MInst::Dynamic, Ty::Dynamic);
-        ctx.b.terminate(Terminator::Ret(Some(d)));
+        if matches!(ctx.b.ret, Ty::Unit) {
+            ctx.b.terminate(Terminator::Ret(None));
+        } else {
+            ctx.poisoned = true;
+            let d = ctx.b.emit(MInst::Dynamic, Ty::Dynamic);
+            ctx.b.terminate(Terminator::Ret(Some(d)));
+        }
     }
 
     // Se a função foi envenenada, garantimos que has_dynamic dispara: o retorno
@@ -288,9 +328,14 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
             true
         }
         Stmt::Return(None) => {
-            // funções do subset retornam sempre um valor; sem ele → fallback.
-            let d = ctx.poison();
-            ctx.b.terminate(Terminator::Ret(Some(d)));
+            // `return` sem valor numa função de retorno `Unit` → `Ret(None)`; caso
+            // contrário (retorno concreto) → fallback (o interpretador é a verdade).
+            if matches!(ctx.b.ret, Ty::Unit) {
+                ctx.b.terminate(Terminator::Ret(None));
+            } else {
+                let d = ctx.poison();
+                ctx.b.terminate(Terminator::Ret(Some(d)));
+            }
             true
         }
         Stmt::Let { name, value, .. } => {
@@ -867,8 +912,13 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 elem_ty,
             )
         }
+        // Literal de string → `StrConst` (uma `AyStr` refcontada no codegen).
+        Expr::Str(s) => ctx
+            .b
+            .emit(MInst::StrConst(s.clone().into_bytes()), Ty::Str),
         Expr::Call { callee, args } => lower_call(ctx, callee, args),
-        // strings, listas, sets, maps, ranges soltos, if-expr, closures, ?, etc.
+        // interpolação de string (`"...${x}..."`), listas, sets, maps, ranges soltos,
+        // if-expr, closures, ?, etc. → fora desta fatia (fallback ao interpretador).
         _ => ctx.poison(),
     }
 }
@@ -940,6 +990,21 @@ fn lower_logical(ctx: &mut Ctx, op: &BinOp, left: &Expr, right: &Expr) -> MVal {
 fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
     let aty = ctx.b.value_types[a.0 as usize].clone();
     let bty = ctx.b.value_types[b.0 as usize].clone();
+
+    // Strings (AEP-0019 Fase 4): `+` concatena; `==`/`!=` comparam byte-a-byte. Qualquer
+    // outro operador entre strings é erro no interpretador (E0510) → fallback.
+    if matches!(aty, Ty::Str) && matches!(bty, Ty::Str) {
+        return match op {
+            BinOp::Add => ctx.b.emit(MInst::StrConcat { lhs: a, rhs: b }, Ty::Str),
+            BinOp::Eq => ctx
+                .b
+                .emit(MInst::StrEq { lhs: a, rhs: b, negate: false }, Ty::Bool),
+            BinOp::Ne => ctx
+                .b
+                .emit(MInst::StrEq { lhs: a, rhs: b, negate: true }, Ty::Bool),
+            _ => ctx.poison(),
+        };
+    }
 
     // se algum é float → opera em float (promove o int).
     let float = matches!(aty, Ty::F64) || matches!(bty, Ty::F64);
@@ -1022,8 +1087,34 @@ fn lower_binop(ctx: &mut Ctx, op: &BinOp, a: MVal, b: MVal) -> MVal {
     )
 }
 
+/// `print(x)` → instrução `Print`. Devolve um valor de tipo `Unit` (o `print` do
+/// interpretador devolve `nil`). Só UM argumento escalar/string; o resto → fallback.
+fn lower_print(ctx: &mut Ctx, args: &[Expr]) -> MVal {
+    if args.len() != 1 {
+        return ctx.poison(); // print() / print(a, b, ...) → interpretador (junta com espaço)
+    }
+    let v = lower_expr_mir(ctx, &args[0]);
+    let ty = ctx.b.value_types[v.0 as usize].clone();
+    if !matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool | Ty::Str) {
+        return ctx.poison();
+    }
+    // Emite o efeito `Print` e devolve um valor `Unit` (o resultado de `print`). O
+    // `Print` é um efeito (o seu valor SSA nunca é lido em codegen); damos-lhe tipo
+    // `Unit` para que um eventual `Stmt::Expr` o descarte sem envenenar.
+    ctx.b.emit(MInst::Print { value: v, ty }, Ty::Unit)
+}
+
 /// Chamada: função de topo `f(args)` ou método `obj.m(args)`.
 fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
+    // `print(x)` — builtin nativo (AEP-0019 Fase 4). Suportamos UM argumento de tipo
+    // representável (I64/F64/Bool/Str); qualquer outra forma → fallback ao interpretador
+    // (que junta múltiplos args com espaço, formata listas/structs, etc.).
+    if let Expr::Ident(n) = callee {
+        if n == "print" {
+            return lower_print(ctx, args);
+        }
+    }
+
     let (fname, self_val): (String, Option<MVal>) = match callee {
         Expr::Ident(n) => (n.clone(), None),
         Expr::Field { base, name } => {
