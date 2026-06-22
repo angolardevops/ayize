@@ -11,7 +11,7 @@
 # As deps são TODAS in-workspace (código nosso) — não há deps de terceiros novas.
 [package]
 name = "ayize-rt-std"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Ponte de marshalling C-ABI stdlib → backend nativo da Ayize (AEP-0022): reutiliza a stdlib Rust."

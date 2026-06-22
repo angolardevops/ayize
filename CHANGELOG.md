@@ -3,6 +3,21 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.5.0] — 2026-06-22
+
+### Backend nativo — AEP-0022 Fase 2 (handles de objecto)
+- **Handles opacos (Tensor/Var/Gpt/Frame/Regex/Rng/…) atravessam a fronteira nativa**, pelo que o
+  stack **ML/dados** compila para nativo (JIT + AOT): `linalg`, `autograd`, `nn`/`model`, `regex`,
+  `random`, `complex`, `sci`, `time`, `tokenizer`, `dataset`, `quant`, `kvcache`. Ex.:
+  `linalg.arange(6).reshape([2,3]).shape()` → `[2,3]` em nativo = interpretador. (#337)
+- `AyValue` ganha o tag `Object` → célula `AyObject{drop_fn, payload}` (o `ayize-rt` mantém-se sem
+  dependências: ponteiro opaco + callback de *drop*); o `ayize-rt-std` faz o *marshalling*
+  `Value::Object ↔ AyValue::Object` (boxa o `Value` preservando o tipo + `Rc`; `Rc::clone` ao cruzar
+  para o interpretador; Objects dentro de colecções tratados recursivamente). Aliasing partilhado
+  correcto; leak-free.
+- Continuam em *fallback* (próximas fases): chamadas com *callbacks* (`parallel.map`, `optim` —
+  Fase 3) e módulos com efeitos (`io`/`fs`/`net`/`http`/`sql` — Fase 4).
+
 ## [0.4.0] — 2026-06-22
 
 Início do projecto **stdlib no backend nativo** (AEP-0022): chamadas à stdlib começam a compilar
@@ -177,6 +192,7 @@ equivalência *compilado ≡ interpretado* como contrato.
 - Estabilidade do *frame* de `eval_expr` (o limite de recursão E0522 volta a disparar antes de um
   stack overflow). (#314)
 
+[0.5.0]: https://github.com/angolardevops/ayize/releases/tag/v0.5.0
 [0.4.0]: https://github.com/angolardevops/ayize/releases/tag/v0.4.0
 [0.3.1]: https://github.com/angolardevops/ayize/releases/tag/v0.3.1
 [0.3.0]: https://github.com/angolardevops/ayize/releases/tag/v0.3.0
