@@ -2684,6 +2684,18 @@ mod tests {
     /// mesmo tempo enviesariam a leitura um do outro — este lock impede-o.
     static LEAK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    /// Serializa os testes que tocam o estado GLOBAL ao processo — o flag `DYN_ERROR` e o
+    /// contador `LIVE`. O `cargo test` corre em paralelo; sem isto, um teste que limpa o flag
+    /// e afirma o seu valor podia observar o erro de um teste irmão. Tranca o MESMO mutex dos
+    /// testes de leak e limpa o flag ao entrar, dando a cada teste um ponto de partida
+    /// determinista. NÃO usar em testes que já chamam `assert_leak_free` (re-entrância no mutex
+    /// → deadlock). Não altera o runtime — só isolamento de testes (#[cfg(test)]).
+    fn lock_state() -> std::sync::MutexGuard<'static, ()> {
+        let g = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ayize_rt_dyn_error_clear();
+        g
+    }
+
     /// Executa `body` (um padrão alloc/release balanceado) algumas vezes sob o `LEAK_LOCK` e
     /// afirma que o contador de objectos vivos regressa à linha de base — leak-free. Mede o
     /// DELTA (after − base) e fica com o MÍNIMO: outros testes (não-leak) que alocam em paralelo
@@ -2691,6 +2703,7 @@ mod tests {
     /// ESCONDER uma fuga real (que é determinística, com mínimo > 0). Converge para 0 sem fuga.
     fn assert_leak_free(mut body: impl FnMut()) {
         let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ayize_rt_dyn_error_clear(); // ponto de partida determinista (estado global partilhado)
         let mut best = i64::MAX;
         for _ in 0..5 {
             let base = ayize_rt_live_count();
@@ -3034,6 +3047,7 @@ mod tests {
 
     #[test]
     fn box_unbox_roundtrip_escalares() {
+        let _g = lock_state();
         assert_eq!(ayize_rt_unbox_int(ayize_rt_box_int(42)), 42);
         assert_eq!(ayize_rt_unbox_int(ayize_rt_box_int(-7)), -7);
         assert_eq!(ayize_rt_unbox_float(ayize_rt_box_float(3.5)), 3.5);
@@ -3047,6 +3061,7 @@ mod tests {
 
     #[test]
     fn box_unbox_str_retem_e_liberta() {
+        let _g = lock_state();
         unsafe {
             let s = mk("hi");
             assert_eq!((*s).header.refcount, 1);
@@ -3063,6 +3078,7 @@ mod tests {
 
     #[test]
     fn unbox_tag_errado_acende_erro() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         let _ = ayize_rt_unbox_int(ayize_rt_box_bool(1));
         assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
@@ -3071,6 +3087,7 @@ mod tests {
 
     #[test]
     fn dyn_add_int_e_coercao() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             let r = ayize_rt_dyn_add(ayize_rt_box_int(2), ayize_rt_box_int(3));
@@ -3085,6 +3102,7 @@ mod tests {
 
     #[test]
     fn dyn_div_por_zero_acende_e0501() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             let _ = ayize_rt_dyn_div(ayize_rt_box_int(10), ayize_rt_box_int(0));
@@ -3095,6 +3113,7 @@ mod tests {
 
     #[test]
     fn dyn_overflow_acende_e0521() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             let _ = ayize_rt_dyn_add(ayize_rt_box_int(i64::MAX), ayize_rt_box_int(1));
@@ -3105,6 +3124,7 @@ mod tests {
 
     #[test]
     fn dyn_type_error_acende_e0510() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             // string + int → E0510 (tipos incompatíveis para `+`).
@@ -3120,6 +3140,7 @@ mod tests {
 
     #[test]
     fn dyn_str_concat() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             let a = mk("foo");
@@ -3140,6 +3161,7 @@ mod tests {
 
     #[test]
     fn dyn_eq_estrutural() {
+        let _g = lock_state();
         unsafe {
             assert_eq!(ayize_rt_dyn_eq(ayize_rt_box_int(3), ayize_rt_box_int(3)), 1);
             // tipos diferentes ⇒ não iguais (NÃO erro).
@@ -3154,6 +3176,7 @@ mod tests {
 
     #[test]
     fn dyn_truthy_so_bool() {
+        let _g = lock_state();
         unsafe {
             assert_eq!(ayize_rt_dyn_truthy(ayize_rt_box_bool(1)), 1);
             assert_eq!(ayize_rt_dyn_truthy(ayize_rt_box_bool(0)), 0);
@@ -3184,6 +3207,7 @@ mod tests {
 
     #[test]
     fn dyn_list_heterogenea_e_display() {
+        let _g = lock_state();
         unsafe {
             // [1, "two", true] — uma lista dinâmica.
             let two = mk("two");
@@ -3212,6 +3236,7 @@ mod tests {
 
     #[test]
     fn dyn_list_push_e_set() {
+        let _g = lock_state();
         unsafe {
             let l = ayize_rt_dyn_list_new(1);
             ayize_rt_dyn_list_init(l, 0, ayize_rt_box_int(10));
@@ -3247,6 +3272,7 @@ mod tests {
 
     #[test]
     fn result_ok_err_is_ok_e_payload() {
+        let _g = lock_state();
         unsafe {
             let ok = ayize_rt_result_ok(ayize_rt_box_int(5));
             assert_eq!(ok.tag, TAG_RESULT);
@@ -3285,6 +3311,7 @@ mod tests {
 
     #[test]
     fn result_is_ok_tag_errado_acende_erro() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             let _ = ayize_rt_result_is_ok(ayize_rt_box_int(1));
@@ -3359,6 +3386,7 @@ mod tests {
 
     #[test]
     fn enum_new_variant_e_field() {
+        let _g = lock_state();
         unsafe {
             // Circle(2.0): type_id 0, variant 0, 1 campo.
             let c = ayize_rt_enum_new(0, 0, 1);
@@ -3408,6 +3436,7 @@ mod tests {
 
     #[test]
     fn enum_eq_estrutural() {
+        let _g = lock_state();
         unsafe {
             let mk_circle = |r: f64| {
                 let c = ayize_rt_enum_new(0, 0, 1);
@@ -3435,6 +3464,7 @@ mod tests {
 
     #[test]
     fn enum_field_tag_errado_acende_erro() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             assert_eq!(ayize_rt_enum_variant(ayize_rt_box_int(1)), -1);
@@ -3513,6 +3543,7 @@ mod tests {
 
     #[test]
     fn struct_new_field_e_get() {
+        let _g = lock_state();
         unsafe {
             let nm = mk("Ana");
             let vn = ayize_rt_box_str(nm);
@@ -3555,6 +3586,7 @@ mod tests {
 
     #[test]
     fn struct_set_at_muta_e_release_recursivo() {
+        let _g = lock_state();
         register_user();
         unsafe {
             let nm = mk("Ana");
@@ -3584,6 +3616,7 @@ mod tests {
 
     #[test]
     fn struct_eq_estrutural() {
+        let _g = lock_state();
         unsafe {
             let mk_user = |name: &str, age: i64| {
                 let nm = mk(name);
@@ -3611,6 +3644,7 @@ mod tests {
 
     #[test]
     fn struct_field_tag_errado_acende_erro() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             assert_eq!(ayize_rt_struct_field(ayize_rt_box_int(1), 0).tag, TAG_NIL);
@@ -3623,6 +3657,7 @@ mod tests {
     /// por índice (campo 0 = name, 1 = age, por ordem de declaração).
     #[test]
     fn dyn_field_por_nome() {
+        let _g = lock_state();
         register_user();
         unsafe {
             let nm = mk("Ana");
@@ -3651,6 +3686,7 @@ mod tests {
     /// `s.f` num campo INEXISTENTE → E0541; `x.f` num NÃO-struct → E0540 (mesmos códigos do interp).
     #[test]
     fn dyn_field_erros() {
+        let _g = lock_state();
         register_user();
         unsafe {
             let s = ayize_rt_struct_new(1, 2);
@@ -3678,6 +3714,7 @@ mod tests {
     /// `s.f = v` por NOME num valor dinâmico muta in-place (release do antigo, retain do novo).
     #[test]
     fn dyn_set_field_por_nome() {
+        let _g = lock_state();
         register_user();
         unsafe {
             let nm = mk("Ana");
@@ -3809,6 +3846,7 @@ mod tests {
 
     #[test]
     fn map_insertion_order_e_get() {
+        let _g = lock_state();
         unsafe {
             let m = ayize_rt_map_new();
             let a = mk("a");
@@ -3838,6 +3876,7 @@ mod tests {
 
     #[test]
     fn map_update_in_place_mantem_posicao() {
+        let _g = lock_state();
         unsafe {
             let m = ayize_rt_map_new();
             let a = mk("a");
@@ -3858,6 +3897,7 @@ mod tests {
 
     #[test]
     fn map_get_missing_acende_e0553() {
+        let _g = lock_state();
         unsafe {
             ayize_rt_dyn_error_clear();
             let m = ayize_rt_map_new();
@@ -3873,6 +3913,7 @@ mod tests {
 
     #[test]
     fn map_contains_e_remove() {
+        let _g = lock_state();
         unsafe {
             let m = ayize_rt_map_new();
             let a = mk("a");
@@ -3890,6 +3931,7 @@ mod tests {
 
     #[test]
     fn set_dedup_e_order() {
+        let _g = lock_state();
         unsafe {
             // set{3, 1, 3, 2} → [3, 1, 2]
             let s = ayize_rt_set_new();
@@ -3913,6 +3955,7 @@ mod tests {
 
     #[test]
     fn set_union_inter_diff() {
+        let _g = lock_state();
         unsafe {
             let a = ayize_rt_set_new();
             ayize_rt_set_add(a, ayize_rt_box_int(1));
@@ -4026,6 +4069,7 @@ mod tests {
 
     #[test]
     fn closure_chamada_indirecta_basica() {
+        let _g = lock_state();
         unsafe {
             // let n = 10; let add = fn(x) => x + n; add(5) == 15
             let clo = ayize_rt_closure_new(lifted_add_n as *const (), 1);
@@ -4053,6 +4097,7 @@ mod tests {
 
     #[test]
     fn closure_captura_capture_oob_acende_erro() {
+        let _g = lock_state();
         ayize_rt_dyn_error_clear();
         unsafe {
             let clo = ayize_rt_closure_new(lifted_add_n as *const (), 0);
