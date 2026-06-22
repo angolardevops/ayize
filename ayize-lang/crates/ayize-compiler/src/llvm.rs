@@ -3370,7 +3370,7 @@ mod tests {
     use super::*;
 
     fn int(src: &str) -> Option<i64> {
-        match jit_main(src) {
+        match jit_main_locked(src) {
             Some(JitValue::Int(n)) => Some(n),
             _ => None,
         }
@@ -3423,7 +3423,7 @@ mod tests {
     fn jit_float_anotado() {
         let src = "fn area(r: float) -> float { return 3.0 * r * r } \
                    fn main() -> float { return area(2.0) / 2.0 }";
-        assert_eq!(jit_main(src), Some(JitValue::Float(6.0)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Float(6.0)));
     }
 
     #[test]
@@ -3489,7 +3489,7 @@ mod tests {
         let src = "type User { name: string  age: int \
                      fn bday(self) -> int { self.age = self.age + 1  return self.age } } \
                    fn main() { let u = User { name: \"Ana\", age: 30 }  print(u)  print(u.bday()) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
@@ -3506,7 +3506,7 @@ mod tests {
     #[test]
     fn jit_coercao_int_float() {
         let src = "fn main() -> float { return 1 + 0.5 }";
-        assert_eq!(jit_main(src), Some(JitValue::Float(1.5)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Float(1.5)));
     }
 
     #[test]
@@ -3534,79 +3534,79 @@ mod tests {
 
     #[test]
     fn fora_do_subset_devolve_none() {
-        assert_eq!(jit_main("fn main() -> int { return \"x\" }"), None);
+        assert_eq!(jit_main_locked("fn main() -> int { return \"x\" }"), None);
     }
 
     #[test]
     fn jit_and_or_not() {
         let src = "fn main() -> int {\n  let a = 3 > 1 && 2 < 5\n  let b = 1 > 9 || 4 == 4\n  let c = !(1 > 9)\n  if a && b && c { return 1 }\n  return 0\n}";
-        assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(1)));
     }
 
     #[test]
     fn jit_match_int() {
         let src = "fn classifica(n: int) -> int {\n  match n {\n    0 => return 100,\n    1 => return 200,\n    _ => return 999,\n  }\n}\nfn main() -> int { return classifica(1) + classifica(0) + classifica(7) }";
-        assert_eq!(jit_main(src), Some(JitValue::Int(200 + 100 + 999)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(200 + 100 + 999)));
     }
 
     #[test]
     fn jit_match_binding_e_corpo() {
         let src = "fn f(n: int) -> int {\n  let mut r = 0\n  match n {\n    2 => { r = 20 },\n    x => { r = x * 2 },\n  }\n  return r\n}\nfn main() -> int { return f(2) + f(5) }";
-        assert_eq!(jit_main(src), Some(JitValue::Int(20 + 10)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(20 + 10)));
     }
 
     #[test]
     fn jit_match_sem_catchall_cai_no_interp() {
         let src = "fn main() -> int { match 5 { 1 => return 1, 2 => return 2 } return 0 }";
-        assert_eq!(jit_main(src), None);
+        assert_eq!(jit_main_locked(src), None);
     }
 
     #[test]
     fn jit_compound_assign() {
         let src = "fn main() -> int {\n  let mut s = 0\n  for i in 1..=5 { s += i }\n  s *= 2\n  return s\n}";
-        assert_eq!(jit_main(src), Some(JitValue::Int(30)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(30)));
     }
 
     #[test]
     fn jit_for_range() {
         let src = "fn main() -> int {\n  let mut s = 0\n  for i in 0..10 { s = s + i }\n  for j in 1..=5 { s = s + j }\n  return s\n}";
-        assert_eq!(jit_main(src), Some(JitValue::Int(60)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(60)));
     }
 
     #[test]
     fn jit_for_range_break_continue() {
         let src = "fn main() -> int {\n  let mut s = 0\n  for i in 0..10 {\n    if i >= 6 { break }\n    if i % 2 != 0 { continue }\n    s = s + i\n  }\n  return s\n}";
-        assert_eq!(jit_main(src), Some(JitValue::Int(6)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(6)));
     }
 
     #[test]
     fn jit_tuple_destructure() {
         let src = "fn main() -> int { let t = (3, 4)  let (a, b) = t  return a + b }";
-        assert_eq!(jit_main(src), Some(JitValue::Int(7)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(7)));
     }
 
     #[test]
     fn jit_tuple_index() {
         let src = "fn main() -> int { let t = (10, 20, 30)  return t[0] + t[1] + t[2] }";
-        assert_eq!(jit_main(src), Some(JitValue::Int(60)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(60)));
     }
 
     #[test]
     fn jit_tuple_mixto_int_float() {
         let src = "fn main() -> float { let t = (2, 1.5)  let (a, b) = t  return a + b }";
-        assert_eq!(jit_main(src), Some(JitValue::Float(3.5)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Float(3.5)));
     }
 
     #[test]
     fn jit_tuple_em_funcao_local() {
         let src = "fn dist(a: int, b: int) -> int {\n  let t = (a, b)\n  let (x, y) = t\n  return x * x + y * y\n}\nfn main() -> int { return dist(3, 4) }";
-        assert_eq!(jit_main(src), Some(JitValue::Int(25)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(25)));
     }
 
     #[test]
     fn jit_tuple_aninhado_cai_no_interp() {
         let src = "fn main() -> int { let t = (1, (2, 3))  return 0 }";
-        assert_eq!(jit_main(src), None);
+        assert_eq!(jit_main_locked(src), None);
     }
 
     #[test]
@@ -3625,7 +3625,7 @@ mod tests {
     fn jit_result_e_try_caem_no_interp() {
         let src = "fn safe(n: int) { if n < 0 { return Err(\"neg\") } return Ok(n) } \
                    fn main() -> int { let r = safe(5)? return r }";
-        assert_eq!(jit_main(src), None);
+        assert_eq!(jit_main_locked(src), None);
     }
 
     #[test]
@@ -3634,7 +3634,7 @@ mod tests {
         // A `div` por zero está num bloco inalcançável em runtime, por isso o JIT compila
         // o diamante de CFG (NÃO cai no interpretador) e devolve o valor seguro (7).
         let src = "fn main() -> int {\n  let x = 0\n  if x != 0 && (10 / x) > 1 { return 1 }\n  return 7\n}";
-        assert_eq!(jit_main(src), Some(JitValue::Int(7)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(7)));
     }
 
     #[test]
@@ -3642,41 +3642,41 @@ mod tests {
         // `fn main() { print("hello") }` — retorno unidade; o JIT executa-o (o `print`
         // escreve no stdout) e devolve `Unit` (não há valor para o chamador imprimir).
         let src = "fn main() { print(\"hello\") }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
     fn jit_print_concat_corre() {
         let src = "fn main() { let s = \"a\" + \"b\"  print(s) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
     fn jit_print_scalars_corre() {
-        assert_eq!(jit_main("fn main() { print(42) }"), Some(JitValue::Unit));
-        assert_eq!(jit_main("fn main() { print(3.5) }"), Some(JitValue::Unit));
-        assert_eq!(jit_main("fn main() { print(true) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked("fn main() { print(42) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked("fn main() { print(3.5) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked("fn main() { print(true) }"), Some(JitValue::Unit));
     }
 
     #[test]
     fn jit_string_eq_em_funcao() {
         // string `==` num corpo, com retorno escalar extraível.
         let src = "fn main() -> int { let s = \"abc\"  if s == \"abc\" { return 1 } return 0 }";
-        assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(1)));
     }
 
     #[test]
     fn jit_string_concat_em_funcao() {
         let src = "fn eq() -> bool { let s = \"foo\" + \"bar\"  return s == \"foobar\" } \
                    fn main() -> int { if eq() { return 1 } return 0 }";
-        assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(1)));
     }
 
     #[test]
     fn jit_or_short_circuits_rhs() {
         // `||` curto-circuita: `x == 5` é verdadeiro, logo `(10 / 0)` nunca executa → 1.
         let src = "fn main() -> int {\n  let x = 5\n  if x == 5 || (10 / 0) > 1 { return 1 }\n  return 7\n}";
-        assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Int(1)));
     }
 
     // ── Leak-free: o contador de objectos vivos do runtime regressa à linha de base ──
@@ -3691,6 +3691,19 @@ mod tests {
     /// fiável se nenhum outro teste estiver a alocar/libertar strings em paralelo. (O
     /// `cargo test` corre testes em threads concorrentes por omissão.)
     static LEAK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// `jit_main` serializado para os testes. `jit_main` corre código JIT que lê/escreve os
+    /// estados GLOBAIS do processo `LIVE` e `DYN_ERROR` (no `ayize-rt` ligado): limpa o flag de
+    /// erro antes de correr e lê-o depois para decidir o *fallback*. Dois `jit_main` em threads
+    /// de teste concorrentes corromperiam essa decisão. Tranca o MESMO mutex dos testes de leak
+    /// (`LEAK_LOCK`) e limpa o flag à entrada, dando a cada teste um ponto de partida
+    /// determinista. NÃO usar dentro de `live_delta` (já tranca o `LEAK_LOCK` → deadlock). Só
+    /// isolamento de testes (#[cfg(test)]) — não altera o runtime.
+    fn jit_main_locked(src: &str) -> Option<JitValue> {
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ayize_rt::ayize_rt_dyn_error_clear();
+        jit_main(src)
+    }
 
     /// Corre `src` por JIT e devolve a variação do contador de objectos vivos do runtime
     /// (alocados − libertados). 0 = leak-free. Serializado via `LEAK_LOCK`.
@@ -3830,19 +3843,19 @@ mod tests {
     fn jit_map_basico() {
         // `for k in m` itera as CHAVES por ordem de inserção (igual ao interpretador).
         let src = "fn main() { let m = {\"a\": 1, \"b\": 2}  print(m[\"a\"])  print(m.len()) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
     fn jit_set_basico() {
         let src = "fn main() { let s = set{3, 1, 3, 2}  print(s.len())  print(s.contains(1)) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
     fn jit_map_missing_key_cai_no_interp() {
         // chave em falta acende E0553 → fallback ao interpretador.
-        assert_eq!(jit_main("fn main() { let m = {\"a\": 1}  print(m[\"z\"]) }"), None);
+        assert_eq!(jit_main_locked("fn main() { let m = {\"a\": 1}  print(m[\"z\"]) }"), None);
         ayize_rt::ayize_rt_dyn_error_clear();
     }
 
@@ -3898,7 +3911,7 @@ mod tests {
     #[test]
     fn jit_list_float() {
         let src = "fn main() -> float { let ys = [1.5, 2.5]  return ys[0] + ys[1] }";
-        assert_eq!(jit_main(src), Some(JitValue::Float(4.0)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Float(4.0)));
     }
 
     #[test]
@@ -3920,13 +3933,13 @@ mod tests {
     fn jit_list_oob_cai_no_interp() {
         // índice fora de limites acende o flag → `jit_main` devolve None (fallback ao interp,
         // que reporta E0502). Não compila/corre como sucesso.
-        assert_eq!(jit_main("fn main() -> int { let xs = [1, 2]  return xs[5] }"), None);
+        assert_eq!(jit_main_locked("fn main() -> int { let xs = [1, 2]  return xs[5] }"), None);
     }
 
     #[test]
     fn jit_list_de_strings_compila() {
         // lista de strings → `List(Dynamic)` (AyValue), suportada nativamente (esta fatia).
-        assert_eq!(jit_main("fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked("fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }"), Some(JitValue::Unit));
         // index/len de uma lista de strings, devolvendo um int.
         assert_eq!(int("fn main() -> int { let xs = [\"a\", \"b\", \"c\"]  return xs.len() }"), Some(3));
     }
@@ -3941,7 +3954,7 @@ mod tests {
 
     #[test]
     fn jit_list_vazia_cai_no_interp() {
-        assert_eq!(jit_main("fn main() -> int { let xs = []  return xs.len() }"), None);
+        assert_eq!(jit_main_locked("fn main() -> int { let xs = []  return xs.len() }"), None);
     }
 
     // ── Mutação de listas escalares: push + atribuição indexada (AEP-0019 Fase 4) ──────
@@ -3984,13 +3997,13 @@ mod tests {
     #[test]
     fn jit_list_push_float() {
         let src = "fn main() -> float { let mut ys = [1.5]  ys.push(2.5)  return ys[0] + ys[1] }";
-        assert_eq!(jit_main(src), Some(JitValue::Float(4.0)));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Float(4.0)));
     }
 
     #[test]
     fn jit_list_index_assign_oob_cai_no_interp() {
         // OOB na atribuição indexada acende o flag → fallback (E0502 no interp).
-        assert_eq!(jit_main("fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }"), None);
+        assert_eq!(jit_main_locked("fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }"), None);
     }
 
     #[test]
@@ -4045,7 +4058,7 @@ mod tests {
     fn jit_heterogeneous_list_for_print() {
         // o caso canónico do AEP: itera uma lista heterogénea e imprime cada elemento.
         let src = "fn main() { let xs = [1, \"two\", true]  for x in xs { print(x) } }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
@@ -4057,7 +4070,7 @@ mod tests {
     fn jit_dyn_list_index_negativo() {
         // index dinâmico (negativo do fim) de uma lista heterogénea, depois print.
         let src = "fn main() { let xs = [1, \"a\", true]  print(xs[-1]) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
@@ -4076,14 +4089,14 @@ mod tests {
     #[test]
     fn jit_dyn_list_oob_cai_no_interp() {
         // OOB numa lista dinâmica acende o flag → fallback (E0502 no interp).
-        assert_eq!(jit_main("fn main() { let xs = [1, \"a\"]  print(xs[9]) }"), None);
+        assert_eq!(jit_main_locked("fn main() { let xs = [1, \"a\"]  print(xs[9]) }"), None);
     }
 
     #[test]
     fn jit_dyn_type_error_cai_no_interp() {
         // somar um valor dinâmico string a um int em runtime → E0510 (flag dinâmico) → fallback.
         let src = "fn main() -> int { let xs = [1, \"a\"]  let total = xs[0] + xs[1]  return 0 }";
-        assert_eq!(jit_main(src), None);
+        assert_eq!(jit_main_locked(src), None);
     }
 
     #[test]
@@ -4100,7 +4113,7 @@ mod tests {
         // não existe — usamos uma comparação dinâmica que é false e imprime via interp). Em vez
         // disso, testamos o print de uma string dinâmica concatenada.
         let src = "fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
@@ -4139,8 +4152,8 @@ mod tests {
         assert_eq!(int("fn main() -> int { let r = Ok(1)  if is_ok(r) { return 1 } return 0 }"), Some(1));
         assert_eq!(int("fn main() -> int { let r = Err(\"x\")  if r.is_err() { return 1 } return 0 }"), Some(1));
         // unwrap_or imprime (main devolve Unit) — compila e corre.
-        assert_eq!(jit_main("fn main() { let r = Ok(42)  print(unwrap_or(r, 0)) }"), Some(JitValue::Unit));
-        assert_eq!(jit_main("fn main() { let r = Err(\"e\")  print(r.unwrap_or(7)) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked("fn main() { let r = Ok(42)  print(unwrap_or(r, 0)) }"), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked("fn main() { let r = Err(\"e\")  print(r.unwrap_or(7)) }"), Some(JitValue::Unit));
     }
 
     #[test]
@@ -4149,7 +4162,7 @@ mod tests {
         let src = "fn checked_div(a: int, b: int) { if b == 0 { return Err(\"div by zero\") } return Ok(a / b) } \
                    fn run() { let x = checked_div(20, 4)?  return Ok(x + 100) } \
                    fn main() { print(run()) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
@@ -4158,7 +4171,7 @@ mod tests {
         let src = "fn checked_div(a: int, b: int) { if b == 0 { return Err(\"div by zero\") } return Ok(a / b) } \
                    fn run() { let x = checked_div(10, 0)?  return Ok(x + 1) } \
                    fn main() { print(run()) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
@@ -4166,9 +4179,9 @@ mod tests {
         let div = "fn checked_div(a: int, b: int) { if b == 0 { return Err(\"div by zero\") } return Ok(a / b) } ";
         // match liga `v` (Ok) / `e` (Err); o corpo imprime → main devolve Unit.
         let ok = format!("{div} fn main() {{ let r = checked_div(9, 3)  match r {{ Ok(v) => {{ print(v) }}, Err(e) => {{ print(e) }} }} }}");
-        assert_eq!(jit_main(&ok), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(&ok), Some(JitValue::Unit));
         let err = format!("{div} fn main() {{ let r = checked_div(9, 0)  match r {{ Ok(v) => {{ print(v) }}, Err(e) => {{ print(e) }} }} }}");
-        assert_eq!(jit_main(&err), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(&err), Some(JitValue::Unit));
     }
 
     #[test]
@@ -4216,22 +4229,22 @@ mod tests {
         // AEP-0022 Fase 1: uma chamada à stdlib VALOR-PURA (math.sqrt/pow) num `print` COMPILA
         // nativamente pela ponte de marshalling (devolve `Unit` — `main` correu, não fallback).
         let src = "import math\nfn main() { print(math.sqrt(16.0))  print(math.pow(2.0, 10.0)) }";
-        assert_eq!(jit_main(src), Some(JitValue::Unit));
+        assert_eq!(jit_main_locked(src), Some(JitValue::Unit));
     }
 
     #[test]
     fn stdlib_value_pure_stats_json_hash_compila() {
         // stats.mean (lista→float), json.to_string (map→str), hash.sha256_hex (byte-list→str).
         assert_eq!(
-            jit_main("import stats\nfn main() { print(stats.mean([1.0, 2.0, 3.0])) }"),
+            jit_main_locked("import stats\nfn main() { print(stats.mean([1.0, 2.0, 3.0])) }"),
             Some(JitValue::Unit)
         );
         assert_eq!(
-            jit_main("import json\nfn main() { print(json.to_string({\"a\": 1})) }"),
+            jit_main_locked("import json\nfn main() { print(json.to_string({\"a\": 1})) }"),
             Some(JitValue::Unit)
         );
         assert_eq!(
-            jit_main("import hash\nfn main() { print(hash.sha256_hex([97, 98, 99])) }"),
+            jit_main_locked("import hash\nfn main() { print(hash.sha256_hex([97, 98, 99])) }"),
             Some(JitValue::Unit)
         );
     }
@@ -4241,7 +4254,7 @@ mod tests {
         // chamada a uma fn de stdlib FORA da allow-list — um módulo EFEITOSO (`http`, Fase 4) →
         // fallback (NÃO um resultado errado). (Value-pure e Object-handles já compilam; IO não.)
         let src = "import http\nfn main() { let r = http.get(\"http://x\")  print(\"done\") }";
-        assert_eq!(jit_main(src), None);
+        assert_eq!(jit_main_locked(src), None);
     }
 
     #[test]
@@ -4256,6 +4269,6 @@ mod tests {
     #[test]
     fn empty_list_cai_no_interp() {
         // lista vazia: tipo de elemento desconhecido → fallback.
-        assert_eq!(jit_main("fn main() -> int { let xs = []  return xs.len() }"), None);
+        assert_eq!(jit_main_locked("fn main() -> int { let xs = []  return xs.len() }"), None);
     }
 }
