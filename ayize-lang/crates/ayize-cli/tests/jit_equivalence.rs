@@ -233,6 +233,17 @@ const CORPUS: &[Case] = &[
     c("fn main() { let fns = [fn(x) => x + 1, fn(x) => x * 2]  print(fns[0](10))  print(fns[1](10)) }\n"),
     // display de uma closure: `print(f)` → `<fn>` (igual a `value::display`).
     c("fn main() { let f = fn(x) => x + 1  print(f) }\n"),
+    // ── closure que CAPTURA UM STRUCT e acede aos seus campos (AEP-0019 Fase 4) ──
+    // o caso-lacuna: `u` capturado é Dynamic, `u.age` → DynField; o struct de caminho rápido é
+    // boxado (StructBoxDyn) para fluir como Dynamic. Compila para native (≡ interpretador = 35).
+    c("type U { age: int }\nfn main() { let u = U { age: 30 }  let add = fn(x) => x + u.age  print(add(5)) }\n"),
+    // campo STRING de um struct de heap capturado (`u.name`), concatenado na closure.
+    c("type U { name: string\n  age: int }\nfn main() { let u = U { name: \"Ana\", age: 30 }  let g = fn() => \"Hi \" + u.name  print(g()) }\n"),
+    // mutação de campo de um struct de HEAP capturado (refcontado → semântica de referência ≡ interp).
+    c("type C { name: string\n  n: int }\nfn main() { let c = C { name: \"x\", n: 1 }  let bump = fn() { c.n = c.n + 10  return c.n }  print(bump())  print(bump())  print(c.n) }\n"),
+    // ── fallback: struct de CAMINHO RÁPIDO capturado e MUTADO por campo (cópia ≠ referência) →
+    //    cai no interpretador (mesma saída) em vez de divergir. ──
+    fb("type C { n: int }\nfn main() { let c = C { n: 1 }  let bump = fn() { c.n = c.n + 10  return c.n }  print(bump())  print(bump())  print(c.n) }\n"),
     // ── fallback (captura VIVA ≠ snapshot): uma captura reatribuída APÓS a criação. O backend
     //    nativo captura por valor; como o interpretador partilha o binding vivo, isto cai no
     //    interpretador (mesma saída) em vez de dar um resultado errado. ──

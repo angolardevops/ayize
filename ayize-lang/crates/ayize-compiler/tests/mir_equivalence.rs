@@ -304,6 +304,16 @@ const CORPUS: &[(&str, &str)] = &[
         "closure: captura string + concat",
         "fn main() { let p = \"Hi \"  let g = fn(name) => p + name  return g(\"Bob\") }\n",
     ),
+    (
+        // o caso-lacuna: closure captura um struct e lê um campo (`u.age` → DynField).
+        "closure: captura struct + campo",
+        "type U { age: int }\nfn main() { let u = U { age: 30 }  let add = fn(x) => x + u.age  return add(5) }\n",
+    ),
+    (
+        // campo string de um struct de heap capturado.
+        "closure: captura struct (campo string)",
+        "type U { name: string\n  age: int }\nfn main() { let u = U { name: \"Ana\", age: 30 }  let g = fn() => u.name  return g() }\n",
+    ),
 ];
 
 #[test]
@@ -421,6 +431,11 @@ fn runtime_errors_match() {
         (
             "atribuição indexada fora de limites (E0502)",
             "fn main() -> int { let mut xs = [1, 2]  xs[99] = 1  return 0 }\n",
+        ),
+        (
+            // campo inexistente num struct capturado (base Dynamic → DynField → E0541).
+            "campo inexistente num struct dinâmico (E0541)",
+            "type U { age: int }\nfn main() { let u = U { age: 30 }  let bad = fn() => u.weight  print(bad()) }\n",
         ),
     ];
     for (name, src) in cases {
