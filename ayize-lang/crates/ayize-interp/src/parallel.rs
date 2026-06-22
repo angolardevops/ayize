@@ -200,6 +200,13 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         }
         Value::Native(f) => SendValue::Native(*f),
         Value::NativeFn(f) => SendValue::NativeFn(*f),
+        // Um callback nativo (trampolim do backend compilado, AEP-0022 Fase 3) NÃO é `Send`:
+        // o seu ambiente é uma `AyClosure` nativa com refcount NÃO-atómico, insegura de chamar
+        // em threads-worker. Erro explícito (pilar "nunca falhar em silêncio") — é o que mantém
+        // `parallel.map`/`parallel.go` em fallback honesto para callbacks nativos.
+        Value::NativeClosure(_) => {
+            return Err("é um callback nativo (não suportado em paralelo)".to_string())
+        }
         Value::Module { name, items } => {
             let mut out = Vec::with_capacity(items.len());
             for (k, val) in items.iter() {

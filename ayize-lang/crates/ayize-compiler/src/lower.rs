@@ -3311,6 +3311,11 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     if crate::stdlib_allow::is_value_pure_fn(m, name) {
                         return lower_std_call(ctx, m, name, args);
                     }
+                    // Função de módulo que recebe um callback SÍNCRONO (`retry.run`, AEP-0022 Fase 3):
+                    // a ponte marshala o callback como `Value::NativeClosure` (trampolim).
+                    if crate::stdlib_allow::is_callback_fn(m, name) {
+                        return lower_std_call(ctx, m, name, args);
+                    }
                     if crate::stdlib_allow::is_object_fn(m, name) {
                         let r = lower_std_call(ctx, m, name, args);
                         if !ctx.poisoned && crate::stdlib_allow::fn_returns_object(m, name) {
@@ -3340,9 +3345,16 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             // Métodos nativos de lista (AEP-0019 Fase 4):
             //   `list.len()`        → `ListLen`  (sem argumentos);
             //   `list.push(v)`      → `ListPush` (1 arg escalar do tipo do elemento).
-            // Qualquer outro método (`map`/`pop`/…) fica fora desta fatia → fallback.
-            if let Ty::List(elem) = bty {
-                let elem_ty = (*elem).clone();
+            // Funções de ordem superior de lista com callback (AEP-0022 Fase 3):
+            //   `list.map(f)`/`filter(f)`/`reduce(f, init)`/`find(f)`/`sort_by(f)`/`flat_map(f)`/
+            //   `position(f)` → ponte (`StdMethod` → `eval::dispatch_builtin_method`), com o callback
+            //   marshalado como `Value::NativeClosure` (trampolim). Qualquer outro método (`pop`/…)
+            //   fica fora desta fatia → fallback.
+            if let Ty::List(elem) = &bty {
+                if crate::stdlib_allow::is_list_hof(name) {
+                    return lower_list_hof(ctx, bv, &bty, name, args);
+                }
+                let elem_ty = (**elem).clone();
                 if name == "len" && args.is_empty() {
                     // `len` é igual para listas escalares e dinâmicas (conta elementos).
                     return if elem_ty.is_dynamic() {
@@ -3543,6 +3555,59 @@ fn lower_std_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> M
         return ctx.mark_kind(r, DynKind::Object);
     }
     r
+}
+
+/// Baixa uma função de ordem superior de LISTA com callback (`xs.map(f)`, `xs.filter(f)`,
+/// `xs.reduce(f, init)`, `xs.find(f)`, `xs.sort_by(f)`, `xs.flat_map(f)`, `xs.position(f)`) — AEP-0022
+/// Fase 3. Converte a lista receptora num `AyValue` dinâmico *tagged* (`ScalarListToDyn` para listas
+/// escalares; `box_to_dynamic` para dinâmicas), boxa cada argumento (o callback é uma `Lambda` →
+/// `ClosureNew` → já `Dynamic`; um `init` escalar boxa-se), e emite `StdMethod { recv, method, args }`.
+/// A ponte (`ayize_rt_method`) despacha por `eval::dispatch_builtin_method` (a lógica do
+/// interpretador), marshalando o callback como um `Value::NativeClosure` (trampolim) que chama de
+/// volta o `fn_ptr` nativo — equivalência por construção. O resultado é `Ty::Dynamic` (uma lista para
+/// `map`/`filter`/`sort_by`/`flat_map`; um escalar para `reduce`/`find`/`position`). Um argumento
+/// não-boxável → fallback honesto.
+fn lower_list_hof(ctx: &mut Ctx, recv: MVal, recv_ty: &Ty, method: &str, args: &[Expr]) -> MVal {
+    // O receptor tem de cruzar a fronteira como um `AyValue` dinâmico *tagged* (a ponte marshala
+    // elemento-a-elemento; uma lista escalar crua não guarda o tipo por-slot).
+    let recv_dyn = match recv_ty {
+        Ty::List(elem) if matches!(**elem, Ty::I64 | Ty::F64) => {
+            let elem_is_float = matches!(**elem, Ty::F64);
+            ctx.b.emit(MInst::ScalarListToDyn { list: recv, elem_is_float }, Ty::Dynamic)
+        }
+        // lista já dinâmica (`List(Dynamic)`) → boxa o handle num `AyValue` (+1).
+        _ => ctx.box_to_dynamic(recv),
+    };
+    if ctx.poisoned {
+        return recv_dyn;
+    }
+    let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
+    for a in args {
+        let v = lower_expr_mir(ctx, a);
+        if ctx.poisoned {
+            return v;
+        }
+        let vty = ctx.ty_of(v);
+        let boxed = match &vty {
+            Ty::List(e) if matches!(**e, Ty::I64 | Ty::F64) => {
+                let elem_is_float = matches!(**e, Ty::F64);
+                ctx.b.emit(MInst::ScalarListToDyn { list: v, elem_is_float }, Ty::Dynamic)
+            }
+            _ => ctx.box_to_dynamic(v),
+        };
+        if ctx.poisoned {
+            return boxed;
+        }
+        argv.push(boxed);
+    }
+    ctx.b.emit(
+        MInst::StdMethod {
+            recv: recv_dyn,
+            name: method.to_string(),
+            args: argv,
+        },
+        Ty::Dynamic,
+    )
 }
 
 /// Baixa uma chamada de ordem superior `f(args...)` onde `f` é (ou avalia para) uma closure

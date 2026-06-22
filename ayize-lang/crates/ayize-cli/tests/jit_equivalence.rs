@@ -286,7 +286,31 @@ const CORPUS: &[Case] = &[
     // sci: matrix → Result<Matrix> (NÃO um Object nu) → `.transpose()` precisa de unwrap → fallback
     // honesto (forma fora do subset), mesma saída. `sci.identity` devolve um Matrix nu (compila).
     c("import sci\nfn main() { let m = sci.identity(3)  print(m.rows())  print(m.trace()) }\n"),
-    // ── AEP-0022: callbacks (Fase 3) e efeitos de SO (Fase 4) AINDA caem em fallback (mesma saída) ──
+    // ── AEP-0022 Fase 3: callbacks de ordem superior a cruzar a fronteira (trampolim) — COMPILAM ──
+    // NOTA: as listas imprimem-se por interpolação (não `print(<lista>)` nu) porque o harness filtra
+    // linhas que começam por `[` (diagnóstico). A interpolação valida o MESMO conteúdo sem colidir.
+    // lista `map(f)` com callback nativo → [2, 4, 6] (native ≡ interp).
+    c("fn main() { let xs = [1, 2, 3]  print(\"r = ${xs.map(fn(x) => x * 2)}\") }\n"),
+    // callback que CAPTURA uma variável (`k`) — a captura cruza a fronteira na célula da closure.
+    c("fn main() { let k = 10  let xs = [1, 2, 3]  print(\"r = ${xs.map(fn(x) => x + k)}\") }\n"),
+    // `filter(f)` → mantém os pares.
+    c("fn main() { let xs = [1, 2, 3, 4, 5, 6]  print(\"r = ${xs.filter(fn(x) => x % 2 == 0)}\") }\n"),
+    // `reduce(f, init)` — callback de ARIDADE 2 → soma 10.
+    c("fn main() { let xs = [1, 2, 3, 4]  print(xs.reduce(fn(a, b) => a + b, 0)) }\n"),
+    // `find(f)` → 1.º elemento > 2.
+    c("fn main() { let xs = [1, 2, 3, 4]  print(xs.find(fn(x) => x > 2)) }\n"),
+    // `sort_by(f)` → ordena por chave decrescente.
+    c("fn main() { let xs = [3, 1, 2]  print(\"r = ${xs.sort_by(fn(x) => 0 - x)}\") }\n"),
+    // `flat_map(f)` → map + flatten.
+    c("fn main() { let xs = [1, 2, 3]  print(\"r = ${xs.flat_map(fn(x) => [x, x * 10])}\") }\n"),
+    // `retry.run(attempts, base_ms, f)` — callback de MÓDULO (aridade 0), síncrono → Ok(42).
+    c("import retry\nfn main() { print(retry.run(3, 0, fn() => Ok(42))) }\n"),
+    // `retry` com callback que CAPTURA e devolve Err → esgota as tentativas, devolve o último Err.
+    c("import retry\nfn main() { let n = 7  print(retry.run(2, 0, fn() => Err(n))) }\n"),
+    // ── parallel.* (callback em threads-worker): NÃO é seguro com um callback nativo (refcount
+    //    não-atómico) → fallback honesto (o `to_send` recusa o `NativeClosure`); mesma saída. ──
+    fb("import parallel\nfn main() { print(parallel.map([1, 2, 3], fn(x) => x * x)) }\n"),
+    // ── AEP-0022 efeitos de SO (Fase 4) AINDA caem em fallback (mesma saída) ──
     // io (efeito de SO) → fallback honesto.
     fb("import io\nfn main() { let r = io.read_to_string(\"/etc/hostname\")  print(r.is_ok()) }\n"),
 ];

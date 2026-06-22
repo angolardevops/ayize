@@ -2443,7 +2443,7 @@ fn http_stream(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "stream")?;
     let (headers, body, limits) = http_opts(args.get(1))?;
     let callback = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "stream expects a callback"))?;
-    if !matches!(callback, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_)) {
+    if !matches!(callback, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
         return Err(crate::codes::err(Code::E0531, "stream callback must be a function"));
     }
     let method = if body.is_some() { "POST" } else { "GET" };
@@ -4860,7 +4860,7 @@ fn retry_run(args: &[Value]) -> Result<Value, String> {
     let attempts = req_count(args, 0, "retry attempts")?.max(1);
     let base_ms = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "retry expects base_ms"))?, "base_ms")?.max(0) as u64;
     let f = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "retry expects a function"))?;
-    if !matches!(f, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_)) {
+    if !matches!(f, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
         return Err(crate::codes::err(Code::E0531, "retry: o 3.º argumento tem de ser uma função"));
     }
     let mut last = Value::Nil;
