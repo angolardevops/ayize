@@ -103,6 +103,22 @@ fn native_binary_matches_interpreter() {
         "fn main() { let s = set{\"a\", \"b\", \"a\"}  print(s.len())  print(s) }\n",
         // conjunto construído num laço (smoke de refcount nativo).
         "fn main() {\n  let mut n = 0\n  let mut i = 0\n  while i < 100 {\n    let s = set{\"a\", \"b\", \"a\", \"c\"}\n    n = n + s.len()\n    i = i + 1\n  }\n  print(n)\n}\n",
+        // ── Enums (tipos-soma) + match (AEP-0019 Fase 4): native ≡ interp ──
+        // o exemplo canónico `area` (match-expr exaustivo, payload binding, multi-campo).
+        "enum Shape { Circle(float), Rect(float, float), Empty }\nfn area(s) { return match s { Circle(r) => 3.14159 * r * r, Rect(w, h) => w * h, Empty => 0.0 } }\nfn main() { print(area(Circle(2.0)))  print(area(Rect(3.0, 4.0)))  print(area(Empty)) }\n",
+        // print de valores de enum: rendering nulária / com campos / multi-campo.
+        "enum Shape { Circle(float), Rect(float, float), Empty }\nfn main() { print(Circle(2.0))  print(Rect(3.0, 4.0))  print(Empty) }\n",
+        // match como statement com catch-all e payload multi-campo.
+        "enum Shape { Circle(float), Rect(float, float), Empty }\nfn main() {\n  let s = Rect(3.0, 4.0)\n  match s {\n    Rect(w, h) => { print(w * h) },\n    _ => { print(0.0) },\n  }\n}\n",
+        // match exaustivo sem `_` (todas as variantes), payload de int.
+        "enum Opt { Some(int), None }\nfn main() {\n  let o = Some(7)\n  match o {\n    Some(v) => { print(v) },\n    None => { print(-1) },\n  }\n}\n",
+        // igualdade de enums.
+        "enum Color { Red, Green, Blue }\nfn main() { print(Red == Red)  print(Red == Blue) }\n",
+        "enum Opt { Some(int), None }\nfn main() { print(Some(1) == Some(1))  print(Some(1) == Some(2))  print(Some(1) == None) }\n",
+        // payload de string + variante nulária.
+        "enum Msg { Text(string), Quit }\nfn main() { print(Text(\"hi\"))  print(Quit) }\n",
+        // valores de enum numa lista, iterados (smoke de refcount nativo — sem double-free).
+        "enum Color { Red, Green, Blue }\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    let xs = [Red, Green, Blue]\n    for x in xs { print(x) }\n    i = i + 1\n  }\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
@@ -220,11 +236,12 @@ fn native_build_rejects_out_of_subset() {
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
     let dir = std::env::temp_dir();
-    // Programa com string → MIR contém `Dynamic` → build error, SEM binário.
+    // Programa GENUINAMENTE fora do subset (uma closure) → MIR contém `Unsupported` → build error,
+    // SEM binário. (Strings/listas/Result/enums JÁ compilam — `Dynamic`, não `Unsupported`.)
     let src_path = dir.join("ayize_aot_dynamic.az");
     let bin_path = dir.join("ayize_aot_dynamic.bin");
     let _ = std::fs::remove_file(&bin_path);
-    std::fs::write(&src_path, "fn main() { return \"hello\" }\n").unwrap();
+    std::fs::write(&src_path, "fn main() { let f = fn(x) => x + 1  print(f(2)) }\n").unwrap();
 
     let out = Command::new(bin)
         .arg("build")

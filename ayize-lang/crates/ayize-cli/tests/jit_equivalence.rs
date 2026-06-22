@@ -194,6 +194,28 @@ const CORPUS: &[Case] = &[
     c("fn main() { let m = {\"xs\": [1, \"a\", 2]}  print(m.len()) }\n"),
     // ── fallback: chave não-string (E0548) → ambos caem no interpretador ──
     fb("fn main() { let m = {1: 2}  print(m.len()) }\n"),
+    // ── Enums (tipos-soma) + match (AEP-0019 Fase 4) ──
+    // o exemplo canónico `area`: match-expr exaustivo (sem `_`) sobre um enum, payload binding.
+    c("enum Shape { Circle(float), Rect(float, float), Empty }\nfn area(s) { return match s { Circle(r) => 3.14159 * r * r, Rect(w, h) => w * h, Empty => 0.0 } }\nfn main() { print(area(Circle(2.0)))  print(area(Rect(3.0, 4.0)))  print(area(Empty)) }\n"),
+    // match como STATEMENT com catch-all `_`, ligação de payload multi-campo.
+    c("enum Shape { Circle(float), Rect(float, float), Empty }\nfn main() {\n  let s = Rect(3.0, 4.0)\n  match s {\n    Rect(w, h) => { print(w * h) },\n    _ => { print(0.0) },\n  }\n}\n"),
+    // print de um valor de enum (rendering: `Circle(2.0)`, `Empty`, multi-campo).
+    c("enum Shape { Circle(float), Rect(float, float), Empty }\nfn main() { print(Circle(2.0))  print(Rect(3.0, 4.0))  print(Empty) }\n"),
+    // valores de enum guardados numa lista (heterogénea) e impressos por iteração (cada elemento
+    // é um `AyValue` Enum → `DynPrint`). `print(lista-inteira)` não está no subset nativo (pré-
+    // existente, não-enum) por isso iteramos.
+    c("enum Color { Red, Green, Blue }\nfn main() { let xs = [Red, Green, Blue]  for x in xs { print(x) } }\n"),
+    // um valor de enum devolvido de uma função e re-matchado.
+    c("enum Opt { Some(int), None }\nfn wrap(n: int) { return Some(n) }\nfn main() {\n  let o = wrap(7)\n  match o {\n    Some(v) => { print(v) },\n    None => { print(-1) },\n  }\n}\n"),
+    // igualdade de enums (`==`): mesma variante+payload, e variantes diferentes.
+    c("enum Color { Red, Green, Blue }\nfn main() { print(Red == Red)  print(Red == Blue) }\n"),
+    c("enum Opt { Some(int), None }\nfn main() { print(Some(1) == Some(1))  print(Some(1) == Some(2))  print(Some(1) == None) }\n"),
+    // variante nulária e variante com payload de string.
+    c("enum Msg { Text(string), Quit }\nfn main() { print(Text(\"hi\"))  print(Quit) }\n"),
+    // ── fallback: match NÃO-exaustivo sem `_` (nem todas as variantes) → ambos no interpretador;
+    //    o interpretador dá E0547 conforme o valor (aqui o valor casa, mas o subset exige
+    //    exaustividade/catch-all no native → fallback; mesma saída). ──
+    fb("enum Shape { Circle(float), Rect(float, float), Empty }\nfn f(s) { return match s { Circle(r) => 1, Rect(w, h) => 2 } }\nfn main() { print(f(Circle(1.0))) }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

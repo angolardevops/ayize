@@ -64,6 +64,15 @@ pub enum MirValue {
     /// Um conjunto com ordem de inserção (elementos únicos por igualdade) — espelha
     /// `Value::Set(Rc<RefCell<Vec<Value>>>)` e o `AySet` do runtime.
     Set(Rc<RefCell<Vec<MirValue>>>),
+    /// Um valor de enum (tipo-soma): nome-do-enum + nome-da-variante + os campos do payload —
+    /// espelha `Value::Enum{enum_name, variant, payload}` do interpretador e a célula `AyEnum` do
+    /// runtime. Guardamos os NOMES (resolvidos do registo de enums na construção) para o `Display`
+    /// e a igualdade baterem byte-a-byte com o interpretador (que casa por nome, não por id).
+    Enum {
+        enum_name: Rc<String>,
+        variant: Rc<String>,
+        payload: Rc<Vec<MirValue>>,
+    },
 }
 
 impl MirValue {
@@ -104,6 +113,15 @@ impl MirValue {
             MirValue::Set(s) => {
                 let parts: Vec<String> = s.borrow().iter().map(MirValue::display).collect();
                 format!("set{{{}}}", parts.join(", "))
+            }
+            // `Variant` (nulária) / `Variant(c1, c2, ...)`, idêntico a `value::display`.
+            MirValue::Enum { variant, payload, .. } => {
+                if payload.is_empty() {
+                    (**variant).clone()
+                } else {
+                    let parts: Vec<String> = payload.iter().map(MirValue::display).collect();
+                    format!("{variant}({})", parts.join(", "))
+                }
             }
         }
     }
@@ -449,6 +467,60 @@ fn eval_function(
                         ))
                     }
                 },
+                // ── Enums (tipos-soma) + match (AEP-0019 Fase 4) ──────────────────────
+                Inst::EnumNew { type_id, variant_id, args } => {
+                    let edecl = &program.enums[*type_id as usize];
+                    let (vname, _) = &edecl.variants[*variant_id as usize];
+                    let mut payload: Vec<MirValue> = Vec::with_capacity(args.len());
+                    for a in args {
+                        payload.push(get(&values, *a)?);
+                    }
+                    Some(MirValue::Enum {
+                        enum_name: Rc::new(edecl.name.clone()),
+                        variant: Rc::new(vname.clone()),
+                        payload: Rc::new(payload),
+                    })
+                }
+                Inst::EnumVariant { value } => match get(&values, *value)? {
+                    // o variant_id é o índice da variante no enum; recuperamo-lo pelo nome para o
+                    // switch (espelha o despacho por variante). O type_id não é necessário aqui.
+                    MirValue::Enum { enum_name, variant, .. } => {
+                        let edecl = program
+                            .enums
+                            .iter()
+                            .find(|e| e.name == **enum_name)
+                            .ok_or_else(|| "unknown enum in EnumVariant".to_string())?;
+                        let vid = edecl
+                            .variants
+                            .iter()
+                            .position(|(n, _)| n == &**variant)
+                            .ok_or_else(|| "unknown variant in EnumVariant".to_string())?;
+                        Some(MirValue::Int(vid as i64))
+                    }
+                    other => {
+                        return Err(format!(
+                            "E0510 match on a non-enum value (got {})",
+                            dyn_type_name(&other)
+                        ))
+                    }
+                },
+                Inst::EnumField { value, index } => match get(&values, *value)? {
+                    MirValue::Enum { payload, .. } => payload
+                        .get(*index as usize)
+                        .cloned()
+                        .ok_or_else(|| "E0510 enum field index out of range".to_string())
+                        .map(Some)?,
+                    other => {
+                        return Err(format!(
+                            "E0510 enum field on a non-enum value (got {})",
+                            dyn_type_name(&other)
+                        ))
+                    }
+                },
+                Inst::MatchFail => {
+                    // ramo default de um match-expr de enum exaustivo: como o interpretador, é E0547.
+                    return Err("E0547 no match arm matched the value (add a `_` arm)".to_string());
+                }
                 // ── Mapas e conjuntos (AEP-0019 Fase 4) ──────────────────────────────
                 Inst::MapNew { pairs } => {
                     let mut m: Vec<(String, MirValue)> = Vec::with_capacity(pairs.len());
@@ -776,6 +848,7 @@ fn dyn_type_name(v: &MirValue) -> &'static str {
         MirValue::Result(..) => "result",
         MirValue::Map(_) => "map",
         MirValue::Set(_) => "set",
+        MirValue::Enum { .. } => "enum",
     }
 }
 
