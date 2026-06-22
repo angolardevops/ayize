@@ -168,6 +168,9 @@ pub const KIND_ENUM: i64 = 6;
 /// `kind` de um `AyClosure` (função anónima com ambiente capturado). O `release` usa-o para libertar
 /// recursivamente as capturas (`AyValue`s) do ambiente antes da célula.
 pub const KIND_CLOSURE: i64 = 7;
+/// `kind` de um `AyStruct` (instância de um `type` com campos de heap/dinâmicos: `type_id` + N
+/// campos `AyValue`). O `release` usa-o para libertar recursivamente os campos antes da célula.
+pub const KIND_STRUCT: i64 = 8;
 
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
@@ -535,6 +538,12 @@ pub const TAG_ENUM: i64 = 9;
 /// içada (lambda-lifted) + o ambiente de capturas (`AyValue`s). Boxar/retain/release de uma
 /// Closure retém/liberta essa célula (e as suas capturas, recursivamente).
 pub const TAG_CLOSURE: i64 = 10;
+/// Tag de um `Struct` (instância de um `type` com campos de heap/dinâmicos, ex.: `User { name, age }`).
+/// O payload é o PONTEIRO de uma célula `AyStruct` refcontada (`KIND_STRUCT`) que guarda o `type_id`
+/// e os N campos (`AyValue`). Espelha `Value::Struct { type_name, fields }` do interpretador (semântica
+/// de referência: a célula é partilhada e mutável). Boxar/retain/release de um Struct retém/liberta
+/// essa célula (e os seus campos, recursivamente).
+pub const TAG_STRUCT: i64 = 11;
 
 /// O valor dinâmico *tagged*. `#[repr(C)]` + dois `i64` = dois eightbytes → passado em dois
 /// registos pela ABI System V (e por `inkwell` como um `{i64,i64}` por valor).
@@ -714,7 +723,7 @@ pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
 /// Retém o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT) {
         // SAFETY: o payload de um Str/List/Result é um ponteiro de objecto válido (ou NULL→Nil).
         unsafe { ayize_rt_retain(v.as_ptr()) };
     }
@@ -722,7 +731,7 @@ pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
 /// Liberta o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_release(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT) {
         // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
         unsafe { ayize_rt_release(v.as_ptr()) };
     }
@@ -820,6 +829,22 @@ unsafe fn ay_display(v: AyValue) -> String {
                     (0..n).map(|i| ay_display(enum_field_at(e, i))).collect();
                 format!("{name}({})", parts.join(", "))
             }
+        }
+        TAG_STRUCT => {
+            // `T { a: 1, name: "x" }` — IDÊNTICO ao `value::display` do interpretador: o nome do
+            // tipo, depois os campos por ordem ALFABÉTICA do nome (o interpretador ordena as chaves
+            // do `HashMap` para uma saída determinística). Os nomes (do tipo e dos campos) vêm do
+            // registo (`ayize_rt_struct_register`), indexado por `type_id`; o runtime só guarda ids.
+            let s = v.as_ptr() as *const AyStruct;
+            let n = struct_nfields(s);
+            let type_name = struct_type_name((*s).type_id);
+            // pares (nome-do-campo, valor) na ordem de declaração; depois ordena por nome.
+            let mut parts: Vec<(String, String)> = (0..n)
+                .map(|i| (struct_field_name((*s).type_id, i), ay_display(struct_field_at(s, i))))
+                .collect();
+            parts.sort_by(|a, b| a.0.cmp(&b.0));
+            let body: Vec<String> = parts.iter().map(|(k, val)| format!("{k}: {val}")).collect();
+            format!("{type_name} {{ {} }}", body.join(", "))
         }
         // `<fn>` — IDÊNTICO ao `value::display` do interpretador para uma `Closure` (o `print`
         // usa `display`, que devolve `<fn>`; o `Display` directo daria `<closure>`, mas esse
@@ -977,8 +1002,23 @@ unsafe fn dyn_equal(a: AyValue, b: AyValue) -> bool {
             if (*la).len != (*lb).len {
                 return false;
             }
+            let dyn_a = (*la).header.kind == KIND_DYNLIST;
+            let dyn_b = (*lb).header.kind == KIND_DYNLIST;
             for i in 0..(*la).len {
-                if !dyn_equal(ayize_rt_dyn_list_get(la, i), ayize_rt_dyn_list_get(lb, i)) {
+                if dyn_a && dyn_b {
+                    // ambas dinâmicas (elementos `AyValue`): comparação estrutural recursiva.
+                    if !dyn_equal(ayize_rt_dyn_list_get(la, i), ayize_rt_dyn_list_get(lb, i)) {
+                        return false;
+                    }
+                } else if !dyn_a && !dyn_b {
+                    // ambas escalares (`KIND_LIST`, i64/f64 crus de 8 bytes): comparação por bits.
+                    // Dentro do subset, duas listas escalares só aparecem com o MESMO tipo de
+                    // elemento (ex.: dois campos `[int]`), por isso comparar os bits basta.
+                    if ayize_rt_list_get_raw(la, i) != ayize_rt_list_get_raw(lb, i) {
+                        return false;
+                    }
+                } else {
+                    // layouts diferentes (uma escalar, outra dinâmica) → não-iguais.
                     return false;
                 }
             }
@@ -1032,6 +1072,27 @@ unsafe fn dyn_equal(a: AyValue, b: AyValue) -> bool {
             }
             for i in 0..n {
                 if !dyn_equal(enum_field_at(ea, i), enum_field_at(eb, i)) {
+                    return false;
+                }
+            }
+            true
+        }
+        // Structs iguais = mesmo type_id + campos iguais (recursivo), espelhando o `PartialEq` do
+        // interpretador (`type_name == && fields ==`). O `type_id` identifica o tipo 1-para-1 com o
+        // nome; comparar campos na ORDEM de declaração equivale a comparar os mapas (ambos têm as
+        // MESMAS chaves nessa ordem para o mesmo tipo).
+        (TAG_STRUCT, TAG_STRUCT) => {
+            let sa = a.as_ptr() as *const AyStruct;
+            let sb = b.as_ptr() as *const AyStruct;
+            if (*sa).type_id != (*sb).type_id {
+                return false;
+            }
+            let n = struct_nfields(sa);
+            if n != struct_nfields(sb) {
+                return false;
+            }
+            for i in 0..n {
+                if !dyn_equal(struct_field_at(sa, i), struct_field_at(sb, i)) {
                     return false;
                 }
             }
@@ -2018,6 +2079,230 @@ unsafe fn closure_release_contents(c: *mut AyClosure) {
     }
 }
 
+// ── Structs com campos de heap/dinâmicos (AEP-0019 Fase 4) ───────────────────────────
+//
+// Um `Struct` com algum campo NÃO-escalar (string/lista/mapa/conjunto/enum/closure/dinâmico) é um
+// `AyValue` com `tag == TAG_STRUCT` cujo `payload` é o ponteiro de uma célula `AyStruct` refcontada
+// (`KIND_STRUCT`). Espelha `Value::Struct { type_name, fields: Rc<RefCell<HashMap>> }` do
+// interpretador: a célula é PARTILHADA e MUTÁVEL (semântica de referência — `let v = u` partilha a
+// célula; `v.f = x` é visto por `u`). Os campos vivem num `Vec<AyValue>` (ordem de DECLARAÇÃO; o
+// codegen indexa-os por posição) que a célula DETÉM (+1 do payload de heap de cada um), libertado
+// por `release` recursivamente — disciplina leak-free idêntica a `AyEnum`.
+//
+// Os structs com TODOS os campos escalares continuam no CAMINHO RÁPIDO (agregado numa `alloca`,
+// sem refcount) — ver `StructMake`/`StructGet`/`StructSet` no codegen. Esta célula é só para o
+// caso geral (campos de heap), em que um agregado por valor não conseguiria reter/libertar.
+
+/// Uma célula de struct: o `type_id` (índice no registo de structs da MIR) + os campos por ordem de
+/// declaração, cada um um `AyValue` que a célula DETÉM. O `Vec<AyValue>` vive numa alocação à parte
+/// (`Box<Vec>`) — handle de tamanho fixo (como `AyEnum`/`AyClosure`).
+#[repr(C)]
+pub struct AyStruct {
+    pub header: AyHeader,
+    /// Índice do struct no registo de structs da MIR (identifica o TIPO, ex.: `User`).
+    pub type_id: i64,
+    /// Os campos por ordem de DECLARAÇÃO, cada um um `AyValue` que a célula DETÉM (+1 do payload de
+    /// heap). Alocação à parte (`Box<Vec>`). O codegen indexa-os por posição (a posição do campo na
+    /// declaração do `type`).
+    fields: *mut Vec<AyValue>,
+}
+
+/// Nº de campos de uma célula de struct.
+///
+/// # Safety
+/// `s` válido.
+unsafe fn struct_nfields(s: *const AyStruct) -> i64 {
+    let fields = &*(*s).fields;
+    fields.len() as i64
+}
+
+/// O campo `i` (um `AyValue`) — *borrow*, não retém.
+///
+/// # Safety
+/// `s` válido com `i < nfields`.
+unsafe fn struct_field_at(s: *const AyStruct, i: i64) -> AyValue {
+    let fields = &*(*s).fields;
+    fields[i as usize]
+}
+
+/// Cria um valor de struct vazio (sem campos ainda) com `type_id` e capacidade para `nfields`. O
+/// codegen acrescenta cada campo a seguir com `ayize_rt_struct_set_field` (na ordem de declaração).
+/// refcount = 1; é um `AyValue` `TAG_STRUCT` (dono).
+///
+/// # Safety
+/// FFI; sem deref de input não confiável.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_struct_new(type_id: i64, nfields: i64) -> AyValue {
+    let p = alloc(Layout::new::<AyStruct>()) as *mut AyStruct;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_STRUCT;
+    (*p).type_id = type_id;
+    let cap = if nfields < 0 { 0 } else { nfields as usize };
+    (*p).fields = Box::into_raw(Box::new(Vec::with_capacity(cap)));
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    AyValue { tag: TAG_STRUCT, payload: p as usize as i64 }
+}
+
+/// Acrescenta um campo ao struct (na ordem de declaração). Usado na CONSTRUÇÃO do literal (depois
+/// de `ayize_rt_struct_new`). RETÉM o payload de heap do valor (a célula passa a detê-lo). Tag
+/// errado → E0510 (defensivo).
+///
+/// # Safety
+/// `s` tem de ser um `AyValue` `TAG_STRUCT` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_struct_set_field(s: AyValue, v: AyValue) {
+    if s.tag != TAG_STRUCT {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    let p = s.as_ptr() as *mut AyStruct;
+    ayize_rt_val_retain(v);
+    let fields = &mut *(*p).fields;
+    fields.push(v);
+}
+
+/// MUTA o campo `i` de um struct in-place (`s.f = v`) — semântica de referência: todos os aliases
+/// vêem a mudança (a célula é partilhada). Liberta o valor ANTIGO (recursivo) e RETÉM o novo, como o
+/// `*slot = v` do interpretador a substituir um valor num `Rc<RefCell<HashMap>>`. Tag errado / OOB →
+/// E0510 (defensivo).
+///
+/// # Safety
+/// `s` tem de ser um `AyValue` `TAG_STRUCT` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_struct_set_at(s: AyValue, i: i64, v: AyValue) {
+    if s.tag != TAG_STRUCT {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    let p = s.as_ptr() as *mut AyStruct;
+    let fields = &mut *(*p).fields;
+    if i < 0 || i as usize >= fields.len() {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    ayize_rt_val_retain(v);
+    let old = fields[i as usize];
+    fields[i as usize] = v;
+    ayize_rt_val_release(old);
+}
+
+/// O campo `i` de um struct como `AyValue` (RETÉM — o leitor fica dono de uma +1, sobrevive para lá
+/// da vida do struct/borrow). Tag errado / OOB → E0510, Nil.
+///
+/// # Safety
+/// `s` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_struct_field(s: AyValue, i: i64) -> AyValue {
+    if s.tag != TAG_STRUCT {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    let p = s.as_ptr() as *const AyStruct;
+    if i < 0 || i >= struct_nfields(p) {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    let f = struct_field_at(p, i);
+    ayize_rt_val_retain(f);
+    f
+}
+
+/// Liberta o conteúdo de um struct (campos, recursivo) e depois o `Vec`.
+///
+/// # Safety
+/// `s` válido.
+unsafe fn struct_release_contents(s: *mut AyStruct) {
+    let boxed = Box::from_raw((*s).fields);
+    for f in boxed.iter() {
+        ayize_rt_val_release(*f);
+    }
+}
+
+// O REGISTO de nomes de structs: `type_id → (nome-do-tipo, [nomes-dos-campos por ordem de
+// declaração])`. O runtime só guarda o `type_id` na célula; os nomes (necessários para o `Display`
+// bater com o interpretador) são injetados pelo codegen no arranque do `main` via
+// `ayize_rt_struct_register`. Um `Mutex` da `std` (sem dependências externas); só-escrito-uma-vez
+// (no arranque) e depois só-lido.
+static STRUCT_NAMES: std::sync::Mutex<Vec<(i64, String, Vec<String>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Regista o nome do tipo e os nomes dos campos (por ordem de declaração) de um struct `type_id`.
+/// Chamado pelo código gerado UMA vez por struct no arranque do `main`, para que `ay_display` possa
+/// renderizar `User { age: 30, name: "Ana" }`. Idempotente (uma chamada repetida atualiza no lugar).
+///
+/// `field_names` aponta para `nfields` pares `(ptr, len)` consecutivos (um `[ {*const u8, i64} ]`),
+/// cada um descrevendo o nome UTF-8 de um campo. (Um único ponteiro para um array plano evita uma
+/// variádica na ABI; o codegen monta o array como uma global.)
+///
+/// # Safety
+/// `type_name` aponta para `type_len` bytes UTF-8 válidos; `field_names` aponta para `nfields`
+/// estruturas `{*const u8, i64}` válidas (strings-constantes do código gerado).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_struct_register(
+    type_id: i64,
+    type_name: *const u8,
+    type_len: i64,
+    nfields: i64,
+    field_names: *const FieldName,
+) {
+    let tname = read_c_str(type_name, type_len);
+    let n = if nfields < 0 { 0 } else { nfields as usize };
+    let mut fnames = Vec::with_capacity(n);
+    for i in 0..n {
+        let fn_entry = &*field_names.add(i);
+        fnames.push(read_c_str(fn_entry.ptr, fn_entry.len));
+    }
+    let mut reg = STRUCT_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(slot) = reg.iter_mut().find(|(t, _, _)| *t == type_id) {
+        slot.1 = tname;
+        slot.2 = fnames;
+    } else {
+        reg.push((type_id, tname, fnames));
+    }
+}
+
+/// Um par `(ptr, len)` de um nome de campo, na ABI de `ayize_rt_struct_register`.
+#[repr(C)]
+pub struct FieldName {
+    pub ptr: *const u8,
+    pub len: i64,
+}
+
+/// Lê uma string-constante `(ptr, len)` do código gerado para uma `String` Rust.
+///
+/// # Safety
+/// `ptr` aponta para `len` bytes UTF-8 válidos (ou `len <= 0`).
+unsafe fn read_c_str(ptr: *const u8, len: i64) -> String {
+    if ptr.is_null() || len <= 0 {
+        String::new()
+    } else {
+        let bytes = std::slice::from_raw_parts(ptr, len as usize);
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// O nome registado do tipo de struct `type_id`; sem registo, `Struct#<id>` (defensivo).
+fn struct_type_name(type_id: i64) -> String {
+    let reg = STRUCT_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    reg.iter()
+        .find(|(t, _, _)| *t == type_id)
+        .map(|(_, n, _)| n.clone())
+        .unwrap_or_else(|| format!("Struct#{type_id}"))
+}
+
+/// O nome registado do campo `field_idx` (por ordem de declaração) do struct `type_id`; sem
+/// registo, `f<idx>` (defensivo).
+fn struct_field_name(type_id: i64, field_idx: i64) -> String {
+    let reg = STRUCT_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    reg.iter()
+        .find(|(t, _, _)| *t == type_id)
+        .and_then(|(_, _, fs)| fs.get(field_idx as usize).cloned())
+        .unwrap_or_else(|| format!("f{field_idx}"))
+}
+
 // ── Result (Ok/Err) como AyValue de primeira classe (AEP-0019 Fase 4) ────────────────
 //
 // Um `Result` é um `AyValue` com `tag == TAG_RESULT` cujo `payload` é o ponteiro de uma célula
@@ -2171,6 +2456,13 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 let c = obj as *mut AyClosure;
                 closure_release_contents(c);
                 dealloc(obj, Layout::new::<AyClosure>());
+            }
+            KIND_STRUCT => {
+                // Struct: liberta PRIMEIRO os campos (recursivo — solta o Str/List/… que cada campo
+                // detinha) + o Vec, depois a célula. Sem isto, os campos de heap vazariam.
+                let s = obj as *mut AyStruct;
+                struct_release_contents(s);
+                dealloc(obj, Layout::new::<AyStruct>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
             _ => {
@@ -3054,6 +3346,171 @@ mod tests {
                     ayize_rt_enum_set_field(r, ayize_rt_box_int(9));
                     ayize_rt_release(lst as *mut u8); // o enum reteve o list
                     ayize_rt_val_release(r);
+                }
+            }
+        });
+    }
+
+    // ── Structs com campos de heap/dinâmicos (AEP-0019 Fase 4) ──────────────────────
+
+    /// Regista o struct `User { name: string, age: int }` (type_id 1; campo 0 = name, 1 = age).
+    /// Idempotente.
+    fn register_user() {
+        unsafe {
+            let nm = "name";
+            let ag = "age";
+            let fields = [
+                FieldName { ptr: nm.as_ptr(), len: nm.len() as i64 },
+                FieldName { ptr: ag.as_ptr(), len: ag.len() as i64 },
+            ];
+            ayize_rt_struct_register(1, "User".as_ptr(), 4, 2, fields.as_ptr());
+        }
+    }
+
+    #[test]
+    fn struct_new_field_e_get() {
+        unsafe {
+            let nm = mk("Ana");
+            let vn = ayize_rt_box_str(nm);
+            let s = ayize_rt_struct_new(1, 2);
+            assert_eq!(s.tag, TAG_STRUCT);
+            ayize_rt_struct_set_field(s, vn); // campo 0 = name
+            ayize_rt_struct_set_field(s, ayize_rt_box_int(30)); // campo 1 = age
+            ayize_rt_val_release(vn);
+            ayize_rt_release(nm as *mut u8);
+
+            // get retém → liberta-se à parte.
+            let f0 = ayize_rt_struct_field(s, 0);
+            assert_eq!(read(ayize_rt_unbox_str(f0)), "Ana");
+            ayize_rt_val_release(f0);
+            assert_eq!(ayize_rt_unbox_int(ayize_rt_struct_field(s, 1)), 30);
+            ayize_rt_val_release(s);
+        }
+    }
+
+    #[test]
+    fn struct_display_bate_interpretador() {
+        register_user();
+        unsafe {
+            let nm = mk("Ana");
+            let vn = ayize_rt_box_str(nm);
+            let s = ayize_rt_struct_new(1, 2);
+            ayize_rt_struct_set_field(s, vn);
+            ayize_rt_struct_set_field(s, ayize_rt_box_int(30));
+            ayize_rt_val_release(vn);
+            ayize_rt_release(nm as *mut u8);
+            // campos por ordem ALFABÉTICA do nome: age antes de name. As strings nos campos
+            // mostram-se SEM aspas (o `Display` do interpretador para um campo string usa o
+            // `display` recursivo, que devolve o texto cru — igual a um elemento de lista).
+            let d = ayize_rt_dyn_to_str(s);
+            assert_eq!(read(d), "User { age: 30, name: Ana }");
+            ayize_rt_release(d as *mut u8);
+            ayize_rt_val_release(s);
+        }
+    }
+
+    #[test]
+    fn struct_set_at_muta_e_release_recursivo() {
+        register_user();
+        unsafe {
+            let nm = mk("Ana");
+            let vn = ayize_rt_box_str(nm);
+            let s = ayize_rt_struct_new(1, 2);
+            ayize_rt_struct_set_field(s, vn);
+            ayize_rt_struct_set_field(s, ayize_rt_box_int(30));
+            ayize_rt_val_release(vn);
+            ayize_rt_release(nm as *mut u8);
+
+            // muta age 30 → 31 (escalar).
+            ayize_rt_struct_set_at(s, 1, ayize_rt_box_int(31));
+            assert_eq!(ayize_rt_unbox_int(ayize_rt_struct_field(s, 1)), 31);
+
+            // muta name "Ana" → "Bia" (heap: o antigo tem de ser libertado, o novo retido).
+            let bm = mk("Bia");
+            let vb = ayize_rt_box_str(bm);
+            ayize_rt_struct_set_at(s, 0, vb);
+            ayize_rt_val_release(vb);
+            ayize_rt_release(bm as *mut u8);
+            let f0 = ayize_rt_struct_field(s, 0);
+            assert_eq!(read(ayize_rt_unbox_str(f0)), "Bia");
+            ayize_rt_val_release(f0);
+            ayize_rt_val_release(s);
+        }
+    }
+
+    #[test]
+    fn struct_eq_estrutural() {
+        unsafe {
+            let mk_user = |name: &str, age: i64| {
+                let nm = mk(name);
+                let vn = ayize_rt_box_str(nm);
+                let s = ayize_rt_struct_new(1, 2);
+                ayize_rt_struct_set_field(s, vn);
+                ayize_rt_struct_set_field(s, ayize_rt_box_int(age));
+                ayize_rt_val_release(vn);
+                ayize_rt_release(nm as *mut u8);
+                s
+            };
+            let a = mk_user("Ana", 30);
+            let b = mk_user("Ana", 30);
+            let c = mk_user("Ana", 31);
+            assert_eq!(ayize_rt_dyn_eq(a, b), 1);
+            assert_eq!(ayize_rt_dyn_eq(a, c), 0);
+            // tipo diferente nunca é igual (não é erro).
+            assert_eq!(ayize_rt_dyn_eq(a, ayize_rt_box_int(1)), 0);
+            assert_eq!(ayize_rt_dyn_error(), 0);
+            ayize_rt_val_release(a);
+            ayize_rt_val_release(b);
+            ayize_rt_val_release(c);
+        }
+    }
+
+    #[test]
+    fn struct_field_tag_errado_acende_erro() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            assert_eq!(ayize_rt_struct_field(ayize_rt_box_int(1), 0).tag, TAG_NIL);
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn struct_leakfree() {
+        assert_leak_free(|| {
+            for _ in 0..50_000 {
+                unsafe {
+                    // User { name: <string>, age: <int> } — campo de heap → release recursivo.
+                    let nm = mk("Ana");
+                    let vn = ayize_rt_box_str(nm);
+                    let s = ayize_rt_struct_new(1, 2);
+                    ayize_rt_struct_set_field(s, vn);
+                    ayize_rt_struct_set_field(s, ayize_rt_box_int(30));
+                    ayize_rt_val_release(vn);
+                    ayize_rt_release(nm as *mut u8);
+
+                    // mutação de um campo de heap (release do antigo + retain do novo).
+                    let bm = mk("Bia");
+                    let vb = ayize_rt_box_str(bm);
+                    ayize_rt_struct_set_at(s, 0, vb);
+                    ayize_rt_val_release(vb);
+                    ayize_rt_release(bm as *mut u8);
+
+                    // borrow + leitura de um campo (retém o campo).
+                    let f = ayize_rt_struct_field(s, 0);
+                    ayize_rt_val_release(f);
+
+                    // struct com um campo de lista, dentro de outra lista (release recursivo aninhado).
+                    let lst = ayize_rt_dyn_list_new(1);
+                    ayize_rt_dyn_list_init(lst, 0, ayize_rt_box_int(7));
+                    let vlst = AyValue { tag: TAG_LIST, payload: lst as usize as i64 };
+                    let s2 = ayize_rt_struct_new(1, 2);
+                    ayize_rt_struct_set_field(s2, vlst);
+                    ayize_rt_struct_set_field(s2, ayize_rt_box_int(0));
+                    ayize_rt_release(lst as *mut u8); // o struct reteve a lista
+                    ayize_rt_val_release(s2);
+
+                    ayize_rt_val_release(s);
                 }
             }
         });

@@ -554,6 +554,17 @@ pub struct MirStruct {
     pub fields: Vec<(String, Ty)>,
 }
 
+impl MirStruct {
+    /// `true` se ESTE struct precisa da representação de HEAP (`AyStruct` refcontado) em vez do
+    /// caminho rápido (agregado escalar numa `alloca`): tem PELO MENOS um campo não-escalar
+    /// (string/lista/mapa/conjunto/enum/closure/dinâmico). Um campo `Unsupported` NÃO entra aqui
+    /// — esse continua a envenenar (não há representação para ele em nenhum caminho). Espelha a
+    /// decisão do codegen (`StructMake`/`StructGet`/`StructSet`).
+    pub fn is_heap(&self) -> bool {
+        self.fields.iter().any(|(_, t)| !t.is_scalar() && !t.is_unsupported())
+    }
+}
+
 /// Um enum (tipo-soma) registado na MIR: nome do tipo + as variantes por ordem de declaração.
 /// O índice no `enums` do `MirProgram` é o `type_id`; o índice de uma variante neste vector é o
 /// seu `variant_id` (ambos os ids usados pelo runtime — ver `AyEnum`). Espelha `EnumDecl` do AST.
@@ -865,9 +876,13 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                             fields.len()
                         ));
                     }
+                    let heap = sd.is_heap();
                     for (fv, (_, fty)) in fields.iter().zip(&sd.fields) {
                         check_val(*fv)?;
-                        req(ty_of(*fv), fty, "StructMake field")?;
+                        // caminho de HEAP: cada campo flui como `AyValue` (`Dynamic`) na célula;
+                        // caminho RÁPIDO: o campo tem o tipo escalar declarado.
+                        let want = if heap { &Ty::Dynamic } else { fty };
+                        req(ty_of(*fv), want, "StructMake field")?;
                     }
                     req(ty_of(id), &Ty::Struct(*struct_idx), "StructMake result")?;
                 }
@@ -885,7 +900,10 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                         .fields
                         .get(*field_idx as usize)
                         .ok_or_else(|| format!("StructGet field {field_idx} out of range"))?;
-                    req(field_ty, declared, "StructGet field type")?;
+                    // caminho de HEAP: o slot é um `AyValue` → `StructGet` produz `Dynamic`
+                    // (o lowering desboxa depois); caminho RÁPIDO: produz o tipo declarado.
+                    let want = if sd.is_heap() { &Ty::Dynamic } else { declared };
+                    req(field_ty, want, "StructGet field type")?;
                     req(ty_of(id), field_ty, "StructGet result")?;
                 }
                 Inst::StructSet {
@@ -907,7 +925,9 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                         .fields
                         .get(*field_idx as usize)
                         .ok_or_else(|| format!("StructSet field {field_idx} out of range"))?;
-                    req(field_ty, declared, "StructSet field type")?;
+                    // caminho de HEAP: o slot é um `AyValue` (`Dynamic`); caminho RÁPIDO: escalar.
+                    let want = if sd.is_heap() { &Ty::Dynamic } else { declared };
+                    req(field_ty, want, "StructSet field type")?;
                     req(ty_of(*val), field_ty, "StructSet value type")?;
                     // o sentinela do StructSet não é verificado (nunca é lido).
                 }
