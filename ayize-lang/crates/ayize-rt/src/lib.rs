@@ -188,6 +188,12 @@ pub const KIND_CLOSURE: i64 = 7;
 /// `kind` de um `AyStruct` (instância de um `type` com campos de heap/dinâmicos: `type_id` + N
 /// campos `AyValue`). O `release` usa-o para libertar recursivamente os campos antes da célula.
 pub const KIND_STRUCT: i64 = 8;
+/// `kind` de um `AyObject` (handle OPACO da stdlib: Tensor/Var/Gpt/Frame/Regex/Rng/… — AEP-0022
+/// Fase 2). A célula guarda um ponteiro opaco (`payload`) + um `drop_fn` (callback C-ABI). O
+/// `release` a 0 chama `drop_fn(payload)` (que do lado da ponte reconstrói e larga o `Box<Value>`,
+/// soltando exactamente um dono `Rc` do objecto do interpretador) e depois liberta a célula. O
+/// `ayize-rt` fica AGNÓSTICO ao `Value`: só vê um ponteiro opaco e um callback de destruição.
+pub const KIND_OBJECT: i64 = 9;
 
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
@@ -235,6 +241,80 @@ pub struct AyResult {
     pub is_ok: i64,
     /// O valor interior (`v` em `Ok(v)`/`Err(v)`) — detém a sua própria +1 do payload de heap.
     pub payload: AyValue,
+}
+
+/// Uma célula de handle OPACO refcontada — a contrapartida nativa de `Value::Object` do
+/// interpretador (Tensor/Var/Gpt/Frame/Regex/Rng/… — AEP-0022 Fase 2). O `ayize-rt` fica
+/// AGNÓSTICO ao `Value`: a célula só guarda um ponteiro opaco (`payload`) e um `drop_fn` (callback
+/// C-ABI). Do lado da ponte (`ayize-rt-std`), `payload` é um `Box<Value>` (um `Value::Object` cujo
+/// `Rc` interior é UM dono partilhado) tornado cru via `Box::into_raw`; `drop_fn` reconstrói o Box e
+/// larga-o, soltando esse dono `Rc`.
+///
+/// ## Modelo de tempo de vida (aliasing == `Rc` do interpretador)
+/// A célula é o objecto refcontado: `ayize_rt_retain` incrementa `header.refcount`, `ayize_rt_release`
+/// decrementa e, a 0, chama `drop_fn(payload)` e liberta a célula. Copiar um `AyValue::Object` (guardar
+/// num local, passar como argumento, devolver) RETÉM a MESMA célula → todos os aliases partilham o
+/// MESMO ponteiro opaco e, logo, o MESMO objecto subjacente. Como `drop_fn` só corre na ÚLTIMA
+/// libertação (refcount 0), o objecto do interpretador é solto exactamente UMA vez — sem
+/// use-after-free, sem double-free, sem leak. Não há clone profundo: o aliasing é por refcount da
+/// célula (espelha `Rc::clone`/`Drop` do interpretador). Ciclos vazam (igual ao resto do runtime).
+#[repr(C)]
+pub struct AyObject {
+    pub header: AyHeader,
+    /// Callback de destruição C-ABI: chamado UMA vez (em refcount 0) com o `payload` opaco. Do
+    /// lado da ponte: reconstrói `Box::from_raw(payload as *mut Value)` e larga-o.
+    pub drop_fn: extern "C" fn(*mut ()),
+    /// Ponteiro opaco para o objecto (do lado da ponte: um `Box<Value>` tornado cru). O `ayize-rt`
+    /// nunca o desreferencia — só o passa de volta ao `drop_fn`.
+    pub payload: *mut (),
+}
+
+/// Cria um `AyValue::Object` a partir de um ponteiro opaco + o seu `drop_fn` (AEP-0022 Fase 2).
+/// Aloca uma célula `AyObject` refcontada (refcount = 1) e embrulha-a num `AyValue` (tag `Object`).
+/// O chamador (a ponte) DETÉM a +1 — libertada por `ayize_rt_val_release`/`ayize_rt_release`, que a
+/// 0 chama `drop_fn(payload)`. O `ayize-rt` é agnóstico ao que `payload` aponta.
+///
+/// # Safety
+/// `payload`/`drop_fn` têm de formar um par válido: `drop_fn(payload)` há-de libertar o objecto
+/// exactamente uma vez.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_object_new(
+    payload: *mut (),
+    drop_fn: extern "C" fn(*mut ()),
+) -> AyValue {
+    let layout = Layout::new::<AyObject>();
+    let p = alloc(layout) as *mut AyObject;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_OBJECT;
+    (*p).drop_fn = drop_fn;
+    (*p).payload = payload;
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    AyValue { tag: TAG_OBJECT, payload: p as usize as i64 }
+}
+
+/// Lê o ponteiro opaco de um `AyValue::Object` (NÃO transfere posse — é um *borrow*). A ponte
+/// usa-o para reconstruir o `&Value` ao marshallar Object → Value. Tag errado → E0510 + NULL.
+///
+/// # Safety
+/// Se `v` for um Object, o seu payload tem de ser uma célula `AyObject` válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_object_payload(v: AyValue) -> *mut () {
+    if v.tag != TAG_OBJECT {
+        set_dyn_error(ERR_TYPE);
+        return std::ptr::null_mut();
+    }
+    let o = v.as_ptr() as *const AyObject;
+    (*o).payload
+}
+
+/// `1` se `v` é um `Object` (handle opaco), `0` caso contrário. Permite ao código gerado / à ponte
+/// ramificar pelo tipo dinâmico sem ler o tag directamente.
+#[no_mangle]
+pub extern "C" fn ayize_rt_object_is(v: AyValue) -> i8 {
+    i8::from(v.tag == TAG_OBJECT)
 }
 
 /// O `Layout` de uma alocação de `payload` bytes precedida pelo cabeçalho. O alinhamento
@@ -573,6 +653,13 @@ pub const TAG_CLOSURE: i64 = 10;
 /// de referência: a célula é partilhada e mutável). Boxar/retain/release de um Struct retém/liberta
 /// essa célula (e os seus campos, recursivamente).
 pub const TAG_STRUCT: i64 = 11;
+/// Tag de um `Object` (handle OPACO da stdlib: Tensor/Var/Gpt/Frame/Regex/Rng/… — AEP-0022 Fase 2).
+/// O payload é o PONTEIRO de uma célula `AyObject` refcontada (`KIND_OBJECT`) que guarda um ponteiro
+/// opaco + o `drop_fn`. Boxar/retain/release de um Object retém/liberta essa célula; quando a célula
+/// chega a refcount 0, o `drop_fn` solta o objecto do interpretador (um dono `Rc`). Aliasar um
+/// `AyValue::Object` (store-to-local, pass-as-arg, return) PARTILHA a MESMA célula → o MESMO objecto
+/// subjacente (igual ao `Rc::clone` do interpretador); `release` solta exactamente um dono.
+pub const TAG_OBJECT: i64 = 12;
 
 /// O valor dinâmico *tagged*. `#[repr(C)]` + dois `i64` = dois eightbytes → passado em dois
 /// registos pela ABI System V (e por `inkwell` como um `{i64,i64}` por valor).
@@ -752,15 +839,15 @@ pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
 /// Retém o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT) {
-        // SAFETY: o payload de um Str/List/Result é um ponteiro de objecto válido (ou NULL→Nil).
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT | TAG_OBJECT) {
+        // SAFETY: o payload de um Str/List/Result/…/Object é um ponteiro de objecto válido (ou NULL→Nil).
         unsafe { ayize_rt_retain(v.as_ptr()) };
     }
 }
 /// Liberta o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_release(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT | TAG_OBJECT) {
         // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
         unsafe { ayize_rt_release(v.as_ptr()) };
     }
@@ -879,8 +966,49 @@ unsafe fn ay_display(v: AyValue) -> String {
         // usa `display`, que devolve `<fn>`; o `Display` directo daria `<closure>`, mas esse
         // caminho não é o usado por `print`).
         TAG_CLOSURE => "<fn>".to_string(),
+        // Object (handle opaco): o `ayize-rt` não conhece o tipo concreto (Tensor/Frame/…) nem o
+        // `Display` do interpretador (`<Tensor>`). A ponte (`ayize-rt-std`) regista um callback
+        // `OBJECT_DISPLAY` no arranque (`ayize_rt_set_object_display`) que reconstrói o `&Value` e
+        // devolve `value::display`. Sem callback registado (não devia acontecer quando há Objects),
+        // cai num `<object>` genérico defensivo.
+        TAG_OBJECT => {
+            let f = OBJECT_DISPLAY.load(Ordering::Relaxed);
+            if f.is_null() {
+                "<object>".to_string()
+            } else {
+                // SAFETY: `f` foi registado por `ayize_rt_set_object_display` com a assinatura certa.
+                let cb: extern "C" fn(AyValue) -> *mut AyStr = std::mem::transmute(f);
+                let s = cb(v);
+                if s.is_null() {
+                    "<object>".to_string()
+                } else {
+                    let out = ay_str_as_str(s).to_string();
+                    ayize_rt_release(s as *mut u8); // a ponte deu-nos +1; largamo-la
+                    out
+                }
+            }
+        }
         _ => "nil".to_string(),
     }
+}
+
+/// Callback de `Display` de um `Object` opaco, registado pela ponte (`ayize-rt-std`) no arranque.
+/// O `ayize-rt` é agnóstico ao `Value`, por isso delega o `Display` (`<Tensor>`, etc.) à ponte, que
+/// reconstrói o `&Value` a partir do ponteiro opaco e devolve `value::display` numa `AyStr` (+1, que
+/// o `ay_display` larga). Um `AtomicPtr` evita dependência de ciclo entre os crates. `Relaxed` chega
+/// (registado uma vez no arranque, single-thread). `null` = não registado → `<object>` defensivo.
+static OBJECT_DISPLAY: std::sync::atomic::AtomicPtr<()> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Regista o callback de `Display` de Objects (chamado pela ponte no arranque do `main`). `f` recebe
+/// um `AyValue::Object` e devolve uma `AyStr` (+1) com o `value::display` do objecto.
+///
+/// # Safety
+/// `f` tem de ter a assinatura `extern "C" fn(AyValue) -> *mut AyStr` e devolver uma `AyStr` válida
+/// (+1) ou NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_object_display(f: extern "C" fn(AyValue) -> *mut AyStr) {
+    OBJECT_DISPLAY.store(f as *mut (), Ordering::Relaxed);
 }
 
 // ── Ops aritméticas/comparação dinâmicas (espelham `apply_binop`) ─────────────────────
@@ -2607,6 +2735,15 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 let s = obj as *mut AyStruct;
                 struct_release_contents(s);
                 dealloc(obj, Layout::new::<AyStruct>());
+            }
+            KIND_OBJECT => {
+                // Object (handle opaco): chama o `drop_fn(payload)` UMA vez (ele solta o objecto do
+                // interpretador — um dono `Rc` — reconstruindo e largando o `Box<Value>`), depois
+                // liberta a célula. Esta é a ÚLTIMA referência (refcount 0), por isso o objecto é
+                // solto exactamente uma vez (sem double-free; sem leak — o `Rc` é largado).
+                let o = obj as *mut AyObject;
+                ((*o).drop_fn)((*o).payload);
+                dealloc(obj, Layout::new::<AyObject>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
             _ => {
