@@ -306,7 +306,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "ayize-cli"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-compiler",
  "ayize-driver",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-compiler"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-interp",
  "ayize-lexer",
@@ -331,7 +331,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-driver"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-interp",
  "ayize-lexer",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-hal"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -352,7 +352,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-interp"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
@@ -362,7 +362,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-lexer"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "criterion",
  "logos",
@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-lsp"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
@@ -379,7 +379,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-parser"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-lexer",
  "criterion",
@@ -387,18 +387,18 @@ dependencies = [
 
 [[package]]
 name = "ayize-rt"
-version = "0.1.119"
+version = "0.2.0"
 
 [[package]]
 name = "ayize-runtime"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-hal",
 ]
 
 [[package]]
 name = "ayize-sema"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-stdlib"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "arrow",
  "ayize-hal",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "ayize-typeck"
-version = "0.1.119"
+version = "0.2.0"
 dependencies = [
  "ayize-lexer",
  "ayize-parser",
