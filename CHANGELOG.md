@@ -3,6 +3,14 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.2.1] — 2026-06-22
+
+### Backend nativo (AEP-0019 Fase 4)
+- **Listas de escalares agora são mutáveis** no backend compilado (JIT + AOT): `xs.push(v)` e
+  `xs[i] = v`, com **aliasing correto** (`let ys = xs; ys.push(3)` faz `xs` ver a mudança, como o
+  `Rc<RefCell>` do interpretador). O `AyList` passou a *handle* fixo + buffer crescível separado (o
+  *handle* nunca se move); `release` liberta buffer + *handle*; leak-free incluindo o realloc. (#322)
+
 ## [0.2.0] — 2026-06-22
 
 Marco maior: a Ayize ganha um **backend nativo** (compilação AOT para binário ELF), uma **toolchain
@@ -104,4 +112,5 @@ equivalência *compilado ≡ interpretado* como contrato.
 - Estabilidade do *frame* de `eval_expr` (o limite de recursão E0522 volta a disparar antes de um
   stack overflow). (#314)
 
+[0.2.1]: https://github.com/angolardevops/ayize/releases/tag/v0.2.1
 [0.2.0]: https://github.com/angolardevops/ayize/releases/tag/v0.2.0
