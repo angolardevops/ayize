@@ -23,19 +23,50 @@
 //! As strings são **imutáveis** e **UTF-8** (como o `Value::Str(Rc<String>)` do
 //! interpretador). `concat` aloca uma string nova; nunca muta as de entrada.
 //!
-//! ## Estratégia de refcount (porque é leak-not-UAF-safe)
+//! ## Estratégia de refcount (balanceada — leak-free, sem UAF/double-free)
 //!
 //! `retain` incrementa, `release` decrementa e liberta a 0 — espelha `Rc::clone`/`Drop`.
-//! O codegen insere `retain`/`release` de forma CONSERVADORA (ver `llvm.rs`): no pior
-//! caso retém a mais (→ um leak benigno no fim do processo), NUNCA a menos. Como
-//! nunca se liberta enquanto houver uma referência viva, não há *use-after-free* nem
+//! Desde AEP-0019 Fase 4 (release no fim do scope), o codegen (`llvm.rs`) insere
+//! `retain`/`release` **balanceados**: cada `alloc` que cria refcount (StrConst/
+//! StrConcat/retorno-Str) e cada `retain` tem EXACTAMENTE um `release` a casar. A
+//! disciplina (ver `llvm.rs`):
+//!
+//! - **slot (local string)** detém +1: `Store` faz `retain(novo)` + `release(antigo)`
+//!   (o slot é inicializado a NULL → o primeiro `release` é no-op); o fim da função
+//!   liberta o valor de cada slot string.
+//! - **temporários donos** (StrConst/StrConcat/retorno-Str) têm +1 e são libertados no
+//!   fim do bloco que os criou; `Load` de um local NÃO cria refcount (é um *borrow* —
+//!   não é libertado).
+//! - **retorno** de string transfere a posse: `retain(v)` antes de correr os releases
+//!   de fim de função → o chamador recebe exactamente +1.
+//!
+//! Como nunca se liberta enquanto houver uma referência viva, não há *use-after-free* nem
 //! *double-free*. Ciclos vazam (limitação documentada — o `Rc` do interpretador também
 //! vaza ciclos; um GC é trabalho futuro). A contagem é um `i64` simples (não-atómico):
 //! o código gerado é single-threaded por programa (o `print`/strings não cruzam
 //! goroutines nesta fatia).
+//!
+//! O contador `LIVE` (acessível via `ayize_rt_live_count`) instrumenta isto: depois de um
+//! programa correr, tem de regressar à linha de base — prova directa de leak-free sem
+//! valgrind (ver os testes em `ayize-compiler`/`ayize-cli`).
 
 use std::alloc::{alloc, dealloc, Layout};
 use std::io::Write;
+use std::sync::atomic::{AtomicI64, Ordering};
+
+/// Contador de objectos refcontados VIVOS (alocados menos libertados). Serve para PROVAR,
+/// sem valgrind, que o código gerado é leak-free: depois de um programa correr, o contador
+/// tem de regressar à linha de base. É incrementado em cada alocação (`ayize_rt_alloc`/
+/// `ayize_rt_str_from`/`ayize_rt_str_concat`) e decrementado no caminho de `free` do
+/// `ayize_rt_release`. `Relaxed` chega (o código gerado desta fatia é single-threaded).
+static LIVE: AtomicI64 = AtomicI64::new(0);
+
+/// Lê o número de objectos refcontados vivos (alocados − libertados). Acessor de
+/// instrumentação para os testes de leak (chamável cross-crate / pelo código gerado).
+#[no_mangle]
+pub extern "C" fn ayize_rt_live_count() -> i64 {
+    LIVE.load(Ordering::Relaxed)
+}
 
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
@@ -87,6 +118,7 @@ pub extern "C" fn ayize_rt_alloc(payload: usize) -> *mut u8 {
     unsafe {
         (*(p as *mut AyHeader)).refcount = 1;
     }
+    LIVE.fetch_add(1, Ordering::Relaxed);
     p
 }
 
@@ -120,6 +152,7 @@ pub unsafe extern "C" fn ayize_rt_str_from(bytes: *const u8, len: usize) -> *mut
         let dst = (p as *mut u8).add(std::mem::size_of::<AyStr>());
         std::ptr::copy_nonoverlapping(bytes, dst, len);
     }
+    LIVE.fetch_add(1, Ordering::Relaxed);
     p
 }
 
@@ -146,6 +179,7 @@ pub unsafe extern "C" fn ayize_rt_str_concat(a: *const AyStr, b: *const AyStr) -
     if lb > 0 {
         std::ptr::copy_nonoverlapping(str_bytes_ptr(b), dst.add(la), lb);
     }
+    LIVE.fetch_add(1, Ordering::Relaxed);
     p
 }
 
@@ -205,6 +239,7 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
         let s = obj as *mut AyStr;
         let layout = str_layout((*s).len);
         dealloc(obj, layout);
+        LIVE.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -340,6 +375,43 @@ mod tests {
             ayize_rt_release(std::ptr::null_mut());
             ayize_rt_retain(std::ptr::null_mut());
         }
+    }
+
+    /// Prova directa de leak-free (sem valgrind): exercita o MESMO padrão que o código
+    /// gerado emite — temporários donos libertados no fim de cada "bloco", um slot que
+    /// faz `retain(novo)`+`release(antigo)` — num laço grande, e confirma que o contador
+    /// de objectos vivos regressa à linha de base (0 fugas líquidas).
+    ///
+    /// Nota: corre serializado com os outros testes que mexem no `LIVE` (cada um leva o
+    /// contador de volta à base que leu antes de começar) — usamos um delta relativo.
+    #[test]
+    fn live_count_regressa_a_base_num_laco_de_concat() {
+        let base = ayize_rt_live_count();
+        // Emula `let mut slot = NULL; loop N { let a; let b; let c = a+b; slot = c }`.
+        let mut slot: *mut AyStr = std::ptr::null_mut();
+        for _ in 0..100_000 {
+            unsafe {
+                // temporários donos (StrConst×2 + StrConcat).
+                let a = mk("foo");
+                let b = mk("bar");
+                let c = ayize_rt_str_concat(a, b);
+                // Store no slot: retain(novo) + release(antigo) — slot detém +1.
+                ayize_rt_retain(c as *mut u8);
+                ayize_rt_release(slot as *mut u8); // 1ª iteração: NULL → no-op
+                slot = c;
+                // fim do bloco: liberta os temporários donos (a, b, c).
+                ayize_rt_release(a as *mut u8);
+                ayize_rt_release(b as *mut u8);
+                ayize_rt_release(c as *mut u8);
+            }
+        }
+        // fim do scope da função: liberta o valor do slot.
+        unsafe { ayize_rt_release(slot as *mut u8) };
+        assert_eq!(
+            ayize_rt_live_count(),
+            base,
+            "live count must return to baseline — no leaks"
+        );
     }
 
     #[test]
