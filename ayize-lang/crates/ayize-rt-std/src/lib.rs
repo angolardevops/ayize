@@ -23,17 +23,18 @@
 //! do valor-puro) acende E0598 (handles de objecto = Fase 2) e devolve `Nil`. O lowering evita
 //! isto à partida pela *allow-list* de funções valor-puro (ver `ayize-compiler`).
 
-use ayize_interp::value::Value;
+use ayize_interp::value::{NativeClosure, Value};
 use ayize_rt::{
     ayize_rt_box_bool, ayize_rt_box_float, ayize_rt_box_int, ayize_rt_box_list, ayize_rt_box_map,
-    ayize_rt_box_nil, ayize_rt_box_set, ayize_rt_box_str, ayize_rt_dyn_list_get,
-    ayize_rt_dyn_list_init, ayize_rt_dyn_list_len, ayize_rt_dyn_list_new, ayize_rt_map_insert,
-    ayize_rt_map_key_at, ayize_rt_map_len, ayize_rt_map_new, ayize_rt_map_val_at,
-    ayize_rt_object_new, ayize_rt_object_payload, ayize_rt_result_err, ayize_rt_result_is_ok,
-    ayize_rt_result_ok, ayize_rt_result_payload, ayize_rt_set_add, ayize_rt_set_elem_at,
-    ayize_rt_set_len, ayize_rt_set_new, ayize_rt_set_dyn_error, ayize_rt_set_object_display,
-    ayize_rt_str_bytes, ayize_rt_str_from, ayize_rt_str_len, ayize_rt_val_release, AyStr, AyValue,
-    KIND_DYNLIST, TAG_BOOL, TAG_FLOAT, TAG_INT, TAG_LIST, TAG_MAP, TAG_NIL, TAG_OBJECT, TAG_RESULT,
+    ayize_rt_box_nil, ayize_rt_box_set, ayize_rt_box_str, ayize_rt_closure_fn,
+    ayize_rt_dyn_error_clear, ayize_rt_dyn_list_get, ayize_rt_dyn_list_init, ayize_rt_dyn_list_len,
+    ayize_rt_dyn_list_new, ayize_rt_map_insert, ayize_rt_map_key_at, ayize_rt_map_len,
+    ayize_rt_map_new, ayize_rt_map_val_at, ayize_rt_object_new, ayize_rt_object_payload,
+    ayize_rt_result_err, ayize_rt_result_is_ok, ayize_rt_result_ok, ayize_rt_result_payload,
+    ayize_rt_set_add, ayize_rt_set_dyn_error, ayize_rt_set_elem_at, ayize_rt_set_len,
+    ayize_rt_set_new, ayize_rt_set_object_display, ayize_rt_str_bytes, ayize_rt_str_from,
+    ayize_rt_str_len, ayize_rt_val_release, ayize_rt_val_retain, AyStr, AyValue, KIND_DYNLIST,
+    TAG_BOOL, TAG_CLOSURE, TAG_FLOAT, TAG_INT, TAG_LIST, TAG_MAP, TAG_NIL, TAG_OBJECT, TAG_RESULT,
     TAG_SET, TAG_STR,
 };
 use std::cell::RefCell;
@@ -120,6 +121,131 @@ extern "C" fn object_display(v: AyValue) -> *mut AyStr {
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_std_init() {
     ayize_rt_set_object_display(object_display);
+}
+
+// ── O trampolim de closures (AyValue::Closure ↔ Value::NativeClosure) — AEP-0022 Fase 3 ─────
+//
+// Uma função da stdlib de ordem superior (a lista `map`/`filter`/`reduce`/`find`/`sort_by`/
+// `flat_map`, ou `retry.run`) é Rust interpretado que chama o callback pela máquina do
+// interpretador (`eval::call`). O callback que cruza a fronteira é uma `AyClosure` NATIVA (um
+// `fn_ptr` içado + um ambiente capturado), NÃO uma `Value::Closure` com corpo AST. O trampolim
+// embrulha-a num `Value::NativeClosure` cujo thunk, ao ser chamado pelo interpretador com `Value`
+// args, (1) marshala os args `Value → AyValue` (cada um +1, que o callee içado consome no `Ret`),
+// (2) chama `fn_ptr(env, args…)` (a ABI do AEP-0019: `fn(env: *const (), AyValue…) -> AyValue`),
+// (3) marshala o `AyValue` resultado (+1, dono) de volta para `Value` e larga-o. A célula
+// `AyClosure` é RETIDA enquanto o `Value::NativeClosure` viver, e largada quando ele cai (o thunk
+// é movido para um `NativeClosureGuard` que a liberta no `Drop`) — sem fuga, sem use-after-free.
+//
+// SEGURANÇA DE THREADS: o ambiente da `AyClosure` é uma célula com refcount NÃO-atómico (i64), por
+// isso este trampolim só é seguro chamado na MESMA thread (callbacks SÍNCRONOS: lista HOFs, retry).
+// `parallel.map`/`parallel.go` correm o callback em threads-worker → o `to_send` do interpretador
+// recusa um `Value::NativeClosure` (não-`Send`) com erro explícito, mantendo o `parallel.*` em
+// fallback honesto (o JIT re-corre no interpretador). Ver `ayize-interp/src/parallel.rs`.
+
+/// Guarda da célula `AyClosure` retida pelo trampolim: liberta a +1 quando o `Value::NativeClosure`
+/// (e portanto o thunk boxado) cai. UMA célula partilhada por um `Value::NativeClosure`; o `Rc` do
+/// `NativeClosure` garante que o `Drop` corre uma só vez.
+struct NativeClosureGuard {
+    closure: AyValue,
+}
+
+impl Drop for NativeClosureGuard {
+    fn drop(&mut self) {
+        // `closure` é um `AyValue` Closure retido em `ayvalue_to_native_closure`; largá-lo uma vez
+        // (governado pelo `Rc` do `NativeClosure`) equilibra exactamente o `retain`.
+        ayize_rt_val_release(self.closure);
+    }
+}
+
+/// Marshala um `AyValue` Closure (nativo) → um `Value::NativeClosure` chamável pelo interpretador.
+/// RETÉM a célula da closure (+1) para a manter viva durante toda a vida do `Value`; o thunk lê o
+/// `fn_ptr`+env e chama-os por arity (1 ou 2 args), marshalando na fronteira. A `arity` é a do
+/// chamador (validada em `eval::call`); chama-se sempre com esse nº de args.
+///
+/// # Safety
+/// `clo` tem de ser um `AyValue` `TAG_CLOSURE` válido.
+unsafe fn ayvalue_to_native_closure(clo: AyValue) -> Value {
+    // Retém a célula: o trampolim detém uma referência enquanto o `Value::NativeClosure` viver.
+    ayize_rt_val_retain(clo);
+    let guard = NativeClosureGuard { closure: clo };
+    let fn_ptr = ayize_rt_closure_fn(clo);
+    // O ambiente é o ponteiro da própria célula `AyClosure` (o payload do AyValue Closure) — a
+    // função içada reembrulha-o num AyValue Closure para ler as capturas (ver `ClosureCall` codegen).
+    let env = clo.payload as usize as *const ();
+
+    let thunk = move |args: &[Value]| -> Result<Value, String> {
+        // O `guard` é movido para dentro do thunk → a célula vive enquanto o thunk viver.
+        let _hold = &guard;
+        // SAFETY: a fronteira é toda FFI sobre ponteiros válidos (a célula está retida).
+        unsafe { invoke_native_closure(fn_ptr, env, args) }
+    };
+    Value::NativeClosure(Rc::new(NativeClosure { thunk: Box::new(thunk) }))
+}
+
+/// Invoca o `fn_ptr` nativo (`fn(env, AyValue…) -> AyValue`) com os `args` já marshalados (+1 cada,
+/// consumidos pelo callee no `Ret`), e marshala o resultado de volta. Suporta arity 1 e 2 (as únicas
+/// das HOFs de lista + retry: `map`/`filter`/`find`/`sort_by`/`flat_map` = 1; `reduce` = 2). Um
+/// `Err` do callback (flag de erro nativo aceso) propaga-se como `Err(String)` para o interpretador.
+///
+/// # Safety
+/// `fn_ptr` é uma função içada válida com a ABI das closures; `env` é a célula `AyClosure` viva.
+unsafe fn invoke_native_closure(
+    fn_ptr: *const (),
+    env: *const (),
+    args: &[Value],
+) -> Result<Value, String> {
+    if fn_ptr.is_null() {
+        return Err(code_msg(ERR_TYPE, "native callback has a null function pointer"));
+    }
+    // Marshala cada arg `Value → AyValue` (+1, dono); o callee içado consome a +1 no seu `Ret`.
+    let mut av: Vec<AyValue> = Vec::with_capacity(args.len());
+    for a in args {
+        av.push(value_to_ayvalue(a));
+    }
+    // Limpa o flag de erro antes de chamar, para o distinguir do estado anterior.
+    ayize_rt_dyn_error_clear();
+    let result = match av.len() {
+        0 => {
+            let f: unsafe extern "C" fn(*const ()) -> AyValue = std::mem::transmute(fn_ptr);
+            f(env)
+        }
+        1 => {
+            let f: unsafe extern "C" fn(*const (), AyValue) -> AyValue = std::mem::transmute(fn_ptr);
+            f(env, av[0])
+        }
+        2 => {
+            let f: unsafe extern "C" fn(*const (), AyValue, AyValue) -> AyValue =
+                std::mem::transmute(fn_ptr);
+            f(env, av[0], av[1])
+        }
+        n => {
+            // Liberta as +1 marshaladas (não foram consumidas por nenhum callee).
+            for v in &av {
+                ayize_rt_val_release(*v);
+            }
+            return Err(code_msg(ERR_TYPE, &format!("native callback arity {n} unsupported")));
+        }
+    };
+    // Se o callback acendeu o flag de erro (ex.: overflow, `?` sobre Err), propaga-o.
+    let code = ayize_rt::ayize_rt_dyn_error();
+    if code != 0 {
+        ayize_rt_dyn_error_clear();
+        ayize_rt_val_release(result);
+        return Err(code_msg(code, "error inside native callback"));
+    }
+    // Marshala o resultado (+1, dono) de volta para `Value` e larga a +1.
+    let out = match ayvalue_to_value(result) {
+        Ok(v) => Ok(v),
+        Err(c) => Err(code_msg(c, "native callback returned a non-marshalable value")),
+    };
+    ayize_rt_val_release(result);
+    out
+}
+
+/// Formata uma mensagem de erro com o prefixo do código (`E05xx: …`) para o interpretador a
+/// reconverter via `code_of` se voltar a cruzar a fronteira.
+fn code_msg(code: i64, msg: &str) -> String {
+    format!("E{code:04}: {msg}")
 }
 
 /// Lê os bytes UTF-8 de uma `AyStr` (ponteiro do payload de um `AyValue` Str) para uma `String`.
@@ -211,7 +337,11 @@ unsafe fn ayvalue_to_value(v: AyValue) -> Result<Value, i64> {
             }
             Ok((*p).clone())
         }
-        // Enum/Struct/Closure e qualquer outro tag → fora do valor-puro/objecto (Fase 3).
+        // Closure nativa (callback do backend compilado, AEP-0022 Fase 3): embrulha-a num
+        // `Value::NativeClosure` (trampolim) — chamável pela stdlib interpretada (`map`/`reduce`/
+        // `retry`). RETÉM a célula (vive enquanto o `Value` viver).
+        TAG_CLOSURE => Ok(ayvalue_to_native_closure(v)),
+        // Enum/Struct e qualquer outro tag → fora do valor-puro/objecto/closure (Fase 4+).
         _ => Err(ERR_OBJECT_UNSUPPORTED),
     }
 }
@@ -434,7 +564,7 @@ pub unsafe extern "C" fn ayize_rt_method(
             return ayize_rt_box_nil();
         }
     };
-    // FASE 1: só receptores `Object` chegam aqui pela stdlib — e esses são Fase 2.
+    // Handle OPACO (Tensor/Var/Frame/… — Fase 2): despacha por `call_method`.
     if let Value::Object { type_name, data } = &recv_val {
         match ayize_interp::modules::call_method(type_name, _mname, data, &argv) {
             Some(r) => return finish(r),
@@ -444,7 +574,16 @@ pub unsafe extern "C" fn ayize_rt_method(
             }
         }
     }
-    // Receptor de valor sem método via call_method (lowering trata-os nativamente) → defensivo.
+    // Métodos built-in de ordem superior sobre COLECÇÕES (lista/conjunto/mapa) — AEP-0022 Fase 3:
+    //   `xs.map(f)` / `xs.filter(f)` / `xs.reduce(f, init)` / `xs.find(f)` / `xs.sort_by(f)` /
+    //   `xs.flat_map(f)` / `xs.position(f)` …
+    // O callback `f` chegou nos `argv` como um `Value::NativeClosure` (trampolim). Despachamos pelo
+    // MESMO `builtin_method` do interpretador (`dispatch_builtin_method`), que corre a lógica de
+    // `map`/`filter`/… chamando o callback por elemento — equivalência por construção.
+    if matches!(recv_val, Value::List(_) | Value::Set(_) | Value::Map(_)) {
+        return finish(ayize_interp::eval::dispatch_builtin_method(&recv_val, _mname, &argv));
+    }
+    // Receptor de valor sem método via os despachos acima → defensivo.
     ayize_rt_set_dyn_error(ERR_OBJECT_UNSUPPORTED);
     ayize_rt_box_nil()
 }

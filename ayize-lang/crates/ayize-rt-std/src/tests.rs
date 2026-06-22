@@ -391,3 +391,137 @@ fn object_leak_free_loop() {
     }
     assert!(best <= 0, "object loop must return to baseline — drop_fn must release the Rc (delta {best})");
 }
+
+// ── AEP-0022 Fase 3: callbacks a cruzar a fronteira (trampolim) ───────────────────────────
+//
+// Uma `AyClosure` nativa (um `fn_ptr` içado + ambiente) marshala para um `Value::NativeClosure`
+// (trampolim) que a stdlib interpretada chama de volta. Testamos: (a) `xs.map(f)` via
+// `ayize_rt_method` bate o resultado esperado; (b) um callback que CAPTURA uma variável; (c)
+// `reduce` (callback de aridade 2); (d) leak-free de um laço de HOF com callback.
+
+use ayize_rt::{
+    ayize_rt_closure_capture, ayize_rt_closure_new, ayize_rt_closure_set_capture, ayize_rt_dyn_add,
+    ayize_rt_dyn_mul, TAG_CLOSURE,
+};
+
+/// Função içada de teste `fn(x) => x * 2` (sem capturas). ABI das closures (AEP-0019).
+unsafe extern "C" fn lifted_double(_env: *const (), x: AyValue) -> AyValue {
+    ayize_rt_dyn_mul(x, ayize_rt_box_int(2))
+}
+
+/// Função içada de teste `fn(x) => x + k`, com `k` capturado no slot 0.
+unsafe extern "C" fn lifted_add_k(env: *const (), x: AyValue) -> AyValue {
+    let c = AyValue { tag: TAG_CLOSURE, payload: env as usize as i64 };
+    let k = ayize_rt_closure_capture(c, 0);
+    ayize_rt_dyn_add(x, k)
+}
+
+/// Função içada de teste `fn(a, b) => a + b` (callback de aridade 2, p/ `reduce`).
+unsafe extern "C" fn lifted_add2(_env: *const (), a: AyValue, b: AyValue) -> AyValue {
+    ayize_rt_dyn_add(a, b)
+}
+
+/// Constrói uma lista dinâmica `[1, 2, 3]` boxada (`AyValue` Dynamic List que o chamador detém).
+unsafe fn list_123() -> AyValue {
+    let l = ayize_rt_dyn_list_new(3);
+    ayize_rt_dyn_list_init(l, 0, ayize_rt_box_int(1));
+    ayize_rt_dyn_list_init(l, 1, ayize_rt_box_int(2));
+    ayize_rt_dyn_list_init(l, 2, ayize_rt_box_int(3));
+    let v = ayize_rt_box_list(l);
+    ayize_rt::ayize_rt_release(l as *mut u8);
+    v
+}
+
+#[test]
+fn trampoline_map_doubles() {
+    unsafe {
+        let xs = list_123();
+        let f = ayize_rt_closure_new(lifted_double as *const (), 0);
+        let r = method(xs, "map", &[f]);
+        assert_eq!(ayize_rt_dyn_error(), 0, "map must not error");
+        // [2, 4, 6]
+        let rv = ayvalue_to_value(r).unwrap();
+        match &rv {
+            Value::List(out) => {
+                let b = out.borrow();
+                assert_eq!(b.len(), 3);
+                assert!(matches!(b[0], Value::Int(2)));
+                assert!(matches!(b[1], Value::Int(4)));
+                assert!(matches!(b[2], Value::Int(6)));
+            }
+            _ => panic!("map must return a list"),
+        }
+        ayize_rt_val_release(r);
+        ayize_rt_val_release(f);
+        ayize_rt_val_release(xs);
+    }
+}
+
+#[test]
+fn trampoline_map_with_capture() {
+    unsafe {
+        // `fn(x) => x + 10` (k = 10 capturado).
+        let xs = list_123();
+        let f = ayize_rt_closure_new(lifted_add_k as *const (), 1);
+        ayize_rt_closure_set_capture(f, ayize_rt_box_int(10));
+        let r = method(xs, "map", &[f]);
+        assert_eq!(ayize_rt_dyn_error(), 0);
+        let rv = ayvalue_to_value(r).unwrap();
+        match &rv {
+            Value::List(out) => {
+                let b = out.borrow();
+                assert!(matches!(b[0], Value::Int(11)));
+                assert!(matches!(b[1], Value::Int(12)));
+                assert!(matches!(b[2], Value::Int(13)));
+            }
+            _ => panic!("map must return a list"),
+        }
+        ayize_rt_val_release(r);
+        ayize_rt_val_release(f);
+        ayize_rt_val_release(xs);
+    }
+}
+
+#[test]
+fn trampoline_reduce_arity2() {
+    unsafe {
+        // `xs.reduce(fn(a, b) => a + b, 0)` → 6.
+        let xs = list_123();
+        let f = ayize_rt_closure_new(lifted_add2 as *const (), 0);
+        let r = method(xs, "reduce", &[f, ayize_rt_box_int(0)]);
+        assert_eq!(ayize_rt_dyn_error(), 0, "reduce must not error");
+        let rv = ayvalue_to_value(r).unwrap();
+        assert!(matches!(rv, Value::Int(6)), "reduce sum must be 6, got {rv:?}");
+        ayize_rt_val_release(r);
+        ayize_rt_val_release(f);
+        ayize_rt_val_release(xs);
+    }
+}
+
+#[test]
+fn trampoline_leak_free_loop() {
+    let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Um laço que passa um callback nativo a `map` cada iteração tem de regressar à linha de base —
+    // o trampolim retém/larga a célula da closure exactamente uma vez por `Value::NativeClosure`, e
+    // cada invocação por elemento não fuga (args +1 consumidos pelo callee; resultado +1 largado).
+    let mut best = i64::MAX;
+    for _ in 0..50 {
+        let base = ayize_rt_live_count();
+        unsafe {
+            for _ in 0..50 {
+                let xs = list_123();
+                let f = ayize_rt_closure_new(lifted_add_k as *const (), 1);
+                ayize_rt_closure_set_capture(f, ayize_rt_box_int(5));
+                let r = method(xs, "map", &[f]);
+                ayize_rt_val_release(r);
+                ayize_rt_val_release(f);
+                ayize_rt_val_release(xs);
+            }
+        }
+        best = best.min(ayize_rt_live_count() - base);
+        if best <= 0 {
+            break;
+        }
+    }
+    assert!(best <= 0, "callback loop must return to baseline — trampoline must not leak (delta {best})");
+}

@@ -62,6 +62,16 @@ pub fn is_value_pure_fn(module: &str, func: &str) -> bool {
     allowed.contains(&func)
 }
 
+/// `true` se `module.func` é uma função de MÓDULO que recebe um CALLBACK (uma closure) e o chama na
+/// MESMA thread (síncrono) — AEP-0022 Fase 3. Baixa para a ponte (`StdCall`); o callback marshala
+/// como um `Value::NativeClosure` (trampolim). Verificado contra `modules.rs`: `retry.run(attempts,
+/// base_ms, f)` chama `f()` (aridade 0) por tentativa via `eval::call`, na thread do chamador. NÃO
+/// incluímos `parallel.map`/`parallel.go` (correm o callback em threads-worker → o `to_send` recusa
+/// um callback nativo, fallback honesto) nem os efeitosos `http.stream`/`http.dispatch` (Fase 4).
+pub fn is_callback_fn(module: &str, func: &str) -> bool {
+    matches!((module, func), ("retry", "run"))
+}
+
 /// `true` se `module.func` é uma função de módulo que lida em VALORES+OBJECTOS (handles opacos),
 /// chamável no nativo via a ponte (Fase 2). Verificada a não tomar callbacks nem fazer IO. Os
 /// construtores aqui devolvem (ou podem devolver) um `Object` — o lowering marca o resultado como
@@ -135,5 +145,19 @@ pub fn method_returns_object(method: &str) -> bool {
             | "conj"
             // Var (autograd) → Tensor nu: value/grad.
             | "value" | "grad"
+    )
+}
+
+/// `true` se `method` é uma função de ordem superior de LISTA que recebe um callback (uma closure)
+/// — AEP-0022 Fase 3. Estas baixam para a ponte (`StdMethod` → `eval::dispatch_builtin_method`), que
+/// corre a lógica do interpretador (`map`/`filter`/… chamam o callback por elemento) com o callback
+/// marshalado como um `Value::NativeClosure` (trampolim). Verificado contra `eval.rs::list_method`:
+/// estes são exactamente os métodos de lista que chamam `call(f, …)`. Todos chamam o callback na
+/// MESMA thread (síncronos) — seguro para o trampolim de refcount não-atómico. (`any`/`all` operam
+/// sobre listas de bools sem callback, por isso NÃO entram aqui.)
+pub fn is_list_hof(method: &str) -> bool {
+    matches!(
+        method,
+        "map" | "filter" | "reduce" | "find" | "position" | "sort_by" | "flat_map"
     )
 }

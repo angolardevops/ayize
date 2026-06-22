@@ -43,6 +43,13 @@ pub enum Value {
     /// Função nativa **falível** de um módulo da stdlib — pode devolver um erro
     /// (ex.: argumentos do tipo errado, parse inválido).
     NativeFn(fn(&[Value]) -> Result<Value, String>),
+    /// Uma closure **nativa com captura** (AEP-0022 Fase 3): um callback do backend
+    /// compilado (uma `AyClosure` nativa: `fn_ptr` + ambiente) embrulhado como um
+    /// `Value` chamável pelo interpretador. Ao contrário de `Native`/`NativeFn` (que
+    /// são `fn`s puros, sem captura), carrega estado capturado num `dyn Fn` boxado —
+    /// é o trampolim que deixa uma função da stdlib interpretada chamar de volta o
+    /// código nativo. Criada na ponte (`ayize-rt-std`); chamada por `eval::call`.
+    NativeClosure(Rc<NativeClosure>),
     /// Um módulo da stdlib importado (`import log`) — um namespace de funções
     /// nativas acessíveis por `log.info(...)`.
     Module {
@@ -74,6 +81,22 @@ pub enum Value {
     },
 }
 
+/// O conteúdo de uma [`Value::NativeClosure`]: um callback chamável que carrega estado
+/// capturado (o trampolim para o código nativo, AEP-0022 Fase 3). A função interior
+/// marshala os args `Value → AyValue`, chama o `fn_ptr` nativo com o ambiente capturado,
+/// e marshala o resultado de volta. Vive fora do `ayize-rt` (só um `dyn Fn`), por isso o
+/// `ayize-interp` não ganha nenhuma dependência do runtime nativo.
+pub struct NativeClosure {
+    /// O thunk: recebe os `Value` args e despacha pela aridade real (1 para `map`/`filter`/…;
+    /// 2 para `reduce`) para o `fn_ptr` nativo, devolvendo o `Value` resultado (ou um `Err` com a
+    /// mensagem/código). Fecha sobre o `fn_ptr` + ambiente nativos.
+    pub thunk: Box<NativeClosureThunk>,
+}
+
+/// O tipo do thunk de um [`NativeClosure`]: um `Fn` que mapeia os `Value` args para um `Value`
+/// resultado (ou `Err`). Alias para legibilidade (e para satisfazer `clippy::type_complexity`).
+pub type NativeClosureThunk = dyn Fn(&[Value]) -> Result<Value, String>;
+
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
 /// (ex.: "operação `+` inválida entre inteiro e booleano").
 pub fn type_name(v: &Value) -> &'static str {
@@ -91,6 +114,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Result(..) => "result",
         Value::Closure { .. } => "function",
         Value::Native(_) | Value::NativeFn(_) => "native function",
+        Value::NativeClosure(_) => "function",
         Value::Module { .. } => "module",
         Value::Object { .. } => "object",
         Value::Channel(_) => "channel",
@@ -146,6 +170,9 @@ pub fn display(v: &Value) -> String {
         Value::Result(false, v) => format!("Err({})", display(v)),
         Value::Closure { .. } => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
+        // Um callback nativo (trampolim) imprime como uma função (`<fn>`) — espelha o
+        // `Display` de uma closure `.az`, que é o que ele representa do lado nativo.
+        Value::NativeClosure(_) => "<fn>".to_string(),
         Value::Module { name, .. } => format!("<module {name}>"),
         Value::Set(s) => {
             let items: Vec<String> = s.borrow().iter().map(display).collect();
@@ -221,6 +248,7 @@ impl std::fmt::Debug for Value {
             Result(false, v) => write!(f, "Err({v:?})"),
             Closure { .. } => write!(f, "<closure>"),
             Native(_) | NativeFn(_) => write!(f, "<native>"),
+            NativeClosure(_) => write!(f, "<native-closure>"),
             Module { name, .. } => write!(f, "<module {name}>"),
             Object { type_name, .. } => write!(f, "<{type_name}>"),
             Channel(id) => write!(f, "<channel {id}>"),
