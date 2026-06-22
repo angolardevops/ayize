@@ -1,6 +1,6 @@
 [package]
 name = "ayize-lexer"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version.workspace = true
 description = "Lexer da linguagem Ayize (Parte 4 do tutor)."

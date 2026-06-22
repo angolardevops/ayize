@@ -3,6 +3,15 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.3.1] — 2026-06-22
+
+### Backend nativo (AEP-0019 Fase 4)
+- **Closures que capturam structs** agora compilam para nativo: acesso a campo (`u.age`) sobre um
+  valor `Dynamic`/struct capturado passou a ser suportado (`ayize_rt_dyn_field` por nome; mutação
+  de campo de struct heap através de uma captura com semântica de referência). Fechou a interação
+  cruzada mais comum. Continuam em *fallback*: chamada de método sobre valor dinâmico, struct
+  aninhada como campo, e chamadas à stdlib. (#331)
+
 ## [0.3.0] — 2026-06-22
 
 Marco do backend nativo: a **Fase 4 do AEP-0019** trouxe **todos os tipos de valor do núcleo**
@@ -145,6 +154,7 @@ equivalência *compilado ≡ interpretado* como contrato.
 - Estabilidade do *frame* de `eval_expr` (o limite de recursão E0522 volta a disparar antes de um
   stack overflow). (#314)
 
+[0.3.1]: https://github.com/angolardevops/ayize/releases/tag/v0.3.1
 [0.3.0]: https://github.com/angolardevops/ayize/releases/tag/v0.3.0
 [0.2.1]: https://github.com/angolardevops/ayize/releases/tag/v0.2.1
 [0.2.0]: https://github.com/angolardevops/ayize/releases/tag/v0.2.0
