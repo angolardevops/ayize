@@ -47,6 +47,8 @@ fn native_binary_matches_interpreter() {
         "fn echo(s: string) -> string { return s }\nfn main() { print(echo(\"a\" + \"b\"))  if \"x\" == \"x\" { print(\"eq\") } }\n",
         // laço que constrói/concatena strings (smoke test de refcount — sem double-free).
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    let s = \"x\" + \"y\"\n    print(s)\n    i = i + 1\n  }\n}\n",
+        // reatribuição do mesmo local (release(antigo) no Store) — sem double-free.
+        "fn main() {\n  let mut s = \"a\"\n  s = \"b\"\n  s = \"c\" + \"d\"\n  print(s)\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
@@ -84,6 +86,76 @@ fn native_binary_matches_interpreter() {
         let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&bin_path);
     }
+}
+
+/// STRESS nativo (AEP-0019 Fase 4): um binário que faz ~100k concatenações/alocações de
+/// string num laço tem de correr até ao fim SEM crashar (um double-free crasharia com
+/// SIGABRT/SIGSEGV → exit status != 0). A memória fica LIMITADA pela disciplina balanceada
+/// de retain/release (o valor anterior do slot é libertado em cada `Store`); se o
+/// `/usr/bin/time -v` existir, confirmamos que o RSS máximo fica abaixo de um tecto
+/// generoso (uma fuga de 100k strings excederia-o largamente).
+#[test]
+fn native_string_loop_stress_no_crash_bounded_rss() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_stress.az");
+    let bin_path = dir.join("ayize_aot_stress.bin");
+    // 100k iterações: reatribui `s` (concat) sem imprimir (saída pequena); a memória fica
+    // limitada porque cada `Store` liberta o valor anterior.
+    let src = "fn main() -> int {\n  let mut s = \"x\"\n  let mut i = 0\n  while i < 100000 {\n    s = \"a\" + \"b\"\n    i = i + 1\n  }\n  return i\n}\n";
+    std::fs::write(&src_path, src).unwrap();
+
+    let build = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(
+        build.status.success(),
+        "native stress build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    // Corre o binário; tem de terminar com sucesso (um double-free crasharia).
+    let run = Command::new(&bin_path)
+        .output()
+        .expect("failed to run the native stress binary");
+    assert!(
+        run.status.success(),
+        "native stress binary crashed or exited non-zero (status {:?}) — possible double-free/UAF",
+        run.status
+    );
+
+    // RSS limitado (se `/usr/bin/time -v` existir): tecto generoso de 64 MiB. Uma fuga de
+    // 100k strings (cada ≥ 24 bytes + overhead do alocador) consumiria muito mais; este
+    // tecto distingue claramente "limitado" de "a vazar". Se a ferramenta não existir,
+    // a ausência de fuga já está provada pelo teste de live-count (in-process JIT).
+    if std::path::Path::new("/usr/bin/time").exists() {
+        let timed = Command::new("/usr/bin/time")
+            .arg("-v")
+            .arg(&bin_path)
+            .output()
+            .expect("failed to launch /usr/bin/time");
+        let stderr = String::from_utf8_lossy(&timed.stderr);
+        if let Some(line) = stderr.lines().find(|l| l.contains("Maximum resident set size")) {
+            if let Some(kb) = line.rsplit(':').next().and_then(|s| s.trim().parse::<u64>().ok()) {
+                assert!(
+                    kb < 64 * 1024,
+                    "native stress RSS not bounded: {kb} KiB (expected < 64 MiB) — leak?"
+                );
+                eprintln!("native stress max RSS: {kb} KiB (bounded)");
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
 }
 
 #[test]

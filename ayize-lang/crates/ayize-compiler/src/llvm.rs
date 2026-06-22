@@ -261,8 +261,21 @@ impl<'ctx> Codegen<'ctx> {
             let lty = local_storage_ty(self.ctx, &self.struct_tys, &l.ty)?;
             local_ptrs.push(self.builder.build_alloca(lty, &l.name).ok()?);
         }
+        // Inicializa a NULL cada slot de local de tipo `Str` que NÃO seja um parâmetro
+        // (os parâmetros são inicializados a seguir pelo argumento recebido). Isto garante
+        // que o primeiro `Store` a um slot string consegue libertar o "valor antigo" sem
+        // ler memória não inicializada — `ayize_rt_release(NULL)` é um no-op. Os primeiros
+        // `f.params.len()` locais são os parâmetros (ver lowering).
+        let nullptr = self.ctx.ptr_type(AddressSpace::default()).const_null();
+        for (i, l) in f.locals.iter().enumerate() {
+            if matches!(l.ty, Ty::Str) && i >= f.params.len() {
+                self.builder.build_store(local_ptrs[i], nullptr).ok()?;
+            }
+        }
         // os parâmetros inicializam os primeiros locais (a MIR modela cada parâmetro como
-        // um local que o lowering define com o nome do parâmetro, por ordem).
+        // um local que o lowering define com o nome do parâmetro, por ordem). Um parâmetro
+        // string chega já com a sua +1 (o chamador fez `retain` antes da chamada); o slot
+        // passa a detê-la — o `release` de fim de função equilibra-a.
         for (i, _p) in f.params.iter().enumerate() {
             let pv = fv.get_nth_param(i as u32)?;
             self.builder.build_store(local_ptrs[i], pv).ok()?;
@@ -273,15 +286,77 @@ impl<'ctx> Codegen<'ctx> {
 
         for (bi, block) in f.blocks.iter().enumerate() {
             self.builder.position_at_end(blocks[bi]);
+            // Temporários DONOS de string criados neste bloco (StrConst/StrConcat/retorno
+            // de Call com `ret_ty == Str`), cada um com +1. São libertados no fim do bloco
+            // (antes do terminador) — equilibrando o +1 da sua criação. `Load` de um local
+            // NÃO entra aqui (é um *borrow*: alias do ponteiro do slot, sem refcount).
+            let mut owned_tmps: Vec<BasicValueEnum> = Vec::new();
             for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
                 let produced = self.gen_inst(f, inst, &mut values, &local_ptrs)?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
+                    if inst_owns_string(inst) {
+                        owned_tmps.push(v);
+                    }
                 }
             }
-            self.gen_terminator(f, &block.term, &values, &blocks)?;
+            self.gen_block_exit(f, &block.term, &values, &blocks, &local_ptrs, &owned_tmps)?;
         }
         Some(())
+    }
+
+    /// Emite os `release` de fim de bloco e depois o terminador. A ORDEM é importante para
+    /// a correcção do refcount:
+    ///
+    /// 1. num `Ret` de valor string, `retain` do valor devolvido (o chamador passa a
+    ///    deter +1) — feito ANTES dos releases seguintes;
+    /// 2. num `Ret`, `release` do valor de cada slot de local `Str` (o slot detinha +1);
+    /// 3. em QUALQUER saída do bloco, `release` de cada temporário-dono criado no bloco;
+    /// 4. o terminador (`br`/`cond_br`/`switch`/`ret`).
+    ///
+    /// `break`/`continue` baixam para `Br` (passos 1–2 não se aplicam: nenhum local sai de
+    /// scope no MIR — o alloca persiste e a próxima iteração liberta o valor antigo no
+    /// `Store`); só os temporários-donos do bloco são libertados (passo 3).
+    fn gen_block_exit(
+        &self,
+        f: &MirFunction,
+        term: &Terminator,
+        values: &[Option<BasicValueEnum<'ctx>>],
+        blocks: &[BasicBlock<'ctx>],
+        local_ptrs: &[PointerValue<'ctx>],
+        owned_tmps: &[BasicValueEnum<'ctx>],
+    ) -> Option<()> {
+        // (1) retain do valor devolvido + (2) release dos slots string — só num `Ret`.
+        if let Terminator::Ret(ret) = term {
+            let returned = match ret {
+                Some(v) if matches!(f.type_of(*v), Ty::Str) => {
+                    let rv = self.val(values, *v)?;
+                    self.rt_retain(rv)?; // o chamador passa a deter +1
+                    Some(rv)
+                }
+                _ => None,
+            };
+            // (2) liberta o valor de cada slot de local string. O valor devolvido já foi
+            // retido em (1), por isso libertar o slot que o contém deixa-o em +1 (do
+            // chamador) — nunca a 0.
+            for (i, l) in f.locals.iter().enumerate() {
+                if matches!(l.ty, Ty::Str) {
+                    let ptr = self.ctx.ptr_type(AddressSpace::default());
+                    let slot = self
+                        .builder
+                        .build_load(ptr, local_ptrs[i], "slotld")
+                        .ok()?;
+                    self.rt_release(slot)?;
+                }
+            }
+            let _ = returned;
+        }
+        // (3) liberta os temporários-donos criados neste bloco (toda a saída).
+        for t in owned_tmps {
+            self.rt_release(*t)?;
+        }
+        // (4) o terminador.
+        self.gen_terminator(term, values, blocks)
     }
 
     /// Lê o valor LLVM de um `ValueId` (tem de já ter sido produzido).
@@ -361,20 +436,30 @@ impl<'ctx> Codegen<'ctx> {
             }
             Inst::Store { local, val } => {
                 let v = self.val(values, *val)?;
-                // Estratégia de refcount CONSERVADORA (leak-not-UAF): quando uma string é
-                // guardada num local, o local passa a ser um detentor → `retain`. NÃO
-                // emitimos `release` (ver nota de módulo): no pior caso a string vaza no
-                // fim do processo, NUNCA há use-after-free/double-free.
+                // Refcount balanceado: um slot de local string detém +1. Ao guardar um novo
+                // valor, o slot toma a sua própria referência (`retain(novo)`) e larga a do
+                // valor anterior (`release(antigo)`). O slot é inicializado a NULL no
+                // prólogo, por isso o primeiro `release(antigo)` é um no-op seguro. Isto
+                // mantém a memória limitada num laço que reatribui o mesmo local a cada
+                // iteração (o valor antigo é libertado logo no `Store` seguinte).
                 if matches!(f.type_of(*val), Ty::Str) {
-                    self.rt_retain(v)?;
+                    self.rt_retain(v)?; // o slot toma a sua +1
+                    let ptr = self.ctx.ptr_type(AddressSpace::default());
+                    let old = self
+                        .builder
+                        .build_load(ptr, local_ptrs[local.0 as usize], "oldslot")
+                        .ok()?;
+                    self.rt_release(old)?; // larga a +1 do valor anterior (NULL → no-op)
                 }
                 self.builder.build_store(local_ptrs[local.0 as usize], v).ok()?;
                 Some(None)
             }
             Inst::Call { func, args, ret_ty } => {
                 let fv = self.funcs[*func as usize];
-                // `retain` em cada argumento string (o callee passa a deter uma ref) —
-                // conservador (leak-not-UAF), sem `release` correspondente.
+                // `retain` em cada argumento string: o callee recebe a sua PRÓPRIA +1, que
+                // o seu prólogo guarda no slot do parâmetro e o seu epílogo (`Ret`) liberta
+                // — balanceado. O temporário do argumento aqui é, ele próprio, libertado no
+                // fim deste bloco (se for dono) ou é um *borrow* (Load de um local).
                 for a in args {
                     if matches!(f.type_of(*a), Ty::Str) {
                         let av = self.val(values, *a)?;
@@ -562,6 +647,14 @@ impl<'ctx> Codegen<'ctx> {
         Some(())
     }
 
+    /// Emite uma chamada a `ayize_rt_release(obj)` (decrementa; liberta a 0). `obj` pode ser
+    /// NULL (slot string ainda não inicializado) — o runtime trata-o como no-op.
+    fn rt_release(&self, obj: BasicValueEnum<'ctx>) -> Option<()> {
+        let release = self.module.get_function("ayize_rt_release")?;
+        self.builder.build_call(release, &[obj.into()], "release").ok()?;
+        Some(())
+    }
+
     /// Cria um array global `i8` com os `bytes` (sem NUL extra) e devolve um ponteiro para
     /// o seu início — usado por `StrConst` (os bytes UTF-8 do literal).
     fn global_bytes(&self, bytes: &[u8], name: &str) -> Option<PointerValue<'ctx>> {
@@ -688,7 +781,6 @@ impl<'ctx> Codegen<'ctx> {
 
     fn gen_terminator(
         &self,
-        f: &MirFunction,
         term: &Terminator,
         values: &[Option<BasicValueEnum<'ctx>>],
         blocks: &[BasicBlock<'ctx>],
@@ -724,12 +816,10 @@ impl<'ctx> Codegen<'ctx> {
             }
             Terminator::Ret(v) => match v {
                 Some(v) => {
+                    // O `retain` do valor devolvido e os `release` de fim de função já foram
+                    // emitidos por `gen_block_exit` (a transferência de posse para o chamador
+                    // e a libertação dos slots/temporários). Aqui só falta o `ret` LLVM.
                     let val = self.val(values, *v)?;
-                    // `retain` num retorno string (o chamador passa a deter a ref) —
-                    // conservador (leak-not-UAF), sem `release` correspondente.
-                    if matches!(f.type_of(*v), Ty::Str) {
-                        self.rt_retain(val)?;
-                    }
                     self.builder.build_return(Some(&val)).ok()?;
                 }
                 None => {
@@ -1185,6 +1275,7 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_print_int", ayize_rt::ayize_rt_print_int as *const () as usize),
         ("ayize_rt_print_float", ayize_rt::ayize_rt_print_float as *const () as usize),
         ("ayize_rt_print_bool", ayize_rt::ayize_rt_print_bool as *const () as usize),
+        ("ayize_rt_live_count", ayize_rt::ayize_rt_live_count as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -1225,6 +1316,21 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_print_int", void.fn_type(&[i64t.into()], false));
     decl("ayize_rt_print_float", void.fn_type(&[f64t.into()], false));
     decl("ayize_rt_print_bool", void.fn_type(&[i8t.into()], false));
+    // ayize_rt_live_count() -> i64  (instrumentação de leak para os testes)
+    decl("ayize_rt_live_count", i64t.fn_type(&[], false));
+}
+
+/// `true` se a instrução PRODUZ um temporário string DONO (refcount +1) que precisa de um
+/// `release` a casar no fim do bloco. São as que ALOCAM uma `AyStr` nova (StrConst,
+/// StrConcat) ou recebem a posse de uma (Call cujo `ret_ty == Str` — o callee fez `retain`
+/// no seu `Ret`). `Load` de um local NÃO é dono (é um *borrow*: alias do ponteiro do slot,
+/// sem refcount próprio), por isso não conta — libertá-lo seria um double-free.
+fn inst_owns_string(inst: &Inst) -> bool {
+    match inst {
+        Inst::StrConst(_) | Inst::StrConcat { .. } => true,
+        Inst::Call { ret_ty, .. } => matches!(ret_ty, Ty::Str),
+        _ => false,
+    }
 }
 
 /// O tipo LLVM de um tipo MIR ESCALAR (i64/f64/bool). `None` se não for escalar.
@@ -1530,5 +1636,93 @@ mod tests {
         // `||` curto-circuita: `x == 5` é verdadeiro, logo `(10 / 0)` nunca executa → 1.
         let src = "fn main() -> int {\n  let x = 5\n  if x == 5 || (10 / 0) > 1 { return 1 }\n  return 7\n}";
         assert_eq!(jit_main(src), Some(JitValue::Int(1)));
+    }
+
+    // ── Leak-free: o contador de objectos vivos do runtime regressa à linha de base ──
+    //
+    // `jit_main` corre IN-PROCESS, por isso as strings são alocadas/libertadas pelo mesmo
+    // `ayize-rt` cujo contador `LIVE` lemos aqui. Depois de o programa correr, o contador
+    // tem de regressar ao valor de antes — prova directa de leak-free (sem valgrind). Um
+    // double-free/UAF, por outro lado, faria CRASH ao processo do teste (SIGABRT/SIGSEGV).
+
+    /// Mutex que SERIALIZA os testes de leak: o contador `LIVE` do runtime é um estado
+    /// global do processo, por isso ler `before`/`after` à volta de um `jit_main` só é
+    /// fiável se nenhum outro teste estiver a alocar/libertar strings em paralelo. (O
+    /// `cargo test` corre testes em threads concorrentes por omissão.)
+    static LEAK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Corre `src` por JIT e devolve a variação do contador de objectos vivos do runtime
+    /// (alocados − libertados). 0 = leak-free. Serializado via `LEAK_LOCK`.
+    ///
+    /// Outros testes JIT (não-leak) podem alocar/libertar strings em paralelo; cada um é,
+    /// ele próprio, leak-free (net 0), por isso só consegue INFLAR transitoriamente o `after`
+    /// entre as nossas leituras — nunca ESCONDER uma fuga real (uma fuga real é determinística
+    /// e o seu mínimo observado é > 0). Por isso medimos algumas vezes e ficamos com o
+    /// MÍNIMO: converge para o valor verdadeiro (0 se não houver fuga).
+    fn live_delta(src: &str) -> i64 {
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut best = i64::MAX;
+        for _ in 0..5 {
+            let before = ayize_rt::ayize_rt_live_count();
+            let r = jit_main(src);
+            assert!(r.is_some(), "program should JIT-compile and run: {src}");
+            best = best.min(ayize_rt::ayize_rt_live_count() - before);
+            if best <= 0 {
+                break;
+            }
+        }
+        best
+    }
+
+    #[test]
+    fn leakfree_hello() {
+        assert_eq!(live_delta("fn main() { print(\"hello\") }"), 0);
+    }
+
+    #[test]
+    fn leakfree_concat_e_print() {
+        assert_eq!(live_delta("fn main() { let s = \"a\" + \"b\"  print(s) }"), 0);
+    }
+
+    #[test]
+    fn leakfree_string_returning_fn() {
+        let src = "fn greet(n: string) -> string { return \"hi \" + n } \
+                   fn main() { let s = greet(\"world\")  print(s) }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_string_em_funcao_com_eq() {
+        let src = "fn main() -> int { let s = \"abc\"  if s == \"abc\" { return 1 } return 0 }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_reatribuicao_string() {
+        // reatribuir o mesmo local liberta o valor antigo (release(antigo) no Store).
+        let src = "fn main() { let mut s = \"a\"  s = \"b\"  s = \"c\" + \"d\"  print(s) }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_loop_de_concats() {
+        // STRESS: ~100k concatenações num laço. Memória limitada (cada iteração liberta o
+        // valor anterior no `Store`) e leak-free no fim. Um double-free faria crash.
+        let src = "fn main() {\n  let mut s = \"x\"\n  let mut i = 0\n  while i < 100000 {\n    s = s + \"y\"\n    i = i + 1\n  }\n  print(s)\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_string_local_dentro_do_loop() {
+        // local string DECLARADO no corpo do laço: criado/libertado a cada iteração.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 50000 {\n    let t = \"a\" + \"b\"\n    print(t)\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_string_arg_passada_a_funcao() {
+        let src = "fn len_ok(s: string) -> bool { return s == \"foobar\" } \
+                   fn main() -> int { let s = \"foo\" + \"bar\"  if len_ok(s) { return 1 } return 0 }";
+        assert_eq!(live_delta(src), 0);
     }
 }
