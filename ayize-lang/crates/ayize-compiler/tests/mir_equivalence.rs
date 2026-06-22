@@ -282,6 +282,28 @@ const CORPUS: &[(&str, &str)] = &[
         "valor dinâmico int+int em runtime (desboxado)",
         "fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s }\nfn main() -> int { return soma([1, 2, 3]) }\n",
     ),
+    // ── Closures (AEP-0019 Fase 4): MIR ≡ interpretador. `main` devolve `Dynamic` (o resultado da
+    //    chamada da closure), comparado pelo `display`. ──
+    (
+        "closure: captura escalar",
+        "fn main() { let n = 10  let add = fn(x) => x + n  return add(5) }\n",
+    ),
+    (
+        "closure: higher-order arg",
+        "fn apply(f, v) { return f(v) }\nfn main() { let g = fn(x) => x * 2  return apply(g, 21) }\n",
+    ),
+    (
+        "closure: devolvida de função (adder)",
+        "fn adder(n) { return fn(x) => x + n }\nfn main() { let a5 = adder(5)  return a5(100) }\n",
+    ),
+    (
+        "closure: chamada directa de lambda",
+        "fn main() { return (fn(x) => x + 1)(41) }\n",
+    ),
+    (
+        "closure: captura string + concat",
+        "fn main() { let p = \"Hi \"  let g = fn(name) => p + name  return g(\"Bob\") }\n",
+    ),
 ];
 
 #[test]

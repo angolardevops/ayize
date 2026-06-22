@@ -216,6 +216,29 @@ const CORPUS: &[Case] = &[
     //    o interpretador dá E0547 conforme o valor (aqui o valor casa, mas o subset exige
     //    exaustividade/catch-all no native → fallback; mesma saída). ──
     fb("enum Shape { Circle(float), Rect(float, float), Empty }\nfn f(s) { return match s { Circle(r) => 1, Rect(w, h) => 2 } }\nfn main() { print(f(Circle(1.0))) }\n"),
+    // ── Closures + chamadas de ordem superior (AEP-0019 Fase 4) ──
+    // captura de um escalar `let` (nunca reatribuído → snapshot ≡ live).
+    c("fn main() { let n = 10  let add = fn(x) => x + n  print(add(5)) }\n"),
+    // chamada de ordem superior: closure passada como argumento e chamada lá dentro.
+    c("fn apply(f, v) { return f(v) }\nfn main() { let g = fn(x) => x * 2  print(apply(g, 21)) }\n"),
+    // closure DEVOLVIDA de uma função (factory/adder) — captura o parâmetro `n`.
+    c("fn adder(n) { return fn(x) => x + n }\nfn main() { let a5 = adder(5)  print(a5(100)) }\n"),
+    // chamada DIRECTA de uma lambda: `(fn(x) => x + 1)(41)`.
+    c("fn main() { print((fn(x) => x + 1)(41)) }\n"),
+    // captura de uma STRING + concatenação na closure (payload de heap capturado).
+    c("fn main() { let greeting = \"Hello, \"  let greet = fn(name) => greeting + name  print(greet(\"World\")) }\n"),
+    // factory de closures que capturam uma string, num laço — exercita o release recursivo do env.
+    c("fn mkgreeter(prefix) { return fn(name) => prefix + name }\nfn main() {\n  let i = 0\n  while i < 1000 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n"),
+    // closures guardadas numa lista e chamadas por índice (higher-order via lista).
+    c("fn main() { let fns = [fn(x) => x + 1, fn(x) => x * 2]  print(fns[0](10))  print(fns[1](10)) }\n"),
+    // display de uma closure: `print(f)` → `<fn>` (igual a `value::display`).
+    c("fn main() { let f = fn(x) => x + 1  print(f) }\n"),
+    // ── fallback (captura VIVA ≠ snapshot): uma captura reatribuída APÓS a criação. O backend
+    //    nativo captura por valor; como o interpretador partilha o binding vivo, isto cai no
+    //    interpretador (mesma saída) em vez de dar um resultado errado. ──
+    fb("fn main() { let n = 10  let f = fn() => n  n = 20  print(f()) }\n"),
+    // ── fallback: contador com estado (a closure MUTA a variável capturada). ──
+    fb("fn make() { let c = 0  let inc = fn() { c = c + 1  return c }  return inc }\nfn main() { let f = make()  print(f())  print(f())  print(f()) }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

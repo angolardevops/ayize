@@ -119,6 +119,15 @@ fn native_binary_matches_interpreter() {
         "enum Msg { Text(string), Quit }\nfn main() { print(Text(\"hi\"))  print(Quit) }\n",
         // valores de enum numa lista, iterados (smoke de refcount nativo — sem double-free).
         "enum Color { Red, Green, Blue }\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    let xs = [Red, Green, Blue]\n    for x in xs { print(x) }\n    i = i + 1\n  }\n}\n",
+        // ── Closures + chamadas de ordem superior (AEP-0019 Fase 4): native ≡ interp ──
+        "fn main() { let n = 10  let add = fn(x) => x + n  print(add(5)) }\n",
+        "fn apply(f, v) { return f(v) }\nfn main() { let g = fn(x) => x * 2  print(apply(g, 21)) }\n",
+        "fn adder(n) { return fn(x) => x + n }\nfn main() { let a5 = adder(5)  print(a5(100)) }\n",
+        "fn main() { print((fn(x) => x + 1)(41)) }\n",
+        "fn main() { let greeting = \"Hello, \"  let greet = fn(name) => greeting + name  print(greet(\"World\")) }\n",
+        "fn main() { let f = fn(x) => x + 1  print(f) }\n",
+        // factory de closures que capturam uma string, em laço — smoke de refcount (env release).
+        "fn mkgreeter(prefix) { return fn(name) => prefix + name }\nfn main() {\n  let mut i = 0\n  while i < 100 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
@@ -236,12 +245,13 @@ fn native_build_rejects_out_of_subset() {
     }
     let bin = env!("CARGO_BIN_EXE_ayize");
     let dir = std::env::temp_dir();
-    // Programa GENUINAMENTE fora do subset (uma closure) → MIR contém `Unsupported` → build error,
-    // SEM binário. (Strings/listas/Result/enums JÁ compilam — `Dynamic`, não `Unsupported`.)
+    // Programa GENUINAMENTE fora do subset → MIR contém `Unsupported` → build error, SEM binário.
+    // (Strings/listas/Result/enums/CLOSURES JÁ compilam — `Dynamic`, não `Unsupported`.) Usamos uma
+    // lista VAZIA (tipo de elemento desconhecido → `Unsupported`), que continua fora do subset.
     let src_path = dir.join("ayize_aot_dynamic.az");
     let bin_path = dir.join("ayize_aot_dynamic.bin");
     let _ = std::fs::remove_file(&bin_path);
-    std::fs::write(&src_path, "fn main() { let f = fn(x) => x + 1  print(f(2)) }\n").unwrap();
+    std::fs::write(&src_path, "fn main() -> int { let xs = []  return xs.len() }\n").unwrap();
 
     let out = Command::new(bin)
         .arg("build")

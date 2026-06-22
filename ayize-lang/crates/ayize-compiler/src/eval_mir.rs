@@ -73,6 +73,14 @@ pub enum MirValue {
         variant: Rc<String>,
         payload: Rc<Vec<MirValue>>,
     },
+    /// Uma closure: o índice da função ICADA (lambda-lifted) em `MirProgram.functions` + as capturas
+    /// (variáveis livres, por valor no momento da criação) partilhadas por `Rc`. Espelha
+    /// `Value::Closure{params, body, env}` do interpretador e a célula `AyClosure` do runtime. O
+    /// `Display` é `<fn>` (igual a `value::display`).
+    Closure {
+        lifted_fn: u32,
+        captures: Rc<Vec<MirValue>>,
+    },
 }
 
 impl MirValue {
@@ -123,6 +131,8 @@ impl MirValue {
                     format!("{variant}({})", parts.join(", "))
                 }
             }
+            // `<fn>`, igual a `value::display` do interpretador para uma `Closure`.
+            MirValue::Closure { .. } => "<fn>".to_string(),
         }
     }
 }
@@ -139,21 +149,27 @@ pub fn eval_mir(program: &MirProgram) -> Result<MirValue, String> {
         .get("main")
         .ok_or_else(|| "missing the `fn main` function".to_string())?;
     let main = &program.functions[main_idx as usize];
-    eval_function(program, main, Vec::new())
+    eval_function(program, main, Vec::new(), &[])
 }
 
-/// Avalia uma função da MIR com os argumentos dados (já no tipo dos parâmetros).
+/// Avalia uma função da MIR com os argumentos dados (já no tipo dos parâmetros). `captures` são as
+/// capturas do ambiente (vazio para funções normais; preenchido para uma função ICADA de uma
+/// lambda, lidas por `Inst::Capture`).
 fn eval_function(
     program: &MirProgram,
     f: &MirFunction,
     args: Vec<MirValue>,
+    captures: &[MirValue],
 ) -> Result<MirValue, String> {
     // os valores SSA produzidos (indexados por ValueId.0).
     let mut values: Vec<Option<MirValue>> = vec![None; f.value_types.len()];
-    // os locais (indexados por LocalId.0). Os parâmetros inicializam os primeiros locais.
+    // os locais (indexados por LocalId.0). Numa função ICADA, os primeiros `n_captures` locais são
+    // as capturas (preenchidas no prólogo por `Capture`), por isso os argumentos preenchem os
+    // locais a PARTIR de `n_captures`. Numa função normal, a partir de 0.
     let mut locals: Vec<Option<MirValue>> = vec![None; f.locals.len()];
+    let arg_base = f.lifted_captures.unwrap_or(0) as usize;
     for (i, a) in args.into_iter().enumerate() {
-        locals[i] = Some(a);
+        locals[arg_base + i] = Some(a);
     }
 
     let get = |values: &Vec<Option<MirValue>>, v: ValueId| -> Result<MirValue, String> {
@@ -208,7 +224,7 @@ fn eval_function(
                     let argv: Vec<MirValue> =
                         args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
                     let callee = &program.functions[*func as usize];
-                    Some(eval_function(program, callee, argv)?)
+                    Some(eval_function(program, callee, argv, &[])?)
                 }
                 Inst::StructMake { struct_idx, fields } => {
                     let fs: Vec<MirValue> =
@@ -347,6 +363,33 @@ fn eval_function(
                 // ── Valores DINÂMICOS (AyValue): box/unbox são (quase) identidade na MIR;
                 //    o tag é implícito na variante do MirValue (ver `MirValue::Nil`). ──────
                 Inst::Box { value, .. } => Some(get(&values, *value)?),
+                Inst::BoxNil => Some(MirValue::Nil),
+                // ── Closures + chamadas de ordem superior (AEP-0019 Fase 4) ──────────────
+                Inst::ClosureNew { lifted_fn, captures } => {
+                    let caps: Vec<MirValue> =
+                        captures.iter().map(|c| get(&values, *c)).collect::<Result<_, _>>()?;
+                    Some(MirValue::Closure {
+                        lifted_fn: *lifted_fn,
+                        captures: Rc::new(caps),
+                    })
+                }
+                Inst::Capture { index } => Some(
+                    captures
+                        .get(*index as usize)
+                        .cloned()
+                        .ok_or_else(|| "Capture index out of range".to_string())?,
+                ),
+                Inst::ClosureCall { callee, args } => {
+                    let MirValue::Closure { lifted_fn, captures: caps } = get(&values, *callee)?
+                    else {
+                        // não-closure → erro de runtime (como E0530 do interpretador).
+                        return Err("cannot call a non-closure value".to_string());
+                    };
+                    let argv: Vec<MirValue> =
+                        args.iter().map(|a| get(&values, *a)).collect::<Result<_, _>>()?;
+                    let lifted = &program.functions[lifted_fn as usize];
+                    Some(eval_function(program, lifted, argv, &caps)?)
+                }
                 Inst::Unbox { value, to_ty } => {
                     let v = get(&values, *value)?;
                     Some(unbox_check(v, to_ty)?)
@@ -849,6 +892,7 @@ fn dyn_type_name(v: &MirValue) -> &'static str {
         MirValue::Map(_) => "map",
         MirValue::Set(_) => "set",
         MirValue::Enum { .. } => "enum",
+        MirValue::Closure { .. } => "function",
     }
 }
 
