@@ -1041,8 +1041,261 @@ impl<'ctx> Codegen<'ctx> {
                 self.retain_ty(&Ty::Dynamic, p)?; // toma a sua própria +1
                 some(p)
             }
+            // ── Mapas e conjuntos (AEP-0019 Fase 4) ──────────────────────────────────
+            Inst::MapNew { pairs } => {
+                let new = self.module.get_function("ayize_rt_map_new")?;
+                let m = self
+                    .builder
+                    .build_call(new, &[], "mapnew")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                // box_map(handle) -> AyValue (Dynamic, tag Map; retém o handle, +1, dono).
+                let boxfn = self.module.get_function("ayize_rt_box_map")?;
+                let boxed = self
+                    .builder
+                    .build_call(boxfn, &[m.into()], "boxmap")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                // insere os pares (a chave é um ptr AyStr; o valor é um AyValue).
+                let insert = self.module.get_function("ayize_rt_map_insert")?;
+                for (k, v) in pairs {
+                    let kv = self.val(values, *k)?; // ptr AyStr
+                    let vv = self.val(values, *v)?; // AyValue
+                    self.builder
+                        .build_call(insert, &[m.into(), kv.into(), vv.into()], "mapins")
+                        .ok()?;
+                }
+                // a chamada larga o handle cru (box reteve-o); o `AyValue` Map fica como o dono.
+                self.rt_release(m)?;
+                some(boxed)
+            }
+            Inst::MapGet { map, key } => {
+                let mptr = self.unbox_map(values, *map)?;
+                let kv = self.val(values, *key)?;
+                let f = self.module.get_function("ayize_rt_map_get")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[mptr.into(), kv.into()], "mapget")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::MapGetOrNil { map, key } => {
+                let mptr = self.unbox_map(values, *map)?;
+                let kv = self.val(values, *key)?;
+                let f = self.module.get_function("ayize_rt_map_get_or_nil")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[mptr.into(), kv.into()], "mapgetnil")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::MapInsert { map, key, value } => {
+                let mptr = self.unbox_map(values, *map)?;
+                let kv = self.val(values, *key)?;
+                let vv = self.val(values, *value)?;
+                let f = self.module.get_function("ayize_rt_map_insert")?;
+                self.builder
+                    .build_call(f, &[mptr.into(), kv.into(), vv.into()], "mapins")
+                    .ok()?;
+                Some(None)
+            }
+            Inst::MapLen { map } => {
+                let mptr = self.unbox_map(values, *map)?;
+                let f = self.module.get_function("ayize_rt_map_len")?;
+                let n = self
+                    .builder
+                    .build_call(f, &[mptr.into()], "maplen")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(n)
+            }
+            Inst::MapContains { map, key } => {
+                let mptr = self.unbox_map(values, *map)?;
+                let kv = self.val(values, *key)?;
+                let f = self.module.get_function("ayize_rt_map_contains")?;
+                let i8v = self
+                    .builder
+                    .build_call(f, &[mptr.into(), kv.into()], "mapcont")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?
+                    .into_int_value();
+                let b = self.builder.build_int_truncate(i8v, self.ctx.bool_type(), "tobool").ok()?;
+                some(b.into())
+            }
+            Inst::MapRemove { map, key } => {
+                let mptr = self.unbox_map(values, *map)?;
+                let kv = self.val(values, *key)?;
+                let f = self.module.get_function("ayize_rt_map_remove")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[mptr.into(), kv.into()], "maprem")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::MapKeysValues { map, keys } => {
+                let mptr = self.unbox_map(values, *map)?;
+                let fname = if *keys { "ayize_rt_map_keys" } else { "ayize_rt_map_values" };
+                let f = self.module.get_function(fname)?;
+                let l = self
+                    .builder
+                    .build_call(f, &[mptr.into()], "mapkv")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(l)
+            }
+            Inst::MapKeyAt { map, index } => {
+                let mptr = self.unbox_map(values, *map)?;
+                let iv = self.ival(values, *index)?;
+                let f = self.module.get_function("ayize_rt_map_key_at")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[mptr.into(), iv.into()], "mapkeyat")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::SetNew { elems } => {
+                let new = self.module.get_function("ayize_rt_set_new")?;
+                let s = self
+                    .builder
+                    .build_call(new, &[], "setnew")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let boxfn = self.module.get_function("ayize_rt_box_set")?;
+                let boxed = self
+                    .builder
+                    .build_call(boxfn, &[s.into()], "boxset")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let add = self.module.get_function("ayize_rt_set_add")?;
+                for e in elems {
+                    let v = self.val(values, *e)?;
+                    self.builder.build_call(add, &[s.into(), v.into()], "setadd").ok()?;
+                }
+                self.rt_release(s)?;
+                some(boxed)
+            }
+            Inst::SetLen { set } => {
+                let sptr = self.unbox_set(values, *set)?;
+                let f = self.module.get_function("ayize_rt_set_len")?;
+                let n = self
+                    .builder
+                    .build_call(f, &[sptr.into()], "setlen")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(n)
+            }
+            Inst::SetAdd { set, value }
+            | Inst::SetContains { set, value }
+            | Inst::SetRemove { set, value } => {
+                let sptr = self.unbox_set(values, *set)?;
+                let v = self.val(values, *value)?;
+                let fname = match inst {
+                    Inst::SetAdd { .. } => "ayize_rt_set_add",
+                    Inst::SetContains { .. } => "ayize_rt_set_contains",
+                    _ => "ayize_rt_set_remove",
+                };
+                let f = self.module.get_function(fname)?;
+                let i8v = self
+                    .builder
+                    .build_call(f, &[sptr.into(), v.into()], "setop")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?
+                    .into_int_value();
+                let b = self.builder.build_int_truncate(i8v, self.ctx.bool_type(), "tobool").ok()?;
+                some(b.into())
+            }
+            Inst::SetBinOp { set, other, op } => {
+                let sptr = self.unbox_set(values, *set)?;
+                let optr = self.unbox_set(values, *other)?;
+                let fname = match op {
+                    0 => "ayize_rt_set_union",
+                    1 => "ayize_rt_set_inter",
+                    _ => "ayize_rt_set_diff",
+                };
+                let f = self.module.get_function(fname)?;
+                // devolve um handle de conjunto NOVO (+1); boxa-o e larga o handle cru.
+                let newset = self
+                    .builder
+                    .build_call(f, &[sptr.into(), optr.into()], "setbin")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let boxfn = self.module.get_function("ayize_rt_box_set")?;
+                let boxed = self
+                    .builder
+                    .build_call(boxfn, &[newset.into()], "boxset")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                self.rt_release(newset)?;
+                some(boxed)
+            }
+            Inst::SetToList { set } => {
+                let sptr = self.unbox_set(values, *set)?;
+                let f = self.module.get_function("ayize_rt_set_to_list")?;
+                let l = self
+                    .builder
+                    .build_call(f, &[sptr.into()], "settolist")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(l)
+            }
+            Inst::SetElemAt { set, index } => {
+                let sptr = self.unbox_set(values, *set)?;
+                let iv = self.ival(values, *index)?;
+                let f = self.module.get_function("ayize_rt_set_elem_at")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[sptr.into(), iv.into()], "setelemat")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
             Inst::Unsupported => None,
         }
+    }
+
+    /// Desembrulha um `AyValue` Map (Dynamic) para o ponteiro do `AyMap` (`unbox_list` reutiliza
+    /// o payload — qualquer tag de objecto guarda o ponteiro nos mesmos 8 bytes). Como o lowering
+    /// só produz `MapGet`/etc. sobre valores que SABE serem mapas, o tag está certo.
+    fn unbox_map(&self, values: &[Option<BasicValueEnum<'ctx>>], v: ValueId) -> Option<BasicValueEnum<'ctx>> {
+        self.unbox_obj_ptr(values, v)
+    }
+    /// Idem para `AySet`.
+    fn unbox_set(&self, values: &[Option<BasicValueEnum<'ctx>>], v: ValueId) -> Option<BasicValueEnum<'ctx>> {
+        self.unbox_obj_ptr(values, v)
+    }
+    /// Extrai o ponteiro de objecto (payload) de um `AyValue` que SABEMOS carregar um objecto de
+    /// heap (Map/Set). O payload é o 2.º campo do agregado `{ i64 tag, i64 payload }`; reinterpreta-
+    /// se como ponteiro. Não verifica o tag (o lowering garante-o — só emite estas ops sobre mapas/
+    /// conjuntos conhecidos).
+    fn unbox_obj_ptr(&self, values: &[Option<BasicValueEnum<'ctx>>], v: ValueId) -> Option<BasicValueEnum<'ctx>> {
+        let av = self.val(values, v)?.into_struct_value();
+        let payload = self.builder.build_extract_value(av, 1, "payload").ok()?.into_int_value();
+        let ptr = self
+            .builder
+            .build_int_to_ptr(payload, self.ctx.ptr_type(AddressSpace::default()), "objptr")
+            .ok()?;
+        Some(ptr.into())
     }
 
     /// Um `AyValue` constante `Nil` (`{ tag = TAG_NIL, payload = 0 }`) para inicializar slots
@@ -1983,6 +2236,28 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_result_err", ayize_rt::ayize_rt_result_err as *const () as usize),
         ("ayize_rt_result_is_ok", ayize_rt::ayize_rt_result_is_ok as *const () as usize),
         ("ayize_rt_result_payload", ayize_rt::ayize_rt_result_payload as *const () as usize),
+        ("ayize_rt_box_map", ayize_rt::ayize_rt_box_map as *const () as usize),
+        ("ayize_rt_box_set", ayize_rt::ayize_rt_box_set as *const () as usize),
+        ("ayize_rt_map_new", ayize_rt::ayize_rt_map_new as *const () as usize),
+        ("ayize_rt_map_len", ayize_rt::ayize_rt_map_len as *const () as usize),
+        ("ayize_rt_map_insert", ayize_rt::ayize_rt_map_insert as *const () as usize),
+        ("ayize_rt_map_get", ayize_rt::ayize_rt_map_get as *const () as usize),
+        ("ayize_rt_map_get_or_nil", ayize_rt::ayize_rt_map_get_or_nil as *const () as usize),
+        ("ayize_rt_map_contains", ayize_rt::ayize_rt_map_contains as *const () as usize),
+        ("ayize_rt_map_remove", ayize_rt::ayize_rt_map_remove as *const () as usize),
+        ("ayize_rt_map_keys", ayize_rt::ayize_rt_map_keys as *const () as usize),
+        ("ayize_rt_map_values", ayize_rt::ayize_rt_map_values as *const () as usize),
+        ("ayize_rt_map_key_at", ayize_rt::ayize_rt_map_key_at as *const () as usize),
+        ("ayize_rt_set_new", ayize_rt::ayize_rt_set_new as *const () as usize),
+        ("ayize_rt_set_len", ayize_rt::ayize_rt_set_len as *const () as usize),
+        ("ayize_rt_set_add", ayize_rt::ayize_rt_set_add as *const () as usize),
+        ("ayize_rt_set_contains", ayize_rt::ayize_rt_set_contains as *const () as usize),
+        ("ayize_rt_set_remove", ayize_rt::ayize_rt_set_remove as *const () as usize),
+        ("ayize_rt_set_union", ayize_rt::ayize_rt_set_union as *const () as usize),
+        ("ayize_rt_set_inter", ayize_rt::ayize_rt_set_inter as *const () as usize),
+        ("ayize_rt_set_diff", ayize_rt::ayize_rt_set_diff as *const () as usize),
+        ("ayize_rt_set_to_list", ayize_rt::ayize_rt_set_to_list as *const () as usize),
+        ("ayize_rt_set_elem_at", ayize_rt::ayize_rt_set_elem_at as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -2103,6 +2378,34 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_result_err", ayv.fn_type(&[ayvt.into()], false));
     decl("ayize_rt_result_is_ok", i8t.fn_type(&[ayvt.into()], false));
     decl("ayize_rt_result_payload", ayv.fn_type(&[ayvt.into()], false));
+    // ── Mapas e conjuntos (AEP-0019 Fase 4) ──
+    // box_map/box_set(ptr)->AyValue
+    decl("ayize_rt_box_map", ayv.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_box_set", ayv.fn_type(&[ptr.into()], false));
+    // map: new()->ptr; len(ptr)->i64; insert(ptr, ptr_key, AyValue); get/get_or_nil(ptr, ptr)->AyValue;
+    //      contains(ptr, ptr)->i8; remove(ptr, ptr)->AyValue; keys/values(ptr)->ptr; key_at(ptr,i64)->AyValue
+    decl("ayize_rt_map_new", ptr.fn_type(&[], false));
+    decl("ayize_rt_map_len", i64t.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_map_insert", void.fn_type(&[ptr.into(), ptr.into(), ayvt.into()], false));
+    decl("ayize_rt_map_get", ayv.fn_type(&[ptr.into(), ptr.into()], false));
+    decl("ayize_rt_map_get_or_nil", ayv.fn_type(&[ptr.into(), ptr.into()], false));
+    decl("ayize_rt_map_contains", i8t.fn_type(&[ptr.into(), ptr.into()], false));
+    decl("ayize_rt_map_remove", ayv.fn_type(&[ptr.into(), ptr.into()], false));
+    decl("ayize_rt_map_keys", ptr.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_map_values", ptr.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_map_key_at", ayv.fn_type(&[ptr.into(), i64t.into()], false));
+    // set: new()->ptr; len(ptr)->i64; add/contains/remove(ptr, AyValue)->i8;
+    //      union/inter/diff(ptr, ptr)->ptr; to_list(ptr)->ptr; elem_at(ptr,i64)->AyValue
+    decl("ayize_rt_set_new", ptr.fn_type(&[], false));
+    decl("ayize_rt_set_len", i64t.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_set_add", i8t.fn_type(&[ptr.into(), ayvt.into()], false));
+    decl("ayize_rt_set_contains", i8t.fn_type(&[ptr.into(), ayvt.into()], false));
+    decl("ayize_rt_set_remove", i8t.fn_type(&[ptr.into(), ayvt.into()], false));
+    decl("ayize_rt_set_union", ptr.fn_type(&[ptr.into(), ptr.into()], false));
+    decl("ayize_rt_set_inter", ptr.fn_type(&[ptr.into(), ptr.into()], false));
+    decl("ayize_rt_set_diff", ptr.fn_type(&[ptr.into(), ptr.into()], false));
+    decl("ayize_rt_set_to_list", ptr.fn_type(&[ptr.into()], false));
+    decl("ayize_rt_set_elem_at", ayv.fn_type(&[ptr.into(), i64t.into()], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -2133,7 +2436,23 @@ fn inst_owns_ref(inst: &Inst) -> bool {
         // produz um Bool (não é dono).
         | Inst::ResultOk { .. }
         | Inst::ResultErr { .. }
-        | Inst::ResultPayload { .. } => true,
+        | Inst::ResultPayload { .. }
+        // Mapas/conjuntos (AEP-0019 Fase 4): `MapNew`/`SetNew`/`SetBinOp` alocam um objecto novo
+        // boxado num `AyValue` (+1); `MapGet`/`MapGetOrNil`/`MapRemove`/`MapKeyAt`/`SetElemAt`
+        // devolvem um `AyValue` cujo payload de heap o runtime JÁ reteve (+1) → todos `Dynamic`,
+        // libertados por `val_release` no fim do bloco. `MapKeysValues`/`SetToList` devolvem uma
+        // `List(Dynamic)` nova (+1). Os predicados (`MapLen`/`MapContains`/`Set{Len,Add,…}`)
+        // produzem escalares/Bool (não-donos).
+        | Inst::MapNew { .. }
+        | Inst::MapGet { .. }
+        | Inst::MapGetOrNil { .. }
+        | Inst::MapRemove { .. }
+        | Inst::MapKeyAt { .. }
+        | Inst::MapKeysValues { .. }
+        | Inst::SetNew { .. }
+        | Inst::SetBinOp { .. }
+        | Inst::SetToList { .. }
+        | Inst::SetElemAt { .. } => true,
         Inst::Call { ret_ty, .. } => is_ref_ty(ret_ty),
         _ => false,
     }
@@ -2565,6 +2884,57 @@ mod tests {
     fn leakfree_string_arg_passada_a_funcao() {
         let src = "fn len_ok(s: string) -> bool { return s == \"foobar\" } \
                    fn main() -> int { let s = \"foo\" + \"bar\"  if len_ok(s) { return 1 } return 0 }";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    // ── Mapas e conjuntos (AEP-0019 Fase 4): equivalência + leak-free via JIT ─────────
+
+    #[test]
+    fn jit_map_basico() {
+        // `for k in m` itera as CHAVES por ordem de inserção (igual ao interpretador).
+        let src = "fn main() { let m = {\"a\": 1, \"b\": 2}  print(m[\"a\"])  print(m.len()) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_set_basico() {
+        let src = "fn main() { let s = set{3, 1, 3, 2}  print(s.len())  print(s.contains(1)) }";
+        assert_eq!(jit_main(src), Some(JitValue::Unit));
+    }
+
+    #[test]
+    fn jit_map_missing_key_cai_no_interp() {
+        // chave em falta acende E0553 → fallback ao interpretador.
+        assert_eq!(jit_main("fn main() { let m = {\"a\": 1}  print(m[\"z\"]) }"), None);
+        ayize_rt::ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn leakfree_map_loop() {
+        // STRESS: constrói um mapa (chaves+valores string) a cada iteração de um laço — os
+        // temporários-donos (o `AyValue` Map, as chaves Str) são libertados no fim do bloco;
+        // memória limitada e leak-free no fim. Um double-free faria crash.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 20000 {\n    let m = {\"a\": \"x\", \"b\": \"y\"}\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_set_loop() {
+        let src = "fn main() {\n  let mut i = 0\n  while i < 20000 {\n    let s = set{\"a\", \"b\", \"a\", \"c\"}\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_map_of_list_e_iteracao() {
+        // mapa com valor de lista heterogénea (release recursivo) + iteração das chaves.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 10000 {\n    let m = {\"xs\": [1, \"a\", 2]}\n    for k in m { print(k) }\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_set_union() {
+        // union devolve um conjunto NOVO (temporário-dono) libertado no fim do bloco.
+        let src = "fn main() {\n  let mut i = 0\n  while i < 10000 {\n    let a = set{1, 2, 3}\n    let b = set{2, 3, 4}\n    let c = a.union(b)\n    i = i + 1\n  }\n}";
         assert_eq!(live_delta(src), 0);
     }
 

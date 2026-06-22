@@ -114,6 +114,8 @@ static DYN_ERROR: AtomicI64 = AtomicI64::new(0);
 const ERR_DIV0: i64 = 501;
 const ERR_TYPE: i64 = 510;
 const ERR_OVERFLOW: i64 = 521;
+/// `E0553` — chave em falta num mapa (`m[k]` com `k` ausente), igual ao interpretador.
+const ERR_KEY: i64 = 553;
 
 /// Acende o flag de erro dinâmico com o `code` dado (não sobrescreve um erro já presente —
 /// fica com o PRIMEIRO, que é o que o utilizador vê primeiro ao correr passo-a-passo).
@@ -143,6 +145,12 @@ pub const KIND_LIST: i64 = 1;
 /// `kind` de uma célula `AyResult` (`Ok(v)`/`Err(e)`). O `release` usa-o para libertar
 /// recursivamente o `AyValue` interior antes de libertar a célula.
 pub const KIND_RESULT: i64 = 3;
+/// `kind` de um `AyMap` (mapa com ordem de inserção, chaves string → valores `AyValue`). O
+/// `release` usa-o para libertar as chaves (`AyStr`) e os valores (recursivo) antes da célula.
+pub const KIND_MAP: i64 = 4;
+/// `kind` de um `AySet` (conjunto com ordem de inserção, elementos `AyValue` únicos). O
+/// `release` usa-o para libertar recursivamente os elementos antes da célula.
+pub const KIND_SET: i64 = 5;
 
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
@@ -496,6 +504,11 @@ pub const TAG_LIST: i64 = 5;
 /// refcontada (`KIND_RESULT`) que guarda `is_ok` + o `AyValue` interior. Boxar/retain/release
 /// de um `Result` retém/liberta essa célula (e o seu payload, recursivamente).
 pub const TAG_RESULT: i64 = 6;
+/// Tag de um `Map` (`{k: v}`). O payload é o PONTEIRO de um `AyMap` refcontado (`KIND_MAP`).
+/// Boxar/retain/release de um Map retém/liberta esse objecto (e os seus pares, recursivamente).
+pub const TAG_MAP: i64 = 7;
+/// Tag de um `Set` (`set{…}`). O payload é o PONTEIRO de um `AySet` refcontado (`KIND_SET`).
+pub const TAG_SET: i64 = 8;
 
 /// O valor dinâmico *tagged*. `#[repr(C)]` + dois `i64` = dois eightbytes → passado em dois
 /// registos pela ABI System V (e por `inkwell` como um `{i64,i64}` por valor).
@@ -582,6 +595,30 @@ pub unsafe extern "C" fn ayize_rt_box_list(l: *mut AyList) -> AyValue {
     ayize_rt_retain(l as *mut u8);
     AyValue { tag: TAG_LIST, payload: l as usize as i64 }
 }
+/// Embrulha um `AyMap` (`Map`). RETÉM o objecto (+1). NULL → `Nil` (defensivo).
+///
+/// # Safety
+/// `m` tem de apontar para um `AyMap` válido (ou ser nulo).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_box_map(m: *mut AyMap) -> AyValue {
+    if m.is_null() {
+        return AyValue::nil();
+    }
+    ayize_rt_retain(m as *mut u8);
+    AyValue { tag: TAG_MAP, payload: m as usize as i64 }
+}
+/// Embrulha um `AySet` (`Set`). RETÉM o objecto (+1). NULL → `Nil` (defensivo).
+///
+/// # Safety
+/// `s` tem de apontar para um `AySet` válido (ou ser nulo).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_box_set(s: *mut AySet) -> AyValue {
+    if s.is_null() {
+        return AyValue::nil();
+    }
+    ayize_rt_retain(s as *mut u8);
+    AyValue { tag: TAG_SET, payload: s as usize as i64 }
+}
 
 // ── Unboxing / typecheck ─────────────────────────────────────────────────────────────
 
@@ -651,7 +688,7 @@ pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
 /// Retém o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET) {
         // SAFETY: o payload de um Str/List/Result é um ponteiro de objecto válido (ou NULL→Nil).
         unsafe { ayize_rt_retain(v.as_ptr()) };
     }
@@ -659,7 +696,7 @@ pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
 /// Liberta o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_release(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET) {
         // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
         unsafe { ayize_rt_release(v.as_ptr()) };
     }
@@ -721,6 +758,26 @@ unsafe fn ay_display(v: AyValue) -> String {
             } else {
                 format!("Err({inner})")
             }
+        }
+        TAG_MAP => {
+            // `{k: v, ...}` por ordem de inserção, idêntico a `value::display` do interpretador.
+            let m = v.as_ptr() as *const AyMap;
+            let n = ayize_rt_map_len(m);
+            let parts: Vec<String> = (0..n)
+                .map(|i| {
+                    let k = ay_str_as_str(map_key_at(m, i));
+                    let val = ay_display(map_val_at(m, i));
+                    format!("{k}: {val}")
+                })
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+        TAG_SET => {
+            // `set{e1, e2, ...}` por ordem de inserção, idêntico a `value::display`.
+            let s = v.as_ptr() as *const AySet;
+            let n = ayize_rt_set_len(s);
+            let parts: Vec<String> = (0..n).map(|i| ay_display(set_elem_at(s, i))).collect();
+            format!("set{{{}}}", parts.join(", "))
         }
         _ => "nil".to_string(),
     }
@@ -876,6 +933,39 @@ unsafe fn dyn_equal(a: AyValue, b: AyValue) -> bool {
             }
             for i in 0..(*la).len {
                 if !dyn_equal(ayize_rt_dyn_list_get(la, i), ayize_rt_dyn_list_get(lb, i)) {
+                    return false;
+                }
+            }
+            true
+        }
+        // Mapas iguais = mesmos pares na MESMA ordem (Vec<(String, Value)> do interpretador).
+        (TAG_MAP, TAG_MAP) => {
+            let ma = a.as_ptr() as *const AyMap;
+            let mb = b.as_ptr() as *const AyMap;
+            let n = ayize_rt_map_len(ma);
+            if n != ayize_rt_map_len(mb) {
+                return false;
+            }
+            for i in 0..n {
+                if ayize_rt_str_eq(map_key_at(ma, i), map_key_at(mb, i)) == 0 {
+                    return false;
+                }
+                if !dyn_equal(map_val_at(ma, i), map_val_at(mb, i)) {
+                    return false;
+                }
+            }
+            true
+        }
+        // Conjuntos iguais = mesmos elementos, SEM ordem (como o interpretador).
+        (TAG_SET, TAG_SET) => {
+            let sa = a.as_ptr() as *const AySet;
+            let sb = b.as_ptr() as *const AySet;
+            let n = ayize_rt_set_len(sa);
+            if n != ayize_rt_set_len(sb) {
+                return false;
+            }
+            for i in 0..n {
+                if ayize_rt_set_contains(sb, set_elem_at(sa, i)) == 0 {
                     return false;
                 }
             }
@@ -1172,6 +1262,400 @@ unsafe fn dyn_list_release_elems(l: *mut AyList) {
     }
 }
 
+// ── Mapas e conjuntos (AEP-0019 Fase 4) ──────────────────────────────────────────────
+//
+// Um `AyMap` é a contrapartida nativa de `Value::Map(Rc<RefCell<Vec<(String, Value)>>>)`: um
+// vector de pares `(chave, valor)` com ORDEM DE INSERÇÃO preservada (NÃO é uma hash-table). A
+// chave é uma `*mut AyStr` refcontada (string), o valor um `AyValue`. Um `AySet` é a
+// contrapartida de `Value::Set(Rc<RefCell<Vec<Value>>>)`: um vector de `AyValue` únicos (por
+// `dyn_eq`), também por ordem de inserção. Ambos são objectos de heap refcontados (`KIND_MAP`/
+// `KIND_SET`) cujo "payload" é um `*mut Vec<…>` (um `Box<Vec>` Rust, alocado à parte): o handle
+// de tamanho fixo nunca se move (preserva o aliasing `Rc<RefCell>`), e crescer só toca no Vec.
+// O `release` a 0 liberta PRIMEIRO o conteúdo (chaves+valores / elementos, recursivo) e depois
+// o handle. Boxados num `AyValue` (`TAG_MAP`/`TAG_SET`) são valores dinâmicos de 1ª classe.
+
+/// Um par chave→valor de um `AyMap`. A chave é uma `AyStr` refcontada (o mapa detém +1); o
+/// valor é um `AyValue` (o mapa detém o seu payload de heap, +1).
+struct MapEntry {
+    key: *mut AyStr,
+    val: AyValue,
+}
+
+/// Um mapa com ordem de inserção (chaves string → valores `AyValue`). Handle de tamanho fixo +
+/// um `Vec` de pares numa alocação à parte (`Box<Vec<MapEntry>>`), para que crescer não mova o
+/// handle (aliasing partilhado, como `Rc<RefCell<Vec>>`).
+#[repr(C)]
+pub struct AyMap {
+    pub header: AyHeader,
+    entries: *mut Vec<MapEntry>,
+}
+
+/// Um conjunto com ordem de inserção (elementos `AyValue` únicos por `dyn_eq`). Mesmo desenho
+/// handle+Vec do `AyMap`.
+#[repr(C)]
+pub struct AySet {
+    pub header: AyHeader,
+    elems: *mut Vec<AyValue>,
+}
+
+/// Cria um `AyMap` vazio (refcount = 1). O codegen insere os pares do literal a seguir com
+/// `ayize_rt_map_insert` (que aplica a regra de chave-repetida: a última prevalece, mantendo a
+/// posição original — como `Expr::Map` do interpretador).
+///
+/// # Safety
+/// FFI; sem deref de input não confiável.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_new() -> *mut AyMap {
+    let p = alloc(Layout::new::<AyMap>()) as *mut AyMap;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_MAP;
+    (*p).entries = Box::into_raw(Box::new(Vec::new()));
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    p
+}
+
+/// O nº de pares de um mapa (`.len()` → int). Espelha `m.borrow().len()`.
+///
+/// # Safety
+/// `m` tem de apontar para um `AyMap` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_len(m: *const AyMap) -> i64 {
+    (*(*m).entries).len() as i64
+}
+
+/// A chave (`*AyStr`) do par `i` (ordem de inserção) — *borrow*, não retém.
+///
+/// # Safety
+/// `m` válido com `i < len`.
+unsafe fn map_key_at(m: *const AyMap, i: i64) -> *const AyStr {
+    let entries = &*(*m).entries;
+    entries[i as usize].key
+}
+/// O valor (`AyValue`) do par `i` — *borrow*, não retém.
+///
+/// # Safety
+/// `m` válido com `i < len`.
+unsafe fn map_val_at(m: *const AyMap, i: i64) -> AyValue {
+    let entries = &*(*m).entries;
+    entries[i as usize].val
+}
+
+/// A chave do par `i` como `AyValue` `Str` (RETÉM — para `keys()`/iteração do `for`). NULL se OOB.
+///
+/// # Safety
+/// `m` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_key_at(m: *const AyMap, i: i64) -> AyValue {
+    if i < 0 || i >= ayize_rt_map_len(m) {
+        return AyValue::nil();
+    }
+    ayize_rt_box_str(map_key_at(m, i) as *mut AyStr)
+}
+
+/// `m[k] = v` / inserção de literal: se a chave já existir, ATUALIZA no lugar (mantém a posição);
+/// senão acrescenta ao fim. RETÉM a chave (`AyStr`) e o payload de heap do valor; ao atualizar,
+/// liberta o valor antigo. Espelha a regra de chave-repetida do interpretador (`Expr::Map`/
+/// index-assign). `key` é uma `*AyStr` *borrow* (esta função retém a sua própria cópia).
+///
+/// # Safety
+/// `m` válido; `key` aponta para uma `AyStr` válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_insert(m: *mut AyMap, key: *mut AyStr, v: AyValue) {
+    let entries = &mut *(*m).entries;
+    for e in entries.iter_mut() {
+        if ayize_rt_str_eq(e.key, key) != 0 {
+            // atualiza no lugar: liberta o valor antigo, retém o novo.
+            ayize_rt_val_retain(v);
+            ayize_rt_val_release(e.val);
+            e.val = v;
+            return;
+        }
+    }
+    // chave nova: retém chave + valor e acrescenta ao fim.
+    ayize_rt_retain(key as *mut u8);
+    ayize_rt_val_retain(v);
+    entries.push(MapEntry { key, val: v });
+}
+
+/// `m[k]` — leitura por chave. Se a chave existir, devolve o valor (RETÉM — temporário-dono); se
+/// não, acende E0553 (chave em falta, como o interpretador) e devolve Nil.
+///
+/// # Safety
+/// `m` válido; `key` aponta para uma `AyStr` válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_get(m: *const AyMap, key: *mut AyStr) -> AyValue {
+    let entries = &*(*m).entries;
+    for e in entries.iter() {
+        if ayize_rt_str_eq(e.key, key) != 0 {
+            ayize_rt_val_retain(e.val);
+            return e.val;
+        }
+    }
+    set_dyn_error(ERR_KEY);
+    AyValue::nil()
+}
+
+/// `m.get(k)` / `k in m` suave: devolve o valor (RETÉM) ou Nil se ausente — SEM erro.
+///
+/// # Safety
+/// `m` válido; `key` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_get_or_nil(m: *const AyMap, key: *mut AyStr) -> AyValue {
+    let entries = &*(*m).entries;
+    for e in entries.iter() {
+        if ayize_rt_str_eq(e.key, key) != 0 {
+            ayize_rt_val_retain(e.val);
+            return e.val;
+        }
+    }
+    AyValue::nil()
+}
+
+/// `m.contains(k)` / `m.has(k)` → i8 (0/1). Pertença de uma chave.
+///
+/// # Safety
+/// `m` válido; `key` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_contains(m: *const AyMap, key: *mut AyStr) -> i8 {
+    let entries = &*(*m).entries;
+    i8::from(entries.iter().any(|e| ayize_rt_str_eq(e.key, key) != 0))
+}
+
+/// `m.remove(k)` → remove a chave e devolve o valor (RETÉM — temporário-dono), ou Nil se ausente.
+/// Liberta a chave (`AyStr`) ao remover. Espelha `map_method` "remove" do interpretador.
+///
+/// # Safety
+/// `m` válido; `key` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_remove(m: *mut AyMap, key: *mut AyStr) -> AyValue {
+    let entries = &mut *(*m).entries;
+    if let Some(pos) = entries.iter().position(|e| ayize_rt_str_eq(e.key, key) != 0) {
+        let e = entries.remove(pos);
+        ayize_rt_release(e.key as *mut u8); // o mapa larga a chave
+        // transfere o valor ao chamador (a posse +1 do mapa passa a ser a sua).
+        return e.val;
+    }
+    AyValue::nil()
+}
+
+/// Liberta o conteúdo de um mapa (chaves + valores, recursivo) e depois o `Vec`. Chamada pelo
+/// `release` quando o `AyMap` chega a 0.
+///
+/// # Safety
+/// `m` válido.
+unsafe fn map_release_contents(m: *mut AyMap) {
+    let boxed = Box::from_raw((*m).entries);
+    for e in boxed.iter() {
+        ayize_rt_release(e.key as *mut u8);
+        ayize_rt_val_release(e.val);
+    }
+    // `boxed` é largado aqui → liberta o buffer do Vec.
+}
+
+// ── Conjuntos ────────────────────────────────────────────────────────────────────────
+
+/// Cria um `AySet` vazio (refcount = 1). O codegen acrescenta os elementos do literal com
+/// `ayize_rt_set_add` (que deduplica por `dyn_eq`, mantendo a 1ª ocorrência — como `Expr::SetLit`).
+///
+/// # Safety
+/// FFI.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_new() -> *mut AySet {
+    let p = alloc(Layout::new::<AySet>()) as *mut AySet;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_SET;
+    (*p).elems = Box::into_raw(Box::new(Vec::new()));
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    p
+}
+
+/// O nº de elementos de um conjunto (`.len()`).
+///
+/// # Safety
+/// `s` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_len(s: *const AySet) -> i64 {
+    (*(*s).elems).len() as i64
+}
+
+/// O elemento `i` (ordem de inserção) — *borrow*, não retém.
+///
+/// # Safety
+/// `s` válido com `i < len`.
+unsafe fn set_elem_at(s: *const AySet, i: i64) -> AyValue {
+    let elems = &*(*s).elems;
+    elems[i as usize]
+}
+
+/// O elemento `i` como `AyValue` (RETÉM — para `to_list()`/iteração do `for`). Nil se OOB.
+///
+/// # Safety
+/// `s` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_elem_at(s: *const AySet, i: i64) -> AyValue {
+    if i < 0 || i >= ayize_rt_set_len(s) {
+        return AyValue::nil();
+    }
+    let v = set_elem_at(s, i);
+    ayize_rt_val_retain(v);
+    v
+}
+
+/// `s.add(x)` / inserção de literal: acrescenta `x` se ainda não existir (por `dyn_eq`),
+/// retendo o seu payload de heap; devolve i8 (1 = inserido, 0 = já existia) — como `set_method`
+/// "add" do interpretador.
+///
+/// # Safety
+/// `s` válido; o payload de heap de `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_add(s: *mut AySet, v: AyValue) -> i8 {
+    let elems = &mut *(*s).elems;
+    if elems.iter().any(|e| dyn_equal(*e, v)) {
+        return 0;
+    }
+    ayize_rt_val_retain(v);
+    elems.push(v);
+    1
+}
+
+/// `s.contains(x)` → i8 (0/1). Pertença por `dyn_eq`.
+///
+/// # Safety
+/// `s` válido; payload de `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_contains(s: *const AySet, v: AyValue) -> i8 {
+    let elems = &*(*s).elems;
+    i8::from(elems.iter().any(|e| dyn_equal(*e, v)))
+}
+
+/// `s.remove(x)` → i8 (1 = removido, 0 = ausente). Liberta o elemento ao remover.
+///
+/// # Safety
+/// `s` válido; payload de `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_remove(s: *mut AySet, v: AyValue) -> i8 {
+    let elems = &mut *(*s).elems;
+    if let Some(pos) = elems.iter().position(|e| dyn_equal(*e, v)) {
+        let old = elems.remove(pos);
+        ayize_rt_val_release(old);
+        1
+    } else {
+        0
+    }
+}
+
+/// `s.union(o)` → um NOVO conjunto com os elementos de `s` e depois os de `o` que faltam (ordem
+/// de inserção preservada). Espelha `set_method` "union". RETÉM os elementos no novo conjunto.
+///
+/// # Safety
+/// `s` e `o` válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_union(s: *const AySet, o: *const AySet) -> *mut AySet {
+    let out = ayize_rt_set_new();
+    let ns = ayize_rt_set_len(s);
+    for i in 0..ns {
+        ayize_rt_set_add(out, set_elem_at(s, i));
+    }
+    let no = ayize_rt_set_len(o);
+    for i in 0..no {
+        ayize_rt_set_add(out, set_elem_at(o, i));
+    }
+    out
+}
+
+/// `s.inter(o)` → NOVO conjunto com os elementos de `s` que TAMBÉM estão em `o` (ordem de `s`).
+///
+/// # Safety
+/// `s` e `o` válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_inter(s: *const AySet, o: *const AySet) -> *mut AySet {
+    let out = ayize_rt_set_new();
+    let ns = ayize_rt_set_len(s);
+    for i in 0..ns {
+        let e = set_elem_at(s, i);
+        if ayize_rt_set_contains(o, e) != 0 {
+            ayize_rt_set_add(out, e);
+        }
+    }
+    out
+}
+
+/// `s.diff(o)` → NOVO conjunto com os elementos de `s` que NÃO estão em `o` (ordem de `s`).
+///
+/// # Safety
+/// `s` e `o` válidos.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_diff(s: *const AySet, o: *const AySet) -> *mut AySet {
+    let out = ayize_rt_set_new();
+    let ns = ayize_rt_set_len(s);
+    for i in 0..ns {
+        let e = set_elem_at(s, i);
+        if ayize_rt_set_contains(o, e) == 0 {
+            ayize_rt_set_add(out, e);
+        }
+    }
+    out
+}
+
+/// `s.to_list()` → uma `AyList` DINÂMICA nova com os elementos do conjunto (ordem de inserção).
+///
+/// # Safety
+/// `s` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_set_to_list(s: *const AySet) -> *mut AyList {
+    let n = ayize_rt_set_len(s);
+    let l = ayize_rt_dyn_list_new(n);
+    for i in 0..n {
+        ayize_rt_dyn_list_init(l, i, set_elem_at(s, i));
+    }
+    l
+}
+
+/// `m.keys()` → `AyList` dinâmica das chaves (Str), por ordem de inserção.
+///
+/// # Safety
+/// `m` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_keys(m: *const AyMap) -> *mut AyList {
+    let n = ayize_rt_map_len(m);
+    let l = ayize_rt_dyn_list_new(n);
+    for i in 0..n {
+        ayize_rt_dyn_list_init(l, i, ayize_rt_box_str(map_key_at(m, i) as *mut AyStr));
+    }
+    l
+}
+
+/// `m.values()` → `AyList` dinâmica dos valores, por ordem de inserção.
+///
+/// # Safety
+/// `m` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_map_values(m: *const AyMap) -> *mut AyList {
+    let n = ayize_rt_map_len(m);
+    let l = ayize_rt_dyn_list_new(n);
+    for i in 0..n {
+        ayize_rt_dyn_list_init(l, i, map_val_at(m, i));
+    }
+    l
+}
+
+/// Liberta o conteúdo de um conjunto (elementos, recursivo) e depois o `Vec`.
+///
+/// # Safety
+/// `s` válido.
+unsafe fn set_release_contents(s: *mut AySet) {
+    let boxed = Box::from_raw((*s).elems);
+    for e in boxed.iter() {
+        ayize_rt_val_release(*e);
+    }
+}
+
 // ── Result (Ok/Err) como AyValue de primeira classe (AEP-0019 Fase 4) ────────────────
 //
 // Um `Result` é um `AyValue` com `tag == TAG_RESULT` cujo `payload` é o ponteiro de uma célula
@@ -1298,6 +1782,19 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 let r = obj as *mut AyResult;
                 ayize_rt_val_release((*r).payload);
                 dealloc(obj, Layout::new::<AyResult>());
+            }
+            KIND_MAP => {
+                // Mapa: liberta PRIMEIRO as chaves (AyStr) + os valores (recursivo) e o Vec,
+                // depois o handle. Sem isto, as chaves/valores de heap vazariam.
+                let m = obj as *mut AyMap;
+                map_release_contents(m);
+                dealloc(obj, Layout::new::<AyMap>());
+            }
+            KIND_SET => {
+                // Conjunto: liberta PRIMEIRO os elementos (recursivo) + o Vec, depois o handle.
+                let s = obj as *mut AySet;
+                set_release_contents(s);
+                dealloc(obj, Layout::new::<AySet>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
             _ => {
@@ -2046,6 +2543,206 @@ mod tests {
         ayize_rt_val_release(ayize_rt_box_int(1));
         ayize_rt_val_retain(ayize_rt_box_nil());
         ayize_rt_val_release(ayize_rt_box_nil());
+    }
+
+    // ── Mapas e conjuntos (AEP-0019 Fase 4) ─────────────────────────────────────────
+
+    #[test]
+    fn map_insertion_order_e_get() {
+        unsafe {
+            let m = ayize_rt_map_new();
+            let a = mk("a");
+            let b = mk("b");
+            ayize_rt_map_insert(m, a, ayize_rt_box_int(1));
+            ayize_rt_map_insert(m, b, ayize_rt_box_int(2));
+            ayize_rt_release(a as *mut u8);
+            ayize_rt_release(b as *mut u8);
+            assert_eq!(ayize_rt_map_len(m), 2);
+            // ordem de inserção: chave 0 = "a", chave 1 = "b".
+            assert_eq!(read(map_key_at(m, 0)), "a");
+            assert_eq!(read(map_key_at(m, 1)), "b");
+            // get
+            let ka = mk("a");
+            let v = ayize_rt_map_get(m, ka);
+            assert_eq!(ayize_rt_unbox_int(v), 1);
+            ayize_rt_val_release(v);
+            ayize_rt_release(ka as *mut u8);
+            // Display
+            let lv = AyValue { tag: TAG_MAP, payload: m as usize as i64 };
+            let s = ayize_rt_dyn_to_str(lv);
+            assert_eq!(read(s), "{a: 1, b: 2}");
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_release(m as *mut u8);
+        }
+    }
+
+    #[test]
+    fn map_update_in_place_mantem_posicao() {
+        unsafe {
+            let m = ayize_rt_map_new();
+            let a = mk("a");
+            let b = mk("b");
+            ayize_rt_map_insert(m, a, ayize_rt_box_int(1));
+            ayize_rt_map_insert(m, b, ayize_rt_box_int(2));
+            // reescreve "a" → 99: mantém a posição 0.
+            ayize_rt_map_insert(m, a, ayize_rt_box_int(99));
+            assert_eq!(ayize_rt_map_len(m), 2);
+            assert_eq!(read(map_key_at(m, 0)), "a");
+            assert_eq!(ayize_rt_unbox_int(map_val_at(m, 0)), 99);
+            assert_eq!(read(map_key_at(m, 1)), "b");
+            ayize_rt_release(a as *mut u8);
+            ayize_rt_release(b as *mut u8);
+            ayize_rt_release(m as *mut u8);
+        }
+    }
+
+    #[test]
+    fn map_get_missing_acende_e0553() {
+        unsafe {
+            ayize_rt_dyn_error_clear();
+            let m = ayize_rt_map_new();
+            let k = mk("nope");
+            let v = ayize_rt_map_get(m, k);
+            assert_eq!(v.tag, TAG_NIL);
+            assert_eq!(ayize_rt_dyn_error(), ERR_KEY);
+            ayize_rt_dyn_error_clear();
+            ayize_rt_release(k as *mut u8);
+            ayize_rt_release(m as *mut u8);
+        }
+    }
+
+    #[test]
+    fn map_contains_e_remove() {
+        unsafe {
+            let m = ayize_rt_map_new();
+            let a = mk("a");
+            ayize_rt_map_insert(m, a, ayize_rt_box_int(1));
+            assert_eq!(ayize_rt_map_contains(m, a), 1);
+            let v = ayize_rt_map_remove(m, a);
+            assert_eq!(ayize_rt_unbox_int(v), 1);
+            ayize_rt_val_release(v);
+            assert_eq!(ayize_rt_map_contains(m, a), 0);
+            assert_eq!(ayize_rt_map_len(m), 0);
+            ayize_rt_release(a as *mut u8);
+            ayize_rt_release(m as *mut u8);
+        }
+    }
+
+    #[test]
+    fn set_dedup_e_order() {
+        unsafe {
+            // set{3, 1, 3, 2} → [3, 1, 2]
+            let s = ayize_rt_set_new();
+            assert_eq!(ayize_rt_set_add(s, ayize_rt_box_int(3)), 1);
+            assert_eq!(ayize_rt_set_add(s, ayize_rt_box_int(1)), 1);
+            assert_eq!(ayize_rt_set_add(s, ayize_rt_box_int(3)), 0); // duplicado
+            assert_eq!(ayize_rt_set_add(s, ayize_rt_box_int(2)), 1);
+            assert_eq!(ayize_rt_set_len(s), 3);
+            assert_eq!(ayize_rt_unbox_int(set_elem_at(s, 0)), 3);
+            assert_eq!(ayize_rt_unbox_int(set_elem_at(s, 1)), 1);
+            assert_eq!(ayize_rt_unbox_int(set_elem_at(s, 2)), 2);
+            assert_eq!(ayize_rt_set_contains(s, ayize_rt_box_int(1)), 1);
+            assert_eq!(ayize_rt_set_contains(s, ayize_rt_box_int(9)), 0);
+            let lv = AyValue { tag: TAG_SET, payload: s as usize as i64 };
+            let d = ayize_rt_dyn_to_str(lv);
+            assert_eq!(read(d), "set{3, 1, 2}");
+            ayize_rt_release(d as *mut u8);
+            ayize_rt_release(s as *mut u8);
+        }
+    }
+
+    #[test]
+    fn set_union_inter_diff() {
+        unsafe {
+            let a = ayize_rt_set_new();
+            ayize_rt_set_add(a, ayize_rt_box_int(1));
+            ayize_rt_set_add(a, ayize_rt_box_int(2));
+            ayize_rt_set_add(a, ayize_rt_box_int(3));
+            let b = ayize_rt_set_new();
+            ayize_rt_set_add(b, ayize_rt_box_int(2));
+            ayize_rt_set_add(b, ayize_rt_box_int(3));
+            ayize_rt_set_add(b, ayize_rt_box_int(4));
+            // union → {1,2,3,4}
+            let u = ayize_rt_set_union(a, b);
+            assert_eq!(ayize_rt_set_len(u), 4);
+            // inter → {2,3} (ordem de a)
+            let i = ayize_rt_set_inter(a, b);
+            assert_eq!(ayize_rt_set_len(i), 2);
+            assert_eq!(ayize_rt_unbox_int(set_elem_at(i, 0)), 2);
+            assert_eq!(ayize_rt_unbox_int(set_elem_at(i, 1)), 3);
+            // diff → {1}
+            let d = ayize_rt_set_diff(a, b);
+            assert_eq!(ayize_rt_set_len(d), 1);
+            assert_eq!(ayize_rt_unbox_int(set_elem_at(d, 0)), 1);
+            ayize_rt_release(u as *mut u8);
+            ayize_rt_release(i as *mut u8);
+            ayize_rt_release(d as *mut u8);
+            ayize_rt_release(a as *mut u8);
+            ayize_rt_release(b as *mut u8);
+        }
+    }
+
+    #[test]
+    fn map_of_lists_release_recursivo() {
+        // mapa de listas dinâmicas: o release tem de soltar os valores (listas) sem vazar.
+        assert_leak_free(|| {
+            for _ in 0..10_000 {
+                unsafe {
+                    let m = ayize_rt_map_new();
+                    let k = mk("xs");
+                    let l = ayize_rt_dyn_list_new(2);
+                    ayize_rt_dyn_list_init(l, 0, ayize_rt_box_int(1));
+                    ayize_rt_dyn_list_init(l, 1, ayize_rt_box_int(2));
+                    let vl = ayize_rt_box_list(l);
+                    ayize_rt_map_insert(m, k, vl);
+                    ayize_rt_val_release(vl);
+                    ayize_rt_release(l as *mut u8);
+                    ayize_rt_release(k as *mut u8);
+                    ayize_rt_release(m as *mut u8);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn set_of_strings_release_recursivo() {
+        assert_leak_free(|| {
+            for _ in 0..10_000 {
+                unsafe {
+                    let s = ayize_rt_set_new();
+                    let a = mk("alpha");
+                    let va = ayize_rt_box_str(a);
+                    ayize_rt_set_add(s, va);
+                    ayize_rt_val_release(va);
+                    ayize_rt_release(a as *mut u8);
+                    let b = mk("beta");
+                    let vb = ayize_rt_box_str(b);
+                    ayize_rt_set_add(s, vb);
+                    ayize_rt_val_release(vb);
+                    ayize_rt_release(b as *mut u8);
+                    ayize_rt_release(s as *mut u8);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn map_leakfree() {
+        assert_leak_free(|| {
+            for _ in 0..20_000 {
+                unsafe {
+                    let m = ayize_rt_map_new();
+                    let a = mk("a");
+                    let b = mk("b");
+                    ayize_rt_map_insert(m, a, ayize_rt_box_int(1));
+                    ayize_rt_map_insert(m, b, ayize_rt_box_int(2));
+                    ayize_rt_map_insert(m, a, ayize_rt_box_int(3)); // update-in-place
+                    ayize_rt_release(a as *mut u8);
+                    ayize_rt_release(b as *mut u8);
+                    ayize_rt_release(m as *mut u8);
+                }
+            }
+        });
     }
 
     #[test]
