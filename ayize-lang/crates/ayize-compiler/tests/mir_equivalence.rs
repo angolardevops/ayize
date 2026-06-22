@@ -170,6 +170,35 @@ const CORPUS: &[(&str, &str)] = &[
         "string: param e retorno",
         "fn echo(s: string) -> string { return s }\nfn main() -> string { return echo(\"x\" + \"y\") }\n",
     ),
+    // ── interpolação de string (AEP-0019 Fase 4): fold de StrConcat + ToStr ──
+    (
+        "interp: int",
+        "fn main() -> string { let n = 3  return \"n = ${n}, sq = ${n * n}\" }\n",
+    ),
+    (
+        "interp: float (round-trip)",
+        "fn main() -> string { let x = 0.1 + 0.2  return \"x = ${x}\" }\n",
+    ),
+    (
+        "interp: float inteiro mostra .0",
+        "fn main() -> string { let x = 2.0  return \"${x}\" }\n",
+    ),
+    (
+        "interp: bool",
+        "fn main() -> string { let b = 3 > 2  return \"b = ${b}\" }\n",
+    ),
+    (
+        "interp: string dentro de string",
+        "fn main() -> string { let a = \"foo\"  return \"a = ${a}!\" }\n",
+    ),
+    (
+        "interp: misto a and b",
+        "fn main() -> string { let a = 1  let b = 2  return \"${a} and ${b}\" }\n",
+    ),
+    (
+        "interp: só texto (sem ${})",
+        "fn main() -> string { return \"plain text\" }\n",
+    ),
 ];
 
 #[test]
@@ -223,13 +252,14 @@ fn mir_matches_interpreter() {
 /// `eval_mir` tem de RECUSAR (fallback). Prova que a decisão é localizada.
 #[test]
 fn fallback_programs_lower_to_dynamic_and_eval_refuses() {
-    // NOTA (Fase 4): strings simples (literal/concat/igualdade/retorno) JÁ NÃO são
-    // fallback — entram no subset (ver o CORPUS acima). Estes casos cobrem o que CONTINUA
-    // fora do subset nesta fatia: interpolação de string, listas e Result/`?`.
+    // NOTA (Fase 4): strings simples (literal/concat/igualdade/retorno) E a interpolação de
+    // escalares/strings JÁ NÃO são fallback — entram no subset (ver o CORPUS acima). Estes
+    // casos cobrem o que CONTINUA fora do subset: interpolação de um valor NÃO-escalar
+    // (lista), listas soltas e Result/`?`.
     let cases: &[(&str, &str)] = &[
         (
-            "interpolação de string",
-            "fn main() -> string { let n = 3  return \"n=${n}\" }\n",
+            "interpolação de não-escalar (lista)",
+            "fn main() -> string { let xs = [1, 2, 3]  return \"xs = ${xs}\" }\n",
         ),
         (
             "lista",

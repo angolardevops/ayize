@@ -49,6 +49,12 @@ fn native_binary_matches_interpreter() {
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    let s = \"x\" + \"y\"\n    print(s)\n    i = i + 1\n  }\n}\n",
         // reatribuição do mesmo local (release(antigo) no Store) — sem double-free.
         "fn main() {\n  let mut s = \"a\"\n  s = \"b\"\n  s = \"c\" + \"d\"\n  print(s)\n}\n",
+        // interpolação (AEP-0019 Fase 4): int/float/bool/string/misto — native ≡ interp.
+        "fn main() { let n = 3  print(\"n = ${n}, sq = ${n * n}\") }\n",
+        "fn main() { let x = 0.1 + 0.2  print(\"x = ${x}\") }\n",
+        "fn main() { let b = 3 > 2  let s = \"hi\"  print(\"${b} and ${s}\") }\n",
+        // interpolação num laço (smoke test de refcount — sem double-free, memória limitada).
+        "fn main() {\n  let mut i = 0\n  while i < 100 {\n    print(\"i = ${i}, double = ${i * 2}\")\n    i = i + 1\n  }\n}\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {

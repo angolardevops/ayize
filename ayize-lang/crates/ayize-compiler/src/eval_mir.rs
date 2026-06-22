@@ -213,6 +213,12 @@ fn eval_function(
                     let eq = a == b;
                     Some(MirValue::Bool(if *negate { !eq } else { eq }))
                 }
+                Inst::ToStr { value, .. } => {
+                    // Formatação IDÊNTICA ao `Display` do interpretador (e ao runtime nativo
+                    // `ayize_rt_*_to_str`): `MirValue::display` já reflecte `value::display`.
+                    let s = get(&values, *value)?.display();
+                    Some(MirValue::Str(Rc::new(s)))
+                }
                 Inst::Print { value, .. } => {
                     // efeito: imprime no stdout (Display, com `\n`), igual ao interpretador.
                     // Devolve `Unit` (o `print` do interpretador devolve `nil`).

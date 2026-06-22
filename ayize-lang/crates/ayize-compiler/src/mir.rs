@@ -247,6 +247,13 @@ pub enum Inst {
         rhs: ValueId,
         negate: bool,
     },
+    /// Converte um escalar (`I64`/`F64`/`Bool`) para uma `AyStr` nova (`Str`), formatada
+    /// EXACTAMENTE como o `Display` do interpretador (`value::display`) — via
+    /// `ayize_rt_{int,float,bool}_to_str`. É o que a interpolação (`"...${x}..."`) usa
+    /// para a parte `${x}` quando `x` não é já uma string. `from_ty` é o tipo do operando
+    /// (e escolhe a função de runtime); o resultado é sempre `Str` e é um temporário-dono
+    /// (+1 → libertado no fim do bloco, como `StrConst`/`StrConcat`).
+    ToStr { value: ValueId, from_ty: Ty },
     /// `print(value)` — imprime um valor escalar/string (Display, com `\n`), via
     /// `ayize_rt_print_{int,float,bool,str}`. NÃO produz valor SSA legível (é um
     /// efeito; o seu `inst_id` é um sentinela inutilizado, como o `Store`). `ty` é o
@@ -706,6 +713,14 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(*lhs), &Ty::Str, "StrEq lhs")?;
                     req(ty_of(*rhs), &Ty::Str, "StrEq rhs")?;
                     req(ty_of(id), &Ty::Bool, "StrEq result")?;
+                }
+                Inst::ToStr { value, from_ty } => {
+                    check_val(*value)?;
+                    if !matches!(from_ty, Ty::I64 | Ty::F64 | Ty::Bool) {
+                        return Err(format!("ToStr of unsupported type {from_ty}"));
+                    }
+                    req(ty_of(*value), from_ty, "ToStr value")?;
+                    req(ty_of(id), &Ty::Str, "ToStr result")?;
                 }
                 Inst::Print { value, ty } => {
                     check_val(*value)?;
