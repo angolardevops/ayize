@@ -100,6 +100,24 @@ const CORPUS: &[Case] = &[
     c("fn main() { let a = 1  let b = 2  print(\"${a} and ${b}\") }\n"),
     // interpolação num laço (string construída a cada iteração) — sem crash, memória limitada.
     c("fn main() {\n  let mut i = 0\n  while i < 5 { print(\"i = ${i}, double = ${i * 2}\")  i = i + 1 }\n}\n"),
+    // ── listas escalares (AEP-0019 Fase 4): compilam pelo JIT (não caem no interp) ──
+    c("fn main() {\n  let xs = [10, 20, 30, 40]\n  let mut s = 0\n  for x in xs { s = s + x }\n  print(s)\n}\n"),
+    c("fn main() { let xs = [5, 6, 7]  print(xs[1])  print(xs.len()) }\n"),
+    c("fn main() { let xs = [5, 6, 7]  print(xs[-1]) }\n"),
+    c("fn main() { let ys = [1.5, 2.5]  print(ys[0] + ys[1]) }\n"),
+    c("fn soma(xs: [int]) -> int { let mut s = 0  for x in xs { s = s + x }  return s }\nfn faz() -> [int] { return [1, 2, 3, 4] }\nfn main() { print(soma(faz())) }\n"),
+    c("fn main() { let mut s = 0  for x in [2, 4, 6] { s = s + x }  print(s) }\n"),
+    // índice fora de limites SEM efeito lateral antes do erro: o JIT corre o código
+    // compilado (índice "seguro"), o flag de erro dispara e `run_main` cai no interpretador
+    // → ambos erram (E0502), com a MESMA saída (nenhuma). NOTA: se houvesse um `print` ANTES
+    // do índice mau, o caminho compilado já o teria emitido antes de cair no interpretador
+    // (mesma limitação que a div-por-zero com efeito lateral antes) — por isso o caso usa um
+    // `return`, sem efeito lateral prévio. Ver a nota de gap no AEP-0019.
+    fb("fn main() -> int { let xs = [1, 2]  return xs[5] }\n"),
+    // lista de strings / heterogénea / vazia / mutação → fora do subset: JIT cai no interp.
+    fb("fn main() { let xs = [\"a\", \"b\"]  print(xs[0]) }\n"),
+    fb("fn main() { let xs = [1, 2.0]  print(xs.len()) }\n"),
+    fb("fn main() { let mut xs = [1, 2]  xs.push(3)  print(xs.len()) }\n"),
     // interpolação de um NÃO-escalar (lista) → AINDA fora do subset: JIT cai no interp.
     fb("fn main() { let xs = [1, 2, 3]  print(\"xs = ${xs}\") }\n"),
     // ── fora do subset: tuplo com string → JIT cai no interpretador; mesma saída ──
