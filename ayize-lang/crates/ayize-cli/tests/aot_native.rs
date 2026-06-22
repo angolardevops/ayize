@@ -74,6 +74,20 @@ fn native_binary_matches_interpreter() {
         "fn main() { let mut ys = [1.5]  ys.push(2.5)  print(ys[0] + ys[1]) }\n",
         // push num laço (smoke test de refcount nativo + realloc liberta o buffer antigo).
         "fn main() {\n  let mut i = 0\n  while i < 100 {\n    let mut xs = [i]\n    xs.push(i + 1)\n    xs.push(i + 2)\n    i = i + 1\n  }\n  print(i)\n}\n",
+        // ── Result + `?` (AEP-0019 Fase 4): native ≡ interp ──
+        // guarda clássico: Ok(5) / Err(div by zero).
+        "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() { print(checked_div(10, 2))  print(checked_div(10, 0)) }\n",
+        // `?` propaga o Err para fora de `run`, que main imprime.
+        "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() {\n  let x = checked_div(10, 0)?\n  return Ok(x + 1)\n}\nfn main() { print(run()) }\n",
+        // `?` num Ok desempacota e continua.
+        "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn run() {\n  let x = checked_div(20, 4)?\n  return Ok(x + 100)\n}\nfn main() { print(run()) }\n",
+        // is_ok/is_err/unwrap_or (forma livre e fluente).
+        "fn main() { let r = Ok(1)  print(is_ok(r))  print(r.is_err())  print(unwrap_or(r, 0)) }\n",
+        "fn main() { let r = Err(\"e\")  print(r.is_ok())  print(r.unwrap_or(7)) }\n",
+        // match Ok(x)/Err(e) sobre um Result.
+        "fn checked_div(a: int, b: int) {\n  if b == 0 { return Err(\"div by zero\") }\n  return Ok(a / b)\n}\nfn main() {\n  match checked_div(9, 3) {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n  match checked_div(9, 0) {\n    Ok(v) => { print(v) },\n    Err(e) => { print(e) },\n  }\n}\n",
+        // Result a viver numa lista heterogénea (valor de primeira classe).
+        "fn main() { let xs = [Ok(1), Err(\"e\")]  print(xs[0])  print(xs[1]) }\n",
     ];
 
     for (i, src) in cases.iter().enumerate() {
