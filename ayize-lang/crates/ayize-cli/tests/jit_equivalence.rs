@@ -267,11 +267,28 @@ const CORPUS: &[Case] = &[
     c("import hash\nfn main() { print(hash.sha256_hex([97, 98, 99])) }\n"),
     // text: levenshtein (str, str) → int.
     c("import text\nfn main() { print(text.levenshtein(\"kitten\", \"sitting\")) }\n"),
-    // ── AEP-0022: NÃO-allow-listed → fallback honesto (mesma saída), nunca um resultado errado ──
-    // `complex.new` devolve um Object (handle opaco) → Fase 2 → fallback no JIT.
-    fb("import complex\nfn main() { let z = complex.new(3.0, 4.0)  print(z.abs()) }\n"),
-    // `random.new`/`Rng` devolve um Object → fallback.
-    fb("import random\nfn main() { let r = random.Rng(42)  print(r.next_u64()) }\n"),
+    // ── AEP-0022 Fase 2: handles OPACOS (Object) cruzam a fronteira → ML/dados/regex/random compilam ──
+    // complex: construtor → Object (Complex); `.abs()` devolve Float (→ 5.0). COMPILA agora.
+    c("import complex\nfn main() { let z = complex.new(3.0, 4.0)  print(z.abs()) }\n"),
+    // complex: ENCADEAMENTO de métodos que devolvem Objects (`conj`/`scale` → Complex) + leitura.
+    c("import complex\nfn main() { let z = complex.new(1.0, 2.0)  print(z.conj().im())  print(z.scale(2.0).re()) }\n"),
+    // linalg/Tensor: construtor → Object; `reshape` (Object) encadeado com `shape`/`sum` (valores).
+    c("import linalg\nfn main() { let a = linalg.arange(4)  let b = a.reshape([2, 2])  print(b.shape())  print(b.sum()) }\n"),
+    // linalg: Tensor n-d, ufunc + redução (`scale`/`add` → Tensor; `mean` → Float).
+    c("import linalg\nfn main() { let a = linalg.ones([2, 3])  let b = a.scale(2.0)  print(b.mean()) }\n"),
+    // linalg/Tensor: `print(<tensor>)` → `<Tensor>` (display de Object pela ponte, igual ao interp).
+    c("import linalg\nfn main() { let a = linalg.arange(4)  print(a) }\n"),
+    // random/Rng (Object MUTÁVEL): chamadas sequenciais avançam o estado partilhado da célula.
+    c("import random\nfn main() { let r = random.Rng(42)  print(r.next_u64())  print(r.next_u64()) }\n"),
+    // random/Rng ALIASING: `s = r` partilha a MESMA célula → mutar via `r` é visto via `s` (a != b,
+    // logo `false`) — semântica de referência idêntica ao `Rc<RefCell>` do interpretador.
+    c("import random\nfn main() { let r = random.Rng(7)  let s = r  let a = r.next_u64()  let b = s.next_u64()  print(a == b) }\n"),
+    // sci: matrix → Result<Matrix> (NÃO um Object nu) → `.transpose()` precisa de unwrap → fallback
+    // honesto (forma fora do subset), mesma saída. `sci.identity` devolve um Matrix nu (compila).
+    c("import sci\nfn main() { let m = sci.identity(3)  print(m.rows())  print(m.trace()) }\n"),
+    // ── AEP-0022: callbacks (Fase 3) e efeitos de SO (Fase 4) AINDA caem em fallback (mesma saída) ──
+    // io (efeito de SO) → fallback honesto.
+    fb("import io\nfn main() { let r = io.read_to_string(\"/etc/hostname\")  print(r.is_ok()) }\n"),
 ];
 
 /// Corre `ayize run [--jit] <path>` e devolve `(stdout-sem-diagnósticos, compilou_via_jit)`.

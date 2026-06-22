@@ -833,6 +833,12 @@ struct Ctx<'a> {
 enum DynKind {
     Map,
     Set,
+    /// Um handle OPACO da stdlib (Tensor/Var/Frame/Regex/Rng/Complex/Matrix/… — AEP-0022 Fase 2).
+    /// Atribuído ao resultado de uma `is_object_fn` (construtor que devolve um Object) ou de um
+    /// `StdMethod` que devolve um Object. Um `.metodo()` sobre um valor com este kind despacha por
+    /// `StdMethod` (a ponte → `call_method`), em vez de envenenar — porque o receptor é
+    /// COMPROVADAMENTE um Object, sem risco de regressão (um não-Object nunca recebe este kind).
+    Object,
 }
 
 impl Ctx<'_> {
@@ -1385,7 +1391,8 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
         match ctx.kind_of(iter_v) {
             Some(DynKind::Map) => return lower_for_map_or_set(ctx, var, iter_v, body, true),
             Some(DynKind::Set) => return lower_for_map_or_set(ctx, var, iter_v, body, false),
-            None => {}
+            // iterar sobre um handle opaco não é suportado (não é iterável) → fallback honesto.
+            Some(DynKind::Object) | None => {}
         }
         return match ity {
             Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
@@ -3296,11 +3303,21 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             // Baixa para `StdCall` (a ponte de marshalling) em vez de envenenar. Fora da allow-list
             // (ou módulo não-importado) → cai nos caminhos seguintes (métodos nativos / fallback).
             if let Expr::Ident(m) = base.as_ref() {
-                if ctx.lookup(m).is_none()
-                    && ctx.is_imported_module(m)
-                    && crate::stdlib_allow::is_value_pure_fn(m, name)
-                {
-                    return lower_std_call(ctx, m, name, args);
+                if ctx.lookup(m).is_none() && ctx.is_imported_module(m) {
+                    // Fase 1: funções valor-puro. Fase 2: funções que lidam em valores+objectos
+                    // (handles opacos). Ambas baixam para a MESMA ponte (`StdCall`); a Fase 2 marca
+                    // o resultado como `Object` (quando o construtor devolve um Object nu) para o
+                    // despacho de métodos seguinte (`tensor.reshape(...).matmul(...)`).
+                    if crate::stdlib_allow::is_value_pure_fn(m, name) {
+                        return lower_std_call(ctx, m, name, args);
+                    }
+                    if crate::stdlib_allow::is_object_fn(m, name) {
+                        let r = lower_std_call(ctx, m, name, args);
+                        if !ctx.poisoned && crate::stdlib_allow::fn_returns_object(m, name) {
+                            return ctx.mark_kind(r, DynKind::Object);
+                        }
+                        return r;
+                    }
                 }
             }
             let bv = lower_expr_mir(ctx, base);
@@ -3310,6 +3327,14 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             match ctx.kind_of(bv) {
                 Some(DynKind::Map) => return lower_map_method(ctx, bv, name, args),
                 Some(DynKind::Set) => return lower_set_method(ctx, bv, name, args),
+                // Método sobre um handle OPACO (Tensor/Var/Frame/… — AEP-0022 Fase 2): o receptor é
+                // COMPROVADAMENTE um Object (kind rastreado), por isso despacha-se por `StdMethod`
+                // (a ponte → `call_method`). Sem risco de regressão: um não-Object nunca tem este
+                // kind. Marca o resultado `Object` se o método devolve um Object (encadeamento).
+                Some(DynKind::Object) if crate::stdlib_allow::is_object_method(name) => {
+                    return lower_std_method(ctx, bv, name, args);
+                }
+                Some(DynKind::Object) => {}
                 None => {}
             }
             // Métodos nativos de lista (AEP-0019 Fase 4):
@@ -3478,6 +3503,46 @@ fn lower_std_call(ctx: &mut Ctx, module: &str, func: &str, args: &[Expr]) -> MVa
         },
         Ty::Dynamic,
     )
+}
+
+/// Baixa uma chamada de método `recv.method(args...)` sobre um handle OPACO (`Object`) para a ponte
+/// (`Inst::StdMethod`) — AEP-0022 Fase 2. O `recv` já é um `AyValue` (`Dynamic`) COMPROVADAMENTE
+/// Object (kind rastreado). Boxa cada argumento para `AyValue` (incl. converter uma lista escalar
+/// numa dinâmica *tagged*, como `lower_std_call`) e emite `StdMethod { recv, name, args }`. O
+/// resultado é `Ty::Dynamic`; marca-se `Object` se o método devolve um Object (encadeamento). Um
+/// argumento não-boxável → `box_to_dynamic` envenena (fallback honesto).
+fn lower_std_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> MVal {
+    let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
+    for a in args {
+        let v = lower_expr_mir(ctx, a);
+        if ctx.poisoned {
+            return v;
+        }
+        let vty = ctx.ty_of(v);
+        let boxed = match &vty {
+            Ty::List(elem) if matches!(**elem, Ty::I64 | Ty::F64) => {
+                let elem_is_float = matches!(**elem, Ty::F64);
+                ctx.b.emit(MInst::ScalarListToDyn { list: v, elem_is_float }, Ty::Dynamic)
+            }
+            _ => ctx.box_to_dynamic(v),
+        };
+        if ctx.poisoned {
+            return boxed;
+        }
+        argv.push(boxed);
+    }
+    let r = ctx.b.emit(
+        MInst::StdMethod {
+            recv,
+            name: method.to_string(),
+            args: argv,
+        },
+        Ty::Dynamic,
+    );
+    if crate::stdlib_allow::method_returns_object(method) {
+        return ctx.mark_kind(r, DynKind::Object);
+    }
+    r
 }
 
 /// Baixa uma chamada de ordem superior `f(args...)` onde `f` é (ou avalia para) uma closure

@@ -2403,6 +2403,14 @@ impl<'ctx> Codegen<'ctx> {
         // não contamine esta. (O flag de overflow é por-módulo, reiniciado a cada JIT.)
         ayize_rt::ayize_rt_dyn_error_clear();
 
+        // Regista os callbacks da ponte da stdlib (o `Display` de handles `Object`) — AEP-0022
+        // Fase 2. In-process, chamamos a fn Rust directamente (idempotente). No AOT é o prólogo
+        // do C-entry que o faz. Sem isto, `print(<tensor>)` no JIT daria `<object>` em vez de
+        // `<Tensor>`. É barato e seguro chamar sempre (regista um ponteiro de função).
+        unsafe {
+            ayize_rt_std::ayize_rt_std_init();
+        }
+
         // Regista os nomes das variantes dos enums no runtime (registo global in-process) antes de
         // correr `main` — para o `Display` imprimir `Circle(2.0)`/`Empty` igual ao interpretador.
         // No JIT chamamos a fn Rust directamente (mesmo processo); no AOT é o prólogo do C-entry.
@@ -2660,6 +2668,13 @@ impl<'ctx> Codegen<'ctx> {
         self.emit_enum_registration()?;
         // idem para os nomes (tipo + campos) dos structs de heap (`User { age: 30, name: "Ana" }`).
         self.emit_struct_registration()?;
+        // regista os callbacks da ponte da stdlib (o `Display` de handles `Object`) — AEP-0022
+        // Fase 2. Só se o programa usa a stdlib (`StdCall`/`StdMethod`); no-op caso contrário.
+        if mir_uses_stdlib(self.mir) {
+            if let Some(init) = self.module.get_function("ayize_rt_std_init") {
+                self.builder.build_call(init, &[], "stdinit").ok()?;
+            }
+        }
 
         // chama a `main` da Ayize.
         let call = self.builder.build_call(ayize_main, &[], "r").ok()?;
@@ -2998,6 +3013,7 @@ fn bind_runtime<'ctx>(
         // `ayize-rt-std` (que puxa interp+stdlib); `ayize_rt_scalar_list_to_dyn` no `ayize-rt`. ──
         ("ayize_rt_call", ayize_rt_std::ayize_rt_call as *const () as usize),
         ("ayize_rt_method", ayize_rt_std::ayize_rt_method as *const () as usize),
+        ("ayize_rt_std_init", ayize_rt_std::ayize_rt_std_init as *const () as usize),
         ("ayize_rt_scalar_list_to_dyn", ayize_rt::ayize_rt_scalar_list_to_dyn as *const () as usize),
     ];
     for (name, addr) in table {
@@ -3203,6 +3219,9 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
         ayv.fn_type(&[ayvt.into(), ptr.into(), i64t.into(), ptr.into(), i64t.into()], false),
     );
     decl("ayize_rt_scalar_list_to_dyn", ptr.fn_type(&[ptr.into(), i8t.into()], false));
+    // ── Ponte da stdlib (AEP-0022 Fase 2) ──
+    // ayize_rt_std_init() — regista os callbacks da ponte (Display de Objects) no arranque.
+    decl("ayize_rt_std_init", void.fn_type(&[], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -4219,9 +4238,9 @@ mod tests {
 
     #[test]
     fn stdlib_non_allowlisted_cai_no_interp() {
-        // chamada a uma fn de stdlib FORA da allow-list (complex.new devolve um Object = Fase 2) →
-        // fallback (NÃO um resultado errado). Distingue valor-puro (compila) de Object (Fase 2).
-        let src = "import complex\nfn main() { let z = complex.new(3.0, 4.0)  print(z.abs()) }";
+        // chamada a uma fn de stdlib FORA da allow-list — um módulo EFEITOSO (`http`, Fase 4) →
+        // fallback (NÃO um resultado errado). (Value-pure e Object-handles já compilam; IO não.)
+        let src = "import http\nfn main() { let r = http.get(\"http://x\")  print(\"done\") }";
         assert_eq!(jit_main(src), None);
     }
 
