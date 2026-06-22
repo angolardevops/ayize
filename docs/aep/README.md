@@ -33,6 +33,7 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [19](AEP-0019.md) | Backend AOT LLVM nativo (do JIT-subset ao binário nativo) | Standards Track | Draft |
 | [20](AEP-0020.md) | Kernels GPU de produção (tiling, fusão, quantização, treino residente) | Standards Track | Draft |
 | [21](AEP-0021.md) | Transporte distribuído (trait `Transport`; in-process/MPI/NCCL) | Standards Track | Draft |
+| [22](AEP-0022.md) | Stdlib no backend nativo (ponte C-ABI; caminho para cobertura AOT total) | Standards Track | Draft |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o
