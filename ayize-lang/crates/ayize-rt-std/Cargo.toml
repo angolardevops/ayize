@@ -21,6 +21,14 @@ description = "Ponte de marshalling C-ABI stdlib → backend nativo da Ayize (AE
 # `rlib` → ligação directa pelo `ayize-compiler` (JIT, via `add_global_mapping`).
 crate-type = ["staticlib", "rlib"]
 
+[features]
+default = []
+# Inclui os drivers SQL (SQLite/Postgres/MySQL) no despacho da ponte nativa, para que
+# `import sql` compile para nativo (AEP-0022 Fase 4). Encaminha para `ayize-interp/sql`
+# (que por sua vez liga `ayize-stdlib/sql`). Sem ela, a ponte resolve `sql` para um
+# módulo desconhecido → fallback honesto (JIT) / erro limpo (AOT), igual ao interp.
+sql = ["ayize-interp/sql"]
+
 [dependencies]
 ayize-rt = { path = "../ayize-rt" }
 ayize-interp = { path = "../ayize-interp" }
