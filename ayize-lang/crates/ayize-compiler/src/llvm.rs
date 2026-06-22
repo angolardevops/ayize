@@ -105,10 +105,13 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
             "native build: this program uses features outside the compiled subset \
              (numeric/control-flow/struct/tuple plus strings, `print`, scalar/string \
              interpolation, dynamic/heterogeneous scalar/string/list values, Result/`?` \
-             (Ok/Err/?/is_ok/is_err/unwrap_or/match), sets/maps/closures, and value-pure \
-             stdlib calls (math/stats/json/encoding/hash/… — AEP-0022 Phase 1) compile to \
-             native; stdlib functions that return object handles (Tensor/Frame/Regex/…) or take \
-             callbacks, and effectful modules (io/fs/os/net/http), are not yet supported). AOT is \
+             (Ok/Err/?/is_ok/is_err/unwrap_or/match), sets/maps/closures, value-pure stdlib \
+             calls (math/stats/json/encoding/hash/… — AEP-0022 Phase 1), object handles \
+             (Tensor/Frame/Regex/… — Phase 2), synchronous stdlib callbacks (list map/filter/\
+             reduce/…, retry, http dispatch/serve — Phase 3/4), and effectful modules \
+             (io/fs/os/net/http/sql — Phase 4) all compile to native; what stays in fallback: \
+             multi-thread parallel callbacks (parallel.map/go), and boundaries that need a Tuple \
+             tag (TcpListener.accept/UdpSocket.recv, methods on SQL connection handles). AOT is \
              opt-in — run it with `ayize run` (interpreter) instead."
                 .to_string(),
         );
@@ -4251,10 +4254,28 @@ mod tests {
 
     #[test]
     fn stdlib_non_allowlisted_cai_no_interp() {
-        // chamada a uma fn de stdlib FORA da allow-list — um módulo EFEITOSO (`http`, Fase 4) →
-        // fallback (NÃO um resultado errado). (Value-pure e Object-handles já compilam; IO não.)
-        let src = "import http\nfn main() { let r = http.get(\"http://x\")  print(\"done\") }";
+        // chamada a uma fn de stdlib FORA da allow-list — `parallel.map` corre o callback em
+        // threads-worker (callback MULTI-thread → o `to_send` recusa um callback nativo), por isso
+        // fica sempre em fallback (NÃO um resultado errado), mesmo na Fase 4.
+        let src = "import parallel\n\
+                   fn main() { let r = parallel.map([1, 2, 3], fn(x) => x + 1)  print(\"done\") }";
         assert_eq!(jit_main_locked(src), None);
+    }
+
+    #[test]
+    fn stdlib_effectful_io_compila() {
+        // AEP-0022 Fase 4: os módulos EFEITOSOS (io/fs/os/http) agora compilam — baixam pela ponte,
+        // que executa o MESMO efeito de SO que o interpretador (o mesmo código de `ayize-stdlib`).
+        // `os.env` lê do ambiente; `http.get` com host bloqueado devolve um Err marshalado (mesmo
+        // erro do interp) sem cair em fallback.
+        assert_eq!(
+            jit_main_locked("import os\nfn main() { print(os.env(\"PATH\")) }"),
+            Some(JitValue::Unit)
+        );
+        assert_eq!(
+            jit_main_locked("import http\nfn main() { print(http.get(\"http://127.0.0.1:1/\")) }"),
+            Some(JitValue::Unit)
+        );
     }
 
     #[test]

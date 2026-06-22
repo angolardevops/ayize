@@ -150,7 +150,31 @@ fn native_binary_matches_interpreter() {
         "fn main() { let xs = [1, 2, 3, 4]  print(xs.reduce(fn(a, b) => a + b, 0)) }\n",
         // `retry.run` (callback de módulo, síncrono) → Ok(42).
         "import retry\nfn main() { print(retry.run(3, 0, fn() => Ok(42))) }\n",
+        // ── AEP-0022 Fase 4: módulos EFEITOSOS compilam para nativo (native ≡ interp) ──
+        // O binário nativo executa o EFEITO de SO em tempo de execução (mesmo código de
+        // `ayize-stdlib`). Estes casos são DETERMINÍSTICOS e auto-contidos: escrevem num caminho
+        // único e leem-no de volta (o stdout é o readback, idêntico em native e interp).
+        // io.write + io.read_to_string (o ficheiro é reescrito por cada corrida → readback estável).
+        "import io\nfn main() { let _w = io.write(\"/tmp/ayz_aot_io_eq.txt\", \"native-io\")  print(unwrap_or(io.read_to_string(\"/tmp/ayz_aot_io_eq.txt\"), \"FAIL\")) }\n",
+        // fs.exists / fs.size sobre um ficheiro escrito por io.write.
+        "import io\nimport fs\nfn main() { let _w = io.write(\"/tmp/ayz_aot_fs_eq.txt\", \"abcde\")  print(fs.exists(\"/tmp/ayz_aot_fs_eq.txt\"))  print(fs.size(\"/tmp/ayz_aot_fs_eq.txt\")) }\n",
+        // os.env de uma variável presente em todo o ambiente (PATH) → ?string. O native e o interp
+        // herdam o MESMO ambiente do processo de teste, por isso a leitura é idêntica.
+        "import os\nfn main() { print(os.env(\"PATH\")) }\n",
+        // http.get a um host bloqueado (SSRF guard) → o MESMO Err marshalado, sem rede.
+        "import http\nfn main() { print(http.get(\"http://127.0.0.1:1/\")) }\n",
     ];
+
+    // sql (SQLite, auto-contido) só liga ao nativo com a feature `sql` (drivers de fio). Com ela:
+    // CREATE + INSERT + SELECT → as MESMAS linhas (e o MESMO ficheiro .db) em native e interp.
+    #[cfg(feature = "sql")]
+    let cases: Vec<&str> = {
+        let mut v = cases.to_vec();
+        v.push(
+            "import sql\nfn main() {\n  let db = \"/tmp/ayz_aot_sql_eq.db\"\n  let _a = sql.sqlite_exec(db, \"CREATE TABLE IF NOT EXISTS t (id INTEGER, name TEXT)\")\n  let _x = sql.sqlite_exec(db, \"DELETE FROM t\")\n  let _b = sql.sqlite_exec(db, \"INSERT INTO t (id, name) VALUES (1, 'alice')\")\n  let _c = sql.sqlite_exec(db, \"INSERT INTO t (id, name) VALUES (2, 'bob')\")\n  print(sql.sqlite_query(db, \"SELECT id, name FROM t ORDER BY id\"))\n}\n",
+        );
+        v
+    };
 
     for (i, src) in cases.iter().enumerate() {
         let src_path = dir.join(format!("ayize_aot_{i}.az"));
@@ -300,11 +324,11 @@ fn native_build_rejects_out_of_subset() {
     let _ = std::fs::remove_file(&src_path);
 }
 
-/// Programa GENUINAMENTE fora do subset Fase 1 (chamada a stdlib que devolve um Object opaco —
-/// `complex.new` → Complex; é Fase 2, AEP-0022) → build error nativo limpo, SEM binário. (As
-/// funções de stdlib VALOR-PURA — math/stats/json/… — JÁ compilam; ver os casos do harness de
-/// equivalência.) Confirma que uma chamada FORA da allow-list cai num erro limpo, não num
-/// resultado errado, também no AOT.
+/// Programa GENUINAMENTE fora do subset compilável (chamada a stdlib com um callback MULTI-thread —
+/// `parallel.map` corre o callback em threads-worker, que recusam um callback nativo não-`Send`) →
+/// build error nativo limpo, SEM binário. (As funções VALOR-PURA — math/stats/json — e os módulos
+/// EFEITOSOS — io/fs/os/http/sql, AEP-0022 Fase 4 — JÁ compilam; ver o harness de equivalência.)
+/// Confirma que uma chamada FORA da allow-list cai num erro limpo, não num resultado errado, no AOT.
 #[test]
 fn native_build_rejects_non_allowlisted_stdlib_call() {
     if !cfg!(feature = "jit") {
@@ -318,7 +342,7 @@ fn native_build_rejects_non_allowlisted_stdlib_call() {
     let _ = std::fs::remove_file(&bin_path);
     std::fs::write(
         &src_path,
-        "import http\nfn main() { print(http.get(\"http://x\")) }\n",
+        "import parallel\nfn main() { let _r = parallel.map([1, 2], fn(x) => x + 1)  print(\"x\") }\n",
     )
     .unwrap();
 
