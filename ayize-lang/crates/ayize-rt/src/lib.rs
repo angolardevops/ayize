@@ -116,6 +116,8 @@ const ERR_TYPE: i64 = 510;
 const ERR_OVERFLOW: i64 = 521;
 /// `E0553` — chave em falta num mapa (`m[k]` com `k` ausente), igual ao interpretador.
 const ERR_KEY: i64 = 553;
+/// `E0547` — nenhum braço de `match` casou com o valor, igual ao interpretador.
+const ERR_NO_MATCH: i64 = 547;
 
 /// Acende o flag de erro dinâmico com o `code` dado (não sobrescreve um erro já presente —
 /// fica com o PRIMEIRO, que é o que o utilizador vê primeiro ao correr passo-a-passo).
@@ -137,6 +139,15 @@ pub extern "C" fn ayize_rt_dyn_error_clear() {
     DYN_ERROR.store(0, Ordering::Relaxed);
 }
 
+/// Acende o flag E0547 (nenhum braço de `match` casou). Chamado pelo código gerado no ramo
+/// `default` de um `match-expr` de enum EXAUSTIVO (sem `_`): provavelmente inalcançável, mas se um
+/// valor de tipo inesperado lá chegar, o native sinaliza o MESMO erro que o interpretador (E0547),
+/// que o JIT/AOT lê depois de `main` (fallback/abort) — sem divergir da fonte de verdade.
+#[no_mangle]
+pub extern "C" fn ayize_rt_match_fail() {
+    set_dyn_error(ERR_NO_MATCH);
+}
+
 /// Discriminador de tipo de objecto (`AyHeader::kind`). O `release` usa-o para escolher
 /// como reconstruir o `Layout` no `free`. Uma string é `KIND_STR`; uma lista `KIND_LIST`.
 pub const KIND_STR: i64 = 0;
@@ -151,6 +162,9 @@ pub const KIND_MAP: i64 = 4;
 /// `kind` de um `AySet` (conjunto com ordem de inserção, elementos `AyValue` únicos). O
 /// `release` usa-o para libertar recursivamente os elementos antes da célula.
 pub const KIND_SET: i64 = 5;
+/// `kind` de um `AyEnum` (valor de um enum/tipo-soma: `type_id` + `variant_id` + payload de
+/// `AyValue`). O `release` usa-o para libertar recursivamente os campos do payload antes da célula.
+pub const KIND_ENUM: i64 = 6;
 
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
@@ -509,6 +523,10 @@ pub const TAG_RESULT: i64 = 6;
 pub const TAG_MAP: i64 = 7;
 /// Tag de um `Set` (`set{…}`). O payload é o PONTEIRO de um `AySet` refcontado (`KIND_SET`).
 pub const TAG_SET: i64 = 8;
+/// Tag de um `Enum` (valor de um tipo-soma, ex.: `Circle(2.0)`/`Empty`). O payload é o PONTEIRO
+/// de uma célula `AyEnum` refcontada (`KIND_ENUM`) que guarda `type_id`+`variant_id`+os campos.
+/// Boxar/retain/release de um Enum retém/liberta essa célula (e o seu payload, recursivamente).
+pub const TAG_ENUM: i64 = 9;
 
 /// O valor dinâmico *tagged*. `#[repr(C)]` + dois `i64` = dois eightbytes → passado em dois
 /// registos pela ABI System V (e por `inkwell` como um `{i64,i64}` por valor).
@@ -688,7 +706,7 @@ pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
 /// Retém o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM) {
         // SAFETY: o payload de um Str/List/Result é um ponteiro de objecto válido (ou NULL→Nil).
         unsafe { ayize_rt_retain(v.as_ptr()) };
     }
@@ -696,7 +714,7 @@ pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
 /// Liberta o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_release(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM) {
         // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
         unsafe { ayize_rt_release(v.as_ptr()) };
     }
@@ -778,6 +796,22 @@ unsafe fn ay_display(v: AyValue) -> String {
             let n = ayize_rt_set_len(s);
             let parts: Vec<String> = (0..n).map(|i| ay_display(set_elem_at(s, i))).collect();
             format!("set{{{}}}", parts.join(", "))
+        }
+        TAG_ENUM => {
+            // `Variant` (nulária) ou `Variant(c1, c2, ...)`, idêntico a `value::display` do
+            // interpretador. O nome da variante vem do registo (`ayize_rt_enum_register`),
+            // indexado por (type_id, variant_id) — o runtime só guarda ids; os nomes são
+            // injetados pelo codegen no arranque do `main`.
+            let e = v.as_ptr() as *const AyEnum;
+            let name = enum_variant_name((*e).type_id, (*e).variant_id);
+            let n = enum_nfields(e);
+            if n == 0 {
+                name
+            } else {
+                let parts: Vec<String> =
+                    (0..n).map(|i| ay_display(enum_field_at(e, i))).collect();
+                format!("{name}({})", parts.join(", "))
+            }
         }
         _ => "nil".to_string(),
     }
@@ -966,6 +1000,26 @@ unsafe fn dyn_equal(a: AyValue, b: AyValue) -> bool {
             }
             for i in 0..n {
                 if ayize_rt_set_contains(sb, set_elem_at(sa, i)) == 0 {
+                    return false;
+                }
+            }
+            true
+        }
+        // Enums iguais = mesmo type_id + variant_id + payloads iguais (recursivo), espelhando o
+        // `PartialEq` do interpretador (`enum_name == && variant == && payload ==`). Como o
+        // `type_id` identifica o enum 1-para-1 com o nome, comparar ids equivale a comparar nomes.
+        (TAG_ENUM, TAG_ENUM) => {
+            let ea = a.as_ptr() as *const AyEnum;
+            let eb = b.as_ptr() as *const AyEnum;
+            if (*ea).type_id != (*eb).type_id || (*ea).variant_id != (*eb).variant_id {
+                return false;
+            }
+            let n = enum_nfields(ea);
+            if n != enum_nfields(eb) {
+                return false;
+            }
+            for i in 0..n {
+                if !dyn_equal(enum_field_at(ea, i), enum_field_at(eb, i)) {
                     return false;
                 }
             }
@@ -1656,6 +1710,194 @@ unsafe fn set_release_contents(s: *mut AySet) {
     }
 }
 
+// ── Enums (tipos-soma) como AyValue de primeira classe (AEP-0019 Fase 4) ─────────────
+//
+// Um valor de `enum` é um `AyValue` com `tag == TAG_ENUM` cujo `payload` é o ponteiro de uma
+// célula `AyEnum` refcontada (`KIND_ENUM`). Espelha `Value::Enum { enum_name, variant, payload:
+// Rc<Vec<Value>> }` do interpretador: a célula guarda o `type_id` (identifica o enum), o
+// `variant_id` (identifica a variante DENTRO do enum, pela ordem de declaração) e os campos (um
+// `Vec<AyValue>`, alocado à parte como nos mapas/conjuntos). O construtor RETÉM o payload de heap
+// de cada campo; `release` a 0 liberta-os recursivamente e depois a célula. Como o runtime só tem
+// ids (não nomes), o `Display` recorre a um REGISTO de nomes injetado pelo codegen no arranque do
+// `main` (`ayize_rt_enum_register`) — assim o native imprime `Circle(2.0)`/`Empty` byte-a-byte
+// igual ao interpretador. A igualdade compara (type_id, variant_id, payloads) — equivalente a
+// comparar (enum_name, variant, payload), já que o type_id mapeia 1-para-1 com o nome do enum.
+
+/// Uma célula de um valor de enum: `type_id` + `variant_id` + os campos (payload). O `Vec<AyValue>`
+/// vive numa alocação à parte (`Box<Vec>`) — handle de tamanho fixo (como `AyMap`/`AySet`).
+#[repr(C)]
+pub struct AyEnum {
+    pub header: AyHeader,
+    /// Índice do enum no registo de enums da MIR (identifica o TIPO, ex.: `Shape`).
+    pub type_id: i64,
+    /// Índice da variante dentro do enum, pela ordem de declaração (ex.: `Circle`=0, `Rect`=1).
+    pub variant_id: i64,
+    /// Os campos da variante (`Circle(r)` → `[r]`; `Empty` → `[]`), cada um um `AyValue` que a
+    /// célula DETÉM (+1 do payload de heap). Alocação à parte (`Box<Vec>`).
+    fields: *mut Vec<AyValue>,
+}
+
+/// Nº de campos do payload de uma célula de enum.
+///
+/// # Safety
+/// `e` válido.
+unsafe fn enum_nfields(e: *const AyEnum) -> i64 {
+    let fields = &*(*e).fields;
+    fields.len() as i64
+}
+
+/// O campo `i` (um `AyValue`) — *borrow*, não retém.
+///
+/// # Safety
+/// `e` válido com `i < nfields`.
+unsafe fn enum_field_at(e: *const AyEnum, i: i64) -> AyValue {
+    let fields = &*(*e).fields;
+    fields[i as usize]
+}
+
+/// Cria um valor de enum vazio (sem campos ainda) com `type_id`/`variant_id`. O codegen acrescenta
+/// os campos a seguir com `ayize_rt_enum_set_field` (na construção do literal `Circle(2.0)`).
+/// refcount = 1; é um `AyValue` `TAG_ENUM` (dono).
+///
+/// # Safety
+/// FFI; sem deref de input não confiável.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_enum_new(type_id: i64, variant_id: i64, nfields: i64) -> AyValue {
+    let p = alloc(Layout::new::<AyEnum>()) as *mut AyEnum;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_ENUM;
+    (*p).type_id = type_id;
+    (*p).variant_id = variant_id;
+    let cap = if nfields < 0 { 0 } else { nfields as usize };
+    (*p).fields = Box::into_raw(Box::new(Vec::with_capacity(cap)));
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    AyValue { tag: TAG_ENUM, payload: p as usize as i64 }
+}
+
+/// Acrescenta um campo ao payload de uma célula de enum (na ordem de declaração da variante).
+/// RETÉM o payload de heap do valor (a célula passa a detê-lo). Tag errado → E0510 (defensivo).
+///
+/// # Safety
+/// `e` tem de ser um `AyValue` `TAG_ENUM` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_enum_set_field(e: AyValue, v: AyValue) {
+    if e.tag != TAG_ENUM {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    let p = e.as_ptr() as *mut AyEnum;
+    ayize_rt_val_retain(v);
+    let fields = &mut *(*p).fields;
+    fields.push(v);
+}
+
+/// O `variant_id` de um valor de enum (para o `match` despachar por variante via switch). Tag
+/// errado (não-Enum) → E0510, devolve -1.
+///
+/// # Safety
+/// `v` tem de ser um `AyValue` (se `TAG_ENUM`, com payload `AyEnum` válido).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_enum_variant(v: AyValue) -> i64 {
+    if v.tag != TAG_ENUM {
+        set_dyn_error(ERR_TYPE);
+        return -1;
+    }
+    let e = v.as_ptr() as *const AyEnum;
+    (*e).variant_id
+}
+
+/// O `type_id` de um valor de enum. Tag errado → E0510, devolve -1.
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_enum_type(v: AyValue) -> i64 {
+    if v.tag != TAG_ENUM {
+        set_dyn_error(ERR_TYPE);
+        return -1;
+    }
+    let e = v.as_ptr() as *const AyEnum;
+    (*e).type_id
+}
+
+/// O campo `i` do payload de um enum como `AyValue` (RETÉM — temporário-dono, sobrevive para lá
+/// da vida do enum; o `match` liga-o a uma variável). Tag errado / OOB → E0510, Nil.
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_enum_field(v: AyValue, i: i64) -> AyValue {
+    if v.tag != TAG_ENUM {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    let e = v.as_ptr() as *const AyEnum;
+    if i < 0 || i >= enum_nfields(e) {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    let f = enum_field_at(e, i);
+    ayize_rt_val_retain(f);
+    f
+}
+
+/// Liberta o conteúdo de um enum (campos, recursivo) e depois o `Vec`.
+///
+/// # Safety
+/// `e` válido.
+unsafe fn enum_release_contents(e: *mut AyEnum) {
+    let boxed = Box::from_raw((*e).fields);
+    for f in boxed.iter() {
+        ayize_rt_val_release(*f);
+    }
+}
+
+// O REGISTO de nomes de variantes: `(type_id, variant_id) → nome da variante`. O runtime só
+// guarda ids nas células; os nomes (necessários para o `Display` bater com o interpretador) são
+// injetados pelo codegen no arranque do `main` via `ayize_rt_enum_register`. Um `Mutex` da `std`
+// (sem dependências externas); o registo é só-escrito-uma-vez (no arranque) e depois só-lido.
+static ENUM_NAMES: std::sync::Mutex<Vec<(i64, i64, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Regista o nome de uma variante `(type_id, variant_id)`. Chamado pelo código gerado UMA vez por
+/// variante no arranque do `main`, para que `ay_display` possa renderizar `Circle`/`Empty` etc.
+/// Idempotente (uma chamada repetida atualiza no lugar). Em AOT, é chamado pelo prólogo do `main`.
+///
+/// # Safety
+/// `name` aponta para `len` bytes UTF-8 válidos (uma string-constante do código gerado).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_enum_register(
+    type_id: i64,
+    variant_id: i64,
+    name: *const u8,
+    len: i64,
+) {
+    let s = if name.is_null() || len <= 0 {
+        String::new()
+    } else {
+        let bytes = std::slice::from_raw_parts(name, len as usize);
+        String::from_utf8_lossy(bytes).into_owned()
+    };
+    let mut reg = ENUM_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(slot) = reg.iter_mut().find(|(t, v, _)| *t == type_id && *v == variant_id) {
+        slot.2 = s;
+    } else {
+        reg.push((type_id, variant_id, s));
+    }
+}
+
+/// O nome registado da variante `(type_id, variant_id)`; se não houver registo (não devia
+/// acontecer com o codegen correto), devolve `Variant#<id>` (defensivo, nunca entra em pânico).
+fn enum_variant_name(type_id: i64, variant_id: i64) -> String {
+    let reg = ENUM_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    reg.iter()
+        .find(|(t, v, _)| *t == type_id && *v == variant_id)
+        .map(|(_, _, n)| n.clone())
+        .unwrap_or_else(|| format!("Variant#{variant_id}"))
+}
+
 // ── Result (Ok/Err) como AyValue de primeira classe (AEP-0019 Fase 4) ────────────────
 //
 // Um `Result` é um `AyValue` com `tag == TAG_RESULT` cujo `payload` é o ponteiro de uma célula
@@ -1795,6 +2037,12 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 let s = obj as *mut AySet;
                 set_release_contents(s);
                 dealloc(obj, Layout::new::<AySet>());
+            }
+            KIND_ENUM => {
+                // Enum: liberta PRIMEIRO os campos do payload (recursivo) + o Vec, depois a célula.
+                let e = obj as *mut AyEnum;
+                enum_release_contents(e);
+                dealloc(obj, Layout::new::<AyEnum>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
             _ => {
@@ -2528,6 +2776,156 @@ mod tests {
                     ayize_rt_val_release(ve);
                     ayize_rt_release(e as *mut u8);
                     ayize_rt_val_release(err);
+                }
+            }
+        });
+    }
+
+    // ── Enums (tipos-soma) como AyValue de primeira classe (AEP-0019 Fase 4) ─────────
+
+    /// Regista as variantes do enum `Shape { Circle(float), Rect(float, float), Empty }` para os
+    /// testes de Display (type_id 0; Circle=0, Rect=1, Empty=2). Idempotente.
+    fn register_shape() {
+        unsafe {
+            ayize_rt_enum_register(0, 0, "Circle".as_ptr(), 6);
+            ayize_rt_enum_register(0, 1, "Rect".as_ptr(), 4);
+            ayize_rt_enum_register(0, 2, "Empty".as_ptr(), 5);
+        }
+    }
+
+    #[test]
+    fn enum_new_variant_e_field() {
+        unsafe {
+            // Circle(2.0): type_id 0, variant 0, 1 campo.
+            let c = ayize_rt_enum_new(0, 0, 1);
+            assert_eq!(c.tag, TAG_ENUM);
+            ayize_rt_enum_set_field(c, ayize_rt_box_float(2.0));
+            assert_eq!(ayize_rt_enum_variant(c), 0);
+            assert_eq!(ayize_rt_enum_type(c), 0);
+            assert_eq!(ayize_rt_unbox_float(ayize_rt_enum_field(c, 0)), 2.0);
+            ayize_rt_val_release(c);
+
+            // Empty: nulária (0 campos).
+            let e = ayize_rt_enum_new(0, 2, 0);
+            assert_eq!(ayize_rt_enum_variant(e), 2);
+            ayize_rt_val_release(e);
+        }
+    }
+
+    #[test]
+    fn enum_display_bate_interpretador() {
+        register_shape();
+        unsafe {
+            // Circle(2.0)
+            let c = ayize_rt_enum_new(0, 0, 1);
+            ayize_rt_enum_set_field(c, ayize_rt_box_float(2.0));
+            let s = ayize_rt_dyn_to_str(c);
+            assert_eq!(read(s), "Circle(2.0)");
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_val_release(c);
+
+            // Rect(3.0, 4.0) — multi-campo
+            let r = ayize_rt_enum_new(0, 1, 2);
+            ayize_rt_enum_set_field(r, ayize_rt_box_float(3.0));
+            ayize_rt_enum_set_field(r, ayize_rt_box_float(4.0));
+            let s = ayize_rt_dyn_to_str(r);
+            assert_eq!(read(s), "Rect(3.0, 4.0)");
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_val_release(r);
+
+            // Empty — nulária mostra só o nome.
+            let e = ayize_rt_enum_new(0, 2, 0);
+            let s = ayize_rt_dyn_to_str(e);
+            assert_eq!(read(s), "Empty");
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_val_release(e);
+        }
+    }
+
+    #[test]
+    fn enum_eq_estrutural() {
+        unsafe {
+            let mk_circle = |r: f64| {
+                let c = ayize_rt_enum_new(0, 0, 1);
+                ayize_rt_enum_set_field(c, ayize_rt_box_float(r));
+                c
+            };
+            let a = mk_circle(2.0);
+            let b = mk_circle(2.0);
+            let c = mk_circle(3.0);
+            assert_eq!(ayize_rt_dyn_eq(a, b), 1);
+            assert_eq!(ayize_rt_dyn_eq(a, c), 0);
+            // variante diferente (mesmo type) ⇒ não igual.
+            let empty = ayize_rt_enum_new(0, 2, 0);
+            assert_eq!(ayize_rt_dyn_eq(a, empty), 0);
+            // enum vs não-enum ⇒ não igual (sem erro).
+            ayize_rt_dyn_error_clear();
+            assert_eq!(ayize_rt_dyn_eq(a, ayize_rt_box_int(2)), 0);
+            assert_eq!(ayize_rt_dyn_error(), 0);
+            ayize_rt_val_release(a);
+            ayize_rt_val_release(b);
+            ayize_rt_val_release(c);
+            ayize_rt_val_release(empty);
+        }
+    }
+
+    #[test]
+    fn enum_field_tag_errado_acende_erro() {
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            assert_eq!(ayize_rt_enum_variant(ayize_rt_box_int(1)), -1);
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn enum_em_lista_e_release_recursivo() {
+        register_shape();
+        unsafe {
+            // Circle("name") — payload de heap (string) → release recursivo tem de o soltar.
+            let nm = mk("hi");
+            let vnm = ayize_rt_box_str(nm);
+            let c = ayize_rt_enum_new(0, 0, 1);
+            ayize_rt_enum_set_field(c, vnm);
+            ayize_rt_val_release(vnm);
+            ayize_rt_release(nm as *mut u8);
+
+            let l = ayize_rt_dyn_list_new(1);
+            ayize_rt_dyn_list_init(l, 0, c);
+            ayize_rt_val_release(c);
+            let s = ayize_rt_dyn_to_str(AyValue { tag: TAG_LIST, payload: l as usize as i64 });
+            assert_eq!(read(s), "[Circle(hi)]");
+            ayize_rt_release(s as *mut u8);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn enum_leakfree() {
+        assert_leak_free(|| {
+            for _ in 0..50_000 {
+                unsafe {
+                    // Circle(<string>) + Rect(<list>, <int>) — payloads de heap, release recursivo.
+                    let s = mk("p");
+                    let vs = ayize_rt_box_str(s);
+                    let c = ayize_rt_enum_new(0, 0, 1);
+                    ayize_rt_enum_set_field(c, vs);
+                    ayize_rt_val_release(vs);
+                    ayize_rt_release(s as *mut u8);
+                    // borrow de um campo (não retém o enum) e leitura (retém o campo).
+                    let f = ayize_rt_enum_field(c, 0);
+                    ayize_rt_val_release(f);
+                    ayize_rt_val_release(c);
+
+                    let lst = ayize_rt_dyn_list_new(1);
+                    ayize_rt_dyn_list_init(lst, 0, ayize_rt_box_int(1));
+                    let vlst = AyValue { tag: TAG_LIST, payload: lst as usize as i64 };
+                    let r = ayize_rt_enum_new(0, 1, 2);
+                    ayize_rt_enum_set_field(r, vlst);
+                    ayize_rt_enum_set_field(r, ayize_rt_box_int(9));
+                    ayize_rt_release(lst as *mut u8); // o enum reteve o list
+                    ayize_rt_val_release(r);
                 }
             }
         });

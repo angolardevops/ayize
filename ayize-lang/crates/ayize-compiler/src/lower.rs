@@ -18,7 +18,7 @@
 use crate::ir::{Inst, IrFunction, IrOp, ValueId};
 use crate::mir::{
     BinOp as MBin, BlockId, CmpOp, FnBuilder, Inst as MInst, LocalId,
-    MirFunction, MirProgram, MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
+    MirEnum, MirFunction, MirProgram, MirStruct, Terminator, Ty, UnOp as MUn, ValueId as MVal,
 };
 use ayize_parser::ast::{
     BinOp, Block, Expr, Function, InterpPart, Param, Pattern, Program, Stmt, Type, UnOp,
@@ -85,9 +85,13 @@ fn resolve_ty(struct_idx: &HashMap<String, u32>, t: Option<&Type>) -> Option<Ty>
     }
 }
 
-/// O tipo de um parâmetro: anotação resolvida, ou `I64` por omissão (como o `llvm.rs`).
+/// O tipo de um parâmetro: anotação resolvida, ou `Dynamic` por omissão. Um parâmetro SEM
+/// anotação é dinâmico no interpretador (pode receber qualquer valor — int, float, enum, …); por
+/// isso o backend nativo modela-o como um `AyValue` (`Ty::Dynamic`), que as ops dinâmicas tratam
+/// com a MESMA coerção/erros do interpretador. (Antes era `I64` por heurística; `Dynamic` é a
+/// representação honesta e destrava funções genéricas como `fn area(s)` sobre enums.)
 fn param_ty(struct_idx: &HashMap<String, u32>, p: &Param) -> Ty {
-    resolve_ty(struct_idx, p.ty.as_ref()).unwrap_or(Ty::I64)
+    resolve_ty(struct_idx, p.ty.as_ref()).unwrap_or(Ty::Dynamic)
 }
 
 /// Baixa um `Program` para a `MirProgram`. Sempre devolve um programa (nunca falha):
@@ -114,6 +118,30 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
         });
     }
 
+    // 0.5) regista os enums (tipos-soma). O índice no `out.enums` é o `type_id`; o índice de
+    //      uma variante é o seu `variant_id`. Construímos também um mapa `nome-da-variante →
+    //      (type_id, variant_id, aridade)` para o lowering resolver `Circle(2.0)`/`Empty`/`match`.
+    //      As variantes são GLOBAIS pelo nome (como o env do interpretador, que define `Circle`/
+    //      `Empty` no escopo de topo) — um nome duplicado entre enums seria ambíguo (raro; o
+    //      interpretador também sobrescreveria); ficamos com o ÚLTIMO, sem envenenar.
+    let mut variant_idx: HashMap<String, (u32, u32, usize)> = HashMap::new();
+    for e in &prog.enums {
+        let type_id = out.enums.len() as u32;
+        let variants: Vec<(String, usize)> = e
+            .variants
+            .iter()
+            .enumerate()
+            .map(|(vi, v)| {
+                variant_idx.insert(v.name.clone(), (type_id, vi as u32, v.fields.len()));
+                (v.name.clone(), v.fields.len())
+            })
+            .collect();
+        out.enums.push(MirEnum {
+            name: e.name.clone(),
+            variants,
+        });
+    }
+
     // 1) índice + ASSINATURA (params/ret) de cada função (topo + métodos), ANTES de
     //    baixar qualquer corpo — para que uma chamada saiba a assinatura do alvo mesmo
     //    que o seu corpo ainda não tenha sido baixado (ex.: `main` chama `fib`).
@@ -135,14 +163,14 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
 
     // 2) baixa os corpos (na MESMA ordem em que os índices foram atribuídos).
     for f in &prog.functions {
-        let mf = lower_function(&out, &sigs, &struct_idx, &f.name, f, None);
+        let mf = lower_function(&out, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
     }
     for t in &prog.types {
         let self_ty = struct_idx.get(&t.name).copied();
         for m in &t.methods {
             let name = format!("{}.{}", t.name, m.name);
-            let mf = lower_function(&out, &sigs, &struct_idx, &name, m, self_ty);
+            let mf = lower_function(&out, &sigs, &struct_idx, &variant_idx, &name, m, self_ty);
             out.functions.push(mf);
         }
     }
@@ -184,7 +212,11 @@ fn fn_signature(
         // sempre um Result. Inferimos `Dynamic` para que `Ret(Result)` tipe e o `?` possa
         // propagar. (Verificado ANTES do default I64 para não divergir.)
         None if body_returns_result(&f.body) => Ty::Dynamic,
-        None if body_has_value_return(&f.body) => Ty::I64,
+        // Uma função SEM anotação de retorno que devolve um valor é dinâmica no interpretador
+        // (devolve o que calcular — int, float, enum, …). Modelamo-la como `Dynamic` (`AyValue`):
+        // o `Stmt::Return` boxa o valor tipado, e o chamador desboxa/reboxa conforme o contexto.
+        // (Antes era `I64` por heurística; `Dynamic` é honesto e destrava `fn area(s) { match … }`.)
+        None if body_has_value_return(&f.body) => Ty::Dynamic,
         None => Ty::Unit,
     };
     (params, ret)
@@ -281,6 +313,10 @@ struct Ctx<'a> {
     /// antes de os corpos-alvo terem sido baixados.
     sigs: &'a [(Vec<Ty>, Ty)],
     struct_idx: &'a HashMap<String, u32>,
+    /// nome-da-variante → `(type_id, variant_id, aridade)` — para resolver a construção de uma
+    /// variante (`Circle(2.0)`/`Empty`) e os padrões de `match` (variante → switch + ligação dos
+    /// campos). Construído em `lower_to_mir` a partir dos `enum` decls do programa.
+    variant_idx: &'a HashMap<String, (u32, u32, usize)>,
     b: FnBuilder,
     /// nome-fonte → o local que o guarda + o tipo do local.
     scope: Vec<HashMap<String, (LocalId, Ty)>>,
@@ -376,6 +412,7 @@ fn lower_function(
     prog: &MirProgram,
     sigs: &[(Vec<Ty>, Ty)],
     struct_idx: &HashMap<String, u32>,
+    variant_idx: &HashMap<String, (u32, u32, usize)>,
     name: &str,
     f: &Function,
     self_ty: Option<u32>,
@@ -387,6 +424,7 @@ fn lower_function(
         prog,
         sigs,
         struct_idx,
+        variant_idx,
         b: FnBuilder::new(name.to_string(), params.clone(), ret.clone()),
         scope: vec![HashMap::new()],
         loops: Vec::new(),
@@ -455,12 +493,21 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
         Stmt::Return(Some(e)) => {
             let v = lower_expr_mir(ctx, e);
             // O interpretador NÃO coage o valor de retorno ao tipo declarado (devolve o
-            // valor tal-e-qual). Exigimos tipo exacto; divergência → fallback.
+            // valor tal-e-qual). Exigimos tipo exacto; divergência → fallback. EXCEÇÃO: um
+            // retorno `Dynamic` (função sem anotação que devolve um valor dinâmico — ex.: um
+            // enum/Result) aceita um valor tipado, boxando-o para `AyValue` (como o interpretador,
+            // que devolve o valor dinâmico tal-e-qual). Espelha a passagem de args para param Dynamic.
             let ret = ctx.b.ret.clone();
-            if ctx.b.value_types[v.0 as usize] != ret {
+            let vty = ctx.b.value_types[v.0 as usize].clone();
+            let rv = if vty == ret {
+                v
+            } else if ret.is_dynamic() {
+                ctx.box_to_dynamic(v)
+            } else {
                 ctx.poisoned = true;
-            }
-            ctx.b.terminate(Terminator::Ret(Some(v)));
+                v
+            };
+            ctx.b.terminate(Terminator::Ret(Some(rv)));
             true
         }
         Stmt::Return(None) => {
@@ -1130,6 +1177,15 @@ fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::Match
     {
         return lower_match_result(ctx, scrutinee, arms);
     }
+    // `match s { Circle(r) => ..., Empty => ..., _ => ... }` sobre um enum (AEP-0019 Fase 4): se
+    // algum braço é um construtor cujo nome é uma variante conhecida, OU uma variante nulária
+    // referida como `Pattern::Ctor`/`Pattern::Binding`. Caminho dedicado (switch por variant_id).
+    if arms.iter().any(|a| match &a.pattern {
+        Pattern::Ctor(n, _) => ctx.variant_idx.contains_key(n.as_str()),
+        _ => false,
+    }) {
+        return lower_match_enum(ctx, scrutinee, arms);
+    }
     // subset: match sobre inteiro/bool com um catch-all (_/nome), sem padrões string/ctor.
     let has_catchall = arms
         .iter()
@@ -1218,6 +1274,400 @@ fn lower_match(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::Match
     }
 }
 
+/// O plano de um braço de variante num `match` de enum: `(bloco, corpo, ligações dos campos,
+/// aridade)`. As ligações são `None` (`_`) ou `Some(nome)` por campo, na ordem de declaração.
+type EnumArmPlan<'a> = (BlockId, &'a Block, Vec<Option<&'a str>>, usize);
+
+/// `match s { Circle(r) => ..., Rect(w, h) => ..., Empty => ..., _ => ... }` sobre um enum
+/// (AEP-0019 Fase 4). Baixa para um SWITCH sobre o `variant_id` do scrutinee, com cada braço a
+/// ligar os campos da sua variante (via `EnumField` → um local `Dynamic` por campo). Espelha o
+/// `match_ctor` do interpretador (que casa por NOME da variante e liga os campos do payload).
+///
+/// Semântica de exaustividade IDÊNTICA ao interpretador: sem um braço que cubra a variante (nem
+/// um `_` catch-all), nenhum braço casa → E0547. Aceitamos um match EXAUSTIVO (todas as variantes
+/// cobertas) OU um `_` catch-all; o ramo `default` de um match exaustivo sem `_` acende E0547
+/// (`MatchFail`, provavelmente inalcançável). Match não-exaustivo SEM `_` → fallback (o
+/// interpretador é a verdade — dá E0547 em runtime conforme o valor). Formas fora do subset
+/// (padrões aninhados `Circle(Circle(x))`/`Circle(1)`, variantes de enums DIFERENTES no mesmo
+/// match, aridade errada) → fallback.
+fn lower_match_enum(ctx: &mut Ctx, scrutinee: &Expr, arms: &[ayize_parser::ast::MatchArm]) -> bool {
+    let scrut = lower_expr_mir(ctx, scrutinee);
+    let sty = ctx.ty_of(scrut);
+    if !sty.is_dynamic() {
+        ctx.poison();
+        return false;
+    }
+
+    // Classifica os braços. Cada braço de ctor refere uma variante (type_id deve ser o MESMO em
+    // todos); guarda os campos a ligar (nomes ou `_`). Um `_`/binding é o catch-all.
+    // `(variant_id, arity, binds, body)` por braço de ctor.
+    struct EnumArm<'a> {
+        variant_id: u32,
+        arity: usize,
+        binds: Vec<Option<&'a str>>,
+        body: &'a Block,
+    }
+    let mut type_id: Option<u32> = None;
+    let mut enum_arms: Vec<EnumArm> = Vec::new();
+    let mut catch_arm: Option<&Block> = None;
+    let mut seen: Vec<u32> = Vec::new(); // variant_ids já cobertos (braços duplicados → inalcançáveis)
+
+    for a in arms {
+        if catch_arm.is_some() {
+            break; // braços após o catch-all são inalcançáveis (como o interpretador, top-down)
+        }
+        match &a.pattern {
+            Pattern::Ctor(n, pats) => {
+                let Some(&(tid, vid, arity)) = ctx.variant_idx.get(n.as_str()) else {
+                    ctx.poison(); // um ctor que não é variante conhecida (nem Ok/Err) → fallback
+                    return false;
+                };
+                // todas as variantes têm de ser do MESMO enum (senão o switch por id é ambíguo).
+                match type_id {
+                    None => type_id = Some(tid),
+                    Some(t) if t == tid => {}
+                    Some(_) => {
+                        ctx.poison();
+                        return false;
+                    }
+                }
+                if pats.len() != arity {
+                    ctx.poison(); // aridade errada → o interpretador é a verdade
+                    return false;
+                }
+                let mut binds: Vec<Option<&str>> = Vec::with_capacity(arity);
+                for p in pats {
+                    match p {
+                        Pattern::Wildcard => binds.push(None),
+                        Pattern::Binding(name) => binds.push(Some(name.as_str())),
+                        _ => {
+                            ctx.poison(); // padrão aninhado (`Circle(1)`, `Circle(Circle(x))`)
+                            return false;
+                        }
+                    }
+                }
+                if seen.contains(&vid) {
+                    continue; // braço duplicado da mesma variante — inalcançável; ignora
+                }
+                seen.push(vid);
+                enum_arms.push(EnumArm { variant_id: vid, arity, binds, body: &a.body });
+            }
+            Pattern::Wildcard | Pattern::Binding(_) => catch_arm = Some(&a.body),
+            _ => {
+                ctx.poison(); // padrão int/str num match de enum → fora do subset
+                return false;
+            }
+        }
+    }
+
+    // Exaustividade: ou um `_` catch-all, ou TODAS as variantes do enum cobertas. Sem cobertura
+    // total nem catch-all → fallback (o interpretador daria E0547 conforme o valor em runtime).
+    let tid = match type_id {
+        Some(t) => t,
+        None => {
+            ctx.poison();
+            return false;
+        }
+    };
+    let total_variants = ctx.prog.enums[tid as usize].variants.len();
+    if catch_arm.is_none() && seen.len() != total_variants {
+        ctx.poison();
+        return false;
+    }
+
+    // guarda o enum num slot (sobrevive ao switch; detém +1).
+    let eslot = ctx.b.new_local("__m_e", Ty::Dynamic);
+    ctx.b.emit_store(eslot, scrut);
+
+    // o variant_id do scrutinee → o switch despacha. (type_id colidente de outro enum cairia num
+    // case errado; na prática os braços vêm de UM enum e o scrutinee é desse tipo — como o
+    // interpretador, que casa por nome. Um valor de tipo errado sem case próprio → catch-all.)
+    let e1 = ctx.b.emit(MInst::Load(eslot), Ty::Dynamic);
+    let vsel = ctx.b.emit(MInst::EnumVariant { value: e1 }, Ty::I64);
+
+    let after = ctx.b.new_block();
+    let default_bb = ctx.b.new_block(); // o catch-all
+    let mut cases: Vec<(i64, BlockId)> = Vec::new();
+    let mut plan: Vec<EnumArmPlan> = Vec::new();
+    for arm in &enum_arms {
+        let bb = ctx.b.new_block();
+        cases.push((i64::from(arm.variant_id), bb));
+        plan.push((bb, arm.body, arm.binds.clone(), arm.arity));
+    }
+    ctx.b.terminate(Terminator::Switch {
+        scrutinee: vsel,
+        cases,
+        default: default_bb,
+    });
+
+    let mut any_fallthrough = false;
+    // os braços de variante: ligam os campos e baixam o corpo.
+    for (bb, body, binds, arity) in plan {
+        ctx.b.switch_to(bb);
+        ctx.push_scope();
+        for (i, bind) in binds.iter().enumerate().take(arity) {
+            if let Some(name) = bind {
+                let e = ctx.b.emit(MInst::Load(eslot), Ty::Dynamic);
+                let f = ctx.b.emit(MInst::EnumField { value: e, index: i as u32 }, Ty::Dynamic);
+                let l = ctx.b.new_local(name, Ty::Dynamic);
+                ctx.b.emit_store(l, f);
+                ctx.define(name, l, Ty::Dynamic);
+            }
+        }
+        let term = lower_block(ctx, body);
+        ctx.pop_scope();
+        if !term && !ctx.b.is_terminated() {
+            ctx.b.terminate(Terminator::Br(after));
+            any_fallthrough = true;
+        }
+    }
+
+    // o default: o catch-all (se houver), senão — match exaustivo sem `_` — acende E0547
+    // (`MatchFail`, ramo provavelmente inalcançável) e salta para `after`.
+    ctx.b.switch_to(default_bb);
+    if let Some(catch_body) = catch_arm {
+        ctx.push_scope();
+        let term = lower_block(ctx, catch_body);
+        ctx.pop_scope();
+        if !term && !ctx.b.is_terminated() {
+            ctx.b.terminate(Terminator::Br(after));
+            any_fallthrough = true;
+        }
+    } else {
+        ctx.b.emit(MInst::MatchFail, Ty::Unit);
+        ctx.b.terminate(Terminator::Br(after));
+        any_fallthrough = true;
+    }
+
+    if any_fallthrough {
+        ctx.b.switch_to(after);
+        false
+    } else {
+        ctx.b.switch_to(after);
+        ctx.b.terminate(Terminator::Br(after));
+        true
+    }
+}
+
+/// Um valor PLACEHOLDER do tipo `ty`, para o ramo `default` (inalcançável) de um `match-expr` de
+/// enum exaustivo. Só escalares (0/0.0/false) e `Str` (vazia) — os tipos com placeholder trivial.
+/// Outros (ex.: `Dynamic`) → poison: um `match-expr` exaustivo SEM `_` cujos braços produzem
+/// `Dynamic` cai no interpretador (correto; raro). Com um `_` catch-all, este caminho não corre.
+fn default_value(ctx: &mut Ctx, ty: &Ty) -> MVal {
+    match ty {
+        Ty::I64 => ctx.b.emit(MInst::ConstInt(0), Ty::I64),
+        Ty::F64 => ctx.b.emit(MInst::ConstFloat(0.0), Ty::F64),
+        Ty::Bool => ctx.b.emit(MInst::ConstBool(false), Ty::Bool),
+        Ty::Str => ctx.b.emit(MInst::StrConst(Vec::new()), Ty::Str),
+        _ => ctx.poison(),
+    }
+}
+
+/// O valor de um corpo de braço de `match-expr`: baixa os statements que NÃO são a cauda e depois
+/// avalia a expressão final (a "cauda"), devolvendo o seu `MVal`. Um corpo que não termine numa
+/// expressão (ex.: acaba num `return`/`if` sem valor) → `None` (o chamador faz fallback). Espelha
+/// `eval_block_value` do interpretador (o valor de um bloco é o da sua última expressão).
+fn lower_arm_body_value(ctx: &mut Ctx, body: &Block) -> Option<MVal> {
+    let n = body.len();
+    if n == 0 {
+        return None; // bloco vazio em posição de valor — fora do subset
+    }
+    // baixa todos menos o último statement.
+    for sp in body.iter().take(n - 1) {
+        if ctx.b.is_terminated() {
+            return None;
+        }
+        if lower_stmt(ctx, &sp.node) {
+            return None; // terminou cedo (return/break) — não há cauda de valor
+        }
+    }
+    // o último statement TEM de ser uma expressão (a cauda de valor).
+    match &body[n - 1].node {
+        Stmt::Expr(e) => Some(lower_expr_mir(ctx, e)),
+        _ => None,
+    }
+}
+
+/// `match s { Circle(r) => 3.14 * r * r, ..., _ => 0.0 }` em posição de VALOR (AEP-0019 Fase 4).
+/// Como `lower_match_enum`, mas cada braço escreve o valor da sua cauda num slot de RESULTADO; o
+/// `match` produz esse slot. Todos os braços têm de produzir o MESMO tipo (o interpretador é
+/// dinâmico, mas o codegen tipa o slot); divergência de tipo / braço sem cauda → fallback.
+fn lower_match_enum_value(
+    ctx: &mut Ctx,
+    scrutinee: &Expr,
+    arms: &[ayize_parser::ast::MatchArm],
+) -> MVal {
+    let scrut = lower_expr_mir(ctx, scrutinee);
+    if !ctx.ty_of(scrut).is_dynamic() {
+        return ctx.poison();
+    }
+
+    // classifica os braços (mesma validação de `lower_match_enum`).
+    struct EArm<'a> {
+        variant_id: u32,
+        arity: usize,
+        binds: Vec<Option<&'a str>>,
+        body: &'a Block,
+    }
+    let mut type_id: Option<u32> = None;
+    let mut earms: Vec<EArm> = Vec::new();
+    let mut catch_body: Option<&Block> = None;
+    let mut seen: Vec<u32> = Vec::new();
+    for a in arms {
+        if catch_body.is_some() {
+            break;
+        }
+        match &a.pattern {
+            Pattern::Ctor(n, pats) => {
+                let Some(&(tid, vid, arity)) = ctx.variant_idx.get(n.as_str()) else {
+                    return ctx.poison();
+                };
+                match type_id {
+                    None => type_id = Some(tid),
+                    Some(t) if t == tid => {}
+                    Some(_) => return ctx.poison(),
+                }
+                if pats.len() != arity {
+                    return ctx.poison();
+                }
+                let mut binds = Vec::with_capacity(arity);
+                for p in pats {
+                    match p {
+                        Pattern::Wildcard => binds.push(None),
+                        Pattern::Binding(name) => binds.push(Some(name.as_str())),
+                        _ => return ctx.poison(),
+                    }
+                }
+                if seen.contains(&vid) {
+                    continue;
+                }
+                seen.push(vid);
+                earms.push(EArm { variant_id: vid, arity, binds, body: &a.body });
+            }
+            Pattern::Wildcard | Pattern::Binding(_) => catch_body = Some(&a.body),
+            _ => return ctx.poison(),
+        }
+    }
+
+    // Exaustividade: ou um `_` catch-all, ou TODAS as variantes do enum cobertas. Sem cobertura
+    // total nem catch-all → fallback (o interpretador daria E0547 em runtime conforme o valor).
+    let tid = match type_id {
+        Some(t) => t,
+        None => return ctx.poison(),
+    };
+    let total_variants = ctx.prog.enums[tid as usize].variants.len();
+    let exhaustive = catch_body.is_some() || seen.len() == total_variants;
+    if !exhaustive {
+        return ctx.poison();
+    }
+
+    // slot do enum + slot do resultado (tipo determinado pelo 1º braço; os outros têm de bater).
+    let eslot = ctx.b.new_local("__mv_e", Ty::Dynamic);
+    ctx.b.emit_store(eslot, scrut);
+    let e1 = ctx.b.emit(MInst::Load(eslot), Ty::Dynamic);
+    let vsel = ctx.b.emit(MInst::EnumVariant { value: e1 }, Ty::I64);
+
+    let after = ctx.b.new_block();
+    let default_bb = ctx.b.new_block();
+    let mut cases: Vec<(i64, BlockId)> = Vec::new();
+    let mut plan: Vec<EnumArmPlan> = Vec::new();
+    for arm in &earms {
+        let bb = ctx.b.new_block();
+        cases.push((i64::from(arm.variant_id), bb));
+        plan.push((bb, arm.body, arm.binds.clone(), arm.arity));
+    }
+    ctx.b.terminate(Terminator::Switch { scrutinee: vsel, cases, default: default_bb });
+
+    // Emite cada braço (liga campos + avalia a cauda) SEM ainda escrever no slot — guardamos o
+    // `(bb, valor)`. Depois UNIFICAMOS os tipos: se todos batem, é o tipo do slot; se diferem mas
+    // são todos boxáveis, o tipo comum é `Dynamic` (boxamos cada um). Espelha o interpretador,
+    // dinâmico: `match` cujos braços produzem tipos diferentes devolve o valor dinâmico de cada um.
+    let lower_arm = |ctx: &mut Ctx, bb: BlockId, body: &Block, binds: &[Option<&str>], arity: usize|
+     -> Option<(BlockId, MVal)> {
+        ctx.b.switch_to(bb);
+        ctx.push_scope();
+        for (i, bind) in binds.iter().enumerate().take(arity) {
+            if let Some(name) = bind {
+                let e = ctx.b.emit(MInst::Load(eslot), Ty::Dynamic);
+                let f = ctx.b.emit(MInst::EnumField { value: e, index: i as u32 }, Ty::Dynamic);
+                let l = ctx.b.new_local(name, Ty::Dynamic);
+                ctx.b.emit_store(l, f);
+                ctx.define(name, l, Ty::Dynamic);
+            }
+        }
+        let v = lower_arm_body_value(ctx, body);
+        ctx.pop_scope();
+        let v = v?;
+        if ctx.b.is_terminated() {
+            return None; // a cauda terminou o fluxo (ex.: `return`) — fora do subset de match-expr
+        }
+        // o bloco corrente (após lower do corpo) pode diferir de `bb` (if/match aninhado no corpo).
+        Some((ctx.b.current, v))
+    };
+
+    let mut results: Vec<(BlockId, MVal)> = Vec::with_capacity(plan.len() + 1);
+    for (bb, body, binds, arity) in &plan {
+        match lower_arm(ctx, *bb, body, binds, *arity) {
+            Some(r) => results.push(r),
+            None => return ctx.poison(),
+        }
+    }
+    // o default: catch-all (produz valor) OU — match exaustivo sem catch-all — acende E0547 e
+    // produz um placeholder (provavelmente inalcançável; mesma semântica E0547 do interpretador).
+    let has_catch = catch_body.is_some();
+    if let Some(cbody) = catch_body {
+        match lower_arm(ctx, default_bb, cbody, &[], 0) {
+            Some(r) => results.push(r),
+            None => return ctx.poison(),
+        }
+    }
+
+    // unifica o tipo dos resultados.
+    let first_ty = ctx.ty_of(results[0].1);
+    let all_same = results.iter().all(|(_, v)| ctx.ty_of(*v) == first_ty);
+    let unified = if all_same { first_ty.clone() } else { Ty::Dynamic };
+
+    // cria o slot de resultado e, em cada bloco-de-saída do braço, boxa (se preciso) + store + Br.
+    let result_slot = ctx.b.new_local("__mv_r", unified.clone());
+    for (bb, v) in &results {
+        ctx.b.switch_to(*bb);
+        let stored = if ctx.ty_of(*v) == unified {
+            *v
+        } else if unified.is_dynamic() {
+            let bv = ctx.box_to_dynamic(*v);
+            if ctx.poisoned {
+                return bv;
+            }
+            bv
+        } else {
+            return ctx.poison();
+        };
+        ctx.b.emit_store(result_slot, stored);
+        ctx.b.terminate(Terminator::Br(after));
+    }
+
+    // se exaustivo SEM catch-all, o default sinaliza E0547 e escreve um placeholder.
+    if !has_catch {
+        ctx.b.switch_to(default_bb);
+        ctx.b.emit(MInst::MatchFail, Ty::Unit);
+        let dv = if unified.is_dynamic() {
+            // placeholder dinâmico: boxa um inteiro 0 (inalcançável; só para tipar o store).
+            let z = ctx.b.emit(MInst::ConstInt(0), Ty::I64);
+            ctx.box_to_dynamic(z)
+        } else {
+            default_value(ctx, &unified)
+        };
+        if ctx.poisoned {
+            return dv;
+        }
+        ctx.b.emit_store(result_slot, dv);
+        ctx.b.terminate(Terminator::Br(after));
+    }
+
+    ctx.b.switch_to(after);
+    ctx.b.emit(MInst::Load(result_slot), unified)
+}
+
 /// Baixa uma condição (`if`/`while`) para um `Bool`. Int/float → `!= 0`; bool → o
 /// próprio. Curto-circuito de `&&`/`||` é tratado em `lower_logical`.
 fn lower_cond(ctx: &mut Ctx, e: &Expr) -> MVal {
@@ -1293,7 +1743,16 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                 }
                 v
             }
-            None => ctx.poison(),
+            // Uma variante NULÁRIA de enum (`Empty`) resolve directamente para o valor de enum
+            // (como o interpretador, que define `Empty` no env como `Value::Enum{payload: []}`).
+            None => match ctx.variant_idx.get(name.as_str()).copied() {
+                Some((type_id, variant_id, 0)) => {
+                    lower_enum_ctor(ctx, type_id, variant_id, 0, &[])
+                }
+                // um nome de variante COM campos usado sem os aplicar (`Circle` sozinho) é um
+                // construtor chamável no interpretador (`EnumCtor`) — fora do subset nativo.
+                _ => ctx.poison(),
+            },
         },
         Expr::Unary { op: UnOp::Neg, expr } => {
             let v = lower_expr_mir(ctx, expr);
@@ -1550,6 +2009,20 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
             .b
             .emit(MInst::StrConst(s.clone().into_bytes()), Ty::Str),
         Expr::Call { callee, args } => lower_call(ctx, callee, args),
+        // `match` em posição de VALOR (`return match s { ... }`, `let x = match ...`) sobre um
+        // ENUM (AEP-0019 Fase 4). As outras formas (int/Result match-expr) mantêm-se fora do subset
+        // (fallback, como sempre). Cada braço produz o valor da sua última expressão.
+        Expr::Match { scrutinee, arms } => {
+            let is_enum = arms.iter().any(|a| match &a.pattern {
+                Pattern::Ctor(n, _) => ctx.variant_idx.contains_key(n.as_str()),
+                _ => false,
+            });
+            if is_enum {
+                lower_match_enum_value(ctx, scrutinee, arms)
+            } else {
+                ctx.poison()
+            }
+        }
         // operador `?` (`Expr::Try`) → diamante de CFG sobre `is_ok` (AEP-0019 Fase 4).
         Expr::Try { expr } => lower_try(ctx, expr),
         // interpolação de string (`"...${x}..."`) → fold de `StrConcat` (AEP-0019 Fase 4).
@@ -1698,6 +2171,39 @@ fn lower_result_ctor(ctx: &mut Ctx, is_ok: bool, payload: &Expr) -> MVal {
         MInst::ResultErr { value: bp }
     };
     ctx.b.emit(inst, Ty::Dynamic)
+}
+
+/// `Circle(2.0)`/`Empty` — constrói um valor de enum. Cada campo é boxado para `AyValue`; o
+/// resultado é um `AyValue` Enum (Dynamic). Aridade errada (≠ nº de campos declarado) → fallback
+/// (o interpretador erra com E05xx; deixamo-lo a ele dar a mensagem exacta). Um campo não boxável
+/// (struct/tuplo/lista escalar como payload) → `box_to_dynamic` faz poison. Espelha `Value::Enum`.
+fn lower_enum_ctor(
+    ctx: &mut Ctx,
+    type_id: u32,
+    variant_id: u32,
+    arity: usize,
+    args: &[Expr],
+) -> MVal {
+    if args.len() != arity {
+        return ctx.poison(); // aridade errada → o interpretador é a verdade (E05xx)
+    }
+    let mut argv: Vec<MVal> = Vec::with_capacity(arity);
+    for a in args {
+        let v = lower_expr_mir(ctx, a);
+        let bv = ctx.box_to_dynamic(v);
+        if ctx.poisoned {
+            return bv;
+        }
+        argv.push(bv);
+    }
+    ctx.b.emit(
+        MInst::EnumNew {
+            type_id,
+            variant_id,
+            args: argv,
+        },
+        Ty::Dynamic,
+    )
 }
 
 /// `is_ok(r)`/`is_err(r)` (forma livre) → `ResultIsOk` (negado para `is_err`). `r` boxado p/
@@ -2125,6 +2631,11 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                 return lower_result_unwrap_or(ctx, &args[0], &args[1]);
             }
             _ => {}
+        }
+        // Construção de uma variante de enum com campos: `Circle(2.0)`, `Rect(3.0, 4.0)`.
+        // (As nulárias `Empty` são `Expr::Ident` — tratadas no lowering de `Ident`.)
+        if let Some(&(type_id, variant_id, arity)) = ctx.variant_idx.get(n.as_str()) {
+            return lower_enum_ctor(ctx, type_id, variant_id, arity, args);
         }
     }
 

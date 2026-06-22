@@ -1041,6 +1041,71 @@ impl<'ctx> Codegen<'ctx> {
                 self.retain_ty(&Ty::Dynamic, p)?; // toma a sua própria +1
                 some(p)
             }
+            // ── Enums (tipos-soma) + match (AEP-0019 Fase 4) ──────────────────────────
+            Inst::EnumNew { type_id, variant_id, args } => {
+                // enum_new(type_id, variant_id, nfields) -> AyValue (Enum; +1, dono); depois
+                // set_field por campo (que RETÉM o payload de heap de cada um).
+                let i64t = self.ctx.i64_type();
+                let new = self.module.get_function("ayize_rt_enum_new")?;
+                let ev = self
+                    .builder
+                    .build_call(
+                        new,
+                        &[
+                            i64t.const_int(u64::from(*type_id), false).into(),
+                            i64t.const_int(u64::from(*variant_id), false).into(),
+                            i64t.const_int(args.len() as u64, false).into(),
+                        ],
+                        "enumnew",
+                    )
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                let setf = self.module.get_function("ayize_rt_enum_set_field")?;
+                for a in args {
+                    let av = self.val(values, *a)?; // AyValue (Dynamic)
+                    self.builder
+                        .build_call(setf, &[ev.into(), av.into()], "enumfield")
+                        .ok()?;
+                }
+                some(ev)
+            }
+            Inst::EnumVariant { value } => {
+                // enum_variant(AyValue) -> i64 (o variant_id, para o switch do match).
+                let f = self.module.get_function("ayize_rt_enum_variant")?;
+                let v = self.val(values, *value)?;
+                let r = self
+                    .builder
+                    .build_call(f, &[v.into()], "enumvar")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::EnumField { value, index } => {
+                // enum_field(AyValue, i64) -> AyValue. O runtime RETÉM o campo (+1) → é um
+                // temporário-DONO (sobrevive para lá da vida do enum), libertado no fim do bloco.
+                let i64t = self.ctx.i64_type();
+                let f = self.module.get_function("ayize_rt_enum_field")?;
+                let v = self.val(values, *value)?;
+                let r = self
+                    .builder
+                    .build_call(
+                        f,
+                        &[v.into(), i64t.const_int(u64::from(*index), false).into()],
+                        "enumfld",
+                    )
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
+            Inst::MatchFail => {
+                // acende o flag E0547 (ramo default inalcançável de um match-expr exaustivo).
+                let f = self.module.get_function("ayize_rt_match_fail")?;
+                self.builder.build_call(f, &[], "matchfail").ok()?;
+                Some(None)
+            }
             // ── Mapas e conjuntos (AEP-0019 Fase 4) ──────────────────────────────────
             Inst::MapNew { pairs } => {
                 let new = self.module.get_function("ayize_rt_map_new")?;
@@ -1848,6 +1913,23 @@ impl<'ctx> Codegen<'ctx> {
         // não contamine esta. (O flag de overflow é por-módulo, reiniciado a cada JIT.)
         ayize_rt::ayize_rt_dyn_error_clear();
 
+        // Regista os nomes das variantes dos enums no runtime (registo global in-process) antes de
+        // correr `main` — para o `Display` imprimir `Circle(2.0)`/`Empty` igual ao interpretador.
+        // No JIT chamamos a fn Rust directamente (mesmo processo); no AOT é o prólogo do C-entry.
+        for (type_id, e) in self.mir.enums.iter().enumerate() {
+            for (variant_id, (name, _)) in e.variants.iter().enumerate() {
+                // SAFETY: `name` é uma string Rust válida (bytes UTF-8, len correcto).
+                unsafe {
+                    ayize_rt::ayize_rt_enum_register(
+                        type_id as i64,
+                        variant_id as i64,
+                        name.as_ptr(),
+                        name.len() as i64,
+                    );
+                }
+            }
+        }
+
         // SAFETY: a assinatura bate com a declarada, e o módulo foi verificado.
         let result = unsafe {
             if ret_unit {
@@ -1960,6 +2042,35 @@ impl<'ctx> Codegen<'ctx> {
     ///     (os `print` já produziram a saída) e devolve 0 — sem formatar nada.
     ///
     /// Gerar a entrada em IR evita um ficheiro `.c` separado — liga-se à libc + runtime.
+    /// Emite, na posição corrente do builder, uma chamada a `ayize_rt_enum_register` por cada
+    /// variante de cada enum do programa — injetando a tabela de nomes (type_id, variant_id →
+    /// nome) que o `Display` do runtime usa. Os nomes são arrays `i8` globais (constantes). É um
+    /// no-op se o programa não tem enums.
+    fn emit_enum_registration(&self) -> Option<()> {
+        let reg = self.module.get_function("ayize_rt_enum_register")?;
+        let i64t = self.ctx.i64_type();
+        for (type_id, e) in self.mir.enums.iter().enumerate() {
+            for (variant_id, (name, _arity)) in e.variants.iter().enumerate() {
+                let bytes = name.as_bytes();
+                let gname = format!("enumname_{type_id}_{variant_id}");
+                let ptr = self.global_bytes(bytes, &gname)?;
+                self.builder
+                    .build_call(
+                        reg,
+                        &[
+                            i64t.const_int(type_id as u64, false).into(),
+                            i64t.const_int(variant_id as u64, false).into(),
+                            ptr.into(),
+                            i64t.const_int(bytes.len() as u64, false).into(),
+                        ],
+                        "enumreg",
+                    )
+                    .ok()?;
+            }
+        }
+        Some(())
+    }
+
     fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: MainRet) -> Option<()> {
         let i32t = self.ctx.i32_type();
         let i8ptr = self.ctx.ptr_type(AddressSpace::default());
@@ -1968,6 +2079,10 @@ impl<'ctx> Codegen<'ctx> {
         let main_fn = self.module.add_function("main", i32t.fn_type(&[], false), None);
         let entry = self.ctx.append_basic_block(main_fn, "entry");
         self.builder.position_at_end(entry);
+
+        // regista os nomes das variantes dos enums ANTES de correr `main` (o `Display` precisa
+        // deles para imprimir `Circle(2.0)`/`Empty` igual ao interpretador).
+        self.emit_enum_registration()?;
 
         // chama a `main` da Ayize.
         let call = self.builder.build_call(ayize_main, &[], "r").ok()?;
@@ -2258,6 +2373,12 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_set_diff", ayize_rt::ayize_rt_set_diff as *const () as usize),
         ("ayize_rt_set_to_list", ayize_rt::ayize_rt_set_to_list as *const () as usize),
         ("ayize_rt_set_elem_at", ayize_rt::ayize_rt_set_elem_at as *const () as usize),
+        ("ayize_rt_enum_new", ayize_rt::ayize_rt_enum_new as *const () as usize),
+        ("ayize_rt_enum_set_field", ayize_rt::ayize_rt_enum_set_field as *const () as usize),
+        ("ayize_rt_enum_variant", ayize_rt::ayize_rt_enum_variant as *const () as usize),
+        ("ayize_rt_enum_field", ayize_rt::ayize_rt_enum_field as *const () as usize),
+        ("ayize_rt_enum_register", ayize_rt::ayize_rt_enum_register as *const () as usize),
+        ("ayize_rt_match_fail", ayize_rt::ayize_rt_match_fail as *const () as usize),
     ];
     for (name, addr) in table {
         if let Some(fv) = module.get_function(name) {
@@ -2406,6 +2527,19 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_set_diff", ptr.fn_type(&[ptr.into(), ptr.into()], false));
     decl("ayize_rt_set_to_list", ptr.fn_type(&[ptr.into()], false));
     decl("ayize_rt_set_elem_at", ayv.fn_type(&[ptr.into(), i64t.into()], false));
+    // ── Enums (tipos-soma) + match (AEP-0019 Fase 4) ──
+    // enum_new(type_id, variant_id, nfields)->AyValue; enum_set_field(AyValue, AyValue);
+    // enum_variant(AyValue)->i64; enum_field(AyValue, i64)->AyValue;
+    // enum_register(type_id, variant_id, name_ptr, len); match_fail()
+    decl("ayize_rt_enum_new", ayv.fn_type(&[i64t.into(), i64t.into(), i64t.into()], false));
+    decl("ayize_rt_enum_set_field", void.fn_type(&[ayvt.into(), ayvt.into()], false));
+    decl("ayize_rt_enum_variant", i64t.fn_type(&[ayvt.into()], false));
+    decl("ayize_rt_enum_field", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
+    decl(
+        "ayize_rt_enum_register",
+        void.fn_type(&[i64t.into(), i64t.into(), ptr.into(), i64t.into()], false),
+    );
+    decl("ayize_rt_match_fail", void.fn_type(&[], false));
 }
 
 /// `true` se a instrução PRODUZ um temporário refcontado DONO (refcount +1) que precisa de
@@ -2437,6 +2571,11 @@ fn inst_owns_ref(inst: &Inst) -> bool {
         | Inst::ResultOk { .. }
         | Inst::ResultErr { .. }
         | Inst::ResultPayload { .. }
+        // Enums (AEP-0019 Fase 4): `EnumNew` aloca a célula (+1); `EnumField` devolve um campo que
+        // o runtime JÁ reteve (+1) → ambos `Dynamic`, libertados por `val_release` no fim do bloco.
+        // `EnumVariant` produz um I64 (não é dono).
+        | Inst::EnumNew { .. }
+        | Inst::EnumField { .. }
         // Mapas/conjuntos (AEP-0019 Fase 4): `MapNew`/`SetNew`/`SetBinOp` alocam um objecto novo
         // boxado num `AyValue` (+1); `MapGet`/`MapGetOrNil`/`MapRemove`/`MapKeyAt`/`SetElemAt`
         // devolvem um `AyValue` cujo payload de heap o runtime JÁ reteve (+1) → todos `Dynamic`,
@@ -3249,6 +3388,26 @@ mod tests {
     fn leakfree_result_in_list() {
         // Result a viver numa lista heterogénea, construída a cada iteração → release recursivo.
         let src = "fn main() {\n  let mut i = 0\n  while i < 50000 {\n    let xs = [Ok(i), Err(\"e\")]\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_enum_loop() {
+        // STRESS: cria valores de enum com payloads de STRING + LISTA num laço, faz match (que liga
+        // e usa os campos via EnumField, retido) → o release recursivo da célula AyEnum (+ payloads
+        // de heap) tem de a deixar leak-free. Um double-free no release recursivo faria crash.
+        let src = "enum Box { S(string), L(int) } \
+                   fn area(b) { return match b { S(s) => s, L(n) => \"n\" } } \
+                   fn main() {\n  let mut i = 0\n  while i < 50000 {\n    let b = S(\"hi \" + \"x\")\n    let r = area(b)\n    print(r)\n    i = i + 1\n  }\n}";
+        assert_eq!(live_delta(src), 0);
+    }
+
+    #[test]
+    fn leakfree_enum_in_list() {
+        // valores de enum (payload de string) a viver numa lista heterogénea, construída a cada
+        // iteração → release recursivo da lista solta cada AyEnum, que solta o seu payload.
+        let src = "enum Box { S(string), E } \
+                   fn main() {\n  let mut i = 0\n  while i < 50000 {\n    let xs = [S(\"a\" + \"b\"), E]\n    i = i + 1\n  }\n}";
         assert_eq!(live_delta(src), 0);
     }
 
