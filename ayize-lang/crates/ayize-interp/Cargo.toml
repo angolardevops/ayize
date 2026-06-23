@@ -14,6 +14,9 @@ parquet = ["ayize-stdlib/parquet"]
 # Liga as ligações do módulo `sql` (drivers SQLite/Postgres/MySQL). Opcional —
 # encaminha para `ayize-stdlib/sql`. Sem ela, `import sql` dá um erro limpo.
 sql = ["ayize-stdlib/sql"]
+# Backend de transporte distribuído MPI (AEP-21). Encaminha para `ayize-stdlib/mpi`. Sem ela,
+# `dist.mpi()` dá um erro limpo. Requer `libmpi` (OpenMPI) e correr sob `mpirun`.
+mpi = ["ayize-stdlib/mpi"]
 
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }
