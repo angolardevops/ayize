@@ -153,6 +153,46 @@ mod tests {
 
     #[cfg(feature = "gpu-wgpu")]
     #[test]
+    fn wgpu_matmul_bias_act_fundido_igual_ao_cpu() {
+        // Kernel FUNDIDO (AEP-20): act(A@B + bias) num launch == matmul+bias+act no CPU, para
+        // todas as activações (0=none, 1=relu, 2=gelu). Adapter por software (Lavapipe) se preciso.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let cpu = CpuDevice::new(&detect());
+        let (m, k, n) = (3usize, 4usize, 2usize);
+        let a: Vec<f32> = (0..m * k).map(|i| i as f32 * 0.3 - 1.0).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| i as f32 * 0.2 - 0.5).collect();
+        let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.7 - 0.3).collect();
+        let gelu = |x: f32| {
+            let inner = 0.797_884_6 * (x + 0.044715 * x * x * x);
+            0.5 * x * (1.0 + inner.tanh())
+        };
+        for act in 0u32..3 {
+            let got = gpu.matmul_bias_act(&a, &b, &bias, m, n, k, act);
+            // referência CPU: matmul → +bias (por coluna) → activação.
+            let mm = cpu.matmul(&a, &b, m, n, k);
+            let mut want = vec![0.0f32; m * n];
+            for r in 0..m {
+                for c in 0..n {
+                    let v = mm[r * n + c] + bias[c];
+                    want[r * n + c] = match act {
+                        1 => v.max(0.0),
+                        2 => gelu(v),
+                        _ => v,
+                    };
+                }
+            }
+            assert_eq!(got.len(), want.len());
+            for (x, y) in got.iter().zip(&want) {
+                assert!((x - y).abs() < 1e-4, "act {act}: fundido {x} vs cpu {y}");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
     fn matmul_residente_encadeado() {
         // A @ B @ C com o intermédio B@C a ficar RESIDENTE na GPU (sem download).
         // C é a identidade → B@C = B → A@B = [[19,22],[43,50]].
