@@ -2798,14 +2798,21 @@ fn link_object(
     let linkers = ["cc", "clang", "gcc"];
     let mut last_err = String::new();
     for linker in linkers {
-        let result = Command::new(linker)
-            .arg(obj_path)
+        let mut cmd = Command::new(linker);
+        cmd.arg(obj_path)
             .arg(rt_lib)
             // libs de sistema de que a staticlib de Rust depende.
             .args(["-lpthread", "-ldl", "-lm"])
+            // `--gc-sections` deixa o linker remover secções não-alcançáveis (a cola C + o que o
+            // DCE conseguir). `-s` REMOVE a tabela de símbolos/debug do binário final — a stdlib
+            // embutida em AOT (Fase 5: gestão de tamanho) encolhe ~50% (ex.: um programa que usa
+            // a stdlib passa de ~12,6 MB para ~5,8 MB). Os binários nativos de produção são
+            // *stripped* por convenção (como `cargo build --release` com `strip=true`).
+            .arg("-Wl,--gc-sections")
+            .arg("-s")
             .arg("-o")
-            .arg(out_path)
-            .output();
+            .arg(out_path);
+        let result = cmd.output();
         match result {
             Ok(out) if out.status.success() => return Ok(()),
             Ok(out) => {
