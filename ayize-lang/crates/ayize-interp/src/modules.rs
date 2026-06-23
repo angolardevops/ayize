@@ -244,6 +244,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("all_gather", dist_all_gather),
                 ("broadcast", dist_broadcast),
                 ("tcp", dist_tcp),
+                ("tcp_ring", dist_tcp_ring),
                 ("mpi", dist_mpi),
             ],
         )),
@@ -1911,6 +1912,17 @@ fn dist_tcp(args: &[Value]) -> Result<Value, String> {
     let world = req_count(args, 1, "tcp world")?;
     let addr = arg_str(args, 2, "tcp addr")?;
     let t = ayize_stdlib::transport::TcpTransport::connect(rank, world, &addr)?;
+    Ok(obj("TcpTransport", std::cell::RefCell::new(t)))
+}
+
+/// `dist.tcp_ring(rank, world, addr)` → transporte TCP com all_reduce em ANEL (bandwidth-optimal,
+/// sem o gargalo do coordenador) — AEP-21. Mesmo-host (loopback); multi-host → usar `dist.mpi`. Os
+/// outros colectivos continuam pelo coordenador.
+fn dist_tcp_ring(args: &[Value]) -> Result<Value, String> {
+    let rank = req_count(args, 0, "tcp_ring rank")?;
+    let world = req_count(args, 1, "tcp_ring world")?;
+    let addr = arg_str(args, 2, "tcp_ring addr")?;
+    let t = ayize_stdlib::transport::TcpTransport::connect_ring(rank, world, &addr)?;
     Ok(obj("TcpTransport", std::cell::RefCell::new(t)))
 }
 
