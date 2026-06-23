@@ -17,6 +17,17 @@ struct Dims {
     _pad: u32,
 }
 
+/// Dimensões da flash-attention (uniform, 16 bytes): nº de posições `s`, dimensão de cabeça `d`,
+/// factor de escala (1/√d), e flag `causal` (0/1).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct AttnDims {
+    s: u32,
+    d: u32,
+    scale: f32,
+    causal: u32,
+}
+
 const MATMUL_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, pad: u32 };
 @group(0) @binding(0) var<storage, read> a: array<f32>;
@@ -67,6 +78,82 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         acc = 0.5 * acc * (1.0 + tanh(inner));
     }
     out[row * d.n + col] = acc;
+}
+"#;
+
+// FLASH-ATTENTION (AEP-20): O = softmax(Q·Kᵀ · escala) · V SEM materializar a matriz de scores
+// S×S — softmax ONLINE (running max/sum) por linha de query, um thread por query. Cada thread
+// mantém só o acumulador O[i] (tamanho `d`) + 2 escalares (m, l), por isso a memória é O(S·d) e não
+// O(S²) — é o kernel que torna o contexto longo viável. `head_dim` ≤ 128 (cap do array local).
+// Causal opcional (`causal != 0`): a query `i` só atende às chaves `j ≤ i`. Bindings: q, k, v, out, dims.
+const FLASH_ATTN_WGSL: &str = r#"
+struct AttnDims { s: u32, d: u32, scale: f32, causal: u32 };
+@group(0) @binding(0) var<storage, read> q: array<f32>;
+@group(0) @binding(1) var<storage, read> k: array<f32>;
+@group(0) @binding(2) var<storage, read> v: array<f32>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<uniform> dm: AttnDims;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= dm.s) { return; }
+    let d = dm.d;
+    var acc: array<f32, 128>;
+    for (var t: u32 = 0u; t < d; t = t + 1u) { acc[t] = 0.0; }
+    var m = -3.0e38;   // running max
+    var l = 0.0;       // running sum dos exp
+    let last = select(dm.s, i + 1u, dm.causal != 0u); // causal → só j ≤ i
+    for (var j: u32 = 0u; j < last; j = j + 1u) {
+        var s = 0.0;
+        for (var t: u32 = 0u; t < d; t = t + 1u) {
+            s = s + q[i * d + t] * k[j * d + t];
+        }
+        s = s * dm.scale;
+        let m_new = max(m, s);
+        let corr = exp(m - m_new);
+        let p = exp(s - m_new);
+        l = l * corr + p;
+        for (var t: u32 = 0u; t < d; t = t + 1u) {
+            acc[t] = acc[t] * corr + p * v[j * d + t];
+        }
+        m = m_new;
+    }
+    for (var t: u32 = 0u; t < d; t = t + 1u) {
+        out[i * d + t] = acc[t] / l;
+    }
+}
+"#;
+
+// SOFTMAX + CROSS-ENTROPY FUNDIDO (AEP-20): o passo final do treino de LLM. Por LINHA (um thread),
+// calcula a softmax estável (max+sum num passo), a loss `-log(p[target])` e o gradiente
+// `(softmax − onehot)` num único kernel, sem materializar as probabilidades numa segunda passagem.
+// `d.m` = nº de linhas, `d.n` = vocab. `targets[r]` é o índice da classe correta (como f32). Saídas:
+// `grad` (rows×vocab) e `loss` (rows). Bindings: logits, targets, grad, loss, dims.
+const SOFTMAX_CE_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, pad: u32 };
+@group(0) @binding(0) var<storage, read> logits: array<f32>;
+@group(0) @binding(1) var<storage, read> targets: array<f32>;
+@group(0) @binding(2) var<storage, read_write> grad: array<f32>;
+@group(0) @binding(3) var<storage, read_write> loss: array<f32>;
+@group(0) @binding(4) var<uniform> d: Dims;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let r = gid.x;
+    if (r >= d.m) { return; }
+    let base = r * d.n;
+    var mx = -3.0e38;
+    for (var c: u32 = 0u; c < d.n; c = c + 1u) { mx = max(mx, logits[base + c]); }
+    var sum = 0.0;
+    for (var c: u32 = 0u; c < d.n; c = c + 1u) { sum = sum + exp(logits[base + c] - mx); }
+    let tgt = u32(targets[r]);
+    for (var c: u32 = 0u; c < d.n; c = c + 1u) {
+        let p = exp(logits[base + c] - mx) / sum;
+        grad[base + c] = p - select(0.0, 1.0, c == tgt);
+    }
+    let pt = exp(logits[base + tgt] - mx) / sum;
+    loss[r] = -log(pt);
 }
 "#;
 
@@ -317,6 +404,8 @@ pub struct WgpuDevice {
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline, // matmul
     mm_bias_act_pipe: wgpu::ComputePipeline, // matmul + bias + activação (fundido, AEP-20)
+    flash_pipe: wgpu::ComputePipeline,         // flash-attention (AEP-20)
+    sm_ce_pipe: wgpu::ComputePipeline,         // softmax+cross-entropy fundido (AEP-20)
     add_pipe: wgpu::ComputePipeline,
     relu_pipe: wgpu::ComputePipeline,
     tr_pipe: wgpu::ComputePipeline,
@@ -375,6 +464,8 @@ impl WgpuDevice {
 
         let pipeline = make_pipe(&device, MATMUL_WGSL, "matmul");
         let mm_bias_act_pipe = make_pipe(&device, MATMUL_BIAS_ACT_WGSL, "matmul_bias_act");
+        let flash_pipe = make_pipe(&device, FLASH_ATTN_WGSL, "flash_attn");
+        let sm_ce_pipe = make_pipe(&device, SOFTMAX_CE_WGSL, "softmax_ce");
         let add_pipe = make_pipe(&device, ADD_WGSL, "add");
         let relu_pipe = make_pipe(&device, RELU_WGSL, "relu");
         let tr_pipe = make_pipe(&device, TRANSPOSE_WGSL, "transpose");
@@ -395,6 +486,8 @@ impl WgpuDevice {
             queue,
             pipeline,
             mm_bias_act_pipe,
+            flash_pipe,
+            sm_ce_pipe,
             add_pipe,
             relu_pipe,
             tr_pipe,
@@ -563,6 +656,134 @@ impl WgpuDevice {
         let biasb = self.upload(bias);
         let out = self.matmul_bias_act_into(&ab, &bb, &biasb, m, n, k, act);
         self.read(&out, m * n)
+    }
+
+    /// FLASH-ATTENTION (AEP-20): `O = softmax(Q·Kᵀ·scale)·V` sem materializar a matriz S×S, residente.
+    /// `q`/`k`/`v` são buffers `s×d` (row-major); devolve um buffer `s×d` que fica na GPU. `causal`
+    /// limita a query `i` às chaves `j ≤ i`. `d` (head_dim) ≤ 128.
+    #[allow(clippy::too_many_arguments)] // parâmetros de kernel (q, k, v, s, d, scale, causal)
+    pub fn flash_attention_into(
+        &self,
+        q: &wgpu::Buffer,
+        k: &wgpu::Buffer,
+        v: &wgpu::Buffer,
+        s: usize,
+        d: usize,
+        scale: f32,
+        causal: bool,
+    ) -> wgpu::Buffer {
+        let dev = &self.device;
+        let out = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("flash_out"),
+            size: (s * d * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let dims = AttnDims { s: s as u32, d: d as u32, scale, causal: u32::from(causal) };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("attn_dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let layout = self.flash_pipe.get_bind_group_layout(0);
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("flash-binds"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: q.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: k.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: v.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: out.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: buf_dims.as_entire_binding() },
+            ],
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("flash-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.flash_pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups((s as u32).div_ceil(64), 1, 1);
+        }
+        self.queue.submit(Some(enc.finish()));
+        out
+    }
+
+    /// Conveniência (testes): flash-attention a partir de fatias no CPU, devolvendo `O` lido de volta.
+    #[allow(clippy::too_many_arguments)] // parâmetros de kernel (q, k, v, s, d, scale, causal)
+    pub fn flash_attention(
+        &self,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        s: usize,
+        d: usize,
+        scale: f32,
+        causal: bool,
+    ) -> Vec<f32> {
+        let (qb, kb, vb) = (self.upload(q), self.upload(k), self.upload(v));
+        let out = self.flash_attention_into(&qb, &kb, &vb, s, d, scale, causal);
+        self.read(&out, s * d)
+    }
+
+    /// SOFTMAX + CROSS-ENTROPY FUNDIDO (AEP-20): dado `logits` (rows×vocab) e `targets` (rows, índice
+    /// da classe correta por linha), devolve `(loss_por_linha, grad)` onde `grad = softmax − onehot`
+    /// (rows×vocab) — num único kernel, sem materializar as probabilidades. É a *head* do treino LLM.
+    pub fn softmax_cross_entropy(
+        &self,
+        logits: &[f32],
+        targets: &[usize],
+        rows: usize,
+        vocab: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let dev = &self.device;
+        let lb = self.upload(logits);
+        let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
+        let tb = self.upload(&tf);
+        let grad = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ce_grad"),
+            size: (rows * vocab * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let loss = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ce_loss"),
+            size: (rows * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let dims = Dims { m: rows as u32, n: vocab as u32, k: 0, _pad: 0 };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let layout = self.sm_ce_pipe.get_bind_group_layout(0);
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ce-binds"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: lb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: tb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: grad.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: loss.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: buf_dims.as_entire_binding() },
+            ],
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ce-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.sm_ce_pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups((rows as u32).div_ceil(64), 1, 1);
+        }
+        self.queue.submit(Some(enc.finish()));
+        (self.read(&loss, rows), self.read(&grad, rows * vocab))
     }
 
     /// Multiplica uma **cadeia** de matrizes `A0 @ A1 @ … @ An` mantendo os intermédios
