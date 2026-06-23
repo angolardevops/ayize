@@ -82,6 +82,19 @@ pub fn is_callback_fn(module: &str, func: &str) -> bool {
     )
 }
 
+/// `true` se `module.func` é uma função de DADOS-PARALELOS que corre o seu callback em
+/// THREADS-WORKER (AEP-0022). Distinta de `is_callback_fn` (callbacks síncronos same-thread): aqui o
+/// callback atravessa para outra thread. É SEGURO porque (a) o callback nativo é *snapshotável* —
+/// `fn_ptr` (`Send`) + capturas DEEP-COPIADAS — e cada worker reconstrói o ambiente nativo
+/// THREAD-LOCAL (refcount não-atómico nunca partilhado; ver `ayize-rt-std::native_dispatch`); (b) o
+/// flag de erro do runtime é thread-local; (c) a stdlib chamada em workers é a MESMA que o
+/// `parallel.map` do interpretador já corre em workers (mesma concorrência, sem regressão). Closures
+/// NÃO-snapshotáveis (capturam um Object) correm SERIAL em `par_map` (correto, não aborta o AOT).
+/// Só `parallel.map` (o `parallel.go` devolve um handle de tarefa → fica em fallback honesto).
+pub fn is_native_parallel_fn(module: &str, func: &str) -> bool {
+    matches!((module, func), ("parallel", "map"))
+}
+
 /// `true` se `module.func` é uma função EFEITOSA (io/fs/os/net/http/sql) chamável no nativo via a
 /// ponte (AEP-0022 Fase 4). O binário nativo executa o MESMO efeito de SO que o interpretador, pois
 /// ambos despacham pelo MESMO código Rust de `ayize-stdlib` (já ligado em `libayize_rt_std.a`); o

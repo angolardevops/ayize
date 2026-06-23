@@ -100,14 +100,21 @@ pub extern "C" fn ayize_rt_live_count() -> i64 {
     LIVE.load(Ordering::Relaxed)
 }
 
-/// Flag de erro de runtime dos valores DINÂMICOS (`AyValue`). As operações `ayize_rt_dyn_*`
-/// e `ayize_rt_unbox_*` acendem-no (guardando o código de erro) em vez de entrar em pânico —
-/// porque correm dentro do código gerado (JIT/AOT), onde um pânico de Rust seria UB ao cruzar
-/// a fronteira FFI. O caminho de erro espelha o mecanismo do flag de overflow do `llvm.rs`:
-/// depois de `main` correr, o código gerado lê este flag; != 0 → no JIT cai no interpretador
-/// (que reporta o código/mensagem exactos), no AOT aborta. Guarda o CÓDIGO numérico (501/510/
-/// 521) do erro que disparou (o último a disparar; basta para distinguir a classe).
-static DYN_ERROR: AtomicI64 = AtomicI64::new(0);
+// Flag de erro de runtime dos valores DINÂMICOS (`AyValue`). As operações `ayize_rt_dyn_*`
+// e `ayize_rt_unbox_*` acendem-no (guardando o código de erro) em vez de entrar em pânico —
+// porque correm dentro do código gerado (JIT/AOT), onde um pânico de Rust seria UB ao cruzar
+// a fronteira FFI. O caminho de erro espelha o mecanismo do flag de overflow do `llvm.rs`:
+// depois de `main` correr, o código gerado lê este flag; != 0 → no JIT cai no interpretador
+// (que reporta o código/mensagem exactos), no AOT aborta. Guarda o CÓDIGO numérico (501/510/
+// 521) do erro que disparou (o último a disparar; basta para distinguir a classe).
+// THREAD-LOCAL (não partilhado): cada thread (a principal e cada worker de `parallel.map`/
+// `parallel.go`) tem o SEU flag. Isto torna a deteção de erro CORRETA sob execução nativa
+// concorrente — uma worker que erra não acende o flag de outra (cada chamada de callback nativo
+// faz limpa→chama→lê à sua volta, ver `invoke_native_closure`). No caso single-thread (o comum)
+// comporta-se exatamente como antes.
+thread_local! {
+    static DYN_ERROR: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+}
 
 /// Códigos de erro de runtime, alinhados com o interpretador (`ayize-interp/src/codes.rs`):
 /// `E0501` divisão/resto por zero, `E0510` operação/tipo inválido, `E0521` overflow inteiro.
@@ -126,21 +133,25 @@ const ERR_NO_FIELD: i64 = 541;
 /// Acende o flag de erro dinâmico com o `code` dado (não sobrescreve um erro já presente —
 /// fica com o PRIMEIRO, que é o que o utilizador vê primeiro ao correr passo-a-passo).
 fn set_dyn_error(code: i64) {
-    let _ = DYN_ERROR.compare_exchange(0, code, Ordering::Relaxed, Ordering::Relaxed);
+    DYN_ERROR.with(|e| {
+        if e.get() == 0 {
+            e.set(code);
+        }
+    });
 }
 
 /// Lê o flag de erro dinâmico (0 = sem erro; senão o código E05xx). O código gerado lê-o
 /// depois de correr `main` (como o flag de overflow). Chamável pelo JIT/AOT e pelos testes.
 #[no_mangle]
 pub extern "C" fn ayize_rt_dyn_error() -> i64 {
-    DYN_ERROR.load(Ordering::Relaxed)
+    DYN_ERROR.with(|e| e.get())
 }
 
 /// Limpa o flag de erro dinâmico (volta a 0). Os testes chamam-no entre execuções; o JIT
 /// (`run_main`) chama-o ANTES de correr `main` para partir de um estado limpo.
 #[no_mangle]
 pub extern "C" fn ayize_rt_dyn_error_clear() {
-    DYN_ERROR.store(0, Ordering::Relaxed);
+    DYN_ERROR.with(|e| e.set(0));
 }
 
 /// Acende o flag de erro dinâmico com um `code` E05xx arbitrário, a partir de OUTRO crate (a
@@ -2380,6 +2391,23 @@ pub unsafe extern "C" fn ayize_rt_closure_set_capture(c: AyValue, v: AyValue) {
     ayize_rt_val_retain(v);
     let caps = &mut *(*p).captures;
     caps.push(v);
+}
+
+/// O nº de capturas do ambiente de uma closure. Tag errado → E0510, devolve -1. Usado pela ponte
+/// (`ayize-rt-std`) para extrair todas as capturas (e marshalá-las → `Value`) ao construir um
+/// `NativeClosure` que possa atravessar threads (`parallel.*`).
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_n_captures(v: AyValue) -> i64 {
+    if v.tag != TAG_CLOSURE {
+        set_dyn_error(ERR_TYPE);
+        return -1;
+    }
+    let c = v.as_ptr() as *const AyClosure;
+    let caps = &*(*c).captures;
+    caps.len() as i64
 }
 
 /// O `fn_ptr` (ponteiro da função içada) de uma closure. Tag errado → E0510, devolve NULL.

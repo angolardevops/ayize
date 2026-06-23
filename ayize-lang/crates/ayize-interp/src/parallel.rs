@@ -59,6 +59,12 @@ pub(crate) enum SendValue {
     },
     EnumCtor { enum_name: String, variant: String, arity: usize },
     Enum { enum_name: String, variant: String, payload: Vec<SendValue> },
+    /// Um callback NATIVO *snapshotável* (trampolim do backend compilado, AEP-0022). Em vez de
+    /// partilhar o ambiente nativo (refcount NÃO-atómico), atravessa por: o endereço da função
+    /// içada (`fn_ptr`, um `usize` — `Send`) + as capturas DEEP-COPIADAS. Cada worker reconstrói
+    /// o ambiente nativo localmente (via o despachador registado) por-chamada. O `fn_ptr` é estável
+    /// (código JIT vivo durante a corrida / símbolo ligado em AOT).
+    NativeClosure { fn_ptr: usize, captures: Vec<SendValue> },
     /// Handle de uma fila (`queue`): o id no registo global. Atravessa threads/workers
     /// por valor (é só um índice), tal como um canal.
     Queue(usize),
@@ -96,23 +102,43 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     };
     let f = args.get(1).ok_or_else(|| err("parallel.map: falta a função (2.º argumento)".into()))?;
 
-    // `f` tem de ser uma função de 1 argumento (closure) ou uma função nativa.
+    // `f` tem de ser uma função de 1 argumento (closure), uma função nativa, ou um callback NATIVO
+    // (trampolim do backend compilado — AEP-0022). A aridade de um `NativeClosure` é a do chamador
+    // (chamamos sempre com 1 arg para `map`); o thunk valida internamente.
     match f {
         Value::Closure { params, .. } if params.len() == 1 => {}
         Value::Native(_) | Value::NativeFn(_) | Value::EnumCtor { arity: 1, .. } => {}
+        Value::NativeClosure(_) => {}
         Value::Closure { params, .. } => return Err(err(format!("parallel.map: a função tem de receber 1 argumento, recebe {}", params.len()))),
         other => return Err(err(format!("parallel.map: o 2.º argumento tem de ser uma função, não {}", crate::value::type_name(other)))),
     }
 
-    // Snapshot Send da função (uma vez) e dos elementos.
-    let sf = to_send(f).map_err(|e| err(format!("parallel.map: a função {e}")))?;
-    let elems: Vec<SendValue> = {
+    // Snapshot Send da função (uma vez) e dos elementos. Se a função/elementos NÃO forem
+    // snapshotáveis E `f` for um callback nativo, corre SERIAL (same-thread, via o thunk) em vez de
+    // erro — evita abortar o AOT e dá o MESMO resultado (a ordem é preservada). Closures nativas
+    // SNAPSHOTÁVEIS (puras / capturas-`Send`) e .az correm em paralelo como antes.
+    let snapshot = (|| -> Result<(SendValue, Vec<SendValue>), String> {
+        let sf = to_send(f).map_err(|e| format!("parallel.map: a função {e}"))?;
         let borrow = xs.borrow();
         let mut v = Vec::with_capacity(borrow.len());
         for (i, e) in borrow.iter().enumerate() {
-            v.push(to_send(e).map_err(|m| err(format!("parallel.map: elemento {i} {m}")))?);
+            v.push(to_send(e).map_err(|m| format!("parallel.map: elemento {i} {m}"))?);
         }
-        v
+        Ok((sf, v))
+    })();
+    let (sf, elems) = match snapshot {
+        Ok(pair) => pair,
+        Err(e) => {
+            if let Value::NativeClosure(nc) = f {
+                let borrow = xs.borrow();
+                let mut out = Vec::with_capacity(borrow.len());
+                for el in borrow.iter() {
+                    out.push((nc.thunk)(std::slice::from_ref(el)).map_err(err)?);
+                }
+                return Ok(Value::List(Rc::new(std::cell::RefCell::new(out))));
+            }
+            return Err(err(e));
+        }
     };
     let n = elems.len();
     if n == 0 {
@@ -200,12 +226,21 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         }
         Value::Native(f) => SendValue::Native(*f),
         Value::NativeFn(f) => SendValue::NativeFn(*f),
-        // Um callback nativo (trampolim do backend compilado, AEP-0022 Fase 3) NÃO é `Send`:
-        // o seu ambiente é uma `AyClosure` nativa com refcount NÃO-atómico, insegura de chamar
-        // em threads-worker. Erro explícito (pilar "nunca falhar em silêncio") — é o que mantém
-        // `parallel.map`/`parallel.go` em fallback honesto para callbacks nativos.
-        Value::NativeClosure(_) => {
-            return Err("é um callback nativo (não suportado em paralelo)".to_string())
+        // Um callback nativo (trampolim do backend compilado, AEP-0022). É SNAPSHOTÁVEL se tiver
+        // `fn_ptr != 0` E todas as capturas forem `Send` (deep-copiáveis): atravessa por `fn_ptr`
+        // (endereço, `Send`) + capturas em `SendValue`; cada worker reconstrói o ambiente nativo
+        // LOCALMENTE (sem partilhar a célula de refcount não-atómico). Senão (fn_ptr=0, ex.: closure
+        // do interpretador da MIR; ou captura não-`Send` como um Object) → erro explícito → fallback
+        // honesto (pilar "nunca falhar em silêncio").
+        Value::NativeClosure(nc) => {
+            if nc.fn_ptr == 0 {
+                return Err("é um callback nativo não-transferível (sem fn_ptr)".to_string());
+            }
+            let mut caps = Vec::with_capacity(nc.captures.len());
+            for c in &nc.captures {
+                caps.push(to_send_guard(c, visiting)?);
+            }
+            SendValue::NativeClosure { fn_ptr: nc.fn_ptr, captures: caps }
         }
         Value::Module { name, items } => {
             let mut out = Vec::with_capacity(items.len());
@@ -322,6 +357,23 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
                 body: Rc::new((**body).clone()),
                 env: scope.clone(),
             }
+        }
+        // Reconstrói um callback nativo NA WORKER: cada worker tem a SUA cópia das capturas; o
+        // thunk fecha sobre o `fn_ptr` + essa cópia e chama o despachador nativo registado, que
+        // reconstrói o ambiente nativo THREAD-LOCAL por-chamada (refcount não-atómico nunca
+        // partilhado entre threads). O `fn_ptr` é estável (código JIT vivo / símbolo AOT ligado).
+        SendValue::NativeClosure { fn_ptr, captures } => {
+            let fp = *fn_ptr;
+            let caps: Vec<Value> = captures.iter().map(from_send).collect();
+            let caps_for_thunk = caps.clone();
+            let thunk = move |args: &[Value]| -> Result<Value, String> {
+                crate::value::call_native_dispatch(fp, &caps_for_thunk, args)
+            };
+            Value::NativeClosure(Rc::new(crate::value::NativeClosure {
+                thunk: Box::new(thunk),
+                fn_ptr: fp,
+                captures: caps,
+            }))
         }
     }
 }
