@@ -1222,6 +1222,60 @@ impl<'d> DeviceTensor<'d> {
         }
     }
 
+    /// SOFTMAX + CROSS-ENTROPY FUNDIDO **RESIDENTE** (AEP-20): `self` são os logits (rows×vocab) já
+    /// na GPU. Devolve `(loss_por_linha no host, grad = softmax − onehot RESIDENTE)`. É a *head* do
+    /// treino mantida no device — os logits nunca descem ao host, e o gradiente fica residente para
+    /// alimentar o backward sem round-trip. Fecha a última fronteira host↔device do ciclo de treino.
+    pub fn softmax_cross_entropy(&self, targets: &[usize]) -> (Vec<f32>, DeviceTensor<'d>) {
+        let (rows, vocab) = (self.rows, self.cols);
+        let dev = &self.dev.device;
+        let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
+        let tb = self.dev.upload(&tf);
+        let grad = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ce_grad_res"),
+            size: (rows * vocab * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let loss = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ce_loss_res"),
+            size: (rows * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let dims = Dims { m: rows as u32, n: vocab as u32, k: 0, _pad: 0 };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let layout = self.dev.sm_ce_pipe.get_bind_group_layout(0);
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ce-res-binds"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: tb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: grad.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: loss.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: buf_dims.as_entire_binding() },
+            ],
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("ce-res-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.dev.sm_ce_pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups((rows as u32).div_ceil(64), 1, 1);
+        }
+        self.dev.queue.submit(Some(enc.finish()));
+        let loss_host = self.dev.read(&loss, rows);
+        (loss_host, DeviceTensor { dev: self.dev, buffer: grad, rows, cols: vocab })
+    }
+
     /// Backward do ReLU: `self` (= gradiente) `· (x>0)` → residente. `x` é a entrada.
     pub fn relu_grad(&self, x: &DeviceTensor<'d>) -> DeviceTensor<'d> {
         self.elementwise_grad(&self.dev.relu_bwd_pipe, x)
