@@ -152,6 +152,18 @@ extern "C" __global__ void int8_gemm(const int* a, const int* b, float* out, int
         out[row * n + col] = (float) acc * scale;
     }
 }
+// GEMM INT8 PACKED + DP4A (AEP-20): 4×int8 por int32 (1/4 da memória) + a intrínseca de hardware
+// `__dp4a` (4 MACs int8→int32 por instrução, sm_61+). `a` é m×kp, `b` é n×kp (B já PACKED-transposta:
+// as 4 chaves consecutivas de cada coluna num int32, mesma ordem de lane que A). kp = k/4.
+extern "C" __global__ void int8_gemm_packed(const int* a, const int* b, float* out, int m, int n, int kp, float scale) {
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (row < m && col < n) {
+        int acc = 0;
+        for (int p = 0; p < kp; p++) acc = __dp4a(a[row * kp + p], b[col * kp + p], acc);
+        out[row * n + col] = (float) acc * scale;
+    }
+}
 extern "C" __global__ void relu(const float* a, float* out, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = fmaxf(a[i], 0.0f);
@@ -266,6 +278,7 @@ pub struct CudaDevice {
     flash_fn: CUfunction,       // flash-attention (AEP-20)
     sm_ce_fn: CUfunction,       // softmax+cross-entropy fundido (AEP-20)
     int8_fn: CUfunction,        // GEMM int8 quantizado (AEP-20)
+    int8_packed_fn: CUfunction, // GEMM int8 packed + dp4a (AEP-20)
     add_fn: CUfunction,
     relu_fn: CUfunction,
     gelu_fn: CUfunction,
@@ -353,6 +366,7 @@ impl CudaDevice {
             let flash_fn = get_function(module, "flash_attn")?;
             let sm_ce_fn = get_function(module, "softmax_ce")?;
             let int8_fn = get_function(module, "int8_gemm")?;
+            let int8_packed_fn = get_function(module, "int8_gemm_packed")?;
             let add_fn = get_function(module, "vadd")?;
             let relu_fn = get_function(module, "relu")?;
             let gelu_fn = get_function(module, "gelu")?;
@@ -374,6 +388,7 @@ impl CudaDevice {
                 flash_fn,
                 sm_ce_fn,
                 int8_fn,
+                int8_packed_fn,
                 add_fn,
                 relu_fn,
                 gelu_fn,
@@ -621,6 +636,56 @@ impl CudaDevice {
                 &mut sc as *mut _ as *mut c_void,
             ];
             self.launch(self.int8_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+            let out = self.download(dout, m * n);
+            cuMemFree_v2(da);
+            cuMemFree_v2(db);
+            cuMemFree_v2(dout);
+            out
+        }
+    }
+
+    /// GEMM INT8 **PACKED + DP4A** (AEP-20): `out_f32 = (A_i8 @ B_i8)·scale` com 4×int8 empacotados
+    /// por int32 (1/4 da memória) e a intrínseca de hardware `__dp4a` (throughput int8 na RTX).
+    /// Requer `k` múltiplo de 4. `a` é m×k, `b` é k×n (row-major); o empacotamento (A direto,
+    /// B transposto) é feito no host. Resultado == `int8_gemm`/CPU (exato).
+    pub fn int8_gemm_packed(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
+        assert!(k % 4 == 0, "int8_gemm_packed requires k divisible by 4 (got {k})");
+        let kp = k / 4;
+        let pack = |x0: i8, x1: i8, x2: i8, x3: i8| -> i32 {
+            (x0 as u8 as i32) | ((x1 as u8 as i32) << 8) | ((x2 as u8 as i32) << 16) | ((x3 as u8 as i32) << 24)
+        };
+        // A: m×kp (4 chaves consecutivas de cada linha por int32).
+        let mut ap = vec![0i32; m * kp];
+        for row in 0..m {
+            for p in 0..kp {
+                let base = row * k + 4 * p;
+                ap[row * kp + p] = pack(a[base], a[base + 1], a[base + 2], a[base + 3]);
+            }
+        }
+        // B PACKED-transposta: n×kp (as 4 chaves consecutivas de cada COLUNA por int32).
+        let mut bp = vec![0i32; n * kp];
+        for col in 0..n {
+            for p in 0..kp {
+                bp[col * kp + p] =
+                    pack(b[(4 * p) * n + col], b[(4 * p + 1) * n + col], b[(4 * p + 2) * n + col], b[(4 * p + 3) * n + col]);
+            }
+        }
+        unsafe {
+            self.bind();
+            let af = std::slice::from_raw_parts(ap.as_ptr() as *const f32, ap.len());
+            let bf = std::slice::from_raw_parts(bp.as_ptr() as *const f32, bp.len());
+            let (mut da, mut db, mut dout) = (self.upload(af), self.upload(bf), self.alloc(m * n));
+            let (mut mi, mut ni, mut kpi, mut sc) = (m as c_int, n as c_int, kp as c_int, scale);
+            let mut params = [
+                &mut da as *mut _ as *mut c_void,
+                &mut db as *mut _ as *mut c_void,
+                &mut dout as *mut _ as *mut c_void,
+                &mut mi as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+                &mut kpi as *mut _ as *mut c_void,
+                &mut sc as *mut _ as *mut c_void,
+            ];
+            self.launch(self.int8_packed_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
             let out = self.download(dout, m * n);
             cuMemFree_v2(da);
             cuMemFree_v2(db);
