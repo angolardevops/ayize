@@ -138,6 +138,13 @@ impl Var {
         self.0.borrow_mut().grad = None;
     }
 
+    /// Substitui o gradiente acumulado por `t` (no CPU). Usado pelo treino DISTRIBUÍDO (AEP-21):
+    /// depois do `backward`, o gradiente LOCAL é all-reduced (média) entre os ranks e re-escrito
+    /// aqui antes do `step` — todos os ranks aplicam o MESMO gradiente médio (== lote completo).
+    pub fn set_grad(&self, t: Tensor) {
+        self.0.borrow_mut().grad = Some(Grad::Cpu(t));
+    }
+
     /// Substitui o valor deste nó (usado pelo optimizer para atualizar parâmetros
     /// in-place entre passos, mantendo o mesmo `Var` no grafo).
     pub fn set_value(&self, value: Tensor) {

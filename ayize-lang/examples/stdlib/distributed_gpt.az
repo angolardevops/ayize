@@ -1,0 +1,45 @@
+// Treino de um LLM (nanoGPT) DATA-PARALLEL distribuído por sockets TCP (AEP-21).
+//
+// Cada RANK constrói o MESMO modelo (mesma seed) e treina o SEU sub-lote; a cada passo,
+// `gpt.train_distributed` faz all-reduce(média) dos gradientes entre os ranks via o transporte.
+// Os pesos mantêm-se em sincronia → o resultado iguala o treino num só processo sobre o lote
+// completo. Sem dependências (só sockets).
+//
+//   RANK=0 ayize run examples/stdlib/distributed_gpt.az
+//   RANK=1 ayize run examples/stdlib/distributed_gpt.az
+// Ambos imprimem a MESMA geração (pesos sincronizados).
+
+import gpt
+import dist
+import os
+
+fn run() {
+    let rank = os.env("RANK").to_int()?
+    let world = 2
+
+    // modelo idêntico em todos os ranks (mesma seed): vocab=3, d=16, block=9, hidden=32, heads=2.
+    let model = gpt.new(3, 16, 9, 32, 2, 7)
+    let t = dist.tcp(rank, world, "127.0.0.1:17960")
+
+    // lote completo de 4 sequências; cada rank treina 2 (data-parallel).
+    let full = [
+        [0, 1, 2, 0, 1, 2, 0, 1, 2],
+        [2, 1, 0, 2, 1, 0, 2, 1, 0],
+        [1, 2, 0, 1, 2, 0, 1, 2, 0],
+        [0, 2, 1, 0, 2, 1, 0, 2, 1],
+    ]
+    let a = rank * 2
+    let mybatch = [full[a], full[a + 1]]
+
+    let r = model.train_distributed(mybatch, 80, 0.02, t)
+    print("rank ${rank}: loss ${r["first"]} -> ${r["last"]}")
+
+    // geração gulosa a partir de [0, 1] — igual em todos os ranks (pesos sincronizados).
+    let out = model.generate([0, 1], 6, 0.0, 0)
+    print("rank ${rank}: gen ${out}")
+    return Ok(0)
+}
+
+fn main() {
+    let _r = run()
+}
