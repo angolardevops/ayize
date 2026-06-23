@@ -37,6 +37,39 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+// Kernel FUNDIDO (AEP-20): `C = act(A@B + bias)` num único launch — matmul + bias (por-coluna,
+// broadcast nas linhas) + activação no epílogo, sem materializar os intermédios nem voltar à
+// memória entre passos. `d.pad` codifica a activação: 0=nenhuma, 1=relu, 2=gelu (tanh-approx,
+// idêntica ao GELU_WGSL). É a operação de uma camada *linear* de transformer (FFN). Bindings:
+// a, b, bias, out, dims.
+const MATMUL_BIAS_ACT_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, act: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@group(0) @binding(2) var<storage, read> bias: array<f32>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<uniform> d: Dims;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let row = gid.y;
+    let col = gid.x;
+    if (row >= d.m || col >= d.n) { return; }
+    var acc = 0.0;
+    for (var p: u32 = 0u; p < d.k; p = p + 1u) {
+        acc = acc + a[row * d.k + p] * b[p * d.n + col];
+    }
+    acc = acc + bias[col];
+    if (d.act == 1u) {
+        acc = max(acc, 0.0);
+    } else if (d.act == 2u) {
+        let inner = 0.7978846 * (acc + 0.044715 * acc * acc * acc);
+        acc = 0.5 * acc * (1.0 + tanh(inner));
+    }
+    out[row * d.n + col] = acc;
+}
+"#;
+
 // Soma elemento-a-elemento (`d.m` = nº de elementos). Bindings: a, b, out, dims.
 const ADD_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, pad: u32 };
@@ -283,6 +316,7 @@ pub struct WgpuDevice {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline, // matmul
+    mm_bias_act_pipe: wgpu::ComputePipeline, // matmul + bias + activação (fundido, AEP-20)
     add_pipe: wgpu::ComputePipeline,
     relu_pipe: wgpu::ComputePipeline,
     tr_pipe: wgpu::ComputePipeline,
@@ -340,6 +374,7 @@ impl WgpuDevice {
         .ok()?;
 
         let pipeline = make_pipe(&device, MATMUL_WGSL, "matmul");
+        let mm_bias_act_pipe = make_pipe(&device, MATMUL_BIAS_ACT_WGSL, "matmul_bias_act");
         let add_pipe = make_pipe(&device, ADD_WGSL, "add");
         let relu_pipe = make_pipe(&device, RELU_WGSL, "relu");
         let tr_pipe = make_pipe(&device, TRANSPOSE_WGSL, "transpose");
@@ -359,6 +394,7 @@ impl WgpuDevice {
             device,
             queue,
             pipeline,
+            mm_bias_act_pipe,
             add_pipe,
             relu_pipe,
             tr_pipe,
@@ -453,6 +489,80 @@ impl WgpuDevice {
         }
         self.queue.submit(Some(enc.finish()));
         out
+    }
+
+    /// Kernel FUNDIDO (AEP-20): `out = act(a (m×k) @ b (k×n) + bias (n))` num único launch, residente
+    /// na GPU. `act`: 0=nenhuma, 1=relu, 2=gelu. Poupa 2 launches e 2 round-trips de memória face a
+    /// `matmul` → `add` → `gelu` separados. O `bias` é por-coluna (broadcast nas linhas).
+    #[allow(clippy::too_many_arguments)] // parâmetros de kernel (a, b, bias, m, n, k, act)
+    pub fn matmul_bias_act_into(
+        &self,
+        a: &wgpu::Buffer,
+        b: &wgpu::Buffer,
+        bias: &wgpu::Buffer,
+        m: usize,
+        n: usize,
+        k: usize,
+        act: u32,
+    ) -> wgpu::Buffer {
+        let dev = &self.device;
+        let out = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mm_bias_act_out"),
+            size: (m * n * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        // `_pad` da `Dims` transporta o código de activação (m, n, k, act).
+        let dims = Dims { m: m as u32, n: n as u32, k: k as u32, _pad: act };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let layout = self.mm_bias_act_pipe.get_bind_group_layout(0);
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mm_bias_act-binds"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: a.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: b.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: bias.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: out.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: buf_dims.as_entire_binding() },
+            ],
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mm_bias_act-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.mm_bias_act_pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups((n as u32).div_ceil(8), (m as u32).div_ceil(8), 1);
+        }
+        self.queue.submit(Some(enc.finish()));
+        out
+    }
+
+    /// Conveniência (sobretudo para testes): `act(a@b + bias)` a partir de fatias no CPU, devolvendo
+    /// o resultado já lido de volta. Em produção usar `matmul_bias_act_into` (mantém residente).
+    #[allow(clippy::too_many_arguments)] // parâmetros de kernel (a, b, bias, m, n, k, act)
+    pub fn matmul_bias_act(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        bias: &[f32],
+        m: usize,
+        n: usize,
+        k: usize,
+        act: u32,
+    ) -> Vec<f32> {
+        let ab = self.upload(a);
+        let bb = self.upload(b);
+        let biasb = self.upload(bias);
+        let out = self.matmul_bias_act_into(&ab, &bb, &biasb, m, n, k, act);
+        self.read(&out, m * n)
     }
 
     /// Multiplica uma **cadeia** de matrizes `A0 @ A1 @ … @ An` mantendo os intermédios
