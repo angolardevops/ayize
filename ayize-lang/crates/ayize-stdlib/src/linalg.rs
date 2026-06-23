@@ -87,6 +87,19 @@ fn gpu_attention(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64
         .map(|dev| dev.flash_attention(&qf, &kf, &vf, s, d, scale as f32, causal).into_iter().map(|x| x as f64).collect())
 }
 
+/// Despacha o `bmm` (batched matmul) para a GPU se o trabalho total justificar. `None` se não houver
+/// device ou o lote for pequeno (→ caminho CPU). Os tensores são contíguos por lote (row-major).
+#[cfg(feature = "gpu-resident")]
+fn gpu_bmm(a: &[f64], b: &[f64], batch: usize, m: usize, n: usize, k: usize) -> Option<Vec<f64>> {
+    if batch * m * n * k < GPU_MATMUL_THRESHOLD {
+        return None;
+    }
+    let dev = gpu_device()?;
+    let af: Vec<f32> = a.iter().map(|&x| x as f32).collect();
+    let bf: Vec<f32> = b.iter().map(|&x| x as f32).collect();
+    Some(dev.batched_matmul(&af, &bf, batch, m, n, k).into_iter().map(|x| x as f64).collect())
+}
+
 /// **Atenção** (forward): `O = softmax(Q·Kᵀ·scale (+ máscara causal)) · V`, com `q`/`k`/`v` [s, d].
 /// Na GPU (sequência grande, head_dim≤128) usa o kernel FLASH (AEP-20) — sem materializar a matriz
 /// S×S de scores; senão CPU (mesma matemática). É a operação de um bloco de atenção de transformer.
@@ -737,6 +750,12 @@ pub fn bmm(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     let mut out_shape = abatch.to_vec();
     out_shape.push(am);
     out_shape.push(bn);
+    // Caminho GPU (feature `gpu`, lote grande): kernel batched (gid.z=batch) — leva o bmm n-d ao
+    // acelerador em vez do loop no host. Gate por trabalho total `batch·m·n·k`.
+    #[cfg(feature = "gpu-resident")]
+    if let Some(data) = gpu_bmm(&a.data, &b.data, batch, am, bn, ak) {
+        return Ok(Tensor { shape: out_shape, data });
+    }
     let mut data = vec![0f64; batch * am * bn];
     for bi in 0..batch {
         let (a_off, b_off, o_off) = (bi * am * ak, bi * bk * bn, bi * am * bn);
@@ -851,6 +870,44 @@ mod tests {
         assert!(approx(&c.data, &[3., 3., 7., 7., 11., 11., 15., 15.]));
         // dims de lote diferentes → erro
         assert!(bmm(&a, &full(vec![3, 2, 2], 1.0)).is_err());
+    }
+
+    #[cfg(feature = "gpu-resident")]
+    #[test]
+    fn bmm_gpu_grande_igual_ao_cpu() {
+        // Acima do limiar, bmm despacha para o kernel batched da GPU; o resultado tem de bater com
+        // a referência CPU (triple-loop) dentro da tolerância f32. Salta sem device.
+        if gpu_device().is_none() {
+            eprintln!("sem device GPU — teste saltado");
+            return;
+        }
+        let (batch, m, n, k) = (8usize, 16usize, 16usize, 128usize); // 8·16·16·128 = 2^18 ≥ limiar
+        let a = Tensor {
+            shape: vec![batch, m, k],
+            data: (0..batch * m * k).map(|i| (i as f64 * 0.001).sin()).collect(),
+        };
+        let b = Tensor {
+            shape: vec![batch, k, n],
+            data: (0..batch * k * n).map(|i| (i as f64 * 0.002).cos()).collect(),
+        };
+        let got = bmm(&a, &b).unwrap();
+        // referência CPU explícita (triple-loop f64).
+        let mut want = vec![0.0f64; batch * m * n];
+        for bi in 0..batch {
+            for i in 0..m {
+                for j in 0..n {
+                    let mut acc = 0.0;
+                    for p in 0..k {
+                        acc += a.data[bi * m * k + i * k + p] * b.data[bi * k * n + p * n + j];
+                    }
+                    want[bi * m * n + i * n + j] = acc;
+                }
+            }
+        }
+        assert_eq!(got.shape, vec![batch, m, n]);
+        for (x, w) in got.data.iter().zip(&want) {
+            assert!((x - w).abs() < 1e-3, "bmm gpu {x} vs cpu {w}");
+        }
     }
 
     #[test]
