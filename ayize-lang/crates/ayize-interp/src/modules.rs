@@ -243,6 +243,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("all_reduce", dist_all_reduce),
                 ("all_gather", dist_all_gather),
                 ("broadcast", dist_broadcast),
+                ("tcp", dist_tcp),
             ],
         )),
         "dataset" => Some(module(
@@ -450,6 +451,9 @@ pub fn call_method(
         "Rng" => data
             .downcast_ref::<std::cell::RefCell<ayize_stdlib::random::Rng>>()
             .map(|cell| rng_method(cell, method, args)),
+        "TcpTransport" => data
+            .downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>()
+            .map(|cell| tcp_transport_method(cell, method, args)),
         "Tensor" => data
             .downcast_ref::<ayize_stdlib::linalg::Tensor>()
             .map(|t| tensor_method(t, method, args)),
@@ -1890,6 +1894,54 @@ fn dist_broadcast(args: &[Value]) -> Result<Value, String> {
     let shards = arg_shards(args, "broadcast")?;
     let root = req_count(args, 1, "root")?; // negativo → erro (não shard 0)
     Ok(f64_list_value(ayize_stdlib::dist::broadcast(&shards, root)?))
+}
+
+/// `dist.tcp(rank, world, addr)` → um transporte distribuído REAL por sockets TCP (AEP-21). O rank 0
+/// escuta em `addr`; os outros ligam-se a ele. Bloqueia até a malha de `world` ranks estar completa.
+/// Devolve um Object `TcpTransport` com métodos `all_reduce`/`all_gather`/`broadcast`/`barrier`/
+/// `rank`/`world_size` — cada rank opera só sobre o SEU buffer; o resultado é bit-idêntico ao
+/// `dist.all_reduce` in-process (o coordenador reduz por ordem de rank com a MESMA função).
+fn dist_tcp(args: &[Value]) -> Result<Value, String> {
+    let rank = req_count(args, 0, "tcp rank")?;
+    let world = req_count(args, 1, "tcp world")?;
+    let addr = arg_str(args, 2, "tcp addr")?;
+    let t = ayize_stdlib::transport::TcpTransport::connect(rank, world, &addr)?;
+    Ok(obj("TcpTransport", std::cell::RefCell::new(t)))
+}
+
+/// Métodos de um `TcpTransport` (AEP-21). Cada colectiva opera sobre o buffer local (uma lista de
+/// floats) e comunica com os outros ranks pela rede.
+fn tcp_transport_method(
+    cell: &std::cell::RefCell<ayize_stdlib::transport::TcpTransport>,
+    method: &str,
+    args: &[Value],
+) -> Result<Value, String> {
+    use ayize_stdlib::transport::Transport;
+    match method {
+        "all_reduce" => {
+            let mut buf = as_f64_list(args.first(), "all_reduce buffer")?;
+            let op = ayize_stdlib::dist::Op::parse(&arg_str(args, 1, "all_reduce op")?)?;
+            cell.borrow_mut().all_reduce(&mut buf, op)?;
+            Ok(f64_list_value(buf))
+        }
+        "all_gather" => {
+            let local = as_f64_list(args.first(), "all_gather buffer")?;
+            Ok(f64_list_value(cell.borrow_mut().all_gather(&local)?))
+        }
+        "broadcast" => {
+            let mut buf = as_f64_list(args.first(), "broadcast buffer")?;
+            let root = req_count(args, 1, "broadcast root")?;
+            cell.borrow_mut().broadcast(&mut buf, root)?;
+            Ok(f64_list_value(buf))
+        }
+        "barrier" => {
+            cell.borrow_mut().barrier()?;
+            Ok(Value::Nil)
+        }
+        "rank" => Ok(Value::Int(cell.borrow().rank() as i64)),
+        "world_size" => Ok(Value::Int(cell.borrow().world_size() as i64)),
+        other => Err(format!("{}: TcpTransport has no method `{other}`", Code::E0542.as_str())),
+    }
 }
 
 // ── onnx: ler modelos (grafo + pesos) — Parte 16, interop ────────────────────
