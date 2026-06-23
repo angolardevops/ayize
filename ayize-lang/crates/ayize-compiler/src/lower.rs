@@ -1109,6 +1109,22 @@ fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
                         ctx.define(name, l, elem_ty);
                     }
                 }
+                // Tuplo DINÂMICO (ex.: o resultado de um método/função da stdlib que devolve tuplo —
+                // `let (stream, peer) = listener.accept()`). A aridade real só se conhece em runtime;
+                // extraímos por POSIÇÃO via `DynTupleGet` (cada elemento fica `Dynamic`). Aridade
+                // errada → `ayize_rt_tuple_get` acende o flag de erro → fallback/abort (a rede de
+                // segurança), nunca resultado errado — espelha o `Stmt::LetTuple` do interpretador.
+                Ty::Dynamic => {
+                    for (i, name) in names.iter().enumerate() {
+                        let ev = ctx.b.emit(
+                            MInst::DynTupleGet { base: v, index: i },
+                            Ty::Dynamic,
+                        );
+                        let l = ctx.b.new_local(name, Ty::Dynamic);
+                        ctx.b.emit_store(l, ev);
+                        ctx.define(name, l, Ty::Dynamic);
+                    }
+                }
                 _ => {
                     // aridade errada ou não-tuplo → fallback (o interpretador é a verdade).
                     ctx.poison();

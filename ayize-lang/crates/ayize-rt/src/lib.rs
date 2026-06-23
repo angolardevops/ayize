@@ -194,6 +194,11 @@ pub const KIND_STRUCT: i64 = 8;
 /// soltando exactamente um dono `Rc` do objecto do interpretador) e depois liberta a célula. O
 /// `ayize-rt` fica AGNÓSTICO ao `Value`: só vê um ponteiro opaco e um callback de destruição.
 pub const KIND_OBJECT: i64 = 9;
+/// `kind` de um `AyTuple` (tuplo imutável de tamanho fixo: N elementos `AyValue`). Espelha o
+/// `Value::Tuple(Rc<Vec<Value>>)` do interpretador. O `release` usa-o para libertar recursivamente
+/// os elementos antes da célula. Permite que um tuplo (ex.: o `(stream, peer)` de
+/// `TcpListener.accept` ou o `(bytes, from)` de `UdpSocket.recv`) atravesse a ponte C-ABI da stdlib.
+pub const KIND_TUPLE: i64 = 10;
 
 /// O cabeçalho comum a todo o objecto refcontado. Fica no offset 0 da alocação.
 #[repr(C)]
@@ -660,6 +665,12 @@ pub const TAG_STRUCT: i64 = 11;
 /// `AyValue::Object` (store-to-local, pass-as-arg, return) PARTILHA a MESMA célula → o MESMO objecto
 /// subjacente (igual ao `Rc::clone` do interpretador); `release` solta exactamente um dono.
 pub const TAG_OBJECT: i64 = 12;
+/// Tag de um `Tuple` (tuplo imutável de tamanho fixo, ex.: `(stream, peer)`). O payload é o PONTEIRO
+/// de uma célula `AyTuple` refcontada (`KIND_TUPLE`) que guarda os N elementos (`AyValue`). Espelha
+/// `Value::Tuple(Rc<Vec<Value>>)` do interpretador. Boxar/retain/release de um Tuple retém/liberta
+/// essa célula (e os seus elementos, recursivamente). Permite que funções/métodos da stdlib que
+/// devolvem tuplos (`TcpListener.accept`, `UdpSocket.recv`, …) atravessem a ponte C-ABI nativa.
+pub const TAG_TUPLE: i64 = 13;
 
 /// O valor dinâmico *tagged*. `#[repr(C)]` + dois `i64` = dois eightbytes → passado em dois
 /// registos pela ABI System V (e por `inkwell` como um `{i64,i64}` por valor).
@@ -839,7 +850,7 @@ pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
 /// Retém o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT | TAG_OBJECT) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT | TAG_OBJECT | TAG_TUPLE) {
         // SAFETY: o payload de um Str/List/Result/…/Object é um ponteiro de objecto válido (ou NULL→Nil).
         unsafe { ayize_rt_retain(v.as_ptr()) };
     }
@@ -847,7 +858,7 @@ pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
 /// Liberta o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
 #[no_mangle]
 pub extern "C" fn ayize_rt_val_release(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT | TAG_OBJECT) {
+    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT | TAG_OBJECT | TAG_TUPLE) {
         // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
         unsafe { ayize_rt_release(v.as_ptr()) };
     }
@@ -961,6 +972,13 @@ unsafe fn ay_display(v: AyValue) -> String {
             parts.sort_by(|a, b| a.0.cmp(&b.0));
             let body: Vec<String> = parts.iter().map(|(k, val)| format!("{k}: {val}")).collect();
             format!("{type_name} {{ {} }}", body.join(", "))
+        }
+        TAG_TUPLE => {
+            // `(e1, e2, ...)` — IDÊNTICO ao `value::display` do interpretador para um `Tuple`.
+            let t = v.as_ptr() as *const AyTuple;
+            let n = tuple_nelems(t);
+            let parts: Vec<String> = (0..n).map(|i| ay_display(tuple_elem_at(t, i))).collect();
+            format!("({})", parts.join(", "))
         }
         // `<fn>` — IDÊNTICO ao `value::display` do interpretador para uma `Closure` (o `print`
         // usa `display`, que devolve `<fn>`; o `Display` directo daria `<closure>`, mas esse
@@ -1250,6 +1268,22 @@ unsafe fn dyn_equal(a: AyValue, b: AyValue) -> bool {
             }
             for i in 0..n {
                 if !dyn_equal(struct_field_at(sa, i), struct_field_at(sb, i)) {
+                    return false;
+                }
+            }
+            true
+        }
+        // Tuplos iguais = mesmo nº de elementos + elementos iguais por posição (recursivo),
+        // espelhando o `PartialEq` do interpretador (`Tuple(a) == Tuple(b)` ⇔ `a == b`).
+        (TAG_TUPLE, TAG_TUPLE) => {
+            let ta = a.as_ptr() as *const AyTuple;
+            let tb = b.as_ptr() as *const AyTuple;
+            let n = tuple_nelems(ta);
+            if n != tuple_nelems(tb) {
+                return false;
+            }
+            for i in 0..n {
+                if !dyn_equal(tuple_elem_at(ta, i), tuple_elem_at(tb, i)) {
                     return false;
                 }
             }
@@ -2157,6 +2191,125 @@ pub unsafe extern "C" fn ayize_rt_enum_register(
     }
 }
 
+// ── AyTuple ───────────────────────────────────────────────────────────────────────────
+// célula `AyTuple` refcontada (`KIND_TUPLE`). Espelha `Value::Tuple(Rc<Vec<Value>>)` do
+// interpretador: um tuplo imutável de tamanho fixo com N elementos `AyValue`. Mais simples que
+// `AyEnum` (sem `type_id`/`variant_id`): só os elementos, num `Vec<AyValue>` alocado à parte. O
+// construtor RETÉM o payload de heap de cada elemento; `release` a 0 liberta-os recursivamente e
+// depois a célula. Existe para que tuplos atravessem a ponte C-ABI da stdlib (a marshalling em
+// `ayize-rt-std` converte `Value::Tuple` ↔ `AyValue` `TAG_TUPLE`) — ex.: `TcpListener.accept` →
+// `(stream, peer)`, `UdpSocket.recv` → `(bytes, from)`.
+
+/// Uma célula de um tuplo: os N elementos (`AyValue`). O `Vec<AyValue>` vive numa alocação à parte
+/// (`Box<Vec>`) — handle de tamanho fixo (como `AyEnum`/`AyStruct`).
+#[repr(C)]
+pub struct AyTuple {
+    pub header: AyHeader,
+    /// Os elementos do tuplo, cada um um `AyValue` que a célula DETÉM (+1 do payload de heap).
+    /// Alocação à parte (`Box<Vec>`).
+    elems: *mut Vec<AyValue>,
+}
+
+/// Nº de elementos de um tuplo.
+///
+/// # Safety
+/// `t` válido.
+unsafe fn tuple_nelems(t: *const AyTuple) -> i64 {
+    let elems = &*(*t).elems;
+    elems.len() as i64
+}
+
+/// O elemento `i` (um `AyValue`) — *borrow*, não retém.
+///
+/// # Safety
+/// `t` válido com `i < nelems`.
+unsafe fn tuple_elem_at(t: *const AyTuple, i: i64) -> AyValue {
+    let elems = &*(*t).elems;
+    elems[i as usize]
+}
+
+/// Cria um tuplo vazio (sem elementos ainda) com capacidade `n`. O construtor da ponte acrescenta
+/// os elementos a seguir com `ayize_rt_tuple_push`. refcount = 1; é um `AyValue` `TAG_TUPLE` (dono).
+///
+/// # Safety
+/// FFI; sem deref de input não confiável.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_tuple_new(n: i64) -> AyValue {
+    let p = alloc(Layout::new::<AyTuple>()) as *mut AyTuple;
+    if p.is_null() {
+        std::process::abort();
+    }
+    (*p).header.refcount = 1;
+    (*p).header.kind = KIND_TUPLE;
+    let cap = if n < 0 { 0 } else { n as usize };
+    (*p).elems = Box::into_raw(Box::new(Vec::with_capacity(cap)));
+    LIVE.fetch_add(1, Ordering::Relaxed);
+    AyValue { tag: TAG_TUPLE, payload: p as usize as i64 }
+}
+
+/// Acrescenta um elemento a um tuplo (na ordem). RETÉM o payload de heap do valor (a célula passa a
+/// detê-lo). Tag errado → E0510 (defensivo).
+///
+/// # Safety
+/// `t` tem de ser um `AyValue` `TAG_TUPLE` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_tuple_push(t: AyValue, v: AyValue) {
+    if t.tag != TAG_TUPLE {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    let p = t.as_ptr() as *mut AyTuple;
+    ayize_rt_val_retain(v);
+    let elems = &mut *(*p).elems;
+    elems.push(v);
+}
+
+/// O nº de elementos de um `AyValue` tuplo. Tag errado → E0510, devolve -1.
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_tuple_len(v: AyValue) -> i64 {
+    if v.tag != TAG_TUPLE {
+        set_dyn_error(ERR_TYPE);
+        return -1;
+    }
+    tuple_nelems(v.as_ptr() as *const AyTuple)
+}
+
+/// O elemento `i` de um tuplo como `AyValue` (RETÉM — temporário-dono, sobrevive para lá da vida do
+/// tuplo; o destructuring liga-o a uma variável). Tag errado / OOB → E0510, Nil. É o caminho do
+/// destructuring de um tuplo DINÂMICO que cruzou a ponte (`let (a, b) = listener.accept()`).
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_tuple_get(v: AyValue, i: i64) -> AyValue {
+    if v.tag != TAG_TUPLE {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    let t = v.as_ptr() as *const AyTuple;
+    if i < 0 || i >= tuple_nelems(t) {
+        set_dyn_error(ERR_TYPE);
+        return AyValue::nil();
+    }
+    let e = tuple_elem_at(t, i);
+    ayize_rt_val_retain(e);
+    e
+}
+
+/// Liberta o conteúdo de um tuplo (elementos, recursivo) e depois o `Vec`.
+///
+/// # Safety
+/// `t` válido.
+unsafe fn tuple_release_contents(t: *mut AyTuple) {
+    let boxed = Box::from_raw((*t).elems);
+    for e in boxed.iter() {
+        ayize_rt_val_release(*e);
+    }
+}
+
 /// O nome registado da variante `(type_id, variant_id)`; se não houver registo (não devia
 /// acontecer com o codegen correto), devolve `Variant#<id>` (defensivo, nunca entra em pânico).
 fn enum_variant_name(type_id: i64, variant_id: i64) -> String {
@@ -2744,6 +2897,12 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 let o = obj as *mut AyObject;
                 ((*o).drop_fn)((*o).payload);
                 dealloc(obj, Layout::new::<AyObject>());
+            }
+            KIND_TUPLE => {
+                // Tuplo: liberta PRIMEIRO os elementos (recursivo) + o Vec, depois a célula.
+                let t = obj as *mut AyTuple;
+                tuple_release_contents(t);
+                dealloc(obj, Layout::new::<AyTuple>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
             _ => {
@@ -3660,6 +3819,106 @@ mod tests {
                     ayize_rt_enum_set_field(r, ayize_rt_box_int(9));
                     ayize_rt_release(lst as *mut u8); // o enum reteve o list
                     ayize_rt_val_release(r);
+                }
+            }
+        });
+    }
+
+    // ── Tuplos (AEP-0022 — TAG_TUPLE) ───────────────────────────────────────────────
+
+    #[test]
+    fn tuple_new_push_get_len_display() {
+        let _g = lock_state();
+        unsafe {
+            // (7, "hi", [1]) — escalar + string de heap + lista aninhada.
+            let s = mk("hi");
+            let vs = ayize_rt_box_str(s);
+            ayize_rt_release(s as *mut u8);
+            let lst = ayize_rt_dyn_list_new(1);
+            ayize_rt_dyn_list_init(lst, 0, ayize_rt_box_int(1));
+            let vlst = AyValue { tag: TAG_LIST, payload: lst as usize as i64 };
+
+            let t = ayize_rt_tuple_new(3);
+            ayize_rt_tuple_push(t, ayize_rt_box_int(7));
+            ayize_rt_tuple_push(t, vs);
+            ayize_rt_tuple_push(t, vlst);
+            ayize_rt_val_release(vs);
+            ayize_rt_release(lst as *mut u8);
+
+            assert_eq!(ayize_rt_tuple_len(t), 3);
+            // get RETÉM o elemento (temporário-dono) — libertado a seguir.
+            let e0 = ayize_rt_tuple_get(t, 0);
+            assert_eq!(e0.tag, TAG_INT);
+            assert_eq!(e0.payload, 7);
+            ayize_rt_val_release(e0);
+            // display idêntico ao interpretador.
+            let d = ayize_rt_dyn_to_str(t);
+            assert_eq!(read(d), "(7, hi, [1])");
+            ayize_rt_release(d as *mut u8);
+            ayize_rt_val_release(t);
+        }
+    }
+
+    #[test]
+    fn tuple_eq_estrutural() {
+        let _g = lock_state();
+        unsafe {
+            let mk_pair = |a: i64, b: i64| {
+                let t = ayize_rt_tuple_new(2);
+                ayize_rt_tuple_push(t, ayize_rt_box_int(a));
+                ayize_rt_tuple_push(t, ayize_rt_box_int(b));
+                t
+            };
+            let a = mk_pair(1, 2);
+            let b = mk_pair(1, 2);
+            let c = mk_pair(1, 3);
+            assert_eq!(ayize_rt_dyn_eq(a, b), 1);
+            assert_eq!(ayize_rt_dyn_eq(a, c), 0);
+            // aridade diferente ⇒ não igual.
+            let one = ayize_rt_tuple_new(1);
+            ayize_rt_tuple_push(one, ayize_rt_box_int(1));
+            assert_eq!(ayize_rt_dyn_eq(a, one), 0);
+            ayize_rt_val_release(a);
+            ayize_rt_val_release(b);
+            ayize_rt_val_release(c);
+            ayize_rt_val_release(one);
+        }
+    }
+
+    #[test]
+    fn tuple_get_tag_errado_acende_erro() {
+        let _g = lock_state();
+        ayize_rt_dyn_error_clear();
+        unsafe {
+            // get sobre não-tuplo → Nil + flag de erro.
+            let r = ayize_rt_tuple_get(ayize_rt_box_int(1), 0);
+            assert_eq!(r.tag, TAG_NIL);
+        }
+        assert_eq!(ayize_rt_dyn_error(), ERR_TYPE);
+        ayize_rt_dyn_error_clear();
+    }
+
+    #[test]
+    fn tuple_leakfree() {
+        assert_leak_free(|| {
+            for _ in 0..50_000 {
+                unsafe {
+                    let s = mk("p");
+                    let vs = ayize_rt_box_str(s);
+                    ayize_rt_release(s as *mut u8);
+                    let lst = ayize_rt_dyn_list_new(1);
+                    ayize_rt_dyn_list_init(lst, 0, ayize_rt_box_int(1));
+                    let vlst = AyValue { tag: TAG_LIST, payload: lst as usize as i64 };
+                    let t = ayize_rt_tuple_new(3);
+                    ayize_rt_tuple_push(t, ayize_rt_box_int(7));
+                    ayize_rt_tuple_push(t, vs);
+                    ayize_rt_tuple_push(t, vlst);
+                    ayize_rt_val_release(vs);
+                    ayize_rt_release(lst as *mut u8);
+                    // borrow + leitura (retém o elemento) + release.
+                    let e = ayize_rt_tuple_get(t, 1);
+                    ayize_rt_val_release(e);
+                    ayize_rt_val_release(t);
                 }
             }
         });
