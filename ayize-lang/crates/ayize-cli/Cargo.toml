@@ -25,6 +25,9 @@ parquet = ["ayize-driver/parquet"]
 # Drivers SQL de fio (SQLite/Postgres/MySQL). No default; tira-se com
 # `--no-default-features`. Encaminha para `ayize-driver/sql`.
 sql = ["ayize-driver/sql", "ayize-compiler?/sql"]
+# Backend de transporte distribuído MPI (AEP-21): `dist.mpi()` sobre `libmpi` (OpenMPI). No default;
+# liga com `--features mpi` e corre sob `mpirun -np N`. Encaminha para `ayize-driver/mpi`.
+mpi = ["ayize-driver/mpi"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
