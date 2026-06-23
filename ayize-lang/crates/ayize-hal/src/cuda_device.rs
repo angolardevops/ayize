@@ -178,15 +178,26 @@ extern "C" __global__ void int8_gemm(const int* a, const int* b, float* out, int
         out[row * n + col] = (float) acc * scale;
     }
 }
-// GEMM INT8 PACKED + DP4A (AEP-20): 4×int8 por int32 (1/4 da memória) + a intrínseca de hardware
-// `__dp4a` (4 MACs int8→int32 por instrução, sm_61+). `a` é m×kp, `b` é n×kp (B já PACKED-transposta:
-// as 4 chaves consecutivas de cada coluna num int32, mesma ordem de lane que A). kp = k/4.
+// GEMM INT8 PACKED (AEP-20): 4×int8 empacotados por int32 (1/4 da largura de banda de memória).
+// `a` é m×kp, `b` é n×kp (B já PACKED-transposta: as 4 chaves consecutivas de cada coluna num int32,
+// mesma ordem de lane que A). kp = k/4. Os 4 int8 (com sinal) são desempacotados por aritmética
+// (shift+extensão de sinal) e o produto escalar acumula em i32 — portável (NÃO usa a intrínseca
+// `__dp4a`, que exige headers do device que o NVRTC não inclui; dp4a fica como otimização futura).
 extern "C" __global__ void int8_gemm_packed(const int* a, const int* b, float* out, int m, int n, int kp, float scale) {
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     int row = blockIdx.y * blockDim.y + threadIdx.y;
     if (row < m && col < n) {
         int acc = 0;
-        for (int p = 0; p < kp; p++) acc = __dp4a(a[row * kp + p], b[col * kp + p], acc);
+        for (int p = 0; p < kp; p++) {
+            int av = a[row * kp + p];
+            int bv = b[col * kp + p];
+            for (int s = 0; s < 4; s++) {
+                int sh = 24 - 8 * s;
+                int a8 = (av << sh) >> 24; // extrai o byte s com extensão de sinal
+                int b8 = (bv << sh) >> 24;
+                acc += a8 * b8;
+            }
+        }
         out[row * n + col] = (float) acc * scale;
     }
 }
@@ -325,7 +336,9 @@ pub struct CudaDevice {
 unsafe impl Send for CudaDevice {}
 unsafe impl Sync for CudaDevice {}
 
-/// Compila os kernels CUDA C para PTX com o NVRTC. `None` (com log em stderr) se falhar.
+/// Compila os kernels CUDA C para PTX com o NVRTC (arquitetura default — os kernels só usam
+/// construções portáveis, sem intrínsecas que exijam headers do device). `None` (com log em
+/// stderr) se falhar. O driver faz JIT do PTX para o SASS do device real no `cuModuleLoadData`.
 unsafe fn compile_ptx(src: &str) -> Option<Vec<u8>> {
     let csrc = CString::new(src).ok()?;
     let cname = CString::new("ayize_kernels.cu").ok()?;
@@ -844,6 +857,36 @@ impl<'d> CudaTensor<'d> {
             buf,
             rows: self.rows,
             cols: self.cols,
+        }
+    }
+
+    /// SOFTMAX + CROSS-ENTROPY FUNDIDO **RESIDENTE** (AEP-20): `self` são os logits (rows×vocab) já
+    /// na GPU. Devolve `(loss_por_linha no host, grad = softmax − onehot RESIDENTE)`. A *head* do
+    /// treino fica no device — os logits nunca descem ao host e o gradiente fica residente para o
+    /// backward. Paridade CUDA do `DeviceTensor::softmax_cross_entropy` do backend wgpu.
+    pub fn softmax_cross_entropy(&self, targets: &[usize]) -> (Vec<f32>, CudaTensor<'d>) {
+        let (rows, vocab) = (self.rows, self.cols);
+        unsafe {
+            self.dev.bind();
+            let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
+            let dt = self.dev.upload(&tf);
+            let dgrad = self.dev.alloc(rows * vocab);
+            let dloss = self.dev.alloc(rows);
+            let (mut dl, mut dtb, mut dg, mut dls, mut ri, mut vi) =
+                (self.buf, dt, dgrad, dloss, rows as c_int, vocab as c_int);
+            let mut params = [
+                &mut dl as *mut _ as *mut c_void,
+                &mut dtb as *mut _ as *mut c_void,
+                &mut dg as *mut _ as *mut c_void,
+                &mut dls as *mut _ as *mut c_void,
+                &mut ri as *mut _ as *mut c_void,
+                &mut vi as *mut _ as *mut c_void,
+            ];
+            self.dev.launch(self.dev.sm_ce_fn, &mut params, (rows as u32).div_ceil(64), 1, 64, 1);
+            let loss = self.dev.download(dloss, rows);
+            cuMemFree_v2(dt);
+            cuMemFree_v2(dloss);
+            (loss, CudaTensor { dev: self.dev, buf: dgrad, rows, cols: vocab })
         }
     }
 

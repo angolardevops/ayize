@@ -1437,6 +1437,13 @@ pub fn mse(pred: &Var, target: &Tensor) -> Var {
 /// `mean_i( -log softmax(logits_i)[target_i] )` e o gradiente é o famoso e estável
 /// `(softmax(logits) - onehot(target)) / n`. É a loss de um modelo de linguagem.
 pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
+    // Caminho RESIDENTE (feature `gpu`): se os logits já vivem na GPU (saída do matmul da *head*),
+    // a loss é calculada pelo kernel fundido softmax+CE SOBRE o buffer residente — os logits nunca
+    // descem ao host e a softmax não é recomputada no CPU. Fecha a *head* do ciclo de treino no device.
+    #[cfg(feature = "gpu-resident")]
+    if let Some(out) = cross_entropy_resident(logits, targets) {
+        return out;
+    }
     let lv = logits.value();
     let (n, c) = (lv.shape[0], lv.shape[1]);
     let mut probs = vec![0.0f64; n * c];
@@ -1470,6 +1477,40 @@ pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
             accumulate(&pc, Tensor { shape: vec![n, c], data: grad });
         }),
     )
+}
+
+/// `cross_entropy` RESIDENTE: corre quando os logits estão na GPU. Usa o kernel fundido
+/// `softmax_cross_entropy` (uma passagem, sem materializar a softmax nem descarregar os logits) e
+/// devolve a loss média. O gradiente já vem do kernel (`softmax − onehot`); o backward só o escala
+/// por `g/n`. `None` se não houver device ou os logits não estiverem residentes (→ caminho CPU).
+#[cfg(feature = "gpu-resident")]
+fn cross_entropy_resident(logits: &Var, targets: &[usize]) -> Option<Var> {
+    linalg::gpu_device()?;
+    if logits.0.borrow().dev.borrow().is_none() {
+        return None; // logits no host → o caminho CPU é igualmente bom
+    }
+    // calcula (loss por linha, grad residente) sobre o buffer dos logits, sem o descarregar.
+    let (loss_rows, grad_host, n, c) = {
+        let lb = logits.0.borrow();
+        let ld = lb.dev.borrow();
+        let lt = ld.as_ref().expect("logits residentes");
+        let (n, c) = (lt.rows, lt.cols);
+        let (loss_rows, grad_res) = lt.softmax_cross_entropy(targets);
+        (loss_rows, grad_res.to_vec(), n, c)
+    };
+    let mean = loss_rows.iter().map(|&x| x as f64).sum::<f64>() / n as f64;
+    // grad do kernel = softmax − onehot (não escalado por 1/n nem pela seed).
+    let grad64: Vec<f64> = grad_host.iter().map(|&x| x as f64).collect();
+    let pc = logits.clone();
+    Some(Var::from(
+        Tensor::vector(vec![mean]),
+        vec![logits.clone()],
+        Box::new(move |g| {
+            let s = g.data[0] / n as f64;
+            let scaled: Vec<f64> = grad64.iter().map(|x| x * s).collect();
+            accumulate(&pc, Tensor { shape: vec![n, c], data: scaled });
+        }),
+    ))
 }
 
 /// Log-probabilidade da SEQUÊNCIA: soma dos `log p(target_i)` = `-(n · cross_entropy)`.
@@ -1677,6 +1718,64 @@ mod tests {
         rel(&a.grad(), &da, "dA");
         rel(&b.grad(), &db, "dB");
         rel(&c.grad(), &dc, "dC");
+    }
+
+    #[cfg(feature = "gpu-resident")]
+    #[test]
+    fn treino_residente_ponta_a_ponta() {
+        // Ciclo de treino COMPLETO no device (AEP-20): forward (matmul→gelu→matmul) → loss
+        // (kernel fundido softmax+CE sobre logits RESIDENTES, sem os descarregar) → backward →
+        // passo de Adam, repetido. Verifica (1) que a *head* corre residente, (2) que a loss
+        // desce de facto. Sem GPU, o caminho cai para o CPU e só verificamos que treina.
+        use crate::optim::Adam;
+        let n = 64usize; // 64×64×64 = 1<<18 = GPU_MATMUL_THRESHOLD → matmul residente
+        let mk = |seed: f64| {
+            Tensor::matrix(n, n, (0..n * n).map(|i| ((i as f64 + seed) * 0.017).sin() * 0.1).collect())
+                .unwrap()
+        };
+        let x = Var::new(mk(1.0)); // entrada fixa
+        let w1 = Var::new(mk(2.0));
+        let w2 = Var::new(mk(3.0));
+        let targets: Vec<usize> = (0..n).map(|i| (i * 7 + 3) % n).collect();
+
+        let forward = || ag_logits(&x, &w1, &w2);
+        let has_gpu = linalg::gpu_device().is_some();
+        if has_gpu {
+            // a *head* (h@W2) excede o threshold → logits residentes → CE corre no device.
+            let logits = forward();
+            assert!(
+                logits.0.borrow().dev.borrow().is_some(),
+                "os logits da head deviam estar residentes na GPU"
+            );
+        }
+
+        let opt = {
+            let mut o = Adam::new(vec![w1.clone(), w2.clone()], 0.05);
+            let mut first = f64::NAN;
+            let mut last = f64::NAN;
+            for k in 0..15 {
+                w1.zero_grad();
+                w2.zero_grad();
+                let loss = cross_entropy(&forward(), &targets);
+                let lv = loss.value().data[0];
+                assert!(lv.is_finite(), "loss finita");
+                if k == 0 {
+                    first = lv;
+                }
+                last = lv;
+                backward(&loss);
+                o.step();
+            }
+            (first, last)
+        };
+        let (first, last) = opt;
+        assert!(last < first, "a loss devia descer: inicial {first} → final {last}");
+    }
+
+    /// Helper do teste de treino residente: logits = (gelu(x@W1)) @ W2.
+    #[cfg(feature = "gpu-resident")]
+    fn ag_logits(x: &Var, w1: &Var, w2: &Var) -> Var {
+        matmul(&gelu(&matmul(x, w1)), w2)
     }
 
     #[cfg(feature = "gpu-resident")]
