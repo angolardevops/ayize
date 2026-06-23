@@ -451,10 +451,31 @@ pub fn attention(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool) -> Var {
     let value = linalg::attention(&qv, &kv, &vv, scale, causal).expect("attention shape invariant");
     let (s, d) = (qv.shape[0], qv.shape[1]);
     let (qc, kc, vc) = (q.clone(), k.clone(), v.clone());
+    // O forward (para o caminho GPU do backward, que precisa de O para D_i = dO_i·O_i).
+    #[cfg(feature = "gpu-resident")]
+    let out_data = value.data.clone();
     Var::from(
         value,
         vec![q.clone(), k.clone(), v.clone()],
         Box::new(move |g| {
+            // Caminho GPU (feature `gpu`, problema grande): backward da flash-attention no device
+            // (dQ/dK/dV por recomputação, sem materializar S×S) — mesmo gate do forward. f32 na
+            // fronteira; == backward CPU f64 dentro da tolerância f32 (testado no HAL).
+            #[cfg(feature = "gpu-resident")]
+            if s * s * d >= linalg::GPU_MATMUL_THRESHOLD {
+                if let Some(dev) = linalg::gpu_device() {
+                    let to32 = |x: &[f64]| -> Vec<f32> { x.iter().map(|&y| y as f32).collect() };
+                    let (gq, gk, gv) = dev.flash_attention_backward(
+                        &to32(&qv.data), &to32(&kv.data), &to32(&vv.data),
+                        &to32(&out_data), &to32(&g.data), s, d, scale as f32, causal,
+                    );
+                    let to64 = |x: Vec<f32>| -> Vec<f64> { x.into_iter().map(|y| y as f64).collect() };
+                    accumulate(&qc, Tensor { shape: vec![s, d], data: to64(gq) });
+                    accumulate(&kc, Tensor { shape: vec![s, d], data: to64(gk) });
+                    accumulate(&vc, Tensor { shape: vec![s, d], data: to64(gv) });
+                    return;
+                }
+            }
             // recompute por linha: scores → softmax(p), depois os gradientes analíticos.
             let mut dq = vec![0.0f64; s * d];
             let mut dk = vec![0.0f64; s * d];
@@ -2428,6 +2449,66 @@ mod tests {
         let l = sum(&gelu(&embedding(&table, &idx)));
         backward(&l);
         assert!(close(&table.grad().data, &numeric_grad(&t0, &loss_of), 1e-2));
+    }
+
+    #[cfg(feature = "gpu-resident")]
+    #[test]
+    fn attention_backward_gpu_grande_igual_ao_cpu() {
+        // Acima do GPU_MATMUL_THRESHOLD, ag::attention faz o BACKWARD no device (flash backward).
+        // Aqui s=64,d=64 (s·s·d=2^18 ≥ limiar) → dispara o caminho GPU; os gradientes têm de bater
+        // com o backward analítico (referência CPU), dentro da tolerância f32. Salta sem GPU/adapter.
+        if linalg::gpu_device().is_none() {
+            eprintln!("sem device GPU — teste saltado");
+            return;
+        }
+        let (s, d) = (64usize, 64usize);
+        let scale = 1.0 / (d as f64).sqrt();
+        let mk = |seed: f64| {
+            Tensor::matrix(s, d, (0..s * d).map(|i| ((i as f64 + seed) * 0.013).sin() * 0.2).collect()).unwrap()
+        };
+        let (q, k, v) = (Var::new(mk(1.0)), Var::new(mk(2.0)), Var::new(mk(3.0)));
+        let out = attention(&q, &k, &v, scale, false);
+        let l = sum(&out);
+        backward(&l); // dO = 1 em toda a parte
+        // referência CPU analítica (dO = 1).
+        let (qv, kv, vv) = (q.value(), k.value(), v.value());
+        let (mut dq, mut dk, mut dv) = (vec![0.0f64; s * d], vec![0.0f64; s * d], vec![0.0f64; s * d]);
+        for i in 0..s {
+            let mut p = vec![0.0f64; s];
+            for (j, pj) in p.iter_mut().enumerate() {
+                let dot: f64 = (0..d).map(|t| qv.data[i * d + t] * kv.data[j * d + t]).sum();
+                *pj = dot * scale;
+            }
+            let mx = p.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut sm = 0.0;
+            for pj in &mut p {
+                *pj = (*pj - mx).exp();
+                sm += *pj;
+            }
+            for pj in &mut p {
+                *pj /= sm;
+            }
+            // dO = 1 ⇒ dP_ij = Σ_t v[j][t] e D_i = Σ_j p_ij·(Σ_t v[j][t]).
+            let vsum: Vec<f64> = (0..s).map(|j| (0..d).map(|t| vv.data[j * d + t]).sum::<f64>()).collect();
+            let di: f64 = (0..s).map(|j| p[j] * vsum[j]).sum();
+            for j in 0..s {
+                let ds = p[j] * (vsum[j] - di);
+                for t in 0..d {
+                    dv[j * d + t] += p[j];
+                    dq[i * d + t] += ds * kv.data[j * d + t] * scale;
+                    dk[j * d + t] += ds * qv.data[i * d + t] * scale;
+                }
+            }
+        }
+        let (gq, gk, gv) = (q.grad(), k.grad(), v.grad());
+        let chk = |got: &Tensor, want: &[f64], name: &str| {
+            for (x, w) in got.data.iter().zip(want) {
+                assert!((x - w).abs() < 2e-2, "{name}: {x} vs {w}");
+            }
+        };
+        chk(&gq, &dq, "dQ");
+        chk(&gk, &dk, "dK");
+        chk(&gv, &dv, "dV");
     }
 
     #[test]

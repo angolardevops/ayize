@@ -186,6 +186,85 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+// FLASH-ATTENTION BACKWARD (AEP-20): dQ/dK/dV por RECOMPUTAÇÃO, sem materializar S×S. 3 kernels
+// DETERMINISTAS (1 thread/linha-de-saída, sem atomics). As entradas q|k|v|o|dout estão EMPACOTADAS
+// num único buffer `inb` (offsets q=0, k=s·d, v=2s·d, o=3s·d, dout=4s·d) e as saídas dk|dv noutro
+// (`dkv`: dk=0, dv=s·d) — para caber no limite de 4 storage buffers/stage do downlevel wgpu.
+// `stats` = [L (s) | D (s)]: L_i=logsumexp_j(scale·q_i·k_j), D_i=dO_i·O_i. head_dim<=128.
+const ATTN_BWD_STATS_WGSL: &str = r#"
+struct D { s: u32, d: u32, scale: f32, causal: u32 };
+@group(0) @binding(0) var<storage, read> inb: array<f32>;
+@group(0) @binding(1) var<storage, read_write> stats: array<f32>;
+@group(0) @binding(2) var<uniform> dm: D;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x; if (i >= dm.s) { return; }
+    let d = dm.d; let s = dm.s; let ko = s*d; let oo = 3u*s*d; let doo = 4u*s*d;
+    let last = select(s, i + 1u, dm.causal != 0u);
+    var m = -3.0e38;
+    for (var j: u32 = 0u; j < last; j = j + 1u) {
+        var sc = 0.0; for (var t: u32 = 0u; t < d; t = t + 1u) { sc = sc + inb[i*d+t] * inb[ko + j*d+t]; }
+        m = max(m, sc * dm.scale);
+    }
+    var l = 0.0;
+    for (var j: u32 = 0u; j < last; j = j + 1u) {
+        var sc = 0.0; for (var t: u32 = 0u; t < d; t = t + 1u) { sc = sc + inb[i*d+t] * inb[ko + j*d+t]; }
+        l = l + exp(sc * dm.scale - m);
+    }
+    stats[i] = m + log(l);
+    var dacc = 0.0; for (var t: u32 = 0u; t < d; t = t + 1u) { dacc = dacc + inb[doo + i*d+t] * inb[oo + i*d+t]; }
+    stats[s + i] = dacc;
+}
+"#;
+// dQ: 1 thread/query. dS_ij = p_ij·(dO_i·v_j − D_i); dQ_i = Σ_j scale·dS_ij·k_j.
+const ATTN_BWD_DQ_WGSL: &str = r#"
+struct D { s: u32, d: u32, scale: f32, causal: u32 };
+@group(0) @binding(0) var<storage, read> inb: array<f32>;
+@group(0) @binding(1) var<storage, read> stats: array<f32>;
+@group(0) @binding(2) var<storage, read_write> dq: array<f32>;
+@group(0) @binding(3) var<uniform> dm: D;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x; if (i >= dm.s) { return; }
+    let d = dm.d; let s = dm.s; let ko = s*d; let vo = 2u*s*d; let doo = 4u*s*d;
+    let last = select(s, i + 1u, dm.causal != 0u);
+    var acc: array<f32, 128>; for (var t: u32 = 0u; t < d; t = t + 1u) { acc[t] = 0.0; }
+    for (var j: u32 = 0u; j < last; j = j + 1u) {
+        var sc = 0.0; for (var t: u32 = 0u; t < d; t = t + 1u) { sc = sc + inb[i*d+t] * inb[ko + j*d+t]; }
+        let p = exp(sc * dm.scale - stats[i]);
+        var dP = 0.0; for (var t: u32 = 0u; t < d; t = t + 1u) { dP = dP + inb[doo + i*d+t] * inb[vo + j*d+t]; }
+        let dS = p * (dP - stats[s + i]);
+        for (var t: u32 = 0u; t < d; t = t + 1u) { acc[t] = acc[t] + dm.scale * dS * inb[ko + j*d+t]; }
+    }
+    for (var t: u32 = 0u; t < d; t = t + 1u) { dq[i*d+t] = acc[t]; }
+}
+"#;
+// dK,dV: 1 thread/key j. dV_j = Σ_i p_ij·dO_i; dK_j = Σ_i scale·dS_ij·q_i. (causal: i >= j.) Saídas em `dkv`.
+const ATTN_BWD_DKV_WGSL: &str = r#"
+struct D { s: u32, d: u32, scale: f32, causal: u32 };
+@group(0) @binding(0) var<storage, read> inb: array<f32>;
+@group(0) @binding(1) var<storage, read> stats: array<f32>;
+@group(0) @binding(2) var<storage, read_write> dkv: array<f32>;
+@group(0) @binding(3) var<uniform> dm: D;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let j = gid.x; if (j >= dm.s) { return; }
+    let d = dm.d; let s = dm.s; let ko = s*d; let vo = 2u*s*d; let doo = 4u*s*d; let dvo = s*d;
+    var dka: array<f32, 128>; var dva: array<f32, 128>;
+    for (var t: u32 = 0u; t < d; t = t + 1u) { dka[t] = 0.0; dva[t] = 0.0; }
+    for (var i: u32 = 0u; i < s; i = i + 1u) {
+        if (dm.causal != 0u && j > i) { continue; }
+        var sc = 0.0; for (var t: u32 = 0u; t < d; t = t + 1u) { sc = sc + inb[i*d+t] * inb[ko + j*d+t]; }
+        let p = exp(sc * dm.scale - stats[i]);
+        for (var t: u32 = 0u; t < d; t = t + 1u) { dva[t] = dva[t] + p * inb[doo + i*d+t]; }
+        var dP = 0.0; for (var t: u32 = 0u; t < d; t = t + 1u) { dP = dP + inb[doo + i*d+t] * inb[vo + j*d+t]; }
+        let dS = p * (dP - stats[s + i]);
+        for (var t: u32 = 0u; t < d; t = t + 1u) { dka[t] = dka[t] + dm.scale * dS * inb[i*d+t]; }
+    }
+    for (var t: u32 = 0u; t < d; t = t + 1u) { dkv[j*d+t] = dka[t]; dkv[dvo + j*d+t] = dva[t]; }
+}
+"#;
+
 // SOFTMAX + CROSS-ENTROPY FUNDIDO (AEP-20): o passo final do treino de LLM. Por LINHA (um thread),
 // calcula a softmax estável (max+sum num passo), a loss `-log(p[target])` e o gradiente
 // `(softmax − onehot)` num único kernel, sem materializar as probabilidades numa segunda passagem.
@@ -491,6 +570,9 @@ pub struct WgpuDevice {
     mm_bias_act_pipe: wgpu::ComputePipeline, // matmul + bias + activação (fundido, AEP-20)
     flash_pipe: wgpu::ComputePipeline,         // flash-attention (AEP-20)
     flash_paged_pipe: wgpu::ComputePipeline,   // paged flash-attention (AEP-20, vLLM)
+    attn_bwd_stats_pipe: wgpu::ComputePipeline, // flash-attention backward: L,D (AEP-20)
+    attn_bwd_dq_pipe: wgpu::ComputePipeline,    // flash-attention backward: dQ (AEP-20)
+    attn_bwd_dkv_pipe: wgpu::ComputePipeline,   // flash-attention backward: dK,dV (AEP-20)
     sm_ce_pipe: wgpu::ComputePipeline,         // softmax+cross-entropy fundido (AEP-20)
     int8_gemm_pipe: wgpu::ComputePipeline,     // GEMM int8 quantizado (AEP-20)
     add_pipe: wgpu::ComputePipeline,
@@ -553,6 +635,9 @@ impl WgpuDevice {
         let mm_bias_act_pipe = make_pipe(&device, MATMUL_BIAS_ACT_WGSL, "matmul_bias_act");
         let flash_pipe = make_pipe(&device, FLASH_ATTN_WGSL, "flash_attn");
         let flash_paged_pipe = make_pipe(&device, FLASH_ATTN_PAGED_WGSL, "flash_attn_paged");
+        let attn_bwd_stats_pipe = make_pipe(&device, ATTN_BWD_STATS_WGSL, "attn_bwd_stats");
+        let attn_bwd_dq_pipe = make_pipe(&device, ATTN_BWD_DQ_WGSL, "attn_bwd_dq");
+        let attn_bwd_dkv_pipe = make_pipe(&device, ATTN_BWD_DKV_WGSL, "attn_bwd_dkv");
         let sm_ce_pipe = make_pipe(&device, SOFTMAX_CE_WGSL, "softmax_ce");
         let int8_gemm_pipe = make_pipe(&device, INT8_GEMM_WGSL, "int8_gemm");
         let add_pipe = make_pipe(&device, ADD_WGSL, "add");
@@ -577,6 +662,9 @@ impl WgpuDevice {
             mm_bias_act_pipe,
             flash_pipe,
             flash_paged_pipe,
+            attn_bwd_stats_pipe,
+            attn_bwd_dq_pipe,
+            attn_bwd_dkv_pipe,
             sm_ce_pipe,
             int8_gemm_pipe,
             add_pipe,
@@ -896,6 +984,94 @@ impl WgpuDevice {
         }
         self.queue.submit(Some(enc.finish()));
         self.read(&out, s * d)
+    }
+
+    /// FLASH-ATTENTION **BACKWARD** (AEP-20): dado q/k/v, a saída `o` do forward e o gradiente `dout`
+    /// (todos s×d), devolve `(dQ, dK, dV)` por recomputação (sem materializar S×S). 3 passes
+    /// deterministas. Entradas empacotadas num buffer (q|k|v|o|dout) e saídas dk|dv noutro p/ caber
+    /// no limite de 4 storage/stage do downlevel wgpu. `d` (head_dim) ≤ 128. == backward CPU (testado).
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attention_backward(
+        &self,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        o: &[f32],
+        dout: &[f32],
+        s: usize,
+        d: usize,
+        scale: f32,
+        causal: bool,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        assert!(d <= 128, "flash_attention_backward: head_dim {d} exceeds the kernel cap of 128");
+        let dev = &self.device;
+        // Empacota entradas: [q | k | v | o | dout].
+        let mut inb = Vec::with_capacity(5 * s * d);
+        for buf in [q, k, v, o, dout] {
+            inb.extend_from_slice(buf);
+        }
+        let inbuf = self.upload(&inb);
+        let mk = |label: &str, len: usize| {
+            dev.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: (len * std::mem::size_of::<f32>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        };
+        let stats = mk("attn_bwd_stats", 2 * s);
+        let dq = mk("attn_bwd_dq", s * d);
+        let dkv = mk("attn_bwd_dkv", 2 * s * d);
+        let dims = AttnDims { s: s as u32, d: d as u32, scale, causal: u32::from(causal) };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("attn_bwd_dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        // helper: corre um pass com os bindings dados.
+        let run = |pipe: &wgpu::ComputePipeline, entries: &[wgpu::BindGroupEntry]| {
+            let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("attn_bwd_binds"),
+                layout: &pipe.get_bind_group_layout(0),
+                entries,
+            });
+            let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("attn_bwd_pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups((s as u32).div_ceil(64), 1, 1);
+            }
+            self.queue.submit(Some(enc.finish()));
+        };
+        // (1) stats: inb, stats(rw), dims.
+        run(&self.attn_bwd_stats_pipe, &[
+            wgpu::BindGroupEntry { binding: 0, resource: inbuf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: stats.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: buf_dims.as_entire_binding() },
+        ]);
+        // (2) dQ: inb, stats(r), dq(rw), dims.
+        run(&self.attn_bwd_dq_pipe, &[
+            wgpu::BindGroupEntry { binding: 0, resource: inbuf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: stats.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: dq.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: buf_dims.as_entire_binding() },
+        ]);
+        // (3) dK,dV: inb, stats(r), dkv(rw), dims.
+        run(&self.attn_bwd_dkv_pipe, &[
+            wgpu::BindGroupEntry { binding: 0, resource: inbuf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: stats.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: dkv.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: buf_dims.as_entire_binding() },
+        ]);
+        let gq = self.read(&dq, s * d);
+        let kv = self.read(&dkv, 2 * s * d);
+        let gk = kv[..s * d].to_vec();
+        let gv = kv[s * d..].to_vec();
+        (gq, gk, gv)
     }
 
     /// SOFTMAX + CROSS-ENTROPY FUNDIDO (AEP-20): dado `logits` (rows×vocab) e `targets` (rows, índice
