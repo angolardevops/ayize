@@ -33,9 +33,10 @@ use ayize_rt::{
     ayize_rt_result_err, ayize_rt_result_is_ok, ayize_rt_result_ok, ayize_rt_result_payload,
     ayize_rt_set_add, ayize_rt_set_dyn_error, ayize_rt_set_elem_at, ayize_rt_set_len,
     ayize_rt_set_new, ayize_rt_set_object_display, ayize_rt_str_bytes, ayize_rt_str_from,
-    ayize_rt_str_len, ayize_rt_val_release, ayize_rt_val_retain, AyStr, AyValue, KIND_DYNLIST,
+    ayize_rt_str_len, ayize_rt_tuple_get, ayize_rt_tuple_len, ayize_rt_tuple_new,
+    ayize_rt_tuple_push, ayize_rt_val_release, ayize_rt_val_retain, AyStr, AyValue, KIND_DYNLIST,
     TAG_BOOL, TAG_CLOSURE, TAG_FLOAT, TAG_INT, TAG_LIST, TAG_MAP, TAG_NIL, TAG_OBJECT, TAG_RESULT,
-    TAG_SET, TAG_STR,
+    TAG_SET, TAG_STR, TAG_TUPLE,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -341,6 +342,20 @@ unsafe fn ayvalue_to_value(v: AyValue) -> Result<Value, i64> {
         // `Value::NativeClosure` (trampolim) — chamável pela stdlib interpretada (`map`/`reduce`/
         // `retry`). RETÉM a célula (vive enquanto o `Value` viver).
         TAG_CLOSURE => Ok(ayvalue_to_native_closure(v)),
+        // Tuplo (AEP-0022 — TAG_TUPLE): reconstrói `Value::Tuple` elemento-a-elemento (recursivo).
+        // Caminho dos métodos da stdlib que devolvem tuplos (`TcpListener.accept`→`(stream, peer)`,
+        // `UdpSocket.recv`→`(bytes, from)`) e do destructuring `let (a, b) = ...` sobre o resultado.
+        TAG_TUPLE => {
+            let n = ayize_rt_tuple_len(v);
+            let mut out = Vec::with_capacity(n.max(0) as usize);
+            for i in 0..n {
+                let e = ayize_rt_tuple_get(v, i); // RETIDO — libertado a seguir
+                let val = ayvalue_to_value(e);
+                ayize_rt_val_release(e);
+                out.push(val?);
+            }
+            Ok(Value::Tuple(Rc::new(out)))
+        }
         // Enum/Struct e qualquer outro tag → fora do valor-puro/objecto/closure (Fase 4+).
         _ => Err(ERR_OBJECT_UNSUPPORTED),
     }
@@ -421,7 +436,19 @@ unsafe fn value_to_ayvalue(v: &Value) -> AyValue {
             let payload = Box::into_raw(boxed) as *mut ();
             ayize_rt_object_new(payload, object_drop)
         }
-        // Tuple/Struct/Enum/Closure/Module/… → fora do valor-puro/objecto (Fase 3).
+        // Tuplo (AEP-0022 — TAG_TUPLE): constrói uma célula `AyTuple` elemento-a-elemento (recursivo).
+        // `ayize_rt_tuple_new` devolve já o `AyValue` dono (refcount 1); cada `push` retém o elemento,
+        // por isso libertamos o temporário a seguir (o tuplo fica dono) — disciplina igual à `List`.
+        Value::Tuple(xs) => {
+            let t = ayize_rt_tuple_new(xs.len() as i64);
+            for e in xs.iter() {
+                let ev = value_to_ayvalue(e);
+                ayize_rt_tuple_push(t, ev); // retém o elemento (+1)
+                ayize_rt_val_release(ev); // larga a +1 do temporário → o tuplo fica dono
+            }
+            t
+        }
+        // Struct/Enum/Closure/Module/… → fora do valor-puro/objecto/tuplo (fallback honesto).
         _ => {
             ayize_rt_set_dyn_error(ERR_OBJECT_UNSUPPORTED);
             ayize_rt_box_nil()

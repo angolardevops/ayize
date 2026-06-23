@@ -444,6 +444,15 @@ pub enum Inst {
     /// `AyValue` (boxado no lowering). É um efeito (não produz `ValueId` legível, como `StructSet`).
     /// Não-struct → E0540; campo inexistente → E0541.
     DynSetField { base: ValueId, name: String, val: ValueId },
+    /// `let (a, b) = base` quando `base` é estaticamente `Ty::Dynamic` (ex.: o resultado de um
+    /// método/função da stdlib que devolve um tuplo — `TcpListener.accept`→`(stream, peer)`,
+    /// `UdpSocket.recv`→`(bytes, from)`). Extrai o elemento `index` do tuplo dinâmico em runtime
+    /// (`ayize_rt_tuple_get`), devolvendo o `AyValue` RETIDO (`Ty::Dynamic`, temporário-dono —
+    /// libertado no fim do bloco). Não-tuplo / índice fora de alcance (aridade errada) → E0510 (o
+    /// flag de erro) → o native cai no interpretador (JIT) / aborta limpo (AOT) — nunca resultado
+    /// errado. Espelha o `Stmt::LetTuple` do interpretador quando o tipo estático não é um tuplo
+    /// conhecido (o caminho rápido tipado `TupleExtract` trata os tuplos escalares conhecidos).
+    DynTupleGet { base: ValueId, index: usize },
     // ── Closures (funções anónimas com captura) + chamadas de ordem superior (AEP-0019 Fase 4) ──
     /// Constrói uma closure (`fn(x) => ...`) → um `AyValue` com tag Closure (`Ty::Dynamic`).
     /// `lifted_fn` é o índice (em `MirProgram.functions`) da função ICADA (lambda-lifted) que
@@ -1329,6 +1338,11 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     req(ty_of(*base), &Ty::Dynamic, "DynSetField base")?;
                     req(ty_of(*val), &Ty::Dynamic, "DynSetField value")?;
                     // o sentinela do DynSetField não é verificado (nunca é lido).
+                }
+                Inst::DynTupleGet { base, .. } => {
+                    check_val(*base)?;
+                    req(ty_of(*base), &Ty::Dynamic, "DynTupleGet base")?;
+                    req(ty_of(id), &Ty::Dynamic, "DynTupleGet result")?;
                 }
                 Inst::ClosureNew { lifted_fn, captures } => {
                     let callee = program.functions.get(*lifted_fn as usize).ok_or_else(|| {

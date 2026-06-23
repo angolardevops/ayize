@@ -163,6 +163,12 @@ fn native_binary_matches_interpreter() {
         "import os\nfn main() { print(os.env(\"PATH\")) }\n",
         // http.get a um host bloqueado (SSRF guard) → o MESMO Err marshalado, sem rede.
         "import http\nfn main() { print(http.get(\"http://127.0.0.1:1/\")) }\n",
+        // ── AEP-0022 (TAG_TUPLE): tuplos atravessam a ponte e destructuram-se em nativo ──
+        // `Matrix.lu()` devolve `Result<(Matrix, Matrix, Matrix)>` — um TUPLO de Objects via a ponte;
+        // `?` desempacota e `let (l, u, p) = ...` extrai por posição (DynTupleGet). native ≡ interp.
+        "import sci\nfn run() {\n  let m = sci.identity(3)\n  let (l, u, p) = m.lu()?\n  print(l)\n  print(u)\n  print(p)\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+        // `Matrix.qr()` → `Result<(Matrix, Matrix)>` — tuplo de 2 Objects.
+        "import sci\nfn run() {\n  let m = sci.identity(2)\n  let (q, r) = m.qr()?\n  print(q)\n  print(r)\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
     ];
 
     // sql (SQLite, auto-contido) só liga ao nativo com a feature `sql` (drivers de fio). Com ela:

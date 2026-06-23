@@ -1224,6 +1224,22 @@ impl<'ctx> Codegen<'ctx> {
                     .left()?;
                 some(r)
             }
+            Inst::DynTupleGet { base, index } => {
+                // tuple_get(AyValue, i) -> AyValue. Extrai o elemento `index` de um tuplo dinâmico
+                // (RETÉM +1) → temporário-DONO (libertado no fim do bloco). Não-tuplo / OOB →
+                // acende o flag de erro (verificado no fim do `main` → fallback/abort), nunca
+                // resultado errado. Caminho de `let (a, b) = <stdcall que devolve tuplo>`.
+                let v = self.val(values, *base)?;
+                let idx = self.ctx.i64_type().const_int(*index as u64, false);
+                let f = self.module.get_function("ayize_rt_tuple_get")?;
+                let r = self
+                    .builder
+                    .build_call(f, &[v.into(), idx.into()], "tupget")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                some(r)
+            }
             Inst::DynSetField { base, name, val } => {
                 // dyn_set_field(AyValue, name_ptr, len, AyValue) — efeito; muta in-place por NOME
                 // (release do antigo + retain do novo). Não produz valor SSA legível.
@@ -2999,6 +3015,7 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_enum_set_field", ayize_rt::ayize_rt_enum_set_field as *const () as usize),
         ("ayize_rt_enum_variant", ayize_rt::ayize_rt_enum_variant as *const () as usize),
         ("ayize_rt_enum_field", ayize_rt::ayize_rt_enum_field as *const () as usize),
+        ("ayize_rt_tuple_get", ayize_rt::ayize_rt_tuple_get as *const () as usize),
         ("ayize_rt_enum_register", ayize_rt::ayize_rt_enum_register as *const () as usize),
         ("ayize_rt_match_fail", ayize_rt::ayize_rt_match_fail as *const () as usize),
         ("ayize_rt_closure_new", ayize_rt::ayize_rt_closure_new as *const () as usize),
@@ -3174,6 +3191,7 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_enum_set_field", void.fn_type(&[ayvt.into(), ayvt.into()], false));
     decl("ayize_rt_enum_variant", i64t.fn_type(&[ayvt.into()], false));
     decl("ayize_rt_enum_field", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
+    decl("ayize_rt_tuple_get", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
     decl(
         "ayize_rt_enum_register",
         void.fn_type(&[i64t.into(), i64t.into(), ptr.into(), i64t.into()], false),
@@ -3264,6 +3282,9 @@ fn inst_owns_ref(mir: &MirProgram, inst: &Inst) -> bool {
         // `DynField` devolve um campo que o runtime JÁ reteve (+1) → `Dynamic`, dono; libertado por
         // `val_release` no fim do bloco (como `StructGet` de campo de heap / `EnumField`).
         | Inst::DynField { .. }
+        // `DynTupleGet` devolve um elemento que `ayize_rt_tuple_get` JÁ reteve (+1) → `Dynamic`,
+        // dono; libertado por `val_release` no fim do bloco (como `EnumField`).
+        | Inst::DynTupleGet { .. }
         // `StructBoxDyn` aloca uma célula `AyStruct` nova (+1) → `Dynamic`, dono; libertada por
         // `val_release` no fim do bloco.
         | Inst::StructBoxDyn { .. }

@@ -189,6 +189,81 @@ fn call_json_to_string() {
     }
 }
 
+#[test]
+fn marshal_tuple_roundtrip() {
+    unsafe {
+        // Value::Tuple([1, "x", [2, 3]]) → AyValue (TAG_TUPLE) → Value, preservando ordem,
+        // elementos heterogéneos e aninhamento (lista dentro do tuplo).
+        let val = Value::Tuple(Rc::new(vec![
+            Value::Int(1),
+            Value::Str(Rc::new("x".to_string())),
+            Value::List(Rc::new(RefCell::new(vec![Value::Int(2), Value::Int(3)]))),
+        ]));
+        let av = value_to_ayvalue(&val);
+        assert_eq!(ayize_rt_dyn_error(), 0);
+        let back = ayvalue_to_value(av).unwrap();
+        match &back {
+            Value::Tuple(xs) => {
+                assert_eq!(xs.len(), 3);
+                assert!(matches!(xs[0], Value::Int(1)));
+                assert!(matches!(xs[1], Value::Str(ref s) if &***s == "x"));
+                match &xs[2] {
+                    Value::List(inner) => {
+                        let inner = inner.borrow();
+                        assert_eq!(inner.len(), 2);
+                        assert!(matches!(inner[0], Value::Int(2)));
+                        assert!(matches!(inner[1], Value::Int(3)));
+                    }
+                    _ => panic!("expected nested List"),
+                }
+            }
+            _ => panic!("expected Tuple"),
+        }
+        ayize_rt_val_release(av);
+        // igualdade estrutural preservada no lado nativo (TAG_TUPLE == TAG_TUPLE): dois
+        // marshallings do MESMO tuplo escalar+string comparam iguais.
+        let pair = Value::Tuple(Rc::new(vec![
+            Value::Int(5),
+            Value::Str(Rc::new("k".to_string())),
+        ]));
+        let p1 = value_to_ayvalue(&pair);
+        let p2 = value_to_ayvalue(&pair);
+        assert!(ayize_rt::ayize_rt_dyn_eq(p1, p2) != 0);
+        ayize_rt_val_release(p1);
+        ayize_rt_val_release(p2);
+    }
+}
+
+#[test]
+fn tuple_leak_free_loop() {
+    let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // Um laço de marshalling de tuplos (Value→AyValue→Value) tem de regressar à linha de base —
+    // a célula `AyTuple` e os seus elementos (incl. a lista aninhada) libertam-se todos. Mesma
+    // técnica do `leak_free_loop` (delta mínimo sobre tentativas; ruído dos irmãos dilui-se).
+    let mut best = i64::MAX;
+    for _ in 0..50 {
+        let base = ayize_rt_live_count();
+        unsafe {
+            for _ in 0..50 {
+                let val = Value::Tuple(Rc::new(vec![
+                    Value::Int(7),
+                    Value::Str(Rc::new("peer:1234".to_string())),
+                    Value::List(Rc::new(RefCell::new(vec![Value::Int(1), Value::Int(2)]))),
+                ]));
+                let av = value_to_ayvalue(&val);
+                let back = ayvalue_to_value(av).unwrap();
+                drop(back);
+                ayize_rt_val_release(av);
+            }
+        }
+        best = best.min(ayize_rt_live_count() - base);
+        if best <= 0 {
+            break;
+        }
+    }
+    assert!(best <= 0, "tuple loop must return to baseline — no leaks in the bridge (delta {best})");
+}
+
 /// Constrói um `AyValue` lista de byte-ints (`encoding`/`hash` esperam uma byte-list).
 unsafe fn byte_list(bytes: &[u8]) -> AyValue {
     let v = Value::List(Rc::new(RefCell::new(
