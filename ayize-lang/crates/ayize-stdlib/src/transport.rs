@@ -83,6 +83,16 @@ pub struct TcpTransport {
     /// No rank 0: `conns[r]` é a ligação ao rank `r` (e `conns[0]` é `None` — é o próprio).
     /// Nos outros ranks: só `conns[0]` (a ligação ao coordenador) é `Some`.
     conns: Vec<Option<TcpStream>>,
+    /// Links de ANEL (opcional, modo `connect_ring`): ligação ao sucessor `(rank+1)%N` e ao
+    /// predecessor. Quando presente, o `all_reduce` usa o algoritmo ring (bandwidth-optimal) em vez
+    /// do gather/scatter pelo coordenador. `None` no modo estrela (default).
+    ring: Option<RingLinks>,
+}
+
+/// As duas ligações de anel de um rank: envia para o sucessor, recebe do predecessor.
+struct RingLinks {
+    succ: TcpStream,
+    pred: TcpStream,
 }
 
 impl TcpTransport {
@@ -98,7 +108,7 @@ impl TcpTransport {
         }
         let mut conns: Vec<Option<TcpStream>> = (0..world).map(|_| None).collect();
         if world == 1 {
-            return Ok(TcpTransport { rank, world, conns });
+            return Ok(TcpTransport { rank, world, conns, ring: None });
         }
         if rank == 0 {
             let listener =
@@ -141,7 +151,135 @@ impl TcpTransport {
             stream.flush().ok();
             conns[0] = Some(stream);
         }
-        Ok(TcpTransport { rank, world, conns })
+        Ok(TcpTransport { rank, world, conns, ring: None })
+    }
+
+    /// Como `connect`, mas estabelece TAMBÉM um ANEL (cada rank liga ao sucessor e aceita do
+    /// predecessor) para um `all_reduce` **ring** bandwidth-optimal (sem o gargalo do coordenador).
+    /// As portas de anel trocam-se pelo coordenador (reusa as ligações estrela). Mesmo-host
+    /// (loopback) — para multi-host de produção usar o backend MPI. Os outros colectivos
+    /// (broadcast/all_gather/barrier) continuam pelo coordenador.
+    pub fn connect_ring(rank: usize, world: usize, coord_addr: &str) -> Result<TcpTransport, String> {
+        let mut t = Self::connect(rank, world, coord_addr)?;
+        if world < 2 {
+            return Ok(t);
+        }
+        // 1) listener de anel numa porta efémera (loopback).
+        let ring_listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|x| e(format!("ring bind: {x}")))?;
+        let my_port = ring_listener.local_addr().map_err(|x| e(format!("ring addr: {x}")))?.port();
+        // 2) troca de portas pelo coordenador (porta como f64 via write_buf/read_buf).
+        let mut ports = vec![0u16; world];
+        if rank == 0 {
+            ports[0] = my_port;
+            for (r, slot) in ports.iter_mut().enumerate().skip(1) {
+                let s = t.conns[r].as_mut().unwrap();
+                *slot = read_buf(s)?.first().copied().unwrap_or(0.0) as u16;
+            }
+            let table: Vec<f64> = ports.iter().map(|&p| f64::from(p)).collect();
+            for r in 1..world {
+                write_buf(t.conns[r].as_mut().unwrap(), &table)?;
+            }
+        } else {
+            write_buf(t.conns[0].as_mut().unwrap(), &[f64::from(my_port)])?;
+            let table = read_buf(t.conns[0].as_mut().unwrap())?;
+            if table.len() != world {
+                return Err(e("ring: bad port table from coordinator"));
+            }
+            for (i, p) in table.iter().enumerate() {
+                ports[i] = *p as u16;
+            }
+        }
+        // 3) liga ao sucessor + aceita do predecessor (em paralelo, p/ não bloquear).
+        let succ_addr = format!("127.0.0.1:{}", ports[(rank + 1) % world]);
+        let (pred_res, succ_res): (Result<TcpStream, String>, Result<TcpStream, String>) =
+            std::thread::scope(|sc| {
+                let acc = sc.spawn(move || -> Result<TcpStream, String> {
+                    let (s, _) = ring_listener.accept().map_err(|x| e(format!("ring accept: {x}")))?;
+                    s.set_nodelay(true).ok();
+                    Ok(s)
+                });
+                let mut succ = None;
+                let mut last = String::new();
+                for attempt in 0..200 {
+                    match TcpStream::connect(&succ_addr) {
+                        Ok(s) => {
+                            s.set_nodelay(true).ok();
+                            succ = Some(s);
+                            break;
+                        }
+                        Err(x) => {
+                            last = format!("{x}");
+                            std::thread::sleep(std::time::Duration::from_millis(5 + attempt.min(195)));
+                        }
+                    }
+                }
+                let succ_res = succ.ok_or_else(|| e(format!("ring connect {succ_addr}: {last}")));
+                let pred_res = acc.join().unwrap_or_else(|_| Err(e("ring accept thread panicked")));
+                (pred_res, succ_res)
+            });
+        t.ring = Some(RingLinks { succ: succ_res?, pred: pred_res? });
+        Ok(t)
+    }
+
+    /// Troca de anel de um passo: envia `send` ao sucessor e recebe do predecessor, em simultâneo
+    /// (escritor em thread separada) para não causar deadlock de TCP.
+    fn ring_exchange(&mut self, send: &[f64]) -> Result<Vec<f64>, String> {
+        let ring = self.ring.as_mut().ok_or_else(|| e("ring not set up"))?;
+        let mut succ_w = ring.succ.try_clone().map_err(|x| e(format!("ring clone: {x}")))?;
+        let send_owned = send.to_vec();
+        let writer = std::thread::spawn(move || write_buf(&mut succ_w, &send_owned));
+        let recv = read_buf(&mut ring.pred);
+        writer.join().map_err(|_| e("ring writer panicked"))??;
+        recv
+    }
+
+    /// All-reduce **ring** (Baidu/`bandwidth-optimal`): reduce-scatter (N−1 passos) + all-gather
+    /// (N−1 passos). Cada rank troca só com os vizinhos → tráfego O(tamanho) por link (sem o gargalo
+    /// O(N·tamanho) do coordenador). DETERMINISTA (agenda fixa), mas a ordem de redução difere do
+    /// caminho estrela/ingénuo → resultado igual até à tolerância de vírgula-flutuante (não bit-a-bit).
+    fn all_reduce_ring(&mut self, buf: &mut [f64], op: Op) -> Result<(), String> {
+        let n = self.world;
+        let rank = self.rank;
+        let chunks = crate::zero::partition(buf.len(), n);
+        let combine = |a: f64, b: f64| match op {
+            Op::Sum | Op::Mean => a + b,
+            Op::Max => a.max(b),
+            Op::Min => a.min(b),
+        };
+        // reduce-scatter: após N−1 passos, o chunk (rank+1)%n fica totalmente reduzido neste rank.
+        for i in 0..(n - 1) {
+            let send_idx = (rank + n - i) % n;
+            let recv_idx = (rank + n - i - 1) % n;
+            let (ss, sl) = chunks[send_idx];
+            let recv = self.ring_exchange(&buf[ss..ss + sl])?;
+            let (rs, rl) = chunks[recv_idx];
+            if recv.len() != rl {
+                return Err(e("ring all_reduce: chunk length mismatch"));
+            }
+            for j in 0..rl {
+                buf[rs + j] = combine(buf[rs + j], recv[j]);
+            }
+        }
+        // all-gather: circula os chunks já reduzidos (overwrite) até todos terem tudo.
+        for i in 0..(n - 1) {
+            let send_idx = (rank + n - i + 1) % n;
+            let recv_idx = (rank + n - i) % n;
+            let (ss, sl) = chunks[send_idx];
+            let recv = self.ring_exchange(&buf[ss..ss + sl])?;
+            let (rs, rl) = chunks[recv_idx];
+            if recv.len() != rl {
+                return Err(e("ring all_gather: chunk length mismatch"));
+            }
+            buf[rs..rs + rl].copy_from_slice(&recv);
+        }
+        if op == Op::Mean {
+            let k = n as f64;
+            for v in buf.iter_mut() {
+                *v /= k;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -160,6 +298,10 @@ impl Transport for TcpTransport {
             let out = dist::all_reduce(&[buf.to_vec()], op)?;
             buf.copy_from_slice(&out);
             return Ok(());
+        }
+        // Modo ANEL (connect_ring): all-reduce bandwidth-optimal sem o gargalo do coordenador.
+        if self.ring.is_some() {
+            return self.all_reduce_ring(buf, op);
         }
         if self.rank == 0 {
             // Recolhe os buffers POR ORDEM DE RANK (o próprio no índice 0), reduz com a MESMA
@@ -320,6 +462,46 @@ mod tests {
             });
             for (r, got) in results.iter().enumerate() {
                 assert_eq!(*got, expected, "rank {r} all_reduce({op:?}) diverged");
+            }
+        }
+    }
+
+    #[test]
+    fn ring_all_reduce_matches_in_process() {
+        let _net = NET_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // 3 ranks, buffer de 7 elementos (chunks 3/2/2 — exercita o reduce-scatter/all-gather).
+        let shards = [
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+            vec![7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0],
+            vec![10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0],
+        ];
+        for (oi, op) in [Op::Sum, Op::Mean, Op::Max, Op::Min].into_iter().enumerate() {
+            let expected = dist::all_reduce(&shards, op).unwrap();
+            let addr = format!("127.0.0.1:{}", 17880 + oi as u16);
+            let shards2 = shards.clone();
+            let results: Vec<Vec<f64>> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..3usize)
+                    .map(|rank| {
+                        let addr = addr.clone();
+                        let shards2 = shards2.clone();
+                        s.spawn(move || {
+                            let mut t = TcpTransport::connect_ring(rank, 3, &addr).unwrap();
+                            let mut buf = shards2[rank].clone();
+                            t.all_reduce(&mut buf, op).unwrap();
+                            buf
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            for (r, got) in results.iter().enumerate() {
+                assert_eq!(got.len(), expected.len());
+                for (j, (&g, &x)) in got.iter().zip(&expected).enumerate() {
+                    assert!(
+                        (g - x).abs() < 1e-9,
+                        "ring all_reduce({op:?}) rank {r}[{j}]: {g} vs {x}"
+                    );
+                }
             }
         }
     }
