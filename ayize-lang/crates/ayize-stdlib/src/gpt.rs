@@ -273,6 +273,69 @@ pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f
     (first, last)
 }
 
+/// Treino DATA-PARALLEL **distribuído** (AEP-21): cada rank treina sobre o SEU sub-lote e, antes do
+/// passo do optimizador, faz **all-reduce (média) dos gradientes** entre todos os ranks via o
+/// `Transport`. Como cada rank parte dos MESMOS pesos (mesma inicialização) e aplica o MESMO
+/// gradiente médio, os pesos mantêm-se em sincronia entre ranks; e se os sub-lotes tiverem tamanhos
+/// iguais, a média dos gradientes-médios-por-rank é EXACTAMENTE o gradiente do lote completo (a
+/// propriedade load-bearing) — o resultado iguala `train_batch` sobre a união dos sub-lotes.
+///
+/// `t` é o transporte deste rank; `local_batch` é a fatia de dados deste rank. Devolve a loss
+/// (inicial, final) LOCAL deste rank.
+pub fn train_batch_distributed<T: crate::transport::Transport>(
+    gpt: &Gpt,
+    local_batch: &[Vec<usize>],
+    steps: usize,
+    lr: f64,
+    t: &mut T,
+) -> Result<(f64, f64), String> {
+    use crate::optim::Adam;
+    if local_batch.is_empty() {
+        return Err("E0411: local training batch must not be empty".to_string());
+    }
+    let b = local_batch.len() as f64;
+    let params = gpt.params();
+    let mut opt = Adam::new(params.clone(), lr);
+    let mut rng = Rng::new(1234);
+    let (mut first, mut last) = (0.0, 0.0);
+    for k in 0..steps {
+        opt.zero_grad();
+        let mut total: Option<Var> = None;
+        for ids in local_batch {
+            let inputs = &ids[..ids.len() - 1];
+            let targets: Vec<usize> = ids[1..].to_vec();
+            let ce = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
+            total = Some(match total {
+                None => ce,
+                Some(acc) => ag::add(&acc, &ce),
+            });
+        }
+        let loss = ag::scale(&total.expect("non-empty batch"), 1.0 / b);
+        last = loss.value().data[0];
+        if k == 0 {
+            first = last;
+        }
+        ag::backward(&loss);
+        // Achata os gradientes locais → all-reduce (média entre ranks) → re-escreve em cada Var.
+        let mut flat: Vec<f64> = Vec::new();
+        let mut lens: Vec<usize> = Vec::with_capacity(params.len());
+        for p in &params {
+            let g = p.grad();
+            lens.push(g.data.len());
+            flat.extend_from_slice(&g.data);
+        }
+        t.all_reduce(&mut flat, crate::dist::Op::Mean)?;
+        let mut off = 0;
+        for (p, &len) in params.iter().zip(&lens) {
+            let slice = flat[off..off + len].to_vec();
+            p.set_grad(crate::linalg::Tensor { shape: p.shape(), data: slice });
+            off += len;
+        }
+        opt.step();
+    }
+    Ok((first, last))
+}
+
 /// Finetune por INSTRUÇÃO (passo 9 da pipeline). Cada exemplo é `(prompt, resposta)`
 /// em ids; o modelo treina a prever o próximo token, mas a loss é **mascarada** para
 /// contar só as posições da resposta — aprende a *responder* à instrução em vez de
@@ -852,6 +915,67 @@ mod tests {
         let after = gpt.state();
         for ((n1, t1), (_n2, t2)) in before.iter().zip(&after) {
             assert_eq!(t1.data, t2.data, "a base `{n1}` mudou — devia estar congelada");
+        }
+    }
+
+    #[test]
+    fn nanogpt_data_parallel_distribuido_igual_lote_completo() {
+        // Treino DATA-PARALLEL distribuído REAL sobre TCP: 2 ranks, cada um com 2 das 4 sequências;
+        // all-reduce(média) dos gradientes por passo. Os pesos finais de CADA rank == os de um
+        // treino de 1 processo sobre o LOTE COMPLETO (a propriedade load-bearing, agora sobre a
+        // rede). dropout=0.0 (default) → forward determinista; shards iguais → média-dos-grads ==
+        // gradiente do lote completo.
+        use crate::transport::{TcpTransport, NET_TEST_LOCK};
+        let _net = NET_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let full: Vec<Vec<usize>> = vec![
+            vec![0, 1, 2, 0, 1, 2, 0, 1, 2],
+            vec![2, 1, 0, 2, 1, 0, 2, 1, 0],
+            vec![1, 2, 0, 1, 2, 0, 1, 2, 0],
+            vec![0, 2, 1, 0, 2, 1, 0, 2, 1],
+        ];
+        let (steps, lr, seed) = (5usize, 0.01, 7u64);
+
+        // referência: 1 processo, lote completo.
+        let gpt_ref = {
+            let mut r = Rng::new(seed);
+            Gpt::new(3, 16, 9, 32, 2, &mut r)
+        };
+        train_batch(&gpt_ref, &full, steps, lr);
+        let w_ref: Vec<Vec<f64>> = gpt_ref.params().iter().map(|p| p.value().data).collect();
+
+        // distribuído: 2 ranks (cada um com o SEU Gpt — mesma seed → init idêntico), 2 seqs cada.
+        let world = 2;
+        let addr = "127.0.0.1:17870";
+        let full_arc = std::sync::Arc::new(full);
+        let outs: Vec<Vec<Vec<f64>>> = std::thread::scope(|s| {
+            let handles: Vec<_> = (0..world)
+                .map(|rank| {
+                    let full = full_arc.clone();
+                    s.spawn(move || {
+                        let gpt = {
+                            let mut r = Rng::new(seed);
+                            Gpt::new(3, 16, 9, 32, 2, &mut r)
+                        };
+                        let mut t = TcpTransport::connect(rank, world, addr).unwrap();
+                        let shard: Vec<Vec<usize>> = full[rank * 2..rank * 2 + 2].to_vec();
+                        train_batch_distributed(&gpt, &shard, steps, lr, &mut t).unwrap();
+                        gpt.params().iter().map(|p| p.value().data).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        for (rank, w) in outs.iter().enumerate() {
+            assert_eq!(w.len(), w_ref.len(), "rank {rank}: nº de params");
+            for (pi, (a, b)) in w.iter().zip(&w_ref).enumerate() {
+                for (j, (&x, &y)) in a.iter().zip(b).enumerate() {
+                    assert!(
+                        (x - y).abs() < 1e-6,
+                        "rank {rank} param {pi}[{j}]: distribuído {x} vs lote-completo {y}"
+                    );
+                }
+            }
         }
     }
 }

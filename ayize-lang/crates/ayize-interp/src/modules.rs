@@ -3546,6 +3546,38 @@ fn arg_ids(args: &[Value], i: usize, method: &str) -> Result<Vec<usize>, String>
     }
 }
 
+/// Um LOTE de sequências de ids (lista de listas de ints) — para o treino data-parallel.
+fn arg_id_batch(args: &[Value], i: usize, method: &str) -> Result<Vec<Vec<usize>>, String> {
+    match args.get(i) {
+        Some(Value::List(xs)) => {
+            let mut out = Vec::new();
+            for item in xs.borrow().iter() {
+                match item {
+                    Value::List(seq) => {
+                        let mut s = Vec::new();
+                        for tok in seq.borrow().iter() {
+                            let n = as_int(tok, "id")?;
+                            if n < 0 {
+                                return Err(format!("{}: `{method}` ids must be >= 0", Code::E0534.as_str()));
+                            }
+                            s.push(n as usize);
+                        }
+                        out.push(s);
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{}: `{method}` expects a list of sequences (lists of ids)",
+                            Code::E0533.as_str()
+                        ))
+                    }
+                }
+            }
+            Ok(out)
+        }
+        _ => Err(format!("{}: `{method}` expects a batch (list of sequences)", Code::E0533.as_str())),
+    }
+}
+
 fn char_tok_method(t: &ayize_stdlib::tokenizer::CharTokenizer, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
@@ -5229,6 +5261,34 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "train")?;
             let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
+            let map = vec![
+                ("first".to_string(), Value::Float(first)),
+                ("last".to_string(), Value::Float(last)),
+            ];
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+        }
+        // .train_distributed(batch, steps, lr, transport) → treino DATA-PARALLEL sobre o Transport
+        // (AEP-21): cada rank treina o seu sub-lote e all-reduce(média) dos gradientes por passo.
+        "train_distributed" => {
+            let batch = arg_id_batch(args, 0, "train_distributed")?;
+            let steps = req_count(args, 1, "steps")?;
+            let lr = as_float(args, 2, "train_distributed")?;
+            let cell = match args.get(3) {
+                Some(Value::Object { type_name, data }) if type_name.as_str() == "TcpTransport" => {
+                    data.downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>()
+                }
+                _ => None,
+            }
+            .ok_or_else(|| {
+                format!("{}: train_distributed: 4th arg must be a transport (dist.tcp)", Code::E0533.as_str())
+            })?;
+            let (first, last) = ayize_stdlib::gpt::train_batch_distributed(
+                g,
+                &batch,
+                steps,
+                lr,
+                &mut *cell.borrow_mut(),
+            )?;
             let map = vec![
                 ("first".to_string(), Value::Float(first)),
                 ("last".to_string(), Value::Float(last)),
