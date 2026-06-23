@@ -215,6 +215,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("arange", la_arange),
                 ("randn", la_randn),
                 ("num_threads", la_num_threads),
+                ("device", la_device),
             ],
         )),
         "data" => Some(module(
@@ -2763,6 +2764,12 @@ fn la_vector(args: &[Value]) -> Result<Value, String> {
 /// `linalg.num_threads()` — nº de workers que o paralelismo do runtime usa.
 fn la_num_threads(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(ayize_stdlib::linalg::num_threads() as i64))
+}
+
+/// `linalg.device()` → nome do device de cálculo activo ("gpu-cuda(...)"/"gpu-wgpu(...)"/"cpu").
+/// Torna a presença da GPU um facto consultável, não uma troca de modo silenciosa.
+fn la_device(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Str(ayize_stdlib::linalg::device_name().into()))
 }
 
 // ── math: funções numéricas (aceitam int ou float; devolvem float, exceto floor/ceil/
