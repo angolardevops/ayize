@@ -256,6 +256,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("lines", ds_lines),
                 ("jsonl", ds_jsonl),
                 ("split", ds_split),
+                ("shard", ds_shard),
             ],
         )),
         "stats" => Some(module(
@@ -2145,6 +2146,24 @@ fn ds_split(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Tuple(Rc::new(vec![list(train), list(val)])))
 }
 
+/// `dataset.shard(items, rank, world)` → a fatia DETERMINÍSTICA do rank (mesma partição do `zero`).
+/// O par de dados-paralelo: cada rank treina sobre `shard(dados, rank, world)` e os gradientes são
+/// reduzidos (`dist.all_reduce`). Partição contígua quase-igual (resto distribuído pelos primeiros).
+fn ds_shard(args: &[Value]) -> Result<Value, String> {
+    let items: Vec<Value> = match args.first() {
+        Some(Value::List(xs)) => xs.borrow().clone(),
+        _ => return Err(crate::codes::err(Code::E0533, "shard expects a list")),
+    };
+    let rank = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "shard expects rank"))?, "shard rank")? as usize;
+    let world = as_int(args.get(2).ok_or_else(|| crate::codes::err(Code::E0533, "shard expects world"))?, "shard world")? as usize;
+    if world == 0 || rank >= world {
+        return Err(crate::codes::err(Code::E0534, "shard: require world >= 1 and 0 <= rank < world"));
+    }
+    let parts = ayize_stdlib::zero::partition(items.len(), world);
+    let (start, len) = parts[rank];
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(items[start..start + len].to_vec()))))
+}
+
 fn json_to_string(args: &[Value]) -> Result<Value, String> {
     let j = value_to_json(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "to_string expects a value"))?)?;
     Ok(Value::Str(Rc::new(ayize_stdlib::json::to_string(&j))))
@@ -3021,6 +3040,11 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
             Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x)).collect()))))
         }
         "matmul" => tensor(linalg::matmul(t, arg_tensor(args, 0, "matmul")?)),
+        // Ponte de volta ao mundo tabular: Tensor 2-D → Frame com os nomes de coluna dados.
+        "to_frame" => {
+            let names = arg_str_list(args, 0, "to_frame")?;
+            ayize_stdlib::frame::Frame::from_tensor(t, &names).map(|fr| obj("Frame", fr))
+        }
         // matmul PARALELO: divide as linhas por workers (std::thread) no runtime —
         // o paralelismo "real" do modelo Ayize (orquestra no .az, paraleliza no runtime).
         "matmul_parallel" => {
@@ -3262,6 +3286,14 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
         "head" => Ok(frame_val(f.head(head_count(args)?))),
         "select" => f.select(&arg_str_list(args, 0, "select")?).map(frame_val),
         "col" => Ok(obj("Column", f.column(&arg_str(args, 0, "col")?)?.clone())),
+        "to_tensor" => {
+            // df.to_tensor()  → todas as colunas numéricas; df.to_tensor([cols]) → as escolhidas.
+            let cols = match args.first() {
+                None => Vec::new(),
+                Some(_) => arg_str_list(args, 0, "to_tensor")?,
+            };
+            f.to_tensor(&cols).map(|t| obj("Tensor", t))
+        }
         "filter" => {
             let mask = mask_from(args.first())?;
             f.filter(&mask).map(frame_val)
