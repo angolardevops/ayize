@@ -169,6 +169,10 @@ fn native_binary_matches_interpreter() {
         "import sci\nfn run() {\n  let m = sci.identity(3)\n  let (l, u, p) = m.lu()?\n  print(l)\n  print(u)\n  print(p)\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
         // `Matrix.qr()` → `Result<(Matrix, Matrix)>` — tuplo de 2 Objects.
         "import sci\nfn run() {\n  let m = sci.identity(2)\n  let (q, r) = m.qr()?\n  print(q)\n  print(r)\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+        // ── AEP-0022 (Result<Object> → Object): método sobre uma conexão/objecto obtido por `?` ──
+        // `regex.new(p)?` devolve `Result<Regex>`; o `?` desempacota para um Object → `re.is_match(s)`
+        // despacha por StdMethod (a ponte → call_method). native ≡ interp.
+        "import regex\nfn run() {\n  let re = regex.new(\"a+\")?\n  print(re.is_match(\"aaa\"))\n  print(re.is_match(\"bbb\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
     ];
 
     // sql (SQLite, auto-contido) só liga ao nativo com a feature `sql` (drivers de fio). Com ela:
@@ -178,6 +182,12 @@ fn native_binary_matches_interpreter() {
         let mut v = cases.to_vec();
         v.push(
             "import sql\nfn main() {\n  let db = \"/tmp/ayz_aot_sql_eq.db\"\n  let _a = sql.sqlite_exec(db, \"CREATE TABLE IF NOT EXISTS t (id INTEGER, name TEXT)\")\n  let _x = sql.sqlite_exec(db, \"DELETE FROM t\")\n  let _b = sql.sqlite_exec(db, \"INSERT INTO t (id, name) VALUES (1, 'alice')\")\n  let _c = sql.sqlite_exec(db, \"INSERT INTO t (id, name) VALUES (2, 'bob')\")\n  print(sql.sqlite_query(db, \"SELECT id, name FROM t ORDER BY id\"))\n}\n",
+        );
+        // db.query SOBRE A CONEXÃO (Result<Object> → Object via `?`): a conexão é um Object e o
+        // método `query` despacha por StdMethod. `DELETE` torna o efeito idempotente (mesma saída
+        // em native e interp, independentemente do estado anterior do ficheiro).
+        v.push(
+            "import sql\nfn run() {\n  let p = \"/tmp/ayz_aot_sql_conn_eq.db\"\n  let _c = sql.sqlite_exec(p, \"CREATE TABLE IF NOT EXISTS t (id INTEGER, name TEXT)\")\n  let _x = sql.sqlite_exec(p, \"DELETE FROM t\")\n  let _d = sql.sqlite_exec(p, \"INSERT INTO t (id, name) VALUES (1, 'alice')\")\n  let db = sql.sqlite(p)?\n  print(db.query(\"SELECT id, name FROM t ORDER BY id\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
         );
         v
     };
