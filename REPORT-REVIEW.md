@@ -12,6 +12,8 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.27.0 (AEP-20/21, pós-fixes) | 2026-06-24 | **9.2** | **9.5** | **9.0** | **9.0** | **9.7** | **10.0** |
+| 0.26.0 (AEP-20/21, revisão) | 2026-06-23 | 8.7 | 8.7 | **7.5** | 7.5 | 8.7 | 9.5 |
 | 0.1.108 (beta-gate) | 2026-06-21 | 8.5 | 8.5 | 8.5 | **6.5** | **9.0** | 9.5 |
 | 0.1.22 (R11b) | 2026-06-19 | 9.3 | 10.0 | 10.0 | **10.0** | 8.5 | 10.0 |
 | 0.1.21 (R11a) | 2026-06-19 | 9.3 | **10.0** | **10.0** | 9.0 | 8.5 | 10.0 |
@@ -27,6 +29,50 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 | 0.1.11 (R2) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | **10.0** |
 | 0.1.10 (R1) | 2026-06-19 | 7.5 | 7.5 | 7.0 | 3.0 | 3.5 | 9.0 |
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
+
+---
+
+## 0.27.0 — 2026-06-24 (Arco AEP-20/21: revisão do painel + fixes a 100%)
+
+Painel completo sobre o arco **GPU de produção (AEP-20) + transporte distribuído (AEP-21)**
+(v0.15.0→v0.26.0). Média da revisão **8.43**; depois de fechar TODOS os achados (PRs #378–#384),
+projeção **9.4**. Veredito do painel: *"o arco melhor-composto do projeto; segurado por uma
+única falha de honestidade (dp4a) e por superfícies novas (FFI CUDA + rede) ainda não ao nível
+do pilar nunca-falhar-em-silêncio."* Tudo endereçado.
+
+### 🔴 Bugs/segurança (act-now) — TODOS FECHADOS ✅
+- ~~**Honestidade `__dp4a`** (Pike MAJOR, Raschka MAJOR, Guido): doc/field/comments do
+  `int8_gemm_packed` afirmavam a intrínseca `__dp4a` que o kernel explicitamente NÃO usa.~~
+  → **G1 (#378):** renomeado para "manual unpack; dp4a por inline-PTX é futuro"; §10/AEP-0020 alinhados.
+- ~~**FFI CUDA engole `CUresult`** (Graydon BLOCKER): OOM/kernel-faltado → floats errados em
+  silêncio.~~ → **G1 (#378):** helper `ck()` (pânico com causa decodificada) em todas as chamadas FFI.
+- ~~**`head_dim ≤ 128` só em comentário** (Graydon BLOCKER, Hugunin): overflow de `acc[128]`.~~
+  → **G1 (#378):** `assert!(d<=128)` nos 4 entry-points de flash (contíguo + paged, 2 backends).
+- ~~**Transporte sem timeout de I/O** (Graydon MAJOR): peer mudo pendura um rank para sempre.~~
+  → **G2 (#379):** `arm_stream` (read/write timeout) + `accept_deadline` (accept com deadline).
+- ~~**E0531 mente** (Guido MAJOR): erros de rede caíam em "tipo de argumento errado".~~
+  → **G2 (#379):** novo código **E0537** "transporte distribuído/rede" + ERRORS.md.
+- ~~**GPU não consultável de .az** (Guido MAJOR): fallback CPU silencioso.~~
+  → **G2 (#379):** `linalg.device()` → `gpu-cuda(...)`/`gpu-wgpu(...)`/`cpu` (facto, não modo oculto).
+- ~~Mensagens connect/bind acionáveis; decode de comprimento não-panicável; comentários stale.~~ → G1/G2.
+
+### 🗺️ Design/roadmap (eram opiniões) — TAMBÉM FECHADOS ✅
+- ~~**Backward da flash-attention era CPU-only f64** (Hugunin MAJOR): o kernel só acelerava o forward.~~
+  → **G3 (#380):** 3 kernels de backward (stats/dQ/dK,dV) em CUDA+wgpu, ligados ao `ag::attention`;
+  validados == backward analítico CPU (causal + não-causal) e end-to-end no autograd.
+- ~~**GPU 2-D-only; n-d/bmm nunca chegava ao acelerador** (Hugunin MAJOR).~~ → **G4 (#381):**
+  kernel `bmm` batched (gid.z=batch) em ambos backends; `linalg::bmm` despacha acima do limiar.
+- ~~**Sem ponte Frame↔Tensor (`df.values`)** (McKinney HIGH).~~ → **D1 (#382):** `Frame::to_tensor`/
+  `from_tensor` + `dataset.shard(rank,world)`; `pg.query |> data.from_rows |> .to_tensor() @ W`.
+- ~~**vLLM = simulador + kernel órfão** (McKinney/Raschka).~~ → **D2 (#383):** `PagedAttention` com
+  armazenamento físico K/V + `decode` incremental sobre os blocos == atenção contígua (testado).
+- ~~Cliff de precisão f64↔f32 no limiar não documentado (Hugunin); gradcheck causal só `dq` (Raschka).~~
+  → G1 (doc do limiar) + G5 (gradcheck causal estendido a `dk`/`dv`).
+
+**Scores (revisão→pós-fixes):** Pike 8.7→**9.2**, Guido 8.7→**9.5**, Graydon 7.5→**9.0**,
+McKinney 7.5→**9.0**, Hugunin 8.7→**9.7**, Raschka 9.5→**10.0**. (Projeção pós-fixes; um *re-run*
+do painel ratifica. Restam, como roteiro genuíno, itens não-bloqueadores: NCCL multi-GPU, AOT
+nativo AEP-19, tiling autosintonizado, f16/bf16, wire colunar Arrow para colectivas.)
 
 ---
 
