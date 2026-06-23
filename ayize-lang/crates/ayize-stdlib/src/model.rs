@@ -221,20 +221,14 @@ impl Embedding {
 /// Auto-atenção **causal** (single-head): `softmax(mask(q @ kᵀ / √d)) @ v`.
 /// A máscara causal põe `-∞` acima da diagonal — cada posição só "vê" o passado
 /// (o que torna um modelo autoregressivo, à GPT). `q,k,v`: `[s, d]` → `[s, d]`.
+///
+/// Usa a op de atenção FUNDIDA (`ag::attention`, AEP-20): na GPU corre o kernel **flash**
+/// (sem materializar a matriz S×S de scores) e o backward é o gradiente analítico; no CPU é a
+/// mesma matemática que a composição `softmax(mask(q@kᵀ·scale))@v`. Substitui o antigo trio
+/// matmul→softmax→matmul + máscara explícita — menos memória e menos operações no grafo.
 pub fn causal_attention(q: &Var, k: &Var, v: &Var) -> Var {
-    let s = q.value().shape[0];
     let d = q.value().shape[1];
-    let scores = ag::scale(&ag::matmul(q, &ag::transpose(k)), 1.0 / (d as f64).sqrt());
-    // máscara constante: 0 na diagonal e abaixo, -1e9 acima.
-    let mut m = vec![0.0f64; s * s];
-    for i in 0..s {
-        for j in (i + 1)..s {
-            m[i * s + j] = -1e9;
-        }
-    }
-    let mask = Var::new(Tensor { shape: vec![s, s], data: m });
-    let weights = ag::softmax_rows(&ag::add(&scores, &mask));
-    ag::matmul(&weights, v)
+    ag::attention(q, k, v, 1.0 / (d as f64).sqrt(), true)
 }
 
 /// Atenção causal **multi-head**: divide a dimensão `d` em `heads` cabeças de
