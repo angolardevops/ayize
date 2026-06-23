@@ -346,6 +346,43 @@ fn native_build_rejects_out_of_subset() {
     let _ = std::fs::remove_file(&src_path);
 }
 
+/// AEP-0022 Fase 5 (gestão de tamanho): o binário nativo é *stripped* + `--gc-sections` por
+/// defeito. Um programa CORE (sem stdlib) liga só `libayize_rt.a` e fica PEQUENO — bem abaixo do
+/// binário não-stripped de ~6 MB. Guarda o ganho (core medido ≈ 0,34 MB; teto folgado de 3 MB).
+#[test]
+fn native_core_binary_is_small_and_stripped() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_size.az");
+    let bin_path = dir.join("ayize_aot_size.bin");
+    let _ = std::fs::remove_file(&bin_path);
+    std::fs::write(&src_path, "fn main() { print(2 + 2) }\n").unwrap();
+
+    let out = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(out.status.success(), "core program should build to native");
+    let size = std::fs::metadata(&bin_path).expect("binary exists").len();
+    assert!(
+        size < 3_000_000,
+        "stripped core native binary should be small (got {size} bytes)"
+    );
+    // corre e produz a saída esperada (o strip não quebra a execução).
+    let run = Command::new(&bin_path).output().expect("run native binary");
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "4");
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
+}
+
 /// Programa GENUINAMENTE fora do subset compilável (chamada a stdlib com um callback MULTI-thread —
 /// `parallel.map` corre o callback em threads-worker, que recusam um callback nativo não-`Send`) →
 /// build error nativo limpo, SEM binário. (As funções VALOR-PURA — math/stats/json — e os módulos
