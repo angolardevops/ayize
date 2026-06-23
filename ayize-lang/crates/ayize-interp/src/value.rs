@@ -89,13 +89,49 @@ pub enum Value {
 pub struct NativeClosure {
     /// O thunk: recebe os `Value` args e despacha pela aridade real (1 para `map`/`filter`/…;
     /// 2 para `reduce`) para o `fn_ptr` nativo, devolvendo o `Value` resultado (ou um `Err` com a
-    /// mensagem/código). Fecha sobre o `fn_ptr` + ambiente nativos.
+    /// mensagem/código). Fecha sobre o `fn_ptr` + ambiente nativos. É o caminho de chamada
+    /// SAME-THREAD (HOFs de lista, `retry`) — inalterado.
     pub thunk: Box<NativeClosureThunk>,
+    /// O endereço da função içada (lambda-lifted) — `0` se a closure NÃO é *snapshotável* para
+    /// outra thread (ex.: a do interpretador da MIR, que não tem `fn_ptr` nativo). Quando `!= 0`,
+    /// a closure pode atravessar a fronteira de threads (`parallel.*`): em vez de partilhar o
+    /// ambiente nativo (refcount NÃO-atómico), cada worker recebe uma CÓPIA das `captures` e
+    /// reconstrói o ambiente nativo localmente (via o despachador registado), por-chamada.
+    pub fn_ptr: usize,
+    /// As capturas (variáveis livres) já marshaladas para `Value` (deep-copyáveis/`Send`-snapshot
+    /// via `to_send`). Vazio se não houver capturas. Só usado no caminho de envio (`parallel.*`);
+    /// o caminho same-thread usa o `thunk`. Preenchido pela ponte (`ayize-rt-std`).
+    pub captures: Vec<Value>,
 }
 
 /// O tipo do thunk de um [`NativeClosure`]: um `Fn` que mapeia os `Value` args para um `Value`
 /// resultado (ou `Err`). Alias para legibilidade (e para satisfazer `clippy::type_complexity`).
 pub type NativeClosureThunk = dyn Fn(&[Value]) -> Result<Value, String>;
+
+/// A assinatura do despachador nativo: chama a função içada `fn_ptr` com as `captures`
+/// (reconstruídas num ambiente nativo THREAD-LOCAL) e os `args`, devolvendo o `Value` resultado.
+/// É instalado UMA vez pela ponte (`ayize-rt-std`, que conhece o ABI nativo) via
+/// [`set_native_dispatch`] — assim o `ayize-interp` reconstrói um `NativeClosure` numa worker
+/// (em `from_send`) sem ganhar dependência do `ayize-rt`.
+pub type NativeDispatch = fn(usize, &[Value], &[Value]) -> Result<Value, String>;
+
+static NATIVE_DISPATCH: std::sync::OnceLock<NativeDispatch> = std::sync::OnceLock::new();
+
+/// Instala o despachador nativo (idempotente — a 1.ª chamada vence). Chamado pela ponte
+/// (`ayize-rt-std`) quando constrói o primeiro `NativeClosure`.
+pub fn set_native_dispatch(f: NativeDispatch) {
+    let _ = NATIVE_DISPATCH.set(f);
+}
+
+/// Chama a função içada `fn_ptr` com `captures` + `args` pelo despachador registado. Usado por
+/// `from_send` para reconstruir a chamada de um `NativeClosure` numa worker thread. Se o
+/// despachador não estiver registado (não devia, se há um `NativeClosure`), devolve `Err`.
+pub fn call_native_dispatch(fn_ptr: usize, captures: &[Value], args: &[Value]) -> Result<Value, String> {
+    match NATIVE_DISPATCH.get() {
+        Some(f) => f(fn_ptr, captures, args),
+        None => Err("native dispatch not registered".to_string()),
+    }
+}
 
 /// Nome legível do tipo de um valor — para mensagens de erro que apontam a causa
 /// (ex.: "operação `+` inválida entre inteiro e booleano").

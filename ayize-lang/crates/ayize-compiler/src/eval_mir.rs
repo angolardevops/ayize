@@ -1354,7 +1354,13 @@ fn mir_arg_to_value(program: &MirProgram, v: &MirValue) -> ayize_interp::Value {
                 Err(e) => Err(e),
             }
         };
-        return V::NativeClosure(Rc::new(NativeClosure { thunk: Box::new(thunk) }));
+        // O interpretador da MIR não tem `fn_ptr` nativo → NÃO-snapshotável (fn_ptr=0): só corre
+        // same-thread via o `thunk` (nunca atravessa para uma worker).
+        return V::NativeClosure(Rc::new(NativeClosure {
+            thunk: Box::new(thunk),
+            fn_ptr: 0,
+            captures: Vec::new(),
+        }));
     }
     mir_to_value(v)
 }
