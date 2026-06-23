@@ -95,6 +95,53 @@ extern "C" __global__ void vadd(const float* a, const float* b, float* out, int 
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = a[i] + b[i];
 }
+// FUNDIDO (AEP-20): out = act(a@b + bias). act: 0=none, 1=relu, 2=gelu (tanh-approx).
+extern "C" __global__ void matmul_bias_act(const float* a, const float* b, const float* bias, float* out, int m, int n, int k, int act) {
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (row < m && col < n) {
+        float acc = 0.0f;
+        for (int p = 0; p < k; p++) acc += a[row * k + p] * b[p * n + col];
+        acc += bias[col];
+        if (act == 1) acc = fmaxf(acc, 0.0f);
+        else if (act == 2) { float inner = 0.7978846f * (acc + 0.044715f * acc * acc * acc); acc = 0.5f * acc * (1.0f + tanhf(inner)); }
+        out[row * n + col] = acc;
+    }
+}
+// FLASH-ATTENTION (AEP-20): O = softmax(Q·Kᵀ·scale)·V, softmax online, 1 thread/query, head_dim<=128.
+extern "C" __global__ void flash_attn(const float* q, const float* k, const float* v, float* out, int s, int d, float scale, int causal) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= s) return;
+    float acc[128];
+    for (int t = 0; t < d; t++) acc[t] = 0.0f;
+    float m = -3.0e38f, l = 0.0f;
+    int last = causal ? (i + 1) : s;
+    for (int j = 0; j < last; j++) {
+        float sc = 0.0f;
+        for (int t = 0; t < d; t++) sc += q[i * d + t] * k[j * d + t];
+        sc *= scale;
+        float mn = fmaxf(m, sc);
+        float corr = expf(m - mn);
+        float p = expf(sc - mn);
+        l = l * corr + p;
+        for (int t = 0; t < d; t++) acc[t] = acc[t] * corr + p * v[j * d + t];
+        m = mn;
+    }
+    for (int t = 0; t < d; t++) out[i * d + t] = acc[t] / l;
+}
+// SOFTMAX + CROSS-ENTROPY FUNDIDO (AEP-20): loss = -log(p[target]); grad = softmax - onehot. 1 thread/linha.
+extern "C" __global__ void softmax_ce(const float* logits, const float* targets, float* grad, float* loss, int rows, int vocab) {
+    int r = blockIdx.x * blockDim.x + threadIdx.x;
+    if (r >= rows) return;
+    int base = r * vocab;
+    float mx = -3.0e38f;
+    for (int c = 0; c < vocab; c++) mx = fmaxf(mx, logits[base + c]);
+    float sum = 0.0f;
+    for (int c = 0; c < vocab; c++) sum += expf(logits[base + c] - mx);
+    int tgt = (int) targets[r];
+    for (int c = 0; c < vocab; c++) { float p = expf(logits[base + c] - mx) / sum; grad[base + c] = p - ((c == tgt) ? 1.0f : 0.0f); }
+    loss[r] = -logf(expf(logits[base + tgt] - mx) / sum);
+}
 extern "C" __global__ void relu(const float* a, float* out, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = fmaxf(a[i], 0.0f);
@@ -205,6 +252,9 @@ pub struct CudaDevice {
     #[allow(dead_code)] // mantido vivo enquanto o device existir (as funções pertencem-lhe)
     module: CUmodule,
     matmul_fn: CUfunction,
+    mm_bias_act_fn: CUfunction, // fundido matmul+bias+act (AEP-20)
+    flash_fn: CUfunction,       // flash-attention (AEP-20)
+    sm_ce_fn: CUfunction,       // softmax+cross-entropy fundido (AEP-20)
     add_fn: CUfunction,
     relu_fn: CUfunction,
     gelu_fn: CUfunction,
@@ -288,6 +338,9 @@ impl CudaDevice {
                 return None;
             }
             let matmul_fn = get_function(module, "matmul")?;
+            let mm_bias_act_fn = get_function(module, "matmul_bias_act")?;
+            let flash_fn = get_function(module, "flash_attn")?;
+            let sm_ce_fn = get_function(module, "softmax_ce")?;
             let add_fn = get_function(module, "vadd")?;
             let relu_fn = get_function(module, "relu")?;
             let gelu_fn = get_function(module, "gelu")?;
@@ -305,6 +358,9 @@ impl CudaDevice {
                 ctx,
                 module,
                 matmul_fn,
+                mm_bias_act_fn,
+                flash_fn,
+                sm_ce_fn,
                 add_fn,
                 relu_fn,
                 gelu_fn,
@@ -418,6 +474,116 @@ impl CudaDevice {
             ptr::null_mut(),
         );
         cuCtxSynchronize();
+    }
+
+    /// FUNDIDO (AEP-20): `act(a@b + bias)` num launch — paridade CUDA do `WgpuDevice::matmul_bias_act`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn matmul_bias_act(
+        &self,
+        a: &[f32],
+        b: &[f32],
+        bias: &[f32],
+        m: usize,
+        n: usize,
+        k: usize,
+        act: u32,
+    ) -> Vec<f32> {
+        unsafe {
+            self.bind();
+            let (da, db, dbias, dout) =
+                (self.upload(a), self.upload(b), self.upload(bias), self.alloc(m * n));
+            let (mut da, mut db, mut dbias, mut dout) = (da, db, dbias, dout);
+            let (mut mi, mut ni, mut ki, mut ai) =
+                (m as c_int, n as c_int, k as c_int, act as c_int);
+            let mut params = [
+                &mut da as *mut _ as *mut c_void,
+                &mut db as *mut _ as *mut c_void,
+                &mut dbias as *mut _ as *mut c_void,
+                &mut dout as *mut _ as *mut c_void,
+                &mut mi as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+                &mut ki as *mut _ as *mut c_void,
+                &mut ai as *mut _ as *mut c_void,
+            ];
+            self.launch(self.mm_bias_act_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+            let out = self.download(dout, m * n);
+            cuMemFree_v2(da);
+            cuMemFree_v2(db);
+            cuMemFree_v2(dbias);
+            cuMemFree_v2(dout);
+            out
+        }
+    }
+
+    /// FLASH-ATTENTION (AEP-20): `softmax(Q·Kᵀ·scale)·V` — paridade CUDA do `WgpuDevice::flash_attention`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attention(
+        &self,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        s: usize,
+        d: usize,
+        scale: f32,
+        causal: bool,
+    ) -> Vec<f32> {
+        unsafe {
+            self.bind();
+            let (mut dq, mut dk, mut dv, mut dout) =
+                (self.upload(q), self.upload(k), self.upload(v), self.alloc(s * d));
+            let (mut si, mut di, mut sc, mut ca) =
+                (s as c_int, d as c_int, scale, c_int::from(causal));
+            let mut params = [
+                &mut dq as *mut _ as *mut c_void,
+                &mut dk as *mut _ as *mut c_void,
+                &mut dv as *mut _ as *mut c_void,
+                &mut dout as *mut _ as *mut c_void,
+                &mut si as *mut _ as *mut c_void,
+                &mut di as *mut _ as *mut c_void,
+                &mut sc as *mut _ as *mut c_void,
+                &mut ca as *mut _ as *mut c_void,
+            ];
+            self.launch(self.flash_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+            let out = self.download(dout, s * d);
+            cuMemFree_v2(dq);
+            cuMemFree_v2(dk);
+            cuMemFree_v2(dv);
+            cuMemFree_v2(dout);
+            out
+        }
+    }
+
+    /// SOFTMAX+CROSS-ENTROPY FUNDIDO (AEP-20): `(loss, grad=softmax−onehot)` — paridade CUDA.
+    pub fn softmax_cross_entropy(
+        &self,
+        logits: &[f32],
+        targets: &[usize],
+        rows: usize,
+        vocab: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
+        unsafe {
+            self.bind();
+            let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
+            let (mut dl, mut dt, mut dgrad, mut dloss) =
+                (self.upload(logits), self.upload(&tf), self.alloc(rows * vocab), self.alloc(rows));
+            let (mut ri, mut vi) = (rows as c_int, vocab as c_int);
+            let mut params = [
+                &mut dl as *mut _ as *mut c_void,
+                &mut dt as *mut _ as *mut c_void,
+                &mut dgrad as *mut _ as *mut c_void,
+                &mut dloss as *mut _ as *mut c_void,
+                &mut ri as *mut _ as *mut c_void,
+                &mut vi as *mut _ as *mut c_void,
+            ];
+            self.launch(self.sm_ce_fn, &mut params, (rows as u32).div_ceil(64), 1, 64, 1);
+            let loss = self.download(dloss, rows);
+            let grad = self.download(dgrad, rows * vocab);
+            cuMemFree_v2(dl);
+            cuMemFree_v2(dt);
+            cuMemFree_v2(dgrad);
+            cuMemFree_v2(dloss);
+            (loss, grad)
+        }
     }
 
     /// Carrega `data` para a GPU como um tensor **residente** `rows×cols`.
