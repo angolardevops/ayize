@@ -284,6 +284,67 @@ mod tests {
 
     #[cfg(feature = "gpu-wgpu")]
     #[test]
+    fn wgpu_flash_attention_backward_igual_ao_cpu() {
+        // Backward da flash-attention no wgpu (dQ/dK/dV por recomputação) == backward analítico CPU.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let (s, d) = (5usize, 4usize);
+        let scale = 1.0f32 / (d as f32).sqrt();
+        let q: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.11).sin()).collect();
+        let k: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.07).cos()).collect();
+        let v: Vec<f32> = (0..s * d).map(|i| i as f32 * 0.05 - 0.3).collect();
+        let dpo: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.09).cos() * 0.5).collect();
+        for causal in [false, true] {
+            // referência CPU (forward O + backward analítico).
+            let mut o = vec![0.0f32; s * d];
+            let (mut dq, mut dk, mut dv) = (vec![0.0f32; s * d], vec![0.0f32; s * d], vec![0.0f32; s * d]);
+            for i in 0..s {
+                let last = if causal { i + 1 } else { s };
+                let mut sco = vec![0.0f32; last];
+                for (j, sc) in sco.iter_mut().enumerate() {
+                    let mut dot = 0.0;
+                    for t in 0..d {
+                        dot += q[i * d + t] * k[j * d + t];
+                    }
+                    *sc = dot * scale;
+                }
+                let mx = sco.iter().cloned().fold(f32::MIN, f32::max);
+                let ex: Vec<f32> = sco.iter().map(|x| (x - mx).exp()).collect();
+                let sm: f32 = ex.iter().sum();
+                let p: Vec<f32> = ex.iter().map(|x| x / sm).collect();
+                for t in 0..d {
+                    for (j, &pj) in p.iter().enumerate() {
+                        o[i * d + t] += pj * v[j * d + t];
+                    }
+                }
+                let di: f32 = (0..d).map(|t| dpo[i * d + t] * o[i * d + t]).sum();
+                for (j, &pj) in p.iter().enumerate() {
+                    let dpij: f32 = (0..d).map(|t| dpo[i * d + t] * v[j * d + t]).sum();
+                    let ds = pj * (dpij - di);
+                    for t in 0..d {
+                        dv[j * d + t] += pj * dpo[i * d + t];
+                        dq[i * d + t] += scale * ds * k[j * d + t];
+                        dk[j * d + t] += scale * ds * q[i * d + t];
+                    }
+                }
+            }
+            let (gq, gk, gv) = gpu.flash_attention_backward(&q, &k, &v, &o, &dpo, s, d, scale, causal);
+            for (got, want) in gq.iter().zip(&dq) {
+                assert!((got - want).abs() < 1e-3, "causal={causal}: dQ {got} vs {want}");
+            }
+            for (got, want) in gk.iter().zip(&dk) {
+                assert!((got - want).abs() < 1e-3, "causal={causal}: dK {got} vs {want}");
+            }
+            for (got, want) in gv.iter().zip(&dv) {
+                assert!((got - want).abs() < 1e-3, "causal={causal}: dV {got} vs {want}");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
     fn wgpu_kernels_sao_deterministas() {
         // Pilar da Ayize: as reduções na GPU TÊM de ser reprodutíveis. Os kernels de produção usam
         // um thread por elemento de saída com acumulação SEQUENCIAL (sem atomics/ordem não-determinista)
@@ -725,6 +786,71 @@ mod tests {
             assert_eq!(paged.len(), contig.len());
             for (x, y) in paged.iter().zip(&contig) {
                 assert!((x - y).abs() < 1e-4, "causal={causal}: paged {x} vs contígua {y}");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_flash_attention_backward_igual_ao_cpu() {
+        // Backward da flash-attention na GPU (dQ/dK/dV por recomputação) == backward analítico no CPU.
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let (s, d) = (5usize, 4usize);
+        let scale = 1.0f32 / (d as f32).sqrt();
+        let q: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.11).sin()).collect();
+        let k: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.07).cos()).collect();
+        let v: Vec<f32> = (0..s * d).map(|i| i as f32 * 0.05 - 0.3).collect();
+        let dpo: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.09).cos() * 0.5).collect();
+        let cpu_bwd = |causal: bool| -> (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) {
+            // forward O + backward (referência ingénua f32).
+            let mut o = vec![0.0f32; s * d];
+            let (mut dq, mut dk, mut dv) = (vec![0.0f32; s * d], vec![0.0f32; s * d], vec![0.0f32; s * d]);
+            for i in 0..s {
+                let last = if causal { i + 1 } else { s };
+                let mut sco = vec![0.0f32; last];
+                for (j, sc) in sco.iter_mut().enumerate() {
+                    let mut dot = 0.0;
+                    for t in 0..d {
+                        dot += q[i * d + t] * k[j * d + t];
+                    }
+                    *sc = dot * scale;
+                }
+                let mx = sco.iter().cloned().fold(f32::MIN, f32::max);
+                let ex: Vec<f32> = sco.iter().map(|x| (x - mx).exp()).collect();
+                let sm: f32 = ex.iter().sum();
+                let p: Vec<f32> = ex.iter().map(|x| x / sm).collect();
+                for t in 0..d {
+                    for (j, &pj) in p.iter().enumerate() {
+                        o[i * d + t] += pj * v[j * d + t];
+                    }
+                }
+                let di: f32 = (0..d).map(|t| dpo[i * d + t] * o[i * d + t]).sum();
+                for (j, &pj) in p.iter().enumerate() {
+                    let dpij: f32 = (0..d).map(|t| dpo[i * d + t] * v[j * d + t]).sum();
+                    let ds = pj * (dpij - di);
+                    for t in 0..d {
+                        dv[j * d + t] += pj * dpo[i * d + t];
+                        dq[i * d + t] += scale * ds * k[j * d + t];
+                        dk[j * d + t] += scale * ds * q[i * d + t];
+                    }
+                }
+            }
+            (o, dq, dk, dv)
+        };
+        for causal in [false, true] {
+            let (o, dq, dk, dv) = cpu_bwd(causal);
+            let (gq, gk, gv) = gpu.flash_attention_backward(&q, &k, &v, &o, &dpo, s, d, scale, causal);
+            for (got, want) in gq.iter().zip(&dq) {
+                assert!((got - want).abs() < 1e-3, "causal={causal}: dQ {got} vs {want}");
+            }
+            for (got, want) in gk.iter().zip(&dk) {
+                assert!((got - want).abs() < 1e-3, "causal={causal}: dK {got} vs {want}");
+            }
+            for (got, want) in gv.iter().zip(&dv) {
+                assert!((got - want).abs() < 1e-3, "causal={causal}: dV {got} vs {want}");
             }
         }
     }
