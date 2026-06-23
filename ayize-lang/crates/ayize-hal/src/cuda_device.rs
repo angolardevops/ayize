@@ -316,7 +316,7 @@ pub struct CudaDevice {
     flash_paged_fn: CUfunction, // paged flash-attention (AEP-20, vLLM)
     sm_ce_fn: CUfunction,       // softmax+cross-entropy fundido (AEP-20)
     int8_fn: CUfunction,        // GEMM int8 quantizado (AEP-20)
-    int8_packed_fn: CUfunction, // GEMM int8 packed + dp4a (AEP-20)
+    int8_packed_fn: CUfunction, // GEMM int8 4×packed (desempacote aritmético; sem __dp4a) (AEP-20)
     add_fn: CUfunction,
     relu_fn: CUfunction,
     gelu_fn: CUfunction,
@@ -335,6 +335,30 @@ pub struct CudaDevice {
 // partilhar o device entre threads (ex.: singleton global), como no `WgpuDevice`.
 unsafe impl Send for CudaDevice {}
 unsafe impl Sync for CudaDevice {}
+
+/// Verifica um `CUresult` da driver API. Não-zero → **pânico com a causa raiz** (nunca um erro
+/// engolido em silêncio, pilar da Ayize): um OOM ou um kernel faltado tem de parar com mensagem, não
+/// devolver floats errados. Descodifica os códigos mais comuns. (Falar via pânico — e não `Result` —
+/// mantém a assinatura das ops; o ponto é não falhar em silêncio, e um pânico contextualizado cumpre-o.)
+fn ck(res: CUresult, what: &str) {
+    if res == 0 {
+        return;
+    }
+    let meaning = match res {
+        1 => "CUDA_ERROR_INVALID_VALUE",
+        2 => "CUDA_ERROR_OUT_OF_MEMORY",
+        4 => "CUDA_ERROR_DEINITIALIZED",
+        201 => "CUDA_ERROR_INVALID_CONTEXT",
+        218 => "CUDA_ERROR_INVALID_PTX",
+        400 => "CUDA_ERROR_INVALID_HANDLE",
+        700 => "CUDA_ERROR_ILLEGAL_ADDRESS",
+        701 => "CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES",
+        702 => "CUDA_ERROR_LAUNCH_TIMEOUT",
+        719 => "CUDA_ERROR_LAUNCH_FAILED",
+        _ => "CUDA_ERROR (unknown code)",
+    };
+    panic!("CUDA: {what} failed — {meaning} (code {res})");
+}
 
 /// Compila os kernels CUDA C para PTX com o NVRTC (arquitetura default — os kernels só usam
 /// construções portáveis, sem intrínsecas que exijam headers do device). `None` (com log em
@@ -450,32 +474,31 @@ impl CudaDevice {
     /// Torna o contexto corrente nesta thread (necessário antes de qualquer operação CUDA
     /// vinda de uma thread arbitrária).
     unsafe fn bind(&self) {
-        cuCtxSetCurrent(self.ctx);
+        ck(cuCtxSetCurrent(self.ctx), "cuCtxSetCurrent");
     }
 
     /// Aloca `len` floats na GPU e copia `data` para lá.
     unsafe fn upload(&self, data: &[f32]) -> CUdeviceptr {
         let bytes = std::mem::size_of_val(data);
         let mut dptr: CUdeviceptr = 0;
-        cuMemAlloc_v2(&mut dptr, bytes);
-        cuMemcpyHtoD_v2(dptr, data.as_ptr() as *const c_void, bytes);
+        ck(cuMemAlloc_v2(&mut dptr, bytes), "cuMemAlloc_v2 (upload)");
+        ck(cuMemcpyHtoD_v2(dptr, data.as_ptr() as *const c_void, bytes), "cuMemcpyHtoD_v2");
         dptr
     }
 
     /// Aloca `len` floats na GPU (sem inicializar).
     unsafe fn alloc(&self, len: usize) -> CUdeviceptr {
         let mut dptr: CUdeviceptr = 0;
-        cuMemAlloc_v2(&mut dptr, len * std::mem::size_of::<f32>());
+        ck(cuMemAlloc_v2(&mut dptr, len * std::mem::size_of::<f32>()), "cuMemAlloc_v2 (alloc)");
         dptr
     }
 
     /// Traz `len` floats da GPU para um `Vec`.
     unsafe fn download(&self, dptr: CUdeviceptr, len: usize) -> Vec<f32> {
         let mut out = vec![0.0f32; len];
-        cuMemcpyDtoH_v2(
-            out.as_mut_ptr() as *mut c_void,
-            dptr,
-            len * std::mem::size_of::<f32>(),
+        ck(
+            cuMemcpyDtoH_v2(out.as_mut_ptr() as *mut c_void, dptr, len * std::mem::size_of::<f32>()),
+            "cuMemcpyDtoH_v2",
         );
         out
     }
@@ -502,20 +525,23 @@ impl CudaDevice {
             &mut ki as *mut _ as *mut c_void,
         ];
         let (bx, by) = (16u32, 16u32);
-        cuLaunchKernel(
-            self.matmul_fn,
-            (n as u32).div_ceil(bx),
-            (m as u32).div_ceil(by),
-            1,
-            bx,
-            by,
-            1,
-            0,
-            ptr::null_mut(),
-            params.as_mut_ptr(),
-            ptr::null_mut(),
+        ck(
+            cuLaunchKernel(
+                self.matmul_fn,
+                (n as u32).div_ceil(bx),
+                (m as u32).div_ceil(by),
+                1,
+                bx,
+                by,
+                1,
+                0,
+                ptr::null_mut(),
+                params.as_mut_ptr(),
+                ptr::null_mut(),
+            ),
+            "cuLaunchKernel (matmul)",
         );
-        cuCtxSynchronize();
+        ck(cuCtxSynchronize(), "cuCtxSynchronize (matmul)");
         dout
     }
 
@@ -530,20 +556,11 @@ impl CudaDevice {
         bx: u32,
         by: u32,
     ) {
-        cuLaunchKernel(
-            f,
-            gx,
-            gy,
-            1,
-            bx,
-            by,
-            1,
-            0,
-            ptr::null_mut(),
-            params.as_mut_ptr(),
-            ptr::null_mut(),
+        ck(
+            cuLaunchKernel(f, gx, gy, 1, bx, by, 1, 0, ptr::null_mut(), params.as_mut_ptr(), ptr::null_mut()),
+            "cuLaunchKernel",
         );
-        cuCtxSynchronize();
+        ck(cuCtxSynchronize(), "cuCtxSynchronize");
     }
 
     /// FUNDIDO (AEP-20): `act(a@b + bias)` num launch — paridade CUDA do `WgpuDevice::matmul_bias_act`.
@@ -597,6 +614,7 @@ impl CudaDevice {
         scale: f32,
         causal: bool,
     ) -> Vec<f32> {
+        assert!(d <= 128, "flash_attention: head_dim {d} exceeds the kernel cap of 128 (acc[128])");
         unsafe {
             self.bind();
             let (mut dq, mut dk, mut dv, mut dout) =
@@ -640,6 +658,7 @@ impl CudaDevice {
         scale: f32,
         causal: bool,
     ) -> Vec<f32> {
+        assert!(d <= 128, "flash_attention_paged: head_dim {d} exceeds the kernel cap of 128 (acc[128])");
         unsafe {
             self.bind();
             // a tabela de blocos viaja como i32 reinterpretado em f32 (a GPU lê-a como `int`).
@@ -739,10 +758,11 @@ impl CudaDevice {
         }
     }
 
-    /// GEMM INT8 **PACKED + DP4A** (AEP-20): `out_f32 = (A_i8 @ B_i8)·scale` com 4×int8 empacotados
-    /// por int32 (1/4 da memória) e a intrínseca de hardware `__dp4a` (throughput int8 na RTX).
-    /// Requer `k` múltiplo de 4. `a` é m×k, `b` é k×n (row-major); o empacotamento (A direto,
-    /// B transposto) é feito no host. Resultado == `int8_gemm`/CPU (exato).
+    /// GEMM INT8 **PACKED** (AEP-20): `out_f32 = (A_i8 @ B_i8)·scale` com 4×int8 empacotados por
+    /// int32 (1/4 da largura de banda de memória). O desempacotamento é por ARITMÉTICA (shift +
+    /// extensão de sinal) — NÃO usa a intrínseca `__dp4a` (o NVRTC não inclui os headers de device
+    /// que a definem); o dp4a por inline-PTX é otimização futura. Requer `k` múltiplo de 4. `a` é
+    /// m×k, `b` é k×n (row-major); o empacotamento (A direto, B transposto) é no host. == `int8_gemm`/CPU.
     pub fn int8_gemm_packed(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
         assert!(k.is_multiple_of(4), "int8_gemm_packed requires k divisible by 4 (got {k})");
         let kp = k / 4;
@@ -1174,7 +1194,7 @@ impl<'d> CudaTensor<'d> {
         let buf = unsafe {
             self.dev.bind();
             let o = self.dev.alloc(n);
-            cuMemcpyDtoD_v2(o, self.buf, n * std::mem::size_of::<f32>());
+            ck(cuMemcpyDtoD_v2(o, self.buf, n * std::mem::size_of::<f32>()), "cuMemcpyDtoD_v2");
             o
         };
         CudaTensor {
@@ -1231,20 +1251,11 @@ impl Device for CudaDevice {
                 &mut ni as *mut _ as *mut c_void,
             ];
             let bx = 256u32;
-            cuLaunchKernel(
-                self.add_fn,
-                (n as u32).div_ceil(bx),
-                1,
-                1,
-                bx,
-                1,
-                1,
-                0,
-                ptr::null_mut(),
-                params.as_mut_ptr(),
-                ptr::null_mut(),
+            ck(
+                cuLaunchKernel(self.add_fn, (n as u32).div_ceil(bx), 1, 1, bx, 1, 1, 0, ptr::null_mut(), params.as_mut_ptr(), ptr::null_mut()),
+                "cuLaunchKernel (add)",
             );
-            cuCtxSynchronize();
+            ck(cuCtxSynchronize(), "cuCtxSynchronize (add)");
             let out = self.download(dout, n);
             cuMemFree_v2(da);
             cuMemFree_v2(db);

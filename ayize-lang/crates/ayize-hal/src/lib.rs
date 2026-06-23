@@ -1,9 +1,10 @@
 //! Hardware Abstraction Layer (HAL) da Ayize.
 //!
 //! Define o contrato `Device` e a implementação `CpuDevice` (o piso garantido).
-//! Um device GPU **real e portável** (via `wgpu`) entra com a feature `gpu-wgpu`;
-//! o backend CUDA é o próximo (precisa do toolkit CUDA + GPU NVIDIA — ver ROADMAP).
-//! A selecção em runtime degrada elegantemente para o CPU.
+//! Um device GPU **real e portável** (via `wgpu`) entra com a feature `gpu-wgpu`; o backend **CUDA**
+//! (NVIDIA, FFI direto à driver API + NVRTC, zero crates) entra com `gpu-cuda`. Ambos implementam
+//! kernels de produção AEP-20 (matmul+bias+act, flash-attention, softmax+CE, int8 GEMM, paged-attn).
+//! A selecção em runtime degrada elegantemente CUDA → wgpu → CPU.
 
 pub mod detect;
 pub use detect::{detect, Caps};
@@ -77,8 +78,8 @@ impl Device for CpuDevice {
 }
 
 /// Selecção em runtime: o melhor device disponível, com fallback garantido p/ CPU.
-/// Com `gpu-wgpu`, tenta primeiro a GPU; se não houver adapter, cai no CPU.
-/// (O backend CUDA entraria aqui também, quando implementado — ver ROADMAP.)
+/// Ordem: CUDA (`gpu-cuda`) → wgpu (`gpu-wgpu`) → CPU. Cada backend só é tentado se a sua feature
+/// estiver compilada E o device existir; caso contrário degrada para o seguinte.
 pub fn best_device() -> Box<dyn Device> {
     // CUDA (NVIDIA) primeiro — performance máxima quando disponível.
     #[cfg(feature = "gpu-cuda")]

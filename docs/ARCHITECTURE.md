@@ -224,9 +224,9 @@ Implementado e testado é o **algoritmo**; o *runtime* de produção é integra�
 | Domínio | Núcleo (implementado + testado) | Produção (roteiro) |
 |---|---|---|
 | Execução | interpretador tree-walking | backend LLVM nativo (`ayize-compiler`) |
-| Numérico | CPU `f64` (dupla precisão) | kernels GPU/NPU `f32` (`ayize-hal`) |
-| Distribuído | colectivas (`dist`), data-parallel ≡ full-batch | transporte NCCL/MPI/sockets |
-| Serving | KV-cache paginado + escalonador (`vllm`) | kernels de atenção GPU sobre os blocos |
+| Numérico | CPU `f64` (dupla precisão) **+ kernels GPU `f32` reais (wgpu+CUDA): matmul+bias+act, flash-attn (fwd), softmax+CE, int8 GEMM (plain+4×packed), paged-attn** | tiling autosintonizado; flash-attn *backward* na GPU; batched/n-d na GPU |
+| Distribuído | colectivas (`dist`), data-parallel ≡ full-batch, **transporte por sockets TCP (estrela+ring) e MPI (FFI)** | NCCL multi-GPU |
+| Serving | KV-cache paginado + escalonador (`vllm`) **+ kernel `flash_attention_paged` no HAL (testado vs flash contígua)** | ligar o kernel ao escalonador num serving path único |
 | ZeRO | sharding + modelo de memória (`zero`) | scatter/gather entre nós |
 | ONNX | leitor (grafo + pesos) | execução completa de todos os ops |
 | GGUF | F32/F16 + quants lineares (Q8_0…Q5_1) + **K-quants Q2_K…Q6_K** (bit-a-bit vs ggml) | — |
