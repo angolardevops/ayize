@@ -123,9 +123,11 @@ mod tests {
         assert_eq!(dev.add(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]), vec![11.0, 22.0, 33.0]);
     }
 
-    #[cfg(not(feature = "gpu-wgpu"))]
+    #[cfg(not(any(feature = "gpu-wgpu", feature = "gpu-cuda")))]
     #[test]
     fn best_device_e_sempre_cpu_garantido() {
+        // Sem nenhum backend GPU compilado, o melhor device é SEMPRE o CPU (garantia de fallback).
+        // Com `gpu-wgpu`/`gpu-cuda` e hardware presente, `best_device` escolhe a GPU — daí o gate.
         let dev = best_device();
         assert!(dev.name().starts_with("cpu"));
     }
@@ -357,9 +359,9 @@ mod tests {
 
     #[cfg(feature = "gpu-cuda")]
     #[test]
-    fn cuda_int8_gemm_packed_dp4a_igual_ao_cpu() {
-        // GEMM int8 PACKED + __dp4a (4×int8/int32) na RTX == matmul i32 · scale no CPU (exato).
-        // k múltiplo de 4. Valida o empacotamento (A direto + B transposta) e a intrínseca dp4a.
+    fn cuda_int8_gemm_packed_igual_ao_cpu() {
+        // GEMM int8 PACKED (4×int8/int32, desempacotado por aritmética) na RTX == matmul i32 · scale
+        // no CPU (exato). k múltiplo de 4. Valida o empacotamento (A direto + B transposta).
         let Some(gpu) = cuda_device::CudaDevice::try_new() else {
             eprintln!("sem GPU CUDA — teste saltado");
             return;
