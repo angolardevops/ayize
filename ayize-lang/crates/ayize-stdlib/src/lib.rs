@@ -61,6 +61,7 @@ pub mod sqlite_write;
 pub mod stats;
 pub mod serve;
 pub mod dist;
+pub mod transport;
 pub mod dlpack;
 pub mod onnx;
 pub mod spm;
