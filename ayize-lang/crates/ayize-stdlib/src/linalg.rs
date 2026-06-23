@@ -320,6 +320,21 @@ pub fn num_threads() -> usize {
     std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
 }
 
+/// Nome do device de cálculo ATIVO para as operações grandes: `"gpu-cuda(...)"`, `"gpu-wgpu(...)"`
+/// ou `"cpu"`. Torna a escolha GPU-vs-CPU um FACTO consultável de `.az` em vez de uma troca de modo
+/// silenciosa — se foi compilado com `gpu-cuda`/`gpu` mas o driver/adapter falhou, isto diz `"cpu"`,
+/// não mente. (Exposto em `.az` como `linalg.device()`.)
+pub fn device_name() -> String {
+    #[cfg(feature = "gpu-resident")]
+    {
+        use ayize_hal::Device;
+        if let Some(d) = gpu_device() {
+            return d.name().to_string();
+        }
+    }
+    "cpu".to_string()
+}
+
 /// `matmul` **paralelo**: divide as linhas do resultado pelos `threads` workers
 /// (cada um escreve a sua fatia disjunta). Resultado **idêntico** ao `matmul`
 /// sequencial (mesmas operações, só repartidas) — é o despacho de eficiência para

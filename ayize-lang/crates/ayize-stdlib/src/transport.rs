@@ -13,7 +13,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 fn e(msg: impl std::fmt::Display) -> String {
-    format!("{}: {msg}", Code::E0531.as_str())
+    format!("{}: {msg}", Code::E0537.as_str())
 }
 
 /// O contrato de transporte de uma colectiva: cada rank opera sobre o SEU buffer e comunica com os
@@ -58,7 +58,7 @@ fn read_exact(s: &mut TcpStream, n: usize) -> Result<Vec<u8>, String> {
 
 fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
     let len_bytes = read_exact(s, 8)?;
-    let n = u64::from_le_bytes(len_bytes.try_into().unwrap()) as usize;
+    let n = u64::from_le_bytes(len_bytes[..8].try_into().expect("read_exact(8) yields 8 bytes")) as usize;
     // Teto anti-DoS: 256 Mi elementos (2 GiB) por mensagem.
     if n > 256 * 1024 * 1024 {
         return Err(e(format!("transport: message too large ({n} elements)")));
@@ -66,7 +66,7 @@ fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
     let body = read_exact(s, n * 8)?;
     let mut out = Vec::with_capacity(n);
     for chunk in body.chunks_exact(8) {
-        out.push(f64::from_le_bytes(chunk.try_into().unwrap()));
+        out.push(f64::from_le_bytes(chunk.try_into().expect("chunks_exact(8) yields 8 bytes")));
     }
     Ok(out)
 }
@@ -78,19 +78,35 @@ fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
 // DEADLINE por relógio é determinista no que garante: "tenta até conseguir, ou falha claramente ao
 // fim de N segundos" (pilar nunca-falhar-em-silêncio — nunca bloqueia para sempre).
 const CONN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+// Timeout de I/O por operação numa ligação já estabelecida. Generoso (muito acima de qualquer
+// colectiva legítima em loopback/LAN), mas FINITO: um peer mudo/morto faz a leitura/escrita
+// falhar com erro claro em vez de pendurar o rank para sempre (pilar nunca-bloquear-em-silêncio).
+const IO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Aplica nodelay + timeouts de leitura/escrita a uma ligação já estabelecida. Centralizado para
+/// que NENHUM socket fique sem deadline de I/O (senão um peer mudo pendura o rank indefinidamente).
+fn arm_stream(s: &TcpStream) {
+    s.set_nodelay(true).ok();
+    s.set_read_timeout(Some(IO_TIMEOUT)).ok();
+    s.set_write_timeout(Some(IO_TIMEOUT)).ok();
+}
 
 /// Liga a `addr`, repetindo até conseguir ou esgotar `CONN_TIMEOUT`. Backoff curto com `sleep`
-/// (liberta o CPU ao listener). Erro claro ao fim do deadline (não fica preso).
+/// (liberta o CPU ao listener). Erro claro ao fim do deadline (não fica preso). A ligação devolvida
+/// já tem nodelay + timeouts de I/O armados.
 fn connect_deadline(addr: &str) -> Result<TcpStream, String> {
     let deadline = std::time::Instant::now() + CONN_TIMEOUT;
     let mut backoff = 1u64;
     loop {
         match TcpStream::connect(addr) {
-            Ok(s) => return Ok(s),
+            Ok(s) => {
+                arm_stream(&s);
+                return Ok(s);
+            }
             Err(x) => {
                 if std::time::Instant::now() >= deadline {
                     return Err(e(format!(
-                        "transport connect {addr}: {x} (after {}s)",
+                        "transport connect {addr}: {x} (gave up after {}s — is rank 0 listening on {addr}?)",
                         CONN_TIMEOUT.as_secs()
                     )));
                 }
@@ -99,6 +115,35 @@ fn connect_deadline(addr: &str) -> Result<TcpStream, String> {
             }
         }
     }
+}
+
+/// Aceita UMA ligação com deadline (o listener é posto em não-bloqueante e sondado): se nenhum peer
+/// se ligar em `CONN_TIMEOUT`, falha com erro claro em vez de bloquear o `accept()` para sempre. A
+/// ligação aceite vem com nodelay + timeouts de I/O armados; o listener é reposto em bloqueante.
+fn accept_deadline(listener: &TcpListener) -> Result<TcpStream, String> {
+    listener.set_nonblocking(true).ok();
+    let deadline = std::time::Instant::now() + CONN_TIMEOUT;
+    let mut backoff = 1u64;
+    let res = loop {
+        match listener.accept() {
+            Ok((s, _)) => break Ok(s),
+            Err(ref x) if x.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    break Err(e(format!(
+                        "transport accept: timed out after {}s (a peer never connected)",
+                        CONN_TIMEOUT.as_secs()
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(backoff));
+                backoff = (backoff * 2).min(50);
+            }
+            Err(x) => break Err(e(format!("transport accept: {x}"))),
+        }
+    };
+    listener.set_nonblocking(false).ok();
+    let s = res?;
+    arm_stream(&s);
+    Ok(s)
 }
 
 /// Escuta em `addr`, tolerando um `EADDRINUSE` transitório (porta de um teste anterior ainda a
@@ -112,7 +157,7 @@ fn bind_deadline(addr: &str) -> Result<TcpListener, String> {
             Err(x) => {
                 if std::time::Instant::now() >= deadline {
                     return Err(e(format!(
-                        "transport bind {addr}: {x} (after {}s)",
+                        "transport bind {addr}: {x} (gave up after {}s — is the port already in use?)",
                         CONN_TIMEOUT.as_secs()
                     )));
                 }
@@ -164,22 +209,21 @@ impl TcpTransport {
         }
         if rank == 0 {
             let listener = bind_deadline(coord_addr)?;
-            // Aceita exactamente world-1 ligações; cada uma anuncia o seu rank (u64 LE).
+            // Aceita exactamente world-1 ligações (com deadline — nenhum accept pendura para sempre);
+            // cada uma anuncia o seu rank (u64 LE). `accept_deadline` já arma nodelay + timeouts.
             for _ in 1..world {
-                let (mut stream, _) =
-                    listener.accept().map_err(|x| e(format!("transport accept: {x}")))?;
+                let mut stream = accept_deadline(&listener)?;
                 let id_bytes = read_exact(&mut stream, 8)?;
-                let peer = u64::from_le_bytes(id_bytes.try_into().unwrap()) as usize;
+                let peer = u64::from_le_bytes(id_bytes[..8].try_into().expect("read_exact(8) yields 8 bytes")) as usize;
                 if peer == 0 || peer >= world || conns[peer].is_some() {
                     return Err(e(format!("transport: invalid/duplicate peer rank {peer}")));
                 }
-                stream.set_nodelay(true).ok();
                 conns[peer] = Some(stream);
             }
         } else {
-            // Liga ao coordenador (com retries por deadline — o rank 0 pode ainda não estar a escutar).
+            // Liga ao coordenador (retries por deadline — o rank 0 pode ainda não estar a escutar).
+            // `connect_deadline` já arma nodelay + timeouts de I/O.
             let mut stream = connect_deadline(coord_addr)?;
-            stream.set_nodelay(true).ok();
             stream
                 .write_all(&(rank as u64).to_le_bytes())
                 .map_err(|x| e(format!("transport announce rank: {x}")))?;
@@ -228,14 +272,9 @@ impl TcpTransport {
         let succ_addr = format!("127.0.0.1:{}", ports[(rank + 1) % world]);
         let (pred_res, succ_res): (Result<TcpStream, String>, Result<TcpStream, String>) =
             std::thread::scope(|sc| {
-                let acc = sc.spawn(move || -> Result<TcpStream, String> {
-                    let (s, _) = ring_listener.accept().map_err(|x| e(format!("ring accept: {x}")))?;
-                    s.set_nodelay(true).ok();
-                    Ok(s)
-                });
-                let succ_res = connect_deadline(&succ_addr).inspect(|s| {
-                    s.set_nodelay(true).ok();
-                });
+                // accept + connect com deadline e I/O armado (nenhum dos dois pendura para sempre).
+                let acc = sc.spawn(move || accept_deadline(&ring_listener));
+                let succ_res = connect_deadline(&succ_addr);
                 let pred_res = acc.join().unwrap_or_else(|_| Err(e("ring accept thread panicked")));
                 (pred_res, succ_res)
             });
