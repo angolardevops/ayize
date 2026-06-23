@@ -3344,6 +3344,12 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     if crate::stdlib_allow::is_callback_fn(m, name) {
                         return lower_std_call(ctx, m, name, args);
                     }
+                    // Dados-paralelos (`parallel.map`, AEP-0022): o callback nativo *snapshotável*
+                    // atravessa para threads-worker (env deep-copiado + reconstruído thread-local;
+                    // flag de erro thread-local); não-snapshotável → serial em `par_map` (correto).
+                    if crate::stdlib_allow::is_native_parallel_fn(m, name) {
+                        return lower_std_call(ctx, m, name, args);
+                    }
                     // Função EFEITOSA (io/fs/os/net/http/sql — AEP-0022 Fase 4): baixa para a MESMA
                     // ponte. O binário nativo executa o efeito de SO em tempo de execução (o mesmo
                     // código de `ayize-stdlib` que o interpretador). Os construtores de conexão/

@@ -150,6 +150,12 @@ fn native_binary_matches_interpreter() {
         "fn main() { let xs = [1, 2, 3, 4]  print(xs.reduce(fn(a, b) => a + b, 0)) }\n",
         // `retry.run` (callback de módulo, síncrono) → Ok(42).
         "import retry\nfn main() { print(retry.run(3, 0, fn() => Ok(42))) }\n",
+        // `parallel.map` (callback em THREADS-WORKER, AEP-0022): o trampolim *snapshotável* atravessa
+        // para as workers (fn_ptr + capturas deep-copiadas; env reconstruído thread-local) → mesma
+        // lista, mesma ordem, que o interpretador. Interpolação evita a colisão do filtro `[`.
+        "import parallel\nfn main() { let xs = [1, 2, 3, 4]  print(\"r = ${parallel.map(xs, fn(x) => x * x)}\") }\n",
+        // callback paralelo que CAPTURA um escalar (Send) → corre em paralelo.
+        "import parallel\nfn main() { let k = 10  let xs = [1, 2, 3]  print(\"r = ${parallel.map(xs, fn(x) => x * k)}\") }\n",
         // ── AEP-0022 Fase 4: módulos EFEITOSOS compilam para nativo (native ≡ interp) ──
         // O binário nativo executa o EFEITO de SO em tempo de execução (mesmo código de
         // `ayize-stdlib`). Estes casos são DETERMINÍSTICOS e auto-contidos: escrevem num caminho
@@ -356,9 +362,12 @@ fn native_build_rejects_non_allowlisted_stdlib_call() {
     let src_path = dir.join("ayize_aot_stdlib.az");
     let bin_path = dir.join("ayize_aot_stdlib.bin");
     let _ = std::fs::remove_file(&bin_path);
+    // `parallel.go` devolve um handle de tarefa (Task Object) → fora da allow-list nativa → o
+    // `build --native` recusa com erro limpo. (`parallel.map` JÁ compila para nativo via o
+    // trampolim snapshotável — coberto pelos casos de equivalência acima.)
     std::fs::write(
         &src_path,
-        "import parallel\nfn main() { let _r = parallel.map([1, 2], fn(x) => x + 1)  print(\"x\") }\n",
+        "import parallel\nfn main() { let _t = parallel.go(fn() => 1)  print(\"x\") }\n",
     )
     .unwrap();
 

@@ -23,10 +23,12 @@
 //! do valor-puro) acende E0598 (handles de objecto = Fase 2) e devolve `Nil`. O lowering evita
 //! isto à partida pela *allow-list* de funções valor-puro (ver `ayize-compiler`).
 
-use ayize_interp::value::{NativeClosure, Value};
+use ayize_interp::value::{set_native_dispatch, NativeClosure, Value};
 use ayize_rt::{
     ayize_rt_box_bool, ayize_rt_box_float, ayize_rt_box_int, ayize_rt_box_list, ayize_rt_box_map,
-    ayize_rt_box_nil, ayize_rt_box_set, ayize_rt_box_str, ayize_rt_closure_fn,
+    ayize_rt_box_nil, ayize_rt_box_set, ayize_rt_box_str, ayize_rt_closure_capture,
+    ayize_rt_closure_fn, ayize_rt_closure_n_captures, ayize_rt_closure_new,
+    ayize_rt_closure_set_capture,
     ayize_rt_dyn_error_clear, ayize_rt_dyn_list_get, ayize_rt_dyn_list_init, ayize_rt_dyn_list_len,
     ayize_rt_dyn_list_new, ayize_rt_map_insert, ayize_rt_map_key_at, ayize_rt_map_len,
     ayize_rt_map_new, ayize_rt_map_val_at, ayize_rt_object_new, ayize_rt_object_payload,
@@ -166,10 +168,13 @@ impl Drop for NativeClosureGuard {
 /// # Safety
 /// `clo` tem de ser um `AyValue` `TAG_CLOSURE` válido.
 unsafe fn ayvalue_to_native_closure(clo: AyValue) -> Value {
+    // Garante o despachador nativo registado (para `from_send` reconstruir numa worker thread).
+    set_native_dispatch(native_dispatch);
+
     // Retém a célula: o trampolim detém uma referência enquanto o `Value::NativeClosure` viver.
     ayize_rt_val_retain(clo);
     let guard = NativeClosureGuard { closure: clo };
-    let fn_ptr = ayize_rt_closure_fn(clo);
+    let fn_ptr_raw = ayize_rt_closure_fn(clo);
     // O ambiente é o ponteiro da própria célula `AyClosure` (o payload do AyValue Closure) — a
     // função içada reembrulha-o num AyValue Closure para ler as capturas (ver `ClosureCall` codegen).
     let env = clo.payload as usize as *const ();
@@ -178,9 +183,58 @@ unsafe fn ayvalue_to_native_closure(clo: AyValue) -> Value {
         // O `guard` é movido para dentro do thunk → a célula vive enquanto o thunk viver.
         let _hold = &guard;
         // SAFETY: a fronteira é toda FFI sobre ponteiros válidos (a célula está retida).
-        unsafe { invoke_native_closure(fn_ptr, env, args) }
+        unsafe { invoke_native_closure(fn_ptr_raw, env, args) }
     };
-    Value::NativeClosure(Rc::new(NativeClosure { thunk: Box::new(thunk) }))
+
+    // Snapshot SEND-SAFE (para `parallel.*`): extrai o `fn_ptr` (endereço, `Send`) + as capturas
+    // marshaladas para `Value` (deep-copyáveis por `to_send`). Cada worker recebe uma CÓPIA das
+    // capturas e reconstrói o ambiente nativo THREAD-LOCAL via `native_dispatch` (por-chamada) —
+    // nunca partilha a célula de refcount NÃO-atómico. Se ALGUMA captura não marshalar (ex.: um
+    // Object não-`Send`), marca-se NÃO-snapshotável (`fn_ptr=0`) → `to_send` recusa → fallback.
+    let n = ayize_rt_closure_n_captures(clo);
+    let mut captures: Vec<Value> = Vec::with_capacity(n.max(0) as usize);
+    let mut snapshotable = n >= 0;
+    for i in 0..n {
+        let cap = ayize_rt_closure_capture(clo, i); // *borrow* (não retém)
+        match ayvalue_to_value(cap) {
+            Ok(v) => captures.push(v),
+            Err(_) => {
+                snapshotable = false;
+                break;
+            }
+        }
+    }
+    let (fn_ptr, captures) = if snapshotable {
+        (fn_ptr_raw as usize, captures)
+    } else {
+        (0usize, Vec::new())
+    };
+
+    Value::NativeClosure(Rc::new(NativeClosure { thunk: Box::new(thunk), fn_ptr, captures }))
+}
+
+/// O despachador nativo (instalado em `ayize-interp` via `set_native_dispatch`). Reconstrói um
+/// ambiente `AyClosure` THREAD-LOCAL a partir das `captures` (uma cópia fresca por chamada, nunca
+/// partilhada entre threads), chama a função içada `fn_ptr` com `args`, e marshala o resultado. É o
+/// caminho de chamada de um `NativeClosure` RECONSTRUÍDO numa worker (`from_send`) — seguro porque
+/// cada worker tem a sua cópia das capturas e o env nativo é local à chamada (refcount não-atómico
+/// nunca atravessa threads).
+fn native_dispatch(fn_ptr: usize, captures: &[Value], args: &[Value]) -> Result<Value, String> {
+    if fn_ptr == 0 {
+        return Err(code_msg(ERR_TYPE, "native callback has a null function pointer"));
+    }
+    unsafe {
+        let clo = ayize_rt_closure_new(fn_ptr as *const (), captures.len() as i64);
+        for c in captures {
+            let cv = value_to_ayvalue(c);
+            ayize_rt_closure_set_capture(clo, cv); // retém a captura (+1)
+            ayize_rt_val_release(cv); // larga a +1 temporária → a célula fica dona
+        }
+        let env = clo.payload as usize as *const ();
+        let r = invoke_native_closure(fn_ptr as *const (), env, args);
+        ayize_rt_val_release(clo); // larga a célula reconstruída (a sua +1 do `new`)
+        r
+    }
 }
 
 /// Invoca o `fn_ptr` nativo (`fn(env, AyValue…) -> AyValue`) com os `args` já marshalados (+1 cada,

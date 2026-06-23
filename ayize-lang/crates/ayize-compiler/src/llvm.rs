@@ -4275,12 +4275,22 @@ mod tests {
 
     #[test]
     fn stdlib_non_allowlisted_cai_no_interp() {
-        // chamada a uma fn de stdlib FORA da allow-list — `parallel.map` corre o callback em
-        // threads-worker (callback MULTI-thread → o `to_send` recusa um callback nativo), por isso
-        // fica sempre em fallback (NÃO um resultado errado), mesmo na Fase 4.
+        // chamada a uma fn de stdlib FORA da allow-list — `parallel.go` devolve um handle de tarefa
+        // (Task Object) e fica em fallback honesto. (`parallel.map` JÁ compila para nativo via o
+        // trampolim *snapshotável* — ver `native_parallel_map_compila`.) NÃO um resultado errado.
         let src = "import parallel\n\
-                   fn main() { let r = parallel.map([1, 2, 3], fn(x) => x + 1)  print(\"done\") }";
+                   fn main() { let t = parallel.go(fn() => 1)  print(\"done\") }";
         assert_eq!(jit_main_locked(src), None);
+    }
+
+    #[test]
+    fn native_parallel_map_compila() {
+        // `parallel.map` com um callback PURO (snapshotável) compila para nativo: o trampolim
+        // atravessa para threads-worker por `fn_ptr` + capturas deep-copiadas (env reconstruído
+        // thread-local). Resultado == interpretador (a equivalência forte é no harness aot_native).
+        let src = "import parallel\n\
+                   fn main() { let r = parallel.map([1, 2, 3], fn(x) => x * x)  print(r) }";
+        assert!(jit_main_locked(src).is_some());
     }
 
     #[test]
