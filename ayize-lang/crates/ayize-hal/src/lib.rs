@@ -193,6 +193,84 @@ mod tests {
 
     #[cfg(feature = "gpu-wgpu")]
     #[test]
+    fn wgpu_flash_attention_igual_ao_naive() {
+        // Flash-attention (sem materializar S×S) == atenção ingénua softmax(QKᵀ·scale)V no CPU,
+        // com e sem máscara causal. Adapter por software (Lavapipe) se preciso.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let (s, d) = (5usize, 4usize);
+        let scale = 1.0f32 / (d as f32).sqrt();
+        let q: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.11).sin()).collect();
+        let k: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.07).cos()).collect();
+        let v: Vec<f32> = (0..s * d).map(|i| i as f32 * 0.05 - 0.3).collect();
+        // referência ingénua no CPU.
+        let naive = |causal: bool| -> Vec<f32> {
+            let mut out = vec![0.0f32; s * d];
+            for i in 0..s {
+                let last = if causal { i + 1 } else { s };
+                let mut scores = vec![0.0f32; last];
+                for (j, sc) in scores.iter_mut().enumerate() {
+                    let mut dot = 0.0;
+                    for t in 0..d {
+                        dot += q[i * d + t] * k[j * d + t];
+                    }
+                    *sc = dot * scale;
+                }
+                let mx = scores.iter().cloned().fold(f32::MIN, f32::max);
+                let exps: Vec<f32> = scores.iter().map(|x| (x - mx).exp()).collect();
+                let sum: f32 = exps.iter().sum();
+                for t in 0..d {
+                    let mut acc = 0.0;
+                    for (j, e) in exps.iter().enumerate() {
+                        acc += (e / sum) * v[j * d + t];
+                    }
+                    out[i * d + t] = acc;
+                }
+            }
+            out
+        };
+        for causal in [false, true] {
+            let got = gpu.flash_attention(&q, &k, &v, s, d, scale, causal);
+            let want = naive(causal);
+            assert_eq!(got.len(), want.len());
+            for (x, y) in got.iter().zip(&want) {
+                assert!((x - y).abs() < 1e-4, "causal={causal}: flash {x} vs naive {y}");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn wgpu_softmax_cross_entropy_fundido_igual_ao_cpu() {
+        // Softmax+CE fundido: loss = -log(p[target]) e grad = softmax - onehot, == CPU.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let (rows, vocab) = (3usize, 5usize);
+        let logits: Vec<f32> = (0..rows * vocab).map(|i| (i as f32 * 0.21).sin() * 2.0).collect();
+        let targets = [0usize, 4, 2];
+        let (loss, grad) = gpu.softmax_cross_entropy(&logits, &targets, rows, vocab);
+        // referência CPU.
+        for r in 0..rows {
+            let base = r * vocab;
+            let mx = (0..vocab).map(|c| logits[base + c]).fold(f32::MIN, f32::max);
+            let exps: Vec<f32> = (0..vocab).map(|c| (logits[base + c] - mx).exp()).collect();
+            let sum: f32 = exps.iter().sum();
+            let want_loss = -((exps[targets[r]] / sum).ln());
+            assert!((loss[r] - want_loss).abs() < 1e-4, "loss {} vs {want_loss}", loss[r]);
+            for c in 0..vocab {
+                let p = exps[c] / sum;
+                let want = p - if c == targets[r] { 1.0 } else { 0.0 };
+                assert!((grad[base + c] - want).abs() < 1e-4, "grad {} vs {want}", grad[base + c]);
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
     fn matmul_residente_encadeado() {
         // A @ B @ C com o intermédio B@C a ficar RESIDENTE na GPU (sem download).
         // C é a identidade → B@C = B → A@B = [[19,22],[43,50]].
