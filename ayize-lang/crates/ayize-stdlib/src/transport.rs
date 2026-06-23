@@ -1,0 +1,398 @@
+//! Transporte distribuído **real** (AEP-21) — operações colectivas sobre sockets TCP, SEM
+//! dependências (só `std::net`). O `dist.rs` tem a MATEMÁTICA das colectivas (in-process, sobre
+//! todos os *shards*); aqui cada **rank** é um processo/thread INDEPENDENTE que opera só sobre o
+//! SEU buffer local e comunica com os outros pela rede. O resultado é **bit-idêntico** ao
+//! `dist::all_reduce` ingénuo: o coordenador (rank 0) recolhe os buffers POR ORDEM DE RANK e reduz
+//! com a MESMA função (`dist::all_reduce`), preservando a ordem de redução (determinismo, pilar da
+//! Ayize). Topologia em ESTRELA (rank 0 = coordenador); o ring *bandwidth-optimal* e os backends
+//! MPI/NCCL ficam para fatias seguintes (o `Transport` é o ponto de extensão).
+
+use crate::codes::Code;
+use crate::dist::{self, Op};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+
+fn e(msg: impl std::fmt::Display) -> String {
+    format!("{}: {msg}", Code::E0531.as_str())
+}
+
+/// O contrato de transporte de uma colectiva: cada rank opera sobre o SEU buffer e comunica com os
+/// outros. Implementado pelo `TcpTransport` (sockets) e — trivialmente — pelo caminho in-process do
+/// `dist.rs`. Os *backends* MPI/NCCL implementá-lo-ão sem mudar a matemática (fatias seguintes).
+pub trait Transport {
+    /// O índice deste rank (0..world_size).
+    fn rank(&self) -> usize;
+    /// O nº total de ranks.
+    fn world_size(&self) -> usize;
+    /// **all-reduce** in-place: reduz `buf` elemento-a-elemento entre TODOS os ranks (com `op`) e
+    /// deixa o resultado em `buf` de cada rank. Todos os ranks têm de passar o MESMO comprimento.
+    fn all_reduce(&mut self, buf: &mut [f64], op: Op) -> Result<(), String>;
+    /// **all-gather**: devolve a concatenação dos `local` de todos os ranks, por ORDEM DE RANK.
+    fn all_gather(&mut self, local: &[f64]) -> Result<Vec<f64>, String>;
+    /// **broadcast** in-place: o `buf` do `root` passa a ser o de todos os ranks.
+    fn broadcast(&mut self, buf: &mut [f64], root: usize) -> Result<(), String>;
+    /// **barrier**: bloqueia até TODOS os ranks chegarem.
+    fn barrier(&mut self) -> Result<(), String>;
+}
+
+// ── Protocolo de fio: buffers de f64 com prefixo de comprimento ──────────────────────────────
+// `[u64 LE n][n × f64 LE]`. Pequeno, sem ambiguidade, e o `f64` little-endian casa com o núcleo
+// `f64` da Ayize sem perda. Erros de I/O / EOF prematuro → Err explícito (pilar nunca-falhar-silêncio).
+
+fn write_buf(s: &mut TcpStream, buf: &[f64]) -> Result<(), String> {
+    let n = buf.len() as u64;
+    s.write_all(&n.to_le_bytes()).map_err(|x| e(format!("transport write len: {x}")))?;
+    let mut bytes = Vec::with_capacity(buf.len() * 8);
+    for v in buf {
+        bytes.extend_from_slice(&v.to_le_bytes());
+    }
+    s.write_all(&bytes).map_err(|x| e(format!("transport write body: {x}")))?;
+    s.flush().map_err(|x| e(format!("transport flush: {x}")))
+}
+
+fn read_exact(s: &mut TcpStream, n: usize) -> Result<Vec<u8>, String> {
+    let mut buf = vec![0u8; n];
+    s.read_exact(&mut buf).map_err(|x| e(format!("transport read ({n} bytes): {x}")))?;
+    Ok(buf)
+}
+
+fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
+    let len_bytes = read_exact(s, 8)?;
+    let n = u64::from_le_bytes(len_bytes.try_into().unwrap()) as usize;
+    // Teto anti-DoS: 256 Mi elementos (2 GiB) por mensagem.
+    if n > 256 * 1024 * 1024 {
+        return Err(e(format!("transport: message too large ({n} elements)")));
+    }
+    let body = read_exact(s, n * 8)?;
+    let mut out = Vec::with_capacity(n);
+    for chunk in body.chunks_exact(8) {
+        out.push(f64::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    Ok(out)
+}
+
+// ── TcpTransport: topologia em estrela (rank 0 = coordenador) ────────────────────────────────
+
+/// Um transporte por sockets TCP. O rank 0 escuta e aceita `world_size − 1` ligações (uma por
+/// rank); os outros ranks ligam-se ao coordenador e anunciam o seu índice. As colectivas roteiam
+/// pelo rank 0 (gather → reduz/concatena → scatter), reusando a matemática de `dist.rs` para um
+/// resultado bit-idêntico ao in-process.
+pub struct TcpTransport {
+    rank: usize,
+    world: usize,
+    /// No rank 0: `conns[r]` é a ligação ao rank `r` (e `conns[0]` é `None` — é o próprio).
+    /// Nos outros ranks: só `conns[0]` (a ligação ao coordenador) é `Some`.
+    conns: Vec<Option<TcpStream>>,
+}
+
+impl TcpTransport {
+    /// Estabelece o transporte. O rank 0 ESCUTA em `coord_addr` e aceita as ligações dos restantes;
+    /// os outros LIGAM-SE a `coord_addr` (com algumas tentativas, pois o coordenador pode ainda não
+    /// estar a escutar) e anunciam o seu rank. Bloqueia até a malha estar completa.
+    pub fn connect(rank: usize, world: usize, coord_addr: &str) -> Result<TcpTransport, String> {
+        if world == 0 {
+            return Err(e("transport: world_size must be >= 1"));
+        }
+        if rank >= world {
+            return Err(e(format!("transport: rank {rank} out of range (world {world})")));
+        }
+        let mut conns: Vec<Option<TcpStream>> = (0..world).map(|_| None).collect();
+        if world == 1 {
+            return Ok(TcpTransport { rank, world, conns });
+        }
+        if rank == 0 {
+            let listener =
+                TcpListener::bind(coord_addr).map_err(|x| e(format!("transport bind {coord_addr}: {x}")))?;
+            // Aceita exactamente world-1 ligações; cada uma anuncia o seu rank (u64 LE).
+            for _ in 1..world {
+                let (mut stream, _) =
+                    listener.accept().map_err(|x| e(format!("transport accept: {x}")))?;
+                let id_bytes = read_exact(&mut stream, 8)?;
+                let peer = u64::from_le_bytes(id_bytes.try_into().unwrap()) as usize;
+                if peer == 0 || peer >= world || conns[peer].is_some() {
+                    return Err(e(format!("transport: invalid/duplicate peer rank {peer}")));
+                }
+                stream.set_nodelay(true).ok();
+                conns[peer] = Some(stream);
+            }
+        } else {
+            // Liga ao coordenador (com retries — o rank 0 pode ainda não estar a escutar).
+            let mut stream = None;
+            let mut last = String::new();
+            for attempt in 0..200 {
+                match TcpStream::connect(coord_addr) {
+                    Ok(s) => {
+                        stream = Some(s);
+                        break;
+                    }
+                    Err(x) => {
+                        last = format!("{x}");
+                        // backoff curto e determinístico (5ms × tentativas até ~1s).
+                        std::thread::sleep(std::time::Duration::from_millis(5 + attempt.min(195)));
+                    }
+                }
+            }
+            let mut stream =
+                stream.ok_or_else(|| e(format!("transport connect {coord_addr}: {last}")))?;
+            stream.set_nodelay(true).ok();
+            stream
+                .write_all(&(rank as u64).to_le_bytes())
+                .map_err(|x| e(format!("transport announce rank: {x}")))?;
+            stream.flush().ok();
+            conns[0] = Some(stream);
+        }
+        Ok(TcpTransport { rank, world, conns })
+    }
+}
+
+impl Transport for TcpTransport {
+    fn rank(&self) -> usize {
+        self.rank
+    }
+    fn world_size(&self) -> usize {
+        self.world
+    }
+
+    fn all_reduce(&mut self, buf: &mut [f64], op: Op) -> Result<(), String> {
+        if self.world == 1 {
+            // Um só rank: a redução de um shard é ele próprio, EXCETO Mean (÷1 = idem). Idêntico
+            // a `dist::all_reduce(&[buf])`.
+            let out = dist::all_reduce(&[buf.to_vec()], op)?;
+            buf.copy_from_slice(&out);
+            return Ok(());
+        }
+        if self.rank == 0 {
+            // Recolhe os buffers POR ORDEM DE RANK (o próprio no índice 0), reduz com a MESMA
+            // função do in-process (bit-idêntico) e devolve a cada rank.
+            let mut shards: Vec<Vec<f64>> = Vec::with_capacity(self.world);
+            shards.push(buf.to_vec());
+            for r in 1..self.world {
+                let s = self.conns[r].as_mut().ok_or_else(|| e(format!("transport: missing conn to rank {r}")))?;
+                shards.push(read_buf(s)?);
+            }
+            if shards.iter().any(|s| s.len() != buf.len()) {
+                return Err(e("all_reduce: all ranks must pass the same length"));
+            }
+            let out = dist::all_reduce(&shards, op)?;
+            for r in 1..self.world {
+                let s = self.conns[r].as_mut().unwrap();
+                write_buf(s, &out)?;
+            }
+            buf.copy_from_slice(&out);
+        } else {
+            let s = self.conns[0].as_mut().ok_or_else(|| e("transport: missing conn to coordinator"))?;
+            write_buf(s, buf)?;
+            let out = read_buf(s)?;
+            if out.len() != buf.len() {
+                return Err(e("all_reduce: coordinator returned a different length"));
+            }
+            buf.copy_from_slice(&out);
+        }
+        Ok(())
+    }
+
+    fn all_gather(&mut self, local: &[f64]) -> Result<Vec<f64>, String> {
+        if self.world == 1 {
+            return Ok(local.to_vec());
+        }
+        if self.rank == 0 {
+            // Recolhe por ordem de rank, concatena (== `dist::all_gather`) e devolve a todos.
+            let mut shards: Vec<Vec<f64>> = Vec::with_capacity(self.world);
+            shards.push(local.to_vec());
+            for r in 1..self.world {
+                let s = self.conns[r].as_mut().ok_or_else(|| e(format!("transport: missing conn to rank {r}")))?;
+                shards.push(read_buf(s)?);
+            }
+            let out = dist::all_gather(&shards);
+            for r in 1..self.world {
+                let s = self.conns[r].as_mut().unwrap();
+                write_buf(s, &out)?;
+            }
+            Ok(out)
+        } else {
+            let s = self.conns[0].as_mut().ok_or_else(|| e("transport: missing conn to coordinator"))?;
+            write_buf(s, local)?;
+            read_buf(s)
+        }
+    }
+
+    fn broadcast(&mut self, buf: &mut [f64], root: usize) -> Result<(), String> {
+        if root >= self.world {
+            return Err(e(format!("broadcast root {root} out of range (world {})", self.world)));
+        }
+        if self.world == 1 {
+            return Ok(());
+        }
+        // Rotear pelo coordenador (estrela). Se root != 0, o root envia primeiro ao 0.
+        if self.rank == 0 {
+            let payload = if root == 0 {
+                buf.to_vec()
+            } else {
+                let s = self.conns[root].as_mut().ok_or_else(|| e(format!("transport: missing conn to rank {root}")))?;
+                read_buf(s)?
+            };
+            for r in 1..self.world {
+                if r == root {
+                    continue;
+                }
+                let s = self.conns[r].as_mut().unwrap();
+                write_buf(s, &payload)?;
+            }
+            if root != 0 {
+                // o coordenador também adopta o valor do root.
+                if payload.len() != buf.len() {
+                    return Err(e("broadcast: root sent a different length"));
+                }
+                buf.copy_from_slice(&payload);
+            }
+        } else if self.rank == root {
+            let s = self.conns[0].as_mut().ok_or_else(|| e("transport: missing conn to coordinator"))?;
+            write_buf(s, buf)?;
+        } else {
+            let s = self.conns[0].as_mut().ok_or_else(|| e("transport: missing conn to coordinator"))?;
+            let payload = read_buf(s)?;
+            if payload.len() != buf.len() {
+                return Err(e("broadcast: received a different length"));
+            }
+            buf.copy_from_slice(&payload);
+        }
+        Ok(())
+    }
+
+    fn barrier(&mut self) -> Result<(), String> {
+        // Implementado como um all-reduce de um sentinela de 1 elemento (sum) — bloqueia até todos
+        // chegarem, sem efeito observável no estado do utilizador.
+        let mut sentinel = [0.0f64];
+        self.all_reduce(&mut sentinel, Op::Sum)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lança `world` ranks em THREADS independentes, cada um com o SEU `TcpTransport`, comunicando
+    /// SÓ por sockets de loopback. Cada rank corre `body(rank, &mut transport)` e devolve o seu
+    /// resultado. Prova o transporte de fio (serialização + send/recv reais), não a memória
+    /// partilhada — os dados só atravessam por TCP.
+    fn run_ranks<T, F>(world: usize, port: u16, body: F) -> Vec<T>
+    where
+        T: Send + 'static,
+        F: Fn(usize, &mut TcpTransport) -> T + Send + Sync + 'static,
+    {
+        let addr = format!("127.0.0.1:{port}");
+        let body = std::sync::Arc::new(body);
+        std::thread::scope(|s| {
+            let handles: Vec<_> = (0..world)
+                .map(|rank| {
+                    let addr = addr.clone();
+                    let body = body.clone();
+                    s.spawn(move || {
+                        let mut t = TcpTransport::connect(rank, world, &addr)
+                            .expect("transport connect");
+                        body(rank, &mut t)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().expect("rank panicked")).collect()
+        })
+    }
+
+    #[test]
+    fn tcp_all_reduce_bit_identical_to_in_process() {
+        // 3 ranks, buffers distintos; o all-reduce TCP == `dist::all_reduce` (bit-idêntico).
+        let shards = [vec![1.0, 2.0, 3.0], vec![3.0, 2.0, 1.0], vec![10.0, 20.0, 30.0]];
+        for op in [Op::Sum, Op::Mean, Op::Max, Op::Min] {
+            let expected = dist::all_reduce(&shards, op).unwrap();
+            let shards2 = shards.clone();
+            let results = run_ranks(3, 17801, move |rank, t| {
+                let mut buf = shards2[rank].clone();
+                t.all_reduce(&mut buf, op).unwrap();
+                buf
+            });
+            for (r, got) in results.iter().enumerate() {
+                assert_eq!(*got, expected, "rank {r} all_reduce({op:?}) diverged");
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_all_gather_matches_in_process() {
+        let shards = [vec![1.0, 2.0], vec![3.0], vec![4.0, 5.0, 6.0]];
+        let expected = dist::all_gather(&shards);
+        let shards2 = shards.clone();
+        let results = run_ranks(3, 17802, move |rank, t| {
+            t.all_gather(&shards2[rank]).unwrap()
+        });
+        for got in &results {
+            assert_eq!(*got, expected);
+        }
+    }
+
+    #[test]
+    fn tcp_broadcast_from_each_root() {
+        for root in 0..3usize {
+            let results = run_ranks(3, 17803 + root as u16, move |rank, t| {
+                let mut buf = if rank == root { vec![7.0, 8.0, 9.0] } else { vec![0.0, 0.0, 0.0] };
+                t.broadcast(&mut buf, root).unwrap();
+                buf
+            });
+            for (r, got) in results.iter().enumerate() {
+                assert_eq!(*got, vec![7.0, 8.0, 9.0], "rank {r} broadcast(root={root}) diverged");
+            }
+        }
+    }
+
+    #[test]
+    fn tcp_barrier_completes() {
+        // todos passam a barreira sem deadlock.
+        let results = run_ranks(4, 17810, |_rank, t| {
+            t.barrier().unwrap();
+            1u8
+        });
+        assert_eq!(results.iter().map(|&x| x as u32).sum::<u32>(), 4);
+    }
+
+    #[test]
+    fn tcp_world_one_is_identity() {
+        let results = run_ranks(1, 17811, |_rank, t| {
+            let mut buf = vec![1.0, 2.0, 3.0];
+            t.all_reduce(&mut buf, Op::Sum).unwrap();
+            buf
+        });
+        assert_eq!(results[0], vec![1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn tcp_data_parallel_equals_full_batch() {
+        // Treino data-parallel REAL sobre TCP: cada rank tem 1/3 dos dados, all-reduce do gradiente
+        // por passo, e o w final == full-batch (a propriedade load-bearing, agora sobre a rede).
+        let xs: Vec<f64> = (0..12).map(|i| i as f64 * 0.1).collect();
+        let ys: Vec<f64> = xs.iter().map(|&x| 3.0 * x + 0.5).collect();
+        let lr = 0.05;
+
+        let mut w_full = 0.0f64;
+        for _ in 0..200 {
+            let g: f64 = xs.iter().zip(&ys).map(|(&x, &y)| 2.0 * x * (w_full * x - y)).sum();
+            w_full -= lr * (g / xs.len() as f64);
+        }
+
+        let xs2 = xs.clone();
+        let ys2 = ys.clone();
+        let results = run_ranks(3, 17812, move |rank, t| {
+            let (a, b) = (rank * 4, rank * 4 + 4);
+            let (sx, sy) = (&xs2[a..b], &ys2[a..b]);
+            let mut w = 0.0f64;
+            for _ in 0..200 {
+                let g: f64 = sx.iter().zip(sy).map(|(&x, &y)| 2.0 * x * (w * x - y)).sum();
+                let mut buf = [g, sx.len() as f64];
+                t.all_reduce(&mut buf, Op::Sum).unwrap();
+                w -= lr * (buf[0] / buf[1]);
+            }
+            w
+        });
+        for (r, &w) in results.iter().enumerate() {
+            assert!((w - w_full).abs() < 1e-9, "rank {r}: dp {w} vs full {w_full}");
+        }
+    }
+}
