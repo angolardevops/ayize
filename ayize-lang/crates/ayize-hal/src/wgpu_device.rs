@@ -157,6 +157,30 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+// GEMM INT8 QUANTIZADO (AEP-20): out_f32[m,n] = (Σ_k a_i8[m,k]·b_i8[k,n]) · scale. Acumulação em
+// i32 (exacta), dequantização final por `scale` (passado nos bits de `d.pad`). Os int8 chegam num
+// `array<i32>` (um valor por slot — a *packing* 4×int8/u32 com dp4a é a fatia de perf seguinte; aqui
+// validamos a MATEMÁTICA quantizada). Bindings: a, b, out, dims (`d.pad` = bits do `scale` f32).
+const INT8_GEMM_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, scale_bits: u32 };
+@group(0) @binding(0) var<storage, read> a: array<i32>;
+@group(0) @binding(1) var<storage, read> b: array<i32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let row = gid.y;
+    let col = gid.x;
+    if (row >= d.m || col >= d.n) { return; }
+    var acc: i32 = 0;
+    for (var p: u32 = 0u; p < d.k; p = p + 1u) {
+        acc = acc + a[row * d.k + p] * b[p * d.n + col];
+    }
+    out[row * d.n + col] = f32(acc) * bitcast<f32>(d.scale_bits);
+}
+"#;
+
 // Soma elemento-a-elemento (`d.m` = nº de elementos). Bindings: a, b, out, dims.
 const ADD_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, pad: u32 };
@@ -406,6 +430,7 @@ pub struct WgpuDevice {
     mm_bias_act_pipe: wgpu::ComputePipeline, // matmul + bias + activação (fundido, AEP-20)
     flash_pipe: wgpu::ComputePipeline,         // flash-attention (AEP-20)
     sm_ce_pipe: wgpu::ComputePipeline,         // softmax+cross-entropy fundido (AEP-20)
+    int8_gemm_pipe: wgpu::ComputePipeline,     // GEMM int8 quantizado (AEP-20)
     add_pipe: wgpu::ComputePipeline,
     relu_pipe: wgpu::ComputePipeline,
     tr_pipe: wgpu::ComputePipeline,
@@ -466,6 +491,7 @@ impl WgpuDevice {
         let mm_bias_act_pipe = make_pipe(&device, MATMUL_BIAS_ACT_WGSL, "matmul_bias_act");
         let flash_pipe = make_pipe(&device, FLASH_ATTN_WGSL, "flash_attn");
         let sm_ce_pipe = make_pipe(&device, SOFTMAX_CE_WGSL, "softmax_ce");
+        let int8_gemm_pipe = make_pipe(&device, INT8_GEMM_WGSL, "int8_gemm");
         let add_pipe = make_pipe(&device, ADD_WGSL, "add");
         let relu_pipe = make_pipe(&device, RELU_WGSL, "relu");
         let tr_pipe = make_pipe(&device, TRANSPOSE_WGSL, "transpose");
@@ -488,6 +514,7 @@ impl WgpuDevice {
             mm_bias_act_pipe,
             flash_pipe,
             sm_ce_pipe,
+            int8_gemm_pipe,
             add_pipe,
             relu_pipe,
             tr_pipe,
@@ -784,6 +811,59 @@ impl WgpuDevice {
         }
         self.queue.submit(Some(enc.finish()));
         (self.read(&loss, rows), self.read(&grad, rows * vocab))
+    }
+
+    /// GEMM INT8 QUANTIZADO (AEP-20): `out_f32 = (a_i8 (m×k) @ b_i8 (k×n)) · scale`, acumulação i32
+    /// exacta + dequantização. Inferência quantizada. (Packing 4×int8/u32 + dp4a = fatia de perf.)
+    pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
+        let dev = &self.device;
+        let a32: Vec<i32> = a.iter().map(|&x| i32::from(x)).collect();
+        let b32: Vec<i32> = b.iter().map(|&x| i32::from(x)).collect();
+        let ab = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("a_i8"),
+            contents: bytemuck::cast_slice(&a32),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let bb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("b_i8"),
+            contents: bytemuck::cast_slice(&b32),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let out = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("int8_out"),
+            size: (m * n * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let dims = Dims { m: m as u32, n: n as u32, k: k as u32, _pad: scale.to_bits() };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let layout = self.int8_gemm_pipe.get_bind_group_layout(0);
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("int8-binds"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ab.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: bb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: out.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: buf_dims.as_entire_binding() },
+            ],
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("int8-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.int8_gemm_pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups((n as u32).div_ceil(8), (m as u32).div_ceil(8), 1);
+        }
+        self.queue.submit(Some(enc.finish()));
+        self.read(&out, m * n)
     }
 
     /// Multiplica uma **cadeia** de matrizes `A0 @ A1 @ … @ An` mantendo os intermédios

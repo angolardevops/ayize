@@ -243,6 +243,55 @@ mod tests {
 
     #[cfg(feature = "gpu-wgpu")]
     #[test]
+    fn wgpu_int8_gemm_igual_ao_cpu() {
+        // GEMM int8 quantizado: out = (A_i8 @ B_i8)·scale. Para inteiros pequenos e scale=1, é EXACTO
+        // face à matmul i32 no CPU; com scale arbitrário, == (A@B)·scale.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let (m, k, n) = (3usize, 4usize, 2usize);
+        let a: Vec<i8> = (0..m * k).map(|i| (i as i8 % 7) - 3).collect();
+        let b: Vec<i8> = (0..k * n).map(|i| (i as i8 % 5) - 2).collect();
+        let scale = 0.25f32;
+        let got = gpu.int8_gemm(&a, &b, m, n, k, scale);
+        for r in 0..m {
+            for c in 0..n {
+                let mut acc = 0i32;
+                for p in 0..k {
+                    acc += i32::from(a[r * k + p]) * i32::from(b[p * n + c]);
+                }
+                let want = acc as f32 * scale;
+                assert!((got[r * n + c] - want).abs() < 1e-5, "int8 gemm {} vs {want}", got[r * n + c]);
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_int8_gemm_igual_ao_cpu() {
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let (m, k, n) = (3usize, 4usize, 2usize);
+        let a: Vec<i8> = (0..m * k).map(|i| (i as i8 % 7) - 3).collect();
+        let b: Vec<i8> = (0..k * n).map(|i| (i as i8 % 5) - 2).collect();
+        let scale = 0.25f32;
+        let got = gpu.int8_gemm(&a, &b, m, n, k, scale);
+        for r in 0..m {
+            for c in 0..n {
+                let mut acc = 0i32;
+                for p in 0..k {
+                    acc += i32::from(a[r * k + p]) * i32::from(b[p * n + c]);
+                }
+                assert!((got[r * n + c] - acc as f32 * scale).abs() < 1e-5, "cuda int8 gemm");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
     fn wgpu_softmax_cross_entropy_fundido_igual_ao_cpu() {
         // Softmax+CE fundido: loss = -log(p[target]) e grad = softmax - onehot, == CPU.
         let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {

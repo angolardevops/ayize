@@ -142,6 +142,16 @@ extern "C" __global__ void softmax_ce(const float* logits, const float* targets,
     for (int c = 0; c < vocab; c++) { float p = expf(logits[base + c] - mx) / sum; grad[base + c] = p - ((c == tgt) ? 1.0f : 0.0f); }
     loss[r] = -logf(expf(logits[base + tgt] - mx) / sum);
 }
+// GEMM INT8 QUANTIZADO (AEP-20): out_f32 = (Σ a_i8·b_i8)·scale, acumulação i32. int8 num int* (um por slot).
+extern "C" __global__ void int8_gemm(const int* a, const int* b, float* out, int m, int n, int k, float scale) {
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (row < m && col < n) {
+        int acc = 0;
+        for (int p = 0; p < k; p++) acc += a[row * k + p] * b[p * n + col];
+        out[row * n + col] = (float) acc * scale;
+    }
+}
 extern "C" __global__ void relu(const float* a, float* out, int n) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = fmaxf(a[i], 0.0f);
@@ -255,6 +265,7 @@ pub struct CudaDevice {
     mm_bias_act_fn: CUfunction, // fundido matmul+bias+act (AEP-20)
     flash_fn: CUfunction,       // flash-attention (AEP-20)
     sm_ce_fn: CUfunction,       // softmax+cross-entropy fundido (AEP-20)
+    int8_fn: CUfunction,        // GEMM int8 quantizado (AEP-20)
     add_fn: CUfunction,
     relu_fn: CUfunction,
     gelu_fn: CUfunction,
@@ -341,6 +352,7 @@ impl CudaDevice {
             let mm_bias_act_fn = get_function(module, "matmul_bias_act")?;
             let flash_fn = get_function(module, "flash_attn")?;
             let sm_ce_fn = get_function(module, "softmax_ce")?;
+            let int8_fn = get_function(module, "int8_gemm")?;
             let add_fn = get_function(module, "vadd")?;
             let relu_fn = get_function(module, "relu")?;
             let gelu_fn = get_function(module, "gelu")?;
@@ -361,6 +373,7 @@ impl CudaDevice {
                 mm_bias_act_fn,
                 flash_fn,
                 sm_ce_fn,
+                int8_fn,
                 add_fn,
                 relu_fn,
                 gelu_fn,
@@ -583,6 +596,36 @@ impl CudaDevice {
             cuMemFree_v2(dgrad);
             cuMemFree_v2(dloss);
             (loss, grad)
+        }
+    }
+
+    /// GEMM INT8 QUANTIZADO (AEP-20): `out_f32 = (a_i8 @ b_i8)·scale` — paridade CUDA. Os int8 são
+    /// enviados como i32 (um por slot); o upload reinterpreta os bytes (a GPU lê-os como `int`).
+    pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
+        unsafe {
+            self.bind();
+            let a32: Vec<i32> = a.iter().map(|&x| i32::from(x)).collect();
+            let b32: Vec<i32> = b.iter().map(|&x| i32::from(x)).collect();
+            // upload por reinterpretação de bytes (i32 → f32 mesmo layout); a GPU lê como int.
+            let af = std::slice::from_raw_parts(a32.as_ptr() as *const f32, a32.len());
+            let bf = std::slice::from_raw_parts(b32.as_ptr() as *const f32, b32.len());
+            let (mut da, mut db, mut dout) = (self.upload(af), self.upload(bf), self.alloc(m * n));
+            let (mut mi, mut ni, mut ki, mut sc) = (m as c_int, n as c_int, k as c_int, scale);
+            let mut params = [
+                &mut da as *mut _ as *mut c_void,
+                &mut db as *mut _ as *mut c_void,
+                &mut dout as *mut _ as *mut c_void,
+                &mut mi as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+                &mut ki as *mut _ as *mut c_void,
+                &mut sc as *mut _ as *mut c_void,
+            ];
+            self.launch(self.int8_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+            let out = self.download(dout, m * n);
+            cuMemFree_v2(da);
+            cuMemFree_v2(db);
+            cuMemFree_v2(dout);
+            out
         }
     }
 
