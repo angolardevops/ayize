@@ -2553,11 +2553,26 @@ mod tests {
             let v = Var::new(Tensor { shape: vec![s, d], data: v0.clone() });
             sum(&attention(&q, &k, &v, sc, true)).value().data[0]
         };
+        let loss_k = |kd: &[f64]| -> f64 {
+            let q = Var::new(Tensor { shape: vec![s, d], data: q0.clone() });
+            let k = Var::new(Tensor { shape: vec![s, d], data: kd.to_vec() });
+            let v = Var::new(Tensor { shape: vec![s, d], data: v0.clone() });
+            sum(&attention(&q, &k, &v, sc, true)).value().data[0]
+        };
+        let loss_v = |vd: &[f64]| -> f64 {
+            let q = Var::new(Tensor { shape: vec![s, d], data: q0.clone() });
+            let k = Var::new(Tensor { shape: vec![s, d], data: k0.clone() });
+            let v = Var::new(Tensor { shape: vec![s, d], data: vd.to_vec() });
+            sum(&attention(&q, &k, &v, sc, true)).value().data[0]
+        };
         let q = Var::new(Tensor { shape: vec![s, d], data: q0.clone() });
         let k = Var::new(Tensor { shape: vec![s, d], data: k0.clone() });
         let v = Var::new(Tensor { shape: vec![s, d], data: v0.clone() });
         backward(&sum(&attention(&q, &k, &v, sc, true)));
+        // dq, dk E dv (a interação da máscara causal com dk/dv é onde se escondem bugs de índice).
         assert!(close(&q.grad().data, &numeric_grad(&q0, &loss_q), 1e-2), "dq causal");
+        assert!(close(&k.grad().data, &numeric_grad(&k0, &loss_k), 1e-2), "dk causal");
+        assert!(close(&v.grad().data, &numeric_grad(&v0, &loss_v), 1e-2), "dv causal");
     }
 
     #[test]
