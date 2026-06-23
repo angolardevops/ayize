@@ -26,7 +26,11 @@ impl Linear {
     }
 
     pub fn forward(&self, x: &Var) -> Var {
-        ag::add_bias(&ag::matmul(x, &self.w), &self.b)
+        // Camada densa FUNDIDA (AEP-20): `x@w + b` num só passo — na GPU usa o kernel
+        // `matmul_bias_act` (act=none) num único launch; no CPU é a mesma matemática que
+        // `add_bias(matmul(x, w), b)` (validado idêntico em valor e gradientes). Fc1/fc2/head do GPT
+        // passam a fundir matmul+bias.
+        ag::linear(x, &self.w, &self.b)
     }
 
     pub fn params(&self) -> Vec<Var> {
