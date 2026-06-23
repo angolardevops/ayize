@@ -200,6 +200,28 @@ pub fn fn_returns_object(module: &str, func: &str) -> bool {
     )
 }
 
+/// `true` se `module.func` é um construtor FALÍVEL que devolve `Result<Object>` — verificado contra
+/// `modules.rs` (todos fazem `ok(obj(...))`). O lowering marca o resultado com `DynKind::ResultObject`;
+/// o `?`/`unwrap` desempacota-o para um `Object` (marcado `DynKind::Object` nesse ponto), permitindo
+/// que `let conn = ctor(...)?  conn.metodo(...)` despache `metodo` por `StdMethod` (a ponte →
+/// `call_method`) em vez de cair em fallback. Conservador: só construtores cujo `Ok` é COMPROVADAMENTE
+/// um Object — um método inexistente sobre o Object → E0542 (fallback/abort, igual ao interpretador),
+/// nunca resultado errado. Desbloqueia `db.query(...)` sobre uma conexão SQL, `re.is_match(...)` sobre
+/// `regex.new(p)?`, e (com `TAG_TUPLE`) `listener.accept()`/`socket.recv()`.
+pub fn fn_returns_result_object(module: &str, func: &str) -> bool {
+    matches!(
+        (module, func),
+        // conexões SQL: Db/PgConn/MyConn dentro de um Result.
+        ("sql", "sqlite" | "postgres" | "mysql")
+            // sockets: TcpStream/TcpListener/UdpSocket dentro de um Result.
+            | ("net", "dial" | "listen" | "udp_bind")
+            // regex compilado: Result<Regex>.
+            | ("regex", "new")
+            // matrizes densas falíveis: Result<Matrix>.
+            | ("sci", "matrix" | "from_rows")
+    )
+}
+
 /// `true` se `method` (sobre um receptor COMPROVADAMENTE `Object`) é despachável por `StdMethod`.
 /// Como o lowering só emite `StdMethod` quando o receptor é estaticamente um `Object` (rastreado por
 /// `DynKind::Object`), o despacho de runtime (`call_method`) é sempre correcto para QUALQUER método

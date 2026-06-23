@@ -839,6 +839,11 @@ enum DynKind {
     /// `StdMethod` (a ponte → `call_method`), em vez de envenenar — porque o receptor é
     /// COMPROVADAMENTE um Object, sem risco de regressão (um não-Object nunca recebe este kind).
     Object,
+    /// Um `Result` cujo `Ok` é COMPROVADAMENTE um `Object` — o resultado de um construtor falível
+    /// `fn_returns_result_object` (`sql.sqlite`/`net.listen`/`regex.new`/`sci.matrix`/…). NÃO é
+    /// directamente methodável (é um Result); o `?`/`unwrap` desempacota-o e marca o payload como
+    /// `Object` (ver `lower_try`), permitindo `let conn = ctor(...)?  conn.metodo(...)`.
+    ResultObject,
 }
 
 impl Ctx<'_> {
@@ -1407,8 +1412,8 @@ fn lower_for(ctx: &mut Ctx, vars: &[String], iter: &Expr, body: &Block) -> bool 
         match ctx.kind_of(iter_v) {
             Some(DynKind::Map) => return lower_for_map_or_set(ctx, var, iter_v, body, true),
             Some(DynKind::Set) => return lower_for_map_or_set(ctx, var, iter_v, body, false),
-            // iterar sobre um handle opaco não é suportado (não é iterável) → fallback honesto.
-            Some(DynKind::Object) | None => {}
+            // iterar sobre um handle opaco / Result não é suportado (não é iterável) → fallback.
+            Some(DynKind::Object) | Some(DynKind::ResultObject) | None => {}
         }
         return match ity {
             Ty::List(elem) => lower_for_list(ctx, var, iter_v, (*elem).clone(), body),
@@ -2736,6 +2741,9 @@ fn lower_try(ctx: &mut Ctx, expr: &Expr) -> MVal {
     if ctx.poisoned {
         return v;
     }
+    // se o operando é um `Result<Object>` conhecido (`ctor(...)?`), o payload desempacotado é um
+    // `Object` → marca-se nesse ponto, para o `.metodo()` seguinte despachar por `StdMethod`.
+    let unwraps_object = ctx.kind_of(v) == Some(DynKind::ResultObject);
     // o `?` exige um Result (Dynamic). Se o tipo estático não for Dynamic, tentamos boxar
     // (ex.: já é um Result mas chegou tipado) — mas na prática um Result é sempre Dynamic.
     let vty = ctx.ty_of(v);
@@ -2778,7 +2786,11 @@ fn lower_try(ctx: &mut Ctx, expr: &Expr) -> MVal {
     // ok_bb: desempacota o payload (temporário-dono, +1) e CONTINUA aqui.
     ctx.b.switch_to(ok_bb);
     let r_ok = ctx.b.emit(MInst::Load(slot), Ty::Dynamic);
-    ctx.b.emit(MInst::ResultPayload { value: r_ok }, Ty::Dynamic)
+    let payload = ctx.b.emit(MInst::ResultPayload { value: r_ok }, Ty::Dynamic);
+    if unwraps_object {
+        return ctx.mark_kind(payload, DynKind::Object);
+    }
+    payload
 }
 
 /// `Ok(e)`/`Err(e)` — boxa `e` para `AyValue` e constrói o Result (`ResultOk`/`ResultErr`).
@@ -3335,15 +3347,25 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     // Função EFEITOSA (io/fs/os/net/http/sql — AEP-0022 Fase 4): baixa para a MESMA
                     // ponte. O binário nativo executa o efeito de SO em tempo de execução (o mesmo
                     // código de `ayize-stdlib` que o interpretador). Os construtores de conexão/
-                    // socket devolvem `Result<Object>` — NÃO se marca o kind (sai um Result; o Object
-                    // emerge após `?`/`unwrap`, como em `regex.new`/`net.dial`).
+                    // socket devolvem `Result<Object>` → marca-se `ResultObject` para o `?`/`unwrap`
+                    // emergir um `Object` (despacho de métodos sobre a conexão: `db.query(...)`).
                     if crate::stdlib_allow::is_effect_fn(m, name) {
-                        return lower_std_call(ctx, m, name, args);
+                        let r = lower_std_call(ctx, m, name, args);
+                        if !ctx.poisoned && crate::stdlib_allow::fn_returns_result_object(m, name) {
+                            return ctx.mark_kind(r, DynKind::ResultObject);
+                        }
+                        return r;
                     }
                     if crate::stdlib_allow::is_object_fn(m, name) {
                         let r = lower_std_call(ctx, m, name, args);
-                        if !ctx.poisoned && crate::stdlib_allow::fn_returns_object(m, name) {
-                            return ctx.mark_kind(r, DynKind::Object);
+                        if !ctx.poisoned {
+                            if crate::stdlib_allow::fn_returns_object(m, name) {
+                                return ctx.mark_kind(r, DynKind::Object);
+                            }
+                            // construtor falível (`regex.new`/`sci.matrix`/`from_rows`) → Result<Object>.
+                            if crate::stdlib_allow::fn_returns_result_object(m, name) {
+                                return ctx.mark_kind(r, DynKind::ResultObject);
+                            }
                         }
                         return r;
                     }
@@ -3364,6 +3386,9 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     return lower_std_method(ctx, bv, name, args);
                 }
                 Some(DynKind::Object) => {}
+                // Um `Result<Object>` não é methodável directamente (só `?`/`unwrap`/`is_ok`, tratados
+                // adiante/no `lower_try`); cai para os caminhos nativos/fallback.
+                Some(DynKind::ResultObject) => {}
                 None => {}
             }
             // Métodos nativos de lista (AEP-0019 Fase 4):
