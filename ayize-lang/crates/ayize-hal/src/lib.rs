@@ -243,6 +243,56 @@ mod tests {
 
     #[cfg(feature = "gpu-wgpu")]
     #[test]
+    fn wgpu_kernels_sao_deterministas() {
+        // Pilar da Ayize: as reduções na GPU TÊM de ser reprodutíveis. Os kernels de produção usam
+        // um thread por elemento de saída com acumulação SEQUENCIAL (sem atomics/ordem não-determinista)
+        // → correr 2× dá BIT-A-BIT o mesmo resultado.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let (m, k, n) = (4usize, 6usize, 3usize);
+        let a: Vec<f32> = (0..m * k).map(|i| (i as f32 * 0.13).sin()).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| (i as f32 * 0.09).cos()).collect();
+        let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.2).collect();
+        assert_eq!(gpu.matmul(&a, &b, m, n, k), gpu.matmul(&a, &b, m, n, k));
+        assert_eq!(
+            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2),
+            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2)
+        );
+        let scale = 1.0f32 / (k as f32).sqrt();
+        let qa: Vec<f32> = (0..m * k).map(|i| (i as f32 * 0.05).sin()).collect();
+        assert_eq!(
+            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true),
+            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true)
+        );
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_kernels_sao_deterministas() {
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let (m, k, n) = (4usize, 6usize, 3usize);
+        let a: Vec<f32> = (0..m * k).map(|i| (i as f32 * 0.13).sin()).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| (i as f32 * 0.09).cos()).collect();
+        let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.2).collect();
+        assert_eq!(
+            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2),
+            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2)
+        );
+        let scale = 1.0f32 / (k as f32).sqrt();
+        let qa: Vec<f32> = (0..m * k).map(|i| (i as f32 * 0.05).sin()).collect();
+        assert_eq!(
+            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true),
+            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true)
+        );
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
     fn wgpu_int8_gemm_igual_ao_cpu() {
         // GEMM int8 quantizado: out = (A_i8 @ B_i8)·scale. Para inteiros pequenos e scale=1, é EXACTO
         // face à matmul i32 no CPU; com scale arbitrário, == (A@B)·scale.
