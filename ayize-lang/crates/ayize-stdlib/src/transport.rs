@@ -267,6 +267,13 @@ impl Transport for TcpTransport {
     }
 }
 
+/// Serializa os testes de REDE (transport + zero distribuído). Cada um liga/escuta em sockets
+/// TCP de loopback com vários threads-rank; corridos em paralelo com a suite inteira (centenas de
+/// testes a saturar a CPU), as ligações contendem e ficam *flaky*. Tomar este lock garante que só
+/// um teste de rede corre de cada vez — determinista. (Mesmo padrão do `LEAK_LOCK`.)
+#[cfg(test)]
+pub(crate) static NET_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +287,7 @@ mod tests {
         T: Send + 'static,
         F: Fn(usize, &mut TcpTransport) -> T + Send + Sync + 'static,
     {
+        let _net = NET_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let addr = format!("127.0.0.1:{port}");
         let body = std::sync::Arc::new(body);
         std::thread::scope(|s| {

@@ -1,0 +1,49 @@
+// ZeRO-1 DISTRIBUÍDO por sockets TCP (AEP-21) — optimizador *sharded*.
+//
+// Cada RANK guarda/atualiza só o SEU shard dos parâmetros (1/N da memória de optimizador) e um
+// `all_gather` reconstrói o vetor completo em todos os ranks. O resultado é idêntico a um treino
+// não-sharded. (Aqui o gradiente é o mesmo em todos os ranks por simplicidade; num treino real
+// viria de um `all_reduce` data-parallel — ver distributed_tcp.az.)
+//
+//   RANK=0 ayize run examples/stdlib/zero1_tcp.az
+//   RANK=1 ayize run examples/stdlib/zero1_tcp.az
+
+import dist
+import os
+
+fn run() {
+    let rank = os.env("RANK").to_int()?
+    let world = 2
+    let t = dist.tcp(rank, world, "127.0.0.1:17950")
+
+    // 4 parâmetros, alvo [1, 2, 3, 4]; minimizar sum((p - alvo)^2) por SGD.
+    let target = [1.0, 2.0, 3.0, 4.0]
+    let n = 4
+    let shard = n / world          // 2 params por rank (n divisível por world)
+    let start = rank * shard
+    let lr = 0.3
+
+    let mut p = [0.0, 0.0, 0.0, 0.0]
+    let mut step = 0
+    while step < 50 {
+        // grad completo (em ZeRO real viria de all_reduce data-parallel): grad_i = 2*(p_i - alvo_i)
+        // cada rank ATUALIZA só o seu shard.
+        let mut my = []
+        let mut j = 0
+        while j < shard {
+            let i = start + j
+            let g = 2.0 * (p[i] - target[i])
+            my.push(p[i] - lr * g)
+            j = j + 1
+        }
+        // all_gather dos shards atualizados → params completos em TODOS os ranks (ordem de rank).
+        p = t.all_gather(my)
+        step = step + 1
+    }
+    print("rank ${rank}: p = ${p}")
+    return Ok(0)
+}
+
+fn main() {
+    let _r = run()
+}
