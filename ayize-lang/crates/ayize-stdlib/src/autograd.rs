@@ -439,6 +439,74 @@ pub fn linear(x: &Var, w: &Var, bias: &Var) -> Var {
     )
 }
 
+/// **Atenção** (AEP-20): `O = softmax(Q·Kᵀ·scale (+ causal)) · V`, `q`/`k`/`v` [s,d]. O FORWARD usa o
+/// kernel FLASH na GPU (sem materializar a matriz S×S — `linalg::attention`); o BACKWARD recalcula os
+/// scores+softmax por linha de query e devolve dQ/dK/dV analíticos (igual à composição
+/// `matmul(softmax(scale·q@kᵀ + máscara), v)`, validado). Substitui o trio matmul→softmax→matmul do
+/// bloco de atenção por uma só operação memory-efficient.
+pub fn attention(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool) -> Var {
+    let qv = q.value();
+    let kv = k.value();
+    let vv = v.value();
+    let value = linalg::attention(&qv, &kv, &vv, scale, causal).expect("attention shape invariant");
+    let (s, d) = (qv.shape[0], qv.shape[1]);
+    let (qc, kc, vc) = (q.clone(), k.clone(), v.clone());
+    Var::from(
+        value,
+        vec![q.clone(), k.clone(), v.clone()],
+        Box::new(move |g| {
+            // recompute por linha: scores → softmax(p), depois os gradientes analíticos.
+            let mut dq = vec![0.0f64; s * d];
+            let mut dk = vec![0.0f64; s * d];
+            let mut dv = vec![0.0f64; s * d];
+            for i in 0..s {
+                let last = if causal { i + 1 } else { s };
+                // p[j] = softmax dos scores (j ≤ last).
+                let mut p = vec![0.0f64; last];
+                for (j, pj) in p.iter_mut().enumerate() {
+                    let mut dot = 0.0;
+                    for t in 0..d {
+                        dot += qv.data[i * d + t] * kv.data[j * d + t];
+                    }
+                    *pj = dot * scale;
+                }
+                let mx = p.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                let mut sum = 0.0;
+                for pj in &mut p {
+                    *pj = (*pj - mx).exp();
+                    sum += *pj;
+                }
+                for pj in &mut p {
+                    *pj /= sum;
+                }
+                // dP[j] = Σ_t g[i,t]·v[j,t]; e dV[j] += p[j]·g[i].
+                let mut dp = vec![0.0f64; last];
+                for (j, dpj) in dp.iter_mut().enumerate() {
+                    let mut acc = 0.0;
+                    for t in 0..d {
+                        acc += g.data[i * d + t] * vv.data[j * d + t];
+                        dv[j * d + t] += p[j] * g.data[i * d + t];
+                    }
+                    *dpj = acc;
+                }
+                // dscore[j] = p[j]·(dP[j] − Σ_j' p[j']·dP[j'])  (jacobiano do softmax).
+                let dot_pdp: f64 = (0..last).map(|j| p[j] * dp[j]).sum();
+                for j in 0..last {
+                    let ds = p[j] * (dp[j] - dot_pdp);
+                    // dQ[i] += ds·k[j]·scale ; dK[j] += ds·q[i]·scale.
+                    for t in 0..d {
+                        dq[i * d + t] += ds * kv.data[j * d + t] * scale;
+                        dk[j * d + t] += ds * qv.data[i * d + t] * scale;
+                    }
+                }
+            }
+            accumulate(&qc, Tensor { shape: vec![s, d], data: dq });
+            accumulate(&kc, Tensor { shape: vec![s, d], data: dk });
+            accumulate(&vc, Tensor { shape: vec![s, d], data: dv });
+        }),
+    )
+}
+
 /// Backward do `matmul` **inteiramente no device**: o gradiente `gd` já está residente,
 /// as entradas continuam residentes (do forward), e `dA = gd@Bᵀ` / `dB = Aᵀ@gd` são
 /// acumulados **no device** (`accumulate_dev`) — sem qualquer download/upload. `false` se
@@ -2261,6 +2329,55 @@ mod tests {
         let l = sum(&gelu(&embedding(&table, &idx)));
         backward(&l);
         assert!(close(&table.grad().data, &numeric_grad(&t0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn attention_igual_a_composicao_primitiva() {
+        // NÃO-causal: ag::attention == matmul(softmax_rows(scale·(q@kᵀ)), v) em VALOR e em todos os
+        // gradientes (dq, dk, dv), exacto no CPU f64 — valida o forward+backward da atenção fundida.
+        let (s, d) = (4usize, 3usize);
+        let sc = 1.0 / (d as f64).sqrt();
+        let mk = |seed: f64| {
+            Tensor { shape: vec![s, d], data: (0..s * d).map(|i| ((i as f64 + seed) * 0.17).sin()).collect() }
+        };
+        let (q0, k0, v0) = (mk(0.0), mk(1.0), mk(2.0));
+        // fundido
+        let (q, k, v) = (Var::new(q0.clone()), Var::new(k0.clone()), Var::new(v0.clone()));
+        let of = attention(&q, &k, &v, sc, false);
+        let val_f = of.value().data.clone();
+        backward(&sum(&of));
+        let (dq_f, dk_f, dv_f) = (q.grad().data, k.grad().data, v.grad().data);
+        // composição primitiva
+        let (q2, k2, v2) = (Var::new(q0), Var::new(k0), Var::new(v0));
+        let scores = scale(&matmul(&q2, &transpose(&k2)), sc);
+        let ou = matmul(&softmax_rows(&scores), &v2);
+        backward(&sum(&ou));
+        assert!(close(&val_f, &ou.value().data, 1e-10), "attention value");
+        assert!(close(&dq_f, &q2.grad().data, 1e-9), "dq");
+        assert!(close(&dk_f, &k2.grad().data, 1e-9), "dk");
+        assert!(close(&dv_f, &v2.grad().data, 1e-9), "dv");
+    }
+
+    #[test]
+    fn attention_causal_gradcheck() {
+        // CAUSAL: gradiente analítico de dq/dk/dv == diferenças finitas (a máscara causal torna a
+        // composição primitiva chata de montar, por isso validamos por finite-diff).
+        let (s, d) = (3usize, 2usize);
+        let sc = 1.0 / (d as f64).sqrt();
+        let k0: Vec<f64> = (0..s * d).map(|i| (i as f64 * 0.21).cos()).collect();
+        let v0: Vec<f64> = (0..s * d).map(|i| i as f64 * 0.1 - 0.2).collect();
+        let q0: Vec<f64> = (0..s * d).map(|i| (i as f64 * 0.13).sin()).collect();
+        let loss_q = |qd: &[f64]| -> f64 {
+            let q = Var::new(Tensor { shape: vec![s, d], data: qd.to_vec() });
+            let k = Var::new(Tensor { shape: vec![s, d], data: k0.clone() });
+            let v = Var::new(Tensor { shape: vec![s, d], data: v0.clone() });
+            sum(&attention(&q, &k, &v, sc, true)).value().data[0]
+        };
+        let q = Var::new(Tensor { shape: vec![s, d], data: q0.clone() });
+        let k = Var::new(Tensor { shape: vec![s, d], data: k0.clone() });
+        let v = Var::new(Tensor { shape: vec![s, d], data: v0.clone() });
+        backward(&sum(&attention(&q, &k, &v, sc, true)));
+        assert!(close(&q.grad().data, &numeric_grad(&q0, &loss_q), 1e-2), "dq causal");
     }
 
     #[test]

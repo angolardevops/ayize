@@ -67,6 +67,65 @@ fn gpu_linear(
     })
 }
 
+/// Caminho GPU da atenção (AEP-20): FLASH-ATTENTION `softmax(Q·Kᵀ·scale)·V` sem materializar S×S.
+/// `None` se não houver GPU. `head_dim` (d) ≤ 128 (limite do kernel).
+#[cfg(feature = "gpu-resident")]
+fn gpu_attention(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64, causal: bool) -> Option<Vec<f64>> {
+    if d > 128 {
+        return None;
+    }
+    let qf: Vec<f32> = q.iter().map(|&x| x as f32).collect();
+    let kf: Vec<f32> = k.iter().map(|&x| x as f32).collect();
+    let vf: Vec<f32> = v.iter().map(|&x| x as f32).collect();
+    gpu_device()
+        .map(|dev| dev.flash_attention(&qf, &kf, &vf, s, d, scale as f32, causal).into_iter().map(|x| x as f64).collect())
+}
+
+/// **Atenção** (forward): `O = softmax(Q·Kᵀ·scale (+ máscara causal)) · V`, com `q`/`k`/`v` [s, d].
+/// Na GPU (sequência grande, head_dim≤128) usa o kernel FLASH (AEP-20) — sem materializar a matriz
+/// S×S de scores; senão CPU (mesma matemática). É a operação de um bloco de atenção de transformer.
+pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -> Result<Tensor, String> {
+    if q.shape.len() != 2 || k.shape.len() != 2 || v.shape.len() != 2 {
+        return Err(err(Code::E0562, "attention requires 2-D q, k, v"));
+    }
+    let (s, d) = (q.shape[0], q.shape[1]);
+    if k.shape != q.shape || v.shape != q.shape {
+        return Err(format!("attention: q, k, v must share shape; got {:?} {:?} {:?}", q.shape, k.shape, v.shape));
+    }
+    #[cfg(feature = "gpu-resident")]
+    if s * s * d >= GPU_MATMUL_THRESHOLD {
+        if let Some(data) = gpu_attention(&q.data, &k.data, &v.data, s, d, scale, causal) {
+            return Ok(Tensor { shape: vec![s, d], data });
+        }
+    }
+    // CPU: por linha de query, softmax estável sobre as chaves (causal → só j ≤ i), depois P·V.
+    let mut out = vec![0.0f64; s * d];
+    for i in 0..s {
+        let last = if causal { i + 1 } else { s };
+        let mut scores = vec![0.0f64; last];
+        for (j, sc) in scores.iter_mut().enumerate() {
+            let mut dot = 0.0;
+            for t in 0..d {
+                dot += q.data[i * d + t] * k.data[j * d + t];
+            }
+            *sc = dot * scale;
+        }
+        let mx = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mut sum = 0.0;
+        for sc in &mut scores {
+            *sc = (*sc - mx).exp();
+            sum += *sc;
+        }
+        for (j, &p) in scores.iter().enumerate() {
+            let w = p / sum;
+            for t in 0..d {
+                out[i * d + t] += w * v.data[j * d + t];
+            }
+        }
+    }
+    Ok(Tensor { shape: vec![s, d], data: out })
+}
+
 /// Camada **linear** (FFN): `out = act(x @ w + bias)` — `x` (m×k), `w` (k×n), `bias` (n, broadcast
 /// nas linhas). `act`: 0=none, 1=relu, 2=gelu. Na GPU (matriz grande) usa o kernel FUNDIDO (AEP-20)
 /// — matmul+bias+activação num só launch; senão CPU (mesma matemática).
