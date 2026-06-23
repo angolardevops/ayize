@@ -129,6 +129,32 @@ extern "C" __global__ void flash_attn(const float* q, const float* k, const floa
     }
     for (int t = 0; t < d; t++) out[i * d + t] = acc[t] / l;
 }
+// PAGED FLASH-ATTENTION (AEP-20, vLLM): como flash_attn mas K/V vivem numa cache PAGINADA
+// (blocos físicos não-contíguos). bt[lb] = bloco físico do bloco lógico lb; chave/valor da
+// posição j está em kc/vc[(bt[j/bs]*bs + j%bs)*d]. 1 thread/query, head_dim<=128.
+extern "C" __global__ void flash_attn_paged(const float* q, const float* kc, const float* vc, const int* bt, float* out, int s, int d, int bs, float scale, int causal) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= s) return;
+    float acc[128];
+    for (int t = 0; t < d; t++) acc[t] = 0.0f;
+    float m = -3.0e38f, l = 0.0f;
+    int last = causal ? (i + 1) : s;
+    for (int j = 0; j < last; j++) {
+        int slot = (bt[j / bs] * bs + (j % bs)) * d;
+        const float* kj = kc + slot;
+        const float* vj = vc + slot;
+        float sc = 0.0f;
+        for (int t = 0; t < d; t++) sc += q[i * d + t] * kj[t];
+        sc *= scale;
+        float mn = fmaxf(m, sc);
+        float corr = expf(m - mn);
+        float p = expf(sc - mn);
+        l = l * corr + p;
+        for (int t = 0; t < d; t++) acc[t] = acc[t] * corr + p * vj[t];
+        m = mn;
+    }
+    for (int t = 0; t < d; t++) out[i * d + t] = acc[t] / l;
+}
 // SOFTMAX + CROSS-ENTROPY FUNDIDO (AEP-20): loss = -log(p[target]); grad = softmax - onehot. 1 thread/linha.
 extern "C" __global__ void softmax_ce(const float* logits, const float* targets, float* grad, float* loss, int rows, int vocab) {
     int r = blockIdx.x * blockDim.x + threadIdx.x;
@@ -276,6 +302,7 @@ pub struct CudaDevice {
     matmul_fn: CUfunction,
     mm_bias_act_fn: CUfunction, // fundido matmul+bias+act (AEP-20)
     flash_fn: CUfunction,       // flash-attention (AEP-20)
+    flash_paged_fn: CUfunction, // paged flash-attention (AEP-20, vLLM)
     sm_ce_fn: CUfunction,       // softmax+cross-entropy fundido (AEP-20)
     int8_fn: CUfunction,        // GEMM int8 quantizado (AEP-20)
     int8_packed_fn: CUfunction, // GEMM int8 packed + dp4a (AEP-20)
@@ -364,6 +391,7 @@ impl CudaDevice {
             let matmul_fn = get_function(module, "matmul")?;
             let mm_bias_act_fn = get_function(module, "matmul_bias_act")?;
             let flash_fn = get_function(module, "flash_attn")?;
+            let flash_paged_fn = get_function(module, "flash_attn_paged")?;
             let sm_ce_fn = get_function(module, "softmax_ce")?;
             let int8_fn = get_function(module, "int8_gemm")?;
             let int8_packed_fn = get_function(module, "int8_gemm_packed")?;
@@ -386,6 +414,7 @@ impl CudaDevice {
                 matmul_fn,
                 mm_bias_act_fn,
                 flash_fn,
+                flash_paged_fn,
                 sm_ce_fn,
                 int8_fn,
                 int8_packed_fn,
@@ -581,6 +610,59 @@ impl CudaDevice {
         }
     }
 
+    /// PAGED FLASH-ATTENTION (AEP-20, vLLM): attention sobre uma cache K/V **paginada** (blocos
+    /// físicos não-contíguos). `kc`/`vc` são as caches físicas (`num_blocks·block_size·d`), e
+    /// `block_table[lb]` = bloco físico do bloco lógico `lb`. Com a tabela identidade e a cache
+    /// densa, o resultado é idêntico ao `flash_attention` contíguo (provado por teste). `d<=128`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attention_paged(
+        &self,
+        q: &[f32],
+        kc: &[f32],
+        vc: &[f32],
+        block_table: &[i32],
+        s: usize,
+        d: usize,
+        block_size: usize,
+        scale: f32,
+        causal: bool,
+    ) -> Vec<f32> {
+        unsafe {
+            self.bind();
+            // a tabela de blocos viaja como i32 reinterpretado em f32 (a GPU lê-a como `int`).
+            let btf = std::slice::from_raw_parts(block_table.as_ptr() as *const f32, block_table.len());
+            let (mut dq, mut dk, mut dv, mut dbt, mut dout) = (
+                self.upload(q),
+                self.upload(kc),
+                self.upload(vc),
+                self.upload(btf),
+                self.alloc(s * d),
+            );
+            let (mut si, mut di, mut bsi, mut sc, mut ca) =
+                (s as c_int, d as c_int, block_size as c_int, scale, c_int::from(causal));
+            let mut params = [
+                &mut dq as *mut _ as *mut c_void,
+                &mut dk as *mut _ as *mut c_void,
+                &mut dv as *mut _ as *mut c_void,
+                &mut dbt as *mut _ as *mut c_void,
+                &mut dout as *mut _ as *mut c_void,
+                &mut si as *mut _ as *mut c_void,
+                &mut di as *mut _ as *mut c_void,
+                &mut bsi as *mut _ as *mut c_void,
+                &mut sc as *mut _ as *mut c_void,
+                &mut ca as *mut _ as *mut c_void,
+            ];
+            self.launch(self.flash_paged_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+            let out = self.download(dout, s * d);
+            cuMemFree_v2(dq);
+            cuMemFree_v2(dk);
+            cuMemFree_v2(dv);
+            cuMemFree_v2(dbt);
+            cuMemFree_v2(dout);
+            out
+        }
+    }
+
     /// SOFTMAX+CROSS-ENTROPY FUNDIDO (AEP-20): `(loss, grad=softmax−onehot)` — paridade CUDA.
     pub fn softmax_cross_entropy(
         &self,
@@ -649,7 +731,7 @@ impl CudaDevice {
     /// Requer `k` múltiplo de 4. `a` é m×k, `b` é k×n (row-major); o empacotamento (A direto,
     /// B transposto) é feito no host. Resultado == `int8_gemm`/CPU (exato).
     pub fn int8_gemm_packed(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
-        assert!(k % 4 == 0, "int8_gemm_packed requires k divisible by 4 (got {k})");
+        assert!(k.is_multiple_of(4), "int8_gemm_packed requires k divisible by 4 (got {k})");
         let kp = k / 4;
         let pack = |x0: i8, x1: i8, x2: i8, x3: i8| -> i32 {
             (x0 as u8 as i32) | ((x1 as u8 as i32) << 8) | ((x2 as u8 as i32) << 16) | ((x3 as u8 as i32) << 24)

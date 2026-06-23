@@ -28,6 +28,21 @@ struct AttnDims {
     causal: u32,
 }
 
+/// Dimensões da paged flash-attention (uniform, 32 bytes): igual a `AttnDims` mais o `block_size`
+/// da cache paginada, completado a 32 bytes (alinhamento de uniform).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct AttnDimsPaged {
+    s: u32,
+    d: u32,
+    scale: f32,
+    causal: u32,
+    bs: u32,
+    kvlen: u32, // comprimento da cache K (= V começa em kvlen no buffer kv combinado)
+    _p1: u32,
+    _p2: u32,
+}
+
 const MATMUL_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, pad: u32 };
 @group(0) @binding(0) var<storage, read> a: array<f32>;
@@ -116,6 +131,52 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         l = l * corr + p;
         for (var t: u32 = 0u; t < d; t = t + 1u) {
             acc[t] = acc[t] * corr + p * v[j * d + t];
+        }
+        m = m_new;
+    }
+    for (var t: u32 = 0u; t < d; t = t + 1u) {
+        out[i * d + t] = acc[t] / l;
+    }
+}
+"#;
+
+// PAGED FLASH-ATTENTION (AEP-20, vLLM): igual ao FLASH_ATTN mas K/V vivem numa cache PAGINADA —
+// blocos físicos não-contíguos. `bt[lb]` é o bloco físico do bloco lógico `lb`; a chave/valor da
+// posição `j` está em `k/v[(bt[j/bs]*bs + j%bs)*d]`. Permite servir muitas sequências numa cache
+// fragmentada sem cópia (o ganho central do vLLM). `bs` = block_size. head_dim ≤ 128.
+// K e V partilham UM buffer `kv` (K em [0, kvlen), V em [kvlen, 2·kvlen)) para ficar dentro do
+// limite de 4 storage buffers/stage do downlevel default do wgpu. `kvlen` vem no uniform.
+const FLASH_ATTN_PAGED_WGSL: &str = r#"
+struct AttnDims { s: u32, d: u32, scale: f32, causal: u32, bs: u32, kvlen: u32, p1: u32, p2: u32 };
+@group(0) @binding(0) var<storage, read> q: array<f32>;
+@group(0) @binding(1) var<storage, read> kv: array<f32>;
+@group(0) @binding(2) var<storage, read> bt: array<u32>;
+@group(0) @binding(3) var<storage, read_write> out: array<f32>;
+@group(0) @binding(4) var<uniform> dm: AttnDims;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= dm.s) { return; }
+    let d = dm.d;
+    var acc: array<f32, 128>;
+    for (var t: u32 = 0u; t < d; t = t + 1u) { acc[t] = 0.0; }
+    var m = -3.0e38;
+    var l = 0.0;
+    let last = select(dm.s, i + 1u, dm.causal != 0u);
+    for (var j: u32 = 0u; j < last; j = j + 1u) {
+        let slot = (bt[j / dm.bs] * dm.bs + (j % dm.bs)) * d;
+        var s = 0.0;
+        for (var t: u32 = 0u; t < d; t = t + 1u) {
+            s = s + q[i * d + t] * kv[slot + t];
+        }
+        s = s * dm.scale;
+        let m_new = max(m, s);
+        let corr = exp(m - m_new);
+        let p = exp(s - m_new);
+        l = l * corr + p;
+        for (var t: u32 = 0u; t < d; t = t + 1u) {
+            acc[t] = acc[t] * corr + p * kv[dm.kvlen + slot + t];
         }
         m = m_new;
     }
@@ -429,6 +490,7 @@ pub struct WgpuDevice {
     pipeline: wgpu::ComputePipeline, // matmul
     mm_bias_act_pipe: wgpu::ComputePipeline, // matmul + bias + activação (fundido, AEP-20)
     flash_pipe: wgpu::ComputePipeline,         // flash-attention (AEP-20)
+    flash_paged_pipe: wgpu::ComputePipeline,   // paged flash-attention (AEP-20, vLLM)
     sm_ce_pipe: wgpu::ComputePipeline,         // softmax+cross-entropy fundido (AEP-20)
     int8_gemm_pipe: wgpu::ComputePipeline,     // GEMM int8 quantizado (AEP-20)
     add_pipe: wgpu::ComputePipeline,
@@ -490,6 +552,7 @@ impl WgpuDevice {
         let pipeline = make_pipe(&device, MATMUL_WGSL, "matmul");
         let mm_bias_act_pipe = make_pipe(&device, MATMUL_BIAS_ACT_WGSL, "matmul_bias_act");
         let flash_pipe = make_pipe(&device, FLASH_ATTN_WGSL, "flash_attn");
+        let flash_paged_pipe = make_pipe(&device, FLASH_ATTN_PAGED_WGSL, "flash_attn_paged");
         let sm_ce_pipe = make_pipe(&device, SOFTMAX_CE_WGSL, "softmax_ce");
         let int8_gemm_pipe = make_pipe(&device, INT8_GEMM_WGSL, "int8_gemm");
         let add_pipe = make_pipe(&device, ADD_WGSL, "add");
@@ -513,6 +576,7 @@ impl WgpuDevice {
             pipeline,
             mm_bias_act_pipe,
             flash_pipe,
+            flash_paged_pipe,
             sm_ce_pipe,
             int8_gemm_pipe,
             add_pipe,
@@ -752,6 +816,83 @@ impl WgpuDevice {
     ) -> Vec<f32> {
         let (qb, kb, vb) = (self.upload(q), self.upload(k), self.upload(v));
         let out = self.flash_attention_into(&qb, &kb, &vb, s, d, scale, causal);
+        self.read(&out, s * d)
+    }
+
+    /// PAGED FLASH-ATTENTION (AEP-20, vLLM): attention sobre uma cache K/V **paginada**. `kc`/`vc`
+    /// são as caches físicas (`num_blocks·block_size·d`), e `block_table[lb]` = bloco físico do bloco
+    /// lógico `lb`. Com a tabela identidade e a cache densa, o resultado coincide com o `flash_attention`
+    /// contíguo (provado por teste). Devolve `O` (s×d) lido de volta. `d` (head_dim) ≤ 128.
+    #[allow(clippy::too_many_arguments)] // parâmetros de kernel (q, kc, vc, block_table, s, d, …)
+    pub fn flash_attention_paged(
+        &self,
+        q: &[f32],
+        kc: &[f32],
+        vc: &[f32],
+        block_table: &[u32],
+        s: usize,
+        d: usize,
+        block_size: usize,
+        scale: f32,
+        causal: bool,
+    ) -> Vec<f32> {
+        assert_eq!(kc.len(), vc.len(), "K and V caches must have the same length");
+        let dev = &self.device;
+        let qb = self.upload(q);
+        // K e V partilham um buffer (limite de 4 storage buffers/stage): [K..., V...].
+        let mut kv = Vec::with_capacity(kc.len() + vc.len());
+        kv.extend_from_slice(kc);
+        kv.extend_from_slice(vc);
+        let kvb = self.upload(&kv);
+        let btb = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("block_table"),
+            contents: bytemuck::cast_slice(block_table),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let out = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("flash_paged_out"),
+            size: (s * d * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let dims = AttnDimsPaged {
+            s: s as u32,
+            d: d as u32,
+            scale,
+            causal: u32::from(causal),
+            bs: block_size as u32,
+            kvlen: kc.len() as u32,
+            _p1: 0,
+            _p2: 0,
+        };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("attn_dims_paged"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let layout = self.flash_paged_pipe.get_bind_group_layout(0);
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("flash-paged-binds"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: qb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: kvb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: btb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: out.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: buf_dims.as_entire_binding() },
+            ],
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("flash-paged-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.flash_paged_pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups((s as u32).div_ceil(64), 1, 1);
+        }
+        self.queue.submit(Some(enc.finish()));
         self.read(&out, s * d)
     }
 
