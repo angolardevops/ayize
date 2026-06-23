@@ -243,6 +243,44 @@ mod tests {
 
     #[cfg(feature = "gpu-wgpu")]
     #[test]
+    fn wgpu_paged_attention_igual_a_flash_contigua() {
+        // Paged flash-attention (cache K/V em blocos físicos NÃO-contíguos, via block_table) ==
+        // flash-attention contígua sobre os mesmos K/V. Espalhamos os blocos lógicos por blocos
+        // físicos baralhados — se a indireção da tabela estiver certa, o resultado é idêntico.
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let (s, d, bs) = (6usize, 4usize, 2usize); // 3 blocos lógicos de 2 posições
+        let scale = 1.0f32 / (d as f32).sqrt();
+        let q: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.11).sin()).collect();
+        let k: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.07).cos()).collect();
+        let v: Vec<f32> = (0..s * d).map(|i| i as f32 * 0.05 - 0.3).collect();
+        // Layout físico baralhado: bloco lógico 0→físico 4, 1→1, 2→3 (5 blocos físicos no total).
+        let phys = [4u32, 1u32, 3u32];
+        let num_blocks = 5usize;
+        let mut kc = vec![0.0f32; num_blocks * bs * d];
+        let mut vc = vec![0.0f32; num_blocks * bs * d];
+        for (lb, &pb) in phys.iter().enumerate() {
+            for off in 0..bs {
+                let logical = lb * bs + off;
+                let slot = (pb as usize * bs + off) * d;
+                kc[slot..slot + d].copy_from_slice(&k[logical * d..logical * d + d]);
+                vc[slot..slot + d].copy_from_slice(&v[logical * d..logical * d + d]);
+            }
+        }
+        for causal in [false, true] {
+            let contig = gpu.flash_attention(&q, &k, &v, s, d, scale, causal);
+            let paged = gpu.flash_attention_paged(&q, &kc, &vc, &phys, s, d, bs, scale, causal);
+            assert_eq!(paged.len(), contig.len());
+            for (x, y) in paged.iter().zip(&contig) {
+                assert!((x - y).abs() < 1e-4, "causal={causal}: paged {x} vs contígua {y}");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
     fn wgpu_kernels_sao_deterministas() {
         // Pilar da Ayize: as reduções na GPU TÊM de ser reprodutíveis. Os kernels de produção usam
         // um thread por elemento de saída com acumulação SEQUENCIAL (sem atomics/ordem não-determinista)
@@ -648,6 +686,42 @@ mod tests {
             for c in 0..vocab {
                 let want = ex[c] / sm - if c == targets[r] { 1.0 } else { 0.0 };
                 assert!((grad[base + c] - want).abs() < 1e-3, "cuda ce grad");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_paged_attention_igual_a_flash_contigua() {
+        // Paridade CUDA (RTX): paged flash-attention (K/V em blocos físicos baralhados via block_table)
+        // == flash-attention contígua sobre os mesmos K/V. Valida a indireção da tabela de blocos.
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let (s, d, bs) = (6usize, 4usize, 2usize); // 3 blocos lógicos de 2 posições
+        let scale = 1.0f32 / (d as f32).sqrt();
+        let q: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.11).sin()).collect();
+        let k: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.07).cos()).collect();
+        let v: Vec<f32> = (0..s * d).map(|i| i as f32 * 0.05 - 0.3).collect();
+        let phys = [4i32, 1, 3]; // bloco lógico → bloco físico (baralhado), 5 blocos no total
+        let num_blocks = 5usize;
+        let mut kc = vec![0.0f32; num_blocks * bs * d];
+        let mut vc = vec![0.0f32; num_blocks * bs * d];
+        for (lb, &pb) in phys.iter().enumerate() {
+            for off in 0..bs {
+                let logical = lb * bs + off;
+                let slot = (pb as usize * bs + off) * d;
+                kc[slot..slot + d].copy_from_slice(&k[logical * d..logical * d + d]);
+                vc[slot..slot + d].copy_from_slice(&v[logical * d..logical * d + d]);
+            }
+        }
+        for causal in [false, true] {
+            let contig = gpu.flash_attention(&q, &k, &v, s, d, scale, causal);
+            let paged = gpu.flash_attention_paged(&q, &kc, &vc, &phys, s, d, bs, scale, causal);
+            assert_eq!(paged.len(), contig.len());
+            for (x, y) in paged.iter().zip(&contig) {
+                assert!((x - y).abs() < 1e-4, "causal={causal}: paged {x} vs contígua {y}");
             }
         }
     }
