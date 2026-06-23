@@ -47,6 +47,67 @@ fn gpu_matmul(a: &[f64], b: &[f64], m: usize, n: usize, k: usize) -> Option<Vec<
     gpu_device().map(|d| d.matmul(&af, &bf, m, n, k).into_iter().map(|x| x as f64).collect())
 }
 
+/// Caminho GPU do `linear` (AEP-20): `act(a@b + bias)` no kernel FUNDIDO `matmul_bias_act` (um
+/// launch). `act`: 0=none, 1=relu, 2=gelu. `None` se não houver GPU.
+#[cfg(feature = "gpu-resident")]
+fn gpu_linear(
+    a: &[f64],
+    b: &[f64],
+    bias: &[f64],
+    m: usize,
+    n: usize,
+    k: usize,
+    act: u32,
+) -> Option<Vec<f64>> {
+    let af: Vec<f32> = a.iter().map(|&x| x as f32).collect();
+    let bf: Vec<f32> = b.iter().map(|&x| x as f32).collect();
+    let bias_f: Vec<f32> = bias.iter().map(|&x| x as f32).collect();
+    gpu_device().map(|d| {
+        d.matmul_bias_act(&af, &bf, &bias_f, m, n, k, act).into_iter().map(|x| x as f64).collect()
+    })
+}
+
+/// Camada **linear** (FFN): `out = act(x @ w + bias)` — `x` (m×k), `w` (k×n), `bias` (n, broadcast
+/// nas linhas). `act`: 0=none, 1=relu, 2=gelu. Na GPU (matriz grande) usa o kernel FUNDIDO (AEP-20)
+/// — matmul+bias+activação num só launch; senão CPU (mesma matemática).
+pub fn linear(x: &Tensor, w: &Tensor, bias: &Tensor, act: u32) -> Result<Tensor, String> {
+    if x.shape.len() != 2 || w.shape.len() != 2 {
+        return Err(err(Code::E0562, "linear requires 2-D x and w"));
+    }
+    let (m, k) = (x.shape[0], x.shape[1]);
+    let (k2, n) = (w.shape[0], w.shape[1]);
+    if k != k2 {
+        return Err(format!("linear: inner dims mismatch: [{m},{k}] @ [{k2},{n}]"));
+    }
+    if bias.data.len() != n {
+        return Err(format!("linear: bias length {} != {n}", bias.data.len()));
+    }
+    let apply = |v: f64| -> f64 {
+        match act {
+            1 => v.max(0.0),
+            2 => {
+                let inner = 0.797_884_560_802_865_4 * (v + 0.044715 * v * v * v);
+                0.5 * v * (1.0 + inner.tanh())
+            }
+            _ => v,
+        }
+    };
+    #[cfg(feature = "gpu-resident")]
+    if m * n * k >= GPU_MATMUL_THRESHOLD {
+        if let Some(data) = gpu_linear(&x.data, &w.data, &bias.data, m, n, k, act) {
+            return Ok(Tensor { shape: vec![m, n], data });
+        }
+    }
+    let mm = matmul(x, w)?;
+    let mut data = mm.data;
+    for r in 0..m {
+        for c in 0..n {
+            data[r * n + c] = apply(data[r * n + c] + bias.data[c]);
+        }
+    }
+    Ok(Tensor { shape: vec![m, n], data })
+}
+
 /// `A0 @ A1 @ … @ An` mantendo os **intermédios residentes na GPU** (um só round-trip
 /// para toda a cadeia, em vez de um por matmul). As dimensões têm de encadear. Sem
 /// device GPU, cai num produto sequencial no CPU. Disponível com a feature `gpu`.
@@ -758,6 +819,36 @@ mod tests {
         assert!(matmul_nt(&g, &b).is_err());
         let a = Tensor::matrix(7, 5, vec![0.0; 35]).unwrap(); // 7 ≠ 2
         assert!(matmul_tn(&a, &g).is_err());
+    }
+
+    #[test]
+    fn linear_cpu_bate_a_referencia() {
+        // `linear` (CPU) == matmul + bias + act, para todas as activações. O caminho GPU usa o MESMO
+        // kernel `matmul_bias_act` já validado no `ayize-hal` (o gpu-resident do autograd tem bit-rot
+        // PRÉ-EXISTENTE que impede o teste end-to-end via esta crate).
+        let (m, k, n) = (3usize, 4usize, 2usize);
+        let x = Tensor { shape: vec![m, k], data: (0..m * k).map(|i| i as f64 * 0.3 - 1.0).collect() };
+        let w = Tensor { shape: vec![k, n], data: (0..k * n).map(|i| i as f64 * 0.2 - 0.5).collect() };
+        let bias = Tensor { shape: vec![n], data: (0..n).map(|i| i as f64 * 0.7 - 0.3).collect() };
+        let gelu = |v: f64| {
+            let inner = 0.797_884_560_802_865_4 * (v + 0.044715 * v * v * v);
+            0.5 * v * (1.0 + inner.tanh())
+        };
+        let mm = matmul(&x, &w).unwrap();
+        for act in 0u32..3 {
+            let got = linear(&x, &w, &bias, act).unwrap();
+            for r in 0..m {
+                for c in 0..n {
+                    let v = mm.data[r * n + c] + bias.data[c];
+                    let want = match act {
+                        1 => v.max(0.0),
+                        2 => gelu(v),
+                        _ => v,
+                    };
+                    assert!((got.data[r * n + c] - want).abs() < 1e-12, "linear act{act}");
+                }
+            }
+        }
     }
 
     #[cfg(feature = "gpu-resident")]

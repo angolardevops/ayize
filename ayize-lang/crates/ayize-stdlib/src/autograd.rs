@@ -398,6 +398,35 @@ pub fn matmul(a: &Var, b: &Var) -> Var {
     )
 }
 
+/// Camada **linear** (FFN, AEP-20): `out = x @ w + bias` (`bias` [n] broadcast nas linhas), com o
+/// FORWARD a usar o kernel FUNDIDO `matmul_bias_act` na GPU (matmul+bias num launch). O backward
+/// reusa os mesmos colectores residentes do `matmul` (dx = G@wᵀ, dw = xᵀ@G) e soma G por coluna para
+/// `dbias`. A activação aplica-se a seguir (`gelu`/`relu`, que já têm o seu backward) — assim não é
+/// preciso guardar o pré-activação. Equivale a `add(matmul(x, w), bias)` em valor e gradientes.
+pub fn linear(x: &Var, w: &Var, bias: &Var) -> Var {
+    let xv = x.value();
+    let wv = w.value();
+    let value = linalg::linear(&xv, &wv, &bias.value(), 0).expect("autograd linear shape invariant");
+    let (n, m) = (wv.shape[1], xv.shape[0]);
+    let (xc, wc, bc) = (x.clone(), w.clone(), bias.clone());
+    Var::from(
+        value,
+        vec![x.clone(), w.clone(), bias.clone()],
+        Box::new(move |g| {
+            accumulate(&xc, linalg::matmul_nt(g, &wv).expect("autograd linear dx"));
+            accumulate(&wc, linalg::matmul_tn(&xv, g).expect("autograd linear dw"));
+            // dbias[c] = Σ_r g[r,c] (soma por coluna).
+            let mut db = vec![0.0f64; n];
+            for r in 0..m {
+                for (c, dbc) in db.iter_mut().enumerate() {
+                    *dbc += g.data[r * n + c];
+                }
+            }
+            accumulate(&bc, Tensor { shape: vec![n], data: db });
+        }),
+    )
+}
+
 /// Backward do `matmul` **inteiramente no device**: o gradiente `gd` já está residente,
 /// as entradas continuam residentes (do forward), e `dA = gd@Bᵀ` / `dB = Aᵀ@gd` são
 /// acumulados **no device** (`accumulate_dev`) — sem qualquer download/upload. `false` se
@@ -2220,6 +2249,33 @@ mod tests {
         let l = sum(&gelu(&embedding(&table, &idx)));
         backward(&l);
         assert!(close(&table.grad().data, &numeric_grad(&t0, &loss_of), 1e-2));
+    }
+
+    #[test]
+    fn linear_fundido_igual_ao_unfused() {
+        // ag::linear (forward fundido matmul+bias) == add(matmul(x,w), bias) em VALOR e em todos os
+        // GRADIENTES (dx, dw, dbias), exacto no CPU f64. Valida o wiring do kernel fundido (AEP-20).
+        let x = Tensor::matrix(3, 2, vec![0.5, -1.0, 1.0, 0.3, -0.7, 2.0]).unwrap();
+        let w0 = vec![0.2, -0.1, 0.4, 0.5];
+        let b0 = vec![0.1, -0.3];
+        // fundido
+        let xv = Var::new(x.clone());
+        let w = Var::new(Tensor::matrix(2, 2, w0.clone()).unwrap());
+        let b = Var::new(Tensor { shape: vec![2], data: b0.clone() });
+        let outf = linear(&xv, &w, &b);
+        let val_f = outf.value().data.clone();
+        backward(&sum(&outf));
+        let (gx_f, gw_f, gb_f) = (xv.grad().data, w.grad().data, b.grad().data);
+        // não-fundido
+        let xv2 = Var::new(x.clone());
+        let w2 = Var::new(Tensor::matrix(2, 2, w0).unwrap());
+        let b2 = Var::new(Tensor { shape: vec![2], data: b0 });
+        let outu = add(&matmul(&xv2, &w2), &b2);
+        backward(&sum(&outu));
+        assert!(close(&val_f, &outu.value().data, 1e-12), "value");
+        assert!(close(&gx_f, &xv2.grad().data, 1e-12), "dx");
+        assert!(close(&gw_f, &w2.grad().data, 1e-12), "dw");
+        assert!(close(&gb_f, &b2.grad().data, 1e-12), "dbias");
     }
 
     #[test]
