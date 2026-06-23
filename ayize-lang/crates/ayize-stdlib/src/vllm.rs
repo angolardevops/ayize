@@ -2,8 +2,10 @@
 //! continuous batching. A memória do KV-cache divide-se em blocos de tamanho fixo; cada
 //! sequência guarda o seu KV numa block table (lista de blocos) alocados a pedido — o que
 //! elimina a fragmentação e permite servir mais sequências do que caberiam contíguas.
-//! Modelamos aqui o alocador de blocos e o escalonador (a inovação do vLLM); os kernels de
-//! atenção sobre os blocos seriam o passo seguinte. Sem dependências.
+//! Temos o alocador de blocos + escalonador (`PagedKvCache`, a inovação do vLLM) E a atenção REAL
+//! sobre os blocos: `PagedAttention` possui o armazenamento físico de K/V e o `decode` faz a atenção
+//! de uma query sobre o KV da sequência reunido pela block table (== atenção contígua, testado).
+//! É o caminho de inferência incremental. Sem dependências.
 
 use crate::codes::Code;
 use std::collections::HashMap;
@@ -86,6 +88,110 @@ impl PagedKvCache {
     pub fn block_table(&self, seq_id: usize) -> Option<&[usize]> {
         self.tables.get(&seq_id).map(|v| v.as_slice())
     }
+
+    pub fn block_size(&self) -> usize {
+        self.block_size
+    }
+    /// Nº de tokens de uma sequência (None se desconhecida).
+    pub fn seq_len(&self, seq_id: usize) -> Option<usize> {
+        self.lengths.get(&seq_id).copied()
+    }
+}
+
+/// **PagedAttention** (vLLM, serving REAL): liga o alocador de blocos (`PagedKvCache`) a um
+/// armazenamento físico de K/V e à atenção sobre os blocos — fecha a ponte "alocador ↔ kernel".
+/// Cada sequência escreve o seu K/V nos slots dados pela sua block table (blocos físicos
+/// não-contíguos); o `decode` calcula a atenção de uma query sobre TODO o KV da sequência,
+/// reunido pela tabela. É o caminho de inferência incremental (1 token de cada vez) do vLLM.
+pub struct PagedAttention {
+    cache: PagedKvCache,
+    d: usize,
+    /// Armazenamento físico: `num_blocks · block_size · d`, indexado por slot físico.
+    kstore: Vec<f32>,
+    vstore: Vec<f32>,
+}
+
+impl PagedAttention {
+    pub fn new(num_blocks: usize, block_size: usize, d: usize) -> Self {
+        let cache = PagedKvCache::new(num_blocks, block_size);
+        let cap = num_blocks * cache.block_size() * d;
+        PagedAttention { cache, d, kstore: vec![0.0; cap], vstore: vec![0.0; cap] }
+    }
+
+    pub fn admit(&mut self, seq_id: usize, prompt_len: usize) -> Result<(), String> {
+        self.cache.admit(seq_id, prompt_len)
+    }
+    pub fn append(&mut self, seq_id: usize) -> Result<(), String> {
+        self.cache.append(seq_id)
+    }
+    pub fn free(&mut self, seq_id: usize) {
+        self.cache.free(seq_id);
+    }
+    pub fn seq_len(&self, seq_id: usize) -> Option<usize> {
+        self.cache.seq_len(seq_id)
+    }
+
+    /// Slot físico da posição lógica `pos` de uma sequência: `block_table[pos/bs]·bs + pos%bs`.
+    fn slot(&self, seq_id: usize, pos: usize) -> Result<usize, String> {
+        let bs = self.cache.block_size();
+        let table = self.cache.block_table(seq_id).ok_or_else(|| e(format!("seq {seq_id} not found")))?;
+        let lb = pos / bs;
+        if lb >= table.len() {
+            return Err(e(format!("position {pos} beyond seq {seq_id} (no block)")));
+        }
+        Ok((table[lb] * bs + pos % bs) * self.d)
+    }
+
+    /// Escreve o K/V do token na posição lógica `pos` (no slot físico dado pela block table).
+    pub fn write_kv(&mut self, seq_id: usize, pos: usize, k: &[f64], v: &[f64]) -> Result<(), String> {
+        if k.len() != self.d || v.len() != self.d {
+            return Err(e(format!("write_kv expects vectors of head_dim {} (got k={}, v={})", self.d, k.len(), v.len())));
+        }
+        let off = self.slot(seq_id, pos)?;
+        for (dst, &src) in self.kstore[off..off + self.d].iter_mut().zip(k) {
+            *dst = src as f32;
+        }
+        for (dst, &src) in self.vstore[off..off + self.d].iter_mut().zip(v) {
+            *dst = src as f32;
+        }
+        Ok(())
+    }
+
+    /// Atenção de uma query `q` sobre o KV (posições `0..len`) da sequência, reunido pela block
+    /// table — softmax(scale·q·k_j)·v_j. É o passo de decode do vLLM. Resultado `d` (f64).
+    pub fn decode(&self, seq_id: usize, q: &[f64], scale: f64) -> Result<Vec<f64>, String> {
+        if q.len() != self.d {
+            return Err(e(format!("decode query has length {} != head_dim {}", q.len(), self.d)));
+        }
+        let len = self.cache.seq_len(seq_id).ok_or_else(|| e(format!("seq {seq_id} not found")))?;
+        if len == 0 {
+            return Ok(vec![0.0; self.d]);
+        }
+        // scores (softmax estável) sobre as posições reunidas pela tabela.
+        let mut scores = vec![0.0f64; len];
+        for (j, sj) in scores.iter_mut().enumerate() {
+            let off = self.slot(seq_id, j)?;
+            let kj = &self.kstore[off..off + self.d];
+            let dot: f64 = q.iter().zip(kj).map(|(&qt, &kt)| qt * kt as f64).sum();
+            *sj = dot * scale;
+        }
+        let mx = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mut sum = 0.0;
+        for s in &mut scores {
+            *s = (*s - mx).exp();
+            sum += *s;
+        }
+        let mut out = vec![0.0f64; self.d];
+        for (j, &sj) in scores.iter().enumerate() {
+            let off = self.slot(seq_id, j)?;
+            let vj = &self.vstore[off..off + self.d];
+            let p = sj / sum;
+            for (ot, &vt) in out.iter_mut().zip(vj) {
+                *ot += p * vt as f64;
+            }
+        }
+        Ok(out)
+    }
 }
 
 /// Estatísticas de uma simulação de continuous batching.
@@ -155,6 +261,53 @@ pub fn simulate(num_blocks: usize, block_size: usize, requests: &[(usize, usize)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paged_attention_serving_igual_a_contigua() {
+        // Serving REAL: admite uma sequência, escreve K/V incrementalmente nos blocos (físicos
+        // não-contíguos, via block table), e o decode paginado == atenção contígua sobre os mesmos
+        // K/V. Prova que o alocador e a atenção estão LIGADOS (não duas metades soltas).
+        let (d, bs) = (4usize, 2usize);
+        let mut pa = PagedAttention::new(8, bs, d); // 8 blocos → tabela espalhada
+        let seq = 0usize;
+        let tokens = 5usize;
+        pa.admit(seq, 1).unwrap();
+        let scale = 1.0 / (d as f64).sqrt();
+        // gera K/V por token e escreve-os (append a partir do 2º token).
+        let mk = |pos: usize, base: f64| -> Vec<f64> { (0..d).map(|t| ((pos * d + t) as f64 * base).sin()).collect() };
+        let (mut ks, mut vs) = (Vec::new(), Vec::new());
+        for pos in 0..tokens {
+            if pos > 0 {
+                pa.append(seq).unwrap();
+            }
+            let (k, v) = (mk(pos, 0.07), mk(pos, 0.05));
+            pa.write_kv(seq, pos, &k, &v).unwrap();
+            ks.push(k);
+            vs.push(v);
+        }
+        let q: Vec<f64> = (0..d).map(|t| (t as f64 * 0.11).cos()).collect();
+        let got = pa.decode(seq, &q, scale).unwrap();
+        // referência contígua.
+        let mut sco: Vec<f64> = (0..tokens)
+            .map(|j| (0..d).map(|t| q[t] * ks[j][t]).sum::<f64>() * scale)
+            .collect();
+        let mx = sco.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mut sum = 0.0;
+        for s in &mut sco {
+            *s = (*s - mx).exp();
+            sum += *s;
+        }
+        let mut want = vec![0.0f64; d];
+        for j in 0..tokens {
+            for t in 0..d {
+                want[t] += (sco[j] / sum) * vs[j][t];
+            }
+        }
+        // o armazenamento dos blocos é f32 (pronto para GPU) → tolerância f32.
+        for (x, w) in got.iter().zip(&want) {
+            assert!((x - w).abs() < 1e-5, "paged decode {x} vs contígua {w}");
+        }
+    }
 
     #[test]
     fn alocador_contabiliza_blocos() {
