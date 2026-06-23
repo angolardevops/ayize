@@ -444,6 +444,87 @@ mod tests {
 
     #[cfg(feature = "gpu-cuda")]
     #[test]
+    fn cuda_kernels_fundidos_iguais_ao_cpu() {
+        // Paridade CUDA (na RTX real) dos 3 kernels de produção (AEP-20) com a referência CPU.
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let cpu = CpuDevice::new(&detect());
+        // (1) matmul + bias + act.
+        let (m, k, n) = (3usize, 4usize, 2usize);
+        let a: Vec<f32> = (0..m * k).map(|i| i as f32 * 0.3 - 1.0).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| i as f32 * 0.2 - 0.5).collect();
+        let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.7 - 0.3).collect();
+        let gelu = |x: f32| {
+            let inner = 0.797_884_6 * (x + 0.044715 * x * x * x);
+            0.5 * x * (1.0 + inner.tanh())
+        };
+        for act in 0u32..3 {
+            let got = gpu.matmul_bias_act(&a, &b, &bias, m, n, k, act);
+            let mm = cpu.matmul(&a, &b, m, n, k);
+            for r in 0..m {
+                for c in 0..n {
+                    let v = mm[r * n + c] + bias[c];
+                    let want = match act {
+                        1 => v.max(0.0),
+                        2 => gelu(v),
+                        _ => v,
+                    };
+                    assert!((got[r * n + c] - want).abs() < 1e-3, "cuda mm_bias_act act{act}");
+                }
+            }
+        }
+        // (2) flash-attention == naive.
+        let (s, d) = (5usize, 4usize);
+        let scale = 1.0f32 / (d as f32).sqrt();
+        let q: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.11).sin()).collect();
+        let kk: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.07).cos()).collect();
+        let vv: Vec<f32> = (0..s * d).map(|i| i as f32 * 0.05 - 0.3).collect();
+        for causal in [false, true] {
+            let got = gpu.flash_attention(&q, &kk, &vv, s, d, scale, causal);
+            for i in 0..s {
+                let last = if causal { i + 1 } else { s };
+                let mut sco = vec![0.0f32; last];
+                for (j, sc) in sco.iter_mut().enumerate() {
+                    let mut dot = 0.0;
+                    for t in 0..d {
+                        dot += q[i * d + t] * kk[j * d + t];
+                    }
+                    *sc = dot * scale;
+                }
+                let mx = sco.iter().cloned().fold(f32::MIN, f32::max);
+                let ex: Vec<f32> = sco.iter().map(|x| (x - mx).exp()).collect();
+                let sm: f32 = ex.iter().sum();
+                for t in 0..d {
+                    let mut acc = 0.0;
+                    for (j, e) in ex.iter().enumerate() {
+                        acc += (e / sm) * vv[j * d + t];
+                    }
+                    assert!((got[i * d + t] - acc).abs() < 1e-3, "cuda flash causal={causal}");
+                }
+            }
+        }
+        // (3) softmax + cross-entropy fundido.
+        let (rows, vocab) = (3usize, 5usize);
+        let logits: Vec<f32> = (0..rows * vocab).map(|i| (i as f32 * 0.21).sin() * 2.0).collect();
+        let targets = [0usize, 4, 2];
+        let (loss, grad) = gpu.softmax_cross_entropy(&logits, &targets, rows, vocab);
+        for r in 0..rows {
+            let base = r * vocab;
+            let mx = (0..vocab).map(|c| logits[base + c]).fold(f32::MIN, f32::max);
+            let ex: Vec<f32> = (0..vocab).map(|c| (logits[base + c] - mx).exp()).collect();
+            let sm: f32 = ex.iter().sum();
+            assert!((loss[r] + (ex[targets[r]] / sm).ln()).abs() < 1e-3, "cuda ce loss");
+            for c in 0..vocab {
+                let want = ex[c] / sm - if c == targets[r] { 1.0 } else { 0.0 };
+                assert!((grad[base + c] - want).abs() < 1e-3, "cuda ce grad");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
     fn cuda_matmul_e_add_iguais_ao_cpu() {
         // O backend CUDA (FFI + NVRTC) tem de bater com o CPU. Corre na GPU NVIDIA real;
         // se não houver driver/GPU, o teste é saltado.
