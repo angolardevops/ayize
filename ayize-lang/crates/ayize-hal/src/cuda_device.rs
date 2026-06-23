@@ -155,6 +155,54 @@ extern "C" __global__ void flash_attn_paged(const float* q, const float* kc, con
     }
     for (int t = 0; t < d; t++) out[i * d + t] = acc[t] / l;
 }
+// FLASH-ATTENTION BACKWARD (AEP-20): dQ/dK/dV por RECOMPUTAÇÃO, sem materializar S×S. 3 kernels
+// DETERMINISTAS (um thread por LINHA DE SAÍDA, acumulação sequencial, sem atomics). Usa as
+// estatísticas por linha de query: L_i = logsumexp_j(scale·q_i·k_j) e D_i = dO_i·O_i (identidade
+// D_i = Σ_j p_ij·(dO_i·v_j)). head_dim <= 128.
+// (1) estatísticas: L[i], D[i]. 1 thread/query.
+extern "C" __global__ void attn_bwd_stats(const float* q, const float* k, const float* o, const float* dout, float* L, float* D, int s, int d, float scale, int causal) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= s) return;
+    int last = causal ? (i + 1) : s;
+    float m = -3.0e38f;
+    for (int j = 0; j < last; j++) { float sc = 0.0f; for (int t = 0; t < d; t++) sc += q[i*d+t]*k[j*d+t]; sc *= scale; m = fmaxf(m, sc); }
+    float l = 0.0f;
+    for (int j = 0; j < last; j++) { float sc = 0.0f; for (int t = 0; t < d; t++) sc += q[i*d+t]*k[j*d+t]; sc *= scale; l += expf(sc - m); }
+    L[i] = m + logf(l);
+    float dacc = 0.0f; for (int t = 0; t < d; t++) dacc += dout[i*d+t]*o[i*d+t];
+    D[i] = dacc;
+}
+// (2) dQ: 1 thread/query i. dS_ij = p_ij·(dO_i·v_j − D_i); dQ_i = Σ_j scale·dS_ij·k_j.
+extern "C" __global__ void attn_bwd_dq(const float* q, const float* k, const float* v, const float* dout, const float* L, const float* D, float* dq, int s, int d, float scale, int causal) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= s) return;
+    int last = causal ? (i + 1) : s;
+    float acc[128]; for (int t = 0; t < d; t++) acc[t] = 0.0f;
+    for (int j = 0; j < last; j++) {
+        float sc = 0.0f; for (int t = 0; t < d; t++) sc += q[i*d+t]*k[j*d+t]; sc *= scale;
+        float p = expf(sc - L[i]);
+        float dP = 0.0f; for (int t = 0; t < d; t++) dP += dout[i*d+t]*v[j*d+t];
+        float dS = p * (dP - D[i]);
+        for (int t = 0; t < d; t++) acc[t] += scale * dS * k[j*d+t];
+    }
+    for (int t = 0; t < d; t++) dq[i*d+t] = acc[t];
+}
+// (3) dK,dV: 1 thread/key j. dV_j = Σ_i p_ij·dO_i; dK_j = Σ_i scale·dS_ij·q_i. (causal: i >= j.)
+extern "C" __global__ void attn_bwd_dkv(const float* q, const float* k, const float* v, const float* dout, const float* L, const float* D, float* dk, float* dv, int s, int d, float scale, int causal) {
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= s) return;
+    float dka[128], dva[128]; for (int t = 0; t < d; t++) { dka[t] = 0.0f; dva[t] = 0.0f; }
+    for (int i = 0; i < s; i++) {
+        if (causal && j > i) continue;
+        float sc = 0.0f; for (int t = 0; t < d; t++) sc += q[i*d+t]*k[j*d+t]; sc *= scale;
+        float p = expf(sc - L[i]);
+        for (int t = 0; t < d; t++) dva[t] += p * dout[i*d+t];
+        float dP = 0.0f; for (int t = 0; t < d; t++) dP += dout[i*d+t]*v[j*d+t];
+        float dS = p * (dP - D[i]);
+        for (int t = 0; t < d; t++) dka[t] += scale * dS * q[i*d+t];
+    }
+    for (int t = 0; t < d; t++) { dk[j*d+t] = dka[t]; dv[j*d+t] = dva[t]; }
+}
 // SOFTMAX + CROSS-ENTROPY FUNDIDO (AEP-20): loss = -log(p[target]); grad = softmax - onehot. 1 thread/linha.
 extern "C" __global__ void softmax_ce(const float* logits, const float* targets, float* grad, float* loss, int rows, int vocab) {
     int r = blockIdx.x * blockDim.x + threadIdx.x;
@@ -314,6 +362,9 @@ pub struct CudaDevice {
     mm_bias_act_fn: CUfunction, // fundido matmul+bias+act (AEP-20)
     flash_fn: CUfunction,       // flash-attention (AEP-20)
     flash_paged_fn: CUfunction, // paged flash-attention (AEP-20, vLLM)
+    attn_bwd_stats_fn: CUfunction, // flash-attention backward: L_i, D_i (AEP-20)
+    attn_bwd_dq_fn: CUfunction,    // flash-attention backward: dQ (AEP-20)
+    attn_bwd_dkv_fn: CUfunction,   // flash-attention backward: dK, dV (AEP-20)
     sm_ce_fn: CUfunction,       // softmax+cross-entropy fundido (AEP-20)
     int8_fn: CUfunction,        // GEMM int8 quantizado (AEP-20)
     int8_packed_fn: CUfunction, // GEMM int8 4×packed (desempacote aritmético; sem __dp4a) (AEP-20)
@@ -429,6 +480,9 @@ impl CudaDevice {
             let mm_bias_act_fn = get_function(module, "matmul_bias_act")?;
             let flash_fn = get_function(module, "flash_attn")?;
             let flash_paged_fn = get_function(module, "flash_attn_paged")?;
+            let attn_bwd_stats_fn = get_function(module, "attn_bwd_stats")?;
+            let attn_bwd_dq_fn = get_function(module, "attn_bwd_dq")?;
+            let attn_bwd_dkv_fn = get_function(module, "attn_bwd_dkv")?;
             let sm_ce_fn = get_function(module, "softmax_ce")?;
             let int8_fn = get_function(module, "int8_gemm")?;
             let int8_packed_fn = get_function(module, "int8_gemm_packed")?;
@@ -452,6 +506,9 @@ impl CudaDevice {
                 mm_bias_act_fn,
                 flash_fn,
                 flash_paged_fn,
+                attn_bwd_stats_fn,
+                attn_bwd_dq_fn,
+                attn_bwd_dkv_fn,
                 sm_ce_fn,
                 int8_fn,
                 int8_packed_fn,
@@ -692,6 +749,95 @@ impl CudaDevice {
             cuMemFree_v2(dbt);
             cuMemFree_v2(dout);
             out
+        }
+    }
+
+    /// FLASH-ATTENTION **BACKWARD** (AEP-20): dado q/k/v, a saída `o` do forward e o gradiente `dout`,
+    /// devolve `(dQ, dK, dV)` por RECOMPUTAÇÃO (sem materializar S×S). Três kernels deterministas
+    /// (stats → dQ por query → dK/dV por key). `d` (head_dim) ≤ 128. == backward CPU f64 (testado).
+    #[allow(clippy::too_many_arguments)]
+    pub fn flash_attention_backward(
+        &self,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        o: &[f32],
+        dout: &[f32],
+        s: usize,
+        d: usize,
+        scale: f32,
+        causal: bool,
+    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        assert!(d <= 128, "flash_attention_backward: head_dim {d} exceeds the kernel cap of 128");
+        unsafe {
+            self.bind();
+            let (dqb, dkb, dvb, dob) = (self.upload(q), self.upload(k), self.upload(v), self.upload(o));
+            let ddo = self.upload(dout);
+            let (dl, dd) = (self.alloc(s), self.alloc(s));
+            let (ddq, ddk, ddv) = (self.alloc(s * d), self.alloc(s * d), self.alloc(s * d));
+            let (mut si, mut di, mut sc, mut ca) = (s as c_int, d as c_int, scale, c_int::from(causal));
+            // (1) estatísticas L_i, D_i.
+            {
+                let (mut a, mut b, mut c, mut e, mut l, mut dd2) = (dqb, dkb, dob, ddo, dl, dd);
+                let mut params = [
+                    &mut a as *mut _ as *mut c_void,
+                    &mut b as *mut _ as *mut c_void,
+                    &mut c as *mut _ as *mut c_void,
+                    &mut e as *mut _ as *mut c_void,
+                    &mut l as *mut _ as *mut c_void,
+                    &mut dd2 as *mut _ as *mut c_void,
+                    &mut si as *mut _ as *mut c_void,
+                    &mut di as *mut _ as *mut c_void,
+                    &mut sc as *mut _ as *mut c_void,
+                    &mut ca as *mut _ as *mut c_void,
+                ];
+                self.launch(self.attn_bwd_stats_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+            }
+            // (2) dQ (1 thread/query).
+            {
+                let (mut a, mut b, mut c, mut e, mut l, mut dd2, mut out) = (dqb, dkb, dvb, ddo, dl, dd, ddq);
+                let mut params = [
+                    &mut a as *mut _ as *mut c_void,
+                    &mut b as *mut _ as *mut c_void,
+                    &mut c as *mut _ as *mut c_void,
+                    &mut e as *mut _ as *mut c_void,
+                    &mut l as *mut _ as *mut c_void,
+                    &mut dd2 as *mut _ as *mut c_void,
+                    &mut out as *mut _ as *mut c_void,
+                    &mut si as *mut _ as *mut c_void,
+                    &mut di as *mut _ as *mut c_void,
+                    &mut sc as *mut _ as *mut c_void,
+                    &mut ca as *mut _ as *mut c_void,
+                ];
+                self.launch(self.attn_bwd_dq_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+            }
+            // (3) dK, dV (1 thread/key).
+            {
+                let (mut a, mut b, mut c, mut e, mut l, mut dd2, mut o1, mut o2) =
+                    (dqb, dkb, dvb, ddo, dl, dd, ddk, ddv);
+                let mut params = [
+                    &mut a as *mut _ as *mut c_void,
+                    &mut b as *mut _ as *mut c_void,
+                    &mut c as *mut _ as *mut c_void,
+                    &mut e as *mut _ as *mut c_void,
+                    &mut l as *mut _ as *mut c_void,
+                    &mut dd2 as *mut _ as *mut c_void,
+                    &mut o1 as *mut _ as *mut c_void,
+                    &mut o2 as *mut _ as *mut c_void,
+                    &mut si as *mut _ as *mut c_void,
+                    &mut di as *mut _ as *mut c_void,
+                    &mut sc as *mut _ as *mut c_void,
+                    &mut ca as *mut _ as *mut c_void,
+                ];
+                self.launch(self.attn_bwd_dkv_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+            }
+            let gq = self.download(ddq, s * d);
+            let gk = self.download(ddk, s * d);
+            let gv = self.download(ddv, s * d);
+            for p in [dqb, dkb, dvb, dob, ddo, dl, dd, ddq, ddk, ddv] {
+                cuMemFree_v2(p);
+            }
+            (gq, gk, gv)
         }
     }
 
