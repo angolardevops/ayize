@@ -63,6 +63,28 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 "#;
 
+// BATCHED MATMUL (AEP-20, n-d): out[bi] = a[bi] @ b[bi] por lote (gid.z = batch). Leva o bmm n-d ao
+// acelerador (antes era loop no host). `d.pad` carrega o nº de lotes. 1 thread/elemento de saída.
+const BMM_WGSL: &str = r#"
+struct Dims { m: u32, n: u32, k: u32, batch: u32 };
+@group(0) @binding(0) var<storage, read> a: array<f32>;
+@group(0) @binding(1) var<storage, read> b: array<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@group(0) @binding(3) var<uniform> d: Dims;
+
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let col = gid.x; let row = gid.y; let bi = gid.z;
+    if (bi >= d.batch || row >= d.m || col >= d.n) { return; }
+    let ao = bi * d.m * d.k; let bo = bi * d.k * d.n;
+    var acc = 0.0;
+    for (var p: u32 = 0u; p < d.k; p = p + 1u) {
+        acc = acc + a[ao + row * d.k + p] * b[bo + p * d.n + col];
+    }
+    out[bi * d.m * d.n + row * d.n + col] = acc;
+}
+"#;
+
 // Kernel FUNDIDO (AEP-20): `C = act(A@B + bias)` num único launch — matmul + bias (por-coluna,
 // broadcast nas linhas) + activação no epílogo, sem materializar os intermédios nem voltar à
 // memória entre passos. `d.pad` codifica a activação: 0=nenhuma, 1=relu, 2=gelu (tanh-approx,
@@ -567,6 +589,7 @@ pub struct WgpuDevice {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::ComputePipeline, // matmul
+    bmm_pipe: wgpu::ComputePipeline, // batched matmul n-d (AEP-20)
     mm_bias_act_pipe: wgpu::ComputePipeline, // matmul + bias + activação (fundido, AEP-20)
     flash_pipe: wgpu::ComputePipeline,         // flash-attention (AEP-20)
     flash_paged_pipe: wgpu::ComputePipeline,   // paged flash-attention (AEP-20, vLLM)
@@ -632,6 +655,7 @@ impl WgpuDevice {
         .ok()?;
 
         let pipeline = make_pipe(&device, MATMUL_WGSL, "matmul");
+        let bmm_pipe = make_pipe(&device, BMM_WGSL, "bmm");
         let mm_bias_act_pipe = make_pipe(&device, MATMUL_BIAS_ACT_WGSL, "matmul_bias_act");
         let flash_pipe = make_pipe(&device, FLASH_ATTN_WGSL, "flash_attn");
         let flash_paged_pipe = make_pipe(&device, FLASH_ATTN_PAGED_WGSL, "flash_attn_paged");
@@ -659,6 +683,7 @@ impl WgpuDevice {
             device,
             queue,
             pipeline,
+            bmm_pipe,
             mm_bias_act_pipe,
             flash_pipe,
             flash_paged_pipe,
@@ -835,6 +860,47 @@ impl WgpuDevice {
         let biasb = self.upload(bias);
         let out = self.matmul_bias_act_into(&ab, &bb, &biasb, m, n, k, act);
         self.read(&out, m * n)
+    }
+
+    /// BATCHED MATMUL (AEP-20, n-d): `out[bi] = a[bi] (m×k) @ b[bi] (k×n)` por lote (gid.z = batch).
+    /// Leva o `bmm` n-d ao acelerador. == bmm CPU (testado). `a`/`b` row-major contíguos por lote.
+    pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Vec<f32> {
+        let dev = &self.device;
+        let (ab, bb) = (self.upload(a), self.upload(b));
+        let out = dev.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bmm_out"),
+            size: (batch * m * n * std::mem::size_of::<f32>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let dims = Dims { m: m as u32, n: n as u32, k: k as u32, _pad: batch as u32 };
+        let buf_dims = dev.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("bmm_dims"),
+            contents: bytemuck::bytes_of(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let bind = dev.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bmm-binds"),
+            layout: &self.bmm_pipe.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ab.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: bb.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: out.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: buf_dims.as_entire_binding() },
+            ],
+        });
+        let mut enc = dev.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("bmm-pass"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.bmm_pipe);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups((n as u32).div_ceil(8), (m as u32).div_ceil(8), batch as u32);
+        }
+        self.queue.submit(Some(enc.finish()));
+        self.read(&out, batch * m * n)
     }
 
     /// FLASH-ATTENTION (AEP-20): `O = softmax(Q·Kᵀ·scale)·V` sem materializar a matriz S×S, residente.

@@ -95,6 +95,20 @@ extern "C" __global__ void vadd(const float* a, const float* b, float* out, int 
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < n) out[i] = a[i] + b[i];
 }
+// BATCHED MATMUL (AEP-20, n-d): out[bi] = a[bi] @ b[bi] para cada batch bi (blockIdx.z). Leva o
+// bmm n-d ao acelerador (antes era loop no host). 1 thread/elemento de saída, acumulação sequencial.
+extern "C" __global__ void bmm(const float* a, const float* b, float* out, int batch, int m, int n, int k) {
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    int bi = blockIdx.z;
+    if (bi < batch && row < m && col < n) {
+        const float* A = a + (long)bi * m * k;
+        const float* B = b + (long)bi * k * n;
+        float acc = 0.0f;
+        for (int p = 0; p < k; p++) acc += A[row * k + p] * B[p * n + col];
+        out[(long)bi * m * n + row * n + col] = acc;
+    }
+}
 // FUNDIDO (AEP-20): out = act(a@b + bias). act: 0=none, 1=relu, 2=gelu (tanh-approx).
 extern "C" __global__ void matmul_bias_act(const float* a, const float* b, const float* bias, float* out, int m, int n, int k, int act) {
     int col = blockIdx.x * blockDim.x + threadIdx.x;
@@ -359,6 +373,7 @@ pub struct CudaDevice {
     #[allow(dead_code)] // mantido vivo enquanto o device existir (as funções pertencem-lhe)
     module: CUmodule,
     matmul_fn: CUfunction,
+    bmm_fn: CUfunction,         // batched matmul n-d (AEP-20)
     mm_bias_act_fn: CUfunction, // fundido matmul+bias+act (AEP-20)
     flash_fn: CUfunction,       // flash-attention (AEP-20)
     flash_paged_fn: CUfunction, // paged flash-attention (AEP-20, vLLM)
@@ -477,6 +492,7 @@ impl CudaDevice {
                 return None;
             }
             let matmul_fn = get_function(module, "matmul")?;
+            let bmm_fn = get_function(module, "bmm")?;
             let mm_bias_act_fn = get_function(module, "matmul_bias_act")?;
             let flash_fn = get_function(module, "flash_attn")?;
             let flash_paged_fn = get_function(module, "flash_attn_paged")?;
@@ -503,6 +519,7 @@ impl CudaDevice {
                 ctx,
                 module,
                 matmul_fn,
+                bmm_fn,
                 mm_bias_act_fn,
                 flash_fn,
                 flash_paged_fn,
@@ -558,6 +575,48 @@ impl CudaDevice {
             "cuMemcpyDtoH_v2",
         );
         out
+    }
+
+    /// BATCHED MATMUL (AEP-20, n-d): `out[bi] = a[bi] (m×k) @ b[bi] (k×n)` para `batch` lotes
+    /// (grid z = batch). Leva o `bmm` n-d ao acelerador. == bmm CPU (testado).
+    pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Vec<f32> {
+        unsafe {
+            self.bind();
+            let (mut da, mut db, mut dout) = (self.upload(a), self.upload(b), self.alloc(batch * m * n));
+            let (mut bi, mut mi, mut ni, mut ki) = (batch as c_int, m as c_int, n as c_int, k as c_int);
+            let mut params = [
+                &mut da as *mut _ as *mut c_void,
+                &mut db as *mut _ as *mut c_void,
+                &mut dout as *mut _ as *mut c_void,
+                &mut bi as *mut _ as *mut c_void,
+                &mut mi as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+                &mut ki as *mut _ as *mut c_void,
+            ];
+            let (bx, by) = (16u32, 16u32);
+            ck(
+                cuLaunchKernel(
+                    self.bmm_fn,
+                    (n as u32).div_ceil(bx),
+                    (m as u32).div_ceil(by),
+                    batch as u32,
+                    bx,
+                    by,
+                    1,
+                    0,
+                    ptr::null_mut(),
+                    params.as_mut_ptr(),
+                    ptr::null_mut(),
+                ),
+                "cuLaunchKernel (bmm)",
+            );
+            ck(cuCtxSynchronize(), "cuCtxSynchronize (bmm)");
+            let out = self.download(dout, batch * m * n);
+            cuMemFree_v2(da);
+            cuMemFree_v2(db);
+            cuMemFree_v2(dout);
+            out
+        }
     }
 
     /// `a` (m×k) @ `b` (k×n) → buffer de saída **residente** (m×n), na GPU. Os buffers de

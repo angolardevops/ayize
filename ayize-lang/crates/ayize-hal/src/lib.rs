@@ -194,6 +194,57 @@ mod tests {
         }
     }
 
+    #[cfg(any(feature = "gpu-wgpu", feature = "gpu-cuda"))]
+    fn bmm_cpu_ref(a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; batch * m * n];
+        for bi in 0..batch {
+            for i in 0..m {
+                for j in 0..n {
+                    let mut acc = 0.0f32;
+                    for p in 0..k {
+                        acc += a[bi * m * k + i * k + p] * b[bi * k * n + p * n + j];
+                    }
+                    out[bi * m * n + i * n + j] = acc;
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn wgpu_bmm_igual_ao_cpu() {
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let (batch, m, n, k) = (3usize, 4usize, 5usize, 6usize);
+        let a: Vec<f32> = (0..batch * m * k).map(|i| (i as f32 * 0.13).sin()).collect();
+        let b: Vec<f32> = (0..batch * k * n).map(|i| (i as f32 * 0.07).cos()).collect();
+        let got = gpu.batched_matmul(&a, &b, batch, m, n, k);
+        let want = bmm_cpu_ref(&a, &b, batch, m, n, k);
+        for (x, y) in got.iter().zip(&want) {
+            assert!((x - y).abs() < 1e-4, "bmm {x} vs {y}");
+        }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_bmm_igual_ao_cpu() {
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let (batch, m, n, k) = (3usize, 4usize, 5usize, 6usize);
+        let a: Vec<f32> = (0..batch * m * k).map(|i| (i as f32 * 0.13).sin()).collect();
+        let b: Vec<f32> = (0..batch * k * n).map(|i| (i as f32 * 0.07).cos()).collect();
+        let got = gpu.batched_matmul(&a, &b, batch, m, n, k);
+        let want = bmm_cpu_ref(&a, &b, batch, m, n, k);
+        for (x, y) in got.iter().zip(&want) {
+            assert!((x - y).abs() < 1e-4, "bmm {x} vs {y}");
+        }
+    }
+
     #[cfg(feature = "gpu-wgpu")]
     #[test]
     fn wgpu_flash_attention_igual_ao_naive() {
