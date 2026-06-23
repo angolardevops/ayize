@@ -102,6 +102,57 @@ pub fn zero1_state_floats(n_params: usize, workers: usize) -> usize {
     partition(n_params, workers).iter().map(|&(_, len)| len * 2).max().unwrap_or(0)
 }
 
+/// Adam **ZeRO-1 DISTRIBUÍDO** (AEP-21) — o de verdade, sobre um `Transport` real (ex.: TCP). Cada
+/// rank guarda o estado do Adam (`m`,`v`) SÓ do seu *shard* (1/N da memória de optimizador) e
+/// atualiza só esses parâmetros; depois um **all-gather** reconstrói o vetor completo em todos os
+/// ranks. Como os *shards* de `partition` são contíguos e por ordem de rank, o all-gather (que
+/// concatena por ordem de rank) reconstrói EXACTAMENTE `params[0..n]`. O `grads_per_step` é o
+/// gradiente GLOBAL (já reduzido entre os ranks — `all_reduce` data-parallel, ver `dist`/exemplos);
+/// como o Adam é elemento-a-elemento e cada parâmetro é actualizado por UM só rank, o resultado é
+/// idêntico ao `adam_reference` não-sharded. Cada rank passa o MESMO `params` inicial e a MESMA
+/// sequência de gradientes; no fim, todos têm os mesmos `params` finais.
+///
+/// `t` é o transporte deste rank; `params` (entra inicial, sai final) tem de ter o mesmo
+/// comprimento em todos os ranks.
+pub fn adam_zero1_distributed<T: crate::transport::Transport>(
+    t: &mut T,
+    params: &mut [f64],
+    grads_per_step: &[Vec<f64>],
+    c: &AdamCfg,
+) -> Result<(), String> {
+    let n = params.len();
+    let shards = partition(n, t.world_size());
+    let (start, len) = shards[t.rank()];
+    // este rank só aloca estado para o SEU shard (1/N da memória).
+    let mut st = vec![AdamState::default(); len];
+    for (k, grads) in grads_per_step.iter().enumerate() {
+        if grads.len() != n {
+            return Err(format!(
+                "{}: zero1: gradient length {} != params {n}",
+                crate::codes::Code::E0531.as_str(),
+                grads.len()
+            ));
+        }
+        let step = (k + 1) as i32;
+        // actualiza só o shard local.
+        for j in 0..len {
+            adam_update(&mut params[start + j], grads[start + j], &mut st[j], c, step);
+        }
+        // all-gather dos shards actualizados → params completos em TODOS os ranks (ordem de rank ==
+        // ordem dos shards de `partition`).
+        let full = t.all_gather(&params[start..start + len])?;
+        if full.len() != n {
+            return Err(format!(
+                "{}: zero1: all_gather returned {} != params {n}",
+                crate::codes::Code::E0531.as_str(),
+                full.len()
+            ));
+        }
+        params.copy_from_slice(&full);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +186,55 @@ mod tests {
             adam_zero1(&mut p_z, &grads, workers, &cfg);
             for i in 0..n {
                 assert!((p_ref[i] - p_z[i]).abs() < 1e-6, "ZeRO-1 (w={workers}) divergiu em {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn zero1_distribuido_sobre_tcp_da_o_mesmo_que_referencia() {
+        use crate::transport::TcpTransport;
+        // serializa com os outros testes de rede (evita contenção de sockets sob a suite inteira).
+        let _net = crate::transport::NET_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // grads deterministas (gradiente GLOBAL, igual em todos os ranks), 30 passos.
+        let n = 10usize;
+        let grads: std::sync::Arc<Vec<Vec<f64>>> = std::sync::Arc::new(
+            (0..30).map(|k| (0..n).map(|i| ((i + k) as f64 * 0.13).sin() * 0.5).collect()).collect(),
+        );
+        let cfg = AdamCfg::default();
+
+        let mut p_ref = vec![0.0f64; n];
+        adam_reference(&mut p_ref, &grads, &cfg);
+
+        for (wi, &world) in [1usize, 2, 3, 4].iter().enumerate() {
+            let port = 17840 + wi as u16;
+            let addr = format!("127.0.0.1:{port}");
+            let grads = grads.clone();
+            // cada rank: o SEU TcpTransport, params próprios, ZeRO-1 distribuído → params finais.
+            let finals: Vec<Vec<f64>> = std::thread::scope(|s| {
+                let handles: Vec<_> = (0..world)
+                    .map(|rank| {
+                        let addr = addr.clone();
+                        let grads = grads.clone();
+                        s.spawn(move || {
+                            let mut t = TcpTransport::connect(rank, world, &addr).unwrap();
+                            let mut p = vec![0.0f64; n];
+                            adam_zero1_distributed(&mut t, &mut p, &grads, &cfg).unwrap();
+                            p
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            // todos os ranks têm os mesmos params finais, == referência (1/N do estado por rank).
+            for (rank, p) in finals.iter().enumerate() {
+                for i in 0..n {
+                    assert!(
+                        (p_ref[i] - p[i]).abs() < 1e-9,
+                        "ZeRO-1 dist (world={world}, rank={rank}) divergiu em {i}: {} vs {}",
+                        p_ref[i],
+                        p[i]
+                    );
+                }
             }
         }
     }
