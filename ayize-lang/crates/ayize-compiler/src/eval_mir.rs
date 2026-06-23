@@ -618,6 +618,26 @@ fn eval_function(
                         ))
                     }
                 },
+                // `let (a, b) = base` por POSIÇÃO num tuplo dinâmico (resultado da ponte). Índice
+                // fora de alcance (aridade errada) → erro → fallback (igual à rede do flag de erro
+                // do runtime nativo).
+                Inst::DynTupleGet { base, index } => match get(&values, *base)? {
+                    MirValue::Tuple(es) => {
+                        if *index >= es.len() {
+                            return Err(format!(
+                                "E0510 tuple index {index} out of range (len {})",
+                                es.len()
+                            ));
+                        }
+                        Some(es[*index].clone())
+                    }
+                    other => {
+                        return Err(format!(
+                            "E0510 cannot destructure {} as a tuple",
+                            dyn_type_name(&other)
+                        ))
+                    }
+                },
                 // ── Chamadas à stdlib pela ponte (AEP-0022 Fase 1) ───────────────────────────
                 // Reutiliza o MESMO despacho do interpretador (`modules::load_module`/`NativeFn`),
                 // convertendo `MirValue ↔ ayize_interp::Value` na fronteira — `MIR ≡ interpretador`
