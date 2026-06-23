@@ -229,6 +229,64 @@ impl Frame {
         Ok(&self.cols[self.col_idx(name)?])
     }
 
+    /// Materializa as colunas `cols` (todas numéricas) num `Tensor` 2-D `[nrows, cols.len()]`
+    /// row-major — a ponte `df.values` para o mundo numérico/GPU. Erro em coluna inexistente,
+    /// não-numérica, ou célula `Null` (uma matriz densa não tem buracos). `cols` vazio → todas as
+    /// colunas numéricas, pela ordem do frame.
+    pub fn to_tensor(&self, cols: &[String]) -> Result<crate::linalg::Tensor, String> {
+        let nrows = self.cols.first().map(|c| c.len()).unwrap_or(0);
+        // resolve as colunas (vazio = todas as numéricas).
+        let idxs: Vec<usize> = if cols.is_empty() {
+            (0..self.names.len()).filter(|&i| matches!(dtype(&self.cols[i]), "int" | "float")).collect()
+        } else {
+            cols.iter().map(|n| self.col_idx(n)).collect::<Result<_, _>>()?
+        };
+        if idxs.is_empty() {
+            return Err(err(Code::E0546, "to_tensor: no numeric columns to materialize"));
+        }
+        let ncols = idxs.len();
+        let mut data = Vec::with_capacity(nrows * ncols);
+        for r in 0..nrows {
+            for &ci in &idxs {
+                match self.cols[ci][r].as_f64() {
+                    Some(x) => data.push(x),
+                    None => {
+                        return Err(format!(
+                            "{}: to_tensor: column `{}` row {r} is null/non-numeric ({})",
+                            Code::E0546.as_str(),
+                            self.names[ci],
+                            self.cols[ci][r].display()
+                        ))
+                    }
+                }
+            }
+        }
+        crate::linalg::Tensor::matrix(nrows, ncols, data)
+    }
+
+    /// Constrói um `Frame` a partir de um `Tensor` 2-D `[nrows, ncols]` e `names` (uma por coluna).
+    /// O inverso de `to_tensor` — devolve dados numéricos (Float) ao mundo tabular.
+    pub fn from_tensor(t: &crate::linalg::Tensor, names: &[String]) -> Result<Frame, String> {
+        if t.shape.len() != 2 {
+            return Err(err(Code::E0546, "from_tensor: tensor must be 2-D [rows, cols]"));
+        }
+        let (nrows, ncols) = (t.shape[0], t.shape[1]);
+        if names.len() != ncols {
+            return Err(format!(
+                "{}: from_tensor: {} names for {ncols} columns",
+                Code::E0546.as_str(),
+                names.len()
+            ));
+        }
+        let mut cols = vec![Vec::with_capacity(nrows); ncols];
+        for r in 0..nrows {
+            for (c, col) in cols.iter_mut().enumerate() {
+                col.push(Cell::Float(t.data[r * ncols + c]));
+            }
+        }
+        Ok(Frame { names: names.to_vec(), cols })
+    }
+
     /// Constrói a partir das linhas de um CSV (1ª linha = cabeçalho), inferindo tipos.
     pub fn from_csv_rows(rows: Vec<Vec<String>>) -> Result<Frame, String> {
         let mut it = rows.into_iter();
@@ -757,6 +815,31 @@ pub fn agg_column(col: &[Cell], op: &str) -> Result<Cell, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn to_tensor_e_from_tensor_round_trip() {
+        // df numérico → Tensor [n, c] row-major → df de volta.
+        let f = Frame {
+            names: vec!["a".into(), "b".into(), "name".into()],
+            cols: vec![
+                vec![Cell::Int(1), Cell::Int(3)],
+                vec![Cell::Float(2.0), Cell::Float(4.0)],
+                vec![Cell::Str("x".into()), Cell::Str("y".into())],
+            ],
+        };
+        let t = f.to_tensor(&["a".into(), "b".into()]).unwrap();
+        assert_eq!(t.shape, vec![2, 2]);
+        assert_eq!(t.data, vec![1.0, 2.0, 3.0, 4.0]); // row-major
+        // colunas vazias → todas as numéricas (a, b), exclui a string.
+        let t2 = f.to_tensor(&[]).unwrap();
+        assert_eq!(t2.shape, vec![2, 2]);
+        // coluna não-numérica → erro claro (sem buracos numa matriz densa).
+        assert!(f.to_tensor(&["name".into()]).is_err());
+        // round-trip de volta.
+        let g = Frame::from_tensor(&t, &["a".into(), "b".into()]).unwrap();
+        assert_eq!(g.names, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(g.cols[0], vec![Cell::Float(1.0), Cell::Float(3.0)]);
+    }
 
     fn frame() -> Frame {
         // categoria,preco
