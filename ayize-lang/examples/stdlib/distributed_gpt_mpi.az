@@ -1,0 +1,36 @@
+// Treino de um LLM DATA-PARALLEL distribuído por MPI (AEP-21) — backend `dist.mpi()`.
+//
+// Igual ao distributed_gpt.az, mas o transporte é MPI (bandwidth-optimal, multi-nó). O rank/size
+// vêm do `MPI_COMM_WORLD` — corre sob `mpirun`. Requer o binário compilado com `--features mpi`.
+//
+//   mpirun -np 2 ayize run examples/stdlib/distributed_gpt_mpi.az
+// Ambos os ranks imprimem a MESMA geração (pesos sincronizados pelo all-reduce do MPI).
+
+import gpt
+import dist
+
+fn run() {
+    let t = dist.mpi()                  // rank/size de MPI_COMM_WORLD
+    let rank = t.rank()
+    let world = t.world_size()
+
+    let model = gpt.new(3, 16, 9, 32, 2, 7)   // mesma seed em todos os ranks
+    let full = [
+        [0, 1, 2, 0, 1, 2, 0, 1, 2],
+        [2, 1, 0, 2, 1, 0, 2, 1, 0],
+        [1, 2, 0, 1, 2, 0, 1, 2, 0],
+        [0, 2, 1, 0, 2, 1, 0, 2, 1],
+    ]
+    // com 2 ranks, cada um treina 2 das 4 sequências.
+    let a = rank * 2
+    let mybatch = [full[a], full[a + 1]]
+
+    let r = model.train_distributed(mybatch, 80, 0.02, t)
+    print("rank ${rank}/${world}: loss ${r["first"]} -> ${r["last"]}")
+    print("rank ${rank}/${world}: gen ${model.generate([0, 1], 6, 0.0, 0)}")
+    return Ok(0)
+}
+
+fn main() {
+    let _r = run()
+}

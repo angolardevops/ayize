@@ -13,6 +13,8 @@ gpu-cuda = ["ayize-interp/gpu-cuda"]
 parquet = ["ayize-interp/parquet"]
 # Propaga as ligações do módulo `sql` (drivers de fio SQLite/Postgres/MySQL). Opcional.
 sql = ["ayize-interp/sql"]
+# Propaga o backend de transporte distribuído MPI (AEP-21). Opcional.
+mpi = ["ayize-interp/mpi"]
 
 [dependencies]
 ayize-lexer = { path = "../ayize-lexer" }

@@ -62,6 +62,8 @@ pub mod stats;
 pub mod serve;
 pub mod dist;
 pub mod transport;
+#[cfg(feature = "mpi")]
+pub mod mpi_transport;
 pub mod dlpack;
 pub mod onnx;
 pub mod spm;

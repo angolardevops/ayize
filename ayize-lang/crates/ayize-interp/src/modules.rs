@@ -244,6 +244,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("all_gather", dist_all_gather),
                 ("broadcast", dist_broadcast),
                 ("tcp", dist_tcp),
+                ("mpi", dist_mpi),
             ],
         )),
         "dataset" => Some(module(
@@ -453,7 +454,11 @@ pub fn call_method(
             .map(|cell| rng_method(cell, method, args)),
         "TcpTransport" => data
             .downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>()
-            .map(|cell| tcp_transport_method(cell, method, args)),
+            .map(|cell| transport_method(cell, method, args)),
+        #[cfg(feature = "mpi")]
+        "MpiTransport" => data
+            .downcast_ref::<std::cell::RefCell<ayize_stdlib::mpi_transport::MpiTransport>>()
+            .map(|cell| transport_method(cell, method, args)),
         "Tensor" => data
             .downcast_ref::<ayize_stdlib::linalg::Tensor>()
             .map(|t| tensor_method(t, method, args)),
@@ -1909,14 +1914,14 @@ fn dist_tcp(args: &[Value]) -> Result<Value, String> {
     Ok(obj("TcpTransport", std::cell::RefCell::new(t)))
 }
 
-/// Métodos de um `TcpTransport` (AEP-21). Cada colectiva opera sobre o buffer local (uma lista de
-/// floats) e comunica com os outros ranks pela rede.
-fn tcp_transport_method(
-    cell: &std::cell::RefCell<ayize_stdlib::transport::TcpTransport>,
+/// Métodos de um transporte distribuído (AEP-21) — genérico sobre QUALQUER backend `Transport`
+/// (`TcpTransport`, `MpiTransport`). Cada colectiva opera sobre o buffer local (lista de floats) e
+/// comunica com os outros ranks.
+fn transport_method<T: ayize_stdlib::transport::Transport>(
+    cell: &std::cell::RefCell<T>,
     method: &str,
     args: &[Value],
 ) -> Result<Value, String> {
-    use ayize_stdlib::transport::Transport;
     match method {
         "all_reduce" => {
             let mut buf = as_f64_list(args.first(), "all_reduce buffer")?;
@@ -1940,8 +1945,24 @@ fn tcp_transport_method(
         }
         "rank" => Ok(Value::Int(cell.borrow().rank() as i64)),
         "world_size" => Ok(Value::Int(cell.borrow().world_size() as i64)),
-        other => Err(format!("{}: TcpTransport has no method `{other}`", Code::E0542.as_str())),
+        other => Err(format!("{}: transport has no method `{other}`", Code::E0542.as_str())),
     }
+}
+
+/// `dist.mpi()` → um transporte distribuído MPI (AEP-21, feature `mpi`). O rank/size vêm de
+/// `MPI_COMM_WORLD` (o processo tem de ser lançado por `mpirun -np N`). Sem a feature, erro limpo.
+#[cfg(feature = "mpi")]
+fn dist_mpi(_args: &[Value]) -> Result<Value, String> {
+    let t = ayize_stdlib::mpi_transport::MpiTransport::init()?;
+    Ok(obj("MpiTransport", std::cell::RefCell::new(t)))
+}
+
+#[cfg(not(feature = "mpi"))]
+fn dist_mpi(_args: &[Value]) -> Result<Value, String> {
+    Err(format!(
+        "{}: dist.mpi requires the `mpi` feature (rebuild with --features mpi and run under mpirun)",
+        Code::E0531.as_str()
+    ))
 }
 
 // ── onnx: ler modelos (grafo + pesos) — Parte 16, interop ────────────────────
@@ -5273,22 +5294,28 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             let batch = arg_id_batch(args, 0, "train_distributed")?;
             let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "train_distributed")?;
-            let cell = match args.get(3) {
+            // o 4º arg é um transporte distribuído de QUALQUER backend (dist.tcp / dist.mpi).
+            let (first, last) = match args.get(3) {
                 Some(Value::Object { type_name, data }) if type_name.as_str() == "TcpTransport" => {
-                    data.downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>()
+                    let cell = data
+                        .downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>()
+                        .ok_or_else(|| format!("{}: bad TcpTransport", Code::E0531.as_str()))?;
+                    ayize_stdlib::gpt::train_batch_distributed(g, &batch, steps, lr, &mut *cell.borrow_mut())?
                 }
-                _ => None,
-            }
-            .ok_or_else(|| {
-                format!("{}: train_distributed: 4th arg must be a transport (dist.tcp)", Code::E0533.as_str())
-            })?;
-            let (first, last) = ayize_stdlib::gpt::train_batch_distributed(
-                g,
-                &batch,
-                steps,
-                lr,
-                &mut *cell.borrow_mut(),
-            )?;
+                #[cfg(feature = "mpi")]
+                Some(Value::Object { type_name, data }) if type_name.as_str() == "MpiTransport" => {
+                    let cell = data
+                        .downcast_ref::<std::cell::RefCell<ayize_stdlib::mpi_transport::MpiTransport>>()
+                        .ok_or_else(|| format!("{}: bad MpiTransport", Code::E0531.as_str()))?;
+                    ayize_stdlib::gpt::train_batch_distributed(g, &batch, steps, lr, &mut *cell.borrow_mut())?
+                }
+                _ => {
+                    return Err(format!(
+                        "{}: train_distributed: 4th arg must be a transport (dist.tcp / dist.mpi)",
+                        Code::E0533.as_str()
+                    ))
+                }
+            };
             let map = vec![
                 ("first".to_string(), Value::Float(first)),
                 ("last".to_string(), Value::Float(last)),

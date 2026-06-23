@@ -27,6 +27,10 @@ parquet = ["dep:arrow", "dep:parquet"]
 # liga/desliga a compilação dos módulos. Faz parte do default do CLI (ver ayize-cli),
 # mas um consumidor da lib pode tirá-la com `--no-default-features`.
 sql = []
+# Backend de transporte distribuído MPI (AEP-21): FFI DIRETO a `libmpi` (OpenMPI), SEM crates —
+# como o backend CUDA fala com a GPU. Liga com `--features mpi` e corre sob `mpirun -np N`. Sem ela,
+# `dist.mpi()` devolve um erro limpo. Alvo: OpenMPI (handles = ponteiros para símbolos globais).
+mpi = []
 
 # A ÚNICA dependência de terceiros do projeto: TLS. Cripto NÃO se faz à mão —
 # `rustls` (puro-Rust, vetado) é a forma responsável de ter HTTPS seguro.
