@@ -71,6 +71,58 @@ fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
     Ok(out)
 }
 
+// ── Estabelecimento de ligações: retry por RELÓGIO (não por contagem) ─────────────────────────
+// Sob CPU saturada (a suite inteira em paralelo), o escalonador pode demorar a dar tempo ao thread
+// do coordenador para escutar, ou a libertar uma porta acabada de fechar (EADDRINUSE transitório).
+// Um orçamento por NÚMERO DE TENTATIVAS é frágil (o tempo de cada tentativa varia com a carga); um
+// DEADLINE por relógio é determinista no que garante: "tenta até conseguir, ou falha claramente ao
+// fim de N segundos" (pilar nunca-falhar-em-silêncio — nunca bloqueia para sempre).
+const CONN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Liga a `addr`, repetindo até conseguir ou esgotar `CONN_TIMEOUT`. Backoff curto com `sleep`
+/// (liberta o CPU ao listener). Erro claro ao fim do deadline (não fica preso).
+fn connect_deadline(addr: &str) -> Result<TcpStream, String> {
+    let deadline = std::time::Instant::now() + CONN_TIMEOUT;
+    let mut backoff = 1u64;
+    loop {
+        match TcpStream::connect(addr) {
+            Ok(s) => return Ok(s),
+            Err(x) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(e(format!(
+                        "transport connect {addr}: {x} (after {}s)",
+                        CONN_TIMEOUT.as_secs()
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(backoff));
+                backoff = (backoff * 2).min(50);
+            }
+        }
+    }
+}
+
+/// Escuta em `addr`, tolerando um `EADDRINUSE` transitório (porta de um teste anterior ainda a
+/// fechar sob carga) até `CONN_TIMEOUT`. Erro claro ao fim do deadline.
+fn bind_deadline(addr: &str) -> Result<TcpListener, String> {
+    let deadline = std::time::Instant::now() + CONN_TIMEOUT;
+    let mut backoff = 1u64;
+    loop {
+        match TcpListener::bind(addr) {
+            Ok(l) => return Ok(l),
+            Err(x) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(e(format!(
+                        "transport bind {addr}: {x} (after {}s)",
+                        CONN_TIMEOUT.as_secs()
+                    )));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(backoff));
+                backoff = (backoff * 2).min(50);
+            }
+        }
+    }
+}
+
 // ── TcpTransport: topologia em estrela (rank 0 = coordenador) ────────────────────────────────
 
 /// Um transporte por sockets TCP. O rank 0 escuta e aceita `world_size − 1` ligações (uma por
@@ -111,8 +163,7 @@ impl TcpTransport {
             return Ok(TcpTransport { rank, world, conns, ring: None });
         }
         if rank == 0 {
-            let listener =
-                TcpListener::bind(coord_addr).map_err(|x| e(format!("transport bind {coord_addr}: {x}")))?;
+            let listener = bind_deadline(coord_addr)?;
             // Aceita exactamente world-1 ligações; cada uma anuncia o seu rank (u64 LE).
             for _ in 1..world {
                 let (mut stream, _) =
@@ -126,24 +177,8 @@ impl TcpTransport {
                 conns[peer] = Some(stream);
             }
         } else {
-            // Liga ao coordenador (com retries — o rank 0 pode ainda não estar a escutar).
-            let mut stream = None;
-            let mut last = String::new();
-            for attempt in 0..200 {
-                match TcpStream::connect(coord_addr) {
-                    Ok(s) => {
-                        stream = Some(s);
-                        break;
-                    }
-                    Err(x) => {
-                        last = format!("{x}");
-                        // backoff curto e determinístico (5ms × tentativas até ~1s).
-                        std::thread::sleep(std::time::Duration::from_millis(5 + attempt.min(195)));
-                    }
-                }
-            }
-            let mut stream =
-                stream.ok_or_else(|| e(format!("transport connect {coord_addr}: {last}")))?;
+            // Liga ao coordenador (com retries por deadline — o rank 0 pode ainda não estar a escutar).
+            let mut stream = connect_deadline(coord_addr)?;
             stream.set_nodelay(true).ok();
             stream
                 .write_all(&(rank as u64).to_le_bytes())
@@ -165,8 +200,7 @@ impl TcpTransport {
             return Ok(t);
         }
         // 1) listener de anel numa porta efémera (loopback).
-        let ring_listener =
-            TcpListener::bind("127.0.0.1:0").map_err(|x| e(format!("ring bind: {x}")))?;
+        let ring_listener = bind_deadline("127.0.0.1:0")?;
         let my_port = ring_listener.local_addr().map_err(|x| e(format!("ring addr: {x}")))?.port();
         // 2) troca de portas pelo coordenador (porta como f64 via write_buf/read_buf).
         let mut ports = vec![0u16; world];
@@ -199,22 +233,9 @@ impl TcpTransport {
                     s.set_nodelay(true).ok();
                     Ok(s)
                 });
-                let mut succ = None;
-                let mut last = String::new();
-                for attempt in 0..200 {
-                    match TcpStream::connect(&succ_addr) {
-                        Ok(s) => {
-                            s.set_nodelay(true).ok();
-                            succ = Some(s);
-                            break;
-                        }
-                        Err(x) => {
-                            last = format!("{x}");
-                            std::thread::sleep(std::time::Duration::from_millis(5 + attempt.min(195)));
-                        }
-                    }
-                }
-                let succ_res = succ.ok_or_else(|| e(format!("ring connect {succ_addr}: {last}")));
+                let succ_res = connect_deadline(&succ_addr).inspect(|s| {
+                    s.set_nodelay(true).ok();
+                });
                 let pred_res = acc.join().unwrap_or_else(|_| Err(e("ring accept thread panicked")));
                 (pred_res, succ_res)
             });
