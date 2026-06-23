@@ -220,8 +220,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // GEMM INT8 QUANTIZADO (AEP-20): out_f32[m,n] = (Σ_k a_i8[m,k]·b_i8[k,n]) · scale. Acumulação em
 // i32 (exacta), dequantização final por `scale` (passado nos bits de `d.pad`). Os int8 chegam num
-// `array<i32>` (um valor por slot — a *packing* 4×int8/u32 com dp4a é a fatia de perf seguinte; aqui
-// validamos a MATEMÁTICA quantizada). Bindings: a, b, out, dims (`d.pad` = bits do `scale` f32).
+// `array<i32>` (um valor por slot; o CUDA já tem a variante 4×packed por aritmética — o equivalente
+// wgpu é a fatia de perf seguinte). Bindings: a, b, out, dims (`d.pad` = bits do `scale` f32).
 const INT8_GEMM_WGSL: &str = r#"
 struct Dims { m: u32, n: u32, k: u32, scale_bits: u32 };
 @group(0) @binding(0) var<storage, read> a: array<i32>;
@@ -763,6 +763,7 @@ impl WgpuDevice {
         scale: f32,
         causal: bool,
     ) -> wgpu::Buffer {
+        assert!(d <= 128, "flash_attention: head_dim {d} exceeds the kernel cap of 128 (acc array<f32,128>)");
         let dev = &self.device;
         let out = dev.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flash_out"),
@@ -836,6 +837,7 @@ impl WgpuDevice {
         scale: f32,
         causal: bool,
     ) -> Vec<f32> {
+        assert!(d <= 128, "flash_attention_paged: head_dim {d} exceeds the kernel cap of 128 (acc array<f32,128>)");
         assert_eq!(kc.len(), vc.len(), "K and V caches must have the same length");
         let dev = &self.device;
         let qb = self.upload(q);
@@ -955,7 +957,7 @@ impl WgpuDevice {
     }
 
     /// GEMM INT8 QUANTIZADO (AEP-20): `out_f32 = (a_i8 (m×k) @ b_i8 (k×n)) · scale`, acumulação i32
-    /// exacta + dequantização. Inferência quantizada. (Packing 4×int8/u32 + dp4a = fatia de perf.)
+    /// exacta + dequantização. Inferência quantizada. (Packing 4×int8/u32 = fatia de perf seguinte no wgpu.)
     pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
         let dev = &self.device;
         let a32: Vec<i32> = a.iter().map(|&x| i32::from(x)).collect();

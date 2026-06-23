@@ -13,6 +13,12 @@ use crate::codes::{err, Code};
 
 /// A partir de quantas multiplicações-acumulações (`m·n·k`) vale a pena pagar o
 /// custo de transferência para a GPU. Abaixo disto, o CPU é mais rápido.
+///
+/// **CUIDADO — precisão depende do tamanho:** acima deste limiar a operação corre nos kernels GPU
+/// (f32); abaixo, no CPU (f64). Logo o MESMO `matmul`/`linear`/`attention` muda de precisão à volta
+/// do limiar (64×64×64 = f64; 64×64×65 = f32). Resultados diferem ao nível do f32/ULP — esperado e
+/// documentado (ver ARCHITECTURE §10). Para validação f64 estrita, use matrizes abaixo do limiar
+/// ou um build sem features de GPU. O determinismo mantém-se POR CLASSE DE DEVICE.
 #[cfg(feature = "gpu-resident")]
 pub(crate) const GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
 
