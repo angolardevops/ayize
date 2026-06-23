@@ -319,6 +319,36 @@ mod tests {
 
     #[cfg(feature = "gpu-cuda")]
     #[test]
+    fn cuda_int8_gemm_packed_dp4a_igual_ao_cpu() {
+        // GEMM int8 PACKED + __dp4a (4×int8/int32) na RTX == matmul i32 · scale no CPU (exato).
+        // k múltiplo de 4. Valida o empacotamento (A direto + B transposta) e a intrínseca dp4a.
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let (m, k, n) = (3usize, 8usize, 4usize); // k % 4 == 0
+        let a: Vec<i8> = (0..m * k).map(|i| (i as i8 % 7) - 3).collect();
+        let b: Vec<i8> = (0..k * n).map(|i| (i as i8 % 5) - 2).collect();
+        let scale = 0.5f32;
+        let got = gpu.int8_gemm_packed(&a, &b, m, n, k, scale);
+        for r in 0..m {
+            for c in 0..n {
+                let mut acc = 0i32;
+                for p in 0..k {
+                    acc += i32::from(a[r * k + p]) * i32::from(b[p * n + c]);
+                }
+                assert!((got[r * n + c] - acc as f32 * scale).abs() < 1e-5, "dp4a int8 {} vs {}", got[r * n + c], acc as f32 * scale);
+            }
+        }
+        // e tem de bater o caminho int8 não-packed.
+        let plain = gpu.int8_gemm(&a, &b, m, n, k, scale);
+        for (x, y) in got.iter().zip(&plain) {
+            assert!((x - y).abs() < 1e-6, "packed vs plain int8");
+        }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
     fn cuda_int8_gemm_igual_ao_cpu() {
         let Some(gpu) = cuda_device::CudaDevice::try_new() else {
             eprintln!("sem GPU CUDA — teste saltado");
