@@ -311,3 +311,11 @@ pub fn is_list_hof(method: &str) -> bool {
         "map" | "filter" | "reduce" | "find" | "position" | "sort_by" | "flat_map"
     )
 }
+
+/// `true` se o HOF de lista DEVOLVE uma lista (`map`/`filter`/`flat_map`/`sort_by`) — para desboxar
+/// o resultado `Dynamic` da ponte de volta a um `Ty::List(Dynamic)` NATIVO, permitindo encadear
+/// (`xs.map(f).len()`, `for x in xs.map(f)`). `reduce`/`find`/`position` devolvem um escalar/elemento
+/// → ficam `Dynamic`.
+pub fn hof_returns_list(method: &str) -> bool {
+    matches!(method, "map" | "filter" | "flat_map" | "sort_by")
+}
