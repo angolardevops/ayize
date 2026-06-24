@@ -3454,6 +3454,24 @@ mod tests {
     }
 
     #[test]
+    fn jit_hof_de_lista_encadeado() {
+        // AEP-0019: HOFs de lista que devolvem lista (map/filter) são desboxados a `Ty::List(Dynamic)`
+        // → encadeáveis (`map(..).len()`, `filter(..).len()`). JIT == interpretador.
+        let src = "fn main() -> int { return [\"a\", \"bb\", \"ccc\"].map(fn(s) => s.upper()).len() }";
+        assert_eq!(int(src), Some(3));
+    }
+
+    #[test]
+    fn jit_for_sobre_map_de_split() {
+        // `for x in <lista devolvida por um HOF>` — o resultado de map desboxa a List(Dynamic), por
+        // isso o `for` itera-o nativamente; o método de string sobre a var de laço (Dynamic) também
+        // compila. JIT == interpretador.
+        let src = "fn main() -> int { let mut n = 0 \
+                   for w in (\"a bb ccc\").split(\" \").map(fn(x) => x.upper()) { n = n + w.len() } return n }";
+        assert_eq!(int(src), Some(6)); // 1 + 2 + 3
+    }
+
+    #[test]
     fn jit_if_else_e_let() {
         let src = "fn sinal(n: int) -> int { if n < 0 { return 0 - 1 } else { return 1 } } \
                    fn main() -> int { let x = sinal(0 - 5) let y = sinal(3) return x + y }";

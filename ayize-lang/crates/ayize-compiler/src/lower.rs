@@ -3477,6 +3477,14 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     (m, _) if crate::stdlib_allow::is_str_method(m) => {
                         return lower_str_method(ctx, bv, name, args);
                     }
+                    // HOFs de lista PUROS sobre um valor DINÂMICO que (em runtime) é uma lista —
+                    // `xs.map(f)`/`filter`/`reduce`/`find`/`position`/`sort_by`/`flat_map`. O receptor
+                    // já é um `AyValue`; despacha pela ponte (o callback marshala como `NativeClosure`,
+                    // como no caminho de lista tipada). Resultado `Dynamic` (lista ou escalar). Puros —
+                    // a mutação in-place (push/sort) sobre dinâmico continua em fallback.
+                    (m, _) if crate::stdlib_allow::is_list_hof(m) => {
+                        return lower_dyn_bridge_method(ctx, bv, name, args);
+                    }
                     _ => return ctx.poison(),
                 }
             }
@@ -3674,14 +3682,20 @@ fn lower_list_hof(ctx: &mut Ctx, recv: MVal, recv_ty: &Ty, method: &str, args: &
         }
         argv.push(boxed);
     }
-    ctx.b.emit(
+    let result = ctx.b.emit(
         MInst::StdMethod {
             recv: recv_dyn,
             name: method.to_string(),
             args: argv,
         },
         Ty::Dynamic,
-    )
+    );
+    // HOF que devolve uma lista (map/filter/flat_map/sort_by) → desboxa a `Ty::List(Dynamic)` nativa
+    // para encadear (`xs.map(f).len()`, `for x in xs.map(f)`); reduce/find/position ficam `Dynamic`.
+    if crate::stdlib_allow::hof_returns_list(method) {
+        return ctx.unbox_from_dynamic(result, &Ty::List(Box::new(Ty::Dynamic)));
+    }
+    result
 }
 
 /// Baixa um método de STRING (`s.upper()`, `s.len()`, `s.split(sep)`, …) pela ponte `StdMethod`
@@ -3726,6 +3740,39 @@ fn lower_str_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> M
         _ => return result, // "dynamic"/desconhecido
     };
     ctx.unbox_from_dynamic(result, &want)
+}
+
+/// Baixa um método PURO sobre um receptor já `Dynamic` (ex.: HOF de lista `xs.map(f)` quando `xs`
+/// flui como `Dynamic`) pela ponte `StdMethod` → `dispatch_builtin_method`. O receptor já é um
+/// `AyValue`; boxa os argumentos (o callback como `NativeClosure`-trampolim) e devolve `Ty::Dynamic`
+/// (o runtime verifica o tipo real — método inexistente nesse tipo → E0542, como o interpretador).
+fn lower_dyn_bridge_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> MVal {
+    let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
+    for a in args {
+        let v = lower_expr_mir(ctx, a);
+        if ctx.poisoned {
+            return v;
+        }
+        let boxed = ctx.box_to_dynamic(v);
+        if ctx.poisoned {
+            return boxed;
+        }
+        argv.push(boxed);
+    }
+    let result = ctx.b.emit(
+        MInst::StdMethod {
+            recv,
+            name: method.to_string(),
+            args: argv,
+        },
+        Ty::Dynamic,
+    );
+    // HOF que devolve uma lista (map/filter/flat_map/sort_by) → desboxa a `Ty::List(Dynamic)` nativa
+    // para fluir em `for`/`.len()`/índice; reduce/find/position ficam `Dynamic`.
+    if crate::stdlib_allow::hof_returns_list(method) {
+        return ctx.unbox_from_dynamic(result, &Ty::List(Box::new(Ty::Dynamic)));
+    }
+    result
 }
 
 /// Baixa uma chamada de ordem superior `f(args...)` onde `f` é (ou avalia para) uma closure
