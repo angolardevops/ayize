@@ -661,7 +661,9 @@ pub unsafe extern "C" fn ayize_rt_method(
     // O callback `f` chegou nos `argv` como um `Value::NativeClosure` (trampolim). Despachamos pelo
     // MESMO `builtin_method` do interpretador (`dispatch_builtin_method`), que corre a lógica de
     // `map`/`filter`/… chamando o callback por elemento — equivalência por construção.
-    if matches!(recv_val, Value::List(_) | Value::Set(_) | Value::Map(_)) {
+    // Inclui `Value::Str` (AEP-0019 Fase 1: métodos de string no backend compilado — upper/lower/
+    // len/trim/split/contains/… — pela MESMA `dispatch_builtin_method` → `str_method` do interp).
+    if matches!(recv_val, Value::List(_) | Value::Set(_) | Value::Map(_) | Value::Str(_)) {
         return finish(ayize_interp::eval::dispatch_builtin_method(&recv_val, _mname, &argv));
     }
     // Receptor de valor sem método via os despachos acima → defensivo.

@@ -246,6 +246,36 @@ pub fn is_object_method(_method: &str) -> bool {
     true
 }
 
+/// `true` se `method` é um método de STRING puro (sem efeitos) despachável no backend compilado pela
+/// ponte `StdMethod` → `eval::dispatch_builtin_method` (a MESMA lógica do interpretador, AEP-0019
+/// Fase 1). Allowlist explícita (≠ `is_object_method`): um nome fora desta lista cai em fallback
+/// honesto, em vez de marshalar para um método que o `dispatch_builtin_method` de string não conhece.
+/// Espelha os métodos de string do interpretador (`crates/ayize-interp/src/eval.rs`).
+pub fn is_str_method(method: &str) -> bool {
+    str_method_ret(method).is_some()
+}
+
+/// O tipo de retorno de um método de string (para desboxar o resultado `Dynamic` da ponte de volta
+/// a um tipo NATIVO, permitindo encadear: `("a"+s.upper())`, `let n: int = s.len()`). `None` = não é
+/// um método de string lowrável (→ fallback). `Some("dynamic")` = método de string mas o resultado
+/// fica `Dynamic` (ex.: `to_int`/`to_float` devolvem `Result`). Espelha `str_method` do interpretador.
+pub fn str_method_ret(method: &str) -> Option<&'static str> {
+    Some(match method {
+        // → string
+        "upper" | "lower" | "trim" | "trim_start" | "trim_end" | "replace" | "repeat" | "slice"
+        | "reverse" | "capitalize" | "pad_start" | "pad_end" => "str",
+        // → int
+        "len" | "index_of" | "rfind" | "count" => "int",
+        // → bool
+        "contains" | "starts_with" | "ends_with" | "is_empty" => "bool",
+        // → list (elementos dinâmicos: strings/ints)
+        "bytes" | "split" | "chars" | "lines" => "list",
+        // → Result (mantém-se Dynamic; o `?`/`unwrap`/`is_ok` trata-o)
+        "to_int" | "to_float" => "dynamic",
+        _ => return None,
+    })
+}
+
 /// `true` se `method` (sobre um `Object`) DEVOLVE um `Object` — para o lowering marcar o resultado
 /// como `Object` e permitir encadear (`a.reshape([2,2]).matmul(b)`). Verificado contra os
 /// `*_method` em `modules.rs`: estes nomes devolvem um Object NU (não um Result/valor). Os que

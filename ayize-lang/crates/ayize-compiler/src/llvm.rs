@@ -3422,6 +3422,29 @@ mod tests {
     }
 
     #[test]
+    fn jit_str_method_len() {
+        // AEP-0019 Fase 1: métodos de string no backend compilado (pela ponte StdMethod →
+        // dispatch_builtin_method). `.len()` devolve int; o JIT == interpretador.
+        let src = "fn main() -> int { let s = \"abcde\" return s.len() }";
+        assert_eq!(int(src), Some(5));
+    }
+
+    #[test]
+    fn jit_str_method_predicate_em_if() {
+        // método de string que devolve bool (`ends_with`) usado em control-flow compilado.
+        let src = "fn main() -> int { if (\"foo.az\").ends_with(\".az\") { return 1 } return 0 }";
+        assert_eq!(int(src), Some(1));
+    }
+
+    #[test]
+    fn jit_str_method_upper_concat_len() {
+        // string-returning method (`upper`) encadeado num `+` e medido — exercita o resultado
+        // Dynamic a fluir de volta para uma string nativa concatenável.
+        let src = "fn main() -> int { let n = \"ana\" let g = \"oi \" + n.upper() return g.len() }";
+        assert_eq!(int(src), Some(6)); // "oi ANA" = 6 chars
+    }
+
+    #[test]
     fn jit_if_else_e_let() {
         let src = "fn sinal(n: int) -> int { if n < 0 { return 0 - 1 } else { return 1 } } \
                    fn main() -> int { let x = sinal(0 - 5) let y = sinal(3) return x + y }";
