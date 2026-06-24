@@ -3471,6 +3471,16 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     _ => return ctx.poison(),
                 }
             }
+            // Métodos de STRING (AEP-0019 Fase 1): `s.upper()`, `s.len()`, `s.split(sep)`, … Despacham
+            // pela ponte `StdMethod` → `eval::dispatch_builtin_method` (a MESMA lógica do interpretador)
+            // — equivalência por construção. Allowlist (`is_str_method`) para nomes desconhecidos caírem
+            // em fallback honesto. O resultado é `Dynamic` (int/string/lista/bool conforme o método).
+            if matches!(bty, Ty::Str) {
+                if crate::stdlib_allow::is_str_method(name) {
+                    return lower_str_method(ctx, bv, name, args);
+                }
+                return ctx.poison();
+            }
             let Ty::Struct(si) = bty else {
                 return ctx.poison();
             };
@@ -3663,6 +3673,50 @@ fn lower_list_hof(ctx: &mut Ctx, recv: MVal, recv_ty: &Ty, method: &str, args: &
         },
         Ty::Dynamic,
     )
+}
+
+/// Baixa um método de STRING (`s.upper()`, `s.len()`, `s.split(sep)`, …) pela ponte `StdMethod`
+/// (AEP-0019 Fase 1): boxa o receptor `Ty::Str` e os argumentos em `AyValue` dinâmicos e emite
+/// `StdMethod { recv, name, args }`, que o runtime despacha por `eval::dispatch_builtin_method` — a
+/// MESMA lógica do interpretador, logo o resultado é idêntico. Devolve `Ty::Dynamic` (o método decide
+/// se é int/string/lista/bool; o consumidor desboxa/coage ou cai em fallback honesto se precisar de
+/// um tipo concreto não-desboxável). Um argumento não-boxável → fallback.
+fn lower_str_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> MVal {
+    let recv_dyn = ctx.box_to_dynamic(recv);
+    if ctx.poisoned {
+        return recv_dyn;
+    }
+    let mut argv: Vec<MVal> = Vec::with_capacity(args.len());
+    for a in args {
+        let v = lower_expr_mir(ctx, a);
+        if ctx.poisoned {
+            return v;
+        }
+        let boxed = ctx.box_to_dynamic(v);
+        if ctx.poisoned {
+            return boxed;
+        }
+        argv.push(boxed);
+    }
+    let result = ctx.b.emit(
+        MInst::StdMethod {
+            recv: recv_dyn,
+            name: method.to_string(),
+            args: argv,
+        },
+        Ty::Dynamic,
+    );
+    // Desboxa o resultado `Dynamic` da ponte para o tipo NATIVO conhecido do método, para fluir em
+    // contextos tipados (concat de string, retorno `int`, comparação) sem cair em fallback. Métodos
+    // que devolvem `Result` (to_int/to_float) ficam `Dynamic` (o `?`/`unwrap` trata-os).
+    let want = match crate::stdlib_allow::str_method_ret(method) {
+        Some("str") => Ty::Str,
+        Some("int") => Ty::I64,
+        Some("bool") => Ty::Bool,
+        Some("list") => Ty::List(Box::new(Ty::Dynamic)),
+        _ => return result, // "dynamic"/desconhecido
+    };
+    ctx.unbox_from_dynamic(result, &want)
 }
 
 /// Baixa uma chamada de ordem superior `f(args...)` onde `f` é (ou avalia para) uma closure
