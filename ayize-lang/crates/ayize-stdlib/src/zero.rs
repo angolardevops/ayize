@@ -129,7 +129,7 @@ pub fn adam_zero1_distributed<T: crate::transport::Transport>(
         if grads.len() != n {
             return Err(format!(
                 "{}: zero1: gradient length {} != params {n}",
-                crate::codes::Code::E0531.as_str(),
+                crate::codes::Code::E0537.as_str(),
                 grads.len()
             ));
         }
@@ -144,7 +144,7 @@ pub fn adam_zero1_distributed<T: crate::transport::Transport>(
         if full.len() != n {
             return Err(format!(
                 "{}: zero1: all_gather returned {} != params {n}",
-                crate::codes::Code::E0531.as_str(),
+                crate::codes::Code::E0537.as_str(),
                 full.len()
             ));
         }

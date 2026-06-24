@@ -11,7 +11,7 @@ use crate::codes::Code;
 use std::collections::HashMap;
 
 fn e(msg: impl std::fmt::Display) -> String {
-    format!("{}: {msg}", Code::E0531.as_str())
+    format!("{}: {msg}", Code::E0538.as_str())
 }
 
 /// Alocador de blocos do KV-cache paginado.
