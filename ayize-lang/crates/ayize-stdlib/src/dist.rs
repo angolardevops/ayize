@@ -8,7 +8,7 @@
 use crate::codes::Code;
 
 fn e(msg: impl std::fmt::Display) -> String {
-    format!("{}: {msg}", Code::E0531.as_str())
+    format!("{}: {msg}", Code::E0537.as_str())
 }
 
 /// A operação de redução.
