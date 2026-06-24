@@ -3445,6 +3445,15 @@ mod tests {
     }
 
     #[test]
+    fn jit_str_method_em_loopvar_dinamica() {
+        // método de string sobre a variável de laço (Dynamic) de um `for` sobre a lista dinâmica
+        // devolvida por `split` — o padrão real de processamento de texto. JIT == interpretador.
+        let src = "fn main() -> int { let mut n = 0 \
+                   for w in (\"the quick fox\").split(\" \") { n = n + w.len() } return n }";
+        assert_eq!(int(src), Some(11)); // 3 + 5 + 3
+    }
+
+    #[test]
     fn jit_if_else_e_let() {
         let src = "fn sinal(n: int) -> int { if n < 0 { return 0 - 1 } else { return 1 } } \
                    fn main() -> int { let x = sinal(0 - 5) let y = sinal(3) return x + y }";

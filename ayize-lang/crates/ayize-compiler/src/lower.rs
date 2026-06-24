@@ -3468,6 +3468,15 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     ("unwrap_or", 1) => {
                         return lower_unwrap_or_on(ctx, bv, &args[0]);
                     }
+                    // Métodos de string PUROS sobre um valor DINÂMICO que (em runtime) é uma string —
+                    // ex.: a variável de laço `w` de um `for w in lista_dinâmica`, um valor de mapa, um
+                    // elemento boxado. Despacham pela MESMA ponte `StdMethod` → `dispatch_builtin_method`;
+                    // o runtime verifica o tipo real (não-string com método de string → E0542, como o
+                    // interpretador). Só métodos PUROS (a ponte marshala uma cópia; mutação não persiste)
+                    // — daí `is_str_method` e não os métodos de lista in-place (push/sort/…).
+                    (m, _) if crate::stdlib_allow::is_str_method(m) => {
+                        return lower_str_method(ctx, bv, name, args);
+                    }
                     _ => return ctx.poison(),
                 }
             }
