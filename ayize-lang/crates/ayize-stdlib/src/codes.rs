@@ -53,6 +53,7 @@ define_codes! {
     (E0535, "value cannot be serialized to JSON"),
     (E0536, "file I/O read/write error"),
     (E0537, "distributed transport / network error"),
+    (E0538, "serving / KV-cache error (paged attention)"),
     (E0540, "cannot access a field on a value of this type"),
     (E0541, "struct has no such field"),
     (E0542, "type has no such method"),

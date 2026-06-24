@@ -18,7 +18,7 @@ use std::ffi::c_void;
 use std::os::raw::c_int;
 
 fn e(msg: impl std::fmt::Display) -> String {
-    format!("{}: {msg}", crate::codes::Code::E0531.as_str())
+    format!("{}: {msg}", crate::codes::Code::E0537.as_str())
 }
 
 // Handles do OpenMPI: structs globais cujos ENDEREÇOS são os handles MPI.

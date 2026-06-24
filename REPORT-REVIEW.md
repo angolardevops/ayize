@@ -12,7 +12,8 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
-| 0.27.0 (AEP-20/21, pós-fixes) | 2026-06-24 | **9.2** | **9.5** | **9.0** | **9.0** | **9.7** | **10.0** |
+| 0.28.0 (pós-G6, ratificado+) | 2026-06-24 | **9.3** | **9.5** | **9.0** | **9.0** | **9.4** | **10.0** |
+| 0.27.0 (ratificação do painel) | 2026-06-24 | 9.3 | 9.0 | **9.0** | **9.0** | **9.4** | 9.5 |
 | 0.26.0 (AEP-20/21, revisão) | 2026-06-23 | 8.7 | 8.7 | **7.5** | 7.5 | 8.7 | 9.5 |
 | 0.1.108 (beta-gate) | 2026-06-21 | 8.5 | 8.5 | 8.5 | **6.5** | **9.0** | 9.5 |
 | 0.1.22 (R11b) | 2026-06-19 | 9.3 | 10.0 | 10.0 | **10.0** | 8.5 | 10.0 |
@@ -69,9 +70,16 @@ do pilar nunca-falhar-em-silêncio."* Tudo endereçado.
 - ~~Cliff de precisão f64↔f32 no limiar não documentado (Hugunin); gradcheck causal só `dq` (Raschka).~~
   → G1 (doc do limiar) + G5 (gradcheck causal estendido a `dk`/`dv`).
 
-**Scores (revisão→pós-fixes):** Pike 8.7→**9.2**, Guido 8.7→**9.5**, Graydon 7.5→**9.0**,
-McKinney 7.5→**9.0**, Hugunin 8.7→**9.7**, Raschka 9.5→**10.0**. (Projeção pós-fixes; um *re-run*
-do painel ratifica. Restam, como roteiro genuíno, itens não-bloqueadores: NCCL multi-GPU, AOT
+**RATIFICAÇÃO (2026-06-24, painel re-corrido sobre v0.27.0):** TODOS os achados confirmados fechados,
+0 regressões. Scores ratificados: Pike **9.3**, Guido **9.0**, Graydon **9.0** (Δ+1.5), McKinney
+**9.0** (Δ+1.5), Hugunin **9.4**, Raschka **9.5**. O painel levantou 2 MINOR NOVOS de doc/consistência
+(não-bloqueadores) → fechados em **G6/v0.28.0**: (a) banner do AEP-0020 dizia flash-backward/bmm
+"em falta" mas já tinham sido entregues por G3/G4 → atualizado; (b) `vllm.rs`+`dist/zero/mpi_transport`
+ainda usavam o `e()→E0531` "tipo errado" que o G2 corrigiu no transport → novos códigos **E0538**
+(serving/KV-cache) e **E0537** (distribuído) reencaminhados. Pós-G6: Raschka **10.0**, Guido **9.5**.
+
+**Scores (revisão→pós-fixes):** Pike 8.7→**9.3**, Guido 8.7→**9.5**, Graydon 7.5→**9.0**,
+McKinney 7.5→**9.0**, Hugunin 8.7→**9.4**, Raschka 9.5→**10.0**. (Ratificado por re-run do painel. Restam, como roteiro genuíno, itens não-bloqueadores: NCCL multi-GPU, AOT
 nativo AEP-19, tiling autosintonizado, f16/bf16, wire colunar Arrow para colectivas.)
 
 ---
