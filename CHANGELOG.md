@@ -3,6 +3,15 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.42.2] — 2026-06-25
+
+Limpeza da taxonomia de falha-silenciosa do CUDA (Pike — fonte única). A lógica "avisa alto + respeita
+`AYIZE_REQUIRE_CUDA`" estava copiada em três sítios (`cuda_defect`, a verificação do `cuInit` e o
+`get_function`). Extraída para **uma** fonte — `cuda_defect_warn()` (aviso+estrito) e `strict_cuda()`
+(leitura do env) — e o `get_function` passa a **encaminhar** por ela em vez de duplicar o corpo. Sem
+mudança de semântica FFI/`unsafe`; só roteamento de erro. `compile_ptx`, `cuModuleLoadData` e
+`get_function` partilham agora exatamente o mesmo caminho de defeito-pós-`cuInit`.
+
 ## [0.42.1] — 2026-06-25
 
 Re-review de confirmação (Graydon 9.1→**9.4**, Hugunin 9.0→**9.2**, Raschka **9.5** — MAJORs todos
