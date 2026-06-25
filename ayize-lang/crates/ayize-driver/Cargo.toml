@@ -1,6 +1,6 @@
 [package]
 name = "ayize-driver"
-version = "0.32.0"
+version = "0.33.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Driver que assembla todo o front-end + interpretador para correr ficheiros .az (Parte 11)."
