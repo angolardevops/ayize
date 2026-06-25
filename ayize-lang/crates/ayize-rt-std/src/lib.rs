@@ -26,8 +26,8 @@
 use ayize_interp::value::{set_native_dispatch, NativeClosure, Value};
 use ayize_rt::{
     ayize_rt_box_bool, ayize_rt_box_float, ayize_rt_box_int, ayize_rt_box_list, ayize_rt_box_map,
-    ayize_rt_box_nil, ayize_rt_box_set, ayize_rt_box_str, ayize_rt_closure_capture,
-    ayize_rt_closure_fn, ayize_rt_closure_n_captures, ayize_rt_closure_new,
+    ayize_rt_box_nil, ayize_rt_box_set, ayize_rt_box_str, ayize_rt_closure_arity,
+    ayize_rt_closure_capture, ayize_rt_closure_fn, ayize_rt_closure_n_captures, ayize_rt_closure_new,
     ayize_rt_closure_set_capture,
     ayize_rt_dyn_error_clear, ayize_rt_dyn_list_get, ayize_rt_dyn_list_init, ayize_rt_dyn_list_len,
     ayize_rt_dyn_list_new, ayize_rt_map_insert, ayize_rt_map_key_at, ayize_rt_map_len,
@@ -178,10 +178,20 @@ unsafe fn ayvalue_to_native_closure(clo: AyValue) -> Value {
     // O ambiente é o ponteiro da própria célula `AyClosure` (o payload do AyValue Closure) — a
     // função içada reembrulha-o num AyValue Closure para ler as capturas (ver `ClosureCall` codegen).
     let env = clo.payload as usize as *const ();
+    // A aridade DECLARADA da lambda (`-1` se a célula não a fixou). Um HOF que chame o callback com nº
+    // de argumentos diferente tem de FALHAR LIMPO (E0581, como o interpretador) — nunca chamar a ABI
+    // errada (lê um parâmetro não passado → UB / null-deref). Ver `ayize_rt_closure_set_arity`.
+    let arity = ayize_rt_closure_arity(clo);
 
     let thunk = move |args: &[Value]| -> Result<Value, String> {
         // O `guard` é movido para dentro do thunk → a célula vive enquanto o thunk viver.
         let _hold = &guard;
+        if arity >= 0 && args.len() as i64 != arity {
+            return Err(code_msg(
+                581,
+                &format!("`<lambda>` expects {arity} argument(s), got {}", args.len()),
+            ));
+        }
         // SAFETY: a fronteira é toda FFI sobre ponteiros válidos (a célula está retida).
         unsafe { invoke_native_closure(fn_ptr_raw, env, args) }
     };

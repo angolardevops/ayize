@@ -1337,6 +1337,13 @@ impl<'ctx> Codegen<'ctx> {
                         .build_call(setc, &[cv.into(), av.into()], "closcap")
                         .ok()?;
                 }
+                // Fixa a aridade declarada da lambda (params da função içada SEM o `env` = param 0),
+                // para a ponte rejeitar um callback chamado com nº de argumentos errado (E0581).
+                let arity = self.funcs[*lifted_fn as usize].count_params().saturating_sub(1);
+                let seta = self.module.get_function("ayize_rt_closure_set_arity")?;
+                self.builder
+                    .build_call(seta, &[cv.into(), i64t.const_int(arity as u64, false).into()], "closarity")
+                    .ok()?;
                 some(cv)
             }
             Inst::Capture { index } => {
@@ -3027,6 +3034,7 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_match_fail", ayize_rt::ayize_rt_match_fail as *const () as usize),
         ("ayize_rt_closure_new", ayize_rt::ayize_rt_closure_new as *const () as usize),
         ("ayize_rt_closure_set_capture", ayize_rt::ayize_rt_closure_set_capture as *const () as usize),
+        ("ayize_rt_closure_set_arity", ayize_rt::ayize_rt_closure_set_arity as *const () as usize),
         ("ayize_rt_closure_fn", ayize_rt::ayize_rt_closure_fn as *const () as usize),
         ("ayize_rt_closure_capture", ayize_rt::ayize_rt_closure_capture as *const () as usize),
         ("ayize_rt_struct_new", ayize_rt::ayize_rt_struct_new as *const () as usize),
@@ -3209,6 +3217,7 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     // closure_fn(AyValue)->ptr (fn_ptr); closure_capture(AyValue, i64)->AyValue.
     decl("ayize_rt_closure_new", ayv.fn_type(&[ptr.into(), i64t.into()], false));
     decl("ayize_rt_closure_set_capture", void.fn_type(&[ayvt.into(), ayvt.into()], false));
+    decl("ayize_rt_closure_set_arity", void.fn_type(&[ayvt.into(), i64t.into()], false));
     decl("ayize_rt_closure_fn", ptr.fn_type(&[ayvt.into()], false));
     decl("ayize_rt_closure_capture", ayv.fn_type(&[ayvt.into(), i64t.into()], false));
     // ── Structs com campos de heap/dinâmicos (AEP-0019 Fase 4) ──
