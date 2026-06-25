@@ -122,7 +122,7 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -
                 &q.data[off..off + s * d],
                 &k.data[off..off + s * d],
                 &v.data[off..off + s * d],
-                s, d, scale, causal,
+                s, d, scale, causal, None,
             );
             out[off..off + s * d].copy_from_slice(&slice);
         }
@@ -134,22 +134,44 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -
             return Ok(Tensor { shape: vec![s, d], data });
         }
     }
-    Ok(Tensor { shape: vec![s, d], data: attention_2d(&q.data, &k.data, &v.data, s, d, scale, causal) })
+    Ok(Tensor { shape: vec![s, d], data: attention_2d(&q.data, &k.data, &v.data, s, d, scale, causal, None) })
 }
 
-/// Atenção 2-D `softmax(scale·Q·Kᵀ [, causal])·V` sobre fatias planas `[s,d]` — núcleo partilhado
-/// pela atenção n-d. Por linha de query: softmax estável sobre as chaves (causal → só `j ≤ i`).
-fn attention_2d(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64, causal: bool) -> Vec<f64> {
+/// Atenção 2-D com **máscara de padding de chaves** (AEP-0024): `mask[j]==false` ignora a chave `j`
+/// no softmax. Uma linha de query cujas chaves estejam TODAS mascaradas devolve zeros (guarda de
+/// linha-zero — sem NaN/÷0). `q`/`k`/`v` são `[s, d]`; `mask` tem comprimento `s`. CPU (forward).
+pub fn attention_masked(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool, mask: &[bool]) -> Result<Tensor, String> {
+    if q.shape != k.shape || q.shape != v.shape || q.shape.len() != 2 {
+        return Err(err(Code::E0562, "attention_masked requires 2-D q, k, v of equal shape"));
+    }
+    let (s, d) = (q.shape[0], q.shape[1]);
+    if mask.len() != s {
+        return Err(err(Code::E0562, format!("attention_masked: mask length {} != seq len {s}", mask.len())));
+    }
+    Ok(Tensor { shape: vec![s, d], data: attention_2d(&q.data, &k.data, &v.data, s, d, scale, causal, Some(mask)) })
+}
+
+/// Atenção 2-D `softmax(scale·Q·Kᵀ [, causal] [, key_mask])·V` sobre fatias planas `[s,d]` — núcleo
+/// partilhado pela atenção n-d. Por linha de query: softmax estável sobre as chaves (causal → só
+/// `j ≤ i`; `key_mask[j]==false` → chave `j` ignorada). GUARDA de linha totalmente mascarada (soma
+/// das exponenciais == 0) → linha de zeros (NUNCA NaN/÷0 — AEP-0024, painel Hugunin).
+fn attention_2d(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64, causal: bool, key_mask: Option<&[bool]>) -> Vec<f64> {
     let mut out = vec![0.0f64; s * d];
     for i in 0..s {
         let last = if causal { i + 1 } else { s };
-        let mut scores = vec![0.0f64; last];
-        for (j, sc) in scores.iter_mut().enumerate() {
+        // pontuações só para as chaves ATIVAS (não mascaradas); guardamos o índice real de cada uma.
+        let mut idx: Vec<usize> = Vec::with_capacity(last);
+        let mut scores: Vec<f64> = Vec::with_capacity(last);
+        for j in 0..last {
+            if key_mask.is_some_and(|m| !m[j]) {
+                continue; // chave de padding → ignorada
+            }
             let mut dot = 0.0;
             for t in 0..d {
                 dot += q[i * d + t] * k[j * d + t];
             }
-            *sc = dot * scale;
+            idx.push(j);
+            scores.push(dot * scale);
         }
         let mx = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let mut sum = 0.0;
@@ -157,8 +179,12 @@ fn attention_2d(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64,
             *sc = (*sc - mx).exp();
             sum += *sc;
         }
-        for (j, &p) in scores.iter().enumerate() {
-            let w = p / sum;
+        // linha totalmente mascarada → soma 0: emite zeros em vez de dividir por zero (sem NaN).
+        if sum == 0.0 {
+            continue;
+        }
+        for (jj, &p) in scores.iter().enumerate() {
+            let (j, w) = (idx[jj], p / sum);
             for t in 0..d {
                 out[i * d + t] += w * v[j * d + t];
             }
@@ -417,8 +443,16 @@ pub fn matmul_bf16(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
 }
 
 fn matmul_mixed(a: &Tensor, b: &Tensor, bf16: bool) -> Result<Tensor, String> {
+    let round = if bf16 { round_bf16 } else { round_f16 };
+    // n-d (rank>2): arredonda as entradas à precisão e difunde pelo `bmm` (NumPy) — dá à precisão
+    // mista a MESMA generalidade n-d do `matmul` (painel Hugunin). 2-D segue o caminho GPU/contíguo.
+    if a.shape.len() > 2 || b.shape.len() > 2 {
+        let ar = Tensor { shape: a.shape.clone(), data: a.data.iter().map(|&x| round(x as f32) as f64).collect() };
+        let br = Tensor { shape: b.shape.clone(), data: b.data.iter().map(|&x| round(x as f32) as f64).collect() };
+        return bmm(&ar, &br);
+    }
     if a.shape.len() != 2 || b.shape.len() != 2 {
-        return Err(err(Code::E0562, "matmul_f16/bf16 require two 2-D tensors"));
+        return Err(err(Code::E0562, "matmul_f16/bf16 require tensors of rank >= 2"));
     }
     let (m, k) = (a.shape[0], a.shape[1]);
     let (k2, n) = (b.shape[0], b.shape[1]);
@@ -434,7 +468,6 @@ fn matmul_mixed(a: &Tensor, b: &Tensor, bf16: bool) -> Result<Tensor, String> {
         return Ok(Tensor { shape: vec![m, n], data: r.into_iter().map(|x| x as f64).collect() });
     }
     // CPU: arredonda cada entrada à precisão escolhida, depois matmul (acumulação f64).
-    let round = if bf16 { round_bf16 } else { round_f16 };
     let ar: Vec<f64> = a.data.iter().map(|&x| round(x as f32) as f64).collect();
     let br: Vec<f64> = b.data.iter().map(|&x| round(x as f32) as f64).collect();
     let mut data = vec![0.0f64; m * n];
@@ -1107,6 +1140,25 @@ mod tests {
             assert!((bf16.data[i] - exact.data[i]).abs() < 5e-2, "bf16 ~ f64");
         }
         assert!(matmul_f16(&a, &a).is_err()); // dims incompatíveis
+    }
+
+    #[test]
+    fn attention_masked_guarda_linha_zero() {
+        // AEP-0024: máscara de padding + guarda de linha totalmente mascarada → zeros, nunca NaN.
+        let q = Tensor { shape: vec![2, 2], data: vec![1.0, 0.0, 0.0, 1.0] };
+        // mask = [true, false]: a chave 1 é ignorada → ambas as queries só atendem à chave 0.
+        let m = attention_masked(&q, &q, &q, 1.0, false, &[true, false]).unwrap();
+        assert_eq!(m.shape, vec![2, 2]);
+        // só a chave 0 ([1,0]) é atendida → toda a saída == v[0] = [1,0].
+        assert!(approx(&m.data, &[1.0, 0.0, 1.0, 0.0]));
+        assert!(m.data.iter().all(|x| x.is_finite()), "sem NaN/inf");
+        // CAUSAL + mascarar a chave 0: a query 0 fica SEM chaves ativas (j≤0 e mask[0]=false) →
+        // linha de zeros (guarda), não NaN.
+        let z = attention_masked(&q, &q, &q, 1.0, true, &[false, true]).unwrap();
+        assert!(approx(&z.data[..2], &[0.0, 0.0]), "linha totalmente mascarada → zeros");
+        assert!(z.data.iter().all(|x| x.is_finite()), "guarda evita NaN");
+        // comprimento de máscara errado → erro.
+        assert!(attention_masked(&q, &q, &q, 1.0, false, &[true]).is_err());
     }
 
     #[test]
