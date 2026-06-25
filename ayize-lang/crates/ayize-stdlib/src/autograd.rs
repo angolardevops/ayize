@@ -460,7 +460,10 @@ pub fn attention(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool) -> Var {
         Box::new(move |g| {
             // Caminho GPU (feature `gpu`, problema grande): backward da flash-attention no device
             // (dQ/dK/dV por recomputação, sem materializar S×S) — mesmo gate do forward. f32 na
-            // fronteira; == backward CPU f64 dentro da tolerância f32 (testado no HAL).
+            // fronteira. Validação (honesta): o kernel é comparado a uma referência INGÉNUA em f32
+            // no HAL (`< 1e-3`); a equivalência ao backward CPU f64 é coberta ao nível do autograd
+            // só no caso não-causal `dO=1` (`attention_backward_gpu_grande_igual_ao_cpu`, `2e-2`).
+            // O backward CPU analítico (este, na rota por omissão) é gradient-checked (causal e não).
             #[cfg(feature = "gpu-resident")]
             if s * s * d >= linalg::GPU_MATMUL_THRESHOLD {
                 if let Some(dev) = linalg::gpu_device() {
