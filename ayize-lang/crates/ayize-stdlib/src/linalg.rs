@@ -104,12 +104,29 @@ fn gpu_bmm(a: &[f64], b: &[f64], batch: usize, m: usize, n: usize, k: usize) -> 
 /// Na GPU (sequência grande, head_dim≤128) usa o kernel FLASH (AEP-20) — sem materializar a matriz
 /// S×S de scores; senão CPU (mesma matemática). É a operação de um bloco de atenção de transformer.
 pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -> Result<Tensor, String> {
-    if q.shape.len() != 2 || k.shape.len() != 2 || v.shape.len() != 2 {
-        return Err(err(Code::E0562, "attention requires 2-D q, k, v"));
-    }
-    let (s, d) = (q.shape[0], q.shape[1]);
-    if k.shape != q.shape || v.shape != q.shape {
+    if q.shape != k.shape || q.shape != v.shape {
         return Err(err(Code::E0562, format!("attention: q, k, v must share shape; got {:?} {:?} {:?}", q.shape, k.shape, v.shape)));
+    }
+    if q.shape.len() < 2 {
+        return Err(err(Code::E0562, "attention requires q, k, v of rank >= 2"));
+    }
+    let (s, d) = (q.shape[q.shape.len() - 2], q.shape[q.shape.len() - 1]);
+    // n-d (rank > 2): atenção por LOTE — as dims antes das 2 últimas são o lote; cada fatia `[s,d]`
+    // corre a atenção 2-D (mesma matemática). Fecha o limite rank-2 da atenção (AEP-0024).
+    if q.shape.len() > 2 {
+        let batch: usize = q.shape[..q.shape.len() - 2].iter().product::<usize>().max(1);
+        let mut out = vec![0.0f64; batch * s * d];
+        for bi in 0..batch {
+            let off = bi * s * d;
+            let slice = attention_2d(
+                &q.data[off..off + s * d],
+                &k.data[off..off + s * d],
+                &v.data[off..off + s * d],
+                s, d, scale, causal,
+            );
+            out[off..off + s * d].copy_from_slice(&slice);
+        }
+        return Ok(Tensor { shape: q.shape.clone(), data: out });
     }
     #[cfg(feature = "gpu-resident")]
     if s * s * d >= GPU_MATMUL_THRESHOLD {
@@ -117,7 +134,12 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -
             return Ok(Tensor { shape: vec![s, d], data });
         }
     }
-    // CPU: por linha de query, softmax estável sobre as chaves (causal → só j ≤ i), depois P·V.
+    Ok(Tensor { shape: vec![s, d], data: attention_2d(&q.data, &k.data, &v.data, s, d, scale, causal) })
+}
+
+/// Atenção 2-D `softmax(scale·Q·Kᵀ [, causal])·V` sobre fatias planas `[s,d]` — núcleo partilhado
+/// pela atenção n-d. Por linha de query: softmax estável sobre as chaves (causal → só `j ≤ i`).
+fn attention_2d(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64, causal: bool) -> Vec<f64> {
     let mut out = vec![0.0f64; s * d];
     for i in 0..s {
         let last = if causal { i + 1 } else { s };
@@ -125,7 +147,7 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -
         for (j, sc) in scores.iter_mut().enumerate() {
             let mut dot = 0.0;
             for t in 0..d {
-                dot += q.data[i * d + t] * k.data[j * d + t];
+                dot += q[i * d + t] * k[j * d + t];
             }
             *sc = dot * scale;
         }
@@ -138,11 +160,11 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -
         for (j, &p) in scores.iter().enumerate() {
             let w = p / sum;
             for t in 0..d {
-                out[i * d + t] += w * v.data[j * d + t];
+                out[i * d + t] += w * v[j * d + t];
             }
         }
     }
-    Ok(Tensor { shape: vec![s, d], data: out })
+    out
 }
 
 /// Camada **linear** (FFN): `out = act(x @ w + bias)` — `x` (m×k), `w` (k×n), `bias` (n, broadcast
@@ -940,6 +962,23 @@ mod tests {
         assert!(approx(&c.data, &[3., 3., 7., 7., 11., 11., 15., 15.]));
         // dims de lote INCOMPATÍVEIS (2 vs 3, nenhum é 1) → erro
         assert!(bmm(&a, &full(vec![3, 2, 2], 1.0)).is_err());
+    }
+
+    #[test]
+    fn attention_nd_por_lote() {
+        // AEP-0024: atenção rank>2 corre por lote; cada fatia [s,d] == atenção 2-D.
+        let q1 = Tensor { shape: vec![2, 2], data: vec![1., 0., 0., 1.] };
+        let single = attention(&q1, &q1, &q1, 0.5, false).unwrap();
+        // 2 lotes IGUAIS empilhados → cada lote == o resultado 2-D.
+        let mut d = q1.data.clone();
+        d.extend(q1.data.clone());
+        let qb = Tensor { shape: vec![2, 2, 2], data: d };
+        let batched = attention(&qb, &qb, &qb, 0.5, false).unwrap();
+        assert_eq!(batched.shape, vec![2, 2, 2]);
+        assert!(approx(&batched.data[..4], &single.data));
+        assert!(approx(&batched.data[4..], &single.data));
+        // formas divergentes → erro
+        assert!(attention(&q1, &qb, &qb, 0.5, false).is_err());
     }
 
     #[test]
