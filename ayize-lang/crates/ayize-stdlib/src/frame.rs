@@ -229,11 +229,12 @@ impl Frame {
         Ok(&self.cols[self.col_idx(name)?])
     }
 
-    /// Partição por LINHAS para o rank `rank` de `world` (data-parallel; AEP-0023). Blocos
-    /// contíguos determinísticos `[rank*n/world, (rank+1)*n/world)` — a MESMA regra de
-    /// `zero::partition`/`dataset.shard`, por isso a união dos `world` shards reconstrói o frame
-    /// (sem sobreposição, sem perda). Preserva o esquema (nomes + ordem das colunas). Sem
-    /// comunicação: cada rank fatia o seu frame local.
+    /// Partição por LINHAS para o rank `rank` de `world` (data-parallel; AEP-0023). DELEGA em
+    /// `zero::partition` — EXATAMENTE a mesma regra de `dataset.shard` (os primeiros `n % world`
+    /// shards levam +1 linha), por isso shardar um Frame de *features* e uma lista de *labels* com
+    /// `world` ímpar **alinha** linha-a-linha (antes divergiam quando `n % world != 0` — painel
+    /// McKinney). A união dos `world` shards reconstrói o frame (sem sobreposição, sem perda).
+    /// Preserva o esquema. Sem comunicação: cada rank fatia o seu frame local.
     pub fn shard(&self, rank: usize, world: usize) -> Result<Frame, String> {
         if world == 0 || rank >= world {
             return Err(crate::codes::err(
@@ -241,12 +242,11 @@ impl Frame {
                 format!("shard: rank {rank} out of range for world {world}"),
             ));
         }
-        let n = self.nrows();
-        let (lo, hi) = (n * rank / world, n * (rank + 1) / world);
+        let (start, len) = crate::zero::partition(self.nrows(), world)[rank];
         let cols = self
             .cols
             .iter()
-            .map(|c| c[lo..hi].to_vec())
+            .map(|c| c[start..start + len].to_vec())
             .collect::<Vec<_>>();
         Ok(Frame { names: self.names.clone(), cols })
     }
@@ -1227,5 +1227,17 @@ mod tests {
         assert_eq!(total, 10, "a soma das linhas dos shards = nrows original");
         assert_eq!(reunido, (0..10).collect::<Vec<_>>(), "união ordenada = coluna original");
         assert!(f.shard(3, 3).is_err(), "rank fora de alcance → erro");
+        // REGRESSÃO (painel McKinney): n=10 NÃO divisível por 3 → os shards têm de ALINHAR com
+        // `zero::partition`/`dataset.shard` (primeiros `rem` levam +1), senão features↔labels
+        // desalinham no data-parallel. partition(10,3) = [(0,4),(4,7),(7,10)].
+        let parts = crate::zero::partition(10, 3);
+        for rank in 0..3 {
+            let (start, len) = parts[rank];
+            let s = f.shard(rank, 3).unwrap();
+            assert_eq!(s.nrows(), len, "shard {rank} len == partition len");
+            if let Cell::Int(first) = s.cols[0][0] {
+                assert_eq!(first as usize, start, "shard {rank} começa na linha de partition");
+            }
+        }
     }
 }
