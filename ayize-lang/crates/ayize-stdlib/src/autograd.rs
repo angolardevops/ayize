@@ -461,9 +461,10 @@ pub fn attention(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool) -> Var {
             // Caminho GPU (feature `gpu`, problema grande): backward da flash-attention no device
             // (dQ/dK/dV por recomputação, sem materializar S×S) — mesmo gate do forward. f32 na
             // fronteira. Validação (honesta): o kernel é comparado a uma referência INGÉNUA em f32
-            // no HAL (`< 1e-3`); a equivalência ao backward CPU f64 é coberta ao nível do autograd
-            // só no caso não-causal `dO=1` (`attention_backward_gpu_grande_igual_ao_cpu`, `2e-2`).
-            // O backward CPU analítico (este, na rota por omissão) é gradient-checked (causal e não).
+            // no HAL (`< 1e-3`); a equivalência ao backward CPU f64 é coberta ao nível do autograd no
+            // caso não-causal `dO=1` (`attention_backward_gpu_grande_igual_ao_cpu`) E no caso CAUSAL
+            // com `dO` não-trivial (`attention_backward_gpu_causal_do_nao_trivial_igual_ao_cpu`), ambos
+            // `2e-2`. O backward CPU analítico (este, na rota por omissão) é gradient-checked (causal e não).
             #[cfg(feature = "gpu-resident")]
             if s * s * d >= linalg::GPU_MATMUL_THRESHOLD {
                 if let Some(dev) = linalg::gpu_device() {
@@ -2507,6 +2508,77 @@ mod tests {
         let chk = |got: &Tensor, want: &[f64], name: &str| {
             for (x, w) in got.data.iter().zip(want) {
                 assert!((x - w).abs() < 2e-2, "{name}: {x} vs {w}");
+            }
+        };
+        chk(&gq, &dq, "dQ");
+        chk(&gk, &dk, "dK");
+        chk(&gv, &dv, "dV");
+    }
+
+    #[cfg(feature = "gpu-resident")]
+    #[test]
+    fn attention_backward_gpu_causal_do_nao_trivial_igual_ao_cpu() {
+        // O gap do Raschka: a equivalência GPU↔CPU f64 do backward da atenção ao nível do autograd só
+        // estava coberta no caso NÃO-causal com dO=1. Aqui fechamos o caso difícil: CAUSAL com um dO
+        // NÃO-trivial (a interação da máscara causal com dK/dV é onde se escondem bugs de índice).
+        // s=64,d=64 (s·s·d=2^18 ≥ limiar) dispara o caminho GPU (flash backward); compara com o
+        // backward analítico CPU f64 com a MESMA máscara e o MESMO dO. Salta sem device GPU.
+        if linalg::gpu_device().is_none() {
+            eprintln!("sem device GPU — teste saltado");
+            return;
+        }
+        let (s, d) = (64usize, 64usize);
+        let scale = 1.0 / (d as f64).sqrt();
+        let mk = |seed: f64| {
+            Tensor::matrix(s, d, (0..s * d).map(|i| ((i as f64 + seed) * 0.013).sin() * 0.2).collect()).unwrap()
+        };
+        // dO não-trivial: pesos por-elemento não-uniformes ⇒ loss = Σ (out ⊙ w) ⇒ dout = w.
+        let w0: Vec<f64> = (0..s * d).map(|i| (i as f64 * 0.09).cos() * 0.5).collect();
+        let (q, k, v) = (Var::new(mk(1.0)), Var::new(mk(2.0)), Var::new(mk(3.0)));
+        let out = attention(&q, &k, &v, scale, true); // CAUSAL
+        let l = sum(&mul(&out, &Var::new(Tensor { shape: vec![s, d], data: w0.clone() })));
+        backward(&l);
+        // referência CPU analítica: forward O (causal) + backward com dO = w0.
+        let (qv, kv, vv) = (q.value(), k.value(), v.value());
+        let mut o = vec![0.0f64; s * d];
+        let (mut dq, mut dk, mut dv) = (vec![0.0f64; s * d], vec![0.0f64; s * d], vec![0.0f64; s * d]);
+        for i in 0..s {
+            let last = i + 1; // causal
+            let mut p = vec![0.0f64; last];
+            for (j, pj) in p.iter_mut().enumerate() {
+                let dot: f64 = (0..d).map(|t| qv.data[i * d + t] * kv.data[j * d + t]).sum();
+                *pj = dot * scale;
+            }
+            let mx = p.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let mut sm = 0.0;
+            for pj in &mut p {
+                *pj = (*pj - mx).exp();
+                sm += *pj;
+            }
+            for pj in &mut p {
+                *pj /= sm;
+            }
+            for t in 0..d {
+                for (j, &pj) in p.iter().enumerate() {
+                    o[i * d + t] += pj * vv.data[j * d + t];
+                }
+            }
+            // dO = w0; D_i = Σ_t dO_it·O_it; dP_ij = Σ_t dO_it·v_jt; ds = p_j·(dP_ij − D_i).
+            let di: f64 = (0..d).map(|t| w0[i * d + t] * o[i * d + t]).sum();
+            for (j, &pj) in p.iter().enumerate() {
+                let dpij: f64 = (0..d).map(|t| w0[i * d + t] * vv.data[j * d + t]).sum();
+                let ds = pj * (dpij - di);
+                for t in 0..d {
+                    dv[j * d + t] += pj * w0[i * d + t];
+                    dq[i * d + t] += scale * ds * kv.data[j * d + t];
+                    dk[j * d + t] += scale * ds * qv.data[i * d + t];
+                }
+            }
+        }
+        let (gq, gk, gv) = (q.grad(), k.grad(), v.grad());
+        let chk = |got: &Tensor, want: &[f64], name: &str| {
+            for (x, ww) in got.data.iter().zip(want) {
+                assert!((x - ww).abs() < 2e-2, "{name} causal/dO≠1: {x} vs {ww}");
             }
         };
         chk(&gq, &dq, "dQ");

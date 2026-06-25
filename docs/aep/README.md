@@ -51,7 +51,7 @@ detalhe). Versões: ver [CHANGELOG.md](../../CHANGELOG.md).
 | AEP | Entregue (✓ testado) | Falta (roteiro) |
 |----:|---|---|
 | **19** — AOT nativo | subset numérico/controlo/structs/tuplos/strings+métodos, listas (HOFs + métodos de valor + `pop` dinâmico + desboxagem por tipo de elemento), Set/Map/closures, Result/`?`, `ayize build --native`, **erro AOT com código E05xx real** | captura **mutável** de closures (upvalue-cells, AEP-25 f3), `pop` escalar, IR tipada de médio nível, C-ABI |
-| **20** — kernels GPU produção | matmul+bias+act fundido, flash-attn fwd+**backward**, softmax+CE, int8 GEMM (+packed), paged-attn, **bmm batched**; treino residente; **guardas de overflow/OOB** (int8-k, grid-z, alvo do CE) | gradcheck **causal f64** do backward GPU ao nível autograd; tiling auto-afinado |
+| **20** — kernels GPU produção | matmul+bias+act fundido, flash-attn fwd+**backward**, softmax+CE, int8 GEMM (+packed), paged-attn, **bmm batched**; treino residente; **guardas de overflow/OOB** (int8-k, grid-z, alvo do CE); **gradcheck causal f64 do backward GPU ao nível autograd** (`dO` não-trivial, validado em hardware) | tiling auto-afinado |
 | **21** — transporte distribuído | colectivas TCP **estrela + ring**, MPI (FFI); códigos de erro E0537 | NCCL multi-GPU |
 | **22** — stdlib no nativo | ponte C-ABI genérica (math/json/io/fs/net/sql…), trampolim de callbacks (HOFs), handles de objecto (Tensor/Frame/…), **E0539** handle-na-fronteira | cobertura AOT total |
 | **23** — Frame distribuído + nativo | **Frame construível no nativo** (`data.from_cols/from_rows/frame/column`) + pipelines encadeáveis; **`df.shard(rank,world)`** (alinhado com `dataset.shard`) | **f2**: `frame.gather`/`all_gather` pela rede (Arrow IPC + `Transport` bytes) |
