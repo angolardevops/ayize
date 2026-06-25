@@ -31,6 +31,7 @@ e toda a aleatoriedade é função pura de um *seed* explícito:
 | **FMA / `-ffast-math`** | contração de mul-add altera o último bit | a *build* de referência não usa fast-math |
 | **interop f32** | o `Tensor` de ML e o núcleo `sci` são `f64`; mas GGUF/ONNX leem `f32` do disco e os kernels GPU são `f32` | a leitura amplia para `f64` (sem perda); a precisão extra do `f32` de origem não é recuperável |
 | **build `gpu-resident`** | os kernels GPU são `f32` e a rota é **size-gated** (`GPU_MATMUL_THRESHOLD`): o MESMO programa/seed/plataforma muda para `f32` acima do limiar → difere da referência CPU `f64` (e, em princípio, abaixo vs acima do limiar dentro de um modelo) | a garantia byte-a-byte **exclui** esta *build*; é reprodutível por **classe de device**. Para runs *citáveis*, usa a *build* por omissão (CPU/`sci`, `f64`) |
+| **precisão mista f16/bf16** (`a.matmul_f16`/`matmul_bf16`, AEP-0024) | arredonda as entradas a f16/bf16; **acumula em `f64` no CPU mas em `f32` no kernel CUDA**, e o arredondamento f16 difere do bf16 → o resultado varia por **dtype E por classe de device** (CPU-fallback ≠ CUDA ≠ referência `f64`) | reprodutível por **(classe de device, dtype)**, não byte-a-byte; é *opt-in* explícito (o utilizador chama `matmul_f16`/`bf16`). Para runs *citáveis*, usa `matmul` (`f64`) |
 
 > **Regra prática.** Para resultados *citáveis*, fixa a *seed*, regista a versão
 > (`ayize --version`) e a plataforma, e usa o caminho sequencial / `sci` (f64) onde a

@@ -676,47 +676,36 @@ impl CudaDevice {
         }
     }
 
+    /// Núcleo partilhado de um GEMM `m×k @ k×n` (saída f32) por um kernel `f` com a assinatura
+    /// `(a, b, out, m, n, k)` — usado pelos GEMMs de precisão mista (painel Pike: as variantes
+    /// f16/bf16 eram byte-a-byte idênticas a menos da função). DevBuf RAII (free-on-unwind).
+    unsafe fn gemm_launch(&self, f: CUfunction, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        self.bind();
+        let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(m * n));
+        let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
+        let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
+        let mut params = [
+            &mut da as *mut _ as *mut c_void,
+            &mut db as *mut _ as *mut c_void,
+            &mut dout as *mut _ as *mut c_void,
+            &mut mi as *mut _ as *mut c_void,
+            &mut ni as *mut _ as *mut c_void,
+            &mut ki as *mut _ as *mut c_void,
+        ];
+        self.launch(f, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+        self.download(out_buf.raw(), m * n)
+    }
+
     /// GEMM de PRECISÃO MISTA f16 (AEP-0024): `out_f32 = round_f16(a) @ round_f16(b)` com acumulação
-    /// f32 — a semântica de treino/inferência mixed-precision. Entrada/saída f32; o kernel arredonda
-    /// cada entrada a half antes do produto. == matmul CPU dentro da tolerância f16 (testado).
+    /// f32 — a semântica de treino/inferência mixed-precision. == matmul CPU dentro da tolerância f16.
     pub fn matmul_f16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
-        unsafe {
-            self.bind();
-            let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(m * n));
-            let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
-            let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
-            let mut params = [
-                &mut da as *mut _ as *mut c_void,
-                &mut db as *mut _ as *mut c_void,
-                &mut dout as *mut _ as *mut c_void,
-                &mut mi as *mut _ as *mut c_void,
-                &mut ni as *mut _ as *mut c_void,
-                &mut ki as *mut _ as *mut c_void,
-            ];
-            self.launch(self.mm_f16_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
-            self.download(out_buf.raw(), m * n)
-        }
+        unsafe { self.gemm_launch(self.mm_f16_fn, a, b, m, n, k) }
     }
 
     /// GEMM de PRECISÃO MISTA bf16 (AEP-0024): como `matmul_f16` mas com bfloat16 (mesma gama do f32,
-    /// menos mantissa). Acumulação f32. == matmul CPU dentro da tolerância bf16 (testado).
+    /// menos mantissa). Acumulação f32. == matmul CPU dentro da tolerância bf16.
     pub fn matmul_bf16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
-        unsafe {
-            self.bind();
-            let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(m * n));
-            let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
-            let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
-            let mut params = [
-                &mut da as *mut _ as *mut c_void,
-                &mut db as *mut _ as *mut c_void,
-                &mut dout as *mut _ as *mut c_void,
-                &mut mi as *mut _ as *mut c_void,
-                &mut ni as *mut _ as *mut c_void,
-                &mut ki as *mut _ as *mut c_void,
-            ];
-            self.launch(self.mm_bf16_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
-            self.download(out_buf.raw(), m * n)
-        }
+        unsafe { self.gemm_launch(self.mm_bf16_fn, a, b, m, n, k) }
     }
 
     /// `a` (m×k) @ `b` (k×n) → buffer de saída **residente** (m×n), na GPU. Os buffers de

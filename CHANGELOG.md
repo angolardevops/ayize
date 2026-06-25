@@ -3,6 +3,37 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.33.0–0.38.0] — 2026-06-25
+
+Arco de revisão do painel (v0.32.0) + roteiro de backend/numérico/dados. Releases privados em
+`angolardevops/ayize`; ver `REPORT-REVIEW.md` para os scores e `docs/aep/README.md` (estado por AEP).
+
+### Painel: bugs e gaps fechados (v0.33.0/0.33.1)
+- **Segurança (Graydon):** buraco de aridade de callback nativo no caminho **paralelo** (ABI errada
+  numa worker) fechado — `arity` atravessa a fronteira e é revalidada (E0581); leak de VRAM CUDA em
+  desenrolamento de pânico (guarda RAII `DevBuf`, free-on-unwind).
+- **Erros (Guido):** o abort do AOT imprime agora o **código E05xx capturado**; `E0598`/`E0539`
+  separados; erros de forma do `linalg` com `Code::E0562`.
+- **Numérico (Hugunin):** overflow de offset u32 no `bmm` wgpu; asserts de batch (grid-z ≤ 65535),
+  acumulador i32 do int8 (k ≤ 131071), índice-alvo do cross-entropy.
+- **Dados (McKinney):** `to_tensor` null/empty seam; Arrow erra em tipo não suportado.
+- **Honestidade (Raschka/Pike):** ARCHITECTURE/REPRODUCIBILITY/AEP-0020 reconciliados.
+
+### AEP-0025 — completude do backend nativo (0.34.0, 0.35.0)
+- **f1:** métodos de valor de listas escalares (`sum`/`min`/`max`/`mean`/`first`/`last`/`get`)
+  desboxam ao tipo do elemento → usáveis em contexto tipado.
+- **f2:** `xs.pop()` in-place em listas dinâmicas compila para nativo.
+
+### AEP-0023 — Frame nativo + data-parallel (0.34.0)
+- **Frame construível em código nativo** (`data.from_cols/from_rows/frame/column`) com pipelines
+  encadeáveis; `df.shard(rank, world)` (alinhado com `dataset.shard`).
+
+### AEP-0024 — generalidade n-d + precisão mista (0.35.0–0.38.0)
+- **CPU n-d geral:** `bmm` difunde dims de lote (NumPy), `matmul`/`attention` rank>2.
+- **Precisão mista f16/bf16:** kernels GEMM CUDA (arredondam a half/bfloat16, acumulam f32),
+  **validados em hardware** (RTX 2000 Ada); fallback CPU. **Exposto no `.az`:** `a.matmul_f16(b)` /
+  `a.matmul_bf16(b)`. Reprodutível por (classe de device, dtype).
+
 ## [0.7.0] — 2026-06-23
 
 ### Backend nativo — AEP-0022 Fase 4 (módulos com efeitos)
