@@ -3284,6 +3284,14 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
         }
         "head" => Ok(frame_val(f.head(head_count(args)?))),
+        // `df.shard(rank, world)` — partição por linhas para data-parallel (AEP-0023).
+        "shard" => {
+            let nat = |i: usize| match args.get(i) {
+                Some(Value::Int(n)) if *n >= 0 => Ok(*n as usize),
+                _ => Err(crate::codes::err(Code::E0534, "shard expects (rank, world) as non-negative integers")),
+            };
+            f.shard(nat(0)?, nat(1)?).map(frame_val)
+        }
         "select" => f.select(&arg_str_list(args, 0, "select")?).map(frame_val),
         "col" => Ok(obj("Column", f.column(&arg_str(args, 0, "col")?)?.clone())),
         "to_tensor" => {

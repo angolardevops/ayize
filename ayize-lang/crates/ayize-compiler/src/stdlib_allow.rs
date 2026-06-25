@@ -302,6 +302,16 @@ pub fn method_returns_object(method: &str) -> bool {
             | "conj"
             // Var (autograd) → Tensor nu: value/grad.
             | "value" | "grad"
+            // Frame (data) → Frame/Tensor/Column nu — encadeamento de pipelines no nativo (AEP-0023):
+            // `df.filter(m).group_by(k).to_tensor()`. Só métodos que devolvem um Object (os que dão
+            // valor — nrows/to_csv/sum/schema — NÃO entram, para não marcar um valor como Object). O
+            // despacho é gated em `DynKind::Object`, por isso não colide com métodos de lista/string,
+            // e estes nomes não pertencem a outro tipo de Object (sem falso-positivo entre objectos).
+            | "head" | "select" | "shard" | "group_by" | "join" | "sort"
+            | "fillna" | "dropna" | "with_column" | "rename" | "pivot" | "to_tensor" | "col"
+            // (`filter` é também HOF de lista, mas essa via é `lower_list_bridge_method`, não este
+            // caminho gated-em-Object; aqui só chega quando o receptor é COMPROVADAMENTE um Frame.)
+            | "filter"
     )
 }
 
