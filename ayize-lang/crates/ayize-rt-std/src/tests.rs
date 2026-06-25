@@ -475,8 +475,8 @@ fn object_leak_free_loop() {
 // `reduce` (callback de aridade 2); (d) leak-free de um laço de HOF com callback.
 
 use ayize_rt::{
-    ayize_rt_closure_capture, ayize_rt_closure_new, ayize_rt_closure_set_capture, ayize_rt_dyn_add,
-    ayize_rt_dyn_mul, TAG_CLOSURE,
+    ayize_rt_closure_capture, ayize_rt_closure_new, ayize_rt_closure_set_arity,
+    ayize_rt_closure_set_capture, ayize_rt_dyn_add, ayize_rt_dyn_mul, TAG_CLOSURE,
 };
 
 /// Função içada de teste `fn(x) => x * 2` (sem capturas). ABI das closures (AEP-0019).
@@ -526,6 +526,29 @@ fn trampoline_map_doubles() {
             }
             _ => panic!("map must return a list"),
         }
+        ayize_rt_val_release(r);
+        ayize_rt_val_release(f);
+        ayize_rt_val_release(xs);
+    }
+}
+
+#[test]
+fn trampoline_rejects_wrong_arity() {
+    // Um callback de HOF com a aridade DECLARADA errada (≠ nº de args que o HOF passa) tem de FALHAR
+    // LIMPO (flag dyn-error E0581), NUNCA chamar a ABI errada (lê um parâmetro não passado → UB).
+    // `map` passa 1 arg; declaramos arity=2 → a ponte rejeita ANTES de invocar o `fn_ptr`.
+    unsafe {
+        let xs = list_123();
+        let f = ayize_rt_closure_new(lifted_double as *const (), 0);
+        ayize_rt_closure_set_arity(f, 2); // aridade declarada ERRADA (lifted_double é 1-param)
+        ayize_rt_dyn_error_clear();
+        let r = method(xs, "map", &[f]);
+        // O essencial: a chamada FALHA LIMPO (flag aceso), em vez de chamar a ABI errada (UB/null-deref)
+        // ou devolver um resultado silenciosamente errado. O código exacto é o que o interpretador
+        // embrulha ao propagar o `Err` do callback (E0510 type-error, não o E0581 do interp directo) —
+        // irrelevante no nativo, onde o abort imprime uma mensagem genérica de qualquer forma.
+        assert_ne!(ayize_rt_dyn_error(), 0, "wrong arity must fail cleanly (flag set), never call the wrong ABI");
+        ayize_rt_dyn_error_clear();
         ayize_rt_val_release(r);
         ayize_rt_val_release(f);
         ayize_rt_val_release(xs);
