@@ -54,20 +54,25 @@ resolução do `sema` e os tipos do `typeck`, e expõe a `stdlib` via `modules.r
 source (.az) → tokenize → parse → resolve (sema) → typecheck (gradual) → eval (tree-walk)
 ```
 
-O `eval` é um interpretador *tree-walking* determinístico. Não há, hoje, backend nativo: o
-`ayize-compiler` é uma demonstração de *lowering*; a geração de LLVM IR mostrada no curso é
-referência (ver `ROADMAP.md`).
+O `eval` é um interpretador *tree-walking* determinístico e o backend **por omissão**, onde toda
+a linguagem corre. Existem hoje **três** backends sobre a mesma fronteira de frontend: o
+interpretador, um **JIT** LLVM (opt-in `jit`, híbrido com *fallback* para o interpretador) e um
+**AOT nativo** (`ayize build --native`, AEP-0019), que liga o programa a um runtime nativo
+(`ayize-rt`/`ayize-rt-std`) e emite um executável autónomo. Os dois backends compilados cobrem um
+**subconjunto** da linguagem e recorrem honestamente ao interpretador (JIT) ou abortam com erro
+(AOT) fora dele — ver a lista de *fallback* abaixo e o AEP-0019.
 
 ### 3.1 Fronteira frontend → IR → backend
 
 O pipeline divide-se em três camadas com responsabilidades bem definidas. Esta separação é
-a base sobre a qual um futuro backend AOT nativo assentaria sem tocar no frontend.
+a base partilhada pelos três backends — nenhum deles toca no frontend.
 
 ```
-  ┌── FRONTEND ──────────────┐   ┌── IR ───────────────┐   ┌── BACKEND ─────────────┐
-  lexer → parser → sema → typeck → (lower) ir.rs (SSA)  →  { interp (default)        }
-  (tokens) (AST)  (nomes) (tipos)                          { llvm.rs (JIT, opt-in)   }
-  └──────────────────────────┘   └─────────────────────┘   └────────────────────────┘
+  ┌── FRONTEND ──────────────┐   ┌── IR ───────────────┐   ┌── BACKEND ─────────────────┐
+  lexer → parser → sema → typeck → (lower) ir.rs (SSA)  →  { interp (default)            }
+  (tokens) (AST)  (nomes) (tipos)                          { llvm.rs (JIT, opt-in)       }
+                                                           { llvm.rs (AOT, --native)     }
+  └──────────────────────────┘   └─────────────────────┘   └────────────────────────────┘
 ```
 
 - **Frontend** (`ayize-lexer` → `ayize-parser` → `ayize-sema` → `ayize-typeck`): produz uma
@@ -76,25 +81,29 @@ a base sobre a qual um futuro backend AOT nativo assentaria sem tocar no fronten
 
 - **IR** (`ayize-compiler`: `ir.rs` + `lower.rs`): uma IR própria em **SSA** (cada instrução
   define um valor único `%0`, `%1`, …), e o *lowering* da AST para essa IR (`lower.rs`).
-  **Honestidade:** hoje o `lower.rs` cobre apenas um **subset numérico** (aritmética/controlo
-  de fluxo sobre `int`/`float`/structs numéricos) — é uma demonstração, não uma IR completa
-  da linguagem. As estruturas de dados (`Set`, `Map`, closures, canais) não têm representação
-  em IR.
+  **Honestidade:** o `lower.rs` cobre o subset numérico (aritmética/controlo de fluxo sobre
+  `int`/`float`/structs numéricos), **strings + métodos de string**, **HOFs de lista**
+  (`map`/`filter`/`reduce`/`sort_by`, sobre literais e valores dinâmicos), e `Set`/`Map`/closures
+  na MIR. **Ainda em *fallback*** (não compilam): captura mutável de closures, mutação in-place de
+  listas dinâmicas, chamadas à stdlib que devolvem handles opacos (Tensor/Frame/Gpt → E0539), e a
+  camada de dados (`Frame`/`dataset`) — interpretador-only. Ver AEP-0019 para a lista canónica.
 
-- **Backend** — dois, com a mesma fronteira de entrada (AST hoje; IR à medida que a IR
-  crescer):
+- **Backend** — três, com a mesma fronteira de entrada:
   - **`ayize-interp` (default, real):** o avaliador *tree-walking*; o backend de produção
     atual. Toda a linguagem corre aqui.
   - **`ayize-compiler/llvm.rs` (opt-in `jit`, parcial):** um **JIT** via LLVM/inkwell que
-    compila o subset numérico para código nativo e executa `main`; fora do subset devolve
-    `None` e o chamador **cai no interpretador** (modo híbrido). Validado pelo teste
-    diferencial *compilado ≡ interpretado* (`jit_equivalence.rs`, AEP-5).
+    compila o subset suportado e executa `main`; fora dele devolve `None` e o chamador **cai no
+    interpretador** (modo híbrido). Validado pelo teste diferencial *compilado ≡ interpretado*
+    (`jit_equivalence.rs`, AEP-5).
+  - **`ayize build --native` (AOT, AEP-0019):** emite um objeto e liga-o a `libayize_rt.a` +
+    `libayize_rt_std.a` → executável autónomo, sem toolchain em runtime. Fora do subset suportado,
+    o que não compila **aborta com erro** em vez de cair no interpretador (não está embutido); um
+    erro de runtime é verificado no fim do programa e reportado com o código `E05xx` capturado (a
+    fidelidade é menor que `ayize run` — ver AEP-0019 §erros).
 
-**Preparação para AOT nativo.** Um backend *ahead-of-time* nativo entraria como um terceiro
-consumidor desta mesma fronteira: reutiliza frontend + IR e substitui o passo de execução
-(emitir um objeto/executável em vez de JIT-ar `main`). O trabalho que falta é **alargar a
-cobertura da IR** (do subset numérico para a linguagem inteira) — não reescrever o frontend.
-Ver `ROADMAP.md` para o estado do backend nativo.
+**Cobertura.** O trabalho que falta é **alargar a cobertura da IR/runtime nativo** (mutação de
+closures, listas dinâmicas in-place, stdlib-on-native, dados) — não reescrever o frontend. Ver
+`ROADMAP.md` e o AEP-0019 para o estado e os milestones de remoção do *fallback*.
 
 ## 4. Modelo de valores (`ayize-interp/src/value.rs`)
 
