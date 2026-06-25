@@ -17,8 +17,10 @@ e toda a aleatoriedade é função pura de um *seed* explícito:
   derivam de um *seed* dado; não há entropia implícita.
 - **Amostragem** — `gpt.generate(..., seed)` e `random.Rng(seed)` são determinísticos.
 - **Iteração** — a ordem de iteração de `map`/`set` é determinística.
-- **Treino** — a curva de *loss* reproduz-se byte-a-byte; o nanoGPT gera a mesma
-  sequência (verificado em CI).
+- **Treino** — na *build* por omissão (CPU, `f64`), a curva de *loss* reproduz-se byte-a-byte
+  e o nanoGPT gera a mesma sequência (verificado em CI). A *build* `gpu-resident` usa kernels
+  `f32` e é reprodutível **por classe de device**, não byte-a-byte com a referência `f64` — ver
+  os limites abaixo.
 
 **Limites honestos (o que pode quebrar a bit-exactness):**
 
@@ -28,6 +30,7 @@ e toda a aleatoriedade é função pura de um *seed* explícito:
 | **Redução paralela** | `matmul_parallel` soma por blocos → ordem de soma diferente do sequencial | o caminho **sequencial** é a referência canónica; o paralelo iguala até tolerância |
 | **FMA / `-ffast-math`** | contração de mul-add altera o último bit | a *build* de referência não usa fast-math |
 | **interop f32** | o `Tensor` de ML e o núcleo `sci` são `f64`; mas GGUF/ONNX leem `f32` do disco e os kernels GPU são `f32` | a leitura amplia para `f64` (sem perda); a precisão extra do `f32` de origem não é recuperável |
+| **build `gpu-resident`** | os kernels GPU são `f32` e a rota é **size-gated** (`GPU_MATMUL_THRESHOLD`): o MESMO programa/seed/plataforma muda para `f32` acima do limiar → difere da referência CPU `f64` (e, em princípio, abaixo vs acima do limiar dentro de um modelo) | a garantia byte-a-byte **exclui** esta *build*; é reprodutível por **classe de device**. Para runs *citáveis*, usa a *build* por omissão (CPU/`sci`, `f64`) |
 
 > **Regra prática.** Para resultados *citáveis*, fixa a *seed*, regista a versão
 > (`ayize --version`) e a plataforma, e usa o caminho sequencial / `sci` (f64) onde a

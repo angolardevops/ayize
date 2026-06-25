@@ -4,8 +4,10 @@
 //! SEU buffer local e comunica com os outros pela rede. O resultado é **bit-idêntico** ao
 //! `dist::all_reduce` ingénuo: o coordenador (rank 0) recolhe os buffers POR ORDEM DE RANK e reduz
 //! com a MESMA função (`dist::all_reduce`), preservando a ordem de redução (determinismo, pilar da
-//! Ayize). Topologia em ESTRELA (rank 0 = coordenador); o ring *bandwidth-optimal* e os backends
-//! MPI/NCCL ficam para fatias seguintes (o `Transport` é o ponto de extensão).
+//! Ayize). Implementados: topologia em ESTRELA (rank 0 = coordenador) E o ring *bandwidth-optimal*
+//! (`connect_ring`/`all_reduce_ring`, testado em `ring_all_reduce_matches_in_process`); backend
+//! **MPI** via FFI (`mpi_transport.rs`). Só o **NCCL** (multi-GPU) fica para fatia seguinte (o
+//! `Transport` é o ponto de extensão).
 
 use crate::codes::Code;
 use crate::dist::{self, Op};
