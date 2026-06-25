@@ -841,18 +841,27 @@ pub extern "C" fn ayize_rt_unbox_str(v: AyValue) -> *mut AyStr {
     if v.tag == TAG_STR {
         v.as_ptr() as *mut AyStr
     } else {
+        // Tag errado → E0510 + uma string VAZIA (sentinela seguro, NÃO null) — mesmo princípio do
+        // `ayize_rt_unbox_list`: evita um deref de null antes da verificação do flag no fim do programa.
         set_dyn_error(ERR_TYPE);
-        std::ptr::null_mut()
+        // SAFETY: cria uma `AyStr` vazia (refcount 1); o chamador trata-a como *borrow* (caminho de erro).
+        unsafe { ayize_rt_str_from(b"".as_ptr(), 0) }
     }
 }
-/// Desembrulha uma `List` → ponteiro `AyList` (*borrow*). Tag errado → E0510, devolve NULL.
+/// Desembrulha uma `List` → ponteiro `AyList` (*borrow*). Tag errado → E0510 + uma lista VAZIA
+/// (sentinela seguro, NÃO null): o modelo do backend é "acende o flag, devolve sentinela seguro,
+/// aborta no fim do programa" — um null faria os acessores (`dyn_list_len`/`get`) derefenciar null e
+/// segfaultar antes de o flag ser verificado (ex.: um callback de HOF que falha → a ponte devolve
+/// nil → desboxe-para-lista). A sentinela vaza uma lista vazia, mas só no caminho de erro (o
+/// programa aborta a seguir → o SO recupera). Tudo o que itera/mede uma lista tolera-a (len 0).
 #[no_mangle]
 pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
     if v.tag == TAG_LIST {
         v.as_ptr() as *mut AyList
     } else {
         set_dyn_error(ERR_TYPE);
-        std::ptr::null_mut()
+        // SAFETY: aloca uma `AyList` dinâmica vazia (refcount 1); o chamador trata-a como *borrow*.
+        unsafe { ayize_rt_dyn_list_new(0) }
     }
 }
 
@@ -2353,6 +2362,10 @@ pub struct AyClosure {
     /// As capturas (variáveis livres), cada uma um `AyValue` que a célula DETÉM (+1 do payload de
     /// heap). Alocação à parte (`Box<Vec>`). A ordem é a fixada pela análise de capturas do lowering.
     captures: *mut Vec<AyValue>,
+    /// A aridade DECLARADA da lambda (nº de parâmetros), fixada pelo codegen em `ayize_rt_closure_set_arity`.
+    /// `-1` = desconhecida (célula construída sem a fixar, ex.: testes do runtime). A ponte usa-a para
+    /// rejeitar uma chamada com nº de argumentos errado (E0581) em vez de chamar a ABI errada (UB).
+    arity: i64,
 }
 
 /// Cria uma célula de closure com `fn_ptr` e capacidade para `n_captures` capturas (por preencher).
@@ -2372,8 +2385,40 @@ pub unsafe extern "C" fn ayize_rt_closure_new(fn_ptr: *const (), n_captures: i64
     (*p).fn_ptr = fn_ptr;
     let cap = if n_captures < 0 { 0 } else { n_captures as usize };
     (*p).captures = Box::into_raw(Box::new(Vec::with_capacity(cap)));
+    (*p).arity = -1; // desconhecida até o codegen a fixar (ver `ayize_rt_closure_set_arity`)
     LIVE.fetch_add(1, Ordering::Relaxed);
     AyValue { tag: TAG_CLOSURE, payload: p as usize as i64 }
+}
+
+/// Fixa a aridade declarada (nº de parâmetros) de uma closure. O codegen chama-a logo após
+/// `ayize_rt_closure_new`, com a contagem de parâmetros da lambda içada (sem o `env`). Tag errado →
+/// E0510 (defensivo).
+///
+/// # Safety
+/// `v` tem de ser um `AyValue` `TAG_CLOSURE` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_set_arity(v: AyValue, arity: i64) {
+    if v.tag != TAG_CLOSURE {
+        set_dyn_error(ERR_TYPE);
+        return;
+    }
+    let p = v.as_ptr() as *mut AyClosure;
+    (*p).arity = arity;
+}
+
+/// A aridade declarada de uma closure (`-1` se desconhecida). A ponte (`ayize-rt-std`) usa-a para
+/// validar o nº de argumentos de um callback de HOF antes de invocar (E0581, como o interpretador).
+///
+/// # Safety
+/// `v` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_closure_arity(v: AyValue) -> i64 {
+    if v.tag != TAG_CLOSURE {
+        set_dyn_error(ERR_TYPE);
+        return -1;
+    }
+    let p = v.as_ptr() as *const AyClosure;
+    (*p).arity
 }
 
 /// Acrescenta uma captura ao ambiente de uma closure (na ordem da análise de capturas). RETÉM o
