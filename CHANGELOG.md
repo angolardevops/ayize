@@ -3,6 +3,20 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.43.0] — 2026-06-25
+
+AEP-0023 f2 — **gather de `Frame` pela rede** (o inverso de `shard`, fecha o lado distribuído).
+
+- **`Transport::all_gather_bytes(&[u8]) -> Vec<Vec<u8>>`** — all-gather sobre blobs opacos (cada rank
+  recebe o blob de todos, por ordem de rank). Implementado no `TcpTransport` (estrela) + `SingleRank`
+  (world=1) novo; backends sem suporte devolvem E0537 explícito (nunca silêncio).
+- **`Frame::to_bytes`/`from_bytes`** — serialização binária compacta e **sem dependências** (não usa
+  Arrow IPC; o `Cell` a nível de byte, LE; buffer truncado → E0537).
+- **`Frame::all_gather(t)`** + **`Frame::vconcat`** — cada rank serializa o seu shard, troca-os e
+  reconstrói o Frame COMPLETO por ordem de rank (inverso exato de `shard`). API Rust (mesmo tier que
+  `train_batch_distributed`). Testes: round-trip dos 5 tipos, `vconcat`=inverso-de-`shard`, e
+  end-to-end pela REDE (`tcp_frame_all_gather_reconstroi_o_dataset`, 3 ranks, só TCP loopback).
+
 ## [0.42.2] — 2026-06-25
 
 Limpeza da taxonomia de falha-silenciosa do CUDA (Pike — fonte única). A lógica "avisa alto + respeita

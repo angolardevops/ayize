@@ -251,6 +251,119 @@ impl Frame {
         Ok(Frame { names: self.names.clone(), cols })
     }
 
+    /// Concatena `frames` por LINHAS (todos com o MESMO esquema — nomes/ordem de colunas). É o inverso
+    /// de `shard`: `vconcat(&[df.shard(0,w), …, df.shard(w-1,w)]) == df`. Erro de esquema → E0562.
+    pub fn vconcat(frames: &[Frame]) -> Result<Frame, String> {
+        let Some(first) = frames.first() else {
+            return Ok(Frame::empty());
+        };
+        for f in &frames[1..] {
+            if f.names != first.names {
+                return Err(err(Code::E0562, "vconcat: frames must share the same schema (column names/order)"));
+            }
+        }
+        let cols = (0..first.names.len())
+            .map(|ci| frames.iter().flat_map(|f| f.cols[ci].iter().cloned()).collect())
+            .collect();
+        Ok(Frame { names: first.names.clone(), cols })
+    }
+
+    /// Serializa o Frame num formato binário compacto, auto-descritivo e **sem dependências** (o
+    /// `Cell` a nível de byte) — o blob que `Transport::all_gather_bytes` troca entre ranks. LE.
+    /// Formato: `[u32 ncols]`, depois por coluna `[u32 nome_len][nome][u32 nrows][nrows células]`,
+    /// célula = `[u8 tag]` + payload (0=Null, 1=Int i64, 2=Float f64, 3=Str u32+utf8, 4=Bool u8).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&(self.cols.len() as u32).to_le_bytes());
+        for (name, col) in self.names.iter().zip(&self.cols) {
+            let nb = name.as_bytes();
+            b.extend_from_slice(&(nb.len() as u32).to_le_bytes());
+            b.extend_from_slice(nb);
+            b.extend_from_slice(&(col.len() as u32).to_le_bytes());
+            for cell in col {
+                match cell {
+                    Cell::Null => b.push(0),
+                    Cell::Int(i) => {
+                        b.push(1);
+                        b.extend_from_slice(&i.to_le_bytes());
+                    }
+                    Cell::Float(f) => {
+                        b.push(2);
+                        b.extend_from_slice(&f.to_le_bytes());
+                    }
+                    Cell::Str(s) => {
+                        b.push(3);
+                        let sb = s.as_bytes();
+                        b.extend_from_slice(&(sb.len() as u32).to_le_bytes());
+                        b.extend_from_slice(sb);
+                    }
+                    Cell::Bool(x) => {
+                        b.push(4);
+                        b.push(*x as u8);
+                    }
+                }
+            }
+        }
+        b
+    }
+
+    /// Inverso de `to_bytes`. Buffer truncado/corrupto → E0537 explícito (nunca falha em silêncio).
+    pub fn from_bytes(data: &[u8]) -> Result<Frame, String> {
+        let bad = || err(Code::E0537, "frame.from_bytes: truncated or corrupt buffer");
+        let mut p = 0usize;
+        let take = |p: &mut usize, n: usize| -> Result<&[u8], String> {
+            if *p + n > data.len() {
+                return Err(bad());
+            }
+            let s = &data[*p..*p + n];
+            *p += n;
+            Ok(s)
+        };
+        let rd_u32 = |p: &mut usize| -> Result<usize, String> {
+            Ok(u32::from_le_bytes(take(p, 4)?.try_into().unwrap()) as usize)
+        };
+        let ncols = rd_u32(&mut p)?;
+        let mut names = Vec::with_capacity(ncols);
+        let mut cols = Vec::with_capacity(ncols);
+        for _ in 0..ncols {
+            let nl = rd_u32(&mut p)?;
+            let name = String::from_utf8(take(&mut p, nl)?.to_vec()).map_err(|_| bad())?;
+            let nrows = rd_u32(&mut p)?;
+            let mut col = Vec::with_capacity(nrows);
+            for _ in 0..nrows {
+                let tag = take(&mut p, 1)?[0];
+                let cell = match tag {
+                    0 => Cell::Null,
+                    1 => Cell::Int(i64::from_le_bytes(take(&mut p, 8)?.try_into().unwrap())),
+                    2 => Cell::Float(f64::from_le_bytes(take(&mut p, 8)?.try_into().unwrap())),
+                    3 => {
+                        let sl = rd_u32(&mut p)?;
+                        Cell::Str(String::from_utf8(take(&mut p, sl)?.to_vec()).map_err(|_| bad())?)
+                    }
+                    4 => Cell::Bool(take(&mut p, 1)?[0] != 0),
+                    _ => return Err(bad()),
+                };
+                col.push(cell);
+            }
+            names.push(name);
+            cols.push(col);
+        }
+        Ok(Frame { names, cols })
+    }
+
+    /// **all-gather distribuído** (AEP-0023 f2): cada rank serializa o SEU Frame (tipicamente um shard
+    /// de `df.shard`), troca-os por `Transport::all_gather_bytes`, e reconstrói o Frame COMPLETO
+    /// concatenando os shards por ORDEM DE RANK — o inverso EXATO de `shard`. Todos os ranks têm de
+    /// passar o MESMO esquema (nomes/ordem de colunas), senão E0562.
+    pub fn all_gather<T: crate::transport::Transport>(&self, t: &mut T) -> Result<Frame, String> {
+        let blobs = t.all_gather_bytes(&self.to_bytes())?;
+        let frames = blobs
+            .iter()
+            .map(|b| Frame::from_bytes(b))
+            .collect::<Result<Vec<_>, _>>()?;
+        Frame::vconcat(&frames)
+    }
+
     /// Materializa as colunas `cols` (todas numéricas) num `Tensor` 2-D `[nrows, cols.len()]`
     /// row-major — a ponte `df.values` para o mundo numérico/GPU. Erro em coluna inexistente,
     /// não-numérica, ou célula `Null` (uma matriz densa não tem buracos). `cols` vazio → todas as
@@ -1239,5 +1352,49 @@ mod tests {
                 assert_eq!(first as usize, start, "shard {rank} começa na linha de partition");
             }
         }
+    }
+
+    #[test]
+    fn to_from_bytes_roundtrip_todos_os_tipos() {
+        // Serialização cobre os 5 tipos de célula (incl. Null, Str com utf8 multibyte) e dá round-trip.
+        let f = Frame::from_cols(vec![
+            ("i".into(), vec![Cell::Int(-7), Cell::Null, Cell::Int(42)]),
+            ("f".into(), vec![Cell::Float(1.5), Cell::Float(-0.0), Cell::Null]),
+            ("s".into(), vec![Cell::Str("ção".into()), Cell::Str(String::new()), Cell::Str("x".into())]),
+            ("b".into(), vec![Cell::Bool(true), Cell::Bool(false), Cell::Null]),
+        ])
+        .unwrap();
+        let back = Frame::from_bytes(&f.to_bytes()).unwrap();
+        assert_eq!(back.names, f.names);
+        assert_eq!(back.cols, f.cols);
+        // buffer truncado → erro explícito, não pânico nem frame parcial.
+        let bytes = f.to_bytes();
+        assert!(Frame::from_bytes(&bytes[..bytes.len() - 3]).is_err(), "truncado → Err");
+    }
+
+    #[test]
+    fn vconcat_e_o_inverso_de_shard() {
+        // vconcat(shard(0..world)) reconstrói o frame original — o contrato de `all_gather`.
+        let f = Frame::from_cols(vec![
+            ("a".into(), (0..10).map(Cell::Int).collect()),
+            ("lbl".into(), (0..10).map(|i| Cell::Str(format!("r{i}"))).collect()),
+        ])
+        .unwrap();
+        let shards: Vec<Frame> = (0..3).map(|r| f.shard(r, 3).unwrap()).collect();
+        let reunido = Frame::vconcat(&shards).unwrap();
+        assert_eq!(reunido.names, f.names);
+        assert_eq!(reunido.cols, f.cols, "vconcat(shards) == frame original");
+        // esquema divergente → erro.
+        let outro = Frame::from_cols(vec![("z".into(), vec![Cell::Int(0)])]).unwrap();
+        assert!(Frame::vconcat(&[f.clone(), outro]).is_err(), "esquemas diferentes → Err");
+    }
+
+    #[test]
+    fn all_gather_world1_devolve_self() {
+        // Com 1 rank (transporte trivial), all_gather == o próprio frame.
+        let f = Frame::from_cols(vec![("a".into(), vec![Cell::Int(1), Cell::Int(2)])]).unwrap();
+        let mut t = crate::transport::SingleRank;
+        let g = f.all_gather(&mut t).unwrap();
+        assert_eq!(g.cols, f.cols);
     }
 }
