@@ -465,6 +465,23 @@ fn ck(res: CUresult, what: &str) {
     panic!("CUDA: {what} failed — {meaning} (code {res})");
 }
 
+/// Localiza um diretório de includes do CUDA toolkit que contenha `cuda_fp16.h`/`cuda_bf16.h`
+/// (necessários aos kernels de precisão mista). Procura por env (`CUDA_HOME`/`CUDA_PATH`/`CUDA_ROOT`)
+/// e depois pelos caminhos usuais. `None` se não encontrar — sem ele, o NVRTC sem headers built-in
+/// falha a compilar TODO o módulo de kernels (e a GPU fica silenciosamente desativada).
+fn cuda_include_dir() -> Option<String> {
+    use std::path::Path;
+    let mut cands: Vec<String> = Vec::new();
+    for var in ["CUDA_HOME", "CUDA_PATH", "CUDA_ROOT"] {
+        if let Ok(p) = std::env::var(var) {
+            cands.push(format!("{p}/include"));
+        }
+    }
+    cands.push("/usr/local/cuda/include".to_string());
+    cands.push("/usr/include".to_string());
+    cands.into_iter().find(|d| Path::new(d).join("cuda_fp16.h").exists())
+}
+
 /// Compila os kernels CUDA C para PTX com o NVRTC (arquitetura default — os kernels só usam
 /// construções portáveis, sem intrínsecas que exijam headers do device). `None` (com log em
 /// stderr) se falhar. O driver faz JIT do PTX para o SASS do device real no `cuModuleLoadData`.
@@ -483,7 +500,17 @@ unsafe fn compile_ptx(src: &str) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let res = nvrtcCompileProgram(prog, 0, ptr::null());
+    // Passa `-I<cuda>/include` ao NVRTC para que `#include <cuda_fp16.h>`/`<cuda_bf16.h>` resolvam
+    // (os kernels f16/bf16 dependem deles). Sem isto e sem headers built-in, o módulo INTEIRO não
+    // compila e a GPU desativa-se em silêncio.
+    let inc_opt = cuda_include_dir().and_then(|d| CString::new(format!("-I{d}")).ok());
+    let opts: Vec<*const c_char> = inc_opt.iter().map(|o| o.as_ptr()).collect();
+    let (n_opts, opts_ptr) = if opts.is_empty() {
+        (0, ptr::null())
+    } else {
+        (opts.len() as c_int, opts.as_ptr())
+    };
+    let res = nvrtcCompileProgram(prog, n_opts, opts_ptr);
     if res != 0 {
         let mut log_sz = 0usize;
         nvrtcGetProgramLogSize(prog, &mut log_sz);

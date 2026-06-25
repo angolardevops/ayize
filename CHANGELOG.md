@@ -3,6 +3,29 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.41.0] — 2026-06-25
+
+Sprint "tail-green" (cont.) — uma correção de **falha silenciosa** crítica no backend CUDA e o
+fecho do gap do Raschka (gradcheck causal do backward GPU).
+
+### Correção crítica — backend CUDA estava silenciosamente desativado (Graydon)
+- **NVRTC sem caminho de includes:** depois de os kernels f16/bf16 passarem a `#include <cuda_fp16.h>`/
+  `<cuda_bf16.h>`, o `compile_ptx` continuava a chamar `nvrtcCompileProgram` com **zero opções** — sem
+  headers built-in, a compilação do módulo INTEIRO falhava (`could not open source file
+  "cuda_fp16.h"`), `CudaDevice::try_new()` devolvia `None` e **toda a GPU CUDA desativava-se em
+  silêncio**. Os testes `gpu-cuda` passavam por **saltarem** (`sem GPU CUDA — teste saltado`), não por
+  validarem — a afirmação "validado em hardware" era um falso-verde.
+- **Correção:** `compile_ptx` localiza um diretório de includes do CUDA toolkit (`CUDA_HOME`/
+  `CUDA_PATH`/`CUDA_ROOT`, depois `/usr/local/cuda/include`, `/usr/include`) que contenha
+  `cuda_fp16.h` e passa `-I<dir>` ao NVRTC. Com a correção, os **17 testes `ayize-hal` + 380 testes
+  `ayize-stdlib` correm de facto em hardware** (RTX 2000 Ada, sm_89) — **0 saltados**.
+
+### AEP-0024/0020 — gradcheck causal do backward GPU ao nível autograd (Raschka)
+- Novo `attention_backward_gpu_causal_do_nao_trivial_igual_ao_cpu`: valida o backward da
+  flash-attention no device no caso **CAUSAL com `dO` não-trivial** (`loss = Σ out⊙w`) contra o
+  backward analítico CPU f64 (tol `2e-2`). Corre em hardware. Fecha o gap que só cobria
+  não-causal/`dO=1`.
+
 ## [0.40.0] — 2026-06-25
 
 Sprint "tail-green" do painel — fechar os achados em aberto do AEP-0024 (precisão mista n-d e máscara
