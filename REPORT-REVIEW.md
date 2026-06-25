@@ -12,6 +12,8 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.42.x (confirmação: MAJORs fechados) | 2026-06-25 | 9.6* | 9.0* | **9.4** | 9.3* | **9.2** | **9.5** |
+| 0.41.0 (re-review: arco tail-green) | 2026-06-25 | **9.6** | 9.0 | 9.1 | 9.3 | 9.0 | 9.5 |
 | 0.38.0 (re-review: roteiro AEP 0023–0025) | 2026-06-25 | **9.7** | **9.4** | **9.4** | **9.0** | **9.5** | **9.6** |
 | 0.33.0 (re-review: S1–S6 confirmados) | 2026-06-25 | **9.6** | **9.5** | **9.2** | **9.0** | 9.2 | **9.7** |
 | 0.32.0 (caça a bugs + gaps) | 2026-06-25 | **9.4** | 9.2 | **8.6** | **8.6** | **9.3** | 8.7 |
@@ -35,6 +37,39 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 | 0.1.9 | 2026-06-19 | 7.5 | 6.5 | 6.0 | 3.0 | 3.5 | 9.0 |
 
 ---
+
+## 0.41.0 — 2026-06-25 (Re-review do arco tail-green + fixes em v0.42.0)
+
+Painel re-revisto sobre o arco **tail-green** (v0.40–v0.41: f16/bf16 rank>2, máscara de padding +
+guarda de linha-zero, **correção da falha-silenciosa do CUDA**, gradcheck causal GPU). Média ~9.25.
+Achados (todos fechados em **v0.42.0**):
+
+- ~~**CUDA ainda desativava em silêncio sem headers** (Graydon MAJOR, Guido MAJOR).~~ → `try_new`
+  distingue ausência-de-driver (skip) de driver-presente-mas-kernels-não-compilam (DEFEITO → aviso
+  alto com causa+remédio); `AYIZE_REQUIRE_CUDA=1` = modo estrito (erro duro p/ CI em GPU);
+  `cuda_include_dir` exige fp16 **E** bf16.
+- ~~**Máscara de padding órfã — inalcançável na ML** (Hugunin MAJOR; +Pike/Guido/McKinney).~~ →
+  `ag::attention_masked` (autograd fwd+bwd, grad-zero nas chaves mascaradas) + `model::
+  causal_attention_masked`/`multi_head_attention_masked` + gradchecks.
+- ~~**Falso-verde "validados em hardware" não anotado no histórico** (Raschka MAJOR).~~ → anotado no
+  ponto da afirmação (CHANGELOG v0.33–0.38) + nota de honestidade no AEP-0024.
+- ~~**`matmul_mixed` round-map duplicado; assimetria de precisão rank>2 não documentada** (Pike/Guido/
+  Hugunin MINOR).~~ → helper `rounded` único; documentado (código + MODULES.md).
+- ~~**Sem teste de valor para rank>2 f16** (McKinney MINOR).~~ → teste de valor adicionado.
+- ~~**Tolerância absoluta fraca nos gradchecks GPU** (Raschka MINOR).~~ → tolerância mista
+  `atol + rtol·|want|`.
+
+Itens deixados como roteiro (não-bloqueadores): expor a máscara no `.az`/gpt e no caminho GPU+backward;
+kernel GPU `bmm` com strides de difusão; armazenamento f16; wgpu `shader-f16`; substituir o idioma
+skip-pass por um SKIPPED visível (Graydon MINOR estrutural — mitigado por `AYIZE_REQUIRE_CUDA`).
+
+**Confirmação (v0.42.0, re-review focado dos 3 que levantaram MAJORs):** Graydon **9.4** ("ambos os
+achados genuinamente fechados; modo estrito apanha a regressão"), Hugunin **9.2** ("máscara alcançável
+no grafo com grad-zero exato e gradcheck sólido"), Raschka **9.5** ("falso-verde retratado no ponto da
+afirmação; tolerância mista sólida"). Os MAJORs estão FECHADOS. Dois MINOR residuais novos (doc
+understatement do AEP-0024/README; `get_function` silencioso) fechados em **v0.42.1**. Pike/Guido/
+McKinney (`*`) não re-corridos nesta confirmação focada — só tinham MINORs, todos endereçados em
+v0.42.0; scores transportados.
 
 ## 0.27.0 — 2026-06-24 (Arco AEP-20/21: revisão do painel + fixes a 100%)
 
