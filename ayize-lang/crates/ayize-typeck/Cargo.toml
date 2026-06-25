@@ -1,6 +1,6 @@
 [package]
 name = "ayize-typeck"
-version = "0.42.2"
+version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
 description = "Sistema de tipos da Ayize: inferência por unificação + diagnósticos (Parte 6)."
