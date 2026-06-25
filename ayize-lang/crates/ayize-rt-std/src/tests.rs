@@ -810,3 +810,50 @@ fn effect_leak_free_loop() {
     let _ = std::fs::remove_file(&path);
     assert!(best <= 0, "effect loop must return to baseline — no leaks in the bridge (delta {best})");
 }
+
+// ── REGRESSÃO (painel Guido, re-review v0.33.0): o trampolim de callback (`invoke_native_closure`)
+// limpa o flag de erro antes de invocar o callback (para distinguir um erro DO callback do estado
+// anterior). Mas no AOT a execução continua após um erro (o flag só é verificado no fim), por isso
+// um HOF que corra DEPOIS de uma chamada de ponte falhada NÃO pode apagar esse erro — senão o
+// programa terminava com exit 0. O fix preserva o erro PRÉ-EXISTENTE através do trampolim. ──────
+
+/// Callback nativo de 0-args que devolve um inteiro (sem erro próprio).
+unsafe extern "C" fn cb_clean_0(_env: *const ()) -> AyValue {
+    ayize_rt_box_int(7)
+}
+
+/// Callback nativo de 0-args que acende o flag de erro (599) e devolve nil — simula um `?`/overflow
+/// dentro do callback.
+unsafe extern "C" fn cb_errors_0(_env: *const ()) -> AyValue {
+    ayize_rt_set_dyn_error(599);
+    ayize_rt_box_nil()
+}
+
+#[test]
+fn trampoline_preserves_prior_dyn_error_on_clean_callback() {
+    unsafe {
+        ayize_rt_dyn_error_clear();
+        ayize_rt_set_dyn_error(537); // erro PRÉ-EXISTENTE (ex.: chamada de ponte falhada antes do HOF)
+        let r = invoke_native_closure(cb_clean_0 as *const (), std::ptr::null(), &[]);
+        assert!(r.is_ok(), "callback limpo deve devolver Ok");
+        assert_eq!(
+            ayize_rt_dyn_error(),
+            537,
+            "o erro anterior tem de SOBREVIVER ao trampolim (senão o AOT engole-o e sai 0)"
+        );
+        ayize_rt_dyn_error_clear();
+    }
+}
+
+#[test]
+fn trampoline_reports_callback_error_without_losing_prior() {
+    unsafe {
+        ayize_rt_dyn_error_clear();
+        ayize_rt_set_dyn_error(537); // erro anterior
+        let r = invoke_native_closure(cb_errors_0 as *const (), std::ptr::null(), &[]);
+        assert!(r.is_err(), "o erro DO callback (599) tem de ser reportado");
+        // E o erro anterior não se perde por reportar o do callback.
+        assert_eq!(ayize_rt_dyn_error(), 537, "o erro anterior tem de ser restaurado");
+        ayize_rt_dyn_error_clear();
+    }
+}

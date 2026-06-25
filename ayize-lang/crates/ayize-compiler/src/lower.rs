@@ -3487,15 +3487,14 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     // `xs.map(f)`/`filter`/`reduce`/`find`/`position`/`sort_by`/`flat_map`. O receptor
                     // já é um `AyValue`; despacha pela ponte (o callback marshala como `NativeClosure`,
                     // como no caminho de lista tipada). Resultado `Dynamic` (lista ou escalar). Puros —
-                    // a mutação in-place (push/sort) sobre dinâmico continua em fallback.
-                    (m, _) if crate::stdlib_allow::is_list_hof(m) => {
-                        return lower_dyn_bridge_method(ctx, bv, name, args);
-                    }
-                    // Métodos de lista de VALOR PURO sobre um dinâmico que (em runtime) é uma lista —
-                    // sum/sort/unique/min/max/join/… (os nomes que também são métodos de string já
-                    // casaram em `is_str_method` acima, sem ambiguidade). Mesma ponte; o runtime
-                    // verifica o tipo real. Mutantes (push/pop) continuam em fallback. (painel Pike)
-                    (m, _) if crate::stdlib_allow::is_list_value_method(m) => {
+                    // a mutação in-place (push/sort) sobre dinâmico continua em fallback. Inclui
+                    // também os métodos de VALOR PURO (sum/sort/unique/min/max/join/…) — os nomes que
+                    // também são de string já casaram em `is_str_method` acima, sem ambiguidade; o
+                    // runtime verifica o tipo real. Mutantes (push/pop) continuam em fallback. (Pike)
+                    (m, _)
+                        if crate::stdlib_allow::is_list_hof(m)
+                            || crate::stdlib_allow::is_list_value_method(m) =>
+                    {
                         return lower_dyn_bridge_method(ctx, bv, name, args);
                     }
                     _ => return ctx.poison(),
@@ -3652,16 +3651,6 @@ fn lower_std_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> M
     r
 }
 
-/// Baixa uma função de ordem superior de LISTA com callback (`xs.map(f)`, `xs.filter(f)`,
-/// `xs.reduce(f, init)`, `xs.find(f)`, `xs.sort_by(f)`, `xs.flat_map(f)`, `xs.position(f)`) — AEP-0022
-/// Fase 3. Converte a lista receptora num `AyValue` dinâmico *tagged* (`ScalarListToDyn` para listas
-/// escalares; `box_to_dynamic` para dinâmicas), boxa cada argumento (o callback é uma `Lambda` →
-/// `ClosureNew` → já `Dynamic`; um `init` escalar boxa-se), e emite `StdMethod { recv, method, args }`.
-/// A ponte (`ayize_rt_method`) despacha por `eval::dispatch_builtin_method` (a lógica do
-/// interpretador), marshalando o callback como um `Value::NativeClosure` (trampolim) que chama de
-/// volta o `fn_ptr` nativo — equivalência por construção. O resultado é `Ty::Dynamic` (uma lista para
-/// `map`/`filter`/`sort_by`/`flat_map`; um escalar para `reduce`/`find`/`position`). Um argumento
-/// não-boxável → fallback honesto.
 /// Baixa um método de lista (HOF com callback `map`/`filter`/… OU valor-puro `sum`/`reverse`/`sort`/
 /// `contains`/…) pela ponte `StdMethod` → `dispatch_builtin_method` — a MESMA lógica do interpretador,
 /// logo equivalência por construção. Marshala o receptor (lista escalar → `ScalarListToDyn`; já

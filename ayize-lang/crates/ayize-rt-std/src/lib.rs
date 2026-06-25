@@ -586,7 +586,7 @@ unsafe fn finish(r: Result<Value, String>) -> AyValue {
 /// Resolve o módulo + a função pelo MESMO despacho do interpretador (`load_module(module)` +
 /// `items.get(func)` → o `NativeFn`), marshala cada `AyValue` arg → `Value`, chama-o e marshala o
 /// `Value` resultado → `AyValue`. `Err` da stdlib → flag de erro + Nil. Um arg fora do valor-puro
-/// (Object/…) → flag E0598 + Nil. Devolve um `AyValue` que o chamador DETÉM (libertado por
+/// (Object/…) → flag E0539 + Nil. Devolve um `AyValue` que o chamador DETÉM (libertado por
 /// `ayize_rt_val_release`).
 ///
 /// # Safety
@@ -638,7 +638,7 @@ pub unsafe extern "C" fn ayize_rt_call(
 /// **Chamada de método de objecto opaco:** `recv.method(args...)` — ex.: `dt.millis()`.
 ///
 /// FASE 1 só suporta receptores de VALOR-PURO (sem `Object`). Um receptor `Object` (Tensor/Frame/
-/// …) é Fase 2 → a ponte acende E0598 e devolve Nil. Os métodos sobre tipos de valor (Str/List/
+/// …) é Fase 2 → a ponte acende E0539 e devolve Nil. Os métodos sobre tipos de valor (Str/List/
 /// Map/Set) já são tratados pelo lowering como instruções nativas dedicadas, por isso esta função
 /// existe principalmente para fechar a ABI (e o caminho Fase 2). Reutiliza `call_method` quando o
 /// receptor é, de facto, um `Object`.
