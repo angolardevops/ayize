@@ -188,6 +188,10 @@ pub fn is_object_fn(module: &str, func: &str) -> bool {
         "regex" => &["new"],
         // PRNG com estado (objecto mutável partilhado — aliasing via a célula refcontada).
         "random" => &["Rng"],
+        // Frame/Column a partir de VALORES (sem IO): `data.from_cols(map)`/`from_rows(list)`/
+        // `frame()`/`column(list)`. Os construtores por IO (`from_csv`/`read_parquet`) ficam de fora
+        // (Fase 4 IO). Devolvem um Object nu (falha → erro de runtime, não Result). AEP-0023 f3.
+        "data" => &["from_rows", "from_cols", "frame", "column"],
         _ => return false,
     };
     allowed.contains(&func)
@@ -210,6 +214,9 @@ pub fn fn_returns_object(module: &str, func: &str) -> bool {
             | ("complex", "new" | "i")
             // regex.new → Result<Regex>; random.Rng → Rng nu.
             | ("random", "Rng")
+            // data: from_rows/from_cols/frame/column devolvem um Frame/Column nu (falha → erro de
+            // runtime, não Result) → marca Object p/ encadear `.group_by(...)`/`.select(...)`. AEP-0023 f3.
+            | ("data", "from_rows" | "from_cols" | "frame" | "column")
     )
 }
 
@@ -295,6 +302,16 @@ pub fn method_returns_object(method: &str) -> bool {
             | "conj"
             // Var (autograd) → Tensor nu: value/grad.
             | "value" | "grad"
+            // Frame (data) → Frame/Tensor/Column nu — encadeamento de pipelines no nativo (AEP-0023):
+            // `df.filter(m).group_by(k).to_tensor()`. Só métodos que devolvem um Object (os que dão
+            // valor — nrows/to_csv/sum/schema — NÃO entram, para não marcar um valor como Object). O
+            // despacho é gated em `DynKind::Object`, por isso não colide com métodos de lista/string,
+            // e estes nomes não pertencem a outro tipo de Object (sem falso-positivo entre objectos).
+            | "head" | "select" | "shard" | "group_by" | "join" | "sort"
+            | "fillna" | "dropna" | "with_column" | "rename" | "pivot" | "to_tensor" | "col"
+            // (`filter` é também HOF de lista, mas essa via é `lower_list_bridge_method`, não este
+            // caminho gated-em-Object; aqui só chega quando o receptor é COMPROVADAMENTE um Frame.)
+            | "filter"
     )
 }
 

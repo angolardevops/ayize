@@ -229,6 +229,28 @@ impl Frame {
         Ok(&self.cols[self.col_idx(name)?])
     }
 
+    /// Partição por LINHAS para o rank `rank` de `world` (data-parallel; AEP-0023). Blocos
+    /// contíguos determinísticos `[rank*n/world, (rank+1)*n/world)` — a MESMA regra de
+    /// `zero::partition`/`dataset.shard`, por isso a união dos `world` shards reconstrói o frame
+    /// (sem sobreposição, sem perda). Preserva o esquema (nomes + ordem das colunas). Sem
+    /// comunicação: cada rank fatia o seu frame local.
+    pub fn shard(&self, rank: usize, world: usize) -> Result<Frame, String> {
+        if world == 0 || rank >= world {
+            return Err(crate::codes::err(
+                Code::E0534,
+                format!("shard: rank {rank} out of range for world {world}"),
+            ));
+        }
+        let n = self.nrows();
+        let (lo, hi) = (n * rank / world, n * (rank + 1) / world);
+        let cols = self
+            .cols
+            .iter()
+            .map(|c| c[lo..hi].to_vec())
+            .collect::<Vec<_>>();
+        Ok(Frame { names: self.names.clone(), cols })
+    }
+
     /// Materializa as colunas `cols` (todas numéricas) num `Tensor` 2-D `[nrows, cols.len()]`
     /// row-major — a ponte `df.values` para o mundo numérico/GPU. Erro em coluna inexistente,
     /// não-numérica, ou célula `Null` (uma matriz densa não tem buracos). `cols` vazio → todas as
@@ -1178,5 +1200,32 @@ mod tests {
         let f = Frame::from_cols(vec![("x".into(), vec![Cell::Float(1.0), Cell::Null])]).unwrap();
         let e = f.to_tensor(&["x".into()]).expect_err("coluna explícita com nulo deve errar");
         assert!(e.contains("E0546") && e.contains("dropna"), "erro deve dar dica: {e}");
+    }
+
+    /// AEP-0023: `shard(rank, world)` particiona por linhas em blocos contíguos; a UNIÃO dos shards
+    /// reconstrói o frame (sem sobreposição, sem perda), preservando o esquema.
+    #[test]
+    fn shard_particiona_sem_perda_nem_sobreposicao() {
+        let f = Frame::from_cols(vec![
+            ("a".into(), (0..10).map(Cell::Int).collect()),
+            ("b".into(), (0..10).map(|i| Cell::Int(i * 10)).collect()),
+        ])
+        .unwrap();
+        let world = 3;
+        let mut total = 0;
+        let mut reunido: Vec<i64> = Vec::new();
+        for rank in 0..world {
+            let s = f.shard(rank, world).unwrap();
+            assert_eq!(s.names, f.names, "esquema preservado");
+            total += s.nrows();
+            for c in &s.cols[0] {
+                if let Cell::Int(n) = c {
+                    reunido.push(*n);
+                }
+            }
+        }
+        assert_eq!(total, 10, "a soma das linhas dos shards = nrows original");
+        assert_eq!(reunido, (0..10).collect::<Vec<_>>(), "união ordenada = coluna original");
+        assert!(f.shard(3, 3).is_err(), "rank fora de alcance → erro");
     }
 }
