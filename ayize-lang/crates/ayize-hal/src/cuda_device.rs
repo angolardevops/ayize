@@ -479,7 +479,26 @@ fn cuda_include_dir() -> Option<String> {
     }
     cands.push("/usr/local/cuda/include".to_string());
     cands.push("/usr/include".to_string());
-    cands.into_iter().find(|d| Path::new(d).join("cuda_fp16.h").exists())
+    // Os kernels incluem cuda_fp16.h E cuda_bf16.h — exige AMBOS, senão um `-I` "plausível" mas
+    // incompleto deixaria o NVRTC falhar no segundo include (e a GPU desativava em silêncio na mesma).
+    cands.into_iter().find(|d| {
+        let p = Path::new(d);
+        p.join("cuda_fp16.h").exists() && p.join("cuda_bf16.h").exists()
+    })
+}
+
+/// O driver CUDA está presente mas a inicialização do device falhou por um DEFEITO (≠ ausência de
+/// hardware): avisa ALTO (em vez de degradar para CPU em silêncio — a falha-silenciosa que motivou
+/// este código) e, se `AYIZE_REQUIRE_CUDA` estiver definido, transforma a falha num erro duro
+/// (modo estrito, p/ CI em runners com GPU não mascarar uma regressão de configuração).
+fn cuda_defect(reason: &str) -> Option<CudaDevice> {
+    eprintln!(
+        "ayize: CUDA driver presente mas o backend não inicializou — {reason}. A cair no backend CPU/wgpu."
+    );
+    if std::env::var_os("AYIZE_REQUIRE_CUDA").is_some() {
+        panic!("AYIZE_REQUIRE_CUDA definido mas o backend CUDA não inicializou — {reason}");
+    }
+    None
 }
 
 /// Compila os kernels CUDA C para PTX com o NVRTC (arquitetura default — os kernels só usam
@@ -534,6 +553,11 @@ impl CudaDevice {
     pub fn try_new() -> Option<Self> {
         unsafe {
             if cuInit(0) != 0 {
+                // Ausência legítima de driver/GPU → skip silencioso (a rota cai p/ wgpu/CPU). MAS se o
+                // utilizador EXIGIU CUDA (`AYIZE_REQUIRE_CUDA`), é um erro duro — não mascarar.
+                if std::env::var_os("AYIZE_REQUIRE_CUDA").is_some() {
+                    panic!("AYIZE_REQUIRE_CUDA definido mas não há driver CUDA (cuInit falhou)");
+                }
                 return None;
             }
             let mut dev: CUdevice = 0;
@@ -552,10 +576,16 @@ impl CudaDevice {
             }
             cuCtxSetCurrent(ctx);
 
-            let ptx = compile_ptx(KERNELS)?;
+            // O driver existe (cuInit/cuDeviceGet/ctx OK). A partir daqui, uma falha NÃO é "sem
+            // hardware" — é um DEFEITO (tipicamente cuda_fp16.h/cuda_bf16.h não encontrados pelo NVRTC).
+            // Falar ALTO em vez de degradar para CPU em silêncio (a falha-silenciosa que este arco caça).
+            let ptx = match compile_ptx(KERNELS) {
+                Some(p) => p,
+                None => return cuda_defect("os kernels NVRTC não compilaram (cuda_fp16.h/cuda_bf16.h não encontrados? define CUDA_HOME/CUDA_PATH ou instala o CUDA toolkit)"),
+            };
             let mut module: CUmodule = ptr::null_mut();
             if cuModuleLoadData(&mut module, ptx.as_ptr() as *const c_void) != 0 {
-                return None;
+                return cuda_defect("cuModuleLoadData falhou (PTX inválido para o device?)");
             }
             let matmul_fn = get_function(module, "matmul")?;
             let mm_f16_fn = get_function(module, "matmul_f16")?;

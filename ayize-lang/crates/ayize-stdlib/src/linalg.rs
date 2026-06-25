@@ -155,6 +155,7 @@ pub fn attention_masked(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: 
 /// partilhado pela atenção n-d. Por linha de query: softmax estável sobre as chaves (causal → só
 /// `j ≤ i`; `key_mask[j]==false` → chave `j` ignorada). GUARDA de linha totalmente mascarada (soma
 /// das exponenciais == 0) → linha de zeros (NUNCA NaN/÷0 — AEP-0024, painel Hugunin).
+#[allow(clippy::too_many_arguments)] // núcleo de atenção: q/k/v + s/d/scale/causal/key_mask são intrínsecos
 fn attention_2d(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64, causal: bool, key_mask: Option<&[bool]>) -> Vec<f64> {
     let mut out = vec![0.0f64; s * d];
     for i in 0..s {
@@ -444,12 +445,20 @@ pub fn matmul_bf16(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
 
 fn matmul_mixed(a: &Tensor, b: &Tensor, bf16: bool) -> Result<Tensor, String> {
     let round = if bf16 { round_bf16 } else { round_f16 };
+    // Arredonda um tensor inteiro à precisão escolhida (f16/bf16) preservando a forma — usado pelos
+    // caminhos n-d e CPU, que diferem só no destino da matmul (uma definição, sem duplicação).
+    let rounded = |t: &Tensor| Tensor {
+        shape: t.shape.clone(),
+        data: t.data.iter().map(|&x| round(x as f32) as f64).collect(),
+    };
     // n-d (rank>2): arredonda as entradas à precisão e difunde pelo `bmm` (NumPy) — dá à precisão
-    // mista a MESMA generalidade n-d do `matmul` (painel Hugunin). 2-D segue o caminho GPU/contíguo.
+    // mista a MESMA generalidade n-d do `matmul` (painel Hugunin).
+    // NOTA de precisão (Guido/Hugunin): o caminho n-d arredonda as entradas a f16/bf16 mas a matmul
+    // corre em `bmm` (acumulação f64 no CPU / GEMM f32 no GPU) — NÃO usa os kernels half-precision
+    // dedicados (que são só 2-D). Numericamente fiel (entradas já truncadas), mas sem o throughput
+    // half-precision do caminho 2-D. Documentado em MODULES.md / REPRODUCIBILITY.md.
     if a.shape.len() > 2 || b.shape.len() > 2 {
-        let ar = Tensor { shape: a.shape.clone(), data: a.data.iter().map(|&x| round(x as f32) as f64).collect() };
-        let br = Tensor { shape: b.shape.clone(), data: b.data.iter().map(|&x| round(x as f32) as f64).collect() };
-        return bmm(&ar, &br);
+        return bmm(&rounded(a), &rounded(b));
     }
     if a.shape.len() != 2 || b.shape.len() != 2 {
         return Err(err(Code::E0562, "matmul_f16/bf16 require tensors of rank >= 2"));
@@ -459,7 +468,8 @@ fn matmul_mixed(a: &Tensor, b: &Tensor, bf16: bool) -> Result<Tensor, String> {
     if k != k2 {
         return Err(err(Code::E0562, format!("matmul mixed: inner dims do not match: [{m},{k}] @ [{k2},{n}]")));
     }
-    // GPU CUDA: kernels f16/bf16 validados em hardware.
+    // GPU CUDA 2-D: kernels f16/bf16 dedicados (half-precision multiply, acumulação f32), validados
+    // em hardware.
     #[cfg(feature = "gpu-cuda")]
     if let Some(dev) = gpu_device() {
         let af: Vec<f32> = a.data.iter().map(|&x| x as f32).collect();
@@ -467,11 +477,10 @@ fn matmul_mixed(a: &Tensor, b: &Tensor, bf16: bool) -> Result<Tensor, String> {
         let r = if bf16 { dev.matmul_bf16(&af, &bf, m, n, k) } else { dev.matmul_f16(&af, &bf, m, n, k) };
         return Ok(Tensor { shape: vec![m, n], data: r.into_iter().map(|x| x as f64).collect() });
     }
-    // CPU: arredonda cada entrada à precisão escolhida, depois matmul (acumulação f64).
-    let ar: Vec<f64> = a.data.iter().map(|&x| round(x as f32) as f64).collect();
-    let br: Vec<f64> = b.data.iter().map(|&x| round(x as f32) as f64).collect();
+    // CPU 2-D: arredonda cada entrada à precisão escolhida, depois matmul (acumulação f64).
+    let (ar, br) = (rounded(a), rounded(b));
     let mut data = vec![0.0f64; m * n];
-    mm_rows(&ar, &br, 0, m, n, k, &mut data);
+    mm_rows(&ar.data, &br.data, 0, m, n, k, &mut data);
     Ok(Tensor { shape: vec![m, n], data })
 }
 
@@ -1140,6 +1149,16 @@ mod tests {
             assert!((bf16.data[i] - exact.data[i]).abs() < 5e-2, "bf16 ~ f64");
         }
         assert!(matmul_f16(&a, &a).is_err()); // dims incompatíveis
+
+        // rank>2 (McKinney): valida VALORES, não só forma — `[B,m,k]@[k,n]` arredonda e difunde via
+        // bmm; resultado == round-then-bmm e perto da ref f64 por lote.
+        let a3 = Tensor { shape: vec![2, 2, 3], data: (0..12).map(|i| 0.1 * (i as f64 + 1.0)).collect() };
+        let f16_3 = matmul_f16(&a3, &b).unwrap();
+        assert_eq!(f16_3.shape, vec![2, 2, 2]);
+        let exact3 = matmul(&a3, &b).unwrap(); // bmm f64
+        for i in 0..f16_3.data.len() {
+            assert!((f16_3.data[i] - exact3.data[i]).abs() < 1e-1, "f16 rank-3 ~ f64");
+        }
     }
 
     #[test]

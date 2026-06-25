@@ -736,8 +736,10 @@ operadores `a @ b` (matmul) e `a + b` (soma elemento-a-elemento).
 Álgebra (devolvem `Result` quando indicado): `matmul(o) -> Result` (aceita **rank>2**, difunde os
 lotes por NumPy via `bmm`), `matmul_f16(o) -> Result` / `matmul_bf16(o) -> Result` (GEMM de
 **precisão mista**, aceita **rank>2** (difunde o lote por NumPy via `bmm`): arredonda a f16/bf16 e
-acumula em alta precisão — usa os kernels CUDA validados se houver GPU, senão arredonda no CPU;
-reprodutível por **(classe de device, dtype)**, ver [REPRODUCIBILITY.md](REPRODUCIBILITY.md)),
+acumula em alta precisão. **2-D** usa os kernels CUDA half-precision dedicados (se houver GPU), senão
+CPU; **rank>2** arredonda as entradas mas corre em `bmm` (acumulação f64 CPU / GEMM f32 GPU) — fiel,
+mas **sem** os kernels half-precision dedicados (que são só 2-D). Reprodutível por **(classe de
+device, dtype)**, ver [REPRODUCIBILITY.md](REPRODUCIBILITY.md)),
 `matmul_parallel(o, threads?) -> Result`, `bmm(o) -> Result` (lotes n-d com broadcasting),
 `dot(o) -> Result`,
 `add(o)/sub(o)/mul(o)/div(o) -> Result` (elemento-a-elemento com **broadcasting NumPy**),

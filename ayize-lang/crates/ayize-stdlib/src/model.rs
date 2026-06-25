@@ -254,6 +254,32 @@ pub fn multi_head_attention(q: &Var, k: &Var, v: &Var, heads: usize) -> Var {
     ag::concat_cols(&outs)
 }
 
+/// Auto-atenção causal single-head **com máscara de padding de chaves** (`key_mask[j] == false`
+/// ignora a chave `j`, p.ex. posições de *padding* em lotes de comprimento variável). Combina a
+/// máscara causal (triangular) com a de padding; uma query sem chaves visíveis → linha de zeros (sem
+/// NaN). `q,k,v`: `[s, d]` → `[s, d]`; `key_mask`: `[s]`.
+pub fn causal_attention_masked(q: &Var, k: &Var, v: &Var, key_mask: Vec<bool>) -> Var {
+    let d = q.value().shape[1];
+    ag::attention_masked(q, k, v, 1.0 / (d as f64).sqrt(), true, key_mask)
+}
+
+/// Atenção causal **multi-head com máscara de padding**: a mesma `key_mask` (uma máscara de posições
+/// de sequência, independente da cabeça) aplica-se a todas as cabeças. `q,k,v`: `[s, d]` → `[s, d]`.
+pub fn multi_head_attention_masked(q: &Var, k: &Var, v: &Var, heads: usize, key_mask: Vec<bool>) -> Var {
+    let d = q.value().shape[1];
+    assert!(d.is_multiple_of(heads), "d ({d}) tem de ser divisível por heads ({heads})");
+    let dh = d / heads;
+    let outs: Vec<Var> = (0..heads)
+        .map(|h| {
+            let qh = ag::slice_cols(q, h * dh, dh);
+            let kh = ag::slice_cols(k, h * dh, dh);
+            let vh = ag::slice_cols(v, h * dh, dh);
+            causal_attention_masked(&qh, &kh, &vh, key_mask.clone())
+        })
+        .collect();
+    ag::concat_cols(&outs)
+}
+
 /// Atenção causal multi-head **com RoPE** (Llama/Mistral): aplica *rotary position
 /// embedding* a `q` e `k` de **cada cabeça** (dimensão `d/heads`) antes da atenção —
 /// a posição entra por rotação, sem embeddings posicionais aprendidos. `base` é a
@@ -432,6 +458,25 @@ mod tests {
         let out = causal_attention(&Var::new(z.clone()), &Var::new(z), &Var::new(v)).value();
         assert!((out.data[0] - 1.0).abs() < 1e-5 && (out.data[1] - 2.0).abs() < 1e-5); // = v[0]
         assert!((out.data[2] - 2.0).abs() < 1e-5 && (out.data[3] - 3.0).abs() < 1e-5); // = média
+    }
+
+    #[test]
+    fn causal_attention_masked_ignora_padding() {
+        // q=k=0 ⇒ scores 0; sem máscara de padding a linha 1 = média(v[0],v[1]). Mascarando a chave 0
+        // (padding), a linha 1 só vê a chave 1 ⇒ saída = v[1]. A linha 0, cuja única chave causal (0)
+        // está mascarada, fica sem chaves visíveis ⇒ ZEROS (guarda de linha-zero, sem NaN).
+        let z = Tensor::matrix(2, 2, vec![0.0, 0.0, 0.0, 0.0]).unwrap();
+        let v = Tensor::matrix(2, 2, vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+        let out = causal_attention_masked(
+            &Var::new(z.clone()),
+            &Var::new(z),
+            &Var::new(v),
+            vec![false, true], // chave 0 é padding
+        )
+        .value();
+        assert!(out.data.iter().all(|x| x.is_finite()), "sem NaN");
+        assert_eq!(&out.data[0..2], &[0.0, 0.0], "linha 0 sem chaves visíveis → zeros");
+        assert!((out.data[2] - 3.0).abs() < 1e-5 && (out.data[3] - 4.0).abs() < 1e-5); // = v[1]
     }
 
     #[test]
