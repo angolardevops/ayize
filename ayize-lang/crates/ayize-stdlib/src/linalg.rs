@@ -329,6 +329,119 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     Ok(Tensor { shape: vec![m, n], data })
 }
 
+/// Arredonda um `f32` à precisão **IEEE binary16 (f16)** (round-to-nearest-even), de volta a `f32`.
+/// Sem dependências (não há `f16` na std). Trata normais, subnormais, overflow→inf, NaN.
+fn round_f16(x: f32) -> f32 {
+    let bits = x.to_bits();
+    let sign = bits & 0x8000_0000;
+    let aexp = ((bits >> 23) & 0xff) as i32; // expoente f32 (com bias 127)
+    let mant = bits & 0x007f_ffff;
+    if aexp == 0xff {
+        // Inf/NaN → preserva (NaN vira um NaN f32 qualquer; basta não ser finito).
+        return f32::from_bits(sign | 0x7f80_0000 | if mant != 0 { 0x0040_0000 } else { 0 });
+    }
+    let e = aexp - 127 + 15; // rebias para f16
+    let half: u32 = if e >= 0x1f {
+        0x7c00 // overflow → inf (em half)
+    } else if e <= 0 {
+        if e < -10 {
+            0 // demasiado pequeno → ±0
+        } else {
+            // subnormal half: mantissa com o 1 implícito, deslocada.
+            let m = mant | 0x0080_0000;
+            let shift = (14 - e) as u32;
+            let h = m >> shift;
+            // round-to-nearest-even pelo bit deslocado + sticky.
+            let rem = m & ((1 << shift) - 1);
+            let halfway = 1u32 << (shift - 1);
+            if rem > halfway || (rem == halfway && (h & 1) == 1) { h + 1 } else { h }
+        }
+    } else {
+        // normal: 10 bits de mantissa.
+        let h = ((e as u32) << 10) | (mant >> 13);
+        let rem = mant & 0x1fff;
+        if rem > 0x1000 || (rem == 0x1000 && (h & 1) == 1) { h + 1 } else { h }
+    };
+    let h16 = (sign >> 16) | half;
+    f16_to_f32(h16 as u16)
+}
+
+/// Converte bits IEEE binary16 → `f32`.
+fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h as u32) & 0x8000) << 16;
+    let exp = ((h >> 10) & 0x1f) as u32;
+    let mant = ((h & 0x3ff) as u32) << 13;
+    let bits = if exp == 0 {
+        if mant == 0 {
+            sign // ±0
+        } else {
+            // subnormal → normaliza
+            let mut e = 127 - 15 + 1;
+            let mut m = mant;
+            while (m & 0x0080_0000) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            sign | ((e as u32) << 23) | (m & 0x007f_ffff)
+        }
+    } else if exp == 0x1f {
+        sign | 0x7f80_0000 | mant // Inf/NaN
+    } else {
+        sign | ((exp + 127 - 15) << 23) | mant
+    };
+    f32::from_bits(bits)
+}
+
+/// Arredonda um `f32` à precisão **bfloat16** (top 16 bits, round-to-nearest-even). Mesma gama do
+/// f32, 7 bits de mantissa — trivial e exacto (o expoente é idêntico ao do f32).
+fn round_bf16(x: f32) -> f32 {
+    if x.is_nan() {
+        return x;
+    }
+    let bits = x.to_bits();
+    let rounding = 0x7fff + ((bits >> 16) & 1);
+    f32::from_bits((bits + rounding) & 0xffff_0000)
+}
+
+/// GEMM de PRECISÃO MISTA f16 (AEP-0024): cada entrada é arredondada a f16, com acumulação em
+/// `f64`/`f32` — a semântica de treino/inferência mixed-precision. Na GPU (CUDA) usa o kernel
+/// `matmul_f16` (validado em hardware); sem GPU, arredonda no CPU e faz o produto (reprodutível
+/// por classe de device). Exposto no `.az` como `a.matmul_f16(b)`.
+pub fn matmul_f16(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
+    matmul_mixed(a, b, false)
+}
+
+/// GEMM de precisão mista **bf16** — ver [`matmul_f16`]. `a.matmul_bf16(b)` no `.az`.
+pub fn matmul_bf16(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
+    matmul_mixed(a, b, true)
+}
+
+fn matmul_mixed(a: &Tensor, b: &Tensor, bf16: bool) -> Result<Tensor, String> {
+    if a.shape.len() != 2 || b.shape.len() != 2 {
+        return Err(err(Code::E0562, "matmul_f16/bf16 require two 2-D tensors"));
+    }
+    let (m, k) = (a.shape[0], a.shape[1]);
+    let (k2, n) = (b.shape[0], b.shape[1]);
+    if k != k2 {
+        return Err(err(Code::E0562, format!("matmul mixed: inner dims do not match: [{m},{k}] @ [{k2},{n}]")));
+    }
+    // GPU CUDA: kernels f16/bf16 validados em hardware.
+    #[cfg(feature = "gpu-cuda")]
+    if let Some(dev) = gpu_device() {
+        let af: Vec<f32> = a.data.iter().map(|&x| x as f32).collect();
+        let bf: Vec<f32> = b.data.iter().map(|&x| x as f32).collect();
+        let r = if bf16 { dev.matmul_bf16(&af, &bf, m, n, k) } else { dev.matmul_f16(&af, &bf, m, n, k) };
+        return Ok(Tensor { shape: vec![m, n], data: r.into_iter().map(|x| x as f64).collect() });
+    }
+    // CPU: arredonda cada entrada à precisão escolhida, depois matmul (acumulação f64).
+    let round = if bf16 { round_bf16 } else { round_f16 };
+    let ar: Vec<f64> = a.data.iter().map(|&x| round(x as f32) as f64).collect();
+    let br: Vec<f64> = b.data.iter().map(|&x| round(x as f32) as f64).collect();
+    let mut data = vec![0.0f64; m * n];
+    mm_rows(&ar, &br, 0, m, n, k, &mut data);
+    Ok(Tensor { shape: vec![m, n], data })
+}
+
 /// Kernel de matmul para um intervalo de linhas, ordem **ikj** (cache-friendly: `b`
 /// e a linha de saída são percorridos contiguamente). `out` tem `nrows·n` elementos
 /// e corresponde às linhas `row0..row0+nrows` de `A@B`. A acumulação por elemento de
@@ -962,6 +1075,38 @@ mod tests {
         assert!(approx(&c.data, &[3., 3., 7., 7., 11., 11., 15., 15.]));
         // dims de lote INCOMPATÍVEIS (2 vs 3, nenhum é 1) → erro
         assert!(bmm(&a, &full(vec![3, 2, 2], 1.0)).is_err());
+    }
+
+    #[test]
+    fn round_f16_bf16_corretos() {
+        // valores exactamente representáveis em f16/bf16 → inalterados.
+        for &x in &[0.0f32, 1.0, -2.0, 0.5, 256.0] {
+            assert_eq!(round_f16(x), x, "f16 exacto {x}");
+            assert_eq!(round_bf16(x), x, "bf16 exacto {x}");
+        }
+        // f16 de 0.1 ≈ 0.099975586 (valor binary16 canónico).
+        assert!((round_f16(0.1) - 0.099_975_586).abs() < 1e-6);
+        // f16 overflow (> 65504) → inf.
+        assert!(round_f16(1.0e5).is_infinite());
+        // bf16 mantém a gama do f32 (não transborda); menos precisão que f16.
+        assert!(round_bf16(1.0e5).is_finite());
+        assert!((round_f16(1.0) - 1.0).abs() < 1e-9 && (round_bf16(1.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn matmul_f16_bf16_cpu_proximo_de_f64() {
+        // AEP-0024: caminho CPU (sem GPU) — arredonda a f16/bf16 e multiplica; perto da ref f64.
+        let a = Tensor { shape: vec![2, 3], data: vec![0.1, 0.2, 0.3, 0.4, 0.5, 0.6] };
+        let b = Tensor { shape: vec![3, 2], data: vec![0.7, 0.8, 0.9, 1.0, 1.1, 1.2] };
+        let exact = matmul(&a, &b).unwrap();
+        let f16 = matmul_f16(&a, &b).unwrap();
+        let bf16 = matmul_bf16(&a, &b).unwrap();
+        assert_eq!(f16.shape, vec![2, 2]);
+        for i in 0..4 {
+            assert!((f16.data[i] - exact.data[i]).abs() < 1e-2, "f16 ~ f64");
+            assert!((bf16.data[i] - exact.data[i]).abs() < 5e-2, "bf16 ~ f64");
+        }
+        assert!(matmul_f16(&a, &a).is_err()); // dims incompatíveis
     }
 
     #[test]

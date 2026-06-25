@@ -733,8 +733,12 @@ operadores `a @ b` (matmul) e `a + b` (soma elemento-a-elemento).
 `to_list() -> list[float]`, `reshape(shape) -> Result`, `permute(axes) -> Result`,
 `slice(axis, start, end) -> Result`, `transpose() -> Result`.
 
-Álgebra (devolvem `Result` quando indicado): `matmul(o) -> Result`,
-`matmul_parallel(o, threads?) -> Result`, `bmm(o) -> Result`, `dot(o) -> Result`,
+Álgebra (devolvem `Result` quando indicado): `matmul(o) -> Result` (aceita **rank>2**, difunde os
+lotes por NumPy via `bmm`), `matmul_f16(o) -> Result` / `matmul_bf16(o) -> Result` (GEMM de
+**precisão mista**: arredonda a f16/bf16 e acumula em alta precisão — usa os kernels CUDA validados
+se houver GPU, senão arredonda no CPU; reprodutível por classe de device),
+`matmul_parallel(o, threads?) -> Result`, `bmm(o) -> Result` (lotes n-d com broadcasting),
+`dot(o) -> Result`,
 `add(o)/sub(o)/mul(o)/div(o) -> Result` (elemento-a-elemento com **broadcasting NumPy**),
 `scale(s)`. As mesmas regras de broadcasting alimentam o backward das ops `nn.*`
 elemento-a-elemento (a redução do gradiente sobre os eixos difundidos).
