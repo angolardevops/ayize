@@ -295,7 +295,8 @@ pub fn method_returns_object(method: &str) -> bool {
     matches!(
         method,
         // Tensor (linalg) → Tensor nu:
-        "matmul" | "add" | "sub" | "mul" | "div" | "scale" | "exp" | "log" | "sqrt" | "abs"
+        "matmul" | "matmul_f16" | "matmul_bf16" | "add" | "sub" | "mul" | "div" | "scale" | "exp"
+            | "log" | "sqrt" | "abs"
             | "sin" | "cos" | "neg" | "pow" | "reshape" | "permute" | "slice" | "bmm"
             | "transpose" | "relu" | "softmax"
             // Complex → Complex nu: scale/conj/exp/ln/sqrt/add/sub/mul/div/pow (sobrepõem-se acima).
