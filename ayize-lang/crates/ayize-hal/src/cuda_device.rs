@@ -89,12 +89,42 @@ extern "C" {
 /// Kernels CUDA C — compilados para PTX em runtime pelo NVRTC. `extern "C"` para os nomes
 /// não serem *mangled* (assim `cuModuleGetFunction` encontra-os por nome).
 const KERNELS: &str = r#"
+#include <cuda_fp16.h>
+#include <cuda_bf16.h>
 extern "C" __global__ void matmul(const float* a, const float* b, float* out, int m, int n, int k) {
     int col = blockIdx.x * blockDim.x + threadIdx.x;
     int row = blockIdx.y * blockDim.y + threadIdx.y;
     if (row < m && col < n) {
         float acc = 0.0f;
         for (int p = 0; p < k; p++) acc += a[row * k + p] * b[p * n + col];
+        out[row * n + col] = acc;
+    }
+}
+// GEMM de PRECISÃO MISTA f16 (AEP-0024): cada entrada é arredondada a half (`__float2half`) antes do
+// produto, com acumulação em f32 — a semântica padrão de treino/inferência mixed-precision. Entrada/
+// saída f32 (a poupança de largura de banda por armazenamento f16 é fatia seguinte; aqui valida-se a
+// PRECISÃO f16). NVRTC traz `cuda_fp16.h`.
+extern "C" __global__ void matmul_f16(const float* a, const float* b, float* out, int m, int n, int k) {
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (row < m && col < n) {
+        float acc = 0.0f;
+        for (int p = 0; p < k; p++) {
+            acc += __half2float(__float2half(a[row * k + p])) * __half2float(__float2half(b[p * n + col]));
+        }
+        out[row * n + col] = acc;
+    }
+}
+// GEMM de PRECISÃO MISTA bf16 (AEP-0024): igual ao f16 mas com bfloat16 (8 expoente, 7 mantissa —
+// mesma gama do f32, menos precisão). Acumulação f32. Requer sm_80+ (Ada sm_89 ✓).
+extern "C" __global__ void matmul_bf16(const float* a, const float* b, float* out, int m, int n, int k) {
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    if (row < m && col < n) {
+        float acc = 0.0f;
+        for (int p = 0; p < k; p++) {
+            acc += __bfloat162float(__float2bfloat16(a[row * k + p])) * __bfloat162float(__float2bfloat16(b[p * n + col]));
+        }
         out[row * n + col] = acc;
     }
 }
@@ -380,6 +410,8 @@ pub struct CudaDevice {
     #[allow(dead_code)] // mantido vivo enquanto o device existir (as funções pertencem-lhe)
     module: CUmodule,
     matmul_fn: CUfunction,
+    mm_f16_fn: CUfunction,      // GEMM de precisão mista f16 (AEP-0024)
+    mm_bf16_fn: CUfunction,     // GEMM de precisão mista bf16 (AEP-0024)
     bmm_fn: CUfunction,         // batched matmul n-d (AEP-20)
     mm_bias_act_fn: CUfunction, // fundido matmul+bias+act (AEP-20)
     flash_fn: CUfunction,       // flash-attention (AEP-20)
@@ -499,6 +531,8 @@ impl CudaDevice {
                 return None;
             }
             let matmul_fn = get_function(module, "matmul")?;
+            let mm_f16_fn = get_function(module, "matmul_f16")?;
+            let mm_bf16_fn = get_function(module, "matmul_bf16")?;
             let bmm_fn = get_function(module, "bmm")?;
             let mm_bias_act_fn = get_function(module, "matmul_bias_act")?;
             let flash_fn = get_function(module, "flash_attn")?;
@@ -526,6 +560,8 @@ impl CudaDevice {
                 ctx,
                 module,
                 matmul_fn,
+                mm_f16_fn,
+                mm_bf16_fn,
                 bmm_fn,
                 mm_bias_act_fn,
                 flash_fn,
@@ -637,6 +673,49 @@ impl CudaDevice {
             ck(cuCtxSynchronize(), "cuCtxSynchronize (bmm)");
             
             self.download(out_buf.raw(), batch * m * n) // a_buf/b_buf/out_buf libertados no `Drop` (caminho feliz e de pânico)
+        }
+    }
+
+    /// GEMM de PRECISÃO MISTA f16 (AEP-0024): `out_f32 = round_f16(a) @ round_f16(b)` com acumulação
+    /// f32 — a semântica de treino/inferência mixed-precision. Entrada/saída f32; o kernel arredonda
+    /// cada entrada a half antes do produto. == matmul CPU dentro da tolerância f16 (testado).
+    pub fn matmul_f16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        unsafe {
+            self.bind();
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(m * n));
+            let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
+            let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
+            let mut params = [
+                &mut da as *mut _ as *mut c_void,
+                &mut db as *mut _ as *mut c_void,
+                &mut dout as *mut _ as *mut c_void,
+                &mut mi as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+                &mut ki as *mut _ as *mut c_void,
+            ];
+            self.launch(self.mm_f16_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+            self.download(out_buf.raw(), m * n)
+        }
+    }
+
+    /// GEMM de PRECISÃO MISTA bf16 (AEP-0024): como `matmul_f16` mas com bfloat16 (mesma gama do f32,
+    /// menos mantissa). Acumulação f32. == matmul CPU dentro da tolerância bf16 (testado).
+    pub fn matmul_bf16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        unsafe {
+            self.bind();
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(m * n));
+            let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
+            let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
+            let mut params = [
+                &mut da as *mut _ as *mut c_void,
+                &mut db as *mut _ as *mut c_void,
+                &mut dout as *mut _ as *mut c_void,
+                &mut mi as *mut _ as *mut c_void,
+                &mut ni as *mut _ as *mut c_void,
+                &mut ki as *mut _ as *mut c_void,
+            ];
+            self.launch(self.mm_bf16_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+            self.download(out_buf.raw(), m * n)
         }
     }
 
