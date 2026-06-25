@@ -445,10 +445,27 @@ pub fn linear(x: &Var, w: &Var, bias: &Var) -> Var {
 /// `matmul(softmax(scale·q@kᵀ + máscara), v)`, validado). Substitui o trio matmul→softmax→matmul do
 /// bloco de atenção por uma só operação memory-efficient.
 pub fn attention(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool) -> Var {
+    attention_impl(q, k, v, scale, causal, None)
+}
+
+/// Atenção com **máscara de padding de chaves**: `key_mask[j] == false` ⇒ a chave `j` é ignorada no
+/// softmax (posição de *padding*). Alcançável a partir do grafo autograd — forward+backward CPU f64,
+/// com gradiente **zero** nas chaves mascaradas. O caminho GPU é saltado quando há máscara (o kernel
+/// flash não a suporta). Uma linha totalmente mascarada → zeros, sem gradiente (consistente com
+/// `linalg::attention_masked` e a guarda de linha-zero do núcleo).
+pub fn attention_masked(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool, key_mask: Vec<bool>) -> Var {
+    attention_impl(q, k, v, scale, causal, Some(key_mask))
+}
+
+fn attention_impl(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool, key_mask: Option<Vec<bool>>) -> Var {
     let qv = q.value();
     let kv = k.value();
     let vv = v.value();
-    let value = linalg::attention(&qv, &kv, &vv, scale, causal).expect("attention shape invariant");
+    let value = match &key_mask {
+        Some(m) => linalg::attention_masked(&qv, &kv, &vv, scale, causal, m)
+            .expect("attention shape invariant"),
+        None => linalg::attention(&qv, &kv, &vv, scale, causal).expect("attention shape invariant"),
+    };
     let (s, d) = (qv.shape[0], qv.shape[1]);
     let (qc, kc, vc) = (q.clone(), k.clone(), v.clone());
     // O forward (para o caminho GPU do backward, que precisa de O para D_i = dO_i·O_i).
@@ -466,7 +483,7 @@ pub fn attention(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool) -> Var {
             // com `dO` não-trivial (`attention_backward_gpu_causal_do_nao_trivial_igual_ao_cpu`), ambos
             // `2e-2`. O backward CPU analítico (este, na rota por omissão) é gradient-checked (causal e não).
             #[cfg(feature = "gpu-resident")]
-            if s * s * d >= linalg::GPU_MATMUL_THRESHOLD {
+            if key_mask.is_none() && s * s * d >= linalg::GPU_MATMUL_THRESHOLD {
                 if let Some(dev) = linalg::gpu_device() {
                     let to32 = |x: &[f64]| -> Vec<f32> { x.iter().map(|&y| y as f32).collect() };
                     let (gq, gk, gv) = dev.flash_attention_backward(
@@ -494,6 +511,18 @@ pub fn attention(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool) -> Var {
                         dot += qv.data[i * d + t] * kv.data[j * d + t];
                     }
                     *pj = dot * scale;
+                }
+                // Máscara de chaves: as posições mascaradas saem do softmax (−∞ ⇒ exp=0). Uma linha
+                // totalmente mascarada não contribui gradiente (o forward deu zeros — guarda linha-zero).
+                if let Some(m) = &key_mask {
+                    if !(0..last).any(|j| m[j]) {
+                        continue;
+                    }
+                    for (j, pj) in p.iter_mut().enumerate() {
+                        if !m[j] {
+                            *pj = f64::NEG_INFINITY;
+                        }
+                    }
                 }
                 let mx = p.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let mut sum = 0.0;
@@ -2505,9 +2534,13 @@ mod tests {
             }
         }
         let (gq, gk, gv) = (q.grad(), k.grad(), v.grad());
+        // Tolerância MISTA (atol + rtol·|want|): um bound absoluto puro é fraco em termos relativos
+        // para gradientes de magnitude pequena (Raschka). atol cobre o ruído f32; rtol amarra os
+        // componentes maiores.
         let chk = |got: &Tensor, want: &[f64], name: &str| {
             for (x, w) in got.data.iter().zip(want) {
-                assert!((x - w).abs() < 2e-2, "{name}: {x} vs {w}");
+                let tol = 2e-3 + 2e-2 * w.abs();
+                assert!((x - w).abs() < tol, "{name}: {x} vs {w} (tol {tol})");
             }
         };
         chk(&gq, &dq, "dQ");
@@ -2576,14 +2609,50 @@ mod tests {
             }
         }
         let (gq, gk, gv) = (q.grad(), k.grad(), v.grad());
+        // Tolerância mista atol+rtol (ver nota no teste não-causal): bound relativo amarra melhor os
+        // componentes maiores do que um 2e-2 absoluto puro (Raschka).
         let chk = |got: &Tensor, want: &[f64], name: &str| {
             for (x, ww) in got.data.iter().zip(want) {
-                assert!((x - ww).abs() < 2e-2, "{name} causal/dO≠1: {x} vs {ww}");
+                let tol = 2e-3 + 2e-2 * ww.abs();
+                assert!((x - ww).abs() < tol, "{name} causal/dO≠1: {x} vs {ww} (tol {tol})");
             }
         };
         chk(&gq, &dq, "dQ");
         chk(&gk, &dk, "dK");
         chk(&gv, &dv, "dV");
+    }
+
+    #[test]
+    fn attention_masked_gradcheck() {
+        // Máscara de padding AO NÍVEL AUTOGRAD (Hugunin): o backward dq/dk/dv com chaves mascaradas
+        // == diferenças finitas do MESMO forward mascarado; e as chaves mascaradas recebem gradiente
+        // EXACTAMENTE zero. Prova que `ag::attention_masked` é alcançável e correto no grafo.
+        let (s, d) = (3usize, 2usize);
+        let sc = 1.0 / (d as f64).sqrt();
+        let mask = vec![true, false, true]; // a chave 1 é padding
+        let k0: Vec<f64> = (0..s * d).map(|i| (i as f64 * 0.21).cos()).collect();
+        let v0: Vec<f64> = (0..s * d).map(|i| i as f64 * 0.1 - 0.2).collect();
+        let q0: Vec<f64> = (0..s * d).map(|i| (i as f64 * 0.13).sin()).collect();
+        let mk = |data: Vec<f64>| Var::new(Tensor { shape: vec![s, d], data });
+        let loss_q = |qd: &[f64]| -> f64 {
+            sum(&attention_masked(&mk(qd.to_vec()), &mk(k0.clone()), &mk(v0.clone()), sc, false, mask.clone())).value().data[0]
+        };
+        let loss_k = |kd: &[f64]| -> f64 {
+            sum(&attention_masked(&mk(q0.clone()), &mk(kd.to_vec()), &mk(v0.clone()), sc, false, mask.clone())).value().data[0]
+        };
+        let loss_v = |vd: &[f64]| -> f64 {
+            sum(&attention_masked(&mk(q0.clone()), &mk(k0.clone()), &mk(vd.to_vec()), sc, false, mask.clone())).value().data[0]
+        };
+        let (q, k, v) = (mk(q0.clone()), mk(k0.clone()), mk(v0.clone()));
+        backward(&sum(&attention_masked(&q, &k, &v, sc, false, mask.clone())));
+        assert!(close(&q.grad().data, &numeric_grad(&q0, &loss_q), 1e-2), "dq masked");
+        assert!(close(&k.grad().data, &numeric_grad(&k0, &loss_k), 1e-2), "dk masked");
+        assert!(close(&v.grad().data, &numeric_grad(&v0, &loss_v), 1e-2), "dv masked");
+        // chave 1 mascarada → gradiente EXACTAMENTE zero em dk e dv (não só dentro da tolerância).
+        for t in 0..d {
+            assert_eq!(k.grad().data[d + t], 0.0, "dk da chave mascarada deve ser 0");
+            assert_eq!(v.grad().data[d + t], 0.0, "dv da chave mascarada deve ser 0");
+        }
     }
 
     #[test]

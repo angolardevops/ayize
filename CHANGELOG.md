@@ -3,6 +3,40 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.42.0] — 2026-06-25
+
+Resposta ao **re-review do painel** sobre o arco tail-green — fechar os achados novos (Pike 9.6,
+Guido 9.0, Graydon 9.1, McKinney 9.3, Hugunin 9.0, Raschka 9.5).
+
+### Robustez do backend CUDA (Graydon MAJOR + Guido MAJOR)
+- A correção do NVRTC de v0.41.0 ainda degradava em **silêncio** quando os headers não eram
+  encontrados (caía no mesmo `nvrtcCompileProgram(prog, 0, null)`). Agora: o `compile_ptx`/`try_new`
+  distingue **ausência de driver** (skip legítimo) de **driver presente mas kernels não compilam**
+  (DEFEITO) — neste caso **avisa ALTO** (uma linha clara a apontar a causa e a remediação) em vez de
+  cair para CPU mudo. Novo modo estrito **`AYIZE_REQUIRE_CUDA=1`** torna qualquer falha pós-`cuInit`
+  (e a ausência de driver) num **erro duro** — p/ CI em runners com GPU não mascarar regressões.
+- `cuda_include_dir()` exige **ambos** `cuda_fp16.h` **e** `cuda_bf16.h` (antes só fp16 → um `-I`
+  "plausível" mas incompleto deixava o NVRTC falhar no segundo include).
+
+### Máscara de padding alcançável na ML (Hugunin MAJOR, +Pike/Guido/McKinney)
+- A máscara de chaves deixou de ser um primitivo Rust órfão: novo **`ag::attention_masked`** (op de
+  autograd, forward+backward CPU f64, **gradiente zero** nas chaves mascaradas; caminho GPU saltado
+  com máscara) + invólucros **`model::causal_attention_masked`** e **`multi_head_attention_masked`**.
+  Gradchecks: `attention_masked_gradcheck` (dq/dk/dv vs diferenças finitas + grad-zero exato nas
+  chaves mascaradas) e `causal_attention_masked_ignora_padding`.
+
+### Honestidade de docs (Raschka MAJOR + Hugunin/Raschka)
+- A afirmação "validados em hardware" no bloco v0.33–0.38 do CHANGELOG era um **falso-verde** —
+  anotada/retificada no ponto da afirmação. AEP-0024 ganhou nota de honestidade no ponto e corrigiu o
+  "a guarda cobre todo o caminho de atenção" (a guarda só dispara com máscara; o caminho ML ainda não
+  a aceitava — agora aceita via `ag::attention_masked`).
+
+### Limpeza + testes (Pike/McKinney/Raschka MINOR)
+- `matmul_mixed`: o map de arredondamento f16/bf16 é agora **um** helper (`rounded`), sem duplicação;
+  a assimetria de precisão rank>2 (round-then-`bmm`, sem kernel half dedicado) está documentada no
+  código e no MODULES.md. Teste de **valor** para o caminho rank>2 f16 (não só forma). Gradchecks GPU
+  passam a usar tolerância **mista** `atol + rtol·|want|` (bound relativo mais forte que `2e-2` puro).
+
 ## [0.41.0] — 2026-06-25
 
 Sprint "tail-green" (cont.) — uma correção de **falha silenciosa** crítica no backend CUDA e o
@@ -68,8 +102,11 @@ Arco de revisão do painel (v0.32.0) + roteiro de backend/numérico/dados. Relea
 ### AEP-0024 — generalidade n-d + precisão mista (0.35.0–0.38.0)
 - **CPU n-d geral:** `bmm` difunde dims de lote (NumPy), `matmul`/`attention` rank>2.
 - **Precisão mista f16/bf16:** kernels GEMM CUDA (arredondam a half/bfloat16, acumulam f32),
-  **validados em hardware** (RTX 2000 Ada); fallback CPU. **Exposto no `.az`:** `a.matmul_f16(b)` /
-  `a.matmul_bf16(b)`. Reprodutível por (classe de device, dtype).
+  ~~**validados em hardware** (RTX 2000 Ada)~~ — **RETIFICADO em v0.41.0:** esta afirmação era um
+  *falso-verde*. Os kernels NÃO compilavam (NVRTC sem `-I` para `cuda_fp16.h`), `CudaDevice::try_new()`
+  devolvia `None` e os testes gpu-cuda **saltavam** (skip-pass), não validavam. A validação genuína em
+  hardware só passou a acontecer em **v0.41.0** (ver entrada). Fallback CPU. **Exposto no `.az`:**
+  `a.matmul_f16(b)` / `a.matmul_bf16(b)`. Reprodutível por (classe de device, dtype).
 
 ## [0.7.0] — 2026-06-23
 
