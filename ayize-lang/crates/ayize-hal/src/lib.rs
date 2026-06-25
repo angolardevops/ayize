@@ -502,6 +502,60 @@ mod tests {
 
     #[cfg(feature = "gpu-cuda")]
     #[test]
+    fn cuda_matmul_f16_proximo_do_cpu_f64() {
+        // AEP-0024: GEMM de precisão mista f16 (arredonda entradas a half, acumula f32). O resultado
+        // tem de bater com a referência CPU f64 dentro da tolerância f16 (~1e-2 relativo) — prova que
+        // o caminho de precisão mista corre correto no acelerador.
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let (m, k, n) = (4usize, 5usize, 3usize);
+        let a: Vec<f32> = (0..m * k).map(|i| 0.1 + (i as f32) * 0.07).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| -0.3 + (i as f32) * 0.05).collect();
+        let got = gpu.matmul_f16(&a, &b, m, n, k);
+        for r in 0..m {
+            for c in 0..n {
+                let mut acc = 0.0f64; // referência f64
+                for p in 0..k {
+                    acc += a[r * k + p] as f64 * b[p * n + c] as f64;
+                }
+                let tol = 1e-2 * acc.abs().max(1.0);
+                assert!(
+                    (got[r * n + c] as f64 - acc).abs() < tol,
+                    "cuda matmul_f16 [{r},{c}]: got {} vs f64 {acc}",
+                    got[r * n + c]
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_matmul_bf16_proximo_do_cpu_f64() {
+        // AEP-0024: GEMM bf16 (8 expoente, 7 mantissa). Mais grosso que f16 → tolerância maior (~5e-2).
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let (m, k, n) = (4usize, 5usize, 3usize);
+        let a: Vec<f32> = (0..m * k).map(|i| 0.1 + (i as f32) * 0.07).collect();
+        let b: Vec<f32> = (0..k * n).map(|i| -0.3 + (i as f32) * 0.05).collect();
+        let got = gpu.matmul_bf16(&a, &b, m, n, k);
+        for r in 0..m {
+            for c in 0..n {
+                let mut acc = 0.0f64;
+                for p in 0..k {
+                    acc += a[r * k + p] as f64 * b[p * n + c] as f64;
+                }
+                let tol = 5e-2 * acc.abs().max(1.0);
+                assert!((got[r * n + c] as f64 - acc).abs() < tol, "cuda matmul_bf16 [{r},{c}]");
+            }
+        }
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
     fn cuda_int8_gemm_igual_ao_cpu() {
         let Some(gpu) = cuda_device::CudaDevice::try_new() else {
             eprintln!("sem GPU CUDA — teste saltado");
