@@ -188,6 +188,10 @@ pub fn is_object_fn(module: &str, func: &str) -> bool {
         "regex" => &["new"],
         // PRNG com estado (objecto mutável partilhado — aliasing via a célula refcontada).
         "random" => &["Rng"],
+        // Frame/Column a partir de VALORES (sem IO): `data.from_cols(map)`/`from_rows(list)`/
+        // `frame()`/`column(list)`. Os construtores por IO (`from_csv`/`read_parquet`) ficam de fora
+        // (Fase 4 IO). Devolvem um Object nu (falha → erro de runtime, não Result). AEP-0023 f3.
+        "data" => &["from_rows", "from_cols", "frame", "column"],
         _ => return false,
     };
     allowed.contains(&func)
@@ -210,6 +214,9 @@ pub fn fn_returns_object(module: &str, func: &str) -> bool {
             | ("complex", "new" | "i")
             // regex.new → Result<Regex>; random.Rng → Rng nu.
             | ("random", "Rng")
+            // data: from_rows/from_cols/frame/column devolvem um Frame/Column nu (falha → erro de
+            // runtime, não Result) → marca Object p/ encadear `.group_by(...)`/`.select(...)`. AEP-0023 f3.
+            | ("data", "from_rows" | "from_cols" | "frame" | "column")
     )
 }
 

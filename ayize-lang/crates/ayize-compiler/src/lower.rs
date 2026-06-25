@@ -889,6 +889,22 @@ impl Ctx<'_> {
     /// Embrulha `v` (de tipo `from`) num `AyValue` (`Ty::Dynamic`). Se já for `Dynamic`,
     /// devolve-o tal-e-qual. Tipos boxáveis: escalares, `Str`, `List(Dynamic)`. Caso
     /// contrário (struct/tuplo/lista escalar/…) → `poison` (não há tag de payload nesta fatia).
+    /// Boxa um valor para `Dynamic` para entrar num CONTENTOR dinâmico (mapa/lista de elementos
+    /// dinâmicos) ou cruzar a ponte da stdlib. Aceita o que `box_to_dynamic` aceita E AINDA as listas
+    /// ESCALARES (`list<int>`/`list<float>`), convertendo-as numa lista-dinâmica *tagged* via
+    /// `ScalarListToDyn` (a forma que a ponte marshala de volta a `Value::List` — provado pelos HOFs).
+    /// Permite `{"a": [1,2,3]}` / `data.from_cols({...})` compilarem (antes envenenava). AEP-0023 f3.
+    fn box_value_for_dyn_container(&mut self, v: MVal) -> MVal {
+        let from = self.ty_of(v);
+        match &from {
+            Ty::List(e) if matches!(**e, Ty::I64 | Ty::F64) => {
+                let elem_is_float = matches!(**e, Ty::F64);
+                self.b.emit(MInst::ScalarListToDyn { list: v, elem_is_float }, Ty::Dynamic)
+            }
+            _ => self.box_to_dynamic(v),
+        }
+    }
+
     fn box_to_dynamic(&mut self, v: MVal) -> MVal {
         let from = self.ty_of(v);
         match from {
@@ -2552,7 +2568,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
                     return ctx.poison(); // chave não-string → interpretador (E0548)
                 }
                 let vv = lower_expr_mir(ctx, vexpr);
-                let bvv = ctx.box_to_dynamic(vv);
+                let bvv = ctx.box_value_for_dyn_container(vv);
                 if ctx.poisoned {
                     return bvv;
                 }

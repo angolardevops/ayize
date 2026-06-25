@@ -366,6 +366,16 @@ const CORPUS: &[(&str, &str)] = &[
         "lista<int>: sum() encadeado após push",
         "fn main() -> int { let mut xs = [1, 2]  xs.push(3)  return xs.sum() }\n",
     ),
+    // AEP-0023 f3: Frame construído por VALORES no backend nativo (mapa-de-listas → from_cols),
+    // métodos de valor (nrows/ncols/to_csv) despacham pela ponte de objecto.
+    (
+        "data: from_cols (mapa de listas) → Frame nativo + nrows/ncols",
+        "import data\nfn main() { let df = data.from_cols({\"a\": [1, 2, 3], \"b\": [10, 20, 30]})  print(df.nrows())  print(df.ncols()) }\n",
+    ),
+    (
+        "data: mapa com valores-lista (literal) compila",
+        "fn main() { let m = {\"x\": [1, 2, 3], \"y\": [4, 5]}  print(m.len()) }\n",
+    ),
 ];
 
 #[test]
