@@ -13,6 +13,11 @@ use crate::Device;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::ptr;
 
+/// Limite de `k` para o GEMM int8: o acumulador do kernel é `i32` e cada termo vale no máximo
+/// 127² = 16129, por isso `k·16129` transborda `i32::MAX` (~2.15e9) acima de ~133151. Usa-se o
+/// limite conservador 2¹⁷; acima disto falha-se LIMPO em vez de devolver um f32 lixo (painel Hugunin).
+const INT8_GEMM_MAX_K: usize = 131_072;
+
 // ── Tipos opacos da driver API ────────────────────────────────────────────────
 type CUresult = c_int;
 type CUdevice = c_int;
@@ -593,6 +598,9 @@ impl CudaDevice {
     /// BATCHED MATMUL (AEP-20, n-d): `out[bi] = a[bi] (m×k) @ b[bi] (k×n)` para `batch` lotes
     /// (grid z = batch). Leva o `bmm` n-d ao acelerador. == bmm CPU (testado).
     pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Vec<f32> {
+        // O eixo z do grid (= batch) está limitado a 65535 (CUDA). Acima disso, o launch falhava;
+        // falha-se LIMPO antes (painel Hugunin). Os offsets do kernel já usam `long`.
+        assert!(batch <= 65535, "batched_matmul: batch {batch} exceeds the CUDA grid z-dim limit of 65535");
         unsafe {
             self.bind();
             let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(batch * m * n));
@@ -919,6 +927,12 @@ impl CudaDevice {
         rows: usize,
         vocab: usize,
     ) -> (Vec<f32>, Vec<f32>) {
+        // Um alvo fora de `[0, vocab)` lia fora dos limites no kernel (UB em CUDA) e produzia uma
+        // loss/grad sem sentido em SILÊNCIO — viola o invariante "nunca um resultado errado em
+        // silêncio" (painel Hugunin). Valida-se no host antes do dispatch.
+        if let Some((r, &t)) = targets.iter().enumerate().find(|&(_, &t)| t >= vocab) {
+            panic!("softmax_cross_entropy: target {t} at row {r} is out of range for vocab {vocab}");
+        }
         unsafe {
             self.bind();
             let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
@@ -945,6 +959,7 @@ impl CudaDevice {
     /// GEMM INT8 QUANTIZADO (AEP-20): `out_f32 = (a_i8 @ b_i8)·scale` — paridade CUDA. Os int8 são
     /// enviados como i32 (um por slot); o upload reinterpreta os bytes (a GPU lê-os como `int`).
     pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
+        assert!(k <= INT8_GEMM_MAX_K, "int8_gemm: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)");
         unsafe {
             self.bind();
             let a32: Vec<i32> = a.iter().map(|&x| i32::from(x)).collect();
@@ -977,6 +992,7 @@ impl CudaDevice {
     /// m×k, `b` é k×n (row-major); o empacotamento (A direto, B transposto) é no host. == `int8_gemm`/CPU.
     pub fn int8_gemm_packed(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
         assert!(k.is_multiple_of(4), "int8_gemm_packed requires k divisible by 4 (got {k})");
+        assert!(k <= INT8_GEMM_MAX_K, "int8_gemm_packed: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)");
         let kp = k / 4;
         let pack = |x0: i8, x1: i8, x2: i8, x3: i8| -> i32 {
             (x0 as u8 as i32) | ((x1 as u8 as i32) << 8) | ((x2 as u8 as i32) << 16) | ((x3 as u8 as i32) << 24)
