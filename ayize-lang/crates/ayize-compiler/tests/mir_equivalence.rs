@@ -376,6 +376,15 @@ const CORPUS: &[(&str, &str)] = &[
         "data: mapa com valores-lista (literal) compila",
         "fn main() { let m = {\"x\": [1, 2, 3], \"y\": [4, 5]}  print(m.len()) }\n",
     ),
+    // AEP-0025 f2: pop() in-place numa lista DINÂMICA (remove+devolve o último, muta a célula).
+    (
+        "lista dinâmica: pop() remove+devolve o último, muta in-place",
+        "fn main() { let mut xs = [\"a\", \"b\", \"c\"]  let last = xs.pop()  print(last)  print(xs.len()) }\n",
+    ),
+    (
+        "lista dinâmica: pop() encadeado após map",
+        "fn main() { let mut xs = [1, 2, 3].map(fn(x) => x * 10)  print(xs.pop())  print(xs.len()) }\n",
+    ),
 ];
 
 #[test]

@@ -3472,6 +3472,12 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                         Ty::Unit,
                     );
                 }
+                // `xs.pop()` numa lista DINÂMICA — remove+devolve o último (Dynamic) ou Nil, MUTANDO
+                // a célula in-place (AEP-0025 f2). Listas escalares ficam em fallback (o retorno
+                // elemento-ou-nil não tipa como o escalar; ver AEP-0025).
+                if name == "pop" && args.is_empty() && elem_ty.is_dynamic() {
+                    return ctx.b.emit(MInst::DynListPop { list: bv }, Ty::Dynamic);
+                }
                 return ctx.poison();
             }
             // Métodos fluentes de Result sobre um valor DINÂMICO (`r.is_ok()`, `r.is_err()`,

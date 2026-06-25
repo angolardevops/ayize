@@ -350,6 +350,9 @@ pub enum Inst {
     DynListLen { list: ValueId },
     /// `list.push(v)` numa `List(Dynamic)` — efeito; `v` é um `AyValue` (retido pela lista).
     DynListPush { list: ValueId, value: ValueId },
+    /// `list.pop()` numa `List(Dynamic)` — remove e devolve o último elemento (`Dynamic`), ou `Nil`
+    /// se vazia. Efeito + valor (`ayize_rt_dyn_list_pop`; a posse do +1 transfere para o resultado).
+    DynListPop { list: ValueId },
     /// `list[index] = v` numa `List(Dynamic)` — efeito VERIFICADO; liberta o antigo, retém o novo.
     DynListSet { list: ValueId, index: ValueId, value: ValueId },
     // ── Result (Ok/Err) + `?` (AEP-0019 Fase 4) ─────────────────────────────────────
@@ -1176,6 +1179,11 @@ fn verify_fn(program: &MirProgram, f: &MirFunction) -> Result<(), String> {
                     check_val(*value)?;
                     req(ty_of(*list), &Ty::List(Box::new(Ty::Dynamic)), "DynListPush base")?;
                     req(ty_of(*value), &Ty::Dynamic, "DynListPush value")?;
+                }
+                Inst::DynListPop { list } => {
+                    check_val(*list)?;
+                    req(ty_of(*list), &Ty::List(Box::new(Ty::Dynamic)), "DynListPop base")?;
+                    req(ty_of(id), &Ty::Dynamic, "DynListPop result")?;
                 }
                 Inst::DynListSet { list, index, value } => {
                     check_val(*list)?;

@@ -1587,6 +1587,25 @@ pub unsafe extern "C" fn ayize_rt_dyn_list_push(l: *mut AyList, v: AyValue) {
     ayize_rt_list_push_raw(l, v.payload);
 }
 
+/// `xs.pop()` numa lista dinâmica: remove o ÚLTIMO elemento (2 slots) e DEVOLVE-O ao chamador.
+/// Lista vazia → `Nil` (suave, == interpretador). Disciplina de refcount: o elemento detinha +1
+/// (de `push`/`init`); ao encurtar `len` a lista deixa de o referenciar e a posse desse +1
+/// TRANSFERE-SE para o chamador (sem `retain` nem `release` — apenas movimento). Espelha
+/// `xs.borrow_mut().pop().unwrap_or(Nil)`.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` dinâmica válida.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_dyn_list_pop(l: *mut AyList) -> AyValue {
+    if (*l).len < 2 {
+        return ayize_rt_box_nil();
+    }
+    let last = (*l).len / 2 - 1;
+    let v = ayize_rt_dyn_list_get(l, last); // (tag, payload) — borrow
+    (*l).len -= 2; // a lista deixa de deter os 2 slots; o +1 do elemento passa ao chamador
+    v
+}
+
 /// Converte uma lista ESCALAR (`KIND_LIST`, slots i64/f64 crus) numa lista DINÂMICA NOVA
 /// (`KIND_DYNLIST`, elementos `AyValue`), boxando cada slot como `Int` (se `elem_is_float == 0`)
 /// ou `Float` (se `!= 0`). Necessária para a ponte da stdlib (AEP-0022): uma lista escalar não
@@ -3628,6 +3647,50 @@ mod tests {
             assert_eq!(ayize_rt_unbox_int(ayize_rt_dyn_list_get(l, 0)), 99);
             ayize_rt_release(l as *mut u8);
         }
+    }
+
+    /// AEP-0025 f2: `pop` remove+devolve o último, muta `len`, e devolve `Nil` se vazia. A posse
+    /// do elemento transfere para o chamador (que o larga) — sem double-free nem leak.
+    #[test]
+    fn dyn_list_pop() {
+        let _g = lock_state();
+        unsafe {
+            let l = ayize_rt_dyn_list_new(0);
+            ayize_rt_dyn_list_push(l, ayize_rt_box_int(7));
+            ayize_rt_dyn_list_push(l, ayize_rt_box_int(8));
+            assert_eq!(ayize_rt_dyn_list_len(l), 2);
+            let last = ayize_rt_dyn_list_pop(l); // posse transferida ao chamador
+            assert_eq!(ayize_rt_unbox_int(last), 8);
+            assert_eq!(ayize_rt_dyn_list_len(l), 1, "pop encurta a lista");
+            ayize_rt_val_release(last); // o chamador detém o +1 → larga-o
+            let only = ayize_rt_dyn_list_pop(l);
+            assert_eq!(ayize_rt_unbox_int(only), 7);
+            ayize_rt_val_release(only);
+            assert_eq!(ayize_rt_dyn_list_len(l), 0);
+            let empty = ayize_rt_dyn_list_pop(l); // lista vazia → Nil
+            assert_eq!(empty.tag, TAG_NIL);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    /// pop de elementos de HEAP (strings) é leak-free: a posse transfere para o chamador, que larga.
+    #[test]
+    fn dyn_list_pop_leakfree() {
+        assert_leak_free(|| {
+            for _ in 0..10_000 {
+                unsafe {
+                    let l = ayize_rt_dyn_list_new(0);
+                    let s = mk("y");
+                    let v = ayize_rt_box_str(s);
+                    ayize_rt_dyn_list_push(l, v);
+                    ayize_rt_val_release(v);
+                    ayize_rt_release(s as *mut u8);
+                    let popped = ayize_rt_dyn_list_pop(l); // a string sai da lista para o chamador
+                    ayize_rt_val_release(popped); // largada → sem leak
+                    ayize_rt_release(l as *mut u8);
+                }
+            }
+        });
     }
 
     #[test]

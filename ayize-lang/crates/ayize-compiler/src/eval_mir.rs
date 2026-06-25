@@ -473,6 +473,14 @@ fn eval_function(
                     xs.borrow_mut().push(v);
                     None
                 }
+                Inst::DynListPop { list } => {
+                    let MirValue::List(xs) = get(&values, *list)? else {
+                        return Err("DynListPop on non-list".to_string());
+                    };
+                    // remove e devolve o último (== interpretador: nil se vazia).
+                    let popped = xs.borrow_mut().pop().unwrap_or(MirValue::Nil);
+                    Some(popped)
+                }
                 Inst::DynListSet { list, index, value } => {
                     let MirValue::List(xs) = get(&values, *list)? else {
                         return Err("DynListSet on non-list".to_string());
@@ -1005,6 +1013,11 @@ fn unbox_check(v: MirValue, to_ty: &Ty) -> Result<MirValue, String> {
         | (Ty::Str, MirValue::Str(_)) => Ok(v),
         // unbox para float coage int (como o runtime).
         (Ty::F64, MirValue::Int(n)) => Ok(MirValue::Float(*n as f64)),
+        // desboxar um valor-lista para QUALQUER tipo de lista é identidade na MIR (os elementos já
+        // são `MirValue`); espelha o `Unbox` do codegen (verifica o tag de lista, que passa). Sem
+        // isto, `xs.map(f).len()`/`.pop()` — cujo resultado da ponte desboxa a `list<dynamic>` —
+        // seriam recusados pelo eval_mir embora compilem e corram no AOT.
+        (Ty::List(_), MirValue::List(_)) => Ok(v),
         _ => Err(format!(
             "E0510 cannot use a {} where a {to_ty} is required",
             dyn_type_name(&v)
