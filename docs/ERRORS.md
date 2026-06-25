@@ -309,6 +309,7 @@ Funções nativas, I/O e formatos:
 | `E0536` | erro de leitura/escrita de ficheiro (I/O) | confirma caminho/permissões |
 | `E0537` | erro de transporte distribuído/rede (connect/bind/accept/timeout) | confirma que o rank 0 está a escutar, a porta livre, e os peers acessíveis |
 | `E0538` | erro de serving / KV-cache paginado (vLLM): sem blocos, sequência inválida, dimensão errada | aumenta `num_blocks`, confirma o `seq_id`/`head_dim` |
+| `E0539` | um handle de objecto opaco (Tensor/Var/Gpt/Frame/…) não pode cruzar para código nativo/compilado (AEP-0022 Fase 2) | corre com `ayize run`, ou mantém o handle no interpretador |
 | `E0563` | erro de parse/formato (CSV/JSON/safetensors) | valida o ficheiro de entrada |
 | `E0564` | pedido HTTP inválido (URL/host/body) | corrige o pedido |
 | `E0610` | erro de interop parquet/arrow | confirma o ficheiro/esquema |

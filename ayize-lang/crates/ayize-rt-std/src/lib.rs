@@ -20,7 +20,7 @@
 //! que o resto do runtime (`ayize_rt_set_dyn_error`) e a ponte devolve `Nil`. Depois: o JIT lê o
 //! flag e cai no interpretador (que reporta o código/mensagem exactos); o AOT aborta. Um
 //! `AyValue` que NÃO se consegue marshallar nesta fase (Object/Closure/Enum/Struct/Tuple — fora
-//! do valor-puro) acende E0598 (handles de objecto = Fase 2) e devolve `Nil`. O lowering evita
+//! do valor-puro) acende E0539 (handles de objecto = Fase 2) e devolve `Nil`. O lowering evita
 //! isto à partida pela *allow-list* de funções valor-puro (ver `ayize-compiler`).
 
 use ayize_interp::value::{set_native_dispatch, NativeClosure, Value};
@@ -46,10 +46,11 @@ use std::rc::Rc;
 /// Código de erro genérico de tipo/op inválido (E0510), alinhado com `ayize-interp/src/codes.rs`
 /// e `ayize-rt`. Usado quando a fronteira encontra um valor que não consegue marshallar.
 const ERR_TYPE: i64 = 510;
-/// `E0598` — handle de objecto (Tensor/Var/Gpt/Frame/…) ou outro valor não-valor-puro a cruzar a
+/// `E0539` — handle de objecto (Tensor/Var/Gpt/Frame/…) ou outro valor não-valor-puro a cruzar a
 /// fronteira nativa, ainda não suportado (AEP-0022 Fase 2). A ponte acende-o e devolve Nil; a
-/// *allow-list* do lowering evita-o à partida, por isso é um caminho defensivo.
-const ERR_OBJECT_UNSUPPORTED: i64 = 598;
+/// *allow-list* do lowering evita-o à partida, por isso é um caminho defensivo. (Era 598 — que
+/// COLIDIA com "regex: backreferences not supported"; agora tem código próprio — painel Guido.)
+const ERR_OBJECT_UNSUPPORTED: i64 = 539;
 
 /// Extrai o código numérico `E05xx` de uma mensagem de erro da stdlib (que começa por `E05xx:`),
 /// para reportá-lo via o flag global. Se a mensagem não tiver o prefixo, devolve `ERR_TYPE`.
