@@ -12,6 +12,7 @@ conduzida pela skill `.claude/skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.38.0 (re-review: roteiro AEP 0023–0025) | 2026-06-25 | **9.7** | **9.4** | **9.4** | **9.0** | **9.5** | **9.6** |
 | 0.33.0 (re-review: S1–S6 confirmados) | 2026-06-25 | **9.6** | **9.5** | **9.2** | **9.0** | 9.2 | **9.7** |
 | 0.32.0 (caça a bugs + gaps) | 2026-06-25 | **9.4** | 9.2 | **8.6** | **8.6** | **9.3** | 8.7 |
 | 0.28.0 (pós-G6, ratificado+) | 2026-06-24 | **9.3** | **9.5** | **9.0** | **9.0** | **9.4** | **10.0** |

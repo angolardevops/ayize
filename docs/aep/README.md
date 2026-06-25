@@ -42,6 +42,39 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 > especificação, a implementação de referência e os testes têm de existir antes de o
 > AEP passar a `Final`.
 
+## Estado de implementação por AEP — roteiro de backend / numérico / dados (19–25)
+
+Os AEPs 19–25 estão em `Draft` mas têm **entregas parciais já lançadas e testadas**. Esta tabela é a
+fonte canónica do *entregue vs falta* por AEP (cada item entregue tem PR + testes; ver os AEPs para
+detalhe). Versões: ver [CHANGELOG.md](../../CHANGELOG.md).
+
+| AEP | Entregue (✓ testado) | Falta (roteiro) |
+|----:|---|---|
+| **19** — AOT nativo | subset numérico/controlo/structs/tuplos/strings+métodos, listas (HOFs + métodos de valor + `pop` dinâmico + desboxagem por tipo de elemento), Set/Map/closures, Result/`?`, `ayize build --native`, **erro AOT com código E05xx real** | captura **mutável** de closures (upvalue-cells, AEP-25 f3), `pop` escalar, IR tipada de médio nível, C-ABI |
+| **20** — kernels GPU produção | matmul+bias+act fundido, flash-attn fwd+**backward**, softmax+CE, int8 GEMM (+packed), paged-attn, **bmm batched**; treino residente; **guardas de overflow/OOB** (int8-k, grid-z, alvo do CE) | gradcheck **causal f64** do backward GPU ao nível autograd; tiling auto-afinado |
+| **21** — transporte distribuído | colectivas TCP **estrela + ring**, MPI (FFI); códigos de erro E0537 | NCCL multi-GPU |
+| **22** — stdlib no nativo | ponte C-ABI genérica (math/json/io/fs/net/sql…), trampolim de callbacks (HOFs), handles de objecto (Tensor/Frame/…), **E0539** handle-na-fronteira | cobertura AOT total |
+| **23** — Frame distribuído + nativo | **Frame construível no nativo** (`data.from_cols/from_rows/frame/column`) + pipelines encadeáveis; **`df.shard(rank,world)`** (alinhado com `dataset.shard`) | **f2**: `frame.gather`/`all_gather` pela rede (Arrow IPC + `Transport` bytes) |
+| **24** — n-d GPU + precisão mista | **CPU n-d geral** (bmm broadcasting NumPy, matmul/attention rank>2); **f16/bf16 GEMM CUDA validado em hardware** (RTX 2000 Ada) + fallback CPU, **exposto no `.az`** (`a.matmul_f16/bf16`) | kernel GPU `bmm` com strides de difusão; **máscara de padding** + guarda de linha-zero; armazenamento f16 (largura de banda); wgpu `shader-f16`; f16/bf16 n-d |
+| **25** — completude do nativo | **f1** desboxagem por tipo de elemento (sum/min/max/mean/first/last/get escalares); **f2** mutação in-place de dinâmicos (`pop`) | **f3** captura mutável de closures (upvalue-cells); mutação in-place de listas escalares via dinâmico |
+
+## Documentação organizada por AEP
+
+Onde ler sobre cada área (a doc canónica + os AEPs que a regem):
+
+| Área | Documento(s) | AEPs |
+|---|---|---|
+| **Construção do projecto** (crates, fronteira frontend→IR→backend, 3 tiers de execução) | [ARCHITECTURE.md](../ARCHITECTURE.md), [ROADMAP.md](../ROADMAP.md) | 5, 19, 22 |
+| **Backend compilado** (JIT + AOT nativo) | [ARCHITECTURE.md §3](../ARCHITECTURE.md), AEP-0005/0019/0022/0025 | 5, 19, 22, 25 |
+| **Linguagem** (gramática, semântica) | [SPEC.md](../SPEC.md), [LANGUAGE.md](../LANGUAGE.md) | 1, 2, 11 |
+| **Stdlib / API** (Tensor, Frame, módulos) | [MODULES.md](../MODULES.md) | 3, 6, 17, 18, 23, 24 |
+| **Numérico / ML** (n-d, precisão mista, GPU, treino) | [MODULES.md](../MODULES.md), AEP-0020/0024 | 9, 12, 20, 24 |
+| **Dados** (Frame, Arrow, distribuído) | [MODULES.md](../MODULES.md), AEP-0023 | 18, 23 |
+| **Reprodutibilidade / precisão** | [REPRODUCIBILITY.md](../REPRODUCIBILITY.md) | 20, 24 |
+| **Erros** (catálogo E05xx) | [ERRORS.md](../ERRORS.md) | 11, 22, 24 |
+| **Toolchain / pacotes** | [PACKAGES.md](../PACKAGES.md), [CLI.md](../CLI.md) | 4 |
+| **Pesos / interop de modelos** | AEP-0006/0008/0010/0013/0014/0015 | 6, 8, 10, 13, 14, 15 |
+
 ## Estados
 
 `Draft` → `Review` → `Accepted` → `Final` · ou `Rejected` / `Withdrawn` / `Deferred` /

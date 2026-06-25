@@ -1,0 +1,28 @@
+// AEP-0024 + AEP-0023: generalidade n-d, precisão mista (f16/bf16) e pipeline de Frame.
+// Corre com `ayize run examples/stdlib/aep0024_nd_mixed_precision.az`.
+import linalg
+import data
+
+fn run() -> Result {
+  // --- matmul 2-D (e rank>2 difunde por NumPy via bmm) ---
+  let a = linalg.matrix(2, 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])?
+  let w = linalg.matrix(3, 2, [0.5, 0.0, 0.0, 0.5, 1.0, 1.0])?
+  print("matmul 2-D:")
+  print(a.matmul(w).to_list())
+
+  // --- precisão mista (f16/bf16): GPU CUDA se houver, senão CPU arredondado ---
+  print("matmul_f16:")
+  print(a.matmul_f16(w).to_list())
+  print("matmul_bf16:")
+  print(a.matmul_bf16(w).to_list())
+
+  // --- pipeline de Frame nativo + shard data-parallel (AEP-0023) ---
+  let df = data.from_cols({"k": [1, 1, 2, 2, 3], "v": [10, 20, 30, 40, 50]})
+  print("group_by sum (k -> sum v):")
+  print(df.group_by("k", {"v": "sum"}).to_csv())
+  print("shard 0 de 2 (nº de linhas):")
+  print(df.shard(0, 2).nrows())
+  return Ok(0)
+}
+
+fn main() { run()? }
