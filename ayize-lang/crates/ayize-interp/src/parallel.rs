@@ -64,7 +64,11 @@ pub(crate) enum SendValue {
     /// içada (`fn_ptr`, um `usize` — `Send`) + as capturas DEEP-COPIADAS. Cada worker reconstrói
     /// o ambiente nativo localmente (via o despachador registado) por-chamada. O `fn_ptr` é estável
     /// (código JIT vivo durante a corrida / símbolo ligado em AOT).
-    NativeClosure { fn_ptr: usize, captures: Vec<SendValue> },
+    /// `arity`: a aridade DECLARADA da lambda (`-1` se desconhecida). A worker revalida-a antes de
+    /// invocar o `fn_ptr` (que despacha pela ABI escolhida por `args.len()`) — sem isto, uma lambda
+    /// de aridade errada leria um parâmetro não passado (UB / null-deref). É a mesma garantia que o
+    /// `thunk` same-thread dá, estendida à fronteira de threads.
+    NativeClosure { fn_ptr: usize, captures: Vec<SendValue>, arity: i64 },
     /// Handle de uma fila (`queue`): o id no registo global. Atravessa threads/workers
     /// por valor (é só um índice), tal como um canal.
     Queue(usize),
@@ -103,12 +107,14 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     let f = args.get(1).ok_or_else(|| err("parallel.map: falta a função (2.º argumento)".into()))?;
 
     // `f` tem de ser uma função de 1 argumento (closure), uma função nativa, ou um callback NATIVO
-    // (trampolim do backend compilado — AEP-0022). A aridade de um `NativeClosure` é a do chamador
-    // (chamamos sempre com 1 arg para `map`); o thunk valida internamente.
+    // (trampolim do backend compilado — AEP-0022). `map` chama sempre com 1 arg, por isso um callback
+    // nativo com aridade DECLARADA ≠ 1 é rejeitado já aqui (igual à closure `.az` em baixo) — e o
+    // thunk da worker revalida na fronteira de threads (defesa em profundidade: nunca a ABI errada).
     match f {
         Value::Closure { params, .. } if params.len() == 1 => {}
         Value::Native(_) | Value::NativeFn(_) | Value::EnumCtor { arity: 1, .. } => {}
-        Value::NativeClosure(_) => {}
+        Value::NativeClosure(nc) if nc.arity < 0 || nc.arity == 1 => {}
+        Value::NativeClosure(nc) => return Err(err(format!("parallel.map: a função tem de receber 1 argumento, recebe {}", nc.arity))),
         Value::Closure { params, .. } => return Err(err(format!("parallel.map: a função tem de receber 1 argumento, recebe {}", params.len()))),
         other => return Err(err(format!("parallel.map: o 2.º argumento tem de ser uma função, não {}", crate::value::type_name(other)))),
     }
@@ -240,7 +246,7 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
             for c in &nc.captures {
                 caps.push(to_send_guard(c, visiting)?);
             }
-            SendValue::NativeClosure { fn_ptr: nc.fn_ptr, captures: caps }
+            SendValue::NativeClosure { fn_ptr: nc.fn_ptr, captures: caps, arity: nc.arity }
         }
         Value::Module { name, items } => {
             let mut out = Vec::with_capacity(items.len());
@@ -362,17 +368,28 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
         // thunk fecha sobre o `fn_ptr` + essa cópia e chama o despachador nativo registado, que
         // reconstrói o ambiente nativo THREAD-LOCAL por-chamada (refcount não-atómico nunca
         // partilhado entre threads). O `fn_ptr` é estável (código JIT vivo / símbolo AOT ligado).
-        SendValue::NativeClosure { fn_ptr, captures } => {
+        SendValue::NativeClosure { fn_ptr, captures, arity } => {
             let fp = *fn_ptr;
+            let ar = *arity;
             let caps: Vec<Value> = captures.iter().map(from_send).collect();
             let caps_for_thunk = caps.clone();
             let thunk = move |args: &[Value]| -> Result<Value, String> {
+                // Revalida a aridade ANTES de despachar (o `fn_ptr` escolhe a ABI por `args.len()`;
+                // uma lambda de aridade errada leria um parâmetro não passado → UB / null-deref).
+                // Mesma garantia E0581 que o `thunk` same-thread da ponte (`ayize-rt-std`).
+                if ar >= 0 && args.len() as i64 != ar {
+                    return Err(format!(
+                        "E0581: `<lambda>` expects {ar} argument(s), got {}",
+                        args.len()
+                    ));
+                }
                 crate::value::call_native_dispatch(fp, &caps_for_thunk, args)
             };
             Value::NativeClosure(Rc::new(crate::value::NativeClosure {
                 thunk: Box::new(thunk),
                 fn_ptr: fp,
                 captures: caps,
+                arity: ar,
             }))
         }
     }
@@ -887,6 +904,53 @@ mod tests {
         let obj = Value::Object { type_name: Rc::new("X".into()), data: Rc::new(5u8) };
         assert!(to_send(&obj).is_err());
         assert!(to_send(&Value::Channel(0)).is_err());
+    }
+
+    /// Constrói um callback nativo *snapshotável* (fn_ptr≠0) com a aridade declarada `arity`.
+    /// O `thunk` é um manequim — só o caminho de ENVIO (to_send/from_send) e a verificação de
+    /// aridade são exercitados, por isso nunca chega a invocar despacho nativo.
+    fn fake_native_closure(arity: i64) -> Value {
+        Value::NativeClosure(Rc::new(crate::value::NativeClosure {
+            thunk: Box::new(|_: &[Value]| Ok(Value::Nil)),
+            fn_ptr: 1, // ≠ 0 ⇒ snapshotável (atravessa para uma worker)
+            captures: Vec::new(),
+            arity,
+        }))
+    }
+
+    /// REGRESSÃO (painel Graydon, BLOCKER): `parallel.map` chama sempre o callback com 1 arg.
+    /// Um callback nativo com aridade DECLARADA ≠ 1 tem de ser rejeitado já na entrada — antes,
+    /// passava e a ABI errada lia um parâmetro não passado (UB / null-deref numa worker).
+    #[test]
+    fn par_map_rejeita_callback_nativo_de_aridade_errada() {
+        let r = par_map(&[ilist(&[1, 2, 3]), fake_native_closure(2)]);
+        assert!(r.is_err(), "callback nativo de aridade 2 tem de ser recusado por parallel.map");
+        let msg = r.unwrap_err();
+        assert!(msg.contains("1 argumento"), "a mensagem deve apontar a aridade, foi: {msg}");
+        // Uma closure de aridade DECLARADA 1 passa o guarda de entrada (a falha posterior, se houver,
+        // seria só por o despacho nativo não estar registado num teste unitário — não é a aridade).
+        let ok_guard = par_map(&[ilist(&[1, 2, 3]), fake_native_closure(1)]);
+        let rejected_by_arity = ok_guard.as_ref().is_err_and(|e| e.contains("1 argumento"));
+        assert!(!rejected_by_arity, "aridade 1 não pode ser recusada pelo guarda de aridade");
+    }
+
+    /// REGRESSÃO (painel Graydon, BLOCKER): a `SendValue::NativeClosure` carrega agora a `arity`,
+    /// e o `thunk` reconstruído na worker REVALIDA-a ANTES de despachar (defesa em profundidade).
+    /// Sem isto, a worker chamaria a ABI errada — exatamente o que a correção v0.32 deixou em aberto
+    /// no caminho paralelo. Aqui chamamos o thunk com 1 arg numa closure de aridade 2 → erro E0581
+    /// limpo, sem nunca tocar no despacho nativo (não registado).
+    #[test]
+    fn from_send_revalida_aridade_na_worker() {
+        let sent = to_send(&fake_native_closure(2)).expect("snapshotável");
+        // a aridade tem de atravessar a fronteira de envio.
+        match &sent {
+            SendValue::NativeClosure { arity, .. } => assert_eq!(*arity, 2),
+            _ => panic!("esperado SendValue::NativeClosure"),
+        }
+        let back = from_send(&sent);
+        let Value::NativeClosure(nc) = &back else { panic!("esperado NativeClosure reconstruída") };
+        let err = (nc.thunk)(&[Value::Int(1)]).expect_err("aridade 2 chamada com 1 arg → erro");
+        assert!(err.contains("E0581"), "erro de aridade na worker deve ser E0581: {err}");
     }
 
     #[test]

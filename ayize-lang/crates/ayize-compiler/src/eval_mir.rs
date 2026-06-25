@@ -1360,6 +1360,9 @@ fn mir_arg_to_value(program: &MirProgram, v: &MirValue) -> ayize_interp::Value {
             thunk: Box::new(thunk),
             fn_ptr: 0,
             captures: Vec::new(),
+            // `-1`: aridade desconhecida — irrelevante, pois fn_ptr=0 ⇒ só corre same-thread via o
+            // `thunk` (que valida a aridade ele próprio); nunca atravessa para uma worker.
+            arity: -1,
         }));
     }
     mir_to_value(v)

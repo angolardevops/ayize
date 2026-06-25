@@ -220,7 +220,7 @@ unsafe fn ayvalue_to_native_closure(clo: AyValue) -> Value {
         (0usize, Vec::new())
     };
 
-    Value::NativeClosure(Rc::new(NativeClosure { thunk: Box::new(thunk), fn_ptr, captures }))
+    Value::NativeClosure(Rc::new(NativeClosure { thunk: Box::new(thunk), fn_ptr, captures, arity }))
 }
 
 /// O despachador nativo (instalado em `ayize-interp` via `set_native_dispatch`). Reconstrói um
