@@ -3025,21 +3025,30 @@ pub extern "C" fn ayize_rt_print_bool(b: i8) {
     println!("{}", b != 0);
 }
 
-/// Aborta o programa com um erro de runtime VERIFICADO (overflow / divisão-por-zero /
-/// índice fora de limites). Só o AOT a chama: o binário nativo não tem o interpretador
-/// para reportar o código de erro exacto, por isso, quando o flag de erro disparou, esta
-/// função escreve uma mensagem para o stderr e sai com código != 0 — fazendo o programa
-/// FALHAR de forma observável, como o interpretador (que reporta E0501/E0502/E0521…). A
-/// mensagem é genérica (o AOT não distingue qual dos erros verificados ocorreu); ver a nota
-/// de gap no AEP-0019. (No JIT, o caminho é outro: `run_main` lê o flag e cai no
-/// interpretador, que dá a mensagem exacta.)
+/// Aborta o programa com um erro de runtime. Só o AOT a chama: o binário nativo não tem o
+/// interpretador para reportar o código exacto, por isso escreve para o stderr e sai != 0 —
+/// fazendo o programa FALHAR de forma observável, como o interpretador.
+///
+/// `code` é o código `E05xx` DINÂMICO capturado (`ayize_rt_dyn_error()`), ou `0` se a falha veio
+/// do flag de aritmética/índice VERIFICADO (overflow / div-por-zero / índice fora de limites). O
+/// caminho `code > 0` imprime `[E05xx]` — o código EXACTO que o runtime já tinha em mãos (antes
+/// deitava-se fora e imprimia-se uma enumeração de 3 causas que podiam ser todas falsas: um erro de
+/// aridade/tipo/rede surgia como "overflow"). Para evitar deriva do catálogo (que vive no
+/// `ayize-stdlib`, fora deste crate sem dependências), NÃO se duplica a mensagem aqui: aponta-se ao
+/// `ayize run` e a `docs/ERRORS.md` para o texto autoritativo. Ver AEP-0019 §erros.
 #[no_mangle]
-pub extern "C" fn ayize_rt_abort_error() -> ! {
-    eprintln!(
-        "runtime error: a checked operation failed (integer overflow, division by zero, \
-         or list index out of range). Run with the interpreter (`ayize run`) for the exact \
-         error code and message."
-    );
+pub extern "C" fn ayize_rt_abort_error(code: i64) -> ! {
+    if code > 0 {
+        eprintln!(
+            "runtime error [E{code:04}]: a runtime check failed. Run with `ayize run` for the \
+             exact message and traceback (see docs/ERRORS.md for E{code:04})."
+        );
+    } else {
+        eprintln!(
+            "runtime error: a checked arithmetic or indexing operation failed (integer overflow, \
+             division by zero, or out-of-range index). Run with `ayize run` for the exact location."
+        );
+    }
     std::process::exit(1);
 }
 

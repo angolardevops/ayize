@@ -54,6 +54,7 @@ define_codes! {
     (E0536, "file I/O read/write error"),
     (E0537, "distributed transport / network error"),
     (E0538, "serving / KV-cache error (paged attention)"),
+    (E0539, "an opaque object handle cannot cross into native (compiled) code"),
     (E0540, "cannot access a field on a value of this type"),
     (E0541, "struct has no such field"),
     (E0542, "type has no such method"),
@@ -131,5 +132,16 @@ mod tests {
     fn unknown_code_is_none() {
         assert_eq!(Code::from_code("E9999"), None);
         assert_eq!(Code::from_code("nonsense"), None);
+    }
+
+    /// REGRESSÃO (painel Guido): E0598 voltou a significar SÓ "regex backreferences"; o handle de
+    /// objecto a cruzar a fronteira nativa passou a ter o seu próprio E0539. Antes, ambos eram 598
+    /// → um Tensor na ponte nativa surgia como "regex: backreferences not supported".
+    #[test]
+    fn e0598_e_e0539_nao_colidem() {
+        assert!(Code::E0598.doc().contains("backreference"));
+        assert!(!Code::E0598.doc().contains("object"));
+        assert!(Code::E0539.doc().contains("object"));
+        assert_ne!(Code::E0598.doc(), Code::E0539.doc());
     }
 }
