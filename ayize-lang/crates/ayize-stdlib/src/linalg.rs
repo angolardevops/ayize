@@ -745,33 +745,95 @@ pub fn bmm(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     }
     let abatch = &a.shape[..a.shape.len() - 2];
     let bbatch = &b.shape[..b.shape.len() - 2];
-    if abatch != bbatch {
-        return Err(format!("{}: bmm batch dims differ ({abatch:?} vs {bbatch:?})", Code::E0562.as_str()));
-    }
-    let batch: usize = abatch.iter().product::<usize>().max(1);
-    let mut out_shape = abatch.to_vec();
+    // O lote difunde por regras NumPy (`[B,m,k] @ [k,n]`, `[1,m,k] @ [B,k,n]`, etc.) — AEP-0024.
+    let (bshape, a_str, b_str) = bcast_batch(abatch, bbatch)?;
+    let batch: usize = bshape.iter().product::<usize>().max(1);
+    let mut out_shape = bshape.clone();
     out_shape.push(am);
     out_shape.push(bn);
-    // Caminho GPU (feature `gpu`, lote grande): kernel batched (gid.z=batch) — leva o bmm n-d ao
-    // acelerador em vez do loop no host. Gate por trabalho total `batch·m·n·k`.
-    #[cfg(feature = "gpu-resident")]
-    if let Some(data) = gpu_bmm(&a.data, &b.data, batch, am, bn, ak) {
+    let (amat, bmat, omat) = (am * ak, bk * bn, am * bn);
+    // Caminho rápido: lotes IDÊNTICOS (sem difusão) → kernel GPU (lote contíguo) / loop contíguo.
+    if abatch == bbatch {
+        #[cfg(feature = "gpu-resident")]
+        if let Some(data) = gpu_bmm(&a.data, &b.data, batch, am, bn, ak) {
+            return Ok(Tensor { shape: out_shape, data });
+        }
+        let mut data = vec![0f64; batch * omat];
+        for bi in 0..batch {
+            bmm_one(&a.data, bi * amat, &b.data, bi * bmat, &mut data, bi * omat, am, bn, ak);
+        }
         return Ok(Tensor { shape: out_shape, data });
     }
-    let mut data = vec![0f64; batch * am * bn];
+    // Caminho de DIFUSÃO (CPU): cada lote de saída mapeia, pelas strides difundidas, ao offset de
+    // lote de cada operando (stride 0 num eixo difundido). O bmm GPU assume lotes contíguos por
+    // operando, por isso a difusão fica no host (correto; sem mudar o kernel).
+    let bl = bshape.len();
+    let mut data = vec![0f64; batch * omat];
     for bi in 0..batch {
-        let (a_off, b_off, o_off) = (bi * am * ak, bi * bk * bn, bi * am * bn);
-        for i in 0..am {
-            for j in 0..bn {
-                let mut acc = 0.0f64;
-                for p in 0..ak {
-                    acc += a.data[a_off + i * ak + p] * b.data[b_off + p * bn + j];
-                }
-                data[o_off + i * bn + j] = acc;
-            }
+        // decodifica `bi` num multi-índice row-major sobre `bshape` e projeta nos operandos.
+        let (mut a_bi, mut b_bi, mut rem) = (0usize, 0usize, bi);
+        for ax in 0..bl {
+            let stride_out: usize = bshape[ax + 1..].iter().product();
+            let idx = rem / stride_out.max(1);
+            rem %= stride_out.max(1);
+            a_bi += idx * a_str[ax];
+            b_bi += idx * b_str[ax];
         }
+        bmm_one(&a.data, a_bi * amat, &b.data, b_bi * bmat, &mut data, bi * omat, am, bn, ak);
     }
     Ok(Tensor { shape: out_shape, data })
+}
+
+/// Um produto matriz-matriz `m×k @ k×n` row-major nos offsets dados (núcleo partilhado do `bmm`).
+#[allow(clippy::too_many_arguments)]
+fn bmm_one(a: &[f64], a_off: usize, b: &[f64], b_off: usize, out: &mut [f64], o_off: usize, m: usize, n: usize, k: usize) {
+    for i in 0..m {
+        for j in 0..n {
+            let mut acc = 0.0f64;
+            for p in 0..k {
+                acc += a[a_off + i * k + p] * b[b_off + p * n + j];
+            }
+            out[o_off + i * n + j] = acc;
+        }
+    }
+}
+
+/// Forma de lote difundida + strides de lote de cada operando (`(bshape, strides_a, strides_b)`).
+type BcastBatch = (Vec<usize>, Vec<usize>, Vec<usize>);
+
+/// Difunde (broadcast NumPy) duas formas de LOTE. Devolve `(forma_difundida, strides_a, strides_b)`,
+/// onde cada *stride de lote* mapeia um eixo da saída ao passo no espaço de lote do operando — `0` num
+/// eixo difundido (dim 1) ou ausente. Erro E0562 se incompatíveis. AEP-0024.
+fn bcast_batch(a: &[usize], b: &[usize]) -> Result<BcastBatch, String> {
+    let l = a.len().max(b.len());
+    let mut out = vec![0usize; l];
+    for i in 0..l {
+        let da = if i + a.len() < l { 1 } else { a[i + a.len() - l] };
+        let db = if i + b.len() < l { 1 } else { b[i + b.len() - l] };
+        out[i] = if da == db {
+            da
+        } else if da == 1 {
+            db
+        } else if db == 1 {
+            da
+        } else {
+            return Err(err(Code::E0562, format!("bmm: batch dims not broadcastable ({a:?} vs {b:?})")));
+        };
+    }
+    // strides contíguos (row-major) sobre as dims REAIS do operando (alinhadas à direita), a 0 onde
+    // a dim é 1 → difusão (não avança no operando enquanto o índice de saída varre esse eixo).
+    let strides = |d: &[usize]| -> Vec<usize> {
+        let mut s = vec![0usize; l];
+        let mut acc = 1usize;
+        for i in (0..l).rev() {
+            let dim = if i + d.len() < l { 1 } else { d[i + d.len() - l] };
+            s[i] = if dim == 1 { 0 } else { acc };
+            acc *= dim;
+        }
+        s
+    };
+    let (sa, sb) = (strides(a), strides(b));
+    Ok((out, sa, sb))
 }
 
 /// Variância da população sobre todos os elementos (média dos desvios ao quadrado).
@@ -870,8 +932,29 @@ mod tests {
         let c = bmm(&a, &b).unwrap();
         assert_eq!(c.shape, vec![2, 2, 2]);
         assert!(approx(&c.data, &[3., 3., 7., 7., 11., 11., 15., 15.]));
-        // dims de lote diferentes → erro
+        // dims de lote INCOMPATÍVEIS (2 vs 3, nenhum é 1) → erro
         assert!(bmm(&a, &full(vec![3, 2, 2], 1.0)).is_err());
+    }
+
+    #[test]
+    fn bmm_broadcasting() {
+        // AEP-0024: difusão de lote NumPy.
+        let a = reshape(&arange(8, 1.0, 1.0), vec![2, 2, 2]).unwrap(); // 2 lotes
+        // `[2,2,2] @ [2,2]` — b (rank-2) difunde para os 2 lotes → == b difundido a [2,2,2].
+        let c = bmm(&a, &full(vec![2, 2], 1.0)).unwrap();
+        assert_eq!(c.shape, vec![2, 2, 2]);
+        assert!(approx(&c.data, &[3., 3., 7., 7., 11., 11., 15., 15.]));
+        // `[1,2,2] @ [2,2,2]` — a difunde para os 2 lotes de b.
+        let a1 = Tensor { shape: vec![1, 2, 2], data: vec![1., 2., 3., 4.] };
+        let b2 = Tensor { shape: vec![2, 2, 2], data: vec![1., 0., 0., 1., 2., 0., 0., 2.] }; // I, 2I
+        let d = bmm(&a1, &b2).unwrap();
+        assert_eq!(d.shape, vec![2, 2, 2]);
+        assert!(approx(&d.data, &[1., 2., 3., 4., 2., 4., 6., 8.])); // a@I=a, a@2I=2a
+        // dims de lote multi-eixo: `[2,1,m,k] @ [1,3,k,n]` → `[2,3,m,n]`.
+        let x = full(vec![2, 1, 2, 2], 1.0);
+        let y = full(vec![1, 3, 2, 2], 1.0);
+        let z = bmm(&x, &y).unwrap();
+        assert_eq!(z.shape, vec![2, 3, 2, 2]);
     }
 
     #[cfg(feature = "gpu-resident")]
