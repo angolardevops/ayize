@@ -12,6 +12,8 @@ conduzida pela skill `skills/ayize-code-review/` e pelos agentes em
 
 | Versão | Data | Pike | Guido | Graydon | McKinney | Hugunin | Raschka |
 |---|---|---|---|---|---|---|---|
+| 0.33.0 (pós-S1–S6: caça a bugs fechada) | 2026-06-25 | _pendente re-review_ | | | | | |
+| 0.32.0 (caça a bugs + gaps) | 2026-06-25 | **9.4** | 9.2 | **8.6** | **8.6** | **9.3** | 8.7 |
 | 0.28.0 (pós-G6, ratificado+) | 2026-06-24 | **9.3** | **9.5** | **9.0** | **9.0** | **9.4** | **10.0** |
 | 0.27.0 (ratificação do painel) | 2026-06-24 | 9.3 | 9.0 | **9.0** | **9.0** | **9.4** | 9.5 |
 | 0.26.0 (AEP-20/21, revisão) | 2026-06-23 | 8.7 | 8.7 | **7.5** | 7.5 | 8.7 | 9.5 |
