@@ -312,10 +312,41 @@ pub fn is_list_hof(method: &str) -> bool {
     )
 }
 
-/// `true` se o HOF de lista DEVOLVE uma lista (`map`/`filter`/`flat_map`/`sort_by`) — para desboxar
-/// o resultado `Dynamic` da ponte de volta a um `Ty::List(Dynamic)` NATIVO, permitindo encadear
-/// (`xs.map(f).len()`, `for x in xs.map(f)`). `reduce`/`find`/`position` devolvem um escalar/elemento
-/// → ficam `Dynamic`.
-pub fn hof_returns_list(method: &str) -> bool {
-    matches!(method, "map" | "filter" | "flat_map" | "sort_by")
+/// `true` se `method` é um método de lista de **valor-puro SEM callback** (não-mutante): devolve um
+/// novo valor/lista sem tocar no receptor. Baixa pela MESMA ponte dos HOFs (`StdMethod` →
+/// `dispatch_builtin_method`), com o receptor marshalado. Verificado contra `eval.rs::list_method`:
+/// SÓ os métodos PUROS — os que mutam (`push`/`pop`) ficam de fora (a ponte opera sobre uma cópia
+/// marshalada, a mutação não persistiria → divergência); `len` tem caminho nativo dedicado.
+/// Completa a superfície de lista no backend nativo (antes só HOFs + `len`/`push`) — painel Pike.
+pub fn is_list_value_method(method: &str) -> bool {
+    matches!(
+        method,
+        "sum" | "reverse" | "sort" | "sort_desc" | "unique" | "flatten" | "contains" | "any"
+            | "all" | "is_empty" | "min" | "max" | "mean" | "index_of" | "count" | "join"
+            | "first" | "last" | "get"
+    )
+}
+
+/// O tipo NATIVO de retorno de um método de lista baixado pela ponte (HOF **ou** valor-puro), para
+/// desboxar o resultado `Dynamic` ao tipo concreto e permitir encadear/fluir em contexto tipado
+/// (`xs.filter(f).sum()`, `xs.reverse().len()`, `if xs.contains(v)`). `None` = fica `Dynamic`
+/// (escalar/elemento: `reduce`/`find`/`sum`/`min`/`max`/`mean`/`first`/`last`/`get`). Unifica o que
+/// eram tabelas separadas (`hof_returns_list` + retornos dos métodos de valor) — painel Pike.
+pub fn list_bridge_ret(method: &str) -> Option<&'static str> {
+    Some(match method {
+        // → lista<dynamic> (encadeável): só os HOFs, cujo resultado é genuinamente dinâmico (o
+        // callback pode devolver qualquer tipo) e marshala como lista-dinâmica. Os métodos de valor
+        // que PRESERVAM o tipo do elemento (reverse/sort/unique/flatten) ficam `Dynamic` — a
+        // desboxagem para `list<dynamic>` não casa o tipo concreto do receptor; correm em contexto
+        // dinâmico (print/passagem) e caem em fallback honesto se um tipo concreto for exigido.
+        "map" | "filter" | "flat_map" | "sort_by" => "list",
+        // → bool (tipo fixo, desboxa limpo)
+        "contains" | "any" | "all" | "is_empty" => "bool",
+        // → int (tipo fixo)
+        "index_of" | "count" | "position" => "int",
+        // → string (tipo fixo)
+        "join" => "str",
+        // sum/min/max/mean/first/last/get/reverse/sort/sort_desc/unique/flatten → Dynamic
+        _ => return None,
+    })
 }
