@@ -1619,6 +1619,15 @@ unsafe fn get_function(module: CUmodule, name: &str) -> Option<CUfunction> {
     let cname = CString::new(name).ok()?;
     let mut f: CUfunction = ptr::null_mut();
     if cuModuleGetFunction(&mut f, module, cname.as_ptr()) != 0 {
+        // O módulo já compilou+carregou — um símbolo de kernel ausente é um DEFEITO de build, não
+        // ausência de hardware. Falar alto (e respeitar `AYIZE_REQUIRE_CUDA`) em vez de devolver `None`
+        // em silêncio e desativar a GPU sem explicação (mesma taxonomia de `cuda_defect`).
+        eprintln!(
+            "ayize: CUDA — kernel '{name}' ausente no módulo compilado (defeito de build). A cair no backend CPU/wgpu."
+        );
+        if std::env::var_os("AYIZE_REQUIRE_CUDA").is_some() {
+            panic!("AYIZE_REQUIRE_CUDA definido mas o kernel CUDA '{name}' está ausente");
+        }
         return None;
     }
     Some(f)
