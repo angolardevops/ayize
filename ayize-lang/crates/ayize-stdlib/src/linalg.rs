@@ -109,7 +109,7 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -
     }
     let (s, d) = (q.shape[0], q.shape[1]);
     if k.shape != q.shape || v.shape != q.shape {
-        return Err(format!("attention: q, k, v must share shape; got {:?} {:?} {:?}", q.shape, k.shape, v.shape));
+        return Err(err(Code::E0562, format!("attention: q, k, v must share shape; got {:?} {:?} {:?}", q.shape, k.shape, v.shape)));
     }
     #[cfg(feature = "gpu-resident")]
     if s * s * d >= GPU_MATMUL_THRESHOLD {
@@ -155,10 +155,10 @@ pub fn linear(x: &Tensor, w: &Tensor, bias: &Tensor, act: u32) -> Result<Tensor,
     let (m, k) = (x.shape[0], x.shape[1]);
     let (k2, n) = (w.shape[0], w.shape[1]);
     if k != k2 {
-        return Err(format!("linear: inner dims mismatch: [{m},{k}] @ [{k2},{n}]"));
+        return Err(err(Code::E0562, format!("linear: inner dims mismatch: [{m},{k}] @ [{k2},{n}]")));
     }
     if bias.data.len() != n {
-        return Err(format!("linear: bias length {} != {n}", bias.data.len()));
+        return Err(err(Code::E0562, format!("linear: bias length {} != {n}", bias.data.len())));
     }
     let apply = |v: f64| -> f64 {
         match act {
@@ -199,7 +199,7 @@ pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
     }
     for (i, t) in mats.iter().enumerate() {
         if t.shape.len() != 2 {
-            return Err(format!("matmul_chain: matrix {i} is not 2-D"));
+            return Err(err(Code::E0562, format!("matmul_chain: matrix {i} is not 2-D")));
         }
     }
     for (i, w) in mats.windows(2).enumerate() {
@@ -384,7 +384,7 @@ pub fn matmul_parallel(a: &Tensor, b: &Tensor, threads: usize) -> Result<Tensor,
 /// Soma elemento-a-elemento (formas iguais).
 pub fn add(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     if a.shape != b.shape {
-        return Err(format!("add: shapes differ: {:?} vs {:?}", a.shape, b.shape));
+        return Err(err(Code::E0562, format!("add: shapes differ: {:?} vs {:?}", a.shape, b.shape)));
     }
     let data = a.data.iter().zip(&b.data).map(|(x, y)| x + y).collect();
     Ok(Tensor { shape: a.shape.clone(), data })
@@ -468,7 +468,7 @@ pub fn matmul_tn(a: &Tensor, g: &Tensor) -> Result<Tensor, String> {
 /// Produto interno de dois vetores 1D do mesmo comprimento.
 pub fn dot(a: &Tensor, b: &Tensor) -> Result<f64, String> {
     if a.shape.len() != 1 || b.shape.len() != 1 || a.shape != b.shape {
-        return Err(format!("dot: needs two 1-D vectors of equal length: {:?} vs {:?}", a.shape, b.shape));
+        return Err(err(Code::E0562, format!("dot: needs two 1-D vectors of equal length: {:?} vs {:?}", a.shape, b.shape)));
     }
     Ok(a.data.iter().zip(&b.data).map(|(x, y)| x * y).sum())
 }

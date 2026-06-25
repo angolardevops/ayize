@@ -34,6 +34,9 @@ especificadas e adoptadas. É o equivalente do PEP (Python) / JEP (Java) / KEEP 
 | [20](AEP-0020.md) | Kernels GPU de produção (tiling, fusão, quantização, treino residente) | Standards Track | Draft |
 | [21](AEP-0021.md) | Transporte distribuído (trait `Transport`; in-process/MPI/NCCL) | Standards Track | Draft |
 | [22](AEP-0022.md) | Stdlib no backend nativo (ponte C-ABI; caminho para cobertura AOT total) | Standards Track | Draft |
+| [23](AEP-0023.md) | Frame distribuído (scatter/gather via Arrow IPC) + Frame no backend nativo | Standards Track | Draft |
+| [24](AEP-0024.md) | Generalidade n-d na GPU (broadcasting) + f16/bf16 + máscara de padding | Standards Track | Draft |
+| [25](AEP-0025.md) | Completude do backend nativo (captura mutável, mutação in-place, desboxagem por tipo) | Standards Track | Draft |
 
 > *Standards Track* (mudanças de linguagem/stdlib) seguem a regra **spec-first**: a
 > especificação, a implementação de referência e os testes têm de existir antes de o

@@ -7,10 +7,12 @@
 use crate::Device;
 use wgpu::util::DeviceExt;
 
-/// Limite de `k` para o GEMM int8: o acumulador do kernel é `i32` e cada termo vale no máximo
-/// 127² = 16129, por isso `k·16129` transborda `i32::MAX` (~2.15e9) acima de ~133151. Usa-se o
-/// limite conservador 2¹⁷; acima disto falha-se LIMPO em vez de devolver um f32 lixo (painel Hugunin).
-const INT8_GEMM_MAX_K: usize = 131_072;
+/// Limite de `k` para o GEMM int8: o acumulador do kernel é `i32` e cada termo é o produto de dois
+/// int8 em `[-128, 127]`, cujo MÁXIMO em magnitude é `(-128)·(-128) = 128² = 16384` (NÃO 127²). Logo
+/// `k·16384` transborda `i32::MAX = 2³¹−1` a partir de `k = 131072` (`131072·16384 = 2³¹`). O maior
+/// `k` seguro é `131071` (`131071·16384 = 2_147_467_264 < 2³¹`). Acima disto falha-se LIMPO em vez de
+/// devolver um f32 lixo num input adversarial todo-`-128` (painel Hugunin, re-review v0.33.0).
+const INT8_GEMM_MAX_K: usize = 131_071;
 
 /// Dimensões da matmul passadas ao shader (uniform). `_pad` alinha a 16 bytes.
 #[repr(C)]
@@ -1494,6 +1496,12 @@ impl<'d> DeviceTensor<'d> {
     /// alimentar o backward sem round-trip. Fecha a última fronteira host↔device do ciclo de treino.
     pub fn softmax_cross_entropy(&self, targets: &[usize]) -> (Vec<f32>, DeviceTensor<'d>) {
         let (rows, vocab) = (self.rows, self.cols);
+        // Valida o alvo ANTES do dispatch — esta é a variante RESIDENTE que o loop de treino usa; sem
+        // o check, um alvo ≥ vocab lia fora dos limites no kernel (lixo em silêncio) (painel Hugunin,
+        // re-review v0.33.0 — a free-fn já validava, esta faltava).
+        if let Some((r, &t)) = targets.iter().enumerate().find(|&(_, &t)| t >= vocab) {
+            panic!("softmax_cross_entropy: target {t} at row {r} is out of range for vocab {vocab}");
+        }
         let dev = &self.dev.device;
         let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
         let tb = self.dev.upload(&tf);

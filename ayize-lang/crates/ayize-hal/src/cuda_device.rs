@@ -13,10 +13,12 @@ use crate::Device;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::ptr;
 
-/// Limite de `k` para o GEMM int8: o acumulador do kernel é `i32` e cada termo vale no máximo
-/// 127² = 16129, por isso `k·16129` transborda `i32::MAX` (~2.15e9) acima de ~133151. Usa-se o
-/// limite conservador 2¹⁷; acima disto falha-se LIMPO em vez de devolver um f32 lixo (painel Hugunin).
-const INT8_GEMM_MAX_K: usize = 131_072;
+/// Limite de `k` para o GEMM int8: o acumulador do kernel é `i32` e cada termo é o produto de dois
+/// int8 em `[-128, 127]`, cujo MÁXIMO em magnitude é `(-128)·(-128) = 128² = 16384` (NÃO 127²). Logo
+/// `k·16384` transborda `i32::MAX = 2³¹−1` a partir de `k = 131072` (`131072·16384 = 2³¹`). O maior
+/// `k` seguro é `131071` (`131071·16384 = 2_147_467_264 < 2³¹`). Acima disto falha-se LIMPO em vez de
+/// devolver um f32 lixo num input adversarial todo-`-128` (painel Hugunin, re-review v0.33.0).
+const INT8_GEMM_MAX_K: usize = 131_071;
 
 // ── Tipos opacos da driver API ────────────────────────────────────────────────
 type CUresult = c_int;
@@ -1114,8 +1116,8 @@ impl<'d> CudaTensor<'d> {
         let n = self.rows * self.cols;
         let buf = unsafe {
             self.dev.bind();
-            let o = self.dev.alloc(n);
-            let (mut a, mut b, mut od, mut ni) = (self.buf, other.buf, o, n as c_int);
+            let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
+            let (mut a, mut b, mut od, mut ni) = (self.buf, other.buf, out_buf.raw(), n as c_int);
             let mut params = [
                 &mut a as *mut _ as *mut c_void,
                 &mut b as *mut _ as *mut c_void,
@@ -1130,7 +1132,7 @@ impl<'d> CudaTensor<'d> {
                 256,
                 1,
             );
-            o
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1146,6 +1148,12 @@ impl<'d> CudaTensor<'d> {
     /// backward. Paridade CUDA do `DeviceTensor::softmax_cross_entropy` do backend wgpu.
     pub fn softmax_cross_entropy(&self, targets: &[usize]) -> (Vec<f32>, CudaTensor<'d>) {
         let (rows, vocab) = (self.rows, self.cols);
+        // Valida o alvo ANTES do dispatch — esta é a variante RESIDENTE que o loop de treino usa; sem
+        // o check, um alvo ≥ vocab lia fora dos limites no kernel (UB) com loss/grad em silêncio
+        // (painel Hugunin, re-review v0.33.0 — a free-fn já validava, esta faltava).
+        if let Some((r, &t)) = targets.iter().enumerate().find(|&(_, &t)| t >= vocab) {
+            panic!("softmax_cross_entropy: target {t} at row {r} is out of range for vocab {vocab}");
+        }
         unsafe {
             self.dev.bind();
             let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
@@ -1184,8 +1192,8 @@ impl<'d> CudaTensor<'d> {
         let n = self.rows * self.cols;
         let buf = unsafe {
             self.dev.bind();
-            let o = self.dev.alloc(n);
-            let (mut a, mut od, mut ni) = (self.buf, o, n as c_int);
+            let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
+            let (mut a, mut od, mut ni) = (self.buf, out_buf.raw(), n as c_int);
             let mut params = [
                 &mut a as *mut _ as *mut c_void,
                 &mut od as *mut _ as *mut c_void,
@@ -1193,7 +1201,7 @@ impl<'d> CudaTensor<'d> {
             ];
             self.dev
                 .launch(f, &mut params, (n as u32).div_ceil(256), 1, 256, 1);
-            o
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1208,8 +1216,8 @@ impl<'d> CudaTensor<'d> {
         let (m, n) = (self.rows, self.cols);
         let buf = unsafe {
             self.dev.bind();
-            let o = self.dev.alloc(m * n);
-            let (mut inp, mut od, mut mi, mut ni) = (self.buf, o, m as c_int, n as c_int);
+            let out_buf = self.dev.alloc_buf(m * n); // residente; into_raw() transfere a posse (free-on-unwind)
+            let (mut inp, mut od, mut mi, mut ni) = (self.buf, out_buf.raw(), m as c_int, n as c_int);
             let mut params = [
                 &mut inp as *mut _ as *mut c_void,
                 &mut od as *mut _ as *mut c_void,
@@ -1224,7 +1232,7 @@ impl<'d> CudaTensor<'d> {
                 16,
                 16,
             );
-            o
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1239,8 +1247,8 @@ impl<'d> CudaTensor<'d> {
         let (rows, cols) = (self.rows, self.cols);
         let buf = unsafe {
             self.dev.bind();
-            let o = self.dev.alloc(rows * cols);
-            let (mut a, mut od, mut ri, mut ci) = (self.buf, o, rows as c_int, cols as c_int);
+            let out_buf = self.dev.alloc_buf(rows * cols); // residente; into_raw() transfere a posse (free-on-unwind)
+            let (mut a, mut od, mut ri, mut ci) = (self.buf, out_buf.raw(), rows as c_int, cols as c_int);
             let mut params = [
                 &mut a as *mut _ as *mut c_void,
                 &mut od as *mut _ as *mut c_void,
@@ -1255,7 +1263,7 @@ impl<'d> CudaTensor<'d> {
                 256,
                 1,
             );
-            o
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1323,8 +1331,8 @@ impl<'d> CudaTensor<'d> {
         let n = self.rows * self.cols;
         let buf = unsafe {
             self.dev.bind();
-            let o = self.dev.alloc(n);
-            let (mut a, mut b, mut od, mut ni) = (self.buf, other.buf, o, n as c_int);
+            let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
+            let (mut a, mut b, mut od, mut ni) = (self.buf, other.buf, out_buf.raw(), n as c_int);
             let mut params = [
                 &mut a as *mut _ as *mut c_void,
                 &mut b as *mut _ as *mut c_void,
@@ -1333,7 +1341,7 @@ impl<'d> CudaTensor<'d> {
             ];
             self.dev
                 .launch(f, &mut params, (n as u32).div_ceil(256), 1, 256, 1);
-            o
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1348,9 +1356,9 @@ impl<'d> CudaTensor<'d> {
         let (rows, cols) = (self.rows, self.cols);
         let buf = unsafe {
             self.dev.bind();
-            let o = self.dev.alloc(rows * cols);
+            let out_buf = self.dev.alloc_buf(rows * cols); // residente; into_raw() transfere a posse (free-on-unwind)
             let (mut g, mut pp, mut od, mut ri, mut ci) =
-                (self.buf, p.buf, o, rows as c_int, cols as c_int);
+                (self.buf, p.buf, out_buf.raw(), rows as c_int, cols as c_int);
             let mut params = [
                 &mut g as *mut _ as *mut c_void,
                 &mut pp as *mut _ as *mut c_void,
@@ -1366,7 +1374,7 @@ impl<'d> CudaTensor<'d> {
                 256,
                 1,
             );
-            o
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1381,9 +1389,9 @@ impl<'d> CudaTensor<'d> {
         let (rows, cols) = (self.rows, self.cols);
         let buf = unsafe {
             self.dev.bind();
-            let o = self.dev.alloc(rows * cols);
+            let out_buf = self.dev.alloc_buf(rows * cols); // residente; into_raw() transfere a posse (free-on-unwind)
             let (mut x, mut od, mut ri, mut ci, mut e) =
-                (self.buf, o, rows as c_int, cols as c_int, eps);
+                (self.buf, out_buf.raw(), rows as c_int, cols as c_int, eps);
             let mut params = [
                 &mut x as *mut _ as *mut c_void,
                 &mut od as *mut _ as *mut c_void,
@@ -1399,7 +1407,7 @@ impl<'d> CudaTensor<'d> {
                 256,
                 1,
             );
-            o
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1451,9 +1459,9 @@ impl<'d> CudaTensor<'d> {
         let n = self.rows * self.cols;
         let buf = unsafe {
             self.dev.bind();
-            let o = self.dev.alloc(n);
-            ck(cuMemcpyDtoD_v2(o, self.buf, n * std::mem::size_of::<f32>()), "cuMemcpyDtoD_v2");
-            o
+            let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
+            ck(cuMemcpyDtoD_v2(out_buf.raw(), self.buf, n * std::mem::size_of::<f32>()), "cuMemcpyDtoD_v2");
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
