@@ -102,6 +102,12 @@ pub struct NativeClosure {
     /// via `to_send`). Vazio se não houver capturas. Só usado no caminho de envio (`parallel.*`);
     /// o caminho same-thread usa o `thunk`. Preenchido pela ponte (`ayize-rt-std`).
     pub captures: Vec<Value>,
+    /// A aridade DECLARADA da lambda içada (`-1` se a célula não a fixou). Imprescindível no
+    /// caminho de ENVIO (`parallel.*`): a worker reconstrói a chamada a partir do `fn_ptr` (que
+    /// despacha pela ABI escolhida por `args.len()`), por isso TEM de revalidar a aridade antes
+    /// de invocar — senão uma lambda de aridade ≠ a esperada lê um parâmetro não passado (UB /
+    /// null-deref), exatamente o que o `thunk` same-thread já evita. Ver `ayize_rt_closure_arity`.
+    pub arity: i64,
 }
 
 /// O tipo do thunk de um [`NativeClosure`]: um `Fn` que mapeia os `Value` args para um `Value`

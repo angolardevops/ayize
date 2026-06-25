@@ -577,12 +577,26 @@ impl CudaDevice {
         out
     }
 
+    /// [`upload`](Self::upload) embrulhado num guarda RAII ([`DevBuf`]): liberta o buffer no `Drop`
+    /// — incluindo em DESENROLAMENTO de pânico (ex.: um `ck()`/`launch` que falhe a meio). Os
+    /// `cuMemFree_v2` manuais no fim de cada função só corriam no caminho feliz; sob `catch_unwind`
+    /// (ex.: um futuro worker GPU paralelo) isso seria um leak de VRAM por lançamento falhado.
+    unsafe fn upload_buf(&self, data: &[f32]) -> DevBuf {
+        DevBuf { ptr: self.upload(data) }
+    }
+
+    /// [`alloc`](Self::alloc) embrulhado num guarda RAII ([`DevBuf`]). Ver [`upload_buf`](Self::upload_buf).
+    unsafe fn alloc_buf(&self, len: usize) -> DevBuf {
+        DevBuf { ptr: self.alloc(len) }
+    }
+
     /// BATCHED MATMUL (AEP-20, n-d): `out[bi] = a[bi] (m×k) @ b[bi] (k×n)` para `batch` lotes
     /// (grid z = batch). Leva o `bmm` n-d ao acelerador. == bmm CPU (testado).
     pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Vec<f32> {
         unsafe {
             self.bind();
-            let (mut da, mut db, mut dout) = (self.upload(a), self.upload(b), self.alloc(batch * m * n));
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(batch * m * n));
+            let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
             let (mut bi, mut mi, mut ni, mut ki) = (batch as c_int, m as c_int, n as c_int, k as c_int);
             let mut params = [
                 &mut da as *mut _ as *mut c_void,
@@ -611,11 +625,8 @@ impl CudaDevice {
                 "cuLaunchKernel (bmm)",
             );
             ck(cuCtxSynchronize(), "cuCtxSynchronize (bmm)");
-            let out = self.download(dout, batch * m * n);
-            cuMemFree_v2(da);
-            cuMemFree_v2(db);
-            cuMemFree_v2(dout);
-            out
+            
+            self.download(out_buf.raw(), batch * m * n) // a_buf/b_buf/out_buf libertados no `Drop` (caminho feliz e de pânico)
         }
     }
 
@@ -630,7 +641,10 @@ impl CudaDevice {
         k: usize,
     ) -> CUdeviceptr {
         self.bind();
-        let (mut da, mut db, mut dout) = (a, b, self.alloc(m * n));
+        // `a`/`b` são RESIDENTES do chamador (não se libertam aqui). `dout` é novo: guardado por
+        // RAII até `into_raw()` transferir a posse ao tensor residente devolvido (free-on-unwind).
+        let out_buf = self.alloc_buf(m * n);
+        let (mut da, mut db, mut dout) = (a, b, out_buf.raw());
         let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
         let mut params = [
             &mut da as *mut _ as *mut c_void,
@@ -658,7 +672,7 @@ impl CudaDevice {
             "cuLaunchKernel (matmul)",
         );
         ck(cuCtxSynchronize(), "cuCtxSynchronize (matmul)");
-        dout
+        out_buf.into_raw() // posse transferida ao tensor residente devolvido
     }
 
     /// Lança um kernel (grid `gx×gy`, blocos `bx×by`) e sincroniza. `params` são ponteiros
@@ -693,9 +707,10 @@ impl CudaDevice {
     ) -> Vec<f32> {
         unsafe {
             self.bind();
-            let (da, db, dbias, dout) =
-                (self.upload(a), self.upload(b), self.upload(bias), self.alloc(m * n));
-            let (mut da, mut db, mut dbias, mut dout) = (da, db, dbias, dout);
+            let (a_buf, b_buf, bias_buf, out_buf) =
+                (self.upload_buf(a), self.upload_buf(b), self.upload_buf(bias), self.alloc_buf(m * n));
+            let (mut da, mut db, mut dbias, mut dout) =
+                (a_buf.raw(), b_buf.raw(), bias_buf.raw(), out_buf.raw());
             let (mut mi, mut ni, mut ki, mut ai) =
                 (m as c_int, n as c_int, k as c_int, act as c_int);
             let mut params = [
@@ -709,12 +724,8 @@ impl CudaDevice {
                 &mut ai as *mut _ as *mut c_void,
             ];
             self.launch(self.mm_bias_act_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
-            let out = self.download(dout, m * n);
-            cuMemFree_v2(da);
-            cuMemFree_v2(db);
-            cuMemFree_v2(dbias);
-            cuMemFree_v2(dout);
-            out
+            
+            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de pânico)
         }
     }
 
@@ -733,8 +744,10 @@ impl CudaDevice {
         assert!(d <= 128, "flash_attention: head_dim {d} exceeds the kernel cap of 128 (acc[128])");
         unsafe {
             self.bind();
+            let (q_buf, k_buf, v_buf, out_buf) =
+                (self.upload_buf(q), self.upload_buf(k), self.upload_buf(v), self.alloc_buf(s * d));
             let (mut dq, mut dk, mut dv, mut dout) =
-                (self.upload(q), self.upload(k), self.upload(v), self.alloc(s * d));
+                (q_buf.raw(), k_buf.raw(), v_buf.raw(), out_buf.raw());
             let (mut si, mut di, mut sc, mut ca) =
                 (s as c_int, d as c_int, scale, c_int::from(causal));
             let mut params = [
@@ -748,12 +761,8 @@ impl CudaDevice {
                 &mut ca as *mut _ as *mut c_void,
             ];
             self.launch(self.flash_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
-            let out = self.download(dout, s * d);
-            cuMemFree_v2(dq);
-            cuMemFree_v2(dk);
-            cuMemFree_v2(dv);
-            cuMemFree_v2(dout);
-            out
+            
+            self.download(out_buf.raw(), s * d) // buffers libertados no `Drop` (caminho feliz e de pânico)
         }
     }
 
@@ -779,13 +788,15 @@ impl CudaDevice {
             self.bind();
             // a tabela de blocos viaja como i32 reinterpretado em f32 (a GPU lê-a como `int`).
             let btf = std::slice::from_raw_parts(block_table.as_ptr() as *const f32, block_table.len());
-            let (mut dq, mut dk, mut dv, mut dbt, mut dout) = (
-                self.upload(q),
-                self.upload(kc),
-                self.upload(vc),
-                self.upload(btf),
-                self.alloc(s * d),
+            let (q_buf, k_buf, v_buf, bt_buf, out_buf) = (
+                self.upload_buf(q),
+                self.upload_buf(kc),
+                self.upload_buf(vc),
+                self.upload_buf(btf),
+                self.alloc_buf(s * d),
             );
+            let (mut dq, mut dk, mut dv, mut dbt, mut dout) =
+                (q_buf.raw(), k_buf.raw(), v_buf.raw(), bt_buf.raw(), out_buf.raw());
             let (mut si, mut di, mut bsi, mut sc, mut ca) =
                 (s as c_int, d as c_int, block_size as c_int, scale, c_int::from(causal));
             let mut params = [
@@ -801,13 +812,8 @@ impl CudaDevice {
                 &mut ca as *mut _ as *mut c_void,
             ];
             self.launch(self.flash_paged_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
-            let out = self.download(dout, s * d);
-            cuMemFree_v2(dq);
-            cuMemFree_v2(dk);
-            cuMemFree_v2(dv);
-            cuMemFree_v2(dbt);
-            cuMemFree_v2(dout);
-            out
+            
+            self.download(out_buf.raw(), s * d) // buffers libertados no `Drop` (caminho feliz e de pânico)
         }
     }
 
@@ -830,10 +836,17 @@ impl CudaDevice {
         assert!(d <= 128, "flash_attention_backward: head_dim {d} exceeds the kernel cap of 128");
         unsafe {
             self.bind();
-            let (dqb, dkb, dvb, dob) = (self.upload(q), self.upload(k), self.upload(v), self.upload(o));
-            let ddo = self.upload(dout);
-            let (dl, dd) = (self.alloc(s), self.alloc(s));
-            let (ddq, ddk, ddv) = (self.alloc(s * d), self.alloc(s * d), self.alloc(s * d));
+            // Guardas RAII (free-on-unwind); os blocos abaixo usam os endereços `raw()` (Copy u64).
+            let (q_buf, k_buf, v_buf, o_buf) =
+                (self.upload_buf(q), self.upload_buf(k), self.upload_buf(v), self.upload_buf(o));
+            let do_buf = self.upload_buf(dout);
+            let (l_buf, d_buf) = (self.alloc_buf(s), self.alloc_buf(s));
+            let (dq_buf, dk_buf, dv_buf) =
+                (self.alloc_buf(s * d), self.alloc_buf(s * d), self.alloc_buf(s * d));
+            let (dqb, dkb, dvb, dob, ddo, dl, dd, ddq, ddk, ddv) = (
+                q_buf.raw(), k_buf.raw(), v_buf.raw(), o_buf.raw(), do_buf.raw(),
+                l_buf.raw(), d_buf.raw(), dq_buf.raw(), dk_buf.raw(), dv_buf.raw(),
+            );
             let (mut si, mut di, mut sc, mut ca) = (s as c_int, d as c_int, scale, c_int::from(causal));
             // (1) estatísticas L_i, D_i.
             {
@@ -893,9 +906,7 @@ impl CudaDevice {
             let gq = self.download(ddq, s * d);
             let gk = self.download(ddk, s * d);
             let gv = self.download(ddv, s * d);
-            for p in [dqb, dkb, dvb, dob, ddo, dl, dd, ddq, ddk, ddv] {
-                cuMemFree_v2(p);
-            }
+            // todos os buffers libertados no `Drop` dos guardas (caminho feliz e de pânico)
             (gq, gk, gv)
         }
     }
@@ -911,8 +922,10 @@ impl CudaDevice {
         unsafe {
             self.bind();
             let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
+            let (l_buf, t_buf, grad_buf, loss_buf) =
+                (self.upload_buf(logits), self.upload_buf(&tf), self.alloc_buf(rows * vocab), self.alloc_buf(rows));
             let (mut dl, mut dt, mut dgrad, mut dloss) =
-                (self.upload(logits), self.upload(&tf), self.alloc(rows * vocab), self.alloc(rows));
+                (l_buf.raw(), t_buf.raw(), grad_buf.raw(), loss_buf.raw());
             let (mut ri, mut vi) = (rows as c_int, vocab as c_int);
             let mut params = [
                 &mut dl as *mut _ as *mut c_void,
@@ -923,13 +936,9 @@ impl CudaDevice {
                 &mut vi as *mut _ as *mut c_void,
             ];
             self.launch(self.sm_ce_fn, &mut params, (rows as u32).div_ceil(64), 1, 64, 1);
-            let loss = self.download(dloss, rows);
-            let grad = self.download(dgrad, rows * vocab);
-            cuMemFree_v2(dl);
-            cuMemFree_v2(dt);
-            cuMemFree_v2(dgrad);
-            cuMemFree_v2(dloss);
-            (loss, grad)
+            let loss = self.download(loss_buf.raw(), rows);
+            let grad = self.download(grad_buf.raw(), rows * vocab);
+            (loss, grad) // buffers libertados no `Drop` (caminho feliz e de pânico)
         }
     }
 
@@ -943,7 +952,8 @@ impl CudaDevice {
             // upload por reinterpretação de bytes (i32 → f32 mesmo layout); a GPU lê como int.
             let af = std::slice::from_raw_parts(a32.as_ptr() as *const f32, a32.len());
             let bf = std::slice::from_raw_parts(b32.as_ptr() as *const f32, b32.len());
-            let (mut da, mut db, mut dout) = (self.upload(af), self.upload(bf), self.alloc(m * n));
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(af), self.upload_buf(bf), self.alloc_buf(m * n));
+            let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
             let (mut mi, mut ni, mut ki, mut sc) = (m as c_int, n as c_int, k as c_int, scale);
             let mut params = [
                 &mut da as *mut _ as *mut c_void,
@@ -955,11 +965,8 @@ impl CudaDevice {
                 &mut sc as *mut _ as *mut c_void,
             ];
             self.launch(self.int8_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
-            let out = self.download(dout, m * n);
-            cuMemFree_v2(da);
-            cuMemFree_v2(db);
-            cuMemFree_v2(dout);
-            out
+            
+            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de pânico)
         }
     }
 
@@ -994,7 +1001,8 @@ impl CudaDevice {
             self.bind();
             let af = std::slice::from_raw_parts(ap.as_ptr() as *const f32, ap.len());
             let bf = std::slice::from_raw_parts(bp.as_ptr() as *const f32, bp.len());
-            let (mut da, mut db, mut dout) = (self.upload(af), self.upload(bf), self.alloc(m * n));
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(af), self.upload_buf(bf), self.alloc_buf(m * n));
+            let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
             let (mut mi, mut ni, mut kpi, mut sc) = (m as c_int, n as c_int, kp as c_int, scale);
             let mut params = [
                 &mut da as *mut _ as *mut c_void,
@@ -1006,11 +1014,8 @@ impl CudaDevice {
                 &mut sc as *mut _ as *mut c_void,
             ];
             self.launch(self.int8_packed_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
-            let out = self.download(dout, m * n);
-            cuMemFree_v2(da);
-            cuMemFree_v2(db);
-            cuMemFree_v2(dout);
-            out
+            
+            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de pânico)
         }
     }
 
@@ -1025,6 +1030,40 @@ impl CudaDevice {
             buf,
             rows,
             cols,
+        }
+    }
+}
+
+/// Guarda RAII de um buffer de memória de device CUDA. Liberta-o com `cuMemFree_v2` no `Drop` —
+/// crucialmente, também em DESENROLAMENTO de pânico. Antes, cada kernel libertava com
+/// `cuMemFree_v2` manuais no fim da função; como `ck()` faz `panic!` num `CUresult` de erro, esses
+/// frees eram saltados → VRAM perdida em qualquer `catch_unwind` futuro. Com `DevBuf`, o free corre
+/// no `Drop`, no caminho feliz E no de pânico. `raw()` dá o endereço para o kernel (cópia
+/// throwaway, posse fica no guarda); `into_raw()` transfere a posse para um buffer residente.
+struct DevBuf {
+    ptr: CUdeviceptr,
+}
+
+impl DevBuf {
+    /// O endereço do buffer (para marshalar ao kernel). A posse continua no guarda.
+    fn raw(&self) -> CUdeviceptr {
+        self.ptr
+    }
+    /// Transfere a posse (não liberta no `Drop`) — para buffers RESIDENTES devolvidos ao chamador.
+    fn into_raw(self) -> CUdeviceptr {
+        let p = self.ptr;
+        std::mem::forget(self);
+        p
+    }
+}
+
+impl Drop for DevBuf {
+    fn drop(&mut self) {
+        if self.ptr != 0 {
+            // SAFETY: `ptr` foi alocado por `cuMemAlloc_v2` e ainda não foi libertado (posse única).
+            unsafe {
+                let _ = cuMemFree_v2(self.ptr);
+            }
         }
     }
 }
@@ -1094,11 +1133,11 @@ impl<'d> CudaTensor<'d> {
         unsafe {
             self.dev.bind();
             let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
-            let dt = self.dev.upload(&tf);
-            let dgrad = self.dev.alloc(rows * vocab);
-            let dloss = self.dev.alloc(rows);
+            let t_buf = self.dev.upload_buf(&tf); // temporário
+            let grad_buf = self.dev.alloc_buf(rows * vocab); // residente (devolvido)
+            let loss_buf = self.dev.alloc_buf(rows); // temporário (descarregado)
             let (mut dl, mut dtb, mut dg, mut dls, mut ri, mut vi) =
-                (self.buf, dt, dgrad, dloss, rows as c_int, vocab as c_int);
+                (self.buf, t_buf.raw(), grad_buf.raw(), loss_buf.raw(), rows as c_int, vocab as c_int);
             let mut params = [
                 &mut dl as *mut _ as *mut c_void,
                 &mut dtb as *mut _ as *mut c_void,
@@ -1108,10 +1147,9 @@ impl<'d> CudaTensor<'d> {
                 &mut vi as *mut _ as *mut c_void,
             ];
             self.dev.launch(self.dev.sm_ce_fn, &mut params, (rows as u32).div_ceil(64), 1, 64, 1);
-            let loss = self.dev.download(dloss, rows);
-            cuMemFree_v2(dt);
-            cuMemFree_v2(dloss);
-            (loss, CudaTensor { dev: self.dev, buf: dgrad, rows, cols: vocab })
+            let loss = self.dev.download(loss_buf.raw(), rows);
+            // t_buf/loss_buf libertados no `Drop`; grad_buf transfere posse ao tensor residente.
+            (loss, CudaTensor { dev: self.dev, buf: grad_buf.into_raw(), rows, cols: vocab })
         }
     }
 
@@ -1217,9 +1255,9 @@ impl<'d> CudaTensor<'d> {
         let (rows, cols) = (self.rows, self.cols);
         let buf = unsafe {
             self.dev.bind();
-            let (g, b) = (self.dev.upload(gamma), self.dev.upload(beta));
-            let o = self.dev.alloc(rows * cols);
-            let (mut x, mut gd, mut bd, mut od) = (self.buf, g, b, o);
+            let (g_buf, b_buf) = (self.dev.upload_buf(gamma), self.dev.upload_buf(beta)); // temporários
+            let out_buf = self.dev.alloc_buf(rows * cols); // residente (devolvido)
+            let (mut x, mut gd, mut bd, mut od) = (self.buf, g_buf.raw(), b_buf.raw(), out_buf.raw());
             let (mut ri, mut ci, mut e) = (rows as c_int, cols as c_int, eps);
             let mut params = [
                 &mut x as *mut _ as *mut c_void,
@@ -1238,9 +1276,8 @@ impl<'d> CudaTensor<'d> {
                 256,
                 1,
             );
-            cuMemFree_v2(g);
-            cuMemFree_v2(b);
-            o
+            // g_buf/b_buf libertados no `Drop`; out_buf transfere posse ao tensor residente.
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1361,9 +1398,9 @@ impl<'d> CudaTensor<'d> {
         let (rows, cols) = (self.rows, self.cols);
         let buf = unsafe {
             self.dev.bind();
-            let gbuf = self.dev.upload(gamma);
-            let o = self.dev.alloc(rows * cols);
-            let (mut g, mut xx, mut gm, mut od) = (self.buf, x.buf, gbuf, o);
+            let g_buf = self.dev.upload_buf(gamma); // temporário
+            let out_buf = self.dev.alloc_buf(rows * cols); // residente (devolvido)
+            let (mut g, mut xx, mut gm, mut od) = (self.buf, x.buf, g_buf.raw(), out_buf.raw());
             let (mut ri, mut ci, mut e) = (rows as c_int, cols as c_int, eps);
             let mut params = [
                 &mut g as *mut _ as *mut c_void,
@@ -1382,8 +1419,8 @@ impl<'d> CudaTensor<'d> {
                 256,
                 1,
             );
-            cuMemFree_v2(gbuf);
-            o
+            // g_buf libertado no `Drop`; out_buf transfere posse ao tensor residente.
+            out_buf.into_raw()
         };
         CudaTensor {
             dev: self.dev,
@@ -1447,7 +1484,8 @@ impl Device for CudaDevice {
         let n = a.len();
         unsafe {
             self.bind();
-            let (mut da, mut db, mut dout) = (self.upload(a), self.upload(b), self.alloc(n));
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(n));
+            let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
             let mut ni = n as c_int;
             let mut params = [
                 &mut da as *mut _ as *mut c_void,
@@ -1461,24 +1499,19 @@ impl Device for CudaDevice {
                 "cuLaunchKernel (add)",
             );
             ck(cuCtxSynchronize(), "cuCtxSynchronize (add)");
-            let out = self.download(dout, n);
-            cuMemFree_v2(da);
-            cuMemFree_v2(db);
-            cuMemFree_v2(dout);
-            out
+            
+            self.download(out_buf.raw(), n) // buffers libertados no `Drop` (caminho feliz e de pânico)
         }
     }
 
     fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
         unsafe {
             self.bind();
-            let (da, db) = (self.upload(a), self.upload(b));
-            let dout = self.matmul_into(da, db, m, n, k);
-            let out = self.download(dout, m * n);
-            cuMemFree_v2(da);
-            cuMemFree_v2(db);
-            cuMemFree_v2(dout);
-            out
+            let (a_buf, b_buf) = (self.upload_buf(a), self.upload_buf(b));
+            // `matmul_into` aloca e devolve o buffer residente cru; embrulha-se num guarda para
+            // libertar no `Drop` (caminho feliz e de pânico) tal como os inputs.
+            let out_buf = DevBuf { ptr: self.matmul_into(a_buf.raw(), b_buf.raw(), m, n, k) };
+            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop`
         }
     }
 }
