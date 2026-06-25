@@ -2733,10 +2733,19 @@ impl<'ctx> Codegen<'ctx> {
         let err_bb = self.ctx.append_basic_block(main_fn, "rt_error");
         let ok_bb = self.ctx.append_basic_block(main_fn, "rt_ok");
         self.builder.build_conditional_branch(errored, err_bb, ok_bb).ok()?;
-        // bloco de erro: aborta (noreturn).
+        // bloco de erro: aborta (noreturn). Reporta o código EXACTO — o dinâmico (`dyn_flag`, um
+        // E05xx capturado) se presente, senão `0` (= o flag de aritmética/índice verificado, cuja
+        // causa é overflow/div0/índice). Antes passava-se nada e imprimia-se sempre a enumeração de
+        // 3 causas, mesmo para erros de aridade/tipo/rede (painel Guido).
         self.builder.position_at_end(err_bb);
         let abort = self.module.get_function("ayize_rt_abort_error")?;
-        self.builder.build_call(abort, &[], "abort").ok()?;
+        let i64z = self.ctx.i64_type().const_zero();
+        let abort_code = self
+            .builder
+            .build_select(dyn_errored, dyn_flag, i64z, "abortcode")
+            .ok()?
+            .into_int_value();
+        self.builder.build_call(abort, &[abort_code.into()], "abort").ok()?;
         self.builder.build_unreachable().ok()?;
         // bloco normal: continua com a formatação/impressão do resultado.
         self.builder.position_at_end(ok_bb);
@@ -3107,8 +3116,9 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_list_get_raw", i64t.fn_type(&[ptr.into(), i64t.into()], false));
     // ayize_rt_list_push_raw(l: ptr, bits: i64)
     decl("ayize_rt_list_push_raw", void.fn_type(&[ptr.into(), i64t.into()], false));
-    // ayize_rt_abort_error() -> ! (noreturn) — usado SÓ pelo AOT no caminho de erro.
-    decl("ayize_rt_abort_error", void.fn_type(&[], false));
+    // ayize_rt_abort_error(code: i64) -> ! (noreturn) — usado SÓ pelo AOT no caminho de erro.
+    // `code` é o código E05xx dinâmico capturado (ou 0 = aritmética/índice verificado).
+    decl("ayize_rt_abort_error", void.fn_type(&[i64t.into()], false));
 
     // ── Valores DINÂMICOS *tagged* `AyValue` (AEP-0019 Fase 4) ──
     // O `AyValue` é o agregado `{ i64, i64 }` passado/devolvido por valor.

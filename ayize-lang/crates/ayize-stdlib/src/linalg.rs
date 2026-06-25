@@ -278,8 +278,9 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     let (m, k) = (a.shape[0], a.shape[1]);
     let (k2, n) = (b.shape[0], b.shape[1]);
     if k != k2 {
-        return Err(format!(
-            "matmul: inner dimensions do not match: [{m}, {k}] @ [{k2}, {n}] ({k} vs {k2})"
+        return Err(err(
+            Code::E0562,
+            format!("matmul: inner dimensions do not match: [{m}, {k}] @ [{k2}, {n}] ({k} vs {k2})"),
         ));
     }
     // Caminho GPU (feature `gpu`): só para matrizes grandes e se houver device GPU.
@@ -359,8 +360,9 @@ pub fn matmul_parallel(a: &Tensor, b: &Tensor, threads: usize) -> Result<Tensor,
     let (m, k) = (a.shape[0], a.shape[1]);
     let (k2, n) = (b.shape[0], b.shape[1]);
     if k != k2 {
-        return Err(format!(
-            "matmul: inner dimensions do not match: [{m}, {k}] @ [{k2}, {n}] ({k} vs {k2})"
+        return Err(err(
+            Code::E0562,
+            format!("matmul: inner dimensions do not match: [{m}, {k}] @ [{k2}, {n}] ({k} vs {k2})"),
         ));
     }
     let threads = threads.max(1);
