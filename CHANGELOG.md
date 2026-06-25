@@ -3,6 +3,19 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.42.1] — 2026-06-25
+
+Re-review de confirmação (Graydon 9.1→**9.4**, Hugunin 9.0→**9.2**, Raschka **9.5** — MAJORs todos
+confirmados FECHADOS). Fecha os dois achados residuais novos:
+
+- **Doc understatement (Hugunin + Raschka MINOR):** o AEP-0024 e o `docs/aep/README.md` ainda listavam
+  a ligação da máscara ao autograd/`model.rs` em "Falta", contradizendo o código que v0.42.0 entregou.
+  Movido para **Entregue (v0.42.0)**; "Falta" agora só lista o que falta mesmo (builtin `.az`, GPT de
+  produção, caminho GPU).
+- **`get_function` silencioso (Graydon MINOR):** um símbolo de kernel ausente *após* compilar/carregar
+  o módulo (defeito de build) devolvia `None` em silêncio, contornando o aviso e o `AYIZE_REQUIRE_CUDA`.
+  Agora `get_function` avisa alto e respeita o modo estrito — completa a taxonomia da falha-silenciosa.
+
 ## [0.42.0] — 2026-06-25
 
 Resposta ao **re-review do painel** sobre o arco tail-green — fechar os achados novos (Pike 9.6,
