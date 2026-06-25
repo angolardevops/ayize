@@ -1095,6 +1095,18 @@ impl<'ctx> Codegen<'ctx> {
                     .ok()?;
                 Some(None)
             }
+            Inst::DynListPop { list } => {
+                let lv = self.val(values, *list)?;
+                let popfn = self.module.get_function("ayize_rt_dyn_list_pop")?;
+                // devolve um AyValue (Dynamic): o elemento removido (+1, dono) ou Nil.
+                let r = self
+                    .builder
+                    .build_call(popfn, &[lv.into()], "dynlistpop")
+                    .ok()?
+                    .try_as_basic_value()
+                    .left()?;
+                Some(Some(r))
+            }
             Inst::DynListSet { list, index, value } => {
                 let lv = self.val(values, *list)?;
                 let iv = self.ival(values, *index)?;
@@ -3006,6 +3018,7 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_dyn_list_init", ayize_rt::ayize_rt_dyn_list_init as *const () as usize),
         ("ayize_rt_dyn_list_set", ayize_rt::ayize_rt_dyn_list_set as *const () as usize),
         ("ayize_rt_dyn_list_push", ayize_rt::ayize_rt_dyn_list_push as *const () as usize),
+        ("ayize_rt_dyn_list_pop", ayize_rt::ayize_rt_dyn_list_pop as *const () as usize),
         ("ayize_rt_dyn_error", ayize_rt::ayize_rt_dyn_error as *const () as usize),
         ("ayize_rt_dyn_error_clear", ayize_rt::ayize_rt_dyn_error_clear as *const () as usize),
         ("ayize_rt_result_ok", ayize_rt::ayize_rt_result_ok as *const () as usize),
@@ -3171,6 +3184,8 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_dyn_list_init", void.fn_type(&[ptr.into(), i64t.into(), ayvt.into()], false));
     decl("ayize_rt_dyn_list_set", void.fn_type(&[ptr.into(), i64t.into(), ayvt.into()], false));
     decl("ayize_rt_dyn_list_push", void.fn_type(&[ptr.into(), ayvt.into()], false));
+    // ayize_rt_dyn_list_pop(l: ptr) -> AyValue (Dynamic: elemento removido ou Nil)
+    decl("ayize_rt_dyn_list_pop", ayvt.fn_type(&[ptr.into()], false));
     // flag de erro dinâmico: dyn_error()->i64; dyn_error_clear()
     decl("ayize_rt_dyn_error", i64t.fn_type(&[], false));
     decl("ayize_rt_dyn_error_clear", void.fn_type(&[], false));
