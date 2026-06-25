@@ -3,6 +3,20 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.40.0] — 2026-06-25
+
+Sprint "tail-green" do painel — fechar os achados em aberto do AEP-0024 (precisão mista n-d e máscara
+de padding). Releases privados em `angolardevops/ayize`.
+
+### AEP-0024 — precisão mista n-d + máscara de padding
+- **matmul_f16/bf16 rank>2 (Hugunin):** `a.matmul_f16(b)`/`matmul_bf16` deixam de parar em rank-2 —
+  arredondam as entradas a half/bfloat16 e difundem o lote por NumPy via `bmm` (acumulação f32 no
+  kernel CUDA, f64 no fallback CPU). Exposto no `.az` (exemplo `aep0024_nd_mixed_precision.az`).
+- **Máscara de padding + guarda de linha-zero (Hugunin, "NaN factory"):** novo `attention_masked(q,k,v,
+  scale,causal,mask)` no `linalg`; o núcleo `attention_2d` salta chaves mascaradas no softmax e emite
+  uma **linha de zeros** quando todas as chaves estão mascaradas (`sum == 0`) em vez de dividir por
+  zero. A guarda protege todo o caminho de atenção (autograd/nn partilham o núcleo).
+
 ## [0.33.0–0.38.0] — 2026-06-25
 
 Arco de revisão do painel (v0.32.0) + roteiro de backend/numérico/dados. Releases privados em
