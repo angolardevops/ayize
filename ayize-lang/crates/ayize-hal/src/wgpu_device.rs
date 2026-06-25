@@ -7,6 +7,11 @@
 use crate::Device;
 use wgpu::util::DeviceExt;
 
+/// Limite de `k` para o GEMM int8: o acumulador do kernel é `i32` e cada termo vale no máximo
+/// 127² = 16129, por isso `k·16129` transborda `i32::MAX` (~2.15e9) acima de ~133151. Usa-se o
+/// limite conservador 2¹⁷; acima disto falha-se LIMPO em vez de devolver um f32 lixo (painel Hugunin).
+const INT8_GEMM_MAX_K: usize = 131_072;
+
 /// Dimensões da matmul passadas ao shader (uniform). `_pad` alinha a 16 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -865,6 +870,17 @@ impl WgpuDevice {
     /// BATCHED MATMUL (AEP-20, n-d): `out[bi] = a[bi] (m×k) @ b[bi] (k×n)` por lote (gid.z = batch).
     /// Leva o `bmm` n-d ao acelerador. == bmm CPU (testado). `a`/`b` row-major contíguos por lote.
     pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Vec<f32> {
+        // O kernel WGSL endereça em u32 (WGSL não tem inteiros de 64 bits no perfil base, ao
+        // contrário do lado CUDA que usa `long`). Um offset `bi*m*k`/`bi*k*n`/`bi*m*n` que
+        // transborde u32 leria o lote errado SEM erro (painel Hugunin). Falha-se LIMPO antes do
+        // launch. E o eixo z do grid está limitado a 65535 em ambas as APIs.
+        assert!(batch <= 65535, "batched_matmul: batch {batch} exceeds the grid z-dim limit of 65535");
+        let u32_max = u32::MAX as usize;
+        assert!(
+            batch * m * k <= u32_max && batch * k * n <= u32_max && batch * m * n <= u32_max,
+            "batched_matmul: an index (batch*m*k / k*n / m*n) overflows u32 addressing \
+             (batch={batch}, m={m}, n={n}, k={k}); split the batch"
+        );
         let dev = &self.device;
         let (ab, bb) = (self.upload(a), self.upload(b));
         let out = dev.create_buffer(&wgpu::BufferDescriptor {
@@ -1150,6 +1166,11 @@ impl WgpuDevice {
         rows: usize,
         vocab: usize,
     ) -> (Vec<f32>, Vec<f32>) {
+        // Um alvo fora de `[0, vocab)` lia fora dos limites no kernel (clamp/lixo em wgpu) e produzia
+        // uma loss/grad sem sentido em SILÊNCIO (painel Hugunin). Valida-se no host antes do dispatch.
+        if let Some((r, &t)) = targets.iter().enumerate().find(|&(_, &t)| t >= vocab) {
+            panic!("softmax_cross_entropy: target {t} at row {r} is out of range for vocab {vocab}");
+        }
         let dev = &self.device;
         let lb = self.upload(logits);
         let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
@@ -1201,6 +1222,7 @@ impl WgpuDevice {
     /// GEMM INT8 QUANTIZADO (AEP-20): `out_f32 = (a_i8 (m×k) @ b_i8 (k×n)) · scale`, acumulação i32
     /// exacta + dequantização. Inferência quantizada. (Packing 4×int8/u32 = fatia de perf seguinte no wgpu.)
     pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
+        assert!(k <= INT8_GEMM_MAX_K, "int8_gemm: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)");
         let dev = &self.device;
         let a32: Vec<i32> = a.iter().map(|&x| i32::from(x)).collect();
         let b32: Vec<i32> = b.iter().map(|&x| i32::from(x)).collect();
