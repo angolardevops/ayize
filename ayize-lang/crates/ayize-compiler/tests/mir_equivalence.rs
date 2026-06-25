@@ -341,6 +341,31 @@ const CORPUS: &[(&str, &str)] = &[
         "lista: join de strings (→ string)",
         "fn main() -> string { let xs = [\"a\", \"b\", \"c\"]  return xs.join(\"-\") }\n",
     ),
+    // AEP-0025 fatia 1: métodos de valor dependentes do elemento desboxam ao tipo do escalar.
+    (
+        "lista<int>: sum() → int (desboxado, usável em contexto tipado)",
+        "fn main() -> int { let xs = [3, 1, 2, 4]  return xs.sum() }\n",
+    ),
+    (
+        "lista<int>: min/max → int",
+        "fn main() -> int { let xs = [5, 2, 9, 1]  return xs.max() - xs.min() }\n",
+    ),
+    (
+        "lista<float>: sum() → float",
+        "fn main() -> float { let xs = [1.5, 2.5, 1.0]  return xs.sum() }\n",
+    ),
+    (
+        "lista<int>: mean() → float (média de inteiros é float)",
+        "fn main() -> float { let xs = [1, 2, 3, 4]  return xs.mean() }\n",
+    ),
+    (
+        "lista<int>: first/last → int (encadeado em aritmética)",
+        "fn main() -> int { let xs = [10, 20, 30]  return xs.first() + xs.last() }\n",
+    ),
+    (
+        "lista<int>: sum() encadeado após push",
+        "fn main() -> int { let mut xs = [1, 2]  xs.push(3)  return xs.sum() }\n",
+    ),
 ];
 
 #[test]

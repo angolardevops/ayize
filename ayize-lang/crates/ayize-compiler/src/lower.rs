@@ -3696,21 +3696,42 @@ fn lower_list_bridge_method(ctx: &mut Ctx, recv: MVal, recv_ty: &Ty, method: &st
         },
         Ty::Dynamic,
     );
-    unbox_list_bridge_result(ctx, result, method)
+    // O elemento ESCALAR conhecido do receptor (se for `list<int>`/`list<float>`) permite desboxar os
+    // métodos de valor cujo tipo de retorno DEPENDE do elemento (sum/min/max/mean/first/last/get).
+    let scalar_elem = match recv_ty {
+        Ty::List(e) if matches!(**e, Ty::I64 | Ty::F64) => Some((**e).clone()),
+        _ => None,
+    };
+    unbox_list_bridge_result(ctx, result, method, scalar_elem.as_ref())
 }
 
-/// Desboxa o resultado `Dynamic` de um método de lista baixado pela ponte ao tipo NATIVO concreto
-/// (`list_bridge_ret`), para encadear/fluir em contexto tipado; `None` (escalar/elemento) fica
-/// `Dynamic`. Partilhado por `lower_list_bridge_method` e `lower_dyn_bridge_method`.
-fn unbox_list_bridge_result(ctx: &mut Ctx, result: MVal, method: &str) -> MVal {
-    let want = match crate::stdlib_allow::list_bridge_ret(method) {
-        Some("list") => Ty::List(Box::new(Ty::Dynamic)),
-        Some("int") => Ty::I64,
-        Some("bool") => Ty::Bool,
-        Some("str") => Ty::Str,
-        _ => return result, // escalar/elemento → fica Dynamic
-    };
-    ctx.unbox_from_dynamic(result, &want)
+/// Desboxa o resultado `Dynamic` de um método de lista baixado pela ponte ao tipo NATIVO concreto,
+/// para encadear/fluir em contexto tipado. Tipos FIXOS via `list_bridge_ret` (list/bool/int/str). Para
+/// os métodos cujo retorno DEPENDE do tipo do elemento, `elem` (o escalar do receptor, se conhecido)
+/// resolve-o (AEP-0025 fatia 1): `sum`/`min`/`max`/`first`/`last`/`get` → o próprio elemento;
+/// `mean` → sempre `F64`. Sem elemento conhecido (receptor dinâmico / `list<dynamic>`) → fica
+/// `Dynamic` (fallback honesto). Partilhado por `lower_list_bridge_method` e `lower_dyn_bridge_method`.
+fn unbox_list_bridge_result(ctx: &mut Ctx, result: MVal, method: &str, elem: Option<&Ty>) -> MVal {
+    if let Some(kind) = crate::stdlib_allow::list_bridge_ret(method) {
+        let want = match kind {
+            "list" => Ty::List(Box::new(Ty::Dynamic)),
+            "int" => Ty::I64,
+            "bool" => Ty::Bool,
+            "str" => Ty::Str,
+            _ => return result,
+        };
+        return ctx.unbox_from_dynamic(result, &want);
+    }
+    // Métodos dependentes do elemento — só desboxáveis se o elemento escalar do receptor é conhecido.
+    if let Some(e) = elem {
+        let want = match method {
+            "sum" | "min" | "max" | "first" | "last" | "get" => e.clone(),
+            "mean" => Ty::F64, // a média de inteiros é float (== interpretador)
+            _ => return result,
+        };
+        return ctx.unbox_from_dynamic(result, &want);
+    }
+    result // escalar/elemento sem tipo conhecido → fica Dynamic
 }
 
 /// Baixa um método de STRING (`s.upper()`, `s.len()`, `s.split(sep)`, …) pela ponte `StdMethod`
@@ -3782,7 +3803,9 @@ fn lower_dyn_bridge_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr
         },
         Ty::Dynamic,
     );
-    unbox_list_bridge_result(ctx, result, method)
+    // Receptor `Dynamic` → o tipo do elemento é desconhecido; os métodos dependentes do elemento
+    // ficam `Dynamic` (fallback honesto se um tipo concreto for exigido).
+    unbox_list_bridge_result(ctx, result, method, None)
 }
 
 /// Baixa uma chamada de ordem superior `f(args...)` onde `f` é (ou avalia para) uma closure
