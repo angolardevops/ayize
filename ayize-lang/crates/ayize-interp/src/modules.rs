@@ -3040,6 +3040,9 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
             Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x)).collect()))))
         }
         "matmul" => tensor(linalg::matmul(t, arg_tensor(args, 0, "matmul")?)),
+        // GEMM de precisão mista (AEP-0024): f16/bf16 na GPU (CUDA), arredondado no CPU sem GPU.
+        "matmul_f16" => tensor(linalg::matmul_f16(t, arg_tensor(args, 0, "matmul_f16")?)),
+        "matmul_bf16" => tensor(linalg::matmul_bf16(t, arg_tensor(args, 0, "matmul_bf16")?)),
         // Ponte de volta ao mundo tabular: Tensor 2-D → Frame com os nomes de coluna dados.
         "to_frame" => {
             let names = arg_str_list(args, 0, "to_frame")?;
