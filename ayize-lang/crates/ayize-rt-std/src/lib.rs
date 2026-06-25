@@ -268,7 +268,11 @@ unsafe fn invoke_native_closure(
     for a in args {
         av.push(value_to_ayvalue(a));
     }
-    // Limpa o flag de erro antes de chamar, para o distinguir do estado anterior.
+    // Limpa o flag de erro antes de chamar, para distinguir um erro DO CALLBACK do estado anterior.
+    // Mas PRESERVA um erro PRÉ-EXISTENTE (`prior`): no AOT a execução continua após um erro (o flag
+    // só é verificado no fim), por isso um HOF que corra DEPOIS de uma chamada de ponte falhada não
+    // pode apagar esse erro em silêncio — senão o programa terminaria com exit 0 (painel: honestidade).
+    let prior = ayize_rt::ayize_rt_dyn_error();
     ayize_rt_dyn_error_clear();
     let result = match av.len() {
         0 => {
@@ -296,8 +300,16 @@ unsafe fn invoke_native_closure(
     let code = ayize_rt::ayize_rt_dyn_error();
     if code != 0 {
         ayize_rt_dyn_error_clear();
+        // não perde um erro anterior (do AOT) por reportar o do callback.
+        if prior != 0 {
+            ayize_rt_set_dyn_error(prior);
+        }
         ayize_rt_val_release(result);
         return Err(code_msg(code, "error inside native callback"));
+    }
+    // O callback correu sem erro próprio → restaura qualquer erro PRÉ-EXISTENTE para não o engolir.
+    if prior != 0 {
+        ayize_rt_set_dyn_error(prior);
     }
     // Marshala o resultado (+1, dono) de volta para `Value` e larga a +1.
     let out = match ayvalue_to_value(result) {

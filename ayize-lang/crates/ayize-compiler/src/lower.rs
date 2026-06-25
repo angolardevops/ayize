@@ -3406,8 +3406,14 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
             //   marshalado como `Value::NativeClosure` (trampolim). Qualquer outro método (`pop`/…)
             //   fica fora desta fatia → fallback.
             if let Ty::List(elem) = &bty {
-                if crate::stdlib_allow::is_list_hof(name) {
-                    return lower_list_hof(ctx, bv, &bty, name, args);
+                // HOFs com callback (map/filter/…) E métodos de valor puro (sum/reverse/sort/
+                // contains/min/max/join/…) baixam pela mesma ponte — receptor (escalar ou dinâmico)
+                // marshalado, resultado desboxado ao tipo concreto. `len`/`push` têm caminho nativo
+                // dedicado abaixo. Completa a superfície de lista no nativo (painel Pike).
+                if crate::stdlib_allow::is_list_hof(name)
+                    || crate::stdlib_allow::is_list_value_method(name)
+                {
+                    return lower_list_bridge_method(ctx, bv, &bty, name, args);
                 }
                 let elem_ty = (**elem).clone();
                 if name == "len" && args.is_empty() {
@@ -3483,6 +3489,13 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
                     // como no caminho de lista tipada). Resultado `Dynamic` (lista ou escalar). Puros —
                     // a mutação in-place (push/sort) sobre dinâmico continua em fallback.
                     (m, _) if crate::stdlib_allow::is_list_hof(m) => {
+                        return lower_dyn_bridge_method(ctx, bv, name, args);
+                    }
+                    // Métodos de lista de VALOR PURO sobre um dinâmico que (em runtime) é uma lista —
+                    // sum/sort/unique/min/max/join/… (os nomes que também são métodos de string já
+                    // casaram em `is_str_method` acima, sem ambiguidade). Mesma ponte; o runtime
+                    // verifica o tipo real. Mutantes (push/pop) continuam em fallback. (painel Pike)
+                    (m, _) if crate::stdlib_allow::is_list_value_method(m) => {
                         return lower_dyn_bridge_method(ctx, bv, name, args);
                     }
                     _ => return ctx.poison(),
@@ -3649,7 +3662,11 @@ fn lower_std_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr]) -> M
 /// volta o `fn_ptr` nativo — equivalência por construção. O resultado é `Ty::Dynamic` (uma lista para
 /// `map`/`filter`/`sort_by`/`flat_map`; um escalar para `reduce`/`find`/`position`). Um argumento
 /// não-boxável → fallback honesto.
-fn lower_list_hof(ctx: &mut Ctx, recv: MVal, recv_ty: &Ty, method: &str, args: &[Expr]) -> MVal {
+/// Baixa um método de lista (HOF com callback `map`/`filter`/… OU valor-puro `sum`/`reverse`/`sort`/
+/// `contains`/…) pela ponte `StdMethod` → `dispatch_builtin_method` — a MESMA lógica do interpretador,
+/// logo equivalência por construção. Marshala o receptor (lista escalar → `ScalarListToDyn`; já
+/// dinâmica → boxa o handle) e os argumentos, e desboxa o resultado ao tipo nativo (`list_bridge_ret`).
+fn lower_list_bridge_method(ctx: &mut Ctx, recv: MVal, recv_ty: &Ty, method: &str, args: &[Expr]) -> MVal {
     // O receptor tem de cruzar a fronteira como um `AyValue` dinâmico *tagged* (a ponte marshala
     // elemento-a-elemento; uma lista escalar crua não guarda o tipo por-slot).
     let recv_dyn = match recv_ty {
@@ -3690,12 +3707,21 @@ fn lower_list_hof(ctx: &mut Ctx, recv: MVal, recv_ty: &Ty, method: &str, args: &
         },
         Ty::Dynamic,
     );
-    // HOF que devolve uma lista (map/filter/flat_map/sort_by) → desboxa a `Ty::List(Dynamic)` nativa
-    // para encadear (`xs.map(f).len()`, `for x in xs.map(f)`); reduce/find/position ficam `Dynamic`.
-    if crate::stdlib_allow::hof_returns_list(method) {
-        return ctx.unbox_from_dynamic(result, &Ty::List(Box::new(Ty::Dynamic)));
-    }
-    result
+    unbox_list_bridge_result(ctx, result, method)
+}
+
+/// Desboxa o resultado `Dynamic` de um método de lista baixado pela ponte ao tipo NATIVO concreto
+/// (`list_bridge_ret`), para encadear/fluir em contexto tipado; `None` (escalar/elemento) fica
+/// `Dynamic`. Partilhado por `lower_list_bridge_method` e `lower_dyn_bridge_method`.
+fn unbox_list_bridge_result(ctx: &mut Ctx, result: MVal, method: &str) -> MVal {
+    let want = match crate::stdlib_allow::list_bridge_ret(method) {
+        Some("list") => Ty::List(Box::new(Ty::Dynamic)),
+        Some("int") => Ty::I64,
+        Some("bool") => Ty::Bool,
+        Some("str") => Ty::Str,
+        _ => return result, // escalar/elemento → fica Dynamic
+    };
+    ctx.unbox_from_dynamic(result, &want)
 }
 
 /// Baixa um método de STRING (`s.upper()`, `s.len()`, `s.split(sep)`, …) pela ponte `StdMethod`
@@ -3767,12 +3793,7 @@ fn lower_dyn_bridge_method(ctx: &mut Ctx, recv: MVal, method: &str, args: &[Expr
         },
         Ty::Dynamic,
     );
-    // HOF que devolve uma lista (map/filter/flat_map/sort_by) → desboxa a `Ty::List(Dynamic)` nativa
-    // para fluir em `for`/`.len()`/índice; reduce/find/position ficam `Dynamic`.
-    if crate::stdlib_allow::hof_returns_list(method) {
-        return ctx.unbox_from_dynamic(result, &Ty::List(Box::new(Ty::Dynamic)));
-    }
-    result
+    unbox_list_bridge_result(ctx, result, method)
 }
 
 /// Baixa uma chamada de ordem superior `f(args...)` onde `f` é (ou avalia para) uma closure

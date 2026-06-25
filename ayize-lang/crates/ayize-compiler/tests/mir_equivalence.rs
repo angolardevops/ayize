@@ -314,6 +314,33 @@ const CORPUS: &[(&str, &str)] = &[
         "closure: captura struct (campo string)",
         "type U { name: string\n  age: int }\nfn main() { let u = U { name: \"Ana\", age: 30 }  let g = fn() => u.name  return g() }\n",
     ),
+    // Métodos de lista de VALOR PURO de TIPO FIXO no backend nativo (painel Pike) — desboxam limpo
+    // ao bool/int/string. (sum/min/max/reverse/sort/… ficam Dynamic: correm nativos em contexto
+    // dinâmico, fallback honesto se for preciso um tipo concreto — provado no teste de fallback.)
+    (
+        "lista: contains (→ bool)",
+        "fn main() -> bool { let xs = [10, 20, 30]  return xs.contains(20) }\n",
+    ),
+    (
+        "lista: any/all sobre bools",
+        "fn main() -> bool { let xs = [true, true, false]  return xs.any() && !xs.all() }\n",
+    ),
+    (
+        "lista: is_empty (→ bool)",
+        "fn main() -> bool { let xs = [1]  return xs.is_empty() }\n",
+    ),
+    (
+        "lista: index_of (→ int)",
+        "fn main() -> int { let xs = [7, 8, 9]  return xs.index_of(9) }\n",
+    ),
+    (
+        "lista: count (→ int)",
+        "fn main() -> int { let xs = [1, 2, 2, 3, 2]  return xs.count(2) }\n",
+    ),
+    (
+        "lista: join de strings (→ string)",
+        "fn main() -> string { let xs = [\"a\", \"b\", \"c\"]  return xs.join(\"-\") }\n",
+    ),
 ];
 
 #[test]
