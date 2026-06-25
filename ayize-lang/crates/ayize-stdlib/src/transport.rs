@@ -31,10 +31,52 @@ pub trait Transport {
     fn all_reduce(&mut self, buf: &mut [f64], op: Op) -> Result<(), String>;
     /// **all-gather**: devolve a concatenação dos `local` de todos os ranks, por ORDEM DE RANK.
     fn all_gather(&mut self, local: &[f64]) -> Result<Vec<f64>, String>;
+    /// **all-gather de bytes**: como `all_gather`, mas sobre blobs opacos (ex.: um `Frame`
+    /// serializado por rank). Devolve o blob de CADA rank, por ORDEM DE RANK — **não** concatenado,
+    /// porque cada blob é uma mensagem auto-descritível desserializável de forma independente.
+    /// Backends que não o suportem devolvem um erro EXPLÍCITO (E0537), nunca um resultado parcial
+    /// silencioso (pilar). É o primitivo de `Frame::all_gather` (AEP-0023 f2).
+    fn all_gather_bytes(&mut self, _local: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        Err(e("all_gather_bytes: not supported by this transport backend"))
+    }
     /// **broadcast** in-place: o `buf` do `root` passa a ser o de todos os ranks.
     fn broadcast(&mut self, buf: &mut [f64], root: usize) -> Result<(), String>;
     /// **barrier**: bloqueia até TODOS os ranks chegarem.
     fn barrier(&mut self) -> Result<(), String>;
+}
+
+/// Transporte trivial de **um só rank** (não-distribuído): todas as colectivas são a identidade.
+/// Permite correr código escrito contra `Transport` sem rede (`world = 1`) e simplifica testes.
+pub struct SingleRank;
+
+impl Transport for SingleRank {
+    fn rank(&self) -> usize {
+        0
+    }
+    fn world_size(&self) -> usize {
+        1
+    }
+    fn all_reduce(&mut self, buf: &mut [f64], op: Op) -> Result<(), String> {
+        // world=1: idêntico ao caminho `world == 1` do TcpTransport (Mean = ÷1 = idem).
+        let out = dist::all_reduce(&[buf.to_vec()], op)?;
+        buf.copy_from_slice(&out);
+        Ok(())
+    }
+    fn all_gather(&mut self, local: &[f64]) -> Result<Vec<f64>, String> {
+        Ok(local.to_vec())
+    }
+    fn all_gather_bytes(&mut self, local: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        Ok(vec![local.to_vec()])
+    }
+    fn broadcast(&mut self, _buf: &mut [f64], root: usize) -> Result<(), String> {
+        if root != 0 {
+            return Err(e(format!("broadcast root {root} out of range (world 1)")));
+        }
+        Ok(())
+    }
+    fn barrier(&mut self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 // ── Protocolo de fio: buffers de f64 com prefixo de comprimento ──────────────────────────────
@@ -69,6 +111,47 @@ fn read_buf(s: &mut TcpStream) -> Result<Vec<f64>, String> {
     let mut out = Vec::with_capacity(n);
     for chunk in body.chunks_exact(8) {
         out.push(f64::from_le_bytes(chunk.try_into().expect("chunks_exact(8) yields 8 bytes")));
+    }
+    Ok(out)
+}
+
+// ── Protocolo de fio para blobs opacos (Arrow/Frame serializado) ─────────────────────────────
+// `write_bytes`: `[u64 LE n][n bytes]`. `write_blobs`: `[u64 LE count]` seguido de `count` blobs.
+// Mesmo teto anti-DoS por mensagem que `read_buf`.
+const MAX_MSG_BYTES: usize = 2 * 1024 * 1024 * 1024; // 2 GiB
+
+fn write_bytes(s: &mut TcpStream, bytes: &[u8]) -> Result<(), String> {
+    s.write_all(&(bytes.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob len: {x}")))?;
+    s.write_all(bytes).map_err(|x| e(format!("transport write blob: {x}")))?;
+    s.flush().map_err(|x| e(format!("transport flush: {x}")))
+}
+
+fn read_bytes(s: &mut TcpStream) -> Result<Vec<u8>, String> {
+    let n = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
+    if n > MAX_MSG_BYTES {
+        return Err(e(format!("transport: blob too large ({n} bytes)")));
+    }
+    read_exact(s, n)
+}
+
+fn write_blobs(s: &mut TcpStream, blobs: &[Vec<u8>]) -> Result<(), String> {
+    s.write_all(&(blobs.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob count: {x}")))?;
+    for b in blobs {
+        s.write_all(&(b.len() as u64).to_le_bytes()).map_err(|x| e(format!("transport write blob len: {x}")))?;
+        s.write_all(b).map_err(|x| e(format!("transport write blob: {x}")))?;
+    }
+    s.flush().map_err(|x| e(format!("transport flush: {x}")))
+}
+
+fn read_blobs(s: &mut TcpStream) -> Result<Vec<Vec<u8>>, String> {
+    let count = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let n = u64::from_le_bytes(read_exact(s, 8)?[..8].try_into().expect("read_exact(8)")) as usize;
+        if n > MAX_MSG_BYTES {
+            return Err(e(format!("transport: blob too large ({n} bytes)")));
+        }
+        out.push(read_exact(s, n)?);
     }
     Ok(out)
 }
@@ -420,6 +503,30 @@ impl Transport for TcpTransport {
         }
     }
 
+    fn all_gather_bytes(&mut self, local: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        if self.world == 1 {
+            return Ok(vec![local.to_vec()]);
+        }
+        // Estrela: rank 0 recolhe o blob de cada rank POR ORDEM DE RANK e devolve a coleção a todos.
+        if self.rank == 0 {
+            let mut blobs: Vec<Vec<u8>> = Vec::with_capacity(self.world);
+            blobs.push(local.to_vec());
+            for r in 1..self.world {
+                let s = self.conns[r].as_mut().ok_or_else(|| e(format!("transport: missing conn to rank {r}")))?;
+                blobs.push(read_bytes(s)?);
+            }
+            for r in 1..self.world {
+                let s = self.conns[r].as_mut().unwrap();
+                write_blobs(s, &blobs)?;
+            }
+            Ok(blobs)
+        } else {
+            let s = self.conns[0].as_mut().ok_or_else(|| e("transport: missing conn to coordinator"))?;
+            write_bytes(s, local)?;
+            read_blobs(s)
+        }
+    }
+
     fn broadcast(&mut self, buf: &mut [f64], root: usize) -> Result<(), String> {
         if root >= self.world {
             return Err(e(format!("broadcast root {root} out of range (world {})", self.world)));
@@ -525,6 +632,42 @@ mod tests {
             for (r, got) in results.iter().enumerate() {
                 assert_eq!(*got, expected, "rank {r} all_reduce({op:?}) diverged");
             }
+        }
+    }
+
+    #[test]
+    fn tcp_all_gather_bytes_por_ordem_de_rank() {
+        // Cada rank envia um blob distinto; todos recebem os 3 blobs POR ORDEM DE RANK (não
+        // concatenados — cada um continua a ser uma mensagem independente).
+        let results = run_ranks(3, 17811, move |rank, t| {
+            let local = format!("rank-{rank}-payload").into_bytes();
+            t.all_gather_bytes(&local).unwrap()
+        });
+        let expected: Vec<Vec<u8>> = (0..3).map(|r| format!("rank-{r}-payload").into_bytes()).collect();
+        for (r, got) in results.iter().enumerate() {
+            assert_eq!(*got, expected, "rank {r} all_gather_bytes diverged");
+        }
+    }
+
+    #[test]
+    fn tcp_frame_all_gather_reconstroi_o_dataset() {
+        // AEP-0023 f2 end-to-end: cada rank fica com o SEU shard (df.shard) e faz all_gather pela
+        // REDE → reconstrói o dataset COMPLETO, idêntico em todos os ranks (inverso de shard).
+        use crate::frame::{Cell, Frame};
+        let full = Frame::from_cols(vec![
+            ("a".into(), (0..10).map(Cell::Int).collect()),
+            ("lbl".into(), (0..10).map(|i| Cell::Str(format!("r{i}"))).collect()),
+        ])
+        .unwrap();
+        let results = run_ranks(3, 17821, move |rank, t| {
+            let shard = full.shard(rank, 3).unwrap();
+            shard.all_gather(t).unwrap()
+        });
+        for (r, got) in results.iter().enumerate() {
+            assert_eq!(got.names, ["a", "lbl"], "rank {r} esquema");
+            assert_eq!(got.nrows(), 10, "rank {r} reconstrói 10 linhas");
+            let a: Vec<i64> = got.cols[0].iter().map(|c| if let Cell::Int(n) = c { *n } else { -1 }).collect();
+            assert_eq!(a, (0..10).collect::<Vec<_>>(), "rank {r}: coluna 'a' == 0..10 por ordem de rank");
         }
     }
 
