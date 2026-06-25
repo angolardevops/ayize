@@ -376,6 +376,13 @@ const CORPUS: &[(&str, &str)] = &[
         "data: mapa com valores-lista (literal) compila",
         "fn main() { let m = {\"x\": [1, 2, 3], \"y\": [4, 5]}  print(m.len()) }\n",
     ),
+    (
+        // pipeline ENCADEADO nativo (painel McKinney): from_cols → group_by → nrows, tudo a compilar
+        // (sem nó Unsupported) e == interpretador. (Forma `print`: o `return`-tipado desboxaria o
+        // resultado dinâmico do método — caminho à parte.)
+        "data: pipeline from_cols→group_by→nrows (Frame nativo encadeado)",
+        "import data\nfn main() { let df = data.from_cols({\"k\": [1, 1, 2], \"v\": [10, 20, 30]})  print(df.group_by(\"k\", {\"v\": \"sum\"}).nrows()) }\n",
+    ),
     // AEP-0025 f2: pop() in-place numa lista DINÂMICA (remove+devolve o último, muta a célula).
     (
         "lista dinâmica: pop() remove+devolve o último, muta in-place",

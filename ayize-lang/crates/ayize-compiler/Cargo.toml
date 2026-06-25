@@ -1,6 +1,6 @@
 [package]
 name = "ayize-compiler"
-version = "0.38.0"
+version = "0.39.0"
 edition = "2021"
 rust-version.workspace = true
 description = "IR própria (SSA) e backend da Ayize (Parte 9), com um JIT LLVM opcional (inkwell)."
