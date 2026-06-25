@@ -235,24 +235,34 @@ impl Frame {
     /// colunas numéricas, pela ordem do frame.
     pub fn to_tensor(&self, cols: &[String]) -> Result<crate::linalg::Tensor, String> {
         let nrows = self.cols.first().map(|c| c.len()).unwrap_or(0);
-        // resolve as colunas (vazio = todas as numéricas).
-        let idxs: Vec<usize> = if cols.is_empty() {
-            (0..self.names.len()).filter(|&i| matches!(dtype(&self.cols[i]), "int" | "float")).collect()
+        // Resolve as colunas. Vazio = AUTO: só as colunas DENSAMENTE numéricas (todas as células
+        // numéricas e não-nulas) — espelha `select_dtypes` do pandas. Antes, a auto-seleção usava
+        // `dtype` (que olha só a 1.ª célula não-nula), por isso uma coluna numérica-mas-anulável era
+        // escolhida e depois `as_f64` falhava no nulo → `df.to_tensor()` rebentava no caso comum
+        // (dados reais têm nulos). Agora a auto-seleção é coerente com a materialização (painel McKinney).
+        let auto = cols.is_empty();
+        let idxs: Vec<usize> = if auto {
+            (0..self.names.len()).filter(|&i| self.column_is_dense_numeric(i)).collect()
         } else {
             cols.iter().map(|n| self.col_idx(n)).collect::<Result<_, _>>()?
         };
-        if idxs.is_empty() {
-            return Err(err(Code::E0546, "to_tensor: no numeric columns to materialize"));
-        }
         let ncols = idxs.len();
+        // Sem colunas numéricas (auto) ou frame vazio → tensor VAZIO `[nrows, 0]`, não erro: um
+        // `df.filter(...).to_tensor()` que não casa nada é um estado válido de pipeline, não uma falha.
+        if ncols == 0 {
+            return crate::linalg::Tensor::matrix(nrows, 0, Vec::new());
+        }
         let mut data = Vec::with_capacity(nrows * ncols);
         for r in 0..nrows {
             for &ci in &idxs {
                 match self.cols[ci][r].as_f64() {
                     Some(x) => data.push(x),
+                    // Só alcançável no caminho EXPLÍCITO (o auto já filtrou colunas densas): o
+                    // utilizador pediu uma coluna com um nulo/não-numérico. Erro acionável.
                     None => {
                         return Err(format!(
-                            "{}: to_tensor: column `{}` row {r} is null/non-numeric ({})",
+                            "{}: to_tensor: column `{}` row {r} is null/non-numeric ({}); \
+                             drop or fill it first (e.g. dropna/fillna), or omit it from the column list",
                             Code::E0546.as_str(),
                             self.names[ci],
                             self.cols[ci][r].display()
@@ -262,6 +272,14 @@ impl Frame {
             }
         }
         crate::linalg::Tensor::matrix(nrows, ncols, data)
+    }
+
+    /// Uma coluna é DENSAMENTE numérica se TODAS as células são numéricas e não-nulas (`as_f64`
+    /// dá `Some`) e há pelo menos uma célula (uma coluna vazia não conta como numérica). É o
+    /// predicado de elegibilidade da auto-seleção do `to_tensor` — coerente com a materialização.
+    fn column_is_dense_numeric(&self, i: usize) -> bool {
+        let col = &self.cols[i];
+        !col.is_empty() && col.iter().all(|c| c.as_f64().is_some())
     }
 
     /// Constrói um `Frame` a partir de um `Tensor` 2-D `[nrows, ncols]` e `names` (uma por coluna).
@@ -1122,5 +1140,43 @@ mod tests {
         .unwrap();
         assert_eq!(f.to_csv(), "a,b\n1,x\n,y\n");
         assert_eq!(f.to_json(), r#"[{"a":1,"b":"x"},{"a":null,"b":"y"}]"#);
+    }
+
+    /// REGRESSÃO (painel McKinney): `to_tensor()` (auto) só pega colunas DENSAMENTE numéricas, por
+    /// isso uma coluna numérica-ANULÁVEL é ignorada em vez de rebentar; o resultado é sempre
+    /// materializável. A coluna densa `n` entra; `x` (tem null) e `cat` (texto) ficam de fora.
+    #[test]
+    fn to_tensor_auto_ignora_colunas_anulaveis_e_nao_numericas() {
+        let f = Frame::from_cols(vec![
+            ("n".into(), vec![Cell::Int(1), Cell::Int(2), Cell::Int(3)]),
+            ("x".into(), vec![Cell::Float(1.0), Cell::Null, Cell::Float(3.0)]),
+            ("cat".into(), vec![Cell::Str("a".into()), Cell::Str("b".into()), Cell::Str("c".into())]),
+        ])
+        .unwrap();
+        let t = f.to_tensor(&[]).expect("auto to_tensor deve ter sucesso, ignorando x/cat");
+        assert_eq!(t.shape, vec![3, 1]); // só `n`
+        assert_eq!(t.data, vec![1.0, 2.0, 3.0]);
+    }
+
+    /// REGRESSÃO (painel McKinney): um frame sem colunas numéricas (ou pós-filtro vazio) devolve um
+    /// tensor VAZIO `[nrows, 0]`, não um erro — composabilidade de pipeline.
+    #[test]
+    fn to_tensor_sem_colunas_numericas_da_tensor_vazio() {
+        let f = Frame::from_cols(vec![(
+            "cat".into(),
+            vec![Cell::Str("a".into()), Cell::Str("b".into())],
+        )])
+        .unwrap();
+        let t = f.to_tensor(&[]).expect("sem numéricas → tensor vazio, não erro");
+        assert_eq!(t.shape, vec![2, 0]);
+        assert!(t.data.is_empty());
+    }
+
+    /// O caminho EXPLÍCITO mantém o erro acionável (o utilizador pediu uma coluna com nulo).
+    #[test]
+    fn to_tensor_explicito_erra_em_nulo_com_dica() {
+        let f = Frame::from_cols(vec![("x".into(), vec![Cell::Float(1.0), Cell::Null])]).unwrap();
+        let e = f.to_tensor(&["x".into()]).expect_err("coluna explícita com nulo deve errar");
+        assert!(e.contains("E0546") && e.contains("dropna"), "erro deve dar dica: {e}");
     }
 }

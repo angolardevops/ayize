@@ -107,11 +107,13 @@ pub fn frame_to_batch(f: &Frame) -> Result<RecordBatch, String> {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).map_err(map_err)
 }
 
-/// Extrai uma coluna de `Cell` de uma `ArrayRef` Arrow.
-fn from_array(a: &ArrayRef) -> Vec<Cell> {
+/// Extrai uma coluna de `Cell` de uma `ArrayRef` Arrow. Um tipo Arrow não mapeado (Date/Timestamp/
+/// Decimal/List/…) é um ERRO — antes virava uma coluna toda-`Null` em SILÊNCIO (o nº de linhas
+/// sobrevivia, mas os dados desapareciam sem diagnóstico: corrupção silenciosa — painel McKinney).
+fn from_array(a: &ArrayRef) -> Result<Vec<Cell>, String> {
     let n = a.len();
     let null_at = |i: usize| a.is_null(i);
-    if let Some(arr) = a.as_any().downcast_ref::<Int64Array>() {
+    let cells = if let Some(arr) = a.as_any().downcast_ref::<Int64Array>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Int(arr.value(i)) }).collect()
     } else if let Some(arr) = a.as_any().downcast_ref::<Float64Array>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Float(arr.value(i)) }).collect()
@@ -122,17 +124,26 @@ fn from_array(a: &ArrayRef) -> Vec<Cell> {
             .map(|i| if null_at(i) { Cell::Null } else { Cell::Str(arr.value(i).to_string()) })
             .collect()
     } else {
-        // tipo não suportado → tudo Null (preserva o nº de linhas)
-        vec![Cell::Null; n]
-    }
+        return Err(err(
+            Code::E0563,
+            format!(
+                "parquet/arrow: unsupported column type {:?} (supported: Int64, Float64, Boolean, Utf8)",
+                a.data_type()
+            ),
+        ));
+    };
+    Ok(cells)
 }
 
-/// `RecordBatch` → `Frame`.
-pub fn batch_to_frame(b: &RecordBatch) -> Frame {
+/// `RecordBatch` → `Frame`. Erro num tipo de coluna não suportado, nomeando a coluna.
+pub fn batch_to_frame(b: &RecordBatch) -> Result<Frame, String> {
     let schema = b.schema();
-    let names = schema.fields().iter().map(|f| f.name().clone()).collect();
-    let cols = (0..b.num_columns()).map(|i| from_array(b.column(i))).collect();
-    Frame { names, cols }
+    let names: Vec<String> = schema.fields().iter().map(|f| f.name().clone()).collect();
+    let mut cols = Vec::with_capacity(b.num_columns());
+    for (i, name) in names.iter().enumerate() {
+        cols.push(from_array(b.column(i)).map_err(|e| format!("{e} (column `{name}`)"))?);
+    }
+    Ok(Frame { names, cols })
 }
 
 /// Escreve o `Frame` num ficheiro Parquet.
@@ -158,7 +169,9 @@ pub fn read_parquet(path: &str) -> Result<Frame, String> {
     for batch in reader {
         let batch = batch.map_err(map_err)?;
         for (i, col) in cols.iter_mut().enumerate() {
-            col.extend(from_array(batch.column(i)));
+            let cells = from_array(batch.column(i))
+                .map_err(|e| format!("{e} (column `{}`)", names[i]))?;
+            col.extend(cells);
         }
     }
     Ok(Frame { names, cols })
