@@ -16,6 +16,11 @@ fn run() -> Result {
   print("matmul_bf16:")
   print(a.matmul_bf16(w).to_list())
 
+  // --- precisão mista rank>2: arredonda entradas e difunde o lote por NumPy (bmm) ---
+  let ab = a.reshape([1, 2, 3])
+  print("matmul_f16 rank-3 shape:")
+  print(ab.matmul_f16(w).shape())
+
   // --- pipeline de Frame nativo + shard data-parallel (AEP-0023) ---
   let df = data.from_cols({"k": [1, 1, 2, 2, 3], "v": [10, 20, 30, 40, 50]})
   print("group_by sum (k -> sum v):")
