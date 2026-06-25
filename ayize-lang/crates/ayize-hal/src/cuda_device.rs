@@ -487,17 +487,29 @@ fn cuda_include_dir() -> Option<String> {
     })
 }
 
-/// O driver CUDA está presente mas a inicialização do device falhou por um DEFEITO (≠ ausência de
-/// hardware): avisa ALTO (em vez de degradar para CPU em silêncio — a falha-silenciosa que motivou
-/// este código) e, se `AYIZE_REQUIRE_CUDA` estiver definido, transforma a falha num erro duro
-/// (modo estrito, p/ CI em runners com GPU não mascarar uma regressão de configuração).
-fn cuda_defect(reason: &str) -> Option<CudaDevice> {
+/// `true` se o utilizador exigiu CUDA via `AYIZE_REQUIRE_CUDA` (modo estrito) — qualquer falha de
+/// inicialização passa a ser um erro duro em vez de um *fallback* silencioso para CPU/wgpu.
+fn strict_cuda() -> bool {
+    std::env::var_os("AYIZE_REQUIRE_CUDA").is_some()
+}
+
+/// Avisa ALTO que o driver CUDA está presente mas um passo de inicialização falhou por um DEFEITO
+/// (≠ ausência de hardware) e, em modo estrito, transforma-o num erro duro. **Fonte única** do
+/// aviso/estrito — partilhada por `compile_ptx`, `cuModuleLoadData` e `get_function`, para que NENHUM
+/// passo pós-`cuInit` possa desativar a GPU em silêncio (a falha-silenciosa que motivou este código).
+fn cuda_defect_warn(reason: &str) {
     eprintln!(
         "ayize: CUDA driver presente mas o backend não inicializou — {reason}. A cair no backend CPU/wgpu."
     );
-    if std::env::var_os("AYIZE_REQUIRE_CUDA").is_some() {
+    if strict_cuda() {
         panic!("AYIZE_REQUIRE_CUDA definido mas o backend CUDA não inicializou — {reason}");
     }
+}
+
+/// Como `cuda_defect_warn`, mas devolve `None` para encadear com `?` nos sítios que constroem o
+/// `CudaDevice` (ex.: `compile_ptx`/`cuModuleLoadData`).
+fn cuda_defect(reason: &str) -> Option<CudaDevice> {
+    cuda_defect_warn(reason);
     None
 }
 
@@ -555,7 +567,7 @@ impl CudaDevice {
             if cuInit(0) != 0 {
                 // Ausência legítima de driver/GPU → skip silencioso (a rota cai p/ wgpu/CPU). MAS se o
                 // utilizador EXIGIU CUDA (`AYIZE_REQUIRE_CUDA`), é um erro duro — não mascarar.
-                if std::env::var_os("AYIZE_REQUIRE_CUDA").is_some() {
+                if strict_cuda() {
                     panic!("AYIZE_REQUIRE_CUDA definido mas não há driver CUDA (cuInit falhou)");
                 }
                 return None;
@@ -1620,14 +1632,9 @@ unsafe fn get_function(module: CUmodule, name: &str) -> Option<CUfunction> {
     let mut f: CUfunction = ptr::null_mut();
     if cuModuleGetFunction(&mut f, module, cname.as_ptr()) != 0 {
         // O módulo já compilou+carregou — um símbolo de kernel ausente é um DEFEITO de build, não
-        // ausência de hardware. Falar alto (e respeitar `AYIZE_REQUIRE_CUDA`) em vez de devolver `None`
-        // em silêncio e desativar a GPU sem explicação (mesma taxonomia de `cuda_defect`).
-        eprintln!(
-            "ayize: CUDA — kernel '{name}' ausente no módulo compilado (defeito de build). A cair no backend CPU/wgpu."
-        );
-        if std::env::var_os("AYIZE_REQUIRE_CUDA").is_some() {
-            panic!("AYIZE_REQUIRE_CUDA definido mas o kernel CUDA '{name}' está ausente");
-        }
+        // ausência de hardware. Rota ÚNICA de falha-silenciosa: mesmo aviso/estrito que
+        // `compile_ptx`/`cuModuleLoadData` acima, via a fonte partilhada.
+        cuda_defect_warn(&format!("kernel '{name}' ausente no módulo compilado (defeito de build)"));
         return None;
     }
     Some(f)
