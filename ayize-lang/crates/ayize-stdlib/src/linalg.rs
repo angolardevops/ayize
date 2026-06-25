@@ -272,6 +272,12 @@ impl Tensor {
 
 /// `[m,k] @ [k,n] -> [m,n]`. Verifica as dimensões internas (erro com causa raiz).
 pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
+    // n-d (rank > 2 em qualquer operando): difunde pelo `bmm` (semântica NumPy — AEP-0024):
+    // `[B,m,k] @ [k,n]`, `[m,k] @ [B,k,n]`, `[B,H,m,k] @ [B,H,k,n]`, etc. O caminho 2-D×2-D
+    // (otimizado: GPU / repartição por cores) mantém-se em baixo para o caso comum.
+    if a.shape.len() > 2 || b.shape.len() > 2 {
+        return bmm(a, b);
+    }
     if a.shape.len() != 2 || b.shape.len() != 2 {
         return Err(err(Code::E0562, "matmul requires two 2-D tensors"));
     }
@@ -937,6 +943,19 @@ mod tests {
     }
 
     #[test]
+    fn matmul_nd_difunde_via_bmm() {
+        // AEP-0024: matmul com rank>2 delega no bmm difundido; 2-D×2-D mantém o caminho otimizado.
+        let a = reshape(&arange(8, 1.0, 1.0), vec![2, 2, 2]).unwrap();
+        let nd = matmul(&a, &full(vec![2, 2], 1.0)).unwrap(); // [2,2,2] @ [2,2]
+        assert_eq!(nd.shape, vec![2, 2, 2]);
+        assert!(approx(&nd.data, &[3., 3., 7., 7., 11., 11., 15., 15.]));
+        // 2-D continua a funcionar (caminho rápido inalterado).
+        let m2 = matmul(&full(vec![2, 3], 2.0), &full(vec![3, 2], 1.0)).unwrap();
+        assert_eq!(m2.shape, vec![2, 2]);
+        assert!(approx(&m2.data, &[6., 6., 6., 6.]));
+    }
+
+    #[test]
     fn bmm_broadcasting() {
         // AEP-0024: difusão de lote NumPy.
         let a = reshape(&arange(8, 1.0, 1.0), vec![2, 2, 2]).unwrap(); // 2 lotes
@@ -1002,10 +1021,14 @@ mod tests {
     }
 
     #[test]
-    fn matmul_3d_continua_a_rejeitar() {
-        // o caminho 2-D do ML não foi alterado: `@` rejeita rank != 2.
-        let a = Tensor { shape: vec![2, 2, 2], data: vec![0.; 8] };
-        assert!(matmul(&a, &a).is_err());
+    fn matmul_3d_difunde_via_bmm() {
+        // AEP-0024: matmul rank>2 já NÃO rejeita — delega no bmm (n-d). `[2,2,2] @ [2,2,2]` lote-igual.
+        let a = Tensor { shape: vec![2, 2, 2], data: vec![1.; 8] };
+        let r = matmul(&a, &a).unwrap();
+        assert_eq!(r.shape, vec![2, 2, 2]);
+        // inner dims incompatíveis continuam a errar (a: k=2; bad: k=3 ≠ 2).
+        let bad = Tensor { shape: vec![2, 3, 4], data: vec![0.; 24] };
+        assert!(matmul(&a, &bad).is_err());
     }
 
     #[test]
