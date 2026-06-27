@@ -3700,7 +3700,7 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
         (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
     let seed = as_int(args.get(5).ok_or_else(|| crate::codes::err(Code::E0533, "gpt.new expects a seed"))?, "seed")? as u64;
     let mut rng = ayize_stdlib::random::Rng::new(seed);
-    Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, &mut rng)))
+    Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, 1, &mut rng)))
 }
 
 /// `bpe.from_file(path)` → carrega um tokenizer BPE byte-level de um `tokenizer.json`

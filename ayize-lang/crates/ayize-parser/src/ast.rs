@@ -14,6 +14,31 @@ pub struct Spanned<T> {
 /// com a sua linha de origem.
 pub type Block = Vec<Spanned<Stmt>>;
 
+/// Um argumento numa chamada de função — posicional ou com nome (`label: expr`).
+///
+/// `Named` permite escrever `gpt.model(vocab_size: 4, heads: 2)` em vez de apenas
+/// posicional. O avaliador recolhe os args nomeados num `Map` final e passa-o à
+/// função nativa; closures Ayize podem também receber args por nome.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallArg {
+    Positional(Expr),
+    Named(String, Expr),
+}
+
+impl CallArg {
+    /// O inner `Expr`, independentemente de ser posicional ou nomeado.
+    pub fn expr(&self) -> &Expr {
+        match self {
+            CallArg::Positional(e) | CallArg::Named(_, e) => e,
+        }
+    }
+    pub fn into_expr(self) -> Expr {
+        match self {
+            CallArg::Positional(e) | CallArg::Named(_, e) => e,
+        }
+    }
+}
+
 /// Uma expressão — algo que produz um valor.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Expr {
@@ -43,7 +68,7 @@ pub enum Expr {
     },
     Call {
         callee: Box<Expr>,
-        args: Vec<Expr>,
+        args: Vec<CallArg>,
     },
     /// Função anónima (closure): `fn(params) { ... }` ou `fn(params) => expr`. Captura o
     /// ambiente onde é definida. A forma `=> expr` é açúcar para `{ return expr }`.
@@ -108,6 +133,64 @@ pub enum Expr {
     /// `spawn go <chamada>` — tarefa paralela (M:N, OS-thread real); devolve uma `Task`.
     /// Açúcar de linguagem que desugara para `parallel.go(fn() => <chamada>)`.
     Go(Box<Expr>),
+
+    // ── Expressões AI-nativas ─────────────────────────────────────────────────
+    //
+    // Estas expressões tornam IA um conceito de 1ª classe da linguagem, ao invés de
+    // simples chamadas de método de biblioteca. Assim como SQL tem SELECT/INSERT/UPDATE
+    // como construtos da linguagem, Ayize tem train/infer/finetune/embed.
+
+    /// `train <model> { field: expr, ... }` — treina um modelo a partir do zero.
+    /// O bloco `{ ... }` é uma configuração de treino (data, epochs, lr, …).
+    /// Devolve um `TrainResult` com `.accuracy`, `.loss`, `.epochs`.
+    ///
+    /// Exemplo:
+    /// ```ayize
+    /// let result = train clf { data: ds, epochs: 400, lr: 0.02 }
+    /// print(result.accuracy)
+    /// ```
+    Train {
+        model: Box<Expr>,
+        config: Vec<(String, Expr)>,
+    },
+
+    /// `finetune <model> { field: expr, ... }` — ajusta um modelo pré-treinado.
+    /// Semânticamente distinto de `train`: pressupõe pesos pré-existentes e usa
+    /// métodos de adaptação (LoRA, instruction-tuning, etc.).
+    ///
+    /// Exemplo:
+    /// ```ayize
+    /// let result = finetune model { data: ds, method: lora(rank: 8), epochs: 3, lr: 2e-4 }
+    /// ```
+    Finetune {
+        model: Box<Expr>,
+        config: Vec<(String, Expr)>,
+    },
+
+    /// `infer <model> on <input>` — corre inferência sobre um input.
+    /// O runtime despacha para `.predict()` (classificador), `.generate()` (gerador)
+    /// ou `.embed()` (embedder) consoante o tipo do modelo.
+    ///
+    /// Exemplo:
+    /// ```ayize
+    /// let pred   = infer clf on [1, 2, 2]
+    /// let tokens = infer gen on "Explain LoRA"
+    /// ```
+    Infer {
+        model: Box<Expr>,
+        input: Box<Expr>,
+    },
+
+    /// `embed <model> on <input>` — extrai um vector de embedding.
+    ///
+    /// Exemplo:
+    /// ```ayize
+    /// let vec = embed emb on "Ayize is AI-native"
+    /// ```
+    Embed {
+        model: Box<Expr>,
+        input: Box<Expr>,
+    },
 }
 
 /// Um fragmento de uma string interpolada.
@@ -341,6 +424,74 @@ pub struct Contract {
     pub doc: Option<String>,
 }
 
+// ── Evolução v0.3: struct/impl/model/graph/dataset ──────────────────────────
+
+/// `struct Nome { campo: Tipo, ... }` — dados puros, sem métodos inline.
+/// Os métodos chegam por `impl Contract for Nome { ... }` ou `impl Nome { ... }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<Field>,
+    pub annotations: Vec<String>,
+    pub doc: Option<String>,
+}
+
+/// `impl [Contrato for] Tipo { fn metodo(self, ...) { ... } }` — implementação
+/// separada. A variante sem contrato adiciona métodos livres ao tipo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImplBlock {
+    /// Contrato a implementar, ou `None` para um bloco `impl Tipo { }` simples.
+    pub contract: Option<String>,
+    /// Tipo que recebe os métodos.
+    pub for_type: String,
+    pub methods: Vec<Function>,
+    pub doc: Option<String>,
+}
+
+/// `model Nome { campo: valor, ... }` — tipo AI de primeira classe.
+/// O compilador gera automaticamente train/predict/generate/save/load/embed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelDecl {
+    pub name: String,
+    /// Campos de configuração (vocab_size, hidden_size, layers, …).
+    pub fields: Vec<(String, Expr)>,
+    pub annotations: Vec<String>,
+    pub doc: Option<String>,
+}
+
+/// `graph Nome { nó -> nó -> transformação(...) -> nó }` — grafo computacional.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphDecl {
+    pub name: String,
+    /// Sequência de nomes de nós/transformações (a semântica de `->` é pipeline).
+    pub nodes: Vec<GraphNode>,
+    pub doc: Option<String>,
+}
+
+/// Um nó no grafo computacional.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphNode {
+    pub name: String,
+    pub args: Vec<Expr>,
+}
+
+/// `dataset Nome { source: "...", transform: f, split: 0.8 }` — dataset AI.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatasetDecl {
+    pub name: String,
+    pub fields: Vec<(String, Expr)>,
+    pub annotations: Vec<String>,
+    pub doc: Option<String>,
+}
+
+/// `checkpoint Nome { model: GPT, path: "...", every: 1000 }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckpointDecl {
+    pub name: String,
+    pub fields: Vec<(String, Expr)>,
+    pub doc: Option<String>,
+}
+
 /// Um programa completo: imports + funções de topo + tipos + contratos.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
@@ -352,6 +503,13 @@ pub struct Program {
     pub types: Vec<TypeDecl>,
     pub contracts: Vec<Contract>,
     pub enums: Vec<EnumDecl>,
+    // ── v0.3 ──
+    pub structs: Vec<StructDecl>,
+    pub impl_blocks: Vec<ImplBlock>,
+    pub models: Vec<ModelDecl>,
+    pub graphs: Vec<GraphDecl>,
+    pub datasets: Vec<DatasetDecl>,
+    pub checkpoints: Vec<CheckpointDecl>,
 }
 
 /// Declaração de um `enum` (tipo-soma): `enum Shape { Circle(float), Empty }`.

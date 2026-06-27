@@ -34,6 +34,16 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
             collect_names_fn(m, &mut names);
         }
     }
+    // v0.3: impl blocks, models, structs, datasets
+    for blk in &prog.impl_blocks {
+        names.insert(blk.for_type.clone());
+        for m in &blk.methods { collect_names_fn(m, &mut names); }
+    }
+    for mdl in &prog.models  { names.insert(mdl.name.clone()); }
+    for s   in &prog.structs { names.insert(s.name.clone()); }
+    for ds  in &prog.datasets { names.insert(ds.name.clone()); }
+    for g   in &prog.graphs  { names.insert(g.name.clone()); }
+    for ck  in &prog.checkpoints { names.insert(ck.name.clone()); }
     for b in [
         "print",
         "Ok",
@@ -63,6 +73,12 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
     }
     for t in &prog.types {
         for m in &t.methods {
+            check_block(&m.body, &fn_env(&env, &m.params), &mut out);
+        }
+    }
+    // v0.3: impl block methods
+    for blk in &prog.impl_blocks {
+        for m in &blk.methods {
             check_block(&m.body, &fn_env(&env, &m.params), &mut out);
         }
     }
@@ -210,6 +226,14 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
         Expr::Ident(n) => {
             names.insert(n.clone());
         }
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            collect_names_expr(model, names);
+            for (_, e) in config { collect_names_expr(e, names); }
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            collect_names_expr(model, names);
+            collect_names_expr(input, names);
+        }
         Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
             collect_names_expr(expr, names)
         }
@@ -243,7 +267,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
         Expr::Call { callee, args } => {
             collect_names_expr(callee, names);
             for a in args {
-                collect_names_expr(a, names);
+                collect_names_expr(a.expr(), names);
             }
         }
         Expr::Lambda { params, body } => {

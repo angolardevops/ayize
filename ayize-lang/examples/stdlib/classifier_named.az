@@ -1,0 +1,38 @@
+// Classificador com a nova API de args nomeados (design doc v0.1).
+// Demonstra: gpt.model(...), base.classifier(...), data.dataset/example,
+// clf.train(...) com TrainResult tipado (result.accuracy, result.loss).
+// CORRE: ayize run classifier_named.az
+
+import gpt
+import data
+
+fn main() {
+    let ds = data.dataset([
+        data.example(input: [0, 2, 2], label: 0),
+        data.example(input: [0, 3, 2], label: 0),
+        data.example(input: [1, 2, 2], label: 1),
+        data.example(input: [1, 3, 2], label: 1),
+    ])
+
+    let base = gpt.model(
+        vocab_size: 4,
+        seq_len: 3,
+        embedding_dim: 16,
+        hidden_dim: 32,
+        heads: 2,
+        layers: 2
+    )
+
+    let clf = base.classifier(num_classes: 2)
+
+    let result = clf.train(
+        data: ds,
+        epochs: 400,
+        lr: 0.02
+    )
+
+    print("accuracy = ${result.accuracy}")
+    print("loss = ${result.loss}")
+    print("predict([1, 2, 2]) = ${clf.predict([1, 2, 2])}")
+    print("predict([0, 3, 2]) = ${clf.predict([0, 3, 2])}")
+}

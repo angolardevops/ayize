@@ -1,0 +1,77 @@
+// Ayize — linguagem nativa de IA.
+//
+// Assim como SQL tornou bases de dados naturais de programar, o Ayize torna
+// o desenvolvimento de IA expressivo e directo: `train`, `infer`, `embed`,
+// `finetune` são construtos da linguagem, não chamadas de biblioteca.
+//
+// CORRE: ayize run ai_native.az
+
+import gpt
+import data
+
+fn main() {
+    // ── Dataset ──────────────────────────────────────────────────────────────
+    // `data.example` e `data.dataset` são a camada semântica sobre listas.
+    // Classes: token 0 como primeiro elem → classe 0; token 1 → classe 1.
+    let ds = data.dataset([
+        data.example(input: [0, 2, 2], label: 0),
+        data.example(input: [0, 3, 2], label: 0),
+        data.example(input: [1, 2, 2], label: 1),
+        data.example(input: [1, 3, 2], label: 1),
+    ])
+
+    // ── Modelo ───────────────────────────────────────────────────────────────
+    // Args nomeados: legível como SQL — `FROM gpt WHERE vocab_size=4 AND heads=2`.
+    let base = gpt.model(
+        vocab_size: 4,
+        seq_len: 3,
+        embedding_dim: 16,
+        hidden_dim: 32,
+        heads: 2,
+        layers: 2
+    )
+
+    // Cabeça de tarefa separada do backbone — extensível para generator/embedder.
+    let clf = base.classifier(num_classes: 2)
+
+    // ── TRAIN — construto nativo da linguagem ─────────────────────────────────
+    //
+    //   train clf { data: ds, epochs: 400, lr: 0.02 }
+    //
+    // Não é `clf.train(data, 400, 0.02)` nem `sklearn.fit(X, y)`.
+    // É um statement da linguagem, como `SELECT` em SQL.
+    // Devolve um `TrainResult` tipado com campos .accuracy e .loss.
+    let result = train clf {
+        data: ds,
+        epochs: 400,
+        lr: 0.02
+    }
+
+    print("=== Treino concluído ===")
+    print("accuracy = ${result.accuracy}")
+    print("loss     = ${result.loss}")
+
+    // ── INFER — construto nativo da linguagem ─────────────────────────────────
+    //
+    //   infer clf on input
+    //
+    // Não é `clf.predict(input)` nem `model(torch.tensor(input))`.
+    // O runtime despacha para .predict / .generate / .embed conforme o modelo.
+    let p0 = infer clf on [0, 3, 2]
+    let p1 = infer clf on [1, 2, 2]
+
+    print("")
+    print("=== Inferência ===")
+    print("infer clf on [0, 3, 2] → ${p0}  (esperado: 0)")
+    print("infer clf on [1, 2, 2] → ${p1}  (esperado: 1)")
+
+    // ── Pipeline com |> ───────────────────────────────────────────────────────
+    // O operador |> já é nativo em Ayize. Aqui um exemplo simples de composição:
+    // preprocess |> model |> decode seria o padrão para NLP completo.
+    let inputs = [[0, 2, 2], [0, 3, 2], [1, 2, 2], [1, 3, 2]]
+    let preds = inputs.map(fn(x) => infer clf on x)
+
+    print("")
+    print("=== Pipeline de inferência em lote ===")
+    print("predições = ${preds}")
+}

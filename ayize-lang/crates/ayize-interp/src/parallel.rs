@@ -230,6 +230,11 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
             }
             SendValue::Map(out)
         }
+        // KwArgs não atravessa canais — é um envelope interno de named args
+        Value::KwArgs(_) => return Err(crate::codes::err(
+            crate::codes::Code::E0571,
+            "kwargs envelope cannot be sent over a channel (internal value)",
+        )),
         Value::Native(f) => SendValue::Native(*f),
         Value::NativeFn(f) => SendValue::NativeFn(*f),
         // Um callback nativo (trampolim do backend compilado, AEP-0022). É SNAPSHOTÁVEL se tiver
@@ -712,7 +717,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
         Expr::Call { callee, args } => {
             walk_expr(callee, bound, fa);
             for a in args {
-                walk_expr(a, bound, fa);
+                walk_expr(a.expr(), bound, fa);
             }
         }
         Expr::Lambda { params, body } => {
@@ -767,6 +772,14 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
         }
         Expr::Recv(e) => walk_expr(e, bound, fa),
         Expr::Go(e) => walk_expr(e, bound, fa),
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            walk_expr(model, bound, fa);
+            for (_, e) in config { walk_expr(e, bound, fa); }
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            walk_expr(model, bound, fa);
+            walk_expr(input, bound, fa);
+        }
         Expr::If { cond, then_block, else_block } => {
             walk_expr(cond, bound, fa);
             walk_block(then_block, bound, fa);

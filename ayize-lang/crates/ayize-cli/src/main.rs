@@ -6,8 +6,8 @@
 mod fmt;
 mod pkg;
 
-use ayize_driver::{analyse, run_benches, run_file_display, run_tests};
-use ayize_sema::Severity;
+use ayize_driver::{analyse, run_benches, run_file_display, run_tests, DriverError};
+use ayize_sema::{Diagnostic, Severity};
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
 
@@ -136,6 +136,11 @@ fn main() -> ExitCode {
     if let Some(payload) = pkg::payload::detect_self() {
         return run_embedded(payload);
     }
+    // `ayize` sem argumentos entra no REPL — como `python` ou `node`.
+    // Assim o utilizador pode experimentar a linguagem sem subcomandos.
+    if std::env::args().len() == 1 {
+        return cmd_repl();
+    }
     match Cli::parse().cmd {
         Cmd::New { nome, lib } => cmd_new(&nome, lib),
         Cmd::Add { nome, spec, path, git, tag, rev } => cmd_add(&nome, spec, path, git, tag, rev),
@@ -214,66 +219,78 @@ fn with_project_run(ficheiro: Option<String>, jit: bool) -> ExitCode {
     with_entry(ficheiro, |p| cmd_run(p, jit))
 }
 
-/// `ayize repl` — loop interativo read-eval-print. O estado (variáveis, funções,
-/// imports) persiste entre linhas. Entrada multilinha: continua a ler enquanto
-/// houver chavetas/parênteses por fechar.
+/// `ayize repl` — loop interativo read-eval-print com readline completo (rustyline).
+/// Arrow keys, histórico persistente (~/.ayize/repl_history), Ctrl-R, etc.
 fn cmd_repl() -> ExitCode {
-    use std::io::{BufRead, Write};
+    use rustyline::{DefaultEditor, error::ReadlineError};
 
     let g = ayize_interp::repl_env();
     let base = std::env::current_dir().ok();
     println!(
-        "Ayize {} — REPL.  Escreve uma expressão ou statement.  :help · :quit",
+        "Ayize {} — REPL.  :help · :quit · ↑↓ histórico · Ctrl-R pesquisa",
         env!("CARGO_PKG_VERSION")
     );
-    let stdin = std::io::stdin();
-    let mut reader = stdin.lock();
+
+    let history_path = dirs_home().map(|h| h.join(".ayize").join("repl_history"));
+    let mut rl = DefaultEditor::new().expect("rustyline");
+    if let Some(ref hp) = history_path {
+        let _ = rl.load_history(hp);
+    }
+
     let mut buffer = String::new();
     loop {
-        print!("{}", if buffer.is_empty() { "ayize> " } else { "  ...  " });
-        let _ = std::io::stdout().flush();
-
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => {
-                println!();
-                break; // EOF (Ctrl-D)
+        let prompt = if buffer.is_empty() { "ayize> " } else { "  ...  " };
+        match rl.readline(prompt) {
+            Ok(line) => {
+                if !line.trim().is_empty() {
+                    let _ = rl.add_history_entry(line.as_str());
+                }
+                if buffer.is_empty() {
+                    match line.trim() {
+                        ":quit" | ":q" | ":exit" => break,
+                        ":help" => {
+                            println!("  Código Ayize directo — sem fn main() necessário:");
+                            println!("    let x = 42            variável");
+                            println!("    fn dobro(n) {{ n*2 }} função");
+                            println!("    dobro(x)              avalia");
+                            println!("    import math           stdlib");
+                            println!("    train clf {{ ... }}    AI-native");
+                            println!("  ↑↓ histórico  Ctrl-R pesquisa  :quit  Ctrl-D EOF");
+                            continue;
+                        }
+                        "" => continue,
+                        _ => {}
+                    }
+                }
+                buffer.push_str(&line);
+                buffer.push('\n');
+                if ayize_interp::needs_more(&buffer) { continue; }
+                let input = std::mem::take(&mut buffer);
+                match ayize_interp::repl_eval(&g, &input, base.as_deref()) {
+                    Ok(Some(v)) => println!("{}", ayize_interp::value::display(&v)),
+                    Ok(None) => {}
+                    Err(e) => eprintln!("{e}"),
+                }
             }
-            Ok(_) => {}
+            Err(ReadlineError::Interrupted) => {
+                buffer.clear();
+                eprintln!("^C");
+            }
+            Err(ReadlineError::Eof) => { println!(); break; }
             Err(_) => break,
         }
-
-        if buffer.is_empty() {
-            match line.trim() {
-                ":quit" | ":q" | ":exit" => break,
-                ":help" => {
-                    println!("  Escreve código Ayize. Exemplos:");
-                    println!("    let x = 21        define uma variável (persiste)");
-                    println!("    fn dobro(n) {{ return n * 2 }}   define uma função");
-                    println!("    dobro(x)          avalia e imprime o resultado");
-                    println!("    import math       importa um módulo da stdlib");
-                    println!("  :help  esta ajuda   ·   :quit  sair   (ou Ctrl-D)");
-                    continue;
-                }
-                "" => continue,
-                _ => {}
-            }
-        }
-
-        buffer.push_str(&line);
-        if ayize_interp::needs_more(&buffer) {
-            continue; // faltam chavetas/parênteses — lê mais
-        }
-
-        let input = std::mem::take(&mut buffer);
-        match ayize_interp::repl_eval(&g, &input, base.as_deref()) {
-            Ok(Some(v)) => println!("{}", ayize_interp::value::display(&v)),
-            Ok(None) => {}
-            Err(e) => eprintln!("{e}"),
-        }
+    }
+    if let Some(ref hp) = history_path {
+        let _ = std::fs::create_dir_all(hp.parent().unwrap());
+        let _ = rl.save_history(hp);
     }
     ExitCode::SUCCESS
 }
+
+fn dirs_home() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(std::path::PathBuf::from)
+}
+
 
 /// Documentação oficial, embebida no binário (servida por `ayize serve doc`).
 const DOC_HTML: &str = include_str!("../doc/index.html");
@@ -524,49 +541,37 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
-                eprintln!("{path}: will not run — {} error(s):", erros.len());
-                for d in erros {
-                    eprintln!("  [{}] {}", d.code, d.msg);
+                for d in &erros {
+                    eprintln!("{}", fmt_diag_python(path, &src, d));
                 }
+                eprintln!("\n{path}: {} error(s) — não foi possível correr o programa.", erros.len());
                 return ExitCode::FAILURE;
+            }
+            // Mostrar avisos mas não bloquear
+            for d in diags.iter().filter(|d| d.is_warning()) {
+                eprintln!("{}", fmt_diag_python(path, &src, d));
             }
         }
         Err(e) => {
-            eprintln!("{e:?}");
+            // Erros de parse/lex já trazem contexto de linha (ver analyse_inner).
+            eprintln!("{}", fmt_driver_error(path, e));
             return ExitCode::FAILURE;
         }
     }
-    // Caminho compilado (opt-in): tenta o JIT; cai no interpretador se fora do subset.
     if jit {
         match try_jit(&src) {
-            JitOutcome::Ran(value) => {
-                eprintln!("[compilado e executado via LLVM JIT]");
-                println!("{value}");
-                return ExitCode::SUCCESS;
-            }
-            JitOutcome::RanUnit => {
-                // `main` de retorno unidade: os `print` já escreveram a saída ao executar.
-                eprintln!("[compilado e executado via LLVM JIT]");
-                return ExitCode::SUCCESS;
-            }
-            JitOutcome::Fallback(reason) => {
-                eprintln!("[jit: {reason} — a interpretar]");
-            }
+            JitOutcome::Ran(value) => { println!("{value}"); return ExitCode::SUCCESS; }
+            JitOutcome::RanUnit    => { return ExitCode::SUCCESS; }
+            JitOutcome::Fallback(_) => {}
         }
     }
-    // Corre na stack grande do driver (limite H2), a partir do FICHEIRO — assim os
-    // `import` de outros `.az` resolvem relativamente à directoria do programa.
     match run_file_display(path) {
         Ok(out) => {
-            // O valor de retorno de `main` é mostrado (útil para `return 8081`),
-            // mas um `main` sem retorno dá `nil` — não poluímos a saída com isso.
-            if out != "Nil" {
-                println!("{out}");
-            }
+            if out != "Nil" { println!("{out}"); }
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("error running '{path}': {e}");
+            eprintln!("{}", fmt_runtime_error(path, &src, &e));
             ExitCode::FAILURE
         }
     }
@@ -598,6 +603,183 @@ fn cmd_check(path: &str) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+// ── Formatação de erros ao estilo Python ──────────────────────────────────────
+//
+// Formato:
+//   File "path/to/file.az", line N[, in fn_name]
+//     código da linha problemática
+//     ^^^^^
+//   [Exxxx] ErrorType: mensagem
+//   hint: sugestão (quando disponível)
+
+/// Formata um Diagnostic (sema) com contexto de código-fonte Python-style.
+/// `true` se stderr for um terminal interactivo (suporta ANSI).
+fn stderr_is_tty() -> bool {
+    // Verifica se fd 2 é um TTY — sem dependências externas.
+    #[cfg(unix)]
+    { unsafe { libc_isatty(2) } }
+    #[cfg(not(unix))]
+    { false }
+}
+#[cfg(unix)]
+fn libc_isatty(fd: i32) -> bool {
+    extern "C" { fn isatty(fd: i32) -> i32; }
+    unsafe { isatty(fd) != 0 }
+}
+
+fn color(text: &str, code: &str) -> String {
+    if stderr_is_tty() {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+fn fmt_diag_python(file: &str, src: &str, d: &Diagnostic) -> String {
+    let sev_label = if d.is_error() {
+        color("error", "31")   // vermelho
+    } else {
+        color("warning", "33") // amarelo
+    };
+    // Se o diagnóstico tem span, mostrar a linha exacta do código
+    let context = if let (Some(start), Some(end)) = (d.span_start, d.span_end) {
+        format!("{}\n", ayize_lexer::fmt_source_context(src, start, end, file))
+    } else {
+        let ctx = find_identifier_in_src(src, file, &d.msg);
+        if ctx.is_empty() { String::new() } else { format!("{ctx}\n") }
+    };
+    let hint = hint_for_diag(d);
+    format!("{context}[{}] {sev_label}: {}{hint}", d.code, d.msg)
+}
+
+/// Tenta encontrar no source a primeira ocorrência de um identificador mencionado
+/// na mensagem de diagnóstico (ex: "variable `n` is never used" → busca `n`).
+fn find_identifier_in_src(src: &str, file: &str, msg: &str) -> String {
+    // Extrai o nome entre backticks: `nome`
+    let ident = msg.split('`').nth(1).unwrap_or("");
+    if ident.is_empty() { return String::new(); }
+    // 1. Tenta encontrar `let mut ident` ou `let ident` (declaração)
+    let off = src.find(&format!("let mut {ident}"))
+        .or_else(|| src.find(&format!("let {ident}")))
+        // 2. Fallback: primeira ocorrência do identificador como palavra isolada
+        .or_else(|| {
+            src.match_indices(ident).find(|(i, _)| {
+                let before = i.checked_sub(1).map(|b| src.as_bytes()[b]).map(|c| c == b' ' || c == b'(' || c == b',').unwrap_or(true);
+                let after_pos = i + ident.len();
+                let after = src.as_bytes().get(after_pos).map(|c| *c == b')' || *c == b',' || *c == b' ' || *c == b'\n').unwrap_or(true);
+                before && after
+            }).map(|(i, _)| i)
+        });
+    match off {
+        Some(o) => ayize_lexer::fmt_source_context(src, o, o + ident.len(), file),
+        None => String::new(),
+    }
+}
+
+/// Dicas contextuais para diagnósticos comuns.
+fn hint_for_diag(d: &Diagnostic) -> String {
+    let msg = &d.msg;
+    if msg.contains("is never used") && d.code == "E0431" {
+        return "\n  hint: usa o valor, ou muda o nome para `_nome` para suprimir este aviso".into();
+    }
+    if msg.contains("is never used") && d.code == "E0432" {
+        return "\n  hint: remove a linha `import ...` ou usa o módulo no código".into();
+    }
+    String::new()
+}
+
+/// Formata um DriverError (parse/lex) com contexto Python-style.
+fn fmt_driver_error(file: &str, e: DriverError) -> String {
+    match e {
+        // O contexto já vem formatado em analyse_inner (inclui "File ... line N\n  code\n  ^^^")
+        // Só precisamos de substituir "<source>" pelo path real
+        DriverError::Parse(s) | DriverError::Lex(s) => s.replace("<source>", file),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Formata um erro de runtime (run_file_display) com contexto Python-style.
+///
+/// O erro vem no formato:
+///   "[Exxxx] mensagem\n  traceback (most recent call last):\n    fn_name (line N)"
+///
+/// Transforma em Python-style com a linha do código extraída do source.
+fn fmt_runtime_error(file: &str, src: &str, e: &str) -> String {
+    // Extrair linha do traceback: "    nome (line N)"
+    let line_num: Option<usize> = e.lines()
+        .rev()
+        .find(|l| l.contains("(line "))
+        .and_then(|l| {
+            let start = l.find("(line ")? + 6;
+            let end = l[start..].find(')')?;
+            l[start..start + end].trim().parse().ok()
+        });
+    let fn_name: Option<&str> = e.lines()
+        .rev()
+        .find(|l| l.contains("(line "))
+        .and_then(|l| l.trim().split_whitespace().next());
+
+    // Mensagem de erro principal (primeira linha)
+    let err_line = e.lines().next().unwrap_or(e).trim();
+    // Remover o traceback — fica só a mensagem
+    let msg_clean = e.lines()
+        .take_while(|l| !l.trim().starts_with("traceback"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+
+    let mut out = String::from("Traceback (most recent call last):\n");
+
+    if let Some(ln) = line_num {
+        let in_fn = fn_name.map(|f| format!(", in {f}")).unwrap_or_default();
+        out.push_str(&format!("  File \"{file}\", line {ln}{in_fn}\n"));
+        // Mostrar a linha do código e o caret
+        if let Some(line_text) = src.lines().nth(ln.saturating_sub(1)) {
+            out.push_str(&format!("    {line_text}\n"));
+            // Caret debaixo da primeira expressão de chamada de método (heurística simples)
+            let col = line_text.find('.').unwrap_or(0);
+            let mark_len = line_text.len().saturating_sub(col).min(20).max(1);
+            out.push_str(&format!("    {}{}\n", " ".repeat(col), "^".repeat(mark_len)));
+        }
+    } else {
+        out.push_str(&format!("  File \"{file}\"\n"));
+    }
+
+    out.push_str(&msg_clean);
+
+    // Acrescentar dica para erros comuns
+    if let Some(hint) = runtime_hint(err_line) {
+        out.push_str(&format!("\n  hint: {hint}"));
+    }
+    out
+}
+
+/// Dicas contextuais para erros de runtime comuns.
+fn runtime_hint(msg: &str) -> Option<&'static str> {
+    if msg.contains("has no method") {
+        if msg.contains("map") {
+            return Some("métodos de mapa disponíveis: get, keys, values, len, remove");
+        }
+        if msg.contains("list") || msg.contains("List") {
+            return Some("métodos de lista disponíveis: len, push, pop, map, filter, find, sort, contains, join");
+        }
+        if msg.contains("string") || msg.contains("Str") {
+            return Some("métodos de string: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float");
+        }
+    }
+    if msg.contains("not found") || msg.contains("undefined") {
+        return Some("verifica se a variável foi declarada com `let nome = valor` antes de ser usada");
+    }
+    if msg.contains("cannot call") {
+        return Some("apenas funções e closures podem ser chamadas com `(...)` — verifica o tipo do valor");
+    }
+    if msg.contains("index out of bounds") || msg.contains("out of range") {
+        return Some("índices de lista começam em 0; usa índices negativos para contar do fim (-1 = último)");
+    }
+    None
 }
 
 fn cmd_fmt(path: &str, check: bool) -> ExitCode {

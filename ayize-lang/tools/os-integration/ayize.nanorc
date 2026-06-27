@@ -1,0 +1,48 @@
+## Ayize (.az) — syntax highlighting para GNU nano.
+## Instalar:  cp ayize.nanorc ~/.config/nano/ayize.nanorc
+##            echo 'include ~/.config/nano/ayize.nanorc' >> ~/.nanorc
+## Ou copiar para /usr/share/nano/ (requer root).
+
+syntax "ayize" "\.az$"
+
+## Comentários
+color cyan "//.*$"
+color cyan "///.*$"
+color cyan start="/\*" end="\*/"
+
+## Strings interpoladas
+color yellow ""([^"\\]|\\.)*""
+
+## AI-native keywords (train / finetune / infer / embed / on) — cor distinta
+color brightmagenta "\<(train|finetune|infer|embed)\>"
+color magenta "\<on\>"
+
+## Keywords de controlo de fluxo
+color brightblue "\<(if|else|for|in|while|loop|break|continue|return|match|defer|select)\>"
+
+## Keywords de declaração
+color blue "\<(fn|let|mut|enum|type|contract|extern|import)\>"
+
+## Keywords de concorrência
+color green "\<(spawn|chan|pipeline|with|is|as)\>"
+
+## Tipos AI de primeira classe
+color brightyellow "\<(Tensor|Dataset|Model|TrainResult|Classifier|Generator|Embedder|KnowledgeBase|Retriever|Agent|Tool|Tokens|Checkpoint|Adapter|Example)\>"
+
+## Tipos primitivos
+color yellow "\<(int|float|f32|f64|i32|i64|bool|string|char|tensor|dyn|list|set|dict|Result|Option|error)\>"
+
+## Constantes
+color brightgreen "\<(true|false|nil)\>"
+
+## Números (inteiros, floats, científicos)
+color brightred "\<[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?\>"
+
+## Operadores nativos
+color brightcyan "@"
+color brightcyan "\|>"
+color brightcyan "->|<-|=>|\.\.=|\.\."
+color brightcyan "\*\*"
+
+## Shebang
+color brightgreen "^#!/.*"

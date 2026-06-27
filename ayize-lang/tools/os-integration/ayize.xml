@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="text/x-ayize">
+    <comment>Ayize source file</comment>
+    <comment xml:lang="pt">Ficheiro de código-fonte Ayize</comment>
+    <acronym>AZ</acronym>
+    <expanded-acronym>Ayize Language Source</expanded-acronym>
+    <glob pattern="*.az"/>
+    <magic priority="50">
+      <match type="string" offset="0" value="fn main()"/>
+      <match type="string" offset="0" value="import "/>
+      <match type="string" offset="0" value="#!/usr/bin/env ayize"/>
+    </magic>
+    <sub-class-of type="text/plain"/>
+    <icon name="text-x-script"/>
+    <generic-icon name="text-x-script"/>
+  </mime-type>
+</mime-info>

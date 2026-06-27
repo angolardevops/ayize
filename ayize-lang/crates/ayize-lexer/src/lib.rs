@@ -59,6 +59,75 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     (line, col)
 }
 
+/// Formata um erro com contexto de código-fonte ao estilo Python:
+///
+/// ```text
+///   File "src/op.az", line 7
+///     let comp 3 <= x && x < 100
+///              ^
+/// ```
+///
+/// `file` é o caminho do ficheiro (para exibição). `span_start`/`span_end` são
+/// offsets de byte no `src`. Se `span_end == span_start`, usa pelo menos `^`.
+pub fn fmt_source_context(src: &str, span_start: usize, span_end: usize, file: &str) -> String {
+    let (line_num, col) = line_col(src, span_start);
+    let line_text = src.lines().nth(line_num.saturating_sub(1)).unwrap_or("");
+    let mark_len = (span_end.saturating_sub(span_start)).max(1)
+        .min(line_text.len().saturating_sub(col.saturating_sub(1)).max(1));
+    let indent   = " ".repeat(col.saturating_sub(1));
+    let carets   = "^".repeat(mark_len);
+    format!(
+        "  File \"{file}\", line {line_num}\n    {line_text}\n    {indent}{carets}"
+    )
+}
+
+/// Converte mensagens técnicas do parser em frases humanas.
+/// "expected Fn" → mensagem legível com sugestão.
+pub fn improve_parse_msg(raw: &str) -> String {
+    // Casos exactos primeiro
+    if raw == "expected Fn" {
+        return "top-level statement inesperado — em modo script, escreve statements directamente;\
+                \n  se quiseres uma função explícita: `fn nome(...) { ... }`".into();
+    }
+    if raw == "expected Eq" || raw.starts_with("expected Eq") {
+        return "falta `=` — numa declaração `let nome = valor` ou atribuição `nome = valor`".into();
+    }
+    if raw.starts_with("expected an expression") {
+        // "expected an expression, found Some(RBrace)" → token inesperado encontrado
+        if let Some(found) = raw.split(", found ").nth(1) {
+            let tok = found
+                .replace("Some(", "").replace(')', "")
+                .replace("Token::", "")
+                .replace("RBrace", "`}`")
+                .replace("RParen", "`)`")
+                .replace("Comma",  "`,`")
+                .replace("Colon",  "`:`");
+            return format!("token inesperado {tok} — falta um valor ou expressão antes deste símbolo");
+        }
+        return "esperava uma expressão (valor, variável ou operação) aqui".into();
+    }
+    if raw.starts_with("expected LBrace") {
+        return "falta `{` para abrir um bloco".into();
+    }
+    if raw.starts_with("expected RBrace") {
+        return "falta `}` para fechar o bloco — verifica se todos os `{` têm o `}` correspondente".into();
+    }
+    if raw.starts_with("expected LParen") {
+        return "falta `(` — numa chamada `funcao(args)` ou parâmetros `fn nome(`.".into();
+    }
+    if raw.starts_with("expected RParen") {
+        return "falta `)` — fecha os argumentos da chamada ou da declaração".into();
+    }
+    if raw.starts_with("expected ") {
+        let what = raw.trim_start_matches("expected ").split(',').next().unwrap_or(raw);
+        return format!("esperava `{what}` aqui");
+    }
+    // Fallback: limpeza cosmética dos tipos de debug do Rust
+    raw.replace("Some(", "")
+       .replace("Token::", "")
+       .replace(')', "")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

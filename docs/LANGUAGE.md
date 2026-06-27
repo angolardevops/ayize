@@ -21,6 +21,8 @@ Do básico ao avançado. Todos os exemplos correm com `ayize run`. Para a teoria
 - [defer](#defer)
 - [Módulos](#módulos)
 - [Tensores e o operador `@`](#tensores-e-o-operador-)
+- [Argumentos nomeados](#argumentos-nomeados)
+- [Expressões AI-nativas](#expressões-ai-nativas)
 - [Tipagem gradual](#tipagem-gradual)
 - [REPL](#repl)
 - [Testes](#testes)
@@ -588,6 +590,163 @@ fn main() {
     let c = a @ b
     print("${c.to_list()}")     // [19, 22, 43, 50]
 }
+```
+
+## Argumentos nomeados
+
+Qualquer chamada de função, método ou construtor aceita `label: valor` em vez de
+posição. Os nomes tornam o código auto-documentado e eliminam a ambiguidade em APIs
+com muitos parâmetros numéricos.
+
+```ayize
+// Sem nomes — opaco: qual é vocab? qual é heads?
+let m = gpt.new(4, 16, 3, 32, 2, 42)
+
+// Com nomes — legível como uma configuração declarativa
+let base = gpt.model(
+    vocab_size:    4,
+    seq_len:       3,
+    embedding_dim: 16,
+    hidden_dim:    32,
+    heads:         2,
+    layers:        2
+)
+```
+
+Podem misturar-se posicionais e nomeados na mesma chamada — os posicionais vêm
+primeiro, os nomeados a seguir:
+
+```ayize
+// posicional + nomeado
+gen.generate("Explain LoRA", max_tokens: 200, temperature: 0.7)
+```
+
+Para funções definidas em Ayize, os args nomeados ligam-se pelo nome do parâmetro.
+Para funções nativas da stdlib, são recolhidos num map e acessíveis via
+`extract_kwargs` — garantindo compatibilidade total com a API posicional existente.
+
+## Expressões AI-nativas
+
+Ayize trata IA como um conceito de primeira classe da linguagem — assim como SQL
+tem `SELECT`/`INSERT`/`UPDATE` como construtos da linguagem (não chamadas de
+método), Ayize tem `train`, `finetune`, `infer` e `embed`.
+
+### `train` — treino de raiz
+
+```ayize
+import gpt
+import data
+
+fn main() {
+    let ds = data.dataset([
+        data.example(input: [0, 2, 2], label: 0),
+        data.example(input: [0, 3, 2], label: 0),
+        data.example(input: [1, 2, 2], label: 1),
+        data.example(input: [1, 3, 2], label: 1),
+    ])
+
+    let base = gpt.model(
+        vocab_size: 4, seq_len: 3, embedding_dim: 16,
+        hidden_dim: 32, heads: 2, layers: 2
+    )
+    let clf = base.classifier(num_classes: 2)
+
+    // train é um construto da linguagem, não uma chamada de método.
+    // Devolve um TrainResult tipado — sem r["accuracy"].
+    let result = train clf {
+        data:   ds,
+        epochs: 400,
+        lr:     0.02
+    }
+
+    print("accuracy = ${result.accuracy}")
+    print("loss     = ${result.loss}")
+}
+```
+
+O bloco `{ ... }` é uma **configuração de treino** — não um mapa nem um struct
+literal, mas um construto dedicado da linguagem. O compilador/formatter produz a
+forma canónica com `ayize fmt`.
+
+### `finetune` — ajuste fino de modelos pré-treinados
+
+`finetune` é semanticamente distinto de `train`: pressupõe pesos pré-existentes
+e aplica métodos de adaptação (LoRA, instruction-tuning, etc.).
+
+```ayize
+let result = finetune model {
+    data:   ds,
+    epochs: 3,
+    lr:     2e-4
+}
+```
+
+### `infer` — inferência nativa
+
+```ayize
+// O runtime despacha para .predict() (Classifier),
+// .generate() (Generator) ou .embed() (Embedder)
+// consoante o tipo do modelo — sem cast manual.
+let pred   = infer clf on [1, 2, 2]
+let tokens = infer gen on "Explain transformers"
+```
+
+Funciona em pipelines com `|>` e em closures:
+
+```ayize
+let preds = inputs.map(fn(x) => infer clf on x)
+
+// Pipeline completo: tokenizar → inferir → imprimir
+texts |> fn(t) { tok.encode(t) } |> fn(ids) { infer clf on ids }
+```
+
+### `embed` — extração de embeddings
+
+```ayize
+let vec = embed emb on "Ayize is AI-native"
+print(vec.shape())   // [16]  (dimensão do modelo)
+```
+
+### `TrainResult` — resultado tipado
+
+`train` e `finetune` devolvem um struct `TrainResult` com campos directamente
+acessíveis — sem indexar um mapa:
+
+```ayize
+let r = train clf { data: ds, epochs: 100, lr: 0.01 }
+print(r.accuracy)    // Float  — exatidão final no dataset de treino
+print(r.loss)        // Float  — loss final
+print(r.epochs)      // Int    — épocas efectivamente corridas
+```
+
+### `data.dataset` e `data.example`
+
+Abstrações semânticas sobre listas — indicam que os dados são para treino
+supervisionado, não listas genéricas:
+
+```ayize
+let ds = data.dataset([
+    data.example(input: [0, 2, 2], label: 0),
+    data.example(input: [1, 3, 2], label: 1),
+])
+```
+
+`data.example(input: v, label: l)` é equivalente ao tuplo `(v, l)` —
+compatível com a API `clf.finetune` existente.
+
+### Cabeças de tarefa como métodos do modelo-base
+
+O modelo-base (`gpt.model(...)`) e a cabeça de tarefa são separados, permitindo
+reutilizar o mesmo backbone para diferentes tarefas:
+
+```ayize
+let base = gpt.model(vocab_size: 32000, seq_len: 2048,
+                     embedding_dim: 768, hidden_dim: 3072,
+                     heads: 12, layers: 12)
+
+let clf = base.classifier(num_classes: 3)   // classificação
+let gen = base.generator()                   // geração de texto
+let emb = base.embedder()                    // extração de embeddings
 ```
 
 ## Tipagem gradual

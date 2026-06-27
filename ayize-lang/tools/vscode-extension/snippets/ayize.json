@@ -1,8 +1,13 @@
 {
   "Função": {
     "prefix": "fn",
-    "body": ["fn ${1:nome}(${2:args}) -> ${3:int} {", "\t$0", "}"],
+    "body": ["fn ${1:nome}(${2:args}) {", "\t$0", "}"],
     "description": "Declara uma função"
+  },
+  "Função com retorno": {
+    "prefix": "fnr",
+    "body": ["fn ${1:nome}(${2:args}) -> ${3:int} {", "\t$0", "}"],
+    "description": "Declara uma função com tipo de retorno"
   },
   "Função main": {
     "prefix": "main",
@@ -58,5 +63,145 @@
     "prefix": "select",
     "body": ["select {", "\tcase ${1:v} = <- ${2:a}: { $3 }", "\tdefault: { $4 }", "}"],
     "description": "Espera no primeiro canal pronto"
+  },
+
+  "GPT model (named args)": {
+    "prefix": "gpt-model",
+    "body": [
+      "let ${1:base} = gpt.model(",
+      "\tvocab_size: ${2:4},",
+      "\tseq_len: ${3:3},",
+      "\tembedding_dim: ${4:16},",
+      "\thidden_dim: ${5:32},",
+      "\theads: ${6:2},",
+      "\tlayers: ${7:2}",
+      ")"
+    ],
+    "description": "Cria um modelo GPT com argumentos nomeados"
+  },
+
+  "train (AI-native)": {
+    "prefix": "train",
+    "body": [
+      "let ${1:result} = train ${2:clf} {",
+      "\tdata: ${3:ds},",
+      "\tepochs: ${4:100},",
+      "\tlr: ${5:0.01}",
+      "}",
+      "print(${1:result}.accuracy)"
+    ],
+    "description": "Treina um modelo — construto nativo da linguagem"
+  },
+
+  "finetune (AI-native)": {
+    "prefix": "finetune",
+    "body": [
+      "let ${1:result} = finetune ${2:model} {",
+      "\tdata: ${3:ds},",
+      "\tepochs: ${4:3},",
+      "\tlr: ${5:2e-4}",
+      "}"
+    ],
+    "description": "Ajusta finamente um modelo pré-treinado"
+  },
+
+  "infer (AI-native)": {
+    "prefix": "infer",
+    "body": ["let ${1:pred} = infer ${2:clf} on ${3:input}"],
+    "description": "Inferência nativa — despacha para predict/generate/embed"
+  },
+
+  "embed (AI-native)": {
+    "prefix": "embed",
+    "body": ["let ${1:vec} = embed ${2:emb} on ${3:\"texto\"}"],
+    "description": "Extrai um vector de embedding"
+  },
+
+  "AI pipeline completo": {
+    "prefix": "ai-pipeline",
+    "body": [
+      "import gpt",
+      "import data",
+      "",
+      "fn main() {",
+      "\tlet ds = data.dataset([",
+      "\t\tdata.example(input: ${1:[0, 1]}, label: ${2:0}),",
+      "\t])",
+      "",
+      "\tlet base = gpt.model(",
+      "\t\tvocab_size: ${3:4},",
+      "\t\tseq_len: ${4:3},",
+      "\t\tembedding_dim: ${5:16},",
+      "\t\thidden_dim: ${6:32},",
+      "\t\theads: ${7:2},",
+      "\t\tlayers: ${8:2}",
+      "\t)",
+      "\tlet clf = base.classifier(num_classes: ${9:2})",
+      "",
+      "\tlet result = train clf {",
+      "\t\tdata: ds,",
+      "\t\tepochs: ${10:100},",
+      "\t\tlr: ${11:0.01}",
+      "\t}",
+      "\tprint(\"accuracy = \\${result.accuracy}\")",
+      "",
+      "\tlet pred = infer clf on ${12:[0, 1]}",
+      "\tprint(\"pred = \\${pred}\")",
+      "}"
+    ],
+    "description": "Pipeline AI completo: dataset → modelo → treino → inferência"
+  },
+
+  "data.example": {
+    "prefix": "example",
+    "body": ["data.example(input: ${1:[0, 1]}, label: ${2:0})"],
+    "description": "Cria um exemplo de treino supervisionado"
+  },
+
+  "data.dataset": {
+    "prefix": "dataset",
+    "body": [
+      "let ${1:ds} = data.dataset([",
+      "\tdata.example(input: ${2:[0, 1]}, label: ${3:0}),",
+      "\t$0",
+      "])"
+    ],
+    "description": "Cria um dataset de treino"
+  },
+
+  "Matmul (@)": {
+    "prefix": "matmul",
+    "body": ["let ${1:c} = ${2:a} @ ${3:b}"],
+    "description": "Multiplicação de matrizes com o operador nativo @"
+  },
+
+  "Pipeline |>": {
+    "prefix": "pipe",
+    "body": ["${1:input} |> ${2:f1} |> ${3:f2}"],
+    "description": "Pipeline de funções com o operador |>"
+  },
+
+  "nn.param": {
+    "prefix": "param",
+    "body": ["let ${1:w} = nn.param(linalg.randn(${2:in_dim}, ${3:out_dim}, ${4:1}))"],
+    "description": "Parâmetro treinável (folha do grafo de autograd)"
+  },
+
+  "nn.backward": {
+    "prefix": "backward",
+    "body": [
+      "nn.backward(${1:loss})",
+      "${2:opt}.step()"
+    ],
+    "description": "Backward pass + passo do optimizer"
+  },
+
+  "gpt.new (posicional)": {
+    "prefix": "gpt-new",
+    "body": [
+      "// vocab, d, block, hidden, heads, seed",
+      "let ${1:m} = gpt.new(${2:4}, ${3:16}, ${4:8}, ${5:32}, ${6:2}, ${7:42})"
+    ],
+    "description": "Cria um GPT (API posicional legada)"
   }
 }

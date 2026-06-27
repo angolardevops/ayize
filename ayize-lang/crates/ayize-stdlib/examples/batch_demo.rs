@@ -13,7 +13,7 @@ fn main() {
     let batch = [crescente, decrescente];
 
     let mut rng = Rng::new(11);
-    let gpt = Gpt::new(3, 16, 9, 32, 2, &mut rng);
+    let gpt = Gpt::new(3, 16, 9, 32, 2, 1, &mut rng);
 
     let (first, last) = train_batch(&gpt, &batch, 800, 0.02);
     println!("treino em lote (2 sequências): loss {first:.4} -> {last:.4}");

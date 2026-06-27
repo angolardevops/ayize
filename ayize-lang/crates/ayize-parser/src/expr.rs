@@ -41,6 +41,21 @@ pub(crate) fn keyword_text(t: &Token) -> Option<&'static str> {
         Token::List => "list",
         Token::Set => "set",
         Token::Dict => "dict",
+        Token::Train    => "train",
+        Token::Infer    => "infer",
+        Token::Finetune => "finetune",
+        Token::Embed    => "embed",
+        Token::On       => "on",
+        // v0.3 keywords (aceitar como nomes de membro após `.`)
+        Token::Struct     => "struct",
+        Token::Impl       => "impl",
+        // Token::For já tratado acima (linha 16)
+        Token::Model      => "model",
+        Token::Graph      => "graph",
+        Token::Dataset    => "dataset",
+        Token::Checkpoint => "checkpoint",
+        Token::Reflect    => "reflect",
+        // embedding/optimizer/tokenizer/scheduler são identificadores, não tokens keyword
         _ => return None,
     })
 }
@@ -138,7 +153,7 @@ impl Parser {
                 // `a in b` ≡ `b.contains(a)` (listas/strings/mapas têm `contains`).
                 Expr::Call {
                     callee: Box::new(Expr::Field { base: Box::new(right), name: "contains".into() }),
-                    args: vec![left],
+                    args: vec![CallArg::Positional(left)],
                 }
             } else if matches!(tok, Token::DotDot | Token::DotDotEq) {
                 Expr::Range {
@@ -194,6 +209,25 @@ impl Parser {
             Some(Token::True) => Ok(Expr::Bool(true)),
             Some(Token::False) => Ok(Expr::Bool(false)),
             Some(Token::Nil) => Ok(Expr::Nil),
+            // v0.3 keywords em posição de EXPRESSÃO comportam-se como identificadores.
+            // Permite `let model = ...`, `model.generate(...)`, `graph.nodes` etc.
+            // A disambiguação com declarações de topo (parse_item_into) é por contexto.
+            Some(Token::Model)      => Ok(Expr::Ident("model".into())),
+            Some(Token::Graph)      => Ok(Expr::Ident("graph".into())),
+            Some(Token::Dataset)    => Ok(Expr::Ident("dataset".into())),
+            Some(Token::Checkpoint) => Ok(Expr::Ident("checkpoint".into())),
+            Some(Token::Struct)     => Ok(Expr::Ident("struct".into())),
+            Some(Token::Impl)       => Ok(Expr::Ident("impl".into())),
+            Some(Token::Reflect)    => {
+                // `reflect(T)` — expressão especial de reflexão
+                self.expect(Token::LParen)?;
+                let ty_name = self.ident()?;
+                self.expect(Token::RParen)?;
+                Ok(Expr::Call {
+                    callee: Box::new(Expr::Ident("__reflect__".into())),
+                    args: vec![CallArg::Positional(Expr::Str(ty_name))],
+                })
+            }
             Some(Token::Ident(s)) => {
                 // Literal de struct `Nome { campo: valor, ... }` — só fora de condições.
                 if self.peek() == Some(&Token::LBrace) && !self.no_struct_literal {
@@ -241,6 +275,50 @@ impl Parser {
                     }
                 }
                 Ok(Expr::Go(Box::new(self.parse_expr(13)?)))
+            }
+            // ── Expressões AI-nativas ─────────────────────────────────────────
+            // `train <model> { field: expr, ... }` — treino de raiz.
+            Some(Token::Train) => {
+                // Desativa struct-literal para que o `{` seguinte seja o bloco de config,
+                // não um literal de struct `Model { ... }`.
+                let saved = self.no_struct_literal;
+                self.no_struct_literal = true;
+                let model = self.parse_expr(14)?;
+                self.no_struct_literal = saved;
+                let config = self.parse_ai_config()?;
+                Ok(Expr::Train { model: Box::new(model), config })
+            }
+            // `finetune <model> { field: expr, ... }` — ajuste fino.
+            Some(Token::Finetune) => {
+                let saved = self.no_struct_literal;
+                self.no_struct_literal = true;
+                let model = self.parse_expr(14)?;
+                self.no_struct_literal = saved;
+                let config = self.parse_ai_config()?;
+                Ok(Expr::Finetune { model: Box::new(model), config })
+            }
+            // `infer <model> on <input>` — inferência.
+            Some(Token::Infer) => {
+                let model = self.parse_expr(14)?;
+                // `on` é consumido como soft keyword (Ident "on" ou Token::On)
+                match self.peek() {
+                    Some(Token::On) => { self.advance(); }
+                    Some(Token::Ident(s)) if s == "on" => { self.advance(); }
+                    _ => return Err(self.error("expected `on` after model in `infer`")),
+                }
+                let input = self.parse_expr(0)?;
+                Ok(Expr::Infer { model: Box::new(model), input: Box::new(input) })
+            }
+            // `embed <model> on <input>` — extracção de embedding.
+            Some(Token::Embed) => {
+                let model = self.parse_expr(14)?;
+                match self.peek() {
+                    Some(Token::On) => { self.advance(); }
+                    Some(Token::Ident(s)) if s == "on" => { self.advance(); }
+                    _ => return Err(self.error("expected `on` after model in `embed`")),
+                }
+                let input = self.parse_expr(0)?;
+                Ok(Expr::Embed { model: Box::new(model), input: Box::new(input) })
             }
             // `chan` ou `chan(capacidade)` — cria um canal.
             Some(Token::Chan) => {
@@ -396,6 +474,27 @@ impl Parser {
     }
 
     /// `Nome { campo: valor, ... }` — o `Nome` já foi consumido.
+    /// Parseia `{ ident: expr, ... }` — o bloco de configuração das expressões AI
+    /// (`train`, `finetune`). Idêntico ao corpo de um struct literal mas sem nome.
+    fn parse_ai_config(&mut self) -> Result<Vec<(String, Expr)>, ParseError> {
+        self.expect(Token::LBrace)?;
+        let saved = self.no_struct_literal;
+        self.no_struct_literal = false;
+        let mut fields = Vec::new();
+        while self.peek() != Some(&Token::RBrace) {
+            let fname = self.ident()?;
+            self.expect(Token::Colon)?;
+            let value = self.parse_expr(0)?;
+            fields.push((fname, value));
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.no_struct_literal = saved;
+        self.expect(Token::RBrace)?;
+        Ok(fields)
+    }
+
     fn parse_struct_lit(&mut self, name: String) -> Result<Expr, ParseError> {
         self.expect(Token::LBrace)?;
         let saved = self.no_struct_literal;
@@ -424,7 +523,34 @@ impl Parser {
                 self.no_struct_literal = false; // args de chamada permitem literais de struct
                 let mut args = Vec::new();
                 while self.peek() != Some(&Token::RParen) {
-                    args.push(self.parse_expr(0)?);
+                    // Arg nomeado: `Ident ':'` seguido de uma expressão.
+                    // Distingue-se de `expr:` em maps porque aqui estamos dentro de `(`.
+                    // Arg nomeado: `label: expr` onde `label` pode ser um Ident OU uma
+                    // keyword (ex.: `train: 0.8`, `data: ds`). Verifica que o próximo
+                    // token é `:` (sem `::`) antes de consumir o label.
+                    let is_kw_named = {
+                        let next_is_colon = self.toks.get(self.pos + 1)
+                            .map_or(false, |(t, _)| *t == Token::Colon);
+                        let cur_is_label = match self.peek() {
+                            Some(Token::Ident(_)) => true,
+                            Some(t) => keyword_text(t).is_some(),
+                            None => false,
+                        };
+                        cur_is_label && next_is_colon
+                    };
+                    let arg = if is_kw_named {
+                        let label = match self.advance() {
+                            Some(Token::Ident(s)) => s,
+                            Some(ref t) => keyword_text(t).unwrap_or("").to_string(),
+                            None => String::new(),
+                        };
+                        self.advance(); // consume ':'
+                        let val = self.parse_expr(0)?;
+                        CallArg::Named(label, val)
+                    } else {
+                        CallArg::Positional(self.parse_expr(0)?)
+                    };
+                    args.push(arg);
                     if !self.eat(&Token::Comma) {
                         break;
                     }
