@@ -351,6 +351,14 @@ fn sample(logits: &[f64], temperature: f64, rng: &mut Rng) -> usize {
 /// passos de Adam. Devolve (loss_inicial, loss_final). Conveniência para demos/testes.
 pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
+    // Truncar ao block_size: o modelo só vê no máximo `block_size` tokens por vez.
+    // Se ids tiver mais tokens, usar os últimos `block_size + 1` (inputs + target final).
+    let ids = if ids.len() > gpt.block_size + 1 {
+        &ids[ids.len() - (gpt.block_size + 1)..]
+    } else {
+        ids
+    };
+    if ids.len() < 2 { return (0.0, 0.0); }
     let inputs = &ids[..ids.len() - 1];
     let targets: Vec<usize> = ids[1..].to_vec();
     let mut opt = Adam::new(gpt.params(), lr);

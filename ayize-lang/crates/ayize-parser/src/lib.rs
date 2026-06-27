@@ -145,8 +145,6 @@ impl Parser {
             Some(Token::Embed)    => Ok("embed".into()),
             Some(Token::On)       => Ok("on".into()),
             // Outros keywords frequentemente usados como nomes
-            Some(Token::Pipeline) => Ok("pipeline".into()),
-            Some(Token::With)     => Ok("with".into()),
             _ => Err(self.error("expected an identifier")),
         }
     }

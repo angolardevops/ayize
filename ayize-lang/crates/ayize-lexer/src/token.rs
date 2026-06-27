@@ -81,10 +81,15 @@ pub enum Token {
     #[token("enum")]     Enum,
     #[token("type")]     Type,
     #[token("import")]   Import,
-    #[token("extern")]   Extern,
-    #[token("pipeline")] Pipeline,
-    #[token("with")]     With,
-    #[token("is")]       Is,
+    // NOTA: `extern`, `pipeline`, `with`, `is` foram removidos do léxico (v0.3 cleanup).
+    // Eram keywords reservadas mas sem produções no parser — taxavam o namespace de qualquer
+    // variável com esses nomes sem oferecer funcionalidade. Passam a ser identificadores
+    // normais até as suas semânticas serem implementadas (v0.5+):
+    //   extern  → FFI (planejado)
+    //   pipeline → bloco de pipeline declarativo (planejado)
+    //   with    → builder pattern (planejado)
+    //   is      → type test: `x is Int` (planejado)
+    // Código que os usa como nomes de método (`x.with(y)`) continua a funcionar.
     // ── Palavras-chave AI-nativas (tornam IA um conceito da linguagem) ──
     #[token("train")]    Train,
     #[token("infer")]    Infer,

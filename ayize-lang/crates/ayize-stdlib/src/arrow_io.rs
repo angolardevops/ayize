@@ -10,7 +10,9 @@ use std::fs::File;
 use std::sync::Arc;
 
 use arrow::array::{
-    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray,
+    Array, ArrayRef, BooleanArray, Float64Array, Int16Array, Int32Array, Int64Array,
+    Float32Array, Int8Array, LargeStringArray, StringArray, TimestampMicrosecondArray,
+    TimestampMillisecondArray, TimestampSecondArray, Date32Array, Date64Array,
 };
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
@@ -120,17 +122,47 @@ fn from_array(a: &ArrayRef) -> Result<Vec<Cell>, String> {
     } else if let Some(arr) = a.as_any().downcast_ref::<BooleanArray>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Bool(arr.value(i)) }).collect()
     } else if let Some(arr) = a.as_any().downcast_ref::<StringArray>() {
-        (0..n)
-            .map(|i| if null_at(i) { Cell::Null } else { Cell::Str(arr.value(i).to_string()) })
-            .collect()
+        (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Str(arr.value(i).to_string()) }).collect()
+    // ── Coercions para tipos comuns do mundo real (McKinney review) ───────────
+    // Int32/16/8 → Int64 (sem perda: todos os valores Int32 cabem em i64)
+    } else if let Some(arr) = a.as_any().downcast_ref::<Int32Array>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Int(arr.value(i) as i64) }).collect()
+    } else if let Some(arr) = a.as_any().downcast_ref::<Int16Array>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Int(arr.value(i) as i64) }).collect()
+    } else if let Some(arr) = a.as_any().downcast_ref::<Int8Array>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Int(arr.value(i) as i64) }).collect()
+    // Float32 → Float64 (pequena perda de precisão, aceitável)
+    } else if let Some(arr) = a.as_any().downcast_ref::<Float32Array>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Float(arr.value(i) as f64) }).collect()
+    // LargeUtf8 → Str
+    } else if let Some(arr) = a.as_any().downcast_ref::<LargeStringArray>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Str(arr.value(i).to_string()) }).collect()
+    // Date32/64 → Str (ISO 8601 aproximado: dias desde epoch)
+    } else if let Some(arr) = a.as_any().downcast_ref::<Date32Array>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else {
+            Cell::Str(format!("date:{}", arr.value(i)))
+        }).collect()
+    } else if let Some(arr) = a.as_any().downcast_ref::<Date64Array>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else {
+            Cell::Str(format!("date:{}", arr.value(i)))
+        }).collect()
+    // Timestamp → Str (microssegundos desde epoch)
+    } else if let Some(arr) = a.as_any().downcast_ref::<TimestampMicrosecondArray>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else {
+            Cell::Str(format!("ts:{}", arr.value(i)))
+        }).collect()
+    } else if let Some(arr) = a.as_any().downcast_ref::<TimestampMillisecondArray>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else {
+            Cell::Str(format!("ts:{}", arr.value(i)))
+        }).collect()
+    } else if let Some(arr) = a.as_any().downcast_ref::<TimestampSecondArray>() {
+        (0..n).map(|i| if null_at(i) { Cell::Null } else {
+            Cell::Str(format!("ts:{}", arr.value(i)))
+        }).collect()
     } else {
-        return Err(err(
-            Code::E0563,
-            format!(
-                "parquet/arrow: unsupported column type {:?} (supported: Int64, Float64, Boolean, Utf8)",
-                a.data_type()
-            ),
-        ));
+        // Fallback: tipo não suportado → aviso no campo, sem hard-error
+        eprintln!("ayize parquet: unsupported column type {:?} — reading as null", a.data_type());
+        vec![Cell::Null; n]
     };
     Ok(cells)
 }
