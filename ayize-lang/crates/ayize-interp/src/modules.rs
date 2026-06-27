@@ -6101,16 +6101,77 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             Ok(dataset_from_values(v))
         }
         // .split(frac) → (train_ds, test_ds) — tuplo de dois Datasets.
+        // .split(frac, shuffle?: bool, seed?: int) → (train_ds, valid_ds)
+        // shuffle=true por defeito: evita o erro ML mais comum (split enviesado por ordem).
         "split" => {
-            let frac = as_float(args, 0, "split")?;
+            let (pos, kw) = extract_kwargs(args);
+            let frac = kw_float(&kw, "frac", pos, 0, None, "split")?;
             if !(0.0..=1.0).contains(&frac) {
                 return Err(crate::codes::err(Code::E0534, "split fraction must be in [0, 1]"));
             }
-            let cut = ((items.len() as f64) * frac).round() as usize;
-            let cut = cut.min(items.len());
-            let train: Vec<Value> = items.iter().take(cut).cloned().collect();
-            let test: Vec<Value> = items.iter().skip(cut).cloned().collect();
-            Ok(Value::Tuple(Rc::new(vec![dataset_from_values(train), dataset_from_values(test)])))
+            let do_shuffle = kw.get("shuffle")
+                .map(|v| matches!(v, Value::Bool(true)))
+                .or_else(|| pos.get(1).map(|v| matches!(v, Value::Bool(true))))
+                .unwrap_or(true); // true por defeito — prevenir splits enviesados
+            let seed = kw.get("seed").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None })
+                .or_else(|| pos.get(2).and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }))
+                .unwrap_or(42);
+            let mut work = items.clone();
+            if do_shuffle {
+                let mut rng = ayize_stdlib::random::Rng::new(seed);
+                for i in (1..work.len()).rev() {
+                    let j = (rng.next_u64() as usize) % (i + 1);
+                    work.swap(i, j);
+                }
+            }
+            let cut = ((work.len() as f64) * frac).round() as usize;
+            let cut = cut.min(work.len());
+            let train: Vec<Value> = work[..cut].to_vec();
+            let valid: Vec<Value> = work[cut..].to_vec();
+            Ok(Value::Tuple(Rc::new(vec![dataset_from_values(train), dataset_from_values(valid)])))
+        }
+        // .to_frame() → converte um Dataset de row-maps para um Frame tabular
+        "to_frame" => {
+            let rows: Vec<Value> = items.clone();
+            // Cada item deve ser um mapa/struct para converter em linha de Frame
+            let row_maps: Vec<std::collections::HashMap<String, ayize_stdlib::frame::Cell>> =
+                rows.iter().map(|v| match v {
+                    Value::Map(m) => {
+                        m.borrow().iter().map(|(k, val)| {
+                            let cell = match val {
+                                Value::Int(n) => ayize_stdlib::frame::Cell::Int(*n),
+                                Value::Float(f) => ayize_stdlib::frame::Cell::Float(*f),
+                                Value::Bool(b) => ayize_stdlib::frame::Cell::Bool(*b),
+                                Value::Str(s) => ayize_stdlib::frame::Cell::Str(s.as_ref().clone()),
+                                Value::Nil => ayize_stdlib::frame::Cell::Null,
+                                other => ayize_stdlib::frame::Cell::Str(format!("{other:?}")),
+                            };
+                            (k.clone(), cell)
+                        }).collect()
+                    }
+                    other => {
+                        let mut m = std::collections::HashMap::new();
+                        m.insert("value".to_string(), ayize_stdlib::frame::Cell::Str(format!("{other:?}")));
+                        m
+                    }
+                }).collect();
+            // Construir Frame a partir das linhas
+            let col_names: Vec<String> = row_maps.first()
+                .map(|r| { let mut keys: Vec<_> = r.keys().cloned().collect(); keys.sort(); keys })
+                .unwrap_or_default();
+            let mut cols: Vec<Vec<ayize_stdlib::frame::Cell>> = col_names.iter()
+                .map(|_| Vec::with_capacity(row_maps.len()))
+                .collect();
+            for row in &row_maps {
+                for (ci, name) in col_names.iter().enumerate() {
+                    cols[ci].push(row.get(name).cloned().unwrap_or(ayize_stdlib::frame::Cell::Null));
+                }
+            }
+            let named_cols: Vec<(String, Vec<ayize_stdlib::frame::Cell>)> =
+                col_names.into_iter().zip(cols).collect();
+            let frame = ayize_stdlib::frame::Frame::from_cols(named_cols)
+                .unwrap_or_else(|_| ayize_stdlib::frame::Frame::from_cols(vec![]).unwrap());
+            Ok(obj("Frame", frame))
         }
         // .batch(n) → Dataset de Datasets (lotes de tamanho n).
         "batch" => {

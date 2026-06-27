@@ -51,17 +51,22 @@ impl Cell {
 }
 
 /// Nome do tipo de uma coluna (o tipo da 1ª célula não-nula; `null` se vazia).
+/// Inferência do tipo de coluna: varre TODAS as células (não apenas a primeira não-nula)
+/// e promove segundo o precedência: Null < Bool < Int < Float < Str.
+/// Antes varria só a 1ª célula, o que reportava 'int' para colunas mistas Int+Float.
 pub fn dtype(col: &[Cell]) -> &'static str {
+    let mut result = "null";
     for c in col {
-        match c {
-            Cell::Int(_) => return "int",
-            Cell::Float(_) => return "float",
-            Cell::Str(_) => return "string",
-            Cell::Bool(_) => return "bool",
-            Cell::Null => {}
+        match (c, result) {
+            (Cell::Null, _) => {}
+            (Cell::Bool(_), "null") => result = "bool",
+            (Cell::Int(_), "null" | "bool") => result = "int",
+            (Cell::Float(_), "null" | "bool" | "int") => result = "float",
+            (Cell::Str(_), _) => return "string", // Str é o tipo mais geral
+            _ => {}
         }
     }
-    "null"
+    result
 }
 
 /// Um `Frame`: colunas ordenadas (nome → células), todas do mesmo comprimento.

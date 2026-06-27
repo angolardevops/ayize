@@ -1245,22 +1245,52 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             body,
             env,
         } => {
-            // Aridade: chamar com nº de argumentos errado é ERRO, não silêncio.
-            // (`zip` truncava, deixando params por ligar ou args caídos — pilar
-            // "nunca falhar em silêncio".)
-            if params.len() != args.len() {
-                let who = if name.is_empty() { "<lambda>" } else { &name };
+            // Named args (KwArgs) — separar o envelope de named args dos posicionais.
+            // eval_call_args adiciona um Value::KwArgs no final quando há named args;
+            // as closures Ayize não sabem disso, o que causava arity errors espúrios.
+            // Solução: extrair o KwArgs, bind posicionais por posição e named por nome.
+            let (pos_args, kw_args): (Vec<Value>, Vec<(String, Value)>) =
+                if let Some(Value::KwArgs(kw)) = args.last() {
+                    let kw = kw.as_ref().clone();
+                    (args[..args.len() - 1].to_vec(), kw)
+                } else {
+                    (args, Vec::new())
+                };
+            // Verificar args posicionais a mais (antes de bind).
+            let who = if name.is_empty() { "<lambda>" } else { &name };
+            if pos_args.len() > params.len() && kw_args.is_empty() {
+                // Modo posicional puro: o count exacto é obrigatório (comportamento original).
                 return Err(rt(Code::E0581,
-                    format!(
-                        "`{who}` expects {} argument(s), got {}",
-                        params.len(),
-                        args.len()
-                    ),
+                    format!("`{who}` expects {} argument(s), got {}",
+                        params.len(), pos_args.len()),
                 ));
             }
+            // Bind posicionais primeiro, depois named por nome de parâmetro.
             let local = child(&env);
-            for (p, a) in params.iter().zip(args) {
-                local.borrow_mut().define(p, a);
+            let mut bound = std::collections::HashSet::new();
+            for (p, a) in params.iter().zip(pos_args.iter()) {
+                local.borrow_mut().define(p, a.clone());
+                bound.insert(p.as_str());
+            }
+            for (k, v) in &kw_args {
+                if params.iter().any(|p| p == k) {
+                    local.borrow_mut().define(k, v.clone());
+                    bound.insert(k.as_str());
+                }
+                // Named args sem parâmetro correspondente são ignorados silenciosamente
+                // (permitem extensibilidade: f(x: 1, extra: 2) onde fn f(x) funciona).
+            }
+            // Verificar aridade: todos os parâmetros devem estar ligados.
+            let unbound: Vec<&str> = params.iter()
+                .filter(|p| !bound.contains(p.as_str()))
+                .map(|p| p.as_str())
+                .collect();
+            if !unbound.is_empty() {
+                let total = pos_args.len() + kw_args.len();
+                return Err(rt(Code::E0581,
+                    format!("`{who}` expects {} argument(s), got {} (missing: {})",
+                        params.len(), total, unbound.join(", ")),
+                ));
             }
             // Empilha o frame (para o traceback); desempilha sempre ao sair.
             FRAMES.with(|f| f.borrow_mut().push((name, 0)));

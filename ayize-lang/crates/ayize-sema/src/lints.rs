@@ -45,6 +45,18 @@ pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
         for m in &t.methods {
             lint_function(m, &result_fns, &mut out);
         }
+        // W0020: `type T { }` sem métodos inline — preferir `struct T { }` (v0.3)
+        // `type` com métodos inline é válido mas `struct` + `impl` é o padrão canónico.
+        if t.methods.is_empty() && !t.fields.is_empty() {
+            out.push(Diagnostic::warn(
+                "W0020",
+                format!(
+                    "type `{}` has fields but no inline methods — consider `struct {} {{ ... }}`\
+                     \n  hint: in v0.3+, `struct` is preferred for pure data; use `impl Contract for {}` for behaviour",
+                    t.name, t.name, t.name
+                ),
+            ));
+        }
     }
     // v0.3: impl blocks e model/dataset/checkpoint
     for blk in &prog.impl_blocks {

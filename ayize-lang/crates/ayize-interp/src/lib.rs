@@ -64,6 +64,18 @@ pub(crate) fn define_builtins(g: &Env) {
     b.define("from_bytes", Value::NativeFn(ayize_from_bytes)); // lista de bytes UTF-8 → string (Result)
     b.define("close", Value::NativeFn(ayize_close)); // fecha um canal de concorrência
     b.define("recv_ok", Value::NativeFn(ayize_recv_ok)); // recv honesto: (valor, ok)
+    // Reflexão: registada aqui (e não em define_program_into) para que a sema
+    // a conheça via BUILTINS e `ayize check` não reporte E0426 para reflect(T).
+    fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
+        let type_name = match args.first() {
+            Some(Value::Str(s)) => s.as_ref().clone(),
+            _ => return Err(crate::codes::err(crate::codes::Code::E0531,
+                "reflect: expects a type name string")),
+        };
+        Ok(Value::Str(std::rc::Rc::new(format!("<reflect({type_name})>"))))
+    }
+    b.define("reflect",    Value::NativeFn(reflect_builtin));
+    b.define("__reflect__", Value::NativeFn(reflect_builtin));
 }
 
 /// `close(c)` — fecha um canal: os `recv` pendentes/futuros devolvem `nil`; `send`

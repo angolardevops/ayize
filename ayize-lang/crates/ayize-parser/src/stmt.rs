@@ -503,10 +503,9 @@ impl Parser {
                         t => break,
                     }
                 }
-                matches!(
-                    self.toks.get(lookahead).map(|(t, _)| t),
-                    Some(Token::Fn) | Some(Token::Type) | Some(Token::Contract) | Some(Token::Enum)
-                )
+                // Usa o mesmo predicado que at_decl() para que novos construtos
+                // (struct, impl, model, graph, dataset, checkpoint, @) sejam reconhecidos.
+                self.toks.get(lookahead).map_or(false, |(t, _)| self.is_decl_token(t))
             } else {
                 false
             };
@@ -539,9 +538,19 @@ impl Parser {
         Ok(prog)
     }
 
-    /// O próximo token inicia uma **declaração de topo** (`import`/`type`/`contract`/
-    /// `enum`/`fn`)? Usado pelo REPL para distinguir declarações de statements e
-    /// processar entradas mistas na ordem certa (sem descartar nada — pilar).
+    /// Helper canónico: devolve `true` se o token `t` inicia uma declaração de topo.
+    /// Fonte única de verdade — usada por `at_decl()` e pelo lookahead de `parse_script`.
+    fn is_decl_token(&self, t: &Token) -> bool {
+        matches!(
+            t,
+            Token::Import | Token::Type | Token::Contract | Token::Enum | Token::Fn
+            | Token::Struct | Token::Impl | Token::Model | Token::Graph
+            | Token::Dataset | Token::Checkpoint | Token::At
+        )
+    }
+
+    /// O próximo token inicia uma **declaração de topo**?
+    /// Usado pelo REPL e parse_script.
     pub fn at_decl(&self) -> bool {
         matches!(
             self.peek(),
@@ -732,8 +741,11 @@ impl Parser {
             if matches!(self.peek(), Some(Token::Fn)) {
                 methods.push(self.parse_function_with_doc(mdoc)?);
             } else {
-                // Ignorar tokens inesperados (tolerância para facilitar migração)
-                self.advance();
+                // Token inesperado dentro de impl — erro explícito (não silêncio).
+                // `impl Foo { let x = 1 }` não é válido: todos os membros devem ser fn.
+                return Err(self.error(
+                    "unexpected token inside `impl` block — only `fn` declarations are allowed"
+                ));
             }
         }
         self.expect(Token::RBrace)?;

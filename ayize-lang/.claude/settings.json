@@ -79,7 +79,8 @@
       "Bash(git restore *)",
       "Bash(awk '{sum+=$4;fail+=$7} END {print sum \" tests, \" fail \" failed\"}')",
       "Bash(awk '{s+=$1} END {print \"TOTAL PASSED:\", s}')",
-      "Bash(echo \"=== EXIT $? ===\")"
+      "Bash(echo \"=== EXIT $? ===\")",
+      "Bash(timeout 2 ayize serve doc --port 18080)"
     ],
     "additionalDirectories": [
       "/home/walter/ngolacloud/docs/ayize-tutor",
