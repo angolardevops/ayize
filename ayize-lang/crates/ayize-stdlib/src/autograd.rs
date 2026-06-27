@@ -1504,13 +1504,16 @@ pub fn cross_entropy(logits: &Var, targets: &[usize]) -> Var {
     let mut loss = 0.0f64;
     for i in 0..n {
         let row = &lv.data[i * c..(i + 1) * c];
-        let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let exps: Vec<f64> = row.iter().map(|x| (x - max).exp()).collect();
-        let sum: f64 = exps.iter().sum();
+        let max_val = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let exps: Vec<f64> = row.iter().map(|x| (x - max_val).exp()).collect();
+        let sum_exp: f64 = exps.iter().sum();
         for j in 0..c {
-            probs[i * c + j] = exps[j] / sum;
+            probs[i * c + j] = exps[j] / sum_exp;
         }
-        loss += -(probs[i * c + targets[i]].max(1e-12).ln());
+        // log-sum-exp trick: evita clip .max(1e-12) e é numericamente estável
+        // log p(k) = logit_k - max - log(sum_j exp(logit_j - max))
+        let log_sum_exp = max_val + sum_exp.ln();
+        loss += -(row[targets[i]] - log_sum_exp);
     }
     loss /= n as f64;
 
@@ -1624,8 +1627,9 @@ pub fn cross_entropy_masked(logits: &Var, targets: &[usize], mask: &[bool]) -> V
         for j in 0..c {
             probs[i * c + j] = exps[j] / sum;
         }
+        let log_sum_exp_m = max + sum.ln();
         if mask[i] {
-            loss += -(probs[i * c + targets[i]].max(1e-12).ln());
+            loss += -(row[targets[i]] - log_sum_exp_m);
         }
     }
     loss /= count;

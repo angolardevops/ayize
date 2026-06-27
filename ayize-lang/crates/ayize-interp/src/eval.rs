@@ -507,7 +507,9 @@ fn eval_ai_train(model: &Expr, config: &[(String, Expr)], method: &str, env: &En
         .iter()
         .map(|(k, e)| Ok((k.clone(), eval_expr(e, env)?)))
         .collect::<EvalResult<_>>()?;
-    let kw_map = Value::Map(Rc::new(RefCell::new(cfg)));
+    // O bloco de config de um `train`/`finetune` é um envelope de args NOMEADOS — é
+    // `KwArgs` (não `Map`), para que a ponte (`extract_kwargs`) o reconheça como tal.
+    let kw_map = Value::KwArgs(Rc::new(cfg));
     match &recv {
         Value::Object { type_name: tn, data } => {
             crate::modules::call_method(tn, method, data, &[kw_map])
@@ -1993,9 +1995,11 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         (Float(a), Int(b)) => float_binop(op, *a, *b as f64),
         (Bool(a), Bool(b)) => bool_binop(op, *a, *b),
         (Str(a), Str(b)) => str_binop(op, a, b),
-        // Tensores: `@` (matmul) e `+` (soma) despacham para a ponte do `linalg`.
+        // Tensores e Vars: `@` (matmul) e `+` despacham para tensor_binop.
+        // Var @ Var → ag::matmul (diferenciável); Tensor @ Tensor → linalg::matmul
         (Object { type_name, .. }, Object { .. })
-            if type_name.as_str() == "Tensor" && matches!(op, BinOp::MatMul | BinOp::Add) =>
+            if (type_name.as_str() == "Tensor" || type_name.as_str() == "Var")
+                && matches!(op, BinOp::MatMul | BinOp::Add) =>
         {
             crate::modules::tensor_binop(matches!(op, BinOp::MatMul), &l, &r)
                 .map_err(|m| rt(Code::E0510, m))

@@ -77,7 +77,9 @@
       "Bash(sed -i 's/total\\\\.expect\\(\"non-empty instruction set\"\\)/match total { Some\\(t\\) => t, None => return \\(0.0, 0.0\\) }/g' /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/crates/ayize-stdlib/src/gpt.rs)",
       "Bash(sed -i 's/total\\\\.expect\\(\"non-empty classification set\"\\)/match total { Some\\(t\\) => t, None => return \\(0.0, 0.0, 0.0\\) }/g' /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/crates/ayize-stdlib/src/gpt.rs)",
       "Bash(git restore *)",
-      "Bash(awk '{sum+=$4;fail+=$7} END {print sum \" tests, \" fail \" failed\"}')"
+      "Bash(awk '{sum+=$4;fail+=$7} END {print sum \" tests, \" fail \" failed\"}')",
+      "Bash(awk '{s+=$1} END {print \"TOTAL PASSED:\", s}')",
+      "Bash(echo \"=== EXIT $? ===\")"
     ],
     "additionalDirectories": [
       "/home/walter/ngolacloud/docs/ayize-tutor",

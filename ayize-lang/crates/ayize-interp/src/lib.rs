@@ -291,7 +291,7 @@ pub(crate) fn define_program_into(
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &mdl.fields {
             // Avaliação simples dos valores literais (int, float, string)
-            let v = crate::eval::eval_expr(v_expr, env).unwrap_or(Value::Nil);
+            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         // Adicionar metadado de tipo
@@ -325,7 +325,7 @@ pub(crate) fn define_program_into(
     for ds in &prog.datasets {
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &ds.fields {
-            let v = crate::eval::eval_expr(v_expr, env).unwrap_or(Value::Nil);
+            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("dataset".to_string())));
@@ -340,7 +340,7 @@ pub(crate) fn define_program_into(
     for ckpt in &prog.checkpoints {
         let mut fields_map = std::collections::HashMap::new();
         for (k, v_expr) in &ckpt.fields {
-            let v = crate::eval::eval_expr(v_expr, env).unwrap_or(Value::Nil);
+            let v = crate::eval::eval_expr(v_expr, env).map_err(|e| e.into_message())?;
             fields_map.insert(k.clone(), v);
         }
         fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("checkpoint".to_string())));
@@ -360,6 +360,19 @@ pub(crate) fn define_program_into(
         Ok(Value::Str(Rc::new(format!("<reflect({type_name})>"))))
     }
     env.borrow_mut().define("__reflect__", Value::NativeFn(reflect_builtin));
+
+    // `reflect(Tipo)` — alias público da reflexão. Aceita um type-proxy (Struct), um
+    // nome de tipo (string), ou qualquer valor — devolve `<reflect(Nome)>`.
+    fn reflect_public(args: &[Value]) -> Result<Value, String> {
+        let name = match args.first() {
+            Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
+            Some(Value::Str(s)) => s.as_ref().clone(),
+            Some(other) => crate::value::type_name(other).to_string(),
+            None => return Err("[E0533] reflect: expects a type or value".to_string()),
+        };
+        Ok(Value::Str(Rc::new(format!("<reflect({name})>"))))
+    }
+    env.borrow_mut().define("reflect", Value::NativeFn(reflect_public));
 
     Ok(())
 }

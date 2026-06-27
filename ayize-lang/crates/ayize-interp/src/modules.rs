@@ -16,12 +16,13 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Os nomes de todos os módulos *builtin* da stdlib (a base de `ayize doc`).
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
-    "bpe", "chat", "collections", "complex", "context", "crypto", "csv", "data",
-    "dataset", "dist", "dlpack", "encoding", "error", "flags", "fs", "gguf", "gpt",
-    "hash", "http", "image", "io", "json", "kvcache", "linalg", "llama", "log",
-    "math", "net", "nn", "onnx", "os", "parallel", "path", "quant", "queue",
-    "random", "regex", "retry", "sample", "sci", "spm", "sql", "stats", "text",
-    "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
+    "bpe", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
+    "data", "dataset", "deploy", "dist", "dlpack", "encoding", "error", "flags", "fs",
+    "gguf", "gpt", "hash", "http", "image", "io", "json", "kvcache", "linalg", "llama",
+    "log", "math", "metrics", "net", "nn", "onnx", "os", "parallel", "path", "quant",
+    "queue", "rag", "random", "regex", "retry", "sample", "sci", "serve", "spm", "sql",
+    "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
+    "agent",
 ];
 
 /// Devolve o catálogo `(módulo, [funções])` da stdlib, ordenado, para gerar a
@@ -228,6 +229,13 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("frame", data_frame),
                 ("column", data_column),
                 ("read_parquet", data_read_parquet),
+                ("json",       data_json),
+                ("csv",        data_csv_shortcut),
+                ("parquet",    data_parquet_shortcut),
+                ("stream",     data_stream_jsonl),
+                ("from_jsonl", data_stream_jsonl),
+                ("dataset",    data_dataset),
+                ("example",    data_example),
             ],
         )),
         "gguf" => Some(module("gguf", &[("info", gguf_info), ("load", gguf_tensor)])),
@@ -290,7 +298,44 @@ pub fn load_module(name: &str) -> Option<Value> {
             ],
         )),
         "tokenizer" => Some(module("tokenizer", &[("char", tok_char), ("bpe", tok_bpe)])),
-        "gpt" => Some(module("gpt", &[("new", gpt_new), ("classifier", gpt_classifier_new)])),
+        "gpt" => Some(module("gpt", &[
+            ("new", gpt_new),
+            ("model", gpt_model_new),
+            ("classifier", gpt_classifier_new),
+            ("load", gpt_load_file),
+            ("lora", gpt_lora_config),
+            ("prompt", gpt_prompt_new),
+        ])),
+        "metrics" => Some(module("metrics", &[
+            ("accuracy",   metrics_accuracy),
+            ("precision",  metrics_precision),
+            ("recall",     metrics_recall),
+            ("f1",         metrics_f1),
+            ("perplexity", metrics_perplexity),
+            ("confusion",  metrics_confusion),
+        ])),
+        "checkpoint" => Some(module("checkpoint", &[
+            ("save", checkpoint_save),
+            ("load", checkpoint_load),
+            ("info", checkpoint_info),
+        ])),
+        "deploy" => Some(module("deploy", &[
+            ("serve",   deploy_serve),
+            ("package", deploy_package),
+        ])),
+        "serve" => Some(module("serve", &[
+            ("openai", serve_openai),
+            ("model",  serve_model),
+        ])),
+        "rag" => Some(module("rag", &[
+            ("index",  rag_index),
+            ("search", rag_search),
+            ("chat",   rag_chat_fn),
+        ])),
+        "agent" => Some(module("agent", &[
+            ("tool",   agent_tool_fn),
+            ("create", agent_create),
+        ])),
         "llama" => Some(module("llama", &[("new", llama_new)])),
         "bpe" => Some(module("bpe", &[("from_file", hf_bpe_from_file)])),
         "spm" => Some(module("spm", &[("from_file", spm_from_file)])),
@@ -498,6 +543,15 @@ pub fn call_method(
         "Classifier" => {
             data.downcast_ref::<ayize_stdlib::gpt::Classifier>().map(|c| classifier_method(c, method, args))
         }
+        "Dataset" => data.downcast_ref::<AyizeDataset>().map(|d| dataset_method(d, method, args)),
+        "Prompt" => data.downcast_ref::<AyizePrompt>().map(|p| prompt_method(p, method, args)),
+        "ChatSession" => data
+            .downcast_ref::<ayize_stdlib::gpt::ChatSession>()
+            .map(|s| chat_session_method(s, method, args)),
+        "KnowledgeBase" => data.downcast_ref::<AyizeKnowledgeBase>().map(|kb| kb_method(kb, method, args)),
+        "RagChat" => data.downcast_ref::<AyizeRagChat>().map(|c| rag_chat_method(c, method, args)),
+        "Agent" => data.downcast_ref::<AyizeAgent>().map(|a| agent_method(a, method, args)),
+        "AgentTool" => data.downcast_ref::<AgentTool>().map(|t| agent_tool_get(t, method)),
         _ => None,
     }
 }
@@ -508,16 +562,33 @@ pub fn call_method(
 /// é a rede de segurança em runtime).
 pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, String> {
     use ayize_stdlib::linalg;
-    let (Value::Object { data: ld, .. }, Value::Object { data: rd, .. }) = (l, r) else {
-        return Err(format!("{}: tensor operator needs two tensors, got {} and {}", Code::E0510.as_str(),
+    let (Value::Object { data: ld, type_name: lt }, Value::Object { data: rd, .. }) = (l, r) else {
+        return Err(format!("{}: tensor operator needs two tensors or Var, got {} and {}", Code::E0510.as_str(),
             crate::value::type_name(l),
             crate::value::type_name(r)
         ));
     };
+    // `Var @ Var` — despacha para ag::matmul (diferenciável)
+    if lt.as_str() == "Var" && op_is_matmul {
+        let (Some(a), Some(b)) = (ld.downcast_ref::<ayize_stdlib::autograd::Var>(),
+                                   rd.downcast_ref::<ayize_stdlib::autograd::Var>()) else {
+            return Err(crate::codes::err(Code::E0510, "@ operator: expected two Var (autograd) tensors"));
+        };
+        return Ok(obj("Var", ayize_stdlib::autograd::matmul(a, b)));
+    }
+    // `Var + Var` — despacha para ag::add
+    if lt.as_str() == "Var" && !op_is_matmul {
+        let (Some(a), Some(b)) = (ld.downcast_ref::<ayize_stdlib::autograd::Var>(),
+                                   rd.downcast_ref::<ayize_stdlib::autograd::Var>()) else {
+            return Err(crate::codes::err(Code::E0510, "+ operator: expected two Var (autograd) tensors"));
+        };
+        return Ok(obj("Var", ayize_stdlib::autograd::add(a, b)));
+    }
+    // `Tensor @ Tensor` / `Tensor + Tensor` — caminho linalg (não diferenciável)
     let (Some(a), Some(b)) =
         (ld.downcast_ref::<linalg::Tensor>(), rd.downcast_ref::<linalg::Tensor>())
     else {
-        return Err(crate::codes::err(Code::E0510, "tensor operator needs two tensors"));
+        return Err(crate::codes::err(Code::E0510, "tensor operator needs two tensors or Var"));
     };
     // `@` = matmul (2-D); `+` = soma elemento-a-elemento COM broadcasting (n-d).
     let out = if op_is_matmul {
@@ -574,6 +645,83 @@ fn as_float(args: &[Value], i: usize, what: &str) -> Result<f64, String> {
         Some(Value::Int(n)) => Ok(*n as f64),
         Some(other) => Err(format!("{}: expected a number for {what}, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
         None => Err(format!("{}: {what} is missing an argument", Code::E0533.as_str())),
+    }
+}
+
+// ── Helpers de named arguments (v0.2/v0.3 AI-native) ─────────────────────────
+
+/// Separa os argumentos posicionais do envelope de kwargs (`Value::KwArgs`) que o
+/// interpretador sintetiza para chamadas com argumentos nomeados (`f(a, x: 1)`).
+fn extract_kwargs(args: &[Value]) -> (&[Value], std::collections::HashMap<String, Value>) {
+    match args.last() {
+        Some(Value::KwArgs(kw)) => {
+            let map: std::collections::HashMap<String, Value> =
+                kw.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            (&args[..args.len() - 1], map)
+        }
+        _ => (args, std::collections::HashMap::new()),
+    }
+}
+
+/// Lê um inteiro **> 0** dos kwargs (`key:`) ou, em falta, da posição posicional `pos`.
+fn kw_int(
+    kw: &std::collections::HashMap<String, Value>,
+    key: &str,
+    args: &[Value],
+    pos: usize,
+    ctx: &str,
+) -> Result<usize, String> {
+    let v = if let Some(v) = kw.get(key) {
+        v.clone()
+    } else if let Some(v) = args.get(pos) {
+        v.clone()
+    } else {
+        return Err(crate::codes::err(Code::E0533, format!("{ctx}: missing `{key}`")));
+    };
+    let n = as_int(&v, key)?;
+    if n <= 0 {
+        return Err(crate::codes::err(Code::E0534, format!("{ctx}: `{key}` must be > 0, got {n}")));
+    }
+    Ok(n as usize)
+}
+
+/// Lê um número (Int ou Float) dos kwargs (`key:`) ou da posição `pos`, com `default`
+/// opcional. Falha (E0531) se o valor existir mas não for numérico.
+fn kw_float(
+    kw: &std::collections::HashMap<String, Value>,
+    key: &str,
+    args: &[Value],
+    pos: usize,
+    default: Option<f64>,
+    ctx: &str,
+) -> Result<f64, String> {
+    if let Some(v) = kw.get(key) {
+        return Ok(match v {
+            Value::Float(f) => *f,
+            Value::Int(n) => *n as f64,
+            _ => return Err(crate::codes::err(Code::E0531, format!("{ctx}: `{key}` must be a number"))),
+        });
+    }
+    if let Some(v) = args.get(pos) {
+        return Ok(match v {
+            Value::Float(f) => *f,
+            Value::Int(n) => *n as f64,
+            _ => return Err(crate::codes::err(Code::E0531, format!("{ctx}: `{key}` must be a number"))),
+        });
+    }
+    default.ok_or_else(|| crate::codes::err(Code::E0533, format!("{ctx}: missing `{key}`")))
+}
+
+/// Constrói um `Value::Struct` com `type_name` e os campos dados (resultados tipados:
+/// `TrainResult`, `GenerationResult`, `LoRAConfig`, ...).
+fn make_struct(type_name: &str, fields: Vec<(&str, Value)>) -> Value {
+    let mut map = std::collections::HashMap::new();
+    for (k, v) in fields {
+        map.insert(k.to_string(), v);
+    }
+    Value::Struct {
+        type_name: Rc::new(type_name.to_string()),
+        fields: Rc::new(std::cell::RefCell::new(map)),
     }
 }
 
@@ -5338,17 +5486,61 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             g.enable_lora(rank as usize, alpha, &mut rng);
             Ok(Value::Bool(g.lora_active()))
         }
-        // .train(ids, steps, lr) → {first, last} (a loss inicial e final)
+        // .train(...) — duas formas:
+        //  (a) posicional `.train(ids, steps, lr)` → {first, last} (compat. v0.1)
+        //  (b) nomeada    `.train(data: ids, epochs: n, lr: x)` → TrainResult tipado
         "train" => {
-            let ids = arg_ids(args, 0, "train")?;
-            let steps = req_count(args, 1, "steps")?;
-            let lr = as_float(args, 2, "train")?;
+            let (pos, kw) = extract_kwargs(args);
+            let named = !kw.is_empty();
+            if named {
+                let ids = match kw.get("data").or_else(|| pos.first()) {
+                    Some(v) => ids_of(v, "train data")?,
+                    None => return Err(crate::codes::err(Code::E0533, "gpt.train: missing `data`")),
+                };
+                let steps = kw_int(&kw, "epochs", pos, 1, "gpt.train")?;
+                let lr = kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.train")?;
+                let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
+                Ok(make_struct("TrainResult", vec![
+                    ("loss", Value::Float(last)),
+                    ("first_loss", Value::Float(first)),
+                    ("final_loss", Value::Float(last)),
+                    ("epochs", Value::Int(steps as i64)),
+                ]))
+            } else {
+                let ids = arg_ids(pos, 0, "train")?;
+                let steps = req_count(pos, 1, "steps")?;
+                let lr = as_float(pos, 2, "train")?;
+                let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
+                Ok(loss_map(first, last))
+            }
+        }
+        // .finetune(data: ids, epochs: n, lr: x) → TrainResult (alias semântico de train)
+        "finetune" => {
+            let (pos, kw) = extract_kwargs(args);
+            let ids = match kw.get("data").or_else(|| pos.first()) {
+                Some(v) => ids_of(v, "finetune data")?,
+                None => return Err(crate::codes::err(Code::E0533, "gpt.finetune: missing `data`")),
+            };
+            let steps = kw_int(&kw, "epochs", pos, 1, "gpt.finetune")?;
+            let lr = kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.finetune")?;
             let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
-            let map = vec![
-                ("first".to_string(), Value::Float(first)),
-                ("last".to_string(), Value::Float(last)),
-            ];
-            Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+            Ok(make_struct("TrainResult", vec![
+                ("loss", Value::Float(last)),
+                ("first_loss", Value::Float(first)),
+                ("final_loss", Value::Float(last)),
+                ("epochs", Value::Int(steps as i64)),
+            ]))
+        }
+        // .features(ids) → vetor de embedding (média das features do modelo) — List[Float]
+        "features" => {
+            let ids = arg_ids(args, 0, "features")?;
+            if ids.is_empty() {
+                return Err(crate::codes::err(Code::E0533, "features expects a non-empty list of ids"));
+            }
+            let feats = g.features(&ids);
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+                feats.into_iter().map(Value::Float).collect(),
+            ))))
         }
         // .train_distributed(batch, steps, lr, transport) → treino DATA-PARALLEL sobre o Transport
         // (AEP-21): cada rank treina o seu sub-lote e all-reduce(média) dos gradientes por passo.
@@ -5384,18 +5576,46 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             ];
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
         }
-        // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
+        // .generate(...) — duas formas:
+        //  (a) posicional `.generate(prompt_ids, n_new, temperature, seed)` → ids (List[int])
+        //  (b) nomeada    `.generate(prompt: ids, max_tokens: n, temperature: t, seed: s)`
+        //                  → GenerationResult tipado (.tokens, .length)
         "generate" => {
-            let prompt = arg_ids(args, 0, "generate")?;
-            if prompt.is_empty() {
-                return Ok(err("generate: prompt must have at least one token id"));
+            let (pos, kw) = extract_kwargs(args);
+            let named = !kw.is_empty();
+            if named {
+                let prompt = match kw.get("prompt").or_else(|| pos.first()) {
+                    Some(v) => ids_of(v, "generate prompt")?,
+                    None => return Err(crate::codes::err(Code::E0533, "gpt.generate: missing `prompt`")),
+                };
+                if prompt.is_empty() {
+                    return Err(crate::codes::err(Code::E0534, "generate: prompt must have at least one token id"));
+                }
+                let n_new = kw_int(&kw, "max_tokens", pos, 1, "gpt.generate")?;
+                let temp = kw_float(&kw, "temperature", pos, 2, Some(1.0), "gpt.generate")?;
+                let seed = kw_float(&kw, "seed", pos, 3, Some(0.0), "gpt.generate")? as u64;
+                let mut rng = ayize_stdlib::random::Rng::new(seed);
+                let out = g.generate(&prompt, n_new, temp, &mut rng);
+                let len = out.len();
+                let tokens = Value::List(Rc::new(std::cell::RefCell::new(
+                    out.into_iter().map(|n| Value::Int(n as i64)).collect(),
+                )));
+                Ok(make_struct("GenerationResult", vec![
+                    ("tokens", tokens),
+                    ("length", Value::Int(len as i64)),
+                ]))
+            } else {
+                let prompt = arg_ids(pos, 0, "generate")?;
+                if prompt.is_empty() {
+                    return Ok(err("generate: prompt must have at least one token id"));
+                }
+                let n_new = req_count(pos, 1, "n_new")?;
+                let temp = as_float(pos, 2, "generate")?;
+                let seed = as_int(pos.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
+                let mut rng = ayize_stdlib::random::Rng::new(seed);
+                let out = g.generate(&prompt, n_new, temp, &mut rng);
+                Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
             }
-            let n_new = req_count(args, 1, "n_new")?;
-            let temp = as_float(args, 2, "generate")?;
-            let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
-            let mut rng = ayize_stdlib::random::Rng::new(seed);
-            let out = g.generate(&prompt, n_new, temp, &mut rng);
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
         }
         // .save(path) → grava os pesos no formato safetensors (HF). Devolve nil.
         "save" => {
@@ -5434,8 +5654,72 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             let (first, last) = ayize_stdlib::gpt::finetune_instruction(g, &examples, steps, lr);
             Ok(loss_map(first, last))
         }
+        // .generate_text(text, max_tokens, [temperature], [seed]) → string (text-in/text-out)
+        // Constrói um tokenizer char-level a partir do próprio prompt (best-effort, sem
+        // tokenizer persistido no modelo) e gera a continuação.
+        "generate_text" => {
+            let (pos, kw) = extract_kwargs(args);
+            let text = match kw.get("prompt").or_else(|| pos.first()) {
+                Some(Value::Str(s)) => s.as_str().to_string(),
+                _ => return Err(crate::codes::err(Code::E0533, "generate_text expects a prompt string")),
+            };
+            let n_new = kw_int(&kw, "max_tokens", pos, 1, "gpt.generate_text")?;
+            let temp = kw_float(&kw, "temperature", pos, 2, Some(1.0), "gpt.generate_text")?;
+            let seed = kw_float(&kw, "seed", pos, 3, Some(0.0), "gpt.generate_text")? as u64;
+            let tok = ayize_stdlib::tokenizer::CharTokenizer::from_text(&text);
+            let ids: Vec<usize> = tok.encode(&text).into_iter().filter(|&i| i < g.vocab).collect();
+            if ids.is_empty() {
+                return Err(crate::codes::err(Code::E0534, "generate_text: prompt produced no in-vocab tokens"));
+            }
+            let mut rng = ayize_stdlib::random::Rng::new(seed);
+            let out = g.generate(&ids, n_new, temp, &mut rng);
+            let new_ids = &out[ids.len().min(out.len())..];
+            Ok(Value::Str(Rc::new(tok.decode(new_ids))))
+        }
+        // .chat([system], [max_reply]) → ChatSession (sessão conversacional com contexto)
+        "chat" => {
+            let (pos, kw) = extract_kwargs(args);
+            let system = match kw.get("system").or_else(|| pos.first()) {
+                Some(Value::Str(s)) => s.as_str().to_string(),
+                None => String::new(),
+                _ => return Err(crate::codes::err(Code::E0531, "chat: `system` must be a string")),
+            };
+            let max_reply = match kw.get("max_reply").or_else(|| pos.get(1)) {
+                Some(_) => kw_int(&kw, "max_reply", pos, 1, "gpt.chat")?,
+                None => 64,
+            };
+            let copy = copy_gpt(g);
+            let tok = ayize_stdlib::tokenizer::CharTokenizer::from_text(&system);
+            let session = ayize_stdlib::gpt::ChatSession::new(Rc::new(copy), tok, system, max_reply);
+            Ok(obj("ChatSession", session))
+        }
+        // .classifier([num_classes]) → Classifier a partir deste backbone (named ou posicional)
+        "classifier" => {
+            let (pos, kw) = extract_kwargs(args);
+            let nc = kw_int(&kw, "num_classes", pos, 0, "gpt.classifier")?;
+            let mut rng = ayize_stdlib::random::Rng::new(0);
+            Ok(obj("Classifier", ayize_stdlib::gpt::Classifier::from_gpt(g, nc, &mut rng)))
+        }
+        // .generator() / .embedder() → novo Gpt com os mesmos pesos (cabeça de tarefa distinta).
+        "generator" | "embedder" => Ok(obj("Gpt", copy_gpt(g))),
+        // Acessores de arquitetura → Int
+        "vocab" => Ok(Value::Int(g.vocab as i64)),
+        "heads" => Ok(Value::Int(g.heads as i64)),
+        "embedding_dim" | "d" => Ok(Value::Int(g.d as i64)),
+        "hidden" => Ok(Value::Int(g.hidden() as i64)),
+        "block_size" | "seq_len" => Ok(Value::Int(g.block_size as i64)),
+        "n_layers" | "layers" => Ok(Value::Int(g.n_layers as i64)),
         _ => Err(format!("Gpt has no method `{method}`")),
     }
+}
+
+/// Cria um novo `Gpt` com a MESMA arquitetura e pesos de `g` (deep-copy via state()).
+fn copy_gpt(g: &ayize_stdlib::gpt::Gpt) -> ayize_stdlib::gpt::Gpt {
+    let mut rng = ayize_stdlib::random::Rng::new(0);
+    let copy = ayize_stdlib::gpt::Gpt::new(g.vocab, g.d, g.block_size, g.hidden(), g.heads, g.n_layers, &mut rng);
+    let map: std::collections::HashMap<String, ayize_stdlib::linalg::Tensor> = g.state().into_iter().collect();
+    copy.load_state(&map);
+    copy
 }
 
 /// `{first, last}` — a loss inicial e final de um treino (formato comum).
@@ -5559,6 +5843,24 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
                 ("accuracy".to_string(), Value::Float(acc)),
             ]))))
         }
+        // .train(data: ds|list, epochs: n, lr: x) → TrainResult tipado (.accuracy, .loss).
+        // `data` aceita um Dataset (de `data.dataset`) ou uma lista de (ids, label).
+        "train" => {
+            let (pos, kw) = extract_kwargs(args);
+            let data_val = kw.get("data").or_else(|| pos.first())
+                .ok_or_else(|| crate::codes::err(Code::E0533, "classifier.train: missing `data`"))?;
+            let examples = classifier_examples_any(data_val)?;
+            let steps = kw_int(&kw, "epochs", pos, 1, "classifier.train")?;
+            let lr = kw_float(&kw, "lr", pos, 2, Some(0.02), "classifier.train")?;
+            let (first, last, acc) = ayize_stdlib::gpt::finetune_classifier(clf, &examples, steps, lr);
+            Ok(make_struct("TrainResult", vec![
+                ("accuracy", Value::Float(acc)),
+                ("loss", Value::Float(last)),
+                ("first_loss", Value::Float(first)),
+                ("final_loss", Value::Float(last)),
+                ("epochs", Value::Int(steps as i64)),
+            ]))
+        }
         // .predict(ids) → classe prevista (Int)
         "predict" => {
             let ids = arg_ids(args, 0, "predict")?;
@@ -5569,6 +5871,731 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
         }
         _ => Err(format!("Classifier has no method `{method}`")),
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// v0.2/v0.3 — AI-native: gpt.model/load/lora/prompt, Dataset, RAG, Agent, metrics,
+// checkpoint, deploy, serve. Camada semântica em cima das primitivas testadas.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// `gpt.model(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:)`
+/// — construtor com args nomeados (legível como SQL). Defaults sensatos para os
+/// campos omitidos; `seed` opcional (default 0, determinístico).
+fn gpt_model_new(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let vocab = kw_int(&kw, "vocab_size", pos, 0, "gpt.model")?;
+    let block = kw_int(&kw, "seq_len", pos, 1, "gpt.model")?;
+    let d = kw_int(&kw, "embedding_dim", pos, 2, "gpt.model")?;
+    let hidden = kw_int(&kw, "hidden_dim", pos, 3, "gpt.model")?;
+    let heads = kw_int(&kw, "heads", pos, 4, "gpt.model")?;
+    let layers = kw_int(&kw, "layers", pos, 5, "gpt.model")?;
+    if !d.is_multiple_of(heads) {
+        return Err(crate::codes::err(Code::E0562, format!("gpt.model: embedding_dim ({d}) must be divisible by heads ({heads})")));
+    }
+    let seed = kw_float(&kw, "seed", pos, 6, Some(0.0), "gpt.model")? as u64;
+    let mut rng = ayize_stdlib::random::Rng::new(seed);
+    Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, layers, &mut rng)))
+}
+
+/// `gpt.load(path, vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:)`
+/// — cria um modelo com a arquitetura dada e carrega os pesos safetensors de `path`.
+fn gpt_load_file(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let path = match kw.get("path").or_else(|| pos.first()) {
+        Some(Value::Str(s)) => s.as_str().to_string(),
+        _ => return Err(crate::codes::err(Code::E0533, "gpt.load expects a path string")),
+    };
+    let vocab = kw_int(&kw, "vocab_size", pos, 1, "gpt.load")?;
+    let block = kw_int(&kw, "seq_len", pos, 2, "gpt.load")?;
+    let d = kw_int(&kw, "embedding_dim", pos, 3, "gpt.load")?;
+    let hidden = kw_int(&kw, "hidden_dim", pos, 4, "gpt.load")?;
+    let heads = kw_int(&kw, "heads", pos, 5, "gpt.load")?;
+    let layers = kw_int(&kw, "layers", pos, 6, "gpt.load")?;
+    let mut rng = ayize_stdlib::random::Rng::new(0);
+    let model = ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, layers, &mut rng);
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+    for (name, expected) in model.state() {
+        match map.get(&name) {
+            Some(loaded) if loaded.shape != expected.shape => {
+                return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(), loaded.shape, expected.shape));
+            }
+            Some(_) => {}
+            None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
+        }
+    }
+    model.load_state(&map);
+    Ok(obj("Gpt", model))
+}
+
+/// `gpt.lora(rank:, alpha:, dropout:)` → struct LoRAConfig (configuração declarativa).
+fn gpt_lora_config(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let rank = kw_int(&kw, "rank", pos, 0, "gpt.lora")?;
+    let alpha = kw_float(&kw, "alpha", pos, 1, Some(rank as f64), "gpt.lora")?;
+    let dropout = kw_float(&kw, "dropout", pos, 2, Some(0.0), "gpt.lora")?;
+    Ok(make_struct("LoRAConfig", vec![
+        ("rank", Value::Int(rank as i64)),
+        ("alpha", Value::Float(alpha)),
+        ("dropout", Value::Float(dropout)),
+    ]))
+}
+
+// ── Prompt templates ─────────────────────────────────────────────────────────
+
+/// Um template de prompt com placeholders `{{var}}`.
+struct AyizePrompt {
+    template: String,
+}
+
+/// `gpt.prompt("template {{var}}")` → Prompt (preenchível com `.fill(var: "val")`).
+fn gpt_prompt_new(args: &[Value]) -> Result<Value, String> {
+    let template = match args.first() {
+        Some(Value::Str(s)) => s.as_str().to_string(),
+        _ => return Err(crate::codes::err(Code::E0533, "gpt.prompt expects a template string")),
+    };
+    Ok(obj("Prompt", AyizePrompt { template }))
+}
+
+fn prompt_method(p: &AyizePrompt, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .fill(var: "val", ...) → string com os placeholders {{var}} substituídos.
+        "fill" => {
+            let (_pos, kw) = extract_kwargs(args);
+            let mut out = p.template.clone();
+            for (k, v) in &kw {
+                let needle = format!("{{{{{k}}}}}");
+                out = out.replace(&needle, &crate::value::display(v));
+            }
+            Ok(Value::Str(Rc::new(out)))
+        }
+        "template" => Ok(Value::Str(Rc::new(p.template.clone()))),
+        other => Err(format!("{}: Prompt has no method `{other}` (try fill/template)", Code::E0542.as_str())),
+    }
+}
+
+// ── Dataset ──────────────────────────────────────────────────────────────────
+
+/// Um dataset AI-native: uma lista de itens (cada item um `Value`, tipicamente um
+/// struct/map com `input`/`label`). Mutações devolvem novos Datasets (imutável).
+struct AyizeDataset {
+    items: std::cell::RefCell<Vec<Value>>,
+}
+
+/// Invoca um `Value` chamável (closure `.az` ou callback nativo) com `args`, mapeando
+/// o erro do avaliador para `String` (a convenção das funções nativas de módulo).
+fn call_value(f: &Value, args: &[Value]) -> Result<Value, String> {
+    crate::eval::call(f.clone(), args.to_vec()).map_err(|c| c.into_message())
+}
+
+/// Constrói um `Value::Object("Dataset")` a partir de uma lista de itens.
+fn dataset_from_values(items: Vec<Value>) -> Value {
+    obj("Dataset", AyizeDataset { items: std::cell::RefCell::new(items) })
+}
+
+/// Extrai os itens de um Dataset OU de uma List (para interop transparente).
+fn extract_dataset_items(v: &Value) -> Result<Vec<Value>, String> {
+    match v {
+        Value::Object { type_name, data } if type_name.as_str() == "Dataset" => {
+            let d = data.downcast_ref::<AyizeDataset>()
+                .ok_or_else(|| crate::codes::err(Code::E0531, "bad Dataset"))?;
+            Ok(d.items.borrow().clone())
+        }
+        Value::List(xs) => Ok(xs.borrow().clone()),
+        _ => Err(crate::codes::err(Code::E0531, "expected a Dataset or a list")),
+    }
+}
+
+/// Lê `(ids, label)` de um único item de exemplo (struct/map com `input`+`label`,
+/// ou um tuplo `(ids, label)`).
+fn example_to_pair(item: &Value) -> Result<(Vec<usize>, usize), String> {
+    let get_field = |name: &str| -> Option<Value> {
+        match item {
+            Value::Struct { fields, .. } => fields.borrow().get(name).cloned(),
+            Value::Map(m) => m.borrow().iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()),
+            _ => None,
+        }
+    };
+    if let (Some(input), Some(label)) = (get_field("input"), get_field("label")) {
+        let ids = ids_of(&input, "example input")?;
+        let label = as_int(&label, "example label")?;
+        if label < 0 {
+            return Err(crate::codes::err(Code::E0534, "label must be >= 0"));
+        }
+        return Ok((ids, label as usize));
+    }
+    if let Value::Tuple(t) = item {
+        if t.len() == 2 {
+            let ids = ids_of(&t[0], "example")?;
+            let label = as_int(&t[1], "label")?;
+            if label < 0 {
+                return Err(crate::codes::err(Code::E0534, "label must be >= 0"));
+            }
+            return Ok((ids, label as usize));
+        }
+    }
+    Err(crate::codes::err(Code::E0531, "each example must have `input` and `label` (or be an (ids, label) tuple)"))
+}
+
+/// Lê exemplos de classificação de um Dataset OU de uma List.
+fn classifier_examples_any(v: &Value) -> Result<LabeledExamples, String> {
+    let items = extract_dataset_items(v)?;
+    let mut out = Vec::new();
+    for item in &items {
+        let (ids, label) = example_to_pair(item)?;
+        if ids.is_empty() {
+            return Err(crate::codes::err(Code::E0534, "example ids must not be empty"));
+        }
+        out.push((ids, label));
+    }
+    if out.is_empty() {
+        return Err(crate::codes::err(Code::E0534, "classification set must not be empty"));
+    }
+    Ok(out)
+}
+
+fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Value, String> {
+    let items = d.items.borrow();
+    match method {
+        "len" => Ok(Value::Int(items.len() as i64)),
+        "items" => Ok(Value::List(Rc::new(std::cell::RefCell::new(items.clone())))),
+        "first" => Ok(items.first().cloned().unwrap_or(Value::Nil)),
+        // .take(n) → novo Dataset com os primeiros n itens.
+        "take" => {
+            let n = req_count(args, 0, "take")?;
+            Ok(dataset_from_values(items.iter().take(n).cloned().collect()))
+        }
+        // .map(f) → novo Dataset com f aplicado a cada item.
+        "map" => {
+            let f = args.first().ok_or_else(|| crate::codes::err(Code::E0533, "map expects a function"))?;
+            let mut out = Vec::with_capacity(items.len());
+            for it in items.iter() {
+                out.push(call_value(f, &[it.clone()])?);
+            }
+            Ok(dataset_from_values(out))
+        }
+        // .filter(pred) → novo Dataset com os itens onde pred(item) é true.
+        "filter" => {
+            let f = args.first().ok_or_else(|| crate::codes::err(Code::E0533, "filter expects a function"))?;
+            let mut out = Vec::new();
+            for it in items.iter() {
+                if matches!(call_value(f, &[it.clone()])?, Value::Bool(true)) {
+                    out.push(it.clone());
+                }
+            }
+            Ok(dataset_from_values(out))
+        }
+        // .shuffle([seed]) → novo Dataset baralhado deterministicamente.
+        "shuffle" => {
+            let seed = match args.first() {
+                Some(Value::Int(s)) if *s >= 0 => *s as u64,
+                _ => 0,
+            };
+            let mut rng = ayize_stdlib::random::Rng::new(seed);
+            let mut v = items.clone();
+            // Fisher-Yates com o Rng da stdlib.
+            for i in (1..v.len()).rev() {
+                let j = (rng.next_u64() % (i as u64 + 1)) as usize;
+                v.swap(i, j);
+            }
+            Ok(dataset_from_values(v))
+        }
+        // .split(frac) → (train_ds, test_ds) — tuplo de dois Datasets.
+        "split" => {
+            let frac = as_float(args, 0, "split")?;
+            if !(0.0..=1.0).contains(&frac) {
+                return Err(crate::codes::err(Code::E0534, "split fraction must be in [0, 1]"));
+            }
+            let cut = ((items.len() as f64) * frac).round() as usize;
+            let cut = cut.min(items.len());
+            let train: Vec<Value> = items.iter().take(cut).cloned().collect();
+            let test: Vec<Value> = items.iter().skip(cut).cloned().collect();
+            Ok(Value::Tuple(Rc::new(vec![dataset_from_values(train), dataset_from_values(test)])))
+        }
+        // .batch(n) → Dataset de Datasets (lotes de tamanho n).
+        "batch" => {
+            let n = req_count(args, 0, "batch")?;
+            if n == 0 {
+                return Err(crate::codes::err(Code::E0534, "batch size must be > 0"));
+            }
+            let batches: Vec<Value> = items
+                .chunks(n)
+                .map(|c| dataset_from_values(c.to_vec()))
+                .collect();
+            Ok(dataset_from_values(batches))
+        }
+        other => Err(format!("{}: Dataset has no method `{other}` (try map/filter/shuffle/split/batch/take/len/items/first)", Code::E0542.as_str())),
+    }
+}
+
+/// `data.example(input: [...], label: n)` → um exemplo (struct com `input`/`label`).
+fn data_example(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let input = kw.get("input").or_else(|| pos.first()).cloned()
+        .ok_or_else(|| crate::codes::err(Code::E0533, "data.example: missing `input`"))?;
+    let label = kw.get("label").or_else(|| pos.get(1)).cloned()
+        .unwrap_or(Value::Nil);
+    Ok(make_struct("Example", vec![("input", input), ("label", label)]))
+}
+
+/// `data.dataset([...])` → Dataset a partir de uma lista de exemplos.
+fn data_dataset(args: &[Value]) -> Result<Value, String> {
+    let items = match args.first() {
+        Some(v) => extract_dataset_items(v)?,
+        None => Vec::new(),
+    };
+    Ok(dataset_from_values(items))
+}
+
+/// `data.json(path)` → valor JSON parseado do ficheiro.
+fn data_json(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "data.json")?;
+    let src = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    json_parse(&[Value::Str(Rc::new(src))])
+}
+
+/// `data.csv(path)` → Frame (atalho para `data.read_csv`).
+fn data_csv_shortcut(args: &[Value]) -> Result<Value, String> {
+    data_read_csv(args)
+}
+
+/// `data.parquet(path)` → Frame (atalho para `data.read_parquet`).
+fn data_parquet_shortcut(args: &[Value]) -> Result<Value, String> {
+    data_read_parquet(args)
+}
+
+/// `data.stream(path)` / `data.from_jsonl(path)` → Dataset a partir de JSONL
+/// (uma linha = um objeto JSON = um exemplo).
+fn data_stream_jsonl(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "data.stream")?;
+    let src = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    let mut items = Vec::new();
+    for line in src.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        items.push(json_parse(&[Value::Str(Rc::new(line.to_string()))])?);
+    }
+    Ok(dataset_from_values(items))
+}
+
+// ── ChatSession ──────────────────────────────────────────────────────────────
+
+fn chat_session_method(s: &ayize_stdlib::gpt::ChatSession, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .ask(text) → resposta do assistente (string), actualizando o contexto.
+        "ask" => {
+            let text = arg_str(args, 0, "ask")?;
+            Ok(Value::Str(Rc::new(s.ask(&text))))
+        }
+        "system" => Ok(Value::Str(Rc::new(s.system.clone()))),
+        other => Err(format!("{}: ChatSession has no method `{other}` (try ask/system)", Code::E0542.as_str())),
+    }
+}
+
+// ── RAG: KnowledgeBase + RagChat ─────────────────────────────────────────────
+
+/// Uma base de conhecimento: documentos + os seus embeddings (bag-of-chars simples,
+/// sem dependência de modelo — determinístico e testável).
+struct AyizeKnowledgeBase {
+    docs: Vec<String>,
+    embeddings: Vec<Vec<f64>>,
+}
+
+/// Embedding determinístico bag-of-bytes normalizado (256-dim). Sem modelo: serve de
+/// representação estável para recuperação por similaridade de cosseno.
+fn bow_embedding(text: &str) -> Vec<f64> {
+    let mut v = vec![0.0f64; 256];
+    for b in text.bytes() {
+        v[b as usize] += 1.0;
+    }
+    let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    if norm > 0.0 {
+        for x in &mut v {
+            *x /= norm;
+        }
+    }
+    v
+}
+
+fn cosine(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// `rag.index([doc, ...])` → KnowledgeBase.
+fn rag_index(args: &[Value]) -> Result<Value, String> {
+    let docs = arg_str_list(args, 0, "rag.index")?;
+    let embeddings = docs.iter().map(|d| bow_embedding(d)).collect();
+    Ok(obj("KnowledgeBase", AyizeKnowledgeBase { docs, embeddings }))
+}
+
+fn kb_search(kb: &AyizeKnowledgeBase, query: &str, k: usize) -> Vec<String> {
+    let q = bow_embedding(query);
+    let mut scored: Vec<(f64, usize)> = kb
+        .embeddings
+        .iter()
+        .enumerate()
+        .map(|(i, e)| (cosine(&q, e), i))
+        .collect();
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.iter().take(k).map(|&(_, i)| kb.docs[i].clone()).collect()
+}
+
+fn kb_method(kb: &AyizeKnowledgeBase, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .search(query, [k]) → List[string] dos k documentos mais semelhantes.
+        "search" => {
+            let query = arg_str(args, 0, "search")?;
+            let k = match args.get(1) {
+                Some(_) => req_count(args, 1, "k")?,
+                None => 3,
+            };
+            let hits = kb_search(kb, &query, k);
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+                hits.into_iter().map(|d| Value::Str(Rc::new(d))).collect(),
+            ))))
+        }
+        "len" => Ok(Value::Int(kb.docs.len() as i64)),
+        other => Err(format!("{}: KnowledgeBase has no method `{other}` (try search/len)", Code::E0542.as_str())),
+    }
+}
+
+/// `rag.search(kb, query, [k])` → List[string].
+fn rag_search(args: &[Value]) -> Result<Value, String> {
+    let kb = match args.first() {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "KnowledgeBase" => data
+            .downcast_ref::<AyizeKnowledgeBase>()
+            .ok_or_else(|| crate::codes::err(Code::E0531, "bad KnowledgeBase"))?,
+        _ => return Err(crate::codes::err(Code::E0533, "rag.search expects a KnowledgeBase")),
+    };
+    let query = arg_str(args, 1, "rag.search")?;
+    let k = match args.get(2) {
+        Some(_) => req_count(args, 2, "k")?,
+        None => 3,
+    };
+    let hits = kb_search(kb, &query, k);
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(
+        hits.into_iter().map(|d| Value::Str(Rc::new(d))).collect(),
+    ))))
+}
+
+/// Um chat RAG: uma KnowledgeBase + um prompt de sistema.
+struct AyizeRagChat {
+    kb: AyizeKnowledgeBase,
+    system: String,
+}
+
+/// `rag.chat(kb, [system])` → RagChat.
+fn rag_chat_fn(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let kb = match pos.first() {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "KnowledgeBase" => data
+            .downcast_ref::<AyizeKnowledgeBase>()
+            .ok_or_else(|| crate::codes::err(Code::E0531, "bad KnowledgeBase"))?,
+        _ => return Err(crate::codes::err(Code::E0533, "rag.chat expects a KnowledgeBase")),
+    };
+    let system = match kw.get("system").or_else(|| pos.get(1)) {
+        Some(Value::Str(s)) => s.as_str().to_string(),
+        _ => "You are a helpful assistant.".to_string(),
+    };
+    let copy = AyizeKnowledgeBase { docs: kb.docs.clone(), embeddings: kb.embeddings.clone() };
+    Ok(obj("RagChat", AyizeRagChat { kb: copy, system }))
+}
+
+fn rag_chat_method(c: &AyizeRagChat, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .ask(query) → resposta extractiva: o contexto recuperado + a pergunta.
+        // Sem chamada a um LLM externo: devolve os documentos de apoio (honesto:
+        // a recuperação é real; a "geração" é a concatenação do contexto).
+        "ask" => {
+            let query = arg_str(args, 0, "ask")?;
+            let hits = kb_search(&c.kb, &query, 3);
+            let context = hits.join("\n");
+            let answer = format!("{}\n\nContext:\n{}\n\nQuestion: {}", c.system, context, query);
+            Ok(Value::Str(Rc::new(answer)))
+        }
+        other => Err(format!("{}: RagChat has no method `{other}` (try ask)", Code::E0542.as_str())),
+    }
+}
+
+// ── Agents + Tools ───────────────────────────────────────────────────────────
+
+/// Uma ferramenta de agente: nome, descrição e a função chamável.
+struct AgentTool {
+    name: String,
+    description: String,
+    func: Value,
+}
+
+/// Um agente: prompt de sistema + ferramentas registadas.
+struct AyizeAgent {
+    system: String,
+    tools: Vec<Value>, // cada um um Value::Object("AgentTool")
+}
+
+/// `agent.tool(name, description, func)` → AgentTool.
+fn agent_tool_fn(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let name = match kw.get("name").or_else(|| pos.first()) {
+        Some(Value::Str(s)) => s.as_str().to_string(),
+        _ => return Err(crate::codes::err(Code::E0533, "agent.tool: missing `name`")),
+    };
+    let description = match kw.get("description").or_else(|| pos.get(1)) {
+        Some(Value::Str(s)) => s.as_str().to_string(),
+        _ => String::new(),
+    };
+    let func = kw.get("func").or_else(|| pos.get(2)).cloned()
+        .unwrap_or(Value::Nil);
+    Ok(obj("AgentTool", AgentTool { name, description, func }))
+}
+
+fn agent_tool_get(t: &AgentTool, field: &str) -> Result<Value, String> {
+    match field {
+        "name" => Ok(Value::Str(Rc::new(t.name.clone()))),
+        "description" => Ok(Value::Str(Rc::new(t.description.clone()))),
+        "func" => Ok(t.func.clone()),
+        other => Err(format!("{}: AgentTool has no field `{other}` (try name/description/func)", Code::E0542.as_str())),
+    }
+}
+
+/// `agent.create(system:, tools:)` → Agent.
+fn agent_create(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let system = match kw.get("system").or_else(|| pos.first()) {
+        Some(Value::Str(s)) => s.as_str().to_string(),
+        _ => "You are a helpful agent.".to_string(),
+    };
+    let tools = match kw.get("tools").or_else(|| pos.get(1)) {
+        Some(Value::List(xs)) => xs.borrow().clone(),
+        _ => Vec::new(),
+    };
+    Ok(obj("Agent", AyizeAgent { system, tools }))
+}
+
+fn agent_method(a: &AyizeAgent, method: &str, args: &[Value]) -> Result<Value, String> {
+    match method {
+        // .run(input) → invoca a 1ª ferramenta cujo nome aparece no input (despacho
+        // simples por correspondência de nome), com `input` como argumento.
+        "run" => {
+            let input = arg_str(args, 0, "run")?;
+            for tool_val in &a.tools {
+                if let Value::Object { type_name, data } = tool_val {
+                    if type_name.as_str() == "AgentTool" {
+                        if let Some(t) = data.downcast_ref::<AgentTool>() {
+                            if input.contains(&t.name) {
+                                return call_value(&t.func, &[Value::Str(Rc::new(input))]);
+                            }
+                        }
+                    }
+                }
+            }
+            // Sem ferramenta correspondente: ecoa o prompt de sistema + input.
+            Ok(Value::Str(Rc::new(format!("{}\n{}", a.system, input))))
+        }
+        "tools" => Ok(Value::List(Rc::new(std::cell::RefCell::new(a.tools.clone())))),
+        "system" => Ok(Value::Str(Rc::new(a.system.clone()))),
+        other => Err(format!("{}: Agent has no method `{other}` (try run/tools/system)", Code::E0542.as_str())),
+    }
+}
+
+// ── Métricas ─────────────────────────────────────────────────────────────────
+
+/// Extrai dois vetores de inteiros `(y_true, y_pred)` dos dois primeiros args.
+fn metric_pair(args: &[Value]) -> Result<(Vec<i64>, Vec<i64>), String> {
+    let to_ints = |v: Option<&Value>, what: &str| -> Result<Vec<i64>, String> {
+        match v {
+            Some(Value::List(xs)) => {
+                let mut out = Vec::new();
+                for it in xs.borrow().iter() {
+                    out.push(as_int(it, what)?);
+                }
+                Ok(out)
+            }
+            _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a list of integer labels"))),
+        }
+    };
+    let y_true = to_ints(args.first(), "metrics y_true")?;
+    let y_pred = to_ints(args.get(1), "metrics y_pred")?;
+    if y_true.len() != y_pred.len() {
+        return Err(crate::codes::err(Code::E0534, "metrics: y_true and y_pred must have the same length"));
+    }
+    if y_true.is_empty() {
+        return Err(crate::codes::err(Code::E0534, "metrics: empty label list"));
+    }
+    Ok((y_true, y_pred))
+}
+
+fn metrics_accuracy(args: &[Value]) -> Result<Value, String> {
+    let (t, p) = metric_pair(args)?;
+    let correct = t.iter().zip(&p).filter(|(a, b)| a == b).count();
+    Ok(Value::Float(correct as f64 / t.len() as f64))
+}
+
+/// Precisão para a classe positiva `pos` (default 1): TP / (TP + FP).
+fn metrics_precision(args: &[Value]) -> Result<Value, String> {
+    let (t, p) = metric_pair(args)?;
+    let pos = match args.get(2) {
+        Some(v) => as_int(v, "positive class")?,
+        None => 1,
+    };
+    let tp = t.iter().zip(&p).filter(|(a, b)| **a == pos && **b == pos).count();
+    let fp = t.iter().zip(&p).filter(|(a, b)| **a != pos && **b == pos).count();
+    let denom = tp + fp;
+    Ok(Value::Float(if denom == 0 { 0.0 } else { tp as f64 / denom as f64 }))
+}
+
+/// Recall para a classe positiva `pos` (default 1): TP / (TP + FN).
+fn metrics_recall(args: &[Value]) -> Result<Value, String> {
+    let (t, p) = metric_pair(args)?;
+    let pos = match args.get(2) {
+        Some(v) => as_int(v, "positive class")?,
+        None => 1,
+    };
+    let tp = t.iter().zip(&p).filter(|(a, b)| **a == pos && **b == pos).count();
+    let fn_ = t.iter().zip(&p).filter(|(a, b)| **a == pos && **b != pos).count();
+    let denom = tp + fn_;
+    Ok(Value::Float(if denom == 0 { 0.0 } else { tp as f64 / denom as f64 }))
+}
+
+fn metrics_f1(args: &[Value]) -> Result<Value, String> {
+    let prec = match metrics_precision(args)? { Value::Float(x) => x, _ => 0.0 };
+    let rec = match metrics_recall(args)? { Value::Float(x) => x, _ => 0.0 };
+    let denom = prec + rec;
+    Ok(Value::Float(if denom == 0.0 { 0.0 } else { 2.0 * prec * rec / denom }))
+}
+
+/// `metrics.perplexity(loss)` → exp(loss) (perplexidade a partir da cross-entropy média).
+fn metrics_perplexity(args: &[Value]) -> Result<Value, String> {
+    let loss = as_float(args, 0, "perplexity")?;
+    Ok(Value::Float(loss.exp()))
+}
+
+/// `metrics.confusion(y_true, y_pred)` → matriz de confusão como List[List[int]]
+/// (indexada por classe; tamanho = max label + 1).
+fn metrics_confusion(args: &[Value]) -> Result<Value, String> {
+    let (t, p) = metric_pair(args)?;
+    let n = t.iter().chain(&p).copied().max().unwrap_or(0).max(0) as usize + 1;
+    let mut m = vec![vec![0i64; n]; n];
+    for (a, b) in t.iter().zip(&p) {
+        if *a >= 0 && *b >= 0 {
+            m[*a as usize][*b as usize] += 1;
+        }
+    }
+    let rows: Vec<Value> = m
+        .into_iter()
+        .map(|row| Value::List(Rc::new(std::cell::RefCell::new(row.into_iter().map(Value::Int).collect()))))
+        .collect();
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
+}
+
+// ── Checkpoint ───────────────────────────────────────────────────────────────
+
+/// Extrai um `&Gpt` de um arg `Value::Object("Gpt")`.
+fn arg_gpt<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a ayize_stdlib::gpt::Gpt, String> {
+    match args.get(i) {
+        Some(Value::Object { type_name, data }) if type_name.as_str() == "Gpt" => data
+            .downcast_ref::<ayize_stdlib::gpt::Gpt>()
+            .ok_or_else(|| crate::codes::err(Code::E0531, format!("{what}: bad Gpt"))),
+        _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a Gpt model"))),
+    }
+}
+
+/// `checkpoint.save(model, path)` → grava os pesos safetensors. Devolve nil.
+fn checkpoint_save(args: &[Value]) -> Result<Value, String> {
+    let g = arg_gpt(args, 0, "checkpoint.save")?;
+    let path = arg_str(args, 1, "checkpoint.save")?;
+    let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
+    std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
+    Ok(Value::Nil)
+}
+
+/// `checkpoint.load(model, path)` → carrega pesos PARA `model` (valida shapes). Devolve nil.
+fn checkpoint_load(args: &[Value]) -> Result<Value, String> {
+    let g = arg_gpt(args, 0, "checkpoint.load")?;
+    let path = arg_str(args, 1, "checkpoint.load")?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+    for (name, expected) in g.state() {
+        match map.get(&name) {
+            Some(loaded) if loaded.shape != expected.shape => {
+                return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(), loaded.shape, expected.shape));
+            }
+            Some(_) => {}
+            None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
+        }
+    }
+    g.load_state(&map);
+    Ok(Value::Nil)
+}
+
+/// `checkpoint.info(path)` → struct com `tensors` (nº) e `bytes` (tamanho do ficheiro).
+fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "checkpoint.info")?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+    Ok(make_struct("CheckpointInfo", vec![
+        ("tensors", Value::Int(map.len() as i64)),
+        ("bytes", Value::Int(bytes.len() as i64)),
+        ("path", Value::Str(Rc::new(path))),
+    ]))
+}
+
+// ── Deploy / Serve (descritores declarativos, sem efeitos de rede) ────────────
+
+/// `deploy.serve(model, port:)` → struct ServeConfig (descritor; não abre sockets).
+fn deploy_serve(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let _ = pos.first(); // o modelo (referência guardada pelo chamador)
+    let port = match kw.get("port").or_else(|| pos.get(1)) {
+        Some(v) => as_int(v, "port")?,
+        None => 8080,
+    };
+    Ok(make_struct("ServeConfig", vec![
+        ("port", Value::Int(port)),
+        ("kind", Value::Str(Rc::new("serve".to_string()))),
+    ]))
+}
+
+/// `deploy.package(model, path:)` → struct PackageInfo (descritor de empacotamento).
+fn deploy_package(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let path = match kw.get("path").or_else(|| pos.get(1)) {
+        Some(Value::Str(s)) => s.as_str().to_string(),
+        _ => "model.pkg".to_string(),
+    };
+    Ok(make_struct("PackageInfo", vec![
+        ("path", Value::Str(Rc::new(path))),
+        ("kind", Value::Str(Rc::new("package".to_string()))),
+    ]))
+}
+
+/// `serve.openai(model, port:)` → struct ServeConfig (compatível OpenAI; descritor).
+fn serve_openai(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let port = match kw.get("port").or_else(|| pos.get(1)) {
+        Some(v) => as_int(v, "port")?,
+        None => 8000,
+    };
+    Ok(make_struct("ServeConfig", vec![
+        ("port", Value::Int(port)),
+        ("api", Value::Str(Rc::new("openai".to_string()))),
+    ]))
+}
+
+/// `serve.model(model, port:)` → struct ServeConfig (servidor nativo; descritor).
+fn serve_model(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let port = match kw.get("port").or_else(|| pos.get(1)) {
+        Some(v) => as_int(v, "port")?,
+        None => 8080,
+    };
+    Ok(make_struct("ServeConfig", vec![
+        ("port", Value::Int(port)),
+        ("api", Value::Str(Rc::new("native".to_string()))),
+    ]))
 }
 
 // ── nn + autograd (treino de dentro do .az — o objetivo Raschka/Karpathy) ────
@@ -5766,12 +6793,22 @@ fn nn_adam(args: &[Value]) -> Result<Value, String> {
 fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         "value" => Ok(obj("Tensor", v.value())),
-        "grad" => Ok(obj("Tensor", v.grad())),
-        "zero_grad" => {
-            v.zero_grad();
-            Ok(Value::Nil)
+        "grad"  => Ok(obj("Tensor", v.grad())),
+        "zero_grad" => { v.zero_grad(); Ok(Value::Nil) }
+        // shape(), to_list() — delegam ao tensor de valores
+        "shape" => {
+            let t = v.value();
+            let shape: Vec<Value> = t.shape.iter().map(|d| Value::Int(*d as i64)).collect();
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(shape))))
         }
-        _ => Err(format!("Var has no method `{method}`")),
+        "to_list" => {
+            let t = v.value();
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(
+                t.data.iter().map(|f| Value::Float(*f)).collect()
+            ))))
+        }
+        other => Err(crate::codes::err(Code::E0542,
+            format!("Var has no method `{other}` (try value/grad/shape/to_list/zero_grad)"))),
     }
 }
 
