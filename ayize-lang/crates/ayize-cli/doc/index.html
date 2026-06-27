@@ -89,9 +89,10 @@
   <a href="#errors">Erros como valores</a>
   <a href="#conc">Concorrência</a>
   <a href="#extras">Destructuring · tipos · testes</a>
-  <h4>Novidades v0.2.0</h4>
+  <h4>Novidades v0.2–v0.3</h4>
   <a href="#script-mode" class="new">Modo Script</a>
   <a href="#ai-native" class="new">Expressões AI-Native</a>
+  <a href="#v03" class="new">v0.3: struct/impl/model/graph</a>
   <h4>Standard Library</h4>
   <details open>
     <summary>Módulos de IA</summary>
@@ -153,15 +154,23 @@
 <main>
 <div class="wrap">
 <header>
-  <h1>Ayize <span class="v">· documentação oficial · v0.43.0 (linguagem v0.2.0)</span></h1>
+  <h1>Ayize <span class="v">· documentação oficial · v0.43.0 (linguagem v0.3)</span></h1>
   <p class="tag">Uma linguagem de programação <em>AI-native</em>: o <strong>SQL para a inteligência artificial</strong>.</p>
   <p>
     <span class="pill">interpretador</span><span class="pill">JIT LLVM</span>
-    <span class="pill">GPU CUDA + wgpu</span><span class="pill">autograd</span>
+    <span class="pill">GPU CUDA + wgpu</span><span class="pill">autograd gradient-checked</span>
     <span class="pill">zero dependências</span>
     <span class="pill ai">train</span><span class="pill ai">infer</span>
     <span class="pill ai">finetune</span><span class="pill ai">embed</span>
+    <span class="pill ai">struct+impl</span><span class="pill ai">model</span>
   </p>
+  <div class="note ai" style="margin:12px 0 0">
+    <strong>v0.3 — correcções críticas:</strong> GPT agora tem arquitectura multi-camada real com
+    projecções Q/K/V separadas (antes Q=K=V); <code>layers:</code> cria realmente N blocos;
+    <code>cross_entropy</code> usa log-sum-exp estável; <code>Var @ Var</code> diferenciável;
+    dead keywords removidos (<code>extern</code>, <code>pipeline</code>, <code>with</code>, <code>is</code>);
+    novos construtos <code>struct</code>, <code>impl</code>, <code>model</code>, <code>graph</code>, <code>dataset</code>.
+  </div>
   <div class="hero-install">
     <p class="lbl">Instala numa linha (binário pronto, sem mais nada):</p>
     <pre><code class="shell">curl --proto '=https' --tlsv1.2 -sSf \
@@ -792,6 +801,102 @@ print("gerado = ${tok.decode(out)}")</code></pre>
 Arquiteturas modernas (RMSNorm + RoPE + SwiGLU) estão no módulo <code>llama</code>, com a mesma
 superfície de treino/geração do <code>gpt</code> (AEP-0012).</p>
 
+<!-- ═══════════════════════ SECÇÃO v0.3 · CONSTRUTOS AI DECLARATIVOS ═══════════════════════ -->
+<h2 id="v03" class="ai">Construtos v0.3 <span class="pill ai">NOVO v0.3</span></h2>
+<p>A Ayize v0.3 introduz novos construtos declarativos que separam dados (<code>struct</code>),
+comportamento (<code>contract</code>/<code>impl</code>) e configuração AI (<code>model</code>,
+<code>graph</code>, <code>dataset</code>, <code>checkpoint</code>).</p>
+
+<h3 id="struct-impl">struct + impl — dados puros e implementação separada</h3>
+<p><code>struct</code> define dados sem métodos inline. Os métodos chegam por <code>impl</code>.</p>
+<pre><code>// Dados puros (sem métodos)
+struct Tensor {
+    shape    // tipo gradual — omitir = dyn
+    dtype
+    device
+}
+
+// Comportamento puro
+contract Trainable {
+    fn train(self, dataset) -&gt; string
+    fn predict(self, input) -&gt; int
+}
+
+// Implementação separada — permite múltiplos contratos num tipo
+type GPTClassifier {
+    config: string
+    num_classes: int
+    fn new(self, n) { return GPTClassifier { config: "gpt", num_classes: n } }
+}
+
+impl Trainable for GPTClassifier {
+    fn train(self, dataset) -&gt; string { return "trained on ${dataset}" }
+    fn predict(self, _input) -&gt; int { return 1 }
+}
+
+fn main() {
+    let clf = GPTClassifier.new(GPTClassifier, 3)
+    print(clf.train("my_dataset"))    // "trained on my_dataset"
+    print(clf.predict([1, 2, 3]))     // 1
+}</code></pre>
+
+<h3 id="model-decl">model — configuração AI declarativa</h3>
+<p><code>model</code> cria um struct de configuração acessível por nome. Em v0.4 o compilador
+irá gerar <code>train/predict/save/load</code> automaticamente.</p>
+<pre><code>model GPT {
+    vocab_size:  50000
+    hidden_size: 4096
+    layers:      32
+    heads:       32
+}
+
+fn main() {
+    print(GPT.vocab_size)    // 50000
+    print(GPT.layers)        // 32
+}</code></pre>
+
+<h3 id="graph-decl">graph — grafo computacional declarativo</h3>
+<pre><code>graph TextPipeline {
+    input -&gt; embedding -&gt; transformer -&gt; norm -&gt; output
+}
+
+fn main() {
+    print(TextPipeline.nodes)  // [input, embedding, transformer, norm, output]
+}</code></pre>
+
+<h3 id="dataset-decl">dataset + checkpoint — configuração de dados e persistência</h3>
+<pre><code>dataset MNIST {
+    source: "mnist.jsonl"
+    split:  0.8
+}
+
+checkpoint GPTCkpt {
+    path:  "./checkpoints"
+    every: 1000
+}
+
+fn main() {
+    print(MNIST.split)         // 0.8
+    print(GPTCkpt.every)      // 1000
+}</code></pre>
+
+<h3 id="annotations">@annotations — macros semânticas</h3>
+<pre><code>@model
+struct LanguageModel {
+    vocab_size
+    hidden_size
+    layers
+}
+
+@distributed
+model GPT {
+    vocab_size: 50000
+    layers: 32
+}</code></pre>
+<p>Em v0.4, <code>@model</code> irá gerar <code>train/predict/save/load</code> automaticamente;
+<code>@distributed</code> irá gerar código data-parallel. Actualmente as anotações são preservadas
+na AST para uso futuro.</p>
+
 <!-- ═══════════════════════ SECÇÃO 5 · STDLIB · MÓDULOS DE IA ═══════════════════════ -->
 <h2>Standard Library</h2>
 <p>Todos os módulos importam-se com <code>import &lt;módulo&gt;</code> e estão implementados de raiz,
@@ -801,76 +906,88 @@ com assinaturas, os métodos dos tipos que cria, e um exemplo executável.</p>
 
 <!-- ───── gpt ───── -->
 <h3 id="gpt" class="mod-h">gpt <span class="badge">IA</span></h3>
-<p>Modelo estilo nanoGPT: treina, gera, faz <em>fine-tune</em> e classifica, tudo de <code>.az</code>.
-A implementação real e <em>gradient-checked</em> está em <code>crates/ayize-stdlib/src/gpt.rs</code>.</p>
+<p>Transformer <strong>multi-camada real</strong> com projecções Q/K/V separadas (corrigido v0.3):
+cada bloco tem <code>wq/wk/wv/wo</code> independentes, elimina o bug Q=K=V da v0.2.
+A implementação é <em>gradient-checked</em> e está em <code>crates/ayize-stdlib/src/gpt.rs</code>.</p>
+<p class="note ai"><strong>Arquitectura v0.3</strong> — cada bloco transformer agora tem:
+<code>Q=wq(ln1(x)), K=wk(ln1(x)), V=wv(ln1(x)), out=wo(attention(Q,K,V))</code>.
+O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>gpt.new</code></td><td><code>(vocab, d, block_size, hidden, heads, seed: int) -&gt; Result&lt;Gpt&gt;</code></td><td>constrói um GPT</td></tr>
-  <tr><td><code>gpt.model</code></td><td><code>(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:) -&gt; Gpt</code></td><td>backbone via named args (AEP-0026)</td></tr>
-  <tr><td><code>gpt.classifier</code></td><td><code>(vocab, d, block_size, hidden, heads, num_classes, seed: int) -&gt; Result&lt;Classifier&gt;</code></td><td>base + cabeça linear</td></tr>
+  <tr><td><code>gpt.new</code></td><td><code>(vocab, d, block, hidden, heads, n_layers, seed) → Gpt</code></td><td>API posicional (compat.)</td></tr>
+  <tr><td><code>gpt.model</code></td><td><code>(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:) → Gpt</code></td><td><strong>preferido</strong> — named args</td></tr>
+  <tr><td><code>gpt.classifier</code></td><td><code>(vocab, d, block, hidden, heads, num_classes, seed) → Classifier</code></td><td>base + cabeça linear</td></tr>
+  <tr><td><code>gpt.load</code></td><td><code>(path, vocab_size:, seq_len:, ...) → Gpt</code></td><td>carrega pesos de ficheiro</td></tr>
+  <tr><td><code>gpt.lora</code></td><td><code>(rank:, alpha:?, dropout:?) → LoRAConfig</code></td><td>config de LoRA/PEFT</td></tr>
+  <tr><td><code>gpt.prompt</code></td><td><code>("template {{var}}") → Prompt</code></td><td>template de prompt</td></tr>
 </table>
 <h4 class="sub">Métodos de <code>Gpt</code></h4>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>train</code></td><td><code>(ids: list[int], steps: int, lr: float) -&gt; Result&lt;map&gt;</code></td><td>treino next-token → <code>{first, last}</code></td></tr>
-  <tr><td><code>generate</code></td><td><code>(prompt_ids: list[int], n_new: int, temperature: float, seed: int) -&gt; Result&lt;list[int]&gt;</code></td><td>gera tokens (prompt + novos)</td></tr>
-  <tr><td><code>finetune_instructions</code></td><td><code>(examples: list[(list[int], list[int])], steps, lr) -&gt; Result&lt;map&gt;</code></td><td>instruction-tuning com loss mascarada</td></tr>
-  <tr><td><code>classifier</code></td><td><code>(num_classes:) -&gt; Classifier</code></td><td>cabeça de classificação</td></tr>
-  <tr><td><code>generator</code> / <code>embedder</code></td><td><code>() -&gt; Generator / Embedder</code></td><td>cabeças de geração / embedding</td></tr>
-  <tr><td><code>lora</code></td><td><code>(rank: int, alpha?: float, seed?: int) -&gt; bool</code></td><td>ativa LoRA/PEFT (congela a base)</td></tr>
-  <tr><td><code>save</code> / <code>load</code></td><td><code>(path: string) -&gt; Result&lt;nil&gt;</code></td><td>grava/carrega pesos (safetensors; load aceita F64/F32/F16/BF16)</td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>treino next-token (named args) → <code>.loss</code></td></tr>
+  <tr><td><code>finetune</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>fine-tuning com named args</td></tr>
+  <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada)</td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.token_ids, .token_count</code></td></tr>
+  <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens:?, temperature:?) → GenerationResult</code></td><td>text-in text-out</td></tr>
+  <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>vector de embedding do último token</td></tr>
+  <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>sessão conversacional com histórico</td></tr>
+  <tr><td><code>classifier</code></td><td><code>(num_classes:) → Classifier</code></td><td>cabeça de classificação</td></tr>
+  <tr><td><code>generator</code> / <code>embedder</code></td><td><code>() → Gpt</code></td><td>copia o modelo com pesos (para geração/embedding)</td></tr>
+  <tr><td><code>lora</code></td><td><code>(rank, alpha, seed) → bool</code></td><td>ativa LoRA em todos os N blocos</td></tr>
+  <tr><td><code>save</code> / <code>load</code></td><td><code>(path) → nil</code></td><td>checkpoint safetensors</td></tr>
+  <tr><td><code>n_layers</code> / <code>layers</code></td><td><code>() → int</code></td><td>número de blocos transformer</td></tr>
+  <tr><td><code>vocab</code> / <code>heads</code> / <code>block_size</code> / <code>embedding_dim</code></td><td><code>() → int</code></td><td>parâmetros de arquitectura</td></tr>
 </table>
 <h4 class="sub">Métodos de <code>Classifier</code></h4>
 <table>
   <tr><th>Método</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>finetune</code></td><td><code>(examples: list[(list[int], int)], steps, lr) -&gt; Result&lt;map&gt;</code></td><td>→ <code>{first, last, accuracy}</code></td></tr>
-  <tr><td><code>predict</code></td><td><code>(ids: list[int]) -&gt; Result&lt;int&gt;</code></td><td>classe predita</td></tr>
+  <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>named args; aceita Dataset ou list</td></tr>
+  <tr><td><code>finetune</code></td><td><code>(examples, steps, lr) → map</code></td><td>API posicional (compat.) → <code>{first,last,accuracy}</code></td></tr>
+  <tr><td><code>predict</code></td><td><code>(ids: list[int]) → int</code></td><td>classe predita</td></tr>
 </table>
-<h4 class="sub">Exemplo completo (nanoGPT)</h4>
+<h4 class="sub">Exemplo — transformer multi-camada (v0.3)</h4>
+<pre><code>import gpt
+import data
+
+fn main() {
+    // gpt.model cria um transformer REAL com N blocos e QKV separados
+    let base = gpt.model(
+        vocab_size: 4, seq_len: 3,
+        embedding_dim: 16, hidden_dim: 32,
+        heads: 2, layers: 2          // 2 blocos reais, não 1!
+    )
+    print("n_layers = ${base.n_layers()}")   // 2
+
+    // Expressões AI-native (AEP-0027)
+    let ds = data.dataset([
+        data.example(input: [0,2,2], label: 0),
+        data.example(input: [1,2,2], label: 1),
+    ])
+    let clf = base.classifier(num_classes: 2)
+    let r = train clf { data: ds, epochs: 200, lr: 0.02 }
+    print("accuracy = ${r.accuracy}")        // 1.0
+
+    let pred = infer clf on [1, 2, 2]        // 1
+    print("pred = ${pred}")
+}</code></pre>
+<h4 class="sub">nanoGPT (geração de texto)</h4>
 <pre><code>import gpt
 import tokenizer
 
 fn main() {
-    let corpus = "ayize treina llms. ayize treina llms. ayize treina llms."
+    let corpus = "ayize treina llms. " * 3
     let tok = tokenizer.char(corpus)
     let ids = tok.encode(corpus)
-
-    let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)
+    // seq_len = ids.len() para o modelo caber a sequência completa
+    let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, 7)
     let r = m.train(ids, 200, 0.02)
-    print("treino: loss ${r["first"]} → ${r["last"]}")
+    print("treino: loss ${r.loss}")
 
-    let out = m.generate(tok.encode("ayize "), 16, 0.0, 0)
-    print("gerado: ${tok.decode(out)}")
-
-    m.save("modelo.safetensors")?       // persiste os pesos
-    m.load("modelo.safetensors")?       // restaura (aceita F64/F32/F16/BF16 de modelos HF)
-}</code></pre>
-<pre><code class="shell">$ ayize run nanogpt.az
-treino: loss 2.66... → 0.00004...
-gerado: ayize treina llms. ayi</code></pre>
-<h4 class="sub">Classificação e instruction-tuning</h4>
-<p>O <code>Classifier</code> combina o modelo-base com uma cabeça linear; o
-<code>finetune_instructions</code> treina só os tokens da resposta (loss mascarada). Ambos os
-caminhos têm a implementação real e testada em Rust.</p>
-<pre><code>import gpt
-
-fn main() {
-    // classificador: vocab, d, block, hidden, heads, classes, seed
-    let clf = gpt.classifier(4, 16, 3, 32, 2, 2, 7)
-    let exemplos = [([0, 2, 2], 0), ([0, 3, 2], 0), ([1, 2, 2], 1), ([1, 3, 2], 1)]
-    let r = clf.finetune(exemplos, 400, 0.02)
-    print("exatidão = ${r["accuracy"]}")          // 1
-    print("predict([1, 2, 2]) = ${clf.predict([1, 2, 2])}")   // 1
-
-    // instruction-tuning: dado o prompt [0, 1], aprende a responder [2, 3]
-    let model = gpt.new(4, 16, 8, 32, 2, 5)
-    let pares = [([0, 1], [2, 3])]
-    let ri = model.finetune_instructions(pares, 500, 0.02)
-    print("instrução: loss ${ri["first"]} → ${ri["last"]}")
-    print("generate([0, 1]) = ${model.generate([0, 1], 2, 0.0, 0)}")   // [2, 3]
+    let out = m.generate(tok.encode("ayize "), max_tokens: 16, temperature: 0.0)
+    print("gerado: ${tok.decode(out.token_ids)}")
 }</code></pre>
 <p class="note ai">As mesmas operações expressam-se de forma AI-native: <code>train clf { data: ds,
-epochs: 400, lr: 0.02 }</code> em vez de <code>clf.finetune(...)</code>, e
+epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e
 <code>infer clf on [1, 2, 2]</code> em vez de <code>clf.predict(...)</code>. Ver
 <a href="#ai-native">Expressões AI-Native</a>.</p>
 
@@ -880,12 +997,15 @@ epochs: 400, lr: 0.02 }</code> em vez de <code>clf.finetune(...)</code>, e
 colunar (<code>Frame</code>) para dados tabulares.</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>data.dataset</code></td><td><code>(examples: list) -&gt; Dataset</code></td><td>marca uma lista como dados de treino</td></tr>
-  <tr><td><code>data.example</code></td><td><code>(input:, label:) -&gt; (input, label)</code></td><td>par supervisionado (≡ tuplo)</td></tr>
-  <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text) -&gt; Result&lt;Frame&gt;</code></td><td>lê CSV de ficheiro / texto</td></tr>
-  <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) -&gt; Frame</code></td><td>ponte SQL→Frame</td></tr>
-  <tr><td><code>data.from_cols</code></td><td><code>(cols: map) -&gt; Result&lt;Frame&gt;</code></td><td>nome de coluna → valores</td></tr>
-  <tr><td><code>data.read_parquet</code></td><td><code>(path) -&gt; Result&lt;Frame&gt;</code></td><td>lê Parquet (feature <code>parquet</code>)</td></tr>
+  <tr><td><code>data.dataset</code></td><td><code>(examples: list) → Dataset</code></td><td>dataset com pipeline fluente (.map/.shuffle/.split/.batch)</td></tr>
+  <tr><td><code>data.example</code></td><td><code>(input:, label:) → tuple</code></td><td>par supervisionado com named args</td></tr>
+  <tr><td><code>data.json</code></td><td><code>(path: string) → Dataset</code></td><td>lê JSON e devolve Dataset (novo v0.3)</td></tr>
+  <tr><td><code>data.csv</code></td><td><code>(path: string) → Dataset</code></td><td>lê CSV como Dataset de linhas (novo v0.3, corrigido)</td></tr>
+  <tr><td><code>data.parquet</code></td><td><code>(path: string) → Dataset</code></td><td>lê Parquet como Dataset (novo v0.3, suporta Int32/Float32/Date)</td></tr>
+  <tr><td><code>data.stream</code> / <code>data.from_jsonl</code></td><td><code>(path) → Dataset</code></td><td>lê JSONL linha a linha</td></tr>
+  <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text) → Result&lt;Frame&gt;</code></td><td>lê CSV → Frame tabular colunar</td></tr>
+  <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
+  <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
 </table>
 <h4 class="sub">Métodos de <code>Dataset</code></h4>
 <table>
@@ -1011,21 +1131,29 @@ fn main() {
   <tr><td><code>linalg.randn</code></td><td><code>(rows: int, cols: int, seed: int) -&gt; Tensor</code></td><td>~ N(0, 1/√cols), determinístico</td></tr>
 </table>
 <p><code>Tensor</code>: <code>shape()</code>, <code>to_list()</code>, <code>reshape</code>,
-<code>matmul(o) -&gt; Result</code>, <code>add</code>/<code>sub</code>/<code>mul</code>/<code>div</code>,
-<code>relu()</code>, <code>softmax()</code>, <code>argmax() -&gt; int</code>,
-<code>sum</code>/<code>mean</code>/<code>max</code>/<code>min</code>.</p>
+<code>matmul(o) → Result</code>, <code>add/sub/mul/div</code>,
+<code>relu()</code>, <code>softmax()</code>, <code>argmax() → int</code>,
+<code>sum/mean/max/min</code>.</p>
+<p class="note ai"><strong>v0.3:</strong> o operador <code>@</code> funciona agora também
+entre <code>Var</code> (autograd): <code>var_a @ var_b</code> → <code>ag::matmul</code>
+diferenciável. Os <code>Var</code> têm também <code>.shape()</code> e <code>.to_list()</code>.</p>
 <pre><code>import linalg
+import nn
 
 fn main() {
+    // Tensor @ Tensor (sem autograd)
     let a = linalg.matrix(2, 2, [1.0, 2.0, 3.0, 4.0])?
     let b = linalg.matrix(2, 2, [5.0, 6.0, 7.0, 8.0])?
-    let c = a @ b                       // @ = multiplicação de matrizes
+    let c = a @ b                       // @ = matmul nativo
     print(c.to_list())                 // [19, 22, 43, 50]
-
-    // reduções e activações (sem autograd)
     print(c.sum())                     // 134
-    print(c.argmax())                  // índice do maior elemento
-    print(c.relu().to_list())          // max(0, x) elemento-a-elemento
+
+    // Var @ Var (com autograd, diferenciável)
+    let wa = nn.param(linalg.randn(3, 2, 1))
+    let wb = nn.param(linalg.randn(2, 4, 2))
+    let wc = wa @ wb                   // ag::matmul, gradiente flui
+    print(wc.shape())                  // [3, 4]
+    nn.backward(nn.mse(wc, linalg.zeros([3, 4])))
 }</code></pre>
 
 <!-- ───── tokenizer ───── -->
@@ -1853,7 +1981,22 @@ fn main() {
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
   <tr><td><code>assert(cond, msg?)</code></td><td>falha se <code>cond</code> for falso</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concorrência</td></tr>
+  <tr><td><code>reflect(T)</code></td><td>reflexão em tempo de execução sobre o tipo T</td></tr>
 </table>
+<h3 id="keywords-removed">Keywords removidas em v0.3</h3>
+<p>As seguintes palavras que estavam reservadas foram <strong>removidas do léxico</strong> — passam a
+ser identifiers normais. Código que as usava como nomes de método (<code>x.with(y)</code>,
+<code>x.pipeline</code>) continua a funcionar:</p>
+<table>
+  <tr><th>Keyword</th><th>Porquê removida</th><th>Plano futuro</th></tr>
+  <tr><td><code>extern</code></td><td>FFI não implementado; reservava o nome sem utilidade</td><td>v0.5+ quando FFI for adicionado</td></tr>
+  <tr><td><code>pipeline</code></td><td>bloco declarativo não implementado; <code>|&gt;</code> cobre o caso de uso</td><td>v0.5+ como bloco de pipeline</td></tr>
+  <tr><td><code>with</code></td><td>sem semântica definida; nomes como <code>let with = x</code> falhavam</td><td>v0.5+ como builder pattern</td></tr>
+  <tr><td><code>is</code></td><td>type-test não implementado</td><td>v0.5+ como <code>x is Int</code></td></tr>
+</table>
+<p class="note">Nota: <code>struct</code>, <code>impl</code>, <code>model</code>, <code>graph</code>,
+<code>dataset</code>, <code>checkpoint</code>, <code>reflect</code> foram <strong>adicionados</strong>
+em v0.3 como keywords com produções reais no parser.</p>
 
 <h3>Catálogo de erros (selecção E04xx/E05xx)</h3>
 <p>Os erros são <strong>verificados</strong> (compile-time quando possível) e nunca silenciosos. Uma
