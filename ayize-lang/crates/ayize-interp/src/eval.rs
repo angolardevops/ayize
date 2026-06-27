@@ -3,7 +3,7 @@
 use crate::codes::Code;
 use crate::env::{assign, child, lookup, Env};
 use crate::value::{display, type_name, Value};
-use ayize_parser::ast::{BinOp, Block, Expr, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
+use ayize_parser::ast::{BinOp, Block, CallArg, Expr, MatchArm, Pattern, SelectOp, Spanned, Stmt, UnOp};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -252,10 +252,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 // Chamada a função de módulo: `log.info(...)` — NÃO injeta o módulo
                 // como `self`; despacha para a função nativa com só os args do user.
                 if let Value::Module { name: mname, items } = &recv {
-                    let mut argv = Vec::with_capacity(args.len());
-                    for a in args {
-                        argv.push(eval_expr(a, env)?);
-                    }
+                    let argv = eval_call_args(args, env)?;
                     return match items.get(name) {
                         Some(f) => call(f.clone(), argv),
                         None => Err(rt(Code::E0544,
@@ -264,10 +261,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     };
                 }
                 // Args do utilizador (sem o receptor).
-                let mut uargs = Vec::with_capacity(args.len());
-                for a in args {
-                    uargs.push(eval_expr(a, env)?);
-                }
+                let uargs = eval_call_args(args, env)?;
                 // Métodos de objeto opaco da stdlib (ex.: `dt.millis()`).
                 if let Value::Object { type_name, data } = &recv {
                     return match crate::modules::call_method(type_name, name, data, &uargs) {
@@ -297,10 +291,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 };
             }
             let f = eval_expr(callee, env)?;
-            let mut argv = Vec::with_capacity(args.len());
-            for a in args {
-                argv.push(eval_expr(a, env)?);
-            }
+            let argv = eval_call_args(args, env)?;
             call(f, argv)
         }
         Expr::StructLit { name, fields } => {
@@ -495,7 +486,69 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 )),
             }
         }
+
+        // ── Expressões AI-nativas ─────────────────────────────────────────────
+        // Extraídas para funções separadas para manter o stack frame de `eval_expr`
+        // pequeno — essencial para suportar 10 000 frames de recursão dentro dos
+        // 512 MB do thread interpretador (hardening H2).
+        Expr::Train { model, config } => eval_ai_train(model, config, "train", env),
+        Expr::Finetune { model, config } => eval_ai_train(model, config, "finetune", env),
+        Expr::Infer { model, input }    => eval_ai_infer(model, input, env),
+        Expr::Embed { model, input }    => eval_ai_embed(model, input, env),
     }
+}
+
+// ── Handlers das expressões AI-nativas (fora de eval_expr para não inflar o frame) ──
+
+#[inline(never)]
+fn eval_ai_train(model: &Expr, config: &[(String, Expr)], method: &str, env: &Env) -> EvalResult<Value> {
+    let recv = eval_expr(model, env)?;
+    let cfg: Vec<(String, Value)> = config
+        .iter()
+        .map(|(k, e)| Ok((k.clone(), eval_expr(e, env)?)))
+        .collect::<EvalResult<_>>()?;
+    let kw_map = Value::Map(Rc::new(RefCell::new(cfg)));
+    match &recv {
+        Value::Object { type_name: tn, data } => {
+            crate::modules::call_method(tn, method, data, &[kw_map])
+                .ok_or_else(|| rt(Code::E0542, format!("`{tn}` has no method `{method}`")))?
+                .map_err(native_err)
+        }
+        other => Err(rt(Code::E0543, format!("cannot `{method}` on {}", type_name(other)))),
+    }
+}
+
+#[inline(never)]
+fn eval_ai_infer(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
+    let recv = eval_expr(model, env)?;
+    let inp = eval_expr(input, env)?;
+    if let Value::Object { type_name: tn, data } = &recv {
+        if let Some(r) = crate::modules::call_method(tn, "predict", data, &[inp.clone()]) {
+            return r.map_err(native_err);
+        }
+        if let Some(r) = crate::modules::call_method(tn, "generate", data,
+            &[inp, Value::Int(64), Value::Float(0.0), Value::Int(0)]) {
+            return r.map_err(native_err);
+        }
+        return Err(rt(Code::E0542, format!("`{tn}` supports neither predict nor generate")));
+    }
+    Err(rt(Code::E0543, format!("cannot `infer` on {}", type_name(&recv))))
+}
+
+#[inline(never)]
+fn eval_ai_embed(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
+    let recv = eval_expr(model, env)?;
+    let inp = eval_expr(input, env)?;
+    if let Value::Object { type_name: tn, data } = &recv {
+        if let Some(r) = crate::modules::call_method(tn, "embed", data, &[inp.clone()]) {
+            return r.map_err(native_err);
+        }
+        if let Some(r) = crate::modules::call_method(tn, "features", data, &[inp]) {
+            return r.map_err(native_err);
+        }
+        return Err(rt(Code::E0542, format!("`{tn}` has no embed or features method")));
+    }
+    Err(rt(Code::E0543, format!("cannot `embed` on {}", type_name(&recv))))
 }
 
 /// Despacho PÚBLICO de um método built-in sobre um valor nativo (lista/conjunto/mapa/string/…)
@@ -1143,6 +1196,31 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
     }
 }
 
+/// Avalia a lista de `CallArg` de uma chamada de função.
+///
+/// - Args posicionais → avaliados e empurrados diretamente para `argv`.
+/// - Args nomeados → recolhidos num `Value::Map` e acrescentados como último arg.
+///
+/// Deste modo, funções nativas que aceitam args nomeados detetam-no com
+/// `extract_kwargs(args)` (em `modules.rs`); chamadas sem args nomeados ficam
+/// idênticas ao comportamento anterior (compatibilidade total).
+pub(crate) fn eval_call_args(args: &[CallArg], env: &Env) -> EvalResult<Vec<Value>> {
+    let mut positional = Vec::with_capacity(args.len());
+    let mut named: Vec<(String, Value)> = Vec::new();
+    for arg in args {
+        match arg {
+            CallArg::Positional(e) => positional.push(eval_expr(e, env)?),
+            CallArg::Named(n, e) => named.push((n.clone(), eval_expr(e, env)?)),
+        }
+    }
+    if !named.is_empty() {
+        // Usa Value::KwArgs (não Value::Map) para que extract_kwargs nunca confunda
+        // um mapa passado pelo utilizador como argumento com o envelope de named args.
+        positional.push(Value::KwArgs(Rc::new(named)));
+    }
+    Ok(positional)
+}
+
 /// Chama uma closure ou função nativa.
 pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
     // Limite de profundidade (H2): apanha recursão infinita/patológica como erro
@@ -1435,10 +1513,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             // `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente.
             if let Expr::Call { callee, args } = e {
                 if let Expr::Ident(name) = callee.as_ref() {
-                    let mut argv = Vec::with_capacity(args.len());
-                    for a in args {
-                        argv.push(eval_expr(a, env)?);
-                    }
+                    let argv = eval_call_args(args, env)?;
                     crate::conc::spawn(name, &argv).map_err(native_err)?;
                     return Ok(None);
                 }
@@ -1879,9 +1954,7 @@ fn eval_pipe(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Call { callee, args } => {
             let mut argv = Vec::with_capacity(args.len() + 1);
             argv.push(lv);
-            for a in args {
-                argv.push(eval_expr(a, env)?);
-            }
+            argv.extend(eval_call_args(args, env)?);
             let f = eval_expr(callee, env)?;
             call(f, argv)
         }

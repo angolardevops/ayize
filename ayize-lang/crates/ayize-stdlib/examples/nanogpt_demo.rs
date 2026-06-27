@@ -13,7 +13,7 @@ fn main() {
     println!("corpus = {:?}  (vocab {} chars, {} tokens)", corpus, tok.vocab_size(), ids.len());
 
     let mut rng = Rng::new(7);
-    let gpt = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, &mut rng);
+    let gpt = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, &mut rng);
 
     let (first, last) = train_next_token(&gpt, &ids, 700, 0.02);
     println!("treino: loss {first:.4} -> {last:.4}");

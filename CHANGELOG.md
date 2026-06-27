@@ -3,6 +3,71 @@
 Todas as mudanças notáveis da Ayize. Formato baseado em [Keep a Changelog](https://keepachangelog.com);
 versionamento [SemVer](https://semver.org). Prosa em português; código e mensagens de erro em inglês.
 
+## [0.2.0] — 2026-06-26
+
+**Ayize AI-Native** — marco que define a identidade da linguagem: IA é agora um conceito
+de primeira classe da linguagem, não apenas uma biblioteca. Cobre AEP-0026 (named args)
+e AEP-0027 (expressões AI-nativas).
+
+### Language — AI-native expressions (AEP-0027)
+
+- **`train <model> { data: ds, epochs: n, lr: f }`** — novo construto da linguagem para
+  treino de modelos. Devolve `TrainResult` tipado com `.accuracy` e `.loss` acessíveis
+  como campos de struct — sem `r["accuracy"]`.
+- **`finetune <model> { data: ds, method: lora(rank:8), epochs: n, lr: f }`** — ajuste
+  fino de modelos pré-treinados. Semânticamente distinto de `train`; o runtime
+  seleciona o método de adaptação (LoRA, instruction-tuning).
+- **`infer <model> on <input>`** — inferência nativa. O runtime despacha para `.predict()`
+  (classificadores), `.generate()` (geradores) ou `.embed()` (embedders) consoante o tipo
+  do modelo.
+- **`embed <model> on <input>`** — extração de vetores de embedding.
+- Novas keywords no léxico: `train`, `finetune`, `infer`, `embed`, `on`.
+- Formatter (`ayize fmt`) produz a forma canónica das expressões AI.
+
+### Language — Named arguments (AEP-0026)
+
+- **`f(label: value, ...)`** — argumentos nomeados em chamadas de função, método e
+  construtor. O parser reconhece `Ident ':' Expr` dentro de `(...)` como `CallArg::Named`.
+- Para funções nativas: os args nomeados são recolhidos num `Map` final e acessíveis via
+  `extract_kwargs()` — sem quebrar a API posicional existente.
+- `gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16, hidden_dim: 32, heads: 2, layers: 2)` funciona.
+- `base.classifier(num_classes: 2)`, `.generator()`, `.embedder()` — cabeças de tarefa
+  como métodos do modelo-base.
+- `clf.train(data: ds, epochs: 400, lr: 0.02)` — treino com args nomeados.
+- `data.example(input: [0,2,2], label: 0)` e `data.dataset([...])` — abstrações de dataset.
+
+### stdlib — gpt module
+
+- `gpt.model(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:)` — cria
+  modelo-base com args nomeados.
+- `Gpt.classifier(num_classes:)` / `.generator()` / `.embedder()` — cabeças de tarefa.
+- `Classifier.train(data:, epochs:, lr:)` — devolve `TrainResult` struct tipado.
+- `Classifier.finetune(...)` (API legada) mantido — zero regressões.
+- `Gpt.hidden()` — acesso à dimensão oculta do MLP.
+- `Gpt.heads` agora `pub` — necessário para `Classifier::from_gpt`.
+- `Classifier::from_gpt(base, num_classes, rng)` — construtor a partir de modelo-base.
+
+### stdlib — data module
+
+- `data.example(input: v, label: l)` — cria um exemplo de treino supervisionado.
+- `data.dataset([...])` — valida e devolve uma lista de exemplos como dataset semântico.
+
+### tooling — VS Code extension 0.2.0
+
+- Syntax highlighting para `train`, `finetune`, `infer`, `embed`, `on` como keywords AI.
+- Novos snippets: `train`, `infer`, `finetune`, `embed`, `gpt-model`, `ai-pipeline`.
+- Scope dedicado `keyword.ai.ayize` para coloração distinta das keywords AI.
+
+### docs
+
+- AEP-0026: Named Arguments.
+- AEP-0027: AI-Native Expressions.
+- `docs/BUILD-AN-LLM.md` — guia completo de treino de LLMs em Ayize (tokenizer → GPT → LoRA → distribuído).
+- `docs/LANGUAGE.md` — secção "Expressões AI-nativas".
+- `CONTRIBUTING.md` — guia estruturado para contribuidores da linguagem.
+
+---
+
 ## [0.43.0] — 2026-06-25
 
 AEP-0023 f2 — **gather de `Frame` pela rede** (o inverso de `shard`, fecha o lado distribuído).

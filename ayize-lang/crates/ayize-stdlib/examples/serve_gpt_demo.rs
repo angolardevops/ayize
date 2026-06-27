@@ -14,7 +14,7 @@ fn main() {
     let tok = CharTokenizer::from_text(corpus);
     let ids = tok.encode(corpus);
     let mut rng = Rng::new(7);
-    let gpt = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, &mut rng);
+    let gpt = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, &mut rng);
     let (first, last) = train_next_token(&gpt, &ids, 700, 0.02);
     println!("nanoGPT treinado: loss {first:.3} -> {last:.3}\n");
 

@@ -56,6 +56,9 @@ fn lex_string(lex: &mut Lexer<Token>) -> Option<String> {
 #[logos(skip r"[ \t\r\n\f]+")]
 #[logos(skip r"//[^\n]*")]
 #[logos(skip r"/\*(?:[^*]|\*[^/])*\*/")]
+// Shebang (`#!/usr/bin/env ayize` na 1ª linha) — ignorado pelo lexer,
+// permitindo que scripts .az sejam executáveis directamente via binfmt_misc.
+#[logos(skip r"#![^\n]*")]
 pub enum Token {
     // ── Palavras-chave ──────────────────────────────────────────────
     #[token("fn")]       Fn,
@@ -82,6 +85,28 @@ pub enum Token {
     #[token("pipeline")] Pipeline,
     #[token("with")]     With,
     #[token("is")]       Is,
+    // ── Palavras-chave AI-nativas (tornam IA um conceito da linguagem) ──
+    #[token("train")]    Train,
+    #[token("infer")]    Infer,
+    #[token("finetune")] Finetune,
+    #[token("embed")]    Embed,
+    #[token("on")]       On,
+
+    // ── Evolução Ayize v0.3: struct/impl/model/graph/dataset/checkpoint ──
+    // Separa dados (struct), comportamento (contract), implementação (impl) e
+    // conceitos AI de 1ª classe (model, graph, dataset, checkpoint, embedding).
+    // Declarações estruturais v0.3 (introduzem novos construtos de 1ª classe)
+    #[token("struct")]      Struct,
+    #[token("impl")]        Impl,
+    // `for` já existe como Token::For (usado em `for x in y`)
+    #[token("model")]       Model,
+    #[token("graph")]       Graph,
+    #[token("dataset")]     Dataset,
+    #[token("checkpoint")]  Checkpoint,
+    #[token("reflect")]     Reflect,
+    // NOTA: `embedding`, `optimizer`, `tokenizer`, `scheduler` são MÓDULOS/IDENTIFICADORES,
+    // não keywords léxicas — permanecem como Token::Ident para não quebrar `import tokenizer`.
+    // São conceitos AI de 1ª classe expressos como módulos nativos, não palavras-chave.
     #[token("true")]     True,
     #[token("false")]    False,
     #[token("nil")]      Nil,

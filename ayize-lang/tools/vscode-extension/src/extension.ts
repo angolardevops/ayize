@@ -17,6 +17,7 @@ import {
   Position,
   TextDocument,
 } from "vscode";
+import { spawnSync } from "node:child_process";
 import {
   LanguageClient,
   LanguageClientOptions,
@@ -53,17 +54,66 @@ export function activate(context: ExtensionContext) {
     );
   });
 
-  // Organize-imports ao gravar (Go-like). Usamos onWillSave + waitUntil para
-  // devolver as edições ANTES de o ficheiro ser escrito no disco.
+  // Auto-format ao gravar (ayize fmt).
+  // Corre `ayize fmt <ficheiro>` antes de gravar; se formatar com sucesso,
+  // aplica o conteúdo formatado como uma edição que substitui o documento.
   context.subscriptions.push(
     workspace.onWillSaveTextDocument((event) => {
       const doc = event.document;
       if (doc.languageId !== "ayize") return;
-      if (!workspace.getConfiguration("ayize").get<boolean>("organizeImportsOnSave", true)) return;
-      if (!client || !client.isRunning()) return;
-      event.waitUntil(organizeImportEdits(doc));
+
+      const cfg = workspace.getConfiguration("ayize");
+      const fmtOnSave = cfg.get<boolean>("formatOnSave", true);
+      const organizeOnSave = cfg.get<boolean>("organizeImportsOnSave", true);
+
+      const edits: Promise<TextEdit[]>[] = [];
+
+      // 1. ayize fmt — formata o ficheiro chamando o binário
+      if (fmtOnSave && doc.uri.scheme === "file") {
+        edits.push(fmtEdits(doc));
+      }
+
+      // 2. Organize-imports via LSP (Go-like) — só se LSP estiver activo
+      if (organizeOnSave && client?.isRunning()) {
+        edits.push(organizeImportEdits(doc));
+      }
+
+      if (edits.length > 0) {
+        event.waitUntil(
+          Promise.all(edits).then((results) => results.flat()),
+        );
+      }
     }),
   );
+}
+
+// Chama `ayize fmt <path>` em modo dry-run (stdout) e devolve um único TextEdit
+// que substitui o conteúdo completo do documento pelo resultado formatado.
+// Se o binário falhar (sintaxe inválida, etc.) devolve [] para não bloquear o save.
+async function fmtEdits(doc: TextDocument): Promise<TextEdit[]> {
+  const path = doc.uri.fsPath;
+  const ayize = workspace.getConfiguration("ayize").get<string>("binary.path", "ayize");
+
+  // Escreve o conteúdo actual num ficheiro temporário para `ayize fmt` processar
+  // sem modificar o ficheiro original até o VS Code confirmar o save.
+  const tmp = path + ".ayize_fmt_tmp";
+  const { writeFileSync, readFileSync, unlinkSync, existsSync } = await import("node:fs");
+  try {
+    writeFileSync(tmp, doc.getText(), "utf8");
+    const result = spawnSync(ayize, ["fmt", tmp], { encoding: "utf8", timeout: 5000 });
+    if (result.status !== 0 || !existsSync(tmp)) return [];
+    const formatted = readFileSync(tmp, "utf8");
+    unlinkSync(tmp);
+    if (formatted === doc.getText()) return []; // sem alterações
+    const fullRange = new Range(
+      new Position(0, 0),
+      new Position(doc.lineCount, 0),
+    );
+    return [TextEdit.replace(fullRange, formatted)];
+  } catch {
+    try { if (existsSync(tmp)) unlinkSync(tmp); } catch { /* ignore */ }
+    return [];
+  }
 }
 
 // Pede ao servidor as acções `source.organizeImports` do documento e converte as

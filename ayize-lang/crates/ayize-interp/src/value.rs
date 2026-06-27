@@ -22,6 +22,10 @@ pub enum Value {
     /// Mapa de chaves string → valores, com ordem de inserção preservada (como os
     /// objetos JSON). Partilhado e mutável.
     Map(Rc<RefCell<Vec<(String, Value)>>>),
+    /// Argumentos nomeados sintetizados por `eval_call_args` — distinto de `Map`
+    /// para que `extract_kwargs` não confunda mapas passados pelo utilizador com
+    /// o envelope de kwargs gerado internamente. Nunca visível ao código `.az`.
+    KwArgs(Rc<Vec<(String, Value)>>),
     /// Instância de um `type` (struct): nome do tipo + campos mutáveis partilhados.
     Struct {
         type_name: Rc<String>,
@@ -152,6 +156,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Set(_) => "set",
         Value::Tuple(_) => "tuple",
         Value::Map(_) => "map",
+        Value::KwArgs(_) => "kwargs",
         Value::Struct { .. } => "struct",
         Value::Result(..) => "result",
         Value::Closure { .. } => "function",
@@ -197,6 +202,7 @@ pub fn display(v: &Value) -> String {
                 .collect();
             format!("{{{}}}", items.join(", "))
         }
+        Value::KwArgs(_) => "<kwargs>".into(),
         Value::Struct { type_name, fields } => {
             let f = fields.borrow();
             // ordem estável (alfabética) para uma saída determinística.
@@ -246,6 +252,7 @@ impl PartialEq for Value {
             (List(a), List(b)) => *a.borrow() == *b.borrow(),
             (Tuple(a), Tuple(b)) => a == b,
             (Map(a), Map(b)) => *a.borrow() == *b.borrow(),
+            (KwArgs(a), KwArgs(b)) => a == b,
             (
                 Struct {
                     type_name: ta,
@@ -285,6 +292,7 @@ impl std::fmt::Debug for Value {
             Set(xs) => write!(f, "Set({:?})", xs.borrow()),
             Tuple(xs) => write!(f, "Tuple({xs:?})"),
             Map(m) => write!(f, "Map({:?})", m.borrow()),
+            KwArgs(k) => write!(f, "KwArgs({k:?})"),
             Struct { type_name, fields } => write!(f, "Struct({type_name}, {:?})", fields.borrow()),
             Result(true, v) => write!(f, "Ok({v:?})"),
             Result(false, v) => write!(f, "Err({v:?})"),

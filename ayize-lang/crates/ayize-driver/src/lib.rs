@@ -56,10 +56,19 @@ pub fn analyse(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
 }
 
 fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
-    let toks = ayize_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
+    let toks = ayize_lexer::tokenize(src).map_err(|e| {
+        // Erro de léxico: caractere não reconhecido
+        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+        DriverError::Lex(format!("{ctx}\nLexError: caractere inesperado {:?}", e.text))
+    })?;
     let prog = Parser::new(toks)
-        .parse_program()
-        .map_err(|e| DriverError::Parse(format!("{e:?}")))?;
+        .parse_script()
+        .map_err(|e| {
+            // Erro de parse: token inesperado — mostra contexto + mensagem melhorada
+            let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+            let msg = ayize_lexer::improve_parse_msg(&e.msg);
+            DriverError::Parse(format!("{ctx}\nSyntaxError: {msg}"))
+        })?;
 
     let mut resolver = Resolver::new();
     resolver.resolve_program(&prog);
@@ -101,7 +110,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
 pub fn conformances(src: &str) -> Result<Vec<(String, Vec<String>)>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
     let prog = Parser::new(toks)
-        .parse_program()
+        .parse_script()
         .map_err(|e| DriverError::Parse(format!("{e:?}")))?;
     Ok(prog
         .types
@@ -132,7 +141,7 @@ pub struct DocEntry {
 pub fn docs(src: &str) -> Result<Vec<DocEntry>, DriverError> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| DriverError::Lex(format!("{e:?}")))?;
     let prog = Parser::new(toks)
-        .parse_program()
+        .parse_script()
         .map_err(|e| DriverError::Parse(format!("{e:?}")))?;
     Ok(prog
         .functions

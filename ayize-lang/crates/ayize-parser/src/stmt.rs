@@ -4,6 +4,25 @@ use crate::ast::*;
 use crate::{ParseError, Parser};
 use ayize_lexer::Token;
 
+/// Converte keywords da v0.3 em strings para `collect_annotations`.
+fn keyword_as_str(t: &Token) -> Option<&'static str> {
+    match t {
+        Token::Model      => Some("model"),
+        Token::Struct     => Some("struct"),
+        Token::Graph      => Some("graph"),
+        Token::Dataset    => Some("dataset"),
+        Token::Checkpoint => Some("checkpoint"),
+        Token::Reflect    => Some("reflect"),
+        Token::Impl       => Some("impl"),
+        Token::Train      => Some("train"),
+        Token::Finetune   => Some("finetune"),
+        Token::Infer      => Some("infer"),
+        Token::Embed      => Some("embed"),
+        // embedding/optimizer/tokenizer/scheduler permanecem como Ident
+        _ => None,
+    }
+}
+
 /// Mapeia um token de atribuição composta ao operador binário correspondente.
 fn compound_op(t: &Token) -> Option<BinOp> {
     match t {
@@ -455,6 +474,71 @@ impl Parser {
         Ok(prog)
     }
 
+    /// Modo script: aceita ficheiros onde as statements de topo-nível (fora de `fn`)
+    /// são automaticamente envolvidas num `fn main() { ... }` sintético.
+    /// Equivalente ao modo de execução do Python: `python script.py`.
+    ///
+    /// O parser:
+    ///   1. Lê `import`/`type`/`contract`/`enum`/`fn` como declarações normais.
+    ///   2. Qualquer outro token é tratado como statement do `main` implícito.
+    ///
+    /// Se o ficheiro tiver uma `fn main()` explícita, usa-a sem criar o `main` sintético.
+    pub fn parse_script(&mut self) -> Result<Program, ParseError> {
+        let mut prog = Program::default();
+        let mut script_stmts: Vec<Spanned<Stmt>> = Vec::new();
+        while self.peek().is_some() {
+            if self.eat(&Token::Semicolon) { continue; }
+
+            // Se há doc-comments, verificar o que vem DEPOIS deles antes de decidir.
+            // `/// doc` antes de `fn`/`type`/… → declaração normal.
+            // `/// doc` antes de `let`/statement  → ignorar o doc-comment silenciosamente
+            // (doc comments em statements de topo não têm significado semântico em modo script).
+            let is_doc = matches!(self.peek(), Some(Token::DocComment(_)));
+            let is_decl_after_doc = if is_doc {
+                // Contar quantos doc-comments consecutivos existem e ver o token seguinte
+                let mut lookahead = self.pos;
+                while lookahead < self.toks.len() {
+                    match &self.toks[lookahead].0 {
+                        Token::DocComment(_) => { lookahead += 1; }
+                        t => break,
+                    }
+                }
+                matches!(
+                    self.toks.get(lookahead).map(|(t, _)| t),
+                    Some(Token::Fn) | Some(Token::Type) | Some(Token::Contract) | Some(Token::Enum)
+                )
+            } else {
+                false
+            };
+
+            if self.at_decl() || is_decl_after_doc {
+                self.parse_item_into(&mut prog)?;
+            } else {
+                // Doc-comment antes de um statement → consumir silenciosamente
+                while matches!(self.peek(), Some(Token::DocComment(_))) {
+                    self.advance();
+                }
+                if self.peek().is_none() { break; }
+                // Statement solto → vai para o main sintético
+                let line = self.cur_line();
+                let stmt = self.parse_stmt()?;
+                script_stmts.push(Spanned { line, node: stmt });
+            }
+        }
+        // Se o ficheiro já tem fn main(), não criar um sintético
+        let has_main = prog.functions.iter().any(|f| f.name == "main");
+        if !script_stmts.is_empty() && !has_main {
+            prog.functions.push(Function {
+                name: "main".to_string(),
+                params: Vec::new(),
+                ret: None,
+                body: script_stmts,
+                doc: None,
+            });
+        }
+        Ok(prog)
+    }
+
     /// O próximo token inicia uma **declaração de topo** (`import`/`type`/`contract`/
     /// `enum`/`fn`)? Usado pelo REPL para distinguir declarações de statements e
     /// processar entradas mistas na ordem certa (sem descartar nada — pilar).
@@ -466,7 +550,31 @@ impl Parser {
                 | Some(Token::Contract)
                 | Some(Token::Enum)
                 | Some(Token::Fn)
+                | Some(Token::Struct)
+                | Some(Token::Impl)
+                | Some(Token::Model)
+                | Some(Token::Graph)
+                | Some(Token::Dataset)
+                | Some(Token::Checkpoint)
+                | Some(Token::At)   // `@annotation` antes de uma declaração
         )
+    }
+
+    /// Colecta anotações `@nome` antes de uma declaração (zero ou mais).
+    /// `@model`, `@distributed`, `@checkpoint` são as mais comuns em v0.3.
+    fn collect_annotations(&mut self) -> Vec<String> {
+        let mut anns = Vec::new();
+        while matches!(self.peek(), Some(Token::At)) {
+            self.advance(); // consume '@'
+            if let Some(name) = match self.advance() {
+                Some(Token::Ident(s)) => Some(s),
+                Some(t) => keyword_as_str(&t).map(|s| s.to_string()),
+                None => None,
+            } {
+                anns.push(name);
+            }
+        }
+        anns
     }
 
     /// Lê **uma** declaração de topo e acumula-a em `prog`. (Extraído de
@@ -489,13 +597,22 @@ impl Parser {
             prog.imports.push((module, binding));
             return Ok(());
         }
+        // Anotações @nome antes da declaração (zero ou mais)
+        let annotations = self.collect_annotations();
         // doc-comments precedem uma função, um `type` ou um `contract`.
         let doc = self.collect_doc();
         match self.peek() {
-            Some(Token::Type) => prog.types.push(self.parse_type_decl(doc)?),
-            Some(Token::Contract) => prog.contracts.push(self.parse_contract(doc)?),
-            Some(Token::Enum) => prog.enums.push(self.parse_enum(doc)?),
-            _ => prog.functions.push(self.parse_function_with_doc(doc)?),
+            Some(Token::Type)       => prog.types.push(self.parse_type_decl(doc)?),
+            Some(Token::Contract)   => prog.contracts.push(self.parse_contract(doc)?),
+            Some(Token::Enum)       => prog.enums.push(self.parse_enum(doc)?),
+            // ── v0.3: novos construtos ───────────────────────────────────
+            Some(Token::Struct)     => prog.structs.push(self.parse_struct_decl(doc, annotations)?),
+            Some(Token::Impl)       => prog.impl_blocks.push(self.parse_impl_block(doc)?),
+            Some(Token::Model)      => prog.models.push(self.parse_model_decl(doc, annotations)?),
+            Some(Token::Graph)      => prog.graphs.push(self.parse_graph_decl(doc)?),
+            Some(Token::Dataset)    => prog.datasets.push(self.parse_dataset_decl(doc, annotations)?),
+            Some(Token::Checkpoint) => prog.checkpoints.push(self.parse_checkpoint_decl(doc)?),
+            _                       => prog.functions.push(self.parse_function_with_doc(doc)?),
         }
         Ok(())
     }
@@ -572,6 +689,137 @@ impl Parser {
     }
 
     /// `type Nome [: C1, C2] { campo: Tipo ... fn metodo(self, ...) {...} ... }`
+    // ── v0.3 parsers ──────────────────────────────────────────────────────────
+
+    /// `struct Nome { campo: Tipo, ... }` — dados puros sem métodos inline.
+    fn parse_struct_decl(&mut self, doc: Option<String>, annotations: Vec<String>) -> Result<StructDecl, ParseError> {
+        self.expect(Token::Struct)?;
+        let name = self.ident()?;
+        self.expect(Token::LBrace)?;
+        let mut fields = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let _ = self.collect_doc();
+            let fname = self.ident()?;
+            // Tipo opcional (tipagem gradual): `campo: Tipo` ou apenas `campo`
+            let ty = if self.eat(&Token::Colon) {
+                Some(self.parse_type()?)
+            } else {
+                None
+            };
+            fields.push(Field { name: fname, ty });
+            self.eat(&Token::Comma);
+        }
+        self.expect(Token::RBrace)?;
+        Ok(StructDecl { name, fields, annotations, doc })
+    }
+
+    /// `impl [Contrato for] Tipo { fn metodo(self, ...) { ... } }`.
+    fn parse_impl_block(&mut self, doc: Option<String>) -> Result<ImplBlock, ParseError> {
+        self.expect(Token::Impl)?;
+        // Distinguir `impl Contrato for Tipo` de `impl Tipo { ... }`
+        // Estratégia: parsear o primeiro ident; se o próximo for `for`, é um contrato.
+        let first = self.ident()?;
+        let (contract, for_type) = if self.eat(&Token::For) {
+            let ty = self.ident()?;
+            (Some(first), ty)
+        } else {
+            (None, first)
+        };
+        self.expect(Token::LBrace)?;
+        let mut methods = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let mdoc = self.collect_doc();
+            if matches!(self.peek(), Some(Token::Fn)) {
+                methods.push(self.parse_function_with_doc(mdoc)?);
+            } else {
+                // Ignorar tokens inesperados (tolerância para facilitar migração)
+                self.advance();
+            }
+        }
+        self.expect(Token::RBrace)?;
+        Ok(ImplBlock { contract, for_type, methods, doc })
+    }
+
+    /// `model Nome { campo: expr, ... }` — tipo AI de primeira classe.
+    fn parse_model_decl(&mut self, doc: Option<String>, annotations: Vec<String>) -> Result<ModelDecl, ParseError> {
+        self.expect(Token::Model)?;
+        let name = self.ident()?;
+        self.expect(Token::LBrace)?;
+        let mut fields = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let _ = self.collect_doc();
+            let fname = self.ident()?;
+            self.expect(Token::Colon)?;
+            let val = self.parse_expr(0)?;
+            fields.push((fname, val));
+            self.eat(&Token::Comma);
+        }
+        self.expect(Token::RBrace)?;
+        Ok(ModelDecl { name, fields, annotations, doc })
+    }
+
+    /// `graph Nome { nó -> nó -> transformação(args) -> nó }`.
+    fn parse_graph_decl(&mut self, doc: Option<String>) -> Result<GraphDecl, ParseError> {
+        self.expect(Token::Graph)?;
+        let name = self.ident()?;
+        self.expect(Token::LBrace)?;
+        let mut nodes: Vec<GraphNode> = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let nname = self.ident()?;
+            // args opcionais: `transformacao(32, 64)`
+            let args = if self.eat(&Token::LParen) {
+                let mut a = Vec::new();
+                while self.peek() != Some(&Token::RParen) {
+                    a.push(self.parse_expr(0)?);
+                    if !self.eat(&Token::Comma) { break; }
+                }
+                self.expect(Token::RParen)?;
+                a
+            } else {
+                Vec::new()
+            };
+            nodes.push(GraphNode { name: nname, args });
+            // `->` é Arrow token; consumir e continuar
+            if !self.eat(&Token::Arrow) { break; }
+        }
+        self.expect(Token::RBrace)?;
+        Ok(GraphDecl { name, nodes, doc })
+    }
+
+    /// `dataset Nome { source: expr, transform: expr, split: expr }`.
+    fn parse_dataset_decl(&mut self, doc: Option<String>, annotations: Vec<String>) -> Result<DatasetDecl, ParseError> {
+        self.expect(Token::Dataset)?;
+        let name = self.ident()?;
+        self.expect(Token::LBrace)?;
+        let mut fields = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let fname = self.ident()?;
+            self.expect(Token::Colon)?;
+            let val = self.parse_expr(0)?;
+            fields.push((fname, val));
+            self.eat(&Token::Comma);
+        }
+        self.expect(Token::RBrace)?;
+        Ok(DatasetDecl { name, fields, annotations, doc })
+    }
+
+    /// `checkpoint Nome { model: Expr, path: "...", every: n }`.
+    fn parse_checkpoint_decl(&mut self, doc: Option<String>) -> Result<CheckpointDecl, ParseError> {
+        self.expect(Token::Checkpoint)?;
+        let name = self.ident()?;
+        self.expect(Token::LBrace)?;
+        let mut fields = Vec::new();
+        while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
+            let fname = self.ident()?;
+            self.expect(Token::Colon)?;
+            let val = self.parse_expr(0)?;
+            fields.push((fname, val));
+            self.eat(&Token::Comma);
+        }
+        self.expect(Token::RBrace)?;
+        Ok(CheckpointDecl { name, fields, doc })
+    }
+
     fn parse_type_decl(&mut self, doc: Option<String>) -> Result<TypeDecl, ParseError> {
         self.expect(Token::Type)?;
         let name = self.ident()?;

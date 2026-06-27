@@ -127,6 +127,26 @@ impl Parser {
     fn ident(&mut self) -> Result<String, ParseError> {
         match self.advance() {
             Some(Token::Ident(s)) => Ok(s),
+            // Todas as keywords podem ser usadas como identificadores em posição de nome.
+            // Permite `let train = ...`, `fn train(dataset)`, `model.predict`, etc.
+            // A disambiguação com declarações de topo é feita por contexto (parse_item_into).
+            // v0.3 — construtos declarativos:
+            Some(Token::Model)      => Ok("model".into()),
+            Some(Token::Graph)      => Ok("graph".into()),
+            Some(Token::Dataset)    => Ok("dataset".into()),
+            Some(Token::Checkpoint) => Ok("checkpoint".into()),
+            Some(Token::Struct)     => Ok("struct".into()),
+            Some(Token::Impl)       => Ok("impl".into()),
+            Some(Token::Reflect)    => Ok("reflect".into()),
+            // v0.2 — expressões AI-nativas:
+            Some(Token::Train)    => Ok("train".into()),
+            Some(Token::Finetune) => Ok("finetune".into()),
+            Some(Token::Infer)    => Ok("infer".into()),
+            Some(Token::Embed)    => Ok("embed".into()),
+            Some(Token::On)       => Ok("on".into()),
+            // Outros keywords frequentemente usados como nomes
+            Some(Token::Pipeline) => Ok("pipeline".into()),
+            Some(Token::With)     => Ok("with".into()),
             _ => Err(self.error("expected an identifier")),
         }
     }

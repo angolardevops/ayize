@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Ayize
+GenericName=Ayize Language Runner
+Comment=Run and edit Ayize (.az) programs
+Exec=code %F
+Icon=code
+Terminal=false
+Categories=Development;TextEditor;IDE;
+MimeType=text/x-ayize;
+Keywords=ayize;az;programming;language;AI;LLM;
+StartupNotify=true

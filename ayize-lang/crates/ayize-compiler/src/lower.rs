@@ -253,7 +253,7 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
         Expr::Call { callee, args } => {
             free_in_expr(callee, bound, out);
             for a in args {
-                free_in_expr(a, bound, out);
+                free_in_expr(a.expr(), bound, out);
             }
         }
         Expr::Lambda { params, body } => {
@@ -311,6 +311,14 @@ fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
             }
         }
         Expr::Recv(e) | Expr::Go(e) => free_in_expr(e, bound, out),
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            free_in_expr(model, bound, out);
+            for (_, e) in config { free_in_expr(e, bound, out); }
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            free_in_expr(model, bound, out);
+            free_in_expr(input, bound, out);
+        }
         Expr::Range { start, end, .. } => {
             free_in_expr(start, bound, out);
             free_in_expr(end, bound, out);
@@ -467,7 +475,7 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
         Expr::Call { callee, args } => {
             assigned_names_in_expr(callee, out);
             for a in args {
-                assigned_names_in_expr(a, out);
+                assigned_names_in_expr(a.expr(), out);
             }
         }
         Expr::Lambda { body, .. } => assigned_names_in_block(body, out),
@@ -513,6 +521,14 @@ fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>)
             }
         }
         Expr::Recv(e) | Expr::Go(e) => assigned_names_in_expr(e, out),
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            assigned_names_in_expr(model, out);
+            for (_, e) in config { assigned_names_in_expr(e, out); }
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            assigned_names_in_expr(model, out);
+            assigned_names_in_expr(input, out);
+        }
         Expr::Range { start, end, .. } => {
             assigned_names_in_expr(start, out);
             assigned_names_in_expr(end, out);
@@ -761,7 +777,7 @@ fn expr_has_try(e: &Expr) -> bool {
         Expr::Binary { left, right, .. } => expr_has_try(left) || expr_has_try(right),
         Expr::Unary { expr, .. } => expr_has_try(expr),
         Expr::Call { callee, args } => {
-            expr_has_try(callee) || args.iter().any(expr_has_try)
+            expr_has_try(callee) || args.iter().any(|a| expr_has_try(a.expr()))
         }
         Expr::Field { base, .. } => expr_has_try(base),
         Expr::Index { base, index } => expr_has_try(base) || expr_has_try(index),
@@ -2652,7 +2668,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         Expr::Str(s) => ctx
             .b
             .emit(MInst::StrConst(s.clone().into_bytes()), Ty::Str),
-        Expr::Call { callee, args } => lower_call(ctx, callee, args),
+        Expr::Call { callee, args } => lower_call(ctx, callee, &args.iter().map(|a| a.expr().clone()).collect::<Vec<_>>()),
         // `match` em posição de VALOR (`return match s { ... }`, `let x = match ...`) sobre um
         // ENUM (AEP-0019 Fase 4). As outras formas (int/Result match-expr) mantêm-se fora do subset
         // (fallback, como sempre). Cada braço produz o valor da sua última expressão.

@@ -161,6 +161,14 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         Expr::Ident(n) => {
             out.insert(n.clone());
         }
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            collect_uses_expr(model, out);
+            for (_, e) in config { collect_uses_expr(e, out); }
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            collect_uses_expr(model, out);
+            collect_uses_expr(input, out);
+        }
         Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => {
             collect_uses_expr(expr, out)
         }
@@ -175,7 +183,7 @@ fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::Ha
         Expr::Call { callee, args } => {
             collect_uses_expr(callee, out);
             for a in args {
-                collect_uses_expr(a, out);
+                collect_uses_expr(a.expr(), out);
             }
         }
         Expr::Lambda { body, .. } => {

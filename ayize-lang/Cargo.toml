@@ -6,7 +6,7 @@ members = ["crates/*"]
 
 # Metadados partilhados (os crates podem herdar com `field.workspace = true`).
 [workspace.package]
-version = "0.1.9"
+version = "0.2.0"
 edition = "2021"
 # MSRV / pinned stable — keep in sync with rust-toolchain.toml and clippy.toml.
 rust-version = "1.96.0"

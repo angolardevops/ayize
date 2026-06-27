@@ -46,6 +46,12 @@ pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
             lint_function(m, &result_fns, &mut out);
         }
     }
+    // v0.3: impl blocks e model/dataset/checkpoint
+    for blk in &prog.impl_blocks {
+        for m in &blk.methods {
+            lint_function(m, &result_fns, &mut out);
+        }
+    }
     out
 }
 
@@ -781,7 +787,7 @@ fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Call { callee, args } => {
             f(callee);
             for a in args {
-                f(a);
+                f(a.expr());
             }
         }
         Expr::Index { base, index } => {
@@ -818,6 +824,14 @@ fn walk_subexprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         Expr::Field { base, .. } => f(base),
         Expr::Try { expr } => f(expr),
         Expr::Recv(sub) | Expr::Go(sub) => f(sub),
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            f(model);
+            for (_, e) in config { f(e); }
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            f(model);
+            f(input);
+        }
         Expr::MakeChan(Some(c)) => f(c),
         Expr::StructLit { fields, .. } => {
             for (_, v) in fields {

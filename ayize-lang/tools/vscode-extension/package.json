@@ -2,7 +2,7 @@
   "name": "ayize",
   "displayName": "Ayize Language",
   "description": "Suporte para a linguagem Ayize (.az): syntax highlighting, language server (LSP), snippets, and Go-style organize-imports on save.",
-  "version": "0.1.55",
+  "version": "0.2.0",
   "publisher": "ayize",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/angolardevops/ayize" },
@@ -40,7 +40,17 @@
         "ayize.organizeImportsOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Auto-remove unused imports when saving an .az file (Go-style). Unused variables are reported as diagnostics with a 'Prefix with _' quick fix instead, and are never auto-deleted."
+          "description": "Auto-remove unused imports when saving an .az file (Go-style)."
+        },
+        "ayize.formatOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run 'ayize fmt' automatically when saving a .az file. Formats indentation, spacing between declarations, and expands single-line functions."
+        },
+        "ayize.binary.path": {
+          "type": "string",
+          "default": "ayize",
+          "description": "Path to the ayize binary. Defaults to 'ayize' (must be in PATH). Set to an absolute path if needed, e.g. '/home/user/.ayize/bin/ayize'."
         }
       }
     }

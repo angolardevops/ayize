@@ -168,17 +168,22 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Faz o parse de uma string para um `Program`, com erro legível (linha:coluna).
+///
+/// Usa **modo script** (`parse_script`): statements de topo-nível (fora de `fn`)
+/// são automaticamente envolvidos num `fn main() { ... }` sintético, exactamente
+/// como o Python. Um ficheiro com `fn main()` explícito funciona como antes.
 pub(crate) fn parse_src(src: &str) -> Result<ayize_parser::ast::Program, String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| {
-        let (l, c) = ayize_lexer::line_col(src, e.span.start);
-        format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
+        let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+        format!("{ctx}\nLexError: caractere inesperado {:?}", e.text)
     })?;
     Parser::new(toks)
         .with_src(src)
-        .parse_program()
+        .parse_script()
         .map_err(|e| {
-            let (l, c) = ayize_lexer::line_col(src, e.span.start);
-            format!("syntax error at {l}:{c}: {}", e.msg)
+            let ctx = ayize_lexer::fmt_source_context(src, e.span.start, e.span.end, "<source>");
+            let msg = ayize_lexer::improve_parse_msg(&e.msg);
+            format!("{ctx}\nSyntaxError: {msg}")
         })
 }
 
@@ -221,7 +226,14 @@ pub(crate) fn define_program_into(
     }
     // Métodos de cada `type` ficam no env sob a chave "Tipo#metodo" (ver o despacho
     // de `obj.metodo(...)` em eval::eval_expr).
+    // O tipo em si é registado como um struct vazio (`Type { }`) para permitir
+    // chamadas estáticas `Tipo.metodo(args)` — o recv é o proxy, 1º param = self.
     for t in &prog.types {
+        let proxy = Value::Struct {
+            type_name: Rc::new(t.name.clone()),
+            fields: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+        };
+        env.borrow_mut().define(&t.name, proxy);
         for m in &t.methods {
             let params = m.params.iter().map(|p| p.name.clone()).collect();
             let cl = Value::Closure {
@@ -248,6 +260,107 @@ pub(crate) fn define_program_into(
             env.borrow_mut().define(&v.name, val);
         }
     }
+
+    // ── v0.3: novos construtos ────────────────────────────────────────────
+
+    // `struct Nome { ... }` — semelhante a `type` mas dados puros.
+    // Regista no env como um struct vazio (instância criável com `Nome { campo: val }`).
+    // Os métodos chegam por `impl` blocks abaixo.
+    // (Nenhuma acção adicional necessária aqui — o struct literal `Nome { ... }` já
+    // funciona via eval::Expr::StructLit com qualquer nome.)
+    for _ in &prog.structs { /* sem acção: o nome é resolvido na literal de struct */ }
+
+    // `impl [Contract for] Type { fn method() {} }` — regista métodos como `Type#method`.
+    for blk in &prog.impl_blocks {
+        for m in &blk.methods {
+            let params = m.params.iter().map(|p| p.name.clone()).collect();
+            let cl = Value::Closure {
+                name: Rc::from(format!("{}.{}", blk.for_type, m.name).as_str()),
+                params,
+                body: Rc::new(m.body.clone()),
+                env: env.clone(),
+            };
+            env.borrow_mut().define(&format!("{}#{}", blk.for_type, m.name), cl);
+        }
+    }
+
+    // `model Nome { campo: val, ... }` — cria um struct com a configuração do modelo
+    // e auto-registra uma função construtora `Nome(...)`.
+    for mdl in &prog.models {
+        // Avaliar os campos de configuração e criar um struct Value
+        let mut fields_map = std::collections::HashMap::new();
+        for (k, v_expr) in &mdl.fields {
+            // Avaliação simples dos valores literais (int, float, string)
+            let v = crate::eval::eval_expr(v_expr, env).unwrap_or(Value::Nil);
+            fields_map.insert(k.clone(), v);
+        }
+        // Adicionar metadado de tipo
+        fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("model".to_string())));
+        fields_map.insert("__name__".to_string(), Value::Str(Rc::new(mdl.name.clone())));
+        let model_val = Value::Struct {
+            type_name: Rc::new(mdl.name.clone()),
+            fields: Rc::new(std::cell::RefCell::new(fields_map)),
+        };
+        env.borrow_mut().define(&mdl.name, model_val);
+    }
+
+    // `graph Nome { n1 -> n2 -> n3 }` — cria uma lista de nomes de nós.
+    for g in &prog.graphs {
+        let nodes: Vec<Value> = g.nodes.iter()
+            .map(|n| Value::Str(Rc::new(n.name.clone())))
+            .collect();
+        let graph_val = Value::Struct {
+            type_name: Rc::new(format!("Graph<{}>", g.name)),
+            fields: Rc::new(std::cell::RefCell::new({
+                let mut m = std::collections::HashMap::new();
+                m.insert("name".to_string(), Value::Str(Rc::new(g.name.clone())));
+                m.insert("nodes".to_string(), Value::List(Rc::new(std::cell::RefCell::new(nodes))));
+                m
+            })),
+        };
+        env.borrow_mut().define(&g.name, graph_val);
+    }
+
+    // `dataset Nome { source: "...", ... }` — cria um struct de configuração.
+    for ds in &prog.datasets {
+        let mut fields_map = std::collections::HashMap::new();
+        for (k, v_expr) in &ds.fields {
+            let v = crate::eval::eval_expr(v_expr, env).unwrap_or(Value::Nil);
+            fields_map.insert(k.clone(), v);
+        }
+        fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("dataset".to_string())));
+        let ds_val = Value::Struct {
+            type_name: Rc::new(ds.name.clone()),
+            fields: Rc::new(std::cell::RefCell::new(fields_map)),
+        };
+        env.borrow_mut().define(&ds.name, ds_val);
+    }
+
+    // `checkpoint Nome { model: ..., path: "...", every: n }`.
+    for ckpt in &prog.checkpoints {
+        let mut fields_map = std::collections::HashMap::new();
+        for (k, v_expr) in &ckpt.fields {
+            let v = crate::eval::eval_expr(v_expr, env).unwrap_or(Value::Nil);
+            fields_map.insert(k.clone(), v);
+        }
+        fields_map.insert("__kind__".to_string(), Value::Str(Rc::new("checkpoint".to_string())));
+        let ckpt_val = Value::Struct {
+            type_name: Rc::new(ckpt.name.clone()),
+            fields: Rc::new(std::cell::RefCell::new(fields_map)),
+        };
+        env.borrow_mut().define(&ckpt.name, ckpt_val);
+    }
+
+    // `__reflect__(NomeTipo)` — builtin de reflexão: devolve info sobre o tipo.
+    fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
+        let type_name = match args.first() {
+            Some(Value::Str(s)) => s.as_ref().clone(),
+            _ => return Err("[E0531] reflect: expects a type name string".to_string()),
+        };
+        Ok(Value::Str(Rc::new(format!("<reflect({type_name})>"))))
+    }
+    env.borrow_mut().define("__reflect__", Value::NativeFn(reflect_builtin));
+
     Ok(())
 }
 

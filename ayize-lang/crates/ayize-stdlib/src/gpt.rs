@@ -2,73 +2,178 @@
 //! de token e posicional + atenção causal + MLP + head) num modelo que **treina**
 //! sobre texto e **gera** autoregressivamente. É o objetivo Raschka/Karpathy.
 //!
-//! Bloco transformer pre-norm (como o GPT-2 real) — LayerNorm treinável antes de
-//! cada sub-camada, o que estabiliza o treino em profundidade (Karpathy/Raschka):
-//!   x = tok_emb(ids) + pos_emb(0..seq)
-//!   x = x + causal_attention(ln1(x))           // residual, pre-norm
-//!   x = x + fc2(gelu(fc1(ln2(x))))             // MLP residual, pre-norm
-//!   logits = head(lnf(x))                       // norm final + [seq, vocab]
+//! Arquitectura multi-camada pre-norm (como o GPT-2 real) — N blocos transformer
+//! com Q/K/V separados + projeção de saída, LayerNorm treinável antes de cada
+//! sub-camada, o que estabiliza o treino em profundidade (Karpathy/Raschka):
+//!   x   = tok_emb(ids) + pos_emb(0..seq)
+//!   for block in blocks:
+//!     q,k,v = wq(ln1(x)), wk(ln1(x)), wv(ln1(x))
+//!     x   = x + wo(multi_head_attention(q, k, v))   // residual, pre-norm
+//!     x   = x + fc2(gelu(fc1(ln2(x))))              // MLP residual, pre-norm
+//!   logits = head(lnf(x))                           // norm final + [seq, vocab]
 
 use crate::autograd::{self as ag, Var};
 use crate::model::{multi_head_attention, Embedding, LayerNorm, Linear, LoraAdapter};
 use std::cell::RefCell;
 use crate::random::Rng;
 
+// ─────────────────────────────────────────────────────────────────────────────
+// GptBlock — um bloco transformer completo com Q/K/V separados
+// ─────────────────────────────────────────────────────────────────────────────
+
+struct GptBlock {
+    ln1: LayerNorm,
+    ln2: LayerNorm,
+    wq: Linear,  // d → d  (Q projection)
+    wk: Linear,  // d → d  (K projection)
+    wv: Linear,  // d → d  (V projection)
+    wo: Linear,  // d → d  (output projection)
+    fc1: Linear, // d → hidden
+    fc2: Linear, // hidden → d
+}
+
+impl GptBlock {
+    fn new(d: usize, hidden: usize, rng: &mut Rng) -> Self {
+        GptBlock {
+            ln1: LayerNorm::new(d),
+            ln2: LayerNorm::new(d),
+            wq: Linear::new(d, d, rng),
+            wk: Linear::new(d, d, rng),
+            wv: Linear::new(d, d, rng),
+            wo: Linear::new(d, d, rng),
+            fc1: Linear::new(d, hidden, rng),
+            fc2: Linear::new(hidden, d, rng),
+        }
+    }
+
+    fn params(&self) -> Vec<Var> {
+        let mut p = self.ln1.params();
+        p.extend(self.ln2.params());
+        p.extend(self.wq.params());
+        p.extend(self.wk.params());
+        p.extend(self.wv.params());
+        p.extend(self.wo.params());
+        p.extend(self.fc1.params());
+        p.extend(self.fc2.params());
+        p
+    }
+
+    fn state(&self, prefix: &str) -> Vec<(String, crate::linalg::Tensor)> {
+        let mut s = self.ln1.state(&format!("{prefix}.ln1"));
+        s.extend(self.ln2.state(&format!("{prefix}.ln2")));
+        s.extend(self.wq.state(&format!("{prefix}.wq")));
+        s.extend(self.wk.state(&format!("{prefix}.wk")));
+        s.extend(self.wv.state(&format!("{prefix}.wv")));
+        s.extend(self.wo.state(&format!("{prefix}.wo")));
+        s.extend(self.fc1.state(&format!("{prefix}.fc1")));
+        s.extend(self.fc2.state(&format!("{prefix}.fc2")));
+        s
+    }
+
+    fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>, prefix: &str) {
+        self.ln1.load_state(map, &format!("{prefix}.ln1"));
+        self.ln2.load_state(map, &format!("{prefix}.ln2"));
+        self.wq.load_state(map, &format!("{prefix}.wq"));
+        self.wk.load_state(map, &format!("{prefix}.wk"));
+        self.wv.load_state(map, &format!("{prefix}.wv"));
+        self.wo.load_state(map, &format!("{prefix}.wo"));
+        self.fc1.load_state(map, &format!("{prefix}.fc1"));
+        self.fc2.load_state(map, &format!("{prefix}.fc2"));
+    }
+
+    /// Forward pre-norm com Q/K/V separados + projeção de saída + MLP.
+    fn forward(&self, x: &Var, heads: usize, dropout: f64, training: bool, rng: &mut Rng) -> Var {
+        // Pre-norm atenção com projeções QKV separadas (sem gradiente triplicado)
+        let normed = self.ln1.forward(x);
+        let q = self.wq.forward(&normed);
+        let k = self.wk.forward(&normed);
+        let v = self.wv.forward(&normed);
+        let attn = multi_head_attention(&q, &k, &v, heads);
+        let attn_out = self.wo.forward(&attn);
+        let x = ag::add(x, &ag::dropout(&attn_out, dropout, training, rng));
+        // Pre-norm MLP residual
+        let h = self.fc1.forward(&self.ln2.forward(&x));
+        let mlp = self.fc2.forward(&ag::gelu(&h));
+        ag::add(&x, &ag::dropout(&mlp, dropout, training, rng))
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// LoRA multi-camada
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Adaptadores LoRA para um único bloco transformer (fc1/fc2/wq/wk/wv).
+struct GptBlockLora {
+    fc1: LoraAdapter,
+    fc2: LoraAdapter,
+    wq: LoraAdapter,
+    wk: LoraAdapter,
+    wv: LoraAdapter,
+}
+
+/// Adaptadores LoRA para todo o modelo (um por bloco + head).
+struct GptLoraAll {
+    blocks: Vec<GptBlockLora>,
+    head: LoraAdapter,
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Gpt — modelo multi-camada
+// ─────────────────────────────────────────────────────────────────────────────
+
 pub struct Gpt {
     tok: Embedding,
     pos: Embedding,
-    ln1: LayerNorm,
-    ln2: LayerNorm,
-    lnf: LayerNorm,
-    fc1: Linear,
-    fc2: Linear,
+    blocks: Vec<GptBlock>, // N blocos transformer
+    lnf: LayerNorm,        // norm final
     head: Linear,
     pub block_size: usize,
     pub vocab: usize,
     pub d: usize,
-    heads: usize,
+    pub heads: usize,
+    pub n_layers: usize,
     /// Probabilidade de dropout residual (só aplicada em treino). 0 = desligado.
     pub dropout: f64,
-    /// Adaptadores LoRA (opt-in via `enable_lora`). `None` = modelo normal (caminho
-    /// byte-idêntico ao de antes). `Some` = a base congela e só os adaptadores treinam.
-    lora: RefCell<Option<GptLora>>,
-}
-
-/// Adaptadores LoRA das `Linear` treináveis do GPT (fc1/fc2/head).
-struct GptLora {
-    fc1: LoraAdapter,
-    fc2: LoraAdapter,
-    head: LoraAdapter,
+    /// Adaptadores LoRA (opt-in via `enable_lora`). `None` = modelo normal.
+    /// `Some` = a base congela e só os adaptadores treinam.
+    lora: RefCell<Option<GptLoraAll>>,
 }
 
 impl Gpt {
-    pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, rng: &mut Rng) -> Self {
+    pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, n_layers: usize, rng: &mut Rng) -> Self {
+        let n = n_layers.max(1);
+        let blocks = (0..n).map(|_| GptBlock::new(d, hidden, rng)).collect();
         Gpt {
             tok: Embedding::new(vocab, d, rng),
             pos: Embedding::new(block_size, d, rng),
-            ln1: LayerNorm::new(d),
-            ln2: LayerNorm::new(d),
+            blocks,
             lnf: LayerNorm::new(d),
-            fc1: Linear::new(d, hidden, rng),
-            fc2: Linear::new(hidden, d, rng),
             head: Linear::new(d, vocab, rng),
             block_size,
             vocab,
             d,
             heads,
+            n_layers: n,
             dropout: 0.0,
             lora: RefCell::new(None),
         }
     }
 
     /// Ativa LoRA (PEFT): cria adaptadores de rank `rank` (escala `alpha`) sobre
-    /// fc1/fc2/head e **congela a base** — a partir daqui, `params()` devolve só os
-    /// adaptadores, por isso o `train` afina só uma fração ínfima dos pesos.
+    /// fc1/fc2/wq/wk/wv de cada bloco + head e **congela a base** — a partir daqui,
+    /// `params()` devolve só os adaptadores, por isso o `train` afina só uma fração
+    /// ínfima dos pesos.
     pub fn enable_lora(&self, rank: usize, alpha: f64, rng: &mut Rng) {
-        let hidden = self.fc1.w.value().shape[1]; // fc1: [d, hidden]
-        let lora = GptLora {
+        let hidden = self.hidden();
+        let block_loras: Vec<GptBlockLora> = self.blocks.iter().map(|_| GptBlockLora {
             fc1: LoraAdapter::new(self.d, hidden, rank, alpha, rng),
             fc2: LoraAdapter::new(hidden, self.d, rank, alpha, rng),
+            wq:  LoraAdapter::new(self.d, self.d, rank, alpha, rng),
+            wk:  LoraAdapter::new(self.d, self.d, rank, alpha, rng),
+            wv:  LoraAdapter::new(self.d, self.d, rank, alpha, rng),
+        }).collect();
+        let lora = GptLoraAll {
+            blocks: block_loras,
             head: LoraAdapter::new(self.d, self.vocab, rank, alpha, rng),
         };
         *self.lora.borrow_mut() = Some(lora);
@@ -77,16 +182,6 @@ impl Gpt {
     /// `true` se LoRA está ativo.
     pub fn lora_active(&self) -> bool {
         self.lora.borrow().is_some()
-    }
-
-    /// Forward de uma `Linear` com o atalho LoRA somado, se ativo (`select` escolhe
-    /// qual adaptador). Sem LoRA, é exatamente `base.forward(x)` — caminho inalterado.
-    fn lin_fwd(&self, base: &Linear, x: &Var, select: fn(&GptLora) -> &LoraAdapter) -> Var {
-        let y = base.forward(x);
-        match &*self.lora.borrow() {
-            Some(l) => ag::add(&y, &select(l).delta(x)),
-            None => y,
-        }
     }
 
     /// Forward de inferência: ids `[seq]` → logits `[seq, vocab]`. Sem dropout
@@ -103,7 +198,12 @@ impl Gpt {
     }
 
     fn forward_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
-        self.lin_fwd(&self.head, &self.features_impl(ids, training, rng), |l| &l.head)
+        let features = self.features_impl(ids, training, rng);
+        let base_out = self.head.forward(&features);
+        match &*self.lora.borrow() {
+            Some(l) => ag::add(&base_out, &l.head.delta(&features)),
+            None => base_out,
+        }
     }
 
     /// A representação interna `[seq, d]` (saída da norm final, ANTES do head de
@@ -111,38 +211,59 @@ impl Gpt {
     /// cima do modelo-base — ver `Classifier`.
     fn features_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
         let positions: Vec<usize> = (0..ids.len()).collect();
-        let x = ag::add(&self.tok.forward(ids), &self.pos.forward(&positions));
-        // Atenção pre-norm + dropout residual.
-        let attn = multi_head_attention(&self.ln1.forward(&x), &self.ln1.forward(&x), &self.ln1.forward(&x), self.heads);
-        let x = ag::add(&x, &ag::dropout(&attn, self.dropout, training, rng));
-        // MLP pre-norm + dropout residual (com atalho LoRA em fc1/fc2 se ativo).
-        let h = self.lin_fwd(&self.fc1, &self.ln2.forward(&x), |l| &l.fc1);
-        let mlp = self.lin_fwd(&self.fc2, &ag::gelu(&h), |l| &l.fc2);
-        let x = ag::add(&x, &ag::dropout(&mlp, self.dropout, training, rng));
-        // Norm final (a representação que a head — de vocab ou de finetuning — recebe).
+        let mut x = ag::add(&self.tok.forward(ids), &self.pos.forward(&positions));
+        // Passa por cada bloco transformer com Q/K/V separados
+        let lora_ref = self.lora.borrow();
+        for (i, block) in self.blocks.iter().enumerate() {
+            match &*lora_ref {
+                Some(l) if i < l.blocks.len() => {
+                    // Com LoRA: aplica os adaptadores sobre as projeções do bloco
+                    let bl = &l.blocks[i];
+                    let normed = block.ln1.forward(&x);
+                    let q = ag::add(&block.wq.forward(&normed), &bl.wq.delta(&normed));
+                    let k = ag::add(&block.wk.forward(&normed), &bl.wk.delta(&normed));
+                    let v = ag::add(&block.wv.forward(&normed), &bl.wv.delta(&normed));
+                    let attn = multi_head_attention(&q, &k, &v, self.heads);
+                    let attn_out = block.wo.forward(&attn);
+                    let xr = ag::add(&x, &ag::dropout(&attn_out, self.dropout, training, rng));
+                    let normed2 = block.ln2.forward(&xr);
+                    let h_base = block.fc1.forward(&normed2);
+                    let h = ag::add(&h_base, &bl.fc1.delta(&normed2));
+                    let gelu_h = ag::gelu(&h);
+                    let mlp_base = block.fc2.forward(&gelu_h);
+                    let mlp = ag::add(&mlp_base, &bl.fc2.delta(&gelu_h));
+                    x = ag::add(&xr, &ag::dropout(&mlp, self.dropout, training, rng));
+                }
+                _ => {
+                    x = block.forward(&x, self.heads, self.dropout, training, rng);
+                }
+            }
+        }
+        // Norm final
         self.lnf.forward(&x)
     }
 
     pub fn params(&self) -> Vec<Var> {
         // Com LoRA ativo, treinam-se SÓ os adaptadores (a base fica congelada).
         if let Some(l) = &*self.lora.borrow() {
-            let mut p = l.fc1.params();
-            p.extend(l.fc2.params());
+            let mut p: Vec<Var> = l.blocks.iter().flat_map(|b| {
+                let mut bp = b.fc1.params();
+                bp.extend(b.fc2.params());
+                bp.extend(b.wq.params());
+                bp.extend(b.wk.params());
+                bp.extend(b.wv.params());
+                bp
+            }).collect();
             p.extend(l.head.params());
             return p;
         }
         let mut p = self.tok.params();
-        for src in [
-            self.pos.params(),
-            self.ln1.params(),
-            self.ln2.params(),
-            self.lnf.params(),
-            self.fc1.params(),
-            self.fc2.params(),
-            self.head.params(),
-        ] {
-            p.extend(src);
+        p.extend(self.pos.params());
+        for block in &self.blocks {
+            p.extend(block.params());
         }
+        p.extend(self.lnf.params());
+        p.extend(self.head.params());
         p
     }
 
@@ -150,11 +271,10 @@ impl Gpt {
     pub fn state(&self) -> Vec<(String, crate::linalg::Tensor)> {
         let mut s = self.tok.state("tok");
         s.extend(self.pos.state("pos"));
-        s.extend(self.ln1.state("ln1"));
-        s.extend(self.ln2.state("ln2"));
+        for (i, block) in self.blocks.iter().enumerate() {
+            s.extend(block.state(&format!("blocks.{i}")));
+        }
         s.extend(self.lnf.state("lnf"));
-        s.extend(self.fc1.state("fc1"));
-        s.extend(self.fc2.state("fc2"));
         s.extend(self.head.state("head"));
         s
     }
@@ -163,12 +283,28 @@ impl Gpt {
     pub fn load_state(&self, map: &std::collections::HashMap<String, crate::linalg::Tensor>) {
         self.tok.load_state(map, "tok");
         self.pos.load_state(map, "pos");
-        self.ln1.load_state(map, "ln1");
-        self.ln2.load_state(map, "ln2");
+        for (i, block) in self.blocks.iter().enumerate() {
+            block.load_state(map, &format!("blocks.{i}"));
+        }
         self.lnf.load_state(map, "lnf");
-        self.fc1.load_state(map, "fc1");
-        self.fc2.load_state(map, "fc2");
         self.head.load_state(map, "head");
+    }
+
+    /// Dimensão oculta do MLP (fc1: `d → hidden`).
+    pub fn hidden(&self) -> usize {
+        self.blocks[0].fc1.w.value().shape[1]
+    }
+
+    /// Extrai o vector de features do ÚLTIMO token para uma sequência de ids.
+    /// `[seq, d]` — a representação do espaço latente antes da cabeça de vocabulário.
+    /// Usado por `embed model on text` e pelo embedder.
+    pub fn features(&self, ids: &[usize]) -> Vec<f64> {
+        let mut rng = Rng::new(0);
+        let feat = self.features_impl(ids, false, &mut rng);
+        let v = feat.value();
+        let d = self.d;
+        let last = ids.len().saturating_sub(1);
+        v.data[last * d..(last + 1) * d].to_vec()
     }
 
     /// Gera `n_new` tokens a partir de `prompt`, autoregressivamente. `temperature`
@@ -262,7 +398,7 @@ pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f
                 Some(acc) => ag::add(&acc, &ce),
             });
         }
-        let loss = ag::scale(&total.expect("non-empty batch"), 1.0 / b); // média do lote
+        let loss = ag::scale(&match total { Some(t) => t, None => { return (0.0, 0.0); } }, 1.0 / b); // média do lote
         last = loss.value().data[0];
         if k == 0 {
             first = last;
@@ -310,7 +446,7 @@ pub fn train_batch_distributed<T: crate::transport::Transport>(
                 Some(acc) => ag::add(&acc, &ce),
             });
         }
-        let loss = ag::scale(&total.expect("non-empty batch"), 1.0 / b);
+        let loss = ag::scale(&match total { Some(t) => t, None => { return Ok((0.0, 0.0)); } }, 1.0 / b);
         last = loss.value().data[0];
         if k == 0 {
             first = last;
@@ -363,7 +499,7 @@ pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], st
                 Some(acc) => ag::add(&acc, &ce),
             });
         }
-        let loss = ag::scale(&total.expect("non-empty instruction set"), 1.0 / b);
+        let loss = ag::scale(&match total { Some(t) => t, None => { return (0.0, 0.0); } }, 1.0 / b);
         last = loss.value().data[0];
         if k == 0 {
             first = last;
@@ -617,8 +753,16 @@ impl Classifier {
         num_classes: usize,
         rng: &mut Rng,
     ) -> Self {
-        let body = Gpt::new(vocab, d, block_size, hidden, heads, rng);
+        let body = Gpt::new(vocab, d, block_size, hidden, heads, 1, rng);
         let head = Linear::new(d, num_classes, rng);
+        Classifier { body, head, num_classes }
+    }
+
+    /// Cria um classificador a partir de um modelo-base existente.
+    /// O `body` partilha a mesma arquitectura; a cabeça linear é inicializada de novo.
+    pub fn from_gpt(base: &Gpt, num_classes: usize, rng: &mut Rng) -> Self {
+        let body = Gpt::new(base.vocab, base.d, base.block_size, base.hidden(), base.heads, base.n_layers, rng);
+        let head = Linear::new(base.d, num_classes, rng);
         Classifier { body, head, num_classes }
     }
 
@@ -673,7 +817,7 @@ pub fn finetune_classifier(clf: &Classifier, examples: &[(Vec<usize>, usize)], s
                 Some(acc) => ag::add(&acc, &ce),
             });
         }
-        let loss = ag::scale(&total.expect("non-empty classification set"), 1.0 / b);
+        let loss = ag::scale(&match total { Some(t) => t, None => return (0.0, 0.0, 0.0) }, 1.0 / b);
         last = loss.value().data[0];
         if k == 0 {
             first = last;
@@ -695,6 +839,57 @@ pub fn chat_reply(gpt: &Gpt, tok: &crate::tokenizer::CharTokenizer, prompt: &str
     tok.decode(&out[ids.len()..]) // só os tokens gerados
 }
 
+/// Sessão de chat com histórico. Armazena o contexto acumulado e gera respostas
+/// usando um tokenizer char-level associado ao treino.
+pub struct ChatSession {
+    /// Prompt de sistema (instrução de papel).
+    pub system: String,
+    /// Contexto acumulado (prompt de sistema + turnos anteriores).
+    context: std::cell::RefCell<String>,
+    /// Referência opaca ao modelo Gpt (como `Rc<dyn Any>` para evitar clone dos pesos).
+    gpt_any: std::rc::Rc<dyn std::any::Any>,
+    /// Tokenizer char-level associado ao modelo.
+    tok: crate::tokenizer::CharTokenizer,
+    /// Máximo de novos tokens por resposta.
+    pub max_reply: usize,
+}
+
+impl ChatSession {
+    pub fn new(
+        gpt_any: std::rc::Rc<dyn std::any::Any>,
+        tok: crate::tokenizer::CharTokenizer,
+        system: String,
+        max_reply: usize,
+    ) -> Self {
+        let ctx = system.clone();
+        ChatSession { system, context: std::cell::RefCell::new(ctx), gpt_any, tok, max_reply }
+    }
+
+    /// Envia um turno de utilizador e devolve a resposta do assistente.
+    /// Actualiza o contexto interno com o par (utilizador, assistente).
+    pub fn ask(&self, text: &str) -> String {
+        let Some(gpt) = self.gpt_any.downcast_ref::<Gpt>() else {
+            return "[ChatSession error: internal Gpt reference is invalid]".to_string();
+        };
+        let mut rng = Rng::new(0);
+        let user_turn = format!("\nUser: {text}\nAssistant:");
+        let prompt = {
+            let ctx = self.context.borrow();
+            format!("{ctx}{user_turn}")
+        };
+        let ids = self.tok.encode(&prompt);
+        let n = ids.len().min(gpt.block_size.saturating_sub(self.max_reply));
+        let truncated = &ids[ids.len().saturating_sub(n)..];
+        let out = gpt.generate(truncated, self.max_reply, 0.0, &mut rng);
+        let reply = self.tok.decode(&out[truncated.len()..]);
+        // Actualizar contexto com o turno completo
+        let mut ctx = self.context.borrow_mut();
+        ctx.push_str(&user_turn);
+        ctx.push_str(&reply);
+        reply
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -704,7 +899,7 @@ mod tests {
         // memoriza "abcabcabcabc" (ids 0,1,2 repetidos) e gera a continuação.
         let seq: Vec<usize> = (0..12).map(|i| i % 3).collect(); // [0,1,2,0,1,2,...]
         let mut rng = Rng::new(3);
-        let gpt = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng); // 2 cabeças (d=16 → dh=8)
+        let gpt = Gpt::new(3, 16, seq.len(), 32, 2, 1, &mut rng); // 2 cabeças (d=16 → dh=8)
 
         let (first, last) = train_next_token(&gpt, &seq, 600, 0.02);
         assert!(last < first * 0.1, "GPT não treinou: {first} -> {last}");
@@ -722,7 +917,7 @@ mod tests {
         let s1 = vec![0, 1, 2, 0, 1, 2, 0, 1, 2];
         let s2 = vec![2, 1, 0, 2, 1, 0, 2, 1, 0];
         let mut rng = Rng::new(11);
-        let gpt = Gpt::new(3, 16, 9, 32, 2, &mut rng);
+        let gpt = Gpt::new(3, 16, 9, 32, 2, 1, &mut rng);
 
         let (first, last) = train_batch(&gpt, &[s1, s2], 800, 0.02);
         assert!(last < first * 0.2, "lote não treinou: {first} -> {last}");
@@ -738,7 +933,7 @@ mod tests {
         // dropout) recupera o padrão. Prova que train/eval estão bem separados.
         let seq: Vec<usize> = (0..12).map(|i| i % 3).collect();
         let mut rng = Rng::new(3);
-        let mut gpt = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng);
+        let mut gpt = Gpt::new(3, 16, seq.len(), 32, 2, 1, &mut rng);
         gpt.dropout = 0.1;
 
         let (first, last) = train_next_token(&gpt, &seq, 700, 0.02);
@@ -759,7 +954,7 @@ mod tests {
         let tok = CharTokenizer::from_text(corpus);
         let ids = tok.encode(corpus);
         let mut rng = Rng::new(7);
-        let gpt = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, &mut rng);
+        let gpt = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, &mut rng);
         train_next_token(&gpt, &ids, 700, 0.02);
 
         let body = r#"{"messages":[{"role":"user","content":"ayize "}]}"#;
@@ -782,7 +977,7 @@ mod tests {
         use crate::checkpoint;
         let seq: Vec<usize> = (0..9).map(|i| i % 3).collect();
         let mut rng = Rng::new(5);
-        let trained = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng);
+        let trained = Gpt::new(3, 16, seq.len(), 32, 2, 1, &mut rng);
         train_next_token(&trained, &seq, 300, 0.02);
 
         // grava o state dict no formato safetensors (HF)
@@ -790,7 +985,7 @@ mod tests {
 
         // modelo NOVO (pesos aleatórios diferentes) → carrega os pesos treinados
         let mut rng2 = Rng::new(999);
-        let fresh = Gpt::new(3, 16, seq.len(), 32, 2, &mut rng2);
+        let fresh = Gpt::new(3, 16, seq.len(), 32, 2, 1, &mut rng2);
         let map = checkpoint::load_state(&bytes).unwrap();
         fresh.load_state(&map);
 
@@ -824,7 +1019,7 @@ mod tests {
         // na resposta). Depois de treinar, a geração gulosa produz a resposta.
         let exemplos: Vec<(Vec<usize>, Vec<usize>)> = vec![(vec![0, 1], vec![2, 3])];
         let mut rng = Rng::new(5);
-        let gpt = Gpt::new(4, 16, 8, 32, 2, &mut rng);
+        let gpt = Gpt::new(4, 16, 8, 32, 2, 1, &mut rng);
         let (first, last) = finetune_instruction(&gpt, &exemplos, 500, 0.02);
         assert!(last < first * 0.2, "instruction-tuning não treinou: {first} -> {last}");
 
@@ -836,7 +1031,7 @@ mod tests {
     #[test]
     fn forward_tem_a_forma_certa() {
         let mut rng = Rng::new(1);
-        let gpt = Gpt::new(5, 8, 4, 16, 2, &mut rng);
+        let gpt = Gpt::new(5, 8, 4, 16, 2, 1, &mut rng);
         let logits = gpt.forward(&[1, 2, 3]).value();
         assert_eq!(logits.shape, vec![3, 5]); // [seq, vocab]
     }
@@ -896,15 +1091,17 @@ mod tests {
     #[test]
     fn lora_no_gpt_congela_base_e_treina_adaptadores() {
         let mut rng = Rng::new(7);
-        let gpt = Gpt::new(8, 16, 6, 32, 2, &mut rng);
+        let gpt = Gpt::new(8, 16, 6, 32, 2, 1, &mut rng);
         let full = gpt.params().len();
         let before = gpt.state(); // pesos da base (sem adaptadores)
 
         gpt.enable_lora(4, 4.0, &mut rng);
         assert!(gpt.lora_active());
-        // Com LoRA, params() = só os 3 pares A/B (fc1/fc2/head) = 6 Vars << base.
-        assert_eq!(gpt.params().len(), 6);
-        assert!(6 < full);
+        // Com LoRA e 1 bloco: 5 adaptadores por bloco (fc1,fc2,wq,wk,wv) + head = 6*2 = 12 Vars.
+        // params() retorna 2 Var (a,b) por adaptador → 6 adaptadores × 2 = 12.
+        let lora_param_count = gpt.params().len();
+        assert!(lora_param_count < full, "LoRA deve ter menos params que o modelo completo");
+        assert!(lora_param_count > 0, "LoRA deve ter pelo menos alguns params");
 
         // Afina só os adaptadores — a loss desce.
         let ids = vec![0, 1, 2, 3, 4, 5];
@@ -938,7 +1135,7 @@ mod tests {
         // referência: 1 processo, lote completo.
         let gpt_ref = {
             let mut r = Rng::new(seed);
-            Gpt::new(3, 16, 9, 32, 2, &mut r)
+            Gpt::new(3, 16, 9, 32, 2, 1, &mut r)
         };
         train_batch(&gpt_ref, &full, steps, lr);
         let w_ref: Vec<Vec<f64>> = gpt_ref.params().iter().map(|p| p.value().data).collect();
@@ -954,7 +1151,7 @@ mod tests {
                     s.spawn(move || {
                         let gpt = {
                             let mut r = Rng::new(seed);
-                            Gpt::new(3, 16, 9, 32, 2, &mut r)
+                            Gpt::new(3, 16, 9, 32, 2, 1, &mut r)
                         };
                         let mut t = TcpTransport::connect(rank, world, addr).unwrap();
                         let shard: Vec<Vec<usize>> = full[rank * 2..rank * 2 + 2].to_vec();

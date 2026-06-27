@@ -15,7 +15,7 @@ fn main() {
 
     // 1) treinar
     let mut rng = Rng::new(7);
-    let trained = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, &mut rng);
+    let trained = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, &mut rng);
     train_next_token(&trained, &ids, 700, 0.02);
 
     // 2) gravar os pesos no formato safetensors (Hugging Face)
@@ -25,7 +25,7 @@ fn main() {
 
     // 3) modelo NOVO + carregar os pesos
     let mut rng2 = Rng::new(123);
-    let restored = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, &mut rng2);
+    let restored = Gpt::new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, &mut rng2);
     restored.load_state(&checkpoint::load_state(&bytes).unwrap());
 
     // 4) gerar de ambos — texto idêntico

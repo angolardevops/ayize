@@ -187,6 +187,16 @@ impl Resolver {
         for f in &prog.functions {
             self.declare_kind(&f.name, SymKind::Global);
         }
+        // Nomes de tipos (type, enum, struct, model, graph, dataset, checkpoint) —
+        // usáveis como construtores ou como valores com campos (MyType { ... }, GPT.layers).
+        for t  in &prog.types       { self.declare_kind(&t.name, SymKind::Global); }
+        for s  in &prog.structs     { self.declare_kind(&s.name, SymKind::Global); }
+        for mdl in &prog.models     { self.declare_kind(&mdl.name, SymKind::Global); }
+        for g  in &prog.graphs      { self.declare_kind(&g.name, SymKind::Global); }
+        for ds in &prog.datasets    { self.declare_kind(&ds.name, SymKind::Global); }
+        for ck in &prog.checkpoints { self.declare_kind(&ck.name, SymKind::Global); }
+        // Builtin de reflexão exposto pela linguagem
+        self.declare_kind("__reflect__", SymKind::Global);
         // Variantes de `enum` (`Circle`, `Empty`) — construtores/valores globais.
         for e in &prog.enums {
             for v in &e.variants {
@@ -201,6 +211,22 @@ impl Resolver {
             for m in &t.methods {
                 self.resolve_fn_body(m);
             }
+        }
+        // v0.3: métodos de impl blocks
+        for blk in &prog.impl_blocks {
+            for m in &blk.methods {
+                self.resolve_fn_body(m);
+            }
+        }
+        // v0.3: expressões nos campos de model/dataset/checkpoint
+        for mdl in &prog.models {
+            for (_, expr) in &mdl.fields { self.resolve_expr(expr); }
+        }
+        for ds in &prog.datasets {
+            for (_, expr) in &ds.fields { self.resolve_expr(expr); }
+        }
+        for ckpt in &prog.checkpoints {
+            for (_, expr) in &ckpt.fields { self.resolve_expr(expr); }
         }
         // O escopo global é descartado SEM avisar: nomes de funções são API
         // (entry points), não "variáveis não usadas".
@@ -390,7 +416,7 @@ impl Resolver {
             Expr::Call { callee, args } => {
                 self.resolve_expr(callee);
                 for a in args {
-                    self.resolve_expr(a);
+                    self.resolve_expr(a.expr());
                 }
             }
             // Lambda: novo escopo com os parâmetros; o corpo vê o exterior (captura).
@@ -442,6 +468,14 @@ impl Resolver {
             Expr::Try { expr } => self.resolve_expr(expr),
             Expr::Recv(e) => self.resolve_expr(e),
             Expr::Go(e) => self.resolve_expr(e),
+            Expr::Train { model, config } | Expr::Finetune { model, config } => {
+                self.resolve_expr(model);
+                for (_, e) in config { self.resolve_expr(e); }
+            }
+            Expr::Infer { model, input } | Expr::Embed { model, input } => {
+                self.resolve_expr(model);
+                self.resolve_expr(input);
+            }
             Expr::MakeChan(cap) => {
                 if let Some(c) = cap {
                     self.resolve_expr(c);

@@ -4,8 +4,9 @@
 //! sintaticamente válido (é a serialização de uma AST). É idempotente.
 
 use ayize_parser::ast::{
-    BinOp, Block, Contract, Dim, EnumDecl, Expr, Function, MethodSig, Pattern, SelectOp, Stmt,
-    Type, TypeDecl, UnOp,
+    BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Function,
+    GraphDecl, ImplBlock, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
+    StructDecl, Type, TypeDecl, UnOp,
 };
 
 /// Formata um padrão de `match`.
@@ -34,7 +35,7 @@ const IND: &str = "    "; // 4 espaços
 pub fn format_program(src: &str) -> Result<String, String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lexing error: {e:?}"))?;
     let prog = Parser::new(toks)
-        .parse_program()
+        .parse_script()
         .map_err(|e| format!("parsing error: {e:?}"))?;
     // Os `import`s vêm primeiro e NÃO podem ser descartados (pilar: sem perdas — formatar
     // um programa nunca pode partir as suas dependências). Sem `as`, o binding é o módulo.
@@ -53,6 +54,13 @@ pub fn format_program(src: &str) -> Result<String, String> {
     let mut items: Vec<String> = prog.contracts.iter().map(fmt_contract).collect();
     items.extend(prog.enums.iter().map(fmt_enum_decl));
     items.extend(prog.types.iter().map(fmt_type_decl));
+    // v0.3: novos construtos
+    items.extend(prog.structs.iter().map(fmt_struct_decl));
+    items.extend(prog.impl_blocks.iter().map(fmt_impl_block));
+    items.extend(prog.models.iter().map(fmt_model_decl));
+    items.extend(prog.graphs.iter().map(fmt_graph_decl));
+    items.extend(prog.datasets.iter().map(fmt_dataset_decl));
+    items.extend(prog.checkpoints.iter().map(fmt_checkpoint_decl));
     items.extend(prog.functions.iter().map(fmt_function));
 
     let body = items.join("\n\n");
@@ -64,6 +72,91 @@ pub fn format_program(src: &str) -> Result<String, String> {
 }
 
 /// Formata `enum Nome { Variante, Variante(Tipo, ...), ... }`.
+// ── v0.3 formatters ──────────────────────────────────────────────────────────
+
+fn fmt_struct_decl(s: &StructDecl) -> String {
+    let mut out = String::new();
+    for ann in &s.annotations { out.push_str(&format!("@{ann}\n")); }
+    if let Some(doc) = &s.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    out.push_str(&format!("struct {} {{\n", s.name));
+    for f in &s.fields {
+        match &f.ty {
+            Some(ty) => out.push_str(&format!("{IND}{}: {}\n", f.name, fmt_type(ty))),
+            None     => out.push_str(&format!("{IND}{}\n", f.name)),
+        }
+    }
+    out.push('}');
+    out
+}
+
+fn fmt_impl_block(b: &ImplBlock) -> String {
+    let mut out = String::new();
+    if let Some(doc) = &b.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    match &b.contract {
+        Some(c) => out.push_str(&format!("impl {} for {} {{\n", c, b.for_type)),
+        None    => out.push_str(&format!("impl {} {{\n", b.for_type)),
+    }
+    for m in &b.methods {
+        for line in fmt_function(m).lines() {
+            out.push_str(&format!("{IND}{line}\n"));
+        }
+    }
+    out.push('}');
+    out
+}
+
+fn fmt_model_decl(m: &ModelDecl) -> String {
+    let mut out = String::new();
+    for ann in &m.annotations { out.push_str(&format!("@{ann}\n")); }
+    if let Some(doc) = &m.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    out.push_str(&format!("model {} {{\n", m.name));
+    for (k, v) in &m.fields {
+        out.push_str(&format!("{IND}{k}: {}\n", fmt_expr(v, 0)));
+    }
+    out.push('}');
+    out
+}
+
+fn fmt_graph_decl(g: &GraphDecl) -> String {
+    let mut out = String::new();
+    if let Some(doc) = &g.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    out.push_str(&format!("graph {} {{\n{IND}", g.name));
+    let nodes: Vec<String> = g.nodes.iter().map(|n| {
+        if n.args.is_empty() {
+            n.name.clone()
+        } else {
+            let args: Vec<String> = n.args.iter().map(|a| fmt_expr(a, 0)).collect();
+            format!("{}({})", n.name, args.join(", "))
+        }
+    }).collect();
+    out.push_str(&nodes.join(" -> "));
+    out.push_str("\n}");
+    out
+}
+
+fn fmt_dataset_decl(d: &DatasetDecl) -> String {
+    let mut out = String::new();
+    for ann in &d.annotations { out.push_str(&format!("@{ann}\n")); }
+    if let Some(doc) = &d.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    out.push_str(&format!("dataset {} {{\n", d.name));
+    for (k, v) in &d.fields {
+        out.push_str(&format!("{IND}{k}: {}\n", fmt_expr(v, 0)));
+    }
+    out.push('}');
+    out
+}
+
+fn fmt_checkpoint_decl(c: &CheckpointDecl) -> String {
+    let mut out = String::new();
+    if let Some(doc) = &c.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
+    out.push_str(&format!("checkpoint {} {{\n", c.name));
+    for (k, v) in &c.fields {
+        out.push_str(&format!("{IND}{k}: {}\n", fmt_expr(v, 0)));
+    }
+    out.push('}');
+    out
+}
+
 fn fmt_enum_decl(e: &EnumDecl) -> String {
     let mut s = String::new();
     if let Some(doc) = &e.doc {
@@ -484,7 +577,10 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
             format!("{}{op}{}", fmt_expr(start, 4), fmt_expr(end, 4))
         }
         Expr::Call { callee, args } => {
-            let a: Vec<String> = args.iter().map(|x| fmt_expr(x, 0)).collect();
+            let a: Vec<String> = args.iter().map(|x| match x {
+                ayize_parser::ast::CallArg::Positional(e) => fmt_expr(e, 0),
+                ayize_parser::ast::CallArg::Named(n, e) => format!("{n}: {}", fmt_expr(e, 0)),
+            }).collect();
             format!("{}({})", fmt_expr(callee, 15), a.join(", "))
         }
         Expr::Lambda { params, body } => {
@@ -529,6 +625,19 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
         Expr::Recv(e) => format!("<- {}", fmt_expr(e, 13)),
         Expr::Go(e) => format!("spawn go {}", fmt_expr(e, 13)),
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            let kw = if matches!(e, Expr::Train { .. }) { "train" } else { "finetune" };
+            let fields: Vec<String> = config.iter()
+                .map(|(k, v)| format!("    {k}: {}", fmt_expr(v, 0)))
+                .collect();
+            format!("{kw} {} {{\n{}\n}}", fmt_expr(model, 14), fields.join(",\n"))
+        }
+        Expr::Infer { model, input } => {
+            format!("infer {} on {}", fmt_expr(model, 14), fmt_expr(input, 0))
+        }
+        Expr::Embed { model, input } => {
+            format!("embed {} on {}", fmt_expr(model, 14), fmt_expr(input, 0))
+        }
         Expr::MakeChan(cap) => match cap {
             Some(c) => format!("chan({})", fmt_expr(c, 0)),
             None => "chan()".to_string(),
