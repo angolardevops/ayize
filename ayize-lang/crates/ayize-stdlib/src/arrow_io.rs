@@ -109,6 +109,33 @@ pub fn frame_to_batch(f: &Frame) -> Result<RecordBatch, String> {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), cols).map_err(map_err)
 }
 
+/// Converte dias desde 1970-01-01 para "YYYY-MM-DD" sem dependências externas.
+fn days_to_iso_date(days: i64) -> String {
+    // Algoritmo de Richards para converter julian day number em data civil.
+    let jdn = days + 2_440_588; // offset para Julian Day Number
+    let a = jdn + 32044;
+    let b = (4 * a + 3) / 146097;
+    let c = a - (146097 * b) / 4;
+    let d = (4 * c + 3) / 1461;
+    let e = c - (1461 * d) / 4;
+    let m = (5 * e + 2) / 153;
+    let day   = e - (153 * m + 2) / 5 + 1;
+    let month = m + 3 - 12 * (m / 10);
+    let year  = 100 * b + d - 4800 + m / 10;
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Converte microssegundos desde epoch UTC para "YYYY-MM-DDTHH:MM:SS".
+fn epoch_micros_to_iso(micros: i64) -> String {
+    let secs  = micros / 1_000_000;
+    let days  = secs.div_euclid(86_400);
+    let rem   = secs.rem_euclid(86_400) as u64;
+    let h = rem / 3600;
+    let m = (rem % 3600) / 60;
+    let s = rem % 60;
+    format!("{}T{h:02}:{m:02}:{s:02}", days_to_iso_date(days))
+}
+
 /// Extrai uma coluna de `Cell` de uma `ArrayRef` Arrow. Um tipo Arrow não mapeado (Date/Timestamp/
 /// Decimal/List/…) é um ERRO — antes virava uma coluna toda-`Null` em SILÊNCIO (o nº de linhas
 /// sobrevivia, mas os dados desapareciam sem diagnóstico: corrupção silenciosa — painel McKinney).
@@ -137,32 +164,35 @@ fn from_array(a: &ArrayRef) -> Result<Vec<Cell>, String> {
     // LargeUtf8 → Str
     } else if let Some(arr) = a.as_any().downcast_ref::<LargeStringArray>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else { Cell::Str(arr.value(i).to_string()) }).collect()
-    // Date32/64 → Str (ISO 8601 aproximado: dias desde epoch)
+    // Date32 → "YYYY-MM-DD" (dias desde 1970-01-01)
     } else if let Some(arr) = a.as_any().downcast_ref::<Date32Array>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            Cell::Str(format!("date:{}", arr.value(i)))
+            let days = arr.value(i) as i64;
+            Cell::Str(days_to_iso_date(days))
         }).collect()
+    // Date64 → "YYYY-MM-DD" (milissegundos desde epoch)
     } else if let Some(arr) = a.as_any().downcast_ref::<Date64Array>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            Cell::Str(format!("date:{}", arr.value(i)))
+            let days = arr.value(i) / 86_400_000;
+            Cell::Str(days_to_iso_date(days))
         }).collect()
-    // Timestamp → Str (microssegundos desde epoch)
+    // Timestamp/micro → "YYYY-MM-DDTHH:MM:SS"
     } else if let Some(arr) = a.as_any().downcast_ref::<TimestampMicrosecondArray>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            Cell::Str(format!("ts:{}", arr.value(i)))
+            Cell::Str(epoch_micros_to_iso(arr.value(i)))
         }).collect()
     } else if let Some(arr) = a.as_any().downcast_ref::<TimestampMillisecondArray>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            Cell::Str(format!("ts:{}", arr.value(i)))
+            Cell::Str(epoch_micros_to_iso(arr.value(i) * 1_000))
         }).collect()
     } else if let Some(arr) = a.as_any().downcast_ref::<TimestampSecondArray>() {
         (0..n).map(|i| if null_at(i) { Cell::Null } else {
-            Cell::Str(format!("ts:{}", arr.value(i)))
+            Cell::Str(epoch_micros_to_iso(arr.value(i) * 1_000_000))
         }).collect()
     } else {
-        // Fallback: tipo não suportado → aviso no campo, sem hard-error
-        eprintln!("ayize parquet: unsupported column type {:?} — reading as null", a.data_type());
-        vec![Cell::Null; n]
+        // Tipo realmente não suportado → retornar Err em vez de silêncio
+        return Err(err(Code::E0563,
+            format!("parquet: unsupported Arrow column type {:?} — use select() to drop or cast before loading", a.data_type())));
     };
     Ok(cells)
 }

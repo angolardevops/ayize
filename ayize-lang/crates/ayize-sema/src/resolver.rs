@@ -20,6 +20,9 @@ const BUILTINS: &[&str] = &[
     "from_bytes",
     "close",
     "recv_ok",
+    // Reflexão: registado em define_program_into; sema deve conhecê-lo.
+    "reflect",
+    "__reflect__",
 ];
 
 /// Categoria de um símbolo declarado num escopo. Distingue parâmetros de funções

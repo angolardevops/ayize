@@ -296,11 +296,10 @@ impl Parser {
             // `infer <model> on <input>` — inferência.
             Some(Token::Infer) => {
                 let model = self.parse_expr(14)?;
-                // `on` é consumido como soft keyword (Ident "on" ou Token::On)
-                match self.peek() {
-                    Some(Token::On) => { self.advance(); }
-                    Some(Token::Ident(s)) if s == "on" => { self.advance(); }
-                    _ => return Err(self.error("expected `on` after model in `infer`")),
+                // `on` é Token::On (hard keyword desde v0.2). O path Ident("on") foi removido
+                // porque Token::On tem prioridade no léxico — o branch Ident nunca disparava.
+                if !self.eat(&Token::On) {
+                    return Err(self.error("expected `on` after model in `infer`"));
                 }
                 let input = self.parse_expr(0)?;
                 Ok(Expr::Infer { model: Box::new(model), input: Box::new(input) })
@@ -308,10 +307,8 @@ impl Parser {
             // `embed <model> on <input>` — extracção de embedding.
             Some(Token::Embed) => {
                 let model = self.parse_expr(14)?;
-                match self.peek() {
-                    Some(Token::On) => { self.advance(); }
-                    Some(Token::Ident(s)) if s == "on" => { self.advance(); }
-                    _ => return Err(self.error("expected `on` after model in `embed`")),
+                if !self.eat(&Token::On) {
+                    return Err(self.error("expected `on` after model in `embed`"));
                 }
                 let input = self.parse_expr(0)?;
                 Ok(Expr::Embed { model: Box::new(model), input: Box::new(input) })

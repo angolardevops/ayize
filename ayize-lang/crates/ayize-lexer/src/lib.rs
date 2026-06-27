@@ -82,33 +82,69 @@ pub fn fmt_source_context(src: &str, span_start: usize, span_end: usize, file: &
 }
 
 /// Converte mensagens técnicas do parser em frases humanas.
-/// "expected Fn" → mensagem legível com sugestão.
+/// A língua é determinada pela variável de ambiente `AYIZE_LANG` (pt | en).
+/// Por omissão: inglês (pesquisável globalmente; pt disponível como opt-in).
 pub fn improve_parse_msg(raw: &str) -> String {
-    // Casos exactos primeiro
+    let use_pt = std::env::var("AYIZE_LANG").map(|v| v == "pt").unwrap_or(false);
+    if use_pt {
+        improve_parse_msg_pt(raw)
+    } else {
+        improve_parse_msg_en(raw)
+    }
+}
+
+fn improve_parse_msg_en(raw: &str) -> String {
     if raw == "expected Fn" {
-        return "top-level statement inesperado — em modo script, escreve statements directamente;\
-                \n  se quiseres uma função explícita: `fn nome(...) { ... }`".into();
+        return "unexpected top-level statement — in script mode write statements directly;\
+                \n  for an explicit function: `fn name(...) { ... }`".into();
+    }
+    if raw == "expected Eq" || raw.starts_with("expected Eq") {
+        return "missing `=` — in a `let name = value` declaration or `name = value` assignment".into();
+    }
+    if raw.starts_with("expected an expression") {
+        if let Some(found) = raw.split(", found ").nth(1) {
+            let tok = found.replace("Some(", "").replace(')', "").replace("Token::", "")
+                .replace("RBrace", "`}`").replace("RParen", "`)`")
+                .replace("Comma", "`,`").replace("Colon", "`:`");
+            return format!("unexpected token {tok} — missing a value or expression before this symbol");
+        }
+        return "expected an expression (value, variable or operation) here".into();
+    }
+    if raw.starts_with("expected LBrace") { return "missing `{` to open a block".into(); }
+    if raw.starts_with("expected RBrace") {
+        return "missing `}` to close the block — check that every `{` has a matching `}`".into();
+    }
+    if raw.starts_with("expected LParen") {
+        return "missing `(` — in a call `fn(args)` or declaration `fn name(`.".into();
+    }
+    if raw.starts_with("expected RParen") {
+        return "missing `)` — close the argument list or declaration".into();
+    }
+    if raw.starts_with("expected ") {
+        let what = raw.trim_start_matches("expected ").split(',').next().unwrap_or(raw);
+        return format!("expected `{what}` here");
+    }
+    raw.replace("Some(", "").replace("Token::", "").replace(')', "")
+}
+
+fn improve_parse_msg_pt(raw: &str) -> String {
+    if raw == "expected Fn" {
+        return "statement de topo inesperado — em modo script escreve directamente;\
+                \n  para função explícita: `fn nome(...) { ... }`".into();
     }
     if raw == "expected Eq" || raw.starts_with("expected Eq") {
         return "falta `=` — numa declaração `let nome = valor` ou atribuição `nome = valor`".into();
     }
     if raw.starts_with("expected an expression") {
-        // "expected an expression, found Some(RBrace)" → token inesperado encontrado
         if let Some(found) = raw.split(", found ").nth(1) {
-            let tok = found
-                .replace("Some(", "").replace(')', "")
-                .replace("Token::", "")
-                .replace("RBrace", "`}`")
-                .replace("RParen", "`)`")
-                .replace("Comma",  "`,`")
-                .replace("Colon",  "`:`");
+            let tok = found.replace("Some(", "").replace(')', "").replace("Token::", "")
+                .replace("RBrace", "`}`").replace("RParen", "`)`")
+                .replace("Comma", "`,`").replace("Colon", "`:`");
             return format!("token inesperado {tok} — falta um valor ou expressão antes deste símbolo");
         }
         return "esperava uma expressão (valor, variável ou operação) aqui".into();
     }
-    if raw.starts_with("expected LBrace") {
-        return "falta `{` para abrir um bloco".into();
-    }
+    if raw.starts_with("expected LBrace") { return "falta `{` para abrir um bloco".into(); }
     if raw.starts_with("expected RBrace") {
         return "falta `}` para fechar o bloco — verifica se todos os `{` têm o `}` correspondente".into();
     }
@@ -122,10 +158,7 @@ pub fn improve_parse_msg(raw: &str) -> String {
         let what = raw.trim_start_matches("expected ").split(',').next().unwrap_or(raw);
         return format!("esperava `{what}` aqui");
     }
-    // Fallback: limpeza cosmética dos tipos de debug do Rust
-    raw.replace("Some(", "")
-       .replace("Token::", "")
-       .replace(')', "")
+    raw.replace("Some(", "").replace("Token::", "").replace(')', "")
 }
 
 #[cfg(test)]

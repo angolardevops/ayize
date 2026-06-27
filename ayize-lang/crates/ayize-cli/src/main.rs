@@ -544,7 +544,7 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
                 for d in &erros {
                     eprintln!("{}", fmt_diag_python(path, &src, d));
                 }
-                eprintln!("\n{path}: {} error(s) — não foi possível correr o programa.", erros.len());
+                eprintln!("\n{path}: {} error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).", erros.len());
                 return ExitCode::FAILURE;
             }
             // Mostrar avisos mas não bloquear
@@ -585,21 +585,28 @@ fn cmd_check(path: &str) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // Usa o mesmo formato Python-style que cmd_run — File/line/caret/[Exxxx] error/hint.
     match analyse(&src) {
         Ok(diags) if diags.is_empty() => {
-            println!("✓ {path}: no problems");
+            eprintln!("✓ {path}: no problems");
             ExitCode::SUCCESS
         }
         Ok(diags) => {
-            let mut erros = 0;
+            let mut n_errors = 0;
             for d in &diags {
-                let tag = if d.severity == Severity::Error { erros += 1; "error" } else { "warning" };
-                println!("[{}] {}: {}", d.code, tag, d.msg);
+                eprintln!("{}", fmt_diag_python(path, &src, d));
+                if d.is_error() { n_errors += 1; }
             }
-            if erros > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+            if n_errors > 0 {
+                eprintln!("\n{path}: {n_errors} error(s) — static analysis failed.");
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            }
         }
         Err(e) => {
-            eprintln!("{e:?}");
+            // Erro de parse: o contexto de fonte já vem formatado em fmt_driver_error.
+            eprintln!("{}", fmt_driver_error(path, e));
             ExitCode::FAILURE
         }
     }
@@ -679,13 +686,33 @@ fn find_identifier_in_src(src: &str, file: &str, msg: &str) -> String {
 }
 
 /// Dicas contextuais para diagnósticos comuns.
+/// Devolve `true` se AYIZE_LANG=pt (mensagens em português).
+fn use_pt() -> bool {
+    std::env::var("AYIZE_LANG").map(|v| v == "pt").unwrap_or(false)
+}
+
 fn hint_for_diag(d: &Diagnostic) -> String {
     let msg = &d.msg;
-    if msg.contains("is never used") && d.code == "E0431" {
-        return "\n  hint: usa o valor, ou muda o nome para `_nome` para suprimir este aviso".into();
-    }
-    if msg.contains("is never used") && d.code == "E0432" {
-        return "\n  hint: remove a linha `import ...` ou usa o módulo no código".into();
+    if use_pt() {
+        if msg.contains("is never used") && d.code == "E0431" {
+            return "\n  hint: usa o valor, ou muda o nome para `_nome` para suprimir este aviso".into();
+        }
+        if msg.contains("is never used") && d.code == "E0432" {
+            return "\n  hint: remove a linha `import ...` ou usa o módulo no código".into();
+        }
+        if d.code == "W0020" {
+            return "\n  hint: usa `struct T { }` para dados puros e `impl Contract for T { }` para comportamento".into();
+        }
+    } else {
+        if msg.contains("is never used") && d.code == "E0431" {
+            return "\n  hint: use the value, or prefix the name with `_` to suppress this warning".into();
+        }
+        if msg.contains("is never used") && d.code == "E0432" {
+            return "\n  hint: remove the `import ...` line or use the module in the code".into();
+        }
+        if d.code == "W0020" {
+            return "\n  hint: use `struct T { }` for pure data and `impl Contract for T { }` for behaviour".into();
+        }
     }
     String::new()
 }
@@ -759,25 +786,32 @@ fn fmt_runtime_error(file: &str, src: &str, e: &str) -> String {
 
 /// Dicas contextuais para erros de runtime comuns.
 fn runtime_hint(msg: &str) -> Option<&'static str> {
+    let pt = use_pt();
     if msg.contains("has no method") {
         if msg.contains("map") {
-            return Some("métodos de mapa disponíveis: get, keys, values, len, remove");
+            return Some(if pt { "métodos de mapa disponíveis: get, keys, values, len, remove" }
+                        else   { "available map methods: get, keys, values, len, remove" });
         }
         if msg.contains("list") || msg.contains("List") {
-            return Some("métodos de lista disponíveis: len, push, pop, map, filter, find, sort, contains, join");
+            return Some(if pt { "métodos de lista disponíveis: len, push, pop, map, filter, find, sort, contains, join" }
+                        else   { "available list methods: len, push, pop, map, filter, find, sort, contains, join" });
         }
         if msg.contains("string") || msg.contains("Str") {
-            return Some("métodos de string: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float");
+            return Some(if pt { "métodos de string: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" }
+                        else   { "string methods: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" });
         }
     }
     if msg.contains("not found") || msg.contains("undefined") {
-        return Some("verifica se a variável foi declarada com `let nome = valor` antes de ser usada");
+        return Some(if pt { "verifica se a variável foi declarada com `let nome = valor` antes de ser usada" }
+                    else   { "check that the variable was declared with `let name = value` before use" });
     }
     if msg.contains("cannot call") {
-        return Some("apenas funções e closures podem ser chamadas com `(...)` — verifica o tipo do valor");
+        return Some(if pt { "apenas funções e closures podem ser chamadas com `(...)` — verifica o tipo do valor" }
+                    else   { "only functions and closures can be called with `(...)` — check the value's type" });
     }
     if msg.contains("index out of bounds") || msg.contains("out of range") {
-        return Some("índices de lista começam em 0; usa índices negativos para contar do fim (-1 = último)");
+        return Some(if pt { "índices de lista começam em 0; usa índices negativos para contar do fim (-1 = último)" }
+                    else   { "list indices start at 0; use negative indices to count from the end (-1 = last)" });
     }
     None
 }

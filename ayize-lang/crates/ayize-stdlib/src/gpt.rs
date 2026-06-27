@@ -388,7 +388,7 @@ pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f64) -> (f64
 /// sequências podem até ter comprimentos diferentes (sem padding).
 pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
-    assert!(!batch.is_empty(), "E0411: training batch must not be empty");
+    if batch.is_empty() { return (0.0, 0.0); }
     let b = batch.len() as f64;
     let mut opt = Adam::new(gpt.params(), lr);
     let mut rng = Rng::new(1234);
@@ -398,6 +398,11 @@ pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f
         // soma as loss das sequências do lote num único grafo
         let mut total: Option<Var> = None;
         for ids in batch {
+            // Cada sequência deve ter >= 2 tokens e caber no block_size.
+            if ids.len() < 2 { continue; }
+            let ids = if ids.len() > gpt.block_size + 1 {
+                &ids[ids.len() - (gpt.block_size + 1)..]
+            } else { ids };
             let inputs = &ids[..ids.len() - 1];
             let targets: Vec<usize> = ids[1..].to_vec();
             let ce = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
@@ -446,8 +451,12 @@ pub fn train_batch_distributed<T: crate::transport::Transport>(
         opt.zero_grad();
         let mut total: Option<Var> = None;
         for ids in local_batch {
-            let inputs = &ids[..ids.len() - 1];
-            let targets: Vec<usize> = ids[1..].to_vec();
+            if ids.len() < 2 { continue; }
+            let ids_slice = if ids.len() > gpt.block_size + 1 {
+                &ids[ids.len() - (gpt.block_size + 1)..]
+            } else { ids.as_slice() };
+            let inputs = &ids_slice[..ids_slice.len() - 1];
+            let targets: Vec<usize> = ids_slice[1..].to_vec();
             let ce = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
             total = Some(match total {
                 None => ce,
@@ -486,7 +495,7 @@ pub fn train_batch_distributed<T: crate::transport::Transport>(
 /// apenas modelar o prompt. Devolve (loss_inicial, loss_final).
 pub fn finetune_instruction(gpt: &Gpt, examples: &[(Vec<usize>, Vec<usize>)], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
-    assert!(!examples.is_empty(), "E0411: instruction set must not be empty");
+    if examples.is_empty() { return (0.0, 0.0); } // guard sem panic
     let b = examples.len() as f64;
     let mut opt = Adam::new(gpt.params(), lr);
     let mut rng = Rng::new(1234);
@@ -725,6 +734,11 @@ impl Llama {
 /// Treina o `Llama` a prever o próximo token (Adam). Devolve (loss_inicial, final).
 pub fn train_next_token_llama(m: &Llama, ids: &[usize], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
+    // Mesmo guard que train_next_token: truncar ao block_size e garantir >= 2 tokens.
+    if ids.len() < 2 { return (0.0, 0.0); }
+    let ids = if ids.len() > m.block_size + 1 {
+        &ids[ids.len() - (m.block_size + 1)..]
+    } else { ids };
     let inputs = &ids[..ids.len() - 1];
     let targets: Vec<usize> = ids[1..].to_vec();
     let mut opt = Adam::new(m.params(), lr);
@@ -752,6 +766,8 @@ pub struct Classifier {
 }
 
 impl Classifier {
+    /// Cria um classificador do zero. `n_layers=1` por defeito (API posicional legada).
+    /// Para modelos multi-layer, usar `Classifier::new_multi` ou `Classifier::from_gpt`.
     pub fn new(
         vocab: usize,
         d: usize,
@@ -761,15 +777,26 @@ impl Classifier {
         num_classes: usize,
         rng: &mut Rng,
     ) -> Self {
-        let body = Gpt::new(vocab, d, block_size, hidden, heads, 1, rng);
+        Self::new_multi(vocab, d, block_size, hidden, heads, 1, num_classes, rng)
+    }
+
+    /// Cria um classificador com N camadas transformer.
+    pub fn new_multi(
+        vocab: usize, d: usize, block_size: usize, hidden: usize,
+        heads: usize, n_layers: usize, num_classes: usize, rng: &mut Rng,
+    ) -> Self {
+        let body = Gpt::new(vocab, d, block_size, hidden, heads, n_layers.max(1), rng);
         let head = Linear::new(d, num_classes, rng);
         Classifier { body, head, num_classes }
     }
 
-    /// Cria um classificador a partir de um modelo-base existente.
-    /// O `body` partilha a mesma arquitectura; a cabeça linear é inicializada de novo.
+    /// Cria um classificador a partir de um modelo-base existente e **transfere os pesos**
+    /// do backbone pré-treinado (estilo Raschka cap. 6: LM → classificador com transferência).
+    /// A cabeça linear é inicializada aleatoriamente; o backbone começa com os pesos de `base`.
     pub fn from_gpt(base: &Gpt, num_classes: usize, rng: &mut Rng) -> Self {
         let body = Gpt::new(base.vocab, base.d, base.block_size, base.hidden(), base.heads, base.n_layers, rng);
+        // Transferir pesos do backbone pré-treinado (não re-inicializar aleatoriamente)
+        body.load_state(&base.state().into_iter().collect());
         let head = Linear::new(base.d, num_classes, rng);
         Classifier { body, head, num_classes }
     }
@@ -805,7 +832,7 @@ impl Classifier {
 /// Devolve (loss_inicial, loss_final, exatidão no conjunto de treino).
 pub fn finetune_classifier(clf: &Classifier, examples: &[(Vec<usize>, usize)], steps: usize, lr: f64) -> (f64, f64, f64) {
     use crate::optim::Adam;
-    assert!(!examples.is_empty(), "E0411: classification set must not be empty");
+    if examples.is_empty() { return (0.0, 0.0, 0.0); } // guard sem panic
     let b = examples.len() as f64;
     let mut opt = Adam::new(clf.params(), lr);
     let mut rng = Rng::new(1234);
@@ -814,11 +841,12 @@ pub fn finetune_classifier(clf: &Classifier, examples: &[(Vec<usize>, usize)], s
         opt.zero_grad();
         let mut total: Option<Var> = None;
         for (ids, label) in examples {
+            if ids.is_empty() { continue; } // sequência vazia: ignorar sem panic
             let logits = clf.class_logits(ids, true, &mut rng); // [seq, num_classes]
             let targets = vec![*label; ids.len()];
             // só o último token classifica (a sua representação vê toda a sequência).
             let mut mask = vec![false; ids.len()];
-            *mask.last_mut().unwrap() = true;
+            if let Some(last_mask) = mask.last_mut() { *last_mask = true; }
             let ce = ag::cross_entropy_masked(&logits, &targets, &mask);
             total = Some(match total {
                 None => ce,
