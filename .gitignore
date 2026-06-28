@@ -1,14 +1,125 @@
-# Artefactos de build Rust
-ayize-lang/target/
+# ═══════════════════════════════════════════════════════════
+#  Ayize Tutor — .gitignore
+#  Cobre: build Rust, extensões IDE, harness, Python/vLLM,
+#         artefactos de CI/release, OS e editores.
+# ═══════════════════════════════════════════════════════════
 
-# Extensão VSCode (build TypeScript / pacote)
+# ─── Rust build ─────────────────────────────────────────────
+ayize-lang/target/
+ayize-lang/**/*.profraw
+ayize-lang/**/*.profdata
+ayize-lang/dist/
+# artefactos de testes de conformance
+ayize-lang/conformance/*.actual
+ayize-lang/conformance/*.diff
+
+# ─── Extensão VSCode / Antigravity IDE ──────────────────────
 **/node_modules/
 ayize-lang/tools/vscode-extension/out/
 *.vsix
+# lock gerado pelo npm ci (não versionar no tutor, só na extensão)
+# (descomenta se quiseres versionar o lock da extensão)
+# ayize-lang/tools/vscode-extension/package-lock.json
 
-# REPL / estado local
-.iayize_history
+# ─── Harness — worktrees de agentes ─────────────────────────
+# Os worktrees são criados em runtime pelos agentes Claude Code;
+# não devem ser commitados (são clones temporários do repo).
+.claude/worktrees/
 
-# Sistema operativo / editores
-.DS_Store
+# ─── Ficheiros de ambiente local ────────────────────────────
+.ayize-env
+~/.ayize-env
+# bootstrap.sh cria este ficheiro em $HOME; mas se alguém o
+# criar localmente no repo, ignorar também:
+.env
+.env.*
+!.env.example
+
+# ─── Python / vLLM ──────────────────────────────────────────
+.ayize-vllm/
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+*.whl
+venv/
+.venv/
+
+# ─── Benchmarks e profiling ─────────────────────────────────
+criterion/
+flamegraph.svg
+perf.data
+perf.data.old
+*.folded
+*.svg
+
+# ─── Logs e relatórios de CI ────────────────────────────────
+*.log
+*.log.*
+logs/
+test-results/
+junit*.xml
+coverage/
+lcov.info
+tarpaulin-report.html
+
+# ─── Binários e releases locais ─────────────────────────────
+ayize-linux-x86_64
+ayize-*.tar.gz
+*.deb
+*.rpm
+*.AppImage
+
+# ─── IDEs e editores ────────────────────────────────────────
+# VSCode / Antigravity (configurações de workspace pessoais)
+.vscode/settings.json
+.vscode/launch.json
+.vscode/tasks.json
+.antigravity/settings.json
+# Cursor
+.cursor/chat/
+# JetBrains
+.idea/
+*.iml
+# Vim / Neovim
 *.swp
+*.swo
+*~
+# Emacs
+\#*\#
+.\#*
+# Helix
+.helix/
+
+# ─── macOS / Linux / Windows ────────────────────────────────
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V8
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# ─── Ficheiros temporários e backups ────────────────────────
+*.bak
+*.orig
+*.tmp
+*.temp
+/tmp/
+
+# ─── Credenciais e segredos ─────────────────────────────────
+*.pem
+*.key
+*.p12
+*.pfx
+.secrets
+secrets/
+credentials.json
+
+# ─── REPL e histórico ───────────────────────────────────────
+.iayize_history
+.ayize_repl_history
