@@ -98,7 +98,9 @@
       "Bash(mkdir -p /home/walter/ngolacloud/docs/ayize-tutor/.claude/skills/ayize-doc-sync)",
       "Bash(mkdir -p /home/walter/ngolacloud/docs/ayize-tutor/.claude/skills/ayize-release)",
       "Bash(chmod +x /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/bootstrap.sh)",
-      "Bash(bash -n /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/bootstrap.sh)"
+      "Bash(bash -n /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/bootstrap.sh)",
+      "Bash(chmod +x ~/.ayize/bin/ayize)",
+      "Bash(code --install-extension /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/tools/vscode-extension/ayize-0.2.2.vsix --force)"
     ],
     "additionalDirectories": [
       "/home/walter/ngolacloud/docs/ayize-tutor",
