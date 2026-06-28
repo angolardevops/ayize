@@ -73,6 +73,7 @@ pub mod vec;
 pub mod uuid;
 pub mod time;
 pub mod tokenizer;
+pub mod testkit;
 
 pub use json::Json;
 pub use random::Rng;

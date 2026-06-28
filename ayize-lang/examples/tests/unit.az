@@ -1,0 +1,133 @@
+// Ayize Unit Tests — estilo moderno (describe/it/expect)
+// CORRE: ayize test examples/tests/unit.az
+
+import test
+
+// ── 1. Suite básica ──────────────────────────────────────────────────────────
+test.describe("aritmética", fn() {
+    test.it("soma inteiros", fn() {
+        let r = test.expect(1 + 1)
+        r.to_equal(2)
+    })
+
+    test.it("potência **", fn() {
+        test.expect(2 ** 10).to_equal(1024)
+    })
+
+    test.it("módulo %", fn() {
+        test.expect(17 % 5).to_equal(2)
+    })
+
+    test.it("float division", fn() {
+        test.expect(10.0 / 4.0).to_be_between(2.4, 2.6)
+    })
+
+    test.it("operadores lógicos", fn() {
+        test.expect(true && !false).to_be_truthy()
+        test.expect(false || false).to_be_falsy()
+    })
+})
+
+// ── 2. Strings ────────────────────────────────────────────────────────────────
+test.describe("strings", fn() {
+    test.it("interpolação", fn() {
+        let nome = "Ayize"
+        test.expect("Olá, ${nome}!").to_equal("Olá, Ayize!")
+    })
+
+    test.it("métodos", fn() {
+        test.expect("  AYIZE  ".trim().lower()).to_equal("ayize")
+        test.expect("a,b,c".split(",")).to_have_length(3)
+        test.expect("hello world").to_contain("world")
+        test.expect("ayize").to_start_with("ay")
+        test.expect("ayize").to_end_with("ze")
+    })
+
+    test.it("to_int funciona", fn() {
+        let n = "42".to_int().unwrap_or(-1)
+        test.expect(n).to_equal(42)
+    })
+
+    test.it("to_int falha graciosamente", fn() {
+        let n = "abc".to_int().unwrap_or(-1)
+        test.expect(n).to_equal(-1)
+    })
+})
+
+// ── 3. Listas ─────────────────────────────────────────────────────────────────
+test.describe("listas", fn() {
+    test.it("indexação", fn() {
+        let xs = [10, 20, 30]
+        test.expect(xs[0]).to_equal(10)
+        test.expect(xs[-1]).to_equal(30)
+    })
+
+    test.it("map e filter", fn() {
+        let xs = [1, 2, 3, 4, 5]
+        let evens = xs.filter(fn(x) => x % 2 == 0)
+        test.expect(evens).to_equal([2, 4])
+
+        let doubled = xs.map(fn(x) => x * 2)
+        test.expect(doubled[0]).to_equal(2)
+        test.expect(doubled).to_have_length(5)
+    })
+
+    test.it("contains", fn() {
+        test.expect(3 in [1, 2, 3]).to_be_truthy()
+        test.expect(99 in [1, 2, 3]).to_be_falsy()
+    })
+
+    test.it("comprimento", fn() {
+        test.expect([]).to_be_empty()
+        test.expect([1, 2, 3]).to_have_length(3)
+    })
+})
+
+// ── 4. Erros como valores ─────────────────────────────────────────────────────
+test.describe("Result e ?", fn() {
+    test.it("Ok contém valor", fn() {
+        let r = Ok(42)
+        test.expect(r).to_be_ok()
+    })
+
+    test.it("Err sinaliza falha", fn() {
+        let r = Err("algo correu mal")
+        test.expect(r).to_be_err()
+    })
+
+    test.it("unwrap_or funciona", fn() {
+        test.expect(unwrap_or(Ok(7), 0)).to_equal(7)
+        test.expect(unwrap_or(Err("x"), 99)).to_equal(99)
+    })
+})
+
+// ── 5. Mapas ──────────────────────────────────────────────────────────────────
+test.describe("mapas", fn() {
+    test.it("get devolve valor", fn() {
+        let m = { "a": 1, "b": 2 }
+        test.expect(m.get("a")).to_equal(1)
+    })
+
+    test.it("keys preserva ordem", fn() {
+        let m = { "x": 10, "y": 20, "z": 30 }
+        test.expect(m.keys()).to_equal(["x", "y", "z"])
+    })
+})
+
+// ── 6. todo e skip ────────────────────────────────────────────────────────────
+test.describe("exemplos pendentes", fn() {
+    test.skip("este teste está a ser ignorado intencionalmente")
+    test.todo("implementar suporte a datas nativas")
+})
+
+// ── Estilo clássico (compatibilidade) ─────────────────────────────────────────
+fn test_soma_classica() {
+    assert(1 + 2 == 3, "1+2 deve ser 3")
+}
+
+fn test_pipe_operator() {
+    let dobro = fn(xs) { return xs.map(fn(x) => x * 2) }
+    let r = [1, 2, 3] |> dobro
+    assert(r[0] == 2, "pipe deve funcionar")
+    assert(r.len() == 3, "comprimento preservado")
+}

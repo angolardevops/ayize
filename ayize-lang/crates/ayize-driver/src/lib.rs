@@ -186,11 +186,17 @@ pub fn run_file_display(path: &str) -> Result<String, String> {
     })
 }
 
-/// Corre as funções `fn test_*()` de um ficheiro (na stack grande). Devolve um
-/// `TestOutcome` por teste — a base do `ayize test`.
+/// Corre todos os testes de um ficheiro (na stack grande). Devolve `TestOutcome`
+/// (compat retroactiva) — usa `run_tests_v2` para o output rico.
 pub fn run_tests(path: &str) -> Result<Vec<ayize_interp::TestOutcome>, String> {
     let p = std::path::PathBuf::from(path);
     on_big_stack("test-runner", move || ayize_interp::try_run_tests(&p))
+}
+
+/// Versão rica: inclui timing, kind (unit/fuzz/e2e), path hierárquico.
+pub fn run_tests_v2(path: &str) -> Result<Vec<ayize_interp::TestOutcomeV2>, String> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("test-runner", move || ayize_interp::try_run_tests_v2(&p))
 }
 
 /// Corre as funções `fn bench_*()` de um ficheiro (na stack grande), `iters`

@@ -2,7 +2,7 @@
   "name": "ayize",
   "displayName": "Ayize Language",
   "description": "Suporte para a linguagem Ayize (.az): syntax highlighting, language server (LSP), snippets, and Go-style organize-imports on save.",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "publisher": "ayize",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/angolardevops/ayize" },

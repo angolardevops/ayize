@@ -1,0 +1,111 @@
+// Ayize E2E Tests — testa programas CLI como Cypress testa browsers
+// CORRE: ayize test examples/tests/e2e.az
+
+import e2e
+import test
+import io
+
+// ── Preparação: criar ficheiros de teste via io.write ──────────────────────
+let script_file  = "/tmp/ayize_e2e_script.az"
+let check_file   = "/tmp/ayize_e2e_check.az"
+let clean_file   = "/tmp/ayize_e2e_clean.az"
+let parse_file   = "/tmp/ayize_e2e_parse.az"
+let runtime_file = "/tmp/ayize_e2e_rt.az"
+
+io.write(script_file,  "let x = 42\nprint(x)\n")
+io.write(check_file,   "let n = 42\nprint(\"ok\")\n")
+io.write(clean_file,   "fn main() { print(42) }\n")
+io.write(parse_file,   "let comp 3 <= 10\nprint(comp)\n")
+io.write(runtime_file, "let m = { \"a\": 1 }\nprint(m.has(\"a\"))\n")
+
+// ── Suite 1: ayize run ────────────────────────────────────────────────────────
+
+test.describe("ayize run (CLI e2e)", fn() {
+
+    e2e.it("corre script em modo script e imprime resultado", fn() {
+        let r = e2e.shell("ayize run ${script_file}", timeout_ms: 5000)
+        test.expect(r.exit_code).to_equal(0)
+        test.expect(r.stdout).to_contain("42")
+    })
+
+    e2e.it("programa com erro retorna exit code != 0", fn() {
+        let r = e2e.shell("ayize run ${runtime_file}", timeout_ms: 5000)
+        test.expect(r.exit_code).to_be_greater_than(0)
+    })
+
+    e2e.it("corre exemplo ai_native.az correctamente", fn() {
+        let r = e2e.shell(
+            "ayize run /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/examples/stdlib/ai_native.az",
+            timeout_ms: 30000)
+        test.expect(r.exit_code).to_equal(0)
+        test.expect(r.stdout).to_contain("accuracy")
+    })
+})
+
+// ── Suite 2: ayize fmt ────────────────────────────────────────────────────────
+
+test.describe("ayize fmt (CLI e2e)", fn() {
+
+    e2e.it("formata script e o resultado corre", fn() {
+        io.write("/tmp/ayize_fmt_test.az", "let x=10\nlet y=20\nprint(x+y)\n")
+        let fmt = e2e.shell("ayize fmt /tmp/ayize_fmt_test.az", timeout_ms: 5000)
+        test.expect(fmt.exit_code).to_equal(0)
+        let run = e2e.shell("ayize run /tmp/ayize_fmt_test.az", timeout_ms: 5000)
+        test.expect(run.exit_code).to_equal(0)
+        test.expect(run.stdout).to_contain("30")
+    })
+})
+
+// ── Suite 3: ayize check ──────────────────────────────────────────────────────
+
+test.describe("ayize check (CLI e2e)", fn() {
+
+    e2e.it("detecta variável não usada (E0431)", fn() {
+        let r = e2e.shell("ayize check ${check_file}", timeout_ms: 5000)
+        test.expect(r.exit_code).to_equal(1)
+        test.expect(r.stderr).to_contain("E0431")
+    })
+
+    e2e.it("aprova ficheiro limpo (exit 0)", fn() {
+        let r = e2e.shell("ayize check ${clean_file}", timeout_ms: 5000)
+        test.expect(r.exit_code).to_equal(0)
+        test.expect(r.stderr).to_contain("no problems")
+    })
+})
+
+// ── Suite 4: mensagens de erro Python-style ───────────────────────────────────
+
+test.describe("error messages (e2e)", fn() {
+
+    e2e.it("parse error mostra File/line/caret", fn() {
+        let r = e2e.shell("ayize run ${parse_file}", timeout_ms: 5000)
+        test.expect(r.exit_code).to_be_greater_than(0)
+        test.expect(r.stderr).to_contain("File")
+        test.expect(r.stderr).to_contain("SyntaxError")
+        test.expect(r.stderr).to_contain("^")
+    })
+
+    e2e.it("runtime error mostra Traceback e E0542", fn() {
+        let r = e2e.shell("ayize run ${runtime_file}", timeout_ms: 5000)
+        test.expect(r.exit_code).to_be_greater_than(0)
+        test.expect(r.stderr).to_contain("Traceback")
+        test.expect(r.stderr).to_contain("E0542")
+    })
+
+    e2e.it("mensagens em inglês por defeito", fn() {
+        let r = e2e.shell("ayize run ${parse_file}", timeout_ms: 5000)
+        test.expect(r.stderr).to_contain("missing")
+    })
+
+    e2e.it("AYIZE_LANG=pt usa português", fn() {
+        let r = e2e.shell("ayize run ${parse_file}",
+            timeout_ms: 5000, env: { "AYIZE_LANG": "pt" })
+        test.expect(r.stderr).to_contain("falta")
+    })
+})
+
+// ── Suite 5: HTTP e2e (skip — requer servidor) ────────────────────────────────
+
+test.describe("http e2e (requer servidor)", fn() {
+    test.skip("serve doc → 200 HTML (executar com servidor activo)")
+})

@@ -1,0 +1,76 @@
+---
+description: Regras do projecto Ayize para Cursor AI — linguagem AI-native em Rust
+globs: ["**/*.rs", "**/*.az", "**/*.html", "**/*.md"]
+alwaysApply: true
+---
+
+# Ayize — regras para Cursor AI
+
+## Projecto
+
+**Ayize** = linguagem AI-native em Rust. Duas camadas:
+- `ayize-lang/crates/` — o produto (interpretador, compilador, stdlib)
+- `partes/*.html` — tutor interactivo (Rust + Ayize)
+
+## Filtro dos 6 revisores (aplicar em qualquer mudança)
+
+Antes de sugerir código, passa pelo filtro:
+- **Pike:** é simples e ortogonal? Não adiciona um primitivo que já existe de outra forma?
+- **Guido:** é legível? Um leitor novo percebe o que faz sem comentários?
+- **Graydon:** os erros são valores? Há algum `unwrap()`/pânico/silêncio possível?
+- **McKinney:** se é data/linalg, é batch-first e encadeável?
+- **Hugunin:** se é numérico, o shape está correcto e o broadcasting funciona?
+- **Raschka:** se é ML, a math está verificada? A doc é honesta sobre o scope?
+
+## Rust — regras hard
+
+```rust
+// SEMPRE: Result com mensagem informativa
+fn f(x: &str) -> Result<Value, String> {
+    x.parse::<i64>().map_err(|e| format!("f: {e}"))?;
+    // …
+}
+
+// NUNCA
+.unwrap()           // → pânico silencioso
+.expect("msg")      // → pânico (só em testes)
+unsafe { … }        // → justificar inline se inevitável
+```
+
+## Ayize (.az) — regras hard
+
+```ayize
+// Named args obrigatórios com ≥3 parâmetros
+let m = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16,
+                  hidden_dim: 32, heads: 2, layers: 2)
+
+// Expressões AI-native (não .train()/.predict())
+let r = train clf { data: ds, epochs: 400, lr: 0.02 }
+let p = infer clf on [1, 2, 2]   // → r.loss, r.accuracy, r.epochs
+
+// Erros sempre propagados
+let n = s.to_int()?
+```
+
+## HTML (doc/index.html, doc/dev.html)
+
+- Exemplos NUNCA comentados (era bug #10 do panel review — fechado)
+- Keywords v0.3 no regex JS: `struct|impl|model|graph|dataset|checkpoint|reflect`
+- Mudança de API → actualizar exemplo + secção correspondente na mesma sessão
+
+## Comandos de verificação
+
+```bash
+cargo test -p ayize-cli -- conformance   # conformance end-to-end
+cargo test -p ayize-stdlib -- gradient  # gradient checking
+cargo build --release -p ayize-cli      # build do binário
+ayize serve doc                         # ver docs no browser
+ayize serve dev --az                    # internals Rust com .az side-by-side
+```
+
+## Ficheiros que NUNCA deves editar sem ler primeiro
+
+- `ayize-interp/src/value.rs` — o enum Value central
+- `ayize-interp/src/sched.rs` — o scheduler CSP (Mutex/Condvar)
+- `ayize-interp/src/modules.rs` — a ponte (7 kloc)
+- `ayize-stdlib/src/autograd.rs` — o motor de autograd
