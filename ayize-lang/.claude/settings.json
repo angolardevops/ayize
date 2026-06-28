@@ -80,12 +80,31 @@
       "Bash(awk '{sum+=$4;fail+=$7} END {print sum \" tests, \" fail \" failed\"}')",
       "Bash(awk '{s+=$1} END {print \"TOTAL PASSED:\", s}')",
       "Bash(echo \"=== EXIT $? ===\")",
-      "Bash(timeout 2 ayize serve doc --port 18080)"
+      "Bash(timeout 2 ayize serve doc --port 18080)",
+      "Bash(ayize test *)",
+      "Skill(run)",
+      "Skill(run:*)",
+      "Bash(python3 -c \"import sys,json; d=json.load\\(sys.stdin\\); print\\(f'name={d[\\\\\"name\\\\\"]} version={d[\\\\\"version\\\\\"]} description={d.get\\(\\\\\"description\\\\\",\\\\\"\\\\\"\\)}'\\); print\\('contributes.commands:', [c['command'] for c in d.get\\('contributes',{}\\).get\\('commands',[]\\)][:5]\\)\")",
+      "Bash(code --list-extensions)",
+      "Bash(/home/walter/Downloads/Antigravity/Antigravity-x64/antigravity --version)",
+      "Bash(npx --yes vsce --version)",
+      "Bash(ayize serve *)",
+      "Bash(/home/walter/Downloads/Antigravity/Antigravity-x64/antigravity --help)",
+      "Bash(/home/walter/.local/share/antigravity-ide/bin/antigravity-ide --version)",
+      "Bash(/home/walter/.local/share/antigravity-ide/bin/antigravity-ide --install-extension /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/tools/vscode-extension/ayize-0.2.2.vsix --force)",
+      "Bash(mkdir -p /home/walter/ngolacloud/docs/ayize-tutor/.claude/skills/ayize-fix)",
+      "Bash(mkdir -p /home/walter/ngolacloud/docs/ayize-tutor/.claude/skills/ayize-stdlib-add)",
+      "Bash(mkdir -p /home/walter/ngolacloud/docs/ayize-tutor/.claude/skills/ayize-test)",
+      "Bash(mkdir -p /home/walter/ngolacloud/docs/ayize-tutor/.claude/skills/ayize-doc-sync)",
+      "Bash(mkdir -p /home/walter/ngolacloud/docs/ayize-tutor/.claude/skills/ayize-release)",
+      "Bash(chmod +x /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/bootstrap.sh)",
+      "Bash(bash -n /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/bootstrap.sh)"
     ],
     "additionalDirectories": [
       "/home/walter/ngolacloud/docs/ayize-tutor",
       "/home/walter/ngolacloud/ayize-lab/01-hello/src",
-      "/home/walter/.ayize/bin"
+      "/home/walter/.ayize/bin",
+      "/home/walter/.claude/projects/-home-walter-ngolacloud-docs-ayize-tutor-ayize-lang/memory"
     ]
   }
 }

@@ -604,33 +604,91 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
     Ok(last)
 }
 
-/// O resultado de um teste: `(nome, Ok(()) se passou | Err(mensagem) se falhou)`.
+/// Resultado de um teste individual (Ayize Test Suite 2.0).
+#[derive(Debug, Clone)]
+pub struct TestOutcomeV2 {
+    /// Caminho hierárquico — `["Suite A", "it deve fazer X"]` ou `["test_name"]`.
+    pub path: Vec<String>,
+    pub passed: bool,
+    pub error: Option<String>,
+    pub duration_ms: u64,
+    /// "unit" | "fuzz" | "e2e" | "skip" | "todo"
+    pub kind: String,
+    /// Casos testados (apenas para fuzz).
+    pub fuzz_cases: Option<u64>,
+}
+
+/// Compatibilidade retroactiva com código que usa `(String, Result<(), String>)`.
 pub type TestOutcome = (String, Result<(), String>);
 
-/// Corre todas as funções de teste de um ficheiro (`fn test_*()`), cada uma num
-/// programa carregado. Devolve um `TestOutcome` por teste. Um teste **passa** se
-/// correr sem erro (usa `assert(...)` para validar).
+/// Corre todas as funções de teste de um ficheiro.
+/// Suporta dois estilos em simultâneo:
+/// - **Clássico**: `fn test_*()` descobertos pelo nome
+/// - **Moderno** (Ayize Test Suite 2.0): `test.describe(...)` / `test.it(...)`
+///   chamados como top-level statements que populam o `TestState` thread-local.
 pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
+    let results = try_run_tests_v2(path)?;
+    Ok(results.into_iter().map(|r| {
+        let name = r.path.join(" › ");
+        let outcome = if r.passed { Ok(()) } else { Err(r.error.unwrap_or_default()) };
+        (name, outcome)
+    }).collect())
+}
+
+/// Versão rica — devolve `TestOutcomeV2` com timing, kind e nested path.
+pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
     let src = std::fs::read_to_string(path)
         .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let prog = parse_src(&src)?;
-    let names: Vec<String> = prog
-        .functions
-        .iter()
+
+    // Iniciar TestState (limpa resultados de sessões anteriores)
+    ayize_stdlib::testkit::TestState::begin();
+
+    let g = try_load_base(&src, Some(base))?;
+
+    // 1. Correr o ficheiro completo em modo script — executa describe/it/fuzz/e2e
+    //    que estejam ao nível de topo (fora de fn test_*).
+    let has_main = prog.functions.iter().any(|f| f.name == "main");
+    let has_top_stmts = !prog.functions.iter().filter(|f| f.name == "main").next()
+        .map(|f| f.body.is_empty()).unwrap_or(true);
+    // Executar main() se existir, ou executar statements de topo via repl_eval
+    if has_main {
+        let _ = repl_eval(&g, "main()", Some(base));
+    }
+
+    // 2. Descobrir e correr funções `fn test_*()` (estilo clássico)
+    let test_fns: Vec<String> = prog.functions.iter()
         .map(|f| f.name.clone())
         .filter(|n| n.starts_with("test_"))
         .collect();
-    let g = try_load_base(&src, Some(base))?;
-    let mut out = Vec::new();
-    for name in names {
+
+    for name in test_fns {
+        let start = std::time::Instant::now();
         let result = match lookup(&g, &name) {
             Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
             None => Err("test function vanished".to_string()),
         };
-        out.push((name, result));
+        let ms = start.elapsed().as_millis() as u64;
+        let (passed, error) = match result {
+            Ok(()) => (true, None),
+            Err(e) => (false, Some(e)),
+        };
+        ayize_stdlib::testkit::TestState::record(
+            name.clone(), passed, error, ms, "unit"
+        );
     }
-    Ok(out)
+
+    // 3. Drenar todos os resultados (describe/it + fn test_*)
+    let raw = ayize_stdlib::testkit::TestState::drain();
+    Ok(raw.into_iter().map(|r| TestOutcomeV2 {
+        path: r.path,
+        passed: r.passed,
+        error: r.error,
+        duration_ms: r.duration_ms,
+        kind: r.kind.to_string(),
+        fuzz_cases: r.fuzz_cases,
+    }).collect())
 }
 
 /// O resultado de um benchmark: `(nome, Ok(nanos_por_iteração) | Err(mensagem))`.

@@ -236,7 +236,7 @@ ayize --version    # ayize 0.43.0</code></pre>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
   <tr><td><code>ayize fmt [--check]</code></td><td>formata o código (expande scripts para a forma canónica)</td></tr>
   <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code></td></tr>
-  <tr><td><code>ayize serve doc</code></td><td>abre esta documentação no browser</td></tr>
+  <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
 
 <h2 id="first">Primeiro programa</h2>
@@ -779,8 +779,8 @@ let ids = tok.encode("ayize")          // → list[int]
 print(tok.decode(ids))                 // round-trip sem perdas</code></pre>
 <h3>2 · Construir o modelo</h3>
 <pre><code>import gpt
-// gpt.new(vocab, d, block_size, hidden, heads, seed)
-let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)</code></pre>
+// gpt.new(vocab, d, block_size, hidden, heads, n_layers, seed)
+let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, 7)</code></pre>
 <table>
   <tr><th>Parâmetro</th><th>Papel</th></tr>
   <tr><td><code>vocab</code></td><td>tamanho do alfabeto de tokens</td></tr>
@@ -790,8 +790,8 @@ let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)</code></pre>
   <tr><td><code>heads</code></td><td>número de cabeças de atenção</td></tr>
 </table>
 <h3>3 · Treinar</h3>
-<pre><code>let r = m.train(ids, 300, 0.02)        // (ids, steps, lr) → zero-grad·fwd·CE·bwd·Adam
-print("loss ${r["first"]} → ${r["last"]}")   // ~2.7 → perto de 0</code></pre>
+<pre><code>let r = m.train(data: ids, epochs: 300, lr: 0.02)   // → TrainResult
+print("loss = ${r.loss}")                            // loss final (começa ~2.7 → perto de 0)</code></pre>
 <h3>4 · Gerar</h3>
 <pre><code>let out = m.generate(tok.encode("ayize "), 22, 0.0, 0)   // (prompt, n_novos, temperatura, seed)
 print("gerado = ${tok.decode(out)}")</code></pre>
@@ -809,24 +809,23 @@ comportamento (<code>contract</code>/<code>impl</code>) e configuração AI (<co
 
 <h3 id="struct-impl">struct + impl — dados puros e implementação separada</h3>
 <p><code>struct</code> define dados sem métodos inline. Os métodos chegam por <code>impl</code>.</p>
-<pre><code>// Dados puros (sem métodos)
+<pre><code>// Dados puros (sem métodos inline)
 struct Tensor {
     shape    // tipo gradual — omitir = dyn
     dtype
     device
 }
 
-// Comportamento puro
+// Comportamento puro — interface estrutural
 contract Trainable {
     fn train(self, dataset) -&gt; string
     fn predict(self, input) -&gt; int
 }
 
-// Implementação separada — permite múltiplos contratos num tipo
+// Tipo com implementação separada — permite múltiplos contratos
 type GPTClassifier {
     config: string
     num_classes: int
-    fn new(self, n) { return GPTClassifier { config: "gpt", num_classes: n } }
 }
 
 impl Trainable for GPTClassifier {
@@ -835,7 +834,8 @@ impl Trainable for GPTClassifier {
 }
 
 fn main() {
-    let clf = GPTClassifier.new(GPTClassifier, 3)
+    // constrói directamente pelo nome dos campos (sem `new` manual)
+    let clf = GPTClassifier { config: "gpt", num_classes: 3 }
     print(clf.train("my_dataset"))    // "trained on my_dataset"
     print(clf.predict([1, 2, 3]))     // 1
 }</code></pre>
@@ -1197,6 +1197,7 @@ Assenta no módulo <a href="#vec"><code>vec</code></a> (cosseno/top-k).</p>
 <code>docs() -&gt; list[string]</code>, <code>len() -&gt; int</code>. <code>RagChat</code>:
 <code>ask(question: string) -&gt; string</code> (procura + responde com contexto).</p>
 <pre><code>import rag
+import gpt
 
 fn main() {
     let kb = rag.index([
@@ -1207,6 +1208,8 @@ fn main() {
     print(rag.search(kb, "matrizes", 1))     // [o documento do @]
 
     // chat com recuperação: a resposta usa os docs relevantes como contexto
+    let modelo = gpt.model(vocab_size: 64, seq_len: 16, embedding_dim: 32,
+                           hidden_dim: 64, heads: 2, layers: 1).generator()
     let chat = rag.chat(kb, modelo)
     print(chat.ask("o que é o operador @?"))
 }</code></pre>
@@ -1222,11 +1225,14 @@ fn main() {
 <p><code>Agent</code>: <code>ask(prompt: string) -&gt; string</code> (raciocina e chama ferramentas).
 <code>AgentTool</code>: <code>name() -&gt; string</code>, <code>description() -&gt; string</code>.</p>
 <pre><code>import agent
+import gpt
 
 fn main() {
     let soma = agent.tool("soma", "soma dois inteiros", fn(a, b) =&gt; a + b)
     print(soma.name())                  // "soma"
     print(soma.description())           // "soma dois inteiros"
+    let modelo = gpt.model(vocab_size: 64, seq_len: 16, embedding_dim: 32,
+                           hidden_dim: 64, heads: 2, layers: 1).generator()
     let a = agent.create(modelo, [soma])
     print(a.ask("quanto é 2 + 2?"))     // o agente invoca a ferramenta
 }</code></pre>
@@ -1308,16 +1314,24 @@ resultado é idêntico ao treino full-batch (propriedade testada).</p>
 import gpt
 
 fn main() {
-    let m = gpt.new(13, 32, 56, 64, 4, 7)
-    // serve.openai(m, "127.0.0.1:8000")   // POST /v1/chat/completions
+    let m = gpt.model(vocab_size: 13, seq_len: 8, embedding_dim: 32,
+                      hidden_dim: 64, heads: 2, layers: 1)
+    print("modelo pronto (${m.n_layers()} bloco(s))")
+
+    // serve.openai(m, "127.0.0.1:8000")   // descomenta para activar o endpoint
 }</code></pre>
 <p>Com o servidor a correr, qualquer cliente compatível com OpenAI funciona:</p>
-<pre><code class="shell">$ curl http://127.0.0.1:8000/v1/chat/completions \
+<pre><code class="shell">$ ayize run server.az &amp;
+$ curl http://127.0.0.1:8000/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"messages": [{"role": "user", "content": "olá"}]}'</code></pre>
-<p>Com opções (porta, batching) usa <code>serve.model</code>:</p>
+<p>Com opções de batching, usa <code>serve.model</code>:</p>
 <pre><code>import serve
+import gpt
+
 fn main() {
+    let m = gpt.model(vocab_size: 13, seq_len: 8, embedding_dim: 32,
+                      hidden_dim: 64, heads: 2, layers: 1)
     // serve.model(m, "0.0.0.0:8000", { "max_batch": 8, "max_tokens": 256 })
 }</code></pre>
 
@@ -1333,6 +1347,7 @@ fn main() {
   <tr><td><code>math.sin / cos / tan / asin / acos / atan / atan2(y, x)</code></td><td>trigonometria</td></tr>
   <tr><td><code>math.floor / ceil / round(x) -&gt; int</code></td><td>arredondamentos</td></tr>
   <tr><td><code>math.abs / min(a, b) / max(a, b) / clamp(x, lo, hi)</code></td><td>magnitude e limites</td></tr>
+  <tr><td><code>math.gcd(a, b) -&gt; int · math.lcm(a, b) -&gt; int</code></td><td>máximo divisor comum / mínimo múltiplo comum</td></tr>
   <tr><td><code>math.pi · math.e · math.tau · math.inf · math.nan</code></td><td>constantes (float)</td></tr>
 </table>
 <pre><code>import math
@@ -2061,6 +2076,7 @@ transporte de rede) é o plano, especificado nos AEPs 19–25.</p>
   <tr><th>Marco</th><th>O que traz</th><th>Estado</th></tr>
   <tr><td><strong>v0.1</strong></td><td>Linguagem-núcleo (tipos, closures, structs, enums, Result/<code>?</code>, concorrência CSP), interpretador tree-walking, stdlib de IA (linalg, nn, autograd, gpt) validada por gradient-checking, JIT LLVM para o subset numérico, GPU CUDA + wgpu (matmul/attention fwd+bwd).</td><td>Feito</td></tr>
   <tr><td><strong>v0.2.0</strong><br>(este milestone)</td><td><strong>Modo Script</strong> (<code>fn main()</code> opcional), <strong>Argumentos nomeados</strong> (AEP-0026), <strong>Expressões AI-Native</strong> <code>train</code>/<code>finetune</code>/<code>infer</code>/<code>embed</code> com <code>TrainResult</code> tipado (AEP-0027), <code>data.dataset</code>/<code>data.example</code>, cabeças de tarefa (classifier/generator/embedder).</td><td>Feito</td></tr>
+  <tr><td><strong>v0.3</strong></td><td>Novos construtos AI declarativos: <code>struct</code>/<code>impl</code>/<code>model</code>/<code>graph</code>/<code>dataset</code>/<code>checkpoint</code>/<code>@annotations</code>; correcção crítica da arquitectura GPT (projecções Q/K/V separadas por bloco, <code>layers:</code> cria N blocos reais em vez de 1); <code>cross_entropy</code> com log-sum-exp numericamente estável; operador <code>@</code> diferenciável entre <code>Var</code> (autograd); dead keywords removidos (<code>extern</code>, <code>pipeline</code>, <code>with</code>, <code>is</code>); <code>data.parquet</code> com suporte Int32/Float32/Date; actualizações stdlib.</td><td>Feito</td></tr>
   <tr><td><strong>v1.0</strong><br>(próximo)</td><td>Backend AOT nativo com cobertura total da stdlib (AEP-19/22/25), kernels GPU de produção — tiling auto-afinado, fusão, treino device-resident (AEP-20), transporte distribuído real MPI/NCCL multi-nó (AEP-21), Frame distribuído via Arrow IPC (AEP-23), generalidade n-d na GPU + precisão mista (AEP-24).</td><td>Em curso (AEPs 19–25 em Draft, entregas parciais já lançadas e testadas)</td></tr>
 </table>
 <p>Cada item entregue tem PR + testes. A correção dos algoritmos de escala é o que os testes garantem
@@ -2086,7 +2102,7 @@ bibliotecas noutras linguagens cabe numa expressão — <code class="t-ai">train
 gramática, com erros explícitos e um único binário.</p>
 
 <footer>
-  Ayize · documentação oficial · v0.43.0 (linguagem v0.2.0) · servida por <code>ayize serve doc</code>.
+  Ayize · documentação oficial · v0.43.0 (linguagem v0.3) · servida por <code>ayize serve doc</code>.
   Escrita em português; código em Ayize. Para a referência canónica completa, ver
   <code>LANGUAGE.md</code> e <code>MODULES.md</code>.
 </footer>
@@ -2097,7 +2113,7 @@ gramática, com erros explícitos e um único binário.</p>
 <script>
 // ── Syntax highlight (sem dependências; corre offline) ──────────────────────
 const AI = /\b(?:train|infer|finetune|embed|on)\b/y;
-const KW = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|chan|go|true|false|nil|self|and|or|not)\b/y;
+const KW = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|chan|go|true|false|nil|self|and|or|not|struct|impl|model|graph|dataset|checkpoint|reflect)\b/y;
 const TOK = [
   ["comment", /\/\/[^\n]*/y],
   ["string",  /"(?:[^"\\]|\\.)*"/y],

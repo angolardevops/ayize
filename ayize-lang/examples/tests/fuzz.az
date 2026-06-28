@@ -1,0 +1,146 @@
+// Ayize Fuzzing — property-based testing
+// CORRE: ayize test examples/tests/fuzz.az
+
+import fuzz
+import test
+
+// ── Propriedades matemáticas ──────────────────────────────────────────────────
+
+test.describe("propriedades de inteiros (fuzzing)", fn() {
+
+    // Identidade aditiva: x + 0 == x  para qualquer int
+    test.it("x + 0 == x  (identity)", fn() {
+        fuzz.run(
+            fuzz.int(min: -1000000, max: 1000000),
+            fn(x) {
+                let r = test.expect(x + 0)
+                r.to_equal(x)
+            },
+            name: "additive identity",
+            runs: 500,
+            seed: 42
+        )
+    })
+
+    // Comutatividade: x + y == y + x
+    test.it("x + y == y + x  (commutativity)", fn() {
+        fuzz.run(
+            fuzz.tuple2(fuzz.int(), fuzz.int()),
+            fn(pair) {
+                let x = pair[0]
+                let y = pair[1]
+                test.expect(x + y).to_equal(y + x)
+            },
+            name: "addition commutativity",
+            runs: 300
+        )
+    })
+
+    // Ordem: sort(xs)[0] <= sort(xs)[-1]
+    test.it("sort preserva extremos", fn() {
+        fuzz.run(
+            fuzz.list(fuzz.int(min: 0, max: 100), 2, 20),
+            fn(xs) {
+                if xs.len() >= 2 {
+                    let sorted = xs.sort()
+                    test.expect(sorted[0]).to_be_less_than(sorted[-1] + 1)
+                }
+            },
+            name: "sort extremes",
+            runs: 200
+        )
+    })
+})
+
+// ── Propriedades de strings ───────────────────────────────────────────────────
+
+test.describe("propriedades de strings (fuzzing)", fn() {
+
+    // round-trip: lower(upper(s)) pode não ser igual a s (unicode), mas
+    // len(s) == len(upper(s)) para ASCII
+    test.it("len é preservado por upper/lower", fn() {
+        fuzz.run(
+            fuzz.str(min_len: 0, max_len: 50),
+            fn(s) {
+                test.expect(s.upper().len()).to_equal(s.len())
+                test.expect(s.lower().len()).to_equal(s.len())
+            },
+            name: "string len invariant",
+            runs: 500
+        )
+    })
+
+    // split+join é round-trip para separadores não presentes
+    test.it("split/join round-trip", fn() {
+        fuzz.run(
+            fuzz.list(fuzz.str(min_len: 1, max_len: 10), 1, 5),
+            fn(parts) {
+                let joined = parts.join("|")
+                let split = joined.split("|")
+                test.expect(split.len()).to_equal(parts.len())
+            },
+            name: "split/join round-trip",
+            runs: 200
+        )
+    })
+})
+
+// ── Propriedades de listas ────────────────────────────────────────────────────
+
+test.describe("propriedades de listas (fuzzing)", fn() {
+
+    test.it("reverse(reverse(xs)) == xs", fn() {
+        fuzz.run(
+            fuzz.list(fuzz.int(), 0, 20),
+            fn(xs) {
+                let r = xs.reverse().reverse()
+                test.expect(r).to_equal(xs)
+            },
+            name: "double reverse",
+            runs: 300,
+            seed: 123
+        )
+    })
+
+    test.it("len(filter(xs, p)) <= len(xs)", fn() {
+        fuzz.run(
+            fuzz.list(fuzz.int(min: 0, max: 100), 0, 30),
+            fn(xs) {
+                let evens = xs.filter(fn(x) => x % 2 == 0)
+                test.expect(evens.len()).to_be_less_than(xs.len() + 1)
+            },
+            name: "filter shrinks",
+            runs: 300
+        )
+    })
+})
+
+// ── Propriedades de IA ────────────────────────────────────────────────────────
+
+import gpt
+import data
+
+test.describe("classificador GPT (propriedades)", fn() {
+    let ds = data.dataset([
+        data.example(input: [0,2,2], label: 0),
+        data.example(input: [0,3,2], label: 0),
+        data.example(input: [1,2,2], label: 1),
+        data.example(input: [1,3,2], label: 1),
+    ])
+    let base = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16, hidden_dim: 32, heads: 2, layers: 1)
+    let clf = base.classifier(num_classes: 2)
+    let _r = train clf { data: ds, epochs: 200, lr: 0.02 }
+
+    // Propriedade: para qualquer input válido, a predição é 0 ou 1
+    test.it("predict sempre devolve classe válida", fn() {
+        fuzz.run(
+            fuzz.one_of([[0,2,2], [0,3,2], [1,2,2], [1,3,2]]),
+            fn(input) {
+                let pred = infer clf on input
+                test.expect(pred).to_be_one_of([0, 1])
+            },
+            name: "valid class range",
+            runs: 100
+        )
+    })
+})

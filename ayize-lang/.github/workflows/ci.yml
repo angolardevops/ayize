@@ -1,0 +1,326 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "release/**", "aep/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_gpu:
+        description: "Run GPU jobs (requires self-hosted GPU runner)"
+        type: boolean
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"        # tighter CI cache; matches local convention
+  RUST_BACKTRACE: "1"
+
+# Cancel redundant runs on the same branch/PR
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: .        # ayize-lang IS the repo root here
+
+# ═══════════════════════════════════════════════════════════════════════════
+# STAGE 1 — FAST GATES (always run, must be green before merge)
+# ═══════════════════════════════════════════════════════════════════════════
+jobs:
+
+  # ── Formatting ────────────────────────────────────────────────────────────
+  fmt:
+    name: fmt
+    runs-on: ubuntu-24.04
+    # Historical files use manual alignment; keep informational until normalised.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  # ── Clippy — feature matrix ───────────────────────────────────────────────
+  clippy:
+    name: clippy (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: default
+            flags: "--workspace --all-targets"
+          - label: sql
+            flags: "--workspace --all-targets --features sql"
+          - label: parquet
+            flags: "--workspace --all-targets --features parquet"
+          - label: gpu-wgpu
+            flags: "-p ayize-hal --all-targets --features gpu-wgpu"
+          - label: mpi
+            flags: "--workspace --features mpi"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: apt — wgpu needs Vulkan headers
+        if: matrix.label == 'gpu-wgpu'
+        run: sudo apt-get install -y libvulkan-dev
+      - name: apt — MPI headers
+        if: matrix.label == 'mpi'
+        run: sudo apt-get install -y libopenmpi-dev
+      - run: cargo clippy ${{ matrix.flags }} -- -D warnings
+
+  # ── Clippy — LLVM/JIT (informational) ────────────────────────────────────
+  clippy-jit:
+    name: clippy (jit/llvm18)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Install LLVM 18
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-18 llvm-18-dev libpolly-18-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p ayize-cli --all-targets --features jit -- -D warnings
+        env:
+          LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
+
+  # ── Unit + integration tests — feature matrix ─────────────────────────────
+  test:
+    name: test (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: default
+            flags: "--workspace --all-targets"
+          - label: sql
+            flags: "--workspace --all-targets --features sql"
+          - label: parquet
+            flags: "-p ayize-stdlib --all-targets --features parquet"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test ${{ matrix.flags }}
+
+  # ── Conformance suite — AEP-2 (language spec) ─────────────────────────────
+  conformance:
+    name: conformance
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ayize-cli --test conformance
+      - name: Upload conformance artefacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conformance-diff
+          path: |
+            conformance/*.out
+            conformance/*.actual
+
+  # ── Gradient checking — AEP-math (autograd correctness) ───────────────────
+  gradient:
+    name: gradient-check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ayize-stdlib -- gradient
+        env:
+          # Ensure reproducibility in CI
+          AYIZE_SEED: "42"
+
+  # ── Fuzz smoke — hostile-input robustness ─────────────────────────────────
+  fuzz-smoke:
+    name: fuzz-smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace fuzz
+
+  # ── Benchmarks — compile-only smoke ──────────────────────────────────────
+  bench-smoke:
+    name: bench-smoke
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo bench --no-run --workspace
+
+  # ── Supply chain — cargo-deny ─────────────────────────────────────────────
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: --all-features
+          command: check
+
+# ═══════════════════════════════════════════════════════════════════════════
+# STAGE 2 — DEEPER GATES (optional/continue-on-error or self-hosted)
+# ═══════════════════════════════════════════════════════════════════════════
+
+  # ── JIT equivalence — compiled === interpreted ────────────────────────────
+  jit-equiv:
+    name: jit-equiv (llvm18)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    needs: [conformance]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install LLVM 18
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y llvm-18 llvm-18-dev libpolly-18-dev
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ayize-cli --test jit_equivalence --features jit
+        env:
+          LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
+          CARGO_PROFILE_RELEASE_LTO: "off"
+
+  # ── MIR equivalence — eval_mir === interpreter ────────────────────────────
+  mir-equiv:
+    name: mir-equiv
+    runs-on: ubuntu-24.04
+    needs: [conformance]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ayize-compiler --test mir_equivalence
+
+  # ── Sci validation — decompositions (LU/QR/SVD/eig) ─────────────────────
+  sci-validation:
+    name: sci-validation
+    runs-on: ubuntu-24.04
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ayize-stdlib --test sci_validation
+
+  # ── MSRV check (minimum supported Rust version = 1.96.0) ─────────────────
+  msrv:
+    name: msrv (1.96.0)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.96.0
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --workspace
+
+  # ── VSCode extension — typecheck + package ────────────────────────────────
+  vsix:
+    name: vsix-smoke
+    runs-on: ubuntu-24.04
+    needs: [conformance]
+    defaults:
+      run:
+        working-directory: tools/vscode-extension
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: tools/vscode-extension/package-lock.json
+      - run: npm ci
+      - run: npm run compile
+      - run: npx vsce package --no-dependencies
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ayize-vsix
+          path: tools/vscode-extension/ayize-*.vsix
+
+# ═══════════════════════════════════════════════════════════════════════════
+# STAGE 3 — GPU JOBS (self-hosted runner, manual trigger only)
+# ═══════════════════════════════════════════════════════════════════════════
+
+  # ── wgpu matmul correctness (Vulkan/CPU fallback) ─────────────────────────
+  gpu-wgpu-test:
+    name: gpu-wgpu (wgpu correctness)
+    if: ${{ github.event.inputs.run_gpu == 'true' }}
+    runs-on: [self-hosted, gpu]
+    needs: [conformance, gradient]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get install -y libvulkan1 vulkan-tools
+      - run: cargo test -p ayize-hal --features gpu-wgpu
+
+  # ── CUDA matmul + attention correctness ───────────────────────────────────
+  gpu-cuda-test:
+    name: gpu-cuda (NVIDIA CUDA)
+    if: ${{ github.event.inputs.run_gpu == 'true' }}
+    runs-on: [self-hosted, cuda]
+    needs: [conformance, gradient]
+    env:
+      CUDA_PATH: /usr/local/cuda
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ayize-hal --features gpu-cuda
+      - run: cargo test -p ayize-stdlib --features gpu-cuda -- gpu
+
+# ═══════════════════════════════════════════════════════════════════════════
+# STAGE 4 — RELEASE (tags only)
+# ═══════════════════════════════════════════════════════════════════════════
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    needs:
+      - conformance
+      - gradient
+      - test
+      - clippy
+      - deny
+      - vsix
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release -p ayize-cli
+      - name: Package binary
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          cp target/release/ayize ayize-linux-x86_64
+          tar -czf ayize-${VERSION}-linux-x86_64.tar.gz ayize-linux-x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: ayize-vsix
+          path: dist/
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ayize-*-linux-x86_64.tar.gz
+            dist/ayize-*.vsix
+          generate_release_notes: true

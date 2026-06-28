@@ -98,9 +98,12 @@ fn main() {
 
       <section>
         <h2 id="treinar">Construir e treinar um Transformer</h2>
-        <p>O <code>gpt.new(vocab, d_model, ctx, d_ff, heads, seed)</code> constrói um nanoGPT (embedding de tokens +
-        posicional, blocos pre-norm com atenção causal multi-head e MLP, <em>head</em> de linguagem). O método
-        <code>train(ids, passos, lr)</code> corre o ciclo de treino com Adam e devolve a primeira/última loss.</p>
+        <p>O <code>gpt.new(vocab, d_model, ctx, d_ff, heads, n_layers, seed)</code> constrói um nanoGPT com N blocos
+        transformer reais (embedding de tokens + posicional, blocos pre-norm com atenção causal multi-head Q/K/V
+        separados e MLP, <em>head</em> de linguagem). O método <code>train(data:, epochs:, lr:)</code> corre o ciclo
+        de treino com Adam e devolve um <code>TrainResult</code> com <code>.loss</code>, <code>.accuracy</code> e
+        <code>.epochs</code>. A forma posicional (<code>train(ids, steps, lr)</code>) também funciona
+        — devolve o mesmo <code>TrainResult</code>.</p>
         <div class="code-block">
           <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">nanogpt.az — saída real (corre em segundos)</span></div>
 <pre><code class="language-python">import dataset
@@ -113,13 +116,12 @@ fn main() {
     let ids = tok.encode(corpus)
     // vocab=13 tokens=56
 
-    let model = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)
-    let r = model.train(ids, 200, 0.02)
-    let lf = r["last"]
-    print("loss final = ${lf}")               // loss final = 0.00006878...
+    let model = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, 7)   // n_layers=1
+    let r = model.train(data: ids, epochs: 200, lr: 0.02)    // → TrainResult
+    print("loss final = ${r.loss}")            // loss final = 0.00006878...
 
-    let out = model.generate(tok.encode("ayize "), 20, 0.0, 0)
-    print("gerado = ${tok.decode(out)}")       // gerado = ayize treina llms. ayize t
+    let out = model.generate(tok.encode("ayize "), max_tokens: 20, temperature: 0.0)
+    print("gerado = ${tok.decode(out.token_ids)}")   // gerado = ayize treina llms. ayize t
 }</code></pre>
         </div>
         <div class="callout note">
@@ -206,13 +208,12 @@ import tokenizer
 fn main() {
     let tok = tokenizer.char("ayize treina llms. ayize treina llms.")
     let ids = tok.encode("ayize treina llms. ayize treina llms.")
-    let model = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 7)
-    model.train(ids, 60, 0.02)        // pré-treino normal
+    let model = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, 7)   // n_layers=1
+    model.train(data: ids, epochs: 60, lr: 0.02)   // pré-treino normal
 
-    model.lora(4)                     // ATIVA LoRA (rank 4) — a base congela
-    let r = model.train(ids, 60, 0.05) // afina SÓ os adaptadores
-    let lf = r["last"]
-    print("finetune LoRA, loss final = ${lf}")  // continua a descer, base intacta
+    model.lora(4)                      // ATIVA LoRA (rank 4) — a base congela
+    let r = model.train(data: ids, epochs: 60, lr: 0.05)  // afina SÓ os adaptadores
+    print("finetune LoRA, loss final = ${r.loss}")  // continua a descer, base intacta
 }</code></pre>
         </div>
         <p>O teste de unidade confirma o essencial: depois de <code>model.lora(...)</code>, <code>params()</code> passa

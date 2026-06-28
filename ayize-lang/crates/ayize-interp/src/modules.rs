@@ -23,6 +23,8 @@ pub const MODULE_NAMES: &[&str] = &[
     "queue", "rag", "random", "regex", "retry", "sample", "sci", "serve", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
     "agent",
+    // Test framework
+    "test", "fuzz", "e2e",
 ];
 
 /// Devolve o catálogo `(módulo, [funções])` da stdlib, ordenado, para gerar a
@@ -336,6 +338,34 @@ pub fn load_module(name: &str) -> Option<Value> {
             ("tool",   agent_tool_fn),
             ("create", agent_create),
         ])),
+
+        // ── Test framework (Ayize Test Suite 2.0) ──────────────────────────────
+        "test" => Some(module("test", &[
+            ("describe",    test_describe),
+            ("it",          test_it),
+            ("before_each", test_before_each),
+            ("after_each",  test_after_each),
+            ("expect",      test_expect),
+            ("skip",        test_skip),
+            ("todo",        test_todo),
+        ])),
+        "fuzz" => Some(module("fuzz", &[
+            ("run",     fuzz_run),
+            // Gen.* — geradores de dados aleatórios
+            ("int",     gen_int),
+            ("float",   gen_float),
+            ("bool",    gen_bool),
+            ("str",     gen_str),
+            ("list",    gen_list),
+            ("one_of",  gen_one_of),
+            ("tuple2",  gen_tuple2),
+        ])),
+        "e2e" => Some(module("e2e", &[
+            ("shell",   e2e_shell),
+            ("spawn",   e2e_spawn),
+            ("it",      e2e_it),
+        ])),
+
         "llama" => Some(module("llama", &[("new", llama_new)])),
         "bpe" => Some(module("bpe", &[("from_file", hf_bpe_from_file)])),
         "spm" => Some(module("spm", &[("from_file", spm_from_file)])),
@@ -551,7 +581,11 @@ pub fn call_method(
         "KnowledgeBase" => data.downcast_ref::<AyizeKnowledgeBase>().map(|kb| kb_method(kb, method, args)),
         "RagChat" => data.downcast_ref::<AyizeRagChat>().map(|c| rag_chat_method(c, method, args)),
         "Agent" => data.downcast_ref::<AyizeAgent>().map(|a| agent_method(a, method, args)),
-        "AgentTool" => data.downcast_ref::<AgentTool>().map(|t| agent_tool_get(t, method)),
+        "AgentTool"    => data.downcast_ref::<AgentTool>().map(|t| agent_tool_get(t, method)),
+        // Test framework — Expectation chain e2e ProcessHandle
+        "Expectation"    => data.downcast_ref::<AyizeExpectation>().map(|e| expect_method(e, method, args)),
+        "Gen"            => data.downcast_ref::<AyizeGen>().map(|g| gen_method(g, method, args)),
+        "ProcessHandle"  => data.downcast_ref::<AyizeProcess>().map(|p| process_method(p, method, args)),
         _ => None,
     }
 }
@@ -6657,6 +6691,435 @@ fn serve_model(args: &[Value]) -> Result<Value, String> {
         ("port", Value::Int(port)),
         ("api", Value::Str(Rc::new("native".to_string()))),
     ]))
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// TEST FRAMEWORK — Ayize Test Suite 2.0
+// Suporta: describe/it/expect (unit), fuzz (property-based), e2e (CLI/HTTP).
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/// Expectation interna — armazena o valor sob teste + flag de negação.
+struct AyizeExpectation {
+    value: Value,
+    negated: bool,
+}
+
+fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result<Value, String> {
+    let v = &exp.value;
+    let neg = exp.negated;
+
+    macro_rules! assert_eq_like {
+        ($cond:expr, $msg:expr) => {{
+            let passed = $cond;
+            let passed = if neg { !passed } else { passed };
+            if passed { Ok(Value::Bool(true)) }
+            else { Err(crate::codes::err(Code::E0550, $msg)) }
+        }};
+    }
+
+    match method {
+        "not" => {
+            Ok(obj("Expectation", AyizeExpectation { value: v.clone(), negated: !neg }))
+        }
+        "to_equal" | "to_be" => {
+            let expected = args.first().cloned().unwrap_or(Value::Nil);
+            assert_eq_like!(v == &expected,
+                format!("expected {} {} {}", crate::value::display(v), if neg {"!="} else {"=="}, crate::value::display(&expected)))
+        }
+        "to_be_truthy" => {
+            let truthy = matches!(v, Value::Bool(true)) || !matches!(v, Value::Bool(false) | Value::Nil);
+            assert_eq_like!(truthy, format!("expected {} to be truthy", crate::value::display(v)))
+        }
+        "to_be_falsy" => {
+            let falsy = matches!(v, Value::Bool(false) | Value::Nil);
+            assert_eq_like!(falsy, format!("expected {} to be falsy", crate::value::display(v)))
+        }
+        "to_be_nil" => {
+            assert_eq_like!(matches!(v, Value::Nil), format!("expected nil, got {}", crate::value::display(v)))
+        }
+        "to_be_greater_than" => {
+            let n = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(0.0);
+            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_greater_than: expected a number")) };
+            assert_eq_like!(actual > n, format!("{} is not > {n}", actual))
+        }
+        "to_be_less_than" => {
+            let n = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(0.0);
+            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_less_than: expected a number")) };
+            assert_eq_like!(actual < n, format!("{} is not < {n}", actual))
+        }
+        "to_be_between" => {
+            let lo = args.first().and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(f64::MIN);
+            let hi = args.get(1).and_then(|v| match v { Value::Int(n) => Some(*n as f64), Value::Float(f) => Some(*f), _ => None }).unwrap_or(f64::MAX);
+            let actual = match v { Value::Int(i) => *i as f64, Value::Float(f) => *f, _ => return Err(crate::codes::err(Code::E0531, "to_be_between: expected a number")) };
+            assert_eq_like!(actual >= lo && actual <= hi, format!("{actual} is not between {lo} and {hi}"))
+        }
+        "to_contain" => {
+            let needle = args.first().cloned().unwrap_or(Value::Nil);
+            let contains = match (v, &needle) {
+                (Value::Str(s), Value::Str(n)) => s.contains(n.as_ref()),
+                (Value::List(xs), _) => xs.borrow().iter().any(|x| x == &needle),
+                _ => false,
+            };
+            assert_eq_like!(contains, format!("{} does not contain {}", crate::value::display(v), crate::value::display(&needle)))
+        }
+        "to_start_with" => {
+            let prefix = match args.first() { Some(Value::Str(s)) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_start_with: expected a string")) };
+            let s = match v { Value::Str(s) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_start_with: value is not a string")) };
+            assert_eq_like!(s.starts_with(&prefix), format!("{:?} does not start with {:?}", s, prefix))
+        }
+        "to_end_with" => {
+            let suffix = match args.first() { Some(Value::Str(s)) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_end_with: expected a string")) };
+            let s = match v { Value::Str(s) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_end_with: value is not a string")) };
+            assert_eq_like!(s.ends_with(&suffix), format!("{:?} does not end with {:?}", s, suffix))
+        }
+        "to_have_length" => {
+            let expected_len = match args.first() { Some(Value::Int(n)) => *n as usize, _ => return Err(crate::codes::err(Code::E0531, "to_have_length: expected an int")) };
+            let actual_len = match v {
+                Value::List(xs) => xs.borrow().len(),
+                Value::Str(s) => s.chars().count(),
+                Value::Map(m) => m.borrow().len(),
+                _ => return Err(crate::codes::err(Code::E0531, "to_have_length: value has no length")),
+            };
+            assert_eq_like!(actual_len == expected_len, format!("length {} != {expected_len}", actual_len))
+        }
+        "to_be_empty" => {
+            let empty = match v {
+                Value::List(xs) => xs.borrow().is_empty(),
+                Value::Str(s) => s.is_empty(),
+                Value::Map(m) => m.borrow().is_empty(),
+                Value::Nil => true,
+                _ => false,
+            };
+            assert_eq_like!(empty, format!("{} is not empty", crate::value::display(v)))
+        }
+        "to_be_one_of" => {
+            let list = match args.first() { Some(Value::List(xs)) => xs.borrow().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_be_one_of: expected a list")) };
+            let found = list.iter().any(|x| x == v);
+            assert_eq_like!(found, format!("{} is not one of [{}]", crate::value::display(v), list.iter().map(crate::value::display).collect::<Vec<_>>().join(", ")))
+        }
+        "to_match" => {
+            // Simple substring match (full regex would need a dep)
+            let pattern = match args.first() { Some(Value::Str(s)) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_match: expected a string pattern")) };
+            let s = match v { Value::Str(s) => s.as_ref().clone(), _ => return Err(crate::codes::err(Code::E0531, "to_match: value is not a string")) };
+            assert_eq_like!(s.contains(&pattern), format!("{:?} does not match {:?}", s, pattern))
+        }
+        "to_be_ok" => {
+            let ok = matches!(v, Value::Result(true, _));
+            assert_eq_like!(ok, format!("{} is not Ok", crate::value::display(v)))
+        }
+        "to_be_err" => {
+            let err = matches!(v, Value::Result(false, _));
+            assert_eq_like!(err, format!("{} is not Err", crate::value::display(v)))
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("Expectation has no method `{other}` — try to_equal/to_be/to_contain/to_be_greater_than/to_be_truthy/etc.")))
+    }
+}
+
+// ── test.describe / test.it / test.expect ────────────────────────────────────
+
+fn test_describe(args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::testkit::TestState;
+    let name = arg_str(args, 0, "test.describe")?;
+    let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.describe: expects a function as second arg"))?;
+    TestState::push_suite(name);
+    let result = crate::eval::call(cb, vec![]).map_err(|e| e.into_message());
+    TestState::pop_suite();
+    result.map(|_| Value::Nil)
+}
+
+fn test_it(args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::testkit::{TestState, timed};
+    let name = arg_str(args, 0, "test.it")?;
+    let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
+    let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));
+    match result {
+        Ok(_) => TestState::record(name, true, None, ms, "unit"),
+        Err(e) => TestState::record(name.clone(), false, Some(e.clone()), ms, "unit"),
+    }
+    Ok(Value::Nil)
+}
+
+fn test_skip(args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::testkit::TestState;
+    let name = arg_str(args, 0, "test.skip")?;
+    TestState::record(format!("⟳ {name}"), true, None, 0, "skip");
+    Ok(Value::Nil)
+}
+
+fn test_todo(args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::testkit::TestState;
+    let name = arg_str(args, 0, "test.todo")?;
+    TestState::record(format!("○ {name}"), true, None, 0, "todo");
+    Ok(Value::Nil)
+}
+
+fn test_before_each(args: &[Value]) -> Result<Value, String> {
+    // Para v0.1: executar imediatamente (futuro: hook global por describe)
+    let cb = args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.before_each: expects a function"))?;
+    crate::eval::call(cb, vec![]).map(|_| Value::Nil).map_err(|e| e.into_message())
+}
+
+fn test_after_each(args: &[Value]) -> Result<Value, String> {
+    let cb = args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.after_each: expects a function"))?;
+    crate::eval::call(cb, vec![]).map(|_| Value::Nil).map_err(|e| e.into_message())
+}
+
+fn test_expect(args: &[Value]) -> Result<Value, String> {
+    let value = args.first().cloned().unwrap_or(Value::Nil);
+    Ok(obj("Expectation", AyizeExpectation { value, negated: false }))
+}
+
+// ── Fuzzing (property-based testing) ─────────────────────────────────────────
+
+/// `fuzz.run(generator, property_fn, runs?: int, seed?: int)`.
+/// Executa a propriedade com inputs aleatórios do gerador.
+/// Ao encontrar uma falha, reporta o input que a causou.
+fn fuzz_run(args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::testkit::{TestState, timed, FuzzRng};
+
+    let (pos, kw) = extract_kwargs(args);
+    let gen_fn  = pos.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.run: missing generator"))?;
+    let prop_fn = pos.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.run: missing property function"))?;
+    let name    = kw.get("name").and_then(|v| if let Value::Str(s) = v { Some(s.as_ref().clone()) } else { None }).unwrap_or_else(|| "fuzz property".to_string());
+    let runs    = kw.get("runs").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }).or_else(|| pos.get(2).and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None })).unwrap_or(1000);
+    let seed    = kw.get("seed").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }).or_else(|| pos.get(3).and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None })).unwrap_or(0xdeadbeef);
+
+    let mut rng = FuzzRng::new(seed);
+    let start = std::time::Instant::now();
+
+    for i in 0..runs {
+        // Gerar input: chamar o gerador com o rng como seed
+        let rng_seed = rng.next_u64();
+        // Chamar o gerador: se é um Gen object, usa gen_method("generate"); senão eval::call
+        let seed_val = Value::Int(rng_seed as i64);
+        let generated = match &gen_fn {
+            Value::Object { type_name, data } if type_name.as_str() == "Gen" => {
+                match data.downcast_ref::<AyizeGen>() {
+                    Some(g) => gen_method(g, "generate", &[seed_val])?,
+                    None => return Err(crate::codes::err(Code::E0531, "fuzz: invalid Gen object")),
+                }
+            }
+            _ => crate::eval::call(gen_fn.clone(), vec![seed_val]).map_err(|e| e.into_message())?,
+        };
+
+        // Verificar a propriedade
+        let result = crate::eval::call(prop_fn.clone(), vec![generated.clone()])
+            .map_err(|e| e.into_message());
+
+        let failed = match &result { Err(_) | Ok(Value::Bool(false)) => true, _ => false };
+        if failed {
+            let ms = start.elapsed().as_millis() as u64;
+            let input_str = crate::value::display(&generated);
+            let msg = match result { Err(e) => e, _ => "property returned false".into() };
+            TestState::record_fuzz(name.clone(), false,
+                Some(format!("failed on input #{i}: {input_str}\n    {msg}")),
+                ms, i + 1);
+            return Ok(Value::Bool(false));
+        }
+    }
+
+    let ms = start.elapsed().as_millis() as u64;
+    TestState::record_fuzz(name, true, None, ms, runs);
+    Ok(Value::Bool(true))
+}
+
+// ── Geradores ─────────────────────────────────────────────────────────────────
+
+// Geradores são struct-wrappers (NativeFn não suporta closures com capturas).
+// Cada gen_* cria um objeto "Gen" com params, e fuzz_run chama-o com a seed.
+
+struct AyizeGen {
+    kind: &'static str,
+    min_i: i64,
+    max_i: i64,
+    min_f: f64,
+    max_f: f64,
+    min_len: usize,
+    max_len: usize,
+    choices: Vec<Value>,
+    inner: Option<Box<Value>>,
+    inner2: Option<Box<Value>>,
+}
+
+/// Gera um valor a partir de um gerador (Gen object ou closure Ayize).
+fn call_gen(gen: &Value, seed: u64) -> Result<Value, String> {
+    let seed_val = Value::Int(seed as i64);
+    match gen {
+        Value::Object { type_name, data } if type_name.as_str() == "Gen" => {
+            match data.downcast_ref::<AyizeGen>() {
+                Some(g) => gen_method(g, "generate", &[seed_val]),
+                None => Err(crate::codes::err(Code::E0531, "fuzz: invalid Gen object")),
+            }
+        }
+        other => crate::eval::call(other.clone(), vec![seed_val]).map_err(|e| e.into_message()),
+    }
+}
+
+fn gen_method(g: &AyizeGen, method: &str, args: &[Value]) -> Result<Value, String> {
+    if method != "generate" { return Err(crate::codes::err(Code::E0542, "Gen has no method `{method}` (use via fuzz.run)")); }
+    let seed = match args.first() { Some(Value::Int(n)) => *n as u64, _ => 42 };
+    let mut rng = ayize_stdlib::testkit::FuzzRng::new(seed);
+    match g.kind {
+        "int"    => Ok(Value::Int(rng.next_i64(g.min_i, g.max_i))),
+        "float"  => Ok(Value::Float(g.min_f + rng.next_f64() * (g.max_f - g.min_f))),
+        "bool"   => Ok(Value::Bool(rng.next_bool())),
+        "str"    => Ok(Value::Str(Rc::new(rng.next_string(g.min_len, g.max_len)))),
+        "list"   => {
+            let n = rng.next_len(g.min_len, g.max_len + 1);
+            let gen = g.inner.as_ref().map(|b| *b.clone()).unwrap_or(Value::Nil);
+            let items: Vec<Value> = (0..n).map(|_| {
+                let s = rng.next_u64();
+                call_gen(&gen, s).unwrap_or(Value::Nil)
+            }).collect();
+            Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
+        }
+        "one_of" => {
+            if g.choices.is_empty() { return Ok(Value::Nil); }
+            let idx = rng.next_u64() as usize % g.choices.len();
+            Ok(g.choices[idx].clone())
+        }
+        "tuple2" => {
+            let g1 = g.inner.as_ref().map(|b| *b.clone()).unwrap_or(Value::Nil);
+            let g2 = g.inner2.as_ref().map(|b| *b.clone()).unwrap_or(Value::Nil);
+            let s1 = rng.next_u64();
+            let s2 = rng.next_u64();
+            let v1 = call_gen(&g1, s1)?;
+            let v2 = call_gen(&g2, s2)?;
+            Ok(Value::Tuple(Rc::new(vec![v1, v2])))
+        }
+        _ => Ok(Value::Nil),
+    }
+}
+
+fn gen_int(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let min = kw.get("min").and_then(|v| if let Value::Int(n) = v { Some(*n) } else { None }).or_else(|| pos.first().and_then(|v| if let Value::Int(n) = v { Some(*n) } else { None })).unwrap_or(i64::MIN / 2);
+    let max = kw.get("max").and_then(|v| if let Value::Int(n) = v { Some(*n) } else { None }).or_else(|| pos.get(1).and_then(|v| if let Value::Int(n) = v { Some(*n) } else { None })).unwrap_or(i64::MAX / 2);
+    Ok(obj("Gen", AyizeGen { kind: "int", min_i: min, max_i: max, ..Default::default() }))
+}
+impl Default for AyizeGen { fn default() -> Self { AyizeGen { kind: "int", min_i: i64::MIN/2, max_i: i64::MAX/2, min_f: -1e9, max_f: 1e9, min_len: 0, max_len: 32, choices: vec![], inner: None, inner2: None } } }
+
+fn gen_float(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let min = kw.get("min").and_then(|v| match v { Value::Float(f) => Some(*f), Value::Int(n) => Some(*n as f64), _ => None }).or_else(|| pos.first().and_then(|v| match v { Value::Float(f) => Some(*f), Value::Int(n) => Some(*n as f64), _ => None })).unwrap_or(-1e9);
+    let max = kw.get("max").and_then(|v| match v { Value::Float(f) => Some(*f), Value::Int(n) => Some(*n as f64), _ => None }).or_else(|| pos.get(1).and_then(|v| match v { Value::Float(f) => Some(*f), Value::Int(n) => Some(*n as f64), _ => None })).unwrap_or(1e9);
+    Ok(obj("Gen", AyizeGen { kind: "float", min_f: min, max_f: max, ..Default::default() }))
+}
+
+fn gen_bool(_args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Gen", AyizeGen { kind: "bool", ..Default::default() }))
+}
+
+fn gen_str(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let min_len = kw.get("min_len").and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None }).or_else(|| pos.first().and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None })).unwrap_or(0);
+    let max_len = kw.get("max_len").and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None }).or_else(|| pos.get(1).and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None })).unwrap_or(64);
+    Ok(obj("Gen", AyizeGen { kind: "str", min_len, max_len, ..Default::default() }))
+}
+
+fn gen_list(args: &[Value]) -> Result<Value, String> {
+    let elem_gen = args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.list: missing element generator"))?;
+    let min_len = args.get(1).and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None }).unwrap_or(0);
+    let max_len = args.get(2).and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None }).unwrap_or(10);
+    Ok(obj("Gen", AyizeGen { kind: "list", min_len, max_len, inner: Some(Box::new(elem_gen)), ..Default::default() }))
+}
+
+fn gen_one_of(args: &[Value]) -> Result<Value, String> {
+    let choices = match args.first() { Some(Value::List(xs)) => xs.borrow().clone(), _ => return Err(crate::codes::err(Code::E0533, "fuzz.one_of: expects a list of values")) };
+    Ok(obj("Gen", AyizeGen { kind: "one_of", choices, ..Default::default() }))
+}
+
+fn gen_tuple2(args: &[Value]) -> Result<Value, String> {
+    let g1 = args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.tuple2: missing first generator"))?;
+    let g2 = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.tuple2: missing second generator"))?;
+    Ok(obj("Gen", AyizeGen { kind: "tuple2", inner: Some(Box::new(g1)), inner2: Some(Box::new(g2)), ..Default::default() }))
+}
+
+// ── E2E ───────────────────────────────────────────────────────────────────────
+
+struct AyizeProcess {
+    child: std::sync::Arc<std::sync::Mutex<std::process::Child>>,
+}
+
+fn e2e_shell(args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::testkit::run_shell;
+    let (pos, kw) = extract_kwargs(args);
+    let cmd = arg_str(pos, 0, "e2e.shell")?;
+    let timeout = kw.get("timeout_ms").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }).unwrap_or(30_000);
+    let env: Vec<(String, String)> = kw.get("env").and_then(|v| if let Value::Map(m) = v {
+        Some(m.borrow().iter().map(|(k, v)| (k.clone(), match v { Value::Str(s) => s.as_ref().clone(), other => crate::value::display(other) })).collect())
+    } else { None }).unwrap_or_default();
+
+    match run_shell(&cmd, timeout, env) {
+        Ok(r) => Ok(make_struct("ShellResult", vec![
+            ("stdout",      Value::Str(Rc::new(r.stdout))),
+            ("stderr",      Value::Str(Rc::new(r.stderr))),
+            ("exit_code",   Value::Int(r.exit_code as i64)),
+            ("duration_ms", Value::Int(r.duration_ms as i64)),
+            ("ok",          Value::Bool(r.exit_code == 0)),
+        ])),
+        Err(e) => Err(crate::codes::err(Code::E0536, format!("e2e.shell failed: {e}"))),
+    }
+}
+
+fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
+    let (pos, kw) = extract_kwargs(args);
+    let cmd = arg_str(pos, 0, "e2e.spawn")?;
+    let env: Vec<(String, String)> = kw.get("env").and_then(|v| if let Value::Map(m) = v {
+        Some(m.borrow().iter().map(|(k, v)| (k.clone(), match v { Value::Str(s) => s.as_ref().clone(), other => crate::value::display(other) })).collect())
+    } else { None }).unwrap_or_default();
+
+    let mut parts = cmd.split_whitespace();
+    let prog = parts.next().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.spawn: empty command"))?;
+    let args_v: Vec<&str> = parts.collect();
+    let mut proc = std::process::Command::new(prog);
+    proc.args(&args_v).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    for (k, v) in &env { proc.env(k, v); }
+    let child = proc.spawn().map_err(|e| crate::codes::err(Code::E0536, format!("e2e.spawn: {e}")))?;
+    let pid = child.id() as i64;
+    let handle = AyizeProcess { child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
+    let mut result = make_struct("ProcessHandle", vec![
+        ("pid", Value::Int(pid)),
+        ("cmd", Value::Str(Rc::new(cmd))),
+    ]);
+    Ok(obj("ProcessHandle", handle))
+}
+
+fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Value, String> {
+    match method {
+        "kill" => {
+            if let Ok(mut c) = p.child.lock() { let _ = c.kill(); }
+            Ok(Value::Nil)
+        }
+        "wait" => {
+            // wait() não consome o Child (diferente de wait_with_output)
+            match p.child.lock() {
+                Ok(mut c) => match c.wait() {
+                    Ok(status) => Ok(make_struct("ShellResult", vec![
+                        ("stdout",    Value::Str(Rc::new(String::new()))), // stdout lido fora
+                        ("stderr",    Value::Str(Rc::new(String::new()))),
+                        ("exit_code", Value::Int(status.code().unwrap_or(-1) as i64)),
+                        ("ok",        Value::Bool(status.success())),
+                    ])),
+                    Err(e) => Err(crate::codes::err(Code::E0536, format!("wait failed: {e}"))),
+                },
+                Err(_) => Err(crate::codes::err(Code::E0536, "process lock poisoned")),
+            }
+        }
+        other => Err(crate::codes::err(Code::E0542, format!("ProcessHandle has no method `{other}` (try wait/kill)"))),
+    }
+}
+
+fn e2e_it(args: &[Value]) -> Result<Value, String> {
+    use ayize_stdlib::testkit::{TestState, timed};
+    let name = arg_str(args, 0, "e2e.it")?;
+    let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.it: expects a function"))?;
+    let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));
+    match result {
+        Ok(_) => TestState::record(name, true, None, ms, "e2e"),
+        Err(e) => TestState::record(name, false, Some(e), ms, "e2e"),
+    }
+    Ok(Value::Nil)
 }
 
 // ── nn + autograd (treino de dentro do .az — o objetivo Raschka/Karpathy) ────

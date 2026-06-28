@@ -6,7 +6,8 @@
 mod fmt;
 mod pkg;
 
-use ayize_driver::{analyse, run_benches, run_file_display, run_tests, DriverError};
+use ayize_driver::{analyse, run_benches, run_file_display, run_tests, run_tests_v2, DriverError};
+use ayize_interp::TestOutcomeV2;
 use ayize_sema::{Diagnostic, Severity};
 use clap::{Parser, Subcommand};
 use std::process::ExitCode;
@@ -65,13 +66,19 @@ enum Cmd {
     },
     /// Corre as funções `fn test_*()` de um ficheiro .az.
     Test { ficheiro: Option<String> },
-    /// Serve a documentação oficial num browser (`ayize serve doc`).
+    /// Serve documentação no browser.
+    /// `ayize serve doc`         — documentação da linguagem (referência + stdlib).
+    /// `ayize serve dev`         — internals Rust (como a Ayize é construída).
+    /// `ayize serve dev --az`    — internals com exemplos .az lado a lado.
     Serve {
-        /// O que servir (atualmente: `doc`).
+        /// O que servir: `doc` (linguagem) ou `dev` (internals Rust).
         what: String,
         /// Porta do servidor local (default 8099).
         #[arg(long, default_value_t = 8099)]
         port: u16,
+        /// (apenas `dev`) Mostra exemplos .az lado a lado com o código Rust.
+        #[arg(long)]
+        az: bool,
     },
     /// Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`).
     Completions { shell: String },
@@ -148,7 +155,7 @@ fn main() -> ExitCode {
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Test { ficheiro } => with_entry(ficheiro, cmd_test),
-        Cmd::Serve { what, port } => cmd_serve(&what, port),
+        Cmd::Serve { what, port, az } => cmd_serve(&what, port, az),
         Cmd::Completions { shell } => cmd_completions(&shell),
         Cmd::Repl => cmd_repl(),
         Cmd::Build { native, ficheiro, output } => {
@@ -292,39 +299,82 @@ fn dirs_home() -> Option<std::path::PathBuf> {
 }
 
 
-/// Documentação oficial, embebida no binário (servida por `ayize serve doc`).
+/// Documentação da linguagem, embebida no binário (servida por `ayize serve doc`).
 const DOC_HTML: &str = include_str!("../doc/index.html");
 
-/// `ayize serve doc` — serve a documentação num servidor HTTP local mínimo (sem
-/// dependências) e mantém-se a correr até Ctrl-C. O conteúdo está embebido no binário,
-/// por isso funciona em qualquer instalação (não precisa do repositório).
-fn cmd_serve(what: &str, port: u16) -> ExitCode {
+/// Documentação de internals Rust, embebida no binário (servida por `ayize serve dev`).
+const DEV_HTML: &str = include_str!("../doc/dev.html");
+
+/// `ayize serve doc|dev [--port N] [--az]`
+///
+/// Serve documentação num servidor HTTP local mínimo (sem dependências) e mantém-se
+/// a correr até Ctrl-C. O conteúdo está embebido no binário — funciona em qualquer
+/// instalação sem precisar do repositório.
+///
+/// - `doc` → documentação da linguagem (referência + stdlib).
+/// - `dev` → internals Rust (como a Ayize é construída), com código real dos crates.
+/// - `dev --az` → igual mas com o painel de exemplos .az activo por defeito
+///   (injeta `?az=1` no redirect inicial).
+fn cmd_serve(what: &str, port: u16, az: bool) -> ExitCode {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    if what != "doc" {
-        eprintln!("ayize serve: only `doc` is supported (try `ayize serve doc`)");
-        return ExitCode::FAILURE;
-    }
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("ayize serve: cannot bind 127.0.0.1:{port}: {e}");
+    let (html, label, az_suffix) = match what {
+        "doc" => (DOC_HTML, "linguagem", ""),
+        "dev" => (DEV_HTML, "internals Rust", if az { "?az=1" } else { "" }),
+        other => {
+            eprintln!("ayize serve: '{other}' não reconhecido. Use `doc` ou `dev`.");
+            eprintln!("  ayize serve doc              — documentação da linguagem");
+            eprintln!("  ayize serve dev              — internals Rust");
+            eprintln!("  ayize serve dev --az         — internals com exemplos .az");
             return ExitCode::FAILURE;
         }
     };
-    let response = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        DOC_HTML.len(),
-        DOC_HTML
-    );
-    println!("Ayize docs em  http://127.0.0.1:{port}/   (Ctrl-C para parar)");
+
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("ayize serve: não foi possível ligar 127.0.0.1:{port}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // Se `--az` está activo, a primeira resposta é um redirect para `/?az=1`
+    // para que o JS do dev.html detecte o parâmetro e active o painel.
+    let (response_200, response_redirect);
+    let responses: &[&str] = if az && what == "dev" {
+        response_redirect = format!(
+            "HTTP/1.1 302 Found\r\nLocation: /?az=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        response_200 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(), html
+        );
+        &[&response_redirect, &response_200]
+    } else {
+        response_200 = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            html.len(), html
+        );
+        &[&response_200, &response_200]
+    };
+
+    let url = format!("http://127.0.0.1:{port}/{az_suffix}");
+    println!("Ayize {label}  →  {url}   (Ctrl-C para parar)");
+
+    let mut first = true;
     for stream in listener.incoming() {
         let Ok(mut stream) = stream else { continue };
-        // lê e descarta o pedido (servimos sempre a mesma página).
-        let mut buf = [0u8; 1024];
+        let mut buf = [0u8; 2048];
         let _ = stream.read(&mut buf);
-        let _ = stream.write_all(response.as_bytes());
+        // Primeiro pedido: redirect (se --az); todos os seguintes: 200 com o HTML.
+        let resp = if first && az && what == "dev" {
+            first = false;
+            responses[0]
+        } else {
+            responses[1]
+        };
+        let _ = stream.write_all(resp.as_bytes());
     }
     ExitCode::SUCCESS
 }
@@ -429,37 +479,99 @@ complete -c ayize -n '__fish_seen_subcommand_from run check test fmt bench lint'
 "#;
 
 fn cmd_test(path: &str) -> ExitCode {
-    let results = match run_tests(path) {
+    let results: Vec<TestOutcomeV2> = match run_tests_v2(path) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("error loading tests from '{path}': {e}");
+            eprintln!("{}", fmt_driver_error(path, DriverError::Parse(e)));
             return ExitCode::FAILURE;
         }
     };
+
     if results.is_empty() {
-        println!("no tests found in {path} (name test functions `fn test_…()`)");
+        eprintln!("no tests found in {path}");
+        eprintln!("  → name functions `fn test_*()`, or use `test.describe(…)` / `test.it(…)` (modern style)");
         return ExitCode::SUCCESS;
     }
-    let mut passed = 0;
-    let mut failed = 0;
-    for (name, outcome) in &results {
-        match outcome {
-            Ok(()) => {
-                passed += 1;
-                println!("  ok   {name}");
+
+    let tty = stderr_is_tty();
+    let green  = |s: &str| if tty { format!("\x1b[32m{s}\x1b[0m") } else { s.to_string() };
+    let red    = |s: &str| if tty { format!("\x1b[31m{s}\x1b[0m") } else { s.to_string() };
+    let yellow = |s: &str| if tty { format!("\x1b[33m{s}\x1b[0m") } else { s.to_string() };
+    let dim    = |s: &str| if tty { format!("\x1b[2m{s}\x1b[0m")  } else { s.to_string() };
+    let bold   = |s: &str| if tty { format!("\x1b[1m{s}\x1b[0m")  } else { s.to_string() };
+
+    let mut n_passed = 0usize;
+    let mut n_failed = 0usize;
+    let mut n_skipped = 0usize;
+    let mut total_ms = 0u64;
+    let mut failures: Vec<&TestOutcomeV2> = Vec::new();
+
+    for r in &results {
+        total_ms += r.duration_ms;
+        let label = r.path.last().cloned().unwrap_or_default();
+        let indent = "  ".repeat(r.path.len().saturating_sub(1));
+        let timing = if r.duration_ms > 0 { dim(&format!(" ({} ms)", r.duration_ms)) } else { String::new() };
+
+        match r.kind.as_str() {
+            "skip" | "todo" => {
+                n_skipped += 1;
+                eprintln!("{indent}{} {label}", yellow("⟳"));
             }
-            Err(e) => {
-                failed += 1;
-                println!("  FAIL {name} — {e}");
+            _ => {
+                let fuzz_info = r.fuzz_cases.map(|n| dim(&format!(" [{n} cases]"))).unwrap_or_default();
+                if r.passed {
+                    n_passed += 1;
+                    eprintln!("{indent}{} {label}{fuzz_info}{timing}",
+                        match r.kind.as_str() {
+                            "fuzz" => green("✓ fuzz"),
+                            "e2e"  => green("✓ e2e "),
+                            _      => green("✓     "),
+                        });
+                } else {
+                    n_failed += 1;
+                    failures.push(r);
+                    eprintln!("{indent}{} {label}{timing}",
+                        match r.kind.as_str() {
+                            "fuzz" => red("✗ fuzz"),
+                            "e2e"  => red("✗ e2e "),
+                            _      => red("✗     "),
+                        });
+                }
             }
         }
     }
-    println!("\n{} test(s): {passed} passed, {failed} failed", results.len());
-    if failed > 0 {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+
+    // Mostrar falhas com contexto completo
+    if !failures.is_empty() {
+        eprintln!("\n{}", bold("── Failures ──────────────────────────────────────────"));
+        for r in &failures {
+            let path_str = r.path.join(" › ");
+            eprintln!("\n  {} {}", red("FAIL"), bold(&path_str));
+            if let Some(e) = &r.error {
+                for line in e.lines() {
+                    eprintln!("    {line}");
+                }
+            }
+        }
     }
+
+    // Sumário final
+    let total = results.len();
+    let summary = format!("\n{} test(s) in {} ms: {} passed",
+        total, total_ms, n_passed);
+    let summary = if n_failed > 0 {
+        format!("{summary}, {} {}", n_failed, red("failed"))
+    } else {
+        summary
+    };
+    let summary = if n_skipped > 0 {
+        format!("{summary}, {} {}", n_skipped, yellow("skipped"))
+    } else {
+        summary
+    };
+    eprintln!("{}", if n_failed == 0 { green(&summary) } else { red(&summary) });
+
+    if n_failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
 /// Resolve o ficheiro-alvo e despacha. Sem `ficheiro` explícito, descobre o
