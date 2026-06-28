@@ -100,7 +100,8 @@
       "Bash(chmod +x /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/bootstrap.sh)",
       "Bash(bash -n /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/bootstrap.sh)",
       "Bash(chmod +x ~/.ayize/bin/ayize)",
-      "Bash(code --install-extension /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/tools/vscode-extension/ayize-0.2.2.vsix --force)"
+      "Bash(code --install-extension /home/walter/ngolacloud/docs/ayize-tutor/ayize-lang/tools/vscode-extension/ayize-0.2.2.vsix --force)",
+      "Bash(git submodule *)"
     ],
     "additionalDirectories": [
       "/home/walter/ngolacloud/docs/ayize-tutor",
