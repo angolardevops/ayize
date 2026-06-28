@@ -1,1 +1,60 @@
+# ═══════════════════════════════════════════════════════════
+#  ayize-lang/.gitignore
+#  Específico do projecto da linguagem (caminhos relativos a
+#  esta pasta). Ver também o .gitignore do repo (ayize-tutor/).
+# ═══════════════════════════════════════════════════════════
+
+# ─── Rust build ─────────────────────────────────────────────
+/target/
+**/*.profraw
+**/*.profdata
+/dist/
+conformance/*.actual
+conformance/*.diff
+
+# ─── Extensão VSCode / Antigravity IDE ──────────────────────
+tools/vscode-extension/node_modules/
+tools/vscode-extension/out/
+*.vsix
+
+# ─── Ficheiros de ambiente local ────────────────────────────
+.ayize-env
+.env
+.env.*
+!.env.example
+
+# ─── Python / vLLM (bootstrap.sh --vllm) ────────────────────
+.ayize-vllm/
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+
+# ─── Benchmarks e profiling ──────────────────────────────────
+criterion/
+flamegraph.svg
+perf.data
+perf.data.old
+*.folded
+
+# ─── Logs e relatórios de CI ─────────────────────────────────
+*.log
+logs/
+test-results/
+junit*.xml
+coverage/
+lcov.info
+tarpaulin-report.html
+
+# ─── Binários e releases locais ──────────────────────────────
+ayize-linux-x86_64
+ayize-*.tar.gz
+
+# ─── Ficheiros temporários e backups ─────────────────────────
+*.bak
+*.orig
+*.tmp
+*.swp
+
+# ─── Imagens/artefactos gerados localmente ───────────────────
 gradiente.png
