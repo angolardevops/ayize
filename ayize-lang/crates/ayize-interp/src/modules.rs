@@ -635,24 +635,39 @@ fn tensor_op_sym(op: &ayize_parser::ast::BinOp) -> &'static str {
 pub fn tensor_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Result<Value, String> {
     use ayize_parser::ast::BinOp;
     use ayize_stdlib::{autograd as ag, linalg};
-    let (Value::Object { data: ld, type_name: lt }, Value::Object { data: rd, .. }) = (l, r) else {
+    let (Value::Object { data: ld, type_name: lt }, Value::Object { data: rd, type_name: rt }) = (l, r)
+    else {
         return Err(format!("{}: tensor operator needs two tensors or Var, got {} and {}", Code::E0510.as_str(),
             crate::value::type_name(l),
             crate::value::type_name(r)
         ));
     };
-    // `Var ⊗ Var` — autograd (diferenciável).
-    if lt.as_str() == "Var" {
-        let (Some(a), Some(b)) = (ld.downcast_ref::<ag::Var>(), rd.downcast_ref::<ag::Var>()) else {
-            return Err(crate::codes::err(Code::E0510,
-                format!("`{}` operator: expected two Var (autograd) tensors", tensor_op_sym(op))));
+    // `Var ⊗ Var` — autograd (diferenciável). `Var ⊗ Tensor` (qualquer ordem):
+    // o Tensor sobe a folha CONSTANTE (`ag::Var::new` — ninguém a retém, sem
+    // estado treinável residual) e segue o mesmo caminho `try_*` — é o que faz
+    // `pred - target` funcionar sem exigir que o alvo seja um parâmetro.
+    if lt.as_str() == "Var" || rt.as_str() == "Var" {
+        let as_var = |name: &str, d: &std::rc::Rc<dyn std::any::Any>| -> Result<ag::Var, String> {
+            match name {
+                "Var" => d.downcast_ref::<ag::Var>().cloned().ok_or_else(|| {
+                    crate::codes::err(Code::E0510, "corrupted Var object")
+                }),
+                "Tensor" => d
+                    .downcast_ref::<linalg::Tensor>()
+                    .map(|t| ag::Var::new(t.clone()))
+                    .ok_or_else(|| crate::codes::err(Code::E0510, "corrupted Tensor object")),
+                other => Err(crate::codes::err(Code::E0510,
+                    format!("`{}` operator: expected Var or Tensor, got `{other}`", tensor_op_sym(op)))),
+            }
         };
+        let a = as_var(lt.as_str(), ld)?;
+        let b = as_var(rt.as_str(), rd)?;
         let out = match op {
-            BinOp::MatMul => ag::try_matmul(a, b)?,
-            BinOp::Add => ag::try_add(a, b)?,
-            BinOp::Sub => ag::try_sub(a, b)?,
-            BinOp::Mul => ag::try_mul(a, b)?,
-            BinOp::Div => ag::try_div(a, b)?,
+            BinOp::MatMul => ag::try_matmul(&a, &b)?,
+            BinOp::Add => ag::try_add(&a, &b)?,
+            BinOp::Sub => ag::try_sub(&a, &b)?,
+            BinOp::Mul => ag::try_mul(&a, &b)?,
+            BinOp::Div => ag::try_div(&a, &b)?,
             other => {
                 return Err(crate::codes::err(Code::E0510,
                     format!("operator `{}` is not defined for Var tensors", tensor_op_sym(other))))

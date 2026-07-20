@@ -208,6 +208,105 @@ mod tests {
         assert_eq!(r, t_f32(vec![]));
     }
 
+    // ─── Broadcasting estático nos operadores elemento-a-elemento (PR-B) ───
+
+    // Verifica `a <op> b` com `a` e `b` de tipos dados.
+    fn check_bin(src: &str, a: Ty, b: Ty) -> Result<Ty, TypeError> {
+        let toks = ayize_lexer::tokenize(src).unwrap();
+        let expr = Parser::new(toks).parse_expr(0).unwrap();
+        let mut env = TypeEnv::new();
+        env.define("a", a);
+        env.define("b", b);
+        Infer::new().check_expr(&expr, &env)
+    }
+
+    #[test]
+    fn ewise_broadcast_linha_sobre_matriz() {
+        // [n, d] + [d] -> [n, d] (regra NumPy: alinha à direita).
+        let n = || Dim::Named("n".into());
+        let d = || Dim::Named("d".into());
+        let r = check_bin("a + b", t_f32(vec![n(), d()]), t_f32(vec![d()])).unwrap();
+        assert_eq!(r, t_f32(vec![n(), d()]));
+    }
+
+    #[test]
+    fn ewise_broadcast_bidireccional() {
+        // [2, 1] + [1, 3] -> [2, 3] (o 1 difunde nos dois sentidos).
+        let r = check_bin(
+            "a + b",
+            t_f32(vec![Dim::Lit(2), Dim::Lit(1)]),
+            t_f32(vec![Dim::Lit(1), Dim::Lit(3)]),
+        )
+        .unwrap();
+        assert_eq!(r, t_f32(vec![Dim::Lit(2), Dim::Lit(3)]));
+    }
+
+    #[test]
+    fn ewise_eixo_incompativel_e_apanhado() {
+        // [2, 3] + [2, 4] — eixo 1: 3 vs 4, ambos ≠ 1 → erro demonstrável.
+        let err = check_bin(
+            "a + b",
+            t_f32(vec![Dim::Lit(2), Dim::Lit(3)]),
+            t_f32(vec![Dim::Lit(2), Dim::Lit(4)]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, TypeError::ShapeMismatch { .. }), "veio: {err:?}");
+    }
+
+    #[test]
+    fn promocao_escalar_devolve_o_tensor() {
+        // escalar ⊗ tensor e tensor ⊗ escalar (ambas as ordens, como o runtime).
+        let shape = vec![Dim::Lit(2), Dim::Lit(3)];
+        let r = check_bin("a * b", Ty::Int, t_f32(shape.clone())).unwrap();
+        assert_eq!(r, t_f32(shape.clone()));
+        let r = check_bin("a - b", t_f32(shape.clone()), Ty::Float).unwrap();
+        assert_eq!(r, t_f32(shape));
+    }
+
+    #[test]
+    fn mod_e_pow_sobre_tensor_sao_rejeitados() {
+        // O runtime não tem kernel de `%`/`**` para tensores — rejeição estática,
+        // não accept-but-crash.
+        let t = || t_f32(vec![Dim::Lit(2)]);
+        assert!(matches!(check_bin("a % b", t(), t()), Err(TypeError::Mismatch { .. })));
+        assert!(matches!(check_bin("a ** b", t(), t()), Err(TypeError::Mismatch { .. })));
+        // escalares continuam ok.
+        assert_eq!(check_bin("a % b", Ty::Int, Ty::Int).unwrap(), Ty::Int);
+    }
+
+    #[test]
+    fn matmul_batch_difunde_o_lote() {
+        // [2, 2, 3] @ [3, 2] -> [2, 2, 2] (bmm: o lote difunde, como no runtime).
+        let r = check_matmul(
+            t_f32(vec![Dim::Lit(2), Dim::Lit(2), Dim::Lit(3)]),
+            t_f32(vec![Dim::Lit(3), Dim::Lit(2)]),
+        )
+        .unwrap();
+        assert_eq!(r, t_f32(vec![Dim::Lit(2), Dim::Lit(2), Dim::Lit(2)]));
+    }
+
+    #[test]
+    fn matmul_inner_mismatch_concreto_e_apanhado() {
+        // [2, 3] @ [5, 4] — 3 vs 5 concretos → erro.
+        let err = check_matmul(
+            t_f32(vec![Dim::Lit(2), Dim::Lit(3)]),
+            t_f32(vec![Dim::Lit(5), Dim::Lit(4)]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, TypeError::ShapeMismatch { .. }), "veio: {err:?}");
+    }
+
+    #[test]
+    fn matmul_rank1_conhecido_e_rejeitado() {
+        // O matmul do runtime exige rank >= 2 — rank-1 anotado falha já aqui.
+        let err = check_matmul(
+            t_f32(vec![Dim::Lit(3)]),
+            t_f32(vec![Dim::Lit(3), Dim::Lit(2)]),
+        )
+        .unwrap_err();
+        assert!(matches!(err, TypeError::ShapeMismatch { .. }), "veio: {err:?}");
+    }
+
     #[test]
     fn parse_tensor_com_shape() {
         let toks = ayize_lexer::tokenize("fn f(x: tensor<f32>[s, 512]) { return x }").unwrap();
