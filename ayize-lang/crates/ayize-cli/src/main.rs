@@ -258,8 +258,8 @@ fn cmd_repl() -> ExitCode {
                         ":help" => {
                             println!("  Código Ayize directo — sem fn main() necessário:");
                             println!("    let x = 42            variável");
-                            println!("    fn dobro(n) {{ n*2 }} função");
-                            println!("    dobro(x)              avalia");
+                            println!("    fn dobro(n) {{ return n*2 }}   função");
+                            println!("    dobro(x)                      avalia");
                             println!("    import math           stdlib");
                             println!("    train clf {{ ... }}    AI-native");
                             println!("  ↑↓ histórico  Ctrl-R pesquisa  :quit  Ctrl-D EOF");

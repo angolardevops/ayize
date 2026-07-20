@@ -164,6 +164,20 @@ fn improve_parse_msg_pt(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_com_notacao_cientifica() {
+        // `lr: 2e-4` é o idioma normal de ML — a doc usava-o e não parseava.
+        let toks = tokenize("2e-4 1.5E+10 3e8 2.5e-3").unwrap();
+        let floats: Vec<f64> = toks.iter().filter_map(|(t, _)| match t {
+            Token::Float(f) => Some(*f),
+            _ => None,
+        }).collect();
+        assert_eq!(floats, vec![2e-4, 1.5E+10, 3e8, 2.5e-3]);
+        // e um int simples continua int (o `e` não engole `7`)
+        let toks = tokenize("7 e").unwrap();
+        assert!(matches!(toks[0].0, Token::Int(7)));
+    }
     use Token::*;
 
     fn toks(src: &str) -> Vec<Token> {

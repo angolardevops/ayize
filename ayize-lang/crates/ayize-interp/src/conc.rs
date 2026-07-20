@@ -170,6 +170,15 @@ pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
     if !in_sched {
         return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
     }
+    // Backoff progressivo: com DOIS consumidores cooperativos em filas vazias, ambos
+    // ficam `Wait::None` e o yield devolve `Ran` em ping-pong — sem isto era um
+    // livelock a 100% de CPU até chegar um push externo. Depois de algumas rondas
+    // vazias completas, dormimos brevemente (o token já deu a volta ao round-robin;
+    // ninguém com trabalho útil fica retido). A ordem de escalonamento mantém-se
+    // determinista — o backoff só adiciona latência, nunca reordena.
+    // (O desenho completo — `Wait::External` no scheduler, com E0576 a ver esperas
+    // externas — fica para um PR dedicado; ver o roadmap do painel, ronda 2.)
+    let mut empty_rounds: u32 = 0;
     loop {
         match crate::queue::try_pop_status(qid) {
             PopStatus::Item(sv) => return Ok(Some(crate::parallel::from_send(&sv))),
@@ -178,7 +187,13 @@ pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
         }
         match with_ctx(|e| e.ctx.yield_for_external())? {
             // outra tarefa correu (talvez o produtor) — re-tenta.
-            ExternalYield::Ran => {}
+            ExternalYield::Ran => {
+                empty_rounds = empty_rounds.saturating_add(1);
+                if empty_rounds > 2 {
+                    let us = 500u64 * u64::from(empty_rounds.min(20));
+                    std::thread::sleep(std::time::Duration::from_micros(us));
+                }
+            }
             // ninguém mais executável: bloquear a thread é seguro e necessário.
             ExternalYield::Idle => {
                 return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));

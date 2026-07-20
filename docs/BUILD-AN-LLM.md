@@ -566,7 +566,7 @@ fn main() {
 
 LoRA (*Low-Rank Adaptation*) treina apenas matrizes de baixo rank em vez de
 todos os pesos — ideal para fine-tuning eficiente de modelos grandes. A stdlib
-expõe `gpt.lora` e `enable_lora`:
+expõe o método `.lora` (posicional ou nomeado):
 
 ```ayize
 import gpt
@@ -575,7 +575,7 @@ fn main() {
     let model = gpt.new(4, 16, 8, 32, 2, 5)
 
     // habilita adaptadores LoRA (rank 4) nas projeções de atenção
-    model.enable_lora(rank: 4)
+    model.lora(rank: 4)
 
     let pares = [([0, 1], [2, 3])]
     // finetune com method: lora — só treina os adaptadores

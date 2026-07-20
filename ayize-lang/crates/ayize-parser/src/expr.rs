@@ -424,7 +424,14 @@ impl Parser {
                 self.expect(Token::RBrace)?;
                 Ok(Expr::SetLit(items))
             }
-            other => Err(self.error(&format!("expected an expression, found {:?}", other))),
+            other => {
+                // Nunca vazar o invólucro Rust (`Some(Tensor)`) — mostra o token.
+                let tok = match &other {
+                    Some(t) => format!("{t:?}"),
+                    None => "end of input".to_string(),
+                };
+                Err(self.error(&format!("expected an expression, found {tok}")))
+            }
         }
     }
 

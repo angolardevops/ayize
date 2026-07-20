@@ -308,11 +308,20 @@ fn eq_shared<T: ?Sized>(a: &Rc<T>, b: &Rc<T>, cmp: impl FnOnce() -> bool) -> boo
     if cycling {
         return true;
     }
-    let r = cmp();
-    EQ_IN_PROGRESS.with(|s| {
-        s.borrow_mut().pop();
-    });
-    r
+    // Pop via guarda RAII: se `cmp` entrar em pânico e o pânico for apanhado
+    // (workers do parallel, FinishGuard do scheduler), um par obsoleto ficaria no
+    // memo thread-local e uma comparação futura de contentores realocados nos
+    // mesmos endereços devolveria `true` em silêncio — o pior tipo de falha.
+    struct PopOnDrop;
+    impl Drop for PopOnDrop {
+        fn drop(&mut self) {
+            EQ_IN_PROGRESS.with(|s| {
+                s.borrow_mut().pop();
+            });
+        }
+    }
+    let _pop = PopOnDrop;
+    cmp()
 }
 
 impl PartialEq for Value {
