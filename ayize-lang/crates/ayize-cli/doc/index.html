@@ -1030,7 +1030,7 @@ colunar (<code>Frame</code>) para dados tabulares.</p>
   <tr><td><code>data.csv</code></td><td><code>(path: string) → Dataset</code></td><td>lê CSV como Dataset de linhas (novo v0.3, corrigido)</td></tr>
   <tr><td><code>data.parquet</code></td><td><code>(path: string) → Dataset</code></td><td>lê Parquet como Dataset (novo v0.3, suporta Int32/Float32/Date)</td></tr>
   <tr><td><code>data.stream</code> / <code>data.from_jsonl</code></td><td><code>(path) → Dataset</code></td><td>lê JSONL linha a linha</td></tr>
-  <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text) → Result&lt;Frame&gt;</code></td><td>lê CSV → Frame tabular colunar</td></tr>
+  <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text[, mode]) → Result&lt;Frame&gt;</code></td><td>lê CSV → Frame tabular colunar (modo <code>"strict"</code>/<code>"lenient"</code>)</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
 </table>
@@ -1042,13 +1042,44 @@ colunar (<code>Frame</code>) para dados tabulares.</p>
   <tr><td><code>batch(n)</code> · <code>take(n)</code></td><td>agrupa em lotes de <code>n</code> / primeiros <code>n</code></td></tr>
   <tr><td><code>len()</code> · <code>items()</code></td><td>tamanho / lista de exemplos</td></tr>
 </table>
+<p><strong>CSV esfarrapado:</strong> por omissão o parsing é <em>estrito</em> — uma linha
+com nº de campos diferente do cabeçalho é um erro <code>E0563</code> explícito que nomeia a
+linha (<code>row 3 has 1 fields, header has 2</code>). O opt-out documentado é
+<code>read_csv(path, "lenient")</code> (ou <code>mode: "lenient"</code>): campos a menos são
+preenchidos com <code>null</code> <em>e</em> campos a mais são truncados.</p>
 <h4 class="sub">Métodos de <code>Frame</code></h4>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
-  <tr><td><code>shape() -&gt; [nrows, ncols]</code> · <code>columns() -&gt; list[string]</code></td><td>forma / nomes de coluna</td></tr>
+  <tr><td><code>shape() -&gt; [nrows, ncols]</code> · <code>columns() -&gt; list[string]</code> · <code>schema()</code></td><td>forma / nomes / tipos de coluna</td></tr>
+  <tr><td><code>col(name) -&gt; Column</code> · <code>with_column(name, col)</code> · <code>rename(old, new)</code></td><td>série tipada / anexar/substituir coluna / renomear</td></tr>
   <tr><td><code>select(cols)</code> · <code>filter(mask)</code> · <code>head(n?)</code></td><td>projeção / filtro / primeiras linhas</td></tr>
-  <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code></td><td>agregação / junção / ordenação</td></tr>
-  <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code></td><td>exporta para mapas / CSV / JSON</td></tr>
+  <tr><td><code>group_by(keys, aggs)</code> · <code>join(other, on, how?)</code> · <code>sort(by, desc?)</code> · <code>pivot(i, c, v, agg?)</code></td><td>agregação / junção / ordenação / long→wide</td></tr>
+  <tr><td><code>sum/mean/min/max/count/median/std/var(col)</code></td><td>agregações globais skip-null (std/var amostrais, ÷N-1)</td></tr>
+  <tr><td><code>fillna(v)</code> · <code>dropna()</code> · <code>to_tensor(cols?)</code></td><td>tratamento de nulos / ponte para o mundo numérico</td></tr>
+  <tr><td><code>to_rows()</code> · <code>to_csv()</code> · <code>to_json()</code> · <code>lazy()</code></td><td>exporta para mapas / CSV / JSON / pipeline adiado</td></tr>
+</table>
+<p><strong>Chaves de junção/agrupamento:</strong> <code>join</code>, <code>group_by</code> e
+<code>pivot</code> unificam chaves numéricas — <code>1</code> (int) e <code>1.0</code> (float
+integral) são a MESMA chave, por isso dois CSVs que inferem tipos diferentes voltam a casar.
+Chaves <code>null</code> <em>nunca</em> casam num <code>join</code> (semântica SQL): em
+<code>inner</code> essas linhas ficam de fora; em <code>left/right/outer</code> preservam-se
+com <code>null</code> no lado oposto.</p>
+<p><strong><code>to_tensor()</code> é schema-first:</strong> sem argumentos seleciona as colunas
+pelo <em>esquema</em> (dtype int/float) — a largura do tensor nunca depende do conteúdo. Uma
+coluna numérica com nulos dá o erro acionável <code>E0546</code> (fazer <code>dropna()</code>/
+<code>fillna(v)</code> primeiro, ou omitir a coluna da lista explícita).</p>
+<h4 class="sub">Métodos de <code>Column</code></h4>
+<table>
+  <tr><th>Método</th><th>Descrição</th></tr>
+  <tr><td><code>gt/lt/ge/le/eq/ne(v)</code></td><td>comparações → máscara Bool (eq/ne unificam int↔float: <code>20 == 20.0</code>)</td></tr>
+  <tr><td><code>and(col)</code> · <code>or(col)</code> · <code>not()</code></td><td>lógica booleana de <strong>Kleene</strong> (3 valores): <code>null</code> é "desconhecido" — <code>null.and(false) = false</code>, <code>null.and(true) = null</code>; <code>null.or(true) = true</code>, <code>null.or(false) = null</code>; <code>null.not() = null</code></td></tr>
+  <tr><td><code>isnull()</code> · <code>notnull()</code></td><td>máscaras de nulidade TOTAIS (cada célula dá um Bool, nunca null)</td></tr>
+  <tr><td><code>cast(dtype[, strict:])</code></td><td>converte para <code>"int"/"float"/"string"/"bool"</code>; leniente por omissão (inconvertível → null); <code>strict: true</code> → E0563 com linha e texto ofensivo; bool aceita <code>true/false/yes/no/1/0</code></td></tr>
+  <tr><td><code>str_contains(sub)</code> · <code>str_lower()</code> · <code>str_upper()</code> · <code>str_strip()</code></td><td>operações de string vetorizadas (null/não-string → null)</td></tr>
+  <tr><td><code>str_replace(from, to)</code> · <code>str_split_get(sep, i)</code></td><td>substituição literal de todas as ocorrências / parte <code>i</code> do split (além das partes → null)</td></tr>
+  <tr><td><code>map(f)</code></td><td>aplica uma closure célula-a-célula (erro da closure → erro com a linha)</td></tr>
+  <tr><td><code>add/sub/mul/div(col|v)</code></td><td>aritmética elemento-a-elemento ou com escalar</td></tr>
+  <tr><td><code>sum/mean/min/max/count</code> · <code>median()</code> · <code>std(sample?)</code> · <code>var(sample?)</code> · <code>quantile(q)</code></td><td>agregações skip-null; sem células numéricas → <code>nil</code>; <code>sample</code> default <code>true</code> (÷N-1)</td></tr>
 </table>
 <pre><code>import data
 
@@ -1074,8 +1105,16 @@ fn main() {
         { "regiao": "norte", "valor": 5 },
         { "regiao": "sul",   "valor": 8 },
     ])
-    let g = vendas.group_by(["regiao"], { "valor": "sum" })?
-    print(g.to_rows())                  // [{regiao: norte, valor: 15}, {regiao: sul, valor: 8}]
+    let g = vendas.group_by(["regiao"], { "valor": "sum" })
+    print(g.to_rows())                  // [{regiao: norte, sum_valor: 15.0}, {regiao: sul, sum_valor: 8.0}]
+
+    // limpeza de dados sujos encadeada: "$1,234" → 1234.0 ("n/a" → null)
+    let raw = data.from_csv("produto,preco\ntv,\"$1,234\"\nradio,n/a\n")
+    let preco = raw.col("preco").str_replace("$", "").str_replace(",", "").cast("float")
+    let df = raw.with_column("preco", preco)
+    print(df.col("preco").to_list())    // [1234.0, nil]
+    print(df.col("preco").isnull().to_list())  // [false, true]
+    print(df.col("preco").median())     // 1234.0 (skip-null)
 }</code></pre>
 
 <!-- ───── metrics ───── -->
