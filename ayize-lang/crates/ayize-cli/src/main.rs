@@ -343,9 +343,9 @@ fn cmd_serve(what: &str, port: u16, az: bool) -> ExitCode {
     // para que o JS do dev.html detecte o parâmetro e active o painel.
     let (response_200, response_redirect);
     let responses: &[&str] = if az && what == "dev" {
-        response_redirect = format!(
+        response_redirect =
             "HTTP/1.1 302 Found\r\nLocation: /?az=1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        );
+                .to_string();
         response_200 = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
             html.len(), html
@@ -670,11 +670,24 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
+    // Caminho compilado (opt-in): tenta o JIT; cai no interpretador se fora do subset.
+    // Os diagnósticos em stderr são CONTRATO do teste jit_equivalence (deteta cobertura
+    // do JIT pelo banner) — não remover.
     if jit {
         match try_jit(&src) {
-            JitOutcome::Ran(value) => { println!("{value}"); return ExitCode::SUCCESS; }
-            JitOutcome::RanUnit    => { return ExitCode::SUCCESS; }
-            JitOutcome::Fallback(_) => {}
+            JitOutcome::Ran(value) => {
+                eprintln!("[compilado e executado via LLVM JIT]");
+                println!("{value}");
+                return ExitCode::SUCCESS;
+            }
+            JitOutcome::RanUnit => {
+                // `main` de retorno unidade: os `print` já escreveram a saída ao executar.
+                eprintln!("[compilado e executado via LLVM JIT]");
+                return ExitCode::SUCCESS;
+            }
+            JitOutcome::Fallback(reason) => {
+                eprintln!("[jit: {reason} — a interpretar]");
+            }
         }
     }
     match run_file_display(path) {
@@ -738,7 +751,7 @@ fn cmd_check(path: &str) -> ExitCode {
 fn stderr_is_tty() -> bool {
     // Verifica se fd 2 é um TTY — sem dependências externas.
     #[cfg(unix)]
-    { unsafe { libc_isatty(2) } }
+    { libc_isatty(2) }
     #[cfg(not(unix))]
     { false }
 }
@@ -835,7 +848,6 @@ fn fmt_driver_error(file: &str, e: DriverError) -> String {
         // O contexto já vem formatado em analyse_inner (inclui "File ... line N\n  code\n  ^^^")
         // Só precisamos de substituir "<source>" pelo path real
         DriverError::Parse(s) | DriverError::Lex(s) => s.replace("<source>", file),
-        other => format!("{other:?}"),
     }
 }
 
@@ -858,7 +870,7 @@ fn fmt_runtime_error(file: &str, src: &str, e: &str) -> String {
     let fn_name: Option<&str> = e.lines()
         .rev()
         .find(|l| l.contains("(line "))
-        .and_then(|l| l.trim().split_whitespace().next());
+        .and_then(|l| l.split_whitespace().next());
 
     // Mensagem de erro principal (primeira linha)
     let err_line = e.lines().next().unwrap_or(e).trim();
@@ -880,7 +892,7 @@ fn fmt_runtime_error(file: &str, src: &str, e: &str) -> String {
             out.push_str(&format!("    {line_text}\n"));
             // Caret debaixo da primeira expressão de chamada de método (heurística simples)
             let col = line_text.find('.').unwrap_or(0);
-            let mark_len = line_text.len().saturating_sub(col).min(20).max(1);
+            let mark_len = line_text.len().saturating_sub(col).clamp(1, 20);
             out.push_str(&format!("    {}{}\n", " ".repeat(col), "^".repeat(mark_len)));
         }
     } else {
