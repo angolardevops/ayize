@@ -2100,6 +2100,13 @@ fn apply_unop(op: &UnOp, v: Value) -> EvalResult<Value> {
             .ok_or_else(|| rt(Code::E0521, format!("integer overflow: -({n})"))),
         (UnOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
         (UnOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
+        // `-t` num tensor/Var: elemento-a-elemento (Var: scale(-1), diferenciável).
+        // Antes passava no typeck e caía aqui em E0511 — seam accept-but-crash.
+        (UnOp::Neg, Value::Object { type_name, .. })
+            if type_name.as_str() == "Tensor" || type_name.as_str() == "Var" =>
+        {
+            crate::modules::tensor_neg(&v).map_err(|m| rt(Code::E0511, m))
+        }
         (UnOp::Neg, other) => Err(rt(Code::E0511,
             format!("cannot negate (`-`) a value of type {}", type_name(other)),
         )),
@@ -2119,14 +2126,22 @@ fn apply_binop(op: &BinOp, l: Value, r: Value) -> EvalResult<Value> {
         (Float(a), Int(b)) => float_binop(op, *a, *b as f64),
         (Bool(a), Bool(b)) => bool_binop(op, *a, *b),
         (Str(a), Str(b)) => str_binop(op, a, b),
-        // Tensores e Vars: `@` (matmul) e `+` despacham para tensor_binop.
-        // Var @ Var → ag::matmul (diferenciável); Tensor @ Tensor → linalg::matmul
+        // Tensores e Vars: `@` (matmul) e `+`/`-`/`*`/`/` (elemento-a-elemento com
+        // broadcasting) despacham para tensor_binop. Var → autograd (diferenciável);
+        // Tensor → linalg. Antes só @ e + existiam (accept-but-crash no resto).
         (Object { type_name, .. }, Object { .. })
             if (type_name.as_str() == "Tensor" || type_name.as_str() == "Var")
-                && matches!(op, BinOp::MatMul | BinOp::Add) =>
+                && matches!(op, BinOp::MatMul | BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) =>
         {
-            crate::modules::tensor_binop(matches!(op, BinOp::MatMul), &l, &r)
-                .map_err(|m| rt(Code::E0510, m))
+            crate::modules::tensor_binop(op, &l, &r).map_err(|m| rt(Code::E0510, m))
+        }
+        // Promoção escalar ⊗ tensor (ambas as ordens — importa para `-` e `/`):
+        // o escalar difunde como tensor rank-0 pelas regras NumPy.
+        (Int(_) | Float(_), Object { type_name, .. }) | (Object { type_name, .. }, Int(_) | Float(_))
+            if (type_name.as_str() == "Tensor" || type_name.as_str() == "Var")
+                && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div) =>
+        {
+            crate::modules::tensor_scalar_binop(op, &l, &r).map_err(|m| rt(Code::E0510, m))
         }
         // `==`/`!=` estruturais para QUALQUER par (listas, tuplos, mapas, nil, tipos
         // mistos) — usa a igualdade do `Value`. Tipos diferentes ⇒ `!=` (não erro).
