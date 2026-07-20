@@ -275,12 +275,18 @@ pub(crate) fn define_program_into(
 
     // ── v0.3: novos construtos ────────────────────────────────────────────
 
-    // `struct Nome { ... }` — semelhante a `type` mas dados puros.
-    // Regista no env como um struct vazio (instância criável com `Nome { campo: val }`).
-    // Os métodos chegam por `impl` blocks abaixo.
-    // (Nenhuma acção adicional necessária aqui — o struct literal `Nome { ... }` já
-    // funciona via eval::Expr::StructLit com qualquer nome.)
-    for _ in &prog.structs { /* sem acção: o nome é resolvido na literal de struct */ }
+    // `struct Nome { ... }` — semelhante a `type` mas dados puros; os métodos
+    // chegam por `impl` blocks abaixo. Tal como os `type` (acima), o nome é
+    // registado como um struct vazio para permitir chamadas estáticas
+    // `Nome.metodo(args)` — sem isto, structs ficavam sem paridade com os types
+    // (o proxy só existia para `type`).
+    for s in &prog.structs {
+        let proxy = Value::Struct {
+            type_name: Rc::new(s.name.clone()),
+            fields: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
+        };
+        env.borrow_mut().define(&s.name, proxy);
+    }
 
     // `impl [Contract for] Type { fn method() {} }` — regista métodos como `Type#method`.
     for blk in &prog.impl_blocks {

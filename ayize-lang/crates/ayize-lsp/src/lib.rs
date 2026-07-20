@@ -388,6 +388,14 @@ pub fn code_actions(src: &str) -> Vec<CodeAction> {
             }
         }
     }
+    // paridade v0.3: os métodos de blocos `impl` também contam como uso
+    for blk in &prog.impl_blocks {
+        for m in &blk.methods {
+            for s in &m.body {
+                collect_uses_stmt(&s.node, &mut used);
+            }
+        }
+    }
 
     for (module, binding) in &prog.imports {
         if used.contains(binding) {
@@ -432,6 +440,11 @@ pub fn code_actions(src: &str) -> Vec<CodeAction> {
         }
         for t in &prog.types {
             for m in &t.methods {
+                collect_unused_let_locs(src, &m.body, &unused_vars, &mut locs);
+            }
+        }
+        for blk in &prog.impl_blocks {
+            for m in &blk.methods {
                 collect_unused_let_locs(src, &m.body, &unused_vars, &mut locs);
             }
         }
@@ -624,6 +637,14 @@ pub fn completions(src: &str) -> Vec<String> {
             }
             for t in prog.types {
                 items.push(t.name); // tipos também são completáveis
+            }
+            for st in prog.structs {
+                items.push(st.name); // structs (v0.3) em paridade com os types
+            }
+            for blk in prog.impl_blocks {
+                for m in blk.methods {
+                    items.push(m.name); // métodos de impl completáveis como os inline
+                }
             }
         }
     }
