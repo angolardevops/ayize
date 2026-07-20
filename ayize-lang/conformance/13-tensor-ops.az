@@ -1,0 +1,44 @@
+// Operadores de tensor (Track D.1): @ e +/-/*// elemento-a-elemento com broadcasting,
+// promoção escalar (ambas as ordens — importa para - e /), e negação unária, sobre
+// Tensor (linalg) e Var (autograd, diferenciável). Antes deste alargamento, só @ e +
+// despachavam — o resto passava no typeck e morria com E0510 (accept-but-crash).
+// Valores com representação binária exacta → saída determinística (invariante 2).
+import linalg
+import nn
+
+fn main() {
+    let a = linalg.matrix(2, 3, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])?
+    let b = linalg.matrix(2, 3, [6.0, 5.0, 4.0, 3.0, 2.0, 1.0])?
+
+    // elemento-a-elemento, formas iguais
+    print((a - b).to_list())
+    print((a * b).to_list())
+    print((b / a).to_list())
+
+    // broadcasting [2,3] ⊗ [3]
+    let row = linalg.vector([1.0, 2.0, 3.0])
+    print((a - row).to_list())
+
+    // promoção escalar, ambas as ordens
+    print((a * 2).to_list())
+    print((2 * a).to_list())
+    print((a - 1).to_list())
+    print((1 - row).to_list())
+    print((6 / row).to_list())
+
+    // negação unária
+    print((-row).to_list())
+
+    // matmul continua vivo: [2,3] @ [3,2]
+    let c = linalg.matrix(3, 2, [1.0, 0.0, 0.0, 1.0, 1.0, 1.0])?
+    print((a @ c).to_list())
+
+    // Var (autograd): forward + gradiente analítico pelos novos operadores
+    let va = nn.param(linalg.vector([3.0, 4.0]))
+    let vb = nn.param(linalg.vector([5.0, 6.0]))
+    let expr = (va * vb) + (va * 2) - (va / 2)
+    print(expr.value().to_list())
+    nn.backward(nn.sum(expr))
+    print(va.grad().to_list())     // d/da = b + 2 - 0.5
+    print((-va).value().to_list())
+}

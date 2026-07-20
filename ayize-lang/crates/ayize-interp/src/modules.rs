@@ -440,6 +440,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             "nn",
             &[
                 ("param", nn_param),
+                ("sum", nn_sum),
                 ("matmul", nn_matmul),
                 ("add", nn_add),
                 ("sub", nn_sub),
@@ -613,45 +614,158 @@ pub fn call_method(
 /// Usado pelo `apply_binop` do interpretador. Devolve `Err` legível em mismatch de
 /// forma (a tipagem gradual de shapes apanha-o em compile time quando anotado; aqui
 /// é a rede de segurança em runtime).
-pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, String> {
-    use ayize_stdlib::linalg;
+/// O símbolo legível de um operador de tensor (para mensagens de erro).
+fn tensor_op_sym(op: &ayize_parser::ast::BinOp) -> &'static str {
+    use ayize_parser::ast::BinOp;
+    match op {
+        BinOp::MatMul => "@",
+        BinOp::Add => "+",
+        BinOp::Sub => "-",
+        BinOp::Mul => "*",
+        BinOp::Div => "/",
+        _ => "?",
+    }
+}
+
+/// Operadores binários sobre tensores: `@` (matmul, n-d com difusão de lote) e
+/// `+`/`-`/`*`/`/` (elemento-a-elemento com broadcasting NumPy). `Var` despacha
+/// para o autograd (diferenciável, via `try_*` — shape incompatível é Err E0562,
+/// nunca pânico); `Tensor` para o linalg. Antes deste alargamento só `@` e `+`
+/// existiam — `t1 - t2` passava no typeck e morria com E0510 em runtime.
+pub fn tensor_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Result<Value, String> {
+    use ayize_parser::ast::BinOp;
+    use ayize_stdlib::{autograd as ag, linalg};
     let (Value::Object { data: ld, type_name: lt }, Value::Object { data: rd, .. }) = (l, r) else {
         return Err(format!("{}: tensor operator needs two tensors or Var, got {} and {}", Code::E0510.as_str(),
             crate::value::type_name(l),
             crate::value::type_name(r)
         ));
     };
-    // `Var @ Var` — despacha para ag::matmul (diferenciável)
-    if lt.as_str() == "Var" && op_is_matmul {
-        let (Some(a), Some(b)) = (ld.downcast_ref::<ayize_stdlib::autograd::Var>(),
-                                   rd.downcast_ref::<ayize_stdlib::autograd::Var>()) else {
-            return Err(crate::codes::err(Code::E0510, "@ operator: expected two Var (autograd) tensors"));
+    // `Var ⊗ Var` — autograd (diferenciável).
+    if lt.as_str() == "Var" {
+        let (Some(a), Some(b)) = (ld.downcast_ref::<ag::Var>(), rd.downcast_ref::<ag::Var>()) else {
+            return Err(crate::codes::err(Code::E0510,
+                format!("`{}` operator: expected two Var (autograd) tensors", tensor_op_sym(op))));
         };
-        // `try_matmul`: shape do utilizador — incompatível é Err (E0562), nunca pânico.
-        return Ok(obj("Var", ayize_stdlib::autograd::try_matmul(a, b)?));
-    }
-    // `Var + Var` — despacha para ag::add
-    if lt.as_str() == "Var" && !op_is_matmul {
-        let (Some(a), Some(b)) = (ld.downcast_ref::<ayize_stdlib::autograd::Var>(),
-                                   rd.downcast_ref::<ayize_stdlib::autograd::Var>()) else {
-            return Err(crate::codes::err(Code::E0510, "+ operator: expected two Var (autograd) tensors"));
+        let out = match op {
+            BinOp::MatMul => ag::try_matmul(a, b)?,
+            BinOp::Add => ag::try_add(a, b)?,
+            BinOp::Sub => ag::try_sub(a, b)?,
+            BinOp::Mul => ag::try_mul(a, b)?,
+            BinOp::Div => ag::try_div(a, b)?,
+            other => {
+                return Err(crate::codes::err(Code::E0510,
+                    format!("operator `{}` is not defined for Var tensors", tensor_op_sym(other))))
+            }
         };
-        // `try_add`: shape do utilizador — incompatível é Err (E0562), nunca pânico.
-        return Ok(obj("Var", ayize_stdlib::autograd::try_add(a, b)?));
+        return Ok(obj("Var", out));
     }
-    // `Tensor @ Tensor` / `Tensor + Tensor` — caminho linalg (não diferenciável)
+    // `Tensor ⊗ Tensor` — caminho linalg (não diferenciável).
     let (Some(a), Some(b)) =
         (ld.downcast_ref::<linalg::Tensor>(), rd.downcast_ref::<linalg::Tensor>())
     else {
         return Err(crate::codes::err(Code::E0510, "tensor operator needs two tensors or Var"));
     };
-    // `@` = matmul (2-D); `+` = soma elemento-a-elemento COM broadcasting (n-d).
-    let out = if op_is_matmul {
-        linalg::matmul(a, b)
-    } else {
-        linalg::ewise(a, b, |x, y| x + y)
+    let out = match op {
+        BinOp::MatMul => linalg::matmul(a, b),
+        BinOp::Add => linalg::ewise(a, b, |x, y| x + y),
+        BinOp::Sub => linalg::ewise(a, b, |x, y| x - y),
+        BinOp::Mul => linalg::ewise(a, b, |x, y| x * y),
+        // Divisão elemento-a-elemento segue IEEE-754 (x/0 → ±inf/NaN, semântica
+        // NumPy): num tensor a divisão é DADOS, não controlo de fluxo — ao
+        // contrário da divisão escalar int, que continua E0501. Ver doc/index.html.
+        BinOp::Div => linalg::ewise(a, b, |x, y| x / y),
+        other => {
+            return Err(crate::codes::err(Code::E0510,
+                format!("operator `{}` is not defined for tensors", tensor_op_sym(other))))
+        }
     };
     out.map(|t| obj("Tensor", t))
+}
+
+/// Promoção escalar ⊗ tensor: o escalar (`Int`/`Float`) torna-se um tensor rank-0
+/// e difunde pelas regras NumPy (a maquinaria de broadcast do `ewise`/`try_*` já
+/// trata o rank-0). A ORDEM importa para `-` e `/` — ambos os lados são explícitos.
+/// Para `Var`, o escalar entra como folha constante (ninguém a retém → sem estado
+/// treinável residual).
+pub fn tensor_scalar_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Result<Value, String> {
+    use ayize_parser::ast::BinOp;
+    use ayize_stdlib::{autograd as ag, linalg};
+    if matches!(op, BinOp::MatMul) {
+        return Err(crate::codes::err(Code::E0510, "`@` needs two tensors (a scalar cannot matmul)"));
+    }
+    let (scalar, tv, scalar_left) = match (l, r) {
+        (Value::Int(n), t @ Value::Object { .. }) => (*n as f64, t, true),
+        (Value::Float(x), t @ Value::Object { .. }) => (*x, t, true),
+        (t @ Value::Object { .. }, Value::Int(n)) => (*n as f64, t, false),
+        (t @ Value::Object { .. }, Value::Float(x)) => (*x, t, false),
+        _ => {
+            return Err(crate::codes::err(Code::E0510,
+                format!("operator `{}` needs a tensor and a number", tensor_op_sym(op))))
+        }
+    };
+    let Value::Object { type_name, data } = tv else { unreachable!("guarded above") };
+    let s_t = linalg::Tensor { shape: vec![], data: vec![scalar] };
+    match type_name.as_str() {
+        "Tensor" => {
+            let Some(t) = data.downcast_ref::<linalg::Tensor>() else {
+                return Err(crate::codes::err(Code::E0510, "corrupted Tensor object"));
+            };
+            let (a, b) = if scalar_left { (&s_t, t) } else { (t, &s_t) };
+            let out = match op {
+                BinOp::Add => linalg::ewise(a, b, |x, y| x + y),
+                BinOp::Sub => linalg::ewise(a, b, |x, y| x - y),
+                BinOp::Mul => linalg::ewise(a, b, |x, y| x * y),
+                BinOp::Div => linalg::ewise(a, b, |x, y| x / y),
+                other => {
+                    return Err(crate::codes::err(Code::E0510,
+                        format!("operator `{}` is not defined for tensors", tensor_op_sym(other))))
+                }
+            };
+            out.map(|t| obj("Tensor", t))
+        }
+        "Var" => {
+            let Some(v) = data.downcast_ref::<ag::Var>() else {
+                return Err(crate::codes::err(Code::E0510, "corrupted Var object"));
+            };
+            let s_v = ag::Var::new(s_t);
+            let (a, b) = if scalar_left { (&s_v, v) } else { (v, &s_v) };
+            let out = match op {
+                BinOp::Add => ag::try_add(a, b)?,
+                BinOp::Sub => ag::try_sub(a, b)?,
+                BinOp::Mul => ag::try_mul(a, b)?,
+                BinOp::Div => ag::try_div(a, b)?,
+                other => {
+                    return Err(crate::codes::err(Code::E0510,
+                        format!("operator `{}` is not defined for Var tensors", tensor_op_sym(other))))
+                }
+            };
+            Ok(obj("Var", out))
+        }
+        other => Err(crate::codes::err(Code::E0510,
+            format!("operator `{}` needs a tensor and a number, got `{other}`", tensor_op_sym(op)))),
+    }
+}
+
+/// Negação unária de um tensor/Var: `-t` = `map_unary(t, -x)`; para `Var`,
+/// `scale(v, -1)` (diferenciável). Antes, `-t` passava no typeck e caía em E0511.
+pub fn tensor_neg(v: &Value) -> Result<Value, String> {
+    use ayize_stdlib::{autograd as ag, linalg};
+    let Value::Object { type_name, data } = v else {
+        return Err(crate::codes::err(Code::E0511, "cannot negate: not a tensor"));
+    };
+    match type_name.as_str() {
+        "Tensor" => match data.downcast_ref::<linalg::Tensor>() {
+            Some(t) => Ok(obj("Tensor", linalg::map_unary(t, |x| -x))),
+            None => Err(crate::codes::err(Code::E0511, "corrupted Tensor object")),
+        },
+        "Var" => match data.downcast_ref::<ag::Var>() {
+            Some(v) => Ok(obj("Var", ag::scale(v, -1.0))),
+            None => Err(crate::codes::err(Code::E0511, "corrupted Var object")),
+        },
+        other => Err(crate::codes::err(Code::E0511,
+            format!("cannot negate (`-`) a value of type `{other}`"))),
+    }
 }
 
 /// Embrulha um valor Rust opaco (ex.: `Duration`) num `Value::Object`.
@@ -7225,6 +7339,11 @@ fn nn_add(args: &[Value]) -> Result<Value, String> {
 fn nn_add_bias(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::add_bias(arg_var(args, 0, "add_bias")?, arg_var(args, 1, "add_bias")?)))
 }
+/// `nn.sum(v)` → Var escalar (soma de todos os elementos) — a redução canónica
+/// antes de `nn.backward` (que exige loss escalar).
+fn nn_sum(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Var", ag::sum(arg_var(args, 0, "sum")?)))
+}
 fn nn_relu(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::relu(arg_var(args, 0, "relu")?)))
 }
@@ -7349,6 +7468,14 @@ fn nn_dpo_loss(args: &[Value]) -> Result<Value, String> {
 
 fn nn_backward(args: &[Value]) -> Result<Value, String> {
     let loss = arg_var(args, 0, "backward")?;
+    // backward exige uma loss ESCALAR (convenção PyTorch): a semente d(loss)/d(loss)=1
+    // só está definida para 1 elemento — um output não-escalar corrompia o
+    // sum_to_shape (pânico). Reduzir primeiro é explícito, nunca implícito.
+    if loss.value().data.len() != 1 {
+        return Err(crate::codes::err(Code::E0562,
+            format!("backward expects a scalar loss, got shape {:?} — reduce first (nn.sum, nn.mse, nn.cross_entropy)",
+                loss.value().shape)));
+    }
     // Guarda de correção (Graydon): uma loss NaN/Inf é divergência — FALHA aqui,
     // em vez de propagar gradientes corrompidos em silêncio por todo o modelo.
     if !loss.value().data.iter().all(|x| x.is_finite()) {
