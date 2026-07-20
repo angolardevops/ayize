@@ -1,0 +1,27 @@
+[4, 5]
+{name: string, dept: string, price: string, active: string, salary: int}
+[1234.0, 5.0, nil, 250.0]
+1.0
+3.0
+1
+[ana]
+3
+[bruno, diego]
+2000.0
+1000.0
+2000.0
+dept,median_salary
+eng,1500
+ops,3000
+
+[ENG, ENG, OPS, OPS]
+1
+k,v,w
+1,10,100
+
+[3, 2]
+a,b
+1,2
+3,
+4,5
+

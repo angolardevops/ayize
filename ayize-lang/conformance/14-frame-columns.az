@@ -1,0 +1,54 @@
+// Column API (Track C): limpeza encadeada de dados sujos, máscaras booleanas de
+// Kleene, estatísticas skip-null, group_by median, map(fn), join int↔float e o
+// modo lenient do CSV. Determinístico: CSV inline (sem filesystem), floats
+// exatamente representáveis.
+import data
+
+fn main() {
+    // CSV sujo: price com "$1,234"/"n/a", active yes/no, salary com um vazio.
+    let raw = data.from_csv("name,dept,price,active,salary\nana,eng,\"$1,234\",yes,1000\nbruno,eng,$5,no,2000\ncarla,ops,n/a,yes,\ndiego,ops,$250,no,3000\n")
+    print(raw.shape())
+    print(raw.schema())
+
+    // Limpeza encadeada: "$1,234" → 1234.0 ("n/a" → null, sem derrubar o pipeline).
+    let price = raw.col("price").str_replace("$", "").str_replace(",", "").cast("float")
+    let df = raw.with_column("price", price)
+    print(df.col("price").to_list())
+
+    // Máscaras de nulidade TOTAIS (contagem via cast para int → sum).
+    print(df.col("price").isnull().cast("int").sum())
+    print(df.col("price").notnull().cast("int").sum())
+
+    // Máscaras compostas (lógica de Kleene): activos com price > 1000.
+    let caros = df.filter(df.col("active").eq("yes").and(df.col("price").gt(1000)))
+    print(caros.nrows())
+    print(caros.col("name").to_list())
+    // or() e not()
+    print(df.filter(df.col("active").eq("yes").or(df.col("price").gt(200))).nrows())
+    print(df.filter(df.col("active").eq("yes").not()).col("name").to_list())
+
+    // Estatísticas skip-null (salary tem um null): median/std/quantile.
+    print(df.col("salary").median())
+    print(df.col("salary").std())
+    print(df.col("salary").quantile(0.5))
+
+    // group_by com a nova agregação median (o null de ops é saltado no grupo).
+    print(df.group_by("dept", {"salary": "median"}).to_csv())
+
+    // map(fn): departamento em maiúsculas (re-coagido para coluna de strings).
+    print(df.col("dept").map(fn(d) => d.upper()).to_list())
+
+    // Regressão join: chaves int (esquerda) unificam com float integral (direita)
+    // → exatamente 1 linha casa (1 == 1.0; 2 e 3.0 ficam de fora no inner).
+    let l = data.from_cols({"k": [1, 2], "v": [10, 20]})
+    let r = data.from_cols({"k": [1.0, 3.0], "w": [100, 300]})
+    let j = l.join(r, "k", "inner")
+    print(j.nrows())
+    print(j.to_csv())
+
+    // CSV esfarrapado: o default é estrito (E0563); o opt-out lenient preenche
+    // campos a menos com null E trunca os a mais.
+    let rag = data.from_csv("a,b\n1,2\n3\n4,5,6\n", mode: "lenient")
+    print(rag.shape())
+    print(rag.to_csv())
+}
