@@ -117,19 +117,53 @@ impl Infer {
                         let shape = crate::shape::matmul_shape(&lt_r, &rt_r)?;
                         Ok(Ty::Tensor(Box::new(self.resolve(&elem)), shape))
                     }
-                    // `+`: numéricos OU concatenação de strings (como o runtime). Só
-                    // `bool + bool` é que é erro.
-                    BinOp::Add => {
-                        self.unify(&lt, &rt)?;
-                        let r = self.resolve(&lt);
-                        if matches!(r, Ty::Bool) {
-                            return Err(TypeError::Mismatch { expected: Ty::Int, found: r });
+                    // `+`/`-`/`*`/`/`: elemento-a-elemento sobre tensores, com
+                    // broadcasting ESTÁTICO (`shape::broadcast_dims` — o espelho do
+                    // `linalg::ewise` do runtime). Tensor ⊗ Tensor unifica só os
+                    // ELEMENTOS e difunde as formas (NÃO unify(lt, rt): a unificação
+                    // exige formas iguais e rejeitaria `[2,3] + [3]`, que o runtime
+                    // aceita). Tensor ⊗ escalar (int/float/dyn) promove: o resultado
+                    // é o tensor — como a promoção rank-0 do runtime.
+                    // No caminho não-tensor: `+` aceita numéricos OU concatenação de
+                    // strings; `-`/`*`/`/` só numéricos. Var/Dyn ficam permissivos.
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                        let lr = self.resolve(&lt);
+                        let rr = self.resolve(&rt);
+                        match (&lr, &rr) {
+                            (Ty::Tensor(le, ls), Ty::Tensor(re, rs)) => {
+                                self.unify(le, re)?;
+                                let shape = crate::shape::broadcast_dims(ls, rs)?;
+                                Ok(Ty::Tensor(Box::new(self.resolve(le)), shape))
+                            }
+                            (Ty::Tensor(..), Ty::Int | Ty::Float | Ty::Dyn) => Ok(lr),
+                            (Ty::Int | Ty::Float | Ty::Dyn, Ty::Tensor(..)) => Ok(rr),
+                            _ => {
+                                self.unify(&lt, &rt)?;
+                                let r = self.resolve(&lt);
+                                let bad = if matches!(op, BinOp::Add) {
+                                    matches!(r, Ty::Bool)
+                                } else {
+                                    matches!(r, Ty::Bool | Ty::Str)
+                                };
+                                if bad {
+                                    return Err(TypeError::Mismatch { expected: Ty::Int, found: r });
+                                }
+                                Ok(r)
+                            }
                         }
-                        Ok(r)
                     }
-                    // `-`/`*`/`/`/`%`/`**`: só numéricos. `"a" - "b"` e `true * false`
-                    // são erro (o runtime também os rejeita). Var/Dyn ficam permissivos.
-                    BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow => {
+                    // `%`/`**`: só numéricos escalares — o runtime NÃO tem kernel de
+                    // tensor para estes operadores, por isso um operando tensor
+                    // CONHECIDO é rejeitado aqui (nada de accept-but-crash).
+                    BinOp::Mod | BinOp::Pow => {
+                        let lr = self.resolve(&lt);
+                        let rr = self.resolve(&rt);
+                        if matches!(lr, Ty::Tensor(..)) {
+                            return Err(TypeError::Mismatch { expected: Ty::Int, found: lr });
+                        }
+                        if matches!(rr, Ty::Tensor(..)) {
+                            return Err(TypeError::Mismatch { expected: Ty::Int, found: rr });
+                        }
                         self.unify(&lt, &rt)?;
                         let r = self.resolve(&lt);
                         if matches!(r, Ty::Bool | Ty::Str) {
