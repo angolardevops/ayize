@@ -111,6 +111,14 @@ const CORPUS: &[(&str, &str)] = &[
         "type P { x: int  y: int\n  fn soma(self) -> int { return self.x + self.y } }\nfn main() -> int { let p = P { x: 3, y: 4 }  return p.soma() }\n",
     ),
     (
+        "struct v0.3 + impl (paridade com type)",
+        "struct Q { x: int  y: int }\nimpl Q { fn soma(self) -> int { return self.x + self.y } }\nfn main() -> int { let q = Q { x: 30, y: 12 }  return q.soma() }\n",
+    ),
+    (
+        "impl Contract for struct (método despachado)",
+        "contract Area { fn area(self) -> int }\nstruct Rect { w: int  h: int }\nimpl Area for Rect { fn area(self) -> int { return self.w * self.h } }\nfn main() -> int { let r = Rect { w: 6, h: 7 }  return r.area() }\n",
+    ),
+    (
         "struct campo float",
         "type V { dx: float  dy: float }\nfn main() -> float { let v = V { dx: 3.0, dy: 4.0 }  return v.dx + v.dy }\n",
     ),

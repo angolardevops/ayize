@@ -1,0 +1,28 @@
+// Paridade struct+impl (Track B.1): contratos verificados via `impl Contract for T`,
+// métodos por união de blocos impl, e chamadas estáticas `Tipo.metodo(...)` — tudo
+// em paridade com o sistema `type`. (A violação de contrato é testada nos testes
+// unitários de sema: E0560/E0561 são erros de análise, não de runtime.)
+contract Stringer { fn to_string(self) -> string }
+contract Area     { fn area(self) -> int }
+
+struct Rect { w: int  h: int }
+
+impl Area for Rect {
+    fn area(self) -> int { return self.w * self.h }
+}
+
+// a união conta: to_string chega por um bloco impl SEPARADO do da conformância
+impl Stringer for Rect { }
+impl Rect {
+    fn to_string(self) -> string { return "rect ${self.w}x${self.h}" }
+    fn scaled(_self, r, k) { return Rect { w: r.w * k, h: r.h * k } }
+}
+
+fn main() {
+    let r = Rect { w: 6, h: 7 }
+    print(r.area())
+    print(r.to_string())
+    // chamada estática: o recv é o proxy, 1º param = self
+    let big = Rect.scaled(r, 10)
+    print(big.area())
+}
