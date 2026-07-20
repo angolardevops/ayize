@@ -671,7 +671,7 @@ mod tests {
         while b.len() % 32 != 0 {
             b.push(0);
         }
-        b.extend(std::iter::repeat(0u8).take(256)); // dados suficientes p/ 1 super-bloco
+        b.extend(std::iter::repeat_n(0u8, 256)); // dados suficientes p/ 1 super-bloco
         let mut c = Cursor::new(b);
         let h = read_header(&mut c).unwrap();
         let err = read_tensor_f32(&mut c, &h, "w").unwrap_err();

@@ -500,12 +500,12 @@ impl Parser {
                 while lookahead < self.toks.len() {
                     match &self.toks[lookahead].0 {
                         Token::DocComment(_) => { lookahead += 1; }
-                        t => break,
+                        _ => break,
                     }
                 }
                 // Usa o mesmo predicado que at_decl() para que novos construtos
                 // (struct, impl, model, graph, dataset, checkpoint, @) sejam reconhecidos.
-                self.toks.get(lookahead).map_or(false, |(t, _)| self.is_decl_token(t))
+                self.toks.get(lookahead).is_some_and(|(t, _)| self.is_decl_token(t))
             } else {
                 false
             };
@@ -697,7 +697,6 @@ impl Parser {
         })
     }
 
-    /// `type Nome [: C1, C2] { campo: Tipo ... fn metodo(self, ...) {...} ... }`
     // ── v0.3 parsers ──────────────────────────────────────────────────────────
 
     /// `struct Nome { campo: Tipo, ... }` — dados puros sem métodos inline.
@@ -832,6 +831,7 @@ impl Parser {
         Ok(CheckpointDecl { name, fields, doc })
     }
 
+    /// `type Nome [: C1, C2] { campo: Tipo ... fn metodo(self, ...) {...} ... }`
     fn parse_type_decl(&mut self, doc: Option<String>) -> Result<TypeDecl, ParseError> {
         self.expect(Token::Type)?;
         let name = self.ident()?;

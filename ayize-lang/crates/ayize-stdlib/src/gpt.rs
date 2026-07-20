@@ -860,6 +860,7 @@ impl Classifier {
     }
 
     /// Cria um classificador com N camadas transformer.
+    #[allow(clippy::too_many_arguments)] // hiperparâmetros do modelo (vocab, d, block, hidden, heads, layers, classes)
     pub fn new_multi(
         vocab: usize, d: usize, block_size: usize, hidden: usize,
         heads: usize, n_layers: usize, num_classes: usize, rng: &mut Rng,

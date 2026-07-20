@@ -555,7 +555,7 @@ fn eval_ai_infer(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
         // `call_method_opt`: um tipo conhecido SEM o método devolve None (tenta o
         // candidato seguinte); um método que existe e falha devolve Some(Err) e o
         // erro propaga — sem isto o fallback predict→generate era código morto.
-        if let Some(r) = crate::modules::call_method_opt(tn, "predict", data, &[inp.clone()]) {
+        if let Some(r) = crate::modules::call_method_opt(tn, "predict", data, std::slice::from_ref(&inp)) {
             return r.map_err(native_err);
         }
         // Defaults do `infer m on x` para geradores: max_tokens=64, temperature=0.0
@@ -576,7 +576,7 @@ fn eval_ai_embed(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
     let inp = eval_expr(input, env)?;
     if let Value::Object { type_name: tn, data } = &recv {
         // Mesmo mecanismo de fallback do `infer`: embed→features (ver call_method_opt).
-        if let Some(r) = crate::modules::call_method_opt(tn, "embed", data, &[inp.clone()]) {
+        if let Some(r) = crate::modules::call_method_opt(tn, "embed", data, std::slice::from_ref(&inp)) {
             return r.map_err(native_err);
         }
         if let Some(r) = crate::modules::call_method_opt(tn, "features", data, &[inp]) {

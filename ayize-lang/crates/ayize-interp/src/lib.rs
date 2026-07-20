@@ -650,9 +650,7 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
     // 1. Correr o ficheiro completo em modo script — executa describe/it/fuzz/e2e
     //    que estejam ao nível de topo (fora de fn test_*).
     let has_main = prog.functions.iter().any(|f| f.name == "main");
-    let has_top_stmts = !prog.functions.iter().filter(|f| f.name == "main").next()
-        .map(|f| f.body.is_empty()).unwrap_or(true);
-    // Executar main() se existir, ou executar statements de topo via repl_eval
+    // Executar main() se existir (os statements de topo já correram via try_load_base)
     if has_main {
         let _ = repl_eval(&g, "main()", Some(base));
     }
