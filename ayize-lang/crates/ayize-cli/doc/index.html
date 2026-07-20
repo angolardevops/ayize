@@ -1089,7 +1089,8 @@ fn main() {
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>nn.param</code></td><td><code>(t: Tensor) -&gt; Var</code></td><td>folha treinável</td></tr>
   <tr><td><code>nn.matmul</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>produto matricial diferenciável</td></tr>
-  <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>elemento-a-elemento (broadcasting NumPy)</td></tr>
+  <tr><td><code>nn.add</code> / <code>sub</code> / <code>mul</code> / <code>div</code></td><td><code>(a: Var, b: Var) -&gt; Var</code></td><td>elemento-a-elemento (broadcasting NumPy) — ou os operadores <code>+ - * /</code></td></tr>
+  <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>redução a escalar (a loss de <code>nn.backward</code>, que exige escalar)</td></tr>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio</td></tr>
   <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Result&lt;Var&gt;</code></td><td>entropia cruzada</td></tr>
@@ -1133,7 +1134,12 @@ fn main() {
 <!-- ───── linalg ───── -->
 <h3 id="linalg" class="mod-h">linalg <span class="badge">IA</span></h3>
 <p>Tensores n-dimensionais de primeira classe (o núcleo da via de IA). Suporta os operadores
-<code>a @ b</code> (matmul) e <code>a + b</code> (soma elemento-a-elemento).</p>
+<code>a @ b</code> (matmul, n-d com difusão de lote) e <code>+</code>/<code>-</code>/<code>*</code>/<code>/</code>
+(elemento-a-elemento com <em>broadcasting</em> NumPy), a promoção escalar em ambas as ordens
+(<code>a * 2</code>, <code>1 - a</code>, <code>6 / a</code>) e a negação unária <code>-a</code> —
+tudo igualmente sobre <code>Var</code> (autograd, diferenciável). A divisão de tensores segue
+IEEE-754 (<code>x/0 → ±inf/NaN</code>, semântica NumPy — num tensor a divisão é dados, não
+controlo de fluxo); a divisão <em>escalar</em> de ints continua a ser o erro E0501.</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>linalg.matrix</code></td><td><code>(rows: int, cols: int, data: list[number]) -&gt; Result&lt;Tensor&gt;</code></td><td>tensor 2-D row-major</td></tr>
