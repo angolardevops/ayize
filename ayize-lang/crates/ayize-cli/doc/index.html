@@ -717,10 +717,10 @@ let m = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16,
 gen.generate(tok.encode("ayize "), max_tokens: 16, temperature: 0.7)   // misto</code></pre>
 <p>Os nomeados ligam-se pelo nome do parâmetro (em funções Ayize) ou são recolhidos num map
 acessível via <code>extract_kwargs</code> (em funções nativas da stdlib) — garantindo
-compatibilidade total com a API posicional existente. Funcionam em qualquer chamada: funções,
-métodos e construtores de <code>type</code>.</p>
-<pre><code>// também num construtor de struct
-let conta = Conta(dono: "Ana", saldo: 100)</code></pre>
+compatibilidade total com a API posicional existente. Funcionam em qualquer chamada de
+função ou método; a construção de types/structs usa o literal <code>Nome { campo: valor }</code>.</p>
+<pre><code>// construção de types/structs usa o LITERAL (ordem de campos livre)
+let conta = Conta { saldo: 100, dono: "Ana" }</code></pre>
 
 <h3>Cabeças de tarefa e o dataset semântico</h3>
 <p>O modelo-base e a cabeça de tarefa são separados, permitindo reutilizar o mesmo backbone:</p>

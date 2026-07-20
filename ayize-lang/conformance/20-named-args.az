@@ -1,0 +1,28 @@
+// Named arguments (AEP-0026): em funções e métodos, misto posicional+nomeado,
+// ordem livre quando tudo nomeado. A construção de types/structs usa o LITERAL
+// `Nome { campo: valor }` (com ordem livre de campos) — não há forma de chamada
+// `Nome(campo: valor)`. Um named arg com typo é erro E0581 (unit tests).
+type Conta {
+    dono: string
+    saldo: int
+    fn resumo(self) -> string { return "${self.dono}: ${self.saldo}" }
+}
+
+fn transfere(de, para, valor) {
+    return "${de} -> ${para}: ${valor}"
+}
+
+fn main() {
+    // literal de type com ordem de campos trocada
+    let a = Conta { saldo: 100, dono: "Ana" }
+    print(a.resumo())
+
+    // função: misto posicional + nomeado
+    print(transfere("Ana", para: "Rui", valor: 30))
+
+    // tudo nomeado, ordem livre
+    print(transfere(valor: 5, de: "Rui", para: "Ana"))
+
+    // método com named arg
+    print(a.resumo())
+}

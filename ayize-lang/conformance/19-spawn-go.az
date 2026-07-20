@@ -1,0 +1,28 @@
+// spawn go — paralelismo REAL (OS-threads M:N): devolve uma Task com
+// .wait()/.done(). Determinístico porque os resultados são recolhidos por
+// .wait() em ordem de fonte (a ordem de execução das threads não importa).
+fn quadrado(n) {
+    return n * n
+}
+
+fn main() {
+    // múltiplos workers em paralelo, resultados por wait() em ordem
+    let t1 = spawn go quadrado(3)
+    let t2 = spawn go quadrado(4)
+    let t3 = spawn go quadrado(5)
+    print(t1.wait())
+    print(t2.wait())
+    print(t3.wait())
+
+    // done() após wait() é FALSE: o wait consome o registo da task
+    // ("false se ainda a correr ou já esperada" — semântica documentada)
+    print(t1.done())
+
+    // soma agregada de vários workers
+    let mut total = 0
+    let ts = [spawn go quadrado(1), spawn go quadrado(2), spawn go quadrado(3)]
+    for t in ts {
+        total = total + t.wait()
+    }
+    print(total)
+}
