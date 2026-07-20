@@ -304,7 +304,7 @@ let _ignorado = 1          // `_` = intencionalmente não usado
 <table>
   <tr><th>Tipo</th><th>Exemplos</th><th>Notas</th></tr>
   <tr><td><code>int</code></td><td><code>42</code>, <code>-7</code></td><td>inteiro de 64 bits, aritmética verificada (overflow → E0521)</td></tr>
-  <tr><td><code>float</code></td><td><code>3.14</code></td><td>vírgula flutuante de 64 bits</td></tr>
+  <tr><td><code>float</code></td><td><code>3.14</code> · <code>2e-4</code> · <code>1.5E+10</code></td><td>vírgula flutuante de 64 bits (notação científica incluída)</td></tr>
   <tr><td><code>bool</code></td><td><code>true</code>, <code>false</code></td><td> </td></tr>
   <tr><td><code>string</code></td><td><code>"olá"</code></td><td>interpolação <code>${...}</code> e escapes <code>\n \t \" \\</code></td></tr>
   <tr><td>lista</td><td><code>[1, 2, 3]</code></td><td>homogénea, indexável, iterável</td></tr>
@@ -676,6 +676,7 @@ fn main() {
     let model = gpt.new(4, 16, 8, 32, 2, 5)
     model.lora(rank: 4)                 // congela a base, treina só os adaptadores
 
+    let ds = [0, 1, 2, 3, 0, 1, 2, 3]   // ids de treino (toy)
     let result = finetune model {
         data:   ds,
         epochs: 3,
@@ -685,8 +686,9 @@ fn main() {
 }</code></pre>
 
 <h3><span class="t-ai">embed</span> — extração de embeddings (<code>... on ...</code>)</h3>
-<p>Despacha para <code>.embed()</code> ou, na sua ausência, <code>.features()</code> (a média das
-features do modelo). Tal como <code>infer</code>, o input são ids de tokens.</p>
+<p>Despacha para <code>.embed()</code> ou, na sua ausência, <code>.features()</code> (as
+features do <strong>último token</strong> — a escolha certa para modelos causais). Tal como
+<code>infer</code>, o input são ids de tokens.</p>
 <pre><code>import gpt
 import tokenizer
 

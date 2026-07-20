@@ -252,21 +252,30 @@ impl Scheduler {
             g.waiting.len() - 1
         };
         let s = sched.clone();
-        let handle = std::thread::spawn(move || {
-            {
-                let mut g = s.lock();
-                while g.current != id && !g.shutdown {
-                    g = s.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        // Stack GRANDE (como as workers do parallel.rs): a tarefa corre o avaliador
+        // completo, e o MAX_CALL_DEPTH (10.000) está calibrado para uma stack larga —
+        // com a stack default de ~2MiB, recursão legal em main() ABORTAVA o processo
+        // dentro de um spawn (o E0522 nunca disparava; stack overflow não faz unwind).
+        // É reserva virtual (commit preguiçoso) — o custo real é o que a recursão usar.
+        const TASK_STACK: usize = 512 * 1024 * 1024;
+        let handle = std::thread::Builder::new()
+            .stack_size(TASK_STACK)
+            .spawn(move || {
+                {
+                    let mut g = s.lock();
+                    while g.current != id && !g.shutdown {
+                        g = s.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                    }
+                    if g.shutdown {
+                        return;
+                    }
                 }
-                if g.shutdown {
-                    return;
-                }
-            }
-            // Garante `finish(id)` mesmo se `f` entrar em pânico (um bug do
-            // interpretador não pode deixar o token preso → evita um hang).
-            let _fin = FinishGuard { sched: s.clone(), id };
-            f(Ctx { sched: s.clone(), id });
-        });
+                // Garante `finish(id)` mesmo se `f` entrar em pânico (um bug do
+                // interpretador não pode deixar o token preso → evita um hang).
+                let _fin = FinishGuard { sched: s.clone(), id };
+                f(Ctx { sched: s.clone(), id });
+            })
+            .expect("spawn cooperative task thread");
         sched.handles.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
     }
 

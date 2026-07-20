@@ -134,7 +134,10 @@ pub enum Token {
 
     // ── Literais (com callback para extrair o valor) ────────────────
     // Float casa mais caracteres que Int → maximal munch escolhe-o sozinho.
-    #[regex(r"[0-9]+\.[0-9]+", |lex| lex.slice().parse::<f64>().ok())]
+    // Notação científica incluída (`2e-4`, `1.5E+10`, `3e8`): é o idioma normal de
+    // learning rates e constantes em ML — a doc usava `lr: 2e-4` e não parseava.
+    #[regex(r"[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?", |lex| lex.slice().parse::<f64>().ok())]
+    #[regex(r"[0-9]+[eE][+-]?[0-9]+", |lex| lex.slice().parse::<f64>().ok(), priority = 3)]
     Float(f64),
     #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().ok())]
     Int(i64),

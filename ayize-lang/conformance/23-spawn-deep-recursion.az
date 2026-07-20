@@ -1,0 +1,16 @@
+// H2 dentro de goroutines: as tarefas cooperativas correm em threads com stack
+// LARGA (como o driver e as workers do parallel) — recursão legal em main() tem
+// de ser legal dentro de um spawn. Antes deste fix, rec(9000) num spawn abortava
+// o processo inteiro (SIGABRT; o limite E0522 nunca disparava).
+fn rec(n) {
+    if n == 0 { return 0 }
+    return rec(n - 1)
+}
+fn worker(c) {
+    c <- rec(9000)
+}
+fn main() {
+    let c = chan(1)
+    spawn worker(c)
+    print(<- c)
+}

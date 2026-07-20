@@ -623,9 +623,16 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
     // `import`) registam-se em `g`; statements/expressões executam-se. Intercalar os
     // dois é suportado e NADA é descartado (ex.: `fn dobro(n){...}` seguido de
     // `dobro(21)` define e depois imprime — pilar "nunca falhar em silêncio").
+    // Os erros do REPL usam o MESMO renderer do `ayize run` (contexto + caret +
+    // mensagem melhorada) — o REPL é onde os principiantes encontram erros, e era
+    // exactamente onde a mensagem saía pior (chegava a vazar `Some(Token)`).
+    let fmt_parse_err = |e: &ayize_parser::ParseError| {
+        let ctx = ayize_lexer::fmt_source_context(input, e.span.start, e.span.end, "<repl>");
+        format!("{ctx}\nSyntaxError: {}", ayize_lexer::improve_parse_msg(&e.msg))
+    };
     let toks = ayize_lexer::tokenize(input).map_err(|e| {
-        let (l, c) = ayize_lexer::line_col(input, e.span.start);
-        format!("lexing error at {l}:{c}: unexpected character {:?}", e.text)
+        let ctx = ayize_lexer::fmt_source_context(input, e.span.start, e.span.end, "<repl>");
+        format!("{ctx}\nLexError: unexpected character {:?}", e.text)
     })?;
     let mut p = Parser::new(toks).with_src(input);
     let mut visited = HashSet::new();
@@ -634,18 +641,12 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
         if p.at_decl() {
             // Uma declaração de topo: parse + regista (e limpa o eco anterior).
             let mut prog = Program::default();
-            p.parse_item_into(&mut prog).map_err(|e| {
-                let (l, c) = ayize_lexer::line_col(input, e.span.start);
-                format!("syntax error at {l}:{c}: {}", e.msg)
-            })?;
+            p.parse_item_into(&mut prog).map_err(|e| fmt_parse_err(&e))?;
             define_program_into(&prog, g, base, &mut visited)?;
             last = None;
             continue;
         }
-        let stmt = p.parse_stmt().map_err(|e| {
-            let (l, c) = ayize_lexer::line_col(input, e.span.start);
-            format!("syntax error at {l}:{c}: {}", e.msg)
-        })?;
+        let stmt = p.parse_stmt().map_err(|e| fmt_parse_err(&e))?;
         match stmt {
             Stmt::Expr(e) => {
                 let v = eval_expr(&e, g).map_err(|c| c.into_message())?;

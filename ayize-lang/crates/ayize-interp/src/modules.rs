@@ -832,6 +832,26 @@ fn extract_kwargs(args: &[Value]) -> (&[Value], std::collections::HashMap<String
     }
 }
 
+/// Valida que os named args recebidos estão TODOS em `allowed` — o par nativo do
+/// E0581 das closures: sem isto, um typo num kwarg OPCIONAL (`sede:` por `seed:`)
+/// era aceite em silêncio e a função corria com o default.
+fn kw_check(
+    kw: &std::collections::HashMap<String, Value>,
+    allowed: &[&str],
+    what: &str,
+) -> Result<(), String> {
+    for k in kw.keys() {
+        if !allowed.contains(&k.as_str()) {
+            return Err(format!(
+                "{}: `{what}` has no parameter `{k}` (parameters: {})",
+                Code::E0581.as_str(),
+                allowed.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Lê um inteiro **> 0** dos kwargs (`key:`) ou, em falta, da posição posicional `pos`.
 fn kw_int(
     kw: &std::collections::HashMap<String, Value>,
@@ -5656,21 +5676,16 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // a treinar SÓ os adaptadores. Daqui em diante, `.train(...)` afina só os
         // adaptadores. Devolve `true` (LoRA ativo).
         "lora" => {
-            let rank = as_int(
-                args.first().ok_or_else(|| crate::codes::err(Code::E0533, "lora expects a rank"))?,
-                "lora rank",
-            )?;
+            // Aceita posicional `.lora(rank, [alpha], [seed])` E nomeado
+            // `.lora(rank: 4, alpha: 8)` — a forma que a doc ensina.
+            let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["rank", "alpha", "seed"], "lora")?;
+            let rank = kw_int(&kw, "rank", pos, 0, "lora")? as i64;
             if rank <= 0 {
                 return Err(crate::codes::err(Code::E0534, "lora rank must be > 0"));
             }
-            let alpha = match args.get(1) {
-                Some(_) => as_float(args, 1, "lora alpha")?,
-                None => rank as f64,
-            };
-            let seed = match args.get(2) {
-                Some(Value::Int(s)) if *s >= 0 => *s as u64,
-                _ => 0,
-            };
+            let alpha = kw_float(&kw, "alpha", pos, 1, Some(rank as f64), "lora")?;
+            let seed = kw_float(&kw, "seed", pos, 2, Some(0.0), "lora")? as u64;
             let mut rng = ayize_stdlib::random::Rng::new(seed);
             g.enable_lora(rank as usize, alpha, &mut rng);
             Ok(Value::Bool(g.lora_active()))
@@ -5680,6 +5695,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         //  (b) nomeada    `.train(data: ids, epochs: n, lr: x)` → TrainResult tipado
         "train" => {
             let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["data", "epochs", "lr"], "gpt.train")?;
             let named = !kw.is_empty();
             if named {
                 let ids = match kw.get("data").or_else(|| pos.first()) {
@@ -5708,6 +5724,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .finetune(data: ids, epochs: n, lr: x) → TrainResult (alias semântico de train)
         "finetune" => {
             let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["data", "epochs", "lr"], "gpt.finetune")?;
             let ids = match kw.get("data").or_else(|| pos.first()) {
                 Some(v) => ids_of(v, "finetune data")?,
                 None => return Err(crate::codes::err(Code::E0533, "gpt.finetune: missing `data`")),
@@ -5775,6 +5792,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         //                  → GenerationResult tipado (.tokens, .length)
         "generate" => {
             let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["prompt", "max_tokens", "temperature", "seed"], "gpt.generate")?;
             let named = !kw.is_empty();
             if named {
                 let prompt = match kw.get("prompt").or_else(|| pos.first()) {
@@ -5869,6 +5887,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // tokenizer persistido no modelo) e gera a continuação.
         "generate_text" => {
             let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["prompt", "max_tokens", "temperature", "seed"], "gpt.generate_text")?;
             let text = match kw.get("prompt").or_else(|| pos.first()) {
                 Some(Value::Str(s)) => s.as_str().to_string(),
                 _ => return Err(crate::codes::err(Code::E0533, "generate_text expects a prompt string")),
@@ -5889,6 +5908,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .chat([system], [max_reply]) → ChatSession (sessão conversacional com contexto)
         "chat" => {
             let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["system", "max_reply"], "gpt.chat")?;
             let system = match kw.get("system").or_else(|| pos.first()) {
                 Some(Value::Str(s)) => s.as_str().to_string(),
                 None => String::new(),
@@ -5906,9 +5926,10 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .classifier([num_classes]) → Classifier a partir deste backbone (named ou posicional)
         "classifier" => {
             let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["num_classes"], "gpt.classifier")?;
             let nc = kw_int(&kw, "num_classes", pos, 0, "gpt.classifier")?;
             let mut rng = ayize_stdlib::random::Rng::new(0);
-            Ok(obj("Classifier", ayize_stdlib::gpt::Classifier::from_gpt(g, nc, &mut rng)))
+            Ok(obj("Classifier", ayize_stdlib::gpt::Classifier::from_gpt(g, nc, &mut rng)?))
         }
         // .generator() / .embedder() → novo Gpt com os mesmos pesos (cabeça de tarefa distinta).
         "generator" | "embedder" => Ok(obj("Gpt", copy_gpt(g)?)),
@@ -6067,6 +6088,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
         // `data` aceita um Dataset (de `data.dataset`) ou uma lista de (ids, label).
         "train" => {
             let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["data", "epochs", "lr"], "classifier.train")?;
             let data_val = kw.get("data").or_else(|| pos.first())
                 .ok_or_else(|| crate::codes::err(Code::E0533, "classifier.train: missing `data`"))?;
             let examples = classifier_examples_any(data_val)?;
@@ -6104,6 +6126,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
 /// campos omitidos; `seed` opcional (default 0, determinístico).
 fn gpt_model_new(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["vocab_size", "seq_len", "embedding_dim", "hidden_dim", "heads", "layers", "seed"], "gpt.model")?;
     let vocab = kw_int(&kw, "vocab_size", pos, 0, "gpt.model")?;
     let block = kw_int(&kw, "seq_len", pos, 1, "gpt.model")?;
     let d = kw_int(&kw, "embedding_dim", pos, 2, "gpt.model")?;
@@ -6122,6 +6145,7 @@ fn gpt_model_new(args: &[Value]) -> Result<Value, String> {
 /// — cria um modelo com a arquitetura dada e carrega os pesos safetensors de `path`.
 fn gpt_load_file(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["path", "vocab_size", "seq_len", "embedding_dim", "hidden_dim", "heads", "layers"], "gpt.load")?;
     let path = match kw.get("path").or_else(|| pos.first()) {
         Some(Value::Str(s)) => s.as_str().to_string(),
         _ => return Err(crate::codes::err(Code::E0533, "gpt.load expects a path string")),
@@ -6152,6 +6176,7 @@ fn gpt_load_file(args: &[Value]) -> Result<Value, String> {
 /// `gpt.lora(rank:, alpha:, dropout:)` → struct LoRAConfig (configuração declarativa).
 fn gpt_lora_config(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["rank", "alpha", "dropout"], "gpt.lora")?;
     let rank = kw_int(&kw, "rank", pos, 0, "gpt.lora")?;
     let alpha = kw_float(&kw, "alpha", pos, 1, Some(rank as f64), "gpt.lora")?;
     let dropout = kw_float(&kw, "dropout", pos, 2, Some(0.0), "gpt.lora")?;
@@ -6326,6 +6351,7 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
         // shuffle=true por defeito: evita o erro ML mais comum (split enviesado por ordem).
         "split" => {
             let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["frac", "shuffle", "seed"], "dataset.split")?;
             let frac = kw_float(&kw, "frac", pos, 0, None, "split")?;
             if !(0.0..=1.0).contains(&frac) {
                 return Err(crate::codes::err(Code::E0534, "split fraction must be in [0, 1]"));
@@ -6415,6 +6441,7 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
 /// `data.example(input: [...], label: n)` → um exemplo (struct com `input`/`label`).
 fn data_example(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["input", "label"], "data.example")?;
     let input = kw.get("input").or_else(|| pos.first()).cloned()
         .ok_or_else(|| crate::codes::err(Code::E0533, "data.example: missing `input`"))?;
     let label = kw.get("label").or_else(|| pos.get(1)).cloned()
@@ -6575,6 +6602,7 @@ struct AyizeRagChat {
 /// `rag.chat(kb, [system])` → RagChat.
 fn rag_chat_fn(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["system"], "rag.chat")?;
     let kb = match pos.first() {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "KnowledgeBase" => data
             .downcast_ref::<AyizeKnowledgeBase>()
@@ -6623,6 +6651,7 @@ struct AyizeAgent {
 /// `agent.tool(name, description, func)` → AgentTool.
 fn agent_tool_fn(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["name", "description", "func"], "agent.tool")?;
     let name = match kw.get("name").or_else(|| pos.first()) {
         Some(Value::Str(s)) => s.as_str().to_string(),
         _ => return Err(crate::codes::err(Code::E0533, "agent.tool: missing `name`")),
@@ -6648,6 +6677,7 @@ fn agent_tool_get(t: &AgentTool, field: &str) -> Result<Value, String> {
 /// `agent.create(system:, tools:)` → Agent.
 fn agent_create(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["system", "tools"], "agent.create")?;
     let system = match kw.get("system").or_else(|| pos.first()) {
         Some(Value::Str(s)) => s.as_str().to_string(),
         _ => "You are a helpful agent.".to_string(),
@@ -6832,6 +6862,7 @@ fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
 /// `deploy.serve(model, port:)` → struct ServeConfig (descritor; não abre sockets).
 fn deploy_serve(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["port"], "deploy.serve")?;
     let _ = pos.first(); // o modelo (referência guardada pelo chamador)
     let port = match kw.get("port").or_else(|| pos.get(1)) {
         Some(v) => as_int(v, "port")?,
@@ -6846,6 +6877,7 @@ fn deploy_serve(args: &[Value]) -> Result<Value, String> {
 /// `deploy.package(model, path:)` → struct PackageInfo (descritor de empacotamento).
 fn deploy_package(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["path"], "deploy.package")?;
     let path = match kw.get("path").or_else(|| pos.get(1)) {
         Some(Value::Str(s)) => s.as_str().to_string(),
         _ => "model.pkg".to_string(),
@@ -6859,6 +6891,7 @@ fn deploy_package(args: &[Value]) -> Result<Value, String> {
 /// `serve.openai(model, port:)` → struct ServeConfig (compatível OpenAI; descritor).
 fn serve_openai(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["port"], "serve.openai")?;
     let port = match kw.get("port").or_else(|| pos.get(1)) {
         Some(v) => as_int(v, "port")?,
         None => 8000,
@@ -6872,6 +6905,7 @@ fn serve_openai(args: &[Value]) -> Result<Value, String> {
 /// `serve.model(model, port:)` → struct ServeConfig (servidor nativo; descritor).
 fn serve_model(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["port"], "serve.model")?;
     let port = match kw.get("port").or_else(|| pos.get(1)) {
         Some(v) => as_int(v, "port")?,
         None => 8080,
@@ -7067,6 +7101,7 @@ fn fuzz_run(args: &[Value]) -> Result<Value, String> {
     use ayize_stdlib::testkit::{TestState, FuzzRng};
 
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["name", "runs", "seed"], "fuzz.run")?;
     let gen_fn  = pos.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.run: missing generator"))?;
     let prop_fn = pos.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.run: missing property function"))?;
     let name    = kw.get("name").and_then(|v| if let Value::Str(s) = v { Some(s.as_ref().clone()) } else { None }).unwrap_or_else(|| "fuzz property".to_string());
@@ -7182,6 +7217,7 @@ fn gen_method(g: &AyizeGen, method: &str, args: &[Value]) -> Result<Value, Strin
 
 fn gen_int(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["min", "max"], "gen.int")?;
     let min = kw.get("min").and_then(|v| if let Value::Int(n) = v { Some(*n) } else { None }).or_else(|| pos.first().and_then(|v| if let Value::Int(n) = v { Some(*n) } else { None })).unwrap_or(i64::MIN / 2);
     let max = kw.get("max").and_then(|v| if let Value::Int(n) = v { Some(*n) } else { None }).or_else(|| pos.get(1).and_then(|v| if let Value::Int(n) = v { Some(*n) } else { None })).unwrap_or(i64::MAX / 2);
     Ok(obj("Gen", AyizeGen { kind: "int", min_i: min, max_i: max, ..Default::default() }))
@@ -7190,6 +7226,7 @@ impl Default for AyizeGen { fn default() -> Self { AyizeGen { kind: "int", min_i
 
 fn gen_float(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["min", "max"], "gen.float")?;
     let min = kw.get("min").and_then(|v| match v { Value::Float(f) => Some(*f), Value::Int(n) => Some(*n as f64), _ => None }).or_else(|| pos.first().and_then(|v| match v { Value::Float(f) => Some(*f), Value::Int(n) => Some(*n as f64), _ => None })).unwrap_or(-1e9);
     let max = kw.get("max").and_then(|v| match v { Value::Float(f) => Some(*f), Value::Int(n) => Some(*n as f64), _ => None }).or_else(|| pos.get(1).and_then(|v| match v { Value::Float(f) => Some(*f), Value::Int(n) => Some(*n as f64), _ => None })).unwrap_or(1e9);
     Ok(obj("Gen", AyizeGen { kind: "float", min_f: min, max_f: max, ..Default::default() }))
@@ -7201,6 +7238,7 @@ fn gen_bool(_args: &[Value]) -> Result<Value, String> {
 
 fn gen_str(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["min_len", "max_len"], "gen.str")?;
     let min_len = kw.get("min_len").and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None }).or_else(|| pos.first().and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None })).unwrap_or(0);
     let max_len = kw.get("max_len").and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None }).or_else(|| pos.get(1).and_then(|v| if let Value::Int(n) = v { Some(*n as usize) } else { None })).unwrap_or(64);
     Ok(obj("Gen", AyizeGen { kind: "str", min_len, max_len, ..Default::default() }))
@@ -7233,6 +7271,7 @@ struct AyizeProcess {
 fn e2e_shell(args: &[Value]) -> Result<Value, String> {
     use ayize_stdlib::testkit::run_shell;
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["env", "timeout_ms"], "e2e.shell")?;
     let cmd = arg_str(pos, 0, "e2e.shell")?;
     let timeout = kw.get("timeout_ms").and_then(|v| if let Value::Int(n) = v { Some(*n as u64) } else { None }).unwrap_or(30_000);
     let env: Vec<(String, String)> = kw.get("env").and_then(|v| if let Value::Map(m) = v {
@@ -7253,6 +7292,7 @@ fn e2e_shell(args: &[Value]) -> Result<Value, String> {
 
 fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["env"], "e2e.spawn")?;
     let cmd = arg_str(pos, 0, "e2e.spawn")?;
     let env: Vec<(String, String)> = kw.get("env").and_then(|v| if let Value::Map(m) = v {
         Some(m.borrow().iter().map(|(k, v)| (k.clone(), match v { Value::Str(s) => s.as_ref().clone(), other => crate::value::display(other) })).collect())
