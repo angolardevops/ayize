@@ -116,17 +116,22 @@ pub fn conformances(src: &str) -> Result<Vec<(String, Vec<String>)>, DriverError
     let prog = Parser::new(toks)
         .parse_script()
         .map_err(|e| DriverError::Parse(format!("{e:?}")))?;
-    Ok(prog
+    // A satisfação usa a união type+impl (o que o runtime despacha) e cobre também
+    // os `struct` — antes, os structs eram invisíveis a esta listagem.
+    let names = prog
         .types
         .iter()
-        .map(|ty| {
+        .map(|t| t.name.clone())
+        .chain(prog.structs.iter().map(|s| s.name.clone()));
+    Ok(names
+        .map(|name| {
             let sat: Vec<String> = prog
                 .contracts
                 .iter()
-                .filter(|c| ayize_sema::satisfies(ty, c))
+                .filter(|c| ayize_sema::type_satisfies(&prog, &name, c))
                 .map(|c| c.name.clone())
                 .collect();
-            (ty.name.clone(), sat)
+            (name, sat)
         })
         .collect())
 }

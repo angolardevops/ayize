@@ -565,10 +565,17 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     //    - um campo GENUINAMENTE fora do subset (`Unsupported`, ex.: tipo nomeado desconhecido)
     //      continua a envenenar QUALQUER uso do struct (fallback).
     let mut struct_idx: HashMap<String, u32> = HashMap::new();
-    for t in &prog.types {
-        struct_idx.insert(t.name.clone(), out.structs.len() as u32);
-        let fields = t
-            .fields
+    // `type` e `struct` (v0.3) registam-se da mesma forma — sem isto, um programa
+    // struct+impl era invisível ao JIT/AOT (só prog.types era percorrido).
+    let record_fields: Vec<(&String, &Vec<ayize_parser::ast::Field>)> = prog
+        .types
+        .iter()
+        .map(|t| (&t.name, &t.fields))
+        .chain(prog.structs.iter().map(|s| (&s.name, &s.fields)))
+        .collect();
+    for (name, flds) in record_fields {
+        struct_idx.insert(name.clone(), out.structs.len() as u32);
+        let fields = flds
             .iter()
             .map(|fld| {
                 let ty = resolve_ty(&struct_idx, fld.ty.as_ref()).unwrap_or(Ty::Unsupported);
@@ -576,7 +583,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
             })
             .collect();
         out.structs.push(MirStruct {
-            name: t.name.clone(),
+            name: name.clone(),
             fields,
         });
     }
@@ -614,14 +621,37 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
         out.func_idx.insert(f.name.clone(), idx);
         sigs.push(fn_signature(&struct_idx, f, None));
     }
+    // A união dos métodos: os inline de cada `type` + os de cada bloco `impl`
+    // (paridade com o env do interpretador, onde os `impl` são registados DEPOIS
+    // e por isso vencem um homónimo — aqui, substituem a entrada anterior para
+    // manter os índices de `sigs`/`functions` alinhados com `func_idx`).
+    let mut methods: Vec<(String, &ayize_parser::ast::Function, Option<u32>)> = Vec::new();
+    let mut method_pos: HashMap<String, usize> = HashMap::new();
     for t in &prog.types {
         let self_ty = struct_idx.get(&t.name).copied();
         for m in &t.methods {
             let name = format!("{}.{}", t.name, m.name);
-            let idx = out.func_idx.len() as u32;
-            out.func_idx.insert(name, idx);
-            sigs.push(fn_signature(&struct_idx, m, self_ty));
+            method_pos.insert(name.clone(), methods.len());
+            methods.push((name, m, self_ty));
         }
+    }
+    for blk in &prog.impl_blocks {
+        let self_ty = struct_idx.get(&blk.for_type).copied();
+        for m in &blk.methods {
+            let name = format!("{}.{}", blk.for_type, m.name);
+            match method_pos.get(&name) {
+                Some(&i) => methods[i] = (name, m, self_ty), // impl vence (como no env)
+                None => {
+                    method_pos.insert(name.clone(), methods.len());
+                    methods.push((name, m, self_ty));
+                }
+            }
+        }
+    }
+    for (name, m, self_ty) in &methods {
+        let idx = out.func_idx.len() as u32;
+        out.func_idx.insert(name.clone(), idx);
+        sigs.push(fn_signature(&struct_idx, m, *self_ty));
     }
 
     // 2) baixa os corpos (na MESMA ordem em que os índices foram atribuídos). As lambdas
@@ -638,13 +668,9 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
         let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
         out.functions.push(mf);
     }
-    for t in &prog.types {
-        let self_ty = struct_idx.get(&t.name).copied();
-        for m in &t.methods {
-            let name = format!("{}.{}", t.name, m.name);
-            let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &name, m, self_ty);
-            out.functions.push(mf);
-        }
+    for (name, m, self_ty) in &methods {
+        let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, name, m, *self_ty);
+        out.functions.push(mf);
     }
 
     // 3) anexa as funções içadas (lambda-lifted), por ordem de índice. `out.functions.len()` é
