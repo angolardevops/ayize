@@ -624,7 +624,7 @@ pub fn completions(src: &str) -> Vec<String> {
         "fn", "let", "mut", "if", "else", "for", "in", "while", "loop", "break",
         "continue", "return", "match", "defer", "spawn", "select", "contract",
         "type", "import", "with", "true", "false", "tensor", "chan", "dyn",
-        "list", "set", "dict",
+        "list", "set",
     ]
     .iter()
     .map(|s| s.to_string())

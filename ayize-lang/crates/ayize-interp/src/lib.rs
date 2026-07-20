@@ -66,16 +66,41 @@ pub(crate) fn define_builtins(g: &Env) {
     b.define("recv_ok", Value::NativeFn(ayize_recv_ok)); // recv honesto: (valor, ok)
     // Reflexão: registada aqui (e não em define_program_into) para que a sema
     // a conheça via BUILTINS e `ayize check` não reporte E0426 para reflect(T).
+    // Este é o FALLBACK sem programa registado (env nu): devolve um TypeInfo com
+    // listas vazias — honesto (não há tipos declarados neste contexto). Quando um
+    // programa corre, define_program_into sobrepõe com a versão que conhece os
+    // types/structs/impl reais.
     fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
         let type_name = match args.first() {
             Some(Value::Str(s)) => s.as_ref().clone(),
-            _ => return Err(crate::codes::err(crate::codes::Code::E0531,
-                "reflect: expects a type name string")),
+            Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
+            Some(other) => crate::value::type_name(other).to_string(),
+            None => return Err(crate::codes::err(crate::codes::Code::E0533,
+                "reflect: expects a type or value")),
         };
-        Ok(Value::Str(std::rc::Rc::new(format!("<reflect({type_name})>"))))
+        Ok(type_info_value(&type_name, Vec::new(), Vec::new()))
     }
     b.define("reflect",    Value::NativeFn(reflect_builtin));
     b.define("__reflect__", Value::NativeFn(reflect_builtin));
+}
+
+/// O valor `TypeInfo { name, fields, methods }` devolvido por `reflect(T)` —
+/// reflexão REAL sobre o programa (nada de strings-placebo: a doc promete
+/// introspecção e é isto que entrega).
+fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>) -> Value {
+    let list = |v: Vec<String>| {
+        Value::List(Rc::new(std::cell::RefCell::new(
+            v.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
+        )))
+    };
+    let mut m = std::collections::HashMap::new();
+    m.insert("name".to_string(), Value::Str(Rc::new(name.to_string())));
+    m.insert("fields".to_string(), list(fields));
+    m.insert("methods".to_string(), list(methods));
+    Value::Struct {
+        type_name: Rc::new("TypeInfo".to_string()),
+        fields: Rc::new(std::cell::RefCell::new(m)),
+    }
 }
 
 /// `close(c)` — fecha um canal: os `recv` pendentes/futuros devolvem `nil`; `send`
@@ -369,28 +394,54 @@ pub(crate) fn define_program_into(
         env.borrow_mut().define(&ckpt.name, ckpt_val);
     }
 
-    // `__reflect__(NomeTipo)` — builtin de reflexão: devolve info sobre o tipo.
-    fn reflect_builtin(args: &[Value]) -> Result<Value, String> {
-        let type_name = match args.first() {
-            Some(Value::Str(s)) => s.as_ref().clone(),
-            _ => return Err("[E0531] reflect: expects a type name string".to_string()),
-        };
-        Ok(Value::Str(Rc::new(format!("<reflect({type_name})>"))))
+    // `reflect(Tipo)` / `__reflect__` — reflexão REAL sobre o programa: devolve
+    // `TypeInfo { name, fields, methods }` construído do registo de types, structs
+    // e impl blocks (a união que o dispatch `Tipo#metodo` vê). Antes devolvia a
+    // string-placebo `<reflect(Nome)>` — um overclaim vs a doc ("reflexão em tempo
+    // de execução"). Aceita um type-proxy (Struct), um nome (string) ou qualquer
+    // valor (dá o nome do tipo nativo, com listas vazias).
+    let mut registry: std::collections::HashMap<String, (Vec<String>, Vec<String>)> =
+        std::collections::HashMap::new();
+    for t in &prog.types {
+        let e = registry.entry(t.name.clone()).or_default();
+        e.0 = t.fields.iter().map(|f| f.name.clone()).collect();
+        e.1.extend(t.methods.iter().map(|m| m.name.clone()));
     }
-    env.borrow_mut().define("__reflect__", Value::NativeFn(reflect_builtin));
-
-    // `reflect(Tipo)` — alias público da reflexão. Aceita um type-proxy (Struct), um
-    // nome de tipo (string), ou qualquer valor — devolve `<reflect(Nome)>`.
-    fn reflect_public(args: &[Value]) -> Result<Value, String> {
+    for s in &prog.structs {
+        let e = registry.entry(s.name.clone()).or_default();
+        e.0 = s.fields.iter().map(|f| f.name.clone()).collect();
+    }
+    for blk in &prog.impl_blocks {
+        let e = registry.entry(blk.for_type.clone()).or_default();
+        for m in &blk.methods {
+            if !e.1.contains(&m.name) {
+                e.1.push(m.name.clone());
+            }
+        }
+    }
+    let registry = Rc::new(registry);
+    let reg = registry.clone();
+    let reflect_impl = move |args: &[Value]| -> Result<Value, String> {
         let name = match args.first() {
             Some(Value::Struct { type_name, .. }) => type_name.as_ref().clone(),
             Some(Value::Str(s)) => s.as_ref().clone(),
             Some(other) => crate::value::type_name(other).to_string(),
-            None => return Err("[E0533] reflect: expects a type or value".to_string()),
+            None => return Err(crate::codes::err(crate::codes::Code::E0533,
+                "reflect: expects a type or value")),
         };
-        Ok(Value::Str(Rc::new(format!("<reflect({name})>"))))
-    }
-    env.borrow_mut().define("reflect", Value::NativeFn(reflect_public));
+        match reg.get(&name) {
+            Some((fields, methods)) => Ok(type_info_value(&name, fields.clone(), methods.clone())),
+            None => Ok(type_info_value(&name, Vec::new(), Vec::new())),
+        }
+    };
+    let ncl = Rc::new(crate::value::NativeClosure {
+        thunk: Box::new(reflect_impl),
+        fn_ptr: 0, // não-snapshotável: a reflexão vive na thread do programa
+        captures: Vec::new(),
+        arity: 1,
+    });
+    env.borrow_mut().define("reflect", Value::NativeClosure(ncl.clone()));
+    env.borrow_mut().define("__reflect__", Value::NativeClosure(ncl));
 
     Ok(())
 }
