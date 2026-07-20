@@ -319,6 +319,19 @@ fn parse(s) {
   </div>
 </div>
 
+<div class="note">
+  <strong>Valores cíclicos — invariante "nunca abortar" (v0.44):</strong> os contentores partilhados
+  (<code>List</code>/<code>Map</code>/<code>Set</code>/<code>Struct</code>) podem formar ciclos
+  (<code>xs.push(xs)</code>). O <code>display</code> detecta ciclos por <em>identidade de Rc</em> e
+  imprime <code>&lt;cycle&gt;</code>; o <code>Debug</code> tem tecto de profundidade; o
+  <code>PartialEq</code> usa um fast-path de identidade (<code>Rc::ptr_eq</code> → igual) e
+  <strong>igualdade coindutiva</strong> (um par de contentores já em comparação nesta cadeia
+  assume-se igual — bisimulação; dois cíclicos estruturalmente idênticos SÃO iguais e a recursão
+  termina sempre). <code>set.add</code>/<code>remove</code> fazem o teste de pertença ANTES do
+  <code>borrow_mut</code> (a igualdade pode precisar de <code>borrow()</code> da mesma célula —
+  <code>s.add(s)</code>). Testes: <code>value::cycle_tests</code>.
+</div>
+
 <h3 id="env">Env — cadeia de escopos</h3>
 <p>
   O <code>Env</code> é uma cadeia de mapas ligados: cada chamada de função cria um novo
@@ -506,6 +519,19 @@ select {
   o modelo seguro (não há <code>Rc</code> a ser partilhado entre threads).
 </div>
 
+<div class="note">
+  <strong>Filas M:N + tarefas cooperativas — <code>yield_for_external</code> (v0.44):</strong>
+  as <code>queue</code> partilham os operadores CSP com os <code>chan</code>, mas vivem num registo
+  global fora do scheduler. Um <code>&lt;- q</code> numa tarefa cooperativa NUNCA bloqueia a
+  OS-thread segurando o token: o recv é um ciclo <code>try_pop</code> →
+  <code>Scheduler::yield_for_external</code> (cede o token mantendo a tarefa <code>Wait::None</code>;
+  o round-robin devolve-o) → re-tenta. Só bloqueia a thread quando <code>ExternalYield::Idle</code>
+  (nenhuma outra tarefa cooperativa executável — aí é seguro: nada mais progride e um push externo
+  acorda-nos). Sem isto, um produtor <code>spawn</code> cooperativo nunca corria — um hang eterno
+  invisível ao detector de deadlock E0576 (que só vê waits de canal). Ver
+  <code>conc::queue_recv</code> + <code>conformance/12-queue-coop.az</code>.
+</div>
+
 <!-- ══════════════════════════════════════════════════════ MIR ══ -->
 <h2 id="mir">MIR — IR tipada de nível médio <span style="font-size:.8rem;color:var(--rs)">ayize-compiler/src/mir.rs</span></h2>
 <p>
@@ -624,6 +650,18 @@ fn dinamico(x) {   // sem anotação → Ty::Dynamic
 </div>
 
 <!-- ══════════════════════════════════════════════════════ HAL ══ -->
+<div class="note">
+  <strong>Paridade struct+impl no lowering (v0.44):</strong> <code>lower_to_mir</code> regista os
+  dois sistemas de records — <code>prog.types</code> E <code>prog.structs</code> — como
+  <code>MirStruct</code>, e os métodos pela <strong>união ordenada</strong> de
+  <code>type.methods</code> + <code>prog.impl_blocks</code> (um <code>impl</code> homónimo VENCE o
+  método inline, espelhando a ordem de registo do env do interpretador — crítico para manter
+  <code>func_idx</code>/<code>sigs</code>/<code>functions</code> alinhados). Programas
+  <code>struct</code>+<code>impl</code> compilam por JIT/AOT com equivalência diferencial garantida
+  (<code>mir_equivalence.rs</code>). Em sema, <code>check_contracts</code> verifica
+  <code>impl Contract for T</code> contra a mesma união (E0560/E0561).
+</div>
+
 <h2 id="hal">HAL — Hardware Abstraction Layer <span style="font-size:.8rem;color:var(--rs)">ayize-hal/src/lib.rs</span></h2>
 <p>
   O <code>trait Device</code> é o contrato que todos os backends de computação implementam.
@@ -731,6 +769,10 @@ fn main() {
   <code>d(loss)/d(·)</code> pela ordenação topológica da raiz até às folhas. Cada operação
   (<code>matmul</code>, <code>relu</code>, <code>softmax</code>, <em>etc.</em>) regista a sua própria
   função de backward. A correcção é garantida por <strong>gradient checking</strong> numérico nos testes.
+  Desde v0.44, os shapes vindos do utilizador entram pelas variantes <strong>falíveis</strong>
+  <code>try_matmul</code>/<code>try_add</code>/<code>try_sub</code>/<code>try_mul</code>/<code>try_div</code>
+  (shape incompatível → <code>Err</code> E0562, nunca pânico); as versões infalíveis são para shapes
+  pré-validados pela biblioteca (camadas do gpt/model).
 </p>
 
 <div class="dual">
@@ -762,43 +804,38 @@ impl Var {
     }
 }
 
-/// matmul diferenciável: C = A @ B.
-/// grad_A = grad_C @ B^T,  grad_B = A^T @ grad_C
-pub fn matmul(a: &amp;Var, b: &amp;Var) -&gt; Var {
-    let av = a.value();
-    let bv = b.value();
-    let cv = av.matmul(&amp;bv).expect("shape mismatch em matmul");
-    let shape = cv.shape.clone();
-    let a2 = a.clone();
-    let b2 = b.clone();
-    Var(Rc::new(RefCell::new(Node {
-        value: RefCell::new(Some(cv)),
-        shape,
-        grad: None,
-        parents: vec![a.clone(), b.clone()],
-        backward: Box::new(move |grad_c| {
-            // grad_A += grad_C @ B^T
-            let bt = b2.value().transpose();
-            a2.accum_grad(grad_c.matmul(&amp;bt).unwrap());
-            // grad_B += A^T @ grad_C
-            let at = a2.value().transpose();
-            b2.accum_grad(at.matmul(grad_c).unwrap());
-        }),
-    })))
+/// matmul diferenciável e FALÍVEL: C = A @ B (2-D ou n-d com
+/// difusão de lote — AEP-0024). Shape incompatível → Err E0562.
+pub fn try_matmul(a: &amp;Var, b: &amp;Var) -&gt; Result&lt;Var, String&gt; {
+    let value = linalg::matmul(&amp;a.value(), &amp;b.value())?; // valida
+    if rank_2d(a, b) {
+        // caminho 2-D otimizado:
+        //   dA = G @ Bᵀ (matmul_nt), dB = Aᵀ @ G (matmul_tn)
+        return Ok(node_2d(value, a, b));
+    }
+    // n-d: o forward passou pelo bmm com difusão de lote, logo
+    //   dA = bmm(G, swapᵀ(B)),  dB = bmm(swapᵀ(A), G)
+    // com cada gradiente SOMADO-REDUZIDO (sum_to_shape) de volta
+    // à forma do operando sobre os eixos de lote difundidos.
+    Ok(node_nd(value, a, b))
 }
 
-/// Propaga gradientes da raiz (perda escalar) até às folhas.
-pub fn backward(loss: &amp;Var) -&gt; Result&lt;&gt; {
-    // Ordenação topológica (DFS pós-ordem)
-    let order = topo_sort(loss);
-    // Gradiente da raiz = 1 (d(loss)/d(loss))
-    loss.set_grad(Tensor::ones(loss.shape()));
-    // Propaga pela ordem inversa
+/// Para shapes controlados pela biblioteca (pré-validados).
+pub fn matmul(a: &amp;Var, b: &amp;Var) -&gt; Var {
+    try_matmul(a, b).expect("caller must pre-validate shapes")
+}
+
+/// Propaga gradientes da raiz até às folhas. A raiz tem de ser
+/// ESCALAR (a ponte nn.backward valida com E0562 e sugere
+/// nn.sum/nn.mse — convenção PyTorch): a semente d(loss)/d(loss)=1
+/// só está definida para 1 elemento.
+pub fn backward(loss: &amp;Var) {
+    let order = topo_sort(loss);          // DFS pós-ordem
+    loss.set_grad(Tensor::vector(vec![1.0]));
     for node in order.iter().rev() {
         let grad = node.grad();
         (node.0.borrow().backward)(&amp;grad);
     }
-    Ok(())
 }</code></pre>
   </div>
   <div class="pane-az">
@@ -922,6 +959,19 @@ fn main() {
   </div>
 </div>
 
+<div class="note">
+  <strong>LoRA persistente + fronteiras defendidas (v0.44):</strong> <code>Gpt::state()</code>
+  continua a devolver SÓ a base congelada (o teste de byte-identidade prova o freeze), mas
+  <code>lora_state()</code>/<code>load_lora_state()</code>/<code>lora_config()</code> persistem os
+  adaptadores: <code>.save()</code> grava base+<code>lora.*</code>, <code>.load()</code> RECUSA um
+  checkpoint com adaptadores sem <code>.lora(rank)</code> activo (erro com instrução), e
+  <code>copy_gpt</code> (<code>.generator()</code>/<code>.chat()</code>/<code>.embedder()</code>)
+  clona os adaptadores — antes, um finetune perdia-se em silêncio em qualquer destes caminhos.
+  <code>features()</code>/<code>Classifier::predict()</code> aplicam a janela de contexto
+  (<code>últimos block_size ids</code>, como o <code>generate</code>) e a ponte valida ids contra o
+  vocabulário (<code>check_vocab</code>, E0534) — os dois eram pânicos alcançáveis de .az.
+</div>
+
 <!-- ══════════════════════════════════════════════════════ MODULES ══ -->
 <h2 id="modules">modules.rs — ponte stdlib → interpretador <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/modules.rs</span></h2>
 <p>
@@ -1029,6 +1079,27 @@ fn main() {
   </div>
 </div>
 
+<div class="note">
+  <strong>Despacho de operadores de tensor (v0.44):</strong> <code>tensor_binop(op, l, r)</code>
+  recebe o <code>BinOp</code> e despacha os CINCO operadores — <code>@</code> e
+  <code>+ - * /</code> — para <code>ag::try_*</code> (Var, diferenciável) ou
+  <code>linalg::matmul/ewise</code> (Tensor). <code>tensor_scalar_binop</code> promove
+  escalar ⊗ tensor via tensor <em>rank-0</em> (o broadcast já trata), com ambas as ordens
+  explícitas (importa para <code>-</code> e <code>/</code>); <code>tensor_neg</code> cobre o
+  <code>-t</code> unário. A divisão de tensores segue IEEE-754 (dados, não controlo de fluxo);
+  a divisão escalar int continua E0501.
+</div>
+<div class="note">
+  <strong><code>call_method_opt</code> — o mecanismo de fallback do infer/embed (v0.44):</strong>
+  distingue "o TIPO é conhecido mas o MÉTODO não existe" (devolve <code>None</code> → o chamador
+  tenta o candidato seguinte: <code>predict→generate</code>, <code>embed→features</code>) de
+  "o método existe e falhou" (<code>Some(Err)</code> → propaga). Sem esta distinção, o fallback do
+  <code>infer</code>/<code>embed</code> era código morto. E <code>reflect(T)</code> devolve agora
+  <code>TypeInfo {{ name, fields, methods }}</code> real (construído de types+structs+impl no
+  arranque do programa — a união que o dispatch <code>Tipo#metodo</code> vê), registado como
+  <code>Value::NativeClosure</code> porque captura o registo.
+</div>
+
 <!-- ══════════════════════════════════════════════════════ CARGO WS ══ -->
 <h2 id="cargo-ws">Cargo workspace</h2>
 <pre><code># Cargo.toml (raiz do workspace)
@@ -1092,7 +1163,7 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
 </table>
 
 <footer>
-  Ayize · documentação de desenvolvimento · v0.43.0 · servida por <code>ayize serve dev</code>.
+  Ayize · documentação de desenvolvimento · v0.44.0 · servida por <code>ayize serve dev</code>.
   Use <strong>⚡ .az</strong> para ver os exemplos Ayize lado a lado com o código Rust.
   Código canónico sempre nos crates — esta doc embebe os excertos pedagógicos chave.
 </footer>
