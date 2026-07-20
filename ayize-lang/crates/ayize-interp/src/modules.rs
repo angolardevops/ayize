@@ -6177,7 +6177,7 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             let f = args.first().ok_or_else(|| crate::codes::err(Code::E0533, "map expects a function"))?;
             let mut out = Vec::with_capacity(items.len());
             for it in items.iter() {
-                out.push(call_value(f, &[it.clone()])?);
+                out.push(call_value(f, std::slice::from_ref(it))?);
             }
             Ok(dataset_from_values(out))
         }
@@ -6186,7 +6186,7 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             let f = args.first().ok_or_else(|| crate::codes::err(Code::E0533, "filter expects a function"))?;
             let mut out = Vec::new();
             for it in items.iter() {
-                if matches!(call_value(f, &[it.clone()])?, Value::Bool(true)) {
+                if matches!(call_value(f, std::slice::from_ref(it))?, Value::Bool(true)) {
                     out.push(it.clone());
                 }
             }
@@ -6950,7 +6950,7 @@ fn test_expect(args: &[Value]) -> Result<Value, String> {
 /// Executa a propriedade com inputs aleatórios do gerador.
 /// Ao encontrar uma falha, reporta o input que a causou.
 fn fuzz_run(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::{TestState, timed, FuzzRng};
+    use ayize_stdlib::testkit::{TestState, FuzzRng};
 
     let (pos, kw) = extract_kwargs(args);
     let gen_fn  = pos.first().cloned().ok_or_else(|| crate::codes::err(Code::E0533, "fuzz.run: missing generator"))?;
@@ -6981,7 +6981,7 @@ fn fuzz_run(args: &[Value]) -> Result<Value, String> {
         let result = crate::eval::call(prop_fn.clone(), vec![generated.clone()])
             .map_err(|e| e.into_message());
 
-        let failed = match &result { Err(_) | Ok(Value::Bool(false)) => true, _ => false };
+        let failed = matches!(&result, Err(_) | Ok(Value::Bool(false)));
         if failed {
             let ms = start.elapsed().as_millis() as u64;
             let input_str = crate::value::display(&generated);
@@ -7151,12 +7151,7 @@ fn e2e_spawn(args: &[Value]) -> Result<Value, String> {
     proc.args(&args_v).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     for (k, v) in &env { proc.env(k, v); }
     let child = proc.spawn().map_err(|e| crate::codes::err(Code::E0536, format!("e2e.spawn: {e}")))?;
-    let pid = child.id() as i64;
     let handle = AyizeProcess { child: std::sync::Arc::new(std::sync::Mutex::new(child)) };
-    let mut result = make_struct("ProcessHandle", vec![
-        ("pid", Value::Int(pid)),
-        ("cmd", Value::Str(Rc::new(cmd))),
-    ]);
     Ok(obj("ProcessHandle", handle))
 }
 

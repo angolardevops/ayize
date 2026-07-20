@@ -1349,8 +1349,7 @@ mod tests {
         // `zero::partition`/`dataset.shard` (primeiros `rem` levam +1), senão features↔labels
         // desalinham no data-parallel. partition(10,3) = [(0,4),(4,7),(7,10)].
         let parts = crate::zero::partition(10, 3);
-        for rank in 0..3 {
-            let (start, len) = parts[rank];
+        for (rank, &(start, len)) in parts.iter().enumerate() {
             let s = f.shard(rank, 3).unwrap();
             assert_eq!(s.nrows(), len, "shard {rank} len == partition len");
             if let Cell::Int(first) = s.cols[0][0] {
