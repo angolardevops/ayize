@@ -80,6 +80,11 @@ impl Infer {
 
             // Tensores: unifica o elemento; a forma é verificada de modo gradual
             // (só quando AMBAS as formas estão especificadas) — ver `dims_match`.
+            // ATENÇÃO: a unificação exige formas EXACTAS (mesmo rank, dims
+            // compatíveis) de propósito — é a regra de atribuição/anotação
+            // (`let t: tensor<f32>[2,3] = ...`). O broadcasting é regra dos
+            // OPERADORES elemento-a-elemento e vive em `shape::broadcast_dims`
+            // (usado no Binary do check.rs) — não "consertar" isto para difundir.
             (Ty::Tensor(x, sx), Ty::Tensor(y, sy)) => {
                 self.unify(x, y)?;
                 if !sx.is_empty() && !sy.is_empty() && !crate::shape::shapes_match(sx, sy) {

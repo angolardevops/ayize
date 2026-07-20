@@ -41,4 +41,18 @@ fn main() {
     nn.backward(nn.sum(expr))
     print(va.grad().to_list())     // d/da = b + 2 - 0.5
     print((-va).value().to_list())
+
+    // PR-B: função ANOTADA — prova que o typeck aceita broadcast [2,3] ⊗ [3]
+    // e a promoção escalar estáticos (antes, unify exigia formas iguais).
+    print(sub_bias(a, row).to_list())
+
+    // PR-B: Var ⊗ Tensor misto — o Tensor sobe a folha constante do autograd
+    // (`pred - target` sem exigir que o alvo seja um parâmetro), ambas as ordens.
+    let target = linalg.vector([1.0, 2.0])
+    print((va - target).value().to_list())
+    print((target - va).value().to_list())
+}
+
+fn sub_bias(a: tensor<f32>[2, 3], b: tensor<f32>[3]) -> tensor<f32>[2, 3] {
+    return a - b + 1
 }
