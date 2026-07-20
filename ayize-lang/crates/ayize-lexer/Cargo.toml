@@ -3,6 +3,7 @@ name = "ayize-lexer"
 version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
+license.workspace = true
 description = "Lexer da linguagem Ayize (Parte 4 do tutor)."
 
 [dependencies]

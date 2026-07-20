@@ -3,6 +3,7 @@ name = "ayize-cli"
 version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
+license.workspace = true
 description = "A toolchain `ayize`: run, check, fmt, new (Parte 12)."
 
 [[bin]]

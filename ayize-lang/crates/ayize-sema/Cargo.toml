@@ -3,6 +3,7 @@ name = "ayize-sema"
 version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
+license.workspace = true
 description = "Análise semântica da Ayize: resolução de nomes, retornos, código morto (Parte 7)."
 
 [dependencies]

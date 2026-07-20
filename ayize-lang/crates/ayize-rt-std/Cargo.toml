@@ -14,6 +14,7 @@ name = "ayize-rt-std"
 version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
+license.workspace = true
 description = "Ponte de marshalling C-ABI stdlib → backend nativo da Ayize (AEP-0022): reutiliza a stdlib Rust."
 
 [lib]
