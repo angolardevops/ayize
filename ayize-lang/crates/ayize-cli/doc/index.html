@@ -904,9 +904,9 @@ model GPT {
     vocab_size: 50000
     layers: 32
 }</code></pre>
-<p>Em v0.4, <code>@model</code> irá gerar <code>train/predict/save/load</code> automaticamente;
-<code>@distributed</code> irá gerar código data-parallel. Actualmente as anotações são preservadas
-na AST para uso futuro.</p>
+<p>As anotações são <strong>metadados</strong>: ficam preservadas na AST e acessíveis às
+ferramentas, mas não geram código. Qualquer geração automática futura (train/predict, data-parallel)
+será proposta e acompanhada numa AEP própria antes de ser prometida aqui.</p>
 
 <!-- ═══════════════════════ SECÇÃO 5 · STDLIB · MÓDULOS DE IA ═══════════════════════ -->
 <h2>Standard Library</h2>
@@ -2007,7 +2007,7 @@ fn main() {
   <tr><td><code>Ok(v)</code> · <code>Err(e)</code> · <code>is_ok(r)</code> · <code>is_err(r)</code> · <code>unwrap_or(r, d)</code></td><td>Result</td></tr>
   <tr><td><code>assert(cond, msg?)</code></td><td>falha se <code>cond</code> for falso</td></tr>
   <tr><td><code>chan(n?)</code> · <code>spawn</code> · <code>close(c)</code></td><td>concorrência</td></tr>
-  <tr><td><code>reflect(T)</code></td><td>reflexão em tempo de execução sobre o tipo T</td></tr>
+  <tr><td><code>reflect(T)</code></td><td>devolve <code>TypeInfo { name, fields, methods }</code> do tipo/valor — os métodos incluem a união dos blocos <code>impl</code></td></tr>
 </table>
 <h3 id="keywords-removed">Keywords removidas em v0.3</h3>
 <p>As seguintes palavras que estavam reservadas foram <strong>removidas do léxico</strong> — passam a
@@ -2019,9 +2019,11 @@ ser identifiers normais. Código que as usava como nomes de método (<code>x.wit
   <tr><td><code>pipeline</code></td><td>bloco declarativo não implementado; <code>|&gt;</code> cobre o caso de uso</td><td>v0.5+ como bloco de pipeline</td></tr>
   <tr><td><code>with</code></td><td>sem semântica definida; nomes como <code>let with = x</code> falhavam</td><td>v0.5+ como builder pattern</td></tr>
   <tr><td><code>is</code></td><td>type-test não implementado</td><td>v0.5+ como <code>x is Int</code></td></tr>
+  <tr><td><code>dict</code></td><td>reservada sem nenhuma produção na gramática (mapas usam <code>{...}</code>)</td><td>—</td></tr>
+  <tr><td><code>reflect</code></td><td>des-reservada: é agora um <em>builtin</em> normal (<code>reflect(T)</code> → <code>TypeInfo</code>), não uma keyword</td><td>—</td></tr>
 </table>
 <p class="note">Nota: <code>struct</code>, <code>impl</code>, <code>model</code>, <code>graph</code>,
-<code>dataset</code>, <code>checkpoint</code>, <code>reflect</code> foram <strong>adicionados</strong>
+<code>dataset</code>, <code>checkpoint</code> foram <strong>adicionados</strong>
 em v0.3 como keywords com produções reais no parser.</p>
 
 <h3>Catálogo de erros (selecção E04xx/E05xx)</h3>
@@ -2124,7 +2126,7 @@ gramática, com erros explícitos e um único binário.</p>
 <script>
 // ── Syntax highlight (sem dependências; corre offline) ──────────────────────
 const AI = /\b(?:train|infer|finetune|embed|on)\b/y;
-const KW = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|chan|go|true|false|nil|self|and|or|not|struct|impl|model|graph|dataset|checkpoint|reflect)\b/y;
+const KW = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|chan|go|true|false|nil|self|and|or|not|struct|impl|model|graph|dataset|checkpoint)\b/y;
 const TOK = [
   ["comment", /\/\/[^\n]*/y],
   ["string",  /"(?:[^"\\]|\\.)*"/y],

@@ -186,5 +186,5 @@ git diff main...HEAD  # ver o diff
 - **Binário:** 0.43.0  
 - **VSIX:** 0.2.2  
 - **AEPs activos:** 19 (AOT), 20 (GPU produção), 21 (transporte), 22 (rt-std), 23 (Frame dist.), 24 (GPU n-d), 25 (completude AOT)  
-- **Keywords v0.3:** `struct`, `impl`, `model`, `graph`, `dataset`, `checkpoint`, `reflect`, `@annotations`  
-- **Dead keywords removidos:** `extern`, `pipeline`, `with`, `is`
+- **Keywords v0.3:** `struct`, `impl`, `model`, `graph`, `dataset`, `checkpoint`, `@annotations`  
+- **Dead keywords removidos:** `extern`, `pipeline`, `with`, `is`, `dict`; `reflect` des-reservado (é builtin: `reflect(T)` → `TypeInfo`)
