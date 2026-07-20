@@ -172,6 +172,30 @@ pub fn type_name(v: &Value) -> &'static str {
 
 /// Representação amigável de um valor (para `print`, ao contrário do `Debug`).
 pub fn display(v: &Value) -> String {
+    display_guarded(v, &mut Vec::new())
+}
+
+/// Limite de profundidade de contentores no `display` — protege a stack de Rust contra
+/// aninhamento patológico (não-cíclico) construído em ciclo; ciclos verdadeiros são
+/// detetados por identidade (`<cycle>`), muito antes deste limite.
+const MAX_DISPLAY_DEPTH: usize = 256;
+
+/// `display` com deteção de CICLOS por identidade de `Rc`: um contentor partilhado
+/// (list/set/map/struct) que já está a ser impresso nesta cadeia imprime `<cycle>` em
+/// vez de recursar sem fim — `xs.push(xs)` seguido de `print(xs)` abortava o processo
+/// inteiro por stack overflow (o guard de profundidade do `call` não cobre isto).
+fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
+    // Entra no contentor só se ainda não estiver na cadeia atual; devolve None em ciclo.
+    fn enter(seen: &mut Vec<*const ()>, ptr: *const ()) -> Option<()> {
+        if seen.contains(&ptr) {
+            return None;
+        }
+        seen.push(ptr);
+        Some(())
+    }
+    if seen.len() >= MAX_DISPLAY_DEPTH {
+        return "…".to_string();
+    }
     match v {
         Value::Int(n) => n.to_string(),
         // Floats com valor inteiro mostram `.0` (ex.: `2.0`, não `2`) para serem
@@ -187,35 +211,48 @@ pub fn display(v: &Value) -> String {
         Value::Str(s) => s.to_string(),
         Value::Nil => "nil".to_string(),
         Value::List(xs) => {
-            let items: Vec<String> = xs.borrow().iter().map(display).collect();
+            let Some(()) = enter(seen, Rc::as_ptr(xs) as *const ()) else {
+                return "<cycle>".to_string();
+            };
+            let items: Vec<String> = xs.borrow().iter().map(|x| display_guarded(x, seen)).collect();
+            seen.pop();
             format!("[{}]", items.join(", "))
         }
         Value::Tuple(xs) => {
-            let items: Vec<String> = xs.iter().map(display).collect();
+            let items: Vec<String> = xs.iter().map(|x| display_guarded(x, seen)).collect();
             format!("({})", items.join(", "))
         }
         Value::Map(m) => {
+            let Some(()) = enter(seen, Rc::as_ptr(m) as *const ()) else {
+                return "<cycle>".to_string();
+            };
             let items: Vec<String> = m
                 .borrow()
                 .iter()
-                .map(|(k, v)| format!("{k}: {}", display(v)))
+                .map(|(k, v)| format!("{k}: {}", display_guarded(v, seen)))
                 .collect();
+            seen.pop();
             format!("{{{}}}", items.join(", "))
         }
         Value::KwArgs(_) => "<kwargs>".into(),
         Value::Struct { type_name, fields } => {
+            let Some(()) = enter(seen, Rc::as_ptr(fields) as *const ()) else {
+                return "<cycle>".to_string();
+            };
             let f = fields.borrow();
             // ordem estável (alfabética) para uma saída determinística.
             let mut keys: Vec<&String> = f.keys().collect();
             keys.sort();
             let parts: Vec<String> = keys
                 .iter()
-                .map(|k| format!("{k}: {}", display(&f[*k])))
+                .map(|k| format!("{k}: {}", display_guarded(&f[*k], seen)))
                 .collect();
+            drop(f);
+            seen.pop();
             format!("{type_name} {{ {} }}", parts.join(", "))
         }
-        Value::Result(true, v) => format!("Ok({})", display(v)),
-        Value::Result(false, v) => format!("Err({})", display(v)),
+        Value::Result(true, v) => format!("Ok({})", display_guarded(v, seen)),
+        Value::Result(false, v) => format!("Err({})", display_guarded(v, seen)),
         Value::Closure { .. } => "<fn>".to_string(),
         Value::Native(_) | Value::NativeFn(_) => "<native>".to_string(),
         // Um callback nativo (trampolim) imprime como uma função (`<fn>`) — espelha o
@@ -223,7 +260,11 @@ pub fn display(v: &Value) -> String {
         Value::NativeClosure(_) => "<fn>".to_string(),
         Value::Module { name, .. } => format!("<module {name}>"),
         Value::Set(s) => {
-            let items: Vec<String> = s.borrow().iter().map(display).collect();
+            let Some(()) = enter(seen, Rc::as_ptr(s) as *const ()) else {
+                return "<cycle>".to_string();
+            };
+            let items: Vec<String> = s.borrow().iter().map(|x| display_guarded(x, seen)).collect();
+            seen.pop();
             format!("set{{{}}}", items.join(", "))
         }
         Value::Object { type_name, .. } => format!("<{type_name}>"),
@@ -232,12 +273,46 @@ pub fn display(v: &Value) -> String {
             if payload.is_empty() {
                 variant.to_string()
             } else {
-                let parts: Vec<String> = payload.iter().map(display).collect();
+                let parts: Vec<String> = payload.iter().map(|x| display_guarded(x, seen)).collect();
                 format!("{variant}({})", parts.join(", "))
             }
         }
         Value::EnumCtor { variant, .. } => format!("<ctor {variant}>"),
     }
+}
+
+// A igualdade estrutural sobre contentores PARTILHADOS (list/map/set/struct) tem de
+// terminar mesmo com CICLOS (`xs.push(xs); xs == xs`): (1) o mesmo `Rc` é trivialmente
+// igual a si próprio (fast path, sem recursão); (2) um par de contentores distintos já
+// em comparação nesta cadeia é assumido igual (igualdade coindutiva/bisimulação — a
+// resposta correta para estruturas cíclicas, e o que impede a recursão infinita).
+thread_local! {
+    static EQ_IN_PROGRESS: RefCell<Vec<(*const (), *const ())>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Compara dois contentores `Rc`-partilhados com o guarda de ciclos descrito acima.
+fn eq_shared<T: ?Sized>(a: &Rc<T>, b: &Rc<T>, cmp: impl FnOnce() -> bool) -> bool {
+    let (pa, pb) = (Rc::as_ptr(a) as *const (), Rc::as_ptr(b) as *const ());
+    if std::ptr::eq(pa, pb) {
+        return true;
+    }
+    let cycling = EQ_IN_PROGRESS.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.contains(&(pa, pb)) {
+            true
+        } else {
+            s.push((pa, pb));
+            false
+        }
+    });
+    if cycling {
+        return true;
+    }
+    let r = cmp();
+    EQ_IN_PROGRESS.with(|s| {
+        s.borrow_mut().pop();
+    });
+    r
 }
 
 impl PartialEq for Value {
@@ -249,9 +324,9 @@ impl PartialEq for Value {
             (Bool(a), Bool(b)) => a == b,
             (Str(a), Str(b)) => a == b,
             (Nil, Nil) => true,
-            (List(a), List(b)) => *a.borrow() == *b.borrow(),
+            (List(a), List(b)) => eq_shared(a, b, || *a.borrow() == *b.borrow()),
             (Tuple(a), Tuple(b)) => a == b,
-            (Map(a), Map(b)) => *a.borrow() == *b.borrow(),
+            (Map(a), Map(b)) => eq_shared(a, b, || *a.borrow() == *b.borrow()),
             (KwArgs(a), KwArgs(b)) => a == b,
             (
                 Struct {
@@ -262,7 +337,7 @@ impl PartialEq for Value {
                     type_name: tb,
                     fields: fb,
                 },
-            ) => ta == tb && *fa.borrow() == *fb.borrow(),
+            ) => ta == tb && eq_shared(fa, fb, || *fa.borrow() == *fb.borrow()),
             (Result(oa, a), Result(ob, b)) => oa == ob && a == b,
             (Channel(a), Channel(b)) => a == b,
             (
@@ -270,18 +345,37 @@ impl PartialEq for Value {
                 Enum { enum_name: eb, variant: vb, payload: pb },
             ) => ea == eb && va == vb && pa == pb,
             // Dois conjuntos são iguais se contêm os mesmos elementos (sem ordem).
-            (Set(a), Set(b)) => {
+            (Set(a), Set(b)) => eq_shared(a, b, || {
                 let (a, b) = (a.borrow(), b.borrow());
                 a.len() == b.len() && a.iter().all(|x| b.contains(x))
-            }
+            }),
             _ => false, // closures e nativas nunca são iguais
         }
     }
 }
 
+// O `Debug` recursa pelos mesmos contentores partilhados que o `display` — precisa do
+// mesmo teto: um valor cíclico em `{:?}` (mensagens de erro, logs) abortaria o processo.
+thread_local! {
+    static DEBUG_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl std::fmt::Debug for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         use Value::*;
+        let depth = DEBUG_DEPTH.with(|d| d.get());
+        if depth >= MAX_DISPLAY_DEPTH {
+            return write!(f, "…");
+        }
+        DEBUG_DEPTH.with(|d| d.set(depth + 1));
+        // Guarda RAII: repõe a profundidade mesmo se um write! sair com Err.
+        struct Restore(usize);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                DEBUG_DEPTH.with(|d| d.set(self.0));
+            }
+        }
+        let _restore = Restore(depth);
         match self {
             Int(n) => write!(f, "Int({n})"),
             Float(x) => write!(f, "Float({x})"),
@@ -305,5 +399,73 @@ impl std::fmt::Debug for Value {
             Enum { variant, payload, .. } => write!(f, "Enum({variant}, {payload:?})"),
             EnumCtor { variant, .. } => write!(f, "<ctor {variant}>"),
         }
+    }
+}
+
+#[cfg(test)]
+mod cycle_tests {
+    use super::*;
+
+    fn lista(vals: Vec<Value>) -> Value {
+        Value::List(Rc::new(RefCell::new(vals)))
+    }
+
+    #[test]
+    fn display_de_lista_ciclica_termina_com_marcador() {
+        // `let xs = [1]  xs.push(xs)  print(xs)` — abortava o processo (stack overflow).
+        let xs = lista(vec![Value::Int(1)]);
+        if let Value::List(cell) = &xs {
+            cell.borrow_mut().push(xs.clone());
+        }
+        assert_eq!(display(&xs), "[1, <cycle>]");
+    }
+
+    #[test]
+    fn igualdade_de_valores_ciclicos_termina() {
+        // Mesmo Rc: trivialmente igual (fast path, sem recursão).
+        let xs = lista(vec![Value::Int(1)]);
+        if let Value::List(cell) = &xs {
+            cell.borrow_mut().push(xs.clone());
+        }
+        assert!(xs == xs.clone());
+        // Dois cíclicos DISTINTOS mas bisimilares: iguais (igualdade coindutiva).
+        let a = lista(vec![Value::Int(1)]);
+        if let Value::List(cell) = &a {
+            let inner = a.clone();
+            cell.borrow_mut().push(inner);
+        }
+        let b = lista(vec![Value::Int(1)]);
+        if let Value::List(cell) = &b {
+            let inner = b.clone();
+            cell.borrow_mut().push(inner);
+        }
+        assert!(a == b);
+        // E um par cíclico com conteúdo diferente é DIFERENTE.
+        let c = lista(vec![Value::Int(2)]);
+        if let Value::List(cell) = &c {
+            let inner = c.clone();
+            cell.borrow_mut().push(inner);
+        }
+        assert!(a != c);
+    }
+
+    #[test]
+    fn debug_de_valor_ciclico_termina() {
+        let xs = lista(vec![Value::Int(1)]);
+        if let Value::List(cell) = &xs {
+            cell.borrow_mut().push(xs.clone());
+        }
+        let s = format!("{xs:?}");
+        assert!(s.contains('…'), "Debug cíclico deve truncar: {}", &s[..40.min(s.len())]);
+    }
+
+    #[test]
+    fn display_de_mapa_e_struct_ciclicos_termina() {
+        let m = Value::Map(Rc::new(RefCell::new(vec![("k".to_string(), Value::Int(1))])));
+        if let Value::Map(cell) = &m {
+            let inner = m.clone();
+            cell.borrow_mut().push(("self".to_string(), inner));
+        }
+        assert_eq!(display(&m), "{k: 1, self: <cycle>}");
     }
 }

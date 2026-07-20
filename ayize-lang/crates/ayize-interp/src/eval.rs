@@ -118,6 +118,33 @@ impl Control {
         }
     }
 
+    /// Mensagem curta (código + causa), sem traceback — para anexar como contexto
+    /// a outro erro (ex.: a falha de um `defer` durante o unwinding).
+    pub fn brief(&self) -> String {
+        match self {
+            Control::Error(e) => format!("[{}] {}", e.code, e.msg),
+            Control::Propagate(v) => format!("Err({})", crate::value::display(v)),
+        }
+    }
+
+    /// Anexa uma nota de contexto ao erro SEM substituir a causa raiz — o erro
+    /// primário vence sempre (espelha o Drop do Rust durante unwind).
+    pub fn with_context(self, note: &str) -> Control {
+        match self {
+            Control::Error(mut e) => {
+                e.msg.push_str("\n  note: ");
+                e.msg.push_str(note);
+                Control::Error(e)
+            }
+            // `Propagate` transporta um VALOR .az (não texto): alterá-lo mudaria a
+            // semântica do programa. A nota vai para stderr para não se perder.
+            p @ Control::Propagate(_) => {
+                eprintln!("note: {note}");
+                p
+            }
+        }
+    }
+
     /// Mensagem legível (para o CLI/driver). A propagação não-apanhada é um bug.
     pub fn into_message(self) -> String {
         match self {
@@ -214,7 +241,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 _ => return Err(rt(Code::E0531, "range bounds must be integers")),
             };
             if *inclusive {
-                hi += 1;
+                hi = hi.checked_add(1).ok_or_else(range_overflow)?;
             }
             let items: Vec<Value> = (lo..hi).map(Value::Int).collect();
             Ok(Value::List(Rc::new(RefCell::new(items))))
@@ -525,10 +552,16 @@ fn eval_ai_infer(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
     let recv = eval_expr(model, env)?;
     let inp = eval_expr(input, env)?;
     if let Value::Object { type_name: tn, data } = &recv {
-        if let Some(r) = crate::modules::call_method(tn, "predict", data, &[inp.clone()]) {
+        // `call_method_opt`: um tipo conhecido SEM o método devolve None (tenta o
+        // candidato seguinte); um método que existe e falha devolve Some(Err) e o
+        // erro propaga — sem isto o fallback predict→generate era código morto.
+        if let Some(r) = crate::modules::call_method_opt(tn, "predict", data, &[inp.clone()]) {
             return r.map_err(native_err);
         }
-        if let Some(r) = crate::modules::call_method(tn, "generate", data,
+        // Defaults do `infer m on x` para geradores: max_tokens=64, temperature=0.0
+        // (greedy/determinístico), seed=0 — documentados em doc/index.html; para
+        // controlo fino usar `m.generate(...)` diretamente.
+        if let Some(r) = crate::modules::call_method_opt(tn, "generate", data,
             &[inp, Value::Int(64), Value::Float(0.0), Value::Int(0)]) {
             return r.map_err(native_err);
         }
@@ -542,10 +575,11 @@ fn eval_ai_embed(model: &Expr, input: &Expr, env: &Env) -> EvalResult<Value> {
     let recv = eval_expr(model, env)?;
     let inp = eval_expr(input, env)?;
     if let Value::Object { type_name: tn, data } = &recv {
-        if let Some(r) = crate::modules::call_method(tn, "embed", data, &[inp.clone()]) {
+        // Mesmo mecanismo de fallback do `infer`: embed→features (ver call_method_opt).
+        if let Some(r) = crate::modules::call_method_opt(tn, "embed", data, &[inp.clone()]) {
             return r.map_err(native_err);
         }
-        if let Some(r) = crate::modules::call_method(tn, "features", data, &[inp]) {
+        if let Some(r) = crate::modules::call_method_opt(tn, "features", data, &[inp]) {
             return r.map_err(native_err);
         }
         return Err(rt(Code::E0542, format!("`{tn}` has no embed or features method")));
@@ -640,10 +674,14 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
 fn list_aggregate(xs: &Rc<RefCell<Vec<Value>>>, op: &str) -> EvalResult<Value> {
     let b = xs.borrow();
     let mut all_int = true;
+    let mut ints: Vec<i64> = Vec::new();
     let mut nums: Vec<f64> = Vec::with_capacity(b.len());
     for v in b.iter() {
         match v {
-            Value::Int(n) => nums.push(*n as f64),
+            Value::Int(n) => {
+                ints.push(*n);
+                nums.push(*n as f64);
+            }
             Value::Float(f) => {
                 all_int = false;
                 nums.push(*f);
@@ -656,12 +694,20 @@ fn list_aggregate(xs: &Rc<RefCell<Vec<Value>>>, op: &str) -> EvalResult<Value> {
     if nums.is_empty() {
         return Ok(Value::Nil);
     }
+    // Ints puros: min/max por comparação i64 EXATA — o desvio por f64 perdia precisão
+    // acima de 2^53 e podia devolver um inteiro que nem sequer está na lista.
+    if all_int && op != "mean" {
+        let r = if op == "min" { ints.iter().copied().min() } else { ints.iter().copied().max() };
+        if let Some(n) = r {
+            return Ok(Value::Int(n));
+        }
+    }
     let r = match op {
         "min" => nums.iter().copied().fold(f64::INFINITY, f64::min),
         "max" => nums.iter().copied().fold(f64::NEG_INFINITY, f64::max),
         _ => nums.iter().sum::<f64>() / nums.len() as f64, // mean
     };
-    Ok(if all_int && op != "mean" { Value::Int(r as i64) } else { Value::Float(r) })
+    Ok(Value::Float(r))
 }
 
 fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> EvalResult<Value> {
@@ -717,15 +763,20 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             let pos = xs.borrow().iter().position(|x| x == v).map(|i| i as i64).unwrap_or(-1);
             Ok(Value::Int(pos))
         }
-        // `sum()` → soma dos números (int se todos int; senão float).
+        // `sum()` → soma dos números (int se todos int; senão float). A soma inteira é
+        // VERIFICADA: um wraparound silencioso de i64 seria a mesma classe de bug que
+        // o E0521 do `int_binop` existe para matar.
         "sum" => {
             let mut int_acc = 0i64;
             let mut float_acc = 0f64;
             let mut is_float = false;
+            let mut overflowed = false;
             for v in xs.borrow().iter() {
                 match v {
                     Value::Int(n) => {
-                        int_acc += n;
+                        let (s, o) = int_acc.overflowing_add(*n);
+                        int_acc = s;
+                        overflowed |= o;
                         float_acc += *n as f64;
                     }
                     Value::Float(f) => {
@@ -737,7 +788,13 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                     }
                 }
             }
-            Ok(if is_float { Value::Float(float_acc) } else { Value::Int(int_acc) })
+            if is_float {
+                Ok(Value::Float(float_acc))
+            } else if overflowed {
+                Err(rt(Code::E0521, "integer overflow in `sum` (result exceeds the i64 range)"))
+            } else {
+                Ok(Value::Int(int_acc))
+            }
         }
         // `join(sep)` — junta uma lista de strings com o separador → string (inverso do split).
         "join" => {
@@ -1276,9 +1333,12 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
                 if params.iter().any(|p| p == k) {
                     local.borrow_mut().define(k, v.clone());
                     bound.insert(k.as_str());
+                } else {
+                    // Um named arg sem parâmetro correspondente é um ERRO — um typo
+                    // (`verbos:` por `verbose:`) que desaparecesse em silêncio é
+                    // exatamente a classe de falha que o pilar #1 proíbe.
+                    return Err(unknown_kwarg(who, k, &params));
                 }
-                // Named args sem parâmetro correspondente são ignorados silenciosamente
-                // (permitem extensibilidade: f(x: 1, extra: 2) onde fn f(x) funciona).
             }
             // Verificar aridade: todos os parâmetros devem estar ligados.
             let unbound: Vec<&str> = params.iter()
@@ -1333,6 +1393,21 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
 
 /// Corre os defers acumulados em ordem LIFO. Correm SEMPRE ao sair do bloco —
 /// inclusive quando o bloco termina com erro. Devolve o primeiro erro de um defer.
+/// Erro de kwarg desconhecido — `#[cold]`: fora do frame quente de `call` (H2).
+#[cold]
+#[inline(never)]
+fn unknown_kwarg(who: &str, k: &str, params: &[String]) -> Control {
+    rt(Code::E0581,
+        format!("`{who}` has no parameter `{k}` (parameters: {})", params.join(", ")))
+}
+
+/// Erro de overflow de range inclusivo — `#[cold]`: fora dos frames quentes (H2).
+#[cold]
+#[inline(never)]
+fn range_overflow() -> Control {
+    rt(Code::E0521, "integer overflow: inclusive range ends at i64::MAX")
+}
+
 fn run_defers(deferred: Vec<&Expr>, env: &Env) -> EvalResult<()> {
     let mut first_err = None;
     for e in deferred.into_iter().rev() {
@@ -1696,7 +1771,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     other => return Err(rt(Code::E0531, format!("range end must be an integer, got {}", type_name(&other)))),
                 };
                 if *inclusive {
-                    hi += 1;
+                    hi = hi.checked_add(1).ok_or_else(range_overflow)?;
                 }
                 let mut i = lo;
                 while i < hi {
@@ -1825,15 +1900,32 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
                 break; // sai, mas os defers ainda correm
             }
             Err(err) => {
-                // erro no meio do bloco: corre os defers e propaga.
-                run_defers(deferred, env)?;
-                return Err(err);
+                // Erro no meio do bloco: corre os defers e propaga o erro ORIGINAL
+                // (helper #[cold] — fora do frame quente da recursão, ver H2).
+                return Err(defer_unwind(deferred, env, err));
             }
         }
     }
 
     run_defers(deferred, env)?;
     Ok(result)
+}
+
+/// Caminho de erro do `exec_block`: corre os defers e propaga o erro ORIGINAL. Se um
+/// defer também falhar, a falha do cleanup é anexada como contexto — nunca substitui
+/// a causa raiz (espelha o Drop do Rust durante unwind: o erro primário vence).
+/// `#[cold]`+`#[inline(never)]`: a maquinaria de formatação fica FORA do frame de
+/// `exec_block`, que se empilha até MAX_CALL_DEPTH (hardening H2).
+#[cold]
+#[inline(never)]
+fn defer_unwind(deferred: Vec<&Expr>, env: &Env, err: Control) -> Control {
+    match run_defers(deferred, env) {
+        Ok(()) => err,
+        Err(derr) => err.with_context(&format!(
+            "additionally, a `defer` failed while unwinding: {}",
+            derr.brief()
+        )),
+    }
 }
 
 /// Mensagem partilhada: controlo de fluxo num ramo de `if`/`match`-expressão.
@@ -1937,7 +2029,9 @@ fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
             other => return Err(rt(Code::E0531, format!("range end must be an integer, got {}", type_name(&other)))),
         };
         if *inclusive {
-            hi += 1;
+            hi = hi.checked_add(1).ok_or_else(|| {
+                rt(Code::E0521, "integer overflow: inclusive range ends at i64::MAX")
+            })?;
         }
         return Ok((lo..hi).map(Value::Int).collect());
     }

@@ -17,7 +17,11 @@ pub enum DriverError {
 /// Tamanho da stack da thread onde o pipeline corre. Grande o suficiente para que
 /// os limites de profundidade (interpretador `MAX_CALL_DEPTH`, parser JSON) disparem
 /// como erro limpo ANTES de a stack do SO transbordar e abortar o processo (H2).
-const BIG_STACK: usize = 512 * 1024 * 1024;
+/// É uma RESERVA virtual (commit preguiçoso no Linux) — o custo real é só o que a
+/// recursão usa. 1 GiB dá folga sobre os ~50 KiB/nível dos frames do avaliador em
+/// debug × `MAX_CALL_DEPTH` (o teste `recursao_infinita_e_erro_limpo` guarda o
+/// invariante; se voltar a transbordar, é o frame do `eval` que cresceu).
+const BIG_STACK: usize = 1024 * 1024 * 1024;
 
 /// Corre `f` numa thread com stack grande e devolve o seu resultado. Um panic
 /// interno é convertido em `Err` (sem abortar nem vazar internos — par do H1).

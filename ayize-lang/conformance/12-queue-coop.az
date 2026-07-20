@@ -1,0 +1,30 @@
+// Fila M:N consumida por tarefas COOPERATIVAS: `<- q` dentro do escalonador cede o
+// token enquanto espera (recv cooperativo) — um produtor `spawn` cooperativo tem de
+// conseguir correr. Antes deste fix, pop_blocking segurava o token → hang eterno,
+// invisível ao detector de deadlock E0576.
+import queue
+
+fn producer(q) {
+    q <- 1
+    q <- 2
+    q <- 3
+    close(q)
+}
+
+fn main() {
+    let q = queue.new()
+    spawn producer(q)
+    let a = <- q
+    let b = <- q
+    let c = <- q
+    print(a + b + c)
+
+    // e o for-in sobre a fila termina no close
+    let q2 = queue.new()
+    spawn producer(q2)
+    let total = 0
+    for v in q2 {
+        total = total + v
+    }
+    print(total)
+}
