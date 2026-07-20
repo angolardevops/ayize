@@ -137,7 +137,6 @@ impl Parser {
             Some(Token::Checkpoint) => Ok("checkpoint".into()),
             Some(Token::Struct)     => Ok("struct".into()),
             Some(Token::Impl)       => Ok("impl".into()),
-            Some(Token::Reflect)    => Ok("reflect".into()),
             // v0.2 — expressões AI-nativas:
             Some(Token::Train)    => Ok("train".into()),
             Some(Token::Finetune) => Ok("finetune".into()),
