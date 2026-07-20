@@ -517,6 +517,15 @@ pub fn read_tensor_f32(
             dtype_name(t.dtype)
         ))
     })?;
+    // K-quants desquantizam por super-blocos de 256; um `n` múltiplo de 32 mas não de
+    // 256 passaria o check genérico e produziria um tensor com data.len() < shape (o
+    // `chunks_exact` descartaria o resto silenciosamente).
+    if (10..=14).contains(&t.dtype) && !n.is_multiple_of(QK_K) {
+        return Err(fmt(format!(
+            "tensor `{name}`: element count ({n}) is not a multiple of {QK_K} (required by {})",
+            dtype_name(t.dtype)
+        )));
+    }
     if t.dtype >= 2 && !n.is_multiple_of(QK) {
         return Err(fmt(format!("tensor `{name}`: element count ({n}) is not a multiple of {QK}")));
     }
@@ -534,6 +543,14 @@ pub fn read_tensor_f32(
     let mut buf = vec![0u8; raw_bytes];
     r.read_exact(&mut buf).map_err(io)?;
     let data = dequantize(t.dtype, &buf, n)?;
+    // Pós-condição: o contrato shape·dtype→len nunca pode ser fudged — um tensor com
+    // data.len() != produto(shape) seria indexado out-of-bounds mais abaixo (linalg).
+    if data.len() != n {
+        return Err(fmt(format!(
+            "tensor `{name}`: dequantized {} values but shape requires {n}",
+            data.len()
+        )));
+    }
     Ok((t.shape.clone(), data))
 }
 
@@ -630,6 +647,35 @@ mod tests {
     fn magic_invalido_e_erro() {
         let mut c = Cursor::new(vec![0u8; 32]);
         assert!(read_header(&mut c).is_err());
+    }
+
+    #[test]
+    fn kquant_multiplo_de_32_mas_nao_de_256_e_erro() {
+        // n=288 passa o check genérico de QK=32 mas não enche super-blocos de 256:
+        // sem a validação estrita, o dequant devolvia ⌊288/256⌋·256 = 256 valores para
+        // um shape de 288 — tensor inconsistente indexado out-of-bounds no linalg.
+        let mut b = Vec::new();
+        b.extend_from_slice(&MAGIC.to_le_bytes());
+        b.extend_from_slice(&3u32.to_le_bytes());
+        b.extend_from_slice(&1u64.to_le_bytes()); // n_tensors
+        b.extend_from_slice(&0u64.to_le_bytes()); // n_meta
+        let put_str = |b: &mut Vec<u8>, s: &str| {
+            b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            b.extend_from_slice(s.as_bytes());
+        };
+        put_str(&mut b, "w");
+        b.extend_from_slice(&1u32.to_le_bytes()); // n_dims
+        b.extend_from_slice(&288u64.to_le_bytes()); // ne[0] = 288
+        b.extend_from_slice(&12u32.to_le_bytes()); // Q4_K
+        b.extend_from_slice(&0u64.to_le_bytes()); // offset
+        while b.len() % 32 != 0 {
+            b.push(0);
+        }
+        b.extend(std::iter::repeat(0u8).take(256)); // dados suficientes p/ 1 super-bloco
+        let mut c = Cursor::new(b);
+        let h = read_header(&mut c).unwrap();
+        let err = read_tensor_f32(&mut c, &h, "w").unwrap_err();
+        assert!(err.contains("256"), "o erro deve apontar o requisito de 256: {err}");
     }
 
     /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.

@@ -645,11 +645,14 @@ fn main() {
 </table>
 
 <h3><span class="t-ai">infer</span> — inferência nativa (<code>... on ...</code>)</h3>
-<p>O runtime despacha para <code>.predict()</code> (Classifier), <code>.generate()</code> (Generator)
-ou <code>.embed()</code> (Embedder) consoante o tipo do modelo — sem cast manual. Funciona em
+<p>O runtime despacha para <code>.predict()</code> (Classifier) ou, na sua ausência, para
+<code>.generate()</code> (Generator) consoante o tipo do modelo — sem cast manual. Para geradores,
+<code>infer</code> usa defaults determinísticos: <code>max_tokens=64</code>, <code>temperature=0.0</code>
+(greedy), <code>seed=0</code>; para controlo fino, chama <code>.generate(...)</code> diretamente.
+O input são sempre <em>ids de tokens</em> (usa <code>tok.encode(...)</code> para texto). Funciona em
 <code>map</code> e em pipelines <code>|&gt;</code>.</p>
 <pre><code>let pred   = infer clf on [1, 2, 2]                     // → classe predita
-let tokens = infer gen on "Explain transformers"        // → geração
+let tokens = infer gen on tok.encode("ayize ")          // → ids gerados (greedy, 64 tokens)
 
 let preds = inputs.map(fn(x) =&gt; infer clf on x)        // em lote
 texts |&gt; fn(t) { tok.encode(t) } |&gt; fn(ids) { infer clf on ids }</code></pre>
@@ -682,16 +685,24 @@ fn main() {
 }</code></pre>
 
 <h3><span class="t-ai">embed</span> — extração de embeddings (<code>... on ...</code>)</h3>
-<pre><code>let base = gpt.model(vocab_size: 32, seq_len: 8, embedding_dim: 16,
-                     hidden_dim: 32, heads: 2, layers: 2)
-let emb  = base.embedder()
-let vec  = embed emb on "Ayize is AI-native"
-print(vec.shape())   // [16]  (dimensão do modelo)
+<p>Despacha para <code>.embed()</code> ou, na sua ausência, <code>.features()</code> (a média das
+features do modelo). Tal como <code>infer</code>, o input são ids de tokens.</p>
+<pre><code>import gpt
+import tokenizer
 
-// embeddings em lote, para indexar num KnowledgeBase (RAG)
-let docs = ["primeiro doc", "segundo doc"]
-let vecs = docs.map(fn(d) =&gt; embed emb on d)
-print(vecs.len())    // 2</code></pre>
+fn main() {
+    let tok  = tokenizer.char("ayize é ai-native")
+    let base = gpt.model(vocab_size: tok.vocab_size(), seq_len: 8, embedding_dim: 16,
+                         hidden_dim: 32, heads: 2, layers: 2)
+    let emb  = base.embedder()
+    let vec  = embed emb on tok.encode("ayize ")   // → List[Float]
+    print(len(vec))                                // 16  (dimensão do modelo)
+
+    // embeddings em lote, para indexar num KnowledgeBase (RAG)
+    let docs = ["ayize", "ai-native"]
+    let vecs = docs.map(fn(d) =&gt; embed emb on tok.encode(d))
+    print(vecs.len())    // 2
+}</code></pre>
 
 <h3>Named arguments (AEP-0026)</h3>
 <p>Qualquer chamada de função, método ou construtor aceita <code>label: valor</code> em vez de posição
@@ -703,7 +714,7 @@ let m = gpt.model(4, 3, 16, 32, 2, 2)
 let m = gpt.model(vocab_size: 4, seq_len: 3, embedding_dim: 16,
                   hidden_dim: 32, heads: 2, layers: 2)
 
-gen.generate("Explain LoRA", max_tokens: 200, temperature: 0.7)   // misto</code></pre>
+gen.generate(tok.encode("ayize "), max_tokens: 16, temperature: 0.7)   // misto</code></pre>
 <p>Os nomeados ligam-se pelo nome do parâmetro (em funções Ayize) ou são recolhidos num map
 acessível via <code>extract_kwargs</code> (em funções nativas da stdlib) — garantindo
 compatibilidade total com a API posicional existente. Funcionam em qualquer chamada: funções,

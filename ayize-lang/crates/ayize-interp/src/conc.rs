@@ -154,12 +154,44 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
     }
 }
 
+/// Recv de uma `queue` (fila M:N) que RESPEITA o escalonador cooperativo. Dentro de
+/// uma tarefa cooperativa, bloquear a thread do SO no condvar da fila segurando o
+/// token deixaria um produtor `spawn` cooperativo sem NUNCA correr — um hang eterno
+/// que o detector de deadlock (E0576, que só vê waits de canal) não consegue ver.
+/// Em vez disso: `try_pop` → cede o token a quem esteja executável → re-tenta; só
+/// bloqueia a thread quando NENHUMA outra tarefa cooperativa está executável (aí é
+/// seguro: nada mais pode progredir e um push externo acorda-nos). Fora do
+/// escalonador (workers `parallel.*`), é o pop bloqueante clássico.
+/// Devolve `None` quando a fila fecha e esvazia (fim de stream).
+pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
+    use crate::queue::PopStatus;
+    use crate::sched::ExternalYield;
+    let in_sched = EXEC.with(|e| e.borrow().is_some());
+    if !in_sched {
+        return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
+    }
+    loop {
+        match crate::queue::try_pop_status(qid) {
+            PopStatus::Item(sv) => return Ok(Some(crate::parallel::from_send(&sv))),
+            PopStatus::Closed => return Ok(None),
+            PopStatus::Empty => {}
+        }
+        match with_ctx(|e| e.ctx.yield_for_external())? {
+            // outra tarefa correu (talvez o produtor) — re-tenta.
+            ExternalYield::Ran => {}
+            // ninguém mais executável: bloquear a thread é seguro e necessário.
+            ExternalYield::Idle => {
+                return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
+            }
+            ExternalYield::Shutdown => return Err(deadlock()),
+        }
+    }
+}
+
 pub fn recv(chan: &Value) -> Result<Value, String> {
-    // `<- q`: pop bloqueante; fila fechada e vazia → `nil` (igual a um canal fechado).
+    // `<- q`: recv cooperativo; fila fechada e vazia → `nil` (igual a um canal fechado).
     if let Some(qid) = queue_id(chan) {
-        return Ok(crate::queue::pop_blocking(qid)
-            .map(|sv| crate::parallel::from_send(&sv))
-            .unwrap_or(Value::Nil));
+        return Ok(queue_recv(qid)?.unwrap_or(Value::Nil));
     }
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
@@ -174,7 +206,7 @@ pub fn recv(chan: &Value) -> Result<Value, String> {
 /// que esse valor seja `nil`). Usado por `for v in canal` (stream até fechar).
 pub fn recv_opt(chan: &Value) -> Result<Option<Value>, String> {
     if let Some(qid) = queue_id(chan) {
-        return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
+        return queue_recv(qid);
     }
     let id = chan_id(chan)?;
     match with_ctx(|e| e.ctx.recv(id))? {
