@@ -286,35 +286,45 @@ fn sum_to_shape(g: &Tensor, target: &[usize]) -> Tensor {
 /// …). `d/da = d/db = 1`, mas o gradiente de cada operando é **somado-reduzido** de volta
 /// à sua forma original sobre os eixos difundidos.
 pub fn add(a: &Var, b: &Var) -> Var {
+    try_add(a, b).expect("autograd add: caller must pre-validate shapes (use try_add for user input)")
+}
+
+/// Versão falível de [`add`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_add(a: &Var, b: &Var) -> Result<Var, String> {
     // Residente na GPU se pelo menos uma entrada já lá estiver (não puxar p/ CPU só p/ somar).
     // O caminho residente só dispara quando `a.shape == b.shape` (sem broadcast) — caso
     // contrário cai aqui no caminho CPU com broadcasting.
     #[cfg(feature = "gpu-resident")]
     if let Some(out) = add_resident(a, b) {
-        return out;
+        return Ok(out);
     }
     let (av, bv) = (a.value(), b.value());
-    let value = linalg::ewise(&av, &bv, |x, y| x + y).expect("autograd add broadcast");
+    let value = linalg::ewise(&av, &bv, |x, y| x + y)?;
     let (ac, bc) = (a.clone(), b.clone());
     let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
-    Var::from(
+    Ok(Var::from(
         value,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
             accumulate(&ac, sum_to_shape(g, &ashape));
             accumulate(&bc, sum_to_shape(g, &bshape));
         }),
-    )
+    ))
 }
 
 /// Subtração elemento-a-elemento **com broadcasting**. `d/da = 1`, `d/db = -1`
 /// (reduzidos de volta às formas originais).
 pub fn sub(a: &Var, b: &Var) -> Var {
+    try_sub(a, b).expect("autograd sub: caller must pre-validate shapes (use try_sub for user input)")
+}
+
+/// Versão falível de [`sub`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_sub(a: &Var, b: &Var) -> Result<Var, String> {
     let (av, bv) = (a.value(), b.value());
-    let value = linalg::ewise(&av, &bv, |x, y| x - y).expect("autograd sub broadcast");
+    let value = linalg::ewise(&av, &bv, |x, y| x - y)?;
     let (ac, bc) = (a.clone(), b.clone());
     let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
-    Var::from(
+    Ok(Var::from(
         value,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
@@ -322,29 +332,34 @@ pub fn sub(a: &Var, b: &Var) -> Var {
             let neg = Tensor { shape: g.shape.clone(), data: g.data.iter().map(|x| -x).collect() };
             accumulate(&bc, sum_to_shape(&neg, &bshape));
         }),
-    )
+    ))
 }
 
 /// Divisão elemento-a-elemento **com broadcasting**. `c = a / b`;
 /// `da = g / b`, `db = -g · a / b²` (reduzidos de volta às formas originais).
 pub fn div(a: &Var, b: &Var) -> Var {
+    try_div(a, b).expect("autograd div: caller must pre-validate shapes (use try_div for user input)")
+}
+
+/// Versão falível de [`div`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_div(a: &Var, b: &Var) -> Result<Var, String> {
     let (av, bv) = (a.value(), b.value());
-    let value = linalg::ewise(&av, &bv, |x, y| x / y).expect("autograd div broadcast");
+    let value = linalg::ewise(&av, &bv, |x, y| x / y)?;
     let (ac, bc) = (a.clone(), b.clone());
     let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
-    Var::from(
+    Ok(Var::from(
         value,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
             // da = g / b  (broadcast de b para a forma de g)
-            let da = linalg::ewise(g, &bv, |gi, bi| gi / bi).expect("autograd div da");
+            let da = linalg::ewise(g, &bv, |gi, bi| gi / bi).expect("autograd div da (forward-validated)");
             accumulate(&ac, sum_to_shape(&da, &ashape));
             // db = -g · a / b²  (a e b difundidos para a forma de g)
-            let ga = linalg::ewise(g, &av, |gi, ai| gi * ai).expect("autograd div db num");
-            let db = linalg::ewise(&ga, &bv, |n, bi| -n / (bi * bi)).expect("autograd div db");
+            let ga = linalg::ewise(g, &av, |gi, ai| gi * ai).expect("autograd div db num (forward-validated)");
+            let db = linalg::ewise(&ga, &bv, |n, bi| -n / (bi * bi)).expect("autograd div db (forward-validated)");
             accumulate(&bc, sum_to_shape(&db, &bshape));
         }),
-    )
+    ))
 }
 
 /// `add` residente: soma dois buffers na GPU → resultado lazy. `None` se nenhuma entrada
@@ -384,30 +399,70 @@ fn add_resident(a: &Var, b: &Var) -> Option<Var> {
     Some(out)
 }
 
-/// Produto de matrizes `[m,k] @ [k,n] -> [m,n]`.
-/// `dA = G @ Bᵀ`, `dB = Aᵀ @ G`.
+/// Produto de matrizes `[m,k] @ [k,n] -> [m,n]` (e n-d com difusão de lote — AEP-0024).
+/// `dA = G @ Bᵀ`, `dB = Aᵀ @ G`; no caso n-d, via `bmm` com o gradiente **somado-reduzido**
+/// de volta à forma de cada operando (eixos de lote difundidos).
+///
+/// Para shapes controlados pela biblioteca (camadas do gpt/model, já validadas). Shapes
+/// vindos do utilizador (`.az`) devem entrar por [`try_matmul`], que devolve `Err` E0562
+/// em vez de pânico.
 pub fn matmul(a: &Var, b: &Var) -> Var {
+    try_matmul(a, b).expect("autograd matmul: caller must pre-validate shapes (use try_matmul for user input)")
+}
+
+/// Versão falível de [`matmul`] — a porta de entrada dos shapes do utilizador: shape
+/// incompatível é `Err` (E0562), nunca pânico.
+pub fn try_matmul(a: &Var, b: &Var) -> Result<Var, String> {
     // Forward RESIDENTE e LAZY na GPU (feature `gpu`, matriz grande): reaproveita buffers já
     // na GPU (sem re-upload) e devolve um resultado que vive SÓ na GPU (sem descarregar) —
     // o próximo matmul usa-o direto; o download só acontece se alguém chamar `value()`.
     #[cfg(feature = "gpu-resident")]
     if let Some(out) = matmul_resident(a, b) {
-        return out;
+        return Ok(out);
     }
     let av = a.value();
     let bv = b.value();
-    let value = linalg::matmul(&av, &bv).expect("autograd matmul shape invariant");
+    let value = linalg::matmul(&av, &bv)?;
     let (ac, bc) = (a.clone(), b.clone());
-    Var::from(
+    if av.shape.len() == 2 && bv.shape.len() == 2 {
+        // Caminho 2-D otimizado: dA = G @ Bᵀ, dB = Aᵀ @ G — com a feature `gpu`, a
+        // transposta fica residente no device e funde no matmul (sem round-trip).
+        // Os shapes foram validados pelo forward, e G tem sempre a forma da saída.
+        return Ok(Var::from(
+            value,
+            vec![a.clone(), b.clone()],
+            Box::new(move |g| {
+                accumulate(&ac, linalg::matmul_nt(g, &bv).expect("autograd dA (forward-validated 2-D)"));
+                accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB (forward-validated 2-D)"));
+            }),
+        ));
+    }
+    // Caminho n-d (rank > 2 em qualquer operando): o forward passou pelo `bmm` com
+    // difusão de lote, logo o backward é `dA = G @ swap(B)` e `dB = swap(A) @ G`
+    // (swap = transpõe os dois últimos eixos), com cada gradiente somado-reduzido de
+    // volta à forma do operando sobre os eixos de lote difundidos.
+    let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
+    Ok(Var::from(
         value,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
-            // dA = G @ Bᵀ, dB = Aᵀ @ G — com a feature `gpu`, a transposta fica
-            // residente no device e funde no matmul (sem round-trip do intermédio).
-            accumulate(&ac, linalg::matmul_nt(g, &bv).expect("autograd dA"));
-            accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB"));
+            let bt = swap_last_axes(&bv);
+            let at = swap_last_axes(&av);
+            let da = linalg::bmm(g, &bt).expect("autograd n-d dA (forward-validated)");
+            let db = linalg::bmm(&at, g).expect("autograd n-d dB (forward-validated)");
+            accumulate(&ac, sum_to_shape(&da, &ashape));
+            accumulate(&bc, sum_to_shape(&db, &bshape));
         }),
-    )
+    ))
+}
+
+/// Transpõe os DOIS ÚLTIMOS eixos de um tensor rank ≥ 2 (a "transposta de matriz" de
+/// cada lote). Só é chamada no backward do matmul n-d, onde o forward já validou rank ≥ 2.
+fn swap_last_axes(t: &Tensor) -> Tensor {
+    let r = t.shape.len();
+    let mut axes: Vec<usize> = (0..r).collect();
+    axes.swap(r - 2, r - 1);
+    linalg::permute(t, &axes).expect("swap_last_axes: rank >= 2 (forward-validated)")
 }
 
 /// Camada **linear** (FFN, AEP-20): `out = x @ w + bias` (`bias` [n] broadcast nas linhas), com o
@@ -898,22 +953,27 @@ pub fn gelu(a: &Var) -> Var {
 /// `c = a ⊙ b`. `da = g ⊙ b`, `db = g ⊙ a`, cada um somado-reduzido de volta à forma do
 /// operando. Base do *gating* do SwiGLU (que usa formas iguais — caminho byte-idêntico).
 pub fn mul(a: &Var, b: &Var) -> Var {
+    try_mul(a, b).expect("autograd mul: caller must pre-validate shapes (use try_mul for user input)")
+}
+
+/// Versão falível de [`mul`] — shapes do utilizador: incompatível é `Err` (E0562), nunca pânico.
+pub fn try_mul(a: &Var, b: &Var) -> Result<Var, String> {
     let (av, bv) = (a.value(), b.value());
-    let value = linalg::ewise(&av, &bv, |x, y| x * y).expect("autograd mul broadcast");
+    let value = linalg::ewise(&av, &bv, |x, y| x * y)?;
     let (ac, bc) = (a.clone(), b.clone());
     let (ashape, bshape) = (av.shape.clone(), bv.shape.clone());
     let (a_data, b_data) = (av, bv);
-    Var::from(
+    Ok(Var::from(
         value,
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
             // da = g ⊙ b (b difundido para a forma de g), depois reduzido à forma de a.
-            let da = linalg::ewise(g, &b_data, |gi, bi| gi * bi).expect("autograd mul da");
+            let da = linalg::ewise(g, &b_data, |gi, bi| gi * bi).expect("autograd mul da (forward-validated)");
             accumulate(&ac, sum_to_shape(&da, &ashape));
-            let db = linalg::ewise(g, &a_data, |gi, ai| gi * ai).expect("autograd mul db");
+            let db = linalg::ewise(g, &a_data, |gi, ai| gi * ai).expect("autograd mul db (forward-validated)");
             accumulate(&bc, sum_to_shape(&db, &bshape));
         }),
-    )
+    ))
 }
 
 /// SiLU / swish: `x·σ(x)`. Derivada: `σ(x)·(1 + x·(1−σ(x)))`. A não-linearidade do
@@ -2809,6 +2869,45 @@ mod tests {
         assert_eq!(b.grad().shape, vec![1, 4], "grad de b → [1,4]");
         assert!(close(&a.grad().data, &numeric_grad(&a0, &loss_a), 1e-2), "da outer");
         assert!(close(&b.grad().data, &numeric_grad(&b0, &loss_b), 1e-2), "db outer");
+    }
+
+    #[test]
+    fn gradcheck_matmul_batched_com_broadcast() {
+        // matmul n-d (AEP-0024): A [2,2,3] (lote) @ B [3,2] (difundido no lote) → [2,2,2].
+        // Antes deste backward, rank>2 entrava em pânico ("autograd dA"). loss = sum(A @ B).
+        // dB tem de somar-reduzir sobre o eixo de lote difundido.
+        let a0: Vec<f64> = vec![0.5, -1.0, 2.0, 0.3, 1.1, -0.7, 0.9, 0.2, -0.4, 1.5, -0.6, 0.8];
+        let b0: Vec<f64> = vec![0.3, -0.2, 0.1, 0.4, -0.5, 0.7];
+        let loss_a = |ad: &[f64]| -> f64 {
+            let a = Var::new(Tensor { shape: vec![2, 2, 3], data: ad.to_vec() });
+            let b = Var::new(Tensor { shape: vec![3, 2], data: b0.clone() });
+            sum(&matmul(&a, &b)).value().data[0]
+        };
+        let loss_b = |bd: &[f64]| -> f64 {
+            let a = Var::new(Tensor { shape: vec![2, 2, 3], data: a0.clone() });
+            let b = Var::new(Tensor { shape: vec![3, 2], data: bd.to_vec() });
+            sum(&matmul(&a, &b)).value().data[0]
+        };
+        let a = Var::new(Tensor { shape: vec![2, 2, 3], data: a0.clone() });
+        let b = Var::new(Tensor { shape: vec![3, 2], data: b0.clone() });
+        backward(&sum(&matmul(&a, &b)));
+        assert_eq!(a.grad().shape, vec![2, 2, 3], "grad de A → [2,2,3]");
+        assert_eq!(b.grad().shape, vec![3, 2], "grad de B → [3,2] (reduzido sobre o lote)");
+        assert!(close(&a.grad().data, &numeric_grad(&a0, &loss_a), 1e-2), "dA batched");
+        assert!(close(&b.grad().data, &numeric_grad(&b0, &loss_b), 1e-2), "dB batched");
+    }
+
+    #[test]
+    fn try_matmul_shape_incompativel_e_erro_nao_panico() {
+        // A porta de entrada dos shapes do utilizador (.az): incompatível → Err E0562.
+        let a = Var::new(Tensor { shape: vec![2, 3], data: vec![0.0; 6] });
+        let b = Var::new(Tensor { shape: vec![2, 3], data: vec![0.0; 6] });
+        assert!(try_matmul(&a, &b).is_err(), "inner dims 3 vs 2 → Err");
+        let c = Var::new(Tensor { shape: vec![2], data: vec![0.0; 2] });
+        assert!(try_matmul(&c, &b).is_err(), "rank 1 → Err");
+        assert!(try_add(&Var::new(Tensor { shape: vec![2], data: vec![0.0; 2] }),
+                        &Var::new(Tensor { shape: vec![3], data: vec![0.0; 3] })).is_err(),
+                "add não-difundível → Err");
     }
 
     #[test]

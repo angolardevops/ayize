@@ -1,0 +1,24 @@
+// AI-native: `infer model on input` e `embed model on input` (E0542 fallback:
+// predict → generate para infer; embed → features para embed). Determinístico:
+// seeds fixas, temperature 0 (greedy) nos defaults do infer.
+import gpt
+import tokenizer
+
+fn main() {
+    let tok = tokenizer.char("ayize é ai-native")
+    let gen = gpt.new(tok.vocab_size(), 8, 8, 16, 2, 7)
+    let ids = tok.encode("ayize ")
+
+    // infer num gerador → fallback para generate (max=64, temp=0.0, seed=0)
+    let out = infer gen on ids
+    print(len(out))
+
+    // embed num gerador → fallback para features (vetor de dimensão d)
+    let vec = embed gen on ids
+    print(len(vec))
+
+    // infer num classificador → predict directo
+    let clf = gpt.classifier(tok.vocab_size(), 8, 8, 16, 2, 3, 7)
+    let pred = infer clf on ids
+    print(pred >= 0 && pred < 3)
+}

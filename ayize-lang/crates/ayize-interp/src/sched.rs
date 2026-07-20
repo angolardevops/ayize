@@ -153,12 +153,30 @@ impl Ctx {
     pub fn select(&self, ops: Vec<SelOp>, has_default: bool) -> SelResult {
         self.sched.do_select(self.id, ops, has_default)
     }
+    /// Cede o token a outra tarefa executável, mantendo ESTA executável — para
+    /// esperas em recursos EXTERNOS ao escalonador (ex.: uma `queue` M:N). Ver
+    /// [`Scheduler::yield_for_external`].
+    pub fn yield_for_external(&self) -> ExternalYield {
+        self.sched.yield_for_external(self.id)
+    }
     pub fn spawn<F>(&self, f: F)
     where
         F: FnOnce(Ctx) + Send + 'static,
     {
         Scheduler::spawn(&self.sched, f)
     }
+}
+
+/// Resultado de um yield por espera num recurso EXTERNO ao escalonador.
+#[derive(PartialEq, Eq)]
+pub enum ExternalYield {
+    /// Outra tarefa correu e o token voltou — re-testar o recurso.
+    Ran,
+    /// Nenhuma outra tarefa cooperativa está executável — bloquear a thread no
+    /// recurso externo é seguro (nada mais pode progredir entretanto).
+    Idle,
+    /// O escalonador abortou (deadlock/shutdown).
+    Shutdown,
 }
 
 impl Scheduler {
@@ -385,6 +403,26 @@ impl Scheduler {
         }
         g.waiting[me] = Wait::None;
         (g, true)
+    }
+
+    /// Cede o token a outra tarefa executável SEM bloquear esta (fica `Wait::None`,
+    /// logo executável — o token volta pelo round-robin). É a primitiva do recv
+    /// cooperativo de recursos externos (`queue`): bloquear a thread do SO segurando
+    /// o token deixaria um produtor cooperativo sem nunca correr — um hang eterno
+    /// invisível ao detector de deadlock (que só vê waits de canal).
+    pub fn yield_for_external(&self, me: usize) -> ExternalYield {
+        let g = self.lock();
+        if g.shutdown {
+            return ExternalYield::Shutdown;
+        }
+        // `pick_next` nunca devolve `me` — se não há mais ninguém executável, o
+        // chamador pode bloquear a thread com segurança (nada mais progride).
+        if Self::pick_next(&g, me).is_none() {
+            return ExternalYield::Idle;
+        }
+        let (g, ok) = self.switch(g, me);
+        drop(g);
+        if ok { ExternalYield::Ran } else { ExternalYield::Shutdown }
     }
 
     /// Próxima tarefa executável a partir de `me+1` (round-robin determinista).

@@ -88,6 +88,29 @@ pub(crate) fn try_pop(id: usize) -> Option<SendValue> {
     r.queues.get_mut(id).and_then(|q| q.heap.pop()).map(|it| it.val)
 }
 
+/// Resultado de um [`try_pop_status`]: distingue "vazia mas aberta" (vale a pena
+/// re-tentar) de "fechada e vazia" (fim de stream).
+pub(crate) enum PopStatus {
+    Item(SendValue),
+    Empty,
+    Closed,
+}
+
+/// Retira sem bloquear, distinguindo vazio-aberto de fechado — a base do recv
+/// COOPERATIVO (`conc::queue_recv` dentro do escalonador, que não pode bloquear a
+/// thread segurando o token).
+pub(crate) fn try_pop_status(id: usize) -> PopStatus {
+    let mut r = lock();
+    match r.queues.get_mut(id) {
+        None => PopStatus::Closed,
+        Some(q) => match q.heap.pop() {
+            Some(it) => PopStatus::Item(it.val),
+            None if q.closed => PopStatus::Closed,
+            None => PopStatus::Empty,
+        },
+    }
+}
+
 /// Retira **bloqueando** até haver item. `None` se a fila for fechada e ficar vazia
 /// (sinal de fim para o consumidor).
 pub(crate) fn pop_blocking(id: usize) -> Option<SendValue> {

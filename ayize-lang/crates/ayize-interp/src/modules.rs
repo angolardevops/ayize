@@ -483,6 +483,25 @@ pub fn feature_gated_module(name: &str) -> Option<&'static str> {
 
 /// Despacha um método de instância de um objeto opaco da stdlib. `None` se o tipo
 /// não for reconhecido (o interpretador devolve então E0542).
+/// Como [`call_method`], mas devolve `None` também quando o TIPO é conhecido e só o
+/// MÉTODO não existe — o que permite ao chamador tentar o candidato seguinte (é o
+/// mecanismo de fallback do `infer`/`embed`: predict→generate, embed→features).
+/// Um `Some(Err)` significa "o método existe e falhou" e deve ser propagado, nunca
+/// engolido. A deteção usa o sufixo padronizado ``has no method `<m>` `` que todos os
+/// despachos de método emitem no ramo de fallthrough.
+pub fn call_method_opt(
+    type_name: &str,
+    method: &str,
+    data: &Rc<dyn std::any::Any>,
+    args: &[Value],
+) -> Option<Result<Value, String>> {
+    let unknown = format!("has no method `{method}`");
+    match call_method(type_name, method, data, args) {
+        Some(Err(msg)) if msg.contains(&unknown) => None,
+        other => other,
+    }
+}
+
 pub fn call_method(
     type_name: &str,
     method: &str,
@@ -608,7 +627,8 @@ pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, S
                                    rd.downcast_ref::<ayize_stdlib::autograd::Var>()) else {
             return Err(crate::codes::err(Code::E0510, "@ operator: expected two Var (autograd) tensors"));
         };
-        return Ok(obj("Var", ayize_stdlib::autograd::matmul(a, b)));
+        // `try_matmul`: shape do utilizador — incompatível é Err (E0562), nunca pânico.
+        return Ok(obj("Var", ayize_stdlib::autograd::try_matmul(a, b)?));
     }
     // `Var + Var` — despacha para ag::add
     if lt.as_str() == "Var" && !op_is_matmul {
@@ -616,7 +636,8 @@ pub fn tensor_binop(op_is_matmul: bool, l: &Value, r: &Value) -> Result<Value, S
                                    rd.downcast_ref::<ayize_stdlib::autograd::Var>()) else {
             return Err(crate::codes::err(Code::E0510, "+ operator: expected two Var (autograd) tensors"));
         };
-        return Ok(obj("Var", ayize_stdlib::autograd::add(a, b)));
+        // `try_add`: shape do utilizador — incompatível é Err (E0562), nunca pânico.
+        return Ok(obj("Var", ayize_stdlib::autograd::try_add(a, b)?));
     }
     // `Tensor @ Tensor` / `Tensor + Tensor` — caminho linalg (não diferenciável)
     let (Some(a), Some(b)) =
@@ -1861,21 +1882,24 @@ pub(crate) fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, ar
     };
     match method {
         // muta o próprio conjunto:
+        // Nota: o teste de pertença corre ANTES do `borrow_mut` — a igualdade de valores
+        // pode precisar de `borrow()` desta mesma célula (ex.: `s.add(s)`, um conjunto
+        // cíclico), o que com o borrow exclusivo ativo seria um BorrowError (pânico).
         "add" => {
             let v = need("add")?;
-            let mut s = cell.borrow_mut();
-            if s.iter().any(|e| e == &v) {
+            let exists = cell.borrow().iter().any(|e| e == &v);
+            if exists {
                 Ok(Value::Bool(false))
             } else {
-                s.push(v);
+                cell.borrow_mut().push(v);
                 Ok(Value::Bool(true))
             }
         }
         "remove" => {
             let v = need(method)?;
-            let mut s = cell.borrow_mut();
-            if let Some(i) = s.iter().position(|e| e == &v) {
-                s.remove(i);
+            let pos = cell.borrow().iter().position(|e| e == &v);
+            if let Some(i) = pos {
+                cell.borrow_mut().remove(i);
                 Ok(Value::Bool(true))
             } else {
                 Ok(Value::Bool(false))
@@ -3811,6 +3835,19 @@ fn arg_ids(args: &[Value], i: usize, method: &str) -> Result<Vec<usize>, String>
     }
 }
 
+/// Valida que todos os ids cabem no vocabulário do modelo. Um id fora do vocabulário
+/// indexaria o embedding fora dos limites (pânico do interpretador); aqui é um erro
+/// com a causa raiz apontada.
+fn check_vocab(ids: &[usize], vocab: usize, what: &str) -> Result<(), String> {
+    if let Some(&bad) = ids.iter().find(|&&i| i >= vocab) {
+        return Err(format!(
+            "{}: {what}: token id {bad} is out of vocabulary (vocab_size = {vocab})",
+            Code::E0534.as_str()
+        ));
+    }
+    Ok(())
+}
+
 /// Um LOTE de sequências de ids (lista de listas de ints) — para o treino data-parallel.
 fn arg_id_batch(args: &[Value], i: usize, method: &str) -> Result<Vec<Vec<usize>>, String> {
     match args.get(i) {
@@ -3959,8 +3996,10 @@ fn queue_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String
                 Err(e) => err(e),
             })
         }
-        // .pop() → item (BLOQUEIA até haver), ou nil se a fila for fechada e ficar vazia.
-        "pop" => Ok(crate::queue::pop_blocking(id).map(|sv| crate::parallel::from_send(&sv)).unwrap_or(Value::Nil)),
+        // .pop() → item (BLOQUEIA até haver), ou nil se a fila for fechada e ficar
+        // vazia. Recv COOPERATIVO: dentro do escalonador cede o token enquanto espera
+        // (senão um produtor `spawn` cooperativo nunca correria — hang eterno).
+        "pop" => Ok(crate::conc::queue_recv(id)?.unwrap_or(Value::Nil)),
         // .try_pop() → item ou nil (não bloqueia).
         "try_pop" => Ok(crate::queue::try_pop(id).map(|sv| crate::parallel::from_send(&sv)).unwrap_or(Value::Nil)),
         // .peek() → próximo item sem retirar, ou nil.
@@ -5436,6 +5475,7 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
         // .train(ids, steps, lr) → {first, last}
         "train" => {
             let ids = arg_ids(args, 0, "train")?;
+            check_vocab(&ids, m.vocab, "train")?;
             let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "train")?;
             let (first, last) = ayize_stdlib::gpt::train_next_token_llama(m, &ids, steps, lr);
@@ -5450,6 +5490,7 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
             if prompt.is_empty() {
                 return Ok(err("generate: prompt must have at least one token id"));
             }
+            check_vocab(&prompt, m.vocab, "generate")?;
             let n_new = req_count(args, 1, "n_new")?;
             let temp = as_float(args, 2, "generate")?;
             let seed = as_int(args.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
@@ -5531,6 +5572,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                     Some(v) => ids_of(v, "train data")?,
                     None => return Err(crate::codes::err(Code::E0533, "gpt.train: missing `data`")),
                 };
+                check_vocab(&ids, g.vocab, "train")?;
                 let steps = kw_int(&kw, "epochs", pos, 1, "gpt.train")?;
                 let lr = kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.train")?;
                 let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
@@ -5542,6 +5584,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 ]))
             } else {
                 let ids = arg_ids(pos, 0, "train")?;
+                check_vocab(&ids, g.vocab, "train")?;
                 let steps = req_count(pos, 1, "steps")?;
                 let lr = as_float(pos, 2, "train")?;
                 let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
@@ -5555,6 +5598,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 Some(v) => ids_of(v, "finetune data")?,
                 None => return Err(crate::codes::err(Code::E0533, "gpt.finetune: missing `data`")),
             };
+            check_vocab(&ids, g.vocab, "finetune")?;
             let steps = kw_int(&kw, "epochs", pos, 1, "gpt.finetune")?;
             let lr = kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.finetune")?;
             let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
@@ -5571,6 +5615,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             if ids.is_empty() {
                 return Err(crate::codes::err(Code::E0533, "features expects a non-empty list of ids"));
             }
+            check_vocab(&ids, g.vocab, "features")?;
             let feats = g.features(&ids);
             Ok(Value::List(Rc::new(std::cell::RefCell::new(
                 feats.into_iter().map(Value::Float).collect(),
@@ -5625,6 +5670,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 if prompt.is_empty() {
                     return Err(crate::codes::err(Code::E0534, "generate: prompt must have at least one token id"));
                 }
+                check_vocab(&prompt, g.vocab, "generate")?;
                 let n_new = kw_int(&kw, "max_tokens", pos, 1, "gpt.generate")?;
                 let temp = kw_float(&kw, "temperature", pos, 2, Some(1.0), "gpt.generate")?;
                 let seed = kw_float(&kw, "seed", pos, 3, Some(0.0), "gpt.generate")? as u64;
@@ -5643,6 +5689,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 if prompt.is_empty() {
                     return Ok(err("generate: prompt must have at least one token id"));
                 }
+                check_vocab(&prompt, g.vocab, "generate")?;
                 let n_new = req_count(pos, 1, "n_new")?;
                 let temp = as_float(pos, 2, "generate")?;
                 let seed = as_int(pos.get(3).ok_or_else(|| crate::codes::err(Code::E0533, "generate expects a seed"))?, "seed")? as u64;
@@ -5652,9 +5699,13 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             }
         }
         // .save(path) → grava os pesos no formato safetensors (HF). Devolve nil.
+        // Com LoRA ativo grava TAMBÉM os adaptadores (lora.*) — gravar só a base
+        // descartava o finetune inteiro em silêncio.
         "save" => {
             let path = arg_str(args, 0, "save")?;
-            let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
+            let mut state = g.state();
+            state.extend(g.lora_state());
+            let bytes = ayize_stdlib::checkpoint::save_state(&state);
             std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
             Ok(Value::Nil)
         }
@@ -5677,6 +5728,17 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 }
             }
             g.load_state(&map);
+            // Adaptadores LoRA no ficheiro: carregá-los exige LoRA ativo no modelo —
+            // ignorá-los devolveria a base sem o finetune, em silêncio.
+            if map.keys().any(|k| k.starts_with("lora.")) {
+                if !g.lora_active() {
+                    return Err(format!(
+                        "{}: '{path}' contains LoRA adapters but LoRA is not active on this model — call .lora(rank) before .load",
+                        Code::E0562.as_str()
+                    ));
+                }
+                g.load_lora_state(&map).map_err(|e| format!("{}: {e}", Code::E0562.as_str()))?;
+            }
             Ok(Value::Nil)
         }
         // .finetune_instructions([(prompt_ids, response_ids), ...], steps, lr) → {first, last}
@@ -5722,7 +5784,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 Some(_) => kw_int(&kw, "max_reply", pos, 1, "gpt.chat")?,
                 None => 64,
             };
-            let copy = copy_gpt(g);
+            let copy = copy_gpt(g)?;
             let tok = ayize_stdlib::tokenizer::CharTokenizer::from_text(&system);
             let session = ayize_stdlib::gpt::ChatSession::new(Rc::new(copy), tok, system, max_reply);
             Ok(obj("ChatSession", session))
@@ -5735,7 +5797,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             Ok(obj("Classifier", ayize_stdlib::gpt::Classifier::from_gpt(g, nc, &mut rng)))
         }
         // .generator() / .embedder() → novo Gpt com os mesmos pesos (cabeça de tarefa distinta).
-        "generator" | "embedder" => Ok(obj("Gpt", copy_gpt(g))),
+        "generator" | "embedder" => Ok(obj("Gpt", copy_gpt(g)?)),
         // Acessores de arquitetura → Int
         "vocab" => Ok(Value::Int(g.vocab as i64)),
         "heads" => Ok(Value::Int(g.heads as i64)),
@@ -5748,12 +5810,22 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
 }
 
 /// Cria um novo `Gpt` com a MESMA arquitetura e pesos de `g` (deep-copy via state()).
-fn copy_gpt(g: &ayize_stdlib::gpt::Gpt) -> ayize_stdlib::gpt::Gpt {
+fn copy_gpt(g: &ayize_stdlib::gpt::Gpt) -> Result<ayize_stdlib::gpt::Gpt, String> {
     let mut rng = ayize_stdlib::random::Rng::new(0);
     let copy = ayize_stdlib::gpt::Gpt::new(g.vocab, g.d, g.block_size, g.hidden(), g.heads, g.n_layers, &mut rng);
     let map: std::collections::HashMap<String, ayize_stdlib::linalg::Tensor> = g.state().into_iter().collect();
     copy.load_state(&map);
-    copy
+    // Com LoRA ativo, a cópia leva os adaptadores — `.generator()`/`.chat()` de um
+    // modelo finetunado devolviam a base pré-finetune em silêncio.
+    if let Some((rank, alpha)) = g.lora_config() {
+        let mut lora_rng = ayize_stdlib::random::Rng::new(0);
+        copy.enable_lora(rank, alpha, &mut lora_rng);
+        let lmap: std::collections::HashMap<String, ayize_stdlib::linalg::Tensor> =
+            g.lora_state().into_iter().collect();
+        copy.load_lora_state(&lmap)
+            .map_err(|e| format!("{}: copy_gpt: {e}", Code::E0562.as_str()))?;
+    }
+    Ok(copy)
 }
 
 /// `{first, last}` — a loss inicial e final de um treino (formato comum).
@@ -5901,6 +5973,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
             if ids.is_empty() {
                 return Err(crate::codes::err(Code::E0533, "predict expects a non-empty list of ids"));
             }
+            check_vocab(&ids, clf.vocab(), "predict")?;
             Ok(Value::Int(clf.predict(&ids) as i64))
         }
         _ => Err(format!("Classifier has no method `{method}`")),
@@ -6203,8 +6276,10 @@ fn dataset_method(d: &AyizeDataset, method: &str, args: &[Value]) -> Result<Valu
             }
             let named_cols: Vec<(String, Vec<ayize_stdlib::frame::Cell>)> =
                 col_names.into_iter().zip(cols).collect();
+            // Uma construção falhada PROPAGA — devolver um Frame vazio em silêncio
+            // faria o pipeline continuar com 0 linhas sem nenhum diagnóstico.
             let frame = ayize_stdlib::frame::Frame::from_cols(named_cols)
-                .unwrap_or_else(|_| ayize_stdlib::frame::Frame::from_cols(vec![]).unwrap());
+                .map_err(|e| format!("{}: to_frame: {e}", Code::E0531.as_str()))?;
             Ok(obj("Frame", frame))
         }
         // .batch(n) → Dataset de Datasets (lotes de tamanho n).
@@ -7141,10 +7216,11 @@ fn nn_param(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", Var::new(arg_tensor(args, 0, "param")?.clone())))
 }
 fn nn_matmul(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::matmul(arg_var(args, 0, "matmul")?, arg_var(args, 1, "matmul")?)))
+    // `try_matmul`: shape do utilizador — incompatível é Err (E0562), nunca pânico.
+    Ok(obj("Var", ag::try_matmul(arg_var(args, 0, "matmul")?, arg_var(args, 1, "matmul")?)?))
 }
 fn nn_add(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::add(arg_var(args, 0, "add")?, arg_var(args, 1, "add")?)))
+    Ok(obj("Var", ag::try_add(arg_var(args, 0, "add")?, arg_var(args, 1, "add")?)?))
 }
 fn nn_add_bias(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::add_bias(arg_var(args, 0, "add_bias")?, arg_var(args, 1, "add_bias")?)))
@@ -7159,13 +7235,13 @@ fn nn_silu(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::silu(arg_var(args, 0, "silu")?)))
 }
 fn nn_mul(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::mul(arg_var(args, 0, "mul")?, arg_var(args, 1, "mul")?)))
+    Ok(obj("Var", ag::try_mul(arg_var(args, 0, "mul")?, arg_var(args, 1, "mul")?)?))
 }
 fn nn_sub(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::sub(arg_var(args, 0, "sub")?, arg_var(args, 1, "sub")?)))
+    Ok(obj("Var", ag::try_sub(arg_var(args, 0, "sub")?, arg_var(args, 1, "sub")?)?))
 }
 fn nn_div(args: &[Value]) -> Result<Value, String> {
-    Ok(obj("Var", ag::div(arg_var(args, 0, "div")?, arg_var(args, 1, "div")?)))
+    Ok(obj("Var", ag::try_div(arg_var(args, 0, "div")?, arg_var(args, 1, "div")?)?))
 }
 fn nn_reshape(args: &[Value]) -> Result<Value, String> {
     let x = arg_var(args, 0, "reshape")?;

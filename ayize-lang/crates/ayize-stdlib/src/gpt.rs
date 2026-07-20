@@ -184,6 +184,80 @@ impl Gpt {
         self.lora.borrow().is_some()
     }
 
+    /// O *state dict* dos ADAPTADORES LoRA — vazio se LoRA não está ativo. Nomes
+    /// `lora.blocks.{i}.{fc1|fc2|wq|wk|wv}.{a|b}`, `lora.head.{a|b}` e o escalar
+    /// `lora.scaling` (tensor `[1]`). Complementa [`Gpt::state`] (que, por contrato,
+    /// só tem a base congelada): gravar um finetune = base + adaptadores — descartar
+    /// os adaptadores em save/copy era uma perda silenciosa do finetune inteiro.
+    pub fn lora_state(&self) -> Vec<(String, crate::linalg::Tensor)> {
+        let mut s = Vec::new();
+        if let Some(l) = &*self.lora.borrow() {
+            fn push(s: &mut Vec<(String, crate::linalg::Tensor)>, name: &str, ad: &LoraAdapter) {
+                s.push((format!("{name}.a"), ad.a.value()));
+                s.push((format!("{name}.b"), ad.b.value()));
+            }
+            for (i, b) in l.blocks.iter().enumerate() {
+                push(&mut s, &format!("lora.blocks.{i}.fc1"), &b.fc1);
+                push(&mut s, &format!("lora.blocks.{i}.fc2"), &b.fc2);
+                push(&mut s, &format!("lora.blocks.{i}.wq"), &b.wq);
+                push(&mut s, &format!("lora.blocks.{i}.wk"), &b.wk);
+                push(&mut s, &format!("lora.blocks.{i}.wv"), &b.wv);
+            }
+            push(&mut s, "lora.head", &l.head);
+            s.push(("lora.scaling".to_string(),
+                crate::linalg::Tensor { shape: vec![1], data: vec![l.head.scaling] }));
+        }
+        s
+    }
+
+    /// Carrega adaptadores LoRA de um *state dict* (par de [`Gpt::lora_state`]).
+    /// Exige LoRA ativo com o MESMO rank (shapes validados; mismatch → erro, nunca
+    /// corrupção silenciosa).
+    pub fn load_lora_state(
+        &self,
+        map: &std::collections::HashMap<String, crate::linalg::Tensor>,
+    ) -> Result<(), String> {
+        let guard = self.lora.borrow();
+        let Some(l) = &*guard else {
+            return Err("load_lora_state: LoRA is not active on this model (call .lora(rank) first)".to_string());
+        };
+        fn set(map: &std::collections::HashMap<String, crate::linalg::Tensor>,
+               name: &str, ad: &LoraAdapter) -> Result<(), String> {
+            for (suffix, var) in [("a", &ad.a), ("b", &ad.b)] {
+                let key = format!("{name}.{suffix}");
+                let t = map.get(&key)
+                    .ok_or_else(|| format!("load_lora_state: missing LoRA tensor `{key}`"))?;
+                let expected = var.value().shape.clone();
+                if t.shape != expected {
+                    return Err(format!(
+                        "load_lora_state: shape mismatch for `{key}`: file has {:?}, model expects {expected:?} (same rank?)",
+                        t.shape
+                    ));
+                }
+                var.set_value(t.clone());
+            }
+            Ok(())
+        }
+        for (i, b) in l.blocks.iter().enumerate() {
+            set(map, &format!("lora.blocks.{i}.fc1"), &b.fc1)?;
+            set(map, &format!("lora.blocks.{i}.fc2"), &b.fc2)?;
+            set(map, &format!("lora.blocks.{i}.wq"), &b.wq)?;
+            set(map, &format!("lora.blocks.{i}.wk"), &b.wk)?;
+            set(map, &format!("lora.blocks.{i}.wv"), &b.wv)?;
+        }
+        set(map, "lora.head", &l.head)?;
+        Ok(())
+    }
+
+    /// O rank e o alpha do LoRA ativo (`None` se inativo) — para reconstruir os
+    /// adaptadores numa cópia do modelo (`scaling = alpha / rank`).
+    pub fn lora_config(&self) -> Option<(usize, f64)> {
+        self.lora.borrow().as_ref().map(|l| {
+            let rank = l.head.a.value().shape[1];
+            (rank, l.head.scaling * rank as f64)
+        })
+    }
+
     /// Forward de inferência: ids `[seq]` → logits `[seq, vocab]`. Sem dropout
     /// (determinístico) — é o caminho usado por `generate`.
     pub fn forward(&self, ids: &[usize]) -> Var {
@@ -299,6 +373,11 @@ impl Gpt {
     /// `[seq, d]` — a representação do espaço latente antes da cabeça de vocabulário.
     /// Usado por `embed model on text` e pelo embedder.
     pub fn features(&self, ids: &[usize]) -> Vec<f64> {
+        // Janela de contexto: como no `generate`, só os últimos `block_size` ids são
+        // visíveis — sem isto, uma sequência mais longa indexava o embedding
+        // posicional fora dos limites (pânico), em vez de degradar honestamente.
+        let start = ids.len().saturating_sub(self.block_size);
+        let ids = &ids[start..];
         let mut rng = Rng::new(0);
         let feat = self.features_impl(ids, false, &mut rng);
         let v = feat.value();
@@ -806,8 +885,18 @@ impl Classifier {
         self.head.forward(&self.body.features_impl(ids, training, rng))
     }
 
+    /// O tamanho do vocabulário do backbone — para validação de ids na ponte.
+    pub fn vocab(&self) -> usize {
+        self.body.vocab
+    }
+
     /// A classe prevista: argmax dos logits do ÚLTIMO token.
     pub fn predict(&self, ids: &[usize]) -> usize {
+        // Janela de contexto (como `Gpt::features`/`generate`): só os últimos
+        // `block_size` ids são visíveis — sem isto, sequência longa = pânico no
+        // embedding posicional.
+        let start = ids.len().saturating_sub(self.body.block_size);
+        let ids = &ids[start..];
         let mut rng = Rng::new(0);
         let logits = self.class_logits(ids, false, &mut rng).value();
         let c = self.num_classes;
