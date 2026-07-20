@@ -523,7 +523,7 @@ impl Parser {
                     // token é `:` (sem `::`) antes de consumir o label.
                     let is_kw_named = {
                         let next_is_colon = self.toks.get(self.pos + 1)
-                            .map_or(false, |(t, _)| *t == Token::Colon);
+                            .is_some_and(|(t, _)| *t == Token::Colon);
                         let cur_is_label = match self.peek() {
                             Some(Token::Ident(_)) => true,
                             Some(t) => keyword_text(t).is_some(),

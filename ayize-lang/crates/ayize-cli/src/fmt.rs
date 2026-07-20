@@ -71,7 +71,6 @@ pub fn format_program(src: &str) -> Result<String, String> {
     })
 }
 
-/// Formata `enum Nome { Variante, Variante(Tipo, ...), ... }`.
 // ── v0.3 formatters ──────────────────────────────────────────────────────────
 
 fn fmt_struct_decl(s: &StructDecl) -> String {
@@ -157,6 +156,7 @@ fn fmt_checkpoint_decl(c: &CheckpointDecl) -> String {
     out
 }
 
+/// Formata `enum Nome { Variante, Variante(Tipo, ...), ... }`.
 fn fmt_enum_decl(e: &EnumDecl) -> String {
     let mut s = String::new();
     if let Some(doc) = &e.doc {
