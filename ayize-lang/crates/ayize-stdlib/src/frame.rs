@@ -38,12 +38,27 @@ impl Cell {
             Cell::Bool(b) => b.to_string(),
         }
     }
-    /// Chave estável (string) para agrupar/juntar.
+    /// Chave estável (string) para agrupar/juntar. Floats INTEGRAIS e finitos dentro
+    /// do alcance de i64 canonicalizam para a MESMA chave do Int correspondente
+    /// (`i{n}`) — `join`/`group_by`/`pivot` unificam `1` e `1.0` (um CSV que infere
+    /// `int` de um lado e `float` do outro volta a casar). `-0.0` normaliza para
+    /// `0.0` (passa pelo caminho int → `i0`). `NaN` tem chave própria determinística
+    /// (`fNaN`); não-integrais ficam distintos (`f2.5`).
     pub fn key(&self) -> String {
         match self {
             Cell::Null => "\0null".into(),
             Cell::Int(i) => format!("i{i}"),
-            Cell::Float(f) => format!("f{f}"),
+            Cell::Float(f) => {
+                let f = *f;
+                // `f < i64::MAX as f64` (= 2^63) exclui exatamente os floats sem
+                // representação i64; o maior integral < 2^63 é sempre convertível.
+                if f.is_finite() && f.fract() == 0.0 && f >= i64::MIN as f64 && f < i64::MAX as f64
+                {
+                    format!("i{}", f as i64)
+                } else {
+                    format!("f{f}")
+                }
+            }
             Cell::Str(s) => format!("s{s}"),
             Cell::Bool(b) => format!("b{b}"),
         }
@@ -375,14 +390,17 @@ impl Frame {
     /// colunas numéricas, pela ordem do frame.
     pub fn to_tensor(&self, cols: &[String]) -> Result<crate::linalg::Tensor, String> {
         let nrows = self.cols.first().map(|c| c.len()).unwrap_or(0);
-        // Resolve as colunas. Vazio = AUTO: só as colunas DENSAMENTE numéricas (todas as células
-        // numéricas e não-nulas) — espelha `select_dtypes` do pandas. Antes, a auto-seleção usava
-        // `dtype` (que olha só a 1.ª célula não-nula), por isso uma coluna numérica-mas-anulável era
-        // escolhida e depois `as_f64` falhava no nulo → `df.to_tensor()` rebentava no caso comum
-        // (dados reais têm nulos). Agora a auto-seleção é coerente com a materialização (painel McKinney).
+        // Resolve as colunas. Vazio = AUTO: seleção por ESQUEMA (dtype int/float), não pelo
+        // conteúdo — a largura do tensor depende só do esquema, nunca dos dados. (A versão
+        // anterior escolhia por densidade de conteúdo, por isso um `Null` a mais/menos mudava
+        // a LARGURA do tensor em silêncio — um footgun de pipeline. Agora uma coluna numérica
+        // com nulos é selecionada e ERRA com a mesma mensagem acionável do caminho explícito:
+        // dropna/fillna primeiro. Painel McKinney: schema-first.)
         let auto = cols.is_empty();
         let idxs: Vec<usize> = if auto {
-            (0..self.names.len()).filter(|&i| self.column_is_dense_numeric(i)).collect()
+            (0..self.names.len())
+                .filter(|&i| matches!(dtype(&self.cols[i]), "int" | "float"))
+                .collect()
         } else {
             cols.iter().map(|n| self.col_idx(n)).collect::<Result<_, _>>()?
         };
@@ -397,8 +415,9 @@ impl Frame {
             for &ci in &idxs {
                 match self.cols[ci][r].as_f64() {
                     Some(x) => data.push(x),
-                    // Só alcançável no caminho EXPLÍCITO (o auto já filtrou colunas densas): o
-                    // utilizador pediu uma coluna com um nulo/não-numérico. Erro acionável.
+                    // Alcançável nos DOIS caminhos: coluna pedida (explícito) ou coluna
+                    // numérica-por-esquema (auto) com um nulo. O conteúdo nunca muda a
+                    // largura do tensor — muda o resultado para um erro acionável.
                     None => {
                         return Err(format!(
                             "{}: to_tensor: column `{}` row {r} is null/non-numeric ({}); \
@@ -412,14 +431,6 @@ impl Frame {
             }
         }
         crate::linalg::Tensor::matrix(nrows, ncols, data)
-    }
-
-    /// Uma coluna é DENSAMENTE numérica se TODAS as células são numéricas e não-nulas (`as_f64`
-    /// dá `Some`) e há pelo menos uma célula (uma coluna vazia não conta como numérica). É o
-    /// predicado de elegibilidade da auto-seleção do `to_tensor` — coerente com a materialização.
-    fn column_is_dense_numeric(&self, i: usize) -> bool {
-        let col = &self.cols[i];
-        !col.is_empty() && col.iter().all(|c| c.as_f64().is_some())
     }
 
     /// Constrói um `Frame` a partir de um `Tensor` 2-D `[nrows, ncols]` e `names` (uma por coluna).
@@ -446,11 +457,40 @@ impl Frame {
     }
 
     /// Constrói a partir das linhas de um CSV (1ª linha = cabeçalho), inferindo tipos.
+    /// Modo ESTRITO (default): uma linha de corpo com nº de campos ≠ cabeçalho é um
+    /// erro E0563 explícito (um CSV esfarrapado é quase sempre um bug de escrita, não
+    /// dados) — usar `from_csv_rows_lenient` para o opt-out documentado.
     pub fn from_csv_rows(rows: Vec<Vec<String>>) -> Result<Frame, String> {
+        Self::from_csv_rows_mode(rows, false)
+    }
+
+    /// Variante LENIENTE (o comportamento pré-v0.3 explícito): campos a menos → `Null`;
+    /// campos a mais → truncados. Para dados sujos assumidos como tal.
+    pub fn from_csv_rows_lenient(rows: Vec<Vec<String>>) -> Result<Frame, String> {
+        Self::from_csv_rows_mode(rows, true)
+    }
+
+    /// Implementação partilhada dos dois modos. No erro estrito, `row {n}` é 1-based
+    /// em numeração de FICHEIRO (o cabeçalho é a linha 1) — é a linha que o utilizador
+    /// vê no editor.
+    fn from_csv_rows_mode(rows: Vec<Vec<String>>, lenient: bool) -> Result<Frame, String> {
         let mut it = rows.into_iter();
         let header = it.next().ok_or_else(|| err(Code::E0563, "empty CSV (no header row)"))?;
         let body: Vec<Vec<String>> = it.collect();
         let ncols = header.len();
+        if !lenient {
+            for (i, row) in body.iter().enumerate() {
+                if row.len() != ncols {
+                    return Err(format!(
+                        "{}: row {} has {} fields, header has {ncols} \
+                         (use \"lenient\" mode to pad/truncate)",
+                        Code::E0563.as_str(),
+                        i + 2,
+                        row.len()
+                    ));
+                }
+            }
+        }
         let mut raw: Vec<Vec<String>> = vec![Vec::with_capacity(body.len()); ncols];
         for row in &body {
             for (c, slot) in raw.iter_mut().enumerate() {
@@ -516,8 +556,8 @@ impl Frame {
         let key_idx: Vec<usize> = keys.iter().map(|k| self.col_idx(k)).collect::<Result<_, _>>()?;
         for (col, op) in aggs {
             self.col_idx(col)?;
-            if !matches!(op.as_str(), "sum" | "mean" | "min" | "max" | "count") {
-                return Err(format!("{}: unknown aggregation `{op}` (use sum/mean/min/max/count)", Code::E0533.as_str()));
+            if !is_agg_op(op) {
+                return Err(format!("{}: unknown aggregation `{op}` (use {AGG_OPS})", Code::E0533.as_str()));
             }
         }
         let mut order: Vec<String> = Vec::new();
@@ -559,9 +599,16 @@ impl Frame {
         let lk = self.column(on)?;
         let rk = other.column(on)?;
         let r_on = other.col_idx(on)?;
+        // Chaves `Null` NUNCA casam (semântica SQL: NULL = NULL é desconhecido) — nem
+        // entram no índice nem sondam. Sem isto, k nulos à esquerda × k à direita
+        // explodiam num produto cartesiano de linhas sem significado. As linhas com
+        // chave nula seguem o destino de "sem correspondência": preservadas com `Null`
+        // no outro lado em left/right/outer, omitidas em inner.
         let mut ridx: HashMap<String, Vec<usize>> = HashMap::new();
         for (r, cell) in rk.iter().enumerate() {
-            ridx.entry(cell.key()).or_default().push(r);
+            if *cell != Cell::Null {
+                ridx.entry(cell.key()).or_default().push(r);
+            }
         }
         let r_extra: Vec<usize> = (0..other.ncols()).filter(|&c| c != r_on).collect();
         let mut names = self.names.clone();
@@ -599,7 +646,8 @@ impl Frame {
         };
         let mut matched_r = vec![false; other.nrows()];
         for (lr, cell) in lk.iter().enumerate() {
-            match ridx.get(&cell.key()) {
+            let hit = if *cell == Cell::Null { None } else { ridx.get(&cell.key()) };
+            match hit {
                 Some(rows) => {
                     for &rr in rows {
                         matched_r[rr] = true;
@@ -656,8 +704,8 @@ impl Frame {
         let ii = self.col_idx(index)?;
         let ci = self.col_idx(columns)?;
         let vcol = self.column(values)?;
-        if !matches!(agg, "sum" | "mean" | "min" | "max" | "count") {
-            return Err(format!("{}: unknown aggregation `{agg}` (use sum/mean/min/max/count)", Code::E0533.as_str()));
+        if !is_agg_op(agg) {
+            return Err(format!("{}: unknown aggregation `{agg}` (use {AGG_OPS})", Code::E0533.as_str()));
         }
         let mut idx_order: Vec<String> = Vec::new();
         let mut col_order: Vec<String> = Vec::new();
@@ -817,6 +865,225 @@ pub fn col_ewise(a: &[Cell], b: &[Cell], f: impl Fn(f64, f64) -> f64) -> Vec<Cel
         .collect()
 }
 
+// ── Column API (lógica pura de células; a ponte em modules.rs só marshala) ──────
+
+/// Vista booleana de uma célula: `Bool(b)` → `Some(b)`; tudo o resto (incl. `Null` e
+/// não-Bool) → `None` (tratado como desconhecido na lógica de Kleene).
+fn cell_bool(c: &Cell) -> Option<bool> {
+    match c {
+        Cell::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
+/// Erro E0562 de comprimento (o MESMO estilo do caminho aritmético da ponte).
+fn len_check(a: &[Cell], b: &[Cell]) -> Result<(), String> {
+    if a.len() != b.len() {
+        return Err(format!(
+            "{}: column length mismatch: {} vs {}",
+            Code::E0562.as_str(),
+            a.len(),
+            b.len()
+        ));
+    }
+    Ok(())
+}
+
+/// AND elemento-a-elemento com semântica de KLEENE (lógica de 3 valores): `Null` é
+/// "desconhecido" — `Null AND false = false` (o resultado não depende do desconhecido),
+/// `Null AND true = Null`. Célula não-Bool conta como `Null`.
+pub fn col_and(a: &[Cell], b: &[Cell]) -> Result<Vec<Cell>, String> {
+    len_check(a, b)?;
+    Ok(a.iter()
+        .zip(b)
+        .map(|(x, y)| match (cell_bool(x), cell_bool(y)) {
+            (Some(false), _) | (_, Some(false)) => Cell::Bool(false),
+            (Some(true), Some(true)) => Cell::Bool(true),
+            _ => Cell::Null,
+        })
+        .collect())
+}
+
+/// OR elemento-a-elemento com semântica de Kleene: `Null OR true = true`,
+/// `Null OR false = Null`. Célula não-Bool conta como `Null`.
+pub fn col_or(a: &[Cell], b: &[Cell]) -> Result<Vec<Cell>, String> {
+    len_check(a, b)?;
+    Ok(a.iter()
+        .zip(b)
+        .map(|(x, y)| match (cell_bool(x), cell_bool(y)) {
+            (Some(true), _) | (_, Some(true)) => Cell::Bool(true),
+            (Some(false), Some(false)) => Cell::Bool(false),
+            _ => Cell::Null,
+        })
+        .collect())
+}
+
+/// NOT elemento-a-elemento (Kleene): `!Null = Null`; não-Bool → `Null`.
+pub fn col_not(a: &[Cell]) -> Vec<Cell> {
+    a.iter()
+        .map(|x| match cell_bool(x) {
+            Some(b) => Cell::Bool(!b),
+            None => Cell::Null,
+        })
+        .collect()
+}
+
+/// `isnull()` — TOTAL: toda a célula produz um Bool (nunca `Null`), por isso a máscara
+/// resultante nunca precisa de tratamento de nulos.
+pub fn col_isnull(a: &[Cell]) -> Vec<Cell> {
+    a.iter().map(|c| Cell::Bool(*c == Cell::Null)).collect()
+}
+
+/// `notnull()` — o complemento total de `isnull()`.
+pub fn col_notnull(a: &[Cell]) -> Vec<Cell> {
+    a.iter().map(|c| Cell::Bool(*c != Cell::Null)).collect()
+}
+
+/// Converte UMA célula para `dtype` ("int"/"float"/"string"/"bool"). `None` =
+/// inconvertível (→ `Null` em modo leniente; erro em modo estrito). `Null` converte
+/// sempre para `Null`. Regras:
+///   - int: float só se INTEGRAL e dentro do alcance de i64 (senão inconvertível —
+///     inclui overflow); string via parse; bool → 0/1.
+///   - float: int/bool promovem; string via parse.
+///   - string: `display()` da célula.
+///   - bool: string aceita true/false/yes/no/1/0 (case-insensitive); 0/1 numéricos.
+pub fn cast_cell(c: &Cell, dtype: &str) -> Option<Cell> {
+    match (c, dtype) {
+        (Cell::Null, _) => Some(Cell::Null),
+        (Cell::Int(i), "int") => Some(Cell::Int(*i)),
+        (Cell::Float(f), "int") => {
+            if f.is_finite() && f.fract() == 0.0 && *f >= i64::MIN as f64 && *f < i64::MAX as f64 {
+                Some(Cell::Int(*f as i64))
+            } else {
+                None // não-integral, não-finito ou fora do alcance de i64
+            }
+        }
+        (Cell::Str(s), "int") => s.trim().parse::<i64>().ok().map(Cell::Int),
+        (Cell::Bool(b), "int") => Some(Cell::Int(*b as i64)),
+        (Cell::Int(i), "float") => Some(Cell::Float(*i as f64)),
+        (Cell::Float(f), "float") => Some(Cell::Float(*f)),
+        (Cell::Str(s), "float") => s.trim().parse::<f64>().ok().map(Cell::Float),
+        (Cell::Bool(b), "float") => Some(Cell::Float(if *b { 1.0 } else { 0.0 })),
+        (_, "string") => Some(Cell::Str(c.display())),
+        (Cell::Bool(b), "bool") => Some(Cell::Bool(*b)),
+        (Cell::Str(s), "bool") => match s.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" | "1" => Some(Cell::Bool(true)),
+            "false" | "no" | "0" => Some(Cell::Bool(false)),
+            _ => None,
+        },
+        (Cell::Int(0), "bool") => Some(Cell::Bool(false)),
+        (Cell::Int(1), "bool") => Some(Cell::Bool(true)),
+        (Cell::Float(f), "bool") if *f == 0.0 => Some(Cell::Bool(false)),
+        (Cell::Float(f), "bool") if *f == 1.0 => Some(Cell::Bool(true)),
+        _ => None,
+    }
+}
+
+/// `cast(dtype[, strict])` sobre a coluna inteira. Leniente (default): célula
+/// inconvertível → `Null` (dados sujos não derrubam o pipeline). Estrito: a PRIMEIRA
+/// célula não-nula inconvertível é E0563 com a linha e o texto ofensivo. Dtype
+/// desconhecido → E0533.
+pub fn col_cast(col: &[Cell], dtype: &str, strict: bool) -> Result<Vec<Cell>, String> {
+    if !matches!(dtype, "int" | "float" | "string" | "bool") {
+        return Err(format!(
+            "{}: cast: unknown dtype `{dtype}` (use int/float/string/bool)",
+            Code::E0533.as_str()
+        ));
+    }
+    let mut out = Vec::with_capacity(col.len());
+    for (r, c) in col.iter().enumerate() {
+        match cast_cell(c, dtype) {
+            Some(cell) => out.push(cell),
+            None if strict => {
+                return Err(format!(
+                    "{}: cast(\"{dtype}\"): row {r} cannot be cast: `{}`",
+                    Code::E0563.as_str(),
+                    c.display()
+                ))
+            }
+            None => out.push(Cell::Null),
+        }
+    }
+    Ok(out)
+}
+
+/// Aplica `f` a cada célula `Str`; `Null`/não-Str → `Null` (vetorizado e null-safe).
+fn map_str(col: &[Cell], f: impl Fn(&str) -> Cell) -> Vec<Cell> {
+    col.iter()
+        .map(|c| match c {
+            Cell::Str(s) => f(s),
+            _ => Cell::Null,
+        })
+        .collect()
+}
+
+/// `str_contains(sub)` → Column de Bool (Null/não-Str → Null).
+pub fn col_str_contains(col: &[Cell], sub: &str) -> Vec<Cell> {
+    map_str(col, |s| Cell::Bool(s.contains(sub)))
+}
+
+/// `str_lower()` — minúsculas (Unicode-aware).
+pub fn col_str_lower(col: &[Cell]) -> Vec<Cell> {
+    map_str(col, |s| Cell::Str(s.to_lowercase()))
+}
+
+/// `str_upper()` — maiúsculas (Unicode-aware).
+pub fn col_str_upper(col: &[Cell]) -> Vec<Cell> {
+    map_str(col, |s| Cell::Str(s.to_uppercase()))
+}
+
+/// `str_strip()` — remove whitespace nas pontas.
+pub fn col_str_strip(col: &[Cell]) -> Vec<Cell> {
+    map_str(col, |s| Cell::Str(s.trim().to_string()))
+}
+
+/// `str_replace(from, to)` — substituição LITERAL de todas as ocorrências (não regex).
+pub fn col_str_replace(col: &[Cell], from: &str, to: &str) -> Vec<Cell> {
+    map_str(col, |s| Cell::Str(s.replace(from, to)))
+}
+
+/// `str_split_get(sep, i)` — parte por `sep` e devolve a parte `i` (índice além das
+/// partes → `Null`). Separador vazio → E0534 (não há partição bem definida).
+pub fn col_str_split_get(col: &[Cell], sep: &str, i: usize) -> Result<Vec<Cell>, String> {
+    if sep.is_empty() {
+        return Err(err(Code::E0534, "str_split_get: separator must not be empty"));
+    }
+    Ok(map_str(col, |s| {
+        s.split(sep).nth(i).map(|p| Cell::Str(p.to_string())).unwrap_or(Cell::Null)
+    }))
+}
+
+/// Extrai as células numéricas não-nulas como `f64` — o MESMO filtro `as_f64` de
+/// `aggregate` (skip-Null coerente entre stats de coluna e group_by/pivot).
+pub fn col_numeric(col: &[Cell]) -> Vec<f64> {
+    col.iter().filter_map(Cell::as_f64).collect()
+}
+
+/// Mediana skip-Null (kernel de `stats`). `None` = zero células numéricas.
+pub fn col_median(col: &[Cell]) -> Option<f64> {
+    crate::stats::median(&col_numeric(col))
+}
+
+/// Desvio-padrão skip-Null (`sample = true` → ÷N-1, o default; `None` se sem pontos
+/// suficientes).
+pub fn col_std(col: &[Cell], sample: bool) -> Option<f64> {
+    crate::stats::std(&col_numeric(col), sample)
+}
+
+/// Variância skip-Null (`sample = true` → ÷N-1, o default).
+pub fn col_var(col: &[Cell], sample: bool) -> Option<f64> {
+    crate::stats::variance(&col_numeric(col), sample)
+}
+
+/// Quantil skip-Null (interpolação linear R-7 de `stats`). `q` fora de [0,1] → E0534;
+/// `Ok(None)` = zero células numéricas.
+pub fn col_quantile(col: &[Cell], q: f64) -> Result<Option<f64>, String> {
+    if !(0.0..=1.0).contains(&q) {
+        return Err(err(Code::E0534, format!("quantile: q must be in [0, 1], got {q}")));
+    }
+    Ok(crate::stats::quantile(&col_numeric(col), q))
+}
+
 /// O lado direito de uma expressão `with_column` lazy: outra coluna (por nome) ou um
 /// escalar. Diferido (resolvido em `collect` contra o frame intermédio).
 #[derive(Clone)]
@@ -844,13 +1111,23 @@ pub enum LazyOp {
     WithColumn { name: String, left: String, op: String, right: WcArg },
 }
 
+/// Igualdade de células com UNIFICAÇÃO numérica: `Int(20) == Float(20.0)` (o mesmo
+/// caminho `as_f64` de gt/lt — eager e lazy concordam); fora do par numérico,
+/// igualdade estrita de `Cell` (Str/Bool/Null).
+pub fn cell_eq(a: &Cell, b: &Cell) -> bool {
+    match (a.as_f64(), b.as_f64()) {
+        (Some(x), Some(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 /// Predicado de uma célula contra um valor (mesma semântica do `Column::gt/...`: nulos
 /// e tipos incomparáveis → `false`).
 fn pred(cell: &Cell, op: &str, val: &Cell) -> bool {
     use std::cmp::Ordering;
     match op {
-        "eq" => cell == val,
-        "ne" => cell != val,
+        "eq" => cell_eq(cell, val),
+        "ne" => !cell_eq(cell, val),
         _ => {
             let ord = match (cell.as_f64(), val.as_f64()) {
                 (Some(a), Some(b)) => a.partial_cmp(&b),
@@ -942,7 +1219,18 @@ impl Lazy {
     }
 }
 
-/// Agrega as linhas `rows` de uma coluna segundo `op`.
+/// A lista canónica de agregações (para mensagens de erro consistentes).
+const AGG_OPS: &str = "sum/mean/min/max/count/median/std/var";
+
+/// `op` é uma agregação válida? (`std`/`var` são AMOSTRAIS, ÷N-1 — o mesmo default de
+/// `Column::std`/`Column::var`.)
+fn is_agg_op(op: &str) -> bool {
+    matches!(op, "sum" | "mean" | "min" | "max" | "count" | "median" | "std" | "var")
+}
+
+/// Agrega as linhas `rows` de uma coluna segundo `op`. Nulos são SEMPRE saltados
+/// (skip-Null); grupo sem células numéricas → `Null` (e `std`/`var` amostrais com < 2
+/// pontos → `Null`, não NaN).
 fn aggregate(col: &[Cell], rows: &[usize], op: &str) -> Cell {
     if op == "count" {
         return Cell::Int(rows.iter().filter(|&&r| col[r] != Cell::Null).count() as i64);
@@ -956,6 +1244,18 @@ fn aggregate(col: &[Cell], rows: &[usize], op: &str) -> Cell {
         "mean" => nums.iter().sum::<f64>() / nums.len() as f64,
         "min" => nums.iter().copied().fold(f64::INFINITY, f64::min),
         "max" => nums.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+        "median" => match crate::stats::median(&nums) {
+            Some(v) => v,
+            None => return Cell::Null,
+        },
+        "std" => match crate::stats::std(&nums, true) {
+            Some(v) => v,
+            None => return Cell::Null,
+        },
+        "var" => match crate::stats::variance(&nums, true) {
+            Some(v) => v,
+            None => return Cell::Null,
+        },
         _ => return Cell::Null,
     };
     Cell::Float(v)
@@ -964,9 +1264,10 @@ fn aggregate(col: &[Cell], rows: &[usize], op: &str) -> Cell {
 /// Agrega uma coluna inteira (para `frame.sum("col")` etc.).
 pub fn agg_column(col: &[Cell], op: &str) -> Result<Cell, String> {
     let all: Vec<usize> = (0..col.len()).collect();
-    match op {
-        "sum" | "mean" | "min" | "max" | "count" => Ok(aggregate(col, &all, op)),
-        _ => Err(format!("{}: unknown aggregation `{op}`", Code::E0533.as_str())),
+    if is_agg_op(op) {
+        Ok(aggregate(col, &all, op))
+    } else {
+        Err(format!("{}: unknown aggregation `{op}` (use {AGG_OPS})", Code::E0533.as_str()))
     }
 }
 
@@ -1282,20 +1583,25 @@ mod tests {
         assert_eq!(f.to_json(), r#"[{"a":1,"b":"x"},{"a":null,"b":"y"}]"#);
     }
 
-    /// REGRESSÃO (painel McKinney): `to_tensor()` (auto) só pega colunas DENSAMENTE numéricas, por
-    /// isso uma coluna numérica-ANULÁVEL é ignorada em vez de rebentar; o resultado é sempre
-    /// materializável. A coluna densa `n` entra; `x` (tem null) e `cat` (texto) ficam de fora.
+    /// SCHEMA-FIRST (painel McKinney, ronda 2): `to_tensor()` (auto) seleciona por DTYPE
+    /// (int/float) — a largura do tensor depende do ESQUEMA, nunca do conteúdo. Uma coluna
+    /// numérica com nulos é selecionada e ERRA com a mesma mensagem acionável (E0546 +
+    /// dropna/fillna) do caminho explícito, em vez de desaparecer em silêncio.
     #[test]
-    fn to_tensor_auto_ignora_colunas_anulaveis_e_nao_numericas() {
+    fn to_tensor_auto_seleciona_por_dtype_e_erra_em_nulos() {
         let f = Frame::from_cols(vec![
             ("n".into(), vec![Cell::Int(1), Cell::Int(2), Cell::Int(3)]),
             ("x".into(), vec![Cell::Float(1.0), Cell::Null, Cell::Float(3.0)]),
             ("cat".into(), vec![Cell::Str("a".into()), Cell::Str("b".into()), Cell::Str("c".into())]),
         ])
         .unwrap();
-        let t = f.to_tensor(&[]).expect("auto to_tensor deve ter sucesso, ignorando x/cat");
-        assert_eq!(t.shape, vec![3, 1]); // só `n`
-        assert_eq!(t.data, vec![1.0, 2.0, 3.0]);
+        // `x` tem dtype float → selecionada → o nulo ERRA (nunca muda a largura).
+        let e = f.to_tensor(&[]).expect_err("nulo numa coluna numérica deve errar");
+        assert!(e.contains("E0546") && e.contains("dropna"), "erro acionável: {e}");
+        // Depois de dropna, a auto-seleção dá as DUAS colunas numéricas (cat fica fora).
+        let t = f.dropna().to_tensor(&[]).unwrap();
+        assert_eq!(t.shape, vec![2, 2]); // linhas sem nulo × {n, x}
+        assert_eq!(t.data, vec![1.0, 1.0, 3.0, 3.0]);
     }
 
     /// REGRESSÃO (painel McKinney): um frame sem colunas numéricas (ou pós-filtro vazio) devolve um
@@ -1400,5 +1706,273 @@ mod tests {
         let mut t = crate::transport::SingleRank;
         let g = f.all_gather(&mut t).unwrap();
         assert_eq!(g.cols, f.cols);
+    }
+
+    // ── Column API (Track C) ─────────────────────────────────────────────────
+
+    /// A TABELA DE VERDADE completa de Kleene para and/or/not (Null = desconhecido).
+    #[test]
+    fn kleene_and_or_not_tabela_completa() {
+        let t = Cell::Bool(true);
+        let f = Cell::Bool(false);
+        let n = Cell::Null;
+        let vals = [t.clone(), f.clone(), n.clone()];
+        // and: false domina; true ∧ true = true; resto Null.
+        let esperado_and = [
+            [t.clone(), f.clone(), n.clone()], // true ∧ {t,f,n}
+            [f.clone(), f.clone(), f.clone()], // false ∧ {t,f,n}
+            [n.clone(), f.clone(), n.clone()], // null ∧ {t,f,n}
+        ];
+        // or: true domina; false ∨ false = false; resto Null.
+        let esperado_or = [
+            [t.clone(), t.clone(), t.clone()],
+            [t.clone(), f.clone(), n.clone()],
+            [t.clone(), n.clone(), n.clone()],
+        ];
+        for (i, a) in vals.iter().enumerate() {
+            for (j, b) in vals.iter().enumerate() {
+                let and = col_and(&[a.clone()], &[b.clone()]).unwrap();
+                assert_eq!(and[0], esperado_and[i][j], "{a:?} AND {b:?}");
+                let or = col_or(&[a.clone()], &[b.clone()]).unwrap();
+                assert_eq!(or[0], esperado_or[i][j], "{a:?} OR {b:?}");
+            }
+        }
+        // not: !t=f, !f=t, !null=null; não-Bool → Null.
+        assert_eq!(col_not(&[t, f, n, Cell::Int(1)]), vec![
+            Cell::Bool(false),
+            Cell::Bool(true),
+            Cell::Null,
+            Cell::Null,
+        ]);
+        // célula não-Bool conta como Null: Int(1) AND false = false (Kleene).
+        assert_eq!(col_and(&[Cell::Int(1)], &[Cell::Bool(false)]).unwrap()[0], Cell::Bool(false));
+        assert_eq!(col_and(&[Cell::Int(1)], &[Cell::Bool(true)]).unwrap()[0], Cell::Null);
+        // comprimentos diferentes → E0562.
+        let e = col_and(&[Cell::Bool(true)], &[]).unwrap_err();
+        assert!(e.contains("E0562"), "{e}");
+    }
+
+    #[test]
+    fn isnull_notnull_sao_totais() {
+        let c = [Cell::Int(1), Cell::Null, Cell::Str("x".into())];
+        assert_eq!(col_isnull(&c), vec![Cell::Bool(false), Cell::Bool(true), Cell::Bool(false)]);
+        assert_eq!(col_notnull(&c), vec![Cell::Bool(true), Cell::Bool(false), Cell::Bool(true)]);
+    }
+
+    #[test]
+    fn cast_leniente_e_estrito() {
+        // float: string parseável converte; lixo → Null; Null → Null.
+        let c = [Cell::Str("1234".into()), Cell::Str("n/a".into()), Cell::Null, Cell::Int(2)];
+        assert_eq!(col_cast(&c, "float", false).unwrap(), vec![
+            Cell::Float(1234.0),
+            Cell::Null,
+            Cell::Null,
+            Cell::Float(2.0),
+        ]);
+        // estrito: a primeira célula não-nula inconvertível nomeia linha e texto.
+        let e = col_cast(&c, "float", true).unwrap_err();
+        assert!(e.contains("E0563") && e.contains("row 1") && e.contains("n/a"), "{e}");
+        // int: float só se integral; overflow de i64 → Null (leniente).
+        let c2 = [Cell::Float(3.0), Cell::Float(3.7), Cell::Float(1e300), Cell::Float(f64::NAN)];
+        assert_eq!(col_cast(&c2, "int", false).unwrap(), vec![
+            Cell::Int(3),
+            Cell::Null,
+            Cell::Null,
+            Cell::Null,
+        ]);
+        // bool: yes/no/1/0/true/false case-insensitive.
+        let c3 = [
+            Cell::Str("YES".into()),
+            Cell::Str("no".into()),
+            Cell::Str("True".into()),
+            Cell::Str("0".into()),
+            Cell::Str("talvez".into()),
+            Cell::Int(1),
+        ];
+        assert_eq!(col_cast(&c3, "bool", false).unwrap(), vec![
+            Cell::Bool(true),
+            Cell::Bool(false),
+            Cell::Bool(true),
+            Cell::Bool(false),
+            Cell::Null,
+            Cell::Bool(true),
+        ]);
+        // string: total (menos Null, que fica Null).
+        assert_eq!(col_cast(&[Cell::Int(7), Cell::Null], "string", true).unwrap(), vec![
+            Cell::Str("7".into()),
+            Cell::Null,
+        ]);
+        // dtype desconhecido → E0533.
+        let e = col_cast(&c, "data", false).unwrap_err();
+        assert!(e.contains("E0533"), "{e}");
+    }
+
+    #[test]
+    fn string_ops_null_safe() {
+        let c = [Cell::Str(" $1,234 ".into()), Cell::Null, Cell::Int(5)];
+        // strip → replace → replace: a cadeia de limpeza clássica.
+        let limpo = col_str_replace(&col_str_replace(&col_str_strip(&c), "$", ""), ",", "");
+        assert_eq!(limpo, vec![Cell::Str("1234".into()), Cell::Null, Cell::Null]);
+        assert_eq!(col_cast(&limpo, "float", false).unwrap()[0], Cell::Float(1234.0));
+        assert_eq!(col_str_contains(&c, "$"), vec![Cell::Bool(true), Cell::Null, Cell::Null]);
+        assert_eq!(col_str_upper(&[Cell::Str("ab".into())]), vec![Cell::Str("AB".into())]);
+        assert_eq!(col_str_lower(&[Cell::Str("AB".into())]), vec![Cell::Str("ab".into())]);
+        // split_get: índice além das partes → Null; sep vazio → E0534.
+        let s = [Cell::Str("a-b".into())];
+        assert_eq!(col_str_split_get(&s, "-", 1).unwrap()[0], Cell::Str("b".into()));
+        assert_eq!(col_str_split_get(&s, "-", 9).unwrap()[0], Cell::Null);
+        assert!(col_str_split_get(&s, "", 0).unwrap_err().contains("E0534"));
+    }
+
+    #[test]
+    fn stats_de_coluna_saltam_nulos() {
+        let c = [Cell::Int(1000), Cell::Int(2000), Cell::Null, Cell::Int(3000)];
+        assert_eq!(col_median(&c), Some(2000.0));
+        assert_eq!(col_std(&c, true), Some(1000.0)); // amostral de {1000,2000,3000}
+        assert_eq!(col_var(&c, true), Some(1_000_000.0));
+        assert_eq!(col_quantile(&c, 0.5).unwrap(), Some(2000.0));
+        // q fora de [0,1] → E0534; zero células numéricas → None (a ponte dá Nil).
+        assert!(col_quantile(&c, 1.5).unwrap_err().contains("E0534"));
+        assert_eq!(col_median(&[Cell::Null, Cell::Str("x".into())]), None);
+    }
+
+    #[test]
+    fn group_by_median_std_var_saltam_nulos_por_grupo() {
+        let f = Frame::from_csv_rows(vec![
+            vec!["dept".into(), "salary".into()],
+            vec!["eng".into(), "1000".into()],
+            vec!["eng".into(), "2000".into()],
+            vec!["ops".into(), "".into()], // grupo ops: só nulos
+            vec!["eng".into(), "3000".into()],
+        ])
+        .unwrap();
+        let g = f
+            .group_by(&["dept".into()], &[
+                ("salary".into(), "median".into()),
+                ("salary".into(), "std".into()),
+                ("salary".into(), "var".into()),
+            ])
+            .unwrap();
+        assert_eq!(g.column("median_salary").unwrap()[0], Cell::Float(2000.0));
+        assert_eq!(g.column("std_salary").unwrap()[0], Cell::Float(1000.0));
+        assert_eq!(g.column("var_salary").unwrap()[0], Cell::Float(1_000_000.0));
+        // grupo sem células numéricas → Null (não NaN, não erro).
+        assert_eq!(g.column("median_salary").unwrap()[1], Cell::Null);
+        // op desconhecida continua a errar, agora com a lista completa.
+        let e = f.group_by(&["dept".into()], &[("salary".into(), "mode".into())]).unwrap_err();
+        assert!(e.contains("median/std/var"), "{e}");
+        // pivot aceita as novas ops.
+        let p = f.pivot("dept", "dept", "salary", "median").unwrap();
+        assert_eq!(p.column("eng").unwrap()[0], Cell::Float(2000.0));
+    }
+
+    /// Canonicalização de `Cell::key()`: int e float integral partilham a chave.
+    #[test]
+    fn key_unifica_int_e_float_integral() {
+        assert_eq!(Cell::Int(1).key(), Cell::Float(1.0).key());
+        assert_eq!(Cell::Float(-0.0).key(), Cell::Int(0).key()); // -0.0 normaliza
+        assert_ne!(Cell::Float(2.5).key(), Cell::Int(2).key()); // não-integral distinto
+        assert_eq!(Cell::Float(f64::NAN).key(), Cell::Float(f64::NAN).key()); // determinística
+        assert_ne!(Cell::Float(f64::NAN).key(), Cell::Float(1.0).key());
+        // fora do alcance de i64 → chave float (sem truncagem enganosa).
+        assert!(Cell::Float(1e300).key().starts_with('f'));
+    }
+
+    /// join int-vs-float: CSVs que inferem `int` de um lado e `float` do outro casam.
+    #[test]
+    fn join_unifica_chaves_int_e_float() {
+        let l = Frame::from_cols(vec![
+            ("k".into(), vec![Cell::Int(1), Cell::Int(2)]),
+            ("v".into(), vec![Cell::Int(10), Cell::Int(20)]),
+        ])
+        .unwrap();
+        let r = Frame::from_cols(vec![
+            ("k".into(), vec![Cell::Float(1.0), Cell::Float(3.0)]),
+            ("w".into(), vec![Cell::Int(100), Cell::Int(300)]),
+        ])
+        .unwrap();
+        let j = l.join(&r, "k", "inner").unwrap();
+        assert_eq!(j.nrows(), 1); // só k=1 casa (1 == 1.0)
+        assert_eq!(j.column("w").unwrap()[0], Cell::Int(100));
+    }
+
+    /// group_by funde 1 e 1.0 num só grupo (mesma canonicalização do join).
+    #[test]
+    fn group_by_funde_int_e_float_integral() {
+        let f = Frame {
+            names: vec!["k".into(), "v".into()],
+            cols: vec![
+                vec![Cell::Int(1), Cell::Float(1.0), Cell::Float(2.5)],
+                vec![Cell::Int(10), Cell::Int(20), Cell::Int(30)],
+            ],
+        };
+        let g = f.group_by(&["k".into()], &[("v".into(), "sum".into())]).unwrap();
+        assert_eq!(g.nrows(), 2); // {1, 1.0} fundidos; 2.5 à parte
+        assert_eq!(g.column("sum_v").unwrap()[0], Cell::Float(30.0));
+    }
+
+    /// Chaves `Null` NUNCA casam num join (sem produto cartesiano k×k de nulos).
+    #[test]
+    fn join_chaves_null_nunca_casam() {
+        let l = Frame::from_cols(vec![
+            ("k".into(), vec![Cell::Null, Cell::Null, Cell::Int(1)]),
+            ("v".into(), vec![Cell::Int(1), Cell::Int(2), Cell::Int(3)]),
+        ])
+        .unwrap();
+        let r = Frame::from_cols(vec![
+            ("k".into(), vec![Cell::Null, Cell::Int(1)]),
+            ("w".into(), vec![Cell::Int(10), Cell::Int(20)]),
+        ])
+        .unwrap();
+        // inner: só k=1 casa — os 2×1 nulos NÃO produzem linhas.
+        assert_eq!(l.join(&r, "k", "inner").unwrap().nrows(), 1);
+        // left: as linhas de chave nula preservam-se com Null no outro lado.
+        let lj = l.join(&r, "k", "left").unwrap();
+        assert_eq!(lj.nrows(), 3);
+        assert_eq!(lj.column("w").unwrap()[0], Cell::Null);
+        // outer: 3 da esquerda + a linha nula da direita não-casada.
+        assert_eq!(l.join(&r, "k", "outer").unwrap().nrows(), 4);
+    }
+
+    /// eq/ne unificam pares numéricos (Int(20) == Float(20.0)) no lazy `pred`.
+    #[test]
+    fn pred_eq_unifica_numericos() {
+        assert!(cell_eq(&Cell::Int(20), &Cell::Float(20.0)));
+        assert!(!cell_eq(&Cell::Int(20), &Cell::Float(20.5)));
+        assert!(cell_eq(&Cell::Null, &Cell::Null)); // fora do par numérico: estrito
+        assert!(!cell_eq(&Cell::Str("1".into()), &Cell::Int(1)));
+        let f = Frame {
+            names: vec!["x".into()],
+            cols: vec![vec![Cell::Int(20), Cell::Float(20.0), Cell::Int(3)]],
+        };
+        let out = Lazy::new(f)
+            .with(LazyOp::Filter { col: "x".into(), op: "eq".into(), val: Cell::Float(20.0) })
+            .collect()
+            .unwrap();
+        assert_eq!(out.nrows(), 2); // eager e lazy concordam: 20 e 20.0
+    }
+
+    /// CSV esfarrapado: estrito (default) erra com linha 1-based de FICHEIRO; leniente
+    /// preenche com Null E trunca extras.
+    #[test]
+    fn from_csv_rows_estrito_e_leniente() {
+        let rows = || {
+            vec![
+                vec!["a".to_string(), "b".to_string()],
+                vec!["1".to_string(), "2".to_string()],
+                vec!["3".to_string()],                                     // curta
+                vec!["4".to_string(), "5".to_string(), "6".to_string()], // longa
+            ]
+        };
+        let e = Frame::from_csv_rows(rows()).unwrap_err();
+        assert!(
+            e.contains("E0563") && e.contains("row 3") && e.contains("has 1 fields") && e.contains("header has 2"),
+            "{e}"
+        );
+        assert!(e.contains("lenient"), "o erro nomeia o opt-out: {e}");
+        let f = Frame::from_csv_rows_lenient(rows()).unwrap();
+        assert_eq!(f.nrows(), 3);
+        assert_eq!(f.column("b").unwrap()[1], Cell::Null); // curta → Null
+        assert_eq!(f.ncols(), 2); // longa → truncada ao cabeçalho
     }
 }

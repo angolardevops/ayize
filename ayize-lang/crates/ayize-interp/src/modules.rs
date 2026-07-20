@@ -3503,18 +3503,54 @@ fn cells_list(col: &[Cell]) -> Value {
     Value::List(Rc::new(std::cell::RefCell::new(col.iter().map(cell_to_value).collect())))
 }
 
+/// Lê o modo CSV opcional (2º posicional string OU `mode:` kwarg): "strict" (default)
+/// → `false`; "lenient" → `true`. Modo desconhecido → E0534 nomeando o opt-out.
+fn csv_mode(args: &[Value], what: &str) -> Result<bool, String> {
+    let (pos, kw) = extract_kwargs(args);
+    kw_check(&kw, &["mode"], what)?;
+    let mode = match kw.get("mode").or_else(|| pos.get(1)) {
+        None => None,
+        Some(Value::Str(s)) => Some((**s).clone()),
+        Some(_) => {
+            return Err(crate::codes::err(
+                Code::E0531,
+                format!("{what}: `mode` must be a string (\"strict\" or \"lenient\")"),
+            ))
+        }
+    };
+    match mode.as_deref() {
+        None | Some("strict") => Ok(false),
+        Some("lenient") => Ok(true),
+        Some(m) => Err(crate::codes::err(
+            Code::E0534,
+            format!(
+                "{what}: unknown csv mode `{m}` (use \"strict\" or \"lenient\", \
+                 e.g. {what}(…, \"lenient\") to pad/truncate ragged rows)"
+            ),
+        )),
+    }
+}
+
+/// Materializa linhas CSV num Frame respeitando o modo (estrito por default).
+fn csv_rows_to_frame(rows: Vec<Vec<String>>, lenient: bool) -> Result<Value, String> {
+    let f = if lenient { Frame::from_csv_rows_lenient(rows) } else { Frame::from_csv_rows(rows) }?;
+    Ok(obj("Frame", f))
+}
+
 fn data_read_csv(args: &[Value]) -> Result<Value, String> {
+    let lenient = csv_mode(args, "read_csv")?;
     let path = arg_str(args, 0, "read_csv")?;
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
     let rows = ayize_stdlib::csv::parse(&text)?;
-    Ok(obj("Frame", Frame::from_csv_rows(rows)?))
+    csv_rows_to_frame(rows, lenient)
 }
 
 fn data_from_csv(args: &[Value]) -> Result<Value, String> {
+    let lenient = csv_mode(args, "from_csv")?;
     let text = arg_str(args, 0, "from_csv")?;
     let rows = ayize_stdlib::csv::parse(&text)?;
-    Ok(obj("Frame", Frame::from_csv_rows(rows)?))
+    csv_rows_to_frame(rows, lenient)
 }
 
 /// `data.from_rows(rows)` onde `rows` é `list[map]` (cada mapa = uma linha,
@@ -3716,7 +3752,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             };
             f.pivot(&index, &columns, &values, &agg).map(frame_val)
         }
-        "sum" | "mean" | "min" | "max" | "count" => {
+        "sum" | "mean" | "min" | "max" | "count" | "median" | "std" | "var" => {
             let col = f.column(&arg_str(args, 0, method)?)?;
             Ok(cell_to_value(&frame::agg_column(col, method)?))
         }
@@ -3801,7 +3837,7 @@ fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
             .iter()
             .map(|(k, v)| match v {
                 Value::Str(op) => Ok((k.clone(), (**op).clone())),
-                _ => Err(crate::codes::err(Code::E0531, "agg op must be a string (sum/mean/min/max/count)")),
+                _ => Err(crate::codes::err(Code::E0531, "agg op must be a string (sum/mean/min/max/count/median/std/var)")),
             })
             .collect(),
         Some(Value::List(rows)) => rows.borrow().iter().map(pair).collect(),
@@ -3906,6 +3942,16 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
             }
         }
     };
+    // Extrai a outra Column de um argumento (para and/or — máscaras compostas).
+    let arg_column = |what: &str| -> Result<Vec<Cell>, String> {
+        match args.first() {
+            Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => Ok(data
+                .downcast_ref::<Vec<Cell>>()
+                .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?
+                .clone()),
+            _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a boolean Column"))),
+        }
+    };
     match method {
         "to_list" => Ok(cells_list(c)),
         "len" => Ok(Value::Int(c.len() as i64)),
@@ -3913,19 +3959,98 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
         "lt" => cmp(|o| o == std::cmp::Ordering::Less),
         "ge" => cmp(|o| o != std::cmp::Ordering::Less),
         "le" => cmp(|o| o != std::cmp::Ordering::Greater),
+        // eq/ne unificam pares numéricos via as_f64 (Int(20) == Float(20.0)) — a MESMA
+        // regra do `pred` lazy, para eager e lazy concordarem sempre.
         "eq" => {
             let s = value_to_cell(args.first().unwrap_or(&Value::Nil));
-            Ok(column(c.iter().map(|cell| Cell::Bool(*cell == s)).collect()))
+            Ok(column(c.iter().map(|cell| Cell::Bool(frame::cell_eq(cell, &s))).collect()))
         }
         "ne" => {
             let s = value_to_cell(args.first().unwrap_or(&Value::Nil));
-            Ok(column(c.iter().map(|cell| Cell::Bool(*cell != s)).collect()))
+            Ok(column(c.iter().map(|cell| Cell::Bool(!frame::cell_eq(cell, &s))).collect()))
+        }
+        // Lógica booleana de KLEENE (3 valores) para compor máscaras: Null é
+        // "desconhecido" (Null∧false=false, Null∧true=Null; Null∨true=true, …).
+        "and" => Ok(column(frame::col_and(c, &arg_column("and")?)?)),
+        "or" => Ok(column(frame::col_or(c, &arg_column("or")?)?)),
+        "not" => Ok(column(frame::col_not(c))),
+        // Máscaras de nulidade TOTAIS (cada célula dá um Bool, nunca Null).
+        "isnull" => Ok(column(frame::col_isnull(c))),
+        "notnull" => Ok(column(frame::col_notnull(c))),
+        // `cast(dtype)` leniente (inconvertível → Null) ou `cast(dtype, strict: true)`.
+        "cast" => {
+            let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["strict"], "cast")?;
+            let dtype = arg_str(pos, 0, "cast")?;
+            let strict = matches!(kw.get("strict"), Some(Value::Bool(true)))
+                || matches!(pos.get(1), Some(Value::Bool(true)));
+            Ok(column(frame::col_cast(c, &dtype, strict)?))
+        }
+        // Operações de string vetorizadas (Null/não-Str → Null).
+        "str_contains" => Ok(column(frame::col_str_contains(c, &arg_str(args, 0, "str_contains")?))),
+        "str_lower" => Ok(column(frame::col_str_lower(c))),
+        "str_upper" => Ok(column(frame::col_str_upper(c))),
+        "str_strip" => Ok(column(frame::col_str_strip(c))),
+        "str_replace" => Ok(column(frame::col_str_replace(
+            c,
+            &arg_str(args, 0, "str_replace")?,
+            &arg_str(args, 1, "str_replace")?,
+        ))),
+        "str_split_get" => {
+            let sep = arg_str(args, 0, "str_split_get")?;
+            let i = match args.get(1) {
+                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                _ => {
+                    return Err(crate::codes::err(
+                        Code::E0534,
+                        "str_split_get expects (separator, non-negative index)",
+                    ))
+                }
+            };
+            Ok(column(frame::col_str_split_get(c, &sep, i)?))
+        }
+        // `map(fn)` — aplica uma closure célula-a-célula; a coluna resultante é
+        // re-coagida (int+float → float; mistura → string). Erro da closure → Err
+        // com a linha (nunca meia-coluna em silêncio).
+        "map" => {
+            let f = args
+                .first()
+                .ok_or_else(|| crate::codes::err(Code::E0533, "map expects a function"))?;
+            let mut out = Vec::with_capacity(c.len());
+            for (r, cell) in c.iter().enumerate() {
+                let v = call_value(f, &[cell_to_value(cell)])
+                    .map_err(|e| format!("map: row {r}: {e}"))?;
+                out.push(value_to_cell(&v));
+            }
+            Ok(column(frame::coerce_column(out)))
         }
         "add" => arith(|a, b| a + b),
         "sub" => arith(|a, b| a - b),
         "mul" => arith(|a, b| a * b),
         "div" => arith(|a, b| a / b),
         "sum" | "mean" | "min" | "max" | "count" => Ok(cell_to_value(&frame::agg_column(c, method)?)),
+        // Estatísticas skip-Null (kernels de `stats`); zero células numéricas → nil.
+        "median" => Ok(frame::col_median(c).map(Value::Float).unwrap_or(Value::Nil)),
+        "std" | "var" => {
+            let (pos, kw) = extract_kwargs(args);
+            kw_check(&kw, &["sample"], method)?;
+            let sample = match kw.get("sample").or_else(|| pos.first()) {
+                None => true, // default AMOSTRAL (÷N-1) — o mesmo de group_by std/var
+                Some(Value::Bool(b)) => *b,
+                Some(_) => {
+                    return Err(crate::codes::err(
+                        Code::E0531,
+                        format!("{method}: `sample` must be a bool"),
+                    ))
+                }
+            };
+            let r = if method == "std" { frame::col_std(c, sample) } else { frame::col_var(c, sample) };
+            Ok(r.map(Value::Float).unwrap_or(Value::Nil))
+        }
+        "quantile" => {
+            let q = as_float(args, 0, "quantile")?;
+            Ok(frame::col_quantile(c, q)?.map(Value::Float).unwrap_or(Value::Nil))
+        }
         _ => Err(format!("Column has no method `{method}`")),
     }
 }
