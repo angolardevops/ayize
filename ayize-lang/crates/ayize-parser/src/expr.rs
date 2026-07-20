@@ -36,7 +36,6 @@ pub(crate) fn keyword_text(t: &Token) -> Option<&'static str> {
         Token::Dyn => "dyn",
         Token::List => "list",
         Token::Set => "set",
-        Token::Dict => "dict",
         Token::Train    => "train",
         Token::Infer    => "infer",
         Token::Finetune => "finetune",
@@ -50,7 +49,6 @@ pub(crate) fn keyword_text(t: &Token) -> Option<&'static str> {
         Token::Graph      => "graph",
         Token::Dataset    => "dataset",
         Token::Checkpoint => "checkpoint",
-        Token::Reflect    => "reflect",
         // embedding/optimizer/tokenizer/scheduler são identificadores, não tokens keyword
         _ => return None,
     })
@@ -214,16 +212,6 @@ impl Parser {
             Some(Token::Checkpoint) => Ok(Expr::Ident("checkpoint".into())),
             Some(Token::Struct)     => Ok(Expr::Ident("struct".into())),
             Some(Token::Impl)       => Ok(Expr::Ident("impl".into())),
-            Some(Token::Reflect)    => {
-                // `reflect(T)` — expressão especial de reflexão
-                self.expect(Token::LParen)?;
-                let ty_name = self.ident()?;
-                self.expect(Token::RParen)?;
-                Ok(Expr::Call {
-                    callee: Box::new(Expr::Ident("__reflect__".into())),
-                    args: vec![CallArg::Positional(Expr::Str(ty_name))],
-                })
-            }
             Some(Token::Ident(s)) => {
                 // Literal de struct `Nome { campo: valor, ... }` — só fora de condições.
                 if self.peek() == Some(&Token::LBrace) && !self.no_struct_literal {

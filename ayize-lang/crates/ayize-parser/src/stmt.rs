@@ -12,7 +12,6 @@ fn keyword_as_str(t: &Token) -> Option<&'static str> {
         Token::Graph      => Some("graph"),
         Token::Dataset    => Some("dataset"),
         Token::Checkpoint => Some("checkpoint"),
-        Token::Reflect    => Some("reflect"),
         Token::Impl       => Some("impl"),
         Token::Train      => Some("train"),
         Token::Finetune   => Some("finetune"),

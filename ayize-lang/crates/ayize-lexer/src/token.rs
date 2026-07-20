@@ -108,7 +108,8 @@ pub enum Token {
     #[token("graph")]       Graph,
     #[token("dataset")]     Dataset,
     #[token("checkpoint")]  Checkpoint,
-    #[token("reflect")]     Reflect,
+    // `reflect` foi DES-RESERVADO (v0.3.x): é agora um builtin normal (função),
+    // não uma keyword — uma palavra reservada tem de pagar o seu lugar na gramática.
     // NOTA: `embedding`, `optimizer`, `tokenizer`, `scheduler` são MÓDULOS/IDENTIFICADORES,
     // não keywords léxicas — permanecem como Token::Ident para não quebrar `import tokenizer`.
     // São conceitos AI de 1ª classe expressos como módulos nativos, não palavras-chave.
@@ -122,7 +123,8 @@ pub enum Token {
     #[token("dyn")]      Dyn,
     #[token("list")]     List,
     #[token("set")]      Set,
-    #[token("dict")]     Dict,
+    // `dict` foi DES-RESERVADO (v0.3.x): estava reservado sem NENHUMA produção na
+    // gramática (mapas usam `{...}`) — o mesmo princípio do cleanup extern/pipeline/with/is.
 
     // ── Doc comments (`///`) — capturados como token, ao contrário do `//`
     // normal (que é descartado pelo skip). Prioridade explícita para ganhar ao
