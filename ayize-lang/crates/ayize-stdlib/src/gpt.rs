@@ -246,6 +246,26 @@ impl Gpt {
             set(map, &format!("lora.blocks.{i}.wv"), &b.wv)?;
         }
         set(map, "lora.head", &l.head)?;
+        drop(guard);
+        // Restaurar o SCALING (alpha/rank) do ficheiro: o checkpoint auto-descreve-o
+        // (`lora.scaling`) e ignorá-lo carregava adaptadores com a escala errada em
+        // SILÊNCIO quando alpha ≠ rank — outputs diferentes sem nenhum erro.
+        if let Some(sc) = map.get("lora.scaling") {
+            let Some(&s) = sc.data.first() else {
+                return Err("load_lora_state: `lora.scaling` tensor is empty".to_string());
+            };
+            let mut g = self.lora.borrow_mut();
+            if let Some(l) = g.as_mut() {
+                for b in &mut l.blocks {
+                    b.fc1.scaling = s;
+                    b.fc2.scaling = s;
+                    b.wq.scaling = s;
+                    b.wk.scaling = s;
+                    b.wv.scaling = s;
+                }
+                l.head.scaling = s;
+            }
+        }
         Ok(())
     }
 
@@ -873,12 +893,21 @@ impl Classifier {
     /// Cria um classificador a partir de um modelo-base existente e **transfere os pesos**
     /// do backbone pré-treinado (estilo Raschka cap. 6: LM → classificador com transferência).
     /// A cabeça linear é inicializada aleatoriamente; o backbone começa com os pesos de `base`.
-    pub fn from_gpt(base: &Gpt, num_classes: usize, rng: &mut Rng) -> Self {
+    pub fn from_gpt(base: &Gpt, num_classes: usize, rng: &mut Rng) -> Result<Self, String> {
         let body = Gpt::new(base.vocab, base.d, base.block_size, base.hidden(), base.heads, base.n_layers, rng);
         // Transferir pesos do backbone pré-treinado (não re-inicializar aleatoriamente)
         body.load_state(&base.state().into_iter().collect());
+        // Um finetune LoRA ACTIVO transfere-se também — `state()` é só a base
+        // congelada, e sem isto o classificador nascia da representação
+        // pré-finetune em silêncio (a última instância da família "LoRA drop").
+        if let Some((rank, alpha)) = base.lora_config() {
+            let mut lrng = Rng::new(0);
+            body.enable_lora(rank, alpha, &mut lrng);
+            body.load_lora_state(&base.lora_state().into_iter().collect())
+                .map_err(|e| format!("from_gpt: transferring LoRA adapters failed: {e}"))?;
+        }
         let head = Linear::new(base.d, num_classes, rng);
-        Classifier { body, head, num_classes }
+        Ok(Classifier { body, head, num_classes })
     }
 
     /// Logits de classe por posição: `[seq, num_classes]`.
@@ -889,6 +918,12 @@ impl Classifier {
     /// O tamanho do vocabulário do backbone — para validação de ids na ponte.
     pub fn vocab(&self) -> usize {
         self.body.vocab
+    }
+
+    /// Features do backbone — só para os testes de transferência LoRA.
+    #[cfg(test)]
+    pub(crate) fn body_features_for_test(&self, ids: &[usize]) -> Vec<f64> {
+        self.body.features(ids)
     }
 
     /// A classe prevista: argmax dos logits do ÚLTIMO token.
@@ -1003,9 +1038,16 @@ impl ChatSession {
             let ctx = self.context.borrow();
             format!("{ctx}{user_turn}")
         };
-        let ids = self.tok.encode(&prompt);
+        // Filtrar ids fora do vocabulário (como o generate_text): o tokenizer desta
+        // sessão nasce do system prompt e pode conter chars que o modelo não tem —
+        // sem o filtro, o embedding indexava fora dos limites (pânico E0500).
+        let ids: Vec<usize> =
+            self.tok.encode(&prompt).into_iter().filter(|&i| i < gpt.vocab).collect();
         let n = ids.len().min(gpt.block_size.saturating_sub(self.max_reply));
         let truncated = &ids[ids.len().saturating_sub(n)..];
+        if truncated.is_empty() {
+            return "[chat error: prompt produced no in-vocab tokens]".to_string();
+        }
         let out = gpt.generate(truncated, self.max_reply, 0.0, &mut rng);
         let reply = self.tok.decode(&out[truncated.len()..]);
         // Actualizar contexto com o turno completo
@@ -1019,6 +1061,68 @@ impl ChatSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lora_scaling_sobrevive_ao_round_trip_com_alpha_diferente_do_rank() {
+        // alpha != rank → scaling != 1. O checkpoint auto-descreve o scaling; o
+        // load tem de o restaurar — antes, era gravado e IGNORADO (outputs
+        // silenciosamente diferentes após reload).
+        let mut rng = Rng::new(7);
+        let g = Gpt::new(8, 8, 8, 16, 2, 1, &mut rng);
+        let mut lrng = Rng::new(1);
+        g.enable_lora(2, 8.0, &mut lrng); // scaling = 8/2 = 4.0
+        train_next_token(&g, &[1, 2, 3, 4, 1, 2, 3, 4], 30, 0.1);
+        let before = g.features(&[1, 2, 3]);
+
+        // reload num modelo com .lora(rank) mas alpha DEFAULT (= rank → scaling 1)
+        let mut rng2 = Rng::new(7);
+        let g2 = Gpt::new(8, 8, 8, 16, 2, 1, &mut rng2);
+        let mut lrng2 = Rng::new(0);
+        g2.enable_lora(2, 2.0, &mut lrng2); // alpha errado de propósito
+        let mut state: std::collections::HashMap<String, crate::linalg::Tensor> =
+            g.state().into_iter().collect();
+        state.extend(g.lora_state());
+        g2.load_state(&state);
+        g2.load_lora_state(&state).unwrap();
+        let after = g2.features(&[1, 2, 3]);
+        assert_eq!(before, after, "o scaling do ficheiro tem de vencer o default");
+    }
+
+    #[test]
+    fn classifier_from_gpt_preserva_o_finetune_lora() {
+        // O backbone do classificador tem de ver a MESMA representação que o
+        // modelo finetunado — antes, from_gpt copiava só a base congelada.
+        let mut rng = Rng::new(7);
+        let g = Gpt::new(8, 8, 8, 16, 2, 1, &mut rng);
+        let mut lrng = Rng::new(1);
+        g.enable_lora(2, 4.0, &mut lrng);
+        train_next_token(&g, &[1, 2, 3, 4, 1, 2, 3, 4], 30, 0.1);
+
+        let mut crng = Rng::new(0);
+        let clf = Classifier::from_gpt(&g, 3, &mut crng).unwrap();
+        assert_eq!(
+            g.features(&[1, 2, 3]),
+            clf.body_features_for_test(&[1, 2, 3]),
+            "features do classificador têm de igualar as do modelo finetunado"
+        );
+    }
+
+    #[test]
+    fn chat_com_vocab_pequeno_nao_entra_em_panico() {
+        // System prompt com mais chars distintos do que o vocab do modelo: os ids
+        // fora do vocabulário são filtrados (antes: pânico E0500 no embedding).
+        let mut rng = Rng::new(7);
+        let g = Gpt::new(3, 8, 8, 16, 2, 1, &mut rng);
+        let tok = crate::tokenizer::CharTokenizer::from_text("abcdefghijklmnop");
+        let session = ChatSession::new(
+            std::rc::Rc::new(g),
+            tok,
+            "abcdefghijklmnop".to_string(),
+            4,
+        );
+        let reply = session.ask("xyz"); // não pode abortar
+        let _ = reply; // qualquer string serve; o invariante é "sem pânico"
+    }
 
     #[test]
     fn nanogpt_treina_e_gera_a_sequencia() {

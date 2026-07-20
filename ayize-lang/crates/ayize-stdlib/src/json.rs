@@ -283,6 +283,20 @@ impl Parser<'_> {
         self.bytes.get(self.pos).copied()
     }
 
+    /// Lê exactamente 4 dígitos hex de um escape `\uXXXX` (o `\u` já consumido).
+    fn read_u16_escape(&mut self) -> Result<u16, String> {
+        let mut v: u16 = 0;
+        for _ in 0..4 {
+            let b = self.peek().ok_or_else(|| format!("{}: truncated \\u escape", Code::E0563.as_str()))?;
+            self.pos += 1;
+            let d = (b as char)
+                .to_digit(16)
+                .ok_or_else(|| format!("{}: invalid hex digit `{}` in \\u escape", Code::E0563.as_str(), b as char))?;
+            v = (v << 4) | d as u16;
+        }
+        Ok(v)
+    }
+
     /// `linha:coluna` (1-based) do offset atual — formato consistente com toml/yaml.
     fn loc(&self) -> String {
         let upto = &self.bytes[..self.pos.min(self.bytes.len())];
@@ -395,7 +409,44 @@ impl Parser<'_> {
                         b'n' => buf.push(b'\n'),
                         b't' => buf.push(b'\t'),
                         b'r' => buf.push(b'\r'),
-                        other => return Err(format!("{}: invalid escape: {other:?}", Code::E0563.as_str())),
+                        b'b' => buf.push(0x08),
+                        b'f' => buf.push(0x0C),
+                        // `\uXXXX` — OBRIGATÓRIO no RFC 8259, incl. pares surrogate
+                        // (😀). Antes era rejeitado, o que recusava JSON
+                        // válido de qualquer API real com unicode escapado.
+                        b'u' => {
+                            let hi = self.read_u16_escape()?;
+                            let ch = if (0xD800..0xDC00).contains(&hi) {
+                                // surrogate alto: exige o par baixo colado (\uXXXX)
+                                if self.peek() != Some(b'\\') {
+                                    return Err(format!("{}: unpaired high surrogate \\u{hi:04X}", Code::E0563.as_str()));
+                                }
+                                self.pos += 1;
+                                if self.peek() != Some(b'u') {
+                                    return Err(format!("{}: unpaired high surrogate \\u{hi:04X}", Code::E0563.as_str()));
+                                }
+                                self.pos += 1;
+                                let lo = self.read_u16_escape()?;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return Err(format!("{}: invalid low surrogate \\u{lo:04X} after \\u{hi:04X}", Code::E0563.as_str()));
+                                }
+                                let cp = 0x10000 + ((u32::from(hi) - 0xD800) << 10) + (u32::from(lo) - 0xDC00);
+                                char::from_u32(cp)
+                                    .ok_or_else(|| format!("{}: invalid surrogate pair \\u{hi:04X}\\u{lo:04X}", Code::E0563.as_str()))?
+                            } else if (0xDC00..0xE000).contains(&hi) {
+                                return Err(format!("{}: unpaired low surrogate \\u{hi:04X}", Code::E0563.as_str()));
+                            } else {
+                                char::from_u32(u32::from(hi))
+                                    .ok_or_else(|| format!("{}: invalid \\u{hi:04X}", Code::E0563.as_str()))?
+                            };
+                            let mut utf8 = [0u8; 4];
+                            buf.extend_from_slice(ch.encode_utf8(&mut utf8).as_bytes());
+                        }
+                        // Mostra o escape como CHAR (`\q`), não o byte decimal (113)
+                        // — o erro tem de apontar a causa raiz.
+                        other => {
+                            return Err(format!("{}: invalid escape: \\{}", Code::E0563.as_str(), other as char))
+                        }
                     }
                 }
                 _ => buf.push(c),
@@ -455,6 +506,25 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_escapes_rfc8259() {
+        // BMP simples
+        let v = parse(r#"{"k": "a\u00e9b"}"#).unwrap();
+        assert_eq!(v.get("k"), Some(&Json::Str("a\u{e9}b".to_string())));
+        // par surrogate (fora do BMP)
+        let v = parse(r#"{"k": "\ud83d\ude00"}"#).unwrap();
+        assert_eq!(v.get("k"), Some(&Json::Str("\u{1F600}".to_string())));
+        // \b e \f
+        let v = parse(r#"{"k": "a\b\fb"}"#).unwrap();
+        assert_eq!(v.get("k"), Some(&Json::Str("a\u{8}\u{c}b".to_string())));
+        // surrogate alto sem par → erro com causa raiz
+        let e = parse(r#"{"k": "\ud83d"}"#).unwrap_err();
+        assert!(e.contains("surrogate"), "{e}");
+        // escape inválido mostra o CHAR, não o byte decimal
+        let e = parse(r#"{"k": "\q"}"#).unwrap_err();
+        assert!(e.contains("\\q"), "{e}");
+    }
 
     #[test]
     fn repair_corrige_saida_de_llm() {
