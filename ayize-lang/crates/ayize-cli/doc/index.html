@@ -534,6 +534,20 @@ de tensores).</p>
 fn area(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3, 5]) -&gt; tensor&lt;f32&gt;[2, 5] {
     return a @ b                       // shape verificado em compile-time
 }</code></pre>
+<p>Nos operadores elemento-a-elemento (<code>+ - * /</code>) as formas anotadas
+<strong>difundem estaticamente</strong> com as mesmas regras NumPy do runtime: alinham à direita,
+<code>1</code> (ou dimensão em falta) difunde, e dois literais diferentes são um erro E0513 em
+compile-time — <code>tensor&lt;f32&gt;[2, 3] + tensor&lt;f32&gt;[3]</code> passa (e vale
+<code>[2, 3]</code>), <code>[2, 3] + [2, 4]</code> não. O <code>@</code> também valida matmul n-d
+(dimensões internas + difusão do lote). Tensor ⊗ escalar promove (o resultado é o tensor).
+<code>%</code> e <code>**</code> são <strong>rejeitados</strong> sobre tensores — o runtime não tem
+esses kernels, e a doc não finge que tem. Em runtime, <code>Var ⊗ Tensor</code> misto funciona:
+o tensor sobe a folha <em>constante</em> do autograd (<code>pred - target</code> não exige que o
+alvo seja um parâmetro). A atribuição/anotação (<code>let t: tensor&lt;f32&gt;[2, 3] = ...</code>)
+continua <strong>exacta</strong> — o broadcasting é regra dos operadores, não da unificação.</p>
+<pre><code>fn sub_bias(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3]) -&gt; tensor&lt;f32&gt;[2, 3] {
+    return a - b + 1                   // broadcast [2,3] ⊗ [3] + promoção escalar — ok
+}</code></pre>
 <h3>Testes</h3>
 <p>Funções chamadas <code>test_*</code> com <code>assert</code> correm via <code>ayize test</code>:</p>
 <pre><code>fn dobro(n) { return n * 2 }
