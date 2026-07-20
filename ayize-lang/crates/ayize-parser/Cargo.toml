@@ -3,6 +3,7 @@ name = "ayize-parser"
 version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
+license.workspace = true
 description = "Parser (recursive descent + Pratt) e AST da linguagem Ayize (Parte 5 do tutor)."
 
 [dependencies]

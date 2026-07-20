@@ -3,6 +3,7 @@ name = "ayize-hal"
 version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
+license.workspace = true
 description = "Hardware Abstraction Layer da Ayize: Device + CpuDevice, e um device GPU opcional (wgpu)."
 
 [features]

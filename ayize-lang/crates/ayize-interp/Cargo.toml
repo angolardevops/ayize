@@ -3,6 +3,7 @@ name = "ayize-interp"
 version = "0.43.0"
 edition = "2021"
 rust-version.workspace = true
+license.workspace = true
 description = "Interpretador tree-walking da Ayize (Parte 8)."
 
 [features]
