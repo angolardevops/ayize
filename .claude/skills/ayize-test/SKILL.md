@@ -86,13 +86,18 @@ ls ayize-lang/conformance/*.az | sed 's/.*\/[0-9]*-//' | sed 's/\.az//'
 
 | Área | Ficheiros actuais | O que falta |
 |---|---|---|
-| `struct` + `impl` (v0.3) | nenhum | construção directa, `impl` para contract |
-| `model` / `graph` / `dataset` declarativos | nenhum | construção + acesso a campos |
-| `train` / `infer` / `embed` (AI-native) | nenhum | ciclo completo end-to-end |
-| `spawn go` (paralelismo real) | nenhum | `Task.wait()`, múltiplos workers |
-| `select` com `default` | nenhum | sondagem sem bloqueio |
-| Named arguments em construtores de `type` | nenhum | `Conta(dono: "Ana", saldo: 100)` |
-| Erros `E04xx`/`E05xx` (verificação) | parcial | E0431, E0432, E0547, E0560, E0571 |
+| `struct` + `impl` + contracts | `16-struct-contracts` | — |
+| `model` / `dataset` / `checkpoint` declarativos | `22-model-decl` | actualizar quando a demoção v0.4 aterrar (é a função do teste) |
+| `train` / `infer` / `embed` (AI-native) | `11-ai-native`, `21-ai-train` | — |
+| `spawn go` (paralelismo real) | `19-spawn-go` | — |
+| `select` com `default` | `18-select-default` | — |
+| Named arguments | `20-named-args` | nota: construção de types usa o LITERAL `Nome { ... }`, não `Nome(campo: v)` |
+| Queues + tarefas cooperativas | `12-queue-coop` | — |
+| Operadores de tensor + autograd | `13-tensor-ops` | broadcast no typeck (PR-B do roadmap) |
+| `reflect` → TypeInfo | `17-reflect` | — |
+| Frame/Column (dados) | **reservado `14-frame-columns`** | aterra com a API de Column (Track C) |
+| CompoundAssign single-eval | **reservado `15-compound-assign`** | aterra com os nós AST do formatter (Track A) |
+| Erros `E04xx`/`E05xx` (verificação) | unit tests em sema/interp | o runner de conformance exige exit 0 — erros ficam nos testes Rust |
 
 ## Protocolo — auditar cobertura de uma área
 

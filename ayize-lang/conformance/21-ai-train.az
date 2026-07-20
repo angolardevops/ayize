@@ -1,0 +1,31 @@
+// Ciclo AI-native completo: train (named form → TrainResult tipado), finetune
+// com LoRA, e inferência pós-treino. Determinístico: seeds fixas em tudo
+// (invariante 2); imprimimos BOOLEANOS de progresso, não floats.
+import gpt
+import data
+
+fn main() {
+    // classificador treinado com `train modelo { ... }` → TrainResult (.accuracy/.loss)
+    let ds = data.dataset([
+        data.example(input: [0, 2, 2], label: 0),
+        data.example(input: [0, 3, 2], label: 0),
+        data.example(input: [1, 2, 2], label: 1),
+        data.example(input: [1, 3, 2], label: 1),
+    ])
+    let clf = gpt.classifier(4, 8, 8, 16, 2, 2, 7)
+    let r = train clf { data: ds, epochs: 300, lr: 0.05 }
+    print(r.accuracy)
+    print(r.epochs)
+    print(infer clf on [0, 2, 2])
+    print(infer clf on [1, 3, 2])
+
+    // gerador: train posicional → {first, last}; a loss tem de DESCER
+    let gen = gpt.new(8, 8, 8, 16, 2, 7)
+    let tr = gen.train([1, 2, 3, 4, 1, 2, 3, 4], 40, 0.1)
+    print(tr["last"] < tr["first"])
+
+    // finetune com LoRA: só os adaptadores treinam; a loss também desce
+    gen.lora(2)
+    let ft = finetune gen { data: [1, 2, 3, 4, 1, 2, 3, 4], epochs: 30, lr: 0.05 }
+    print(ft.final_loss < ft.first_loss)
+}

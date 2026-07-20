@@ -1,0 +1,27 @@
+// select com default — sondagem SEM bloquear: o default corre quando nenhum
+// caso está pronto; um recv pronto vence o default; determinístico (main é a
+// única tarefa a correr quando o select decide).
+fn main() {
+    let a = chan(2)
+    let b = chan(2)
+
+    // nada pronto → default
+    select {
+        case v = <- a: { print("a: ${v}") }
+        default:       { print("nada pronto") }
+    }
+
+    // recv pronto vence o default
+    a <- 7
+    select {
+        case v = <- a: { print("a: ${v}") }
+        default:       { print("nao devia") }
+    }
+
+    // send pronto (buffer com espaço) vence o default
+    select {
+        case b <- 9: { print("enviei") }
+        default:     { print("cheio") }
+    }
+    print(<- b)
+}

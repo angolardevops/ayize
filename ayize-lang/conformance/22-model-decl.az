@@ -1,0 +1,27 @@
+// Declarações AI v0.3: model / dataset / checkpoint — hoje avaliam para structs
+// de configuração com acesso a campos. NOTA DE ROADMAP: o painel aprovou demover
+// dataset/checkpoint para a stdlib e dar semântica real ao model em v0.4 — o PR
+// dessa mudança TEM de actualizar este teste conscientemente (é essa a função dele).
+model GPTMini {
+    vocab_size: 8
+    layers: 2
+    seed: 7
+}
+
+dataset Amostras {
+    source: "inline"
+    split: 0.8
+}
+
+checkpoint Guarda {
+    path: "gpt-mini.st"
+    every: 100
+}
+
+fn main() {
+    print(GPTMini.vocab_size)
+    print(GPTMini.layers)
+    print(Amostras.split)
+    print(Guarda.every)
+    print(Guarda.path)
+}
