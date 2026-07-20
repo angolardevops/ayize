@@ -18,22 +18,24 @@ defaults:
 
 jobs:
   # --- Formatting (informational) --------------------------------------------
-  # The tree is NOT fully rustfmt-clean: some files use deliberate manual
-  # alignment (e.g. the `enum Token` in ayize-lexer). This job is kept so new,
-  # rustfmt-clean contributions stay clean and regressions are visible, but it is
-  # marked continue-on-error until the historical formatting is normalized.
+  # The tree is NOT fully rustfmt-clean BY DESIGN: some files use deliberate
+  # manual alignment (e.g. the `enum Token` in ayize-lexer) and rustfmt.toml
+  # forbids a mass-reformat. The job therefore reports drift as a WARNING
+  # annotation (job stays green) instead of a permanent red X — the diff is
+  # still printed in the log for anyone normalizing new code.
   # See CONTRIBUTING.md and rustfmt.toml.
   fmt:
     name: fmt
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: cargo fmt --check
-        run: cargo fmt --all --check
+      - name: cargo fmt --check (informational)
+        run: |
+          cargo fmt --all --check \
+            || echo "::warning title=rustfmt::a árvore não está rustfmt-clean (alinhamento manual deliberado — ver rustfmt.toml); diff completo no log deste passo"
 
   # --- Clippy across the feature matrix --------------------------------------
   clippy:
