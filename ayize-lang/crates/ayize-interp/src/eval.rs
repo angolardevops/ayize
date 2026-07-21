@@ -1670,18 +1670,40 @@ fn exec_compound_assign(
 }
 
 /// `a in b` ≡ `b.contains(a)` — reproduz o despacho EXACTO de método (listas/strings/
-/// mapas/sets e métodos `contains` de `type`). `#[inline(never)]` para não engordar o
-/// frame de `eval_expr`.
+/// mapas/sets, objectos opacos com `contains`, e métodos `contains` de `type`). Avalia
+/// ambos os lados UMA vez e despacha directamente pelo tipo do contentor — sem reconstruir
+/// um `Expr::Call` sintético a cada avaliação (o nó `BinOp::In` fica só para o round-trip
+/// do formatter). `#[inline(never)]` para não engordar o frame de `eval_expr`.
 #[inline(never)]
 fn eval_in(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
-    let call = Expr::Call {
-        callee: Box::new(Expr::Field {
-            base: Box::new(right.clone()),
-            name: "contains".into(),
-        }),
-        args: vec![CallArg::Positional(left.clone())],
-    };
-    eval_expr(&call, env)
+    // Ordem de avaliação idêntica a `right.contains(left)`: primeiro o receptor, depois o
+    // argumento.
+    let container = eval_expr(right, env)?;
+    let needle = eval_expr(left, env)?;
+    match &container {
+        // Objecto opaco da stdlib (ex.: `Args`): mesmo despacho que `.contains`.
+        Value::Object { type_name, data } => {
+            match crate::modules::call_method(type_name, "contains", data, &[needle]) {
+                Some(r) => r.map_err(native_err),
+                None => Err(rt(Code::E0542, format!("`{type_name}` has no method `contains`"))),
+            }
+        }
+        // Struct do utilizador: método `Tipo#contains` com `self` ligado ao contentor.
+        Value::Struct { type_name: tn, .. } => {
+            let key = format!("{tn}#contains");
+            match lookup(env, &key) {
+                Some(m) => call(m, vec![container.clone(), needle]),
+                None => Err(rt(Code::E0542, format!("type `{tn}` has no method `contains`"))),
+            }
+        }
+        // list/set/str/map: método built-in partilhado (fonte única de verdade).
+        _ => match builtin_method(&container, "contains", &[needle]) {
+            Some(r) => r,
+            None => Err(rt(Code::E0543,
+                format!("cannot call method `contains` on {}", type_name(&container)),
+            )),
+        },
+    }
 }
 
 fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
