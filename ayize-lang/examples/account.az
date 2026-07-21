@@ -2,10 +2,13 @@
 //   ayize run examples/account.az   →   Int(175)
 
 /// Uma conta bancária simples.
-type Account {
+struct Account {
     owner: string
     balance: int
 
+}
+
+impl Account {
     /// Deposita um valor e devolve o novo saldo.
     fn deposit(self, amount) {
         self.balance = self.balance + amount

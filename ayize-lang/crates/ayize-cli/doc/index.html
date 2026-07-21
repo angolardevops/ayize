@@ -414,13 +414,22 @@ let triplo = vezes(3)
 print(triplo(10))                      // 30</code></pre>
 
 <h2 id="structs">Tour · Structs e métodos</h2>
-<p>Um <code>type</code> agrupa campos e métodos. O primeiro parâmetro <code>self</code> dá acesso à
-instância. Um <code>contract</code> é uma interface estrutural (estilo Go); anotar <code>: Forma</code>
+<p>Um <code>struct</code> agrupa os campos (dados puros); os métodos chegam por um bloco
+<code>impl</code> separado. O primeiro parâmetro <code>self</code> dá acesso à instância. Um
+<code>contract</code> é uma interface estrutural (estilo Go); anotar <code>impl Forma for Circulo</code>
 pede ao compilador para <strong>verificar</strong> a conformância (E0560 se faltar um método).</p>
-<pre><code>type Conta {
+<div class="warn" style="border-left:4px solid #d08; padding:.4em .8em; margin:.6em 0; background:rgba(210,0,120,.06)">
+<strong>Deprecado (v0.4 → erro em v0.5):</strong> o <code>type</code> de <em>registo</em>
+(<code>type N { campos … métodos }</code>) está deprecado — dá o aviso <a href="#errors"><code>W0021</code></a>.
+O <code>struct</code>+<code>impl</code> atingiu paridade total (contratos, chamadas estáticas,
+JIT/AOT, LSP). Corrige um ficheiro inteiro com <code>ayize fix &lt;ficheiro&gt;</code>
+(reescrita textual, preserva a formatação); <code>ayize fix --check</code> mostra só o diff.</div>
+<pre><code>struct Conta {
     dono: string
     saldo: int
+}
 
+impl Conta {
     /// Deposita e devolve o novo saldo.
     fn deposita(self, x) {
         self.saldo = self.saldo + x
@@ -432,8 +441,11 @@ contract Forma {
     fn area(self) -&gt; float
 }
 
-type Circulo : Forma {
+struct Circulo {
     r: float
+}
+
+impl Forma for Circulo {
     fn area(self) -&gt; float { return 3.14159 * self.r * self.r }
 }
 
