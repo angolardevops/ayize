@@ -158,7 +158,7 @@ fn line_byte_range(src: &str, line_1based: usize) -> Option<(usize, usize)> {
 fn collect_uses_expr(e: &ayize_parser::ast::Expr, out: &mut std::collections::HashSet<String>) {
     use ayize_parser::ast::Expr;
     match e {
-        Expr::Ident(n) => {
+        Expr::Ident(n, _) => {
             out.insert(n.clone());
         }
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
@@ -397,7 +397,8 @@ pub fn code_actions(src: &str) -> Vec<CodeAction> {
         }
     }
 
-    for (module, binding) in &prog.imports {
+    for imp in &prog.imports {
+        let (module, binding) = (&imp.module, &imp.binding);
         if used.contains(binding) {
             continue;
         }

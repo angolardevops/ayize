@@ -77,7 +77,7 @@ impl Infer {
             // o "erro de mil milhões" apanhado em compile time. Um valor só pode ser
             // `nil` se o seu tipo for `?T`.
             Expr::Nil => Ok(Ty::Optional(Box::new(self.fresh()))),
-            Expr::Ident(n) => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.clone())),
+            Expr::Ident(n, _) => env.lookup(n).ok_or_else(|| TypeError::Unknown(n.clone())),
 
             Expr::Unary { op, expr } => {
                 let t = self.check_expr(expr, env)?;

@@ -243,7 +243,7 @@ fn pattern_bindings(p: &Pattern, bound: &mut Vec<String>) {
 
 fn free_in_expr(e: &Expr, bound: &mut Vec<String>, out: &mut Vec<String>) {
     match e {
-        Expr::Ident(n) => record_free(n, bound, out),
+        Expr::Ident(n, _) => record_free(n, bound, out),
         Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
         Expr::Unary { expr, .. } => free_in_expr(expr, bound, out),
         Expr::Binary { left, right, .. } => {
@@ -365,7 +365,7 @@ fn field_mutated_names_in_block(block: &Block, out: &mut std::collections::HashS
 
 fn field_mutated_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>) {
     match s {
-        Stmt::SetField { object: Expr::Ident(n), .. } => {
+        Stmt::SetField { object: Expr::Ident(n, _), .. } => {
             out.insert(n.clone());
         }
         Stmt::If { then_block, else_block, .. } | Stmt::IfLet { then_block, else_block, .. } => {
@@ -465,7 +465,7 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
 
 fn assigned_names_in_expr(e: &Expr, out: &mut std::collections::HashSet<String>) {
     match e {
-        Expr::Ident(_) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_)
+        Expr::Ident(..) | Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_)
         | Expr::Nil => {}
         Expr::Unary { expr, .. } => assigned_names_in_expr(expr, out),
         Expr::Binary { left, right, .. } => {
@@ -662,7 +662,7 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     // os nomes dos módulos importados (`import math` → `"math"`), para o lowering reconhecer
     // `math.sqrt(...)` como uma chamada à stdlib (AEP-0022). O 1º elemento de cada par é o nome.
     let imports: std::collections::HashSet<String> =
-        prog.imports.iter().map(|(name, _)| name.clone()).collect();
+        prog.imports.iter().map(|i| i.module.clone()).collect();
     let lifted = std::cell::RefCell::new(LiftAccum { base, funcs: Vec::new(), imports });
     for f in &prog.functions {
         let mf = lower_function(&out, &lifted, &sigs, &struct_idx, &variant_idx, &f.name, f, None);
@@ -792,7 +792,7 @@ fn stmt_returns_result(s: &Stmt) -> bool {
 /// `true` se `e` é um construtor de Result `Ok(..)`/`Err(..)` (chamada a `Ok`/`Err`).
 fn expr_is_result_ctor(e: &Expr) -> bool {
     matches!(e, Expr::Call { callee, .. }
-        if matches!(callee.as_ref(), Expr::Ident(n) if n == "Ok" || n == "Err"))
+        if matches!(callee.as_ref(), Expr::Ident(n, _) if n == "Ok" || n == "Err"))
 }
 
 /// `true` se `e` contém um operador `?` (`Expr::Try`) em qualquer subexpressão. Conservador:
@@ -2388,7 +2388,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
         Expr::Int(n) => ctx.b.emit(MInst::ConstInt(*n), Ty::I64),
         Expr::Float(x) => ctx.b.emit(MInst::ConstFloat(*x), Ty::F64),
         Expr::Bool(b) => ctx.b.emit(MInst::ConstBool(*b), Ty::Bool),
-        Expr::Ident(name) => match ctx.lookup(name) {
+        Expr::Ident(name, _) => match ctx.lookup(name) {
             Some((l, ty)) => {
                 let v = ctx.b.emit(MInst::Load(l), ty);
                 // reconstitui o kind (mapa/conjunto) guardado no slot, se houver.
@@ -3341,7 +3341,7 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     // `print(x)` — builtin nativo (AEP-0019 Fase 4). Suportamos UM argumento de tipo
     // representável (I64/F64/Bool/Str); qualquer outra forma → fallback ao interpretador
     // (que junta múltiplos args com espaço, formata listas/structs, etc.).
-    if let Expr::Ident(n) = callee {
+    if let Expr::Ident(n, _) = callee {
         if n == "print" {
             return lower_print(ctx, args);
         }
@@ -3382,13 +3382,13 @@ fn lower_call(ctx: &mut Ctx, callee: &Expr, args: &[Expr]) -> MVal {
     }
 
     let (fname, self_val): (String, Option<MVal>) = match callee {
-        Expr::Ident(n) => (n.clone(), None),
+        Expr::Ident(n, _) => (n.clone(), None),
         Expr::Field { base, name } => {
             // Chamada à stdlib VALOR-PURA: `math.sqrt(x)`, `json.parse(s)` — onde `base` é um módulo
             // IMPORTADO (não um local shadow) e `(module, func)` está na allow-list (AEP-0022 Fase 1).
             // Baixa para `StdCall` (a ponte de marshalling) em vez de envenenar. Fora da allow-list
             // (ou módulo não-importado) → cai nos caminhos seguintes (métodos nativos / fallback).
-            if let Expr::Ident(m) = base.as_ref() {
+            if let Expr::Ident(m, _) = base.as_ref() {
                 if ctx.lookup(m).is_none() && ctx.is_imported_module(m) {
                     // Fase 1: funções valor-puro. Fase 2: funções que lidam em valores+objectos
                     // (handles opacos). Ambas baixam para a MESMA ponte (`StdCall`); a Fase 2 marca

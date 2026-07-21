@@ -44,18 +44,20 @@ impl Parser {
     /// Como `parse_function`, mas com o doc-comment já recolhido pelo chamador.
     pub fn parse_function_with_doc(&mut self, doc: Option<String>) -> Result<Function, ParseError> {
         self.expect(Token::Fn)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LParen)?;
 
         let mut params = Vec::new();
         while self.peek() != Some(&Token::RParen) {
+            let pspan = self.cur_span();
             let pname = self.ident()?;
             let ty = if self.eat(&Token::Colon) {
                 Some(self.parse_type()?)
             } else {
                 None
             };
-            params.push(Param { name: pname, ty });
+            params.push(Param { name: pname, name_span: pspan, ty });
             if !self.eat(&Token::Comma) {
                 break;
             }
@@ -70,6 +72,7 @@ impl Parser {
         let body = self.parse_block()?;
         Ok(Function {
             name,
+            name_span,
             params,
             ret,
             body,
@@ -117,12 +120,8 @@ impl Parser {
     pub(crate) fn parse_else(&mut self) -> Result<Option<Block>, ParseError> {
         if self.eat(&Token::Else) {
             if self.peek() == Some(&Token::If) {
-                // else if → bloco com um único `if` (anotado com a sua linha)
-                let line = self.cur_line();
-                Ok(Some(vec![Spanned {
-                    line,
-                    node: self.parse_if()?,
-                }]))
+                // else if → bloco com um único `if` (anotado com a sua linha e span)
+                Ok(Some(vec![self.parse_spanned_stmt()?]))
             } else {
                 Ok(Some(self.parse_block()?))
             }
@@ -152,9 +151,7 @@ impl Parser {
             let body = if self.peek() == Some(&Token::LBrace) {
                 self.parse_block()?
             } else {
-                let line = self.cur_line();
-                let node = self.parse_stmt()?;
-                vec![Spanned { line, node }]
+                vec![self.parse_spanned_stmt()?]
             };
             arms.push(MatchArm { pattern, body });
             self.eat(&Token::Comma); // vírgula opcional
@@ -203,7 +200,7 @@ impl Parser {
             self.expect(Token::ChanOp)?;
             let chan = self.parse_expr(0)?;
             match lhs {
-                Expr::Ident(name) => Ok(SelectOp::Recv { var: Some(name), chan }),
+                Expr::Ident(name, _) => Ok(SelectOp::Recv { var: Some(name), chan }),
                 _ => Err(self.error("a `select` recv binds a name: `case v = <- c:`")),
             }
         } else if self.eat(&Token::ChanOp) {
@@ -225,9 +222,7 @@ impl Parser {
                 Some(Token::RBrace) | None => break,
                 Some(Token::Ident(s)) if s == "case" || s == "default" => break,
                 _ => {
-                    let line = self.cur_line();
-                    let node = self.parse_stmt()?;
-                    body.push(Spanned { line, node });
+                    body.push(self.parse_spanned_stmt()?);
                 }
             }
         }
@@ -404,7 +399,7 @@ impl Parser {
                 if self.eat(&Token::Eq) {
                     let value = self.parse_expr(0)?;
                     match e {
-                        Expr::Ident(name) => Ok(Stmt::Assign { name, value }),
+                        Expr::Ident(name, _) => Ok(Stmt::Assign { name, value }),
                         Expr::Field { base, name } => Ok(Stmt::SetField {
                             object: *base,
                             field: name,
@@ -423,10 +418,10 @@ impl Parser {
                     self.advance();
                     let rhs = self.parse_expr(0)?;
                     match e {
-                        Expr::Ident(name) => {
+                        Expr::Ident(name, span) => {
                             let value = Expr::Binary {
                                 op,
-                                left: Box::new(Expr::Ident(name.clone())),
+                                left: Box::new(Expr::Ident(name.clone(), span)),
                                 right: Box::new(rhs),
                             };
                             Ok(Stmt::Assign { name, value })
@@ -518,9 +513,7 @@ impl Parser {
                 }
                 if self.peek().is_none() { break; }
                 // Statement solto → vai para o main sintético
-                let line = self.cur_line();
-                let stmt = self.parse_stmt()?;
-                script_stmts.push(Spanned { line, node: stmt });
+                script_stmts.push(self.parse_spanned_stmt()?);
             }
         }
         // Se o ficheiro já tem fn main(), não criar um sintético
@@ -528,6 +521,7 @@ impl Parser {
         if !script_stmts.is_empty() && !has_main {
             prog.functions.push(Function {
                 name: "main".to_string(),
+                name_span: 0..0, // sintético: não existe na fonte
                 params: Vec::new(),
                 ret: None,
                 body: script_stmts,
@@ -590,6 +584,7 @@ impl Parser {
     pub fn parse_item_into(&mut self, prog: &mut Program) -> Result<(), ParseError> {
         if self.peek() == Some(&Token::Import) {
             // `import nome`, `import pacote.modulo`, `import nome as alias`.
+            let start = self.cur_span().start;
             self.advance();
             let module = self.ident()?;
             while self.eat(&Token::Dot) {
@@ -602,7 +597,8 @@ impl Parser {
             } else {
                 module.clone()
             };
-            prog.imports.push((module, binding));
+            let span = start..self.prev_end();
+            prog.imports.push(Import { module, binding, span });
             return Ok(());
         }
         // Anotações @nome antes da declaração (zero ou mais)
@@ -671,13 +667,14 @@ impl Parser {
         self.expect(Token::LParen)?;
         let mut params = Vec::new();
         while self.peek() != Some(&Token::RParen) {
+            let pspan = self.cur_span();
             let pname = self.ident()?;
             let ty = if self.eat(&Token::Colon) {
                 Some(self.parse_type()?)
             } else {
                 None
             };
-            params.push(Param { name: pname, ty });
+            params.push(Param { name: pname, name_span: pspan, ty });
             if !self.eat(&Token::Comma) {
                 break;
             }
@@ -701,6 +698,7 @@ impl Parser {
     /// `struct Nome { campo: Tipo, ... }` — dados puros sem métodos inline.
     fn parse_struct_decl(&mut self, doc: Option<String>, annotations: Vec<String>) -> Result<StructDecl, ParseError> {
         self.expect(Token::Struct)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
@@ -717,7 +715,7 @@ impl Parser {
             self.eat(&Token::Comma);
         }
         self.expect(Token::RBrace)?;
-        Ok(StructDecl { name, fields, annotations, doc })
+        Ok(StructDecl { name, name_span, fields, annotations, doc })
     }
 
     /// `impl [Contrato for] Tipo { fn metodo(self, ...) { ... } }`.
@@ -833,6 +831,7 @@ impl Parser {
     /// `type Nome [: C1, C2] { campo: Tipo ... fn metodo(self, ...) {...} ... }`
     fn parse_type_decl(&mut self, doc: Option<String>) -> Result<TypeDecl, ParseError> {
         self.expect(Token::Type)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         // conformância opcional: `: Contrato1, Contrato2`
         let mut implements = Vec::new();
@@ -862,6 +861,7 @@ impl Parser {
         self.expect(Token::RBrace)?;
         Ok(TypeDecl {
             name,
+            name_span,
             implements,
             fields,
             methods,

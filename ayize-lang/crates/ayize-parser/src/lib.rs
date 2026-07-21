@@ -60,6 +60,29 @@ impl Parser {
         self.line_starts.partition_point(|&s| s <= off) as u32
     }
 
+    /// O span (bytes) do token **actual** (`0..0` se já não há tokens).
+    fn cur_span(&self) -> Span {
+        self.toks
+            .get(self.pos)
+            .map(|(_, s)| s.clone())
+            .unwrap_or(0..0)
+    }
+
+    /// O span (bytes) do **último token consumido** (`0..0` no início).
+    fn prev_span(&self) -> Span {
+        if self.pos == 0 {
+            0..0
+        } else {
+            self.toks[self.pos - 1].1.clone()
+        }
+    }
+
+    /// O fim (byte) do último token consumido — o fim natural do que acabou de
+    /// ser parseado.
+    fn prev_end(&self) -> usize {
+        self.prev_span().end
+    }
+
     fn peek(&self) -> Option<&Token> {
         self.toks.get(self.pos).map(|(t, _)| t)
     }
@@ -161,12 +184,20 @@ impl Parser {
                 self.advance(); // descarta doc-comment solto
                 continue;
             }
-            let line = self.cur_line();
-            let node = self.parse_stmt()?;
-            stmts.push(Spanned { line, node });
+            stmts.push(self.parse_spanned_stmt()?);
         }
         self.expect(Token::RBrace)?;
         Ok(stmts)
+    }
+
+    /// Um statement anotado com a sua linha **e** o seu span de bytes reais
+    /// (do primeiro ao último token consumido). Usado por `parse_block`, pelos
+    /// corpos de `match`/`select`, pelo modo script e pelo REPL.
+    pub fn parse_spanned_stmt(&mut self) -> Result<Spanned<Stmt>, ParseError> {
+        let line = self.cur_line();
+        let start = self.cur_span().start;
+        let node = self.parse_stmt()?;
+        Ok(Spanned { line, span: start..self.prev_end(), node })
     }
 
     /// Um tipo: `int`, `User`, `tensor<T>`, `chan<T>`, `list<T>`, `?T`, `dyn`.
@@ -583,6 +614,40 @@ mod tests {
             let toks = ayize_lexer::tokenize(src).unwrap();
             assert!(Parser::new(toks).parse_function().is_ok(), "falhou: {src}");
         }
+    }
+
+    #[test]
+    fn spans_reais_registados_na_ast() {
+        // Fundação da fase 1 de spans: o parser regista o byte-span real de cada
+        // statement, do nome de cada declaração e de cada identificador.
+        let src = "import log\nfn soma(a, b) {\n    return a + b\n}";
+        let toks = ayize_lexer::tokenize(src).unwrap();
+        let prog = Parser::new(toks).with_src(src).parse_program().unwrap();
+        // import: span do statement completo
+        assert_eq!(prog.imports[0].span, 0..10);
+        assert_eq!(&src[prog.imports[0].span.clone()], "import log");
+        // fn: name_span aponta para `soma`; params para `a` e `b`
+        let f = &prog.functions[0];
+        assert_eq!(&src[f.name_span.clone()], "soma");
+        assert_eq!(&src[f.params[0].name_span.clone()], "a");
+        assert_eq!(&src[f.params[1].name_span.clone()], "b");
+        // statement: span cobre `return a + b`; linha continua correcta
+        let st = &f.body[0];
+        assert_eq!(&src[st.span.clone()], "return a + b");
+        assert_eq!(st.line, 3);
+        // identificadores dentro da expressão têm o span do token
+        if let Stmt::Return(Some(Expr::Binary { left, right, .. })) = &st.node {
+            let (Expr::Ident(_, la), Expr::Ident(_, rb)) = (left.as_ref(), right.as_ref()) else {
+                panic!("esperava Ident + Ident");
+            };
+            assert_eq!(&src[la.clone()], "a");
+            assert_eq!(&src[rb.clone()], "b");
+        } else {
+            panic!("esperava return binário");
+        }
+        // AST sintética: no_span marca span desconhecido (0..0)
+        let s = Spanned::no_span(1, Stmt::Break);
+        assert_eq!(s.span, 0..0);
     }
 
     #[test]
