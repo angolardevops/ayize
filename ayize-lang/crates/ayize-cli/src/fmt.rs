@@ -42,7 +42,8 @@ pub fn format_program(src: &str) -> Result<String, String> {
     let imports: String = prog
         .imports
         .iter()
-        .map(|(module, binding)| {
+        .map(|imp| {
+            let (module, binding) = (&imp.module, &imp.binding);
             if module == binding {
                 format!("import {module}\n")
             } else {
@@ -550,7 +551,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         }
         Expr::Bool(b) => b.to_string(),
         Expr::Nil => "nil".to_string(),
-        Expr::Ident(n) => n.clone(),
+        Expr::Ident(n, _) => n.clone(),
         Expr::Unary { op, expr } => {
             let s = match op {
                 UnOp::Neg => "-",

@@ -182,10 +182,10 @@ impl Resolver {
         for &builtin in BUILTINS {
             self.declare_kind(builtin, SymKind::Global); // funções nativas embutidas
         }
-        for (_module, binding) in &prog.imports {
+        for imp in &prog.imports {
             // `import log` põe `log` (ou o alias `as`) em scope. O não-uso de imports
             // é tratado no driver (E0432), não aqui — por isso é Global.
-            self.declare_kind(binding, SymKind::Global);
+            self.declare_kind(&imp.binding, SymKind::Global);
         }
         for f in &prog.functions {
             self.declare_kind(&f.name, SymKind::Global);
@@ -406,7 +406,7 @@ impl Resolver {
 
     fn resolve_expr(&mut self, e: &Expr) {
         match e {
-            Expr::Ident(n) => self.use_name(n),
+            Expr::Ident(n, _) => self.use_name(n),
             Expr::Unary { expr, .. } => self.resolve_expr(expr),
             Expr::Binary { left, right, .. } => {
                 self.resolve_expr(left);

@@ -1,13 +1,28 @@
 //! A árvore de sintaxe abstracta (AST) da Ayize.
 
+use ayize_lexer::Span;
+
 /// Um nó com a sua **linha de origem** (1-indexada) no ficheiro fonte. Usado para
 /// statements, de modo a que um erro de runtime saiba em que linha aconteceu — a
 /// base dos *tracebacks* (ver `ayize-interp`). Linha `0` significa "desconhecida"
 /// (ex.: AST construída em testes sem fonte associada).
+///
+/// `span` é o intervalo de **bytes** do statement na fonte (`0..0` = desconhecido).
+/// Os tracebacks continuam a usar `line`; o `span` é a fundação para diagnósticos
+/// com contexto+caret (fase 2 do plano de spans).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spanned<T> {
     pub line: u32,
+    pub span: Span,
     pub node: T,
+}
+
+impl<T> Spanned<T> {
+    /// Constrói um nó **sem span conhecido** (`0..0`) — para AST sintética
+    /// (testes, desugaring em runtime) onde não há fonte associada.
+    pub fn no_span(line: u32, node: T) -> Self {
+        Spanned { line, span: 0..0, node }
+    }
 }
 
 /// Um bloco é uma sequência de statements (corpo de função, `if`, `for`), cada um
@@ -56,7 +71,8 @@ pub enum Expr {
         end: Box<Expr>,
         inclusive: bool,
     },
-    Ident(String),
+    /// Um identificador, com o span (bytes) do token na fonte (`0..0` = sintético).
+    Ident(String, Span),
     Unary {
         op: UnOp,
         expr: Box<Expr>,
@@ -384,6 +400,8 @@ pub enum Type {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Param {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub ty: Option<Type>,
 }
 
@@ -400,6 +418,8 @@ pub struct Field {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub implements: Vec<String>,
     pub fields: Vec<Field>,
     pub methods: Vec<Function>,
@@ -431,6 +451,8 @@ pub struct Contract {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StructDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub fields: Vec<Field>,
     pub annotations: Vec<String>,
     pub doc: Option<String>,
@@ -492,13 +514,23 @@ pub struct CheckpointDecl {
     pub doc: Option<String>,
 }
 
+/// Um `import módulo [as alias]` de topo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    /// Módulo a carregar (`import log` → `"log"`; o primeiro segmento de um
+    /// caminho com pontos: `import a.b` → `"a"`).
+    pub module: String,
+    /// Nome a que o módulo fica ligado no scope. Sem `as`, é o próprio módulo.
+    pub binding: String,
+    /// Span (bytes) do statement `import ...` completo (`0..0` = desconhecido).
+    pub span: Span,
+}
+
 /// Um programa completo: imports + funções de topo + tipos + contratos.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
-    /// Módulos importados (`import log` → `"log"`). O primeiro segmento de um
-    /// caminho com pontos (`import a.b` → `"a"`).
-    /// `(módulo a carregar, nome a que fica ligado)`. Sem `as`, o binding é o próprio nome.
-    pub imports: Vec<(String, String)>,
+    /// Módulos importados, pela ordem de fonte.
+    pub imports: Vec<Import>,
     pub functions: Vec<Function>,
     pub types: Vec<TypeDecl>,
     pub contracts: Vec<Contract>,
@@ -538,6 +570,8 @@ pub struct EnumVariant {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido/sintético).
+    pub name_span: Span,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub body: Block,

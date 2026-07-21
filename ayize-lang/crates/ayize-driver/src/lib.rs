@@ -80,7 +80,8 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     // Imports não usados → ERRO E0432 (estilo Go). Heurística conservadora: um import
     // `binding` é considerado usado sse `binding.` aparecer em qualquer parte do código
     // (uso por membro, ex.: `math.sqrt(..)`). Só erra quando NUNCA aparece — seguro.
-    for (_module, binding) in &prog.imports {
+    for imp in &prog.imports {
+        let binding = &imp.binding;
         let needle = format!("{binding}.");
         if !src.contains(&needle) {
             diags.push(Diagnostic::error(
