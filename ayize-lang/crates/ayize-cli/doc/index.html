@@ -1220,6 +1220,18 @@ fn main() {
     nn.backward(loss)
     print(loss.value().to_list())
 }</code></pre>
+<p class="note ai"><strong>Divergência é <em>loud</em> por omissão.</strong> Se a loss for não-finita
+(NaN/Inf), <code>nn.backward</code> levanta <code>E0549</code> em vez de corromper silenciosamente
+os gradientes do modelo — um erro codificado e propagado, não um pânico nem um silêncio. Para
+<em>recuperar</em> explicitamente (baixar o <code>lr</code>, restaurar um checkpoint), verifica
+<code>loss.value().is_finite()</code> <strong>antes</strong> do <code>backward</code>:</p>
+<pre><code>for _step in 0..epochs {
+    opt.zero_grad()
+    let loss = nn.mse(nn.matmul(x, w), t)
+    if !loss.value().is_finite() { break }   // divergiu → sai/recupera sem crash
+    nn.backward(loss)
+    opt.step()
+}</code></pre>
 
 <!-- ───── linalg ───── -->
 <h3 id="linalg" class="mod-h">linalg <span class="badge">IA</span></h3>
