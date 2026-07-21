@@ -622,13 +622,16 @@ fn resumo(t) { return "vocab ${t.vocab_size()}" }
 print(resumo(tok))
 print(ids)</code></pre>
 <h3>Formatar sem perdas</h3>
-<p>O <code>ayize fmt</code> é <strong>lossless</strong> (v0.4): reimprime o código na forma
-canónica <em>sem apagar nada</em>. Os <strong>comentários</strong> (<code>//</code> e
-<code>/* */</code>) são preservados (leading ou de fim-de-linha); a <strong>ordem de fonte</strong>
-das declarações de topo é mantida (deixou de reagrupar por categoria); um script mantém-se
-script (não é envolvido num <code>fn main()</code> que a fonte não tinha); e os operadores
-<code>+=</code>/<code>-=</code>/<code>*=</code> e <code>in</code> são impressos tal como foram
-escritos (deixaram de ser desugarados no parser):</p>
+<p>O <code>ayize fmt</code> reimprime o código na forma canónica <strong>sem apagar nada</strong>
+(v0.4): nenhum comentário é perdido nem duplicado (garantido por property-test de
+multiconjunto). Os <strong>comentários</strong> (<code>//</code> e <code>/* */</code>) são
+preservados (leading ou de fim-de-linha); a <strong>ordem de fonte</strong> das declarações de
+topo é mantida (deixou de reagrupar por categoria); um script mantém-se script (não é envolvido
+num <code>fn main()</code> que a fonte não tinha); e os operadores <code>+=</code>/<code>-=</code>/<code>*=</code>
+e <code>in</code> são impressos tal como foram escritos (deixaram de ser desugarados no parser).
+<em>Limitação conhecida:</em> um comentário no fim de um bloco (antes do <code>}</code>) pode migrar
+de escopo — sobrevive sempre, mas a ancoragem a fronteiras de bloco está no roteiro (os blocos
+ainda não guardam a posição do <code>}</code> na AST).</p>
 <pre><code class="shell">$ ayize fmt saudacao.az</code></pre>
 <pre><code>let nome = "Ayize"
 print("olá, ${nome}!")
