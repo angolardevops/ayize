@@ -62,11 +62,27 @@ pub fn broadcast_dims(a: &[Dim], b: &[Dim]) -> Result<Vec<Dim>, TypeError> {
                     });
                 }
             }
-            // Nome vs nome igual: mantém. O resto (nome vs literal, nomes
-            // diferentes) é indemonstrável → permissivo, fica o Named da esquerda.
-            (Dim::Named(_), _) => da.clone(),
-            // Literal (incl. 1) vs nome: fica o Named.
-            (_, Dim::Named(_)) => db.clone(),
+            // Nome vs o MESMO nome: mantém. Nomes DIFERENTES: o resultado é
+            // indemonstrável (n pode ser 1 → resultado m; m pode ser 1 → n) —
+            // comprometermo-nos com um deles sobre-rejeitava programas correctos
+            // na unificação a jusante (ex.: `let c: tensor<f32>[m] = a + b`).
+            // Toda a forma passa a DESCONHECIDA (gradual).
+            (Dim::Named(x), Dim::Named(y)) => {
+                if x == y {
+                    da.clone()
+                } else {
+                    return Ok(Vec::new());
+                }
+            }
+            // Nome vs literal ≠ 1: se o runtime aceitar, o resultado é EXACTAMENTE
+            // o literal (o nome só pode ser 1 ou o literal) — mais preciso que
+            // devolver o nome. Literal 1 vs nome: fica o nome.
+            (Dim::Named(_), Dim::Lit(y)) => {
+                if *y == 1 { da.clone() } else { db.clone() }
+            }
+            (Dim::Lit(x), Dim::Named(_)) => {
+                if *x == 1 { db.clone() } else { da.clone() }
+            }
         };
         out.push(d);
     }

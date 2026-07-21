@@ -51,8 +51,20 @@ fn main() {
     let target = linalg.vector([1.0, 2.0])
     print((va - target).value().to_list())
     print((target - va).value().to_list())
+    grad_misto()
 }
 
 fn sub_bias(a: tensor<f32>[2, 3], b: tensor<f32>[3]) -> tensor<f32>[2, 3] {
     return a - b + 1
 }
+
+// gradiente ATRAVÉS do caminho misto Var⊗Tensor (a folha constante não pode
+// desligar o grafo): loss = sum((va - alvo)*(va - alvo)); d/dva = 2*(va - alvo).
+fn grad_misto() {
+    let va = nn.param(linalg.vector([3.0, 5.0]))
+    let alvo = linalg.vector([1.0, 2.0])
+    let diff = va - alvo
+    nn.backward(nn.sum(diff * diff))
+    print(va.grad().to_list())   // [4.0, 6.0]
+}
+
