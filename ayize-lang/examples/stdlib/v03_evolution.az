@@ -23,13 +23,13 @@ struct GPTConfig {
 
 // ── 2. contract — comportamento puro ─────────────────────────────────────────
 contract Trainable {
-    fn train(dataset) -> string
-    fn predict(input) -> int
+    fn train(self, dataset) -> string
+    fn predict(self, input) -> int
 }
 
 contract Serializable {
-    fn save(path)
-    fn load(path)
+    fn save(self, path)
+    fn load(self, path)
 }
 
 // ── 3. type + impl — separação struct/implementação ──────────────────────────
@@ -37,25 +37,25 @@ type GPTClassifier {
     config: string
     num_classes: int
     // `self` é o tipo-proxy quando chamado como GPTClassifier.new(...)
-    fn new(self, _vocab_size, _hidden, _layers, nc) -> GPTClassifier {
+    fn new(_self, _vocab_size, _hidden, _layers, nc) -> GPTClassifier {
         return GPTClassifier { config: "gpt", num_classes: nc }
     }
 }
 
 impl Trainable for GPTClassifier {
-    fn train(self, dataset) -> string {
+    fn train(_self, dataset) -> string {
         return "trained on ${dataset}"
     }
-    fn predict(self, _input) -> int {
+    fn predict(_self, _input) -> int {
         return 1
     }
 }
 
 impl Serializable for GPTClassifier {
-    fn save(self, path) {
+    fn save(_self, path) {
         print("Saved model to ${path}")
     }
-    fn load(self, path) {
+    fn load(_self, path) {
         print("Loaded model from ${path}")
     }
 }

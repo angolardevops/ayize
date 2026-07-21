@@ -1,24 +1,42 @@
-// Uso do módulo `net` da stdlib (API .az): sockets TCP/UDP. NOTA: design da
-// superfície — a implementação real e testada está em
-// crates/ayize-stdlib/src/net.rs (Rust). Um TcpStream é Reader+Writer, por isso
-// encaixa no tronco: io.copy(a, b) faz proxy entre ligações.
+// Sockets TCP na superfície .az (`net`): um cliente e um servidor de eco no MESMO
+// programa, ligados por loopback numa porta EFÉMERA (`127.0.0.1:0` → o SO escolhe a
+// porta, sem colisões e sem rede externa). A implementação real está em
+// crates/ayize-stdlib/src/net.rs (Rust), testada por integração.
+//
+// O `accept()` bloqueia até um cliente ligar, por isso o servidor corre numa
+// OS-thread REAL (`spawn go`) enquanto a `main` faz de cliente. Um `TcpStream` é
+// Reader+Writer (send/recv), logo encaixa no tronco componível da stdlib.
+//
+// CORRE: ayize run net.az
 
 import net
-import io
+
+// Servidor de eco: aceita UMA ligação, devolve o que recebe, e fecha.
+fn echo_once(listener) {
+    let (conn, _peer) = listener.accept()?     // bloqueia até o cliente ligar
+    let pedido = conn.recv(4096)?              // lê o pedido (lista de bytes)
+    conn.send(pedido)?                          // eco: escreve-o de volta
+    conn.close()
+}
 
 fn main() {
-    // ── cliente TCP ──
-    let conn = net.dial("127.0.0.1:8080")?
-    net.send(conn, "GET / HTTP/1.0\r\n\r\n".bytes())?
-    let resposta = net.recv(conn, 4096)?
-    print("recebi ${resposta.len()} bytes")
+    // Porta efémera no loopback: o `listen` já faz bind+listen, por isso a ligação
+    // do cliente entra no backlog mesmo antes de o servidor chegar ao `accept()`.
+    let listener = net.listen("127.0.0.1:0")?
+    let addr = listener.local_addr()?
 
-    // ── servidor TCP de eco (compõe com o tronco) ──
-    let listener = net.listen("127.0.0.1:9000")?
-    loop {
-        let c = listener.accept()?
-        spawn {
-            io.copy(c, c)   // eco: lê do cliente, escreve de volta
-        }
-    }
+    // Servidor numa OS-thread real (o `accept` bloqueia — `spawn go` = paralelo M:N).
+    let servidor = spawn go echo_once(listener)
+
+    // Cliente: liga, envia, recebe o eco de volta.
+    let conn = net.dial(addr)?
+    conn.send("olá ayize".bytes())?
+    let resposta = conn.recv(4096)?
+    conn.close()
+
+    let texto = from_bytes(resposta)?
+    print("cliente → servidor → cliente (eco): ${resposta.len()} bytes = \"${texto}\"")
+
+    servidor.wait()                             // junta o servidor (eco concluído)
+    print("eco loopback: ok")
 }

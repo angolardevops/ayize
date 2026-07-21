@@ -1348,22 +1348,27 @@ fn main() {
 
 <!-- ───── deploy ───── -->
 <h3 id="deploy" class="mod-h">deploy <span class="badge">IA</span></h3>
-<p>Empacota e serve um modelo treinado.</p>
+<p>Monta os <strong>descritores</strong> de empacotamento e de serving de um modelo
+treinado. A superfície <code>.az</code> devolve a configuração (<code>PackageInfo</code> /
+<code>ServeConfig</code>, sem escrever ficheiros nem abrir sockets); o empacotamento e o
+servidor HTTP reais vivem em <code>crates/ayize-stdlib</code> (Rust).</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>deploy.serve</code></td><td><code>(model, addr: string) -&gt; Result&lt;nil&gt;</code></td><td>serve o modelo num endpoint HTTP</td></tr>
-  <tr><td><code>deploy.package</code></td><td><code>(model, path: string) -&gt; Result&lt;nil&gt;</code></td><td>empacota o modelo + metadados num artefacto</td></tr>
+  <tr><td><code>deploy.serve</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor do endpoint HTTP (campos <code>.port</code>, <code>.kind</code>)</td></tr>
+  <tr><td><code>deploy.package</code></td><td><code>(model, path: string) -&gt; PackageInfo</code></td><td>descritor do artefacto (campos <code>.path</code>, <code>.kind</code>)</td></tr>
 </table>
 <pre><code>import deploy
 import gpt
 
 fn main() {
     let m = gpt.new(13, 32, 56, 64, 4, 7)
-    deploy.package(m, "dist/modelo.azpkg")?   // artefacto: pesos + metadados
-    // deploy.serve(m, "127.0.0.1:8099")       // serve em produção
+
+    let pkg = deploy.package(m, path: "dist/modelo.azpkg")   // descritor do artefacto
+    print("package: ${pkg.path} (${pkg.kind})")             // dist/modelo.azpkg (package)
+
+    let svc = deploy.serve(m, port: 8099)                    // descritor do endpoint
+    print("serve:   porta ${svc.port} (${svc.kind})")       // porta 8099 (serve)
 }</code></pre>
-<pre><code class="shell">$ ayize run deploy.az
-packaged 'dist/modelo.azpkg' (pesos + config + tokenizer)</code></pre>
 
 <!-- ───── dist ───── -->
 <h3 id="dist" class="mod-h">dist <span class="badge">IA</span></h3>
@@ -1393,11 +1398,15 @@ resultado é idêntico ao treino full-batch (propriedade testada).</p>
 
 <!-- ───── serve ───── -->
 <h3 id="serve" class="mod-h">serve <span class="badge">IA</span></h3>
-<p>Serve um modelo com uma API <strong>compatível com OpenAI</strong> (chat/completions).</p>
+<p>Monta um <strong>descritor</strong> de servidor <strong>compatível com OpenAI</strong>
+(<code>/v1/chat/completions</code> + <code>/v1/models</code>) a partir de um modelo. A
+superfície <code>.az</code> devolve a configuração (<code>ServeConfig</code>, sem abrir
+sockets); o servidor HTTP real (HTTP/1.1 + protocolo OpenAI, streaming SSE) vive em
+<code>crates/ayize-stdlib/src/serve.rs</code> (Rust), testado por integração TCP.</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>serve.openai</code></td><td><code>(model, addr: string) -&gt; Result&lt;nil&gt;</code></td><td>expõe um endpoint <code>/v1/chat/completions</code></td></tr>
-  <tr><td><code>serve.model</code></td><td><code>(model, addr: string, opts?: map) -&gt; Result&lt;nil&gt;</code></td><td>serve com opções (porta, batching)</td></tr>
+  <tr><td><code>serve.openai</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor compat OpenAI (campos <code>.api</code>, <code>.port</code>)</td></tr>
+  <tr><td><code>serve.model</code></td><td><code>(model, port: int) -&gt; ServeConfig</code></td><td>descritor do servidor nativo</td></tr>
 </table>
 <pre><code>import serve
 import gpt
@@ -1405,24 +1414,16 @@ import gpt
 fn main() {
     let m = gpt.model(vocab_size: 13, seq_len: 8, embedding_dim: 32,
                       hidden_dim: 64, heads: 2, layers: 1)
-    print("modelo pronto (${m.n_layers()} bloco(s))")
 
-    // serve.openai(m, "127.0.0.1:8000")   // descomenta para activar o endpoint
+    let app = serve.openai(m, port: 8080)   // descritor — não abre sockets
+    print("api:  ${app.api}")               // openai
+    print("port: ${app.port}")              // 8080
 }</code></pre>
-<p>Com o servidor a correr, qualquer cliente compatível com OpenAI funciona:</p>
-<pre><code class="shell">$ ayize run server.az &amp;
-$ curl http://127.0.0.1:8000/v1/chat/completions \
+<p>O servidor HTTP real (Rust-side) responde a qualquer cliente compatível com OpenAI —
+a forma da resposta <code>chat.completion</code> é a que estes clientes esperam:</p>
+<pre><code class="shell">$ curl http://127.0.0.1:8080/v1/chat/completions \
   -H 'Content-Type: application/json' \
   -d '{"messages": [{"role": "user", "content": "olá"}]}'</code></pre>
-<p>Com opções de batching, usa <code>serve.model</code>:</p>
-<pre><code>import serve
-import gpt
-
-fn main() {
-    let m = gpt.model(vocab_size: 13, seq_len: 8, embedding_dim: 32,
-                      hidden_dim: 64, heads: 2, layers: 1)
-    // serve.model(m, "0.0.0.0:8000", { "max_batch": 8, "max_tokens": 256 })
-}</code></pre>
 
 <!-- ═══════════════════════ MÓDULOS UTILITÁRIOS ═══════════════════════ -->
 <h2>Apêndices · Módulos utilitários</h2>
