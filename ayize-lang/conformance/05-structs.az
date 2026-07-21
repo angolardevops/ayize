@@ -1,5 +1,8 @@
-type Conta {
+struct Conta {
     saldo: int
+}
+
+impl Conta {
     fn deposita(self, x: int) -> int { self.saldo = self.saldo + x  return self.saldo }
 }
 fn main() {

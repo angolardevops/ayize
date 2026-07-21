@@ -1,7 +1,10 @@
-// Declarações AI v0.3: model / dataset / checkpoint — hoje avaliam para structs
-// de configuração com acesso a campos. NOTA DE ROADMAP: o painel aprovou demover
-// dataset/checkpoint para a stdlib e dar semântica real ao model em v0.4 — o PR
-// dessa mudança TEM de actualizar este teste conscientemente (é essa a função dele).
+// Declarações AI v0.3: model / dataset / checkpoint — avaliam para structs de
+// configuração com acesso a campos. ACTUALIZAÇÃO CONSCIENTE (surface cleanup v0.4):
+// dataset/checkpoint ficaram DEPRECADOS — dão o aviso W0022 (stderr) mas continuam
+// a correr (deprecação, não remoção); a remoção real é v0.5, altura em que este
+// teste migra para `data.dataset(...)` / `checkpoint.save/load`. O `model` NÃO foi
+// demovido (mantém-se como struct de configuração). O stdout abaixo é intacto: a
+// deprecação não muda o runtime, só emite avisos. É essa a função deste tripwire.
 model GPTMini {
     vocab_size: 8
     layers: 2

@@ -414,13 +414,22 @@ let triplo = vezes(3)
 print(triplo(10))                      // 30</code></pre>
 
 <h2 id="structs">Tour · Structs e métodos</h2>
-<p>Um <code>type</code> agrupa campos e métodos. O primeiro parâmetro <code>self</code> dá acesso à
-instância. Um <code>contract</code> é uma interface estrutural (estilo Go); anotar <code>: Forma</code>
+<p>Um <code>struct</code> agrupa os campos (dados puros); os métodos chegam por um bloco
+<code>impl</code> separado. O primeiro parâmetro <code>self</code> dá acesso à instância. Um
+<code>contract</code> é uma interface estrutural (estilo Go); anotar <code>impl Forma for Circulo</code>
 pede ao compilador para <strong>verificar</strong> a conformância (E0560 se faltar um método).</p>
-<pre><code>type Conta {
+<div class="warn" style="border-left:4px solid #d08; padding:.4em .8em; margin:.6em 0; background:rgba(210,0,120,.06)">
+<strong>Deprecado (v0.4 → erro em v0.5):</strong> o <code>type</code> de <em>registo</em>
+(<code>type N { campos … métodos }</code>) está deprecado — dá o aviso <a href="#errors"><code>W0021</code></a>.
+O <code>struct</code>+<code>impl</code> atingiu paridade total (contratos, chamadas estáticas,
+JIT/AOT, LSP). Corrige um ficheiro inteiro com <code>ayize fix &lt;ficheiro&gt;</code>
+(reescrita textual, preserva a formatação); <code>ayize fix --check</code> mostra só o diff.</div>
+<pre><code>struct Conta {
     dono: string
     saldo: int
+}
 
+impl Conta {
     /// Deposita e devolve o novo saldo.
     fn deposita(self, x) {
         self.saldo = self.saldo + x
@@ -432,8 +441,11 @@ contract Forma {
     fn area(self) -&gt; float
 }
 
-type Circulo : Forma {
+struct Circulo {
     r: float
+}
+
+impl Forma for Circulo {
     fn area(self) -&gt; float { return 3.14159 * self.r * self.r }
 }
 
@@ -876,8 +888,8 @@ fn main() {
 }</code></pre>
 
 <h3 id="model-decl">model — configuração AI declarativa</h3>
-<p><code>model</code> cria um struct de configuração acessível por nome. Em v0.4 o compilador
-irá gerar <code>train/predict/save/load</code> automaticamente.</p>
+<p><code>model</code> cria um struct de configuração acessível por nome (os campos lêem-se
+com <code>Nome.campo</code>). <strong>Hoje é só isso</strong>: não gera <code>train</code>/<code>predict</code>/<code>save</code>/<code>load</code> — para treinar e inferir usa a API AI-native da stdlib (<code>gpt.model(...)</code>, <code>train</code>, <code>infer</code>). O <code>model</code> <em>não</em> está deprecado.</p>
 <pre><code>model GPT {
     vocab_size:  50000
     hidden_size: 4096
@@ -890,30 +902,19 @@ fn main() {
     print(GPT.layers)        // 32
 }</code></pre>
 
-<h3 id="graph-decl">graph — grafo computacional declarativo</h3>
-<pre><code>graph TextPipeline {
-    input -&gt; embedding -&gt; transformer -&gt; norm -&gt; output
-}
+<h3 id="graph-decl">graph — <span style="color:#d08">deprecado</span> (v0.4 → removido v0.5)</h3>
+<div class="warn" style="border-left:4px solid #d08; padding:.4em .8em; margin:.6em 0; background:rgba(210,0,120,.06)">
+<strong>Deprecado (<a href="#errors"><code>W0022</code></a>):</strong> o <code>graph</code> avalia
+para um struct inerte e <em>descarta os args dos nós</em> — não constrói nada real.
+Compõe pipelines com o operador <code>|&gt;</code>, que executa de facto:
+<pre><code>let saida = entrada |&gt; embedding |&gt; transformer |&gt; norm</code></pre></div>
 
-fn main() {
-    print(TextPipeline.nodes)  // [input, embedding, transformer, norm, output]
-}</code></pre>
-
-<h3 id="dataset-decl">dataset + checkpoint — configuração de dados e persistência</h3>
-<pre><code>dataset MNIST {
-    source: "mnist.jsonl"
-    split:  0.8
-}
-
-checkpoint GPTCkpt {
-    path:  "./checkpoints"
-    every: 1000
-}
-
-fn main() {
-    print(MNIST.split)         // 0.8
-    print(GPTCkpt.every)      // 1000
-}</code></pre>
+<h3 id="dataset-decl">dataset + checkpoint — <span style="color:#d08">deprecados</span> (v0.4 → removidos v0.5)</h3>
+<div class="warn" style="border-left:4px solid #d08; padding:.4em .8em; margin:.6em 0; background:rgba(210,0,120,.06)">
+<strong>Deprecados (<a href="#errors"><code>W0022</code></a>):</strong> os construtos
+<code>dataset</code> e <code>checkpoint</code> duplicam funções reais da stdlib. Usa-as directamente:
+<pre><code>let ds = data.dataset([data.example(input: [1, 2], label: 0)])
+checkpoint.save(model, "./checkpoints/gpt.safetensors")?</code></pre></div>
 
 <h3 id="annotations">@annotations — macros semânticas</h3>
 <pre><code>@model
@@ -2102,6 +2103,18 @@ ser identifiers normais. Código que as usava como nomes de método (<code>x.wit
 <p class="note">Nota: <code>struct</code>, <code>impl</code>, <code>model</code>, <code>graph</code>,
 <code>dataset</code>, <code>checkpoint</code> foram <strong>adicionados</strong>
 em v0.3 como keywords com produções reais no parser.</p>
+
+<h3 id="keywords-deprecated">Keywords deprecadas em v0.4 (removidas em v0.5)</h3>
+<p>Continuam a <strong>parsear e a correr</strong> em v0.4 — só dão um aviso
+(<a href="#errors"><code>W0022</code></a>) que não bloqueia <code>run</code>. Em v0.5 passam a erro.</p>
+<table>
+  <tr><th>Keyword</th><th>Porquê deprecada</th><th>Substituição (existe hoje)</th></tr>
+  <tr><td><code>graph</code></td><td>avalia para um struct inerte e <em>descarta os args dos nós</em> — não constrói nada</td><td><code>|&gt;</code> compõe pipelines e executa de facto</td></tr>
+  <tr><td><code>dataset</code></td><td>struct de configuração inerte; duplica a stdlib</td><td><code>data.dataset([data.example(...)])</code></td></tr>
+  <tr><td><code>checkpoint</code></td><td>struct de configuração inerte; duplica a stdlib</td><td><code>checkpoint.save(model, path)</code> / <code>checkpoint.load(...)</code></td></tr>
+</table>
+<p class="note">Nota: o <code>model</code> <strong>não</strong> é deprecado — mantém-se como
+struct de configuração acessível por nome (o caminho para lhe dar semântica AI real fica para depois).</p>
 
 <h3>Catálogo de erros (selecção E04xx/E05xx)</h3>
 <p>Os erros são <strong>verificados</strong> (compile-time quando possível) e nunca silenciosos. Uma

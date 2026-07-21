@@ -83,7 +83,10 @@ model MiniGPT {
     heads:       2
 }
 
-// ── 6. graph — grafo computacional declarativo ───────────────────────────────
+// ── 6. graph — DEPRECADO (W0022, v0.4 → removido v0.5) ────────────────────────
+// O `graph` avalia para um struct inerte e descarta os args dos nós. Para pipelines
+// reais que EXECUTAM, usa o operador `|>` (ex.: `entrada |> embedding |> transformer`).
+// Mantido aqui só como catálogo histórico dos construtos v0.3.
 graph TextPipeline {
     input -> embedding -> transformer -> norm -> output
 }
@@ -92,13 +95,15 @@ graph ClassifierPipeline {
     input -> tokenize -> encode -> classify -> output
 }
 
-// ── 7. dataset — dataset AI de primeira classe ───────────────────────────────
+// ── 7. dataset — DEPRECADO (W0022, v0.4 → removido v0.5) ──────────────────────
+// Substituição real: `data.dataset([data.example(...)])` (ver a secção 9 do main).
 dataset MNIST {
     source: "mnist.jsonl"
     split:  0.8
 }
 
-// ── 8. checkpoint — configuração de checkpoint ───────────────────────────────
+// ── 8. checkpoint — DEPRECADO (W0022, v0.4 → removido v0.5) ───────────────────
+// Substituição real: `checkpoint.save(model, path)` / `checkpoint.load(...)`.
 checkpoint GPTCheckpoint {
     path:  "./checkpoints/gpt"
     every: 1000
