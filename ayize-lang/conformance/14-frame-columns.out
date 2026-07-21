@@ -25,5 +25,8 @@ a,b
 3,
 4,5
 
+{a: int, b: float, c: string}
+[0, 2]
+[3, 2]
 1
 1
