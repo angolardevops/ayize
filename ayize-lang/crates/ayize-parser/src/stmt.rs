@@ -416,36 +416,14 @@ impl Parser {
                             .error("the left-hand side of '=' must be a name, a field, or an index")),
                     }
                 } else if let Some(op) = self.peek().and_then(compound_op) {
-                    // Atribuição composta: `lhs += rhs` ≡ `lhs = lhs + rhs` (açúcar).
+                    // Atribuição composta: `lhs op= rhs`. NÃO é desugarada aqui — vira um
+                    // `Stmt::CompoundAssign` para o avaliador avaliar o lugar UMA vez (a
+                    // desugaring antiga clonava o lugar e avaliava `a[f()]` duas vezes).
                     self.advance();
                     let rhs = self.parse_expr(0)?;
-                    match e {
-                        Expr::Ident(name, span) => {
-                            let value = Expr::Binary {
-                                op,
-                                left: Box::new(Expr::Ident(name.clone(), span)),
-                                right: Box::new(rhs),
-                            };
-                            Ok(Stmt::Assign { name, value })
-                        }
-                        Expr::Field { base, name } => {
-                            let value = Expr::Binary {
-                                op,
-                                left: Box::new(Expr::Field { base: base.clone(), name: name.clone() }),
-                                right: Box::new(rhs),
-                            };
-                            Ok(Stmt::SetField { object: *base, field: name, value })
-                        }
-                        Expr::Index { base, index } => {
-                            let value = Expr::Binary {
-                                op,
-                                left: Box::new(Expr::Index {
-                                    base: base.clone(),
-                                    index: index.clone(),
-                                }),
-                                right: Box::new(rhs),
-                            };
-                            Ok(Stmt::SetIndex { base: *base, index: *index, value })
+                    match &e {
+                        Expr::Ident(..) | Expr::Field { .. } | Expr::Index { .. } => {
+                            Ok(Stmt::CompoundAssign { target: e, op, value: rhs })
                         }
                         _ => Err(self.error(
                             "the left-hand side of a compound assignment must be a name, a field, or an index",

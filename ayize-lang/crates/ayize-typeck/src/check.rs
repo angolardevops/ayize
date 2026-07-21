@@ -204,6 +204,8 @@ impl Infer {
                     }
                     // Pipeline: o tipo é o do destino (simplificado nesta fase).
                     BinOp::Pipe => Ok(self.resolve(&rt)),
+                    // `a in b` — pertença; devolve sempre bool (o contentor fica gradual).
+                    BinOp::In => Ok(Ty::Bool),
                 }
             }
 

@@ -339,6 +339,11 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             if matches!(op, BinOp::And | BinOp::Or) {
                 return eval_logical(op, left, right, env);
             }
+            // `a in b` — pertença. Reproduz `b.contains(a)`; extraído para `#[inline(never)]`
+            // para não engordar o frame de `eval_expr`.
+            if matches!(op, BinOp::In) {
+                return eval_in(left, right, env);
+            }
             let l = eval_expr(left, env)?;
             let r = eval_expr(right, env)?;
             apply_binop(op, l, r)
@@ -1581,6 +1586,104 @@ fn match_ctor(name: &str, args: &[Pattern], v: &Value) -> Option<Vec<(String, Va
 }
 
 /// Executa um statement. `Ok(None)` = continua; `Ok(Some(Flow::Return))` = sai do bloco.
+/// `alvo op= valor` — atribuição composta. O LUGAR é avaliado UMA só vez (a desugaring
+/// antiga clonava o lugar e avaliava `a[f()]` duas vezes — bug de efeito lateral duplicado).
+/// Lê o valor actual, aplica `op`, escreve de volta. `#[inline(never)]` para manter o frame
+/// de `exec_stmt` pequeno (recursão profunda).
+#[inline(never)]
+fn exec_compound_assign(
+    target: &Expr,
+    op: &BinOp,
+    value: &Expr,
+    env: &Env,
+) -> EvalResult<Option<Flow>> {
+    match target {
+        Expr::Ident(name, _) => {
+            let cur = eval_expr(target, env)?;
+            let rhs = eval_expr(value, env)?;
+            let new = apply_binop(op, cur, rhs)?;
+            if !assign(env, name, new) {
+                return Err(rt(Code::E0426,
+                    format!("cannot assign to `{name}`: it was not declared (use `let {name} = …`)"),
+                ));
+            }
+            Ok(None)
+        }
+        Expr::Field { base, name: field } => {
+            let obj = eval_expr(base, env)?; // base avaliado UMA vez
+            match &obj {
+                Value::Struct { type_name: tn, fields } => {
+                    let cur = fields.borrow().get(field).cloned().ok_or_else(|| {
+                        rt(Code::E0541, format!("struct `{tn}` has no field `{field}`"))
+                    })?;
+                    let rhs = eval_expr(value, env)?;
+                    let new = apply_binop(op, cur, rhs)?;
+                    fields.borrow_mut().insert(field.clone(), new);
+                    Ok(None)
+                }
+                other => Err(rt(Code::E0540,
+                    format!("cannot set field `{field}` on {}", type_name(other)),
+                )),
+            }
+        }
+        Expr::Index { base, index } => {
+            let b = eval_expr(base, env)?; // base avaliado UMA vez
+            let i = eval_expr(index, env)?; // índice avaliado UMA vez (fix do double-eval)
+            match (&b, &i) {
+                (Value::List(xs), Value::Int(idx)) => {
+                    let len = xs.borrow().len();
+                    let pos = norm_index(*idx, len).ok_or_else(|| {
+                        rt(Code::E0502,
+                            format!("index {idx} out of range: the list has {len} elements"))
+                    })?;
+                    let cur = xs.borrow()[pos].clone();
+                    let rhs = eval_expr(value, env)?;
+                    let new = apply_binop(op, cur, rhs)?;
+                    xs.borrow_mut()[pos] = new;
+                    Ok(None)
+                }
+                (Value::Map(m), Value::Str(key)) => {
+                    let cur = m
+                        .borrow()
+                        .iter()
+                        .find(|(k, _)| k.as_str() == key.as_str())
+                        .map(|(_, v)| v.clone())
+                        .ok_or_else(|| rt(Code::E0553, format!("key `{key}` not found")))?;
+                    let rhs = eval_expr(value, env)?;
+                    let new = apply_binop(op, cur, rhs)?;
+                    if let Some((_, slot)) =
+                        m.borrow_mut().iter_mut().find(|(k, _)| k.as_str() == key.as_str())
+                    {
+                        *slot = new;
+                    }
+                    Ok(None)
+                }
+                (b, i) => Err(rt(Code::E0540,
+                    format!("cannot index-assign `{}[{}]`", type_name(b), type_name(i)),
+                )),
+            }
+        }
+        _ => Err(rt(Code::E0540,
+            "the target of a compound assignment must be a name, a field, or an index",
+        )),
+    }
+}
+
+/// `a in b` ≡ `b.contains(a)` — reproduz o despacho EXACTO de método (listas/strings/
+/// mapas/sets e métodos `contains` de `type`). `#[inline(never)]` para não engordar o
+/// frame de `eval_expr`.
+#[inline(never)]
+fn eval_in(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
+    let call = Expr::Call {
+        callee: Box::new(Expr::Field {
+            base: Box::new(right.clone()),
+            name: "contains".into(),
+        }),
+        args: vec![CallArg::Positional(left.clone())],
+    };
+    eval_expr(&call, env)
+}
+
 fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
     match stmt {
         Stmt::Let { name, value, .. } => {
@@ -1684,6 +1787,10 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 )),
             }
         }
+        // `alvo op= valor` — atribuição composta. Extraído para um helper `#[inline(never)]`
+        // para NÃO engordar o frame de `exec_stmt` (a recursão profunda bateria no stack
+        // overflow antes do limite E0522 — a mesma razão de `eval_logical`).
+        Stmt::CompoundAssign { target, op, value } => exec_compound_assign(target, op, value, env),
         Stmt::Expr(e) => {
             eval_expr(e, env)?;
             Ok(None)
@@ -2353,5 +2460,6 @@ fn op_sym(op: &BinOp) -> &'static str {
         And => "&&",
         Or => "||",
         Pipe => "|>",
+        In => "in",
     }
 }

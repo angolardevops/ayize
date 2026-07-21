@@ -272,6 +272,10 @@ fn collect_uses_stmt(s: &ayize_parser::ast::Stmt, out: &mut std::collections::Ha
             collect_uses_expr(index, out);
             collect_uses_expr(value, out);
         }
+        Stmt::CompoundAssign { target, value, .. } => {
+            collect_uses_expr(target, out);
+            collect_uses_expr(value, out);
+        }
         Stmt::Return(Some(e)) | Stmt::Defer(e) | Stmt::Spawn(e) | Stmt::Expr(e) => {
             collect_uses_expr(e, out)
         }

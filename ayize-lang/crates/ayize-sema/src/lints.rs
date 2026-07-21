@@ -207,6 +207,11 @@ fn lint_stmt(
                 ));
             }
         }
+        Stmt::CompoundAssign { target, value, .. } => {
+            // `alvo op= valor` — não há auto-atribuição a assinalar; só W0006 nas sub-exprs.
+            check_self_compare(target, out);
+            check_self_compare(value, out);
+        }
         Stmt::SetField {
             object,
             field,
@@ -517,6 +522,10 @@ fn stmt_self_compare(stmt: &Stmt, out: &mut Vec<Diagnostic>) {
         Stmt::SetIndex { base, index, value } => {
             check_self_compare(base, out);
             check_self_compare(index, out);
+            check_self_compare(value, out);
+        }
+        Stmt::CompoundAssign { target, value, .. } => {
+            check_self_compare(target, out);
             check_self_compare(value, out);
         }
         Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {

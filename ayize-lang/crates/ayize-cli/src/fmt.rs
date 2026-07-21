@@ -513,6 +513,10 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         Stmt::SetIndex { base, index, value } => {
             format!("{}[{}] = {}", fmt_expr(base, 15), fmt_expr(index, 0), fmt_expr(value, 0))
         }
+        // `alvo op= valor` — impresso como foi escrito (`+=`, `-=`, …), sem re-desugarar.
+        Stmt::CompoundAssign { target, op, value } => {
+            format!("{} {}= {}", fmt_expr(target, 0), op_sym(op), fmt_expr(value, 0))
+        }
         Stmt::Return(Some(e)) => format!("return {}", fmt_expr(e, 0)),
         Stmt::Return(None) => "return".to_string(),
         Stmt::If {
@@ -672,7 +676,7 @@ fn op_bp(op: &BinOp) -> u8 {
         Pipe => 1,
         Or => 3,
         And => 5,
-        Eq | Ne | Lt | Gt | Le | Ge => 7,
+        Eq | Ne | Lt | Gt | Le | Ge | In => 7,
         Add | Sub => 9,
         Mul | Div | Mod | MatMul => 11,
         Pow => 13,
@@ -698,6 +702,7 @@ fn op_sym(op: &BinOp) -> &'static str {
         And => "&&",
         Or => "||",
         Pipe => "|>",
+        In => "in",
     }
 }
 
