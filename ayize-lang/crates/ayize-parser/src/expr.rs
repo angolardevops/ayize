@@ -144,10 +144,13 @@ impl Parser {
             self.advance(); // consome o operador
             let right = self.parse_expr(r_bp)?;
             left = if matches!(tok, Token::In) {
-                // `a in b` ≡ `b.contains(a)` (listas/strings/mapas têm `contains`).
-                Expr::Call {
-                    callee: Box::new(Expr::Field { base: Box::new(right), name: "contains".into() }),
-                    args: vec![CallArg::Positional(left)],
+                // `a in b` — pertença. NÃO desugarada aqui (era `b.contains(a)`): fica um
+                // nó `BinOp::In` para o formatter a imprimir como `in` e o avaliador/
+                // compilador reproduzirem a semântica de `contains`.
+                Expr::Binary {
+                    op: BinOp::In,
+                    left: Box::new(left),
+                    right: Box::new(right),
                 }
             } else if matches!(tok, Token::DotDot | Token::DotDotEq) {
                 Expr::Range {

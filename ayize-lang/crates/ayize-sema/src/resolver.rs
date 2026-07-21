@@ -383,6 +383,18 @@ impl Resolver {
                 self.resolve_expr(index);
                 self.resolve_expr(value);
             }
+            Stmt::CompoundAssign { target, value, .. } => {
+                // O alvo é lido E escrito. Um nome-alvo conta como uso + re-atribuição
+                // (precisa de `mut` — W0009); um lugar composto resolve-se como expressão.
+                self.resolve_expr(value);
+                match target {
+                    Expr::Ident(name, _) => {
+                        self.use_name(name, span);
+                        self.mark_reassigned(name);
+                    }
+                    _ => self.resolve_expr(target),
+                }
+            }
             Stmt::Return(Some(e)) => self.resolve_expr(e),
             Stmt::Return(None) => {}
             Stmt::If {

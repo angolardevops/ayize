@@ -241,6 +241,29 @@ const CORPUS: &[(&str, &str)] = &[
         "lista: atribuição indexada",
         "fn main() -> int { let mut xs = [10, 20, 30]  xs[1] = 99  return xs[1] }\n",
     ),
+    // ── Atribuição composta `+=` (etapa 3: `Stmt::CompoundAssign`). O lowering reproduz a
+    //    desugaring antiga (`alvo = alvo op valor`), por isso o backend compilado mantém a
+    //    cobertura de `+=` sobre NOME, ÍNDICE e CAMPO — exactamente como antes da etapa 3. ──
+    (
+        "compound: += sobre nome",
+        "fn main() -> int { let mut s = 0  s += 5  s += 7  return s }\n",
+    ),
+    (
+        "compound: += sobre índice de lista",
+        "fn main() -> int { let mut xs = [1, 2, 3]  xs[1] += 10  return xs[1] }\n",
+    ),
+    (
+        "compound: -= sobre índice de lista",
+        "fn main() -> int { let mut xs = [10, 20, 30]  xs[2] -= 5  return xs[2] }\n",
+    ),
+    (
+        "compound: += sobre campo de struct",
+        "type P { x: int  y: int }\nfn main() -> int { let mut p = P { x: 1, y: 2 }  p.x += 10  return p.x + p.y }\n",
+    ),
+    (
+        "compound: *= sobre nome num laço",
+        "fn main() -> int { let mut n = 1  let mut i = 0  while i < 10 { n *= 2  i += 1 }  return n }\n",
+    ),
     (
         "lista: aliasing sob push (Rc<RefCell>)",
         "fn main() -> int { let xs = [1, 2]  let ys = xs  ys.push(3)  return xs.len() }\n",

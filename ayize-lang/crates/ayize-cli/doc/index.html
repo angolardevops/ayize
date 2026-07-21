@@ -234,7 +234,7 @@ ayize --version    # ayize 0.43.0</code></pre>
   <tr><td><code>ayize repl</code></td><td>REPL interativo (read-eval-print)</td></tr>
   <tr><td><code>ayize new &lt;nome&gt;</code></td><td>cria um projecto novo</td></tr>
   <tr><td><code>ayize check</code></td><td>analisa sem executar (erros, tipos)</td></tr>
-  <tr><td><code>ayize fmt [--check]</code></td><td>formata o código (expande scripts para a forma canónica)</td></tr>
+  <tr><td><code>ayize fmt [--check]</code></td><td>formata o código sem perdas (preserva comentários, ordem e <code>+=</code>/<code>in</code>)</td></tr>
   <tr><td><code>ayize test</code></td><td>corre as funções <code>test_*</code></td></tr>
   <tr><td><code>ayize serve doc [--port N]</code></td><td>abre esta documentação no browser (porta default: 8099)</td></tr>
 </table>
@@ -298,6 +298,12 @@ total = total + x          // ok
 total += x * 2             // composta:  += -= *= /= %=
 let _ignorado = 1          // `_` = intencionalmente não usado
 // y = 1                   // ERRO E0426: 'y' não foi declarado</code></pre>
+<p class="note"><strong>v0.4 — mudança de comportamento:</strong> a atribuição composta
+(<code>a[i] += 1</code>, <code>p.x += 1</code>) avalia o <em>lugar</em> uma só vez. Antes era
+açúcar de parser (<code>a[i] = a[i] + 1</code>) que avaliava o índice/receptor DUAS vezes — em
+<code>xs[f()] += 1</code> a função <code>f()</code> corria duas vezes. Agora corre exactamente
+uma. (<code>+=</code> e <code>in</code> passaram a nós próprios da AST, também para o formatter
+os imprimir tal como foram escritos.)</p>
 <p><strong>Honestidade sobre o <code>mut</code> hoje:</strong> nesta versão o <code>mut</code> é
 <em>advisory</em> — reatribuir uma ligação declarada sem <code>mut</code> emite o aviso
 <code>W0017</code> (<em>assignment to immutable binding</em>), mas o programa corre na mesma.
@@ -615,18 +621,24 @@ fn resumo(t) { return "vocab ${t.vocab_size()}" }
 
 print(resumo(tok))
 print(ids)</code></pre>
-<h3>Expandir para a forma canónica</h3>
-<p>O <code>ayize fmt</code> expande um script para a forma canónica explícita, com
-<code>fn main() { ... }</code>:</p>
+<h3>Formatar sem perdas</h3>
+<p>O <code>ayize fmt</code> é <strong>lossless</strong> (v0.4): reimprime o código na forma
+canónica <em>sem apagar nada</em>. Os <strong>comentários</strong> (<code>//</code> e
+<code>/* */</code>) são preservados (leading ou de fim-de-linha); a <strong>ordem de fonte</strong>
+das declarações de topo é mantida (deixou de reagrupar por categoria); um script mantém-se
+script (não é envolvido num <code>fn main()</code> que a fonte não tinha); e os operadores
+<code>+=</code>/<code>-=</code>/<code>*=</code> e <code>in</code> são impressos tal como foram
+escritos (deixaram de ser desugarados no parser):</p>
 <pre><code class="shell">$ ayize fmt saudacao.az</code></pre>
-<pre><code>fn main() {
-    let nome = "Ayize"
-    print("olá, ${nome}!")
-    for i in 0..3 { print(i * i) }
+<pre><code>let nome = "Ayize"
+print("olá, ${nome}!")
+for i in 0..3 {
+    print(i * i)
 }</code></pre>
-<p class="note">As duas formas são equivalentes — o modo script é açúcar de superfície. Em projectos
-(<code>ayize new</code>) usa-se a forma explícita com <code>fn main()</code>; para um one-shot ou um
-exemplo, o script é mais curto.</p>
+<p class="note">Três invariantes garantem-no (testes de propriedade sobre todo o corpus de
+conformância): <code>parse(fmt(x)) ≡ parse(x)</code>, <code>fmt(fmt(x)) == fmt(x)</code> (idempotência)
+e todo o comentário de <code>x</code> aparece em <code>fmt(x)</code>. A forma explícita com
+<code>fn main()</code> continua válida; o modo script é açúcar de superfície.</p>
 
 <!-- ═══════════════════════ SECÇÃO 4 · AI-NATIVE ═══════════════════════ -->
 <h2 id="ai-native" class="ai">Expressões AI-Native <span class="pill ai">NOVO v0.2.0</span></h2>

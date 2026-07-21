@@ -134,6 +134,14 @@ fn collect_names_block(b: &Block, names: &mut HashSet<String>) {
                 collect_names_expr(index, names);
                 collect_names_expr(value, names);
             }
+            Stmt::CompoundAssign { target, value, .. } => {
+                if let ayize_parser::ast::Expr::Ident(n, _) = target {
+                    names.insert(n.clone());
+                } else {
+                    collect_names_expr(target, names);
+                }
+                collect_names_expr(value, names);
+            }
             Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
                 collect_names_expr(e, names)
             }
@@ -352,6 +360,10 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
             Stmt::SetIndex { base, index, value } => {
                 check_one(base, sp, &scope, out);
                 check_one(index, sp, &scope, out);
+                check_one(value, sp, &scope, out);
+            }
+            Stmt::CompoundAssign { target, value, .. } => {
+                check_one(target, sp, &scope, out);
                 check_one(value, sp, &scope, out);
             }
             Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {

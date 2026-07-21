@@ -627,6 +627,20 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
                 mutate_name(n, bound, fa);
             }
         }
+        Stmt::CompoundAssign { target, value, .. } => {
+            // O alvo é lido E escrito (o lugar aparece dos dois lados).
+            walk_expr(target, bound, fa);
+            walk_expr(value, bound, fa);
+            match target {
+                Expr::Ident(n, _) => mutate_name(n, bound, fa),
+                Expr::Field { base, .. } | Expr::Index { base, .. } => {
+                    if let Expr::Ident(n, _) = base.as_ref() {
+                        mutate_name(n, bound, fa);
+                    }
+                }
+                _ => {}
+            }
+        }
         Stmt::Return(opt) => {
             if let Some(e) = opt {
                 walk_expr(e, bound, fa);
