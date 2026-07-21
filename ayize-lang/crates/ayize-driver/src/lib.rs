@@ -209,7 +209,25 @@ pub fn run_file_display(path: &str) -> Result<String, String> {
 pub fn run_file_diag(path: &str) -> Result<String, ayize_interp::RunError> {
     let p = std::path::PathBuf::from(path);
     on_big_stack("interpreter", move || {
-        ayize_interp::try_run_file_diag(&p).map(|v| format!("{v:?}"))
+        let v = ayize_interp::try_run_file_diag(&p)?;
+        match v {
+            // Um valor de erro no TOPO — `main` termina com `Err(...)`, seja por
+            // `return Err(e)` ou por um `?` propagado até `main` — é uma FALHA do
+            // programa. Sair com sucesso (exit 0) violaria a invariante #1 (erros
+            // nunca silenciosos): um shell veria `$?=0` num parse falhado. Vira um
+            // `RunError` → stderr + exit≠0, como qualquer erro de runtime.
+            ayize_interp::Value::Result(false, inner) => Err(ayize_interp::RunError {
+                code: "E0524".to_string(),
+                msg: format!("the program exited with an error: {}",
+                    ayize_interp::value::display(&inner)),
+                span: (0, 0),
+                trace: Vec::new(),
+            }),
+            // Caso normal: renderiza com `value::display` (a MESMA função do REPL e do
+            // JIT), não com `{:?}` (Debug), que vazava o enum interno (`Int(42)`,
+            // `List([Int(1)])`) ao utilizador.
+            other => Ok(ayize_interp::value::display(&other)),
+        }
     })
 }
 
@@ -286,6 +304,35 @@ mod tests {
         .unwrap();
         let err = run_file_display(dir.join("bad.az").to_str().unwrap()).unwrap_err();
         assert!(err.contains("E0426"), "veio: {err}");
+    }
+
+    #[test]
+    fn run_path_renders_com_display_nao_debug() {
+        // O caminho do CLI (`run_file_diag`) rende o retorno de `main` com
+        // `value::display`, não com `{:?}` (Debug do enum): uma lista imprime
+        // `[1, 2, 3]`, não `List([Int(1), Int(2), Int(3)])`. (Ronda 5, fix Guido.)
+        let dir = std::env::temp_dir().join("ayize_display_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("m.az");
+        std::fs::write(&p, "fn main() { return [1, 2, 3] }\n").unwrap();
+        assert_eq!(run_file_diag(p.to_str().unwrap()).unwrap(), "[1, 2, 3]");
+    }
+
+    #[test]
+    fn top_level_err_e_falha_do_programa() {
+        // Um valor de erro no topo — `main` termina com `Err(...)`, por `return Err`
+        // ou por um `?` propagado — NÃO pode sair com sucesso (invariante #1). O
+        // `run_file_diag` devolve um RunError E0524 (→ stderr + exit≠0 no CLI).
+        let dir = std::env::temp_dir().join("ayize_toplevel_err_test");
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("m.az");
+        std::fs::write(&p, "fn main() { return Err(\"boom\") }\n").unwrap();
+        let e = run_file_diag(p.to_str().unwrap()).unwrap_err();
+        assert_eq!(e.code, "E0524", "veio: {e:?}");
+        assert!(e.msg.contains("boom"), "a mensagem devia trazer o erro: {}", e.msg);
+        // Um `Ok(...)` no topo é sucesso legítimo — NÃO deve virar erro.
+        std::fs::write(&p, "fn main() { return Ok(7) }\n").unwrap();
+        assert_eq!(run_file_diag(p.to_str().unwrap()).unwrap(), "Ok(7)");
     }
 
     #[test]

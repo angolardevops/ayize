@@ -575,6 +575,11 @@ fn op_reshape(t: &Tensor, target: Vec<i64>) -> Result<Tensor, String> {
             let dim = *t.shape.get(i).ok_or_else(|| "Reshape: 0 sem dimensão correspondente".to_string())?;
             dims[i] = dim;
             known *= dim;
+        } else if d < 0 {
+            // Só `-1` (inferir) é uma dimensão negativa legal em ONNX. Um `d < -1`
+            // vindo de um modelo não-confiável faria `d as usize` dar a volta para um
+            // `usize` gigantesco → bomba de alocação a jusante. Recusa explícita.
+            return Err(format!("Reshape: dimensão inválida {d} (só -1 é permitido para inferir)"));
         } else {
             dims[i] = d as usize;
             known *= d as usize;
@@ -943,6 +948,17 @@ mod tests {
         ).unwrap();
         assert_eq!(c1.shape, vec![2, 2]);
         assert_eq!(c1.data, vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn reshape_rejeita_dimensao_negativa_ilegal() {
+        // Um `d < -1` vindo de um modelo não-confiável fazia `d as usize` dar a volta
+        // para um `usize` gigante → bomba de alocação. Só `-1` (inferir) é legal.
+        let t = Tensor { shape: vec![2, 3], data: (0..6).map(|x| x as f64).collect() };
+        let err = op_reshape(&t, vec![-5, 2]).unwrap_err();
+        assert!(err.contains("dimensão inválida"), "veio: {err}");
+        // `-1` continua a funcionar (inferência normal).
+        assert!(op_reshape(&t, vec![-1, 2]).is_ok());
     }
 
     #[test]

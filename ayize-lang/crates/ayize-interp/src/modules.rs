@@ -4269,9 +4269,19 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
     };
     let (vocab, d, block, hidden, heads) =
         (dim(0, "vocab")?, dim(1, "d")?, dim(2, "block_size")?, dim(3, "hidden")?, dim(4, "heads")?);
-    let seed = as_int(args.get(5).ok_or_else(|| crate::codes::err(Code::E0533, "gpt.new expects a seed"))?, "seed")? as u64;
+    // Aridade explícita: 6 args = (…, heads, seed) com n_layers=1 (a forma de
+    // BUILD-AN-LLM); 7 args = (…, heads, n_layers, seed) — permite construir um
+    // transformer com PROFUNDIDADE real (o `Gpt::new` empilha N blocos; o forward
+    // itera sobre todos). Antes o 7.º arg era lido como seed e n_layers ficava preso
+    // em 1 — a doc anunciava um knob que o binding ignorava em silêncio.
+    let (n_layers, seed) = match args.len() {
+        6 => (1usize, as_int(&args[5], "seed")? as u64),
+        7 => (dim(5, "n_layers")?, as_int(&args[6], "seed")? as u64),
+        n => return Err(format!("{}: gpt.new expects 6 (vocab, d, block_size, hidden, heads, seed) \
+             or 7 (…, heads, n_layers, seed) arguments, got {n}", Code::E0533.as_str())),
+    };
     let mut rng = ayize_stdlib::random::Rng::new(seed);
-    Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, 1, &mut rng)))
+    Ok(obj("Gpt", ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, n_layers, &mut rng)))
 }
 
 /// `bpe.from_file(path)` → carrega um tokenizer BPE byte-level de um `tokenizer.json`
