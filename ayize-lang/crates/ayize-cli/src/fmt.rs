@@ -668,6 +668,231 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
     }
 }
 
+// ── Harness de propriedades do formatter (pilar: SEM PERDAS) ──────────────────
+//
+// Três invariantes que um formatter lossless deve honrar, verificadas contra todo o
+// corpus de conformância (`conformance/*.az`) — a fonte de verdade executável:
+//
+//   (a) parse(fmt(src)) ≡ parse(src)   — reimprimir não muda a AST (spans normalizados).
+//   (b) fmt(fmt(src)) == fmt(src)       — idempotência (ponto fixo).
+//   (c) todo o comentário de `src` aparece em fmt(src) — nenhum comentário perdido.
+//
+// Enquanto uma propriedade não estiver satisfeita, o teste correspondente é `#[ignore]`
+// com uma nota: o harness DOCUMENTA a dívida sem partir a CI. À medida que cada etapa
+// do plano lossless aterra, a propriedade passa a *gating* (remove-se o `#[ignore]`).
+#[cfg(test)]
+mod lossless_props {
+    use super::format_program;
+    use ayize_parser::Parser;
+    use std::path::PathBuf;
+
+    /// O directório `conformance/` (corpus de verdade), relativo ao manifesto da crate.
+    fn conformance_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance")
+    }
+
+    /// Todos os `conformance/*.az`, ordenados (determinismo).
+    fn conformance_sources() -> Vec<(String, String)> {
+        let dir = conformance_dir();
+        let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("conformance dir {}: {e}", dir.display()))
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "az"))
+            .collect();
+        cases.sort();
+        cases
+            .into_iter()
+            .map(|p| {
+                let src = std::fs::read_to_string(&p)
+                    .unwrap_or_else(|e| panic!("ler {}: {e}", p.display()));
+                (p.file_name().unwrap().to_string_lossy().into_owned(), src)
+            })
+            .collect()
+    }
+
+    /// A AST de um script, com os spans/linhas normalizados (irrelevantes para a
+    /// equivalência estrutural). Devolve o `Debug` normalizado ou `Err` de parse.
+    fn structural_ast(src: &str) -> Result<String, String> {
+        let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lex: {e:?}"))?;
+        let prog = Parser::new(toks)
+            .parse_script()
+            .map_err(|e| format!("parse: {e:?}"))?;
+        Ok(normalize_spans(&format!("{prog:#?}")))
+    }
+
+    /// Zera todos os spans (`N..M` → `0..0`) e linhas (`line: N` → `line: 0`) no
+    /// `Debug` de uma AST, para comparar SÓ a estrutura. Feito sobre `char`s (UTF-8
+    /// seguro — strings de conformância têm acentos). Ranges de `Expr::Range` imprimem
+    /// com nomes de campo (`start`/`end`), logo o padrão `dígitos..dígitos` só casa
+    /// com `Span`s reais.
+    fn normalize_spans(dbg: &str) -> String {
+        let chars: Vec<char> = dbg.chars().collect();
+        let mut out = String::with_capacity(dbg.len());
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i].is_ascii_digit() {
+                let start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                // `dígitos..dígitos` → span → `0..0`
+                if i + 2 < chars.len() && chars[i] == '.' && chars[i + 1] == '.' && chars[i + 2].is_ascii_digit() {
+                    i += 2;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    out.push_str("0..0");
+                } else {
+                    out.extend(&chars[start..i]);
+                }
+                continue;
+            }
+            out.push(chars[i]);
+            i += 1;
+        }
+        // `line: N` → `line: 0`
+        let mut normalized = String::with_capacity(out.len());
+        let bytes: Vec<char> = out.chars().collect();
+        let needle: Vec<char> = "line: ".chars().collect();
+        let mut j = 0;
+        while j < bytes.len() {
+            if bytes[j..].starts_with(needle.as_slice()) {
+                normalized.push_str("line: 0");
+                j += needle.len();
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+            } else {
+                normalized.push(bytes[j]);
+                j += 1;
+            }
+        }
+        normalized
+    }
+
+    /// Extrai o texto de cada comentário (`//` e `///`) de `src`, ignorando `//`
+    /// dentro de literais de string. O texto é o que vem depois das barras, trimado.
+    fn comments_of(src: &str) -> Vec<String> {
+        let mut comments = Vec::new();
+        let chars: Vec<char> = src.chars().collect();
+        let mut i = 0;
+        let mut in_str = false;
+        while i < chars.len() {
+            let c = chars[i];
+            if in_str {
+                if c == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == '"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if c == '"' {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                // início de comentário — consome até fim da linha
+                let mut j = i + 2;
+                let mut text = String::new();
+                while j < chars.len() && chars[j] != '\n' {
+                    text.push(chars[j]);
+                    j += 1;
+                }
+                // remove barras extra (doc `///`) e whitespace
+                let trimmed = text.trim_start_matches('/').trim().to_string();
+                if !trimmed.is_empty() {
+                    comments.push(trimmed);
+                }
+                i = j;
+                continue;
+            }
+            i += 1;
+        }
+        comments
+    }
+
+    /// (a) `parse(fmt(src))` estruturalmente igual a `parse(src)` (spans normalizados).
+    /// DÍVIDA (etapa 0): falha em `13-tensor-ops.az` — a impressão de `Expr::Unary` não
+    /// respeita `min_bp`, logo `(-row).to_list()` é reimpresso como `-row.to_list()`
+    /// (muda a associatividade: `-(row.to_list())`). Corrigido na etapa 1 → torna-se GATING.
+    #[test]
+    #[ignore = "etapa 0: bug de precedência do Unary no fmt; passa a gating na etapa 1"]
+    fn prop_a_reparse_estrutural() {
+        let mut fails = Vec::new();
+        for (name, src) in conformance_sources() {
+            let before = match structural_ast(&src) {
+                Ok(a) => a,
+                Err(e) => {
+                    fails.push(format!("{name}: fonte não parseia: {e}"));
+                    continue;
+                }
+            };
+            let formatted = match format_program(&src) {
+                Ok(f) => f,
+                Err(e) => {
+                    fails.push(format!("{name}: fmt falhou: {e}"));
+                    continue;
+                }
+            };
+            match structural_ast(&formatted) {
+                Ok(after) if after == before => {}
+                Ok(_) => fails.push(format!("{name}: AST muda após fmt (estrutura diverge)")),
+                Err(e) => fails.push(format!("{name}: fmt(src) não re-parseia: {e}")),
+            }
+        }
+        assert!(fails.is_empty(), "propriedade (a) falhou:\n{}", fails.join("\n"));
+    }
+
+    /// (b) `fmt(fmt(src)) == fmt(src)` — idempotência. GATING desde a etapa 1.
+    #[test]
+    fn prop_b_idempotencia() {
+        let mut fails = Vec::new();
+        for (name, src) in conformance_sources() {
+            let once = match format_program(&src) {
+                Ok(f) => f,
+                Err(e) => {
+                    fails.push(format!("{name}: fmt falhou: {e}"));
+                    continue;
+                }
+            };
+            match format_program(&once) {
+                Ok(twice) if twice == once => {}
+                Ok(_) => fails.push(format!("{name}: fmt não é idempotente")),
+                Err(e) => fails.push(format!("{name}: fmt(fmt(src)) falhou: {e}")),
+            }
+        }
+        assert!(fails.is_empty(), "propriedade (b) falhou:\n{}", fails.join("\n"));
+    }
+
+    /// (c) Todo o comentário de `src` sobrevive em `fmt(src)`. Passa a GATING na etapa 2
+    /// (comentários como trivia). Até lá, os comentários não-doc são apagados pelo lexer.
+    #[test]
+    #[ignore = "etapa 0: o lexer descarta `//`; comentários como trivia na etapa 2 → gating"]
+    fn prop_c_comentarios_preservados() {
+        let mut fails = Vec::new();
+        for (name, src) in conformance_sources() {
+            let formatted = match format_program(&src) {
+                Ok(f) => f,
+                Err(e) => {
+                    fails.push(format!("{name}: fmt falhou: {e}"));
+                    continue;
+                }
+            };
+            for comment in comments_of(&src) {
+                if !formatted.contains(&comment) {
+                    fails.push(format!("{name}: comentário perdido: `{comment}`"));
+                }
+            }
+        }
+        assert!(fails.is_empty(), "propriedade (c) falhou:\n{}", fails.join("\n"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
