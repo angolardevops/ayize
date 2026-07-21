@@ -336,6 +336,30 @@ pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
     }
 }
 
+/// Como `run_program`, mas preserva o erro ESTRUTURADO (`RunError`). O parse e o
+/// deadlock (que vêm como `String`) são embrulhados num `RunError` sem span (a sua
+/// posição já foi mostrada, ou não é de statement).
+pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::RunError> {
+    let program = Arc::new(crate::parse_src(src).map_err(|m| crate::RunError {
+        code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new(),
+    })?);
+    let base_buf = base.map(Path::to_path_buf);
+    let prog = program.clone();
+    match Scheduler::run(move |ctx| {
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
+        let r = build_env(&prog, base_buf.as_deref())
+            .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
+            .and_then(crate::run_loaded_diag);
+        clear_exec();
+        r
+    }) {
+        Ok(r) => r,
+        Err(deadlock) => Err(crate::RunError {
+            code: "E0576".to_string(), msg: deadlock, span: (0, 0), trace: Vec::new(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     fn run_int(src: &str) -> i64 {

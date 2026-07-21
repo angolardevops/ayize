@@ -5,12 +5,10 @@ pub mod infer;
 pub mod check;
 pub mod program;
 pub mod shape;
-pub mod diag;
 
 pub use program::{check_program, TypeDiag};
 
 pub use check::TypeEnv;
-pub use diag::{Diagnostic, Label};
 pub use infer::{Infer, TypeError};
 pub use ty::Ty;
 
@@ -322,17 +320,6 @@ mod tests {
             }
             other => panic!("expected a shaped tensor, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn diagnostico_renderiza_com_posicao() {
-        let d = Diagnostic::error("E0308", "mismatched types", 9..14)
-            .with_label("expected `int`, found `string`")
-            .with_help("convert with int.parse(...)");
-        let out = d.render("let x: int = \"olá\"");
-        assert!(out.contains("E0308"));
-        assert!(out.contains("help"));
-        assert!(out.contains("--> 1:")); // tem posição
     }
 
     #[test]

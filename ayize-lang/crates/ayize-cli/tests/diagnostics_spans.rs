@@ -83,3 +83,21 @@ fn e0431_caret_na_declaracao() {
     // a dica estática por código continua a existir quando não há hint estruturada.
     assert!(err.contains("hint:"), "sem linha de hint:\n{err}");
 }
+
+#[test]
+fn erro_de_runtime_aponta_ao_statement_com_caret_e_funcao() {
+    // Fase 4: o erro de RUNTIME (índice fora dos limites, dentro de uma chamada
+    // aninhada) desenha o caret a partir do SPAN real do statement — não da antiga
+    // heurística do primeiro `.` da linha — e o cabeçalho nomeia a função interna.
+    let src = "fn inner(xs) {\n    return xs[9]\n}\nfn main() {\n    let xs = [1, 2, 3]\n    return inner(xs)\n}\n";
+    let p = scratch("rt_index.az", src);
+    let err = run_stderr(&p);
+
+    assert!(err.contains(", line 2, in inner\n"), "sem 'line 2, in inner':\n{err}");
+    // caret sob o statement `return xs[9]` (linha 2), vindo do span estruturado.
+    assert!(err.contains("        return xs[9]\n"), "sem a linha de código:\n{err}");
+    assert!(err.contains("        ^"), "sem caret sob o statement:\n{err}");
+    assert!(err.contains("[E0502] index 9 out of range"), "sem a mensagem E0502:\n{err}");
+    // a dica é chaveada no CÓDIGO (E0502), não em msg.contains.
+    assert!(err.contains("hint: list indices start at 0"), "sem a dica de índice:\n{err}");
+}

@@ -2121,6 +2121,11 @@ O <code>E0425</code> traz ainda uma sugestão <em>did-you-mean</em>
 nomes em scope, com desempate determinista. Honestidade do render: um diagnóstico cuja posição a AST
 ainda não guarda (ex.: blocos <code>impl</code> em <code>E0560</code>/<code>E0561</code>) sai <em>sem</em>
 caret — nunca com um caret inventado.</p>
+<p class="note">Os erros de <strong>runtime</strong> partilham o mesmo renderer: o traceback traz
+<code>linha:coluna</code> e um caret sob o statement exacto (vindo do span real de cada frame), e a
+dica é escolhida pelo <strong>código</strong> do erro — não já pela antiga heurística que sublinhava
+o primeiro <code>.</code> da linha. O cabeçalho nomeia a função interna
+(<code>File "…", line 2, in inner</code>).</p>
 
 <!-- ═══════════════════════ AEPs ═══════════════════════ -->
 <h2 id="aeps">AEPs — Ayize Enhancement Proposals</h2>

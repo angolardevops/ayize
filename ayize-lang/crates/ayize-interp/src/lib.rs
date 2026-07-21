@@ -12,7 +12,7 @@ pub mod sched;
 pub mod value;
 
 pub use env::{assign, child, global, lookup, Env};
-pub use eval::{call, eval_expr, exec_block, Control, Flow, RuntimeError};
+pub use eval::{call, eval_expr, exec_block, Control, Flow, RunError, RuntimeError};
 pub use value::Value;
 
 use ayize_parser::Parser;
@@ -575,6 +575,18 @@ pub(crate) fn run_loaded(g: Env) -> Result<Value, String> {
     call(main, vec![]).map_err(|e| e.into_message())
 }
 
+/// Como `run_loaded`, mas preserva o erro ESTRUTURADO (`RunError`, com o span real)
+/// em vez de o achatar para `String` — para o caminho do CLI que desenha o caret.
+pub(crate) fn run_loaded_diag(g: Env) -> Result<Value, RunError> {
+    let main = lookup(&g, "main").ok_or_else(|| RunError {
+        code: "E0526".to_string(),
+        msg: "missing the `fn main` function".to_string(),
+        span: (0, 0),
+        trace: Vec::new(),
+    })?;
+    call(main, vec![]).map_err(RunError::from)
+}
+
 /// Corre um programa sem entrar em pânico: carrega-o e chama `main()`.
 /// Um erro de execução (ex.: divisão por zero) volta como `String` legível com o
 /// código e a causa raiz — em vez de produzir um resultado errado em silêncio.
@@ -588,6 +600,24 @@ pub fn try_run_file(path: &Path) -> Result<Value, String> {
         .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     conc::run_program(&src, Some(base))
+}
+
+/// Como `try_run`, mas devolve o erro ESTRUTURADO (`RunError`) — o CLI usa-o para
+/// o caret a partir do span real. Um deadlock da própria `main` vira um `RunError`.
+pub fn try_run_diag(src: &str) -> Result<Value, RunError> {
+    conc::run_program_diag(src, None)
+}
+
+/// Como `try_run_file`, mas com o erro ESTRUTURADO (`RunError`).
+pub fn try_run_file_diag(path: &Path) -> Result<Value, RunError> {
+    let src = std::fs::read_to_string(path).map_err(|e| RunError {
+        code: "E0536".to_string(),
+        msg: format!("could not read '{}': {e}", path.display()),
+        span: (0, 0),
+        trace: Vec::new(),
+    })?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    conc::run_program_diag(&src, Some(base))
 }
 
 /// Constrói o environment do REPL: global com os nativos (sem correr `main`).
@@ -649,15 +679,31 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
         }
         let spanned = p.parse_spanned_stmt().map_err(|e| fmt_parse_err(&e))?;
         let span = spanned.span.clone();
+        let stmt_span = span.clone(); // cópia owned p/ o fallback do renderer
+        // Erro de RUNTIME no REPL: rende o caret contra o BUFFER de entrada (fase 5
+        // dos spans), com o mesmo fmt_source_context dos erros de parse. Usa o span
+        // do erro (frame interno); se vazio (ex.: expressão de topo, sem frame), cai
+        // ao span do STATEMENT corrente. Propagate degrada para a mensagem simples.
+        let fmt_run_err = move |c: Control| -> String {
+            let err_span = match &c {
+                Control::Error(e) if e.span.end > e.span.start => e.span.clone(),
+                _ => stmt_span.clone(),
+            };
+            if err_span.end > err_span.start {
+                let ctx = ayize_lexer::fmt_source_context(input, err_span.start, err_span.end, "<repl>");
+                return format!("{ctx}\n{}", c.into_message());
+            }
+            c.into_message()
+        };
         match spanned.node {
             Stmt::Expr(e) => {
-                let v = eval_expr(&e, g).map_err(|c| c.into_message())?;
+                let v = eval_expr(&e, g).map_err(fmt_run_err)?;
                 last = if matches!(v, Value::Nil) { None } else { Some(v) };
             }
             other => {
                 // `line: 1` preservado (comportamento do REPL); o span é o real.
                 let block = vec![Spanned { line: 1, span, node: other }];
-                exec_block(&block, g).map_err(|c| c.into_message())?;
+                exec_block(&block, g).map_err(fmt_run_err)?;
                 last = None;
             }
         }
