@@ -48,6 +48,10 @@ struct Sym {
     /// Alguma vez foi alvo de uma re-atribuição (`x = ...`, ou compound `x += ...`
     /// que desugara para `x = x + ...`)? Usado pelo W0009 (`mut` desnecessário).
     reassigned: bool,
+    /// Nasceu de um `let` (e não de `for`/`match`/`if let`/`select`/tuple-destructuring,
+    /// onde a gramática não admite `mut`)? Só ligações `let` podem disparar o W0017
+    /// (re-atribuição sem `mut`) — as outras não têm forma de acrescentar o `mut`.
+    let_binding: bool,
 }
 
 #[derive(Default)]
@@ -113,6 +117,7 @@ impl Resolver {
                 kind,
                 mutable: false,
                 reassigned: false,
+                let_binding: false,
             },
         );
     }
@@ -133,18 +138,35 @@ impl Resolver {
                 kind: SymKind::Local,
                 mutable,
                 reassigned: false,
+                let_binding: true,
             },
         );
     }
 
     /// Marca o nome como re-atribuído (alvo de um `x = ..`) no escopo onde está
-    /// visível — informa o W0009 que o `mut` é, de facto, necessário.
+    /// visível — informa o W0009 que o `mut` é, de facto, necessário — e emite o
+    /// W0017 se a ligação nasceu de um `let` SEM `mut`: hoje é um aviso (o `mut`
+    /// é advisory), em v0.5 passa a erro. Não dispara para variáveis de `for`
+    /// (frescas a cada iteração), padrões de `match`/`if let`/`select`, nem
+    /// parâmetros — a gramática não admite `mut` nesses sítios. Mutação ATRAVÉS
+    /// da ligação (`p.x = ..`, `xs[0] = ..`) é SetField/SetIndex e não passa aqui.
     fn mark_reassigned(&mut self, name: &str) {
+        let mut immutable_let = false;
         for scope in self.scopes.iter_mut().rev() {
             if let Some(sym) = scope.get_mut(name) {
                 sym.reassigned = true;
-                return;
+                immutable_let =
+                    sym.kind == SymKind::Local && sym.let_binding && !sym.mutable;
+                break;
             }
+        }
+        if immutable_let {
+            self.diags.push(Diagnostic::warn(
+                "W0017",
+                format!(
+                    "assignment to immutable binding `{name}` — declare it with `let mut {name}` (this will become an error in v0.5)"
+                ),
+            ));
         }
     }
 
@@ -182,10 +204,10 @@ impl Resolver {
         for &builtin in BUILTINS {
             self.declare_kind(builtin, SymKind::Global); // funções nativas embutidas
         }
-        for (_module, binding) in &prog.imports {
+        for imp in &prog.imports {
             // `import log` põe `log` (ou o alias `as`) em scope. O não-uso de imports
             // é tratado no driver (E0432), não aqui — por isso é Global.
-            self.declare_kind(binding, SymKind::Global);
+            self.declare_kind(&imp.binding, SymKind::Global);
         }
         for f in &prog.functions {
             self.declare_kind(&f.name, SymKind::Global);
@@ -406,7 +428,7 @@ impl Resolver {
 
     fn resolve_expr(&mut self, e: &Expr) {
         match e {
-            Expr::Ident(n) => self.use_name(n),
+            Expr::Ident(n, _) => self.use_name(n),
             Expr::Unary { expr, .. } => self.resolve_expr(expr),
             Expr::Binary { left, right, .. } => {
                 self.resolve_expr(left);

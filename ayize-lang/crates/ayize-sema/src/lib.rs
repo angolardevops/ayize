@@ -189,6 +189,106 @@ mod tests {
         );
     }
 
+    // --- W0017 re-atribuição de ligação sem `mut` (erro em v0.5) -----------
+    #[test]
+    fn w0017_reatribuir_sem_mut_avisa() {
+        // `let x = ..; x = ..` — o caso exacto do panel (Pike): hoje aviso, v0.5 erro.
+        let d = resolve("fn f() { let total = 0  total = total + 1  return total }");
+        let w: Vec<_> = d.iter().filter(|x| x.code == "W0017").collect();
+        assert_eq!(w.len(), 1, "esperava exactamente 1 W0017, veio {d:?}");
+        assert_eq!(w[0].severity, Severity::Warning);
+        assert!(!w[0].is_error(), "W0017 é aviso, não erro (até v0.5)");
+        assert!(w[0].msg.contains("`total`") && w[0].msg.contains("let mut total"));
+    }
+
+    #[test]
+    fn w0017_reatribuir_com_mut_nao_dispara() {
+        let d = resolve("fn f() { let mut total = 0  total = total + 1  return total }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0017"),
+            "com `mut` não dispara: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0017_compound_assign_conta() {
+        // `x += 1` desugara para `x = x + 1` → também dispara.
+        let d = resolve("fn f() { let x = 1  x += 1  return x }");
+        assert!(
+            d.iter().any(|x| x.code == "W0017"),
+            "compound assign é re-atribuição: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0017_cada_atribuicao_dispara() {
+        // dispara em CADA Stmt::Assign cujo alvo é uma ligação sem `mut`.
+        let d = resolve("fn f() { let x = 1  x = 2  x = 3  return x }");
+        assert_eq!(
+            d.iter().filter(|x| x.code == "W0017").count(),
+            2,
+            "duas re-atribuições → dois avisos: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0017_mutacao_de_campo_nao_dispara() {
+        // `p.x = ..` muta ATRAVÉS da ligação (SetField), não a ligação → sem W0017.
+        let d = resolve("fn f() { let p = 1  p.x = 2  return p }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0017"),
+            "mutação de campo não é re-atribuição da ligação: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0017_mutacao_de_indice_nao_dispara() {
+        // `xs[0] = ..` muta o contentor (SetIndex), não a ligação → sem W0017.
+        let d = resolve("fn f() { let xs = [1]  xs[0] = 2  return xs }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0017"),
+            "mutação de índice não é re-atribuição da ligação: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0017_shadowing_nao_dispara() {
+        // `let x = 1  let x = 2` é uma NOVA ligação (shadowing), não re-atribuição.
+        let d = resolve("fn f() { let x = 1  let x = 2  return x }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0017"),
+            "re-`let` é shadowing, não re-atribuição: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0017_variavel_de_for_nao_dispara() {
+        // variáveis de `for` são frescas a cada iteração e a gramática não admite
+        // `mut` aí — re-atribuí-las não dispara W0017.
+        let d = resolve("fn f() { for i in [1, 2] { i = i + 1  print(i) } return 0 }");
+        assert!(
+            !d.iter().any(|x| x.code == "W0017"),
+            "variável de `for` não dispara: {d:?}"
+        );
+    }
+
+    #[test]
+    fn w0017_parametro_nao_dispara() {
+        // parâmetros não admitem `mut` na gramática → re-atribuí-los não dispara
+        // W0017 (o aviso mandaria o utilizador escrever algo impossível).
+        let f = func("fn f(a) { a = a + 1  return a }");
+        let mut r = Resolver::new();
+        r.resolve_program(&ayize_parser::ast::Program {
+            functions: vec![f],
+            ..Default::default()
+        });
+        assert!(
+            !r.diags.iter().any(|x| x.code == "W0017"),
+            "parâmetro não dispara: {:?}",
+            r.diags
+        );
+    }
+
     #[test]
     fn w0009_mutacao_de_contentor_nao_e_reatribuicao() {
         // Em Ayize, `lista.push(..)` muta via Rc<RefCell> e NÃO re-atribui a ligação:

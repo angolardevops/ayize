@@ -17,7 +17,8 @@
 //! - W0015: operando booleano literal redundante (`x && true`, `x || false`, `!true`).
 //! - W0016: chave duplicada num literal de mapa / elemento duplicado em `set{...}`.
 //!
-//! O W0009 (`mut` desnecessário) vive no resolver, que conhece as re-atribuições.
+//! O W0009 (`mut` desnecessário) e o W0017 (re-atribuição de ligação sem `mut`;
+//! erro planeado para a v0.5) vivem no resolver, que conhece as re-atribuições.
 //!
 //! Todos são puramente sobre a AST (sem inferência de tipos completa), para
 //! serem fiáveis e sem ruído.
@@ -188,7 +189,7 @@ fn lint_stmt(
         Stmt::Assign { name, value } => {
             check_self_compare(value, out);
             // W0005 — `x = x` (auto-atribuição sem efeito).
-            if matches!(value, Expr::Ident(rhs) if rhs == name) {
+            if matches!(value, Expr::Ident(rhs, _) if rhs == name) {
                 out.push(Diagnostic::warn(
                     "W0005",
                     format!("self-assignment of `{name}` has no effect"),
@@ -685,7 +686,7 @@ fn check_unreachable_arms(arms: &[ayize_parser::ast::MatchArm], out: &mut Vec<Di
 /// vistas como `-> Result` pela anotação (nunca stdlib, sem anotação).
 fn check_ignored_result(e: &Expr, result_fns: &HashSet<&str>, out: &mut Vec<Diagnostic>) {
     if let Expr::Call { callee, .. } = e {
-        if let Expr::Ident(name) = callee.as_ref() {
+        if let Expr::Ident(name, _) = callee.as_ref() {
             if result_fns.contains(name.as_str()) {
                 out.push(Diagnostic::warn(
                     "W0008",
@@ -710,7 +711,7 @@ fn side_effect_free(e: &Expr) -> bool {
         | Expr::Str(_)
         | Expr::Bool(_)
         | Expr::Nil
-        | Expr::Ident(_) => true,
+        | Expr::Ident(..) => true,
         Expr::Unary { expr, .. } => side_effect_free(expr),
         Expr::Binary { left, right, .. } => side_effect_free(left) && side_effect_free(right),
         Expr::Field { base, .. } => side_effect_free(base),
@@ -721,9 +722,29 @@ fn side_effect_free(e: &Expr) -> bool {
     }
 }
 
-/// Igualdade sintáctica de duas expressões (derivada de `PartialEq` da AST).
+/// Igualdade **sintáctica** de duas expressões, ignorando os spans de origem
+/// (a posição na fonte não faz parte da identidade estrutural: em `x == x`,
+/// cada `x` vive em bytes diferentes mas é a mesma expressão). As formas com
+/// sub-expressões cobertas aqui são exactamente as que `side_effect_free`
+/// deixa passar; o fallback `==` só decide literais (sem spans).
 fn exprs_equal(a: &Expr, b: &Expr) -> bool {
-    a == b
+    match (a, b) {
+        (Expr::Ident(x, _), Expr::Ident(y, _)) => x == y,
+        (Expr::Unary { op: oa, expr: ea }, Expr::Unary { op: ob, expr: eb }) => {
+            oa == ob && exprs_equal(ea, eb)
+        }
+        (
+            Expr::Binary { op: oa, left: la, right: ra },
+            Expr::Binary { op: ob, left: lb, right: rb },
+        ) => oa == ob && exprs_equal(la, lb) && exprs_equal(ra, rb),
+        (Expr::Field { base: ba, name: na }, Expr::Field { base: bb, name: nb }) => {
+            na == nb && exprs_equal(ba, bb)
+        }
+        (Expr::Index { base: ba, index: ia }, Expr::Index { base: bb, index: ib }) => {
+            exprs_equal(ba, bb) && exprs_equal(ia, ib)
+        }
+        _ => a == b,
+    }
 }
 
 /// Nome legível de um lvalue (`a.f`, `a[i]`, `x`) para a mensagem.
@@ -774,7 +795,7 @@ fn first_duplicate<'a>(items: &[&'a Expr]) -> Option<&'a Expr> {
 
 fn render(e: &Expr) -> String {
     match e {
-        Expr::Ident(n) => n.clone(),
+        Expr::Ident(n, _) => n.clone(),
         Expr::Int(i) => i.to_string(),
         Expr::Bool(b) => b.to_string(),
         Expr::Str(s) => format!("\"{s}\""),

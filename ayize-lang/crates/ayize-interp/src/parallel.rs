@@ -615,7 +615,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
         Stmt::SetField { object, value, .. } => {
             walk_expr(object, bound, fa);
             walk_expr(value, bound, fa);
-            if let Expr::Ident(n) = object {
+            if let Expr::Ident(n, _) = object {
                 mutate_name(n, bound, fa);
             }
         }
@@ -623,7 +623,7 @@ fn walk_stmt(stmt: &Stmt, bound: &mut HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(base, bound, fa);
             walk_expr(index, bound, fa);
             walk_expr(value, bound, fa);
-            if let Expr::Ident(n) = base {
+            if let Expr::Ident(n, _) = base {
                 mutate_name(n, bound, fa);
             }
         }
@@ -708,7 +708,7 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(start, bound, fa);
             walk_expr(end, bound, fa);
         }
-        Expr::Ident(n) => use_name(n, bound, fa),
+        Expr::Ident(n, _) => use_name(n, bound, fa),
         Expr::Unary { expr, .. } => walk_expr(expr, bound, fa),
         Expr::Binary { left, right, .. } => {
             walk_expr(left, bound, fa);
@@ -978,23 +978,23 @@ mod tests {
         use ayize_parser::ast::{Expr, Spanned, Stmt};
         // corpo: { let y = x + k; total = total + 1; return y }  (param: x)
         let body: Block = vec![
-            Spanned { line: 1, node: Stmt::Let {
+            Spanned::no_span(1, Stmt::Let {
                 name: "y".into(), mutable: false, ty: None,
                 value: Expr::Binary {
                     op: ayize_parser::ast::BinOp::Add,
-                    left: Box::new(Expr::Ident("x".into())),
-                    right: Box::new(Expr::Ident("k".into())),
+                    left: Box::new(Expr::Ident("x".into(), 0..0)),
+                    right: Box::new(Expr::Ident("k".into(), 0..0)),
                 },
-            }},
-            Spanned { line: 2, node: Stmt::Assign {
+            }),
+            Spanned::no_span(2, Stmt::Assign {
                 name: "total".into(),
                 value: Expr::Binary {
                     op: ayize_parser::ast::BinOp::Add,
-                    left: Box::new(Expr::Ident("total".into())),
+                    left: Box::new(Expr::Ident("total".into(), 0..0)),
                     right: Box::new(Expr::Int(1)),
                 },
-            }},
-            Spanned { line: 3, node: Stmt::Return(Some(Expr::Ident("y".into()))) },
+            }),
+            Spanned::no_span(3, Stmt::Return(Some(Expr::Ident("y".into(), 0..0)))),
         ];
         let fa = free_analysis(&body, &["x".to_string()]);
         // `x` (param) e `y` (local) não são livres; `k` e `total` são.

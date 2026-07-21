@@ -233,7 +233,8 @@ pub(crate) fn define_program_into(
     base: Option<&Path>,
     visited: &mut HashSet<PathBuf>,
 ) -> Result<(), String> {
-    for (module, binding) in &prog.imports {
+    for imp in &prog.imports {
+        let (module, binding) = (&imp.module, &imp.binding);
         if let Some(m) = modules::load_module(module) {
             env.borrow_mut().define(binding, m); // módulo da stdlib (ligado a `binding`)
         } else if let Some(feature) = modules::feature_gated_module(module) {
@@ -646,14 +647,16 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
             last = None;
             continue;
         }
-        let stmt = p.parse_stmt().map_err(|e| fmt_parse_err(&e))?;
-        match stmt {
+        let spanned = p.parse_spanned_stmt().map_err(|e| fmt_parse_err(&e))?;
+        let span = spanned.span.clone();
+        match spanned.node {
             Stmt::Expr(e) => {
                 let v = eval_expr(&e, g).map_err(|c| c.into_message())?;
                 last = if matches!(v, Value::Nil) { None } else { Some(v) };
             }
             other => {
-                let block = vec![Spanned { line: 1, node: other }];
+                // `line: 1` preservado (comportamento do REPL); o span é o real.
+                let block = vec![Spanned { line: 1, span, node: other }];
                 exec_block(&block, g).map_err(|c| c.into_message())?;
                 last = None;
             }
@@ -1154,7 +1157,7 @@ mod r7_data_tests {
         assert_eq!(try_run("fn main(){ return set{1,2} == set{1,2,3} }").unwrap(), Value::Bool(false));
         // iteração (for-in): a dedup deixa {5,7}, cuja soma é 12
         assert_eq!(
-            try_run("fn main(){ let t=0 for x in set{5,5,7} { t = t + x } return t }").unwrap(),
+            try_run("fn main(){ let mut t=0 for x in set{5,5,7} { t = t + x } return t }").unwrap(),
             Value::Int(12)
         );
     }
