@@ -52,10 +52,8 @@ fn lex_string(lex: &mut Lexer<Token>) -> Option<String> {
 
 /// Todos os tokens (o vocabulário léxico) da Ayize. Gerado num DFA pelo `logos`.
 #[derive(Logos, Debug, Clone, PartialEq)]
-// Entre tokens, ignora espaços em branco e comentários de linha (não geram token).
+// Entre tokens, ignora espaços em branco (não geram token).
 #[logos(skip r"[ \t\r\n\f]+")]
-#[logos(skip r"//[^\n]*")]
-#[logos(skip r"/\*(?:[^*]|\*[^/])*\*/")]
 // Shebang (`#!/usr/bin/env ayize` na 1ª linha) — ignorado pelo lexer,
 // permitindo que scripts .az sejam executáveis directamente via binfmt_misc.
 #[logos(skip r"#![^\n]*")]
@@ -131,6 +129,16 @@ pub enum Token {
     // skip de `//` no empate de comprimento. O conteúdo vem sem o `///` e trimado.
     #[regex(r"///[^\n]*", |lex| lex.slice()[3..].trim().to_string(), priority = 10)]
     DocComment(String),
+
+    // ── Comentários normais como TRIVIA (v0.4: formatter lossless) ──
+    // Deixaram de ser descartados pelo lexer: são capturados como token para o formatter
+    // os poder preservar. O `tokenize()` normal filtra-os (zero mudança para o parser e
+    // restantes consumidores); `tokenize_with_comments()` devolve-os com o span. O `///`
+    // continua a ganhar (DocComment, priority 10) no empate de comprimento com `//`.
+    #[regex(r"//[^\n]*", |lex| lex.slice().to_string())]
+    LineComment(String),
+    #[regex(r"/\*(?:[^*]|\*[^/])*\*/", |lex| lex.slice().to_string())]
+    BlockComment(String),
 
     // ── Literais (com callback para extrair o valor) ────────────────
     // Float casa mais caracteres que Int → maximal munch escolhe-o sozinho.

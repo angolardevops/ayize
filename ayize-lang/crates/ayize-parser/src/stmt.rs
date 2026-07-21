@@ -633,6 +633,7 @@ impl Parser {
     /// `enum Nome { Variante, Variante(Tipo, ...), ... }` (vírgula opcional entre variantes).
     fn parse_enum(&mut self, doc: Option<String>) -> Result<EnumDecl, ParseError> {
         self.expect(Token::Enum)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut variants = Vec::new();
@@ -652,12 +653,13 @@ impl Parser {
             self.eat(&Token::Comma); // separador opcional
         }
         self.expect(Token::RBrace)?;
-        Ok(EnumDecl { name, variants, doc })
+        Ok(EnumDecl { name, name_span, variants, doc })
     }
 
     /// `contract Nome { fn metodo(self, ...) [-> Tipo] ... }` (assinaturas, sem corpo).
     fn parse_contract(&mut self, doc: Option<String>) -> Result<Contract, ParseError> {
         self.expect(Token::Contract)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut methods = Vec::new();
@@ -666,7 +668,7 @@ impl Parser {
             methods.push(self.parse_method_sig(mdoc)?);
         }
         self.expect(Token::RBrace)?;
-        Ok(Contract { name, methods, doc })
+        Ok(Contract { name, name_span, methods, doc })
     }
 
     /// Uma assinatura de método: `fn nome(params) [-> Tipo]` — SEM corpo.
@@ -760,6 +762,7 @@ impl Parser {
     /// `model Nome { campo: expr, ... }` — tipo AI de primeira classe.
     fn parse_model_decl(&mut self, doc: Option<String>, annotations: Vec<String>) -> Result<ModelDecl, ParseError> {
         self.expect(Token::Model)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
@@ -772,12 +775,13 @@ impl Parser {
             self.eat(&Token::Comma);
         }
         self.expect(Token::RBrace)?;
-        Ok(ModelDecl { name, fields, annotations, doc })
+        Ok(ModelDecl { name, name_span, fields, annotations, doc })
     }
 
     /// `graph Nome { nó -> nó -> transformação(args) -> nó }`.
     fn parse_graph_decl(&mut self, doc: Option<String>) -> Result<GraphDecl, ParseError> {
         self.expect(Token::Graph)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut nodes: Vec<GraphNode> = Vec::new();
@@ -800,12 +804,13 @@ impl Parser {
             if !self.eat(&Token::Arrow) { break; }
         }
         self.expect(Token::RBrace)?;
-        Ok(GraphDecl { name, nodes, doc })
+        Ok(GraphDecl { name, name_span, nodes, doc })
     }
 
     /// `dataset Nome { source: expr, transform: expr, split: expr }`.
     fn parse_dataset_decl(&mut self, doc: Option<String>, annotations: Vec<String>) -> Result<DatasetDecl, ParseError> {
         self.expect(Token::Dataset)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
@@ -817,12 +822,13 @@ impl Parser {
             self.eat(&Token::Comma);
         }
         self.expect(Token::RBrace)?;
-        Ok(DatasetDecl { name, fields, annotations, doc })
+        Ok(DatasetDecl { name, name_span, fields, annotations, doc })
     }
 
     /// `checkpoint Nome { model: Expr, path: "...", every: n }`.
     fn parse_checkpoint_decl(&mut self, doc: Option<String>) -> Result<CheckpointDecl, ParseError> {
         self.expect(Token::Checkpoint)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
@@ -834,7 +840,7 @@ impl Parser {
             self.eat(&Token::Comma);
         }
         self.expect(Token::RBrace)?;
-        Ok(CheckpointDecl { name, fields, doc })
+        Ok(CheckpointDecl { name, name_span, fields, doc })
     }
 
     /// `type Nome [: C1, C2] { campo: Tipo ... fn metodo(self, ...) {...} ... }`
