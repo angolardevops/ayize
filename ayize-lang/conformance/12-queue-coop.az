@@ -22,7 +22,7 @@ fn main() {
     // e o for-in sobre a fila termina no close
     let q2 = queue.new()
     spawn producer(q2)
-    let total = 0
+    let mut total = 0
     for v in q2 {
         total = total + v
     }

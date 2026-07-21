@@ -298,6 +298,14 @@ total = total + x          // ok
 total += x * 2             // composta:  += -= *= /= %=
 let _ignorado = 1          // `_` = intencionalmente não usado
 // y = 1                   // ERRO E0426: 'y' não foi declarado</code></pre>
+<p><strong>Honestidade sobre o <code>mut</code> hoje:</strong> nesta versão o <code>mut</code> é
+<em>advisory</em> — reatribuir uma ligação declarada sem <code>mut</code> emite o aviso
+<code>W0017</code> (<em>assignment to immutable binding</em>), mas o programa corre na mesma.
+<strong>Em v0.5 isto passa a erro.</strong> O aviso não dispara para mutação <em>através</em> da
+ligação (<code>p.x = ..</code>, <code>xs[0] = ..</code> — os contentores mutam por
+<code>Rc&lt;RefCell&gt;</code> sem exigir <code>mut</code>), nem para re-<code>let</code>
+(shadowing é uma ligação nova), variáveis de <code>for</code> ou parâmetros. O aviso simétrico
+<code>W0009</code> apanha o <code>mut</code> desnecessário (declarado mas nunca reatribuído).</p>
 
 <h2 id="types">Tour · Tipos</h2>
 <p>O Ayize tem um conjunto pequeno de tipos; tudo o resto compõe-se a partir destes.</p>
