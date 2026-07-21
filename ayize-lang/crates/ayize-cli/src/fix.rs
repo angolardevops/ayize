@@ -158,8 +158,13 @@ fn plan_type_decl(
         while split > 0 && (bytes[split - 1] == b' ' || bytes[split - 1] == b'\t') {
             split -= 1;
         }
+        // Se não há campos (só métodos), o único conteúdo entre `{` e o 1.º método é
+        // whitespace: colapsa-o para que o `struct` fique `struct Name {}` numa só linha,
+        // em vez de chavetas vazias em duas linhas. Com campos, insere-se sem os tocar.
+        let has_fields = first_tok > open_idx + 1;
+        let start = if has_fields { split } else { open_span.end };
         edits.push(Edit {
-            start: split,
+            start,
             end: split,
             text: format!("}}\n\nimpl {name} {{\n"),
         });
