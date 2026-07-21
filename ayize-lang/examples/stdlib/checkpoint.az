@@ -9,10 +9,10 @@ fn main() {
     let ids = tok.encode("ayize treina")
     let m = gpt.new(tok.vocab_size(), 16, ids.len(), 32, 2, 5)
     m.train(ids, 120, 0.02)
-    m.save("/tmp/ayize_ckpt.safetensors")          // grava o state dict
+    m.save("/tmp/ayize_ckpt.safetensors")?         // grava o state dict (Result — I/O)
 
     let fresh = gpt.new(tok.vocab_size(), 16, ids.len(), 32, 2, 999)
-    fresh.load("/tmp/ayize_ckpt.safetensors")       // restaura (arquitetura igual)
+    fresh.load("/tmp/ayize_ckpt.safetensors")?      // restaura (arquitetura igual)
 
     let a = m.generate(tok.encode("ay"), 4, 0.0, 0)
     let b = fresh.generate(tok.encode("ay"), 4, 0.0, 0)

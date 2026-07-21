@@ -1,0 +1,3 @@
+round-trip ok
+is_err: true
+erro tratado sem crash

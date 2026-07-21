@@ -1,0 +1,18 @@
+// Loaders/savers de pesos externos como ERRO-COMO-VALOR (invariante #1).
+// checkpoint.save/load (I/O) devolvem Result: o sucesso desempacota com `?`, e uma
+// falha (ficheiro inexistente/incompatível) é um valor recuperável, não um crash.
+import gpt
+import checkpoint
+
+fn main() {
+    let m = gpt.new(5, 8, 4, 16, 2, 7)
+    checkpoint.save(m, "/tmp/az_conf24_ckpt.safetensors")?       // Ok(nil) — grava
+    let fresh = gpt.new(5, 8, 4, 16, 2, 999)
+    checkpoint.load(fresh, "/tmp/az_conf24_ckpt.safetensors")?   // Ok(nil) — restaura
+    print("round-trip ok")
+
+    // Falha recuperável: ficheiro inexistente → Err capturado como valor.
+    let r = checkpoint.load(fresh, "/tmp/az_conf24_missing_qzx.safetensors")
+    print("is_err: ${r.is_err()}")
+    print(r.unwrap_or("erro tratado sem crash"))
+}

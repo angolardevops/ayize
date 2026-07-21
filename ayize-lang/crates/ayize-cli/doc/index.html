@@ -970,7 +970,7 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
   <tr><td><code>gpt.new</code></td><td><code>(vocab, d, block, hidden, heads, seed) → Gpt</code></td><td>API posicional (compat.); sempre 1 bloco — usa <code>gpt.model</code> para N</td></tr>
   <tr><td><code>gpt.model</code></td><td><code>(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:) → Gpt</code></td><td><strong>preferido</strong> — named args</td></tr>
   <tr><td><code>gpt.classifier</code></td><td><code>(vocab, d, block, hidden, heads, num_classes, seed) → Classifier</code></td><td>base + cabeça linear</td></tr>
-  <tr><td><code>gpt.load</code></td><td><code>(path, vocab_size:, seq_len:, ...) → Gpt</code></td><td>carrega pesos de ficheiro</td></tr>
+  <tr><td><code>gpt.load</code></td><td><code>(path, vocab_size:, seq_len:, ...) → Result&lt;Gpt&gt;</code></td><td>carrega pesos de ficheiro (I/O — <code>?</code>)</td></tr>
   <tr><td><code>gpt.lora</code></td><td><code>(rank:, alpha:?, dropout:?) → LoRAConfig</code></td><td>config de LoRA/PEFT</td></tr>
   <tr><td><code>gpt.prompt</code></td><td><code>("template {{var}}") → Prompt</code></td><td>template de prompt</td></tr>
 </table>
@@ -2027,7 +2027,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>gguf.info(path)</code> · <code>gguf.load(path, name) -&gt; Result&lt;Tensor&gt;</code></td><td>lê pesos GGUF (llama.cpp)</td></tr>
-  <tr><td><code>onnx.info(path)</code> · <code>onnx.load(path, name)</code> · <code>onnx.run(path, inputs)</code></td><td>lê e executa grafos ONNX (Fase-1)</td></tr>
+  <tr><td><code>onnx.info(path)</code> · <code>onnx.load(path, name) -&gt; Result&lt;Tensor&gt;</code> · <code>onnx.run(path, inputs)</code></td><td>lê e executa grafos ONNX (Fase-1)</td></tr>
   <tr><td><code>dlpack.capsule(t)</code> · <code>dlpack.from_capsule(c)</code></td><td>interop zero-copy via cápsulas DLPack</td></tr>
 </table>
 <pre><code>import gguf

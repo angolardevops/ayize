@@ -10,13 +10,13 @@ fn main() {
     // treina um modelo e grava os pesos
     let m = gpt.new(3, 16, 9, 32, 2, 5)
     m.train(seq, 200, 0.02)
-    m.save("/tmp/ayize_model.safetensors")
+    m.save("/tmp/ayize_model.safetensors")?
     print("pesos gravados")
 
     // um modelo FRESCO (pesos aleatórios) carrega os pesos treinados.
     // A arquitetura tem de bater — mismatch de forma dá erro limpo, não corrupção.
     let fresh = gpt.new(3, 16, 9, 32, 2, 999)
-    fresh.load("/tmp/ayize_model.safetensors")
+    fresh.load("/tmp/ayize_model.safetensors")?
 
     let a = m.generate([0, 1], 4, 0.0, 0)
     let b = fresh.generate([0, 1], 4, 0.0, 0)
