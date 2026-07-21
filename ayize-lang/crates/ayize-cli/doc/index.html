@@ -1073,9 +1073,17 @@ Chaves <code>null</code> <em>nunca</em> casam num <code>join</code> (semântica 
 <code>inner</code> essas linhas ficam de fora; em <code>left/right/outer</code> preservam-se
 com <code>null</code> no lado oposto.</p>
 <p><strong><code>to_tensor()</code> é schema-first:</strong> sem argumentos seleciona as colunas
-pelo <em>esquema</em> (dtype int/float) — a largura do tensor nunca depende do conteúdo. Uma
-coluna numérica com nulos dá o erro acionável <code>E0546</code> (fazer <code>dropna()</code>/
-<code>fillna(v)</code> primeiro, ou omitir a coluna da lista explícita).</p>
+pelo <em>dtype PERSISTIDO</em> (int/float) — a largura do tensor segue o <em>esquema</em> fixado na
+construção e <strong>carregado pelas operações</strong> (<code>filter</code>/<code>head</code>/<code>shard</code>/<code>select</code>/<code>sort</code>/<code>join</code>/…),
+nunca o conteúdo. Um filtro que esvazia uma coluna <code>float</code>, ou uma coluna toda-<code>null</code>
+mas <code>float</code>, continua a ser selecionada: o tensor é <code>[0, ncols]</code>, nunca <code>[0, 0]</code>,
+e um <code>null</code> presente dá o erro acionável <code>E0546</code> (fazer <code>dropna()</code>/
+<code>fillna(v)</code> primeiro, ou omitir a coluna) em vez de a coluna desaparecer e estreitar o tensor em silêncio.</p>
+<pre><code class="language-ayize">let df = data.from_cols({"a": [1, 2, 3], "b": [1.5, 2.5, 3.5], "c": ["x", "y", "z"]})
+let vazio = df.filter(df.col("a").gt(100))   // 0 linhas
+print(vazio.schema())                        // {a: int, b: float, c: string} — esquema preservado
+print(vazio.to_tensor().shape())             // [0, 2] — a largura segue o esquema, não o conteúdo
+print(df.to_tensor().shape())                // [3, 2]</code></pre>
 <h4 class="sub">Métodos de <code>Column</code></h4>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
