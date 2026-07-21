@@ -10,13 +10,18 @@ contract Stringer {
 
 // `: Stringer` pede ao compilador para VERIFICAR a conformância (E0560 se falhar).
 // Mesmo sem o declarar, o tipo satisfá-lo-ia estruturalmente (basta ter o método).
-type User : Stringer {
+struct User {
     name: string
 
+}
+
+impl User {
     fn to_string(self) -> string {
         return self.name
     }
 }
+
+impl Stringer for User {}
 
 fn main() {
     let u = User { name: "Ana" }

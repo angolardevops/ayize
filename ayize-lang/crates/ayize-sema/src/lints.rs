@@ -16,6 +16,10 @@
 //! - W0014: `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`).
 //! - W0015: operando booleano literal redundante (`x && true`, `x || false`, `!true`).
 //! - W0016: chave duplicada num literal de mapa / elemento duplicado em `set{...}`.
+//! - W0021: `type` de registo DEPRECADO — usa `struct` + `impl` (corrige com `ayize fix`).
+//!   Substitui o antigo W0020 ("consider struct"), agora subsumido pela deprecação.
+//! - W0022: keywords AI inertes DEPRECADAS — `graph`/`dataset`/`checkpoint` (removidas
+//!   na v0.5). Substituições: `|>`, `data.dataset(...)`, `checkpoint.save/load(...)`.
 //!
 //! O W0009 (`mut` desnecessário) e o W0017 (re-atribuição de ligação sem `mut`;
 //! erro planeado para a v0.5) vivem no resolver, que conhece as re-atribuições.
@@ -46,15 +50,24 @@ pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
         for m in &t.methods {
             lint_function(m, &result_fns, &mut out);
         }
-        // W0020: `type T { }` sem métodos inline — preferir `struct T { }` (v0.3)
-        // `type` com métodos inline é válido mas `struct` + `impl` é o padrão canónico.
-        if t.methods.is_empty() && !t.fields.is_empty() {
+        // W0021: `type` de registo (com campos e/ou métodos inline) está DEPRECADO —
+        // usa `struct N { campos }` + `impl N { métodos }`. O `struct`+`impl` atingiu
+        // paridade total com o `type` na v0.44 (contratos, proxy estático, JIT/AOT, LSP),
+        // por isso o `type` de registo torna-se um ERRO na v0.5. Corrige com `ayize fix`.
+        // (Substitui o antigo W0020 "consider struct", agora subsumido por esta deprecação.)
+        // NÃO avisa num `type` vazio (`type N {}`) — reservado a uma futura forma de alias.
+        if !t.fields.is_empty() || !t.methods.is_empty() {
+            let impl_hint = if t.methods.is_empty() {
+                String::new()
+            } else {
+                format!(" + `impl {} {{ ... }}` for methods", t.name)
+            };
             out.push(Diagnostic::warn_span(
-                "W0020",
+                "W0021",
                 format!(
-                    "type `{}` has fields but no inline methods — consider `struct {} {{ ... }}`\
-                     \n  hint: in v0.3+, `struct` is preferred for pure data; use `impl Contract for {}` for behaviour",
-                    t.name, t.name, t.name
+                    "record `type {n}` is deprecated — use `struct {n} {{ ... }}`{impl_hint}; \
+                     run `ayize fix` to migrate (becomes an error in v0.5)",
+                    n = t.name,
                 ),
                 &t.name_span,
             ));
@@ -66,6 +79,51 @@ pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
             lint_function(m, &result_fns, &mut out);
         }
     }
+
+    // W0022: keywords AI inertes DEPRECADAS — `graph`/`dataset`/`checkpoint` avaliam
+    // para structs `__kind__`-tagged sem semântica real (o `graph` até descarta os
+    // args dos nós). A stdlib já cobre estes casos: `|>` compõe pipelines,
+    // `data.dataset(...)` e `checkpoint.save/load(...)` existem de verdade.
+    // Removidas na v0.5. O `model` NÃO é demovido aqui (caminho Raschka: ganhará
+    // semântica real de `gpt.model` mais tarde). Emitido em ordem de fonte (span).
+    let mut ai_warns: Vec<Diagnostic> = Vec::new();
+    for g in &prog.graphs {
+        ai_warns.push(Diagnostic::warn_span(
+            "W0022",
+            format!(
+                "`graph {n}` is deprecated — compose pipelines with `|>` \
+                 (the inert `graph` construct discards its node args); removed in v0.5",
+                n = g.name,
+            ),
+            &g.name_span,
+        ));
+    }
+    for ds in &prog.datasets {
+        ai_warns.push(Diagnostic::warn_span(
+            "W0022",
+            format!(
+                "`dataset {n}` is deprecated — use `data.dataset(...)` from the stdlib; removed in v0.5",
+                n = ds.name,
+            ),
+            &ds.name_span,
+        ));
+    }
+    for cp in &prog.checkpoints {
+        ai_warns.push(Diagnostic::warn_span(
+            "W0022",
+            format!(
+                "`checkpoint {n}` is deprecated — use `checkpoint.save(model, path)` / \
+                 `checkpoint.load` from the stdlib; removed in v0.5",
+                n = cp.name,
+            ),
+            &cp.name_span,
+        ));
+    }
+    // Ordena por posição na fonte (determinismo, invariante #2): as três categorias
+    // vivem em vecs separados, por isso re-ordenamos pela posição do span.
+    ai_warns.sort_by_key(|d| d.span_start.unwrap_or(0));
+    out.extend(ai_warns);
+
     out
 }
 
@@ -1292,5 +1350,94 @@ mod tests {
             !d.iter().any(|x| x.code == "W0013"),
             "alias distinto não dispara: {d:?}"
         );
+    }
+
+    // --- W0021 deprecação do `type` de registo -----------------------------
+    #[test]
+    fn w0021_record_type_com_metodos() {
+        let d = codes("type Conta { saldo: int  fn dep(self) -> int { return self.saldo } }");
+        assert!(d.contains(&"W0021"), "esperava W0021, veio {d:?}");
+    }
+
+    #[test]
+    fn w0021_record_type_so_campos() {
+        let d = codes("type Ponto { x: int  y: int }");
+        assert!(d.contains(&"W0021"), "esperava W0021 (só campos), veio {d:?}");
+    }
+
+    #[test]
+    fn w0021_e_aviso_nao_erro() {
+        let d = lint("type Ponto { x: int }");
+        let w: Vec<_> = d.iter().filter(|x| x.code == "W0021").collect();
+        assert_eq!(w.len(), 1, "exactamente 1 W0021, veio {d:?}");
+        assert!(!w[0].is_error(), "W0021 é aviso, não erro (até v0.5)");
+    }
+
+    #[test]
+    fn w0021_struct_nao_dispara() {
+        let d = codes("struct Ponto { x: int }");
+        assert!(!d.contains(&"W0021"), "`struct` é a forma canónica, não avisa: {d:?}");
+    }
+
+    #[test]
+    fn w0021_type_vazio_nao_dispara() {
+        // `type N {}` sem campos nem métodos — reservado a uma futura forma de alias.
+        let d = codes("type Vazio { }");
+        assert!(!d.contains(&"W0021"), "`type` vazio não dispara: {d:?}");
+    }
+
+    // --- W0022 demoção das keywords AI inertes ------------------------------
+    #[test]
+    fn w0022_graph_dispara() {
+        let d = codes("graph G { a -> b -> c }");
+        assert!(d.contains(&"W0022"), "esperava W0022 em `graph`, veio {d:?}");
+    }
+
+    #[test]
+    fn w0022_dataset_dispara() {
+        let d = codes("dataset D { source: \"x.csv\", split: 0.8 }");
+        assert!(d.contains(&"W0022"), "esperava W0022 em `dataset`, veio {d:?}");
+    }
+
+    #[test]
+    fn w0022_checkpoint_dispara() {
+        let d = codes("checkpoint C { path: \"ckpt\", every: 1000 }");
+        assert!(d.contains(&"W0022"), "esperava W0022 em `checkpoint`, veio {d:?}");
+    }
+
+    #[test]
+    fn w0022_e_aviso_nao_erro() {
+        let d = lint("dataset D { source: \"x.csv\" }");
+        let w: Vec<_> = d.iter().filter(|x| x.code == "W0022").collect();
+        assert_eq!(w.len(), 1, "exactamente 1 W0022, veio {d:?}");
+        assert!(!w[0].is_error(), "W0022 é aviso, não erro (até v0.5)");
+    }
+
+    #[test]
+    fn w0022_model_nao_e_demovido() {
+        // `model` NÃO é demovido nesta fase (caminho Raschka: gpt.model real depois).
+        let d = codes("model M { vocab_size: 100, hidden_size: 32 }");
+        assert!(!d.contains(&"W0022"), "`model` não é demovido aqui: {d:?}");
+    }
+
+    #[test]
+    fn w0022_data_dataset_call_nao_dispara() {
+        // `data.dataset(...)` é uma CHAMADA de método da stdlib, não uma declaração —
+        // nunca dispara (o aviso é sobre a AST de declarações, não sobre chamadas).
+        let d = codes("fn main() { let x = data.dataset(\"x.csv\")  return x }");
+        assert!(!d.contains(&"W0022"), "chamada `data.dataset` não dispara: {d:?}");
+    }
+
+    #[test]
+    fn w0022_ordem_de_fonte() {
+        // Duas declarações — os avisos saem por ordem de posição na fonte.
+        let ds = lint("dataset A { source: \"a\" }\ngraph B { x -> y }");
+        let ws: Vec<usize> = ds
+            .iter()
+            .filter(|d| d.code == "W0022")
+            .map(|d| d.span_start.unwrap_or(0))
+            .collect();
+        assert_eq!(ws.len(), 2);
+        assert!(ws[0] < ws[1], "avisos por ordem de fonte, veio {ws:?}");
     }
 }

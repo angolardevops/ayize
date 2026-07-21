@@ -3,6 +3,7 @@
 //! Comandos reais: `run`, `check`, `fmt`, `test`, `new`, `add`, `repl`, `serve`,
 //! `completions`. Assenta no `ayize-driver`.
 
+mod fix;
 mod fmt;
 mod pkg;
 
@@ -61,6 +62,14 @@ enum Cmd {
     /// Formata um ficheiro .az (canónico). Com --check, só verifica.
     Fmt {
         ficheiro: Option<String>,
+        #[arg(long)]
+        check: bool,
+    },
+    /// Migra `type` de registo (deprecado, W0021) para `struct` + `impl`, preservando
+    /// os spans (reescrita textual, não reimpressão). Com `--check`, só mostra o diff.
+    Fix {
+        ficheiro: Option<String>,
+        /// Não escreve: mostra o diff do que seria reescrito (dry-run).
         #[arg(long)]
         check: bool,
     },
@@ -154,6 +163,7 @@ fn main() -> ExitCode {
         Cmd::Run { ficheiro, jit } => with_project_run(ficheiro, jit),
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
+        Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
         Cmd::Test { ficheiro } => with_entry(ficheiro, cmd_test),
         Cmd::Serve { what, port, az } => cmd_serve(&what, port, az),
         Cmd::Completions { shell } => cmd_completions(&shell),
@@ -398,7 +408,7 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new add run repl check fmt test bench lint doc build install update tree publish serve completions help"
+    local subs="new add run repl check fmt fix test bench lint doc build install update tree publish serve completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
@@ -408,7 +418,7 @@ _ayize() {
         add)         COMPREPLY=( $(compgen -W "--path --git --tag --rev" -- "$cur") ) ;;
         run)         COMPREPLY=( $(compgen -W "--jit" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         build)       COMPREPLY=( $(compgen -W "--native -o --output" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
-        fmt)         COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
+        fmt|fix)     COMPREPLY=( $(compgen -W "--check" -- "$cur") $(compgen -f -X '!*.az' -- "$cur") ) ;;
         check|test|bench|lint) COMPREPLY=( $(compgen -f -X '!*.az' -- "$cur") ) ;;
         publish)     COMPREPLY=( $(compgen -W "--tag --push" -- "$cur") ) ;;
         doc)         COMPREPLY=( $(compgen -W "--out" -- "$cur") ) ;;
@@ -423,7 +433,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'check:analisar' 'fmt:formatar' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -434,6 +444,7 @@ case ${words[2]} in
     run)         _arguments '--jit[backend JIT]' '*:ficheiro:_files -g "*.az"' ;;
     build)       _arguments '--native[binário nativo AOT]' '-o[output]:bin:_files' '--output[output]:bin:_files' '*:ficheiro:_files -g "*.az"' ;;
     fmt)         _arguments '--check[so verifica]' '*:ficheiro:_files -g "*.az"' ;;
+    fix)         _arguments '--check[só mostra o diff]' '*:ficheiro:_files -g "*.az"' ;;
     check|test|bench|lint) _arguments '*:ficheiro:_files -g "*.az"' ;;
     publish)     _arguments '--tag[tag]:' '--push[empurra]' ;;
     doc)         _arguments '--out[diretório]:dir:_files -/' ;;
@@ -450,6 +461,7 @@ complete -c ayize -n __fish_use_subcommand -a run         -d 'correr .az'
 complete -c ayize -n __fish_use_subcommand -a repl        -d 'REPL interativo'
 complete -c ayize -n __fish_use_subcommand -a check       -d 'analisar'
 complete -c ayize -n __fish_use_subcommand -a fmt         -d 'formatar'
+complete -c ayize -n __fish_use_subcommand -a fix         -d 'migrar type→struct+impl'
 complete -c ayize -n __fish_use_subcommand -a test        -d 'correr testes'
 complete -c ayize -n __fish_use_subcommand -a bench       -d 'benchmarks'
 complete -c ayize -n __fish_use_subcommand -a lint        -d 'linter estático'
@@ -470,12 +482,13 @@ complete -c ayize -n '__fish_seen_subcommand_from run' -l jit   -d 'backend JIT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -l native -d 'binário nativo AOT'
 complete -c ayize -n '__fish_seen_subcommand_from build' -s o -l output -d 'output' -r
 complete -c ayize -n '__fish_seen_subcommand_from fmt' -l check -d 'so verifica'
+complete -c ayize -n '__fish_seen_subcommand_from fix' -l check -d 'só mostra o diff'
 complete -c ayize -n '__fish_seen_subcommand_from publish' -l tag  -d 'tag'
 complete -c ayize -n '__fish_seen_subcommand_from publish' -l push -d 'empurra tags'
 complete -c ayize -n '__fish_seen_subcommand_from doc' -l out   -d 'diretório'
 complete -c ayize -n '__fish_seen_subcommand_from serve' -a doc
 complete -c ayize -n '__fish_seen_subcommand_from completions' -a 'bash zsh fish'
-complete -c ayize -n '__fish_seen_subcommand_from run check test fmt bench lint' -a '(__fish_complete_suffix .az)'
+complete -c ayize -n '__fish_seen_subcommand_from run check test fmt fix bench lint' -a '(__fish_complete_suffix .az)'
 "#;
 
 fn cmd_test(path: &str) -> ExitCode {
@@ -808,8 +821,8 @@ fn hint_for_diag(d: &Diagnostic) -> String {
         if msg.contains("is never used") && d.code == "E0432" {
             return "\n  hint: remove a linha `import ...` ou usa o módulo no código".into();
         }
-        if d.code == "W0020" {
-            return "\n  hint: usa `struct T { }` para dados puros e `impl Contract for T { }` para comportamento".into();
+        if d.code == "W0021" {
+            return "\n  hint: `ayize fix <ficheiro>` reescreve `type` de registo em `struct` + `impl` automaticamente".into();
         }
     } else {
         if msg.contains("is never used") && d.code == "E0431" {
@@ -818,8 +831,8 @@ fn hint_for_diag(d: &Diagnostic) -> String {
         if msg.contains("is never used") && d.code == "E0432" {
             return "\n  hint: remove the `import ...` line or use the module in the code".into();
         }
-        if d.code == "W0020" {
-            return "\n  hint: use `struct T { }` for pure data and `impl Contract for T { }` for behaviour".into();
+        if d.code == "W0021" {
+            return "\n  hint: `ayize fix <file>` rewrites record `type` into `struct` + `impl` automatically".into();
         }
     }
     String::new()
@@ -942,6 +955,43 @@ fn cmd_fmt(path: &str, check: bool) -> ExitCode {
         }
         Err(e) => {
             eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `ayize fix <ficheiro> [--check]` — migra `type` de registo (W0021) para
+/// `struct` + `impl`. Reescrita TEXTUAL preservando spans (não passa pelo
+/// formatador). Com `--check`, mostra o diff sem escrever. O resultado é
+/// re-parseado antes de ser escrito (aborta sem tocar no ficheiro se partir).
+fn cmd_fix(path: &str, check: bool) -> ExitCode {
+    let src = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error reading '{path}': {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match fix::rewrite_source(&src) {
+        Ok((_, 0)) => {
+            println!("{path}: no record `type` to migrate");
+            ExitCode::SUCCESS
+        }
+        Ok((fixed, n)) if check => {
+            print!("{}", fix::diff_lines(&src, &fixed, path));
+            eprintln!("{path}: {n} record `type` declaration(s) would be migrated (run `ayize fix {path}`)");
+            ExitCode::FAILURE
+        }
+        Ok((fixed, n)) => {
+            if let Err(e) = std::fs::write(path, fixed) {
+                eprintln!("error writing '{path}': {e}");
+                return ExitCode::FAILURE;
+            }
+            println!("fixed: {path} ({n} record `type` → `struct` + `impl`)");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{path}: {e}");
             ExitCode::FAILURE
         }
     }
