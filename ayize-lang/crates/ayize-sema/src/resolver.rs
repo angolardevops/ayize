@@ -1,7 +1,13 @@
 //! Resolução de nomes com pilha de escopos + avisos de variáveis não usadas.
+//!
+//! Fase 2 do plano de spans: cada símbolo guarda o span da sua DECLARAÇÃO e cada
+//! uso passa o span do sítio de USO — os diagnósticos apontam ao identificador
+//! exacto (E0425 no uso; E0431/W0001/W0009/W0017 na declaração). O E0425 traz
+//! ainda uma sugestão "did you mean" calculada sobre os escopos visíveis.
 
 use crate::diag::Diagnostic;
-use ayize_parser::ast::{Block, Expr, Function, Pattern, Program, SelectOp, Stmt};
+use ayize_lexer::Span;
+use ayize_parser::ast::{Block, Expr, Function, Pattern, Program, SelectOp, Spanned, Stmt};
 use std::collections::HashMap;
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
@@ -52,6 +58,9 @@ struct Sym {
     /// onde a gramática não admite `mut`)? Só ligações `let` podem disparar o W0017
     /// (re-atribuição sem `mut`) — as outras não têm forma de acrescentar o `mut`.
     let_binding: bool,
+    /// Span (bytes) do sítio da DECLARAÇÃO — o alvo dos diagnósticos E0431/W0001/
+    /// W0009/W0017. `0..0` quando não há posição (builtins, AST sintética).
+    decl_span: Span,
 }
 
 #[derive(Default)]
@@ -73,7 +82,13 @@ impl Resolver {
 
     fn end(&mut self) {
         let scope = self.scopes.pop().expect("escopo desbalanceado");
-        for (name, sym) in scope {
+        // Ordena por posição de declaração (e nome como desempate) para que os
+        // diagnósticos saiam por ordem de fonte — determinismo, não ordem de hash.
+        let mut syms: Vec<(String, Sym)> = scope.into_iter().collect();
+        syms.sort_by(|(na, sa), (nb, sb)| {
+            (sa.decl_span.start, na.as_str()).cmp(&(sb.decl_span.start, nb.as_str()))
+        });
+        for (name, sym) in syms {
             // W0009 — `mut` desnecessário: uma ligação local declarada `mut` que
             // NUNCA foi re-atribuída. Em Ayize a mutação de contentores
             // (`lista.push(..)`) passa por `Rc<RefCell>` e NÃO exige `mut` — só a
@@ -84,23 +99,26 @@ impl Resolver {
                 && !sym.reassigned
                 && !name.starts_with('_')
             {
-                self.diags.push(Diagnostic::warn(
+                self.diags.push(Diagnostic::warn_span(
                     "W0009",
                     format!("variable `{name}` is declared `mut` but never reassigned (use `let`)"),
+                    &sym.decl_span,
                 ));
             }
             if sym.used || name.starts_with('_') {
                 continue; // usado, ou intencionalmente não usado (`_`).
             }
             match sym.kind {
-                SymKind::Local => self.diags.push(Diagnostic::error(
+                SymKind::Local => self.diags.push(Diagnostic::error_span(
                     "E0431",
                     format!("variable `{name}` is never used (prefix with `_` if intentional)"),
+                    &sym.decl_span,
                 )),
                 // Parâmetro não usado → apenas aviso (Go permite-o; não bloqueia).
-                SymKind::Param => self.diags.push(Diagnostic::warn(
+                SymKind::Param => self.diags.push(Diagnostic::warn_span(
                     "W0001",
                     format!("parameter `{name}` is never used (prefix with `_` if intentional)"),
+                    &sym.decl_span,
                 )),
                 // Globais (builtins, funções, imports, variantes) não são reportados aqui.
                 SymKind::Global => {}
@@ -108,8 +126,9 @@ impl Resolver {
         }
     }
 
-    /// Declara um nome no escopo actual com uma categoria explícita.
-    fn declare_kind(&mut self, name: &str, kind: SymKind) {
+    /// Declara um nome no escopo actual com uma categoria explícita e o span da
+    /// declaração (`0..0` quando não há posição — builtins, AST sintética).
+    fn declare_kind(&mut self, name: &str, kind: SymKind, decl_span: Span) {
         self.scopes.last_mut().expect("sem escopo").insert(
             name.to_string(),
             Sym {
@@ -118,19 +137,20 @@ impl Resolver {
                 mutable: false,
                 reassigned: false,
                 let_binding: false,
+                decl_span,
             },
         );
     }
 
     /// Declara uma ligação LOCAL (`let`/`for`/`match`/…): não-uso é erro E0431.
-    fn declare(&mut self, name: &str) {
-        self.declare_kind(name, SymKind::Local);
+    fn declare(&mut self, name: &str, decl_span: Span) {
+        self.declare_kind(name, SymKind::Local, decl_span);
     }
 
     /// Declara uma ligação LOCAL `let` registando se foi declarada `mut` (para o
     /// W0009). Re-`let` no mesmo escopo substitui a entrada (o shadowing é tratado
     /// pelo W0004 noutro sítio).
-    fn declare_local_mut(&mut self, name: &str, mutable: bool) {
+    fn declare_local_mut(&mut self, name: &str, mutable: bool, decl_span: Span) {
         self.scopes.last_mut().expect("sem escopo").insert(
             name.to_string(),
             Sym {
@@ -139,6 +159,7 @@ impl Resolver {
                 mutable,
                 reassigned: false,
                 let_binding: true,
+                decl_span,
             },
         );
     }
@@ -146,54 +167,99 @@ impl Resolver {
     /// Marca o nome como re-atribuído (alvo de um `x = ..`) no escopo onde está
     /// visível — informa o W0009 que o `mut` é, de facto, necessário — e emite o
     /// W0017 se a ligação nasceu de um `let` SEM `mut`: hoje é um aviso (o `mut`
-    /// é advisory), em v0.5 passa a erro. Não dispara para variáveis de `for`
-    /// (frescas a cada iteração), padrões de `match`/`if let`/`select`, nem
-    /// parâmetros — a gramática não admite `mut` nesses sítios. Mutação ATRAVÉS
-    /// da ligação (`p.x = ..`, `xs[0] = ..`) é SetField/SetIndex e não passa aqui.
+    /// é advisory), em v0.5 passa a erro. O aviso aponta ao sítio da DECLARAÇÃO
+    /// (onde falta o `mut`), não ao da re-atribuição. Não dispara para variáveis
+    /// de `for` (frescas a cada iteração), padrões de `match`/`if let`/`select`,
+    /// nem parâmetros — a gramática não admite `mut` nesses sítios. Mutação
+    /// ATRAVÉS da ligação (`p.x = ..`, `xs[0] = ..`) é SetField/SetIndex e não
+    /// passa aqui.
     fn mark_reassigned(&mut self, name: &str) {
-        let mut immutable_let = false;
+        let mut immutable_let: Option<Span> = None;
         for scope in self.scopes.iter_mut().rev() {
             if let Some(sym) = scope.get_mut(name) {
                 sym.reassigned = true;
-                immutable_let =
-                    sym.kind == SymKind::Local && sym.let_binding && !sym.mutable;
+                if sym.kind == SymKind::Local && sym.let_binding && !sym.mutable {
+                    immutable_let = Some(sym.decl_span.clone());
+                }
                 break;
             }
         }
-        if immutable_let {
-            self.diags.push(Diagnostic::warn(
+        if let Some(decl_span) = immutable_let {
+            self.diags.push(Diagnostic::warn_span(
                 "W0017",
                 format!(
                     "assignment to immutable binding `{name}` — declare it with `let mut {name}` (this will become an error in v0.5)"
                 ),
+                &decl_span,
             ));
         }
     }
 
     /// Declara as ligações de um padrão (incl. as dos campos de um construtor).
-    fn declare_pattern(&mut self, pat: &Pattern) {
+    /// Os padrões ainda não carregam spans próprios — usa-se o span do statement
+    /// que os contém (melhor do que nenhum; afinar quando a AST os tiver).
+    fn declare_pattern(&mut self, pat: &Pattern, decl_span: &Span) {
         match pat {
-            Pattern::Binding(name) => self.declare(name),
+            Pattern::Binding(name) => self.declare(name, decl_span.clone()),
             Pattern::Ctor(_, args) => {
                 for a in args {
-                    self.declare_pattern(a);
+                    self.declare_pattern(a, decl_span);
                 }
             }
             _ => {}
         }
     }
 
-    fn use_name(&mut self, name: &str) {
+    /// Marca um USO de `name` visto em `use_span`. Um nome fora de scope emite
+    /// E0425 no sítio do uso, com sugestão "did you mean" quando houver um
+    /// candidato próximo nos escopos visíveis.
+    fn use_name(&mut self, name: &str, use_span: &Span) {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(sym) = scope.get_mut(name) {
                 sym.used = true;
                 return;
             }
         }
-        self.diags.push(Diagnostic::error(
+        let mut d = Diagnostic::error_span(
             "E0425",
             format!("name `{name}` is not in scope"),
-        ));
+            use_span,
+        );
+        if let Some(cand) = self.suggest_similar(name) {
+            d = d.with_hint(format!("did you mean `{cand}`?"));
+        }
+        self.diags.push(d);
+    }
+
+    /// O candidato mais parecido com `missing` entre TODOS os escopos visíveis,
+    /// por distância de Damerau-Levenshtein. Limiar: `max(1, len/3)`; a
+    /// distância 1 exige candidatos com ≥ 2 caracteres (senão `x`→`y` sugeria
+    /// qualquer coisa). Ignora nomes `_`-prefixados e `__reflect__`. Desempate
+    /// DETERMINISTA: (distância, escopo mais interno primeiro, alfabético) —
+    /// independente da ordem de iteração do HashMap.
+    fn suggest_similar(&self, missing: &str) -> Option<String> {
+        let threshold = std::cmp::max(1, missing.chars().count() / 3);
+        let mut best: Option<(usize, usize, String)> = None;
+        for (depth, scope) in self.scopes.iter().rev().enumerate() {
+            for name in scope.keys() {
+                if name.starts_with('_') || name == "__reflect__" || name == missing {
+                    continue;
+                }
+                let dist = damerau_levenshtein(missing, name);
+                if dist == 0 || dist > threshold {
+                    continue;
+                }
+                if dist == 1 && name.chars().count() < 2 {
+                    continue;
+                }
+                let cand = (dist, depth, name.clone());
+                match &best {
+                    Some(b) if *b <= cand => {}
+                    _ => best = Some(cand),
+                }
+            }
+        }
+        best.map(|(_, _, name)| name)
     }
 
     /// Resolve um programa inteiro: declara os nomes das funções no escopo global
@@ -202,30 +268,30 @@ impl Resolver {
     pub fn resolve_program(&mut self, prog: &Program) {
         self.begin(); // escopo global
         for &builtin in BUILTINS {
-            self.declare_kind(builtin, SymKind::Global); // funções nativas embutidas
+            self.declare_kind(builtin, SymKind::Global, 0..0); // funções nativas embutidas
         }
         for imp in &prog.imports {
             // `import log` põe `log` (ou o alias `as`) em scope. O não-uso de imports
             // é tratado no driver (E0432), não aqui — por isso é Global.
-            self.declare_kind(&imp.binding, SymKind::Global);
+            self.declare_kind(&imp.binding, SymKind::Global, imp.span.clone());
         }
         for f in &prog.functions {
-            self.declare_kind(&f.name, SymKind::Global);
+            self.declare_kind(&f.name, SymKind::Global, f.name_span.clone());
         }
         // Nomes de tipos (type, enum, struct, model, graph, dataset, checkpoint) —
         // usáveis como construtores ou como valores com campos (MyType { ... }, GPT.layers).
-        for t  in &prog.types       { self.declare_kind(&t.name, SymKind::Global); }
-        for s  in &prog.structs     { self.declare_kind(&s.name, SymKind::Global); }
-        for mdl in &prog.models     { self.declare_kind(&mdl.name, SymKind::Global); }
-        for g  in &prog.graphs      { self.declare_kind(&g.name, SymKind::Global); }
-        for ds in &prog.datasets    { self.declare_kind(&ds.name, SymKind::Global); }
-        for ck in &prog.checkpoints { self.declare_kind(&ck.name, SymKind::Global); }
+        for t  in &prog.types       { self.declare_kind(&t.name, SymKind::Global, t.name_span.clone()); }
+        for s  in &prog.structs     { self.declare_kind(&s.name, SymKind::Global, s.name_span.clone()); }
+        for mdl in &prog.models     { self.declare_kind(&mdl.name, SymKind::Global, 0..0); }
+        for g  in &prog.graphs      { self.declare_kind(&g.name, SymKind::Global, 0..0); }
+        for ds in &prog.datasets    { self.declare_kind(&ds.name, SymKind::Global, 0..0); }
+        for ck in &prog.checkpoints { self.declare_kind(&ck.name, SymKind::Global, 0..0); }
         // Builtin de reflexão exposto pela linguagem
-        self.declare_kind("__reflect__", SymKind::Global);
+        self.declare_kind("__reflect__", SymKind::Global, 0..0);
         // Variantes de `enum` (`Circle`, `Empty`) — construtores/valores globais.
         for e in &prog.enums {
             for v in &e.variants {
-                self.declare_kind(&v.name, SymKind::Global);
+                self.declare_kind(&v.name, SymKind::Global, 0..0);
             }
         }
         for f in &prog.functions {
@@ -262,10 +328,11 @@ impl Resolver {
     fn resolve_fn_body(&mut self, f: &Function) {
         self.begin();
         for p in &f.params {
-            self.declare_kind(&p.name, SymKind::Param); // params: não-uso é só aviso (Go).
+            // params: não-uso é só aviso (Go); o W0001 aponta ao nome do parâmetro.
+            self.declare_kind(&p.name, SymKind::Param, p.name_span.clone());
         }
         for s in &f.body {
-            self.resolve_stmt(&s.node);
+            self.resolve_stmt(s);
         }
         self.end();
     }
@@ -274,31 +341,37 @@ impl Resolver {
     pub fn resolve_block(&mut self, block: &Block) {
         self.begin();
         for stmt in block {
-            self.resolve_stmt(&stmt.node);
+            self.resolve_stmt(stmt);
         }
         self.end();
     }
 
-    fn resolve_stmt(&mut self, stmt: &Stmt) {
-        match stmt {
+    fn resolve_stmt(&mut self, stmt: &Spanned<Stmt>) {
+        let span = &stmt.span;
+        match &stmt.node {
             Stmt::Let {
                 name,
+                name_span,
                 value,
                 mutable,
                 ..
             } => {
                 self.resolve_expr(value); // o valor é resolvido ANTES de declarar (apanha `let y = y`)
-                self.declare_local_mut(name, *mutable);
+                self.declare_local_mut(name, *mutable, name_span.clone());
             }
             Stmt::LetTuple { names, value } => {
                 self.resolve_expr(value); // resolve o valor antes de declarar os nomes
                 for n in names {
-                    self.declare(n);
+                    // os nomes de destructuring não têm span próprio na AST —
+                    // usa-se o span do statement (afinar quando a AST os tiver).
+                    self.declare(n, span.clone());
                 }
             }
             Stmt::Assign { name, value } => {
                 self.resolve_expr(value);
-                self.use_name(name); // atribuir a um nome conta como usá-lo (tem de existir)
+                // atribuir a um nome conta como usá-lo (tem de existir); o alvo
+                // não tem span próprio na AST — reporta-se no span do statement.
+                self.use_name(name, span);
                 self.mark_reassigned(name); // re-atribuição → o `mut` é necessário (W0009)
             }
             Stmt::SetField { object, value, .. } => {
@@ -332,9 +405,9 @@ impl Resolver {
                 self.resolve_expr(expr);
                 // o nome ligado pelo `if let` só existe no then-block.
                 self.begin();
-                self.declare(name);
+                self.declare(name, span.clone());
                 for s in then_block {
-                    self.resolve_stmt(&s.node);
+                    self.resolve_stmt(s);
                 }
                 self.end();
                 if let Some(eb) = else_block {
@@ -345,11 +418,11 @@ impl Resolver {
                 self.resolve_expr(iter);
                 self.begin();
                 for v in vars {
-                    self.declare(v);
+                    self.declare(v, span.clone());
                 }
                 self.loop_depth += 1;
                 for s in body {
-                    self.resolve_stmt(&s.node);
+                    self.resolve_stmt(s);
                 }
                 self.loop_depth -= 1;
                 self.end();
@@ -358,9 +431,9 @@ impl Resolver {
                 self.resolve_expr(scrutinee);
                 for arm in arms {
                     self.begin();
-                    self.declare_pattern(&arm.pattern);
+                    self.declare_pattern(&arm.pattern, span);
                     for s in &arm.body {
-                        self.resolve_stmt(&s.node);
+                        self.resolve_stmt(s);
                     }
                     self.end();
                 }
@@ -378,14 +451,15 @@ impl Resolver {
             }
             Stmt::Break | Stmt::Continue => {
                 if self.loop_depth == 0 {
-                    let kw = if matches!(stmt, Stmt::Break) {
+                    let kw = if matches!(stmt.node, Stmt::Break) {
                         "break"
                     } else {
                         "continue"
                     };
-                    self.diags.push(Diagnostic::error(
+                    self.diags.push(Diagnostic::error_span(
                         "E0451",
                         format!("`{kw}` can only be used inside a loop (`for`/`while`/`loop`)"),
+                        span,
                     ));
                 }
             }
@@ -401,7 +475,7 @@ impl Resolver {
                         SelectOp::Recv { var, chan } => {
                             self.resolve_expr(chan);
                             if let Some(v) = var {
-                                self.declare(v);
+                                self.declare(v, span.clone());
                             }
                         }
                         SelectOp::Send { chan, value } => {
@@ -410,14 +484,14 @@ impl Resolver {
                         }
                     }
                     for s in &c.body {
-                        self.resolve_stmt(&s.node);
+                        self.resolve_stmt(s);
                     }
                     self.end();
                 }
                 if let Some(b) = default {
                     self.begin();
                     for s in b {
-                        self.resolve_stmt(&s.node);
+                        self.resolve_stmt(s);
                     }
                     self.end();
                 }
@@ -428,7 +502,7 @@ impl Resolver {
 
     fn resolve_expr(&mut self, e: &Expr) {
         match e {
-            Expr::Ident(n, _) => self.use_name(n),
+            Expr::Ident(n, span) => self.use_name(n, span),
             Expr::Unary { expr, .. } => self.resolve_expr(expr),
             Expr::Binary { left, right, .. } => {
                 self.resolve_expr(left);
@@ -448,10 +522,12 @@ impl Resolver {
             Expr::Lambda { params, body } => {
                 self.begin();
                 for p in params {
-                    self.declare_kind(p, SymKind::Param); // params de lambda: aviso, não erro.
+                    // params de lambda: aviso, não erro; a AST não guarda o span
+                    // de cada parâmetro de lambda (Vec<String>) — sem posição.
+                    self.declare_kind(p, SymKind::Param, 0..0);
                 }
                 for s in body {
-                    self.resolve_stmt(&s.node);
+                    self.resolve_stmt(s);
                 }
                 self.end();
             }
@@ -469,7 +545,7 @@ impl Resolver {
             Expr::ListComp { expr, var, iter, cond } => {
                 self.resolve_expr(iter);
                 self.begin();
-                self.declare(var);
+                self.declare(var, 0..0);
                 if let Some(c) = cond {
                     self.resolve_expr(c);
                 }
@@ -517,9 +593,9 @@ impl Resolver {
                 self.resolve_expr(scrutinee);
                 for arm in arms {
                     self.begin();
-                    self.declare_pattern(&arm.pattern);
+                    self.declare_pattern(&arm.pattern, &(0..0));
                     for s in &arm.body {
-                        self.resolve_stmt(&s.node);
+                        self.resolve_stmt(s);
                     }
                     self.end();
                 }
@@ -533,5 +609,176 @@ impl Resolver {
             // literais: nada a resolver
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil => {}
         }
+    }
+}
+
+/// Distância de Damerau-Levenshtein (variante OSA — *optimal string alignment*):
+/// inserções, remoções, substituições e transposições de caracteres adjacentes,
+/// cada uma com custo 1. Implementação própria em O(|a|·|b|) — sem dependências
+/// (invariante 7: binário self-contained).
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let (n, m) = (a.len(), b.len());
+    if n == 0 {
+        return m;
+    }
+    if m == 0 {
+        return n;
+    }
+    // três linhas rolantes: i-2, i-1 e i (a transposição olha duas linhas atrás).
+    let mut prev2: Vec<usize> = vec![0; m + 1];
+    let mut prev: Vec<usize> = (0..=m).collect();
+    let mut cur: Vec<usize> = vec![0; m + 1];
+    for i in 1..=n {
+        cur[0] = i;
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (prev[j] + 1) // remoção
+                .min(cur[j - 1] + 1) // inserção
+                .min(prev[j - 1] + cost); // substituição
+            // transposição de adjacentes: "ab" ↔ "ba"
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(prev2[j - 2] + 1);
+            }
+            cur[j] = best;
+        }
+        std::mem::swap(&mut prev2, &mut prev);
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[m]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ayize_parser::Parser;
+
+    /// Resolve `src` e devolve os diagnósticos.
+    fn diags(src: &str) -> Vec<Diagnostic> {
+        let toks = ayize_lexer::tokenize(src).expect("lex");
+        let prog = Parser::new(toks).parse_script().expect("parse");
+        let mut r = Resolver::new();
+        r.resolve_program(&prog);
+        r.diags
+    }
+
+    /// O primeiro diagnóstico com o código dado.
+    fn first<'a>(ds: &'a [Diagnostic], code: &str) -> &'a Diagnostic {
+        ds.iter()
+            .find(|d| d.code == code)
+            .unwrap_or_else(|| panic!("esperava {code}, veio {ds:?}"))
+    }
+
+    /// O texto do fonte sob o span do diagnóstico.
+    fn span_text<'a>(src: &'a str, d: &Diagnostic) -> &'a str {
+        let (s, e) = (
+            d.span_start.expect("diagnóstico sem span_start"),
+            d.span_end.expect("diagnóstico sem span_end"),
+        );
+        &src[s..e]
+    }
+
+    // ── spans reais nos diagnósticos ─────────────────────────────────────
+
+    #[test]
+    fn e0425_span_no_sitio_de_uso() {
+        let src = "fn main() { let contagem = 1  print(contagem)  return contagm }";
+        let ds = diags(src);
+        let d = first(&ds, "E0425");
+        assert_eq!(span_text(src, d), "contagm");
+        // o span é o do USO (após o return), não o de qualquer declaração.
+        assert_eq!(d.span_start.unwrap(), src.rfind("contagm").unwrap());
+    }
+
+    #[test]
+    fn e0431_span_no_sitio_da_declaracao() {
+        let src = "fn main() { let naousada = 1  return 0 }";
+        let ds = diags(src);
+        let d = first(&ds, "E0431");
+        assert_eq!(span_text(src, d), "naousada");
+        assert_eq!(d.span_start.unwrap(), src.find("naousada").unwrap());
+    }
+
+    #[test]
+    fn w0017_span_na_declaracao_sem_mut() {
+        let src = "fn main() { let x = 1  x = 2  return x }";
+        let ds = diags(src);
+        let d = first(&ds, "W0017");
+        // aponta ao `x` do `let` (onde falta o `mut`), não ao `x = 2`.
+        assert_eq!(span_text(src, d), "x");
+        assert_eq!(d.span_start.unwrap(), src.find("x").unwrap());
+    }
+
+    #[test]
+    fn w0001_span_no_parametro() {
+        let src = "fn f(livre) { return 0 }  fn main() { return f(1) }";
+        let ds = diags(src);
+        let d = first(&ds, "W0001");
+        assert_eq!(span_text(src, d), "livre");
+    }
+
+    #[test]
+    fn e0451_span_no_statement_break() {
+        let src = "fn main() { break  return 0 }";
+        let ds = diags(src);
+        let d = first(&ds, "E0451");
+        assert_eq!(span_text(src, d), "break");
+    }
+
+    // ── did-you-mean (E0425) ─────────────────────────────────────────────
+
+    fn hint_of(src: &str) -> Option<String> {
+        let ds = diags(src);
+        first(&ds, "E0425").hint.clone()
+    }
+
+    #[test]
+    fn did_you_mean_sugere_nome_proximo() {
+        let h = hint_of("fn main() { let contagem = 1  print(contagem)  return contagm }");
+        assert_eq!(h.as_deref(), Some("did you mean `contagem`?"));
+    }
+
+    #[test]
+    fn did_you_mean_distancia_demasiada_nao_sugere() {
+        // `zzz` está longe de tudo o que existe em scope — sem sugestão.
+        let h = hint_of("fn main() { let contagem = 1  print(contagem)  return zzz }");
+        assert_eq!(h, None);
+    }
+
+    #[test]
+    fn did_you_mean_desempate_deterministico() {
+        // `abcd` e `abcf` estão ambos a distância 1 de `abce`, no MESMO escopo
+        // (parâmetros) → desempate alfabético: `abcd`.
+        let h = hint_of("fn f(abcd, abcf) { return abce }  fn main() { return f(1, 2) }");
+        assert_eq!(h.as_deref(), Some("did you mean `abcd`?"));
+    }
+
+    #[test]
+    fn did_you_mean_sugere_builtin_print() {
+        let h = hint_of("fn main() { prnt(1)  return 0 }");
+        assert_eq!(h.as_deref(), Some("did you mean `print`?"));
+    }
+
+    #[test]
+    fn did_you_mean_ignora_nomes_com_underscore() {
+        // `_contagem` está em scope mas é descarte intencional — nunca sugerido.
+        let h = hint_of("fn main() { let _contagem = 1  return contagm }");
+        assert_eq!(h, None);
+    }
+
+    // ── Damerau-Levenshtein ──────────────────────────────────────────────
+
+    #[test]
+    fn dl_basico() {
+        assert_eq!(damerau_levenshtein("abc", "abc"), 0);
+        assert_eq!(damerau_levenshtein("abc", "abd"), 1); // substituição
+        assert_eq!(damerau_levenshtein("abc", "abcd"), 1); // inserção
+        assert_eq!(damerau_levenshtein("abcd", "abc"), 1); // remoção
+        assert_eq!(damerau_levenshtein("ab", "ba"), 1); // transposição
+        assert_eq!(damerau_levenshtein("contagm", "contagem"), 1);
+        assert_eq!(damerau_levenshtein("prnt", "print"), 1);
+        assert_eq!(damerau_levenshtein("", "xyz"), 3);
+        assert_eq!(damerau_levenshtein("café", "cafe"), 1); // unicode por chars
     }
 }
