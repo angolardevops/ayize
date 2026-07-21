@@ -979,7 +979,7 @@ mod tests {
         // corpo: { let y = x + k; total = total + 1; return y }  (param: x)
         let body: Block = vec![
             Spanned::no_span(1, Stmt::Let {
-                name: "y".into(), mutable: false, ty: None,
+                name: "y".into(), name_span: 0..0, mutable: false, ty: None,
                 value: Expr::Binary {
                     op: ayize_parser::ast::BinOp::Add,
                     left: Box::new(Expr::Ident("x".into(), 0..0)),

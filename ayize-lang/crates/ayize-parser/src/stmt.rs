@@ -351,6 +351,7 @@ impl Parser {
                     return Ok(Stmt::LetTuple { names, value });
                 }
                 let mutable = self.eat(&Token::Mut);
+                let name_span = self.cur_span();
                 let name = self.ident()?;
                 let ty = if self.eat(&Token::Colon) {
                     Some(self.parse_type()?)
@@ -361,6 +362,7 @@ impl Parser {
                 let value = self.parse_expr(0)?;
                 Ok(Stmt::Let {
                     name,
+                    name_span,
                     mutable,
                     ty,
                     value,

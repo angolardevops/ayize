@@ -84,9 +84,11 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
         let binding = &imp.binding;
         let needle = format!("{binding}.");
         if !src.contains(&needle) {
-            diags.push(Diagnostic::error(
+            // O caret aponta ao statement `import ...` (span real vindo do parser).
+            diags.push(Diagnostic::error_span(
                 "E0432",
                 format!("imported module `{binding}` is never used"),
+                &imp.span,
             ));
         }
     }

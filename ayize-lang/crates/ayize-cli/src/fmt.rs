@@ -298,6 +298,7 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
             mutable,
             ty,
             value,
+            ..
         } => {
             let m = if *mutable { "mut " } else { "" };
             let t = match ty {

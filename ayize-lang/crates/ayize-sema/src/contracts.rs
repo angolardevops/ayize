@@ -61,34 +61,41 @@ pub fn type_satisfies(prog: &Program, name: &str, contract: &Contract) -> bool {
 pub fn check_contracts(prog: &Program) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let mut seen: std::collections::HashSet<(String, String, String)> = std::collections::HashSet::new();
-    // (nome do tipo, contrato declarado, texto do local da declaração)
+    // (nome do tipo, contrato declarado, texto do local, span da declaração).
+    // O span de um `type T : C` é o do nome do tipo (name_span); os blocos
+    // `impl C for T` ainda não carregam span na AST — `0..0` (sem caret) até
+    // a fase de spans lhes chegar.
     let declared = prog
         .types
         .iter()
-        .flat_map(|ty| ty.implements.iter().map(move |c| (ty.name.as_str(), c.as_str(), format!("`type {}`", ty.name))))
+        .flat_map(|ty| ty.implements.iter().map(move |c| {
+            (ty.name.as_str(), c.as_str(), format!("`type {}`", ty.name), ty.name_span.clone())
+        }))
         .chain(prog.impl_blocks.iter().filter_map(|blk| {
             blk.contract
                 .as_deref()
-                .map(|c| (blk.for_type.as_str(), c, format!("`impl {c} for {}`", blk.for_type)))
+                .map(|c| (blk.for_type.as_str(), c, format!("`impl {c} for {}`", blk.for_type), 0..0))
         }));
-    for (tname, cname, where_) in declared {
+    for (tname, cname, where_, span) in declared {
         match prog.contracts.iter().find(|c| c.name == cname) {
             None => {
                 if seen.insert((tname.into(), cname.into(), String::new())) {
-                    diags.push(Diagnostic::error(
+                    diags.push(Diagnostic::error_span(
                         "E0561",
                         format!("unknown contract `{cname}` in {where_}"),
+                        &span,
                     ));
                 }
             }
             Some(contract) => {
                 for missing in missing_in(&methods_of(prog, tname), contract) {
                     if seen.insert((tname.into(), cname.into(), missing.clone())) {
-                        diags.push(Diagnostic::error(
+                        diags.push(Diagnostic::error_span(
                             "E0560",
                             format!(
                                 "type `{tname}` does not satisfy contract `{cname}`: missing method `{missing}`"
                             ),
+                            &span,
                         ));
                     }
                 }
