@@ -98,16 +98,51 @@ fn comments_clear() {
     COMMENTS.with(|c| *c.borrow_mut() = None);
 }
 
+/// Re-indenta um comentário (possivelmente multi-linha) ao `indent` corrente. Um comentário
+/// de uma só linha passa intacto, com o `indent` à frente (byte-idêntico ao emit antigo).
+/// Num bloco `/* … */` multi-linha, a 1.ª linha recebe o `indent` e cada continuação é
+/// desalinhada do whitespace comum (o mínimo de espaços/tabs à esquerda das linhas não
+/// vazias) e re-alinhada ao mesmo `indent` — senão as continuações ficavam na coluna
+/// original da fonte. Linhas em branco do bloco ficam vazias (sem trailing whitespace).
+fn reindent_comment(text: &str, indent: &str) -> String {
+    if !text.contains('\n') {
+        return format!("{indent}{text}");
+    }
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or("");
+    let rest: Vec<&str> = lines.collect();
+    // O whitespace comum é ASCII (espaços/tabs), pelo que os índices em bytes coincidem
+    // com os de caracteres — `l[common..]` nunca parte um char multi-byte.
+    let common = rest
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| l.len() - l.trim_start().len())
+        .min()
+        .unwrap_or(0);
+    let mut out = String::with_capacity(text.len() + indent.len());
+    out.push_str(indent);
+    out.push_str(first);
+    for l in rest {
+        out.push('\n');
+        if l.trim().is_empty() {
+            continue; // linha em branco: sem indent nem trailing whitespace
+        }
+        out.push_str(indent);
+        out.push_str(&l[common..]);
+    }
+    out
+}
+
 /// Emite e consome todos os comentários pendentes cuja linha `< before_line`, cada um na
-/// sua própria linha, indentados por `indent`. Devolve `""` se não houver sink/pendentes.
+/// sua própria linha, indentados por `indent` (blocos multi-linha re-indentados em todas as
+/// linhas físicas). Devolve `""` se não houver sink/pendentes.
 fn comments_leading(before_line: u32, indent: &str) -> String {
     COMMENTS.with(|c| {
         let mut guard = c.borrow_mut();
         let Some(sink) = guard.as_mut() else { return String::new() };
         let mut out = String::new();
         while sink.next < sink.pending.len() && sink.pending[sink.next].line < before_line {
-            out.push_str(indent);
-            out.push_str(&sink.pending[sink.next].text);
+            out.push_str(&reindent_comment(&sink.pending[sink.next].text, indent));
             out.push('\n');
             sink.next += 1;
         }
