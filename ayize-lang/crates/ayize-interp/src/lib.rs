@@ -679,15 +679,31 @@ pub fn repl_eval(g: &Env, input: &str, base: Option<&Path>) -> Result<Option<Val
         }
         let spanned = p.parse_spanned_stmt().map_err(|e| fmt_parse_err(&e))?;
         let span = spanned.span.clone();
+        let stmt_span = span.clone(); // cópia owned p/ o fallback do renderer
+        // Erro de RUNTIME no REPL: rende o caret contra o BUFFER de entrada (fase 5
+        // dos spans), com o mesmo fmt_source_context dos erros de parse. Usa o span
+        // do erro (frame interno); se vazio (ex.: expressão de topo, sem frame), cai
+        // ao span do STATEMENT corrente. Propagate degrada para a mensagem simples.
+        let fmt_run_err = move |c: Control| -> String {
+            let err_span = match &c {
+                Control::Error(e) if e.span.end > e.span.start => e.span.clone(),
+                _ => stmt_span.clone(),
+            };
+            if err_span.end > err_span.start {
+                let ctx = ayize_lexer::fmt_source_context(input, err_span.start, err_span.end, "<repl>");
+                return format!("{ctx}\n{}", c.into_message());
+            }
+            c.into_message()
+        };
         match spanned.node {
             Stmt::Expr(e) => {
-                let v = eval_expr(&e, g).map_err(|c| c.into_message())?;
+                let v = eval_expr(&e, g).map_err(fmt_run_err)?;
                 last = if matches!(v, Value::Nil) { None } else { Some(v) };
             }
             other => {
                 // `line: 1` preservado (comportamento do REPL); o span é o real.
                 let block = vec![Spanned { line: 1, span, node: other }];
-                exec_block(&block, g).map_err(|c| c.into_message())?;
+                exec_block(&block, g).map_err(fmt_run_err)?;
                 last = None;
             }
         }
