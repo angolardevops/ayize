@@ -1009,7 +1009,8 @@ mod tests {
                 },
             }),
             Spanned::no_span(3, Stmt::Return(Some(Expr::Ident("y".into(), 0..0)))),
-        ];
+        ]
+        .into();
         let fa = free_analysis(&body, &["x".to_string()]);
         // `x` (param) e `y` (local) não são livres; `k` e `total` são.
         assert!(fa.free.contains("k"));

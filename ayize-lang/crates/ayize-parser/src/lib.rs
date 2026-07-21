@@ -186,8 +186,12 @@ impl Parser {
             }
             stmts.push(self.parse_spanned_stmt()?);
         }
+        // A linha do `}` ANTES de o consumir — o formatter usa-a para ancorar os
+        // comentários trailing ao escopo deste bloco (não deixar migrar para o item
+        // seguinte). `cur_line()` aponta ao token actual, que é agora o `RBrace`.
+        let close_line = self.cur_line();
         self.expect(Token::RBrace)?;
-        Ok(stmts)
+        Ok(Block::new(stmts, close_line))
     }
 
     /// Um statement anotado com a sua linha **e** o seu span de bytes reais

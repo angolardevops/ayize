@@ -2151,7 +2151,7 @@ fn eval_go(e: &Expr, env: &Env) -> EvalResult<Value> {
     let f = Value::Closure {
         name: Rc::from("<spawn go>"),
         params: vec![],
-        body: Rc::new(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))]),
+        body: Rc::new(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))].into()),
         env: env.clone(),
     };
     let id = crate::parallel::go(&f).map_err(native_err)?;
