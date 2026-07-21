@@ -158,13 +158,28 @@ fn item_line(prog: &ayize_parser::ast::Program, starts: &[usize], item: &ItemRef
         ItemRef::Contract(i)   => prog.contracts[*i].name_span.start,
         ItemRef::Enum(i)       => prog.enums[*i].name_span.start,
         ItemRef::Struct(i)     => prog.structs[*i].name_span.start,
-        ItemRef::Impl(i)       => { let _ = i; 0 } // ImplBlock não tem span; 0 = leading não dispara
+        ItemRef::Impl(i)       => prog.impl_blocks[*i].span.start,
         ItemRef::Model(i)      => prog.models[*i].name_span.start,
         ItemRef::Graph(i)      => prog.graphs[*i].name_span.start,
         ItemRef::Dataset(i)    => prog.datasets[*i].name_span.start,
         ItemRef::Checkpoint(i) => prog.checkpoints[*i].name_span.start,
     };
     line_of(starts, off)
+}
+
+/// A linha 1-based do `}` que fecha um item de topo — para ancorar um comentário
+/// trailing (`} // ...`) ao escopo do item, não deixar migrar para o item seguinte.
+///
+/// Só a função a expõe de forma limpa: o `close_line` do seu bloco-corpo É a sua
+/// chaveta exterior. Para `impl`/`type`/`struct`/… a chaveta exterior não está na AST
+/// (o `close_line` do último método fecharia o MÉTODO, não o item — consumir aí
+/// deslocaria o comentário para depois do `}` exterior). Esses devolvem `0`: nenhum
+/// trailing de item dispara e o comentário fica para o flush, sem consumo errado.
+fn item_close_line(prog: &ayize_parser::ast::Program, item: &ItemRef) -> u32 {
+    match item {
+        ItemRef::Function(i) => prog.functions[*i].body.close_line,
+        _ => 0,
+    }
 }
 
 /// Formata um único `import` (sem `\n` final; o join trata do espaçamento).
@@ -217,10 +232,15 @@ pub fn format_program(src: &str) -> Result<String, String> {
             ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i]), false),
             ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i]), false),
         };
-        // Um comentário de fim-de-linha no `import` (única forma de topo garantidamente
-        // numa só linha) cola-se; para os restantes itens (multi-linha) fica a cargo dos
-        // blocos internos / do flush final.
-        let trailing = if is_import { comments_trailing(line) } else { String::new() };
+        // Comentário de fim-de-linha do item: no `import` cola-se à sua única linha; nos
+        // restantes cola-se ao `}` de fecho do item (só a função expõe essa linha — os
+        // outros dão `0` e o comentário fica para os blocos internos / o flush final).
+        // Isto impede `} // brace` de migrar para o item seguinte (ancoragem de escopo).
+        let trailing = if is_import {
+            comments_trailing(line)
+        } else {
+            comments_trailing(item_close_line(&prog, item))
+        };
         pieces.push((format!("{leading}{body}{trailing}"), is_import));
     }
 
@@ -480,6 +500,12 @@ fn fmt_block(b: &Block, depth: usize) -> String {
         out.push_str(&comments_trailing(stmt.line));
         out.push('\n');
     }
+    // Trivia da CAUDA do bloco: os comentários entre o último statement e o `}`
+    // (linha < a linha do `}`) pertencem ao ESCOPO deste bloco, não ao construto
+    // seguinte. Emiti-los aqui, indentados ao nível dos statements e antes de o
+    // chamador escrever o `}`, ancora-os ao bloco (pilar: sem perdas E sem migração).
+    // `close_line == 0` (bloco sem chavetas: braço `=>`, `else if`) não dispara.
+    out.push_str(&comments_leading(b.close_line, &indent));
     out
 }
 
@@ -593,11 +619,17 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         ),
         Stmt::Match { scrutinee, arms } => {
             let mut s = format!("match {} {{\n", fmt_expr(scrutinee, 0));
+            let arm_indent = IND.repeat(depth + 1);
             for arm in arms {
-                s.push_str(&IND.repeat(depth + 1));
+                // Comentários entre braços (ou antes do 1º) vivem ao NÍVEL do braço,
+                // não dentro do corpo do braço seguinte. A fronteira é a linha de
+                // arranque do braço: o seu 1º statement (ou o `}` do corpo, se vazio).
+                let arm_line = arm.body.first().map_or(arm.body.close_line, |s0| s0.line);
+                s.push_str(&comments_leading(arm_line, &arm_indent));
+                s.push_str(&arm_indent);
                 s.push_str(&format!("{} => {{\n", fmt_pattern(&arm.pattern)));
                 s.push_str(&fmt_block(&arm.body, depth + 2));
-                s.push_str(&IND.repeat(depth + 1));
+                s.push_str(&arm_indent);
                 s.push_str("}\n");
             }
             s.push_str(&IND.repeat(depth));
@@ -606,8 +638,12 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         }
         Stmt::Select { cases, default } => {
             let mut s = String::from("select {\n");
+            let case_indent = IND.repeat(depth + 1);
             for c in cases {
-                s.push_str(&IND.repeat(depth + 1));
+                // Comentários entre casos vivem ao nível do `select` (ver Match).
+                let case_line = c.body.first().map_or(c.body.close_line, |s0| s0.line);
+                s.push_str(&comments_leading(case_line, &case_indent));
+                s.push_str(&case_indent);
                 let op = match &c.op {
                     SelectOp::Recv { var: Some(v), chan } => {
                         format!("case {v} = <- {}:", fmt_expr(chan, 0))
@@ -623,7 +659,9 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
                 s.push_str("}\n");
             }
             if let Some(b) = default {
-                s.push_str(&IND.repeat(depth + 1));
+                let def_line = b.first().map_or(b.close_line, |s0| s0.line);
+                s.push_str(&comments_leading(def_line, &case_indent));
+                s.push_str(&case_indent);
                 s.push_str("default: {\n");
                 s.push_str(&fmt_block(b, depth + 2));
                 s.push_str(&IND.repeat(depth + 1));
@@ -958,15 +996,28 @@ mod lossless_props {
             out.push(chars[i]);
             i += 1;
         }
-        // `line: N` → `line: 0`
+        // `line: N` e `close_line: N` → `... 0`. Ambos são metadados POSICIONAIS (a
+        // linha do statement e a linha do `}` do bloco): irrelevantes para a
+        // equivalência ESTRUTURAL, tal como os spans. Sem zerar `close_line`, a AST de
+        // `fmt(src)` divergiria da de `src` (as linhas mudam com a reimpressão) e a
+        // propriedade (a) falharia por uma diferença puramente de formatação.
         let mut normalized = String::with_capacity(out.len());
         let bytes: Vec<char> = out.chars().collect();
-        let needle: Vec<char> = "line: ".chars().collect();
+        let close_needle: Vec<char> = "close_line: ".chars().collect();
+        let line_needle: Vec<char> = "line: ".chars().collect();
         let mut j = 0;
         while j < bytes.len() {
-            if bytes[j..].starts_with(needle.as_slice()) {
-                normalized.push_str("line: 0");
-                j += needle.len();
+            // `close_line` primeiro (é o caso mais específico; começa por `close_`).
+            let repl = if bytes[j..].starts_with(close_needle.as_slice()) {
+                Some((close_needle.len(), "close_line: 0"))
+            } else if bytes[j..].starts_with(line_needle.as_slice()) {
+                Some((line_needle.len(), "line: 0"))
+            } else {
+                None
+            };
+            if let Some((skip, text)) = repl {
+                normalized.push_str(text);
+                j += skip;
                 while j < bytes.len() && bytes[j].is_ascii_digit() {
                     j += 1;
                 }
@@ -1076,6 +1127,63 @@ mod lossless_props {
         assert!(fails.is_empty(), "propriedade (b) falhou:\n{}", fails.join("\n"));
     }
 
+    /// Cada comentário `//`/`///` de `src` com a sua **profundidade de chavetas** — o
+    /// número de `{` por fechar (fora de strings e de comentários) que o precedem. É a
+    /// assinatura de ESCOPO: um comentário que migra para dentro de um bloco ganha
+    /// profundidade; um que escapa para fora perde-a; um que salta entre braços de um
+    /// `match` muda de profundidade. Reusa a mesma varredura naïve de strings de
+    /// `comments_of` (`\` escapa, `"` alterna) — suficiente para o corpus de conformância.
+    fn comment_depths(src: &str) -> Vec<(i32, String)> {
+        let mut out = Vec::new();
+        let chars: Vec<char> = src.chars().collect();
+        let mut i = 0;
+        let mut depth: i32 = 0;
+        let mut in_str = false;
+        while i < chars.len() {
+            let c = chars[i];
+            if in_str {
+                if c == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == '"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            match c {
+                '"' => {
+                    in_str = true;
+                    i += 1;
+                }
+                '{' => {
+                    depth += 1;
+                    i += 1;
+                }
+                '}' => {
+                    depth -= 1;
+                    i += 1;
+                }
+                '/' if i + 1 < chars.len() && chars[i + 1] == '/' => {
+                    let mut j = i + 2;
+                    let mut text = String::new();
+                    while j < chars.len() && chars[j] != '\n' {
+                        text.push(chars[j]);
+                        j += 1;
+                    }
+                    let trimmed = text.trim_start_matches('/').trim().to_string();
+                    if !trimmed.is_empty() {
+                        out.push((depth, trimmed));
+                    }
+                    i = j;
+                }
+                _ => i += 1,
+            }
+        }
+        out
+    }
+
     /// (c) Todo o comentário de `src` sobrevive em `fmt(src)`. GATING desde a etapa 2:
     /// os comentários são trivia do lexer (`tokenize_with_comments`) reanexados pelo
     /// formatter como leading/trailing, com flush final — nenhum se perde.
@@ -1090,11 +1198,9 @@ mod lossless_props {
                     continue;
                 }
             };
-            // MULTICONJUNTO igual: nenhum comentário perdido E nenhum duplicado — mais
-            // forte que o antigo `contains` por comentário (que era cego a duplicação).
-            // NOTA: isto garante conservação, não ESCOPO — um comentário pode ainda
-            // migrar de bloco (limitação conhecida: os blocos não guardam a linha do
-            // `}` na AST; ver o follow-up de ancoragem a fronteiras de bloco).
+            // (c.1) CONSERVAÇÃO — multiconjunto de textos igual: nenhum comentário
+            // perdido E nenhum duplicado (mais forte que o antigo `contains`, cego a
+            // duplicação).
             let mut a = comments_of(&src);
             let mut b = comments_of(&formatted);
             a.sort();
@@ -1102,6 +1208,22 @@ mod lossless_props {
             if a != b {
                 fails.push(format!(
                     "{name}: conjunto de comentários mudou:\n  fonte: {a:?}\n  fmt:   {b:?}"
+                ));
+                continue;
+            }
+            // (c.2) ESCOPO — multiconjunto de (profundidade, texto) igual: nenhum
+            // comentário migrou de bloco/nível. Antes o formatter garantia só o TEXTO
+            // (c.1); agora que os blocos guardam a linha do `}` (`Block::close_line`), a
+            // trivia da cauda é emitida DENTRO do bloco, o trailing de `}` cola ao item,
+            // e os comentários entre braços ficam ao nível do braço — o escopo preserva-se.
+            let mut da = comment_depths(&src);
+            let mut db = comment_depths(&formatted);
+            da.sort();
+            db.sort();
+            if da != db {
+                fails.push(format!(
+                    "{name}: ESCOPO de comentários mudou (profundidade de chavetas):\n  \
+                     fonte: {da:?}\n  fmt:   {db:?}"
                 ));
             }
         }
@@ -1164,6 +1286,52 @@ mod tests {
         let uma = format_program(src).unwrap();
         let duas = format_program(&uma).unwrap();
         assert_eq!(uma, duas, "formatar duas vezes deve dar o mesmo");
+    }
+
+    // ── Escopo da trivia: as 3 reproduções do Pike (ronda 4) ──────────────────
+    //
+    // Antes, o formatter preservava o TEXTO dos comentários mas não o ESCOPO — a
+    // trivia só se ancorava a statements e os blocos não guardavam a linha do `}`.
+    // Com `Block::close_line`, cada comentário fica no bloco/nível onde foi escrito.
+
+    #[test]
+    fn comentario_na_ultima_linha_do_bloco_fica_dentro() {
+        // (1) `// tail` está antes do `}` de `foo` → tem de ficar DENTRO de `foo`,
+        // não migrar para leading de `bar`.
+        let src = "fn foo() {\n    let x = 1\n    // tail\n}\nfn bar() {\n    return 2\n}\n";
+        let out = format_program(src).unwrap();
+        assert_eq!(
+            out,
+            "fn foo() {\n    let x = 1\n    // tail\n}\n\nfn bar() {\n    return 2\n}\n",
+            "veio:\n{out}"
+        );
+        assert_eq!(format_program(&out).unwrap(), out, "não idempotente");
+    }
+
+    #[test]
+    fn comentario_na_chaveta_de_fecho_cola_ao_item() {
+        // (2) `} // brace` é trailing do `}` de `foo` → tem de colar ao fecho de `foo`,
+        // não virar leading de `bar`.
+        let src = "fn foo() {\n    return 1\n} // brace\nfn bar() {\n    return 2\n}\n";
+        let out = format_program(src).unwrap();
+        assert!(
+            out.contains("}  // brace\n\nfn bar()"),
+            "o comentário de chaveta migrou:\n{out}"
+        );
+        assert_eq!(format_program(&out).unwrap(), out, "não idempotente");
+    }
+
+    #[test]
+    fn comentario_entre_bracos_de_match_fica_ao_nivel_do_braco() {
+        // (3) `// entre` está entre dois braços → tem de ficar ao nível do braço, não
+        // migrar para dentro do corpo do braço seguinte.
+        let src = "fn f(n) {\n    match n {\n        0 => {\n            return 1\n        }\n        // entre\n        1 => {\n            return 2\n        }\n    }\n}\n";
+        let out = format_program(src).unwrap();
+        assert!(
+            out.contains("        }\n        // entre\n        1 => {"),
+            "o comentário entre braços migrou:\n{out}"
+        );
+        assert_eq!(format_program(&out).unwrap(), out, "não idempotente");
     }
 
     #[test]
