@@ -17,7 +17,8 @@
 //! - W0015: operando booleano literal redundante (`x && true`, `x || false`, `!true`).
 //! - W0016: chave duplicada num literal de mapa / elemento duplicado em `set{...}`.
 //!
-//! O W0009 (`mut` desnecessário) vive no resolver, que conhece as re-atribuições.
+//! O W0009 (`mut` desnecessário) e o W0017 (re-atribuição de ligação sem `mut`;
+//! erro planeado para a v0.5) vivem no resolver, que conhece as re-atribuições.
 //!
 //! Todos são puramente sobre a AST (sem inferência de tipos completa), para
 //! serem fiáveis e sem ruído.

@@ -228,7 +228,7 @@ const CORPUS: &[Case] = &[
     // captura de uma STRING + concatenação na closure (payload de heap capturado).
     c("fn main() { let greeting = \"Hello, \"  let greet = fn(name) => greeting + name  print(greet(\"World\")) }\n"),
     // factory de closures que capturam uma string, num laço — exercita o release recursivo do env.
-    c("fn mkgreeter(prefix) { return fn(name) => prefix + name }\nfn main() {\n  let i = 0\n  while i < 1000 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n"),
+    c("fn mkgreeter(prefix) { return fn(name) => prefix + name }\nfn main() {\n  let mut i = 0\n  while i < 1000 {\n    let g = mkgreeter(\"Hi \")\n    print(g(\"Bob\"))\n    i = i + 1\n  }\n}\n"),
     // closures guardadas numa lista e chamadas por índice (higher-order via lista).
     c("fn main() { let fns = [fn(x) => x + 1, fn(x) => x * 2]  print(fns[0](10))  print(fns[1](10)) }\n"),
     // display de uma closure: `print(f)` → `<fn>` (igual a `value::display`).
@@ -247,9 +247,9 @@ const CORPUS: &[Case] = &[
     // ── fallback (captura VIVA ≠ snapshot): uma captura reatribuída APÓS a criação. O backend
     //    nativo captura por valor; como o interpretador partilha o binding vivo, isto cai no
     //    interpretador (mesma saída) em vez de dar um resultado errado. ──
-    fb("fn main() { let n = 10  let f = fn() => n  n = 20  print(f()) }\n"),
+    fb("fn main() { let mut n = 10  let f = fn() => n  n = 20  print(f()) }\n"),
     // ── fallback: contador com estado (a closure MUTA a variável capturada). ──
-    fb("fn make() { let c = 0  let inc = fn() { c = c + 1  return c }  return inc }\nfn main() { let f = make()  print(f())  print(f())  print(f()) }\n"),
+    fb("fn make() { let mut c = 0  let inc = fn() { c = c + 1  return c }  return inc }\nfn main() { let f = make()  print(f())  print(f())  print(f()) }\n"),
 
     // ── AEP-0022 Fase 1: chamadas à stdlib VALOR-PURA pela ponte de marshalling (compilam) ──
     // math: escalares → Float (4.0 / 1024.0).

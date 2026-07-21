@@ -361,10 +361,11 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0014` | `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`) | tira o corpo do `else` (segue direto a seguir ao `if`) |
 | `W0015` | operando booleano literal redundante (`x && true`, `x || false`, `!true`) | simplifica (`x`, ou o literal) |
 | `W0016` | chave duplicada num literal de mapa, ou elemento duplicado em `set{...}` | remove o duplicado (o último valor ganha / o elemento é ignorado) |
+| `W0017` | re-atribuição (`x = ..`, `x += ..`) de uma ligação `let` declarada **sem** `mut` — hoje o `mut` é advisory (o programa corre na mesma); **em v0.5 passa a erro** | declara a ligação com `let mut x` |
 
 ### Lints estilo `go vet`
 
-`W0002`, `W0004`–`W0016` são *lints* avançados (estilo `go vet`): construções
+`W0002`, `W0004`–`W0017` são *lints* avançados (estilo `go vet`): construções
 legais mas suspeitas, reportadas como **avisos** — nunca bloqueiam `ayize run`;
 aparecem em `ayize lint` e `ayize check`. São computados sobre a AST (sem
 inferência de tipos completa), por isso são fiáveis e sem ruído.
@@ -528,6 +529,28 @@ fn main() { return math.floor(3.7) }
 ```console
 $ ayize lint alias.az
 [W0013] warning: redundant import alias — `import math as math` is the same as `import math`
+```
+
+`W0017` — re-atribuição de uma ligação sem `mut`: o espelho do `W0009`. Hoje o
+`mut` é **advisory** — o programa corre na mesma — mas **em v0.5 isto passa a
+erro** ("enforce it or delete it"; o caminho aprovado é aviso agora, erro depois).
+Dispara em cada re-atribuição (`x = ..`, ou compound `x += ..`) cujo alvo é uma
+ligação `let` sem `mut`. **Não** dispara para: mutação de campo (`p.x = ..`) ou
+de índice (`xs[0] = ..`) — mutam *através* da ligação, não a ligação; re-`let`
+(shadowing, é uma ligação nova); variáveis de `for` (frescas a cada iteração);
+parâmetros (a gramática não admite `mut` nesses sítios).
+
+```ayize
+fn main() {
+    let total = 0
+    total = total + 1     // re-atribuição sem `mut` → aviso (erro em v0.5)
+    print(total)
+}
+```
+
+```console
+$ ayize lint total.az
+[W0017] warning: assignment to immutable binding `total` — declare it with `let mut total` (this will become an error in v0.5)
 ```
 
 ---
