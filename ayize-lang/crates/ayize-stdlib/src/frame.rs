@@ -81,6 +81,19 @@ pub enum ColDtype {
 }
 
 impl ColDtype {
+    /// Parse do nome usado por `cast(dtype)` → o dtype persistido a carimbar. `None`
+    /// para nomes desconhecidos (o chamador infere do conteúdo).
+    pub fn from_name(name: &str) -> Option<ColDtype> {
+        match name {
+            "null" => Some(ColDtype::Null),
+            "bool" => Some(ColDtype::Bool),
+            "int" => Some(ColDtype::Int),
+            "float" => Some(ColDtype::Float),
+            "string" => Some(ColDtype::Str),
+            _ => None,
+        }
+    }
+
     /// Nome estável do tipo (o mesmo vocabulário de `cast`/`schema`).
     pub fn as_str(self) -> &'static str {
         match self {
@@ -424,15 +437,20 @@ impl Frame {
             Ok(u32::from_le_bytes(take(p, 4)?.try_into().unwrap()) as usize)
         };
         let ncols = rd_u32(&mut p)?;
-        let mut names = Vec::with_capacity(ncols);
-        let mut cols = Vec::with_capacity(ncols);
-        let mut dtypes = Vec::with_capacity(ncols);
+        // Cap da DICA de capacidade contra o buffer restante: um ncols/nrows forjado
+        // (perto de u32::MAX vindo de um blob de transporte corrompido) forçava uma
+        // alocação de vários GB → abort do allocator, contra o contrato "nunca falha
+        // em silêncio". Cada coluna custa >= 1 byte; cap a data.len() é sempre seguro.
+        let cap = |n: usize| n.min(data.len());
+        let mut names = Vec::with_capacity(cap(ncols));
+        let mut cols = Vec::with_capacity(cap(ncols));
+        let mut dtypes = Vec::with_capacity(cap(ncols));
         for _ in 0..ncols {
             let nl = rd_u32(&mut p)?;
             let name = String::from_utf8(take(&mut p, nl)?.to_vec()).map_err(|_| bad())?;
             let dt = ColDtype::from_tag(take(&mut p, 1)?[0]).ok_or_else(bad)?;
             let nrows = rd_u32(&mut p)?;
-            let mut col = Vec::with_capacity(nrows);
+            let mut col = Vec::with_capacity(nrows.min(data.len() - p));
             for _ in 0..nrows {
                 let tag = take(&mut p, 1)?[0];
                 let cell = match tag {
@@ -781,26 +799,56 @@ impl Frame {
     /// Devolve um novo Frame com a coluna `name` acrescentada (ou substituída se já
     /// existir). É como se anexa uma série derivada (`df.col("a").add(df.col("b"))`).
     pub fn with_column(&self, name: &str, col: Vec<Cell>) -> Result<Frame, String> {
+        self.with_column_typed(name, col, None)
+    }
+
+    /// Como `with_column`, mas com uma DICA de dtype (ex.: vinda de `cast("float")`
+    /// ou de `frame.col()`). A resolução do dtype persistido é:
+    ///   1. a dica explícita (o utilizador declarou a intenção — `cast` carimba-a);
+    ///   2. senão, se ESTÁ a substituir uma coluna existente e o conteúdo novo
+    ///      infere `Null` (dados todos vazios), PRESERVA o dtype anterior — sem isto,
+    ///      um `filter`-a-vazio seguido de `with_column` da MESMA coluna degradava-a
+    ///      a Null e o `to_tensor` voltava a estreitar em silêncio (footgun reaberto);
+    ///   3. senão, infere do conteúdo.
+    pub fn with_column_typed(
+        &self,
+        name: &str,
+        col: Vec<Cell>,
+        dtype_hint: Option<ColDtype>,
+    ) -> Result<Frame, String> {
         if self.nrows() != 0 && col.len() != self.nrows() {
             return Err(format!("{}: new column has {} rows, frame has {}", Code::E0562.as_str(),
                 col.len(),
                 self.nrows()
             ));
         }
-        let dt = ColDtype::from_cells(&col); // coluna nova/derivada → dtype inferido do conteúdo
+        let inferred = ColDtype::from_cells(&col);
         let mut f = self.clone();
         match f.col_idx(name) {
             Ok(i) => {
+                let dt = dtype_hint.unwrap_or_else(|| {
+                    // substituição: conteúdo todo-Null preserva o dtype anterior.
+                    if inferred == ColDtype::Null && f.dtypes[i] != ColDtype::Null {
+                        f.dtypes[i]
+                    } else {
+                        inferred
+                    }
+                });
                 f.cols[i] = col;
                 f.dtypes[i] = dt;
             }
             Err(_) => {
                 f.names.push(name.to_string());
                 f.cols.push(col);
-                f.dtypes.push(dt);
+                f.dtypes.push(dtype_hint.unwrap_or(inferred));
             }
         }
         Ok(f)
+    }
+
+    /// O dtype PERSISTIDO de uma coluna (para a ponte carimbar o Column derivado).
+    pub fn dtype_of(&self, name: &str) -> Option<ColDtype> {
+        self.col_idx(name).ok().map(|i| self.dtypes[i])
     }
 
     /// Renomeia uma coluna.
@@ -1406,6 +1454,34 @@ pub fn agg_column(col: &[Cell], op: &str) -> Result<Cell, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_column_preserva_dtype_ao_substituir_coluna_toda_null() {
+        // filter-a-vazio + with_column da MESMA coluna: o conteúdo infere Null,
+        // mas o dtype persistido (Float) tem de sobreviver — senão o to_tensor
+        // voltava a estreitar em silêncio (footgun reaberto, ronda 4 McKinney).
+        let f = Frame::from_cols(vec![
+            ("a".into(), vec![Cell::Int(1), Cell::Int(2)]),
+            ("b".into(), vec![Cell::Float(1.5), Cell::Float(2.5)]),
+        ]).unwrap();
+        let vazio = f.filter(&[false, false]).unwrap();
+        assert_eq!(vazio.dtype_of("b"), Some(ColDtype::Float));
+        let colb = vazio.column("b").unwrap().clone();
+        let f2 = vazio.with_column("b", colb).unwrap();
+        assert_eq!(f2.dtype_of("b"), Some(ColDtype::Float), "dtype tem de sobreviver ao re-attach");
+        // to_tensor auto selecciona b (Float) → largura estável [0, 2].
+        assert_eq!(f2.to_tensor(&[]).unwrap().shape, vec![0, 2]);
+    }
+
+    #[test]
+    fn with_column_typed_carimba_o_dtype_da_dica() {
+        // cast("float") sobre dados todos-Null → dica Float carimbada, mesmo com
+        // conteúdo Null (a coluna participa no to_tensor e erra em vez de sumir).
+        let f = Frame::from_cols(vec![("x".into(), vec![Cell::Str("n/a".into())])]).unwrap();
+        let casted = col_cast(f.column("x").unwrap(), "float", false).unwrap();
+        let f2 = f.with_column_typed("x", casted, Some(ColDtype::Float)).unwrap();
+        assert_eq!(f2.dtype_of("x"), Some(ColDtype::Float));
+    }
 
     #[test]
     fn group_by_multichave_nao_colide_com_bytes_de_controlo() {
