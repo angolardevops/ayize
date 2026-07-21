@@ -572,9 +572,7 @@ pub fn call_method(
         "Frame" => {
             data.downcast_ref::<ayize_stdlib::frame::Frame>().map(|f| frame_method(f, method, args))
         }
-        "Column" => data
-            .downcast_ref::<Vec<ayize_stdlib::frame::Cell>>()
-            .map(|c| column_method(c, method, args)),
+        "Column" => column_cells(data).map(|c| column_method(c, method, args)),
         "Lazy" => {
             data.downcast_ref::<ayize_stdlib::frame::Lazy>().map(|l| lazy_method(l, method, args))
         }
@@ -3640,7 +3638,7 @@ fn data_column(args: &[Value]) -> Result<Value, String> {
     match args.first() {
         Some(Value::List(xs)) => {
             let col: Vec<Cell> = frame::coerce_column(xs.borrow().iter().map(value_to_cell).collect());
-            Ok(obj("Column", col))
+            Ok(column_obj(col, None))
         }
         _ => Err(crate::codes::err(Code::E0533, "column expects a list of values")),
     }
@@ -3706,7 +3704,10 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
             f.shard(nat(0)?, nat(1)?).map(frame_val)
         }
         "select" => f.select(&arg_str_list(args, 0, "select")?).map(frame_val),
-        "col" => Ok(obj("Column", f.column(&arg_str(args, 0, "col")?)?.clone())),
+        "col" => {
+            let name = arg_str(args, 0, "col")?;
+            Ok(column_obj(f.column(&name)?.clone(), f.dtype_of(&name)))
+        }
         "to_tensor" => {
             // df.to_tensor()  → todas as colunas numéricas; df.to_tensor([cols]) → as escolhidas.
             let cols = match args.first() {
@@ -3763,14 +3764,15 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
         }
         "with_column" => {
             let name = arg_str(args, 0, "with_column")?;
-            let col = match args.get(1) {
-                Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
-                    data.downcast_ref::<Vec<Cell>>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?.clone()
-                }
-                Some(Value::List(xs)) => xs.borrow().iter().map(value_to_cell).collect(),
+            let (col, dtype_hint) = match args.get(1) {
+                Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => (
+                    column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?.clone(),
+                    column_dtype(data), // preserva a intenção do cast/frame.col
+                ),
+                Some(Value::List(xs)) => (xs.borrow().iter().map(value_to_cell).collect(), None),
                 _ => return Err(crate::codes::err(Code::E0533, "with_column expects (name, Column|list)")),
             };
-            f.with_column(&name, col).map(frame_val)
+            f.with_column_typed(&name, col, dtype_hint).map(frame_val)
         }
         "rename" => {
             f.rename(&arg_str(args, 0, "rename")?, &arg_str(args, 1, "rename")?).map(frame_val)
@@ -3825,7 +3827,7 @@ fn arg_frame<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a Frame,
 fn mask_from(v: Option<&Value>) -> Result<Vec<bool>, String> {
     match v {
         Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
-            let col = data.downcast_ref::<Vec<Cell>>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
+            let col = column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
             Ok(col.iter().map(|c| matches!(c, Cell::Bool(true))).collect())
         }
         Some(Value::List(xs)) => {
@@ -3930,8 +3932,27 @@ fn head_count(args: &[Value]) -> Result<usize, String> {
     }
 }
 
+type ColumnPayload = (Vec<ayize_stdlib::frame::Cell>, Option<ayize_stdlib::frame::ColDtype>);
+
+/// Constrói um valor `Column` com um dtype OPCIONAL carregado (de `cast`/`frame.col`;
+/// `None` = a inferir do conteúdo quando consumido por `with_column`).
+fn column_obj(cells: Vec<ayize_stdlib::frame::Cell>, dtype: Option<ayize_stdlib::frame::ColDtype>) -> Value {
+    obj("Column", (cells, dtype))
+}
+
+/// Extrai as células de um `Value::Object("Column")` (aceita o payload novo com
+/// dtype; devolve `None` se não for um Column).
+fn column_cells(data: &std::rc::Rc<dyn std::any::Any>) -> Option<&Vec<ayize_stdlib::frame::Cell>> {
+    data.downcast_ref::<ColumnPayload>().map(|(c, _)| c)
+}
+
+/// Extrai o dtype carregado de um `Column` (`None` se ausente ou não for Column).
+fn column_dtype(data: &std::rc::Rc<dyn std::any::Any>) -> Option<ayize_stdlib::frame::ColDtype> {
+    data.downcast_ref::<ColumnPayload>().and_then(|(_, d)| *d)
+}
+
 fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
-    let column = |v: Vec<Cell>| obj("Column", v);
+    let column = |v: Vec<Cell>| column_obj(v, None);
     // Ordenação de um par de células: numérico via as_f64, Str lexicográfico.
     fn cell_ord(a: &Cell, b: &Cell) -> Option<std::cmp::Ordering> {
         match (a.as_f64(), b.as_f64()) {
@@ -3948,8 +3969,7 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
     let cmp = |f: fn(std::cmp::Ordering) -> bool| -> Result<Value, String> {
         if let Some(Value::Object { type_name, data }) = args.first() {
             if type_name.as_str() == "Column" {
-                let other = data
-                    .downcast_ref::<Vec<Cell>>()
+                let other = column_cells(data)
                     .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
                 if other.len() != c.len() {
                     return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
@@ -3972,7 +3992,7 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
     let arith = |f: fn(f64, f64) -> f64| -> Result<Value, String> {
         match args.first() {
             Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => {
-                let other = data.downcast_ref::<Vec<Cell>>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
+                let other = column_cells(data).ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
                 if other.len() != c.len() {
                     return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
                         c.len(),
@@ -3997,8 +4017,7 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
     // Extrai a outra Column de um argumento (para and/or — máscaras compostas).
     let arg_column = |what: &str| -> Result<Vec<Cell>, String> {
         match args.first() {
-            Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => Ok(data
-                .downcast_ref::<Vec<Cell>>()
+            Some(Value::Object { type_name, data }) if type_name.as_str() == "Column" => Ok(column_cells(data)
                 .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?
                 .clone()),
             _ => Err(crate::codes::err(Code::E0533, format!("{what} expects a boolean Column"))),
@@ -4017,8 +4036,7 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
             let neg = method == "ne";
             if let Some(Value::Object { type_name, data }) = args.first() {
                 if type_name.as_str() == "Column" {
-                    let other = data
-                        .downcast_ref::<Vec<Cell>>()
+                    let other = column_cells(data)
                         .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
                     if other.len() != c.len() {
                         return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
@@ -4055,7 +4073,9 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
                         format!("cast: `strict` must be a bool, got {}", crate::value::type_name(other))))
                 }
             };
-            Ok(column(frame::col_cast(c, &dtype, strict)?))
+            // Carimba o dtype-alvo do cast: uma coluna toda-Null vinda de
+            // `cast("float")` fica Float (não desaparece do to_tensor).
+            Ok(column_obj(frame::col_cast(c, &dtype, strict)?, frame::ColDtype::from_name(&dtype)))
         }
         // Operações de string vetorizadas (Null/não-Str → Null).
         "str_contains" => Ok(column(frame::col_str_contains(c, &arg_str(args, 0, "str_contains")?))),
