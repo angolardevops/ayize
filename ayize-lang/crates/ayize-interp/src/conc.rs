@@ -155,51 +155,41 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
 }
 
 /// Recv de uma `queue` (fila M:N) que RESPEITA o escalonador cooperativo. Dentro de
-/// uma tarefa cooperativa, bloquear a thread do SO no condvar da fila segurando o
-/// token deixaria um produtor `spawn` cooperativo sem NUNCA correr — um hang eterno
-/// que o detector de deadlock (E0576, que só vê waits de canal) não consegue ver.
-/// Em vez disso: `try_pop` → cede o token a quem esteja executável → re-tenta; só
-/// bloqueia a thread quando NENHUMA outra tarefa cooperativa está executável (aí é
-/// seguro: nada mais pode progredir e um push externo acorda-nos). Fora do
-/// escalonador (workers `parallel.*`), é o pop bloqueante clássico.
+/// uma tarefa cooperativa, bloquear a thread do SO no condvar da fila SEGURANDO o
+/// token deixaria um produtor `spawn` cooperativo sem NUNCA correr — um hang eterno.
+/// Protocolo `Wait::External`: `try_pop` → se vazia, `begin_external_wait` LIBERTA o
+/// token (a tarefa fica não-executável para o round-robin; o token passa a outra
+/// tarefa, ou fica NOBODY) → `pop_blocking` bloqueia a 0% de CPU no condvar da FILA
+/// (o push/close externo acorda-nos; o pop lá dentro é atómico sob o mutex da fila,
+/// por isso com vários consumidores cada item sai exatamente uma vez) →
+/// `end_external_wait` readquire o token. O detector de deadlock (E0576) conhece as
+/// esperas externas: enquanto houver uma, nunca há shutdown. Fora do escalonador
+/// (workers `parallel.*`), é o pop bloqueante clássico.
 /// Devolve `None` quando a fila fecha e esvazia (fim de stream).
 pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
     use crate::queue::PopStatus;
-    use crate::sched::ExternalYield;
+    use crate::sched::ExternalWaitOutcome;
     let in_sched = EXEC.with(|e| e.borrow().is_some());
     if !in_sched {
         return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
     }
-    // Backoff progressivo: com DOIS consumidores cooperativos em filas vazias, ambos
-    // ficam `Wait::None` e o yield devolve `Ran` em ping-pong — sem isto era um
-    // livelock a 100% de CPU até chegar um push externo. Depois de algumas rondas
-    // vazias completas, dormimos brevemente (o token já deu a volta ao round-robin;
-    // ninguém com trabalho útil fica retido). A ordem de escalonamento mantém-se
-    // determinista — o backoff só adiciona latência, nunca reordena.
-    // (O desenho completo — `Wait::External` no scheduler, com E0576 a ver esperas
-    // externas — fica para um PR dedicado; ver o roadmap do painel, ronda 2.)
-    let mut empty_rounds: u32 = 0;
-    loop {
-        match crate::queue::try_pop_status(qid) {
-            PopStatus::Item(sv) => return Ok(Some(crate::parallel::from_send(&sv))),
-            PopStatus::Closed => return Ok(None),
-            PopStatus::Empty => {}
-        }
-        match with_ctx(|e| e.ctx.yield_for_external())? {
-            // outra tarefa correu (talvez o produtor) — re-tenta.
-            ExternalYield::Ran => {
-                empty_rounds = empty_rounds.saturating_add(1);
-                if empty_rounds > 2 {
-                    let us = 500u64 * u64::from(empty_rounds.min(20));
-                    std::thread::sleep(std::time::Duration::from_micros(us));
-                }
-            }
-            // ninguém mais executável: bloquear a thread é seguro e necessário.
-            ExternalYield::Idle => {
-                return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
-            }
-            ExternalYield::Shutdown => return Err(deadlock()),
-        }
+    // caminho rápido: item já disponível (ou fila fechada) — sem largar o token.
+    match crate::queue::try_pop_status(qid) {
+        PopStatus::Item(sv) => return Ok(Some(crate::parallel::from_send(&sv))),
+        PopStatus::Closed => return Ok(None),
+        PopStatus::Empty => {}
+    }
+    // caminho lento: liberta o token e bloqueia no condvar da fila.
+    match with_ctx(|e| e.ctx.begin_external_wait())? {
+        ExternalWaitOutcome::Proceed => {}
+        ExternalWaitOutcome::Shutdown => return Err(deadlock()),
+    }
+    let popped = crate::queue::pop_blocking(qid);
+    match with_ctx(|e| e.ctx.end_external_wait())? {
+        ExternalWaitOutcome::Proceed => Ok(popped.map(|sv| crate::parallel::from_send(&sv))),
+        // Inalcançável na prática (com uma External viva o escalonador nunca faz
+        // shutdown), mas defensivo: se o escalonador abortou, a tarefa aborta também.
+        ExternalWaitOutcome::Shutdown => Err(deadlock()),
     }
 }
 
@@ -231,7 +221,13 @@ pub fn recv_opt(chan: &Value) -> Result<Option<Value>, String> {
     }
 }
 
-fn deadlock() -> String { err(Code::E0576, "deadlock — every task is blocked (no send can make progress)") }
+fn deadlock() -> String {
+    err(
+        Code::E0576,
+        "deadlock — every task is blocked on channels (no send can make progress; \
+         tasks waiting on external queues are not counted as deadlocked)",
+    )
+}
 
 /// Uma operação de `select` já avaliada (canal + valor de envio, se for um send).
 pub struct SelCaseInput {
@@ -474,6 +470,64 @@ mod tests {
         let src = "import queue \
                    fn main(){ let q = queue.new()  close(q)  q <- 1  return 0 }";
         assert!(crate::try_run(src).is_err());
+    }
+
+    /// DOIS consumidores cooperativos em DUAS filas vazias + um produtor `spawn go`
+    /// a alimentar ambas: com `Wait::External` ambos largam o token e bloqueiam a
+    /// 0% de CPU no condvar da fila (antes: ping-pong de yields com backoff).
+    /// Corrido 100× — o resultado tem de ser sempre o mesmo.
+    #[test]
+    fn two_external_waiters_fed_by_go_producer() {
+        let src = "import queue \
+                   fn feed(a, b){ a <- 1  a <- 2  close(a)  b <- 10  b <- 20  close(b) } \
+                   fn drain(q, c){ let mut s = 0  for v in q { s += v }  c <- s } \
+                   fn main(){ let a = queue.new()  let b = queue.new()  let c = chan(2) \
+                              spawn drain(a, c)  spawn drain(b, c) \
+                              let t = spawn go feed(a, b) \
+                              let r = (<- c) + (<- c)  t.wait()  return r }";
+        for _ in 0..100 {
+            assert_eq!(run_int(src), 33);
+        }
+    }
+
+    /// Consumidor cooperativo ÚNICO numa fila vazia, fechada por um `spawn go`
+    /// externo: o recv acorda no close e devolve `nil` (fim de stream) — sem E0576.
+    #[test]
+    fn external_wait_sees_close_from_go() {
+        let src = "import queue \
+                   fn closer(q){ close(q) } \
+                   fn main(){ let q = queue.new()  let t = spawn go closer(q) \
+                              let v = <- q  t.wait() \
+                              if v == nil { return 1 }  return 0 }";
+        for _ in 0..100 {
+            assert_eq!(run_int(src), 1);
+        }
+    }
+
+    /// Deadlock puro de canais (sem NENHUMA espera externa) continua a ser E0576:
+    /// a regra NOBODY só suspende o veredicto quando existe uma `Wait::External`.
+    #[test]
+    fn pure_chan_deadlock_still_detected_with_two_tasks() {
+        let src = "fn w(c, d){ let v = <- c  d <- v } \
+                   fn main(){ let c = chan(1)  let d = chan(1)  spawn w(c, d)  return <- d }";
+        assert!(crate::try_run(src).is_err());
+    }
+
+    /// A regra None+External ao nível da linguagem: a main bloqueia num CANAL, a
+    /// única outra tarefa cooperativa espera numa FILA externa — não é deadlock,
+    /// porque o push do `spawn go` reanima a ponte, que envia no canal. Corrido 100×.
+    #[test]
+    fn chan_blocked_task_revived_by_external_push() {
+        let src = "import queue \
+                   fn bridge(q, c){ let v = <- q  c <- v } \
+                   fn feeder(q){ q <- 42 } \
+                   fn main(){ let q = queue.new()  let c = chan(1) \
+                              spawn bridge(q, c) \
+                              let t = spawn go feeder(q) \
+                              let r = <- c  t.wait()  return r }";
+        for _ in 0..100 {
+            assert_eq!(run_int(src), 42);
+        }
     }
 
     #[test]
