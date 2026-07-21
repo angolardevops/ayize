@@ -1,17 +1,35 @@
-// Uso do módulo `serve` da stdlib (API .az): servidor compatível com a OpenAI.
-// NOTA: design da superfície — ver json.az. A implementação real (HTTP + protocolo)
-// está em crates/ayize-stdlib (Rust), testada por integração TCP.
+// Serving de LLM na superfície .az (`serve`): monta um descritor de servidor
+// compatível com a API da OpenAI (`/v1/chat/completions` + `/v1/models`) a partir de
+// um modelo. A implementação real (HTTP/1.1 + protocolo OpenAI, streaming SSE) vive
+// em crates/ayize-stdlib/src/serve.rs (Rust) e é testada por integração TCP.
+//
+// `serve.openai(model, port:)` devolve o DESCRITOR (não abre sockets); serví-lo de
+// verdade bloqueia, por isso — como em http_server.az — a chamada bloqueante fica
+// comentada e corre-se num programa dedicado.
+//
+// CORRE: ayize run serve.az
 
 import serve
-import nn          // o modelo real chega na Parte 16
+import gpt
 
 fn main() {
-    // carrega um modelo (Parte 16) e serve uma API compatível com a OpenAI
-    let modelo = nn.load("modelo.safetensors")
+    // O modelo servido (aqui um nanoGPT pequeno, sem treino — só a forma).
+    let modelo = gpt.model(
+        vocab_size:    13,
+        seq_len:       8,
+        embedding_dim: 32,
+        hidden_dim:    64,
+        heads:         2,
+        layers:        1
+    )
 
-    let app = serve.openai(modelo)        // /v1/chat/completions + /v1/models
-    app.stream(true)                       // streaming SSE token-a-token
+    // Descritor compatível com a OpenAI: expõe /v1/chat/completions + /v1/models.
+    let app = serve.openai(modelo, port: 8080)
+    print("api:  ${app.api}")
+    print("port: ${app.port}")
 
-    print("a servir em http://0.0.0.0:8080 (compatível com a API da OpenAI)")
-    app.listen("0.0.0.0:8080")
+    // Servir de VERDADE sobre TCP (bloqueia; corre num programa dedicado e fala-lhe
+    // por `curl http://127.0.0.1:8080/v1/chat/completions`):
+    //   serve.model(modelo, port: 8080, opts: { "max_batch": 8, "max_tokens": 256 })
+    print("(o serving HTTP real é Rust-side — ver crates/ayize-stdlib/src/serve.rs)")
 }
