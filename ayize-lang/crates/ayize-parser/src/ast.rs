@@ -237,6 +237,9 @@ pub enum BinOp {
     And,
     Or,
     Pipe, // |>
+    /// `a in b` — pertença (membership). NÃO é desugarado no parser (era `b.contains(a)`):
+    /// é um nó próprio, impresso como `in` pelo formatter e reproduzido no lowering.
+    In,
 }
 
 /// Operadores unários (prefixos).
@@ -267,6 +270,16 @@ pub enum Stmt {
     },
     Assign {
         name: String,
+        value: Expr,
+    },
+    /// `alvo op= valor` — atribuição composta (`x += 1`, `a[i] -= 2`, `p.x *= 3`).
+    /// O `target` é um *lugar*: `Expr::Ident`, `Expr::Field` ou `Expr::Index`. Deixou de
+    /// ser açúcar no parser (era `alvo = alvo op valor`): é um nó próprio para o avaliador
+    /// avaliar o lugar UMA só vez — senão `a[f()] += 1` chamaria `f()` duas vezes. O
+    /// compilador reproduz a semântica antiga no lowering.
+    CompoundAssign {
+        target: Expr,
+        op: BinOp,
         value: Expr,
     },
     /// `objecto.campo = valor` — atribuição a um campo de struct.
@@ -444,6 +457,8 @@ pub struct MethodSig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contract {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub methods: Vec<MethodSig>,
     pub doc: Option<String>,
 }
@@ -479,6 +494,8 @@ pub struct ImplBlock {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     /// Campos de configuração (vocab_size, hidden_size, layers, …).
     pub fields: Vec<(String, Expr)>,
     pub annotations: Vec<String>,
@@ -536,6 +553,24 @@ pub struct Import {
     pub span: Span,
 }
 
+/// Uma referência a um item de topo, com o índice no vector da respectiva categoria.
+/// A `Program` mantém-nas em `item_order` para preservar a **ordem de fonte** dos itens
+/// (que os vectores por-categoria, sozinhos, perdiam) — a base de um formatter lossless.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemRef {
+    Import(usize),
+    Function(usize),
+    Type(usize),
+    Contract(usize),
+    Enum(usize),
+    Struct(usize),
+    Impl(usize),
+    Model(usize),
+    Graph(usize),
+    Dataset(usize),
+    Checkpoint(usize),
+}
+
 /// Um programa completo: imports + funções de topo + tipos + contratos.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
@@ -552,12 +587,22 @@ pub struct Program {
     pub graphs: Vec<GraphDecl>,
     pub datasets: Vec<DatasetDecl>,
     pub checkpoints: Vec<CheckpointDecl>,
+    /// A ordem de origem dos itens de topo (índices nas categorias acima). Vazio quando
+    /// a AST é construída sem passar pelo parser (testes com `Default`). O formatter
+    /// percorre-a para reemitir os itens na ordem em que foram escritos.
+    pub item_order: Vec<ItemRef>,
+    /// `true` quando o `main` foi criado sinteticamente pelo modo script (statements de
+    /// topo sem `fn main()`). O formatter reimprime o corpo desse `main` ao nível de topo
+    /// (sem o envolver em `fn main() { ... }` que a fonte não tinha).
+    pub synthetic_main: bool,
 }
 
 /// Declaração de um `enum` (tipo-soma): `enum Shape { Circle(float), Empty }`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnumDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub variants: Vec<EnumVariant>,
     pub doc: Option<String>,
 }

@@ -5,7 +5,7 @@
 
 use ayize_parser::ast::{
     BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Function,
-    GraphDecl, ImplBlock, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
+    GraphDecl, ImplBlock, ItemRef, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
     StructDecl, Type, TypeDecl, UnOp,
 };
 
@@ -28,48 +28,235 @@ fn fmt_pattern(p: &Pattern) -> String {
     }
 }
 use ayize_parser::Parser;
+use std::cell::RefCell;
 
 const IND: &str = "    "; // 4 espaços
 
-/// Formata um programa-fonte. Erro se não parsear.
-pub fn format_program(src: &str) -> Result<String, String> {
-    let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lexing error: {e:?}"))?;
-    let prog = Parser::new(toks)
-        .parse_script()
-        .map_err(|e| format!("parsing error: {e:?}"))?;
-    // Os `import`s vêm primeiro e NÃO podem ser descartados (pilar: sem perdas — formatar
-    // um programa nunca pode partir as suas dependências). Sem `as`, o binding é o módulo.
-    let imports: String = prog
-        .imports
-        .iter()
-        .map(|imp| {
-            let (module, binding) = (&imp.module, &imp.binding);
-            if module == binding {
-                format!("import {module}\n")
-            } else {
-                format!("import {module} as {binding}\n")
-            }
+// ── Comentários como trivia (v0.4: formatter lossless) ────────────────────────
+//
+// O formatter é um pretty-printer da AST, mas os comentários `//`/`/* */` não vivem na
+// AST (são trivia do lexer). Para os preservar sem enfiar um parâmetro por todas as
+// funções livres, mantemos o estado de trivia num `thread_local`, inicializado no início
+// de `format_program` e limpo no fim. Cada comentário é reanexado como *leading* (linha
+// própria, antes do primeiro statement/item numa linha posterior) ou *trailing* (colado
+// ao código na mesma linha). O invariante duro: NENHUM comentário se perde.
+
+/// Um comentário pendente de reemissão.
+struct CommentTriv {
+    /// Linha 1-based do comentário na fonte.
+    line: u32,
+    /// `true` se nada além de whitespace o precede na sua linha (comentário de linha
+    /// própria); `false` se vem depois de código (comentário de fim-de-linha).
+    own_line: bool,
+    /// Texto canónico já pronto a emitir (`// ...` ou `/* ... */`).
+    text: String,
+}
+
+/// Estado de trivia durante uma reimpressão.
+struct CommentSink {
+    pending: Vec<CommentTriv>,
+    next: usize,
+}
+
+thread_local! {
+    static COMMENTS: RefCell<Option<CommentSink>> = const { RefCell::new(None) };
+}
+
+/// Offsets (bytes) onde cada linha começa — para converter um offset na sua linha.
+fn line_starts(src: &str) -> Vec<usize> {
+    let mut v = vec![0];
+    for (i, b) in src.bytes().enumerate() {
+        if b == b'\n' {
+            v.push(i + 1);
+        }
+    }
+    v
+}
+
+/// A linha 1-based do offset `off`.
+fn line_of(starts: &[usize], off: usize) -> u32 {
+    starts.partition_point(|&s| s <= off) as u32
+}
+
+/// Inicializa o sink de trivia a partir dos comentários (span, texto) do lexer.
+fn comments_init(src: &str, comments: Vec<(ayize_lexer::Span, String)>) {
+    let starts = line_starts(src);
+    let pending = comments
+        .into_iter()
+        .map(|(span, text)| {
+            let line = line_of(&starts, span.start);
+            let ls = starts[(line as usize).saturating_sub(1)];
+            let own_line = src[ls..span.start].trim().is_empty();
+            CommentTriv { line, own_line, text }
         })
         .collect();
+    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0 }));
+}
 
-    let mut items: Vec<String> = prog.contracts.iter().map(fmt_contract).collect();
-    items.extend(prog.enums.iter().map(fmt_enum_decl));
-    items.extend(prog.types.iter().map(fmt_type_decl));
-    // v0.3: novos construtos
-    items.extend(prog.structs.iter().map(fmt_struct_decl));
-    items.extend(prog.impl_blocks.iter().map(fmt_impl_block));
-    items.extend(prog.models.iter().map(fmt_model_decl));
-    items.extend(prog.graphs.iter().map(fmt_graph_decl));
-    items.extend(prog.datasets.iter().map(fmt_dataset_decl));
-    items.extend(prog.checkpoints.iter().map(fmt_checkpoint_decl));
-    items.extend(prog.functions.iter().map(fmt_function));
+/// Limpa o sink no fim (o `thread_local` não deve vazar entre chamadas).
+fn comments_clear() {
+    COMMENTS.with(|c| *c.borrow_mut() = None);
+}
 
-    let body = items.join("\n\n");
-    Ok(match (imports.is_empty(), body.is_empty()) {
-        (true, _) => body + "\n",
-        (false, true) => imports, // só imports já terminam em '\n'
-        (false, false) => format!("{imports}\n{body}\n"), // linha em branco entre imports e o resto
+/// Emite e consome todos os comentários pendentes cuja linha `< before_line`, cada um na
+/// sua própria linha, indentados por `indent`. Devolve `""` se não houver sink/pendentes.
+fn comments_leading(before_line: u32, indent: &str) -> String {
+    COMMENTS.with(|c| {
+        let mut guard = c.borrow_mut();
+        let Some(sink) = guard.as_mut() else { return String::new() };
+        let mut out = String::new();
+        while sink.next < sink.pending.len() && sink.pending[sink.next].line < before_line {
+            out.push_str(indent);
+            out.push_str(&sink.pending[sink.next].text);
+            out.push('\n');
+            sink.next += 1;
+        }
+        out
     })
+}
+
+/// Se o próximo comentário pendente for de fim-de-linha na linha `code_line`, consome-o e
+/// devolve `  {texto}` (dois espaços + comentário) para colar ao fim do código.
+fn comments_trailing(code_line: u32) -> String {
+    COMMENTS.with(|c| {
+        let mut guard = c.borrow_mut();
+        let Some(sink) = guard.as_mut() else { return String::new() };
+        if sink.next < sink.pending.len() {
+            let cm = &sink.pending[sink.next];
+            if !cm.own_line && cm.line == code_line {
+                let s = format!("  {}", cm.text);
+                sink.next += 1;
+                return s;
+            }
+        }
+        String::new()
+    })
+}
+
+/// Emite e consome TODOS os comentários que sobraram (cada um na sua linha, sem indent).
+/// A rede de segurança que garante a propriedade (c): nenhum comentário se perde.
+fn comments_flush_remaining() -> String {
+    COMMENTS.with(|c| {
+        let mut guard = c.borrow_mut();
+        let Some(sink) = guard.as_mut() else { return String::new() };
+        let mut out = String::new();
+        while sink.next < sink.pending.len() {
+            out.push_str(&sink.pending[sink.next].text);
+            out.push('\n');
+            sink.next += 1;
+        }
+        out
+    })
+}
+
+/// A linha 1-based do início de um item de topo (o token do seu nome / span).
+fn item_line(prog: &ayize_parser::ast::Program, starts: &[usize], item: &ItemRef) -> u32 {
+    let off = match item {
+        ItemRef::Import(i)     => prog.imports[*i].span.start,
+        ItemRef::Function(i)   => prog.functions[*i].name_span.start,
+        ItemRef::Type(i)       => prog.types[*i].name_span.start,
+        ItemRef::Contract(i)   => prog.contracts[*i].name_span.start,
+        ItemRef::Enum(i)       => prog.enums[*i].name_span.start,
+        ItemRef::Struct(i)     => prog.structs[*i].name_span.start,
+        ItemRef::Impl(i)       => { let _ = i; 0 } // ImplBlock não tem span; 0 = leading não dispara
+        ItemRef::Model(i)      => prog.models[*i].name_span.start,
+        ItemRef::Graph(i)      => prog.graphs[*i].name_span.start,
+        ItemRef::Dataset(i)    => prog.datasets[*i].name_span.start,
+        ItemRef::Checkpoint(i) => prog.checkpoints[*i].name_span.start,
+    };
+    line_of(starts, off)
+}
+
+/// Formata um único `import` (sem `\n` final; o join trata do espaçamento).
+fn fmt_import(imp: &ayize_parser::ast::Import) -> String {
+    if imp.module == imp.binding {
+        format!("import {}", imp.module)
+    } else {
+        format!("import {} as {}", imp.module, imp.binding)
+    }
+}
+
+/// Formata um programa-fonte. Erro se não parsear.
+///
+/// Os itens de topo são reemitidos pela **ordem de fonte** (`prog.item_order`), não
+/// agrupados por categoria — reordenar declarações seria uma perda. Um `import` fica
+/// colado ao seguinte (sem linha em branco); qualquer outro par de itens é separado
+/// por uma linha em branco. Quando o `main` é sintético (modo script), o seu corpo é
+/// reimpresso ao nível de topo, sem o wrapper `fn main() { ... }`. Os comentários
+/// (trivia) são reanexados como leading/trailing — nenhum se perde (pilar: sem perdas).
+pub fn format_program(src: &str) -> Result<String, String> {
+    let (toks, comments) =
+        ayize_lexer::tokenize_with_comments(src).map_err(|e| format!("lexing error: {e:?}"))?;
+    // `with_src`: os statements ficam anotados com a sua linha — necessário para
+    // ancorar os comentários (leading/trailing) por linha.
+    let prog = Parser::new(toks)
+        .with_src(src)
+        .parse_script()
+        .map_err(|e| format!("parsing error: {e:?}"))?;
+
+    comments_init(src, comments);
+    let starts = line_starts(src);
+
+    // (texto, é_import?) por item, na ordem de fonte. O texto já inclui os comentários
+    // *leading* (na linha própria, antes do item) — assim a linha em branco separadora
+    // fica antes do bloco de comentário, não entre ele e o item.
+    let mut pieces: Vec<(String, bool)> = Vec::with_capacity(prog.item_order.len() + 1);
+    for item in &prog.item_order {
+        let line = item_line(&prog, &starts, item);
+        let leading = comments_leading(line, "");
+        let (body, is_import) = match item {
+            ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), true),
+            ItemRef::Function(i)   => (fmt_function(&prog.functions[*i]), false),
+            ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i]), false),
+            ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i]), false),
+            ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i]), false),
+            ItemRef::Struct(i)     => (fmt_struct_decl(&prog.structs[*i]), false),
+            ItemRef::Impl(i)       => (fmt_impl_block(&prog.impl_blocks[*i]), false),
+            ItemRef::Model(i)      => (fmt_model_decl(&prog.models[*i]), false),
+            ItemRef::Graph(i)      => (fmt_graph_decl(&prog.graphs[*i]), false),
+            ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i]), false),
+            ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i]), false),
+        };
+        // Um comentário de fim-de-linha no `import` (única forma de topo garantidamente
+        // numa só linha) cola-se; para os restantes itens (multi-linha) fica a cargo dos
+        // blocos internos / do flush final.
+        let trailing = if is_import { comments_trailing(line) } else { String::new() };
+        pieces.push((format!("{leading}{body}{trailing}"), is_import));
+    }
+
+    // O `main` sintético (modo script) não entra em `item_order`: o seu corpo é reimpresso
+    // ao nível de topo (com os seus comentários), sem o wrapper `fn main`.
+    if prog.synthetic_main {
+        if let Some(main) = prog.functions.iter().find(|f| f.name == "main") {
+            let body = fmt_block(&main.body, 0);
+            pieces.push((body.trim_end_matches('\n').to_string(), false));
+        }
+    }
+
+    let mut out = String::new();
+    for (i, (text, is_import)) in pieces.iter().enumerate() {
+        if i > 0 {
+            // Imports consecutivos coleados; caso contrário, uma linha em branco.
+            if pieces[i - 1].1 && *is_import {
+                out.push('\n');
+            } else {
+                out.push_str("\n\n");
+            }
+        }
+        out.push_str(text);
+    }
+    // Rede de segurança: qualquer comentário ainda por emitir (ex.: no fim do último
+    // bloco, ou num ficheiro só de comentários) é despejado aqui — nenhum se perde.
+    let remaining = comments_flush_remaining();
+    comments_clear();
+    if !remaining.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(remaining.trim_end_matches('\n'));
+    }
+    out.push('\n');
+    Ok(out)
 }
 
 // ── v0.3 formatters ──────────────────────────────────────────────────────────
@@ -283,9 +470,14 @@ fn fmt_function(f: &Function) -> String {
 
 fn fmt_block(b: &Block, depth: usize) -> String {
     let mut out = String::new();
+    let indent = IND.repeat(depth);
     for stmt in b {
-        out.push_str(&IND.repeat(depth));
+        // Comentários de linha própria entre o statement anterior e este.
+        out.push_str(&comments_leading(stmt.line, &indent));
+        out.push_str(&indent);
         out.push_str(&fmt_stmt(&stmt.node, depth));
+        // Comentário de fim-de-linha na mesma linha do statement.
+        out.push_str(&comments_trailing(stmt.line));
         out.push('\n');
     }
     out
@@ -320,6 +512,10 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
         }
         Stmt::SetIndex { base, index, value } => {
             format!("{}[{}] = {}", fmt_expr(base, 15), fmt_expr(index, 0), fmt_expr(value, 0))
+        }
+        // `alvo op= valor` — impresso como foi escrito (`+=`, `-=`, …), sem re-desugarar.
+        Stmt::CompoundAssign { target, op, value } => {
+            format!("{} {}= {}", fmt_expr(target, 0), op_sym(op), fmt_expr(value, 0))
         }
         Stmt::Return(Some(e)) => format!("return {}", fmt_expr(e, 0)),
         Stmt::Return(None) => "return".to_string(),
@@ -480,7 +676,7 @@ fn op_bp(op: &BinOp) -> u8 {
         Pipe => 1,
         Or => 3,
         And => 5,
-        Eq | Ne | Lt | Gt | Le | Ge => 7,
+        Eq | Ne | Lt | Gt | Le | Ge | In => 7,
         Add | Sub => 9,
         Mul | Div | Mod | MatMul => 11,
         Pow => 13,
@@ -506,6 +702,7 @@ fn op_sym(op: &BinOp) -> &'static str {
         And => "&&",
         Or => "||",
         Pipe => "|>",
+        In => "in",
     }
 }
 
@@ -558,7 +755,18 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 UnOp::Neg => "-",
                 UnOp::Not => "!",
             };
-            format!("{s}{}", fmt_expr(expr, 14))
+            // O unário liga mais forte que `+`/`-`/comparações (bp 9-, na escala do
+            // formatter) mas mais fraco que `*`/`@`/`**` e que os pós-fixos (call/index/
+            // field/`?`, min_bp 15). Se aparecer num contexto que exige mais força do
+            // que a sua, precisa de parêntesis — senão `(-x).f()` viraria `-x.f()`
+            // (que reparsearia como `-(x.f())`, mudando a associatividade).
+            const UNARY_BP: u8 = 10;
+            let inner = format!("{s}{}", fmt_expr(expr, 14));
+            if UNARY_BP < min_bp {
+                format!("({inner})")
+            } else {
+                inner
+            }
         }
         Expr::Binary { op, left, right } => {
             let bp = op_bp(op);
@@ -665,6 +873,230 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 .collect();
             format!("{name} {{ {} }}", parts.join(", "))
         }
+    }
+}
+
+// ── Harness de propriedades do formatter (pilar: SEM PERDAS) ──────────────────
+//
+// Três invariantes que um formatter lossless deve honrar, verificadas contra todo o
+// corpus de conformância (`conformance/*.az`) — a fonte de verdade executável:
+//
+//   (a) parse(fmt(src)) ≡ parse(src)   — reimprimir não muda a AST (spans normalizados).
+//   (b) fmt(fmt(src)) == fmt(src)       — idempotência (ponto fixo).
+//   (c) todo o comentário de `src` aparece em fmt(src) — nenhum comentário perdido.
+//
+// Enquanto uma propriedade não estiver satisfeita, o teste correspondente é `#[ignore]`
+// com uma nota: o harness DOCUMENTA a dívida sem partir a CI. À medida que cada etapa
+// do plano lossless aterra, a propriedade passa a *gating* (remove-se o `#[ignore]`).
+#[cfg(test)]
+mod lossless_props {
+    use super::format_program;
+    use ayize_parser::Parser;
+    use std::path::PathBuf;
+
+    /// O directório `conformance/` (corpus de verdade), relativo ao manifesto da crate.
+    fn conformance_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance")
+    }
+
+    /// Todos os `conformance/*.az`, ordenados (determinismo).
+    fn conformance_sources() -> Vec<(String, String)> {
+        let dir = conformance_dir();
+        let mut cases: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("conformance dir {}: {e}", dir.display()))
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "az"))
+            .collect();
+        cases.sort();
+        cases
+            .into_iter()
+            .map(|p| {
+                let src = std::fs::read_to_string(&p)
+                    .unwrap_or_else(|e| panic!("ler {}: {e}", p.display()));
+                (p.file_name().unwrap().to_string_lossy().into_owned(), src)
+            })
+            .collect()
+    }
+
+    /// A AST de um script, com os spans/linhas normalizados (irrelevantes para a
+    /// equivalência estrutural). Devolve o `Debug` normalizado ou `Err` de parse.
+    fn structural_ast(src: &str) -> Result<String, String> {
+        let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lex: {e:?}"))?;
+        let prog = Parser::new(toks)
+            .parse_script()
+            .map_err(|e| format!("parse: {e:?}"))?;
+        Ok(normalize_spans(&format!("{prog:#?}")))
+    }
+
+    /// Zera todos os spans (`N..M` → `0..0`) e linhas (`line: N` → `line: 0`) no
+    /// `Debug` de uma AST, para comparar SÓ a estrutura. Feito sobre `char`s (UTF-8
+    /// seguro — strings de conformância têm acentos). Ranges de `Expr::Range` imprimem
+    /// com nomes de campo (`start`/`end`), logo o padrão `dígitos..dígitos` só casa
+    /// com `Span`s reais.
+    fn normalize_spans(dbg: &str) -> String {
+        let chars: Vec<char> = dbg.chars().collect();
+        let mut out = String::with_capacity(dbg.len());
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i].is_ascii_digit() {
+                let start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+                // `dígitos..dígitos` → span → `0..0`
+                if i + 2 < chars.len() && chars[i] == '.' && chars[i + 1] == '.' && chars[i + 2].is_ascii_digit() {
+                    i += 2;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    out.push_str("0..0");
+                } else {
+                    out.extend(&chars[start..i]);
+                }
+                continue;
+            }
+            out.push(chars[i]);
+            i += 1;
+        }
+        // `line: N` → `line: 0`
+        let mut normalized = String::with_capacity(out.len());
+        let bytes: Vec<char> = out.chars().collect();
+        let needle: Vec<char> = "line: ".chars().collect();
+        let mut j = 0;
+        while j < bytes.len() {
+            if bytes[j..].starts_with(needle.as_slice()) {
+                normalized.push_str("line: 0");
+                j += needle.len();
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+            } else {
+                normalized.push(bytes[j]);
+                j += 1;
+            }
+        }
+        normalized
+    }
+
+    /// Extrai o texto de cada comentário (`//` e `///`) de `src`, ignorando `//`
+    /// dentro de literais de string. O texto é o que vem depois das barras, trimado.
+    fn comments_of(src: &str) -> Vec<String> {
+        let mut comments = Vec::new();
+        let chars: Vec<char> = src.chars().collect();
+        let mut i = 0;
+        let mut in_str = false;
+        while i < chars.len() {
+            let c = chars[i];
+            if in_str {
+                if c == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == '"' {
+                    in_str = false;
+                }
+                i += 1;
+                continue;
+            }
+            if c == '"' {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                // início de comentário — consome até fim da linha
+                let mut j = i + 2;
+                let mut text = String::new();
+                while j < chars.len() && chars[j] != '\n' {
+                    text.push(chars[j]);
+                    j += 1;
+                }
+                // remove barras extra (doc `///`) e whitespace
+                let trimmed = text.trim_start_matches('/').trim().to_string();
+                if !trimmed.is_empty() {
+                    comments.push(trimmed);
+                }
+                i = j;
+                continue;
+            }
+            i += 1;
+        }
+        comments
+    }
+
+    /// (a) `parse(fmt(src))` estruturalmente igual a `parse(src)` (spans normalizados).
+    /// GATING desde a etapa 1: a impressão de `Expr::Unary` passou a respeitar `min_bp`
+    /// (o parêntesis de `(-x).f()` é preservado) e os itens de topo são reemitidos pela
+    /// ordem de fonte — a AST reparseada é idêntica.
+    #[test]
+    fn prop_a_reparse_estrutural() {
+        let mut fails = Vec::new();
+        for (name, src) in conformance_sources() {
+            let before = match structural_ast(&src) {
+                Ok(a) => a,
+                Err(e) => {
+                    fails.push(format!("{name}: fonte não parseia: {e}"));
+                    continue;
+                }
+            };
+            let formatted = match format_program(&src) {
+                Ok(f) => f,
+                Err(e) => {
+                    fails.push(format!("{name}: fmt falhou: {e}"));
+                    continue;
+                }
+            };
+            match structural_ast(&formatted) {
+                Ok(after) if after == before => {}
+                Ok(_) => fails.push(format!("{name}: AST muda após fmt (estrutura diverge)")),
+                Err(e) => fails.push(format!("{name}: fmt(src) não re-parseia: {e}")),
+            }
+        }
+        assert!(fails.is_empty(), "propriedade (a) falhou:\n{}", fails.join("\n"));
+    }
+
+    /// (b) `fmt(fmt(src)) == fmt(src)` — idempotência. GATING desde a etapa 1.
+    #[test]
+    fn prop_b_idempotencia() {
+        let mut fails = Vec::new();
+        for (name, src) in conformance_sources() {
+            let once = match format_program(&src) {
+                Ok(f) => f,
+                Err(e) => {
+                    fails.push(format!("{name}: fmt falhou: {e}"));
+                    continue;
+                }
+            };
+            match format_program(&once) {
+                Ok(twice) if twice == once => {}
+                Ok(_) => fails.push(format!("{name}: fmt não é idempotente")),
+                Err(e) => fails.push(format!("{name}: fmt(fmt(src)) falhou: {e}")),
+            }
+        }
+        assert!(fails.is_empty(), "propriedade (b) falhou:\n{}", fails.join("\n"));
+    }
+
+    /// (c) Todo o comentário de `src` sobrevive em `fmt(src)`. GATING desde a etapa 2:
+    /// os comentários são trivia do lexer (`tokenize_with_comments`) reanexados pelo
+    /// formatter como leading/trailing, com flush final — nenhum se perde.
+    #[test]
+    fn prop_c_comentarios_preservados() {
+        let mut fails = Vec::new();
+        for (name, src) in conformance_sources() {
+            let formatted = match format_program(&src) {
+                Ok(f) => f,
+                Err(e) => {
+                    fails.push(format!("{name}: fmt falhou: {e}"));
+                    continue;
+                }
+            };
+            for comment in comments_of(&src) {
+                if !formatted.contains(&comment) {
+                    fails.push(format!("{name}: comentário perdido: `{comment}`"));
+                }
+            }
+        }
+        assert!(fails.is_empty(), "propriedade (c) falhou:\n{}", fails.join("\n"));
     }
 }
 

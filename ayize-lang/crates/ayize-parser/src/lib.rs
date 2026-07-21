@@ -338,10 +338,9 @@ mod tests {
         assert!(matches!(Parser::new(toks).parse_stmt().unwrap(), Stmt::SetIndex { .. }));
         let toks = ayize_lexer::tokenize("xs[0] += 1").unwrap();
         match Parser::new(toks).parse_stmt().unwrap() {
-            Stmt::SetIndex { value, .. } => {
-                assert!(matches!(value, Expr::Binary { op: BinOp::Add, .. }))
-            }
-            other => panic!("esperava SetIndex, veio {other:?}"),
+            // v0.4: já não desugara — é um `CompoundAssign` cujo alvo é o lugar `xs[0]`.
+            Stmt::CompoundAssign { target: Expr::Index { .. }, op: BinOp::Add, .. } => {}
+            other => panic!("esperava CompoundAssign sobre Index, veio {other:?}"),
         }
     }
 
@@ -361,15 +360,30 @@ mod tests {
     }
 
     #[test]
-    fn compound_assign_desugars() {
-        // `x += 1` ≡ `x = x + 1` (Assign com um Binary Add).
+    fn compound_assign_e_no_proprio() {
+        // v0.4: `x += 1` já NÃO desugara — é um `Stmt::CompoundAssign` (nó próprio), para
+        // o avaliador avaliar o lugar uma só vez e o formatter imprimir `+=`.
         let toks = ayize_lexer::tokenize("x += 1").unwrap();
         match Parser::new(toks).parse_stmt().unwrap() {
-            Stmt::Assign { name, value } => {
-                assert_eq!(name, "x");
-                assert!(matches!(value, Expr::Binary { op: BinOp::Add, .. }));
+            Stmt::CompoundAssign { target, op, value } => {
+                assert!(matches!(target, Expr::Ident(ref n, _) if n == "x"));
+                assert_eq!(op, BinOp::Add);
+                assert!(matches!(value, Expr::Int(1)));
             }
-            other => panic!("esperava Assign, veio {other:?}"),
+            other => panic!("esperava CompoundAssign, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn in_e_binop_nao_desugara() {
+        // v0.4: `x in xs` vira `Binary { op: In }`, não `xs.contains(x)`.
+        let toks = ayize_lexer::tokenize("x in xs").unwrap();
+        match Parser::new(toks).parse_expr(0).unwrap() {
+            Expr::Binary { op: BinOp::In, left, right } => {
+                assert!(matches!(*left, Expr::Ident(ref n, _) if n == "x"));
+                assert!(matches!(*right, Expr::Ident(ref n, _) if n == "xs"));
+            }
+            other => panic!("esperava Binary In, veio {other:?}"),
         }
     }
 
