@@ -117,6 +117,12 @@ const CORPUS: &[Case] = &[
     // ── mutação de listas escalares (AEP-0019 Fase 4): compilam pelo JIT ──
     c("fn main() { let mut xs = [1, 2]  xs.push(3)  xs.push(4)  print(xs.len())  print(xs[3]) }\n"),
     c("fn main() { let mut xs = [10, 20, 30]  xs[1] = 99  print(xs[1]) }\n"),
+    // ── Atribuição composta `+=` (etapa 3): o lowering reproduz `alvo = alvo op valor`,
+    //    logo o JIT compila `+=` sobre nome/índice/campo tal como antes (cobertura mantida). ──
+    c("fn main() { let mut s = 0  s += 5  s += 7  print(s) }\n"),
+    c("fn main() { let mut xs = [1, 2, 3]  xs[1] += 10  print(xs[1]) }\n"),
+    c("fn main() { let mut xs = [10, 20, 30]  xs[2] -= 5  print(xs[2]) }\n"),
+    c("type P { x: int  y: int }\nfn main() { let mut p = P { x: 1, y: 2 }  p.x += 10  print(p.x + p.y) }\n"),
     // aliasing (Rc<RefCell>): `ys = xs` partilha o handle; push/atribuição vistos por ambos.
     c("fn main() { let xs = [1, 2]  let ys = xs  ys.push(3)  print(xs.len()) }\n"),
     c("fn main() { let xs = [1, 2, 3]  let ys = xs  ys[0] = 42  print(xs[0]) }\n"),

@@ -145,6 +145,13 @@ fn free_in_stmt(s: &Stmt, bound: &mut Vec<String>, out: &mut Vec<String>) {
             record_free(name, bound, out);
             free_in_expr(value, bound, out);
         }
+        Stmt::CompoundAssign { target, value, .. } => {
+            match target {
+                Expr::Ident(name, _) => record_free(name, bound, out),
+                _ => free_in_expr(target, bound, out),
+            }
+            free_in_expr(value, bound, out);
+        }
         Stmt::SetField { object, value, .. } => {
             free_in_expr(object, bound, out);
             free_in_expr(value, bound, out);
@@ -410,6 +417,15 @@ fn assigned_names_in_stmt(s: &Stmt, out: &mut std::collections::HashSet<String>)
         Stmt::SetIndex { base, index, value } => {
             assigned_names_in_expr(base, out);
             assigned_names_in_expr(index, out);
+            assigned_names_in_expr(value, out);
+        }
+        Stmt::CompoundAssign { target, value, .. } => {
+            match target {
+                Expr::Ident(name, _) => {
+                    out.insert(name.clone());
+                }
+                _ => assigned_names_in_expr(target, out),
+            }
             assigned_names_in_expr(value, out);
         }
         Stmt::If { cond, then_block, else_block } => {
@@ -1105,6 +1121,39 @@ fn lower_block(ctx: &mut Ctx, block: &Block) -> bool {
 /// Baixa um statement. Devolve `true` se terminou o fluxo do bloco (return/break/…).
 fn lower_stmt(ctx: &mut Ctx, s: &Stmt) -> bool {
     match s {
+        // `alvo op= valor` — no lowering reproduzimos a desugaring antiga (`alvo = alvo op
+        // valor`) e baixamos ISSO, mantendo a cobertura de `+=` sobre nome/campo/índice do
+        // backend compilado (antes da etapa 3 o parser já entregava `Assign`/`SetIndex`). A
+        // avaliação-única do lugar é uma garantia do INTERPRETADOR; no subset compilável os
+        // lugares não têm efeitos colaterais, logo o resultado é idêntico.
+        Stmt::CompoundAssign { target, op, value } => {
+            let bin = |place: Expr| Expr::Binary {
+                op: op.clone(),
+                left: Box::new(place),
+                right: Box::new(value.clone()),
+            };
+            let desugared = match target {
+                Expr::Ident(name, sp) => Stmt::Assign {
+                    name: name.clone(),
+                    value: bin(Expr::Ident(name.clone(), sp.clone())),
+                },
+                Expr::Field { base, name } => Stmt::SetField {
+                    object: (**base).clone(),
+                    field: name.clone(),
+                    value: bin(Expr::Field { base: base.clone(), name: name.clone() }),
+                },
+                Expr::Index { base, index } => Stmt::SetIndex {
+                    base: (**base).clone(),
+                    index: (**index).clone(),
+                    value: bin(Expr::Index { base: base.clone(), index: index.clone() }),
+                },
+                _ => {
+                    ctx.poison();
+                    return false;
+                }
+            };
+            lower_stmt(ctx, &desugared)
+        }
         Stmt::Return(Some(e)) => {
             let v = lower_expr_mir(ctx, e);
             // O interpretador NÃO coage o valor de retorno ao tipo declarado (devolve o

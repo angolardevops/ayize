@@ -237,6 +237,9 @@ pub enum BinOp {
     And,
     Or,
     Pipe, // |>
+    /// `a in b` — pertença (membership). NÃO é desugarado no parser (era `b.contains(a)`):
+    /// é um nó próprio, impresso como `in` pelo formatter e reproduzido no lowering.
+    In,
 }
 
 /// Operadores unários (prefixos).
@@ -267,6 +270,16 @@ pub enum Stmt {
     },
     Assign {
         name: String,
+        value: Expr,
+    },
+    /// `alvo op= valor` — atribuição composta (`x += 1`, `a[i] -= 2`, `p.x *= 3`).
+    /// O `target` é um *lugar*: `Expr::Ident`, `Expr::Field` ou `Expr::Index`. Deixou de
+    /// ser açúcar no parser (era `alvo = alvo op valor`): é um nó próprio para o avaliador
+    /// avaliar o lugar UMA só vez — senão `a[f()] += 1` chamaria `f()` duas vezes. O
+    /// compilador reproduz a semântica antiga no lowering.
+    CompoundAssign {
+        target: Expr,
+        op: BinOp,
         value: Expr,
     },
     /// `objecto.campo = valor` — atribuição a um campo de struct.
