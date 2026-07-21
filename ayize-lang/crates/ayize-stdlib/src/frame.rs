@@ -65,30 +65,91 @@ impl Cell {
     }
 }
 
-/// Nome do tipo de uma coluna (o tipo da 1ª célula não-nula; `null` se vazia).
-/// Inferência do tipo de coluna: varre TODAS as células (não apenas a primeira não-nula)
-/// e promove segundo o precedência: Null < Bool < Int < Float < Str.
-/// Antes varria só a 1ª célula, o que reportava 'int' para colunas mistas Int+Float.
-pub fn dtype(col: &[Cell]) -> &'static str {
-    let mut result = "null";
-    for c in col {
-        match (c, result) {
-            (Cell::Null, _) => {}
-            (Cell::Bool(_), "null") => result = "bool",
-            (Cell::Int(_), "null" | "bool") => result = "int",
-            (Cell::Float(_), "null" | "bool" | "int") => result = "float",
-            (Cell::Str(_), _) => return "string", // Str é o tipo mais geral
-            _ => {}
-        }
-    }
-    result
+/// Tipo PERSISTIDO de uma coluna — parte do esquema do `Frame`, fixado na construção e
+/// CARREGADO pelas operações (filter/head/shard/select/…). É a correcção real do *footgun*
+/// schema-first do `to_tensor()`: uma coluna numérica que um filtro esvazia (ou que fica
+/// toda-`Null`) MANTÉM o seu `Int`/`Float` — a largura do tensor segue o esquema, nunca o
+/// conteúdo. Precedência de inferência (só usada quando não há esquema a herdar):
+/// Null < Bool < Int < Float < Str.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColDtype {
+    Null,
+    Bool,
+    Int,
+    Float,
+    Str,
 }
 
-/// Um `Frame`: colunas ordenadas (nome → células), todas do mesmo comprimento.
+impl ColDtype {
+    /// Nome estável do tipo (o mesmo vocabulário de `cast`/`schema`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ColDtype::Null => "null",
+            ColDtype::Bool => "bool",
+            ColDtype::Int => "int",
+            ColDtype::Float => "float",
+            ColDtype::Str => "string",
+        }
+    }
+
+    /// Infere o tipo VARRENDO TODAS as células e promovendo pela precedência
+    /// Null < Bool < Int < Float < Str (Str domina — coluna heterogénea é string).
+    /// Só se usa em construtores de ORIGEM; as operações herdam o dtype persistido.
+    pub fn from_cells(col: &[Cell]) -> ColDtype {
+        let mut result = ColDtype::Null;
+        for c in col {
+            match (c, result) {
+                (Cell::Null, _) => {}
+                (Cell::Bool(_), ColDtype::Null) => result = ColDtype::Bool,
+                (Cell::Int(_), ColDtype::Null | ColDtype::Bool) => result = ColDtype::Int,
+                (Cell::Float(_), ColDtype::Null | ColDtype::Bool | ColDtype::Int) => {
+                    result = ColDtype::Float
+                }
+                (Cell::Str(_), _) => return ColDtype::Str, // Str é o tipo mais geral
+                _ => {}
+            }
+        }
+        result
+    }
+
+    /// Tag de 1 byte para a serialização binária (`to_bytes`).
+    fn to_tag(self) -> u8 {
+        match self {
+            ColDtype::Null => 0,
+            ColDtype::Bool => 1,
+            ColDtype::Int => 2,
+            ColDtype::Float => 3,
+            ColDtype::Str => 4,
+        }
+    }
+
+    /// Inverso de `to_tag`; tag desconhecida → `None` (caller trata como buffer corrupto).
+    fn from_tag(tag: u8) -> Option<ColDtype> {
+        Some(match tag {
+            0 => ColDtype::Null,
+            1 => ColDtype::Bool,
+            2 => ColDtype::Int,
+            3 => ColDtype::Float,
+            4 => ColDtype::Str,
+            _ => return None,
+        })
+    }
+}
+
+/// Nome do tipo INFERIDO de uma coluna (varre todas as células). Mantido para chamadas que
+/// só têm as células à mão; o `Frame` reporta o dtype PERSISTIDO via `schema()`.
+pub fn dtype(col: &[Cell]) -> &'static str {
+    ColDtype::from_cells(col).as_str()
+}
+
+/// Um `Frame`: colunas ordenadas (nome → células), todas do mesmo comprimento, com o tipo
+/// de cada coluna PERSISTIDO (`dtypes`) — fixado na construção e carregado pelas operações.
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub names: Vec<String>,
     pub cols: Vec<Vec<Cell>>,
+    /// Tipo persistido de cada coluna (`dtypes[i]` acompanha `names[i]`/`cols[i]`).
+    pub dtypes: Vec<ColDtype>,
 }
 
 fn is_null_token(s: &str) -> bool {
@@ -170,7 +231,21 @@ pub fn coerce_column(mut col: Vec<Cell>) -> Vec<Cell> {
 impl Frame {
     /// Frame vazio (zero colunas, zero linhas). Base para construções incrementais.
     pub fn empty() -> Frame {
-        Frame { names: Vec::new(), cols: Vec::new() }
+        Frame { names: Vec::new(), cols: Vec::new(), dtypes: Vec::new() }
+    }
+
+    /// Constrói INFERINDO o dtype de cada coluna do seu conteúdo (sem coerção nem
+    /// verificação de comprimento) — o construtor de ORIGEM para quem já tem `names`+`cols`
+    /// à mão (Arrow/Parquet, testes). As operações NÃO usam isto: herdam o dtype persistido.
+    pub fn new(names: Vec<String>, cols: Vec<Vec<Cell>>) -> Frame {
+        let dtypes = cols.iter().map(|c| ColDtype::from_cells(c)).collect();
+        Frame { names, cols, dtypes }
+    }
+
+    /// Constrói CARREGANDO dtypes explícitos (o caminho das operações que preservam o
+    /// esquema — filter/head/shard/select/…). Invariante: `dtypes.len() == cols.len()`.
+    fn with_dtypes(names: Vec<String>, cols: Vec<Vec<Cell>>, dtypes: Vec<ColDtype>) -> Frame {
+        Frame { names, cols, dtypes }
     }
 
     /// Constrói a partir de **linhas-mapa já tipadas** (cada linha = pares
@@ -209,8 +284,8 @@ impl Frame {
                 }
             }
         }
-        let cols = cols.into_iter().map(coerce_column).collect();
-        Frame { names, cols }
+        let cols: Vec<Vec<Cell>> = cols.into_iter().map(coerce_column).collect();
+        Frame::new(names, cols)
     }
 
     /// Constrói a partir de **colunas já tipadas** (`nome → valores`, na ordem dada).
@@ -228,9 +303,9 @@ impl Frame {
                 }
             }
         }
-        let names = cols.iter().map(|(n, _)| n.clone()).collect();
-        let cols = cols.into_iter().map(|(_, c)| coerce_column(c)).collect();
-        Ok(Frame { names, cols })
+        let names: Vec<String> = cols.iter().map(|(n, _)| n.clone()).collect();
+        let cols: Vec<Vec<Cell>> = cols.into_iter().map(|(_, c)| coerce_column(c)).collect();
+        Ok(Frame::new(names, cols))
     }
 
     pub fn nrows(&self) -> usize {
@@ -268,7 +343,8 @@ impl Frame {
             .iter()
             .map(|c| c[start..start + len].to_vec())
             .collect::<Vec<_>>();
-        Ok(Frame { names: self.names.clone(), cols })
+        // Preserva o esquema: um shard vazio de uma coluna Int/Float MANTÉM o dtype.
+        Ok(Frame::with_dtypes(self.names.clone(), cols, self.dtypes.clone()))
     }
 
     /// Concatena `frames` por LINHAS (todos com o MESMO esquema — nomes/ordem de colunas). É o inverso
@@ -285,20 +361,25 @@ impl Frame {
         let cols = (0..first.names.len())
             .map(|ci| frames.iter().flat_map(|f| f.cols[ci].iter().cloned()).collect())
             .collect();
-        Ok(Frame { names: first.names.clone(), cols })
+        // Mesmo esquema em todos → herda o dtype do primeiro (o inverso de `shard`).
+        Ok(Frame::with_dtypes(first.names.clone(), cols, first.dtypes.clone()))
     }
 
     /// Serializa o Frame num formato binário compacto, auto-descritivo e **sem dependências** (o
     /// `Cell` a nível de byte) — o blob que `Transport::all_gather_bytes` troca entre ranks. LE.
-    /// Formato: `[u32 ncols]`, depois por coluna `[u32 nome_len][nome][u32 nrows][nrows células]`,
-    /// célula = `[u8 tag]` + payload (0=Null, 1=Int i64, 2=Float f64, 3=Str u32+utf8, 4=Bool u8).
+    /// Formato: `[u32 ncols]`, depois por coluna
+    /// `[u32 nome_len][nome][u8 dtype_tag][u32 nrows][nrows células]` — o `dtype_tag` carrega o
+    /// dtype PERSISTIDO (0=Null,1=Bool,2=Int,3=Float,4=Str) para que um shard vazio/todo-nulo
+    /// mantenha o tipo através do `all_gather`. Célula = `[u8 tag]` + payload (0=Null, 1=Int i64,
+    /// 2=Float f64, 3=Str u32+utf8, 4=Bool u8).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut b = Vec::new();
         b.extend_from_slice(&(self.cols.len() as u32).to_le_bytes());
-        for (name, col) in self.names.iter().zip(&self.cols) {
+        for (i, (name, col)) in self.names.iter().zip(&self.cols).enumerate() {
             let nb = name.as_bytes();
             b.extend_from_slice(&(nb.len() as u32).to_le_bytes());
             b.extend_from_slice(nb);
+            b.push(self.dtypes[i].to_tag());
             b.extend_from_slice(&(col.len() as u32).to_le_bytes());
             for cell in col {
                 match cell {
@@ -345,9 +426,11 @@ impl Frame {
         let ncols = rd_u32(&mut p)?;
         let mut names = Vec::with_capacity(ncols);
         let mut cols = Vec::with_capacity(ncols);
+        let mut dtypes = Vec::with_capacity(ncols);
         for _ in 0..ncols {
             let nl = rd_u32(&mut p)?;
             let name = String::from_utf8(take(&mut p, nl)?.to_vec()).map_err(|_| bad())?;
+            let dt = ColDtype::from_tag(take(&mut p, 1)?[0]).ok_or_else(bad)?;
             let nrows = rd_u32(&mut p)?;
             let mut col = Vec::with_capacity(nrows);
             for _ in 0..nrows {
@@ -367,8 +450,9 @@ impl Frame {
             }
             names.push(name);
             cols.push(col);
+            dtypes.push(dt);
         }
-        Ok(Frame { names, cols })
+        Ok(Frame::with_dtypes(names, cols, dtypes))
     }
 
     /// **all-gather distribuído** (AEP-0023 f2): cada rank serializa o SEU Frame (tipicamente um shard
@@ -390,18 +474,17 @@ impl Frame {
     /// colunas numéricas, pela ordem do frame.
     pub fn to_tensor(&self, cols: &[String]) -> Result<crate::linalg::Tensor, String> {
         let nrows = self.cols.first().map(|c| c.len()).unwrap_or(0);
-        // Resolve as colunas. Vazio = AUTO: seleção por ESQUEMA (dtype int/float), não pelo
-        // conteúdo. (A versão anterior escolhia por densidade de conteúdo, por isso um `Null`
-        // a mais/menos mudava a LARGURA do tensor em silêncio. Agora uma coluna numérica com
-        // nulos é selecionada e ERRA com a mensagem acionável do caminho explícito.)
-        // LIMITE HONESTO: o esquema é INFERIDO do conteúdo por chamada — uma coluna
-        // TODA-Null infere dtype "null" e fica de fora, e um frame filtrado a zero linhas
-        // dá [0,0]; pipelines de treino devem passar a lista explícita de colunas (a
-        // correcção real — dtypes persistidos no Frame — está no roadmap).
+        // Resolve as colunas. Vazio = AUTO: seleção pelo dtype PERSISTIDO (int/float), nunca
+        // pelo conteúdo. A largura do tensor segue o ESQUEMA fixado na construção e carregado
+        // pelas operações — um filtro que esvazia uma coluna Float, ou uma coluna toda-`Null`
+        // mas Float, continua a ser selecionada (e um `Null` presente ERRA com a mensagem
+        // acionável E0546, em vez de a coluna desaparecer e estreitar o tensor em silêncio).
+        // Esta é a correcção REAL do footgun schema-first (antes o dtype era re-inferido do
+        // conteúdo por chamada, e uma coluna toda-Null caía para "null" e ficava de fora).
         let auto = cols.is_empty();
         let idxs: Vec<usize> = if auto {
             (0..self.names.len())
-                .filter(|&i| matches!(dtype(&self.cols[i]), "int" | "float"))
+                .filter(|&i| matches!(self.dtypes[i], ColDtype::Int | ColDtype::Float))
                 .collect()
         } else {
             cols.iter().map(|n| self.col_idx(n)).collect::<Result<_, _>>()?
@@ -455,7 +538,8 @@ impl Frame {
                 col.push(Cell::Float(t.data[r * ncols + c]));
             }
         }
-        Ok(Frame { names: names.to_vec(), cols })
+        // Todas as colunas vêm de um tensor denso → dtype Float (mesmo com 0 linhas).
+        Ok(Frame::with_dtypes(names.to_vec(), cols, vec![ColDtype::Float; ncols]))
     }
 
     /// Constrói a partir das linhas de um CSV (1ª linha = cabeçalho), inferindo tipos.
@@ -499,26 +583,29 @@ impl Frame {
                 slot.push(row.get(c).cloned().unwrap_or_default());
             }
         }
-        let cols = raw.iter().map(|c| infer_column(c)).collect();
-        Ok(Frame { names: header, cols })
+        let cols: Vec<Vec<Cell>> = raw.iter().map(|c| infer_column(c)).collect();
+        Ok(Frame::new(header, cols))
     }
 
-    /// Esquema: pares `(nome, tipo)`.
+    /// Esquema: pares `(nome, tipo)`, do dtype PERSISTIDO (não re-inferido do conteúdo).
     pub fn schema(&self) -> Vec<(String, String)> {
         self.names
             .iter()
-            .zip(&self.cols)
-            .map(|(n, c)| (n.clone(), dtype(c).to_string()))
+            .zip(&self.dtypes)
+            .map(|(n, d)| (n.clone(), d.as_str().to_string()))
             .collect()
     }
 
-    /// Sub-frame só com as colunas pedidas (na ordem dada).
+    /// Sub-frame só com as colunas pedidas (na ordem dada). CARREGA o dtype de cada coluna.
     pub fn select(&self, names: &[String]) -> Result<Frame, String> {
         let mut cols = Vec::with_capacity(names.len());
+        let mut dtypes = Vec::with_capacity(names.len());
         for n in names {
-            cols.push(self.cols[self.col_idx(n)?].clone());
+            let i = self.col_idx(n)?;
+            cols.push(self.cols[i].clone());
+            dtypes.push(self.dtypes[i]);
         }
-        Ok(Frame { names: names.to_vec(), cols })
+        Ok(Frame::with_dtypes(names.to_vec(), cols, dtypes))
     }
 
     /// Mantém as linhas onde `mask[r]` é verdadeiro.
@@ -534,13 +621,14 @@ impl Frame {
             .iter()
             .map(|c| c.iter().zip(mask).filter(|(_, &m)| m).map(|(v, _)| v.clone()).collect())
             .collect();
-        Ok(Frame { names: self.names.clone(), cols })
+        // PRESERVA o esquema: um filtro que esvazia uma coluna Int/Float mantém o dtype.
+        Ok(Frame::with_dtypes(self.names.clone(), cols, self.dtypes.clone()))
     }
 
-    /// Primeiras `n` linhas.
+    /// Primeiras `n` linhas. Preserva o esquema (dtype por coluna).
     pub fn head(&self, n: usize) -> Frame {
         let cols = self.cols.iter().map(|c| c.iter().take(n).cloned().collect()).collect();
-        Frame { names: self.names.clone(), cols }
+        Frame::with_dtypes(self.names.clone(), cols, self.dtypes.clone())
     }
 
     /// Chave composta de uma linha sobre várias colunas (para group_by multi-chave).
@@ -585,9 +673,12 @@ impl Frame {
         }
         let mut out_names: Vec<String> = keys.to_vec();
         let mut out_cols: Vec<Vec<Cell>> = vec![Vec::new(); keys.len()];
+        // dtypes de saída: chaves mantêm o SEU dtype; cada agregação tem o dtype da op.
+        let mut out_dtypes: Vec<ColDtype> = key_idx.iter().map(|&i| self.dtypes[i]).collect();
         for (col, op) in aggs {
             out_names.push(format!("{op}_{col}"));
             out_cols.push(Vec::new());
+            out_dtypes.push(agg_dtype(op));
         }
         for gk in &order {
             let rows = &groups[gk];
@@ -599,7 +690,7 @@ impl Frame {
                 out_cols[keys.len() + i].push(aggregate(c, rows, op));
             }
         }
-        Ok(Frame { names: out_names, cols: out_cols })
+        Ok(Frame::with_dtypes(out_names, out_cols, out_dtypes))
     }
 
     /// Join em `on`. `how` ∈ {"inner", "left", "right", "outer"}. Linhas sem
@@ -625,7 +716,12 @@ impl Frame {
         }
         let r_extra: Vec<usize> = (0..other.ncols()).filter(|&c| c != r_on).collect();
         let mut names = self.names.clone();
+        // dtypes: as colunas da esquerda mantêm o seu dtype; as extra da direita o delas
+        // (linhas sem match introduzem `Null` nas células, mas o dtype persiste — um Int
+        // com nulos de um outer join continua Int).
+        let mut dtypes = self.dtypes.clone();
         for &c in &r_extra {
+            dtypes.push(other.dtypes[c]);
             let base = &other.names[c];
             // Garante nome ÚNICO (conflito → `_r`, depois `_r2`, `_r3`, …) — nunca
             // duas colunas com o mesmo nome (que `col()` resolveria em silêncio à 1ª).
@@ -679,7 +775,7 @@ impl Frame {
                 }
             }
         }
-        Ok(Frame { names, cols })
+        Ok(Frame::with_dtypes(names, cols, dtypes))
     }
 
     /// Devolve um novo Frame com a coluna `name` acrescentada (ou substituída se já
@@ -691,12 +787,17 @@ impl Frame {
                 self.nrows()
             ));
         }
+        let dt = ColDtype::from_cells(&col); // coluna nova/derivada → dtype inferido do conteúdo
         let mut f = self.clone();
         match f.col_idx(name) {
-            Ok(i) => f.cols[i] = col,
+            Ok(i) => {
+                f.cols[i] = col;
+                f.dtypes[i] = dt;
+            }
             Err(_) => {
                 f.names.push(name.to_string());
                 f.cols.push(col);
+                f.dtypes.push(dt);
             }
         }
         Ok(f)
@@ -740,6 +841,9 @@ impl Frame {
         for ck in &col_order {
             names.push(col_cell[ck].display());
         }
+        // dtypes: a coluna-índice mantém o seu dtype; as colunas-valor têm o dtype da agregação.
+        let mut dtypes = vec![self.dtypes[ii]];
+        dtypes.extend(std::iter::repeat_n(agg_dtype(agg), col_order.len()));
         let mut cols: Vec<Vec<Cell>> = vec![Vec::new(); names.len()];
         for ik in &idx_order {
             cols[0].push(idx_cell[ik].clone());
@@ -751,7 +855,7 @@ impl Frame {
                 cols[j + 1].push(cell);
             }
         }
-        Ok(Frame { names, cols })
+        Ok(Frame::with_dtypes(names, cols, dtypes))
     }
 
     /// Ordena as linhas por uma coluna (`desc` para descendente). Nulos vão para o fim.
@@ -776,20 +880,22 @@ impl Frame {
             }
         });
         let cols = self.cols.iter().map(|c| order.iter().map(|&r| c[r].clone()).collect()).collect();
-        Ok(Frame { names: self.names.clone(), cols })
+        // Reordenar linhas não muda o esquema.
+        Ok(Frame::with_dtypes(self.names.clone(), cols, self.dtypes.clone()))
     }
 
-    /// Substitui `Null` por `fill` em todas as colunas.
+    /// Substitui `Null` por `fill` em todas as colunas. Preserva o dtype persistido (o `fill`
+    /// preenche buracos de uma coluna já tipada — não redefine o esquema).
     pub fn fillna(&self, fill: Cell) -> Frame {
         let cols = self
             .cols
             .iter()
             .map(|c| c.iter().map(|x| if *x == Cell::Null { fill.clone() } else { x.clone() }).collect())
             .collect();
-        Frame { names: self.names.clone(), cols }
+        Frame::with_dtypes(self.names.clone(), cols, self.dtypes.clone())
     }
 
-    /// Remove as linhas que tenham algum `Null`.
+    /// Remove as linhas que tenham algum `Null`. Preserva o esquema.
     pub fn dropna(&self) -> Frame {
         let keep: Vec<bool> =
             (0..self.nrows()).map(|r| self.cols.iter().all(|c| c[r] != Cell::Null)).collect();
@@ -798,7 +904,7 @@ impl Frame {
             .iter()
             .map(|c| c.iter().zip(&keep).filter(|(_, &k)| k).map(|(v, _)| v.clone()).collect())
             .collect();
-        Frame { names: self.names.clone(), cols }
+        Frame::with_dtypes(self.names.clone(), cols, self.dtypes.clone())
     }
 
     /// Serializa para CSV (cabeçalho + linhas), reutilizando `csv::write`. `Null` →
@@ -1241,6 +1347,19 @@ fn is_agg_op(op: &str) -> bool {
     matches!(op, "sum" | "mean" | "min" | "max" | "count" | "median" | "std" | "var")
 }
 
+/// Dtype PERSISTIDO da coluna produzida por uma agregação — COERENTE com as células que
+/// `aggregate` emite: `count` conta linhas (`Int`); todas as outras devolvem `Cell::Float`
+/// (`sum`/`min`/`max`/`mean`/`median`/`std`/`var`), por isso o dtype é `Float`. (O kernel não
+/// preserva `Int` em `sum`/`min`/`max` — mudá-lo estreitaria a coerência célula↔dtype e
+/// alteraria resultados já fixados; o dtype segue a realidade das células.) `op` inválida
+/// nunca chega aqui (validada a montante) → cai em `Float`.
+fn agg_dtype(op: &str) -> ColDtype {
+    match op {
+        "count" => ColDtype::Int,
+        _ => ColDtype::Float,
+    }
+}
+
 /// Agrega as linhas `rows` de uma coluna segundo `op`. Nulos são SEMPRE saltados
 /// (skip-Null); grupo sem células numéricas → `Null` (e `std`/`var` amostrais com < 2
 /// pontos → `Null`, não NaN).
@@ -1305,14 +1424,14 @@ mod tests {
     #[test]
     fn to_tensor_e_from_tensor_round_trip() {
         // df numérico → Tensor [n, c] row-major → df de volta.
-        let f = Frame {
-            names: vec!["a".into(), "b".into(), "name".into()],
-            cols: vec![
+        let f = Frame::new(
+            vec!["a".into(), "b".into(), "name".into()],
+            vec![
                 vec![Cell::Int(1), Cell::Int(3)],
                 vec![Cell::Float(2.0), Cell::Float(4.0)],
                 vec![Cell::Str("x".into()), Cell::Str("y".into())],
             ],
-        };
+        );
         let t = f.to_tensor(&["a".into(), "b".into()]).unwrap();
         assert_eq!(t.shape, vec![2, 2]);
         assert_eq!(t.data, vec![1.0, 2.0, 3.0, 4.0]); // row-major
@@ -1926,13 +2045,13 @@ mod tests {
     /// group_by funde 1 e 1.0 num só grupo (mesma canonicalização do join).
     #[test]
     fn group_by_funde_int_e_float_integral() {
-        let f = Frame {
-            names: vec!["k".into(), "v".into()],
-            cols: vec![
+        let f = Frame::new(
+            vec!["k".into(), "v".into()],
+            vec![
                 vec![Cell::Int(1), Cell::Float(1.0), Cell::Float(2.5)],
                 vec![Cell::Int(10), Cell::Int(20), Cell::Int(30)],
             ],
-        };
+        );
         let g = f.group_by(&["k".into()], &[("v".into(), "sum".into())]).unwrap();
         assert_eq!(g.nrows(), 2); // {1, 1.0} fundidos; 2.5 à parte
         assert_eq!(g.column("sum_v").unwrap()[0], Cell::Float(30.0));
@@ -1968,10 +2087,10 @@ mod tests {
         assert!(!cell_eq(&Cell::Int(20), &Cell::Float(20.5)));
         assert!(cell_eq(&Cell::Null, &Cell::Null)); // fora do par numérico: estrito
         assert!(!cell_eq(&Cell::Str("1".into()), &Cell::Int(1)));
-        let f = Frame {
-            names: vec!["x".into()],
-            cols: vec![vec![Cell::Int(20), Cell::Float(20.0), Cell::Int(3)]],
-        };
+        let f = Frame::new(
+            vec!["x".into()],
+            vec![vec![Cell::Int(20), Cell::Float(20.0), Cell::Int(3)]],
+        );
         let out = Lazy::new(f)
             .with(LazyOp::Filter { col: "x".into(), op: "eq".into(), val: Cell::Float(20.0) })
             .collect()
@@ -2001,5 +2120,162 @@ mod tests {
         assert_eq!(f.nrows(), 3);
         assert_eq!(f.column("b").unwrap()[1], Cell::Null); // curta → Null
         assert_eq!(f.ncols(), 2); // longa → truncada ao cabeçalho
+    }
+
+    // ── DTYPES PERSISTIDOS (painel McKinney — a correcção real do footgun) ────────
+
+    /// Uma coluna TODA-`Null` mas com dtype `Float` (produzida por um left join sem matches)
+    /// é MANTIDA na auto-seleção do `to_tensor()` — a largura segue o esquema, não o conteúdo
+    /// — e os `Null` ERRAM com a dica acionável E0546 (antes: dtype re-inferido do conteúdo
+    /// dava "null" e a coluna sumia, estreitando o tensor em silêncio).
+    #[test]
+    fn dtype_persistido_coluna_toda_null_float_mantem_se_e_erra() {
+        let left = Frame::from_cols(vec![
+            ("k".into(), vec![Cell::Int(1), Cell::Int(2)]),
+            ("m".into(), vec![Cell::Float(0.1), Cell::Float(0.2)]),
+        ])
+        .unwrap();
+        // right tem uma coluna float `w`, mas nenhuma chave casa → `w` fica TODA-Null no left join.
+        let right = Frame::from_cols(vec![
+            ("k".into(), vec![Cell::Int(99)]),
+            ("w".into(), vec![Cell::Float(9.0)]),
+        ])
+        .unwrap();
+        let j = left.join(&right, "k", "left").unwrap();
+        assert_eq!(j.nrows(), 2);
+        // `w` é float PERSISTIDO apesar de todas as células serem Null.
+        assert_eq!(j.column("w").unwrap(), &vec![Cell::Null, Cell::Null]);
+        assert_eq!(j.schema().iter().find(|(n, _)| n == "w").unwrap().1, "float");
+        // AUTO to_tensor: `w` (float) É selecionada → o Null ERRA (nunca desaparece).
+        let e = j.to_tensor(&[]).expect_err("coluna float toda-Null deve errar, não sumir");
+        assert!(e.contains("E0546") && e.contains("dropna") && e.contains('w'), "erro acionável: {e}");
+    }
+
+    /// filter que ESVAZIA uma coluna Float mantém o dtype → `to_tensor()` explícito e auto
+    /// dão a MESMA largura de antes do filtro (o tensor é `[0, ncols]`, nunca `[0, 0]`).
+    #[test]
+    fn dtype_persistido_filter_para_vazio_mantem_largura() {
+        let f = Frame::from_cols(vec![
+            ("a".into(), vec![Cell::Int(1), Cell::Int(2)]),
+            ("b".into(), vec![Cell::Float(1.5), Cell::Float(2.5)]),
+        ])
+        .unwrap();
+        // filtro que não casa nenhuma linha.
+        let vazio = f.filter(&[false, false]).unwrap();
+        assert_eq!(vazio.nrows(), 0);
+        // esquema preservado: a e b continuam int/float mesmo sem linhas.
+        assert_eq!(vazio.schema(), vec![
+            ("a".into(), "int".into()),
+            ("b".into(), "float".into()),
+        ]);
+        // AUTO to_tensor: selecção por esquema → 2 colunas, 0 linhas (largura estável).
+        let t = vazio.to_tensor(&[]).unwrap();
+        assert_eq!(t.shape, vec![0, 2], "largura segue o esquema, não o conteúdo vazio");
+        // Explícito: idem.
+        let t2 = vazio.to_tensor(&["a".into(), "b".into()]).unwrap();
+        assert_eq!(t2.shape, vec![0, 2]);
+    }
+
+    /// shard vazio (rank sem linhas quando world > nrows) PRESERVA o esquema — features e
+    /// labels continuam a alinhar em largura no data-parallel.
+    #[test]
+    fn dtype_persistido_shard_vazio_preserva_esquema() {
+        let f = Frame::from_cols(vec![
+            ("a".into(), vec![Cell::Int(1)]),
+            ("b".into(), vec![Cell::Float(1.0)]),
+        ])
+        .unwrap();
+        // world=3 > nrows=1 → rank 2 fica vazio.
+        let s = f.shard(2, 3).unwrap();
+        assert_eq!(s.nrows(), 0);
+        assert_eq!(s.schema(), vec![
+            ("a".into(), "int".into()),
+            ("b".into(), "float".into()),
+        ]);
+        assert_eq!(s.to_tensor(&[]).unwrap().shape, vec![0, 2]);
+    }
+
+    /// select carrega o dtype de cada coluna escolhida (na ordem pedida).
+    #[test]
+    fn dtype_persistido_select_carrega() {
+        let f = Frame::from_cols(vec![
+            ("a".into(), vec![Cell::Int(1)]),
+            ("b".into(), vec![Cell::Float(1.0)]),
+            ("c".into(), vec![Cell::Str("x".into())]),
+        ])
+        .unwrap();
+        let s = f.select(&["c".into(), "a".into()]).unwrap();
+        assert_eq!(s.schema(), vec![
+            ("c".into(), "string".into()),
+            ("a".into(), "int".into()),
+        ]);
+    }
+
+    /// cast (via with_column) MUDA o dtype persistido da coluna.
+    #[test]
+    fn dtype_persistido_cast_muda_dtype() {
+        let f = Frame::from_cols(vec![("v".into(), vec![Cell::Str("1".into()), Cell::Str("2".into())])])
+            .unwrap();
+        assert_eq!(f.schema()[0].1, "string");
+        let asint = col_cast(f.column("v").unwrap(), "int", false).unwrap();
+        let g = f.with_column("v", asint).unwrap();
+        assert_eq!(g.schema()[0].1, "int", "cast redefine o dtype persistido");
+    }
+
+    /// group_by: chaves mantêm o SEU dtype; agg `count`→int, `sum`/`mean`→float (coerente
+    /// com as células que o kernel emite).
+    #[test]
+    fn dtype_persistido_group_by_agg_dtypes() {
+        let f = Frame::from_cols(vec![
+            ("cat".into(), vec![Cell::Str("a".into()), Cell::Str("a".into()), Cell::Str("b".into())]),
+            ("v".into(), vec![Cell::Int(1), Cell::Int(2), Cell::Int(3)]),
+        ])
+        .unwrap();
+        let g = f
+            .group_by(&["cat".into()], &[("v".into(), "sum".into()), ("v".into(), "count".into())])
+            .unwrap();
+        assert_eq!(g.schema(), vec![
+            ("cat".into(), "string".into()),
+            ("sum_v".into(), "float".into()),
+            ("count_v".into(), "int".into()),
+        ]);
+    }
+
+    /// join carrega os dtypes dos DOIS lados (esquerda + extra da direita).
+    #[test]
+    fn dtype_persistido_join_carrega_ambos_os_lados() {
+        let l = Frame::from_cols(vec![
+            ("k".into(), vec![Cell::Int(1), Cell::Int(2)]),
+            ("v".into(), vec![Cell::Float(1.5), Cell::Float(2.5)]),
+        ])
+        .unwrap();
+        let r = Frame::from_cols(vec![
+            ("k".into(), vec![Cell::Int(1)]),
+            ("w".into(), vec![Cell::Str("x".into())]),
+        ])
+        .unwrap();
+        let j = l.join(&r, "k", "left").unwrap();
+        // k:int (esquerda), v:float (esquerda), w:string (direita) — mesmo com nulos do left join.
+        assert_eq!(j.schema(), vec![
+            ("k".into(), "int".into()),
+            ("v".into(), "float".into()),
+            ("w".into(), "string".into()),
+        ]);
+    }
+
+    /// to_bytes/from_bytes carregam o dtype persistido (all_gather de um shard vazio/todo-nulo
+    /// não perde o tipo).
+    #[test]
+    fn dtype_persistido_sobrevive_serializacao() {
+        let f = Frame::from_cols(vec![
+            ("a".into(), vec![Cell::Int(1), Cell::Int(2)]),
+            ("b".into(), vec![Cell::Float(1.0), Cell::Float(2.0)]),
+        ])
+        .unwrap();
+        // esvazia via filter (mantém dtype), serializa, e o dtype tem de voltar intacto.
+        let vazio = f.filter(&[false, false]).unwrap();
+        let back = Frame::from_bytes(&vazio.to_bytes()).unwrap();
+        assert_eq!(back.schema(), vazio.schema());
+        assert_eq!(back.to_tensor(&[]).unwrap().shape, vec![0, 2]);
     }
 }

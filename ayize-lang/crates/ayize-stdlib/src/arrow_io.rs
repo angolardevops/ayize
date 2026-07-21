@@ -205,7 +205,7 @@ pub fn batch_to_frame(b: &RecordBatch) -> Result<Frame, String> {
     for (i, name) in names.iter().enumerate() {
         cols.push(from_array(b.column(i)).map_err(|e| format!("{e} (column `{name}`)"))?);
     }
-    Ok(Frame { names, cols })
+    Ok(Frame::new(names, cols))
 }
 
 /// Escreve o `Frame` num ficheiro Parquet.
@@ -236,7 +236,7 @@ pub fn read_parquet(path: &str) -> Result<Frame, String> {
             col.extend(cells);
         }
     }
-    Ok(Frame { names, cols })
+    Ok(Frame::new(names, cols))
 }
 
 #[cfg(test)]
@@ -267,10 +267,7 @@ mod tests {
     fn coluna_heterogenea_int_float_nao_perde_dados() {
         // Regressão: uma coluna [Int(1), Float(2.5)] (1ª célula Int) era escrita como
         // Int64 e o 2.5 caía para null. Agora arrow_type varre tudo → Float64 (sem perda).
-        let f = Frame {
-            names: vec!["c".into()],
-            cols: vec![vec![Cell::Int(1), Cell::Float(2.5)]],
-        };
+        let f = Frame::new(vec!["c".into()], vec![vec![Cell::Int(1), Cell::Float(2.5)]]);
         let path = std::env::temp_dir().join("ayize_het.parquet");
         let p = path.to_str().unwrap();
         write_parquet(&f, p).unwrap();
@@ -283,7 +280,7 @@ mod tests {
     #[test]
     fn parquet_vazio_mantem_colunas() {
         // Ficheiro com schema mas 0 linhas → frame de 0 linhas COM as colunas, não 0×0.
-        let f = Frame { names: vec!["a".into(), "b".into()], cols: vec![vec![], vec![]] };
+        let f = Frame::new(vec!["a".into(), "b".into()], vec![vec![], vec![]]);
         let path = std::env::temp_dir().join("ayize_empty.parquet");
         let p = path.to_str().unwrap();
         write_parquet(&f, p).unwrap();
