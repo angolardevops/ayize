@@ -120,8 +120,9 @@ impl Parser {
     pub(crate) fn parse_else(&mut self) -> Result<Option<Block>, ParseError> {
         if self.eat(&Token::Else) {
             if self.peek() == Some(&Token::If) {
-                // else if → bloco com um único `if` (anotado com a sua linha e span)
-                Ok(Some(vec![self.parse_spanned_stmt()?]))
+                // else if → bloco com um único `if` (anotado com a sua linha e span).
+                // Sem chavetas próprias: `close_line = 0` (o `}` pertence ao `if` interno).
+                Ok(Some(vec![self.parse_spanned_stmt()?].into()))
             } else {
                 Ok(Some(self.parse_block()?))
             }
@@ -151,7 +152,10 @@ impl Parser {
             let body = if self.peek() == Some(&Token::LBrace) {
                 self.parse_block()?
             } else {
-                vec![self.parse_spanned_stmt()?]
+                // Braço `p => stmt` sem chavetas: `close_line = 0`. O formatter
+                // reimprime-o na forma com chavetas; os leading do braço são emitidos
+                // pela sua própria linha, não por este `close_line`.
+                vec![self.parse_spanned_stmt()?].into()
             };
             arms.push(MatchArm { pattern, body });
             self.eat(&Token::Comma); // vírgula opcional
@@ -216,6 +220,7 @@ impl Parser {
         if self.peek() == Some(&Token::LBrace) {
             return self.parse_block();
         }
+        // Corpo sem chavetas (`case <op>: stmt*`): não há `}` próprio, logo `close_line = 0`.
         let mut body = Vec::new();
         loop {
             match self.peek() {
@@ -226,7 +231,7 @@ impl Parser {
                 }
             }
         }
-        Ok(body)
+        Ok(body.into())
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
@@ -504,7 +509,9 @@ impl Parser {
                 name_span: 0..0, // sintético: não existe na fonte
                 params: Vec::new(),
                 ret: None,
-                body: script_stmts,
+                // Corpo de topo (modo script), sem chavetas: `close_line = 0`. Os
+                // comentários finais são despejados ao nível de topo pelo flush final.
+                body: script_stmts.into(),
                 doc: None,
             });
             // Não entra em `item_order`: o formatter reimprime o seu corpo ao nível de
@@ -709,6 +716,7 @@ impl Parser {
 
     /// `impl [Contrato for] Tipo { fn metodo(self, ...) { ... } }`.
     fn parse_impl_block(&mut self, doc: Option<String>) -> Result<ImplBlock, ParseError> {
+        let span = self.cur_span(); // span da keyword `impl` (para o item_line do formatter)
         self.expect(Token::Impl)?;
         // Distinguir `impl Contrato for Tipo` de `impl Tipo { ... }`
         // Estratégia: parsear o primeiro ident; se o próximo for `for`, é um contrato.
@@ -734,7 +742,7 @@ impl Parser {
             }
         }
         self.expect(Token::RBrace)?;
-        Ok(ImplBlock { contract, for_type, methods, doc })
+        Ok(ImplBlock { contract, for_type, methods, doc, span })
     }
 
     /// `model Nome { campo: expr, ... }` — tipo AI de primeira classe.

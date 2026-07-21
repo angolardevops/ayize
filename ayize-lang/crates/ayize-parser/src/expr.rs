@@ -193,7 +193,8 @@ impl Parser {
             let start = self.cur_span().start;
             let e = self.parse_expr(0)?;
             let span = start..self.prev_end();
-            vec![Spanned { line, span, node: Stmt::Return(Some(e)) }]
+            // Forma concisa sem chavetas: `close_line = 0` (via `From<Vec>`).
+            vec![Spanned { line, span, node: Stmt::Return(Some(e)) }].into()
         } else {
             self.parse_block()?
         };

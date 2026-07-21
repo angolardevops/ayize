@@ -25,9 +25,86 @@ impl<T> Spanned<T> {
     }
 }
 
-/// Um bloco é uma sequência de statements (corpo de função, `if`, `for`), cada um
-/// com a sua linha de origem.
-pub type Block = Vec<Spanned<Stmt>>;
+/// Um bloco é uma sequência de statements (corpo de função, `if`, `for`, braço de
+/// `match`, caso de `select`, corpo de lambda), cada um com a sua linha de origem.
+///
+/// Além dos statements, o bloco guarda `close_line`: a linha 1-based da chaveta `}`
+/// que o fecha. Sem ela, a *trivia* (comentários) só se ancora a statements, e um
+/// comentário na última linha de um bloco (antes do `}`) migrava para o construto
+/// seguinte — o formatter preservava o TEXTO mas não o ESCOPO. Com `close_line`, o
+/// formatter emite dentro do bloco, antes do `}`, os comentários cuja linha é menor.
+///
+/// `Block` deref-coage para `Vec<Spanned<Stmt>>`, pelo que `.iter()`, `.len()`,
+/// indexação, `push`, e `for s in &bloco` continuam a funcionar como antes. A
+/// igualdade (`PartialEq`) inclui `close_line`, tal como `Spanned` inclui `line`/`span`
+/// — mas os testes comparam por campos, não a AST inteira, e a normalização de spans
+/// zera-o para a equivalência estrutural do formatter.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Block {
+    pub stmts: Vec<Spanned<Stmt>>,
+    /// Linha 1-based do `}` que fecha o bloco. `0` = desconhecido: bloco sem chavetas
+    /// explícitas (braço `p => stmt`, `else if`, corpo de `select` sem `{}`) ou AST
+    /// sintética (desugaring em runtime, testes com `no_span`).
+    pub close_line: u32,
+}
+
+impl Block {
+    /// Um bloco com a linha do `}` conhecida (a partir do parser).
+    pub fn new(stmts: Vec<Spanned<Stmt>>, close_line: u32) -> Self {
+        Block { stmts, close_line }
+    }
+}
+
+impl std::ops::Deref for Block {
+    type Target = Vec<Spanned<Stmt>>;
+    fn deref(&self) -> &Self::Target {
+        &self.stmts
+    }
+}
+
+impl std::ops::DerefMut for Block {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.stmts
+    }
+}
+
+/// `vec![...]` e outros `Vec<Spanned<Stmt>>` tornam-se `Block` (sem chaveta conhecida)
+/// — cobre a AST sintética e os corpos sem `{}` construídos no parser.
+impl From<Vec<Spanned<Stmt>>> for Block {
+    fn from(stmts: Vec<Spanned<Stmt>>) -> Self {
+        Block { stmts, close_line: 0 }
+    }
+}
+
+impl FromIterator<Spanned<Stmt>> for Block {
+    fn from_iter<I: IntoIterator<Item = Spanned<Stmt>>>(iter: I) -> Self {
+        Block { stmts: iter.into_iter().collect(), close_line: 0 }
+    }
+}
+
+impl IntoIterator for Block {
+    type Item = Spanned<Stmt>;
+    type IntoIter = std::vec::IntoIter<Spanned<Stmt>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.stmts.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a Block {
+    type Item = &'a Spanned<Stmt>;
+    type IntoIter = std::slice::Iter<'a, Spanned<Stmt>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.stmts.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut Block {
+    type Item = &'a mut Spanned<Stmt>;
+    type IntoIter = std::slice::IterMut<'a, Spanned<Stmt>>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.stmts.iter_mut()
+    }
+}
 
 /// Um argumento numa chamada de função — posicional ou com nome (`label: expr`).
 ///
@@ -487,6 +564,11 @@ pub struct ImplBlock {
     pub for_type: String,
     pub methods: Vec<Function>,
     pub doc: Option<String>,
+    /// Span (bytes) da keyword `impl` (`0..0` = desconhecido/sintético). Ao contrário
+    /// dos outros itens de topo, um `impl` não tem `name_span` (não tem nome); este span
+    /// dá ao formatter a linha do item, para ancorar os comentários *leading* que o
+    /// precedem — sem ele, migrariam para o bloco seguinte (escopo perdido).
+    pub span: Span,
 }
 
 /// `model Nome { campo: valor, ... }` — tipo AI de primeira classe.
