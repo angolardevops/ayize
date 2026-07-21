@@ -308,7 +308,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
                 Err(e) => eprintln!("error in spawned `{name}`: could not build env: {e}"),
             }
             clear_exec();
-        });
+        })?;
         Ok(())
     })?
 }

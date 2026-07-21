@@ -171,8 +171,28 @@ impl Infer {
                         }
                         Ok(r)
                     }
-                    // Comparações devolvem bool.
-                    BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                    // Comparações devolvem bool. Em TENSORES: `<`/`>`/`<=`/`>=` são
+                    // REJEITADOS estaticamente (o runtime não tem kernel de comparação
+                    // — accept-but-crash fechado, como %/**); `==`/`!=` unificam só os
+                    // ELEMENTOS (a igualdade estrutural de runtime compara qualquer
+                    // par de shapes e devolve false — shape mismatch não é erro aqui).
+                    BinOp::Eq | BinOp::Ne => {
+                        let (lr, rr) = (self.resolve(&lt), self.resolve(&rt));
+                        if let (Ty::Tensor(le, _), Ty::Tensor(re, _)) = (&lr, &rr) {
+                            self.unify(le, re)?;
+                            return Ok(Ty::Bool);
+                        }
+                        self.unify(&lt, &rt)?;
+                        Ok(Ty::Bool)
+                    }
+                    BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge => {
+                        let (lr, rr) = (self.resolve(&lt), self.resolve(&rt));
+                        if matches!(lr, Ty::Tensor(..)) {
+                            return Err(TypeError::Mismatch { expected: Ty::Int, found: lr });
+                        }
+                        if matches!(rr, Ty::Tensor(..)) {
+                            return Err(TypeError::Mismatch { expected: Ty::Int, found: rr });
+                        }
                         self.unify(&lt, &rt)?;
                         Ok(Ty::Bool)
                     }

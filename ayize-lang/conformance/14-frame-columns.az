@@ -51,4 +51,14 @@ fn main() {
     let rag = data.from_csv("a,b\n1,2\n3\n4,5,6\n", mode: "lenient")
     print(rag.shape())
     print(rag.to_csv())
+    col_vs_col()
 }
+
+// Column-vs-Column: a máscara derivada mais comum (a > b) — antes, o argumento
+// Column era coagido a Null em silêncio e o filtro vinha VAZIO.
+fn col_vs_col() {
+    let f = data.from_csv("a,b\n3,1\n1,3\n2,2\n")
+    print(f.filter(f.col("a").gt(f.col("b"))).nrows())   // 1
+    print(f.filter(f.col("a").eq(f.col("b"))).nrows())   // 1
+}
+

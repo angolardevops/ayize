@@ -3503,6 +3503,25 @@ fn cell_to_value(c: &Cell) -> Value {
     }
 }
 
+/// Conversão ESTRITA Value→Cell: um valor não-escalar (lista/mapa/objecto/closure)
+/// é ERRO com o tipo e o contexto — a variante leniente (abaixo) coagia-o a Null em
+/// silêncio, e uma coluna inteira podia desaparecer em nils sem diagnóstico.
+fn value_to_cell_strict(v: &Value, what: &str) -> Result<Cell, String> {
+    match v {
+        Value::Nil => Ok(Cell::Null),
+        Value::Int(i) => Ok(Cell::Int(*i)),
+        Value::Float(f) => Ok(Cell::Float(*f)),
+        Value::Str(s) => Ok(Cell::Str((**s).clone())),
+        Value::Bool(b) => Ok(Cell::Bool(*b)),
+        other => Err(crate::codes::err(Code::E0531,
+            format!("{what}: expected a scalar cell value (int/float/string/bool/nil), got {}",
+                crate::value::type_name(other)))),
+    }
+}
+
+/// Variante leniente (não-escalar → Null) — SÓ para contextos onde o chamador já
+/// garantiu escalar ou onde Null é o contrato documentado. Novos usos devem preferir
+/// `value_to_cell_strict`.
 fn value_to_cell(v: &Value) -> Cell {
     match v {
         Value::Nil => Cell::Null,
@@ -3913,21 +3932,39 @@ fn head_count(args: &[Value]) -> Result<usize, String> {
 
 fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
     let column = |v: Vec<Cell>| obj("Column", v);
-    // comparação de cada célula a um escalar → Column de Bool
+    // Ordenação de um par de células: numérico via as_f64, Str lexicográfico.
+    fn cell_ord(a: &Cell, b: &Cell) -> Option<std::cmp::Ordering> {
+        match (a.as_f64(), b.as_f64()) {
+            (Some(x), Some(y)) => x.partial_cmp(&y),
+            _ => match (a, b) {
+                (Cell::Str(x), Cell::Str(y)) => Some(x.cmp(y)),
+                _ => None,
+            },
+        }
+    }
+    // comparação a um ESCALAR ou, elemento-a-elemento, a OUTRA Column → Column de
+    // Bool. (Antes, uma Column como argumento era coagida a Null em silêncio —
+    // `col("a").gt(col("b"))` devolvia um filtro vazio sem nenhum erro.)
     let cmp = |f: fn(std::cmp::Ordering) -> bool| -> Result<Value, String> {
-        let s = value_to_cell(args.first().unwrap_or(&Value::Nil));
+        if let Some(Value::Object { type_name, data }) = args.first() {
+            if type_name.as_str() == "Column" {
+                let other = data
+                    .downcast_ref::<Vec<Cell>>()
+                    .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
+                if other.len() != c.len() {
+                    return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
+                        c.len(), other.len()));
+                }
+                let out = c.iter().zip(other.iter())
+                    .map(|(a, b)| Cell::Bool(cell_ord(a, b).map(f).unwrap_or(false)))
+                    .collect();
+                return Ok(column(out));
+            }
+        }
+        let s = value_to_cell_strict(args.first().unwrap_or(&Value::Nil), "comparison")?;
         let out = c
             .iter()
-            .map(|cell| {
-                let ord = match (cell.as_f64(), s.as_f64()) {
-                    (Some(a), Some(b)) => a.partial_cmp(&b),
-                    _ => match (cell, &s) {
-                        (Cell::Str(a), Cell::Str(b)) => Some(a.cmp(b)),
-                        _ => None,
-                    },
-                };
-                Cell::Bool(ord.map(f).unwrap_or(false))
-            })
+            .map(|cell| Cell::Bool(cell_ord(cell, &s).map(f).unwrap_or(false)))
             .collect();
         Ok(column(out))
     };
@@ -3976,13 +4013,24 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
         "le" => cmp(|o| o != std::cmp::Ordering::Greater),
         // eq/ne unificam pares numéricos via as_f64 (Int(20) == Float(20.0)) — a MESMA
         // regra do `pred` lazy, para eager e lazy concordarem sempre.
-        "eq" => {
-            let s = value_to_cell(args.first().unwrap_or(&Value::Nil));
-            Ok(column(c.iter().map(|cell| Cell::Bool(frame::cell_eq(cell, &s))).collect()))
-        }
-        "ne" => {
-            let s = value_to_cell(args.first().unwrap_or(&Value::Nil));
-            Ok(column(c.iter().map(|cell| Cell::Bool(!frame::cell_eq(cell, &s))).collect()))
+        "eq" | "ne" => {
+            let neg = method == "ne";
+            if let Some(Value::Object { type_name, data }) = args.first() {
+                if type_name.as_str() == "Column" {
+                    let other = data
+                        .downcast_ref::<Vec<Cell>>()
+                        .ok_or_else(|| crate::codes::err(Code::E0531, "bad Column"))?;
+                    if other.len() != c.len() {
+                        return Err(format!("{}: column length mismatch: {} vs {}", Code::E0562.as_str(),
+                            c.len(), other.len()));
+                    }
+                    return Ok(column(c.iter().zip(other.iter())
+                        .map(|(a, b)| Cell::Bool(frame::cell_eq(a, b) != neg))
+                        .collect()));
+                }
+            }
+            let s = value_to_cell_strict(args.first().unwrap_or(&Value::Nil), method)?;
+            Ok(column(c.iter().map(|cell| Cell::Bool(frame::cell_eq(cell, &s) != neg)).collect()))
         }
         // Lógica booleana de KLEENE (3 valores) para compor máscaras: Null é
         // "desconhecido" (Null∧false=false, Null∧true=Null; Null∨true=true, …).
@@ -3997,8 +4045,16 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
             let (pos, kw) = extract_kwargs(args);
             kw_check(&kw, &["strict"], "cast")?;
             let dtype = arg_str(pos, 0, "cast")?;
-            let strict = matches!(kw.get("strict"), Some(Value::Bool(true)))
-                || matches!(pos.get(1), Some(Value::Bool(true)));
+            // `strict` presente mas não-Bool era tratado como LENIENTE em silêncio
+            // (`cast("int", "strict")` devolvia Nulls a quem pediu fail-fast).
+            let strict = match kw.get("strict").or_else(|| pos.get(1)) {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(other) => {
+                    return Err(crate::codes::err(Code::E0531,
+                        format!("cast: `strict` must be a bool, got {}", crate::value::type_name(other))))
+                }
+            };
             Ok(column(frame::col_cast(c, &dtype, strict)?))
         }
         // Operações de string vetorizadas (Null/não-Str → Null).
@@ -4014,7 +4070,9 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
         "str_split_get" => {
             let sep = arg_str(args, 0, "str_split_get")?;
             let i = match args.get(1) {
-                Some(Value::Int(n)) if *n >= 0 => *n as usize,
+                Some(Value::Int(n)) if *n >= 0 => usize::try_from(*n).map_err(|_| {
+                    crate::codes::err(Code::E0534, "str_split_get: index does not fit in usize")
+                })?,
                 _ => {
                     return Err(crate::codes::err(
                         Code::E0534,
@@ -4035,7 +4093,7 @@ fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, Stri
             for (r, cell) in c.iter().enumerate() {
                 let v = call_value(f, &[cell_to_value(cell)])
                     .map_err(|e| format!("map: row {r}: {e}"))?;
-                out.push(value_to_cell(&v));
+                out.push(value_to_cell_strict(&v, &format!("map: row {r}"))?);
             }
             Ok(column(frame::coerce_column(out)))
         }

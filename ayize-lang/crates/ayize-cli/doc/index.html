@@ -1119,7 +1119,7 @@ fn main() {
 
 <!-- ───── metrics ───── -->
 <h3 id="metrics" class="mod-h">metrics <span class="badge">IA</span></h3>
-<p>Métricas de avaliação de modelos sobre listas de predições/alvos.</p>
+<p>Métricas de avaliação de modelos sobre listas de predições/alvos. Semântica de Null completa: <code>eq(nil)</code> ≡ <code>isnull()</code>; uma célula Null PASSA um filtro <code>ne(x)</code> (estilo pandas); <code>gt/lt/ge/le</code> dão <code>false</code> para Null; chaves de <em>join</em> seguem SQL (Null nunca casa). <code>strict:</code> e <code>sample:</code> têm de ser booleanos — qualquer outro tipo é erro, nunca ignorado.</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>metrics.accuracy</code></td><td><code>(preds: list[int], targets: list[int]) -&gt; float</code></td><td>fração de acertos</td></tr>
@@ -1194,7 +1194,7 @@ fn main() {
 (<code>a * 2</code>, <code>1 - a</code>, <code>6 / a</code>) e a negação unária <code>-a</code> —
 tudo igualmente sobre <code>Var</code> (autograd, diferenciável). A divisão de tensores segue
 IEEE-754 (<code>x/0 → ±inf/NaN</code>, semântica NumPy — num tensor a divisão é dados, não
-controlo de fluxo); a divisão <em>escalar</em> de ints continua a ser o erro E0501.</p>
+controlo de fluxo); a divisão <em>escalar</em> de ints continua a ser o erro E0501. As comparações de ordenação (<code>&lt;</code> <code>&gt;</code> <code>&lt;=</code> <code>&gt;=</code>) não estão definidas para tensores e são rejeitadas em compile-time; <code>==</code>/<code>!=</code> são estruturais (qualquer par de shapes, devolvem bool).</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>linalg.matrix</code></td><td><code>(rows: int, cols: int, data: list[number]) -&gt; Result&lt;Tensor&gt;</code></td><td>tensor 2-D row-major</td></tr>

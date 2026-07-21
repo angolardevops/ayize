@@ -25,6 +25,11 @@ mod tests {
         Infer::new().check_expr(&expr, &TypeEnv::new())
     }
 
+    fn parse_ok(s: &str) -> ayize_parser::ast::Program {
+        let toks = ayize_lexer::tokenize(s).unwrap();
+        Parser::new(toks).parse_program().unwrap()
+    }
+
     #[test]
     fn soma_de_ints() {
         assert_eq!(check("1 + 2").unwrap(), Ty::Int);
@@ -329,4 +334,62 @@ mod tests {
         assert!(out.contains("help"));
         assert!(out.contains("--> 1:")); // tem posição
     }
+
+    #[test]
+    fn unificacao_continua_exacta_apos_broadcast_nos_operadores() {
+        // A regressão mais provável: alguém "generaliza" o unify. `let` anotado
+        // com forma diferente TEM de continuar a falhar, mesmo com operadores a
+        // difundir. (Hugunin, 3ª ronda.)
+        let diags = check_program(&parse_ok(
+            "fn f(a: tensor<f32>[3]) { let t: tensor<f32>[2, 3] = a }",
+        ));
+        assert!(!diags.is_empty(), "unify tem de continuar EXACTO");
+    }
+
+    #[test]
+    fn matmul_rank1_no_lado_direito_rejeitado() {
+        let diags = check_program(&parse_ok(
+            "fn f(a: tensor<f32>[3, 2], b: tensor<f32>[3]) { let c = a @ b }",
+        ));
+        assert!(!diags.is_empty(), "rank-1 à direita tem de falhar como no runtime");
+    }
+
+    #[test]
+    fn mod_com_tensor_num_so_lado_rejeitado() {
+        let diags = check_program(&parse_ok(
+            "fn f(a: tensor<f32>[2]) { let c = a % 3 }",
+        ));
+        assert!(!diags.is_empty(), "tensor % escalar não tem kernel");
+    }
+
+    #[test]
+    fn ordenacao_de_tensores_rejeitada_estaticamente() {
+        // `<` sobre tensores passava no typeck e morria com E0510 em runtime
+        // (accept-but-crash falsificado na 3ª ronda) — agora rejeita-se aqui.
+        let diags = check_program(&parse_ok(
+            "fn f(a: tensor<f32>[2], b: tensor<f32>[2]) -> bool { return a < b }",
+        ));
+        assert!(!diags.is_empty(), "ordenação de tensores sem kernel → erro estático");
+    }
+
+    #[test]
+    fn igualdade_de_tensores_com_shapes_diferentes_aceite() {
+        // `==` estrutural corre para QUALQUER par em runtime (devolve false) —
+        // um shape mismatch aqui era reject-but-works.
+        let diags = check_program(&parse_ok(
+            "fn f(a: tensor<f32>[2, 3], b: tensor<f32>[3]) -> bool { return a == b }",
+        ));
+        assert!(diags.is_empty(), "== entre shapes diferentes corre em runtime: {diags:?}");
+    }
+
+    #[test]
+    fn named_dims_diferentes_no_broadcast_ficam_gradual() {
+        // [n] + [m] pode ser [n], [m] ou erro consoante os valores — comprometermo-nos
+        // com um nome sobre-rejeitava `let c: tensor<f32>[m] = a + b` (que corre com n=1).
+        let diags = check_program(&parse_ok(
+            "fn f(a: tensor<f32>[n], b: tensor<f32>[m]) { let c: tensor<f32>[m] = a + b }",
+        ));
+        assert!(diags.is_empty(), "Named⊗Named tem de ficar gradual: {diags:?}");
+    }
+
 }

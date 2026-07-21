@@ -221,8 +221,16 @@ impl Gpt {
         let Some(l) = &*guard else {
             return Err("load_lora_state: LoRA is not active on this model (call .lora(rank) first)".to_string());
         };
-        fn set(map: &std::collections::HashMap<String, crate::linalg::Tensor>,
-               name: &str, ad: &LoraAdapter) -> Result<(), String> {
+        // Carga em DUAS FASES: primeiro resolve e valida TODOS os tensores para um
+        // staging; só depois escreve. Um erro a meio (tensor em falta, shape errado,
+        // scaling vazio) deixava o modelo MEIO-carregado — pesos rasgados em silêncio
+        // para quem apanhasse o Err e continuasse.
+        fn stage<'m>(
+            map: &'m std::collections::HashMap<String, crate::linalg::Tensor>,
+            name: &str,
+            ad: &LoraAdapter,
+            out: &mut Vec<(Var, &'m crate::linalg::Tensor)>,
+        ) -> Result<(), String> {
             for (suffix, var) in [("a", &ad.a), ("b", &ad.b)] {
                 let key = format!("{name}.{suffix}");
                 let t = map.get(&key)
@@ -234,26 +242,33 @@ impl Gpt {
                         t.shape
                     ));
                 }
-                var.set_value(t.clone());
+                out.push((var.clone(), t));
             }
             Ok(())
         }
+        let mut staged: Vec<(Var, &crate::linalg::Tensor)> = Vec::new();
         for (i, b) in l.blocks.iter().enumerate() {
-            set(map, &format!("lora.blocks.{i}.fc1"), &b.fc1)?;
-            set(map, &format!("lora.blocks.{i}.fc2"), &b.fc2)?;
-            set(map, &format!("lora.blocks.{i}.wq"), &b.wq)?;
-            set(map, &format!("lora.blocks.{i}.wk"), &b.wk)?;
-            set(map, &format!("lora.blocks.{i}.wv"), &b.wv)?;
+            stage(map, &format!("lora.blocks.{i}.fc1"), &b.fc1, &mut staged)?;
+            stage(map, &format!("lora.blocks.{i}.fc2"), &b.fc2, &mut staged)?;
+            stage(map, &format!("lora.blocks.{i}.wq"), &b.wq, &mut staged)?;
+            stage(map, &format!("lora.blocks.{i}.wk"), &b.wk, &mut staged)?;
+            stage(map, &format!("lora.blocks.{i}.wv"), &b.wv, &mut staged)?;
         }
-        set(map, "lora.head", &l.head)?;
+        stage(map, "lora.head", &l.head, &mut staged)?;
+        // Validar o scaling ANTES de qualquer escrita (fase 1 completa).
+        let staged_scaling = match map.get("lora.scaling") {
+            Some(sc) => Some(*sc.data.first().ok_or_else(|| {
+                "load_lora_state: `lora.scaling` tensor is empty".to_string()
+            })?),
+            None => None,
+        };
+        // Fase 2: commit — a partir daqui nada pode falhar.
+        for (var, t) in staged {
+            var.set_value(t.clone());
+        }
         drop(guard);
-        // Restaurar o SCALING (alpha/rank) do ficheiro: o checkpoint auto-descreve-o
-        // (`lora.scaling`) e ignorá-lo carregava adaptadores com a escala errada em
-        // SILÊNCIO quando alpha ≠ rank — outputs diferentes sem nenhum erro.
-        if let Some(sc) = map.get("lora.scaling") {
-            let Some(&s) = sc.data.first() else {
-                return Err("load_lora_state: `lora.scaling` tensor is empty".to_string());
-            };
+        // Restaurar o SCALING (alpha/rank) do ficheiro — já validado na fase 1.
+        if let Some(s) = staged_scaling {
             let mut g = self.lora.borrow_mut();
             if let Some(l) = g.as_mut() {
                 for b in &mut l.blocks {

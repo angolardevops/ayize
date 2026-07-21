@@ -391,11 +391,13 @@ impl Frame {
     pub fn to_tensor(&self, cols: &[String]) -> Result<crate::linalg::Tensor, String> {
         let nrows = self.cols.first().map(|c| c.len()).unwrap_or(0);
         // Resolve as colunas. Vazio = AUTO: seleção por ESQUEMA (dtype int/float), não pelo
-        // conteúdo — a largura do tensor depende só do esquema, nunca dos dados. (A versão
-        // anterior escolhia por densidade de conteúdo, por isso um `Null` a mais/menos mudava
-        // a LARGURA do tensor em silêncio — um footgun de pipeline. Agora uma coluna numérica
-        // com nulos é selecionada e ERRA com a mesma mensagem acionável do caminho explícito:
-        // dropna/fillna primeiro. Painel McKinney: schema-first.)
+        // conteúdo. (A versão anterior escolhia por densidade de conteúdo, por isso um `Null`
+        // a mais/menos mudava a LARGURA do tensor em silêncio. Agora uma coluna numérica com
+        // nulos é selecionada e ERRA com a mensagem acionável do caminho explícito.)
+        // LIMITE HONESTO: o esquema é INFERIDO do conteúdo por chamada — uma coluna
+        // TODA-Null infere dtype "null" e fica de fora, e um frame filtrado a zero linhas
+        // dá [0,0]; pipelines de treino devem passar a lista explícita de colunas (a
+        // correcção real — dtypes persistidos no Frame — está no roadmap).
         let auto = cols.is_empty();
         let idxs: Vec<usize> = if auto {
             (0..self.names.len())
@@ -543,7 +545,18 @@ impl Frame {
 
     /// Chave composta de uma linha sobre várias colunas (para group_by multi-chave).
     fn row_key(&self, key_idx: &[usize], r: usize) -> String {
-        key_idx.iter().map(|&ci| self.cols[ci][r].key()).collect::<Vec<_>>().join("\u{1}")
+        // Chave composta INJECTIVA: cada componente vem prefixado pelo seu
+        // comprimento — sem isto, um Str com bytes 0x01 vindos de um CSV real
+        // fazia colidir tuplos de chaves distintos (("p\x01sq","r") ≡ ("p","q\x01sr"))
+        // e o group_by fundia grupos em silêncio.
+        key_idx
+            .iter()
+            .map(|&ci| {
+                let k = self.cols[ci][r].key();
+                format!("{}|{k}", k.len())
+            })
+            .collect::<Vec<_>>()
+            .join("\u{1}")
     }
 
     /// `group_by([keys], [(coluna, op)])` — split-apply-combine sobre uma ou mais
@@ -1274,6 +1287,20 @@ pub fn agg_column(col: &[Cell], op: &str) -> Result<Cell, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_by_multichave_nao_colide_com_bytes_de_controlo() {
+        // ("p\u{1}sq", "r") e ("p", "q\u{1}sr") têm de ser grupos DISTINTOS —
+        // sem o length-prefix, as chaves compostas colidiam e o group_by fundia
+        // grupos em silêncio (dados hostis/binários entram por read_csv).
+        let f = Frame::from_cols(vec![
+            ("a".into(), vec![Cell::Str("p\u{1}sq".into()), Cell::Str("p".into())]),
+            ("b".into(), vec![Cell::Str("r".into()), Cell::Str("q\u{1}sr".into())]),
+            ("v".into(), vec![Cell::Int(5), Cell::Int(6)]),
+        ]).unwrap();
+        let g = f.group_by(&["a".into(), "b".into()], &[("v".into(), "sum".into())]).unwrap();
+        assert_eq!(g.nrows(), 2, "grupos distintos não podem fundir: {g:?}");
+    }
 
     #[test]
     fn to_tensor_e_from_tensor_round_trip() {
