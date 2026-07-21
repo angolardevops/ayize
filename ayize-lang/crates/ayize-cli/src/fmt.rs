@@ -5,7 +5,7 @@
 
 use ayize_parser::ast::{
     BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Function,
-    GraphDecl, ImplBlock, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
+    GraphDecl, ImplBlock, ItemRef, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
     StructDecl, Type, TypeDecl, UnOp,
 };
 
@@ -31,45 +31,69 @@ use ayize_parser::Parser;
 
 const IND: &str = "    "; // 4 espaços
 
+/// Formata um único `import` (sem `\n` final; o join trata do espaçamento).
+fn fmt_import(imp: &ayize_parser::ast::Import) -> String {
+    if imp.module == imp.binding {
+        format!("import {}", imp.module)
+    } else {
+        format!("import {} as {}", imp.module, imp.binding)
+    }
+}
+
 /// Formata um programa-fonte. Erro se não parsear.
+///
+/// Os itens de topo são reemitidos pela **ordem de fonte** (`prog.item_order`), não
+/// agrupados por categoria — reordenar declarações seria uma perda. Um `import` fica
+/// colado ao seguinte (sem linha em branco); qualquer outro par de itens é separado
+/// por uma linha em branco. Quando o `main` é sintético (modo script), o seu corpo é
+/// reimpresso ao nível de topo, sem o wrapper `fn main() { ... }`.
 pub fn format_program(src: &str) -> Result<String, String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lexing error: {e:?}"))?;
     let prog = Parser::new(toks)
         .parse_script()
         .map_err(|e| format!("parsing error: {e:?}"))?;
-    // Os `import`s vêm primeiro e NÃO podem ser descartados (pilar: sem perdas — formatar
-    // um programa nunca pode partir as suas dependências). Sem `as`, o binding é o módulo.
-    let imports: String = prog
-        .imports
-        .iter()
-        .map(|imp| {
-            let (module, binding) = (&imp.module, &imp.binding);
-            if module == binding {
-                format!("import {module}\n")
+
+    // (texto, é_import?) por item, na ordem de fonte.
+    let mut pieces: Vec<(String, bool)> = Vec::with_capacity(prog.item_order.len() + 1);
+    for item in &prog.item_order {
+        let piece = match item {
+            ItemRef::Import(i)     => (fmt_import(&prog.imports[*i]), true),
+            ItemRef::Function(i)   => (fmt_function(&prog.functions[*i]), false),
+            ItemRef::Type(i)       => (fmt_type_decl(&prog.types[*i]), false),
+            ItemRef::Contract(i)   => (fmt_contract(&prog.contracts[*i]), false),
+            ItemRef::Enum(i)       => (fmt_enum_decl(&prog.enums[*i]), false),
+            ItemRef::Struct(i)     => (fmt_struct_decl(&prog.structs[*i]), false),
+            ItemRef::Impl(i)       => (fmt_impl_block(&prog.impl_blocks[*i]), false),
+            ItemRef::Model(i)      => (fmt_model_decl(&prog.models[*i]), false),
+            ItemRef::Graph(i)      => (fmt_graph_decl(&prog.graphs[*i]), false),
+            ItemRef::Dataset(i)    => (fmt_dataset_decl(&prog.datasets[*i]), false),
+            ItemRef::Checkpoint(i) => (fmt_checkpoint_decl(&prog.checkpoints[*i]), false),
+        };
+        pieces.push(piece);
+    }
+
+    // O `main` sintético (modo script) não entra em `item_order`: o seu corpo é
+    // reimpresso ao nível de topo, tal como estava na fonte (sem `fn main`).
+    if prog.synthetic_main {
+        if let Some(main) = prog.functions.iter().find(|f| f.name == "main") {
+            pieces.push((fmt_block_inline(&main.body), false));
+        }
+    }
+
+    let mut out = String::new();
+    for (i, (text, is_import)) in pieces.iter().enumerate() {
+        if i > 0 {
+            // Imports consecutivos coleados; caso contrário, uma linha em branco.
+            if pieces[i - 1].1 && *is_import {
+                out.push('\n');
             } else {
-                format!("import {module} as {binding}\n")
+                out.push_str("\n\n");
             }
-        })
-        .collect();
-
-    let mut items: Vec<String> = prog.contracts.iter().map(fmt_contract).collect();
-    items.extend(prog.enums.iter().map(fmt_enum_decl));
-    items.extend(prog.types.iter().map(fmt_type_decl));
-    // v0.3: novos construtos
-    items.extend(prog.structs.iter().map(fmt_struct_decl));
-    items.extend(prog.impl_blocks.iter().map(fmt_impl_block));
-    items.extend(prog.models.iter().map(fmt_model_decl));
-    items.extend(prog.graphs.iter().map(fmt_graph_decl));
-    items.extend(prog.datasets.iter().map(fmt_dataset_decl));
-    items.extend(prog.checkpoints.iter().map(fmt_checkpoint_decl));
-    items.extend(prog.functions.iter().map(fmt_function));
-
-    let body = items.join("\n\n");
-    Ok(match (imports.is_empty(), body.is_empty()) {
-        (true, _) => body + "\n",
-        (false, true) => imports, // só imports já terminam em '\n'
-        (false, false) => format!("{imports}\n{body}\n"), // linha em branco entre imports e o resto
-    })
+        }
+        out.push_str(text);
+    }
+    out.push('\n');
+    Ok(out)
 }
 
 // ── v0.3 formatters ──────────────────────────────────────────────────────────
@@ -558,7 +582,18 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
                 UnOp::Neg => "-",
                 UnOp::Not => "!",
             };
-            format!("{s}{}", fmt_expr(expr, 14))
+            // O unário liga mais forte que `+`/`-`/comparações (bp 9-, na escala do
+            // formatter) mas mais fraco que `*`/`@`/`**` e que os pós-fixos (call/index/
+            // field/`?`, min_bp 15). Se aparecer num contexto que exige mais força do
+            // que a sua, precisa de parêntesis — senão `(-x).f()` viraria `-x.f()`
+            // (que reparsearia como `-(x.f())`, mudando a associatividade).
+            const UNARY_BP: u8 = 10;
+            let inner = format!("{s}{}", fmt_expr(expr, 14));
+            if UNARY_BP < min_bp {
+                format!("({inner})")
+            } else {
+                inner
+            }
         }
         Expr::Binary { op, left, right } => {
             let bp = op_bp(op);
@@ -817,11 +852,10 @@ mod lossless_props {
     }
 
     /// (a) `parse(fmt(src))` estruturalmente igual a `parse(src)` (spans normalizados).
-    /// DÍVIDA (etapa 0): falha em `13-tensor-ops.az` — a impressão de `Expr::Unary` não
-    /// respeita `min_bp`, logo `(-row).to_list()` é reimpresso como `-row.to_list()`
-    /// (muda a associatividade: `-(row.to_list())`). Corrigido na etapa 1 → torna-se GATING.
+    /// GATING desde a etapa 1: a impressão de `Expr::Unary` passou a respeitar `min_bp`
+    /// (o parêntesis de `(-x).f()` é preservado) e os itens de topo são reemitidos pela
+    /// ordem de fonte — a AST reparseada é idêntica.
     #[test]
-    #[ignore = "etapa 0: bug de precedência do Unary no fmt; passa a gating na etapa 1"]
     fn prop_a_reparse_estrutural() {
         let mut fails = Vec::new();
         for (name, src) in conformance_sources() {
