@@ -22,13 +22,17 @@ pub struct LexError {
 
 /// Transforma o código-fonte numa lista de `(token, span)`.
 ///
-/// Pára no primeiro caractere não reconhecido e devolve `Err`.
+/// Pára no primeiro caractere não reconhecido e devolve `Err`. Os comentários normais
+/// (`//`, `/* */`) são **trivia**: filtrados aqui, para que o parser e restantes
+/// consumidores não os vejam (comportamento inalterado). Quem precisa deles (o
+/// formatter) usa [`tokenize_with_comments`].
 pub fn tokenize(src: &str) -> Result<Vec<(Token, Span)>, LexError> {
     let mut lex = Token::lexer(src);
     let mut out = Vec::new();
     // No logos 0.14 cada item é `Result<Token, ()>`: Ok = reconhecido, Err = lixo.
     while let Some(result) = lex.next() {
         match result {
+            Ok(Token::LineComment(_)) | Ok(Token::BlockComment(_)) => {} // trivia: descartado
             Ok(tok) => out.push((tok, lex.span())),
             Err(()) => {
                 return Err(LexError {
@@ -39,6 +43,53 @@ pub fn tokenize(src: &str) -> Result<Vec<(Token, Span)>, LexError> {
         }
     }
     Ok(out)
+}
+
+/// Como [`tokenize`], mas devolve TAMBÉM os comentários (trivia) com o seu `Span` e o
+/// texto **canónico** (`// ...` ou `/* ... */`, sem espaços supérfluos). É a fundação
+/// do formatter lossless: nenhum comentário se perde na reimpressão.
+#[allow(clippy::type_complexity)]
+pub fn tokenize_with_comments(
+    src: &str,
+) -> Result<(Vec<(Token, Span)>, Vec<(Span, String)>), LexError> {
+    let mut lex = Token::lexer(src);
+    let mut toks = Vec::new();
+    let mut comments = Vec::new();
+    while let Some(result) = lex.next() {
+        match result {
+            Ok(Token::LineComment(s)) => comments.push((lex.span(), canonical_line_comment(&s))),
+            Ok(Token::BlockComment(s)) => comments.push((lex.span(), canonical_block_comment(&s))),
+            Ok(tok) => toks.push((tok, lex.span())),
+            Err(()) => {
+                return Err(LexError {
+                    span: lex.span(),
+                    text: lex.slice().to_string(),
+                })
+            }
+        }
+    }
+    Ok((toks, comments))
+}
+
+/// Forma canónica de um comentário de linha: `// {conteúdo trimado}` (ou `//` se vazio).
+fn canonical_line_comment(raw: &str) -> String {
+    let body = raw.trim_start_matches('/').trim();
+    if body.is_empty() {
+        "//".to_string()
+    } else {
+        format!("// {body}")
+    }
+}
+
+/// Forma canónica de um comentário de bloco: `/* {conteúdo trimado} */`. O conteúdo
+/// interior é preservado tal-e-qual (pode ter várias linhas), só sem espaços nas pontas.
+fn canonical_block_comment(raw: &str) -> String {
+    let inner = raw
+        .strip_prefix("/*")
+        .and_then(|s| s.strip_suffix("*/"))
+        .unwrap_or(raw)
+        .trim();
+    format!("/* {inner} */")
 }
 
 /// Converte um offset de byte em `(linha, coluna)` 1-based — para mensagens humanas.

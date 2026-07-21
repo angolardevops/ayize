@@ -444,6 +444,8 @@ pub struct MethodSig {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Contract {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub methods: Vec<MethodSig>,
     pub doc: Option<String>,
 }
@@ -479,6 +481,8 @@ pub struct ImplBlock {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     /// Campos de configuração (vocab_size, hidden_size, layers, …).
     pub fields: Vec<(String, Expr)>,
     pub annotations: Vec<String>,
@@ -489,6 +493,8 @@ pub struct ModelDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     /// Sequência de nomes de nós/transformações (a semântica de `->` é pipeline).
     pub nodes: Vec<GraphNode>,
     pub doc: Option<String>,
@@ -505,6 +511,8 @@ pub struct GraphNode {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DatasetDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub fields: Vec<(String, Expr)>,
     pub annotations: Vec<String>,
     pub doc: Option<String>,
@@ -514,6 +522,8 @@ pub struct DatasetDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckpointDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub fields: Vec<(String, Expr)>,
     pub doc: Option<String>,
 }
@@ -578,6 +588,8 @@ pub struct Program {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnumDecl {
     pub name: String,
+    /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
+    pub name_span: Span,
     pub variants: Vec<EnumVariant>,
     pub doc: Option<String>,
 }
