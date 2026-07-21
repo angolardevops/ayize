@@ -10,14 +10,18 @@
 use crate::check::TypeEnv;
 use crate::infer::{Infer, TypeError};
 use crate::ty::{display_ty, Ty};
+use ayize_lexer::Span;
 use ayize_parser::ast::{Block, Expr, Function, Program, SelectOp, Stmt};
 use std::collections::HashSet;
 
-/// Um diagnóstico de tipo com código (estático) e mensagem.
+/// Um diagnóstico de tipo com código (estático), mensagem e o span (bytes) do
+/// **statement** onde o mismatch foi provado. `None` = AST sintética (span `0..0`)
+/// — o renderer degrada honestamente para uma mensagem sem caret.
 #[derive(Debug, Clone)]
 pub struct TypeDiag {
     pub code: &'static str,
     pub msg: String,
+    pub span: Option<Span>,
 }
 
 /// Verifica um programa inteiro e devolve os mismatches demonstráveis.
@@ -322,11 +326,14 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
     // SEGUINTES (o tipo flui entre linhas), sem vazar para o bloco exterior.
     let mut scope = env.clone();
     for s in b {
+        // O span do STATEMENT corrente (precisão de statement, fase 3 dos spans):
+        // todo o diagnóstico provado dentro deste `s` ancora aqui.
+        let sp = &s.span;
         match &s.node {
             // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
             Stmt::Let { name, ty, value, .. } => {
                 let mut inf = Infer::new();
-                record(inf.check_let(ty.as_ref(), value, &scope), out);
+                record(inf.check_let(ty.as_ref(), value, &scope), sp, out);
                 // Propaga o tipo para os statements seguintes. Conservador (sem falsos
                 // positivos no modo gradual): só anotações EXPLÍCITas — `let s: string = t`
                 // depois de `let t: int = 5` passa a ser apanhado (E0510).
@@ -336,31 +343,31 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
             }
             // O valor de um destructuring é dinâmico (tuplo/lista) — sem anotação, só
             // se verifica a expressão (a aridade é validada em runtime).
-            Stmt::LetTuple { value, .. } => check_one(value, &scope, out),
-            Stmt::Assign { value, .. } => check_one(value, &scope, out),
+            Stmt::LetTuple { value, .. } => check_one(value, sp, &scope, out),
+            Stmt::Assign { value, .. } => check_one(value, sp, &scope, out),
             Stmt::SetField { object, value, .. } => {
-                check_one(object, &scope, out);
-                check_one(value, &scope, out);
+                check_one(object, sp, &scope, out);
+                check_one(value, sp, &scope, out);
             }
             Stmt::SetIndex { base, index, value } => {
-                check_one(base, &scope, out);
-                check_one(index, &scope, out);
-                check_one(value, &scope, out);
+                check_one(base, sp, &scope, out);
+                check_one(index, sp, &scope, out);
+                check_one(value, sp, &scope, out);
             }
             Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
-                check_one(e, &scope, out)
+                check_one(e, sp, &scope, out)
             }
             Stmt::Send { chan, value } => {
-                check_one(chan, &scope, out);
-                check_one(value, &scope, out);
+                check_one(chan, sp, &scope, out);
+                check_one(value, sp, &scope, out);
             }
             Stmt::Select { cases, default } => {
                 for c in cases {
                     match &c.op {
-                        SelectOp::Recv { chan, .. } => check_one(chan, &scope, out),
+                        SelectOp::Recv { chan, .. } => check_one(chan, sp, &scope, out),
                         SelectOp::Send { chan, value } => {
-                            check_one(chan, &scope, out);
-                            check_one(value, &scope, out);
+                            check_one(chan, sp, &scope, out);
+                            check_one(value, sp, &scope, out);
                         }
                     }
                     check_block(&c.body, &scope, out);
@@ -375,7 +382,7 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 then_block,
                 else_block,
             } => {
-                check_one(cond, &scope, out);
+                check_one(cond, sp, &scope, out);
                 check_block(then_block, &scope, out);
                 if let Some(eb) = else_block {
                     check_block(eb, &scope, out);
@@ -387,23 +394,23 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 else_block,
                 ..
             } => {
-                check_one(expr, &scope, out);
+                check_one(expr, sp, &scope, out);
                 check_block(then_block, &scope, out);
                 if let Some(eb) = else_block {
                     check_block(eb, &scope, out);
                 }
             }
             Stmt::For { iter, body, .. } => {
-                check_one(iter, &scope, out);
+                check_one(iter, sp, &scope, out);
                 check_block(body, &scope, out);
             }
             Stmt::While { cond, body } => {
-                check_one(cond, &scope, out);
+                check_one(cond, sp, &scope, out);
                 check_block(body, &scope, out);
             }
             Stmt::Loop { body } => check_block(body, &scope, out),
             Stmt::Match { scrutinee, arms } => {
-                check_one(scrutinee, &scope, out);
+                check_one(scrutinee, sp, &scope, out);
                 for arm in arms {
                     check_block(&arm.body, &scope, out);
                 }
@@ -412,14 +419,16 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
     }
 }
 
-fn check_one(e: &Expr, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
+fn check_one(e: &Expr, sp: &Span, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
     let mut inf = Infer::new();
-    record(inf.check_expr(e, env), out);
+    record(inf.check_expr(e, env), sp, out);
 }
 
-/// Converte um erro de tipo num diagnóstico — ignorando `Unknown` (no modo gradual
-/// não deve acontecer, e seria um falso positivo de nome).
-fn record(r: Result<Ty, TypeError>, out: &mut Vec<TypeDiag>) {
+/// Converte um erro de tipo num diagnóstico ancorado ao span do statement corrente
+/// — ignorando `Unknown` (no modo gradual não deve acontecer, e seria um falso
+/// positivo de nome). Um span vazio (`0..0`, AST sintética) degrada para `None`.
+fn record(r: Result<Ty, TypeError>, sp: &Span, out: &mut Vec<TypeDiag>) {
+    let span = if sp.end > sp.start { Some(sp.clone()) } else { None };
     match r {
         Ok(_) => {}
         Err(TypeError::Mismatch { expected, found }) => out.push(TypeDiag {
@@ -429,12 +438,14 @@ fn record(r: Result<Ty, TypeError>, out: &mut Vec<TypeDiag>) {
                 display_ty(&expected),
                 display_ty(&found)
             ),
+            span,
         }),
-        Err(TypeError::ShapeMismatch { msg }) => out.push(TypeDiag { code: "E0513", msg }),
-        Err(TypeError::Infinite { msg }) => out.push(TypeDiag { code: "E0514", msg }),
+        Err(TypeError::ShapeMismatch { msg }) => out.push(TypeDiag { code: "E0513", msg, span }),
+        Err(TypeError::Infinite { msg }) => out.push(TypeDiag { code: "E0514", msg, span }),
         Err(TypeError::NotCallable(t)) => out.push(TypeDiag {
             code: "E0530",
             msg: format!("value of type {} is not callable", display_ty(&t)),
+            span,
         }),
         // Unknown: nome não está no env — no modo gradual mapeamos tudo para Dyn,
         // por isso isto não acontece; se acontecer, é ruído e ignora-se.
@@ -458,6 +469,19 @@ mod tests {
         let d = diags(r#"fn main() { return 1 + "x" }"#);
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, "E0510");
+    }
+
+    #[test]
+    fn typediag_carrega_o_span_do_statement() {
+        // Fase 3 dos spans: o diagnóstico ancora ao STATEMENT onde o mismatch foi
+        // provado — linha e texto exactos, não uma posição inventada.
+        let src = "fn main() {\n    let a = 1\n    let t: int = nil\n    return t + a\n}";
+        let d = diags(src);
+        let td = d.iter().find(|x| x.code == "E0510").expect("esperava E0510");
+        let span = td.span.clone().expect("esperava span real no TypeDiag");
+        let (line, _col) = ayize_lexer::line_col(src, span.start);
+        assert_eq!(line, 3, "o caret deve apontar à linha do `let t: int = nil`");
+        assert_eq!(&src[span], "let t: int = nil");
     }
 
     #[test]
