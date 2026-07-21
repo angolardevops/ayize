@@ -106,8 +106,13 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     diags.extend(ayize_sema::check_contracts(&prog));
     // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
     // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
+    // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
+    // `error_span` degrada honestamente para "sem posição" se não houver span real.
     for td in ayize_typeck::check_program(&prog) {
-        diags.push(Diagnostic::error(td.code, td.msg));
+        diags.push(match &td.span {
+            Some(sp) => Diagnostic::error_span(td.code, td.msg, sp),
+            None => Diagnostic::error(td.code, td.msg),
+        });
     }
     Ok(diags)
 }
@@ -978,6 +983,27 @@ fn main() {
         // import usado (`math.sqrt`) → sem erro.
         let ok = analyse("import math\nfn main() { return math.sqrt(4.0) }").unwrap();
         assert!(ok.iter().all(|d| !d.is_error()), "diags: {ok:?}");
+    }
+
+    #[test]
+    fn analise_e0510_traz_span_do_statement() {
+        // Fase 3 dos spans: o E0510 do typeck chega ao driver com o span REAL do
+        // statement — o renderer da CLI (fmt_source_context) põe o caret na linha certa.
+        let src = "fn main() {\n    let t: int = nil\n    return t\n}";
+        let diags = analyse(src).unwrap();
+        let d = diags
+            .iter()
+            .find(|d| d.code == "E0510")
+            .expect("esperava E0510 com `let t: int = nil`");
+        let (start, end) = (
+            d.span_start.expect("E0510 sem span_start"),
+            d.span_end.expect("E0510 sem span_end"),
+        );
+        assert_eq!(&src[start..end], "let t: int = nil");
+        let ctx = ayize_lexer::fmt_source_context(src, start, end, "t.az");
+        assert!(ctx.contains("line 2"), "caret na linha errada: {ctx}");
+        assert!(ctx.contains("let t: int = nil"), "sem a linha do fonte: {ctx}");
+        assert!(ctx.contains('^'), "sem caret: {ctx}");
     }
 
     #[test]
