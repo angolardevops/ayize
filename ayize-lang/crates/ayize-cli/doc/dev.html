@@ -520,16 +520,19 @@ select {
 </div>
 
 <div class="note">
-  <strong>Filas M:N + tarefas cooperativas — <code>yield_for_external</code> (v0.44):</strong>
+  <strong>Filas M:N + tarefas cooperativas — <code>Wait::External</code> (v0.47):</strong>
   as <code>queue</code> partilham os operadores CSP com os <code>chan</code>, mas vivem num registo
   global fora do scheduler. Um <code>&lt;- q</code> numa tarefa cooperativa NUNCA bloqueia a
-  OS-thread segurando o token: o recv é um ciclo <code>try_pop</code> →
-  <code>Scheduler::yield_for_external</code> (cede o token mantendo a tarefa <code>Wait::None</code>;
-  o round-robin devolve-o) → re-tenta. Só bloqueia a thread quando <code>ExternalYield::Idle</code>
-  (nenhuma outra tarefa cooperativa executável — aí é seguro: nada mais progride e um push externo
-  acorda-nos). Sem isto, um produtor <code>spawn</code> cooperativo nunca corria — um hang eterno
-  invisível ao detector de deadlock E0576 (que só vê waits de canal). Ver
-  <code>conc::queue_recv</code> + <code>conformance/12-queue-coop.az</code>.
+  OS-thread segurando o token: se o <code>try_pop</code> vier vazio,
+  <code>Scheduler::begin_external_wait</code> <em>liberta</em> o token (a tarefa fica
+  <code>Wait::External</code> — invisível ao round-robin — e o token passa à próxima executável,
+  ou fica "no ar", <code>NOBODY</code>, se não houver nenhuma) e a tarefa bloqueia a 0% de CPU no
+  condvar da própria fila; o push/close externo acorda-a e
+  <code>Scheduler::end_external_wait</code> readquire o token (agarra <code>NOBODY</code> ou espera
+  a sua vez). O detector de deadlock E0576 conhece as esperas externas: enquanto existir uma
+  <code>Wait::External</code> viva não há shutdown em <code>pick_next() == None</code> — um push de
+  fora pode reanimar o sistema (tarefas à espera de filas externas não contam como
+  deadlocked). Ver <code>conc::queue_recv</code> + <code>conformance/12-queue-coop.az</code>.
 </div>
 
 <!-- ══════════════════════════════════════════════════════ MIR ══ -->

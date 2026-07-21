@@ -44,7 +44,18 @@ enum Wait {
     Rendezvous(usize),
     /// Bloqueada num `select`: executável se QUALQUER das operações estiver pronta.
     Select(Vec<SelWait>),
+    /// Bloqueada num recurso EXTERNO ao escalonador (o condvar de uma `queue` M:N).
+    /// NUNCA executável pelo round-robin: quem a acorda é o recurso externo, e ela
+    /// readquire o token via [`Scheduler::end_external_wait`]. Enquanto existir uma
+    /// espera externa viva, `pick_next() == None` NÃO é deadlock — um push de fora
+    /// pode reanimar o sistema (ver `switch`/`finish`).
+    External,
 }
+
+/// Sentinela para "ninguém detém o token": todas as tarefas estão terminadas ou
+/// bloqueadas em recursos externos — a primeira a voltar de [`Wait::External`]
+/// agarra o token em [`Scheduler::end_external_wait`].
+const NOBODY: usize = usize::MAX;
 
 /// A "forma" de uma operação de `select`, para avaliar prontidão (sem o valor).
 #[derive(Clone, PartialEq)]
@@ -153,11 +164,15 @@ impl Ctx {
     pub fn select(&self, ops: Vec<SelOp>, has_default: bool) -> SelResult {
         self.sched.do_select(self.id, ops, has_default)
     }
-    /// Cede o token a outra tarefa executável, mantendo ESTA executável — para
-    /// esperas em recursos EXTERNOS ao escalonador (ex.: uma `queue` M:N). Ver
-    /// [`Scheduler::yield_for_external`].
-    pub fn yield_for_external(&self) -> ExternalYield {
-        self.sched.yield_for_external(self.id)
+    /// Liberta o token ANTES de bloquear num recurso EXTERNO ao escalonador (o
+    /// condvar de uma `queue` M:N). Ver [`Scheduler::begin_external_wait`].
+    pub fn begin_external_wait(&self) -> ExternalWaitOutcome {
+        self.sched.begin_external_wait(self.id)
+    }
+    /// Readquire o token DEPOIS de acordar do recurso externo. Ver
+    /// [`Scheduler::end_external_wait`].
+    pub fn end_external_wait(&self) -> ExternalWaitOutcome {
+        self.sched.end_external_wait(self.id)
     }
     pub fn spawn<F>(&self, f: F) -> Result<(), String>
     where
@@ -167,15 +182,13 @@ impl Ctx {
     }
 }
 
-/// Resultado de um yield por espera num recurso EXTERNO ao escalonador.
-#[derive(PartialEq, Eq)]
-pub enum ExternalYield {
-    /// Outra tarefa correu e o token voltou — re-testar o recurso.
-    Ran,
-    /// Nenhuma outra tarefa cooperativa está executável — bloquear a thread no
-    /// recurso externo é seguro (nada mais pode progredir entretanto).
-    Idle,
-    /// O escalonador abortou (deadlock/shutdown).
+/// Resultado do protocolo de espera externa (liberta-token / readquire-token).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExternalWaitOutcome {
+    /// `begin`: token libertado — é seguro bloquear a thread no recurso externo.
+    /// `end`: token readquirido — a tarefa volta a ser a única a correr.
+    Proceed,
+    /// O escalonador abortou (deadlock/shutdown) — a tarefa deve desistir.
     Shutdown,
 }
 
@@ -368,11 +381,13 @@ impl Scheduler {
         match Self::pick_next(&g, me) {
             Some(n) => g.current = n,
             None => {
-                // nenhuma executável: se restam tarefas por terminar, é deadlock.
-                if g.finished.iter().any(|f| !f) {
+                // Nenhuma executável: se restam tarefas por terminar, é deadlock —
+                // EXCETO se alguma espera num recurso externo (`Wait::External`): um
+                // push de fora pode reanimá-la; o token fica NOBODY para ela o agarrar.
+                if g.finished.iter().any(|f| !f) && !Self::external_exists(&g) {
                     g.shutdown = true;
                 }
-                g.current = usize::MAX;
+                g.current = NOBODY;
             }
         }
         self.cv.notify_all();
@@ -415,9 +430,17 @@ impl Scheduler {
         match Self::pick_next(&g, me) {
             Some(n) => g.current = n,
             None => {
-                g.shutdown = true;
-                self.cv.notify_all();
-                return (g, false);
+                // Ninguém executável. Se alguma tarefa espera num recurso externo
+                // (`Wait::External`), NÃO é deadlock: um push de fora pode reanimá-la
+                // e ela pode, por sua vez, desbloquear-nos (ex.: enviar no canal em
+                // que esperamos). Token fica NOBODY; esperamos como as outras.
+                if Self::external_exists(&g) {
+                    g.current = NOBODY;
+                } else {
+                    g.shutdown = true;
+                    self.cv.notify_all();
+                    return (g, false);
+                }
             }
         }
         self.cv.notify_all();
@@ -431,24 +454,55 @@ impl Scheduler {
         (g, true)
     }
 
-    /// Cede o token a outra tarefa executável SEM bloquear esta (fica `Wait::None`,
-    /// logo executável — o token volta pelo round-robin). É a primitiva do recv
-    /// cooperativo de recursos externos (`queue`): bloquear a thread do SO segurando
-    /// o token deixaria um produtor cooperativo sem nunca correr — um hang eterno
-    /// invisível ao detector de deadlock (que só vê waits de canal).
-    pub fn yield_for_external(&self, me: usize) -> ExternalYield {
-        let g = self.lock();
+    /// Liberta o token ANTES de a tarefa bloquear num recurso EXTERNO (condvar de
+    /// uma `queue`). A tarefa fica `Wait::External` (não-executável: quem a acorda é
+    /// o recurso, não o escalonador) e o token passa à próxima executável — ou fica
+    /// NOBODY se não houver nenhuma (nunca shutdown aqui: o push externo que
+    /// esperamos é, por definição, um futuro possível). Bloquear a thread segurando
+    /// o token deixaria um produtor cooperativo sem nunca correr — um hang eterno.
+    pub fn begin_external_wait(&self, me: usize) -> ExternalWaitOutcome {
+        let mut g = self.lock();
         if g.shutdown {
-            return ExternalYield::Shutdown;
+            return ExternalWaitOutcome::Shutdown;
         }
-        // `pick_next` nunca devolve `me` — se não há mais ninguém executável, o
-        // chamador pode bloquear a thread com segurança (nada mais progride).
-        if Self::pick_next(&g, me).is_none() {
-            return ExternalYield::Idle;
+        g.waiting[me] = Wait::External;
+        match Self::pick_next(&g, me) {
+            Some(n) => g.current = n,
+            None => g.current = NOBODY,
         }
-        let (g, ok) = self.switch(g, me);
-        drop(g);
-        if ok { ExternalYield::Ran } else { ExternalYield::Shutdown }
+        self.cv.notify_all();
+        ExternalWaitOutcome::Proceed
+    }
+
+    /// Readquire o token DEPOIS de a tarefa acordar do recurso externo: volta a
+    /// `Wait::None` (executável) e espera a sua vez — agarra o token se estiver
+    /// NOBODY (todas as outras terminadas/externas), ou espera que o round-robin
+    /// lho entregue. Com vários regressos simultâneos a um token NOBODY, ganha o
+    /// primeiro a adquirir o lock (a ordem dos DADOS já foi decidida pelo mutex da
+    /// própria fila; isto só ordena a retoma de execução).
+    pub fn end_external_wait(&self, me: usize) -> ExternalWaitOutcome {
+        let mut g = self.lock();
+        g.waiting[me] = Wait::None;
+        loop {
+            if g.shutdown {
+                return ExternalWaitOutcome::Shutdown;
+            }
+            if g.current == NOBODY {
+                g.current = me;
+                self.cv.notify_all();
+                return ExternalWaitOutcome::Proceed;
+            }
+            if g.current == me {
+                return ExternalWaitOutcome::Proceed;
+            }
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Há alguma tarefa por terminar bloqueada num recurso externo? (Se sim, um
+    /// `pick_next() == None` não é deadlock — ver `switch`/`finish`.)
+    fn external_exists(g: &Sched) -> bool {
+        (0..g.finished.len()).any(|t| !g.finished[t] && g.waiting[t] == Wait::External)
     }
 
     /// Próxima tarefa executável a partir de `me+1` (round-robin determinista).
@@ -479,6 +533,9 @@ impl Scheduler {
                 SelWait::Recv(ch) => g.chans[*ch].recv_ready(),
                 SelWait::Send(ch) => g.chans[*ch].send_ready(),
             }),
+            // Acordada pelo condvar da FILA (recurso externo), nunca pelo round-robin:
+            // readquire o token via `end_external_wait`, não via `pick_next`.
+            Wait::External => false,
         }
     }
 
@@ -634,5 +691,79 @@ mod tests {
             ctx.recv(ch);
         });
         assert!(r.is_err());
+    }
+
+    /// `begin_external_wait` liberta o token: a filha corre INTEIRA enquanto a main
+    /// está em espera externa; `end_external_wait` só regressa depois (ordem [1, 2]).
+    #[test]
+    fn external_wait_liberta_o_token() {
+        let out = Arc::new(Mutex::new(Vec::new()));
+        let o = out.clone();
+        Scheduler::run(move |ctx| {
+            let o2 = o.clone();
+            ctx.spawn(move |_c| {
+                o2.lock().unwrap().push(1);
+            }).expect("spawn de teste");
+            assert_eq!(ctx.begin_external_wait(), ExternalWaitOutcome::Proceed);
+            // (aqui uma tarefa real bloquearia no condvar da fila)
+            assert_eq!(ctx.end_external_wait(), ExternalWaitOutcome::Proceed);
+            o.lock().unwrap().push(2);
+        })
+        .unwrap();
+        assert_eq!(*out.lock().unwrap(), vec![1, 2]);
+    }
+
+    /// Tarefa ÚNICA em espera externa: o token fica NOBODY e volta sem deadlock
+    /// (o push externo é o único futuro possível — nunca shutdown).
+    #[test]
+    fn external_wait_sozinha_nao_e_deadlock() {
+        let r = Scheduler::run(|ctx| {
+            assert_eq!(ctx.begin_external_wait(), ExternalWaitOutcome::Proceed);
+            assert_eq!(ctx.end_external_wait(), ExternalWaitOutcome::Proceed);
+            7
+        });
+        assert_eq!(r.unwrap(), 7);
+    }
+
+    /// A regra None+External: main bloqueada num canal + filha em espera externa
+    /// NÃO é deadlock — um "push externo" (OS-thread alheia ao escalonador) reanima
+    /// a filha, que envia no canal e desbloqueia a main. Corrido 100× (timing real).
+    #[test]
+    fn chan_bloqueado_mais_external_nao_e_deadlock() {
+        for _ in 0..100 {
+            let gate: Arc<(Mutex<bool>, Condvar)> =
+                Arc::new((Mutex::new(false), Condvar::new()));
+            let g2 = gate.clone();
+            let r = Scheduler::run(move |ctx| {
+                let ch = ctx.chan(1);
+                let g3 = g2.clone();
+                ctx.spawn(move |c| {
+                    assert_eq!(c.begin_external_wait(), ExternalWaitOutcome::Proceed);
+                    // bloqueia no "recurso externo" (0% CPU) até a thread alheia sinalizar
+                    let (m, cv) = &*g3;
+                    let mut ready = m.lock().unwrap();
+                    while !*ready {
+                        ready = cv.wait(ready).unwrap();
+                    }
+                    drop(ready);
+                    assert_eq!(c.end_external_wait(), ExternalWaitOutcome::Proceed);
+                    c.send(ch, OwnedValue::Int(99));
+                }).expect("spawn de teste");
+                let g4 = g2.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    let (m, cv) = &*g4;
+                    *m.lock().unwrap() = true;
+                    cv.notify_all();
+                });
+                // main bloqueia no canal com pick_next()==None e uma External viva:
+                // sem a regra NOBODY isto seria (erradamente) E0576.
+                match ctx.recv(ch) {
+                    Some(OwnedValue::Int(n)) => n,
+                    _ => -1,
+                }
+            });
+            assert_eq!(r.unwrap(), 99);
+        }
     }
 }
