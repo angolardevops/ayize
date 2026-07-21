@@ -196,8 +196,8 @@
   <tr><td><code>ayize-parser</code></td><td>Parser Pratt + recursive descent → AST</td><td><code>ast.rs</code>, <code>expr.rs</code>, <code>stmt.rs</code></td></tr>
   <tr><td><code>ayize-sema</code></td><td>Análise semântica: resolução de nomes, retornos, contratos, dead code</td><td><code>resolver.rs</code>, <code>returns.rs</code>, <code>contracts.rs</code>, <code>deadcode.rs</code></td></tr>
   <tr><td><code>ayize-typeck</code></td><td>Type-checker gradual + shape-check de tensores</td><td><code>check.rs</code>, <code>infer.rs</code>, <code>shape.rs</code>, <code>ty.rs</code></td></tr>
-  <tr><td><code>ayize-interp</code></td><td>Avaliador tree-walking + CSP scheduler</td><td><code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code></td></tr>
-  <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code>, <code>modules.rs</code> (≈ 7 kloc)</td></tr>
+  <tr><td><code>ayize-interp</code></td><td>Avaliador tree-walking + CSP scheduler</td><td><code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code> (≈ 7 kloc)</td></tr>
+  <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code></td></tr>
   <tr><td><code>ayize-hal</code></td><td>Hardware Abstraction Layer: trait <code>Device</code> + CPU/wgpu/CUDA</td><td><code>lib.rs</code>, <code>wgpu_device.rs</code>, <code>cuda_device.rs</code>, <code>detect.rs</code></td></tr>
   <tr><td><code>ayize-compiler</code></td><td>MIR tipada + lowering AST→MIR + codegen LLVM (JIT/AOT)</td><td><code>mir.rs</code>, <code>lower.rs</code>, <code>llvm.rs</code>, <code>eval_mir.rs</code></td></tr>
   <tr><td><code>ayize-cli</code></td><td>Toolchain: todos os subcomandos (<code>run</code>, <code>repl</code>, <code>serve</code>, …)</td><td><code>main.rs</code>, <code>fmt.rs</code>, <code>pkg/</code></td></tr>
@@ -221,7 +221,7 @@ cargo test -p ayize-interp
 # conformance (testa a linguagem end-to-end contra .out esperados)
 cargo test -p ayize-cli -- conformance
 
-# backend LLVM JIT (requer LLVM 17 instalado)
+# backend LLVM JIT (requer LLVM 18 instalado)
 cargo build --release --features jit
 
 # GPU wgpu (Vulkan/Metal/DX12)
@@ -342,48 +342,42 @@ fn parse(s) {
 <div class="dual">
   <div class="pane-rs">
     <div class="pane-hd">🦀 ayize-interp/src/env.rs (esqueleto)</div>
-<pre><code class="rs">/// Um frame de escopos: mapa nome→valor + ponteiro para o pai.
-/// `Rc&lt;RefCell&lt;…&gt;&gt;` porque as closures capturam (clone do Rc)
-/// e porque `self.campo = …` muta sem &amp;mut no chamador.
-#[derive(Clone)]
-pub struct Env(Rc&lt;RefCell&lt;EnvInner&gt;&gt;);
+<pre><code class="rs">/// O environment é um ALIAS: um `Scope` partilhado e mutável.
+/// `Rc` porque as closures capturam (clone do Rc); `RefCell`
+/// porque `define` muta sem &amp;mut no chamador.
+pub type Env = Rc&lt;RefCell&lt;Scope&gt;&gt;;
 
-struct EnvInner {
+pub struct Scope {
     vars: HashMap&lt;String, Value&gt;,
     parent: Option&lt;Env&gt;,
 }
 
-impl Env {
-    /// Novo frame global (raiz).
-    pub fn new() -&gt; Self {
-        Env(Rc::new(RefCell::new(EnvInner {
-            vars: HashMap::new(),
-            parent: None,
-        })))
-    }
+/// Novo environment global (raiz, sem pai).
+pub fn global() -&gt; Env {
+    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: None }))
+}
 
-    /// Cria um frame filho (por chamada de função ou bloco).
-    pub fn child(&amp;self) -&gt; Self {
-        Env(Rc::new(RefCell::new(EnvInner {
-            vars: HashMap::new(),
-            parent: Some(self.clone()),
-        })))
-    }
+/// Frame filho (por chamada de função ou bloco).
+pub fn child(parent: &amp;Env) -&gt; Env {
+    Rc::new(RefCell::new(Scope { vars: HashMap::new(), parent: Some(parent.clone()) }))
+}
 
-    /// Pesquisa `name` neste frame e nos pais (lexical scope).
-    pub fn get(&amp;self, name: &amp;str) -&gt; Option&lt;Value&gt; {
-        let inner = self.0.borrow();
-        if let Some(v) = inner.vars.get(name) {
-            return Some(v.clone());
-        }
-        inner.parent.as_ref()?.get(name)
-    }
-
+impl Scope {
     /// Define/sobrescreve `name` NESTE frame.
-    pub fn set(&amp;self, name: &amp;str, val: Value) {
-        self.0.borrow_mut().vars.insert(name.to_string(), val);
+    pub fn define(&amp;mut self, name: &amp;str, v: Value) {
+        self.vars.insert(name.to_string(), v);
     }
-}</code></pre>
+}
+
+/// Pesquisa `name` neste frame e nos pais (lexical scope).
+pub fn lookup(env: &amp;Env, name: &amp;str) -&gt; Option&lt;Value&gt; {
+    let scope = env.borrow();
+    if let Some(v) = scope.vars.get(name) { return Some(v.clone()); }
+    lookup(scope.parent.as_ref()?, name)
+}
+
+/// Reatribui a ligação existente mais próxima; `false` se não existir.
+pub fn assign(env: &amp;Env, name: &amp;str, v: Value) -&gt; bool { /* … */ true }</code></pre>
   </div>
   <div class="pane-az">
     <div class="pane-hd">⚡ Scoping em .az</div>
@@ -445,6 +439,7 @@ enum Wait {
     Send(usize),        // à espera de espaço no canal id
     Rendezvous(usize),  // enviou num canal unbuffered; aguarda pickup
     Select(Vec&lt;SelWait&gt;), // select: pronto se QUALQUER caso estiver pronto
+    External,           // bloqueada num recurso externo (queue M:N); invisível ao round-robin
 }
 
 impl Scheduler {
@@ -514,7 +509,7 @@ select {
 
 <div class="note">
   <strong>OwnedValue vs Value:</strong> pelos canais só viajam <code>OwnedValue</code> (sem <code>Rc</code>):
-  <code>Int</code>, <code>Float</code>, <code>Str</code>, <code>List</code>, <code>Chan(id)</code>.
+  <code>Nil</code>, <code>Int</code>, <code>Float</code>, <code>Bool</code>, <code>Str</code>, <code>List</code>, <code>Tuple</code>, <code>Map</code>, <code>Chan(id)</code> e <code>Handle</code> (queue/socket).
   Closures e structs NÃO podem atravessar canais — geram erro E0571 em runtime. Isto é o que torna
   o modelo seguro (não há <code>Rc</code> a ser partilhado entre threads).
 </div>
@@ -603,22 +598,26 @@ pub enum Inst {
     Cmp    { op: CmpOp, lhs: ValueId, rhs: ValueId },
     Load(LocalId),
     Store { local: LocalId, val: ValueId },
-    Call { func: ValueId, args: Vec&lt;ValueId&gt;, ty: Ty },
+    Call { func: u32, args: Vec&lt;ValueId&gt;, ret_ty: Ty },
     IntToFloat(ValueId),
     // … mais variantes
 }
 
-/// Um basic block: instruções + terminador.
-pub struct BasicBlock {
-    pub insts: Vec&lt;(ValueId, Ty, Inst)&gt;,
+/// Um basic block: instruções (SSA) + os seus ValueId em paralelo + terminador.
+/// Os tipos de cada valor vivem em `MirFunction::value_types`.
+pub struct Block {
+    pub insts: Vec&lt;Inst&gt;,
+    pub inst_ids: Vec&lt;ValueId&gt;,
     pub term: Terminator,
 }
 
 /// Terminadores de um bloco (saída de controlo de fluxo).
 pub enum Terminator {
-    Ret(Option&lt;ValueId&gt;),
     Br(BlockId),
-    CondBr { cond: ValueId, then_bb: BlockId, else_bb: BlockId },
+    CondBr { cond: ValueId, then_blk: BlockId, else_blk: BlockId },
+    Switch { scrutinee: ValueId, cases: Vec&lt;(i64, BlockId)&gt;, default: BlockId },
+    Ret(Option&lt;ValueId&gt;),
+    Unset,
 }</code></pre>
   </div>
   <div class="pane-az">
@@ -668,7 +667,7 @@ fn dinamico(x) {   // sem anotação → Ty::Dynamic
 <h2 id="hal">HAL — Hardware Abstraction Layer <span style="font-size:.8rem;color:var(--rs)">ayize-hal/src/lib.rs</span></h2>
 <p>
   O <code>trait Device</code> é o contrato que todos os backends de computação implementam.
-  A detecção automática (<code>detect()</code>) devolve o melhor device disponível:
+  A selecção automática (<code>best_device()</code>) devolve o melhor device disponível:
   CUDA → wgpu → CPU. O fallback é sempre o <code>CpuDevice</code>, que não tem dependências
   externas e funciona em qualquer plataforma.
 </p>
@@ -727,7 +726,7 @@ impl Device for CpuDevice {
 
 /// Detecção em runtime: CUDA → wgpu → CPU.
 /// Chamado uma vez; o resultado vive no OnceLock global da stdlib.
-pub fn detect() -&gt; Box&lt;dyn Device&gt; {
+pub fn best_device() -&gt; Box&lt;dyn Device&gt; {
     let caps = detect::detect();
     #[cfg(feature = "gpu-cuda")]
     if caps.cuda { return Box::new(cuda_device::CudaDevice::new()); }
@@ -853,7 +852,7 @@ fn main() {
     let t = linalg.matrix(4, 1, [3.0,5.0,7.0,9.0])?
 
     let w = nn.param(linalg.matrix(2, 1, [0.0,0.0])?)
-    let opt = nn.sgd([w], 0.02)?
+    let opt = nn.sgd([w], 0.02)
 
     for _step in 0..400 {
         opt.zero_grad()
@@ -862,7 +861,7 @@ fn main() {
         // nn.mse   → regista backward da MSE
         let loss = nn.mse(pred, t)
         // nn.backward → autograd::backward (topo sort + prop)
-        nn.backward(loss)?
+        nn.backward(loss)
         opt.step()   // w -= lr * w.grad()
     }
     print("W ≈ ${w.value().to_list()}")   // ≈ [1.0, 2.0]  (y = x·[1,2])
@@ -886,50 +885,46 @@ fn main() {
 <pre><code class="rs">/// Um bloco transformer com Q/K/V separados (correcção v0.3).
 /// Antes: wq=wk=wv (bug silencioso — atenção degenerada).
 /// Agora: cada cabeça tem projecções independentes por bloco.
-pub struct TransformerBlock {
-    // LayerNorm antes da atenção
-    ln1_g: Var, ln1_b: Var,
-    // Projecções de atenção (SEPARADAS — correcção v0.3)
-    wq: Var,  // [d, d]
-    wk: Var,  // [d, d]
-    wv: Var,  // [d, d]
-    wo: Var,  // [d, d] — projecção de saída
-    // LayerNorm antes do MLP
-    ln2_g: Var, ln2_b: Var,
-    // MLP (feed-forward)
-    w1: Var,  // [d, 4d]
-    w2: Var,  // [4d, d]
+struct GptBlock {
+    ln1: LayerNorm,          // pre-norm antes da atenção (LayerNorm, não RMSNorm)
+    ln2: LayerNorm,          // pre-norm antes do MLP
+    // Projecções de atenção (SEPARADAS — correcção v0.3), cada uma um Linear
+    wq: Linear,  // d → d  (Q)
+    wk: Linear,  // d → d  (K)
+    wv: Linear,  // d → d  (V)
+    wo: Linear,  // d → d  (projecção de saída)
+    fc1: Linear, // d → hidden
+    fc2: Linear, // hidden → d
 }
 
-impl TransformerBlock {
-    fn forward(&amp;self, x: &amp;Var) -&gt; Var {
-        // 1. Pre-norm + atenção causal multi-head
-        let nx = rms_norm(x, &amp;self.ln1_g);
-        let q = ag::matmul(&amp;nx, &amp;self.wq);   // Var @ Var (diferenciável)
-        let k = ag::matmul(&amp;nx, &amp;self.wk);
-        let v = ag::matmul(&amp;nx, &amp;self.wv);
-        let attn = causal_attention(q, k, v, self.heads);
-        let attn_out = ag::matmul(&amp;attn, &amp;self.wo);
-        let x2 = ag::add(x, &amp;attn_out);      // residual
+impl GptBlock {
+    /// Forward pre-norm: QKV separados + projecção de saída + MLP (GELU), dropout residual.
+    fn forward(&amp;self, x: &amp;Var, heads: usize, dropout: f64, training: bool, rng: &amp;mut Rng) -&gt; Var {
+        let normed = self.ln1.forward(x);              // LayerNorm
+        let q = self.wq.forward(&amp;normed);              // projecções independentes
+        let k = self.wk.forward(&amp;normed);
+        let v = self.wv.forward(&amp;normed);
+        let attn = multi_head_attention(&amp;q, &amp;k, &amp;v, heads);
+        let attn_out = self.wo.forward(&amp;attn);
+        let x = ag::add(x, &amp;ag::dropout(&amp;attn_out, dropout, training, rng));  // residual
 
-        // 2. Pre-norm + MLP (GELU feed-forward)
-        let nx2 = rms_norm(&amp;x2, &amp;self.ln2_g);
-        let h = ag::gelu(&amp;ag::matmul(&amp;nx2, &amp;self.w1));
-        let mlp = ag::matmul(&amp;h, &amp;self.w2);
-        ag::add(&amp;x2, &amp;mlp)   // residual final
+        let h = self.fc1.forward(&amp;self.ln2.forward(&amp;x));
+        let mlp = self.fc2.forward(&amp;ag::gelu(&amp;h));
+        ag::add(&amp;x, &amp;ag::dropout(&amp;mlp, dropout, training, rng))              // residual final
     }
 }
 
-/// Cross-entropy numericamente estável (log-sum-exp).
-/// Antes: log(sum(exp(logits))) podia explodir para logits grandes.
-/// Agora: subtrai max antes do exp (numericamente idêntico).
-fn cross_entropy_stable(logits: &amp;Var, targets: &amp;[usize]) -&gt; Var {
+/// Cross-entropy numericamente estável — log-sum-exp INLINE.
+/// Por linha subtrai o max antes do exp: sem overflow, numericamente idêntico.
+pub fn cross_entropy(logits: &amp;Var, targets: &amp;[usize]) -&gt; Var {
     let lv = logits.value();
-    let max = lv.row_max();
-    // shifted = logits - max (broadcast)
-    let shifted = ag::sub(logits, &amp;Var::new(max));
-    let log_sum = ag::log(&amp;ag::sum_exp_rows(&amp;shifted));
-    ag::nll(logits, targets, &amp;log_sum)  // NLL sobre os alvos
+    let (n, c) = (lv.shape[0], lv.shape[1]);
+    // para cada linha i:
+    //   m   = max_j logits[i, j]
+    //   lse = m + ln(Σ_j exp(logits[i, j] - m))
+    //   loss += lse - logits[i, targets[i]]
+    // loss /= n;  o backward propaga (softmax(logits) - onehot(targets)) / n.
+    /* … */
 }</code></pre>
   </div>
   <div class="pane-az">
@@ -952,7 +947,7 @@ fn main() {
     ])
     let clf = base.classifier(num_classes: 2)
 
-    // train usa cross_entropy_stable + backward + Adam
+    // train usa cross_entropy + backward + Adam
     let r = train clf { data: ds, epochs: 400, lr: 0.02 }
     print("accuracy = ${r.accuracy}")   // 1.0
 
@@ -1039,21 +1034,20 @@ pub fn make_linalg() -&gt; Value {
 pub fn call_method(
     type_name: &amp;str,
     method: &amp;str,
-    obj: &amp;dyn std::any::Any,
+    data: &amp;Rc&lt;dyn std::any::Any&gt;,
     args: &amp;[Value],
-) -&gt; Result&lt;Value, String&gt; {
+) -&gt; Option&lt;Result&lt;Value, String&gt;&gt; {   // None = tipo desconhecido → o eval tenta outro despacho
     match (type_name, method) {
         ("Tensor", "shape") =&gt; {
-            let t = obj.downcast_ref::&lt;linalg::Tensor&gt;()
-                .ok_or("Tensor.shape: tipo errado")?;
+            let t = data.downcast_ref::&lt;linalg::Tensor&gt;()?;   // None se o downcast falhar
             let shape: Vec&lt;Value&gt; = t.shape.iter()
                 .map(|&amp;n| Value::Int(n as i64))
                 .collect();
-            Ok(Value::List(Rc::new(std::cell::RefCell::new(shape))))
+            Some(Ok(Value::List(Rc::new(std::cell::RefCell::new(shape)))))
         }
-        ("Tensor", "to_list") =&gt; { /* … */ Ok(Value::Nil) }
+        ("Tensor", "to_list") =&gt; { /* … */ Some(Ok(Value::Nil)) }
         // … todos os outros pares (type, method)
-        _ =&gt; Err(format!("método {type_name}.{method} desconhecido")),
+        _ =&gt; None,   // tipo/método não reconhecido aqui → o eval tenta outro despacho
     }
 }</code></pre>
   </div>

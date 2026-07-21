@@ -690,7 +690,7 @@ fn main() {
 <h4 class="sub">Campos de <code>TrainResult</code></h4>
 <table>
   <tr><th>Campo</th><th>Tipo</th><th>Descrição</th></tr>
-  <tr><td><code>.accuracy</code></td><td>Float</td><td>exatidão final no dataset de treino</td></tr>
+  <tr><td><code>.accuracy</code></td><td>Float</td><td>exatidão final no treino (só em cabeças de classificação; o treino generativo <code>gpt.train</code> devolve só <code>.loss</code>/<code>.epochs</code>)</td></tr>
   <tr><td><code>.loss</code></td><td>Float</td><td>loss final</td></tr>
   <tr><td><code>.epochs</code></td><td>Int</td><td>épocas efectivamente corridas</td></tr>
 </table>
@@ -843,7 +843,7 @@ let ids = tok.encode("ayize")          // → list[int]
 print(tok.decode(ids))                 // round-trip sem perdas</code></pre>
 <h3>2 · Construir o modelo</h3>
 <pre><code>import gpt
-// gpt.new(vocab, d, block_size, hidden, heads, n_layers, seed)
+// gpt.new(vocab, d, block_size, hidden, heads, seed)   // sempre 1 bloco; N blocos via gpt.model(...)
 let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, 7)</code></pre>
 <table>
   <tr><th>Parâmetro</th><th>Papel</th></tr>
@@ -967,7 +967,7 @@ A implementação é <em>gradient-checked</em> e está em <code>crates/ayize-std
 O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).</p>
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
-  <tr><td><code>gpt.new</code></td><td><code>(vocab, d, block, hidden, heads, n_layers, seed) → Gpt</code></td><td>API posicional (compat.)</td></tr>
+  <tr><td><code>gpt.new</code></td><td><code>(vocab, d, block, hidden, heads, seed) → Gpt</code></td><td>API posicional (compat.); sempre 1 bloco — usa <code>gpt.model</code> para N</td></tr>
   <tr><td><code>gpt.model</code></td><td><code>(vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:) → Gpt</code></td><td><strong>preferido</strong> — named args</td></tr>
   <tr><td><code>gpt.classifier</code></td><td><code>(vocab, d, block, hidden, heads, num_classes, seed) → Classifier</code></td><td>base + cabeça linear</td></tr>
   <tr><td><code>gpt.load</code></td><td><code>(path, vocab_size:, seq_len:, ...) → Gpt</code></td><td>carrega pesos de ficheiro</td></tr>
@@ -1054,10 +1054,11 @@ colunar (<code>Frame</code>) para dados tabulares.</p>
   <tr><td><code>data.example</code></td><td><code>(input:, label:) → tuple</code></td><td>par supervisionado com named args</td></tr>
   <tr><td><code>data.json</code></td><td><code>(path: string) → Dataset</code></td><td>lê JSON e devolve Dataset (novo v0.3)</td></tr>
   <tr><td><code>data.csv</code></td><td><code>(path: string) → Dataset</code></td><td>lê CSV como Dataset de linhas (novo v0.3, corrigido)</td></tr>
-  <tr><td><code>data.parquet</code></td><td><code>(path: string) → Dataset</code></td><td>lê Parquet como Dataset (novo v0.3, suporta Int32/Float32/Date)</td></tr>
+  <tr><td><code>data.parquet</code></td><td><code>(path: string) → Dataset</code></td><td>lê Parquet como Dataset (feature <code>parquet</code>; ausente no binário estável, suporta Int32/Float32/Date)</td></tr>
   <tr><td><code>data.stream</code> / <code>data.from_jsonl</code></td><td><code>(path) → Dataset</code></td><td>lê JSONL linha a linha</td></tr>
   <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text[, mode]) → Result&lt;Frame&gt;</code></td><td>lê CSV → Frame tabular colunar (modo <code>"strict"</code>/<code>"lenient"</code>)</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
+  <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>Frame a partir de colunas (construção colunar)</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
 </table>
 <h4 class="sub">Métodos de <code>Dataset</code></h4>
@@ -1182,12 +1183,12 @@ fn main() {
   <tr><td><code>nn.sum</code></td><td><code>(v: Var) -&gt; Var</code></td><td>redução a escalar (a loss de <code>nn.backward</code>, que exige escalar)</td></tr>
   <tr><td><code>nn.relu</code> / <code>gelu</code> / <code>softmax_rows</code></td><td><code>(x: Var) -&gt; Var</code></td><td>activações</td></tr>
   <tr><td><code>nn.mse</code></td><td><code>(pred: Var, target: Tensor) -&gt; Var</code></td><td>erro quadrático médio</td></tr>
-  <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Result&lt;Var&gt;</code></td><td>entropia cruzada</td></tr>
-  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; Result&lt;nil&gt;</code></td><td>retropropaga (erra se a loss não for finita)</td></tr>
+  <tr><td><code>nn.cross_entropy</code></td><td><code>(logits: Var, targets: list[int]) -&gt; Var</code></td><td>entropia cruzada</td></tr>
+  <tr><td><code>nn.backward</code></td><td><code>(loss: Var) -&gt; nil</code></td><td>retropropaga (erra/raise se a loss não for finita)</td></tr>
   <tr><td><code>nn.rms_norm</code></td><td><code>(x: Var, gamma: Var, eps?: float) -&gt; Var</code></td><td>RMSNorm (Llama/Mistral)</td></tr>
   <tr><td><code>nn.rope</code></td><td><code>(x: Var, base?: float) -&gt; Var</code></td><td>RoPE — posição rotativa (preserva a norma)</td></tr>
   <tr><td><code>nn.silu</code></td><td><code>(x: Var) -&gt; Var</code></td><td>SiLU/swish (SwiGLU com <code>nn.mul</code>)</td></tr>
-  <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Result&lt;Sgd/Adam&gt;</code></td><td>otimizadores</td></tr>
+  <tr><td><code>nn.sgd</code> / <code>nn.adam</code></td><td><code>(params: list[Var], lr: float) -&gt; Sgd/Adam</code></td><td>otimizadores</td></tr>
 </table>
 <p>As três peças <code>rms_norm</code>+<code>rope</code>+<code>silu</code> são a base das arquiteturas
 modernas (Llama/Mistral); o módulo <a href="#llama"><code>llama</code></a> já as combina (AEP-0012).</p>
@@ -1200,11 +1201,11 @@ fn main() {
     let x = nn.param(linalg.matrix(4, 2, [1.0,1.0, 1.0,2.0, 1.0,3.0, 1.0,4.0])?)
     let t = linalg.matrix(4, 1, [3.0, 5.0, 7.0, 9.0])?    // alvo: y = 2x + 1
     let w = nn.param(linalg.matrix(2, 1, [0.0, 0.0])?)
-    let opt = nn.sgd([w], 0.02)?
+    let opt = nn.sgd([w], 0.02)
     for _step in 0..400 {
         opt.zero_grad()
         let loss = nn.mse(nn.matmul(x, w), t)
-        nn.backward(loss)?
+        nn.backward(loss)
         opt.step()
     }
     print("W ≈ ${w.value().to_list()}")   // ≈ [1, 2]
@@ -1215,8 +1216,8 @@ import linalg
 
 fn main() {
     let logits = nn.param(linalg.matrix(2, 3, [2.0, 1.0, 0.1, 0.1, 2.0, 1.0])?)
-    let loss = nn.cross_entropy(logits, [0, 1])?   // alvos: classe 0, classe 1
-    nn.backward(loss)?
+    let loss = nn.cross_entropy(logits, [0, 1])   // alvos: classe 0, classe 1
+    nn.backward(loss)
     print(loss.value().to_list())
 }</code></pre>
 
@@ -1236,10 +1237,12 @@ controlo de fluxo); a divisão <em>escalar</em> de ints continua a ser o erro E0
   <tr><td><code>linalg.zeros</code> / <code>ones</code></td><td><code>(shape: list[int]) -&gt; Tensor</code></td><td>preenchido com 0 / 1</td></tr>
   <tr><td><code>linalg.randn</code></td><td><code>(rows: int, cols: int, seed: int) -&gt; Tensor</code></td><td>~ N(0, 1/√cols), determinístico</td></tr>
 </table>
-<p><code>Tensor</code>: <code>shape()</code>, <code>to_list()</code>, <code>reshape</code>,
-<code>matmul(o) → Result</code>, <code>add/sub/mul/div</code>,
+<p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>,
+<code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>,
 <code>relu()</code>, <code>softmax()</code>, <code>argmax() → int</code>,
-<code>sum/mean/max/min</code>.</p>
+<code>sum/mean/max/min</code> (aceitam <code>axis</code>), <code>var/std</code>.
+Ufuncs n-d: <code>exp/log/sqrt/abs/sin/cos/neg/pow</code>; e <code>slice(axis,start,end)</code>,
+<code>permute(axes)</code>, <code>transpose</code>, <code>dot</code>, <code>scale</code>, <code>to_frame</code>.</p>
 <p class="note ai"><strong>v0.3:</strong> o operador <code>@</code> funciona agora também
 entre <code>Var</code> (autograd): <code>var_a @ var_b</code> → <code>ag::matmul</code>
 diferenciável. Os <code>Var</code> têm também <code>.shape()</code> e <code>.to_list()</code>.</p>
@@ -1268,7 +1271,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Assinatura</th><th>Descrição</th></tr>
   <tr><td><code>tokenizer.char</code></td><td><code>(text: string) -&gt; CharTokenizer</code></td><td>tokenizer de carateres sobre o alfabeto do texto</td></tr>
-  <tr><td><code>tokenizer.bpe</code></td><td><code>(text: string, vocab_size: int) -&gt; Result&lt;Bpe&gt;</code></td><td>treina BPE (<code>vocab_size ≥ 256</code>)</td></tr>
+  <tr><td><code>tokenizer.bpe</code></td><td><code>(text: string, vocab_size: int) -&gt; Bpe</code></td><td>treina BPE (<code>vocab_size ≥ 256</code>)</td></tr>
 </table>
 <p><code>CharTokenizer</code>/<code>Bpe</code>: <code>vocab_size() -&gt; int</code>,
 <code>encode(s: string) -&gt; list[int]</code>, <code>decode(ids: list[int]) -&gt; string</code>.</p>
@@ -1284,7 +1287,7 @@ fn main() {
 <pre><code>import tokenizer
 fn main() {
     let corpus = "ayize treina llms. ayize treina modelos."
-    let tok = tokenizer.bpe(corpus, 280)?      // vocab_size ≥ 256
+    let tok = tokenizer.bpe(corpus, 280)      // vocab_size ≥ 256
     let ids = tok.encode("ayize treina")
     print("${ids.len()} tokens, vocab ${tok.vocab_size()}")
 }</code></pre>
@@ -1490,8 +1493,8 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>json.parse(text) -&gt; Result&lt;any&gt;</code></td><td>JSON → nil/bool/int/float/string/list/map</td></tr>
-  <tr><td><code>json.to_string(v) -&gt; Result&lt;string&gt;</code></td><td>serializa compacto</td></tr>
-  <tr><td><code>json.jq(v, indent?: int = 2) -&gt; Result&lt;string&gt;</code></td><td>pretty-print</td></tr>
+  <tr><td><code>json.to_string(v) -&gt; string</code></td><td>serializa compacto</td></tr>
+  <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
 <pre><code>import json
@@ -1729,9 +1732,9 @@ fn main() {
     print(x)
     print(a.inv()?.to_rows())                          // inversa
     print(a.transpose().to_rows())                     // transposta
-    let (q, r) = a.qr()?                               // decomposição QR
+    let (q, _r) = a.qr()?                              // decomposição QR
     print(q.norm())
-    let (u, s, v) = a.svd()?                            // SVD: A = U·Σ·Vᵀ
+    let (_u, s, _v) = a.svd()?                          // SVD: A = U·Σ·Vᵀ
     print(s)                                            // valores singulares
     print(a.det())                                      // determinante (via LU)
 }</code></pre>
@@ -1790,21 +1793,21 @@ fn main() {
 <p>Config sobre a mesma árvore do JSON.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>yaml.parse(text) -&gt; Result&lt;any&gt;</code> · <code>yaml.to_string(v) -&gt; Result&lt;string&gt;</code></td><td>parse / serializa YAML</td></tr>
-  <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; Result&lt;string&gt;</code></td><td>parse / serializa TOML</td></tr>
+  <tr><td><code>yaml.parse(text) -&gt; Result&lt;any&gt;</code> · <code>yaml.to_string(v) -&gt; string</code></td><td>parse / serializa YAML</td></tr>
+  <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; string</code></td><td>parse / serializa TOML</td></tr>
   <tr><td><code>toml.read(path)</code> / <code>yaml.read(path)</code></td><td>lê um ficheiro de config</td></tr>
 </table>
 <pre><code>import toml
 fn main() {
     let cfg = toml.parse("nome = \"pomar\"\nversao = 1")?
     print(cfg["nome"])                  // "pomar"
-    print(toml.to_string({ "porta": 8099 })?)   // serializa de volta
+    print(toml.to_string({ "porta": 8099 }))   // serializa de volta
 }</code></pre>
 <pre><code>import yaml
 fn main() {
     let d = yaml.parse("modelo: gpt\ncamadas: 12")?
     print(d["camadas"])                 // 12
-    print(yaml.to_string({ "ok": true })?)
+    print(yaml.to_string({ "ok": true }))
 }</code></pre>
 
 <!-- ───── quant ───── -->
@@ -1855,7 +1858,7 @@ fn main() {
 PostgreSQL (wire protocol v3) e MySQL/MariaDB. Os três clientes partilham os mesmos verbos.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>abre um ficheiro SQLite (connect)</td></tr>
+  <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>abre um ficheiro SQLite EXISTENTE (usa <code>sql.sqlite_exec</code> para criar)</td></tr>
   <tr><td><code>sql.postgres(url) -&gt; Result&lt;PgConn&gt;</code></td><td>liga a postgres://...</td></tr>
   <tr><td><code>sql.mysql(url) -&gt; Result&lt;MyConn&gt;</code></td><td>liga a mysql://... (MySQL/MariaDB)</td></tr>
 </table>
@@ -1866,8 +1869,8 @@ PostgreSQL (wire protocol v3) e MySQL/MariaDB. Os três clientes partilham os me
 Os parâmetros são ligados de forma <strong>segura</strong> (à prova de injeção).</p>
 <pre><code>import sql
 fn main() {
-    let db = sql.sqlite("dados.db")?
-    db.exec("CREATE TABLE t (id INTEGER, nome TEXT)")?
+    sql.sqlite_exec("dados.db", "CREATE TABLE t (id INTEGER, nome TEXT)")?   // cria o ficheiro
+    let db = sql.sqlite("dados.db")?                                          // abre o existente
     db.exec("INSERT INTO t VALUES (?, ?)", [1, "Ana"])?
     print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // [{id: 1, nome: Ana}]
 }</code></pre>
