@@ -1090,10 +1090,19 @@ mod lossless_props {
                     continue;
                 }
             };
-            for comment in comments_of(&src) {
-                if !formatted.contains(&comment) {
-                    fails.push(format!("{name}: comentário perdido: `{comment}`"));
-                }
+            // MULTICONJUNTO igual: nenhum comentário perdido E nenhum duplicado — mais
+            // forte que o antigo `contains` por comentário (que era cego a duplicação).
+            // NOTA: isto garante conservação, não ESCOPO — um comentário pode ainda
+            // migrar de bloco (limitação conhecida: os blocos não guardam a linha do
+            // `}` na AST; ver o follow-up de ancoragem a fronteiras de bloco).
+            let mut a = comments_of(&src);
+            let mut b = comments_of(&formatted);
+            a.sort();
+            b.sort();
+            if a != b {
+                fails.push(format!(
+                    "{name}: conjunto de comentários mudou:\n  fonte: {a:?}\n  fmt:   {b:?}"
+                ));
             }
         }
         assert!(fails.is_empty(), "propriedade (c) falhou:\n{}", fails.join("\n"));
