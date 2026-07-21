@@ -187,8 +187,10 @@ impl Parser {
         let body = if self.eat(&Token::FatArrow) {
             // `=> expr` ≡ `{ return expr }`
             let line = self.cur_line();
+            let start = self.cur_span().start;
             let e = self.parse_expr(0)?;
-            vec![Spanned { line, node: Stmt::Return(Some(e)) }]
+            let span = start..self.prev_end();
+            vec![Spanned { line, span, node: Stmt::Return(Some(e)) }]
         } else {
             self.parse_block()?
         };
@@ -206,18 +208,18 @@ impl Parser {
             // v0.3 keywords em posição de EXPRESSÃO comportam-se como identificadores.
             // Permite `let model = ...`, `model.generate(...)`, `graph.nodes` etc.
             // A disambiguação com declarações de topo (parse_item_into) é por contexto.
-            Some(Token::Model)      => Ok(Expr::Ident("model".into())),
-            Some(Token::Graph)      => Ok(Expr::Ident("graph".into())),
-            Some(Token::Dataset)    => Ok(Expr::Ident("dataset".into())),
-            Some(Token::Checkpoint) => Ok(Expr::Ident("checkpoint".into())),
-            Some(Token::Struct)     => Ok(Expr::Ident("struct".into())),
-            Some(Token::Impl)       => Ok(Expr::Ident("impl".into())),
+            Some(Token::Model)      => Ok(Expr::Ident("model".into(), self.prev_span())),
+            Some(Token::Graph)      => Ok(Expr::Ident("graph".into(), self.prev_span())),
+            Some(Token::Dataset)    => Ok(Expr::Ident("dataset".into(), self.prev_span())),
+            Some(Token::Checkpoint) => Ok(Expr::Ident("checkpoint".into(), self.prev_span())),
+            Some(Token::Struct)     => Ok(Expr::Ident("struct".into(), self.prev_span())),
+            Some(Token::Impl)       => Ok(Expr::Ident("impl".into(), self.prev_span())),
             Some(Token::Ident(s)) => {
                 // Literal de struct `Nome { campo: valor, ... }` — só fora de condições.
                 if self.peek() == Some(&Token::LBrace) && !self.no_struct_literal {
                     self.parse_struct_lit(s)
                 } else {
-                    Ok(Expr::Ident(s))
+                    Ok(Expr::Ident(s, self.prev_span()))
                 }
             }
             // Função anónima: `fn(params) { ... }` ou `fn(params) => expr`.
