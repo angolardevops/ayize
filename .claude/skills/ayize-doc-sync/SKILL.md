@@ -35,7 +35,7 @@ grep -n "fn " ayize-lang/crates/ayize-stdlib/src/<modulo>.rs | grep "^pub" | hea
 **Assinaturas críticas (verificar sempre):**
 - `gpt.new` → 7 params: `(vocab, d, block, hidden, heads, n_layers, seed)`
 - `model.train(data:, epochs:, lr:)` → `TrainResult` → `.loss`, `.accuracy`, `.epochs`
-- `model.generate(prompt_ids, max_tokens:, temperature:)` → `GenerationResult` → `.token_ids`
+- `model.generate(prompt_ids, max_tokens:, temperature:)` → `GenerationResult` → `.tokens`, `.length`
 - `infer clf on input` (não `.predict()`)
 - `train clf { … }` (não `.train(…)`)
 

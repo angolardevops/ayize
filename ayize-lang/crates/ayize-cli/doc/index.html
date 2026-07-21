@@ -978,7 +978,7 @@ O parâmetro <code>layers:</code> cria realmente N blocos (antes era sempre 1).<
   <tr><td><code>train</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>treino next-token (named args) → <code>.loss</code></td></tr>
   <tr><td><code>finetune</code></td><td><code>(data:, epochs:, lr:) → TrainResult</code></td><td>fine-tuning com named args</td></tr>
   <tr><td><code>finetune_instructions</code></td><td><code>(pairs, steps, lr) → map</code></td><td>instruction-tuning (loss mascarada)</td></tr>
-  <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.token_ids, .token_count</code></td></tr>
+  <tr><td><code>generate</code></td><td><code>(prompt_ids, max_tokens:?, temperature:?) → GenerationResult</code></td><td><code>.tokens, .length</code></td></tr>
   <tr><td><code>generate_text</code></td><td><code>(prompt: str, max_tokens:?, temperature:?) → GenerationResult</code></td><td>text-in text-out</td></tr>
   <tr><td><code>features</code></td><td><code>(ids: list[int]) → list[float]</code></td><td>vector de embedding do último token</td></tr>
   <tr><td><code>chat</code></td><td><code>(system:?) → ChatSession</code></td><td>sessão conversacional com histórico</td></tr>
@@ -1026,16 +1026,16 @@ fn main() {
 import tokenizer
 
 fn main() {
-    let corpus = "ayize treina llms. " * 3
+    let corpus = "ayize treina llms. ".repeat(3)
     let tok = tokenizer.char(corpus)
     let ids = tok.encode(corpus)
     // seq_len = ids.len() para o modelo caber a sequência completa
     let m = gpt.new(tok.vocab_size(), 32, ids.len(), 64, 4, 1, 7)
-    let r = m.train(ids, 200, 0.02)
+    let r = m.train(data: ids, epochs: 200, lr: 0.02)   // named → TrainResult (.loss)
     print("treino: loss ${r.loss}")
 
     let out = m.generate(tok.encode("ayize "), max_tokens: 16, temperature: 0.0)
-    print("gerado: ${tok.decode(out.token_ids)}")
+    print("gerado: ${tok.decode(out.tokens)}")
 }</code></pre>
 <p class="note ai">As mesmas operações expressam-se de forma AI-native: <code>train clf { data: ds,
 epochs: 400, lr: 0.02 }</code> em vez de <code>clf.train(...)</code>, e

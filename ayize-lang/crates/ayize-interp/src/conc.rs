@@ -45,6 +45,22 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
 /// Converte um `Value` no seu equivalente transferível. Erro para tipos que não
 /// podem cruzar um canal (closures, structs, objetos da stdlib, …).
 pub fn to_owned(v: &Value) -> Result<OwnedValue, String> {
+    to_owned_guarded(v, &mut Vec::new())
+}
+
+/// `to_owned` com deteção de CICLOS por identidade de `Rc` (mesmo guard que o
+/// `display`/`==` já têm): uma lista/mapa auto-referente (`a.push(a)`) não tem cópia
+/// finita, por isso NÃO pode atravessar um canal — devolve E0571 em vez de recursar
+/// até ao *stack overflow* (que abortava o processo com SIGABRT, violando a
+/// invariante #1 "erros nunca silenciosos, nunca pânico"). Só List/Map podem formar
+/// ciclos (têm `RefCell`); tuplos são imutáveis e os restantes tipos ou são folhas
+/// ou caem no `other` (E0571) antes de qualquer recursão.
+fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, String> {
+    let cyclic = || {
+        format!("{}: a cyclic value cannot cross a channel \
+             (channels transfer data by copy — a self-referential list/map has no finite copy)",
+            Code::E0571.as_str())
+    };
     Ok(match v {
         Value::Nil => OwnedValue::Nil,
         Value::Int(n) => OwnedValue::Int(*n),
@@ -52,15 +68,32 @@ pub fn to_owned(v: &Value) -> Result<OwnedValue, String> {
         Value::Bool(b) => OwnedValue::Bool(*b),
         Value::Str(s) => OwnedValue::Str((**s).clone()),
         Value::List(xs) => {
-            OwnedValue::List(xs.borrow().iter().map(to_owned).collect::<Result<_, _>>()?)
+            let ptr = Rc::as_ptr(xs) as *const ();
+            if seen.contains(&ptr) {
+                return Err(cyclic());
+            }
+            seen.push(ptr);
+            let r = xs.borrow().iter().map(|x| to_owned_guarded(x, seen)).collect::<Result<_, _>>();
+            seen.pop();
+            OwnedValue::List(r?)
         }
-        Value::Tuple(xs) => OwnedValue::Tuple(xs.iter().map(to_owned).collect::<Result<_, _>>()?),
-        Value::Map(m) => OwnedValue::Map(
-            m.borrow()
+        Value::Tuple(xs) => {
+            OwnedValue::Tuple(xs.iter().map(|x| to_owned_guarded(x, seen)).collect::<Result<_, _>>()?)
+        }
+        Value::Map(m) => {
+            let ptr = Rc::as_ptr(m) as *const ();
+            if seen.contains(&ptr) {
+                return Err(cyclic());
+            }
+            seen.push(ptr);
+            let r = m
+                .borrow()
                 .iter()
-                .map(|(k, v)| Ok::<_, String>((k.clone(), to_owned(v)?)))
-                .collect::<Result<_, _>>()?,
-        ),
+                .map(|(k, v)| Ok::<_, String>((k.clone(), to_owned_guarded(v, seen)?)))
+                .collect::<Result<_, _>>();
+            seen.pop();
+            OwnedValue::Map(r?)
+        }
         Value::Channel(id) => OwnedValue::Chan(*id),
         // Handles por id (fila/sockets): atravessam por valor (registo global).
         Value::Object { type_name, data }
@@ -396,6 +429,22 @@ mod tests {
     #[test]
     fn deadlock_is_an_error_not_a_hang() {
         assert!(crate::try_run("fn main(){ let c=chan(1)  return <- c }").is_err());
+    }
+
+    #[test]
+    fn cyclic_value_cannot_cross_a_channel() {
+        // `a.push(a)` cria uma lista auto-referente. Enviá-la por um canal recursava
+        // no `to_owned` até ao *stack overflow* (SIGABRT, exit 134) — um pânico de
+        // safe-code que violava a invariante #1. Agora o guard de ciclos devolve E0571.
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let xs = Rc::new(RefCell::new(vec![crate::Value::Int(1), crate::Value::Int(2)]));
+        xs.borrow_mut().push(crate::Value::List(xs.clone())); // o ciclo
+        let err = super::to_owned(&crate::Value::List(xs.clone())).unwrap_err();
+        assert!(err.contains("E0571"), "esperava E0571, veio: {err}");
+        assert!(err.contains("cyclic"), "a mensagem devia nomear o ciclo: {err}");
+        // desfaz o ciclo para o `Rc` poder libertar (o teste não deve vazar de propósito).
+        xs.borrow_mut().pop();
     }
 
     #[test]

@@ -246,20 +246,6 @@ fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
     })
 }
 
-/// Como `rt`, mas com o span EXACTO da expressão que falhou (o caret aponta ali,
-/// não ao statement inteiro). `#[cold]`: a construção fica fora do frame quente.
-#[cold]
-#[inline(never)]
-fn rt_at(code: crate::codes::Code, msg: impl Into<String>, span: &ayize_lexer::Span) -> Control {
-    let span = if span.end > span.start { span.clone() } else { current_span() };
-    Control::Error(RuntimeError {
-        code: code.as_str().to_string(),
-        msg: msg.into(),
-        span,
-        trace: snapshot_trace(),
-    })
-}
-
 /// Converte o erro (String) de uma função nativa de módulo num `Control::Error`.
 /// Se a mensagem começar com um código **válido** (`E0549: ...`, reconhecido pelo
 /// enum `Code`), respeita-o; senão usa o genérico `E0531`. A validação garante que

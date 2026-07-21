@@ -705,7 +705,8 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
     }
     match run_file_diag(path) {
         Ok(out) => {
-            if out != "Nil" { println!("{out}"); }
+            // `run_file_diag` rende agora com `value::display` (nil minúsculo).
+            if out != "nil" { println!("{out}"); }
             ExitCode::SUCCESS
         }
         Err(e) => {

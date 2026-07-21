@@ -492,9 +492,12 @@ pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f64) -> (f64
 }
 
 /// Treina sobre um **lote** de sequências (mini-batch SGD). Por passo: soma as
-/// loss de cada sequência num único grafo, faz a média e propaga uma só vez —
-/// o gradiente é exactamente a média dos gradientes do lote, o que estabiliza o
-/// treino vs. uma sequência de cada vez. Devolve (loss_média_inicial, final).
+/// loss de cada sequência que CONTRIBUI (>= 2 tokens) num único grafo, faz a média
+/// sobre essas sequências e propaga uma só vez — o gradiente é a média dos
+/// gradientes das sequências contribuintes, o que estabiliza o treino vs. uma
+/// sequência de cada vez. Sequências com < 2 tokens são saltadas E excluídas do
+/// divisor (senão a loss e o gradiente ficariam sub-escalados). Devolve
+/// (loss_média_inicial, final).
 ///
 /// Decisão de design: em vez de tensores 3D `[B, T, C]` com broadcasting (que
 /// exigiriam reescrever todo o autograd), acumulamos sobre o grafo do lote. O
@@ -503,7 +506,6 @@ pub fn train_next_token(gpt: &Gpt, ids: &[usize], steps: usize, lr: f64) -> (f64
 pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f64, f64) {
     use crate::optim::Adam;
     if batch.is_empty() { return (0.0, 0.0); }
-    let b = batch.len() as f64;
     let mut opt = Adam::new(gpt.params(), lr);
     let mut rng = Rng::new(1234);
     let (mut first, mut last) = (0.0, 0.0);
@@ -511,6 +513,7 @@ pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f
         opt.zero_grad();
         // soma as loss das sequências do lote num único grafo
         let mut total: Option<Var> = None;
+        let mut contrib = 0usize; // sequências que REALMENTE contribuíram (>= 2 tokens)
         for ids in batch {
             // Cada sequência deve ter >= 2 tokens e caber no block_size.
             if ids.len() < 2 { continue; }
@@ -520,12 +523,16 @@ pub fn train_batch(gpt: &Gpt, batch: &[Vec<usize>], steps: usize, lr: f64) -> (f
             let inputs = &ids[..ids.len() - 1];
             let targets: Vec<usize> = ids[1..].to_vec();
             let ce = ag::cross_entropy(&gpt.forward_train(inputs, &mut rng), &targets);
+            contrib += 1;
             total = Some(match total {
                 None => ce,
                 Some(acc) => ag::add(&acc, &ce),
             });
         }
-        let loss = ag::scale(&match total { Some(t) => t, None => { return (0.0, 0.0); } }, 1.0 / b); // média do lote
+        // Média SOBRE AS SEQUÊNCIAS CONTRIBUINTES — não sobre batch.len(): dividir pelo
+        // total (incluindo as saltadas) sub-escalaria a loss e o gradiente. Se nenhuma
+        // contribuiu, `total` é None e saímos cedo (contrib > 0 garantido no scale).
+        let loss = ag::scale(&match total { Some(t) => t, None => { return (0.0, 0.0); } }, 1.0 / contrib as f64);
         last = loss.value().data[0];
         if k == 0 {
             first = last;

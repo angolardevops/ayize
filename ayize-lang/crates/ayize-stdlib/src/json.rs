@@ -319,7 +319,16 @@ impl Parser<'_> {
             Some(b't') | Some(b'f') => self.boolean(),
             Some(b'n') => self.null(),
             Some(c) if c == b'-' || c.is_ascii_digit() => self.number(),
-            other => Err(self.err(format!("unexpected token: {other:?}"))),
+            // Nomeia o CARÁCTER, não o byte cru: um `}` inesperado deve ler-se
+            // `'}'`, não `Some(125)` (Debug de `Option<u8>`) a vazar para o utilizador.
+            other => {
+                let what = match other {
+                    Some(b) if b.is_ascii_graphic() => format!("'{}'", b as char),
+                    Some(b) => format!("byte 0x{b:02x}"),
+                    None => "end of input".to_string(),
+                };
+                Err(self.err(format!("unexpected token: {what}")))
+            }
         }
     }
 

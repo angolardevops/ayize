@@ -67,7 +67,7 @@ When expanding a stub parte, each subsystem needs:
 Before writing any .az code snippet, verify against the current source:
 - `gpt.new(vocab, d, block, hidden, heads, n_layers, seed)` — 7 parameters
 - `model.train(data:, epochs:, lr:)` → `TrainResult` with `.loss`, `.accuracy`, `.epochs`
-- `model.generate(prompt_ids, max_tokens:, temperature:)` → `GenerationResult` with `.token_ids`
+- `model.generate(prompt_ids, max_tokens:, temperature:)` → `GenerationResult` with `.tokens`, `.length`
 - `infer clf on input` (not `clf.predict(input)`)
 - `train clf { data: ds, epochs: N, lr: N }` (not `clf.train(...)`)
 

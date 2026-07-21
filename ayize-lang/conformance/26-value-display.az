@@ -1,0 +1,7 @@
+// O valor de retorno de `main` é renderizado com `value::display` — a MESMA função do
+// REPL e do JIT — e não com o `Debug` do enum interno. Uma lista aninhada imprime
+// `[1, 2, [3, 4]]`, não `List([Int(1), Int(2), List([Int(3), Int(4)])])`. (Ronda 5:
+// fix do Debug-leak no caminho `ayize run`, revisor Guido.)
+fn main() {
+    return [1, 2, [3, 4]]
+}

@@ -94,7 +94,17 @@ pub fn parse(src: &str) -> Result<Json, String> {
     }
     let mut i = 0;
     let base = lines[0].indent;
-    parse_node(&mut lines, &mut i, base, 0)
+    let node = parse_node(&mut lines, &mut i, base, 0)?;
+    // Nenhuma linha significativa pode ficar por consumir. Se `parse_node` parou antes
+    // do fim, é porque uma linha não alinha com nenhum bloco aberto (indentação
+    // inconsistente) — o input NÃO é representável. Erra em vez de o descartar em
+    // silêncio (o YAML era o único dos três parsers que engolia lixo; agora os três
+    // — json/toml/yaml — recusam input malformado de forma consistente).
+    if i < lines.len() {
+        return Err(e_at(lines[i].line,
+            "inconsistent indentation (line does not align with any open block)"));
+    }
+    Ok(node)
 }
 
 fn parse_node(lines: &mut Vec<Line>, i: &mut usize, indent: usize, depth: usize) -> Result<Json, String> {
@@ -594,5 +604,20 @@ server:
         let j = parse("port: 8080\n").unwrap();
         let s = to_string(&j).unwrap();
         assert!(s.contains("port: 8080") && !s.contains("8080.0"), "saiu: {s}");
+    }
+
+    #[test]
+    fn indentacao_inconsistente_erra_nao_engole() {
+        // Antes o YAML devolvia `Ok({a: 1})` e descartava `b: 2`/`bad_indent` em
+        // silêncio — o único dos três parsers (json/toml/yaml) que engolia lixo. Agora
+        // uma linha que não alinha com nenhum bloco aberto é um erro (invariante #1).
+        let r = parse("a: 1\n  b: 2\n bad_indent\n");
+        assert!(r.is_err(), "input malformado devia errar, veio: {r:?}");
+        let e = r.unwrap_err();
+        assert!(e.contains("indentation") || e.contains("indentação"), "veio: {e}");
+        // YAML bem-formado continua a fazer parse na íntegra.
+        let ok = parse("a: 1\nb:\n  c: 2\n").unwrap();
+        assert_eq!(ok.get("a"), Some(&Json::Int(1)));
+        assert!(ok.get("b").is_some());
     }
 }
