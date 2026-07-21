@@ -12,7 +12,7 @@ pub mod sched;
 pub mod value;
 
 pub use env::{assign, child, global, lookup, Env};
-pub use eval::{call, eval_expr, exec_block, Control, Flow, RuntimeError};
+pub use eval::{call, eval_expr, exec_block, Control, Flow, RunError, RuntimeError};
 pub use value::Value;
 
 use ayize_parser::Parser;
@@ -575,6 +575,18 @@ pub(crate) fn run_loaded(g: Env) -> Result<Value, String> {
     call(main, vec![]).map_err(|e| e.into_message())
 }
 
+/// Como `run_loaded`, mas preserva o erro ESTRUTURADO (`RunError`, com o span real)
+/// em vez de o achatar para `String` — para o caminho do CLI que desenha o caret.
+pub(crate) fn run_loaded_diag(g: Env) -> Result<Value, RunError> {
+    let main = lookup(&g, "main").ok_or_else(|| RunError {
+        code: "E0526".to_string(),
+        msg: "missing the `fn main` function".to_string(),
+        span: (0, 0),
+        trace: Vec::new(),
+    })?;
+    call(main, vec![]).map_err(RunError::from)
+}
+
 /// Corre um programa sem entrar em pânico: carrega-o e chama `main()`.
 /// Um erro de execução (ex.: divisão por zero) volta como `String` legível com o
 /// código e a causa raiz — em vez de produzir um resultado errado em silêncio.
@@ -588,6 +600,24 @@ pub fn try_run_file(path: &Path) -> Result<Value, String> {
         .map_err(|e| format!("could not read '{}': {e}", path.display()))?;
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     conc::run_program(&src, Some(base))
+}
+
+/// Como `try_run`, mas devolve o erro ESTRUTURADO (`RunError`) — o CLI usa-o para
+/// o caret a partir do span real. Um deadlock da própria `main` vira um `RunError`.
+pub fn try_run_diag(src: &str) -> Result<Value, RunError> {
+    conc::run_program_diag(src, None)
+}
+
+/// Como `try_run_file`, mas com o erro ESTRUTURADO (`RunError`).
+pub fn try_run_file_diag(path: &Path) -> Result<Value, RunError> {
+    let src = std::fs::read_to_string(path).map_err(|e| RunError {
+        code: "E0536".to_string(),
+        msg: format!("could not read '{}': {e}", path.display()),
+        span: (0, 0),
+        trace: Vec::new(),
+    })?;
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    conc::run_program_diag(&src, Some(base))
 }
 
 /// Constrói o environment do REPL: global com os nativos (sem correr `main`).
