@@ -148,7 +148,7 @@
 <main>
 <div class="wrap">
 <header>
-  <h1>Ayize <span class="v">· internals & desenvolvimento · v0.43.0</span></h1>
+  <h1>Ayize <span class="v">· internals & desenvolvimento · v0.48.0</span></h1>
   <p class="tag">Como a Ayize é construída em Rust — código real, anotado, com exemplos <code>.az</code> lado a lado.</p>
   <p>
     <span class="pill rs">Rust 2021</span>
@@ -1137,6 +1137,7 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
 <table>
   <tr><th>Local</th><th>O que testa</th><th>Comando</th></tr>
   <tr><td><code>ayize-cli/tests/conformance.rs</code></td><td>Testes end-to-end: corre cada <code>conformance/*.az</code> e compara com <code>*.out</code></td><td><code>cargo test -p ayize-cli -- conformance</code></td></tr>
+  <tr><td><code>ayize-cli/tests/examples_smoke.rs</code></td><td>Smoke dos exemplos: corre cada <code>examples/stdlib/*.az</code> marcado <code>CORRE: ayize run</code> e exige exit 0 (não compara stdout — guarda doc honesta sem output reproduzível)</td><td><code>cargo test -p ayize-cli --test examples_smoke</code></td></tr>
   <tr><td><code>ayize-cli/tests/jit_equivalence.rs</code></td><td>JIT ≡ interpretador (mesma saída para o subset numérico)</td><td><code>cargo test --features jit -p ayize-cli -- jit</code></td></tr>
   <tr><td><code>ayize-compiler/tests/mir_equivalence.rs</code></td><td>eval_mir ≡ interpretador (MIR semântica correcta)</td><td><code>cargo test -p ayize-compiler</code></td></tr>
   <tr><td><code>ayize-stdlib/src/autograd.rs</code> (inline)</td><td>Gradient checking numérico: gradientes analíticos vs diferenças finitas</td><td><code>cargo test -p ayize-stdlib -- gradient</code></td></tr>

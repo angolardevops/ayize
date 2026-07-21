@@ -154,7 +154,7 @@
 <main>
 <div class="wrap">
 <header>
-  <h1>Ayize <span class="v">· documentação oficial · v0.43.0 (linguagem v0.3)</span></h1>
+  <h1>Ayize <span class="v">· documentação oficial · v0.48.0 (linguagem v0.3)</span></h1>
   <p class="tag">Uma linguagem de programação <em>AI-native</em>: o <strong>SQL para a inteligência artificial</strong>.</p>
   <p>
     <span class="pill">interpretador</span><span class="pill">JIT LLVM</span>
@@ -221,7 +221,7 @@ ranking:</p>
 <p>Instala o binário pré-compilado com uma linha — não precisas de compilador nem de mais nada:</p>
 <pre><code class="shell">curl --proto '=https' --tlsv1.2 -sSf \
   https://raw.githubusercontent.com/angolardevops/ayize-releases/main/install.sh | sh
-ayize --version    # ayize 0.43.0</code></pre>
+ayize --version    # ayize 0.48.0</code></pre>
 <p>Para treino acelerado na GPU, define <code>AYIZE_GPU</code> ao instalar:</p>
 <pre><code class="shell"># NVIDIA (CUDA)
 ... | AYIZE_GPU=cuda sh
@@ -1910,8 +1910,10 @@ fn main() {
   <tr><td><code>net.listen(addr) -&gt; Result&lt;TcpListener&gt;</code></td><td>escuta TCP (<code>addr:0</code> = porta efémera)</td></tr>
   <tr><td><code>net.udp_bind(addr) -&gt; Result&lt;UdpSocket&gt;</code></td><td>cria um socket UDP</td></tr>
 </table>
-<p><code>TcpStream</code>: <code>send(bytes)</code>, <code>recv(max)</code>, <code>set_timeout(ms)</code>,
-<code>close()</code>. <code>TcpListener</code>: <code>accept() -&gt; Result&lt;(TcpStream, string)&gt;</code>.</p>
+<p><code>TcpStream</code>: <code>send(bytes)</code>, <code>recv(max)</code>, <code>local_addr()</code>,
+<code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>close()</code>. <code>TcpListener</code>:
+<code>accept() -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code> (lê a porta
+efémera atribuída quando ligaste com <code>:0</code>).</p>
 <pre><code>import net
 fn main() {
     let s = net.dial("example.com:80")?
@@ -2237,7 +2239,7 @@ bibliotecas noutras linguagens cabe numa expressão — <code class="t-ai">train
 gramática, com erros explícitos e um único binário.</p>
 
 <footer>
-  Ayize · documentação oficial · v0.43.0 (linguagem v0.3) · servida por <code>ayize serve doc</code>.
+  Ayize · documentação oficial · v0.48.0 (linguagem v0.3) · servida por <code>ayize serve doc</code>.
   Escrita em português; código em Ayize. Para a referência canónica completa, ver
   <code>LANGUAGE.md</code> e <code>MODULES.md</code>.
 </footer>
