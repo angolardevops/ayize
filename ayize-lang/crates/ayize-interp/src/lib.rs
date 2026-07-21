@@ -1157,7 +1157,7 @@ mod r7_data_tests {
         assert_eq!(try_run("fn main(){ return set{1,2} == set{1,2,3} }").unwrap(), Value::Bool(false));
         // iteração (for-in): a dedup deixa {5,7}, cuja soma é 12
         assert_eq!(
-            try_run("fn main(){ let t=0 for x in set{5,5,7} { t = t + x } return t }").unwrap(),
+            try_run("fn main(){ let mut t=0 for x in set{5,5,7} { t = t + x } return t }").unwrap(),
             Value::Int(12)
         );
     }
