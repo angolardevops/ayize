@@ -771,6 +771,7 @@ impl Parser {
     /// `graph Nome { nó -> nó -> transformação(args) -> nó }`.
     fn parse_graph_decl(&mut self, doc: Option<String>) -> Result<GraphDecl, ParseError> {
         self.expect(Token::Graph)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut nodes: Vec<GraphNode> = Vec::new();
@@ -793,12 +794,13 @@ impl Parser {
             if !self.eat(&Token::Arrow) { break; }
         }
         self.expect(Token::RBrace)?;
-        Ok(GraphDecl { name, nodes, doc })
+        Ok(GraphDecl { name, name_span, nodes, doc })
     }
 
     /// `dataset Nome { source: expr, transform: expr, split: expr }`.
     fn parse_dataset_decl(&mut self, doc: Option<String>, annotations: Vec<String>) -> Result<DatasetDecl, ParseError> {
         self.expect(Token::Dataset)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
@@ -810,12 +812,13 @@ impl Parser {
             self.eat(&Token::Comma);
         }
         self.expect(Token::RBrace)?;
-        Ok(DatasetDecl { name, fields, annotations, doc })
+        Ok(DatasetDecl { name, name_span, fields, annotations, doc })
     }
 
     /// `checkpoint Nome { model: Expr, path: "...", every: n }`.
     fn parse_checkpoint_decl(&mut self, doc: Option<String>) -> Result<CheckpointDecl, ParseError> {
         self.expect(Token::Checkpoint)?;
+        let name_span = self.cur_span();
         let name = self.ident()?;
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
@@ -827,7 +830,7 @@ impl Parser {
             self.eat(&Token::Comma);
         }
         self.expect(Token::RBrace)?;
-        Ok(CheckpointDecl { name, fields, doc })
+        Ok(CheckpointDecl { name, name_span, fields, doc })
     }
 
     /// `type Nome [: C1, C2] { campo: Tipo ... fn metodo(self, ...) {...} ... }`
