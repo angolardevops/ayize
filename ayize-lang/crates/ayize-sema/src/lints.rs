@@ -16,6 +16,8 @@
 //! - W0014: `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`).
 //! - W0015: operando booleano literal redundante (`x && true`, `x || false`, `!true`).
 //! - W0016: chave duplicada num literal de mapa / elemento duplicado em `set{...}`.
+//! - W0021: `type` de registo DEPRECADO — usa `struct` + `impl` (corrige com `ayize fix`).
+//!   Substitui o antigo W0020 ("consider struct"), agora subsumido pela deprecação.
 //!
 //! O W0009 (`mut` desnecessário) e o W0017 (re-atribuição de ligação sem `mut`;
 //! erro planeado para a v0.5) vivem no resolver, que conhece as re-atribuições.
@@ -46,15 +48,24 @@ pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
         for m in &t.methods {
             lint_function(m, &result_fns, &mut out);
         }
-        // W0020: `type T { }` sem métodos inline — preferir `struct T { }` (v0.3)
-        // `type` com métodos inline é válido mas `struct` + `impl` é o padrão canónico.
-        if t.methods.is_empty() && !t.fields.is_empty() {
+        // W0021: `type` de registo (com campos e/ou métodos inline) está DEPRECADO —
+        // usa `struct N { campos }` + `impl N { métodos }`. O `struct`+`impl` atingiu
+        // paridade total com o `type` na v0.44 (contratos, proxy estático, JIT/AOT, LSP),
+        // por isso o `type` de registo torna-se um ERRO na v0.5. Corrige com `ayize fix`.
+        // (Substitui o antigo W0020 "consider struct", agora subsumido por esta deprecação.)
+        // NÃO avisa num `type` vazio (`type N {}`) — reservado a uma futura forma de alias.
+        if !t.fields.is_empty() || !t.methods.is_empty() {
+            let impl_hint = if t.methods.is_empty() {
+                String::new()
+            } else {
+                format!(" + `impl {} {{ ... }}` for methods", t.name)
+            };
             out.push(Diagnostic::warn_span(
-                "W0020",
+                "W0021",
                 format!(
-                    "type `{}` has fields but no inline methods — consider `struct {} {{ ... }}`\
-                     \n  hint: in v0.3+, `struct` is preferred for pure data; use `impl Contract for {}` for behaviour",
-                    t.name, t.name, t.name
+                    "record `type {n}` is deprecated — use `struct {n} {{ ... }}`{impl_hint}; \
+                     run `ayize fix` to migrate (becomes an error in v0.5)",
+                    n = t.name,
                 ),
                 &t.name_span,
             ));
@@ -1292,5 +1303,39 @@ mod tests {
             !d.iter().any(|x| x.code == "W0013"),
             "alias distinto não dispara: {d:?}"
         );
+    }
+
+    // --- W0021 deprecação do `type` de registo -----------------------------
+    #[test]
+    fn w0021_record_type_com_metodos() {
+        let d = codes("type Conta { saldo: int  fn dep(self) -> int { return self.saldo } }");
+        assert!(d.contains(&"W0021"), "esperava W0021, veio {d:?}");
+    }
+
+    #[test]
+    fn w0021_record_type_so_campos() {
+        let d = codes("type Ponto { x: int  y: int }");
+        assert!(d.contains(&"W0021"), "esperava W0021 (só campos), veio {d:?}");
+    }
+
+    #[test]
+    fn w0021_e_aviso_nao_erro() {
+        let d = lint("type Ponto { x: int }");
+        let w: Vec<_> = d.iter().filter(|x| x.code == "W0021").collect();
+        assert_eq!(w.len(), 1, "exactamente 1 W0021, veio {d:?}");
+        assert!(!w[0].is_error(), "W0021 é aviso, não erro (até v0.5)");
+    }
+
+    #[test]
+    fn w0021_struct_nao_dispara() {
+        let d = codes("struct Ponto { x: int }");
+        assert!(!d.contains(&"W0021"), "`struct` é a forma canónica, não avisa: {d:?}");
+    }
+
+    #[test]
+    fn w0021_type_vazio_nao_dispara() {
+        // `type N {}` sem campos nem métodos — reservado a uma futura forma de alias.
+        let d = codes("type Vazio { }");
+        assert!(!d.contains(&"W0021"), "`type` vazio não dispara: {d:?}");
     }
 }

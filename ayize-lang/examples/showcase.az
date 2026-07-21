@@ -11,9 +11,12 @@ import nn
 import linalg
 
 // ── structs + métodos ───────────────────────────────────────────────────────
-type Stats {
+struct Stats {
     n: int
     media: float
+}
+
+impl Stats {
     fn descreve(self) { return "n=${self.n}, média=${self.media}" }
 }
 
