@@ -6,7 +6,7 @@
 mod fmt;
 mod pkg;
 
-use ayize_driver::{analyse, run_benches, run_file_display, run_tests, run_tests_v2, DriverError};
+use ayize_driver::{analyse, run_benches, run_file_diag, run_tests, run_tests_v2, DriverError};
 use ayize_interp::TestOutcomeV2;
 use ayize_sema::{Diagnostic, Severity};
 use clap::{Parser, Subcommand};
@@ -690,7 +690,7 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
             }
         }
     }
-    match run_file_display(path) {
+    match run_file_diag(path) {
         Ok(out) => {
             if out != "Nil" { println!("{out}"); }
             ExitCode::SUCCESS
@@ -840,87 +840,79 @@ fn fmt_driver_error(file: &str, e: DriverError) -> String {
 ///   "[Exxxx] mensagem\n  traceback (most recent call last):\n    fn_name (line N)"
 ///
 /// Transforma em Python-style com a linha do código extraída do source.
-fn fmt_runtime_error(file: &str, src: &str, e: &str) -> String {
-    // Extrair linha do traceback: "    nome (line N)"
-    let line_num: Option<usize> = e.lines()
-        .rev()
-        .find(|l| l.contains("(line "))
-        .and_then(|l| {
-            let start = l.find("(line ")? + 6;
-            let end = l[start..].find(')')?;
-            l[start..start + end].trim().parse().ok()
-        });
-    let fn_name: Option<&str> = e.lines()
-        .rev()
-        .find(|l| l.contains("(line "))
-        .and_then(|l| l.split_whitespace().next());
-
-    // Mensagem de erro principal (primeira linha)
-    let err_line = e.lines().next().unwrap_or(e).trim();
-    // Remover o traceback — fica só a mensagem
-    let msg_clean = e.lines()
-        .take_while(|l| !l.trim().starts_with("traceback"))
-        .collect::<Vec<_>>()
-        .join("\n")
-        .trim()
-        .to_string();
-
+fn fmt_runtime_error(file: &str, src: &str, e: &ayize_interp::RunError) -> String {
     let mut out = String::from("Traceback (most recent call last):\n");
 
-    if let Some(ln) = line_num {
-        let in_fn = fn_name.map(|f| format!(", in {f}")).unwrap_or_default();
-        out.push_str(&format!("  File \"{file}\", line {ln}{in_fn}\n"));
-        // Mostrar a linha do código e o caret
-        if let Some(line_text) = src.lines().nth(ln.saturating_sub(1)) {
-            out.push_str(&format!("    {line_text}\n"));
-            // Caret debaixo da primeira expressão de chamada de método (heurística simples)
-            let col = line_text.find('.').unwrap_or(0);
-            let mark_len = line_text.len().saturating_sub(col).clamp(1, 20);
-            out.push_str(&format!("    {}{}\n", " ".repeat(col), "^".repeat(mark_len)));
+    // O frame mais interno com posição conhecida dá o nome da função (para o cabeçalho
+    // estilo Python). O caret vem do SPAN estruturado do erro — o ponto exacto,
+    // não a heurística do primeiro `.` da linha (apagada).
+    let inner_fn: Option<&str> = e.trace.iter().rev().find(|(_, l, _)| *l > 0).map(|(n, _, _)| n.as_str());
+
+    let (s, e_end) = e.span;
+    if e_end > s {
+        // Contexto de fonte + caret vindos do span real (o mesmo renderer dos
+        // erros estáticos: File/linha/coluna/caret sublinhando o intervalo exacto).
+        let ctx = ayize_lexer::fmt_source_context(src, s, e_end, file);
+        // fmt_source_context já traz "File ...\n  linha\n  caret"; anexa o `, in fn`
+        // ao cabeçalho se soubermos a função.
+        if let Some(f) = inner_fn {
+            out.push_str(&ctx.replacen('\n', &format!(", in {f}\n"), 1));
+        } else {
+            out.push_str(&ctx);
+        }
+        if !out.ends_with('\n') {
+            out.push('\n');
         }
     } else {
+        // Sem span (erro fora de fonte): só o ficheiro.
         out.push_str(&format!("  File \"{file}\"\n"));
     }
 
-    out.push_str(&msg_clean);
+    out.push_str(&format!("[{}] {}", e.code, e.msg));
 
-    // Acrescentar dica para erros comuns
-    if let Some(hint) = runtime_hint(err_line) {
+    // Dica contextual — chaveada no CÓDIGO do erro (não no texto da mensagem).
+    if let Some(hint) = runtime_hint_for_code(&e.code, &e.msg) {
         out.push_str(&format!("\n  hint: {hint}"));
     }
     out
 }
 
-/// Dicas contextuais para erros de runtime comuns.
-fn runtime_hint(msg: &str) -> Option<&'static str> {
+/// Dicas contextuais para erros de runtime — chaveadas no CÓDIGO do erro (estável),
+/// não em `msg.contains(...)` (que quebra ao reformular a mensagem ou em PT). O único
+/// olhar à mensagem é para escolher QUAL lista de métodos mostrar no "has no method"
+/// — selecção de dados, não reconstrução de estrutura.
+fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
     let pt = use_pt();
-    if msg.contains("has no method") {
-        if msg.contains("map") {
-            return Some(if pt { "métodos de mapa disponíveis: get, keys, values, len, remove" }
-                        else   { "available map methods: get, keys, values, len, remove" });
+    match code {
+        // "has no method" — o tipo do receptor está na mensagem; escolhe a lista.
+        "E0542" | "E0543" => {
+            if msg.contains("map") {
+                Some(if pt { "métodos de mapa disponíveis: get, keys, values, len, remove" }
+                     else   { "available map methods: get, keys, values, len, remove" })
+            } else if msg.contains("list") || msg.contains("List") {
+                Some(if pt { "métodos de lista disponíveis: len, push, pop, map, filter, find, sort, contains, join" }
+                     else   { "available list methods: len, push, pop, map, filter, find, sort, contains, join" })
+            } else if msg.contains("string") || msg.contains("Str") {
+                Some(if pt { "métodos de string: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" }
+                     else   { "string methods: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" })
+            } else {
+                None
+            }
         }
-        if msg.contains("list") || msg.contains("List") {
-            return Some(if pt { "métodos de lista disponíveis: len, push, pop, map, filter, find, sort, contains, join" }
-                        else   { "available list methods: len, push, pop, map, filter, find, sort, contains, join" });
-        }
-        if msg.contains("string") || msg.contains("Str") {
-            return Some(if pt { "métodos de string: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" }
-                        else   { "string methods: len, trim, upper, lower, split, contains, starts_with, ends_with, replace, to_int, to_float" });
-        }
+        // Nome desconhecido em runtime.
+        "E0420" | "E0425" | "E0426" =>
+            Some(if pt { "verifica se a variável foi declarada com `let nome = valor` antes de ser usada" }
+                 else   { "check that the variable was declared with `let name = value` before use" }),
+        // Valor não-chamável.
+        "E0530" =>
+            Some(if pt { "apenas funções e closures podem ser chamadas com `(...)` — verifica o tipo do valor" }
+                 else   { "only functions and closures can be called with `(...)` — check the value's type" }),
+        // Índice fora dos limites.
+        "E0502" =>
+            Some(if pt { "índices de lista começam em 0; usa índices negativos para contar do fim (-1 = último)" }
+                 else   { "list indices start at 0; use negative indices to count from the end (-1 = last)" }),
+        _ => None,
     }
-    if msg.contains("not found") || msg.contains("undefined") {
-        return Some(if pt { "verifica se a variável foi declarada com `let nome = valor` antes de ser usada" }
-                    else   { "check that the variable was declared with `let name = value` before use" });
-    }
-    if msg.contains("cannot call") {
-        return Some(if pt { "apenas funções e closures podem ser chamadas com `(...)` — verifica o tipo do valor" }
-                    else   { "only functions and closures can be called with `(...)` — check the value's type" });
-    }
-    if msg.contains("index out of bounds") || msg.contains("out of range") {
-        return Some(if pt { "índices de lista começam em 0; usa índices negativos para contar do fim (-1 = último)" }
-                    else   { "list indices start at 0; use negative indices to count from the end (-1 = last)" });
-    }
-    None
 }
 
 fn cmd_fmt(path: &str, check: bool) -> ExitCode {

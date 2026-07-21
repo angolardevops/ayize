@@ -203,6 +203,16 @@ pub fn run_file_display(path: &str) -> Result<String, String> {
     })
 }
 
+/// Como `run_file_display`, mas com o erro ESTRUTURADO (`RunError`) — o CLI usa-o
+/// para desenhar o caret a partir do span REAL. `RunError` é `Send`, por isso
+/// atravessa a fronteira do `on_big_stack` sem achatar para `String`.
+pub fn run_file_diag(path: &str) -> Result<String, ayize_interp::RunError> {
+    let p = std::path::PathBuf::from(path);
+    on_big_stack("interpreter", move || {
+        ayize_interp::try_run_file_diag(&p).map(|v| format!("{v:?}"))
+    })
+}
+
 /// Corre todos os testes de um ficheiro (na stack grande). Devolve `TestOutcome`
 /// (compat retroactiva) — usa `run_tests_v2` para o output rico.
 pub fn run_tests(path: &str) -> Result<Vec<ayize_interp::TestOutcome>, String> {

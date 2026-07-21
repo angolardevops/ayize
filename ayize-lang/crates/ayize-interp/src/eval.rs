@@ -28,10 +28,11 @@ impl Drop for DepthGuard {
 }
 
 thread_local! {
-    /// Pilha de frames de chamada activas: `(nome da função, última linha executada)`.
-    /// É fotografada na criação de um erro para formar o **traceback** — o utilizador
-    /// vê *onde* o erro aconteceu e *por que caminho* lá chegou, em vez de só a causa.
-    static FRAMES: RefCell<Vec<(Rc<str>, u32)>> = const { RefCell::new(Vec::new()) };
+    /// Pilha de frames de chamada activas: `(nome da função, última linha, span do
+    /// último statement)`. É fotografada na criação de um erro para formar o
+    /// **traceback** — o utilizador vê *onde* (linha:coluna, via o span de bytes) e
+    /// *por que caminho* lá chegou, em vez de só a causa.
+    static FRAMES: RefCell<Vec<(Rc<str>, u32, ayize_lexer::Span)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Empilha um frame ao entrar numa closure; desempilha sempre ao sair (mesmo em
@@ -45,26 +46,35 @@ impl Drop for FrameGuard {
     }
 }
 
-/// Regista a linha que o frame no topo está a executar (chamado por `exec_block`
-/// antes de cada statement). Linha `0` ("desconhecida") não sobrescreve.
-fn set_current_line(line: u32) {
+/// Regista a linha **e o span** do statement que o frame no topo está a executar
+/// (chamado por `exec_block` antes de cada statement). Linha `0` ("desconhecida")
+/// não sobrescreve. Custo no caminho quente: duas escritas de palavra num
+/// thread-local já tocado — a formatação (linha:coluna) só acontece se nascer um erro.
+fn set_current_pos(line: u32, span: &ayize_lexer::Span) {
     if line == 0 {
         return;
     }
     FRAMES.with(|f| {
         if let Some(top) = f.borrow_mut().last_mut() {
             top.1 = line;
+            top.2 = span.clone();
         }
     });
 }
 
+/// O span do statement corrente no frame do topo (`0..0` se não houver frame ou
+/// span). Usado por `rt()` para ancorar o caret ao ponto exacto do erro.
+fn current_span() -> ayize_lexer::Span {
+    FRAMES.with(|f| f.borrow().last().map(|t| t.2.clone()).unwrap_or(0..0))
+}
+
 /// Fotografa a pilha de chamadas actual (do mais externo ao mais interno —
-/// "most recent call last") para anexar a um erro.
-fn snapshot_trace() -> Vec<(String, u32)> {
+/// "most recent call last") para anexar a um erro: `(função, linha, span)`.
+fn snapshot_trace() -> Vec<(String, u32, ayize_lexer::Span)> {
     FRAMES.with(|f| {
         f.borrow()
             .iter()
-            .map(|(n, l)| (n.to_string(), *l))
+            .map(|(n, l, s)| (n.to_string(), *l, s.clone()))
             .collect()
     })
 }
@@ -84,10 +94,14 @@ pub enum Flow {
 pub struct RuntimeError {
     pub code: String,
     pub msg: String,
-    /// A pilha de chamadas no momento do erro: `(função, linha)`, do mais externo
-    /// ao mais interno. Vazia quando o erro ocorre fora de qualquer função (ex.:
-    /// testes que invocam o avaliador directamente, sem fonte associada).
-    pub trace: Vec<(String, u32)>,
+    /// O span (bytes) do ponto EXACTO do erro — a expressão que falhou, ou, em
+    /// falta, o statement corrente. `0..0` = sem posição (ex.: erro fora de fonte).
+    /// O caret do CLI vem daqui; o traceback usa os spans por frame.
+    pub span: ayize_lexer::Span,
+    /// A pilha de chamadas no momento do erro: `(função, linha, span do statement)`,
+    /// do mais externo ao mais interno. Vazia quando o erro ocorre fora de qualquer
+    /// função (ex.: testes que invocam o avaliador directamente, sem fonte associada).
+    pub trace: Vec<(String, u32, ayize_lexer::Span)>,
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -150,9 +164,9 @@ impl Control {
         match self {
             Control::Error(e) => {
                 let mut s = format!("[{}] {}", e.code, e.msg);
-                if e.trace.iter().any(|(_, l)| *l > 0) {
+                if e.trace.iter().any(|(_, l, _)| *l > 0) {
                     s.push_str("\n  traceback (most recent call last):");
-                    for (name, line) in &e.trace {
+                    for (name, line, _span) in &e.trace {
                         if *line > 0 {
                             s.push_str(&format!("\n    {name} (line {line})"));
                         } else {
@@ -179,11 +193,69 @@ impl From<RuntimeError> for Control {
     }
 }
 
+/// Erro de execução **estruturado e `Send`** — atravessa a fronteira de thread do
+/// driver (`on_big_stack`) sem achatar para `String`. É o que o CLI consome para
+/// desenhar o caret a partir do span REAL (em vez de reparse do texto). Tudo owned
+/// (String/Vec/tuplos de bytes) → `Send`, ao contrário de `Control` (o `Propagate`
+/// segura um `Value` com `Rc`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunError {
+    pub code: String,
+    pub msg: String,
+    /// `(início, fim)` em bytes do ponto do erro; `(0, 0)` = sem posição.
+    pub span: (usize, usize),
+    /// Traceback: `(função, linha, (span_início, span_fim))`, do mais externo ao
+    /// mais interno.
+    pub trace: Vec<(String, u32, (usize, usize))>,
+}
+
+impl From<String> for RunError {
+    /// Para a rede de segurança do `on_big_stack` (um pânico interno vira `String`).
+    fn from(m: String) -> Self {
+        RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() }
+    }
+}
+
+impl From<Control> for RunError {
+    fn from(c: Control) -> Self {
+        match c {
+            Control::Error(e) => RunError {
+                code: e.code,
+                msg: e.msg,
+                span: (e.span.start, e.span.end),
+                trace: e.trace.into_iter().map(|(n, l, s)| (n, l, (s.start, s.end))).collect(),
+            },
+            // Uma propagação `?` não-apanhada até `main` é um erro do programa.
+            Control::Propagate(v) => RunError {
+                code: Code::E0524.as_str().to_string(),
+                msg: format!("error propagated out of the program: {}", crate::value::display(&v)),
+                span: (0, 0),
+                trace: Vec::new(),
+            },
+        }
+    }
+}
+
 /// Constrói um `Control::Error` de forma concisa.
 fn rt(code: crate::codes::Code, msg: impl Into<String>) -> Control {
     Control::Error(RuntimeError {
         code: code.as_str().to_string(),
         msg: msg.into(),
+        span: current_span(), // fallback: o span do statement corrente
+        trace: snapshot_trace(),
+    })
+}
+
+/// Como `rt`, mas com o span EXACTO da expressão que falhou (o caret aponta ali,
+/// não ao statement inteiro). `#[cold]`: a construção fica fora do frame quente.
+#[cold]
+#[inline(never)]
+fn rt_at(code: crate::codes::Code, msg: impl Into<String>, span: &ayize_lexer::Span) -> Control {
+    let span = if span.end > span.start { span.clone() } else { current_span() };
+    Control::Error(RuntimeError {
+        code: code.as_str().to_string(),
+        msg: msg.into(),
+        span,
         trace: snapshot_trace(),
     })
 }
@@ -1353,7 +1425,7 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
                 ));
             }
             // Empilha o frame (para o traceback); desempilha sempre ao sair.
-            FRAMES.with(|f| f.borrow_mut().push((name, 0)));
+            FRAMES.with(|f| f.borrow_mut().push((name, 0, 0..0)));
             let _frame = FrameGuard;
             match exec_block(&body, &local) {
                 Ok(Flow::Return(v)) => Ok(v),
@@ -1887,7 +1959,7 @@ pub fn exec_block(block: &[Spanned<Stmt>], env: &Env) -> EvalResult<Flow> {
     let mut result = Flow::Normal;
 
     for sp in block {
-        set_current_line(sp.line); // regista a linha no frame actual (traceback)
+        set_current_pos(sp.line, &sp.span); // linha+span no frame actual (traceback)
         let stmt = &sp.node;
         if let Stmt::Defer(e) = stmt {
             deferred.push(e); // empilha (LIFO); corre no fim
