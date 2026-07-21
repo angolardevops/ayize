@@ -223,7 +223,7 @@ fn collect_pattern_names(pat: &ayize_parser::ast::Pattern, names: &mut HashSet<S
 
 fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
     match e {
-        Expr::Ident(n) => {
+        Expr::Ident(n, _) => {
             names.insert(n.clone());
         }
         Expr::Train { model, config } | Expr::Finetune { model, config } => {

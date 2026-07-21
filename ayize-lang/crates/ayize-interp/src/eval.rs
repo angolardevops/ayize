@@ -248,7 +248,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         }
         // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
         // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
-        Expr::Ident(n) => lookup(env, n)
+        Expr::Ident(n, _) => lookup(env, n)
             .ok_or_else(|| rt(Code::E0420, format!("name `{n}` is not defined at runtime"))),
         Expr::Unary { op, expr } => {
             let v = eval_expr(expr, env)?;
@@ -1619,7 +1619,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::Spawn(e) => {
             // `spawn f(args)` — corre a função de topo `f` numa tarefa concorrente.
             if let Expr::Call { callee, args } = e {
-                if let Expr::Ident(name) = callee.as_ref() {
+                if let Expr::Ident(name, _) = callee.as_ref() {
                     let argv = eval_call_args(args, env)?;
                     crate::conc::spawn(name, &argv).map_err(native_err)?;
                     return Ok(None);
@@ -1972,10 +1972,7 @@ fn eval_go(e: &Expr, env: &Env) -> EvalResult<Value> {
     let f = Value::Closure {
         name: Rc::from("<spawn go>"),
         params: vec![],
-        body: Rc::new(vec![Spanned {
-            line: 0,
-            node: Stmt::Return(Some(e.clone())),
-        }]),
+        body: Rc::new(vec![Spanned::no_span(0, Stmt::Return(Some(e.clone())))]),
         env: env.clone(),
     };
     let id = crate::parallel::go(&f).map_err(native_err)?;
