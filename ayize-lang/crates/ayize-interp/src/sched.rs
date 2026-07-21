@@ -159,7 +159,7 @@ impl Ctx {
     pub fn yield_for_external(&self) -> ExternalYield {
         self.sched.yield_for_external(self.id)
     }
-    pub fn spawn<F>(&self, f: F)
+    pub fn spawn<F>(&self, f: F) -> Result<(), String>
     where
         F: FnOnce(Ctx) + Send + 'static,
     {
@@ -241,7 +241,7 @@ impl Scheduler {
     }
 
     /// Cria uma tarefa (OS-thread que espera pelo token antes de correr).
-    pub fn spawn<F>(sched: &Arc<Scheduler>, f: F)
+    pub fn spawn<F>(sched: &Arc<Scheduler>, f: F) -> Result<(), String>
     where
         F: FnOnce(Ctx) + Send + 'static,
     {
@@ -258,7 +258,7 @@ impl Scheduler {
         // dentro de um spawn (o E0522 nunca disparava; stack overflow não faz unwind).
         // É reserva virtual (commit preguiçoso) — o custo real é o que a recursão usar.
         const TASK_STACK: usize = 512 * 1024 * 1024;
-        let handle = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .stack_size(TASK_STACK)
             .spawn(move || {
                 {
@@ -274,9 +274,26 @@ impl Scheduler {
                 // interpretador não pode deixar o token preso → evita um hang).
                 let _fin = FinishGuard { sched: s.clone(), id };
                 f(Ctx { sched: s.clone(), id });
-            })
-            .expect("spawn cooperative task thread");
-        sched.handles.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
+            });
+        match spawned {
+            Ok(handle) => {
+                sched.handles.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
+                Ok(())
+            }
+            Err(e) => {
+                // Falha do SO (ulimit -v, exaustão de threads): ERRO com a causa
+                // raiz — antes era um `.expect` que se apresentava como
+                // "[E0500] internal interpreter error", uma mentira sobre um
+                // limite de ambiente. Liberta o slot reservado (senão o
+                // escalonador esperaria para sempre por uma tarefa que não existe).
+                sched.finish(id);
+                Err(format!(
+                    "{}: cannot create task thread: {e} — each spawn reserves {}MiB of stack (virtual); raise `ulimit -v` or reduce concurrent tasks",
+                    crate::codes::Code::E0575.as_str(),
+                    TASK_STACK / (1024 * 1024)
+                ))
+            }
+        }
     }
 
     fn send(&self, me: usize, ch: usize, v: OwnedValue) -> bool {
@@ -553,14 +570,14 @@ mod tests {
                     c.send(ch, OwnedValue::Int(i));
                 }
                 c.close(ch);
-            });
+            }).expect("spawn de teste");
             let o2 = o.clone();
             ctx.spawn(move |c| {
                 while let Some(OwnedValue::Int(n)) = c.recv(ch) {
                     o2.lock().unwrap().push(n);
                 }
                 c.send(done, OwnedValue::Bool(true));
-            });
+            }).expect("spawn de teste");
             ctx.recv(done);
         })
         .unwrap();
@@ -582,7 +599,7 @@ mod tests {
                         c.send(ch, OwnedValue::Int(p * 100 + k));
                     }
                     c.send(done, OwnedValue::Int(p));
-                });
+                }).expect("spawn de teste");
             }
             let o2 = o.clone();
             ctx.spawn(move |c| {
@@ -591,7 +608,7 @@ mod tests {
                         o2.lock().unwrap().push(n);
                     }
                 }
-            });
+            }).expect("spawn de teste");
             for _ in 0..3 {
                 ctx.recv(done);
             }
