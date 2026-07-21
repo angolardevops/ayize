@@ -2112,6 +2112,15 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
 </table>
+<p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
+da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio do <em>uso</em> para
+<code>E0425</code>, no da <em>declaração</em> para <code>E0431</code>/<code>W0001</code>/<code>W0009</code>/<code>W0017</code>,
+no <code>import</code> para <code>E0432</code> — em vez de ser adivinhado por busca textual no fonte.
+O <code>E0425</code> traz ainda uma sugestão <em>did-you-mean</em>
+(<code>hint: did you mean `contagem`?</code>), calculada por distância de Damerau-Levenshtein sobre os
+nomes em scope, com desempate determinista. Honestidade do render: um diagnóstico cuja posição a AST
+ainda não guarda (ex.: blocos <code>impl</code> em <code>E0560</code>/<code>E0561</code>) sai <em>sem</em>
+caret — nunca com um caret inventado.</p>
 
 <!-- ═══════════════════════ AEPs ═══════════════════════ -->
 <h2 id="aeps">AEPs — Ayize Enhancement Proposals</h2>

@@ -48,13 +48,32 @@ fn has_break(block: &Block) -> bool {
 }
 
 /// Se a função declara um tipo de retorno, todos os caminhos têm de retornar.
+/// O E0317 aponta ao NOME da função (o contrato quebrado está na assinatura).
 pub fn check_function(f: &Function) -> Option<Diagnostic> {
     if f.ret.is_some() && !always_returns(&f.body) {
-        Some(Diagnostic::error(
+        Some(Diagnostic::error_span(
             "E0317",
             format!("function `{}` may finish without returning a value", f.name),
+            &f.name_span,
         ))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ayize_parser::Parser;
+
+    #[test]
+    fn e0317_span_no_nome_da_funcao() {
+        let src = "fn f() -> int { let _x = 1 }";
+        let toks = ayize_lexer::tokenize(src).unwrap();
+        let prog = Parser::new(toks).parse_program().unwrap();
+        let d = check_function(&prog.functions[0]).expect("esperava E0317");
+        assert_eq!(d.code, "E0317");
+        let (s, e) = (d.span_start.unwrap(), d.span_end.unwrap());
+        assert_eq!(&src[s..e], "f");
     }
 }

@@ -49,13 +49,14 @@ pub fn run_lints(prog: &Program) -> Vec<Diagnostic> {
         // W0020: `type T { }` sem métodos inline — preferir `struct T { }` (v0.3)
         // `type` com métodos inline é válido mas `struct` + `impl` é o padrão canónico.
         if t.methods.is_empty() && !t.fields.is_empty() {
-            out.push(Diagnostic::warn(
+            out.push(Diagnostic::warn_span(
                 "W0020",
                 format!(
                     "type `{}` has fields but no inline methods — consider `struct {} {{ ... }}`\
                      \n  hint: in v0.3+, `struct` is preferred for pure data; use `impl Contract for {}` for behaviour",
                     t.name, t.name, t.name
                 ),
+                &t.name_span,
             ));
         }
     }
@@ -82,23 +83,22 @@ pub fn run_source_lints(src: &str) -> Vec<Diagnostic> {
         Ok(t) => t,
         Err(_) => return out, // a fonte não lexa: nada a dizer (o erro é reportado noutro lado).
     };
-    let toks: Vec<&Token> = toks.iter().map(|(t, _)| t).collect();
     let mut i = 0;
     while i < toks.len() {
-        if *toks[i] == Token::Import {
+        if toks[i].0 == Token::Import {
             // O primeiro ident após `import` é o início do caminho do módulo.
             let mut j = i + 1;
             let mut last_seg: Option<&str> = None;
             // <ident> ( . <ident> )*  — segue o caminho pontuado, guardando o último segmento.
             while j < toks.len() {
-                match toks[j] {
+                match &toks[j].0 {
                     Token::Ident(s) if s != "as" => {
                         last_seg = Some(s.as_str());
                         j += 1;
                         // consome um `.ident` se vier a seguir.
                         if j + 1 < toks.len()
-                            && *toks[j] == Token::Dot
-                            && matches!(toks[j + 1], Token::Ident(_))
+                            && toks[j].0 == Token::Dot
+                            && matches!(toks[j + 1].0, Token::Ident(_))
                         {
                             j += 1; // o `.`; o próximo ciclo apanha o ident.
                             continue;
@@ -110,13 +110,17 @@ pub fn run_source_lints(src: &str) -> Vec<Diagnostic> {
             }
             // `as <alias>` — alias redundante se for igual ao último segmento do módulo.
             if j + 1 < toks.len() {
-                if let (Token::Ident(as_kw), Token::Ident(alias)) = (toks[j], toks[j + 1]) {
+                if let (Token::Ident(as_kw), Token::Ident(alias)) = (&toks[j].0, &toks[j + 1].0) {
                     if as_kw == "as" {
                         if let Some(seg) = last_seg {
                             if seg == alias.as_str() {
-                                out.push(Diagnostic::warn(
+                                // O caret cobre `import ... as alias` inteiro
+                                // (do token `import` ao alias) — spans dos tokens.
+                                out.push(Diagnostic::warn_at(
                                     "W0013",
                                     format!("redundant import alias — `import {seg} as {seg}` is the same as `import {seg}`"),
+                                    toks[i].1.start,
+                                    toks[j + 1].1.end,
                                 ));
                             }
                         }
@@ -151,25 +155,30 @@ fn lint_block(
 ) {
     scopes.push(HashSet::new());
     for s in block {
-        lint_stmt(&s.node, scopes, result_fns, out);
+        lint_stmt(s, scopes, result_fns, out);
     }
     scopes.pop();
 }
 
 fn lint_stmt(
-    stmt: &Stmt,
+    stmt: &ayize_parser::ast::Spanned<Stmt>,
     scopes: &mut Vec<HashSet<String>>,
     result_fns: &HashSet<&str>,
     out: &mut Vec<Diagnostic>,
 ) {
-    match stmt {
+    // Span do statement — os lints ao nível do statement (W0004/W0005/W0011/W0014)
+    // apontam-lhe o caret; os lints puramente de expressão continuam sem posição
+    // (as sub-expressões ainda não carregam span próprio, excepto identificadores).
+    let span = &stmt.span;
+    match &stmt.node {
         Stmt::Let { name, value, .. } => {
             check_self_compare(value, out);
             // W0004 — shadowing. A escotilha `_` (descarte intencional) não conta.
             if !name.starts_with('_') && is_shadowing(scopes, name) {
-                out.push(Diagnostic::warn(
+                out.push(Diagnostic::warn_span(
                     "W0004",
                     format!("variable `{name}` shadows an earlier binding"),
+                    span,
                 ));
             }
             declare(scopes, name);
@@ -178,9 +187,10 @@ fn lint_stmt(
             check_self_compare(value, out);
             for n in names {
                 if !n.starts_with('_') && is_shadowing(scopes, n) {
-                    out.push(Diagnostic::warn(
+                    out.push(Diagnostic::warn_span(
                         "W0004",
                         format!("variable `{n}` shadows an earlier binding"),
+                        span,
                     ));
                 }
                 declare(scopes, n);
@@ -190,9 +200,10 @@ fn lint_stmt(
             check_self_compare(value, out);
             // W0005 — `x = x` (auto-atribuição sem efeito).
             if matches!(value, Expr::Ident(rhs, _) if rhs == name) {
-                out.push(Diagnostic::warn(
+                out.push(Diagnostic::warn_span(
                     "W0005",
                     format!("self-assignment of `{name}` has no effect"),
+                    span,
                 ));
             }
         }
@@ -206,9 +217,10 @@ fn lint_stmt(
             // W0005 — `a.f = a.f` (lado esquerdo == direito, sem efeitos colaterais).
             if let Expr::Field { base, name } = value {
                 if name == field && side_effect_free(object) && exprs_equal(object, base) {
-                    out.push(Diagnostic::warn(
+                    out.push(Diagnostic::warn_span(
                         "W0005",
                         format!("self-assignment of `{}` has no effect", lvalue_name(value)),
+                        span,
                     ));
                 }
             }
@@ -228,9 +240,10 @@ fn lint_stmt(
                     && exprs_equal(base, vbase)
                     && exprs_equal(index, vindex)
                 {
-                    out.push(Diagnostic::warn(
+                    out.push(Diagnostic::warn_span(
                         "W0005",
                         format!("self-assignment of `{}` has no effect", lvalue_name(value)),
+                        span,
                     ));
                 }
             }
@@ -243,13 +256,14 @@ fn lint_stmt(
             else_block,
         } => {
             check_self_compare(cond, out);
-            check_const_if_cond(cond, out); // W0011
+            check_const_if_cond_at(cond, Some(span), out); // W0011
             // W0014 — `else` desnecessário: se o ramo `then` diverge sempre
             // (`return`/`break`/`continue`), o `else` pode sair do bloco.
             if else_block.is_some() && block_diverges(then_block) {
-                out.push(Diagnostic::warn(
+                out.push(Diagnostic::warn_span(
                     "W0014",
                     "needless `else` after an `if` branch that always diverges (move it out of the `else`)",
+                    span,
                 ));
             }
             lint_block(then_block, scopes, result_fns, out);
@@ -269,7 +283,7 @@ fn lint_stmt(
             // aqui (idiomático: `if let x = opt_x { ... }`).
             declare(scopes, name);
             for s in then_block {
-                lint_stmt(&s.node, scopes, result_fns, out);
+                lint_stmt(s, scopes, result_fns, out);
             }
             scopes.pop();
             if let Some(eb) = else_block {
@@ -283,7 +297,7 @@ fn lint_stmt(
                 declare(scopes, v); // variáveis de `for` não geram W0004 (idiomático).
             }
             for s in body {
-                lint_stmt(&s.node, scopes, result_fns, out);
+                lint_stmt(s, scopes, result_fns, out);
             }
             scopes.pop();
         }
@@ -292,7 +306,11 @@ fn lint_stmt(
             // W0011 — `while false` é um ciclo morto. `while true` é o ciclo infinito
             // idiomático: NÃO avisamos.
             if matches!(cond, Expr::Bool(false)) {
-                out.push(Diagnostic::warn("W0011", "condition is always false"));
+                out.push(Diagnostic::warn_span(
+                    "W0011",
+                    "condition is always false",
+                    span,
+                ));
             }
             lint_block(body, scopes, result_fns, out);
         }
@@ -304,7 +322,7 @@ fn lint_stmt(
                 scopes.push(HashSet::new());
                 declare_pattern(scopes, &arm.pattern);
                 for s in &arm.body {
-                    lint_stmt(&s.node, scopes, result_fns, out);
+                    lint_stmt(s, scopes, result_fns, out);
                 }
                 scopes.pop();
             }
@@ -331,7 +349,7 @@ fn lint_stmt(
                     }
                 }
                 for s in &c.body {
-                    lint_stmt(&s.node, scopes, result_fns, out);
+                    lint_stmt(s, scopes, result_fns, out);
                 }
                 scopes.pop();
             }
@@ -583,12 +601,19 @@ fn is_literal_zero(e: &Expr) -> bool {
 // --- W0011 condição constante --------------------------------------------
 
 /// Emite W0011 se a condição de um `if` é um literal booleano (`if true`/`if false`).
+/// A variante `_at` recebe o span do statement (quando o `if` é um statement);
+/// em posição de expressão não há span disponível — diagnóstico sem posição.
 fn check_const_if_cond(cond: &Expr, out: &mut Vec<Diagnostic>) {
+    check_const_if_cond_at(cond, None, out);
+}
+
+fn check_const_if_cond_at(cond: &Expr, span: Option<&ayize_lexer::Span>, out: &mut Vec<Diagnostic>) {
     if let Expr::Bool(b) = cond {
-        out.push(Diagnostic::warn(
-            "W0011",
-            format!("condition is always {b}"),
-        ));
+        let msg = format!("condition is always {b}");
+        out.push(match span {
+            Some(sp) => Diagnostic::warn_span("W0011", msg, sp),
+            None => Diagnostic::warn("W0011", msg),
+        });
     }
 }
 

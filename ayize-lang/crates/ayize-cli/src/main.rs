@@ -775,39 +775,22 @@ fn fmt_diag_python(file: &str, src: &str, d: &Diagnostic) -> String {
     } else {
         color("warning", "33") // amarelo
     };
-    // Se o diagnóstico tem span, mostrar a linha exacta do código
-    let context = if let (Some(start), Some(end)) = (d.span_start, d.span_end) {
-        format!("{}\n", ayize_lexer::fmt_source_context(src, start, end, file))
-    } else {
-        let ctx = find_identifier_in_src(src, file, &d.msg);
-        if ctx.is_empty() { String::new() } else { format!("{ctx}\n") }
+    // Caret só com um span REAL (fase 2 dos spans: a análise produz posições
+    // exactas; end > start distingue-as do 0..0 sintético). Sem span, a mensagem
+    // sai sem contexto — nunca se adivinha a posição por busca textual.
+    let context = match (d.span_start, d.span_end) {
+        (Some(start), Some(end)) if end > start => {
+            format!("{}\n", ayize_lexer::fmt_source_context(src, start, end, file))
+        }
+        _ => String::new(),
     };
-    let hint = hint_for_diag(d);
+    // A sugestão ESTRUTURADA da análise (ex.: did-you-mean do E0425) tem
+    // precedência sobre as dicas estáticas por código.
+    let hint = match &d.hint {
+        Some(h) => format!("\n  hint: {h}"),
+        None => hint_for_diag(d),
+    };
     format!("{context}[{}] {sev_label}: {}{hint}", d.code, d.msg)
-}
-
-/// Tenta encontrar no source a primeira ocorrência de um identificador mencionado
-/// na mensagem de diagnóstico (ex: "variable `n` is never used" → busca `n`).
-fn find_identifier_in_src(src: &str, file: &str, msg: &str) -> String {
-    // Extrai o nome entre backticks: `nome`
-    let ident = msg.split('`').nth(1).unwrap_or("");
-    if ident.is_empty() { return String::new(); }
-    // 1. Tenta encontrar `let mut ident` ou `let ident` (declaração)
-    let off = src.find(&format!("let mut {ident}"))
-        .or_else(|| src.find(&format!("let {ident}")))
-        // 2. Fallback: primeira ocorrência do identificador como palavra isolada
-        .or_else(|| {
-            src.match_indices(ident).find(|(i, _)| {
-                let before = i.checked_sub(1).map(|b| src.as_bytes()[b]).map(|c| c == b' ' || c == b'(' || c == b',').unwrap_or(true);
-                let after_pos = i + ident.len();
-                let after = src.as_bytes().get(after_pos).map(|c| *c == b')' || *c == b',' || *c == b' ' || *c == b'\n').unwrap_or(true);
-                before && after
-            }).map(|(i, _)| i)
-        });
-    match off {
-        Some(o) => ayize_lexer::fmt_source_context(src, o, o + ident.len(), file),
-        None => String::new(),
-    }
 }
 
 /// Dicas contextuais para diagnósticos comuns.
