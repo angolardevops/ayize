@@ -529,6 +529,9 @@ impl Parser {
                 body: script_stmts,
                 doc: None,
             });
+            // Não entra em `item_order`: o formatter reimprime o seu corpo ao nível de
+            // topo (sem o wrapper `fn main`), guiado por esta flag.
+            prog.synthetic_main = true;
         }
         Ok(prog)
     }
@@ -601,25 +604,29 @@ impl Parser {
             };
             let span = start..self.prev_end();
             prog.imports.push(Import { module, binding, span });
+            prog.item_order.push(ItemRef::Import(prog.imports.len() - 1));
             return Ok(());
         }
         // Anotações @nome antes da declaração (zero ou mais)
         let annotations = self.collect_annotations();
         // doc-comments precedem uma função, um `type` ou um `contract`.
         let doc = self.collect_doc();
-        match self.peek() {
-            Some(Token::Type)       => prog.types.push(self.parse_type_decl(doc)?),
-            Some(Token::Contract)   => prog.contracts.push(self.parse_contract(doc)?),
-            Some(Token::Enum)       => prog.enums.push(self.parse_enum(doc)?),
+        // Cada braço acrescenta ao vector da sua categoria E regista a posição de fonte
+        // em `item_order`, para o formatter poder reemitir na ordem em que foi escrito.
+        let order = match self.peek() {
+            Some(Token::Type)       => { prog.types.push(self.parse_type_decl(doc)?);                   ItemRef::Type(prog.types.len() - 1) }
+            Some(Token::Contract)   => { prog.contracts.push(self.parse_contract(doc)?);                ItemRef::Contract(prog.contracts.len() - 1) }
+            Some(Token::Enum)       => { prog.enums.push(self.parse_enum(doc)?);                        ItemRef::Enum(prog.enums.len() - 1) }
             // ── v0.3: novos construtos ───────────────────────────────────
-            Some(Token::Struct)     => prog.structs.push(self.parse_struct_decl(doc, annotations)?),
-            Some(Token::Impl)       => prog.impl_blocks.push(self.parse_impl_block(doc)?),
-            Some(Token::Model)      => prog.models.push(self.parse_model_decl(doc, annotations)?),
-            Some(Token::Graph)      => prog.graphs.push(self.parse_graph_decl(doc)?),
-            Some(Token::Dataset)    => prog.datasets.push(self.parse_dataset_decl(doc, annotations)?),
-            Some(Token::Checkpoint) => prog.checkpoints.push(self.parse_checkpoint_decl(doc)?),
-            _                       => prog.functions.push(self.parse_function_with_doc(doc)?),
-        }
+            Some(Token::Struct)     => { prog.structs.push(self.parse_struct_decl(doc, annotations)?);  ItemRef::Struct(prog.structs.len() - 1) }
+            Some(Token::Impl)       => { prog.impl_blocks.push(self.parse_impl_block(doc)?);            ItemRef::Impl(prog.impl_blocks.len() - 1) }
+            Some(Token::Model)      => { prog.models.push(self.parse_model_decl(doc, annotations)?);     ItemRef::Model(prog.models.len() - 1) }
+            Some(Token::Graph)      => { prog.graphs.push(self.parse_graph_decl(doc)?);                 ItemRef::Graph(prog.graphs.len() - 1) }
+            Some(Token::Dataset)    => { prog.datasets.push(self.parse_dataset_decl(doc, annotations)?); ItemRef::Dataset(prog.datasets.len() - 1) }
+            Some(Token::Checkpoint) => { prog.checkpoints.push(self.parse_checkpoint_decl(doc)?);       ItemRef::Checkpoint(prog.checkpoints.len() - 1) }
+            _                       => { prog.functions.push(self.parse_function_with_doc(doc)?);       ItemRef::Function(prog.functions.len() - 1) }
+        };
+        prog.item_order.push(order);
         Ok(())
     }
 

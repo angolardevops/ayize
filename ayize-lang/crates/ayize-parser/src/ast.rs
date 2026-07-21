@@ -530,6 +530,24 @@ pub struct Import {
     pub span: Span,
 }
 
+/// Uma referência a um item de topo, com o índice no vector da respectiva categoria.
+/// A `Program` mantém-nas em `item_order` para preservar a **ordem de fonte** dos itens
+/// (que os vectores por-categoria, sozinhos, perdiam) — a base de um formatter lossless.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemRef {
+    Import(usize),
+    Function(usize),
+    Type(usize),
+    Contract(usize),
+    Enum(usize),
+    Struct(usize),
+    Impl(usize),
+    Model(usize),
+    Graph(usize),
+    Dataset(usize),
+    Checkpoint(usize),
+}
+
 /// Um programa completo: imports + funções de topo + tipos + contratos.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
@@ -546,6 +564,14 @@ pub struct Program {
     pub graphs: Vec<GraphDecl>,
     pub datasets: Vec<DatasetDecl>,
     pub checkpoints: Vec<CheckpointDecl>,
+    /// A ordem de origem dos itens de topo (índices nas categorias acima). Vazio quando
+    /// a AST é construída sem passar pelo parser (testes com `Default`). O formatter
+    /// percorre-a para reemitir os itens na ordem em que foram escritos.
+    pub item_order: Vec<ItemRef>,
+    /// `true` quando o `main` foi criado sinteticamente pelo modo script (statements de
+    /// topo sem `fn main()`). O formatter reimprime o corpo desse `main` ao nível de topo
+    /// (sem o envolver em `fn main() { ... }` que a fonte não tinha).
+    pub synthetic_main: bool,
 }
 
 /// Declaração de um `enum` (tipo-soma): `enum Shape { Circle(float), Empty }`.
