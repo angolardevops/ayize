@@ -123,3 +123,7 @@ credentials.json
 # ─── REPL e histórico ───────────────────────────────────────
 .iayize_history
 .ayize_repl_history
+
+# Configuração local de ferramentas de agente (fica na máquina, não no repo).
+.claude/
+CLAUDE.md
