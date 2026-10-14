@@ -71,7 +71,10 @@ ayize-lang/
 1. **Erros como valores** — `Result(bool, Rc<Value>)` em Rust; `?` em .az. Nunca pânico, nunca silêncio.
 2. **Determinismo** — seed explícita, round-robin no scheduler, ordem de inserção nos mapas.
 3. **Conformance suite** — `cargo test -p ayize-cli -- conformance` tem de passar sem regressões.
-4. **Gradient checking** — `cargo test -p ayize-stdlib -- gradient` tem de passar (math correcta).
+4. **Gradient checking** — `cargo test -p ayize-stdlib -- gradcheck` tem de passar (math correcta).
+   O filtro é `gradcheck`, não `gradient`: os testes chamam-se `gradcheck_*` (24 a 2026-10-14)
+   e `-- gradient` casa com **zero** testes, saindo `ok. 0 passed` — um falso-verde. Confirma
+   sempre que o número de testes passados é > 0.
 5. **Doc honesta** — o que a doc diz deve ser o que o código faz. Overclaiming é um BLOCKER (Raschka).
 6. **Serve doc em sincronia** — qualquer mudança na linguagem actualiza `doc/index.html` **na mesma PR**.
 7. **Zero dependências externas** para o utilizador final — o binário é self-contained.
