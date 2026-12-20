@@ -19,7 +19,7 @@ fn main() {
     let dir = "examples/llama_e2e"
 
     // 1. Tokenizer SentencePiece (vocab 400, BPE + byte_fallback).
-    let tok = spm.from_file("${dir}/tokenizer.model")
+    let tok = spm.from_file("${dir}/tokenizer.model")?
     print("tokenizer: ${tok.vocab_size()} tokens")
 
     // 2. Modelo Llama com a MESMA config do checkpoint (vocab tem de bater com o tokenizer).

@@ -1,0 +1,5 @@
+bpe missing is_err: true
+bpe: erro tratado sem crash
+bpe invalid is_err: true
+spm missing is_err: true
+spm: erro tratado sem crash
