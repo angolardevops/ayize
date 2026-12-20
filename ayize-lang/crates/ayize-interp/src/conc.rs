@@ -76,6 +76,7 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
 /// De quantas em quantas chamadas a [`maybe_yield`] cede o token. Contagem (não
 /// tempo) → a preempção é DETERMINISTA: o mesmo programa intercala sempre igual.
 pub const YIELD_EVERY: u32 = 1024;
+const _: () = assert!(YIELD_EVERY.is_power_of_two());
 
 thread_local! {
     static YIELD_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
@@ -96,7 +97,8 @@ pub fn maybe_yield() -> Result<(), String> {
         c.set(n);
         n
     });
-    if tick % YIELD_EVERY != 0 {
+    // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
+    if tick & (YIELD_EVERY - 1) != 0 {
         return Ok(());
     }
     yield_now()
@@ -770,5 +772,111 @@ mod tests {
         for _ in 0..50 {
             assert_eq!(run_int(src), base, "select scheduling is NOT deterministic");
         }
+    }
+
+    /// Contexto mínimo para chamar `blocking`/`maybe_yield` a partir de uma tarefa
+    /// Rust do escalonador (como faria um nativo da stdlib).
+    fn with_exec(ctx: crate::sched::Ctx) {
+        super::set_exec(super::ExecCtx {
+            ctx,
+            program: std::sync::Arc::new(ayize_parser::ast::Program::default()),
+            base: None,
+        });
+    }
+
+    /// Regressão (auditoria 2026-12, t34): uma chamada bloqueante (sleep) numa tarefa
+    /// parava TODAS as outras. Com `conc::blocking`, a tarefa liberta o token: a
+    /// outra tarefa responde de imediato, não ao fim do sleep.
+    #[test]
+    fn blocking_liberta_o_token_para_as_outras_tarefas() {
+        use crate::sched::{OwnedValue, Scheduler};
+        use std::time::{Duration, Instant};
+        let r = Scheduler::run(|ctx| {
+            with_exec(ctx.clone());
+            let slow = ctx.chan(1);
+            let fast = ctx.chan(1);
+            ctx.spawn(move |k| {
+                with_exec(k.clone());
+                super::blocking(|| std::thread::sleep(Duration::from_millis(400)));
+                k.send(slow, OwnedValue::Int(1));
+                super::clear_exec();
+            })
+            .expect("spawn de teste");
+            ctx.spawn(move |k| {
+                k.send(fast, OwnedValue::Int(2));
+            })
+            .expect("spawn de teste");
+            let t0 = Instant::now();
+            let f = ctx.recv(fast);
+            let fast_ms = t0.elapsed().as_millis();
+            let s = ctx.recv(slow);
+            super::clear_exec();
+            (f, s, fast_ms)
+        })
+        .unwrap();
+        assert_eq!(r.0, Some(OwnedValue::Int(2)));
+        assert_eq!(r.1, Some(OwnedValue::Int(1)));
+        assert!(r.2 < 300, "a tarefa rápida esperou {} ms pelo sleep da outra", r.2);
+    }
+
+    /// `blocking` fora do escalonador (REPL, workers) é só a chamada.
+    #[test]
+    fn blocking_fora_do_escalonador_e_transparente() {
+        assert_eq!(super::blocking(|| 6 * 7), 42);
+        assert!(super::maybe_yield().is_ok());
+    }
+
+    /// Regressão (auditoria 2026-12, t20): um laço sem operações de canal numa tarefa
+    /// pendurava todas as outras. Com `maybe_yield` nos back-edges, as outras correm.
+    #[test]
+    fn maybe_yield_deixa_correr_as_outras_tarefas() {
+        use crate::sched::{OwnedValue, Scheduler};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        let stop = Arc::new(AtomicBool::new(false));
+        let s2 = stop.clone();
+        let r = Scheduler::run(move |ctx| {
+            with_exec(ctx.clone());
+            let c = ctx.chan(1);
+            ctx.spawn(move |k| {
+                with_exec(k);
+                // `while true {}` com o ponto de preempção que o avaliador insere.
+                while !s2.load(Ordering::SeqCst) {
+                    if super::maybe_yield().is_err() {
+                        break;
+                    }
+                }
+                super::clear_exec();
+            })
+            .expect("spawn de teste");
+            let s3 = stop.clone();
+            ctx.spawn(move |k| {
+                s3.store(true, Ordering::SeqCst);
+                k.send(c, OwnedValue::Int(42));
+            })
+            .expect("spawn de teste");
+            let v = ctx.recv(c);
+            super::clear_exec();
+            v
+        });
+        assert_eq!(r, Ok(Some(OwnedValue::Int(42))));
+    }
+
+    /// t03 ao nível da linguagem: `select` send num `chan()` sem receptor → `default`.
+    #[test]
+    fn select_default_unbuffered_nao_e_deadlock() {
+        let src = "fn main(){ let c = chan()  let mut r = 0 \
+                   select { case c <- 1: { r = 1 } default: { r = 2 } }  return r }";
+        assert_eq!(run_int(src), 2);
+    }
+
+    /// t09 ao nível da linguagem: `main` termina → o programa termina, mesmo com uma
+    /// tarefa num laço infinito; e sem E0583 (abandonar não é falhar).
+    #[test]
+    fn main_que_termina_nao_espera_tarefas_vivas() {
+        let src = "fn spin(){ let mut i = 0  while true { i = i + 1 } } \
+                   fn idle(c){ <- c } \
+                   fn main(){ let c = chan()  spawn idle(c)  let d = chan(1)  d <- 1  <- d  spawn spin()  return 7 }";
+        assert_eq!(run_int(src), 7);
     }
 }

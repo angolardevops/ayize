@@ -123,13 +123,49 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
 pub fn fmt_source_context(src: &str, span_start: usize, span_end: usize, file: &str) -> String {
     let (line_num, col) = line_col(src, span_start);
     let line_text = src.lines().nth(line_num.saturating_sub(1)).unwrap_or("");
-    let mark_len = (span_end.saturating_sub(span_start)).max(1)
-        .min(line_text.len().saturating_sub(col.saturating_sub(1)).max(1));
-    let indent   = " ".repeat(col.saturating_sub(1));
-    let carets   = "^".repeat(mark_len);
-    format!(
-        "  File \"{file}\", line {line_num}\n    {line_text}\n    {indent}{carets}"
-    )
+    let chars: Vec<char> = line_text.chars().collect();
+    let col0 = col.saturating_sub(1).min(chars.len());
+    // Mostra só uma JANELA da linha à volta da coluna. Antes ecoava a linha inteira por
+    // diagnóstico: um ficheiro com uma linha de 50k caracteres e milhares de erros
+    // escreveu 57 GB no stderr (auditoria 2026-12).
+    let from = col0.saturating_sub(CONTEXT_WINDOW / 2);
+    let to = (from + CONTEXT_WINDOW).min(chars.len());
+    let head = if from > 0 { "…" } else { "" };
+    let tail = if to < chars.len() { "…" } else { "" };
+    let shown: String = chars[from..to].iter().collect();
+    let mark_len = span_end
+        .saturating_sub(span_start)
+        .max(1)
+        .min(to.saturating_sub(col0).max(1));
+    let indent = " ".repeat(col0 - from + head.chars().count());
+    let carets = "^".repeat(mark_len);
+    format!("  File \"{file}\", line {line_num}\n    {head}{shown}{tail}\n    {indent}{carets}")
+}
+
+/// Largura máxima (em caracteres) do excerto de linha num diagnóstico.
+pub const CONTEXT_WINDOW: usize = 120;
+
+#[cfg(test)]
+mod context_tests {
+    use super::*;
+
+    #[test]
+    fn contexto_de_linha_enorme_e_limitado() {
+        let src = format!("{}@{}", "a".repeat(50_000), "b".repeat(50_000));
+        let out = fmt_source_context(&src, 50_000, 50_001, "x.az");
+        assert!(out.len() < 600, "{} bytes", out.len());
+        let lines: Vec<&str> = out.lines().collect();
+        // o `^` fica por baixo do `@`
+        let at = lines[1].chars().position(|c| c == '@').unwrap();
+        let caret = lines[2].chars().position(|c| c == '^').unwrap();
+        assert_eq!(at, caret);
+    }
+
+    #[test]
+    fn contexto_curto_fica_igual() {
+        let out = fmt_source_context("let x = 1 +\n", 10, 11, "f.az");
+        assert_eq!(out, "  File \"f.az\", line 1\n    let x = 1 +\n              ^");
+    }
 }
 
 /// Converte mensagens técnicas do parser em frases humanas.

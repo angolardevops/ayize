@@ -1,0 +1,23 @@
+{role: user, x: 1}
+2
+Err(invalid number: 007)
+Err(number out of range: 1e999)
+Ok([0, -150.0])
+"a\u0001b\u001fc"
+Err(E0563: duplicate key `a` at line 2)
+Err(E0563: table `[t]` defined more than once at line 3:1)
+Ok({s: café})
+a
+[a]
+[aaaaaaaaaay, nil, aaaaaaaaaa]
+false
+false
+{id: int, nif: string, tel: string, pais: string, n: int}
+[007, 010]
+[NA, AO]
+[10, nil]
+{id: string, n: string}
+{id: string, n: float, pais: string}
+[10.0, 20.0]
+[nil, AO]
+false

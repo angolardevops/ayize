@@ -1,0 +1,53 @@
+// Endurecimento dos parsers e do motor de regex (auditoria 2026-12, prioridade alta).
+// Determinístico: tudo inline, sem filesystem nem relógio.
+import json
+import yaml
+import toml
+import regex
+import data
+import encoding
+
+fn main() {
+    // JSON: chave duplicada → a última ganha (Go/serde), uma só entrada.
+    let m = json.parse("{\"role\":\"admin\",\"x\":1,\"role\":\"user\"}")?
+    print(m)
+    print(m.len())
+    // números com a gramática estrita do RFC 8259
+    print(json.parse("007"))
+    print(json.parse("1e999"))
+    print(json.parse("[0, -1.5e2]"))
+    // carácter de controlo é escapado na escrita (texto JSON válido)
+    let ctl = json.parse("\"a\\u0001b\\u001fc\"")?
+    print(json.to_string(ctl))
+
+    // YAML: chave duplicada é erro; TOML: tabela redefinida é erro, \uXXXX é descodificado.
+    print(yaml.parse("a: 1\na: 2\n"))
+    print(toml.parse("[t]\na = 1\n[t]\nb = 2\n"))
+    print(toml.parse("s = \"caf\\u00e9\"\n"))
+
+    // Regex: Pike VM leftmost-first — find e captures concordam.
+    let r = regex.new("a|ab")?
+    print(r.find("ab"))
+    print(r.captures("ab"))
+    let g = regex.new("(?:(a|aa)*c|(a+)y)")?
+    print(g.captures("aaaaaaaaaay"))
+    print(regex.new("((((a{100}){100}){100}){100})").is_ok())
+    let slow = regex.new("a*b")?
+    print(slow.is_match("a".repeat(50000)))
+
+    // CSV → Frame: zeros à esquerda, `+`, NA/null ficam texto; só o vazio é null.
+    let f = data.from_csv("id,nif,tel,pais,n\n1,007,+244923000000,NA,10\n2,010,0923,AO,\n")
+    print(f.schema())
+    print(f.col("nif").to_list())
+    print(f.col("pais").to_list())
+    print(f.col("n").to_list())
+    let s = data.from_csv("id,n\n1,10\n2,20\n", infer: false)
+    print(s.schema())
+    let d = data.from_csv("id,n,pais\n1,10,NA\n2,20,AO\n", dtype: {"id": "string", "n": "float"}, na: ["NA"])
+    print(d.schema())
+    print(d.col("n").to_list())
+    print(d.col("pais").to_list())
+
+    // hex com bytes não-ASCII → Err (antes: pânico interno E0500)
+    print(encoding.hex_decode("aéa").is_ok())
+}

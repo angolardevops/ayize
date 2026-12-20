@@ -383,7 +383,8 @@ impl P<'_> {
             // inteiro exacto; fora do alcance i64 é ERRO (spec TOML) — nunca um float
             // com perda de precisão em silêncio.
             raw.parse::<i64>().map(Json::Int).map_err(|_| {
-                if raw.trim_start_matches(['+', '-']).bytes().all(|c| c.is_ascii_digit()) && !raw.is_empty() {
+                let digits = raw.strip_prefix(['+', '-']).unwrap_or(&raw);
+                if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
                     self.err(format!("integer `{raw}` is out of the 64-bit range"))
                 } else {
                     self.err(format!("invalid number `{raw}`"))
@@ -667,5 +668,6 @@ mod audit_tests {
         assert!(parse("n = 9223372036854775808\n").unwrap_err().contains("64-bit"));
         assert!(parse("n = 9223372036854775807\n").is_ok());
         assert!(parse("n = 1.5\n").is_ok());
+        assert!(parse("n = +-1\n").unwrap_err().contains("invalid number"));
     }
 }

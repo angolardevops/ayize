@@ -1,0 +1,24 @@
+// Quando `main` termina, o programa termina — como no Go — mesmo com tarefas `spawn`
+// ainda vivas (bloqueadas num canal, ou que nunca chegaram a correr). Antes, o
+// escalonador esperava por todas: uma tarefa com um laço infinito pendurava o
+// processo para sempre depois de `main` acabar.
+fn gira() {
+    let mut i = 0
+    while true {
+        i = i + 1
+    }
+}
+
+fn espera(c) {
+    <- c
+}
+
+fn main() {
+    let c = chan()
+    spawn espera(c)      // fica bloqueada para sempre num canal
+    let d = chan(1)
+    d <- 1
+    print(<- d)
+    spawn gira()         // nunca chega a correr: `main` termina primeiro
+    print("main terminou")
+}

@@ -75,7 +75,7 @@ pub fn exec_timeout(cmd: &str, args: &[&str], timeout: f64) -> std::io::Result<E
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
-    if !(timeout > 0.0) || !timeout.is_finite() || timeout > 1.0e9 {
+    if !timeout.is_finite() || timeout <= 0.0 || timeout > 1.0e9 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "exec timeout must be a finite number of seconds > 0",

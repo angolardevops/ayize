@@ -1181,7 +1181,9 @@ fn time_unix_millis(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(ayize_stdlib::time::unix_millis() as i64))
 }
 fn time_sleep(args: &[Value]) -> Result<Value, String> {
-    ayize_stdlib::time::sleep(as_float(args, 0, "sleep")?)?;
+    let secs = as_float(args, 0, "sleep")?;
+    // `blocking`: liberta o token do scheduler — as outras tarefas correm durante o sono.
+    crate::conc::blocking(|| ayize_stdlib::time::sleep(secs))?;
     Ok(Value::Nil)
 }
 fn time_civil(args: &[Value]) -> Result<Value, String> {
@@ -1560,7 +1562,7 @@ fn bytes_list(b: Vec<u8>) -> Value {
 }
 fn net_dial(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "dial")?;
-    Ok(match ayize_stdlib::net::dial(&addr) {
+    Ok(match crate::conc::blocking(|| ayize_stdlib::net::dial(&addr)) {
         Ok(id) => ok(obj("TcpStream", id)),
         Err(e) => err(format!("dial: {e}")),
     })
@@ -1583,14 +1585,14 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
     match method {
         "send" => {
             let data = as_bytes(args.first())?;
-            Ok(match ayize_stdlib::net::send(id, &data) {
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::send(id, &data)) {
                 Ok(()) => ok(Value::Nil),
                 Err(e) => err(format!("send: {e}")),
             })
         }
         "recv" => {
             let max = req_count(args, 0, "max")?;
-            Ok(match ayize_stdlib::net::recv(id, max) {
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::recv(id, max)) {
                 Ok(b) => ok(bytes_list(b)),
                 Err(e) => err(format!("recv: {e}")),
             })
@@ -1627,7 +1629,7 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
 fn tcp_listener_method(id: usize, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         // accept → (stream, endereço_do_par)
-        "accept" => Ok(match ayize_stdlib::net::accept(id) {
+        "accept" => Ok(match crate::conc::blocking(|| ayize_stdlib::net::accept(id)) {
             Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![obj("TcpStream", sid), Value::Str(Rc::new(peer))]))),
             Err(e) => err(format!("accept: {e}")),
         }),
@@ -1647,14 +1649,14 @@ fn udp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
         "send_to" => {
             let data = as_bytes(args.first())?;
             let addr = arg_str(args, 1, "send_to")?;
-            Ok(match ayize_stdlib::net::udp_send_to(id, &data, &addr) {
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::udp_send_to(id, &data, &addr)) {
                 Ok(n) => ok(Value::Int(n as i64)),
                 Err(e) => err(format!("send_to: {e}")),
             })
         }
         "recv" => {
             let max = req_count(args, 0, "max")?;
-            Ok(match ayize_stdlib::net::udp_recv(id, max) {
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::udp_recv(id, max)) {
                 Ok((b, from)) => ok(Value::Tuple(Rc::new(vec![bytes_list(b), Value::Str(Rc::new(from))]))),
                 Err(e) => err(format!("recv: {e}")),
             })
@@ -1748,7 +1750,7 @@ fn bytes_to_value(b: Vec<u8>) -> Value {
 fn image_new(args: &[Value]) -> Result<Value, String> {
     let w = req_count(args, 0, "width")?;
     let h = req_count(args, 1, "height")?;
-    let im = ayize_stdlib::image::Image::try_new(w, h).map_err(|e| crate::codes::err(Code::E0534, e))?;
+    let im = ayize_stdlib::image::Image::try_new(w, h)?;
     Ok(obj("Image", std::cell::RefCell::new(im)))
 }
 fn image_from_ppm(args: &[Value]) -> Result<Value, String> {
@@ -1761,9 +1763,8 @@ fn image_method(
     args: &[Value],
 ) -> Result<Value, String> {
     let oimg = |i: ayize_stdlib::image::Image| obj("Image", std::cell::RefCell::new(i));
-    // limites verificados: antes get/set/crop fora da imagem e resize de uma imagem
-    // 0×0 entravam em pânico (E0500).
-    let bad = |e: String| crate::codes::err(Code::E0534, e);
+    // limites verificados (try_*): antes get/set/crop fora da imagem e resize de uma
+    // imagem 0×0 entravam em pânico (E0500). A mensagem já traz o código (E0602).
     match method {
         "set" => {
             let (x, y) = (req_count(args, 0, "x")?, req_count(args, 1, "y")?);
@@ -1771,21 +1772,21 @@ fn image_method(
             if rgb.len() != 3 {
                 return Err(crate::codes::err(Code::E0534, "set expects an [r, g, b] colour"));
             }
-            im.borrow_mut().try_set(x, y, [rgb[0], rgb[1], rgb[2]]).map_err(bad)?;
+            im.borrow_mut().try_set(x, y, [rgb[0], rgb[1], rgb[2]])?;
             Ok(Value::Nil)
         }
         "get" => {
-            let p = im.borrow().try_get(req_count(args, 0, "x")?, req_count(args, 1, "y")?).map_err(bad)?;
+            let p = im.borrow().try_get(req_count(args, 0, "x")?, req_count(args, 1, "y")?)?;
             Ok(bytes_to_value(p.to_vec()))
         }
         "to_grayscale" => Ok(oimg(im.borrow().to_grayscale())),
         "resize_nearest" => {
-            Ok(oimg(im.borrow().try_resize_nearest(req_count(args, 0, "w")?, req_count(args, 1, "h")?).map_err(bad)?))
+            Ok(oimg(im.borrow().try_resize_nearest(req_count(args, 0, "w")?, req_count(args, 1, "h")?)?))
         }
         "crop" => Ok(oimg(
             im.borrow()
                 .try_crop(req_count(args, 0, "x")?, req_count(args, 1, "y")?, req_count(args, 2, "w")?, req_count(args, 3, "h")?)
-                .map_err(bad)?,
+                ?,
         )),
         "to_tensor" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
             im.borrow().to_tensor().into_iter().map(|f| Value::Float(f as f64)).collect(),
@@ -2470,7 +2471,7 @@ fn onnx_run(args: &[Value]) -> Result<Value, String> {
 
 // ── dataset: carregar dados para treino (Parte 16) ───────────────────────────
 fn read_file(path: &str, what: &str) -> Result<String, String> {
-    ayize_stdlib::io::read_to_string(path)
+    crate::conc::blocking(|| ayize_stdlib::io::read_to_string(path))
         .map_err(|e| crate::codes::err(Code::E0536, format!("{what}: could not read '{path}': {e}")))
 }
 
@@ -2584,7 +2585,7 @@ fn toml_write(args: &[Value]) -> Result<Value, String> {
         args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "write expects (path, table)"))?,
     )?;
     let s = ayize_stdlib::toml::to_string(&j)?;
-    ayize_stdlib::io::write(&path, &s)
+    crate::conc::blocking(|| ayize_stdlib::io::write(&path, &s))
         .map_err(|e| crate::codes::err(Code::E0536, format!("could not write '{path}': {e}")))?;
     Ok(Value::Nil)
 }
@@ -2623,7 +2624,7 @@ fn yaml_write(args: &[Value]) -> Result<Value, String> {
         args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "write expects (path, value)"))?,
     )?;
     let s = ayize_stdlib::yaml::to_string(&j)?;
-    ayize_stdlib::io::write(&path, &s)
+    crate::conc::blocking(|| ayize_stdlib::io::write(&path, &s))
         .map_err(|e| crate::codes::err(Code::E0536, format!("could not write '{path}': {e}")))?;
     Ok(Value::Nil)
 }
@@ -2699,7 +2700,8 @@ fn fs_walk(args: &[Value]) -> Result<Value, String> {
 }
 
 fn io_read_to_string(args: &[Value]) -> Result<Value, String> {
-    Ok(match ayize_stdlib::io::read_to_string(&arg_str(args, 0, "read_to_string")?) {
+    let path = arg_str(args, 0, "read_to_string")?;
+    Ok(match crate::conc::blocking(|| ayize_stdlib::io::read_to_string(&path)) {
         Ok(s) => ok(Value::Str(Rc::new(s))),
         Err(e) => err(format!("read_to_string failed: {e}")),
     })
@@ -2707,35 +2709,39 @@ fn io_read_to_string(args: &[Value]) -> Result<Value, String> {
 fn io_write(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "write")?;
     let content = arg_str(args, 1, "write")?;
-    Ok(unit_result(ayize_stdlib::io::write(&path, &content), "write"))
+    Ok(unit_result(crate::conc::blocking(|| ayize_stdlib::io::write(&path, &content)), "write"))
 }
 fn io_read_lines(args: &[Value]) -> Result<Value, String> {
-    Ok(match ayize_stdlib::io::read_lines(&arg_str(args, 0, "read_lines")?) {
+    let path = arg_str(args, 0, "read_lines")?;
+    Ok(match crate::conc::blocking(|| ayize_stdlib::io::read_lines(&path)) {
         Ok(lines) => ok(str_list(lines)),
         Err(e) => err(format!("read_lines failed: {e}")),
     })
 }
 fn io_read_bytes(args: &[Value]) -> Result<Value, String> {
-    Ok(match ayize_stdlib::io::read_bytes(&arg_str(args, 0, "read_bytes")?) {
+    let path = arg_str(args, 0, "read_bytes")?;
+    Ok(match crate::conc::blocking(|| ayize_stdlib::io::read_bytes(&path)) {
         Ok(b) => ok(byte_array_value(&b)),
         Err(e) => err(format!("read_bytes failed: {e}")),
     })
 }
 fn io_write_bytes(args: &[Value]) -> Result<Value, String> {
     let data = as_bytes(args.get(1))?;
-    Ok(match ayize_stdlib::io::write_bytes(&arg_str(args, 0, "write_bytes")?, &data) {
+    let path = arg_str(args, 0, "write_bytes")?;
+    Ok(match crate::conc::blocking(|| ayize_stdlib::io::write_bytes(&path, &data)) {
         Ok(()) => ok(Value::Nil),
         Err(e) => err(format!("write_bytes failed: {e}")),
     })
 }
 fn io_append(args: &[Value]) -> Result<Value, String> {
-    Ok(match ayize_stdlib::io::append(&arg_str(args, 0, "append")?, &arg_str(args, 1, "append")?) {
+    let (path, text) = (arg_str(args, 0, "append")?, arg_str(args, 1, "append")?);
+    Ok(match crate::conc::blocking(|| ayize_stdlib::io::append(&path, &text)) {
         Ok(()) => ok(Value::Nil),
         Err(e) => err(format!("append failed: {e}")),
     })
 }
 fn io_read_line(_args: &[Value]) -> Result<Value, String> {
-    Ok(match ayize_stdlib::io::read_line() {
+    Ok(match crate::conc::blocking(ayize_stdlib::io::read_line) {
         Ok(Some(line)) => ok(Value::Str(Rc::new(line))),
         Ok(None) => ok(Value::Nil), // EOF
         Err(e) => err(format!("read_line failed: {e}")),
@@ -2790,8 +2796,8 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
         Some(other) => return Err(format!("{}: exec timeout must be a number of seconds, got {}", Code::E0531.as_str(), crate::value::type_name(other))),
     };
     let result = match timeout {
-        Some(t) => ayize_stdlib::os::exec_timeout(&cmd, &refs, t),
-        None => ayize_stdlib::os::exec(&cmd, &refs),
+        Some(t) => crate::conc::blocking(|| ayize_stdlib::os::exec_timeout(&cmd, &refs, t)),
+        None => crate::conc::blocking(|| ayize_stdlib::os::exec(&cmd, &refs)),
     };
     Ok(match result {
         Ok(out) => {
@@ -2831,7 +2837,7 @@ fn http_response_value(status: u16, body: String) -> Value {
 
 fn http_get(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "get")?;
-    Ok(match ayize_stdlib::http::get(&url, &ayize_stdlib::netsec::Limits::default()) {
+    Ok(match crate::conc::blocking(|| ayize_stdlib::http::get(&url, &ayize_stdlib::netsec::Limits::default())) {
         Ok((status, body)) => ok(http_response_value(status, body)),
         Err(e) => err(format!("http.get failed: {e}")),
     })
@@ -2840,7 +2846,7 @@ fn http_get(args: &[Value]) -> Result<Value, String> {
 fn http_post(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "post")?;
     let body = arg_str(args, 1, "post")?;
-    Ok(match ayize_stdlib::http::post(&url, "application/json", &body, &ayize_stdlib::netsec::Limits::default()) {
+    Ok(match crate::conc::blocking(|| ayize_stdlib::http::post(&url, "application/json", &body, &ayize_stdlib::netsec::Limits::default())) {
         Ok((status, body)) => ok(http_response_value(status, body)),
         Err(e) => err(format!("http.post failed: {e}")),
     })
@@ -2895,7 +2901,7 @@ fn http_request(args: &[Value]) -> Result<Value, String> {
     let method = arg_str(args, 0, "request")?;
     let url = arg_str(args, 1, "request")?;
     let (headers, body, limits) = http_opts(args.get(2))?;
-    Ok(match ayize_stdlib::http::request_full(&method, &url, &headers, body.as_deref(), &limits) {
+    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full(&method, &url, &headers, body.as_deref(), &limits)) {
         Ok((s, h, b)) => ok(http_response_full(s, h, b)),
         Err(e) => err(format!("http.request failed: {e}")),
     })
@@ -2908,7 +2914,7 @@ fn http_put(args: &[Value]) -> Result<Value, String> {
     if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
         headers.push(("Content-Type".to_string(), "application/json".to_string()));
     }
-    Ok(match ayize_stdlib::http::request_full("PUT", &url, &headers, Some(&body), &limits) {
+    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full("PUT", &url, &headers, Some(&body), &limits)) {
         Ok((s, h, b)) => ok(http_response_full(s, h, b)),
         Err(e) => err(format!("http.put failed: {e}")),
     })
@@ -2917,7 +2923,7 @@ fn http_put(args: &[Value]) -> Result<Value, String> {
 fn http_delete(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "delete")?;
     let (headers, body, limits) = http_opts(args.get(1))?;
-    Ok(match ayize_stdlib::http::request_full("DELETE", &url, &headers, body.as_deref(), &limits) {
+    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full("DELETE", &url, &headers, body.as_deref(), &limits)) {
         Ok((s, h, b)) => ok(http_response_full(s, h, b)),
         Err(e) => err(format!("http.delete failed: {e}")),
     })
@@ -2988,7 +2994,9 @@ fn http_serve(args: &[Value]) -> Result<Value, String> {
     let addr = arg_str(args, 0, "serve")?;
     let handler = args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "serve expects (addr, handler)"))?.clone();
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("serve bind failed: {e}"))?;
-    for stream in listener.incoming() {
+    loop {
+        // accept/leitura do pedido libertam o token; o handler (código Ayize) não.
+        let stream = crate::conc::blocking(|| listener.accept().map(|(s, _)| s));
         let mut s = match stream {
             Ok(s) => s,
             Err(_) => continue,
@@ -2997,7 +3005,7 @@ fn http_serve(args: &[Value]) -> Result<Value, String> {
         // (auditoria 2026-12). Timeouts curtos limitam quanto tempo um cliente o segura.
         let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(SERVE_IO_TIMEOUT_MS)));
         let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(SERVE_IO_TIMEOUT_MS)));
-        let out = match read_http_request(&mut s) {
+        let out = match crate::conc::blocking(|| read_http_request(&mut s)) {
             Ok(raw) => {
                 let raw = String::from_utf8_lossy(&raw);
                 let parsed = ayize_stdlib::http::parse_request(&raw);
@@ -3012,7 +3020,6 @@ fn http_serve(args: &[Value]) -> Result<Value, String> {
         };
         let _ = s.write_all(out.as_bytes());
     }
-    Ok(Value::Nil)
 }
 
 /// Tempo máximo (ms) de cada leitura/escrita de uma ligação do `http.serve`.
@@ -5778,7 +5785,7 @@ fn retry_run(args: &[Value]) -> Result<Value, String> {
                 if i + 1 < attempts && base_ms > 0 {
                     // backoff exponencial determinístico, com tecto de 60s.
                     let delay = base_ms.saturating_mul(1u64 << i.min(20)).min(60_000);
-                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    crate::conc::blocking(|| std::thread::sleep(std::time::Duration::from_millis(delay)));
                 }
             }
             // Ok ou valor não-Result → sucesso, devolve imediatamente.

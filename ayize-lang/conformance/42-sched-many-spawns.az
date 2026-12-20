@@ -1,0 +1,17 @@
+// Muitos `spawn` sequenciais têm custo constante por tarefa: as tarefas terminadas
+// saem do escalonador, as suas threads são libertadas e o env de cada uma é
+// desmontado. Antes, a memória e o tempo cresciam com o nº de tarefas já criadas
+// (60k spawns: 1,4 GB e 10 s; agora: memória plana e ~1 s).
+fn trabalho(i, done) {
+    done <- i * 2
+}
+
+fn main() {
+    let done = chan(1)
+    let mut soma = 0
+    for i in 0..5000 {
+        spawn trabalho(i, done)
+        soma = soma + <- done
+    }
+    print(soma)
+}

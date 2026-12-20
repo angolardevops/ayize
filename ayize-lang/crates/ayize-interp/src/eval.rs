@@ -1458,6 +1458,8 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             format!("recursion limit exceeded ({MAX_CALL_DEPTH}); possible infinite recursion"),
         ));
     }
+    // preempção cooperativa também na recursão (um `fn f() { f2() }` sem ciclos).
+    crate::conc::maybe_yield().map_err(native_err)?;
     match f {
         Value::Closure {
             name,
@@ -2127,6 +2129,8 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
                 let mut i = lo;
                 while i < hi {
+                    // preempção cooperativa: um ciclo longo cede o token periodicamente.
+                    crate::conc::maybe_yield().map_err(native_err)?;
                     let scope = child(env);
                     bind_vars(&scope, vars, Value::Int(i))?;
                     match exec_block(body, &scope)? {
@@ -2178,6 +2182,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
             };
             for item in items {
+                crate::conc::maybe_yield().map_err(native_err)?;
                 let scope = child(env);
                 bind_vars(&scope, vars, item)?;
                 match exec_block(body, &scope)? {
@@ -2191,6 +2196,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::While { cond, body } => {
             // O `while` re-avalia a condição a cada volta; tem de ser booleana.
             while eval_cond(cond, env)? {
+                crate::conc::maybe_yield().map_err(native_err)?;
                 let scope = child(env);
                 match exec_block(body, &scope)? {
                     Flow::Return(v) => return Ok(Some(Flow::Return(v))),
@@ -2203,6 +2209,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::Loop { body } => {
             // Ciclo infinito: só sai com `break` (ou `return` a propagar).
             loop {
+                crate::conc::maybe_yield().map_err(native_err)?;
                 let scope = child(env);
                 match exec_block(body, &scope)? {
                     Flow::Return(v) => return Ok(Some(Flow::Return(v))),
