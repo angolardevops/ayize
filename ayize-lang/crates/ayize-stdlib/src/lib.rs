@@ -66,6 +66,8 @@ pub mod transport;
 #[cfg(feature = "mpi")]
 pub mod mpi_transport;
 pub mod dlpack;
+pub mod energy;
+pub mod trainbench;
 pub mod onnx;
 pub mod spm;
 pub mod unicode_data;

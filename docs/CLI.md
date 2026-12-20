@@ -277,6 +277,39 @@ $ ayize bench bn.az
   bench_fib10  64611 ns/iter  (1000 iters)
 ```
 
+### `bench train`
+
+Benchmark de treino de referência ([ADR-0010](adr/0010-energia-medida.md)): treina um GPT com
+configuração e seed fixas e mede tokens/s, latência por passo, MFU, pico de memória e energia.
+O JSON vai para o stdout; o resumo legível vai para o stderr.
+
+```
+Usage: ayize bench train [--preset tiny|small] [--steps N] [--peak-tflops X] [--out FICHEIRO]
+```
+
+| Flag | Efeito |
+|---|---|
+| `--preset` | `tiny` (137 k parâmetros, para a CI; default) ou `small` (12,3 M parâmetros) |
+| `--steps N` | passos cronometrados (o passo de aquecimento não conta) |
+| `--peak-tflops X` | pico do device em TFLOP/s; sem ele, `mfu` é `null` |
+| `--out F` | grava também o JSON em `F` |
+
+```console
+$ ayize bench train --preset small --out r.json
+bench train [small] 12271616 params · 814 tokens/s · p50 626.0 ms/step · MFU n/a · energy 43.730 mJ/token
+```
+
+Campos principais do JSON (schema `ayize.bench.train/1`): `commit`, `backend`, `dtype`,
+`config`, `params`, `tokens_s`, `step_ms_p50`/`p95`, `flops_per_token` (fórmula em
+`flops_formula`), `achieved_flops_s`, `mfu`, `peak_rss_bytes`, `joules`, `joules_per_token`,
+`energy` (fonte, âmbito e joules por domínio), `loss_first`/`loss_last`.
+
+**Energia.** Fontes: IOReport em macOS/Apple Silicon (sem `sudo`) e RAPL em Linux
+(`/sys/class/powercap`, que muitas distribuições só deixam ler a root). Sem sensor,
+`energy` e `joules_per_token` são `null` e `energy_note` diz porquê — nunca uma estimativa.
+Os contadores cobrem o pacote/SoC inteiro, por isso incluem outros processos. NVML (NVIDIA)
+ainda não está implementado. Resultados de referência: [BENCHMARKS.md](BENCHMARKS.md).
+
 ### `repl`
 
 REPL interativo (read-eval-print) com estado persistente entre linhas

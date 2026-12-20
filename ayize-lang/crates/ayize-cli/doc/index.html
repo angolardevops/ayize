@@ -2376,6 +2376,12 @@ transporte de rede) é o plano, especificado nos AEPs 19–25.</p>
 </table>
 <p>Cada item entregue tem PR + testes. A correção dos algoritmos de escala é o que os testes garantem
 (ex.: data-parallel ≡ full-batch; ZeRO-1 ≡ Adam de referência). Ver os AEPs para detalhe.</p>
+<p class="note"><strong>Desempenho e energia medidos, não estimados.</strong>
+<code>ayize bench train</code> treina um GPT de referência e devolve um JSON com tokens/s, MFU,
+pico de memória e <strong>joules por token</strong> (IOReport em macOS, RAPL em Linux; sem sensor,
+o campo é <code>null</code> com a razão). Linha de base actual, CPU <code>f64</code> num Apple
+M5 Pro: ~810 tokens/s e ~40–44 mJ/token para um GPT de 12 M parâmetros — o ponto de partida contra
+o qual as melhorias do núcleo numérico se vão medir (ADR-0010, <code>docs/BENCHMARKS.md</code>).</p>
 
 <h2 id="recursos">Recursos &amp; próximos passos</h2>
 <ul>

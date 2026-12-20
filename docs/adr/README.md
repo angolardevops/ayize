@@ -33,7 +33,7 @@ Contexto que motiva este conjunto: [avaliação de prontidão de 2026-12](../PRO
 | [0007](0007-npu.md) | NPU: alvo de inferência por export, não de treino | Proposto | G4 | 10 |
 | [0008](0008-execucao-heterogenea.md) | Execução heterogénea: colocação estática + offload | Proposto | G5 | — |
 | [0009](0009-escala-multi-no.md) | Escala multi-nó: NCCL, FSDP/ZeRO-3, sequência de paralelismos | Proposto | G6 | 21, 23 |
-| [0010](0010-energia-medida.md) | Energia e desempenho como métricas medidas | Proposto | G0 | — |
+| [0010](0010-energia-medida.md) | Energia e desempenho como métricas medidas | Proposto · em implementação ([linha de base](../BENCHMARKS.md)) | G0 | — |
 | [0011](0011-reducao-da-superficie.md) | Redução da superfície da linguagem | Proposto | — | 27, 28 + novo |
 
 ## Ordem de execução
