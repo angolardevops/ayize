@@ -4470,9 +4470,9 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
 }
 
 /// `bpe.from_file(path)` → carrega um tokenizer BPE byte-level de um `tokenizer.json`
-/// (HuggingFace). Devolve um objeto `Bpe` com `.encode`/`.decode`/`.vocab_size`.
+/// (HuggingFace). Devolve `Result<Bpe>`; o `Bpe` tem `.encode`/`.decode`/`.vocab_size`.
 /// `spm.from_file(path)` → carrega um tokenizer SentencePiece de um `tokenizer.model`
-/// (Llama-1/2, Mistral). Devolve um objeto `Spm` com `.encode`/`.decode`/`.vocab_size`.
+/// (Llama-1/2, Mistral). Devolve `Result<Spm>`; o `Spm` tem `.encode`/`.decode`/`.vocab_size`.
 // ── text (normalização Unicode, UAX #15) ─────────────────────────────────────
 fn text_nfc(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Str(Rc::new(ayize_stdlib::text::nfc(arg_str(args, 0, "nfc")?.as_ref()))))
@@ -5991,12 +5991,17 @@ fn uuid_version(args: &[Value]) -> Result<Value, String> {
     })
 }
 
+/// `spm.from_file(path) -> Result<Spm>`: um ficheiro em falta ou inválido é um `Err` que o
+/// programa trata com `?`/`unwrap_or`, não um erro que o termina. Só um argumento que não é
+/// string continua a ser um erro de chamada.
 fn spm_from_file(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "from_file")?;
-    let bytes = std::fs::read(&path)
-        .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-    let tok = ayize_stdlib::spm::SpmTokenizer::from_model(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
-    Ok(obj("Spm", tok))
+    Ok(as_result((|| {
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+        let tok = ayize_stdlib::spm::SpmTokenizer::from_model(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+        Ok(obj("Spm", tok))
+    })()))
 }
 
 fn spm_method(t: &ayize_stdlib::spm::SpmTokenizer, method: &str, args: &[Value]) -> Result<Value, String> {
@@ -6017,12 +6022,15 @@ fn spm_method(t: &ayize_stdlib::spm::SpmTokenizer, method: &str, args: &[Value])
     }
 }
 
+/// `bpe.from_file(path) -> Result<Bpe>`: como o [`spm_from_file`].
 fn hf_bpe_from_file(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "from_file")?;
-    let src = std::fs::read_to_string(&path)
-        .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-    let tok = ayize_stdlib::bpe::Bpe::from_json(&src).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
-    Ok(obj("HfBpe", tok))
+    Ok(as_result((|| {
+        let src = std::fs::read_to_string(&path)
+            .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+        let tok = ayize_stdlib::bpe::Bpe::from_json(&src).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+        Ok(obj("HfBpe", tok))
+    })()))
 }
 
 fn hf_bpe_method(t: &ayize_stdlib::bpe::Bpe, method: &str, args: &[Value]) -> Result<Value, String> {
