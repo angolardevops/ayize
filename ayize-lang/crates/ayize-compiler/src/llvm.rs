@@ -71,10 +71,43 @@ impl JitValue {
     }
 }
 
+/// O resultado de tentar correr `main()` por JIT.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum JitRun {
+    /// Compilou e correu até ao fim; `main` devolveu este valor.
+    Ran(JitValue),
+    /// NÃO executou nada (fora do subset, parse/verify falhou, setup do JIT falhou): é seguro
+    /// correr o programa no interpretador.
+    NotCompiled,
+    /// `main` JÁ CORREU e um erro de runtime verificado disparou (overflow, divisão por zero,
+    /// índice fora de limites, erro dinâmico). `code` é o E05xx dinâmico (0 se veio do flag de
+    /// operações verificadas, que não guarda o código). `effects` diz se correram efeitos
+    /// observáveis (prints/chamadas à stdlib) antes do erro: se sim, re-executar no interpretador
+    /// DUPLICARIA esses efeitos (escritas, `os.exec`, HTTP, SQL) — auditoria H1.
+    RuntimeError { code: i64, effects: bool },
+}
+
+/// Compila o programa e corre `main()` por JIT, distinguindo "não correu" de "correu e falhou".
+pub fn jit_run(src: &str) -> JitRun {
+    let Some(cg_src) = jit_prepare_mir(src) else { return JitRun::NotCompiled };
+    let context = Context::create();
+    let Some(cg) = Codegen::new(&context, &cg_src) else { return JitRun::NotCompiled };
+    cg.run_main()
+}
+
 /// Compila o programa e corre `main()` por JIT. `None` se algo estiver fora do subset
 /// (a MIR contém `Dynamic`), ou se o programa não fizer *parse*/verify, ou se um erro de
-/// runtime verificado (overflow/divisão-por-zero) disparar.
+/// runtime verificado (overflow/divisão-por-zero) disparar. Ver [`jit_run`] para saber
+/// QUAL dos casos (o CLI precisa disso para não re-executar efeitos).
 pub fn jit_main(src: &str) -> Option<JitValue> {
+    match jit_run(src) {
+        JitRun::Ran(v) => Some(v),
+        JitRun::NotCompiled | JitRun::RuntimeError { .. } => None,
+    }
+}
+
+/// Parse → MIR → gating → verify. `None` se o programa não for compilável pelo JIT.
+fn jit_prepare_mir(src: &str) -> Option<crate::mir::MirProgram> {
     let toks = ayize_lexer::tokenize(src).ok()?;
     let prog = Parser::new(toks).with_src(src).parse_program().ok()?;
     let mir = crate::lower::lower_to_mir(&prog);
@@ -85,9 +118,7 @@ pub fn jit_main(src: &str) -> Option<JitValue> {
     }
     // (2) a MIR tem de passar o verificador de tipos (defensivo; não devia falhar aqui).
     crate::mir::verify(&mir).ok()?;
-    let context = Context::create();
-    let cg = Codegen::new(&context, &mir)?;
-    cg.run_main()
+    Some(mir)
 }
 
 /// **AOT** (AEP-0019 Fase 3): compila `src` para um **binário nativo** em `out_path`.
@@ -1509,6 +1540,7 @@ impl<'ctx> Codegen<'ctx> {
                 let fptr = self.global_bytes(fbytes, "stdfn")?;
                 let flen = i64t.const_int(fbytes.len() as u64, false);
                 let nargs = i64t.const_int(n, false);
+                self.note_checked_flag()?; // auditoria C2: a ponte recusa efeitos após um erro
                 let callf = self.module.get_function("ayize_rt_call")?;
                 let r = self
                     .builder
@@ -1570,6 +1602,7 @@ impl<'ctx> Codegen<'ctx> {
                 let nptr = self.global_bytes(nbytes, "stdmname")?;
                 let nlen = i64t.const_int(nbytes.len() as u64, false);
                 let nargs = i64t.const_int(n, false);
+                self.note_checked_flag()?; // auditoria C2: a ponte recusa efeitos após um erro
                 let methf = self.module.get_function("ayize_rt_method")?;
                 let r = self
                     .builder
@@ -2187,10 +2220,9 @@ impl<'ctx> Codegen<'ctx> {
     /// (negativos contam do fim: `-1` = último) e o seu erro de OOB (E0502). Um índice fora
     /// de limites acende o MESMO flag global que a div-por-zero → no JIT, `run_main` devolve
     /// `None` e o interpretador reporta o erro exacto; no AOT, ver a nota de gap em
-    /// `build_c_entry`. Sem UB: quando o índice é inválido, lê-se o slot 0 "seguro" (a lista
-    /// pode ser vazia → o slot 0 não existe; por isso também só se lê quando `len > 0`,
-    /// devolvendo 0 numa lista vazia — o valor é descartado de qualquer forma porque o flag
-    /// já disparou).
+    /// `build_c_entry`. Sem UB: quando o índice é inválido, o acesso é SALTADO (ramo
+    /// condicional) e o resultado é 0 — descartado, porque o flag já disparou. O runtime volta
+    /// a verificar os limites (defesa em profundidade; auditoria C1).
     fn list_get_checked(
         &self,
         list: BasicValueEnum<'ctx>,
@@ -2219,26 +2251,67 @@ impl<'ctx> Codegen<'ctx> {
         let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
         let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
         bd.build_store(self.overflow, merged).ok()?;
-        // índice seguro: 0 quando inválido (evita ler fora do buffer). A `AyList` aloca
-        // sempre >= 1 slot (ver `ayize_rt_list_new`/`list_layout`), por isso o slot 0
-        // existe mesmo numa lista vazia — a leitura é válida; o valor é descartado (o flag
-        // de erro já disparou).
-        let safe_idx = bd.build_select(bad, zero, norm, "safeidx").ok()?.into_int_value();
+        // Índice inválido → SALTA o acesso (nunca toca na memória, nem no slot 0; auditoria C1) e
+        // o resultado é 0 (descartado: o flag de erro já disparou). Só o ramo válido lê.
+        let (from_bb, join_bb) = self.skip_access_if(bad, "lget")?;
         let getfn = self.module.get_function("ayize_rt_list_get_raw")?;
         let got = bd
-            .build_call(getfn, &[list.into(), safe_idx.into()], "lget")
+            .build_call(getfn, &[list.into(), norm.into()], "lget")
             .ok()?
             .try_as_basic_value()
             .left()?
             .into_int_value();
-        Some(got)
+        let ok_end = self.end_access(join_bb)?;
+        let phi = bd.build_phi(i64t, "lget.v").ok()?;
+        phi.add_incoming(&[(&got, ok_end), (&zero, from_bb)]);
+        Some(phi.as_basic_value().into_int_value())
+    }
+
+    /// Copia o flag de operações verificadas deste módulo (`ayize_overflow`: overflow, div-por-zero,
+    /// índice OOB) para o runtime (`ayize_rt_note_checked_flag`) ANTES de uma chamada à ponte da
+    /// stdlib. A ponte (`ayize_rt_call`/`ayize_rt_method`) consulta `ayize_rt_error_pending` e recusa
+    /// correr qualquer função (fs/os/http/sql) depois de um erro — auditoria C2: antes, o AOT só lia o
+    /// flag no fim do `main`, e os efeitos corriam com valores errados (overflow com wrap, etc.).
+    fn note_checked_flag(&self) -> Option<()> {
+        let i32t = self.ctx.i32_type();
+        let cur = self.builder.build_load(i32t, self.overflow, "ofl.note").ok()?;
+        let notef = self.module.get_function("ayize_rt_note_checked_flag")?;
+        self.builder.build_call(notef, &[cur.into()], "notechk").ok()?;
+        Some(())
+    }
+
+    /// Abre um ramo "acesso válido" à volta de um acesso a lista: se `bad` (i1), salta DIRECTO para
+    /// o bloco de junção sem executar o acesso. Deixa o builder posicionado no bloco do acesso e
+    /// devolve `(bloco de origem, bloco de junção)` — o de origem é o predecessor do caminho `bad`
+    /// (para o `phi` do resultado). Fechar com `end_access(join)`. (Auditoria C1: antes o índice
+    /// inválido era trocado por 0 e o acesso corria na mesma — lia/escrevia o slot 0.)
+    fn skip_access_if(
+        &self,
+        bad: IntValue<'ctx>,
+        name: &str,
+    ) -> Option<(BasicBlock<'ctx>, BasicBlock<'ctx>)> {
+        let from_bb = self.builder.get_insert_block()?;
+        let func = from_bb.get_parent()?;
+        let ok_bb = self.ctx.append_basic_block(func, &format!("{name}.ok"));
+        let join_bb = self.ctx.append_basic_block(func, &format!("{name}.join"));
+        self.builder.build_conditional_branch(bad, join_bb, ok_bb).ok()?;
+        self.builder.position_at_end(ok_bb);
+        Some((from_bb, join_bb))
+    }
+
+    /// Fecha o ramo aberto por `skip_access_if`: salta para `join` e posiciona o builder lá.
+    /// Devolve o bloco onde o acesso válido terminou (o predecessor "ok" do `phi`).
+    fn end_access(&self, join: BasicBlock<'ctx>) -> Option<BasicBlock<'ctx>> {
+        let ok_end = self.builder.get_insert_block()?;
+        self.builder.build_unconditional_branch(join).ok()?;
+        self.builder.position_at_end(join);
+        Some(ok_end)
     }
 
     /// `xs[i] = bits` VERIFICADO por limites — espelho de escrita do `list_get_checked`.
     /// Normaliza negativos (do fim), acende o MESMO flag de erro global em OOB (E0502 igual
-    /// ao interpretador) e usa um índice seguro (0) quando inválido, escrevendo no slot 0 (que
-    /// existe sempre — a `AyList` aloca >= 1 slot). Numa escrita OOB o flag já disparou, por
-    /// isso a escrita "segura" no slot 0 é inofensiva (o programa cai no fallback/aborta).
+    /// ao interpretador) e, num índice inválido, SALTA a escrita (auditoria C1 — antes escrevia no
+    /// slot 0 e corrompia `xs[0]`, e o AOT continuava a correr com esse valor).
     fn list_set_checked(
         &self,
         list: BasicValueEnum<'ctx>,
@@ -2267,11 +2340,12 @@ impl<'ctx> Codegen<'ctx> {
         let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
         let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
         bd.build_store(self.overflow, merged).ok()?;
-        // índice seguro: 0 quando inválido (o slot 0 existe sempre — evita escrever fora).
-        let safe_idx = bd.build_select(bad, zero, norm, "safeidx").ok()?.into_int_value();
+        // Índice inválido → NÃO escreve (antes escrevia no slot 0, corrompendo `xs[0]`; auditoria C1).
+        let (_from_bb, join_bb) = self.skip_access_if(bad, "lset")?;
         let setfn = self.module.get_function("ayize_rt_list_set_raw")?;
-        bd.build_call(setfn, &[list.into(), safe_idx.into(), bits.into()], "lset")
+        bd.build_call(setfn, &[list.into(), norm.into(), bits.into()], "lset")
             .ok()?;
+        self.end_access(join_bb)?;
         Some(())
     }
 
@@ -2304,16 +2378,20 @@ impl<'ctx> Codegen<'ctx> {
         let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
         let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
         bd.build_store(self.overflow, merged).ok()?;
-        // índice seguro: 0 quando inválido (a lista dinâmica aloca >= 2 slots → o elemento 0
-        // existe sempre; o valor é descartado porque o flag de erro já disparou).
-        let safe_idx = bd.build_select(bad, zero, norm, "safeidx").ok()?.into_int_value();
+        // Índice inválido → SALTA o acesso e o resultado é `Nil` (auditoria C1: antes lia o elemento
+        // 0 — numa lista vazia, memória não inicializada/fora do buffer → ponteiro selvagem).
+        let (from_bb, join_bb) = self.skip_access_if(bad, "dget")?;
         let getfn = self.module.get_function("ayize_rt_dyn_list_get")?;
         let got = bd
-            .build_call(getfn, &[list.into(), safe_idx.into()], "dget")
+            .build_call(getfn, &[list.into(), norm.into()], "dget")
             .ok()?
             .try_as_basic_value()
             .left()?;
-        Some(got)
+        let ok_end = self.end_access(join_bb)?;
+        let nil = self.ayval_const_nil();
+        let phi = bd.build_phi(ayval_ty(self.ctx), "dget.v").ok()?;
+        phi.add_incoming(&[(&got, ok_end), (&nil, from_bb)]);
+        Some(phi.as_basic_value())
     }
 
     /// `xs[i] = v` numa lista DINÂMICA, VERIFICADO por limites — espelho do `list_set_checked`
@@ -2344,10 +2422,13 @@ impl<'ctx> Codegen<'ctx> {
         let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
         let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
         bd.build_store(self.overflow, merged).ok()?;
-        let safe_idx = bd.build_select(bad, zero, norm, "safeidx").ok()?.into_int_value();
+        // Índice inválido → NÃO escreve nem liberta (auditoria C1: antes escrevia o elemento 0 e
+        // libertava o "antigo" — use-after-free depois de `pop`, overflow numa lista vazia).
+        let (_from_bb, join_bb) = self.skip_access_if(bad, "dset")?;
         let setfn = self.module.get_function("ayize_rt_dyn_list_set")?;
-        bd.build_call(setfn, &[list.into(), safe_idx.into(), v.into()], "dset")
+        bd.build_call(setfn, &[list.into(), norm.into(), v.into()], "dset")
             .ok()?;
+        self.end_access(join_bb)?;
         Some(())
     }
 
@@ -2408,7 +2489,52 @@ impl<'ctx> Codegen<'ctx> {
         Some(r)
     }
 
-    fn run_main(&self) -> Option<JitValue> {
+    /// Corre `main` por JIT. Tudo o que pode falhar ANTES de executar dá `NotCompiled`; depois de
+    /// executar, um erro dá `RuntimeError` (nunca `NotCompiled` — o chamador não pode re-executar).
+    fn run_main(&self) -> JitRun {
+        let Some((engine, ret_unit, ret_float)) = self.jit_engine() else { return JitRun::NotCompiled };
+        // SAFETY: a assinatura bate com a declarada, e o módulo foi verificado.
+        let result = unsafe {
+            if ret_unit {
+                let Ok(f) = engine.get_function::<unsafe extern "C" fn()>("main") else {
+                    return JitRun::NotCompiled;
+                };
+                f.call();
+                JitValue::Unit
+            } else if ret_float {
+                let Ok(f) = engine.get_function::<unsafe extern "C" fn() -> f64>("main") else {
+                    return JitRun::NotCompiled;
+                };
+                JitValue::Float(f.call())
+            } else {
+                let Ok(f) = engine.get_function::<unsafe extern "C" fn() -> i64>("main") else {
+                    return JitRun::NotCompiled;
+                };
+                JitValue::Int(f.call())
+            }
+        };
+        // overflow/divisão-por-zero/índice OOB verificados (flag por-módulo). Se não o
+        // conseguirmos ler, assume erro (conservador: `main` já correu, nunca re-executar às cegas).
+        let overflowed = unsafe {
+            engine
+                .get_function::<unsafe extern "C" fn() -> i32>("ayize_overflow_get")
+                .map(|f| f.call() != 0)
+                .unwrap_or(true)
+        };
+        // erro DINÂMICO (tipo/div0/overflow numa op `AyValue`). Lê-se DIRECTO da fn Rust do
+        // `ayize-rt` (in-process).
+        let code = ayize_rt::ayize_rt_dyn_error();
+        if overflowed || code != 0 {
+            let effects = ayize_rt::ayize_rt_effects() > 0;
+            ayize_rt::ayize_rt_dyn_error_clear();
+            return JitRun::RuntimeError { code, effects };
+        }
+        JitRun::Ran(result)
+    }
+
+    /// Prepara o motor JIT (passes, símbolos do runtime, registos de enums/structs) SEM executar
+    /// nada do programa. Devolve `(engine, ret_unit, ret_float)`.
+    fn jit_engine(&self) -> Option<(inkwell::execution_engine::ExecutionEngine<'ctx>, bool, bool)> {
         let main_idx = *self.mir.func_idx.get("main")?;
         let main_mir = &self.mir.functions[main_idx as usize];
         if !main_mir.params.is_empty() {
@@ -2453,6 +2579,8 @@ impl<'ctx> Codegen<'ctx> {
         // este teste/CLI) antes de correr `main` — para que um erro de uma execução anterior
         // não contamine esta. (O flag de overflow é por-módulo, reiniciado a cada JIT.)
         ayize_rt::ayize_rt_dyn_error_clear();
+        // Conta os efeitos desta execução (prints/stdlib) — decide se um erro pode re-executar.
+        ayize_rt::ayize_rt_effects_reset();
 
         // Regista os callbacks da ponte da stdlib (o `Display` de handles `Object`) — AEP-0022
         // Fase 2. In-process, chamamos a fn Rust directamente (idempotente). No AOT é o prólogo
@@ -2502,42 +2630,7 @@ impl<'ctx> Codegen<'ctx> {
             }
         }
 
-        // SAFETY: a assinatura bate com a declarada, e o módulo foi verificado.
-        let result = unsafe {
-            if ret_unit {
-                let f = engine
-                    .get_function::<unsafe extern "C" fn()>("main")
-                    .ok()?;
-                f.call();
-                JitValue::Unit
-            } else if ret_float {
-                let f = engine
-                    .get_function::<unsafe extern "C" fn() -> f64>("main")
-                    .ok()?;
-                JitValue::Float(f.call())
-            } else {
-                let f = engine
-                    .get_function::<unsafe extern "C" fn() -> i64>("main")
-                    .ok()?;
-                JitValue::Int(f.call())
-            }
-        };
-        // overflow/divisão-por-zero verificados → None (o interpretador reporta o erro).
-        let overflowed = unsafe {
-            engine
-                .get_function::<unsafe extern "C" fn() -> i32>("ayize_overflow_get")
-                .ok()?
-                .call()
-                != 0
-        };
-        // erro DINÂMICO (tipo/div0/overflow numa op `AyValue`) → None (fallback ao interp, que
-        // dá o código/mensagem exactos). Lê-se DIRECTO da fn Rust do `ayize-rt` (in-process).
-        let dyn_errored = ayize_rt::ayize_rt_dyn_error() != 0;
-        if overflowed || dyn_errored {
-            ayize_rt::ayize_rt_dyn_error_clear();
-            return None;
-        }
-        Some(result)
+        Some((engine, ret_unit, ret_float))
     }
 
     /// **AOT**: emite um ficheiro-objecto a partir do módulo (com uma entrada C-ABI
@@ -3030,6 +3123,7 @@ fn bind_runtime<'ctx>(
         ("ayize_rt_dyn_list_pop", ayize_rt::ayize_rt_dyn_list_pop as *const () as usize),
         ("ayize_rt_dyn_error", ayize_rt::ayize_rt_dyn_error as *const () as usize),
         ("ayize_rt_dyn_error_clear", ayize_rt::ayize_rt_dyn_error_clear as *const () as usize),
+        ("ayize_rt_note_checked_flag", ayize_rt::ayize_rt_note_checked_flag as *const () as usize),
         ("ayize_rt_result_ok", ayize_rt::ayize_rt_result_ok as *const () as usize),
         ("ayize_rt_result_err", ayize_rt::ayize_rt_result_err as *const () as usize),
         ("ayize_rt_result_is_ok", ayize_rt::ayize_rt_result_is_ok as *const () as usize),
@@ -3197,6 +3291,9 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     decl("ayize_rt_dyn_list_pop", ayvt.fn_type(&[ptr.into()], false));
     // flag de erro dinâmico: dyn_error()->i64; dyn_error_clear()
     decl("ayize_rt_dyn_error", i64t.fn_type(&[], false));
+    // ayize_rt_note_checked_flag(flag: i32) — copia o flag `ayize_overflow` para o runtime antes de
+    // cada chamada à ponte da stdlib (que recusa efeitos depois de um erro; auditoria C2).
+    decl("ayize_rt_note_checked_flag", void.fn_type(&[ctx.i32_type().into()], false));
     decl("ayize_rt_dyn_error_clear", void.fn_type(&[], false));
     // ── Result (Ok/Err) + `?` (AEP-0019 Fase 4) ──
     // result_ok/_err(AyValue)->AyValue; result_is_ok(AyValue)->i8; result_payload(AyValue)->AyValue
@@ -3827,6 +3924,21 @@ mod tests {
         let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         ayize_rt::ayize_rt_dyn_error_clear();
         jit_main(src)
+    }
+
+    #[test]
+    fn jit_run_distingue_erro_com_e_sem_efeitos() {
+        // auditoria H1: depois de um erro de runtime, o CLI só pode re-executar no
+        // interpretador se o JIT ainda não tiver produzido efeitos (senão duplica-os).
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        ayize_rt::ayize_rt_dyn_error_clear();
+        let puro = "fn main() -> int { return 9223372036854775807 + 1 }";
+        assert!(matches!(jit_run(puro), JitRun::RuntimeError { effects: false, .. }));
+        let com_print = "fn main() { print(\"antes\")  let z = 0  print(10 / z) }";
+        assert!(matches!(jit_run(com_print), JitRun::RuntimeError { effects: true, .. }));
+        assert_eq!(jit_run("fn main() -> int { return 2 }"), JitRun::Ran(JitValue::Int(2)));
+        // fora do subset: nada correu.
+        assert_eq!(jit_run("fn main() -> int { return \"x\" }"), JitRun::NotCompiled);
     }
 
     /// Corre `src` por JIT e devolve a variação do contador de objectos vivos do runtime

@@ -2971,7 +2971,7 @@ fn http_dispatch(args: &[Value]) -> Result<Value, String> {
 /// pedido, corre o handler `.az` e devolve a resposta. Bloqueia (single-thread,
 /// por decisão): corre num programa dedicado e fala-lhe por `curl`.
 fn http_serve(args: &[Value]) -> Result<Value, String> {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let addr = arg_str(args, 0, "serve")?;
     let handler = args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "serve expects (addr, handler)"))?.clone();
     let listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("serve bind failed: {e}"))?;
@@ -2980,19 +2980,88 @@ fn http_serve(args: &[Value]) -> Result<Value, String> {
             Ok(s) => s,
             Err(_) => continue,
         };
-        let mut buf = vec![0u8; 64 * 1024];
-        let n = s.read(&mut buf).unwrap_or(0);
-        let raw = String::from_utf8_lossy(&buf[..n]);
-        let parsed = ayize_stdlib::http::parse_request(&raw);
-        let req = request_map(parsed.as_ref());
-        let (status, body) = match call_handler(&handler, req) {
-            Ok(resp) => response_parts(&resp),
-            Err(e) => (500, format!("handler error: {e}")),
+        // Single-thread: sem timeout, UMA ligação inactiva bloqueava o servidor inteiro
+        // (auditoria 2026-12). Timeouts curtos limitam quanto tempo um cliente o segura.
+        let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(SERVE_IO_TIMEOUT_MS)));
+        let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(SERVE_IO_TIMEOUT_MS)));
+        let out = match read_http_request(&mut s) {
+            Ok(raw) => {
+                let raw = String::from_utf8_lossy(&raw);
+                let parsed = ayize_stdlib::http::parse_request(&raw);
+                let req = request_map(parsed.as_ref());
+                let (status, body) = match call_handler(&handler, req) {
+                    Ok(resp) => response_parts(&resp),
+                    Err(e) => (500, format!("handler error: {e}")),
+                };
+                ayize_stdlib::http::Response::text(status, body).to_http()
+            }
+            Err((status, why)) => ayize_stdlib::http::Response::text(status, why).to_http(),
         };
-        let out = ayize_stdlib::http::Response::text(status, body).to_http();
         let _ = s.write_all(out.as_bytes());
     }
     Ok(Value::Nil)
+}
+
+/// Tempo máximo (ms) de cada leitura/escrita de uma ligação do `http.serve`.
+const SERVE_IO_TIMEOUT_MS: u64 = 10_000;
+/// Tecto do pedido (cabeçalho + corpo) do `http.serve` — o mesmo do cliente.
+const SERVE_MAX_REQUEST: usize = 8 * 1024 * 1024;
+/// Tempo total máximo para receber um pedido (anti slow-loris: 1 byte a cada 9 s).
+const SERVE_REQUEST_DEADLINE_MS: u64 = 30_000;
+
+/// Lê um pedido HTTP/1.1 INTEIRO: cabeçalhos até `\r\n\r\n` e o corpo segundo o
+/// `Content-Length`. Antes lia-se um único `read()` de 64 KiB — corpos maiores (ou
+/// partidos em vários segmentos TCP) chegavam truncados ao handler, sem aviso.
+/// `Err((status, motivo))` para pedidos grandes demais, lentos demais ou malformados.
+fn read_http_request(s: &mut std::net::TcpStream) -> Result<Vec<u8>, (u16, String)> {
+    use std::io::Read;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(SERVE_REQUEST_DEADLINE_MS);
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    let mut need: Option<usize> = None; // total esperado (cabeçalho + corpo)
+    loop {
+        if let Some(n) = need {
+            if buf.len() >= n {
+                buf.truncate(n);
+                return Ok(buf);
+            }
+        }
+        if std::time::Instant::now() > deadline {
+            return Err((408, "request timeout".to_string()));
+        }
+        let n = match s.read(&mut chunk) {
+            Ok(0) => {
+                return match need {
+                    None if buf.is_empty() => Err((400, "empty request".to_string())),
+                    None => Err((400, "incomplete request headers".to_string())),
+                    Some(_) => Err((400, "request body shorter than Content-Length".to_string())),
+                }
+            }
+            Ok(n) => n,
+            Err(_) => return Err((408, "request timeout".to_string())),
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        if buf.len() > SERVE_MAX_REQUEST {
+            return Err((413, "request too large".to_string()));
+        }
+        if need.is_none() {
+            if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..p]);
+                let mut len = 0usize;
+                for l in head.lines().skip(1) {
+                    if let Some((k, v)) = l.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("content-length") {
+                            len = v.trim().parse::<usize>().map_err(|_| (400, "invalid Content-Length".to_string()))?;
+                        } else if k.trim().eq_ignore_ascii_case("transfer-encoding") {
+                            return Err((501, "chunked request bodies are not supported".to_string()));
+                        }
+                    }
+                }
+                let total = (p + 4).checked_add(len).filter(|t| *t <= SERVE_MAX_REQUEST);
+                need = Some(total.ok_or((413, "request too large".to_string()))?);
+            }
+        }
+    }
 }
 
 /// Mapa `{method, path, body}` a partir de um pedido parseado.
@@ -3019,7 +3088,8 @@ fn response_parts(resp: &Value) -> (u16, String) {
             let status = map
                 .iter()
                 .find(|(k, _)| k == "status")
-                .and_then(|(_, v)| if let Value::Int(n) = v { Some(*n as u16) } else { None })
+                .and_then(|(_, v)| if let Value::Int(n) = v { Some(*n) } else { None })
+                .map(|n| if (100..=599).contains(&n) { n as u16 } else { 500 }) // 70200 dava 4664 (`as u16`)
                 .unwrap_or(200);
             let body = map
                 .iter()

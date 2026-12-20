@@ -10,6 +10,7 @@
 //! ([`OwnedValue`], que é `Send`), nunca `Rc` partilhado do interpretador.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -123,6 +124,10 @@ pub struct Scheduler {
     inner: Mutex<Sched>,
     cv: Condvar,
     handles: Mutex<Vec<JoinHandle<()>>>,
+    /// Nº de tarefas filhas que terminaram em erro ou pânico. Antes um pânico numa
+    /// `spawn` era totalmente silencioso e o processo saía com 0 (auditoria 2026-12);
+    /// agora o programa termina com `E0583` (como o Go, que nunca engole a falha).
+    failures: AtomicUsize,
 }
 
 /// Liberta o token no fim de uma tarefa — mesmo em caso de pânico (via `Drop`).
@@ -200,6 +205,15 @@ impl Scheduler {
     where
         F: FnOnce(Ctx) -> R,
     {
+        Self::run_checked(main).map(|(r, _)| r)
+    }
+
+    /// Como [`run`], mas devolve também quantas tarefas filhas falharam (erro não
+    /// tratado ou pânico do interpretador) — para o chamador não sair com sucesso.
+    pub fn run_checked<F, R>(main: F) -> Result<(R, usize), String>
+    where
+        F: FnOnce(Ctx) -> R,
+    {
         let sched = Arc::new(Scheduler {
             inner: Mutex::new(Sched {
                 current: 0,
@@ -210,6 +224,7 @@ impl Scheduler {
             }),
             cv: Condvar::new(),
             handles: Mutex::new(Vec::new()),
+            failures: AtomicUsize::new(0),
         });
 
         // A tarefa 0 já detém o token (current == 0): corre já.
@@ -225,7 +240,13 @@ impl Scheduler {
                 break;
             }
             for h in hs {
-                let _ = h.join();
+                if h.join().is_err() {
+                    // o hook de pânico está silenciado (main.rs): reporta aqui, limpo.
+                    eprintln!(
+                        "error in spawned task: [E0500] internal interpreter error (this is a bug; please report)"
+                    );
+                    sched.record_failure();
+                }
             }
         }
 
@@ -235,8 +256,13 @@ impl Scheduler {
                 "the main task is blocked with no progress",
             ))
         } else {
-            Ok(r)
+            Ok((r, sched.failures.load(Ordering::SeqCst)))
         }
+    }
+
+    /// Regista que uma tarefa filha falhou (ver `failures`).
+    pub fn record_failure(&self) {
+        self.failures.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Adquire o lock do estado, **recuperando** se estiver envenenado por um pânico

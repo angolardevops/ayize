@@ -312,6 +312,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
             ));
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
+            let sched = child.sched.clone();
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
@@ -321,20 +322,38 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
                         let vals: Vec<Value> = owned.into_iter().map(from_owned).collect();
                         match crate::call(f, vals) {
                             // Erro de controlo directo.
-                            Err(e) => eprintln!("error in spawned `{name}`: {}", e.into_message()),
+                            Err(e) => {
+                                let msg = e.into_message();
+                                eprintln!("error in spawned `{name}`: {msg}");
+                                // Uma tarefa que ficou bloqueada num canal quando `main` já
+                                // terminou (E0576 no shutdown) não é uma falha — no Go a
+                                // goroutine é simplesmente abandonada. Tudo o resto é.
+                                if !msg.contains(Code::E0576.as_str()) {
+                                    sched.record_failure();
+                                }
+                            }
                             // Um `?` que se propagou até ao topo da tarefa volta como
                             // `Result(false, e)`; não-tratado é também um erro a mostrar
                             // (não pode cair em silêncio).
-                            Ok(Value::Result(false, inner)) => eprintln!(
-                                "error in spawned `{name}`: uncaught Err({})",
-                                crate::value::display(&inner)
-                            ),
+                            Ok(Value::Result(false, inner)) => {
+                                eprintln!(
+                                    "error in spawned `{name}`: uncaught Err({})",
+                                    crate::value::display(&inner)
+                                );
+                                sched.record_failure();
+                            }
                             Ok(_) => {}
                         }
                     }
-                    None => eprintln!("error in spawned `{name}`: function not found at run"),
+                    None => {
+                        eprintln!("error in spawned `{name}`: function not found at run");
+                        sched.record_failure();
+                    }
                 },
-                Err(e) => eprintln!("error in spawned `{name}`: could not build env: {e}"),
+                Err(e) => {
+                    eprintln!("error in spawned `{name}`: could not build env: {e}");
+                    sched.record_failure();
+                }
             }
             clear_exec();
         })?;
@@ -343,6 +362,12 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
 }
 
 // ── arranque ──
+
+/// Mensagem de saída quando `main` terminou bem mas `n` tarefas `spawn` falharam.
+fn failed_tasks_msg(n: usize) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} spawned task{s} failed (see the error{s} above)")
+}
 
 fn build_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
     let g = crate::global();
@@ -358,13 +383,14 @@ pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
     let program = Arc::new(crate::parse_src(src)?);
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
-    match Scheduler::run(move |ctx| {
+    match Scheduler::run_checked(move |ctx| {
         set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
         let r = build_env(&prog, base_buf.as_deref()).and_then(crate::run_loaded);
         clear_exec();
         r
     }) {
-        Ok(r) => r,
+        Ok((Ok(_), n)) if n > 0 => Err(err(Code::E0583, failed_tasks_msg(n))),
+        Ok((r, _)) => r,
         Err(deadlock) => Err(deadlock),
     }
 }
@@ -378,7 +404,7 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
     })?);
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
-    match Scheduler::run(move |ctx| {
+    match Scheduler::run_checked(move |ctx| {
         set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
         let r = build_env(&prog, base_buf.as_deref())
             .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
@@ -386,7 +412,10 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
         clear_exec();
         r
     }) {
-        Ok(r) => r,
+        Ok((Ok(_), n)) if n > 0 => Err(crate::RunError {
+            code: "E0583".to_string(), msg: failed_tasks_msg(n), span: (0, 0), trace: Vec::new(),
+        }),
+        Ok((r, _)) => r,
         Err(deadlock) => Err(crate::RunError {
             code: "E0576".to_string(), msg: deadlock, span: (0, 0), trace: Vec::new(),
         }),
@@ -395,6 +424,25 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn falha_em_spawn_nao_sai_com_sucesso() {
+        // regressão (auditoria 2026-12): um erro (ou pânico) numa tarefa `spawn` era só
+        // impresso — ou nem isso — e o programa terminava com sucesso (exit 0).
+        let erro = "fn w() { let x = 9223372036854775807 + 1 }\nfn main() { spawn w()  1 }";
+        let e = super::run_program(erro, None).unwrap_err();
+        assert!(e.contains("E0583"), "veio: {e}");
+        let e = super::run_program_diag(erro, None).unwrap_err();
+        assert_eq!(e.code, "E0583");
+        // pânico interno do interpretador dentro da tarefa (o E0500 que era silencioso).
+        let panico = "fn w() { let xs = [1]  xs[0] += xs.pop() }\nfn main() { spawn w()  1 }";
+        assert!(super::run_program(panico, None).unwrap_err().contains("E0583"));
+        // uma tarefa abandonada bloqueada num canal após `main` sair não é falha (como no Go).
+        let abandonada = "fn w(c, v) { c <- v }\nfn main() { let c = chan()  spawn w(c, 1)  spawn w(c, 2)  <- c }";
+        assert!(super::run_program(abandonada, None).is_ok());
+        // tarefas bem-sucedidas: sem mudança.
+        assert!(super::run_program("fn w(c) { c <- 1 }\nfn main() { let c = chan()  spawn w(c)  <- c }", None).is_ok());
+    }
+
     fn run_int(src: &str) -> i64 {
         match crate::try_run(src).unwrap() {
             Value::Int(n) => n,

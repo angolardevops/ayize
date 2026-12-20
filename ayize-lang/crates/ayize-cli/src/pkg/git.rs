@@ -38,6 +38,72 @@ pub fn require_git() -> Result<(), String> {
         .map(|_| ())
 }
 
+/// Um `git` endurecido para dados não-confiáveis: URLs e refs vêm do `Ayize.toml` de
+/// QUALQUER dependência (incluindo transitivas) e as tags vêm do remoto. Desliga os
+/// transportes que executam comandos (`ext::`, `fd::`) e o prompt de credenciais.
+fn git() -> Command {
+    let mut c = Command::new("git");
+    c.args(["-c", "protocol.ext.allow=never", "-c", "protocol.fd.allow=never"])
+        .env("GIT_TERMINAL_PROMPT", "0");
+    c
+}
+
+/// Valida um URL de dependência git ANTES de o passar ao `git`. Um valor começado por
+/// `-` seria lido como opção (`--upload-pack=<cmd>` → execução de comandos), e um
+/// segmento `..` faria a cache escrever fora de `~/.ayize/cache`. Só aceitamos
+/// `https://`, `http://`, `ssh://`, `git://`, `file://` ou a forma scp `user@host:path`.
+pub fn validate_url(url: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("invalid git dependency URL `{url}`: {why}"));
+    if url.is_empty() {
+        return bad("empty");
+    }
+    if url.starts_with('-') {
+        return bad("must not start with `-` (it would be read as a git option)");
+    }
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return bad("contains whitespace or control characters");
+    }
+    let rest = ["https://", "http://", "ssh://", "git://", "file://"]
+        .iter()
+        .find_map(|p| url.strip_prefix(p));
+    let path = match rest {
+        Some(r) => r,
+        None => {
+            // forma scp `[user@]host:path` — o host não pode ter `/` nem começar por `-`.
+            match url.split_once(':') {
+                Some((host, path))
+                    if !host.is_empty()
+                        && !host.contains('/')
+                        && !host.starts_with('-')
+                        && !path.starts_with(':') =>
+                {
+                    path
+                }
+                _ => return bad("expected https://, http://, ssh://, git://, file:// or user@host:path"),
+            }
+        }
+    };
+    if path.split(['/', '\\']).any(|seg| seg == "..") {
+        return bad("must not contain `..` path segments");
+    }
+    Ok(())
+}
+
+/// Valida uma ref (tag, rev, branch) — vinda do manifesto ou do remoto — antes de a
+/// passar ao `git checkout`. Recusa valores que o git leria como opções.
+pub fn validate_ref(r: &str) -> Result<(), String> {
+    let ok = !r.is_empty()
+        && r.len() <= 255
+        && !r.starts_with('-')
+        && !r.contains("..")
+        && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/+-".contains(&b));
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("invalid git ref `{r}` (allowed: letters, digits, `._/+-`; must not start with `-`)"))
+    }
+}
+
 /// Deriva um caminho de cache estável a partir de um URL git (`<host>/<path>`).
 /// Ex.: `https://github.com/u/r.git` → `github.com/u/r`. URLs `file://` mapeiam
 /// para `local/<caminho-sanitizado>`. Determinístico.
@@ -76,8 +142,9 @@ pub struct Resolved {
 /// Lista as tags do repositório remoto, parseadas como versões semver (com o nome
 /// original da tag preservado, para o checkout). Tags não-semver são ignoradas.
 fn list_semver_tags(url: &str) -> Result<Vec<(String, Version)>, String> {
-    let out = Command::new("git")
-        .args(["ls-remote", "--tags", url])
+    validate_url(url)?;
+    let out = git()
+        .args(["ls-remote", "--tags", "--", url])
         .output()
         .map_err(|e| format!("git ls-remote failed for `{url}`: {e}"))?;
     if !out.status.success() {
@@ -92,8 +159,8 @@ fn list_semver_tags(url: &str) -> Result<Vec<(String, Version)>, String> {
         // formato: "<sha>\trefs/tags/<tag>" (ignoramos os "^{}" desreferenciados)
         let Some((_, refname)) = line.split_once('\t') else { continue };
         let Some(tag) = refname.strip_prefix("refs/tags/") else { continue };
-        if tag.ends_with("^{}") {
-            continue;
+        if tag.ends_with("^{}") || validate_ref(tag).is_err() {
+            continue; // tags do remoto são não-confiáveis: ignora as que o git leria como opção
         }
         if let Some(v) = Version::parse(tag) {
             tags.push((tag.to_string(), v));
@@ -132,6 +199,8 @@ pub fn resolve_tag(url: &str, constraint: &Constraint) -> Result<String, String>
 /// devolve o SHA exacto + o caminho. Idempotente: se já existir (pelo SHA), não
 /// volta a clonar.
 pub fn ensure_checkout(url: &str, sha_or_ref: &str) -> Result<Resolved, String> {
+    validate_url(url)?;
+    validate_ref(sha_or_ref)?;
     require_git()?;
     let root = git_cache_root()?;
     let repo_dir = root.join(url_to_subpath(url));
@@ -152,8 +221,8 @@ pub fn ensure_checkout(url: &str, sha_or_ref: &str) -> Result<Resolved, String> 
     std::fs::create_dir_all(&repo_dir)
         .map_err(|e| format!("could not create cache dir {}: {e}", repo_dir.display()))?;
 
-    let clone = Command::new("git")
-        .args(["clone", "--quiet", url])
+    let clone = git()
+        .args(["clone", "--quiet", "--", url])
         .arg(&staging)
         .output()
         .map_err(|e| format!("git clone failed for `{url}`: {e}"))?;
@@ -164,10 +233,10 @@ pub fn ensure_checkout(url: &str, sha_or_ref: &str) -> Result<Resolved, String> 
         ));
     }
 
-    let co = Command::new("git")
+    let co = git()
         .args(["-C"])
         .arg(&staging)
-        .args(["checkout", "--quiet", sha_or_ref])
+        .args(["checkout", "--quiet", sha_or_ref, "--"])
         .output()
         .map_err(|e| format!("git checkout `{sha_or_ref}` failed: {e}"))?;
     if !co.status.success() {
@@ -179,7 +248,7 @@ pub fn ensure_checkout(url: &str, sha_or_ref: &str) -> Result<Resolved, String> 
     }
 
     // SHA exacto agora.
-    let rev = Command::new("git")
+    let rev = git()
         .args(["-C"])
         .arg(&staging)
         .args(["rev-parse", "HEAD"])
@@ -266,6 +335,43 @@ mod tests {
         assert_eq!(url_to_subpath("https://github.com/u/r.git"), "github.com/u/r");
         assert_eq!(url_to_subpath("https://github.com/u/r"), "github.com/u/r");
         assert!(url_to_subpath("file:///tmp/greet").starts_with("local/"));
+    }
+
+    #[test]
+    fn url_recusa_opcoes_e_travessia() {
+        // regressão (auditoria 2026-12): um URL de dep transitiva `--upload-pack=<cmd>`
+        // executava o comando no `git ls-remote`.
+        assert!(validate_url("--upload-pack=touch /tmp/x;").is_err());
+        assert!(validate_url("-uevil").is_err());
+        assert!(validate_url("ext::sh -c touch% /tmp/x").is_err());
+        assert!(validate_url("https://h/a/../../../tmp").is_err());
+        assert!(validate_url("https://h/a\nb").is_err()); // carácter de controlo
+        assert!(validate_url("../local/repo").is_err());
+        assert!(validate_url("https://github.com/u/r.git").is_ok());
+        assert!(validate_url("file:///tmp/greet").is_ok());
+        assert!(validate_url("git@github.com:u/r.git").is_ok());
+        assert!(validate_url("ssh://git@h/u/r").is_ok());
+    }
+
+    #[test]
+    fn ref_recusa_opcoes() {
+        assert!(validate_ref("--orphan=x").is_err());
+        assert!(validate_ref("-b").is_err());
+        assert!(validate_ref("v1..2").is_err());
+        assert!(validate_ref("v1.2.0").is_ok());
+        assert!(validate_ref("0123456789abcdef0123456789abcdef01234567").is_ok());
+        assert!(validate_ref("release/1.x").is_ok());
+    }
+
+    #[test]
+    fn dep_transitiva_maliciosa_nao_executa_comando() {
+        // `ensure_checkout`/`resolve_tag` recusam ANTES de lançar o git.
+        let marker = std::env::temp_dir().join(format!("ayize-pwn-{}", std::process::id()));
+        let url = format!("--upload-pack=touch {};", marker.display());
+        assert!(resolve_tag(&url, &Constraint::Latest).is_err());
+        assert!(ensure_checkout(&url, "v1.0.0").is_err());
+        assert!(ensure_checkout("https://h/r", "--orphan=x").is_err());
+        assert!(!marker.exists(), "o comando injectado correu");
     }
 
     #[test]

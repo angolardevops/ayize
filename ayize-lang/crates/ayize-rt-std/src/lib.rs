@@ -581,6 +581,13 @@ unsafe fn finish(r: Result<Value, String>) -> AyValue {
     }
 }
 
+/// `true` se já há um erro de runtime pendente (ver `ayize_rt::ayize_rt_error_pending`): o flag
+/// dinâmico, ou o flag de operações verificadas que o código gerado copia para o runtime antes de
+/// cada chamada à ponte (`ayize_rt_note_checked_flag`).
+fn effects_blocked() -> bool {
+    ayize_rt::ayize_rt_error_pending() != 0
+}
+
 /// **Chamada de função de módulo:** `module.func(args...)` — ex.: `math.sqrt(x)`, `json.parse(s)`.
 ///
 /// Resolve o módulo + a função pelo MESMO despacho do interpretador (`load_module(module)` +
@@ -601,6 +608,14 @@ pub unsafe extern "C" fn ayize_rt_call(
     args: *const AyValue,
     nargs: i64,
 ) -> AyValue {
+    // Auditoria C2: depois de um erro de runtime (overflow/div0/índice OOB/erro dinâmico), NENHUMA
+    // função da stdlib corre — o interpretador teria parado no erro; executar um efeito (fs/os/http/
+    // sql) aqui seria agir com valores errados. Devolve Nil sem tocar no flag (o erro original fica).
+    if effects_blocked() {
+        return ayize_rt_box_nil();
+    }
+    // Pode ter efeitos (fs/os/http/sql/print): o JIT não pode re-executar depois disto.
+    ayize_rt::ayize_rt_note_effect();
     let mname = read_c_str(module, mlen);
     let fname = read_c_str(func, flen);
 
@@ -653,6 +668,11 @@ pub unsafe extern "C" fn ayize_rt_method(
     args: *const AyValue,
     nargs: i64,
 ) -> AyValue {
+    // Auditoria C2: idem `ayize_rt_call` — nenhum método (efeitoso ou não) corre depois de um erro.
+    if effects_blocked() {
+        return ayize_rt_box_nil();
+    }
+    ayize_rt::ayize_rt_note_effect(); // idem `ayize_rt_call`
     let _mname = read_c_str(name, nlen);
     let recv_val = match ayvalue_to_value(recv) {
         Ok(v) => v,

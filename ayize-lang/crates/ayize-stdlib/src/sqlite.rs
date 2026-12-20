@@ -44,6 +44,11 @@ pub(crate) struct TableDump {
     /// PRIMARY KEY (na ordem da PK). Determina a ordem de armazenamento e a ordenação da
     /// B-tree de índice na escrita. `None` para uma tabela *rowid* normal.
     pub without_rowid_pk: Option<Vec<usize>>,
+    /// Por coluna: o `DEFAULT` declarado (aplicado a colunas omitidas num INSERT e a
+    /// registos antigos mais curtos — `ALTER TABLE … ADD COLUMN … DEFAULT`).
+    pub defaults: Vec<ColDefault>,
+    /// Por coluna: declarada `NOT NULL`?
+    pub not_null: Vec<bool>,
     /// Para tabelas *rowid*: `(rowid, linha)`. Para `WITHOUT ROWID`: o `i64` é só um índice
     /// sintético (não há rowid); as linhas são reordenadas pela PK na serialização.
     pub rows: Vec<(i64, Vec<Cell>)>,
@@ -59,6 +64,23 @@ pub(crate) struct IndexDef {
     pub sql: String,
     pub columns: Vec<String>,
     pub unique: bool,
+    /// Índice **implícito** (`sqlite_autoindex_<tabela>_<n>`) criado por uma restrição
+    /// `UNIQUE`/`PRIMARY KEY` da tabela: em `sqlite_master` tem `sql` NULL.
+    pub auto: bool,
+    /// Página raiz no ficheiro de origem (0 se o índice ainda não existe em disco). Serve
+    /// para o *writer* verificar que consegue reproduzir o índice EXACTAMENTE.
+    pub rootpage: usize,
+}
+
+/// O `DEFAULT` de uma coluna, tal como o *writer*/leitor o conseguem materializar.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ColDefault {
+    /// Sem `DEFAULT` (ou `DEFAULT NULL`).
+    Null,
+    /// Literal constante (número, string, blob, TRUE/FALSE).
+    Lit(Cell),
+    /// Expressão que não avaliamos (`CURRENT_TIMESTAMP`, `(expr)`, …) — o texto original.
+    Unsupported(String),
 }
 
 /// Linha de `sqlite_master` preservada **verbatim** (triggers/views: rootpage 0, sem
@@ -82,6 +104,21 @@ pub(crate) struct SchemaDump {
     pub sequences: Vec<(String, i64)>,
 }
 
+/// Metadados por coluna de um `CREATE TABLE`: `(defaults, not_null)`, alinhados com
+/// `parse_columns`.
+pub(crate) fn column_meta(sql: &str) -> (Vec<ColDefault>, Vec<bool>) {
+    let defs = column_defs(sql);
+    let defaults = defs.iter().map(|d| parse_default(d)).collect();
+    let not_null = defs
+        .iter()
+        .map(|d| {
+            let w = sql_words(d);
+            w.windows(2).any(|p| p[0] == "NOT" && p[1] == "NULL")
+        })
+        .collect();
+    (defaults, not_null)
+}
+
 struct Table {
     rootpage: usize,
     columns: Vec<String>,
@@ -94,6 +131,8 @@ struct Table {
     /// colunas da PRIMARY KEY primeiro (na ordem da PK), depois as restantes pela ordem
     /// declarada. `None` para uma tabela *rowid* normal.
     without_rowid: Option<Vec<usize>>,
+    /// `DEFAULT` por coluna (para registos mais curtos — `ADD COLUMN`).
+    defaults: Vec<ColDefault>,
 }
 
 impl Db {
@@ -140,9 +179,9 @@ impl Db {
         if let Some(order) = &def.without_rowid {
             // tabela WITHOUT ROWID: as linhas vivem numa B-tree de índice (folha 0x0a /
             // interior 0x02); o registo guarda todas as colunas em ordem física.
-            self.walk_index_rows(def.rootpage, order, &def.columns, &def.real, &mut out, &mut seen, 0)?;
+            self.walk_index_rows(def.rootpage, order, &def.columns, &def.real, &def.defaults, &mut out, &mut seen, 0)?;
         } else {
-            self.walk_table(def.rootpage, def.ipk, &def.columns, &def.real, &mut out, &mut seen, 0)?;
+            self.walk_table(def.rootpage, def.ipk, &def.columns, &def.real, &def.defaults, &mut out, &mut seen, 0)?;
         }
         Ok(out)
     }
@@ -193,7 +232,7 @@ impl Db {
                 let real = vec![false; cols.len()];
                 let mut rows = Vec::new();
                 let mut seen = std::collections::HashSet::new();
-                self.walk_rowid(*rootpage, None, &cols, &real, &mut rows, &mut seen, 0)?;
+                self.walk_rowid(*rootpage, None, &cols, &real, &[], &mut rows, &mut seen, 0)?;
                 for (_rid, r) in rows {
                     let nm = cell_text(r.first());
                     let seq = match r.get(1) {
@@ -207,6 +246,7 @@ impl Db {
                 continue;
             }
             let (columns, ipk, real) = parse_columns(sql);
+            let (defaults, not_null) = column_meta(sql);
             let autoincrement = sql.to_ascii_uppercase().contains("AUTOINCREMENT");
             let mut rows = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -215,31 +255,40 @@ impl Db {
                 let order = without_rowid_order(sql, &columns);
                 let pk = without_rowid_pk_indices(sql, &columns);
                 let mut logical_rows = Vec::new();
-                self.walk_index_rows(*rootpage, &order, &columns, &real, &mut logical_rows, &mut seen, 0)?;
+                self.walk_index_rows(*rootpage, &order, &columns, &real, &defaults, &mut logical_rows, &mut seen, 0)?;
                 let keyed: Vec<(i64, Vec<Cell>)> =
                     logical_rows.into_iter().enumerate().map(|(i, r)| (i as i64, r)).collect();
                 (Some(pk), keyed)
             } else {
-                self.walk_rowid(*rootpage, ipk, &columns, &real, &mut rows, &mut seen, 0)?;
+                self.walk_rowid(*rootpage, ipk, &columns, &real, &defaults, &mut rows, &mut seen, 0)?;
                 (None, rows)
             };
-            tables.push(TableDump { name: name.clone(), sql: sql.clone(), columns, ipk, autoincrement, without_rowid_pk, rows });
+            tables.push(TableDump { name: name.clone(), sql: sql.clone(), columns, ipk, autoincrement, without_rowid_pk, defaults, not_null, rows });
         }
-        // 3) índices (só auto-criados pelo utilizador via CREATE INDEX têm `sql`; os
-        //    implícitos de UNIQUE/PRIMARY KEY têm `sql` vazio — esses são reconstruídos
-        //    a partir das restrições da tabela, fora deste captador).
+        // 3) índices. Os criados com `CREATE INDEX` têm `sql`; os IMPLÍCITOS
+        //    (`sqlite_autoindex_<t>_<n>`, de restrições UNIQUE/PRIMARY KEY) têm `sql` NULL e
+        //    são re-derivados das restrições da tabela. Nunca se largam em silêncio: se a
+        //    derivação não bater certo com o que está no ficheiro, é erro (o *writer* recusa).
         let mut indexes = Vec::new();
         let mut extra = Vec::new();
-        for (name, (typ, _root, sql)) in &master {
+        let mut auto_found: Vec<(String, usize)> = Vec::new();
+        for (name, (typ, root, sql)) in &master {
             match typ.as_str() {
                 "index" => {
                     if sql.trim().is_empty() {
-                        // índice implícito (UNIQUE/PRIMARY KEY na tabela) — sem SQL próprio.
-                        // Não o capturamos aqui; é re-derivado das restrições da tabela.
+                        auto_found.push((name.clone(), *root));
                         continue;
                     }
                     let (table, columns, unique) = parse_index_sql(sql);
-                    indexes.push(IndexDef { name: name.clone(), table, sql: sql.clone(), columns, unique });
+                    indexes.push(IndexDef {
+                        name: name.clone(),
+                        table,
+                        sql: sql.clone(),
+                        columns,
+                        unique,
+                        auto: false,
+                        rootpage: *root,
+                    });
                 }
                 "trigger" | "view" => {
                     extra.push(MasterRow {
@@ -252,7 +301,87 @@ impl Db {
                 _ => {}
             }
         }
+        // índices implícitos: o esperado (derivado do CREATE TABLE) tem de coincidir, nome a
+        // nome, com o que o ficheiro contém.
+        let mut expected_names = Vec::new();
+        for t in &tables {
+            for (ix_name, cols) in derive_autoindexes(&t.name, &t.sql, &t.columns)? {
+                let root = auto_found.iter().find(|(n, _)| *n == ix_name).map(|(_, r)| *r).ok_or_else(|| {
+                    format!(
+                        "sqlite write: implicit index `{ix_name}` expected for table `{}` is missing from the file; refusing to rewrite",
+                        t.name
+                    )
+                })?;
+                expected_names.push(ix_name.clone());
+                indexes.push(IndexDef {
+                    name: ix_name,
+                    table: t.name.clone(),
+                    sql: String::new(),
+                    columns: cols,
+                    unique: true,
+                    auto: true,
+                    rootpage: root,
+                });
+            }
+        }
+        if let Some((n, _)) = auto_found.iter().find(|(n, _)| !expected_names.contains(n)) {
+            return Err(format!(
+                "sqlite write: implicit index `{n}` cannot be reproduced from the table definition; refusing to rewrite"
+            ));
+        }
         Ok(SchemaDump { tables, indexes, extra, sequences })
+    }
+
+    /// Os registos (por ordem da B-tree) de um índice em `rootpage` — tal como estão no
+    /// ficheiro. Usado pelo *writer* para verificar que reconstrói o índice EXACTAMENTE.
+    pub(crate) fn index_records(&self, rootpage: usize) -> Result<Vec<Vec<Cell>>, String> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        self.walk_index_raw(rootpage, &mut out, &mut seen, 0)?;
+        Ok(out)
+    }
+
+    fn walk_index_raw(
+        &self, pageno: usize, out: &mut Vec<Vec<Cell>>, seen: &mut std::collections::HashSet<usize>, depth: usize,
+    ) -> Result<(), String> {
+        if depth > 100_000 || !seen.insert(pageno) {
+            return Err("sqlite: B-tree cíclica ou demasiado profunda".to_string());
+        }
+        let page = self.page(pageno)?;
+        let hoff = if pageno == 1 { 100 } else { 0 };
+        let ptype = *page.get(hoff).ok_or("sqlite: página truncada")?;
+        let ncells = u16::from_be_bytes([page[hoff + 3], page[hoff + 4]]) as usize;
+        let rec_at = |start: usize| -> Result<Vec<Cell>, String> {
+            let (payload_len, n1) = varint(page, start)?;
+            let payload = self.read_index_payload(page, start + n1, payload_len as usize)?;
+            decode_record(&payload)
+        };
+        let ptr = |base: usize, i: usize| -> Result<usize, String> {
+            let p = base + i * 2;
+            Ok(u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize)
+        };
+        match ptype {
+            0x0a => {
+                for i in 0..ncells {
+                    out.push(rec_at(ptr(hoff + 8, i)?)?);
+                }
+            }
+            0x02 => {
+                for i in 0..ncells {
+                    let off = ptr(hoff + 12, i)?;
+                    if off + 4 > page.len() {
+                        return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
+                    }
+                    let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
+                    self.walk_index_raw(child, out, seen, depth + 1)?;
+                    out.push(rec_at(off + 4)?);
+                }
+                let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
+                self.walk_index_raw(right, out, seen, depth + 1)?;
+            }
+            _ => return Err(format!("sqlite: tipo de página {ptype} não é de índice")),
+        }
+        Ok(())
     }
 
     /// Lê o `tbl_name` de uma entrada de `sqlite_master` pelo seu `name`.
@@ -261,7 +390,7 @@ impl Db {
         let real = vec![false; cols.len()];
         let mut rows = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        self.walk_table(1, None, &cols, &real, &mut rows, &mut seen, 0)?;
+        self.walk_table(1, None, &cols, &real, &[], &mut rows, &mut seen, 0)?;
         for r in rows {
             if cell_text(r.get(1)) == name {
                 return Ok(cell_text(r.get(2)));
@@ -273,7 +402,7 @@ impl Db {
     /// Como `walk_table`, mas captura o `rowid` de cada linha (para o *writer*).
     #[allow(clippy::too_many_arguments)]
     fn walk_rowid(
-        &self, pageno: usize, ipk: Option<usize>, cols: &[String], real: &[bool],
+        &self, pageno: usize, ipk: Option<usize>, cols: &[String], real: &[bool], defaults: &[ColDefault],
         out: &mut Vec<(i64, Vec<Cell>)>, seen: &mut std::collections::HashSet<usize>, depth: usize,
     ) -> Result<(), String> {
         if depth > 100_000 || !seen.insert(pageno) {
@@ -291,7 +420,7 @@ impl Db {
                     let off = u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize;
                     let (_plen, n1) = varint(page, off)?;
                     let (rowid, _n2) = varint(page, off + n1)?;
-                    let row = self.leaf_cell(pageno, off, ipk, cols, real)?;
+                    let row = self.leaf_cell(pageno, off, ipk, cols, real, defaults)?;
                     out.push((rowid, row));
                 }
             }
@@ -304,10 +433,10 @@ impl Db {
                         return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
                     }
                     let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
-                    self.walk_rowid(child, ipk, cols, real, out, seen, depth + 1)?;
+                    self.walk_rowid(child, ipk, cols, real, defaults, out, seen, depth + 1)?;
                 }
                 let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
-                self.walk_rowid(right, ipk, cols, real, out, seen, depth + 1)?;
+                self.walk_rowid(right, ipk, cols, real, defaults, out, seen, depth + 1)?;
             }
             _ => return Err(format!("sqlite: tipo de página {ptype} não suportado")),
         }
@@ -320,7 +449,7 @@ impl Db {
     /// `order[posição_física] = índice_lógico` reordena os campos de volta à ordem declarada.
     #[allow(clippy::too_many_arguments)]
     fn walk_index_rows(
-        &self, pageno: usize, order: &[usize], cols: &[String], real: &[bool],
+        &self, pageno: usize, order: &[usize], cols: &[String], real: &[bool], defaults: &[ColDefault],
         out: &mut Vec<Vec<Cell>>, seen: &mut std::collections::HashSet<usize>, depth: usize,
     ) -> Result<(), String> {
         if depth > 100_000 || !seen.insert(pageno) {
@@ -336,7 +465,7 @@ impl Db {
                 for i in 0..ncells {
                     let p = ptr_base + i * 2;
                     let off = u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize;
-                    let row = self.index_cell_row(pageno, off, order, cols, real)?;
+                    let row = self.index_cell_row(pageno, off, order, cols, real, defaults)?;
                     out.push(row);
                 }
             }
@@ -349,14 +478,14 @@ impl Db {
                         return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
                     }
                     let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
-                    self.walk_index_rows(child, order, cols, real, out, seen, depth + 1)?;
+                    self.walk_index_rows(child, order, cols, real, defaults, out, seen, depth + 1)?;
                     // a célula interior de índice carrega TAMBÉM um registo (o divisor
                     // promovido é uma linha real numa B-tree de índice) → descodifica-o.
-                    let row = self.index_cell_row(pageno, off + 4, order, cols, real)?;
+                    let row = self.index_cell_row(pageno, off + 4, order, cols, real, defaults)?;
                     out.push(row);
                 }
                 let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
-                self.walk_index_rows(right, order, cols, real, out, seen, depth + 1)?;
+                self.walk_index_rows(right, order, cols, real, defaults, out, seen, depth + 1)?;
             }
             _ => return Err(format!("sqlite: tipo de página {ptype} não suportado para WITHOUT ROWID")),
         }
@@ -366,21 +495,32 @@ impl Db {
     /// Descodifica uma célula de índice (`varint(payload_len)[+ rowid? não] + payload`) numa
     /// linha lógica. `start` aponta para o varint do comprimento (já depois do ponteiro de
     /// filho, nas interiores). Reordena os campos físicos pela ordem declarada via `order`.
-    fn index_cell_row(&self, pageno: usize, start: usize, order: &[usize], cols: &[String], real: &[bool]) -> Result<Vec<Cell>, String> {
+    fn index_cell_row(
+        &self, pageno: usize, start: usize, order: &[usize], cols: &[String], real: &[bool], defaults: &[ColDefault],
+    ) -> Result<Vec<Cell>, String> {
         let page = self.page(pageno)?;
         let (payload_len, n1) = varint(page, start)?;
         let payload = self.read_index_payload(page, start + n1, payload_len as usize)?;
         let stored = decode_record(&payload)?;
-        // reordena: stored[posição_física] → cells[índice_lógico].
+        if stored.len() > cols.len() {
+            return Err(format!(
+                "sqlite: record has {} fields but the table declares {} columns (column list not understood)",
+                stored.len(),
+                cols.len()
+            ));
+        }
+        // reordena: stored[posição_física] → cells[índice_lógico]. Campos em falta (registo
+        // mais curto — `ADD COLUMN`) recebem o `DEFAULT` da coluna, como no SQLite.
         let mut cells = vec![Cell::Null; cols.len()];
         for (phys, &logical) in order.iter().enumerate() {
-            if let Some(v) = stored.get(phys) {
-                if logical < cells.len() {
-                    cells[logical] = v.clone();
-                }
+            if logical >= cells.len() {
+                continue;
+            }
+            match stored.get(phys) {
+                Some(v) => cells[logical] = v.clone(),
+                None => cells[logical] = default_for_missing(defaults, logical, &cols[logical])?,
             }
         }
-        // registos mais curtos do que o esperado → restantes ficam NULL (já inicializado).
         for (i, c) in cells.iter_mut().enumerate() {
             if real.get(i).copied().unwrap_or(false) {
                 if let Cell::Int(n) = c {
@@ -429,12 +569,13 @@ impl Db {
         for (name, (typ, rootpage, sql)) in self.master_full()? {
             if typ == "table" && name == table {
                 let (columns, ipk, real) = parse_columns(&sql);
+                let (defaults, _not_null) = column_meta(&sql);
                 let without_rowid = if is_without_rowid(&sql) {
                     Some(without_rowid_order(&sql, &columns))
                 } else {
                     None
                 };
-                return Ok(Table { rootpage, columns, ipk, real, without_rowid });
+                return Ok(Table { rootpage, columns, ipk, real, without_rowid, defaults });
             }
         }
         Err(format!("sqlite: tabela `{table}` não existe"))
@@ -446,7 +587,7 @@ impl Db {
         let real = vec![false; cols.len()];
         let mut rows = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        self.walk_table(1, None, &cols, &real, &mut rows, &mut seen, 0)?;
+        self.walk_table(1, None, &cols, &real, &[], &mut rows, &mut seen, 0)?;
         let mut out = Vec::new();
         for r in rows {
             let typ = cell_text(r.first());
@@ -474,7 +615,7 @@ impl Db {
     /// `seen` evita ciclos (ficheiro malicioso). `depth` limita a profundidade.
     #[allow(clippy::too_many_arguments)]
     fn walk_table(
-        &self, pageno: usize, ipk: Option<usize>, cols: &[String], real: &[bool],
+        &self, pageno: usize, ipk: Option<usize>, cols: &[String], real: &[bool], defaults: &[ColDefault],
         out: &mut Vec<Vec<Cell>>, seen: &mut std::collections::HashSet<usize>, depth: usize,
     ) -> Result<(), String> {
         if depth > 100_000 || !seen.insert(pageno) {
@@ -492,7 +633,7 @@ impl Db {
                 for i in 0..ncells {
                     let p = ptr_base + i * 2;
                     let off = u16::from_be_bytes([*page.get(p).ok_or("eof")?, *page.get(p + 1).ok_or("eof")?]) as usize;
-                    let row = self.leaf_cell(pageno, off, ipk, cols, real)?;
+                    let row = self.leaf_cell(pageno, off, ipk, cols, real, defaults)?;
                     out.push(row);
                 }
             }
@@ -506,10 +647,10 @@ impl Db {
                         return Err("sqlite: ponteiro de célula interior fora dos limites".to_string());
                     }
                     let child = u32::from_be_bytes([page[off], page[off + 1], page[off + 2], page[off + 3]]) as usize;
-                    self.walk_table(child, ipk, cols, real, out, seen, depth + 1)?;
+                    self.walk_table(child, ipk, cols, real, defaults, out, seen, depth + 1)?;
                 }
                 let right = u32::from_be_bytes([page[hoff + 8], page[hoff + 9], page[hoff + 10], page[hoff + 11]]) as usize;
-                self.walk_table(right, ipk, cols, real, out, seen, depth + 1)?;
+                self.walk_table(right, ipk, cols, real, defaults, out, seen, depth + 1)?;
             }
             _ => return Err(format!("sqlite: tipo de página {ptype} não suportado (índices/overflow não são tabelas)")),
         }
@@ -517,7 +658,9 @@ impl Db {
     }
 
     /// Descodifica uma célula de folha de tabela na posição `off` da página `pageno`.
-    fn leaf_cell(&self, pageno: usize, off: usize, ipk: Option<usize>, cols: &[String], real: &[bool]) -> Result<Vec<Cell>, String> {
+    fn leaf_cell(
+        &self, pageno: usize, off: usize, ipk: Option<usize>, cols: &[String], real: &[bool], defaults: &[ColDefault],
+    ) -> Result<Vec<Cell>, String> {
         let page = self.page(pageno)?;
         let mut p = off;
         let (payload_len, n1) = varint(page, p)?;
@@ -526,6 +669,19 @@ impl Db {
         p += n2;
         let payload = self.read_payload(page, p, payload_len as usize)?;
         let mut cells = decode_record(&payload)?;
+        if !cols.is_empty() && cells.len() > cols.len() {
+            return Err(format!(
+                "sqlite: record has {} fields but the table declares {} columns (column list not understood)",
+                cells.len(),
+                cols.len()
+            ));
+        }
+        // registos mais curtos (`ALTER TABLE … ADD COLUMN`): as colunas em falta valem o
+        // seu `DEFAULT` (semântica do SQLite) — nunca NULL em silêncio.
+        let have = cells.len();
+        for (i, col) in cols.iter().enumerate().skip(have) {
+            cells.push(default_for_missing(defaults, i, col)?);
+        }
         // alias rowid: a coluna INTEGER PRIMARY KEY guarda NULL no registo → usa o rowid.
         if let Some(i) = ipk {
             if matches!(cells.get(i), Some(Cell::Null)) {
@@ -674,74 +830,63 @@ fn cell_text(c: Option<&Cell>) -> String {
 /// Extrai os nomes de coluna e a coluna `INTEGER PRIMARY KEY` (alias do rowid) de um
 /// `CREATE TABLE`. Parser deliberadamente simples (cobre o caso comum).
 pub(crate) fn parse_columns(sql: &str) -> (Vec<String>, Option<usize>, Vec<bool>) {
-    let open = match sql.find('(') {
-        Some(i) => i,
-        None => return (Vec::new(), None, Vec::new()),
-    };
-    let close = sql.rfind(')').unwrap_or(sql.len());
-    let inner = &sql[open + 1..close];
     let mut cols = Vec::new();
     let mut real = Vec::new();
     let mut ipk = None;
-    // separa por vírgulas de topo (ignora as dentro de parênteses).
-    let mut depth = 0;
-    let mut start = 0;
-    let mut parts: Vec<&str> = Vec::new();
-    for (i, ch) in inner.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            ',' if depth == 0 => {
-                parts.push(&inner[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(&inner[start..]);
-    for def in parts {
-        let def = def.trim();
-        let upper = def.to_ascii_uppercase();
-        // ignora restrições de tabela (PRIMARY KEY(...), FOREIGN KEY, UNIQUE, CHECK, CONSTRAINT).
-        if upper.starts_with("PRIMARY KEY") || upper.starts_with("FOREIGN KEY") || upper.starts_with("UNIQUE")
-            || upper.starts_with("CHECK") || upper.starts_with("CONSTRAINT")
-        {
-            continue;
-        }
-        let name = def.split_whitespace().next().unwrap_or("").trim_matches(|c| c == '"' || c == '`' || c == '[' || c == ']' || c == '\'');
-        if name.is_empty() {
-            continue;
-        }
-        if upper.contains("INTEGER PRIMARY KEY") {
+    for def in column_defs(sql) {
+        let name = unquote_ident(def.split_whitespace().next().unwrap_or(""));
+        let ty = decl_type(&def);
+        let w = sql_words(&def);
+        // alias do rowid: tipo declarado EXACTAMENTE `INTEGER` + `PRIMARY KEY` na coluna, e
+        // sem `DESC` (`INTEGER PRIMARY KEY DESC` NÃO é alias — peculiaridade do SQLite).
+        if ty == "INTEGER" && has_seq(&w, &["PRIMARY", "KEY"]) && !w.iter().any(|x| x == "DESC") {
             ipk = Some(cols.len());
         }
-        // afinidade REAL (SQLite): tipo contém REAL/FLOA/DOUB e NÃO é INTEGER PRIMARY KEY.
-        let is_real = (upper.contains("REAL") || upper.contains("FLOA") || upper.contains("DOUB"))
-            && !upper.contains("INTEGER PRIMARY KEY");
+        // afinidade REAL (regras do SQLite, sobre o TIPO declarado): contém REAL/FLOA/DOUB
+        // e não contém INT (INT tem precedência → afinidade INTEGER).
+        let is_real = (ty.contains("REAL") || ty.contains("FLOA") || ty.contains("DOUB")) && !ty.contains("INT");
         real.push(is_real);
-        cols.push(name.to_string());
+        cols.push(name);
+    }
+    // `PRIMARY KEY(col)` ao nível da tabela sobre uma única coluna `INTEGER` também é alias.
+    if ipk.is_none() {
+        for part in table_constraints(sql) {
+            let w = sql_words(&part);
+            if w.first().map(|x| x == "PRIMARY").unwrap_or(false) {
+                let pk = paren_cols(&part);
+                if pk.len() == 1 {
+                    if let Some(i) = cols.iter().position(|c| c.eq_ignore_ascii_case(&pk[0])) {
+                        if decl_type(&column_defs(sql)[i]) == "INTEGER" {
+                            ipk = Some(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if is_without_rowid(sql) {
+        ipk = None; // WITHOUT ROWID não tem rowid → não há alias
     }
     (cols, ipk, real)
 }
 
-/// Verdadeiro se o `CREATE TABLE` declarar `WITHOUT ROWID` (após o `)` de fecho).
-pub(crate) fn is_without_rowid(sql: &str) -> bool {
-    sql.to_ascii_uppercase().replace([' ', '\n', '\t', '\r'], "").contains("WITHOUTROWID")
-}
-
-/// Separa o corpo entre o `(` de topo e o `)` correspondente em partes (vírgulas de topo).
-fn top_level_parts(sql: &str) -> Vec<String> {
-    let open = match sql.find('(') {
-        Some(i) => i,
-        None => return Vec::new(),
-    };
-    let close = sql.rfind(')').unwrap_or(sql.len());
-    let inner = &sql[open + 1..close];
+/// Divide `inner` pelas vírgulas de topo, ignorando as que estão entre parênteses ou
+/// dentro de literais/identificadores citados (`'…'`, `"…"`, `` `…` ``, `[…]`).
+fn split_top(inner: &str) -> Vec<String> {
     let mut parts = Vec::new();
-    let mut depth = 0;
+    let mut depth = 0i32;
     let mut start = 0;
+    let mut quote: Option<char> = None;
     for (i, ch) in inner.char_indices() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
         match ch {
+            '\'' | '"' | '`' => quote = Some(ch),
+            '[' => quote = Some(']'),
             '(' => depth += 1,
             ')' => depth -= 1,
             ',' if depth == 0 => {
@@ -753,6 +898,325 @@ fn top_level_parts(sql: &str) -> Vec<String> {
     }
     parts.push(inner[start..].trim().to_string());
     parts
+}
+
+/// O corpo entre o primeiro `(` e o último `)` de um `CREATE TABLE`.
+fn create_body(sql: &str) -> Option<&str> {
+    let open = sql.find('(')?;
+    let close = sql.rfind(')').filter(|&c| c > open)?;
+    Some(&sql[open + 1..close])
+}
+
+fn is_table_constraint(def: &str) -> bool {
+    let upper = def.trim_start().to_ascii_uppercase();
+    ["PRIMARY", "FOREIGN", "UNIQUE", "CHECK", "CONSTRAINT"]
+        .iter()
+        .any(|k| upper.starts_with(k) && upper[k.len()..].chars().next().map(|c| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(true))
+}
+
+/// As definições de COLUNA (texto cru) de um `CREATE TABLE`, pela ordem declarada.
+pub(crate) fn column_defs(sql: &str) -> Vec<String> {
+    match create_body(sql) {
+        Some(b) => split_top(b)
+            .into_iter()
+            .filter(|d| !d.is_empty() && !is_table_constraint(d))
+            .filter(|d| !unquote_ident(d.split_whitespace().next().unwrap_or("")).is_empty())
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+/// As restrições ao nível da TABELA (`PRIMARY KEY(…)`, `UNIQUE(…)`, `CHECK`, `FOREIGN KEY`),
+/// já sem o prefixo `CONSTRAINT nome`.
+pub(crate) fn table_constraints(sql: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(b) = create_body(sql) {
+        for d in split_top(b) {
+            if !is_table_constraint(&d) {
+                continue;
+            }
+            let upper = d.to_ascii_uppercase();
+            if upper.starts_with("CONSTRAINT") {
+                // salta `CONSTRAINT` e o nome.
+                let rest = d["CONSTRAINT".len()..].trim_start();
+                let after_name = rest.split_once(char::is_whitespace).map(|(_, r)| r).unwrap_or("");
+                out.push(after_name.trim().to_string());
+            } else {
+                out.push(d);
+            }
+        }
+    }
+    out
+}
+
+/// As palavras (MAIÚSCULAS) de um troço de SQL, fora de literais e identificadores citados.
+pub(crate) fn sql_words(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in s.chars() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            cur.push(ch.to_ascii_uppercase());
+            continue;
+        }
+        if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        match ch {
+            '\'' | '"' | '`' => quote = Some(ch),
+            '[' => quote = Some(']'),
+            _ => {}
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn has_seq(words: &[String], seq: &[&str]) -> bool {
+    words.windows(seq.len()).any(|w| w.iter().zip(seq).all(|(a, b)| a == b))
+}
+
+/// O tipo declarado de uma coluna (palavras entre o nome e a primeira restrição), em
+/// MAIÚSCULAS e separado por espaços (`"INTEGER"`, `"VARCHAR 10"`, …).
+pub(crate) fn decl_type(def: &str) -> String {
+    const STOP: &[&str] = &[
+        "CONSTRAINT", "PRIMARY", "NOT", "NULL", "UNIQUE", "CHECK", "DEFAULT", "COLLATE", "REFERENCES", "GENERATED", "AS",
+    ];
+    let quoted_name = def.trim_start().starts_with(['"', '`', '[', '\'']);
+    let w = sql_words(def);
+    let skip = if quoted_name { 0 } else { 1 };
+    w.iter().skip(skip).take_while(|x| !STOP.contains(&x.as_str())).cloned().collect::<Vec<_>>().join(" ")
+}
+
+/// Os nomes das colunas dentro do primeiro `(…)` de uma restrição (`UNIQUE(a, b)`).
+fn paren_cols(part: &str) -> Vec<String> {
+    match (part.find('('), part.rfind(')')) {
+        (Some(o), Some(c)) if c > o => part[o + 1..c]
+            .split(',')
+            .map(|p| unquote_ident(p.split_whitespace().next().unwrap_or("")))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// O `DEFAULT` de uma definição de coluna. Só constantes literais são materializáveis.
+pub(crate) fn parse_default(def: &str) -> ColDefault {
+    // localiza a palavra DEFAULT fora de literais.
+    let chars: Vec<char> = def.chars().collect();
+    let mut i = 0;
+    let mut quote: Option<char> = None;
+    let mut at = None;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' | '`' => quote = Some(c),
+            '[' => quote = Some(']'),
+            _ => {}
+        }
+        let boundary_before = i == 0 || !(chars[i - 1].is_ascii_alphanumeric() || chars[i - 1] == '_');
+        if boundary_before && i + 7 <= chars.len() {
+            let word: String = chars[i..i + 7].iter().collect();
+            let boundary_after = chars.get(i + 7).map(|c| !(c.is_ascii_alphanumeric() || *c == '_')).unwrap_or(true);
+            if word.eq_ignore_ascii_case("DEFAULT") && boundary_after {
+                at = Some(i + 7);
+                break;
+            }
+        }
+        i += 1;
+    }
+    let Some(mut j) = at else { return ColDefault::Null };
+    while j < chars.len() && chars[j].is_whitespace() {
+        j += 1;
+    }
+    let rest: String = chars[j..].iter().collect();
+    let unsupported = || ColDefault::Unsupported(rest.split_whitespace().next().unwrap_or("").to_string());
+    match chars.get(j) {
+        Some('\'') => {
+            let mut s = String::new();
+            let mut k = j + 1;
+            while k < chars.len() {
+                if chars[k] == '\'' {
+                    if chars.get(k + 1) == Some(&'\'') {
+                        s.push('\'');
+                        k += 2;
+                        continue;
+                    }
+                    return ColDefault::Lit(Cell::Text(s));
+                }
+                s.push(chars[k]);
+                k += 1;
+            }
+            unsupported()
+        }
+        Some(c) if *c == '+' || *c == '-' || c.is_ascii_digit() || *c == '.' => {
+            let mut k = j;
+            let mut neg = false;
+            if chars[k] == '+' || chars[k] == '-' {
+                neg = chars[k] == '-';
+                k += 1;
+                while k < chars.len() && chars[k].is_whitespace() {
+                    k += 1;
+                }
+            }
+            let mut num = String::new();
+            while k < chars.len() && (chars[k].is_ascii_alphanumeric() || chars[k] == '.' || ((chars[k] == '+' || chars[k] == '-') && matches!(num.chars().last(), Some('e' | 'E')))) {
+                num.push(chars[k]);
+                k += 1;
+            }
+            let signed = if neg { format!("-{num}") } else { num.clone() };
+            if !num.contains(['.', 'e', 'E', 'x', 'X']) {
+                if let Ok(n) = signed.parse::<i64>() {
+                    return ColDefault::Lit(Cell::Int(n));
+                }
+            }
+            if num.contains(['x', 'X']) {
+                return unsupported();
+            }
+            match signed.parse::<f64>() {
+                Ok(f) if f.is_finite() => ColDefault::Lit(Cell::Float(f)),
+                _ => unsupported(),
+            }
+        }
+        Some(c) if c.is_ascii_alphabetic() => {
+            let word: String = chars[j..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').collect();
+            let up = word.to_ascii_uppercase();
+            match up.as_str() {
+                "NULL" => ColDefault::Null,
+                "TRUE" => ColDefault::Lit(Cell::Int(1)),
+                "FALSE" => ColDefault::Lit(Cell::Int(0)),
+                "X" if chars.get(j + 1) == Some(&'\'') => {
+                    let hex: String = chars[j + 2..].iter().take_while(|c| **c != '\'').collect();
+                    if !hex.len().is_multiple_of(2) {
+                        return unsupported();
+                    }
+                    let mut b = Vec::new();
+                    for k in (0..hex.len()).step_by(2) {
+                        match hex.get(k..k + 2).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                            Some(v) => b.push(v),
+                            None => return unsupported(),
+                        }
+                    }
+                    ColDefault::Lit(Cell::Blob(b))
+                }
+                _ => unsupported(),
+            }
+        }
+        _ => unsupported(),
+    }
+}
+
+/// O valor de uma coluna AUSENTE num registo antigo (mais curto): o seu `DEFAULT`.
+pub(crate) fn default_for_missing(defaults: &[ColDefault], i: usize, col: &str) -> Result<Cell, String> {
+    match defaults.get(i) {
+        None | Some(ColDefault::Null) => Ok(Cell::Null),
+        Some(ColDefault::Lit(c)) => Ok(c.clone()),
+        Some(ColDefault::Unsupported(t)) => Err(format!(
+            "sqlite: column `{col}` is absent from an older record and its DEFAULT `{t}` is not a constant this reader can evaluate"
+        )),
+    }
+}
+
+/// Os índices IMPLÍCITOS que o SQLite cria para as restrições `PRIMARY KEY` (não-alias) e
+/// `UNIQUE` de uma tabela *rowid*: `(nome, colunas)` pela ordem de criação
+/// (`sqlite_autoindex_<tabela>_<n>`); restrições com as mesmas colunas partilham um índice.
+/// `Err` para casos que não reproduzimos (UNIQUE em tabelas `WITHOUT ROWID`).
+pub(crate) fn derive_autoindexes(table: &str, sql: &str, columns: &[String]) -> Result<Vec<(String, Vec<String>)>, String> {
+    let wr = is_without_rowid(sql);
+    let mut lists: Vec<Vec<String>> = Vec::new();
+    let add = |cols: Vec<String>, lists: &mut Vec<Vec<String>>| {
+        let same = |a: &Vec<String>| a.len() == cols.len() && a.iter().zip(&cols).all(|(x, y)| x.eq_ignore_ascii_case(y));
+        if !lists.iter().any(same) {
+            lists.push(cols);
+        }
+    };
+    let defs = column_defs(sql);
+    // 1) restrições de coluna, pela ordem textual.
+    for def in &defs {
+        let name = unquote_ident(def.split_whitespace().next().unwrap_or(""));
+        let w = sql_words(def);
+        let mut events: Vec<(usize, bool)> = Vec::new(); // (posição, é_pk)
+        for (i, x) in w.iter().enumerate() {
+            if x == "PRIMARY" && w.get(i + 1).map(|k| k == "KEY").unwrap_or(false) {
+                events.push((i, true));
+            } else if x == "UNIQUE" {
+                events.push((i, false));
+            }
+        }
+        for (_, is_pk) in events {
+            if is_pk {
+                let alias = decl_type(def) == "INTEGER" && !w.iter().any(|x| x == "DESC");
+                if wr || alias {
+                    continue; // PK de WITHOUT ROWID é a própria tabela; alias usa o rowid
+                }
+            } else if wr {
+                return Err(format!("sqlite write: UNIQUE constraints on WITHOUT ROWID table `{table}` are not supported"));
+            }
+            add(vec![name.clone()], &mut lists);
+        }
+    }
+    // 2) restrições de tabela.
+    for part in table_constraints(sql) {
+        let w = sql_words(&part);
+        let kind = w.first().map(String::as_str).unwrap_or("");
+        if kind != "PRIMARY" && kind != "UNIQUE" {
+            continue;
+        }
+        let cols = paren_cols(&part);
+        if kind == "PRIMARY" {
+            if wr {
+                continue;
+            }
+            if cols.len() == 1 {
+                if let Some(i) = columns.iter().position(|c| c.eq_ignore_ascii_case(&cols[0])) {
+                    if defs.get(i).map(|d| decl_type(d) == "INTEGER").unwrap_or(false) {
+                        continue; // alias do rowid
+                    }
+                }
+            }
+        } else if wr {
+            return Err(format!("sqlite write: UNIQUE constraints on WITHOUT ROWID table `{table}` are not supported"));
+        }
+        add(cols, &mut lists);
+    }
+    let mut out = Vec::new();
+    for (i, cols) in lists.into_iter().enumerate() {
+        for c in &cols {
+            if !columns.iter().any(|tc| tc.eq_ignore_ascii_case(c)) {
+                return Err(format!("sqlite write: constraint on table `{table}` references unknown column `{c}`"));
+            }
+        }
+        out.push((format!("sqlite_autoindex_{table}_{}", i + 1), cols));
+    }
+    Ok(out)
+}
+
+/// Verdadeiro se o `CREATE TABLE` declarar `WITHOUT ROWID` (após o `)` de fecho).
+pub(crate) fn is_without_rowid(sql: &str) -> bool {
+    sql.to_ascii_uppercase().replace([' ', '\n', '\t', '\r'], "").contains("WITHOUTROWID")
+}
+
+/// Separa o corpo entre o `(` de topo e o `)` correspondente em partes (vírgulas de topo).
+fn top_level_parts(sql: &str) -> Vec<String> {
+    match create_body(sql) {
+        Some(b) => split_top(b),
+        None => Vec::new(),
+    }
 }
 
 fn unquote_ident(s: &str) -> String {

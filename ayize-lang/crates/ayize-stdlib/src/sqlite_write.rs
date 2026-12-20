@@ -19,7 +19,7 @@
 //! **preservação** de triggers/views (copiados verbatim, rootpage 0). O `SELECT` (em
 //! memória) é rico: agregações, `GROUP BY`/`HAVING`, `JOIN` e `ORDER BY` multi-coluna.
 
-use crate::sqlite::{parse_columns, Cell, Db, IndexDef, SchemaDump, TableDump};
+use crate::sqlite::{column_meta, derive_autoindexes, parse_columns, sql_words, Cell, ColDefault, Db, IndexDef, SchemaDump, TableDump};
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 const DEFAULT_PAGE_SIZE: usize = 4096;
@@ -93,6 +93,8 @@ fn encode_value(c: &Cell) -> (u64, Vec<u8>) {
             let be = n.to_be_bytes();
             (st, be[8 - width..].to_vec())
         }
+        // o SQLite nunca guarda NaN: converte-o em NULL (igual aqui).
+        Cell::Float(f) if f.is_nan() => (0, Vec::new()),
         Cell::Float(f) => (7, f.to_be_bytes().to_vec()),
         Cell::Text(s) => (13 + 2 * s.len() as u64, s.as_bytes().to_vec()),
         Cell::Blob(b) => (12 + 2 * b.len() as u64, b.clone()),
@@ -134,8 +136,10 @@ struct Pager {
     pages: Vec<Vec<u8>>, // índice 0 = página 1 (reservada para o schema)
 }
 impl Pager {
-    fn new(page_size: usize) -> Self {
-        Pager { page_size, usable: page_size, pages: vec![Vec::new()] }
+    /// `reserved` = bytes no fim de cada página reservados a extensões (cabeçalho byte 20);
+    /// o espaço útil (`usable`) é `page_size - reserved` e fica a zeros.
+    fn new(page_size: usize, reserved: usize) -> Self {
+        Pager { page_size, usable: page_size - reserved, pages: vec![Vec::new()] }
     }
     /// Aloca uma página nova (nº ≥ 2) com um *placeholder*.
     fn alloc(&mut self) -> usize {
@@ -150,13 +154,13 @@ impl Pager {
 /// Monta uma página de **folha de tabela** (`0x0d`) com `hoff` = offset do cabeçalho
 /// B-tree (0 normal; 100 na página 1, após o cabeçalho da BD). `Err` se as células não
 /// couberem (o chamador garante o *split* para folhas normais).
-fn assemble_leaf(page_size: usize, hoff: usize, cells: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+fn assemble_leaf(page_size: usize, usable: usize, hoff: usize, cells: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     let mut page = vec![0u8; page_size];
     page[hoff] = 0x0d;
     let n = cells.len();
     page[hoff + 3..hoff + 5].copy_from_slice(&(n as u16).to_be_bytes());
     let ptr_end = hoff + 8 + n * 2;
-    let mut content = page_size;
+    let mut content = usable; // as células acabam antes da zona reservada
     for (i, cell) in cells.iter().enumerate() {
         content -= cell.len();
         if content < ptr_end {
@@ -173,7 +177,7 @@ fn assemble_leaf(page_size: usize, hoff: usize, cells: &[Vec<u8>]) -> Result<Vec
 /// Monta uma página **interior de tabela** (`0x05`) a partir de `group` =
 /// `[(child_pageno, max_rowid), …]`: as primeiras `len-1` viram células
 /// `(ponteiro filho + key)`; a última é o ponteiro *right-most* no cabeçalho.
-fn assemble_interior(page_size: usize, group: &[(usize, i64)]) -> Result<Vec<u8>, String> {
+fn assemble_interior(page_size: usize, usable: usize, group: &[(usize, i64)]) -> Result<Vec<u8>, String> {
     let mut page = vec![0u8; page_size];
     page[0] = 0x05;
     let ncells = group.len() - 1;
@@ -181,7 +185,7 @@ fn assemble_interior(page_size: usize, group: &[(usize, i64)]) -> Result<Vec<u8>
     let right = group[group.len() - 1].0 as u32;
     page[8..12].copy_from_slice(&right.to_be_bytes());
     let ptr_end = 12 + ncells * 2;
-    let mut content = page_size;
+    let mut content = usable; // as células acabam antes da zona reservada
     for i in 0..ncells {
         let (child, key) = group[i];
         let mut cell = Vec::with_capacity(12);
@@ -251,7 +255,7 @@ fn build_table_btree(pager: &mut Pager, recs: &[(i64, Vec<u8>)]) -> Result<usize
     let mut cur_max = 0i64;
     let flush = |pager: &mut Pager, cur: &mut Vec<Vec<u8>>, leaves: &mut Vec<(usize, i64)>, max: i64| -> Result<(), String> {
         let no = pager.alloc();
-        let page = assemble_leaf(page_size, 0, cur)?;
+        let page = assemble_leaf(page_size, u, 0, cur)?;
         pager.put(no, page);
         leaves.push((no, max));
         cur.clear();
@@ -296,7 +300,7 @@ fn build_table_btree(pager: &mut Pager, recs: &[(i64, Vec<u8>)]) -> Result<usize
             }
             let no = pager.alloc();
             let maxkey = group.last().unwrap().1;
-            let page = assemble_interior(page_size, &group)?;
+            let page = assemble_interior(page_size, u, &group)?;
             pager.put(no, page);
             parents.push((no, maxkey));
         }
@@ -312,24 +316,62 @@ fn build_table_btree(pager: &mut Pager, recs: &[(i64, Vec<u8>)]) -> Result<usize
 // índice). Cada entrada é um registo `(valores_indexados..., rowid)`, ordenado pela ordem
 // de chave do SQLite (collation BINARY; NULLs primeiro). Folha = `0x0a`, interior = `0x02`.
 
-/// Chave de ordenação total de uma célula, igual à collation BINARY do SQLite:
-/// NULL < números < texto (bytes) < blobs. Espelha `cmp_for_order` do SELECT.
-fn index_cell_order(c: &Cell) -> (u8, f64, &[u8]) {
+/// Classe de ordenação do SQLite: NULL < números < texto < blobs.
+fn cell_class(c: &Cell) -> u8 {
     match c {
-        Cell::Null => (0, 0.0, &[]),
-        Cell::Int(n) => (1, *n as f64, &[]),
-        Cell::Float(f) => (1, *f, &[]),
-        Cell::Text(s) => (2, 0.0, s.as_bytes()),
-        Cell::Blob(b) => (3, 0.0, b.as_slice()),
+        Cell::Null => 0,
+        Cell::Int(_) | Cell::Float(_) => 1,
+        Cell::Text(_) => 2,
+        Cell::Blob(_) => 3,
     }
 }
 
+/// Compara um inteiro com um float EXACTAMENTE (sem arredondar o i64 para f64 — acima de
+/// 2^53 isso trocaria a ordem de valores vizinhos).
+fn cmp_int_float(i: i64, f: f64) -> std::cmp::Ordering {
+    use std::cmp::Ordering::*;
+    if f.is_nan() {
+        return Greater;
+    }
+    if f >= 9_223_372_036_854_775_808.0 {
+        return Less;
+    }
+    if f < -9_223_372_036_854_775_808.0 {
+        return Greater;
+    }
+    let t = f.trunc();
+    let ti = t as i64;
+    match i.cmp(&ti) {
+        Equal => {
+            let frac = f - t;
+            if frac > 0.0 {
+                Less
+            } else if frac < 0.0 {
+                Greater
+            } else {
+                Equal
+            }
+        }
+        o => o,
+    }
+}
+
+/// Ordem total de duas células, igual à collation BINARY do SQLite.
 fn cmp_index_cell(a: &Cell, b: &Cell) -> std::cmp::Ordering {
-    let (ka, na, ba) = index_cell_order(a);
-    let (kb, nb, bb) = index_cell_order(b);
-    ka.cmp(&kb)
-        .then_with(|| na.partial_cmp(&nb).unwrap_or(std::cmp::Ordering::Equal))
-        .then_with(|| ba.cmp(bb))
+    use std::cmp::Ordering::Equal;
+    let (ka, kb) = (cell_class(a), cell_class(b));
+    if ka != kb {
+        return ka.cmp(&kb);
+    }
+    match (a, b) {
+        (Cell::Int(x), Cell::Int(y)) => x.cmp(y),
+        (Cell::Float(x), Cell::Float(y)) => x.partial_cmp(y).unwrap_or(Equal),
+        (Cell::Int(x), Cell::Float(y)) => cmp_int_float(*x, *y),
+        (Cell::Float(x), Cell::Int(y)) => cmp_int_float(*y, *x).reverse(),
+        (Cell::Text(x), Cell::Text(y)) => x.as_bytes().cmp(y.as_bytes()),
+        (Cell::Blob(x), Cell::Blob(y)) => x.cmp(y),
+        _ => Equal,
+    }
 }
 
 /// Ordem de chave de índice: compara as colunas e, em empate, o rowid (último valor do
@@ -380,13 +422,13 @@ fn build_index_leaf_cell(pager: &mut Pager, record: &[u8]) -> Vec<u8> {
 }
 
 /// Monta uma página de **folha de índice** (`0x0a`); cabeçalho de 8 bytes como `0x0d`.
-fn assemble_index_leaf(page_size: usize, cells: &[Vec<u8>]) -> Result<Vec<u8>, String> {
+fn assemble_index_leaf(page_size: usize, usable: usize, cells: &[Vec<u8>]) -> Result<Vec<u8>, String> {
     let mut page = vec![0u8; page_size];
     page[0] = 0x0a;
     let n = cells.len();
     page[3..5].copy_from_slice(&(n as u16).to_be_bytes());
     let ptr_end = 8 + n * 2;
-    let mut content = page_size;
+    let mut content = usable; // as células acabam antes da zona reservada
     for (i, cell) in cells.iter().enumerate() {
         content -= cell.len();
         if content < ptr_end {
@@ -404,7 +446,7 @@ fn assemble_index_leaf(page_size: usize, cells: &[Vec<u8>]) -> Result<Vec<u8>, S
 /// `4-byte filho + varint(payload_len) + payload` (o payload é a chave que separa filhos);
 /// o ponteiro right-most fica no cabeçalho. `group = [(child, divider_record_opt)…]`: o
 /// último item é só o right-most (sem registo divisor).
-fn assemble_index_interior(page_size: usize, group: &[(usize, Option<Vec<u8>>)]) -> Result<Vec<u8>, String> {
+fn assemble_index_interior(page_size: usize, usable: usize, group: &[(usize, Option<Vec<u8>>)]) -> Result<Vec<u8>, String> {
     let mut page = vec![0u8; page_size];
     page[0] = 0x02;
     let ncells = group.len() - 1;
@@ -412,7 +454,7 @@ fn assemble_index_interior(page_size: usize, group: &[(usize, Option<Vec<u8>>)])
     let right = group[group.len() - 1].0 as u32;
     page[8..12].copy_from_slice(&right.to_be_bytes());
     let ptr_end = 12 + ncells * 2;
-    let mut content = page_size;
+    let mut content = usable; // as células acabam antes da zona reservada
     for (i, (child, divider)) in group[..ncells].iter().enumerate() {
         let rec = divider.as_ref().ok_or("sqlite write: internal: interior index cell missing divider")?;
         let mut cell = Vec::with_capacity(4 + rec.len());
@@ -463,7 +505,7 @@ fn build_index_btree(pager: &mut Pager, recs: &[Vec<u8>]) -> Result<usize, Strin
                       divider: Option<Vec<u8>>|
      -> Result<(), String> {
         let no = pager.alloc();
-        let page = assemble_index_leaf(page_size, cur_cells)?;
+        let page = assemble_index_leaf(page_size, u, cur_cells)?;
         pager.put(no, page);
         leaves.push(IxNode { page: no, divider });
         cur_cells.clear();
@@ -523,7 +565,7 @@ fn build_index_btree(pager: &mut Pager, recs: &[Vec<u8>]) -> Result<usize, Strin
             // o último nó do grupo é o right-most: o seu divisor sobe ao pai.
             let promote = group.last_mut().unwrap().1.take();
             let no = pager.alloc();
-            let page = assemble_index_interior(page_size, &group)?;
+            let page = assemble_index_interior(page_size, u, &group)?;
             pager.put(no, page);
             parents.push(IxNode { page: no, divider: promote });
         }
@@ -583,44 +625,106 @@ fn cmp_index_key_cols(a: &[Cell], b: &[Cell]) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
-/// Escreve o cabeçalho de 100 bytes da BD em `file[0..100]`.
-fn write_db_header(file: &mut [u8], page_size: usize, total_pages: u32) {
+/// Escreve o cabeçalho de 100 bytes da BD em `file[0..100]`. Com `orig` (o cabeçalho do
+/// ficheiro que está a ser reescrito), PRESERVA os campos do utilizador — `default cache
+/// size` (48..52), `user_version` (60..64), `application_id` (68..72) e a zona reservada
+/// (72..92) — e incrementa o *file change counter* e o *schema cookie* (outros leitores
+/// sabem assim que a BD mudou). `orig` já foi validado (`check_header`): sem auto-vacuum,
+/// UTF-8, sem bytes reservados, modo rollback-journal.
+fn write_db_header(file: &mut [u8], page_size: usize, total_pages: u32, orig: Option<&[u8]>) {
+    let be = |b: &[u8], at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    let (counter, cookie) = match orig {
+        Some(h) => (be(h, 24).wrapping_add(1), be(h, 40).wrapping_add(1)),
+        None => (1, 1),
+    };
     file[0..16].copy_from_slice(SQLITE_HEADER);
     let ps = if page_size == 65536 { 1u16 } else { page_size as u16 };
     file[16..18].copy_from_slice(&ps.to_be_bytes());
     file[18] = 1; // write version (rollback journal)
     file[19] = 1; // read version
-    file[20] = 0; // reserved bytes por página
+    file[20] = orig.map(|h| h[20]).unwrap_or(0); // bytes reservados por página (preservados)
     file[21] = 64; // max embedded payload fraction
     file[22] = 32; // min embedded payload fraction
     file[23] = 32; // leaf payload fraction
-    file[24..28].copy_from_slice(&1u32.to_be_bytes()); // file change counter
+    file[24..28].copy_from_slice(&counter.to_be_bytes()); // file change counter
     file[28..32].copy_from_slice(&total_pages.to_be_bytes()); // tamanho da BD em páginas
     // 32..40: freelist (0)
-    file[40..44].copy_from_slice(&1u32.to_be_bytes()); // schema cookie
+    file[40..44].copy_from_slice(&cookie.to_be_bytes()); // schema cookie
     file[44..48].copy_from_slice(&4u32.to_be_bytes()); // schema format (4 = moderno)
-    // 48..56: page cache / largest root (0)
+    // 48..52: default page cache size (preservado); 52..56: largest root (0 = sem auto-vacuum)
     file[56..60].copy_from_slice(&1u32.to_be_bytes()); // text encoding = UTF-8
-    // 60..92: user version / incr-vacuum / app id / reservado (0)
-    file[92..96].copy_from_slice(&1u32.to_be_bytes()); // version-valid-for
+    if let Some(h) = orig {
+        file[48..52].copy_from_slice(&h[48..52]);
+        file[60..64].copy_from_slice(&h[60..64]); // user_version
+        // 64..68: incremental-vacuum (0 — validado)
+        file[68..92].copy_from_slice(&h[68..92]); // application_id + reservado
+    }
+    file[92..96].copy_from_slice(&counter.to_be_bytes()); // version-valid-for = counter
     file[96..100].copy_from_slice(&3_045_000u32.to_be_bytes()); // SQLITE_VERSION_NUMBER
+}
+
+/// As entradas de um índice — `(valores indexados…, rowid)` — por ordem de chave do SQLite
+/// (collation BINARY, ASC; empate pelo rowid). É a ÚNICA forma de construir um índice (a
+/// serialização e a verificação de reprodutibilidade usam-na), por isso o que se verifica é
+/// exactamente o que se escreve.
+fn index_entries(t: &TableDump, ix: &IndexDef) -> Result<Vec<Vec<Cell>>, String> {
+    if t.without_rowid_pk.is_some() {
+        return Err(format!(
+            "sqlite write: index `{}` on WITHOUT ROWID table `{}` is not supported",
+            ix.name, t.name
+        ));
+    }
+    let col_idx: Vec<usize> = ix
+        .columns
+        .iter()
+        .map(|c| {
+            t.columns
+                .iter()
+                .position(|tc| tc.eq_ignore_ascii_case(c))
+                .ok_or_else(|| format!("sqlite write: index `{}` references unknown column `{c}`", ix.name))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut entries: Vec<(Vec<Cell>, i64)> = t
+        .rows
+        .iter()
+        .map(|(rid, row)| {
+            let key: Vec<Cell> = col_idx
+                .iter()
+                .map(|&i| match row.get(i).cloned().unwrap_or(Cell::Null) {
+                    Cell::Float(f) if f.is_nan() => Cell::Null, // como na tabela (encode_value)
+                    c => c,
+                })
+                .collect();
+            (key, *rid)
+        })
+        .collect();
+    entries.sort_by(|(ka, ra), (kb, rb)| cmp_index_key(ka, kb, *ra, *rb));
+    Ok(entries
+        .into_iter()
+        .map(|(mut key, rid)| {
+            key.push(Cell::Int(rid));
+            key
+        })
+        .collect())
 }
 
 /// Serializa o esquema completo (tabelas + índices + triggers/views + sqlite_sequence)
 /// num ficheiro SQLite válido. As B-trees de índice são **reconstruídas de raiz** a partir
 /// das linhas das tabelas; triggers/views são copiados verbatim (rootpage 0).
-fn serialize(page_size: usize, schema: &SchemaDump) -> Result<Vec<u8>, String> {
+fn serialize(page_size: usize, schema: &SchemaDump, orig_header: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let tables = &schema.tables;
-    let mut pager = Pager::new(page_size);
-    // Linhas de sqlite_master: (rowid, [type, name, tbl_name, rootpage, sql]).
+    let reserved = orig_header.map(|h| h[20] as usize).unwrap_or(0);
+    let mut pager = Pager::new(page_size, reserved);
+    // Linhas de sqlite_master: (rowid, [type, name, tbl_name, rootpage, sql]). `sql` NULL
+    // para os índices implícitos (`sqlite_autoindex_*`), como o SQLite espera.
     let mut schema_rows: Vec<Vec<Cell>> = Vec::new();
-    let push_master = |rows: &mut Vec<Vec<Cell>>, typ: &str, name: &str, tbl: &str, root: i64, sql: &str| {
+    let push_master = |rows: &mut Vec<Vec<Cell>>, typ: &str, name: &str, tbl: &str, root: i64, sql: Option<&str>| {
         rows.push(vec![
             Cell::Text(typ.into()),
             Cell::Text(name.into()),
             Cell::Text(tbl.into()),
             Cell::Int(root),
-            Cell::Text(sql.into()),
+            sql.map(|s| Cell::Text(s.into())).unwrap_or(Cell::Null),
         ]);
     };
 
@@ -634,9 +738,12 @@ fn serialize(page_size: usize, schema: &SchemaDump) -> Result<Vec<u8>, String> {
             let mut recs: Vec<(i64, Vec<u8>)> =
                 t.rows.iter().map(|(rid, cells)| (*rid, encode_record(cells, t.ipk))).collect();
             recs.sort_by_key(|(rid, _)| *rid);
+            if recs.windows(2).any(|w| w[0].0 == w[1].0) {
+                return Err(format!("sqlite write: internal: duplicate rowid in table `{}`", t.name));
+            }
             build_table_btree(&mut pager, &recs)?
         };
-        push_master(&mut schema_rows, "table", &t.name, &t.name, root as i64, &t.sql);
+        push_master(&mut schema_rows, "table", &t.name, &t.name, root as i64, Some(&t.sql));
     }
 
     // 2) sqlite_sequence (interna): existe sse houver QUALQUER tabela AUTOINCREMENT. Linhas
@@ -656,7 +763,7 @@ fn serialize(page_size: usize, schema: &SchemaDump) -> Result<Vec<u8>, String> {
         }
         seq_rows.sort_by_key(|(r, _)| *r);
         let root = build_table_btree(&mut pager, &seq_rows)?;
-        push_master(&mut schema_rows, "table", "sqlite_sequence", "sqlite_sequence", root as i64, seq_sql);
+        push_master(&mut schema_rows, "table", "sqlite_sequence", "sqlite_sequence", root as i64, Some(seq_sql));
     }
 
     // 3) índices → B-trees reconstruídas de raiz a partir das linhas da tabela.
@@ -666,41 +773,15 @@ fn serialize(page_size: usize, schema: &SchemaDump) -> Result<Vec<u8>, String> {
             Some(t) => t,
             None => return Err(format!("sqlite write: index `{}` references unknown table `{}`", ix.name, ix.table)),
         };
-        let col_idx: Vec<usize> = ix
-            .columns
-            .iter()
-            .map(|c| {
-                t.columns
-                    .iter()
-                    .position(|tc| tc.eq_ignore_ascii_case(c))
-                    .ok_or_else(|| format!("sqlite write: index `{}` references unknown column `{c}`", ix.name))
-            })
-            .collect::<Result<_, _>>()?;
-        // monta as entradas (valores indexados..., rowid) e ordena pela ordem de chave.
-        let mut entries: Vec<(Vec<Cell>, i64)> = t
-            .rows
-            .iter()
-            .map(|(rid, row)| {
-                let key: Vec<Cell> = col_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
-                (key, *rid)
-            })
-            .collect();
-        entries.sort_by(|(ka, ra), (kb, rb)| cmp_index_key(ka, kb, *ra, *rb));
-        let recs: Vec<Vec<u8>> = entries
-            .iter()
-            .map(|(key, rid)| {
-                let mut cells = key.clone();
-                cells.push(Cell::Int(*rid));
-                encode_record(&cells, None)
-            })
-            .collect();
+        let recs: Vec<Vec<u8>> = index_entries(t, ix)?.iter().map(|cells| encode_record(cells, None)).collect();
         let root = build_index_btree(&mut pager, &recs)?;
-        push_master(&mut schema_rows, "index", &ix.name, &ix.table, root as i64, &ix.sql);
+        let sql = if ix.auto { None } else { Some(ix.sql.as_str()) };
+        push_master(&mut schema_rows, "index", &ix.name, &t.name, root as i64, sql);
     }
 
     // 4) triggers/views preservados verbatim (rootpage 0; sem B-tree própria).
     for e in &schema.extra {
-        push_master(&mut schema_rows, &e.typ, &e.name, &e.tbl_name, 0, &e.sql);
+        push_master(&mut schema_rows, &e.typ, &e.name, &e.tbl_name, 0, Some(&e.sql));
     }
 
     // 5) sqlite_master na página 1 (folha única — v1; erro claro se não couber).
@@ -709,14 +790,14 @@ fn serialize(page_size: usize, schema: &SchemaDump) -> Result<Vec<u8>, String> {
         .enumerate()
         .map(|(i, cells)| build_leaf_cell(&mut pager, (i + 1) as i64, &encode_record(cells, None)))
         .collect();
-    let page1 = assemble_leaf(page_size, 100, &master_cells)
+    let page1 = assemble_leaf(page_size, pager.usable, 100, &master_cells)
         .map_err(|_| "sqlite write: schema (sqlite_master) does not fit one page — too many objects".to_string())?;
 
     // 3) monta o ficheiro: página 1 (header + schema), depois as páginas 2..N.
     let total_pages = pager.pages.len();
     let mut file = vec![0u8; page_size * total_pages];
     file[..page_size].copy_from_slice(&page1);
-    write_db_header(&mut file, page_size, total_pages as u32);
+    write_db_header(&mut file, page_size, total_pages as u32, orig_header);
     for (i, pg) in pager.pages.iter().enumerate() {
         if i == 0 {
             continue; // página 1 já escrita
@@ -1125,17 +1206,21 @@ fn check_unique(schema: &SchemaDump, table: &str) -> Result<(), String> {
                     .ok_or_else(|| format!("sqlite write: unique index `{}` references unknown column `{c}`", ix.name))
             })
             .collect::<Result<_, _>>()?;
-        let mut seen: Vec<Vec<Cell>> = Vec::new();
-        for (_rid, row) in &t.rows {
-            let key: Vec<Cell> = col_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
-            // NULLs distintos: se algum componente for NULL, a chave nunca colide.
-            if key.iter().any(|c| matches!(c, Cell::Null)) {
-                continue;
-            }
-            if seen.iter().any(|k| keys_equal(k, &key)) {
-                return Err(format!("sqlite write: UNIQUE constraint failed: index `{}` on table `{}`", ix.name, table));
-            }
-            seen.push(key);
+        // ordena as chaves não-NULL (NULLs são distintos, nunca colidem) e compara vizinhas:
+        // O(n log n) em vez de O(n²).
+        let mut keys: Vec<Vec<Cell>> = t
+            .rows
+            .iter()
+            .map(|(_rid, row)| col_idx.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect::<Vec<Cell>>())
+            .filter(|k| !k.iter().any(|c| matches!(c, Cell::Null) || matches!(c, Cell::Float(f) if f.is_nan())))
+            .collect();
+        keys.sort_by(|a, b| cmp_index_key_cols(a, b));
+        if keys.windows(2).any(|w| keys_equal(&w[0], &w[1])) {
+            let cols = ix.columns.join(", ");
+            return Err(format!(
+                "sqlite write: UNIQUE constraint failed: {table}.{cols} (index `{}`)",
+                ix.name
+            ));
         }
     }
     Ok(())
@@ -2042,6 +2127,13 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
         if columns.is_empty() {
             return Err("sqlite write: CREATE TABLE needs at least one column".to_string());
         }
+        // Recusa o que o writer não sabe aplicar/reproduzir (CHECK, COLLATE, DESC, …).
+        check_table_features(&name, &full_sql, true)?;
+        let (defaults, not_null) = column_meta(&full_sql);
+        let autos = derive_autoindexes(&name, &full_sql, &columns)?;
+        if full_sql.to_ascii_uppercase().contains("AUTOINCREMENT") && ipk.is_none() {
+            return Err(format!("sqlite write: AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY (table `{name}`)"));
+        }
         let autoincrement = full_sql.to_ascii_uppercase().contains("AUTOINCREMENT");
         let without_rowid_pk = if crate::sqlite::is_without_rowid(&full_sql) {
             let pk = crate::sqlite::without_rowid_pk_indices(&full_sql, &columns);
@@ -2055,14 +2147,27 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
             None
         };
         schema.tables.push(TableDump {
-            name,
+            name: name.clone(),
             sql: full_sql,
             columns,
             ipk,
             autoincrement,
             without_rowid_pk,
+            defaults,
+            not_null,
             rows: Vec::new(),
         });
+        for (ix_name, cols) in autos {
+            schema.indexes.push(IndexDef {
+                table: name.clone(),
+                name: ix_name,
+                sql: String::new(),
+                columns: cols,
+                unique: true,
+                auto: true,
+                rootpage: 0,
+            });
+        }
         Ok(0)
     } else if p.eat_kw("drop") {
         if p.eat_kw("index") {
@@ -2071,6 +2176,11 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                 true
             };
             let name = p.ident()?;
+            if schema.indexes.iter().any(|ix| ix.auto && ix.name.eq_ignore_ascii_case(&name)) {
+                return Err(format!(
+                    "sqlite write: index `{name}` belongs to a UNIQUE or PRIMARY KEY constraint and cannot be dropped"
+                ));
+            }
             let before = schema.indexes.len();
             schema.indexes.retain(|ix| !ix.name.eq_ignore_ascii_case(&name));
             return Ok((before - schema.indexes.len()) as u64);
@@ -2139,9 +2249,30 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                     if cols.len() != vals.len() {
                         return Err("sqlite write: column count does not match value count".to_string());
                     }
+                    let mut given = vec![false; ncols];
                     for (cn, v) in cols.iter().zip(vals) {
                         let idx = col_index(t, cn)?;
+                        if given[idx] {
+                            return Err(format!("sqlite write: column `{cn}` given more than once"));
+                        }
+                        given[idx] = true;
                         row[idx] = v;
+                    }
+                    // colunas omitidas recebem o seu DEFAULT (só constantes literais).
+                    for (i, g) in given.iter().enumerate() {
+                        if *g || Some(i) == t.ipk {
+                            continue;
+                        }
+                        row[i] = match t.defaults.get(i) {
+                            None | Some(ColDefault::Null) => Cell::Null,
+                            Some(ColDefault::Lit(c)) => c.clone(),
+                            Some(ColDefault::Unsupported(d)) => {
+                                return Err(format!(
+                                    "sqlite write: column `{}` of `{}` has DEFAULT `{d}`, which this writer cannot evaluate; supply a value explicitly",
+                                    t.columns[i], t.name
+                                ))
+                            }
+                        };
                     }
                 }
             }
@@ -2153,14 +2284,27 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                 t.rows.push((synthetic, row));
             } else {
                 // determina o rowid (com a regra AUTOINCREMENT quando aplicável).
-                let explicit_rowid = match t.ipk.and_then(|i| row.get(i)) {
-                    Some(Cell::Int(n)) => Some(*n),
-                    _ => None,
+                let explicit_rowid = match t.ipk {
+                    Some(i) => ipk_value(&t.name, &t.columns[i], &row[i])?,
+                    None => None,
                 };
                 let rowid = match explicit_rowid {
-                    Some(n) => n,
-                    None if autoinc => max_rowid(t).max(new_seq) + 1,
-                    None => max_rowid(t) + 1,
+                    Some(n) => {
+                        if t.rows.iter().any(|(r, _)| *r == n) {
+                            return Err(format!(
+                                "sqlite write: UNIQUE constraint failed: {}.{}",
+                                t.name,
+                                t.ipk.map(|i| t.columns[i].as_str()).unwrap_or("rowid")
+                            ));
+                        }
+                        n
+                    }
+                    None => {
+                        let base = if autoinc { max_rowid(t).max(new_seq) } else { max_rowid(t) };
+                        base.checked_add(1).ok_or_else(|| {
+                            format!("sqlite write: cannot allocate a new rowid for `{}` (largest rowid is already i64::MAX)", t.name)
+                        })?
+                    }
                 };
                 if autoinc && rowid > new_seq {
                     new_seq = rowid;
@@ -2252,8 +2396,16 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                     row[*i] = v.clone();
                 }
                 if let Some(ip) = ipk {
-                    if let Some(Cell::Int(n)) = row.get(ip) {
-                        *rid = *n; // atualizar a coluna ipk muda o rowid
+                    // atualizar a coluna ipk muda o rowid; um valor não-inteiro é erro
+                    // (o SQLite dá "datatype mismatch") — nunca se perde em silêncio.
+                    match ipk_value(&name, &cols[ip], &row[ip])? {
+                        Some(n) => {
+                            row[ip] = Cell::Int(n);
+                            *rid = n;
+                        }
+                        None => {
+                            return Err(format!("sqlite write: NOT NULL constraint failed: {name}.{} (rowid alias)", cols[ip]))
+                        }
                     }
                 }
                 count += 1;
@@ -2291,15 +2443,11 @@ fn create_index(schema: &mut SchemaDump, p: &mut P, unique: bool) -> Result<u64,
     loop {
         columns.push(p.ident()?);
         // ignora ASC/DESC/COLLATE x por coluna.
-        loop {
-            if p.eat_kw("asc") || p.eat_kw("desc") {
-                continue;
-            }
-            if p.eat_kw("collate") {
-                let _ = p.ident()?;
-                continue;
-            }
-            break;
+        // ASC é o default; DESC/COLLATE mudariam a ordem do índice, que este writer não
+        // reproduz → recusa explícita (nunca um índice com a ordem errada).
+        let _ = p.eat_kw("asc");
+        if p.eat_kw("desc") || p.eat_kw("collate") {
+            return Err(format!("sqlite write: DESC/COLLATE in index `{name}` is not supported"));
         }
         match p.peek() {
             Some(Tok::Punct(',')) => {
@@ -2324,6 +2472,12 @@ fn create_index(schema: &mut SchemaDump, p: &mut P, unique: bool) -> Result<u64,
             return Err(format!("sqlite write: table `{table}` has no column `{c}` (index `{name}`)"));
         }
     }
+    if t.without_rowid_pk.is_some() {
+        return Err(format!("sqlite write: indexes on WITHOUT ROWID table `{table}` are not supported"));
+    }
+    if matches!(p.peek(), Some(Tok::Word(w)) if w.eq_ignore_ascii_case("where")) {
+        return Err(format!("sqlite write: partial index `{name}` (WHERE …) is not supported"));
+    }
     // reconstrói o SQL canónico (guardado em sqlite_master).
     let cols_sql = columns.join(", ");
     let sql = if unique {
@@ -2331,7 +2485,7 @@ fn create_index(schema: &mut SchemaDump, p: &mut P, unique: bool) -> Result<u64,
     } else {
         format!("CREATE INDEX {name} ON {table} ({cols_sql})")
     };
-    schema.indexes.push(IndexDef { name, table: table.clone(), sql, columns, unique });
+    schema.indexes.push(IndexDef { name, table: table.clone(), sql, columns, unique, auto: false, rootpage: 0 });
     // aplica UNIQUE aos dados existentes já.
     check_unique(schema, &table)?;
     Ok(0)
@@ -2840,6 +2994,15 @@ pub fn query(path: &str, sql: &str) -> Result<(Vec<String>, Vec<Vec<Cell>>), Str
 /// tem de bater com `params.len()`.
 pub fn query_params(path: &str, sql: &str, params: &[Cell]) -> Result<(Vec<String>, Vec<Vec<Cell>>), String> {
     let stmt = parse_select(sql, params)?;
+    // Um `-wal` não-vazio tem commits que o ficheiro principal ainda não contém: ler só o
+    // ficheiro principal devolveria dados desatualizados em silêncio → erro.
+    if let Ok(m) = std::fs::metadata(format!("{path}-wal")) {
+        if m.len() > 0 {
+            return Err(format!(
+                "sqlite query: '{path}-wal' is not empty — the database has WAL commits this reader cannot see; checkpoint it first"
+            ));
+        }
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("sqlite query: could not read '{path}': {e}"))?;
     let db = Db::open(bytes)?;
     query_db(&db, &stmt)
@@ -3518,10 +3681,39 @@ fn agg_result(f: AggFn, st: &AggState) -> Cell {
 }
 
 // ── entrada pública ──────────────────────────────────────────────────────────
+//
+// Modelo de concorrência e durabilidade (ler antes de usar em produção):
+//
+// * Cada `exec`/`vacuum` é UMA transação: lê a BD inteira, aplica o SQL em memória,
+//   serializa um ficheiro novo e troca-o atomicamente (`rename`). Todo o ciclo
+//   ler→alterar→trocar corre sob um lock EXCLUSIVO num ficheiro lateral estável
+//   `<db>-ayize.lock` (o `rename` muda o inode da BD, por isso o lock não pode ser na
+//   própria BD). Escritores Ayize concorrentes — threads ou processos — ficam assim
+//   serializados: nenhuma escrita confirmada (`Ok`) se perde. Espera até
+//   `LOCK_TIMEOUT`; depois devolve `Err("database is locked")`.
+// * Este lock **NÃO interopera com os locks `fcntl` do próprio SQLite**. Um processo
+//   `sqlite3`/driver nativo a escrever AO MESMO TEMPO não é excluído; só é detetado se
+//   deixar um `-journal` quente ou um `-wal` (verificados antes de ler e outra vez antes
+//   de trocar o ficheiro). Não partilhes o mesmo ficheiro entre este writer e um escritor
+//   SQLite nativo ativo.
+// * A BD tem de estar em modo rollback-journal: WAL (cabeçalho 18/19 == 2 ou `-wal`
+//   presente) é recusado, tal como auto-vacuum, bytes reservados e encodings ≠ UTF-8.
+// * Esquemas que o writer não sabe reproduzir EXACTAMENTE são recusados em vez de
+//   reescritos com perdas: triggers (não seriam disparados), índices DESC/COLLATE/parciais/
+//   de expressão, colunas geradas, e — para tabelas alteradas — CHECK, COLLATE e
+//   ON CONFLICT. Cada índice existente é relido do ficheiro e comparado, registo a
+//   registo, com o que o writer reconstruiria; qualquer diferença é recusa.
+// * A troca preserva o modo (permissões) do ficheiro original e escreve no ALVO de um
+//   symlink. O dono do ficheiro passa a ser o utilizador que escreve (limitação do
+//   `rename`; correr como outro utilizador muda o dono).
+
+/// Tempo máximo à espera do lock de escrita antes de desistir com `Err`.
+const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Executa `sql` (`CREATE`/`INSERT`/`UPDATE`/`DELETE`/`DROP`) sobre o ficheiro SQLite em
 /// `path`, reescrevendo-o atomicamente. Cria o ficheiro se não existir. Devolve o nº de
-/// linhas afetadas. Esquemas não suportados (índices/views/…) → erro explícito.
+/// linhas afetadas. O que o writer não sabe fazer corretamente é `Err` — nunca `Ok` com
+/// dados perdidos (ver o modelo acima).
 pub fn exec(path: &str, sql: &str) -> Result<u64, String> {
     exec_params(path, sql, &[])
 }
@@ -3530,77 +3722,418 @@ pub fn exec(path: &str, sql: &str) -> Result<u64, String> {
 /// `?` vira um `Cell` tipado, nunca re-parseado como SQL → à prova de injeção). O nº de `?`
 /// tem de bater com `params.len()`.
 pub fn exec_params(path: &str, sql: &str, params: &[Cell]) -> Result<u64, String> {
-    let (mut schema, page_size) = if std::path::Path::new(path).exists() {
-        let bytes = std::fs::read(path).map_err(|e| format!("sqlite write: could not read '{path}': {e}"))?;
-        let db = Db::open(bytes)?;
-        let ps = db.page_size();
-        (db.dump_full()?, ps)
-    } else {
-        (SchemaDump { tables: Vec::new(), indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() }, DEFAULT_PAGE_SIZE)
-    };
-    let before = schema.clone();
-    let affected = apply_sql_params(&mut schema, sql, params)?;
-    // Caminho rápido: se a mutação não alterou nada (ex.: UPDATE/DELETE que não casou
-    // nenhuma linha, `CREATE ... IF NOT EXISTS` já existente), não reescreve o ficheiro
-    // — poupa o I/O (e o risco) de uma escrita desnecessária.
-    if schema == before {
-        return Ok(affected);
-    }
-    let file = serialize(page_size, &schema)?;
-    atomic_write(path, &file)?;
-    Ok(affected)
+    write_txn(path, true, false, |schema| {
+        let before = schema.clone();
+        let affected = apply_sql_params(schema, sql, params)?;
+        // Caminho rápido: se a mutação não alterou nada (UPDATE/DELETE sem linhas,
+        // `CREATE … IF NOT EXISTS` existente), não reescreve o ficheiro.
+        if *schema == before {
+            return Ok((affected, false));
+        }
+        validate_constraints(schema)?;
+        check_modified_tables(&before, schema)?;
+        Ok((affected, true))
+    })
 }
 
 /// Compacta/desfragmenta um ficheiro SQLite (estilo `VACUUM`): relê os dados e
-/// reserializa-os densamente (sem páginas livres/fragmentação), substituindo o ficheiro
-/// **atomicamente**. Recusa esquemas não reproduzíveis (índices preservados; ver
-/// `dump_full`). O ficheiro tem de existir.
+/// reserializa-os densamente, substituindo o ficheiro **atomicamente** sob o mesmo lock e
+/// as mesmas recusas do `exec` (aqui os triggers são permitidos: não há DML a dispará-los,
+/// e são copiados verbatim). O ficheiro tem de existir.
 pub fn vacuum(path: &str) -> Result<(), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("sqlite vacuum: could not read '{path}': {e}"))?;
-    let db = Db::open(bytes)?;
-    let page_size = db.page_size();
-    let schema = db.dump_full()?;
-    let file = serialize(page_size, &schema)?;
-    atomic_write(path, &file)
+    write_txn(path, false, true, |_schema| Ok(((), true)))
 }
 
-/// Escreve `data` em `path` de forma **durável e atómica**:
-/// 1. escreve para um ficheiro temporário com nome **único** (pid + contador) — dois
-///    escritores concorrentes não colidem no mesmo `.tmp`;
-/// 2. `fsync` do temporário **antes** do `rename` (os dados ficam no disco, não só na
-///    page cache) — uma falha de energia não troca uma BD boa por uma truncada;
-/// 3. `rename` (atómico no mesmo sistema de ficheiros);
-/// 4. `fsync` do **diretório** (best-effort) — torna o próprio `rename` durável.
-///
-/// Escritores concorrentes ao mesmo ficheiro são *last-writer-wins* ao nível dos dados
-/// (cada escrita reescreve o ficheiro inteiro), mas o ficheiro fica **sempre** num estado
-/// válido — nunca parcial.
-fn atomic_write(path: &str, data: &[u8]) -> Result<(), String> {
-    use std::io::Write as _;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let tmp = format!("{path}.ayize-tmp.{}.{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-
-    // escreve + fsync do temporário ANTES do rename.
-    {
-        let mut f = std::fs::File::create(&tmp)
-            .map_err(|e| format!("sqlite write: could not create temp file: {e}"))?;
-        let cleanup = |e: std::io::Error, what: &str| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("sqlite write: could not {what} temp file: {e}")
-        };
-        f.write_all(data).map_err(|e| cleanup(e, "write"))?;
-        f.sync_all().map_err(|e| cleanup(e, "fsync"))?;
+/// O ciclo transacional comum a `exec`/`vacuum`: resolve o alvo, tranca, valida, lê,
+/// aplica `f`, revalida e troca o ficheiro. `f` devolve `(resultado, mudou?)`.
+fn write_txn<R>(
+    path: &str,
+    create: bool,
+    allow_triggers: bool,
+    f: impl FnOnce(&mut SchemaDump) -> Result<(R, bool), String>,
+) -> Result<R, String> {
+    let real = resolve_target(path)?;
+    let _lock = acquire_lock(&real)?; // libertado no fim (drop) — inclui os caminhos de erro
+    check_sidecars(&real)?;
+    let (mut schema, page_size, header, mode) = match std::fs::metadata(&real) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(format!("sqlite write: '{}' is not a regular file", real.display()));
+            }
+            let bytes = std::fs::read(&real)
+                .map_err(|e| format!("sqlite write: could not read '{}': {e}", real.display()))?;
+            check_header(&bytes)?;
+            let header = bytes[..100].to_vec();
+            let db = Db::open(bytes)?;
+            let schema = db.dump_full()?;
+            check_reproducible(&db, &schema, allow_triggers)?;
+            (schema, db.page_size(), Some(header), file_mode(&meta))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !create {
+                return Err(format!("sqlite write: '{}' does not exist", real.display()));
+            }
+            let empty = SchemaDump { tables: Vec::new(), indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() };
+            (empty, DEFAULT_PAGE_SIZE, None, 0o644)
+        }
+        Err(e) => return Err(format!("sqlite write: could not stat '{}': {e}", real.display())),
+    };
+    let (result, changed) = f(&mut schema)?;
+    if !changed {
+        return Ok(result);
     }
+    let file = serialize(page_size, &schema, header.as_deref())?;
+    // Segunda verificação, imediatamente antes da troca: estreita a janela em que um
+    // escritor SQLite nativo (que não vê o nosso lock) possa ter começado uma transação.
+    check_sidecars(&real)?;
+    atomic_write(&real, &file, mode)?;
+    Ok(result)
+}
 
-    std::fs::rename(&tmp, path).map_err(|e| {
+/// O caminho REAL a escrever: um symlink é resolvido para o seu alvo (escreve-se no
+/// ficheiro apontado, e o symlink mantém-se). Para um ficheiro novo, resolve o diretório.
+fn resolve_target(path: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::Path::new(path);
+    match std::fs::symlink_metadata(p) {
+        Ok(_) => std::fs::canonicalize(p)
+            .map_err(|e| format!("sqlite write: could not resolve '{path}' (dangling symlink?): {e}")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let name = p.file_name().ok_or_else(|| format!("sqlite write: '{path}' is not a file path"))?;
+            let parent = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+            let dir = std::fs::canonicalize(parent)
+                .map_err(|e| format!("sqlite write: directory of '{path}' is not accessible: {e}"))?;
+            Ok(dir.join(name))
+        }
+        Err(e) => Err(format!("sqlite write: could not stat '{path}': {e}")),
+    }
+}
+
+/// `<db><sufixo>` (ex.: `-journal`, `-wal`, `-ayize.lock`).
+fn sidecar(real: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let mut s = real.as_os_str().to_os_string();
+    s.push(suffix);
+    std::path::PathBuf::from(s)
+}
+
+/// Lock exclusivo no ficheiro lateral `<db>-ayize.lock` (estável: o `rename` não lhe toca).
+/// Recusa um symlink no lugar do lock. Espera até `LOCK_TIMEOUT`.
+fn acquire_lock(real: &std::path::Path) -> Result<std::fs::File, String> {
+    let lp = sidecar(real, "-ayize.lock");
+    if let Ok(m) = std::fs::symlink_metadata(&lp) {
+        if m.file_type().is_symlink() {
+            return Err(format!("sqlite write: lock file '{}' is a symlink; refusing", lp.display()));
+        }
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o644);
+    }
+    let f = match opts.open(&lp) {
+        Ok(f) => f,
+        // sem permissão de escrita no lock (criado por outro utilizador): um fd só de
+        // leitura também serve para `flock`.
+        Err(_) => std::fs::File::open(&lp)
+            .map_err(|e| format!("sqlite write: could not open lock file '{}': {e}", lp.display()))?,
+    };
+    let deadline = std::time::Instant::now() + LOCK_TIMEOUT;
+    let mut wait = std::time::Duration::from_millis(1);
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!(
+                        "sqlite write: database is locked (another writer held '{}' for more than {}s)",
+                        lp.display(),
+                        LOCK_TIMEOUT.as_secs()
+                    ));
+                }
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(std::time::Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("sqlite write: could not lock '{}': {e}", lp.display()))
+            }
+        }
+    }
+}
+
+/// Recusa se houver um `-wal` (BD em modo WAL / com alterações por consolidar) ou um
+/// `-journal` quente (transação SQLite interrompida ou em curso).
+fn check_sidecars(real: &std::path::Path) -> Result<(), String> {
+    let wal = sidecar(real, "-wal");
+    if std::fs::symlink_metadata(&wal).is_ok() {
+        return Err(format!(
+            "sqlite write: '{}' exists — the database is in WAL mode (possibly with un-checkpointed commits); \
+             this writer only supports rollback-journal mode. Checkpoint and switch with `PRAGMA journal_mode=DELETE` first",
+            wal.display()
+        ));
+    }
+    let journal = sidecar(real, "-journal");
+    if let Ok(m) = std::fs::symlink_metadata(&journal) {
+        if m.len() > 0 {
+            return Err(format!(
+                "sqlite write: hot journal '{}' exists — a SQLite transaction is in progress or was interrupted; \
+                 open the database with sqlite3 to recover it first",
+                journal.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Recusa cabeçalhos que o writer não reproduz fielmente.
+fn check_header(b: &[u8]) -> Result<(), String> {
+    if b.len() < 100 || &b[..16] != SQLITE_HEADER {
+        return Err("sqlite write: not a SQLite database".to_string());
+    }
+    if b[18] == 2 || b[19] == 2 {
+        return Err("sqlite write: database is in WAL mode (header bytes 18/19 = 2); \
+                    only rollback-journal databases can be written — run `PRAGMA journal_mode=DELETE` first"
+            .to_string());
+    }
+    if b[18] != 1 || b[19] != 1 {
+        return Err(format!("sqlite write: unsupported file format version ({}/{})", b[18], b[19]));
+    }
+    // bytes reservados por página (o sqlite3 da Apple usa 12 por omissão): preservados,
+    // com a zona reservada a zeros. Um mínimo de espaço útil de 480 é exigido pelo formato.
+    let ps = match u16::from_be_bytes([b[16], b[17]]) {
+        1 => 65536usize,
+        n => n as usize,
+    };
+    if ps.saturating_sub(b[20] as usize) < 480 {
+        return Err(format!("sqlite write: {} reserved bytes leave too little usable space per page", b[20]));
+    }
+    let be = |at: usize| u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    if be(52) != 0 || be(64) != 0 {
+        return Err("sqlite write: auto-vacuum databases are not supported".to_string());
+    }
+    if be(56) != 1 {
+        return Err(format!("sqlite write: text encoding {} is not supported (only UTF-8)", be(56)));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn file_mode(meta: &std::fs::Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    meta.permissions().mode() & 0o7777
+}
+#[cfg(not(unix))]
+fn file_mode(_meta: &std::fs::Metadata) -> u32 {
+    0
+}
+
+/// Valor de uma coluna `INTEGER PRIMARY KEY` (alias do rowid): inteiro, float integral ou
+/// texto que seja um inteiro; NULL → `None` (rowid automático). Outro valor é erro
+/// ("datatype mismatch" no SQLite) — nunca é descartado em silêncio.
+fn ipk_value(table: &str, col: &str, c: &Cell) -> Result<Option<i64>, String> {
+    let mismatch = || format!("sqlite write: datatype mismatch: {table}.{col} is an INTEGER PRIMARY KEY");
+    match c {
+        Cell::Null => Ok(None),
+        Cell::Int(n) => Ok(Some(*n)),
+        Cell::Float(f) if f.fract() == 0.0 && *f >= -9.223_372_036_854_776e18 && *f < 9.223_372_036_854_776e18 => {
+            Ok(Some(*f as i64))
+        }
+        Cell::Text(s) => s.trim().parse::<i64>().map(Some).map_err(|_| mismatch()),
+        _ => Err(mismatch()),
+    }
+}
+
+/// Restrições sobre o estado FINAL de todas as tabelas: rowids únicos, NOT NULL, UNIQUE
+/// (índices explícitos e implícitos) e a PK das tabelas WITHOUT ROWID.
+fn validate_constraints(schema: &SchemaDump) -> Result<(), String> {
+    for t in &schema.tables {
+        if t.without_rowid_pk.is_none() {
+            let mut seen = std::collections::HashSet::with_capacity(t.rows.len());
+            for (rid, _) in &t.rows {
+                if !seen.insert(*rid) {
+                    let col = t.ipk.map(|i| t.columns[i].as_str()).unwrap_or("rowid");
+                    return Err(format!("sqlite write: UNIQUE constraint failed: {}.{col}", t.name));
+                }
+            }
+        }
+        for (i, nn) in t.not_null.iter().enumerate() {
+            if !*nn || Some(i) == t.ipk {
+                continue;
+            }
+            if t.rows.iter().any(|(_, r)| matches!(r.get(i), None | Some(Cell::Null)) || matches!(r.get(i), Some(Cell::Float(f)) if f.is_nan())) {
+                return Err(format!("sqlite write: NOT NULL constraint failed: {}.{}", t.name, t.columns[i]));
+            }
+        }
+        check_unique(schema, &t.name)?;
+        check_without_rowid_pk(schema, &t.name)?;
+    }
+    Ok(())
+}
+
+/// Funcionalidades de uma tabela que o writer não aplica: recusa-as numa tabela que vai
+/// ser criada/alterada. `CHECK` não é avaliado; `COLLATE` e `ON CONFLICT` mudariam a
+/// comparação/semântica; colunas geradas, `DESC` e `STRICT` mudam o armazenamento.
+fn check_table_features(table: &str, sql: &str, _creating: bool) -> Result<(), String> {
+    let w = sql_words(sql);
+    let has = |k: &str| w.iter().any(|x| x == k);
+    let refuse = |what: &str| Err(format!("sqlite write: table `{table}` uses {what}, which this writer cannot enforce; refusing to write it"));
+    if has("CHECK") {
+        return refuse("CHECK constraints");
+    }
+    if w.windows(2).any(|p| p[0] == "ON" && p[1] == "CONFLICT") {
+        return refuse("ON CONFLICT clauses");
+    }
+    if has("COLLATE") {
+        return refuse("COLLATE");
+    }
+    if has("GENERATED") || has("AS") {
+        return refuse("generated columns");
+    }
+    if has("DESC") {
+        return refuse("DESC in a key");
+    }
+    if has("STRICT") {
+        return refuse("STRICT");
+    }
+    if has("VIRTUAL") {
+        return refuse("a virtual table");
+    }
+    Ok(())
+}
+
+/// Aplica `check_table_features` a cada tabela criada ou cujo conteúdo mudou.
+fn check_modified_tables(before: &SchemaDump, after: &SchemaDump) -> Result<(), String> {
+    for t in &after.tables {
+        let unchanged = before.tables.iter().any(|b| b.name == t.name && b == t);
+        if !unchanged {
+            check_table_features(&t.name, &t.sql, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Igualdade de valores como o SQLite a vê num registo: `3` (inteiro) e `3.0` (REAL
+/// guardado como inteiro) são o mesmo valor.
+fn same_value(a: &Cell, b: &Cell) -> bool {
+    match (a, b) {
+        (Cell::Int(x), Cell::Float(y)) | (Cell::Float(y), Cell::Int(x)) => cmp_int_float(*x, *y) == std::cmp::Ordering::Equal,
+        _ => a == b,
+    }
+}
+
+/// Recusa reescrever uma BD cujo esquema o writer não reproduz EXACTAMENTE. Para além das
+/// recusas textuais, relê cada índice do ficheiro e compara-o com o que `index_entries`
+/// reconstruiria a partir das linhas: qualquer diferença (ordem, collation, índice parcial,
+/// colunas mal derivadas) é recusa — nunca um índice corrompido.
+fn check_reproducible(db: &Db, schema: &SchemaDump, allow_triggers: bool) -> Result<(), String> {
+    if !allow_triggers {
+        if let Some(tr) = schema.extra.iter().find(|e| e.typ == "trigger") {
+            return Err(format!(
+                "sqlite write: the database has trigger `{}`, which this writer would not fire; refusing to write",
+                tr.name
+            ));
+        }
+    }
+    for t in &schema.tables {
+        let w = sql_words(&t.sql);
+        let has = |k: &str| w.iter().any(|x| x == k);
+        if has("GENERATED") || has("AS") {
+            return Err(format!("sqlite write: table `{}` has generated columns, which this writer cannot reproduce", t.name));
+        }
+        if has("DESC") {
+            return Err(format!("sqlite write: table `{}` declares a DESC key, which this writer cannot reproduce", t.name));
+        }
+        if has("COLLATE") && schema.indexes.iter().any(|ix| ix.table.eq_ignore_ascii_case(&t.name)) {
+            return Err(format!(
+                "sqlite write: table `{}` uses COLLATE on an indexed table, which this writer cannot reproduce",
+                t.name
+            ));
+        }
+    }
+    for ix in &schema.indexes {
+        if !ix.auto {
+            let w = sql_words(&ix.sql);
+            let body = match (ix.sql.find('('), ix.sql.rfind(')')) {
+                (Some(o), Some(c)) if c > o => &ix.sql[o + 1..c],
+                _ => "",
+            };
+            if w.iter().any(|x| x == "DESC" || x == "COLLATE" || x == "WHERE") || body.contains('(') {
+                return Err(format!(
+                    "sqlite write: index `{}` uses DESC/COLLATE/WHERE or an expression, which this writer cannot reproduce",
+                    ix.name
+                ));
+            }
+        }
+        if ix.rootpage == 0 {
+            continue;
+        }
+        let t = schema
+            .tables
+            .iter()
+            .find(|t| t.name.eq_ignore_ascii_case(&ix.table))
+            .ok_or_else(|| format!("sqlite write: index `{}` references unknown table `{}`", ix.name, ix.table))?;
+        let expected = index_entries(t, ix)?;
+        let actual = db.index_records(ix.rootpage)?;
+        let same = expected.len() == actual.len()
+            && expected.iter().zip(&actual).all(|(e, a)| e.len() == a.len() && e.iter().zip(a).all(|(x, y)| same_value(x, y)));
+        if !same {
+            return Err(format!(
+                "sqlite write: index `{}` on `{}` cannot be reproduced exactly (order/collation/columns differ from the file); \
+                 refusing to rewrite",
+                ix.name, t.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Escreve `data` em `real` de forma **durável e atómica**:
+/// 1. temporário NOVO no mesmo diretório, nome com 96 bits aleatórios, aberto com
+///    `create_new` (O_EXCL: nunca segue um symlink plantado nem reutiliza um ficheiro) e
+///    modo 0600 enquanto contém dados;
+/// 2. escreve, aplica o modo do ficheiro original e faz `fsync`;
+/// 3. `rename` atómico sobre o alvo (que já é o caminho real, sem symlinks);
+/// 4. `fsync` do diretório (best-effort) — torna o próprio `rename` durável.
+fn atomic_write(real: &std::path::Path, data: &[u8], mode: u32) -> Result<(), String> {
+    use std::io::Write as _;
+    let dir = real.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+    let fname = real
+        .file_name()
+        .ok_or_else(|| format!("sqlite write: '{}' is not a file path", real.display()))?
+        .to_string_lossy()
+        .into_owned();
+    let rnd = crate::crypto::rand_bytes(12).map_err(|e| format!("sqlite write: no entropy for temp file name: {e}"))?;
+    let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = dir.join(format!("{fname}.ayize-tmp-{hex}"));
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(&tmp).map_err(|e| format!("sqlite write: could not create temp file: {e}"))?;
+    let cleanup = |e: std::io::Error, what: &str| {
         let _ = std::fs::remove_file(&tmp);
-        format!("sqlite write: could not replace '{path}': {e}")
+        format!("sqlite write: could not {what} temp file: {e}")
+    };
+    f.write_all(data).map_err(|e| cleanup(e, "write"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| cleanup(e, "set mode of"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    f.sync_all().map_err(|e| cleanup(e, "fsync"))?;
+    drop(f);
+
+    std::fs::rename(&tmp, real).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("sqlite write: could not replace '{}': {e}", real.display())
     })?;
 
-    // fsync do diretório → o rename fica durável (best-effort; alguns FS não o permitem).
-    let parent = std::path::Path::new(path).parent().filter(|p| !p.as_os_str().is_empty());
-    let dir = parent.unwrap_or_else(|| std::path::Path::new("."));
     if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
@@ -3613,9 +4146,8 @@ mod tests {
 
     #[test]
     fn concurrent_writers_keep_db_valid_and_no_temp_leftover() {
-        // Vários escritores em paralelo no MESMO ficheiro: last-writer-wins ao nível dos
-        // dados, mas o ficheiro tem de ficar SEMPRE legível (rename atómico + temp único),
-        // e nenhum `.ayize-tmp` pode sobrar.
+        // Vários escritores em paralelo no MESMO ficheiro (serializados pelo lock): o
+        // ficheiro tem de ficar SEMPRE legível e nenhum `.ayize-tmp` pode sobrar.
         let dir = std::env::temp_dir().join("ayize_sqlite_concurrent");
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("t.db");
@@ -3829,12 +4361,14 @@ mod tests {
             ipk: Some(0),
             autoincrement: false,
             without_rowid_pk: None,
+            defaults: Vec::new(),
+            not_null: Vec::new(),
             rows: vec![
                 (1, vec![Cell::Int(1), Cell::Text("Ana".into()), Cell::Int(30)]),
                 (2, vec![Cell::Int(2), Cell::Text("Bruno".into()), Cell::Null]),
             ],
         };
-        let file = serialize(4096, &schema_with(t)).unwrap();
+        let file = serialize(4096, &schema_with(t), None).unwrap();
         let db = Db::open(file).unwrap();
         assert_eq!(db.tables().unwrap(), vec!["users".to_string()]);
         let rows = db.rows("users").unwrap();
@@ -3855,9 +4389,11 @@ mod tests {
             ipk: Some(0),
             autoincrement: false,
             without_rowid_pk: None,
+            defaults: Vec::new(),
+            not_null: Vec::new(),
             rows,
         };
-        let file = serialize(4096, &schema_with(t)).unwrap();
+        let file = serialize(4096, &schema_with(t), None).unwrap();
         let db = Db::open(file).unwrap();
         let got = db.rows("big").unwrap();
         assert_eq!(got.len(), 5000);
@@ -3874,9 +4410,11 @@ mod tests {
             ipk: Some(0),
             autoincrement: false,
             without_rowid_pk: None,
+            defaults: Vec::new(),
+            not_null: Vec::new(),
             rows: vec![(1, vec![Cell::Int(1), Cell::Text(big.clone())])],
         };
-        let file = serialize(4096, &schema_with(t)).unwrap();
+        let file = serialize(4096, &schema_with(t), None).unwrap();
         let db = Db::open(file).unwrap();
         assert_eq!(db.rows("docs").unwrap()[0][1], Cell::Text(big));
     }
@@ -4752,7 +5290,7 @@ mod tests {
         apply_sql(&mut schema, "CREATE UNIQUE INDEX ix_email ON u (email)").unwrap();
         apply_sql(&mut schema, "CREATE INDEX ix_id ON u (id)").unwrap();
         apply_sql(&mut schema, "INSERT INTO u (email) VALUES ('a@x'), ('b@x')").unwrap();
-        let file = serialize(4096, &schema).unwrap();
+        let file = serialize(4096, &schema, None).unwrap();
         let db = Db::open(file).unwrap();
         let dump = db.dump_full().unwrap();
         // tabela + dados.
@@ -4924,4 +5462,196 @@ mod tests {
             assert!(out.status.success(), "multi-page index validation failed: {}", String::from_utf8_lossy(&out.stderr));
         }
     }
+
+    // ── regressões da auditoria (writer: lock, restrições, reescrita, WAL, temp) ─────────
+
+    /// Diretório de teste novo e vazio.
+    fn audit_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("ayize_sqlite_audit_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Corre o CLI `sqlite3` (o oráculo); `None` se não estiver instalado.
+    fn sqlite3(db: &std::path::Path, sql: &str) -> Option<String> {
+        let out = std::process::Command::new("sqlite3").arg(db).arg(sql).output().ok()?;
+        assert!(out.status.success(), "sqlite3 failed on `{sql}`: {}", String::from_utf8_lossy(&out.stderr));
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    fn assert_integrity(db: &std::path::Path) {
+        if let Some(r) = sqlite3(db, "PRAGMA integrity_check") {
+            assert_eq!(r, "ok", "integrity_check failed");
+        }
+    }
+
+    #[test]
+    fn audit_concurrent_writers_lose_no_acknowledged_insert() {
+        let dir = audit_dir("conc");
+        let path = dir.join("c.db");
+        let p = path.to_str().unwrap().to_string();
+        exec(&p, "CREATE TABLE t (id INTEGER PRIMARY KEY AUTOINCREMENT, w INT)").unwrap();
+        let handles: Vec<_> = (0..6)
+            .map(|i| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    let mut ok = 0u64;
+                    for _ in 0..25 {
+                        if let Ok(n) = exec(&p, &format!("INSERT INTO t (w) VALUES ({i})")) {
+                            ok += n;
+                        }
+                    }
+                    ok
+                })
+            })
+            .collect();
+        let acked: u64 = handles.into_iter().map(|h| h.join().unwrap()).sum();
+        let (_c, rows) = query(&p, "SELECT COUNT(*) FROM t").unwrap();
+        assert_eq!(acked, 150, "every insert should succeed (they are serialized, not failed)");
+        assert_eq!(rows[0][0], Cell::Int(acked as i64), "acknowledged inserts were lost");
+        assert_integrity(&path);
+    }
+
+    #[test]
+    fn audit_duplicate_rowid_and_constraints_are_errors() {
+        let dir = audit_dir("cons");
+        let path = dir.join("c.db");
+        let p = path.to_str().unwrap();
+        exec(p, "CREATE TABLE c (id INTEGER PRIMARY KEY, nif TEXT UNIQUE NOT NULL, pais TEXT DEFAULT 'AO', n INT DEFAULT -5)")
+            .unwrap();
+        exec(p, "INSERT INTO c (id, nif) VALUES (1, '007')").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        // INTEGER PRIMARY KEY duplicada (no mesmo statement e contra o ficheiro).
+        assert!(exec(p, "INSERT INTO c (id, nif) VALUES (1, 'x')").unwrap_err().contains("UNIQUE constraint failed: c.id"));
+        assert!(exec(p, "INSERT INTO c (id, nif) VALUES (5, 'a'), (5, 'b')").unwrap_err().contains("UNIQUE"));
+        assert!(exec(p, "UPDATE c SET id = 'abc' WHERE id = 1").unwrap_err().contains("datatype mismatch"));
+        // UNIQUE implícito (coluna) e NOT NULL.
+        assert!(exec(p, "INSERT INTO c (id, nif) VALUES (2, '007')").unwrap_err().contains("UNIQUE constraint failed"));
+        assert!(exec(p, "INSERT INTO c (id, nif) VALUES (3, NULL)").unwrap_err().contains("NOT NULL constraint failed: c.nif"));
+        assert!(exec(p, "INSERT INTO c (id) VALUES (4)").unwrap_err().contains("NOT NULL"));
+        assert_eq!(std::fs::read(&path).unwrap(), before, "a rejected statement must not touch the file");
+        // DEFAULT literal aplicado às colunas omitidas.
+        exec(p, "INSERT INTO c (id, nif) VALUES (2, '008')").unwrap();
+        let (_c, rows) = query(p, "SELECT pais, n FROM c WHERE id = 2").unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("AO".into()), Cell::Int(-5)]]);
+        // CHECK não é avaliado → a tabela é recusada; DEFAULT não-constante omitido → erro.
+        assert!(exec(p, "CREATE TABLE k (id INTEGER PRIMARY KEY, s INT CHECK (s >= 0))").unwrap_err().contains("CHECK"));
+        exec(p, "CREATE TABLE d (id INTEGER PRIMARY KEY, ts TEXT DEFAULT CURRENT_TIMESTAMP)").unwrap();
+        assert!(exec(p, "INSERT INTO d (id) VALUES (1)").unwrap_err().contains("cannot evaluate"));
+        exec(p, "INSERT INTO d (id, ts) VALUES (1, 'now')").unwrap();
+        assert_integrity(&path);
+        if let Some(il) = sqlite3(&path, "SELECT name FROM sqlite_master WHERE type='index' AND sql IS NULL") {
+            assert_eq!(il, "sqlite_autoindex_c_1");
+        }
+    }
+
+    #[test]
+    fn audit_sqlite3_created_db_round_trips_with_autoindexes_and_defaults() {
+        let dir = audit_dir("rt");
+        let path = dir.join("g.db");
+        let p = path.to_str().unwrap();
+        let setup = "PRAGMA user_version=42; PRAGMA application_id=1234; \
+            CREATE TABLE p (code TEXT PRIMARY KEY, a INT, b TEXT UNIQUE, c INT, UNIQUE(a, c)); \
+            CREATE TABLE q (id INTEGER NOT NULL PRIMARY KEY, v TEXT); \
+            CREATE INDEX ix_a ON p(a); \
+            INSERT INTO p VALUES ('AO', 1, 'x', 1), ('NA', 2, 'y', 2); INSERT INTO q VALUES (7, 'seven'); \
+            ALTER TABLE q ADD COLUMN status TEXT NOT NULL DEFAULT 'active';";
+        if sqlite3(&path, setup).is_none() {
+            return; // sem CLI sqlite3: o oráculo não está disponível
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        exec(p, "INSERT INTO p (code, a, b, c) VALUES ('BR', 3, 'z', 3)").unwrap();
+        assert!(exec(p, "INSERT INTO p (code, a, b, c) VALUES ('AO', 9, 'w', 9)").unwrap_err().contains("UNIQUE"));
+        assert!(exec(p, "INSERT INTO p (code, a, b, c) VALUES ('ZZ', 9, 'x', 9)").unwrap_err().contains("UNIQUE"));
+        assert!(exec(p, "INSERT INTO p (code, a, b, c) VALUES ('ZY', 1, 'q', 1)").unwrap_err().contains("UNIQUE"));
+        exec(p, "INSERT INTO q (id, v) VALUES (8, 'eight')").unwrap();
+        assert_integrity(&path);
+        assert_eq!(sqlite3(&path, "PRAGMA user_version").unwrap(), "42");
+        assert_eq!(sqlite3(&path, "PRAGMA application_id").unwrap(), "1234");
+        assert_eq!(sqlite3(&path, "SELECT id || ':' || status FROM q ORDER BY id").unwrap(), "7:active\n8:active");
+        assert_eq!(sqlite3(&path, "SELECT count(*) FROM p").unwrap(), "3");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "original file mode must be preserved");
+        }
+    }
+
+    #[test]
+    fn audit_unreproducible_schemas_are_refused_and_file_untouched() {
+        let dir = audit_dir("refuse");
+        let cases = [
+            ("trigger", "CREATE TABLE t(id INTEGER PRIMARY KEY, v INT); CREATE TABLE a(x); \
+                         CREATE TRIGGER tr AFTER INSERT ON t BEGIN INSERT INTO a VALUES(new.id); END;", "trigger"),
+            ("desc", "CREATE TABLE t(id INTEGER PRIMARY KEY, v INT); CREATE INDEX ix ON t(v DESC); INSERT INTO t VALUES(1,5),(2,20);", "DESC"),
+            ("partial", "CREATE TABLE t(id INTEGER PRIMARY KEY, v INT); CREATE INDEX ix ON t(v) WHERE v > 10;", "WHERE"),
+            ("collate", "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT COLLATE NOCASE UNIQUE);", "COLLATE"),
+            ("wal", "PRAGMA journal_mode=WAL; CREATE TABLE t(id INTEGER PRIMARY KEY, v INT);", "WAL"),
+        ];
+        for (name, setup, needle) in cases {
+            let path = dir.join(format!("{name}.db"));
+            if sqlite3(&path, setup).is_none() {
+                return;
+            }
+            let before = std::fs::read(&path).unwrap();
+            let e = exec(path.to_str().unwrap(), "INSERT INTO t (id, v) VALUES (99, 1)").unwrap_err();
+            assert!(e.contains(needle), "{name}: expected `{needle}` in: {e}");
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{name}: file must be untouched");
+        }
+        // CHECK em tabela existente: só a ESCRITA nessa tabela é recusada.
+        let path = dir.join("check.db");
+        sqlite3(&path, "CREATE TABLE t(id INTEGER PRIMARY KEY, v INT CHECK (v >= 0)); CREATE TABLE o(id INTEGER PRIMARY KEY);");
+        assert!(exec(path.to_str().unwrap(), "INSERT INTO t (id, v) VALUES (1, -5)").unwrap_err().contains("CHECK"));
+        exec(path.to_str().unwrap(), "INSERT INTO o (id) VALUES (1)").unwrap();
+        assert_integrity(&path);
+    }
+
+    #[test]
+    fn audit_wal_and_hot_journal_sidecars_are_refused() {
+        let dir = audit_dir("side");
+        let path = dir.join("s.db");
+        let p = path.to_str().unwrap();
+        exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY)").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        std::fs::write(dir.join("s.db-wal"), b"").unwrap();
+        assert!(exec(p, "INSERT INTO t (id) VALUES (1)").unwrap_err().contains("WAL"));
+        std::fs::write(dir.join("s.db-wal"), b"walframes").unwrap();
+        assert!(query(p, "SELECT * FROM t").unwrap_err().contains("WAL"));
+        std::fs::remove_file(dir.join("s.db-wal")).unwrap();
+        std::fs::write(dir.join("s.db-journal"), b"journal").unwrap();
+        assert!(exec(p, "INSERT INTO t (id) VALUES (1)").unwrap_err().contains("hot journal"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // um -journal VAZIO (modo TRUNCATE/PERSIST após commit) não é quente.
+        std::fs::write(dir.join("s.db-journal"), b"").unwrap();
+        exec(p, "INSERT INTO t (id) VALUES (1)").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_symlinks_are_written_through_and_temp_files_never_followed() {
+        let dir = audit_dir("sym");
+        let real = dir.join("real.db");
+        let link = dir.join("link.db");
+        exec(real.to_str().unwrap(), "CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT)").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // armadilhas com o esquema de nomes antigo (pid + contador): nunca podem ser seguidas.
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"VICTIM").unwrap();
+        for seq in 0..64 {
+            let _ = std::os::unix::fs::symlink(&victim, dir.join(format!("real.db.ayize-tmp.{}.{seq}", std::process::id())));
+        }
+        exec(link.to_str().unwrap(), "INSERT INTO t (v) VALUES ('via-link')").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "symlink must survive");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"VICTIM", "planted symlink was followed");
+        let (_c, rows) = query(real.to_str().unwrap(), "SELECT v FROM t").unwrap();
+        assert_eq!(rows, vec![vec![Cell::Text("via-link".into())]]);
+        assert_integrity(&real);
+    }
+
 }

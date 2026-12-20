@@ -14,10 +14,15 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 
 ## Mitigações em vigor
 
-- **Sem `unsafe`** em todo o interpretador e stdlib, exceto FFI deliberada e isolada
-  (`dlpack`, uma chamada em `os`). Sem `unsafe` ⇒ sem classes inteiras de bugs de memória.
-- **Sem dependências de terceiros** além do `rustls` (TLS), reduzindo o risco de
-  *supply-chain*. Os parsers de formatos são todos próprios e *bounds-checked*.
+- **`unsafe` confinado:** o interpretador não tem `unsafe`; na stdlib só há FFI deliberada e
+  isolada (`dlpack`, `mpi_transport`, uma chamada em `os`). O **backend nativo** (`ayize-rt`,
+  `ayize-rt-std`, JIT/AOT LLVM) e o backend CUDA são `unsafe` por natureza: aí a segurança de
+  memória depende de verificações explícitas (limites de listas no runtime, etc.), não do
+  compilador Rust. O caminho por omissão (`ayize run`, interpretador) não usa esse código.
+- **Poucas dependências de terceiros:** os parsers de formatos são todos próprios e
+  *bounds-checked*; as dependências directas são `rustls` (TLS), `rustls-native-certs`, `clap`,
+  `rustyline` e `logos` (~55 crates no grafo do binário por omissão; mais com `jit`/`gpu`/
+  `parquet`). O `cargo-deny` corre no CI.
 - **Parsing defensivo:** todos os parsers de formato (binários e de texto) usam acessos
   verificados e devolvem `Err` — **nunca `panic`** com input corrompido. Cada um tem um
   teste de *fuzz* determinista (PRNG semeado, sem deps, sem entropia do sistema) que
@@ -39,11 +44,24 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   expansão dos quantificadores `{n,m}` (`MAX_REPEAT`, contra OOM ao desugar) e **orçamento
   de passos** no *backtracker* de capturas (anti-ReDoS — devolve `None`, não bloqueia).
 - **Defesa SSRF:** o cliente `http` recusa, por omissão, alvos internos (loopback, redes
-  privadas, link-local incl. o IP de metadata da cloud).
+  privadas, link-local incl. o IP de metadata da cloud, CGNAT `100.64.0.0/10`, multicast,
+  reservados), também quando o IPv4 vem embutido num IPv6 (`::ffff:`, NAT64, 6to4). Os
+  sockets crus (`net`) e os drivers SQL **não** passam por esta guarda.
+- **HTTP sem injecção nem truncagem:** CR/LF/NUL em método, cabeçalhos ou URL são recusados
+  antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` tem
+  timeouts por leitura/pedido e tecto de 8 MiB (é single-thread: não serve tráfego público).
+- **Dependências git:** URLs e refs (incluindo de dependências transitivas e tags do remoto)
+  são validados antes de chegar ao `git` (nada começado por `-`, sem `..`, só esquemas
+  conhecidos), com `--` antes do URL e os transportes `ext::`/`fd::` desligados.
 - **Aritmética verificada:** *overflows* inteiros são `checked_*` (no JIT, viram erro
   `E0521`; nos parsers, `Err`).
 - **Cripto:** nunca *hand-rolled* — TLS via `rustls`; HMAC/SHA via implementações
   testadas contra vetores conhecidos (RFC).
+- **Escrita SQLite serializada e com constraints** (ver a doc do módulo `sql`): lock em
+  `<db>-ayize.lock` entre escritores Ayize (não interopera com o `sqlite3`), recusa WAL/journal
+  activo, aplica PRIMARY KEY/UNIQUE/NOT NULL/DEFAULT e devolve `Err` para o que não consegue
+  reproduzir (triggers, índices DESC/parciais, CHECK, ...). Temporário criado com `O_EXCL`,
+  nome aleatório e modo 0600; modo original, alvo de symlink e cabeçalho preservados.
 - **Escrita SQLite durável e atómica:** o *writer* (`sqlite_write`) nunca muta a B-tree
   *in-place*; serializa um ficheiro válido novo e substitui o original com `atomic_write`
   — temporário de nome **único** (pid + contador) + `fsync` do ficheiro **antes** do
@@ -53,6 +71,24 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   corrupção silenciosa de dados.
 
 ## O que ainda NÃO está coberto (honesto)
+
+- **Auditoria de 2026-12 — itens ainda abertos** (os críticos foram corrigidos):
+  - o scheduler `spawn` não é preemptivo: um ciclo sem operações de canal ou uma chamada
+    bloqueante (ficheiro/rede/`sleep`) parada numa tarefa pára TODAS as tarefas `spawn`;
+    cada `spawn` retém ~24 KB até `main` terminar (servidores de longa duração esgotam memória);
+  - anotações de tipo (`fn f(a: int)`, campos de struct) não são verificadas, nem pelo
+    `check` nem em runtime;
+  - o parser não limita a profundidade de aninhamento (um ficheiro hostil aborta o processo
+    por *stack overflow*; o `fmt` e o LSP com bastante menos);
+  - não há visibilidade (`pub`) entre módulos, e um tipo homónimo no chamador pode sequestrar
+    os métodos de um tipo importado;
+  - regex: tempo quadrático em padrões simples e padrões que compilam para GB de memória;
+  - JSON aceita chaves duplicadas (a primeira ganha — o contrário do Go/serde) e emite
+    caracteres de controlo sem escape; o CSV→Frame converte identificadores (`007`, `+244…`);
+  - no AOT, um overflow/divisão por zero/índice inválido não termina o programa no ponto do
+    erro: a execução continua até ao fim de `main` (os efeitos de stdlib ficam bloqueados);
+  - as correcções no gerador LLVM (`llvm.rs`) não foram compiladas sem LLVM 18; o CI corre
+    `clippy-jit`/`jit-equiv` com `continue-on-error`.
 
 - **Fuzzing contínuo em CI / com cobertura guiada:** os testes de *fuzz* dos parsers são
   deterministas e **bounded** (poucos milhares de iterações, inputs pequenos, para o

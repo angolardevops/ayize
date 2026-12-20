@@ -47,8 +47,23 @@ impl Response {
             200 => "OK",
             400 => "Bad Request",
             404 => "Not Found",
+            201 => "Created",
+            204 => "No Content",
+            301 => "Moved Permanently",
+            302 => "Found",
+            304 => "Not Modified",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            405 => "Method Not Allowed",
+            408 => "Request Timeout",
+            409 => "Conflict",
+            413 => "Content Too Large",
+            422 => "Unprocessable Content",
+            429 => "Too Many Requests",
             500 => "Internal Server Error",
-            _ => "OK",
+            501 => "Not Implemented",
+            503 => "Service Unavailable",
+            _ => "", // a reason-phrase é opcional (RFC 9112); nunca "OK" num erro
         };
         let mut out = format!("HTTP/1.1 {} {reason}\r\n", self.status);
         for (k, v) in &self.headers {
@@ -72,6 +87,11 @@ pub fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
     } else {
         return Err(err(Code::E0564, "URL must start with http:// or https://"));
     };
+    // O path e o host vão literais para a linha de pedido e o `Host:` — um CR/LF ou
+    // espaço injectaria cabeçalhos/pedidos (request smuggling). Recusa.
+    if rest.chars().any(|c| c.is_control() || c == ' ') {
+        return Err(err(Code::E0564, "URL must not contain spaces or control characters (percent-encode them)"));
+    }
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -107,7 +127,11 @@ pub fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
         let l = l.to_ascii_lowercase();
         l.starts_with("transfer-encoding:") && l.contains("chunked")
     });
-    let body = if chunked { decode_chunked(body_b)? } else { body_b.to_vec() };
+    let body = if chunked {
+        decode_chunked(body_b)?
+    } else {
+        body_b[..check_content_length(&head, body_b)?].to_vec()
+    };
     Ok((code, String::from_utf8_lossy(&body).to_string()))
 }
 
@@ -129,7 +153,11 @@ pub fn parse_response_full(raw: &[u8]) -> Result<FullResponse, String> {
     let headers: Vec<(String, String)> =
         lines.filter_map(|l| l.split_once(':').map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))).collect();
     let chunked = headers.iter().any(|(k, v)| k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked"));
-    let body = if chunked { decode_chunked(body_b)? } else { body_b.to_vec() };
+    let body = if chunked {
+        decode_chunked(body_b)?
+    } else {
+        body_b[..check_content_length(&head, body_b)?].to_vec()
+    };
     Ok((code, headers, String::from_utf8_lossy(&body).to_string()))
 }
 
@@ -219,7 +247,14 @@ fn connect(url: &str, limits: &crate::netsec::Limits) -> Result<(Box<dyn ReadWri
 /// Constrói o texto do pedido. Cabeçalhos por omissão (`Host`/`Connection`/`User-Agent`)
 /// podem ser sobrepostos pelos do utilizador (comparação *case-insensitive*); o
 /// `Content-Length` é acrescentado se houver corpo e não vier nos cabeçalhos.
-fn build_request(method: &str, host: &str, path: &str, headers: &[(String, String)], body: Option<&str>) -> String {
+fn build_request(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+) -> Result<String, String> {
+    validate_request_parts(method, headers)?;
     let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     let mut req = format!("{method} {path} HTTP/1.1\r\n");
     if !has("host") {
@@ -243,7 +278,56 @@ fn build_request(method: &str, host: &str, path: &str, headers: &[(String, Strin
     if let Some(b) = body {
         req.push_str(b);
     }
-    req
+    Ok(req)
+}
+
+/// `token` do RFC 9110 (nomes de método e de cabeçalho).
+fn is_token(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// Recusa método/cabeçalhos que permitiriam injectar linhas no pedido (CRLF injection):
+/// um valor `"x\r\nX-Admin: 1"` vindo de input não-confiável acrescentava cabeçalhos.
+fn validate_request_parts(method: &str, headers: &[(String, String)]) -> Result<(), String> {
+    if !is_token(method) {
+        return Err(err(Code::E0564, format!("invalid HTTP method `{}`", method.escape_debug())));
+    }
+    for (k, v) in headers {
+        if !is_token(k) {
+            return Err(err(Code::E0564, format!("invalid HTTP header name `{}`", k.escape_debug())));
+        }
+        if v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return Err(err(Code::E0564, format!("HTTP header `{k}` value must not contain CR, LF or NUL")));
+        }
+    }
+    Ok(())
+}
+
+/// Verifica que um corpo NÃO-chunked tem os bytes que o `Content-Length` promete: uma
+/// ligação cortada a meio devolvia `Ok` com o corpo truncado (dados silenciosamente errados).
+fn check_content_length(head: &str, body: &[u8]) -> Result<usize, String> {
+    let mut declared: Option<usize> = None;
+    for l in head.lines().skip(1) {
+        if let Some((k, v)) = l.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                let n = v.trim().parse::<usize>().map_err(|_| format!("{}: invalid Content-Length", Code::E0564.as_str()))?;
+                if declared.is_some_and(|d| d != n) {
+                    return Err(format!("{}: conflicting Content-Length headers", Code::E0564.as_str()));
+                }
+                declared = Some(n);
+            }
+        }
+    }
+    match declared {
+        Some(n) if body.len() < n => Err(format!(
+            "{}: truncated HTTP response body ({} of {} bytes received)",
+            Code::E0564.as_str(),
+            body.len(),
+            n
+        )),
+        Some(n) => Ok(n),
+        None => Ok(body.len()),
+    }
 }
 
 /// Pedido HTTP geral: método arbitrário, cabeçalhos personalizados, corpo opcional.
@@ -256,8 +340,9 @@ pub fn request_full(
     body: Option<&str>,
     limits: &crate::netsec::Limits,
 ) -> Result<FullResponse, String> {
+    validate_request_parts(method, headers)?;
     let (mut stream, host, path) = connect(url, limits)?;
-    let req = build_request(method, &host, &path, headers, body);
+    let req = build_request(method, &host, &path, headers, body)?;
     stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -292,7 +377,7 @@ pub fn stream_sse(
     if !hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")) {
         hdrs.push(("Accept".to_string(), "text/event-stream".to_string()));
     }
-    stream.write_all(build_request(method, &host, &path, &hdrs, body).as_bytes()).map_err(|e| e.to_string())?;
+    stream.write_all(build_request(method, &host, &path, &hdrs, body)?.as_bytes()).map_err(|e| e.to_string())?;
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -359,11 +444,14 @@ fn decode_chunked_available(mut b: &[u8]) -> Vec<u8> {
             break;
         }
         let start = nl + 2;
-        if b.len() < start + size {
-            break; // chunk ainda incompleto
-        }
-        out.extend_from_slice(&b[start..start + size]);
-        b = &b[start + size..];
+        // `size` vem do servidor: `ffffffffffffffff` fazia `start + size` dar a volta e o
+        // slice entrar em pânico (crash do cliente). `checked_add` → trata como incompleto.
+        let end = match start.checked_add(size) {
+            Some(e) if e <= b.len() => e,
+            _ => break, // chunk ainda incompleto (ou tamanho impossível)
+        };
+        out.extend_from_slice(&b[start..end]);
+        b = &b[end..];
         if b.starts_with(b"\r\n") {
             b = &b[2..];
         }
@@ -488,14 +576,47 @@ mod tests {
     #[test]
     fn build_request_sobrepoe_e_default() {
         // sem cabeçalhos → defaults (Host/Connection/User-Agent); com corpo → Content-Length.
-        let r = build_request("POST", "h", "/x", &[("Content-Type".into(), "application/json".into())], Some("ab"));
+        let r = build_request("POST", "h", "/x", &[("Content-Type".into(), "application/json".into())], Some("ab")).unwrap();
         assert!(r.starts_with("POST /x HTTP/1.1\r\n"));
         assert!(r.contains("Host: h\r\n") && r.contains("User-Agent: ayize\r\n"));
         assert!(r.contains("Content-Length: 2\r\n") && r.contains("Content-Type: application/json\r\n"));
         assert!(r.ends_with("\r\nab"));
         // User-Agent personalizado SUBSTITUI o default (não duplica).
-        let r2 = build_request("GET", "h", "/", &[("User-Agent".into(), "meu/1".into())], None);
+        let r2 = build_request("GET", "h", "/", &[("User-Agent".into(), "meu/1".into())], None).unwrap();
         assert!(r2.contains("User-Agent: meu/1\r\n") && !r2.contains("User-Agent: ayize"));
+    }
+
+    #[test]
+    fn recusa_injecao_crlf() {
+        // regressão (auditoria 2026-12): cabeçalhos/URL com CRLF injectavam linhas no pedido.
+        let inj = vec![("X-A".to_string(), "1\r\nX-Injetado: sim".to_string())];
+        assert!(build_request("GET", "h", "/", &inj, None).is_err());
+        let bad_name = vec![("X A:".to_string(), "1".to_string())];
+        assert!(build_request("GET", "h", "/", &bad_name, None).is_err());
+        assert!(build_request("GET /x HTTP/1.1\r\n", "h", "/", &[], None).is_err());
+        assert!(parse_url("http://h/a b HTTP/1.1\r\nX: 1\r\n").is_err());
+        assert!(parse_url("http://h\r\nX: 1/").is_err());
+        let err = request_full("GET", "http://8.8.8.8/", &inj, None, &crate::netsec::Limits::default()).unwrap_err();
+        assert!(err.contains("CR, LF"), "veio: {err}"); // recusado antes de ligar
+    }
+
+    #[test]
+    fn resposta_truncada_e_erro() {
+        // regressão: Content-Length 100 com 11 bytes era aceite como Ok.
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"saldo\": 1";
+        assert!(parse_response(raw).unwrap_err().contains("truncated"));
+        assert!(parse_response_full(raw).is_err());
+        // bytes a mais além do Content-Length são descartados.
+        let (_, body) = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokEXTRA").unwrap();
+        assert_eq!(body, "ok");
+        assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nokk").is_err());
+    }
+
+    #[test]
+    fn chunked_tamanho_hostil_nao_entra_em_panico() {
+        // regressão: `ffffffffffffffff` fazia o `start + size` dar a volta → pânico.
+        assert_eq!(decode_chunked_available(b"ffffffffffffffff\r\nAAAA\r\n"), b"");
+        assert!(decode_chunked(b"ffffffffffffffff\r\nAAAA\r\n").is_err());
     }
 
     #[test]
