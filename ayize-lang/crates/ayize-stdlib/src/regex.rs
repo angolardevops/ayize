@@ -1,15 +1,21 @@
 //! Expressões regulares (sem dependências) — limpeza e validação de texto, o
 //! companheiro do `csv` num pipeline de dados. Suporta literais, `.`, `*`, `+`,
-//! `?`, classes `[...]` (intervalos e negação `[^...]`), alternância `|`, grupos
-//! `()` e âncoras `^`/`$`, com escapes `\`.
+//! `?`, `{n,m}`, classes `[...]` (intervalos e negação `[^...]`), alternância `|`,
+//! grupos `()`/`(?:)` e âncoras `^`/`$`, com escapes `\`.
 //!
-//! Decisão de design: a correspondência é feita por **simulação de conjuntos de
-//! posições** (estilo NFA de Thompson), não por backtracking. Cada nó transforma
-//! um conjunto de posições de início no conjunto de posições de fim alcançáveis;
-//! como os conjuntos são deduplicados, não há **backtracking catastrófico**
-//! (o `(a+)+$` que paralisa motores ingénuos corre aqui em tempo polinomial).
+//! Decisão de design: o padrão compila para um programa de NFA e corre numa **Pike VM**
+//! (simulação de Thompson numa só passagem, com capturas por thread) — o mesmo modelo
+//! do `regexp` do Go e do `regex` do Rust. Consequências:
+//! - tempo **linear** no texto (`O(n·m)`, m = tamanho do programa): sem backtracking
+//!   catastrófico, e `find`/`captures`/`replace_all`/`find_all`/`split` partilham um
+//!   único motor, por isso **concordam sempre** (antes `captures` era um backtracker
+//!   com orçamento e podia devolver outra correspondência que `find`);
+//! - semântica **leftmost-first** (Perl/Go/Rust/Python): a correspondência começa o
+//!   mais à esquerda possível e, aí, ganha a alternativa preferida (`a|ab` em "ab" → "a";
+//!   quantificadores gulosos);
+//! - o programa compilado tem um teto de tamanho (`MAX_PROG`): `((a{100}){100}){100}`
+//!   é um `Err` de compilação, não gigabytes de memória.
 
-use std::collections::BTreeSet;
 use crate::codes::{err, Code};
 
 /// O nó de um padrão compilado.
@@ -29,139 +35,125 @@ enum Node {
     Group(usize, Box<Node>),
 }
 
+/// Instrução da Pike VM.
+#[derive(Debug, Clone)]
+enum Inst {
+    Char(char),
+    Any,
+    Class { neg: bool, ranges: Vec<(char, char)> },
+    /// Ramifica: `.0` é o ramo preferido (prioridade leftmost-first).
+    Split(usize, usize),
+    Jmp(usize),
+    /// Grava a posição atual na ranhura de captura.
+    Save(usize),
+    AssertStart,
+    AssertEnd,
+    Match,
+}
+
+/// Teto de instruções do programa compilado (anti-DoS de memória e de tempo: o custo
+/// por carácter é proporcional a este número). Acima disto `Regex::new` é `Err`.
+const MAX_PROG: usize = 100_000;
+
 /// Um padrão compilado, reutilizável em vários textos.
 #[derive(Debug, Clone)]
 pub struct Regex {
-    root: Node,
+    prog: Vec<Inst>,
     ngroups: usize,
 }
 
 impl Regex {
-    /// Compila um padrão. `Err` (em EN) se a sintaxe for inválida.
+    /// Compila um padrão. `Err` (em EN) se a sintaxe for inválida ou o programa
+    /// compilado exceder o teto de tamanho.
     pub fn new(pattern: &str) -> Result<Regex, String> {
         let chars: Vec<char> = pattern.chars().collect();
-        let mut p = PatParser { chars: &chars, pos: 0, groups: 0, depth: 0 };
+        let mut p = PatParser { chars: &chars, pos: 0, groups: 0, depth: 0, expanded: 0 };
         let root = p.parse_alt()?;
         if p.pos != chars.len() {
             return Err(format!("{}: unexpected '{}' in regex", Code::E0590.as_str(), chars[p.pos]));
         }
-        Ok(Regex { root, ngroups: p.groups })
+        let mut prog = Vec::new();
+        compile(&root, &mut prog)?;
+        prog.push(Inst::Match);
+        Ok(Regex { prog, ngroups: p.groups })
     }
 
     /// `true` se o padrão corresponder a alguma subcadeia de `text` (sem âncoras),
     /// ou à posição ancorada (com `^`/`$`).
     pub fn is_match(&self, text: &str) -> bool {
         let chars: Vec<char> = text.chars().collect();
-        (0..=chars.len()).any(|s| {
-            let mut starts = BTreeSet::new();
-            starts.insert(s);
-            !step(&self.root, &chars, &starts).is_empty()
-        })
+        self.search(&chars, 0, 2).is_some()
     }
 
-    /// Devolve a primeira correspondência (mais à esquerda, mais longa) como
-    /// subcadeia, ou `None`.
+    /// Devolve a primeira correspondência (leftmost-first) como subcadeia, ou `None`.
     pub fn find<'t>(&self, text: &'t str) -> Option<&'t str> {
         let chars: Vec<char> = text.chars().collect();
         let byte_at = byte_offsets(text, chars.len());
-        for s in 0..=chars.len() {
-            let mut starts = BTreeSet::new();
-            starts.insert(s);
-            let ends = step(&self.root, &chars, &starts);
-            if let Some(&e) = ends.iter().max() {
-                return Some(&text[byte_at[s]..byte_at[e]]);
-            }
-        }
-        None
+        self.search(&chars, 0, 2).map(|(s, e, _)| &text[byte_at[s]..byte_at[e]])
     }
 
     /// Substitui todas as correspondências (não sobrepostas, da esquerda para a
     /// direita) por `replacement`. Correspondências vazias avançam um carácter
-    /// para garantir terminação.
+    /// para garantir terminação (como o `re.sub` do Python).
     pub fn replace_all(&self, text: &str, replacement: &str) -> String {
         let chars: Vec<char> = text.chars().collect();
         let mut out = String::new();
         let mut s = 0;
         while s <= chars.len() {
-            let mut starts = BTreeSet::new();
-            starts.insert(s);
-            let ends = step(&self.root, &chars, &starts);
-            match ends.iter().max() {
-                // correspondência não-vazia: substitui e salta para o fim.
-                Some(&e) if e > s => {
-                    out.push_str(replacement);
-                    s = e;
+            let Some((ms, me, _)) = self.search(&chars, s, 2) else {
+                out.extend(&chars[s..]);
+                break;
+            };
+            out.extend(&chars[s..ms]);
+            out.push_str(replacement);
+            if me > ms {
+                s = me;
+            } else {
+                if ms < chars.len() {
+                    out.push(chars[ms]);
                 }
-                // correspondência vazia (ex.: `x*`): substitui aqui e avança um
-                // carácter (como o `re.sub` do Python) para não entrar em loop.
-                Some(&e) if e == s => {
-                    out.push_str(replacement);
-                    if s < chars.len() {
-                        out.push(chars[s]);
-                    }
-                    s += 1;
-                }
-                // sem correspondência: copia o carácter e avança.
-                _ => {
-                    if s < chars.len() {
-                        out.push(chars[s]);
-                    }
-                    s += 1;
-                }
+                s = ms + 1;
             }
         }
         out
     }
 
-    /// Captura: textos dos grupos da primeira correspondência. Índice 0 = a
-    /// correspondência inteira; 1..n = os grupos `(...)`. Um grupo opcional
-    /// não-correspondido é `None`. `None` se o padrão não casar. Usa um backtracker
-    /// com orçamento (anti-ReDoS): padrões patológicos devolvem `None`, não bloqueiam.
+    /// Captura: textos dos grupos da primeira correspondência (a MESMA que `find`).
+    /// Índice 0 = a correspondência inteira; 1..n = os grupos `(...)`. Um grupo
+    /// não-correspondido é `None`. `None` se o padrão não casar.
     pub fn captures(&self, text: &str) -> Option<Vec<Option<String>>> {
         let chars: Vec<char> = text.chars().collect();
-        let bt = Bt { chars: &chars, budget: std::cell::Cell::new(5_000_000) };
-        for s in 0..=chars.len() {
-            let mut caps: Vec<Option<(usize, usize)>> = vec![None; self.ngroups + 1];
-            let end = std::cell::Cell::new(None);
-            let ok = bt.m(&self.root, s, &mut caps, &|p, _| {
-                end.set(Some(p));
-                true
+        let (_, _, slots) = self.search(&chars, 0, 2 * (self.ngroups + 1))?;
+        let mut out = Vec::with_capacity(self.ngroups + 1);
+        for g in 0..=self.ngroups {
+            out.push(match (slots[2 * g], slots[2 * g + 1]) {
+                (Some(a), Some(b)) if a <= b => Some(chars[a..b].iter().collect::<String>()),
+                _ => None,
             });
-            if ok {
-                let e = end.get().unwrap();
-                let mut out = Vec::with_capacity(self.ngroups + 1);
-                out.push(Some(chars[s..e].iter().collect::<String>())); // grupo 0
-                for span in caps.iter().skip(1) {
-                    out.push(span.map(|(a, b)| chars[a..b].iter().collect::<String>()));
-                }
-                return Some(out);
-            }
-            bt.budget.set(5_000_000); // orçamento por posição de início
         }
-        None
+        Some(out)
     }
 
-    /// Todas as correspondências (não sobrepostas, da esquerda para a direita).
+    /// Todas as correspondências não-vazias (não sobrepostas, da esquerda para a direita).
     pub fn find_all<'t>(&self, text: &'t str) -> Vec<&'t str> {
         let chars: Vec<char> = text.chars().collect();
         let byte_at = byte_offsets(text, chars.len());
         let mut out = Vec::new();
         let mut s = 0;
         while s <= chars.len() {
-            let mut starts = BTreeSet::new();
-            starts.insert(s);
-            match step(&self.root, &chars, &starts).iter().max() {
-                Some(&e) if e > s => {
-                    out.push(&text[byte_at[s]..byte_at[e]]);
-                    s = e;
+            match self.search(&chars, s, 2) {
+                Some((ms, me, _)) if me > ms => {
+                    out.push(&text[byte_at[ms]..byte_at[me]]);
+                    s = me;
                 }
-                _ => s += 1,
+                Some((ms, _, _)) => s = ms + 1,
+                None => break,
             }
         }
         out
     }
 
-    /// Divide o texto pelas correspondências do padrão (como `re.split`).
+    /// Divide o texto pelas correspondências não-vazias do padrão (como `re.split`).
     pub fn split<'t>(&self, text: &'t str) -> Vec<&'t str> {
         let chars: Vec<char> = text.chars().collect();
         let byte_at = byte_offsets(text, chars.len());
@@ -169,187 +161,209 @@ impl Regex {
         let mut last = 0usize;
         let mut s = 0usize;
         while s <= chars.len() {
-            let mut starts = BTreeSet::new();
-            starts.insert(s);
-            match step(&self.root, &chars, &starts).iter().max() {
-                Some(&e) if e > s => {
-                    out.push(&text[byte_at[last]..byte_at[s]]);
-                    last = e;
-                    s = e;
+            match self.search(&chars, s, 2) {
+                Some((ms, me, _)) if me > ms => {
+                    out.push(&text[byte_at[last]..byte_at[ms]]);
+                    last = me;
+                    s = me;
                 }
-                _ => s += 1,
+                Some((ms, _, _)) => s = ms + 1,
+                None => break,
             }
         }
         out.push(&text[byte_at[last]..]);
         out
     }
-}
 
-/// Backtracker para captura de grupos (CPS com continuação). Separado do motor de
-/// conjuntos (que é rápido mas não rastreia sub-correspondências). `budget` limita
-/// os passos para garantir terminação em padrões patológicos.
-struct Bt<'a> {
-    chars: &'a [char],
-    budget: std::cell::Cell<u64>,
-}
-
-type Spans = Vec<Option<(usize, usize)>>;
-
-impl Bt<'_> {
-    fn tick(&self) -> bool {
-        let b = self.budget.get();
-        if b == 0 {
-            return false;
-        }
-        self.budget.set(b - 1);
-        true
-    }
-
-    /// Casa `node` em `pos`; em cada sucesso parcial chama a continuação `k` (que
-    /// casa o resto). Devolve true se houver um caminho completo até `k` aceitar.
-    fn m(&self, node: &Node, pos: usize, caps: &mut Spans, k: &dyn Fn(usize, &mut Spans) -> bool) -> bool {
-        if !self.tick() {
-            return false;
-        }
-        match node {
-            Node::Char(c) => pos < self.chars.len() && self.chars[pos] == *c && k(pos + 1, caps),
-            Node::Any => pos < self.chars.len() && k(pos + 1, caps),
-            Node::Class { neg, ranges } => {
-                pos < self.chars.len()
-                    && (ranges.iter().any(|(lo, hi)| self.chars[pos] >= *lo && self.chars[pos] <= *hi) != *neg)
-                    && k(pos + 1, caps)
+    /// Pike VM: procura a primeira correspondência (leftmost-first) que começa em
+    /// `from` ou depois. `nslots` = ranhuras de captura a seguir (2 = só a
+    /// correspondência inteira). Devolve `(início, fim, ranhuras)`.
+    fn search(&self, chars: &[char], from: usize, nslots: usize) -> Option<(usize, usize, Vec<Option<usize>>)> {
+        let n = chars.len();
+        let mut clist: Vec<(usize, Vec<Option<usize>>)> = Vec::new();
+        let mut nlist: Vec<(usize, Vec<Option<usize>>)> = Vec::new();
+        // marca de visita por pc (geração = passo atual), sem limpar o vetor a cada passo.
+        let mut seen: Vec<usize> = vec![usize::MAX; self.prog.len()];
+        let mut stack: Vec<(usize, Vec<Option<usize>>)> = Vec::new();
+        let mut matched: Option<Vec<Option<usize>>> = None;
+        let mut pos = from;
+        loop {
+            // nova thread a partir desta posição, com a prioridade mais baixa — só
+            // enquanto não houver correspondência (leftmost: um início mais à
+            // direita nunca bate uma correspondência já encontrada).
+            if matched.is_none() {
+                let mut caps = vec![None; nslots];
+                caps[0] = Some(pos);
+                self.add_thread(&mut clist, &mut seen, &mut stack, 0, caps, pos, n);
             }
-            Node::Start => pos == 0 && k(pos, caps),
-            Node::End => pos == self.chars.len() && k(pos, caps),
-            Node::Seq(items) => self.seq(items, pos, caps, k),
-            Node::Alt(bs) => bs.iter().any(|b| self.m(b, pos, caps, k)),
-            Node::Opt(inner) => self.m(inner, pos, caps, k) || k(pos, caps),
-            Node::Plus(inner) => self.m(inner, pos, caps, &|p, c| self.star(inner, p, c, k)),
-            Node::Star(inner) => self.star(inner, pos, caps, k),
-            Node::Group(idx, inner) => {
-                let (idx, start) = (*idx, pos);
-                self.m(inner, pos, caps, &|p, c| {
-                    let prev = c[idx];
-                    c[idx] = Some((start, p));
-                    if k(p, c) {
-                        true
-                    } else {
-                        c[idx] = prev;
-                        false
+            if clist.is_empty() {
+                break;
+            }
+            for (pc, caps) in clist.drain(..) {
+                match &self.prog[pc] {
+                    Inst::Match => {
+                        let mut c = caps;
+                        c[1] = Some(pos);
+                        matched = Some(c);
+                        // threads de prioridade inferior são descartadas.
+                        break;
                     }
-                })
+                    inst => {
+                        if pos < n && step_ok(inst, chars[pos]) {
+                            self.add_thread(&mut nlist, &mut seen, &mut stack, pc + 1, caps, pos + 1, n);
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut clist, &mut nlist);
+            nlist.clear();
+            if pos >= n {
+                break;
+            }
+            pos += 1;
+        }
+        matched.map(|c| (c[0].unwrap_or(0), c[1].unwrap_or(0), c))
+    }
+
+    /// Fecho-ε a partir de `pc` na posição `pos`, com pilha explícita (sem recursão:
+    /// programas grandes não esgotam a pilha nativa). A ordem de inserção em `list` é
+    /// a ordem de prioridade.
+    #[allow(clippy::too_many_arguments)]
+    fn add_thread(
+        &self,
+        list: &mut Vec<(usize, Vec<Option<usize>>)>,
+        seen: &mut [usize],
+        stack: &mut Vec<(usize, Vec<Option<usize>>)>,
+        pc: usize,
+        caps: Vec<Option<usize>>,
+        pos: usize,
+        n: usize,
+    ) {
+        stack.push((pc, caps));
+        while let Some((pc, mut caps)) = stack.pop() {
+            if seen[pc] == pos {
+                continue;
+            }
+            seen[pc] = pos;
+            match &self.prog[pc] {
+                Inst::Jmp(x) => stack.push((*x, caps)),
+                Inst::Split(x, y) => {
+                    stack.push((*y, caps.clone()));
+                    stack.push((*x, caps));
+                }
+                Inst::Save(slot) => {
+                    if *slot < caps.len() {
+                        caps[*slot] = Some(pos);
+                    }
+                    stack.push((pc + 1, caps));
+                }
+                Inst::AssertStart => {
+                    if pos == 0 {
+                        stack.push((pc + 1, caps));
+                    }
+                }
+                Inst::AssertEnd => {
+                    if pos == n {
+                        stack.push((pc + 1, caps));
+                    }
+                }
+                _ => list.push((pc, caps)),
             }
         }
     }
+}
 
-    fn seq(&self, items: &[Node], pos: usize, caps: &mut Spans, k: &dyn Fn(usize, &mut Spans) -> bool) -> bool {
-        match items.split_first() {
-            None => k(pos, caps),
-            Some((head, rest)) => self.m(head, pos, caps, &|p, c| self.seq(rest, p, c, k)),
+/// `true` se a instrução consumidora aceita o carácter `c`.
+fn step_ok(inst: &Inst, c: char) -> bool {
+    match inst {
+        Inst::Char(x) => *x == c,
+        Inst::Any => true,
+        Inst::Class { neg, ranges } => ranges.iter().any(|(lo, hi)| c >= *lo && c <= *hi) != *neg,
+        _ => false,
+    }
+}
+
+/// Compila um nó para instruções no fim de `prog`. `Err` se exceder `MAX_PROG`.
+fn compile(node: &Node, prog: &mut Vec<Inst>) -> Result<(), String> {
+    if prog.len() > MAX_PROG {
+        return Err(err(Code::E0595, "regex: compiled pattern is too large"));
+    }
+    match node {
+        Node::Char(c) => prog.push(Inst::Char(*c)),
+        Node::Any => prog.push(Inst::Any),
+        Node::Class { neg, ranges } => prog.push(Inst::Class { neg: *neg, ranges: ranges.clone() }),
+        Node::Start => prog.push(Inst::AssertStart),
+        Node::End => prog.push(Inst::AssertEnd),
+        Node::Seq(items) => {
+            for it in items {
+                compile(it, prog)?;
+            }
+        }
+        Node::Alt(branches) => {
+            let mut jumps = Vec::new();
+            for (i, b) in branches.iter().enumerate() {
+                if i + 1 < branches.len() {
+                    let split = prog.len();
+                    prog.push(Inst::Split(split + 1, 0));
+                    compile(b, prog)?;
+                    jumps.push(prog.len());
+                    prog.push(Inst::Jmp(0));
+                    let next = prog.len();
+                    prog[split] = Inst::Split(split + 1, next);
+                } else {
+                    compile(b, prog)?;
+                }
+            }
+            let end = prog.len();
+            for j in jumps {
+                prog[j] = Inst::Jmp(end);
+            }
+        }
+        Node::Star(inner) => {
+            let split = prog.len();
+            prog.push(Inst::Split(split + 1, 0));
+            compile(inner, prog)?;
+            prog.push(Inst::Jmp(split));
+            let end = prog.len();
+            prog[split] = Inst::Split(split + 1, end);
+        }
+        Node::Plus(inner) => {
+            let start = prog.len();
+            compile(inner, prog)?;
+            let split = prog.len();
+            prog.push(Inst::Split(start, split + 1));
+        }
+        Node::Opt(inner) => {
+            let split = prog.len();
+            prog.push(Inst::Split(split + 1, 0));
+            compile(inner, prog)?;
+            let end = prog.len();
+            prog[split] = Inst::Split(split + 1, end);
+        }
+        Node::Group(idx, inner) => {
+            prog.push(Inst::Save(2 * idx));
+            compile(inner, prog)?;
+            prog.push(Inst::Save(2 * idx + 1));
         }
     }
+    if prog.len() > MAX_PROG {
+        return Err(err(Code::E0595, "regex: compiled pattern is too large"));
+    }
+    Ok(())
+}
 
-    /// Fecho guloso com guarda de progresso (uma iteração tem de avançar `pos`).
-    fn star(&self, inner: &Node, pos: usize, caps: &mut Spans, k: &dyn Fn(usize, &mut Spans) -> bool) -> bool {
-        self.m(inner, pos, caps, &|p, c| if p > pos { self.star(inner, p, c, k) } else { false })
-            || k(pos, caps)
+/// Nº de nós de uma árvore (para limitar a expansão de `{n,m}` ANTES de clonar).
+fn node_size(node: &Node) -> usize {
+    match node {
+        Node::Seq(v) | Node::Alt(v) => 1 + v.iter().map(node_size).sum::<usize>(),
+        Node::Star(i) | Node::Plus(i) | Node::Opt(i) | Node::Group(_, i) => 1 + node_size(i),
+        _ => 1,
     }
 }
 
 /// Conveniência: compila e testa de uma vez. `Err` se o padrão for inválido.
 pub fn is_match(pattern: &str, text: &str) -> Result<bool, String> {
     Ok(Regex::new(pattern)?.is_match(text))
-}
-
-// ── Simulação baseada em conjuntos (estilo Thompson) ────────────────────────
-
-/// Mapeia um conjunto de posições de início no conjunto de posições de fim
-/// alcançáveis ao consumir `node`. Conjuntos deduplicados ⇒ sem explosão.
-fn step(node: &Node, chars: &[char], starts: &BTreeSet<usize>) -> BTreeSet<usize> {
-    let mut out = BTreeSet::new();
-    match node {
-        Node::Char(c) => {
-            for &p in starts {
-                if p < chars.len() && chars[p] == *c {
-                    out.insert(p + 1);
-                }
-            }
-        }
-        Node::Any => {
-            for &p in starts {
-                if p < chars.len() {
-                    out.insert(p + 1);
-                }
-            }
-        }
-        Node::Class { neg, ranges } => {
-            for &p in starts {
-                if p < chars.len() {
-                    let inside = ranges.iter().any(|(lo, hi)| chars[p] >= *lo && chars[p] <= *hi);
-                    if inside != *neg {
-                        out.insert(p + 1);
-                    }
-                }
-            }
-        }
-        Node::Start => {
-            for &p in starts {
-                if p == 0 {
-                    out.insert(p);
-                }
-            }
-        }
-        Node::End => {
-            for &p in starts {
-                if p == chars.len() {
-                    out.insert(p);
-                }
-            }
-        }
-        Node::Seq(items) => {
-            let mut cur = starts.clone();
-            for it in items {
-                cur = step(it, chars, &cur);
-                if cur.is_empty() {
-                    break;
-                }
-            }
-            out = cur;
-        }
-        Node::Alt(branches) => {
-            for b in branches {
-                out.extend(step(b, chars, starts));
-            }
-        }
-        Node::Opt(inner) => {
-            out.extend(starts.iter().copied());
-            out.extend(step(inner, chars, starts));
-        }
-        Node::Star(inner) => {
-            // fecho: aplica `inner` repetidamente até não surgirem novas posições.
-            let mut reached = starts.clone();
-            let mut frontier = starts.clone();
-            loop {
-                let next = step(inner, chars, &frontier);
-                let fresh: BTreeSet<usize> = next.difference(&reached).copied().collect();
-                if fresh.is_empty() {
-                    break;
-                }
-                reached.extend(fresh.iter().copied());
-                frontier = fresh;
-            }
-            out = reached;
-        }
-        Node::Plus(inner) => {
-            // uma vez obrigatória, depois fecho (Star).
-            let once = step(inner, chars, starts);
-            out = step(&Node::Star(inner.clone()), chars, &once);
-        }
-        // O motor de conjuntos ignora a fronteira do grupo (a captura é feita pelo
-        // backtracker em `captures`); aqui só interessa o que o interior consome.
-        Node::Group(_, inner) => out = step(inner, chars, starts),
-    }
-    out
 }
 
 /// Offsets em bytes de cada índice de carácter (0..=n), para fatiar `&str`.
@@ -372,6 +386,7 @@ struct PatParser<'a> {
     pos: usize,
     groups: usize, // nº de grupos de captura vistos (numeração 1-based, ordem-fonte)
     depth: usize,  // profundidade de grupos aninhados (anti stack-overflow)
+    expanded: usize, // nós criados pelo desugar de `{n,m}` (teto cumulativo: MAX_PROG)
 }
 
 /// Profundidade máxima de grupos aninhados `(((…)))`. Um padrão hostil com milhares de
@@ -469,6 +484,15 @@ impl PatParser<'_> {
         // `{n}`/`{n,m}` gigante esgotaria memória. Recusa com `Err` em vez de OOM.
         if lo > MAX_REPEAT || hi.is_some_and(|h| h > MAX_REPEAT) {
             return Err(err(Code::E0595, "regex: {n,m} quantifier bound is too large"));
+        }
+        // Teto do TAMANHO expandido (não só da contagem): `((a{100}){100}){100}` tem
+        // contagens pequenas mas 10⁶ nós. Verificado ANTES de clonar, e cumulativo entre
+        // quantificadores irmãos — senão a memória explodia antes do `Err`.
+        let copies = hi.unwrap_or(lo).max(lo) + 1;
+        let grown = node_size(&atom).saturating_mul(copies);
+        self.expanded = self.expanded.saturating_add(grown);
+        if grown > MAX_PROG || self.expanded > MAX_PROG {
+            return Err(err(Code::E0595, "regex: compiled pattern is too large"));
         }
         // n cópias obrigatórias, depois opcionais (ou Star se ilimitado).
         let mut items: Vec<Node> = (0..lo).map(|_| atom.clone()).collect();
@@ -777,6 +801,57 @@ mod tests {
         // O padrão que paralisa motores de backtracking corre instantaneamente.
         let re = Regex::new("(a+)+$").unwrap();
         assert!(!re.is_match("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!"));
+    }
+
+    #[test]
+    fn audit_tempo_linear() {
+        // antes: reinício do NFA em cada posição ⇒ quadrático (2.9 s para n=8000).
+        let re = Regex::new("a*b").unwrap();
+        let text = "a".repeat(100_000);
+        let t = std::time::Instant::now();
+        assert!(!re.is_match(&text));
+        assert_eq!(re.find(&text), None);
+        assert!(re.captures(&text).is_none());
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+        let ok = format!("{text}b");
+        assert_eq!(re.find(&ok).map(str::len), Some(100_001));
+    }
+
+    #[test]
+    fn audit_teto_de_programa() {
+        // antes: compilava usando 4.2 GB de RSS.
+        let e = Regex::new("((((a{100}){100}){100}){100})").unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+        assert!(Regex::new("(a{10000}){10000}").is_err());
+        // cumulativo entre irmãos
+        assert!(Regex::new(&"a{9000}".repeat(20)).is_err());
+        assert!(Regex::new("(a{100}){100}").is_ok());
+    }
+
+    #[test]
+    fn audit_find_e_captures_concordam_leftmost_first() {
+        // leftmost-first (Go/Rust/Python/Perl): a alternativa preferida ganha.
+        let re = Regex::new("a|ab").unwrap();
+        assert_eq!(re.find("ab"), Some("a"));
+        assert_eq!(re.captures("ab").unwrap()[0].as_deref(), Some("a"));
+        // antes: find = 60 a's + y; captures = 26 a's + y (orçamento esgotado).
+        let re = Regex::new("(?:(a|aa)*c|(a+)y)").unwrap();
+        let text = format!("{}y", "a".repeat(60));
+        let caps = re.captures(&text).unwrap();
+        assert_eq!(re.find(&text), Some(text.as_str()));
+        assert_eq!(caps[0].as_deref(), Some(text.as_str()));
+        assert_eq!(caps[1], None);
+        assert_eq!(caps[2].as_deref(), Some(&text[..60]));
+        // grupo dentro de repetição: fica a última iteração (como Go/Rust/Python)
+        let caps = Regex::new("(a|b)+").unwrap().captures("abab").unwrap();
+        assert_eq!(caps[1].as_deref(), Some("b"));
+        // ancoras com o motor novo
+        assert_eq!(Regex::new("^b").unwrap().find("ab"), None);
+        assert_eq!(Regex::new("b$").unwrap().find("abb"), Some("b"));
+        assert_eq!(Regex::new("(x*)*y").unwrap().find("xxy"), Some("xxy"));
+        // muitas capturas num texto longo continuam lineares
+        let re = Regex::new("(a)(a)(a)(a)(a)(a)(a)(a)b").unwrap();
+        assert!(re.captures(&"a".repeat(20_000)).is_none());
     }
 
     #[test]

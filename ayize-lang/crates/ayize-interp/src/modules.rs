@@ -1181,7 +1181,7 @@ fn time_unix_millis(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Int(ayize_stdlib::time::unix_millis() as i64))
 }
 fn time_sleep(args: &[Value]) -> Result<Value, String> {
-    ayize_stdlib::time::sleep(as_float(args, 0, "sleep")?);
+    ayize_stdlib::time::sleep(as_float(args, 0, "sleep")?)?;
     Ok(Value::Nil)
 }
 fn time_civil(args: &[Value]) -> Result<Value, String> {
@@ -1202,12 +1202,14 @@ fn time_timestamp(args: &[Value]) -> Result<Value, String> {
     let g = |i: usize, what: &str| -> Result<i64, String> {
         as_int(args.get(i).ok_or_else(|| crate::codes::err(Code::E0533, format!("timestamp expects {what}")))?, what)
     };
-    let ts = ayize_stdlib::time::timestamp(
-        g(0, "year")?, g(1, "month")? as u32, g(2, "day")? as u32,
-        args.get(3).map(|_| g(3, "hour")).transpose()?.unwrap_or(0) as u32,
-        args.get(4).map(|_| g(4, "minute")).transpose()?.unwrap_or(0) as u32,
-        args.get(5).map(|_| g(5, "second")).transpose()?.unwrap_or(0) as u32,
-    );
+    // validado: antes os campos eram convertidos com `as u32` (um `-1` virava 4294967295).
+    let ts = ayize_stdlib::time::try_timestamp(
+        g(0, "year")?, g(1, "month")?, g(2, "day")?,
+        args.get(3).map(|_| g(3, "hour")).transpose()?.unwrap_or(0),
+        args.get(4).map(|_| g(4, "minute")).transpose()?.unwrap_or(0),
+        args.get(5).map(|_| g(5, "second")).transpose()?.unwrap_or(0),
+    )
+    .map_err(|e| crate::codes::err(Code::E0534, e))?;
     Ok(Value::Int(ts))
 }
 fn time_iso8601(args: &[Value]) -> Result<Value, String> {
@@ -1746,7 +1748,8 @@ fn bytes_to_value(b: Vec<u8>) -> Value {
 fn image_new(args: &[Value]) -> Result<Value, String> {
     let w = req_count(args, 0, "width")?;
     let h = req_count(args, 1, "height")?;
-    Ok(obj("Image", std::cell::RefCell::new(ayize_stdlib::image::Image::new(w, h))))
+    let im = ayize_stdlib::image::Image::try_new(w, h).map_err(|e| crate::codes::err(Code::E0534, e))?;
+    Ok(obj("Image", std::cell::RefCell::new(im)))
 }
 fn image_from_ppm(args: &[Value]) -> Result<Value, String> {
     let im = ayize_stdlib::image::Image::from_ppm(&as_bytes(args.first())?)?;
@@ -1758,6 +1761,9 @@ fn image_method(
     args: &[Value],
 ) -> Result<Value, String> {
     let oimg = |i: ayize_stdlib::image::Image| obj("Image", std::cell::RefCell::new(i));
+    // limites verificados: antes get/set/crop fora da imagem e resize de uma imagem
+    // 0×0 entravam em pânico (E0500).
+    let bad = |e: String| crate::codes::err(Code::E0534, e);
     match method {
         "set" => {
             let (x, y) = (req_count(args, 0, "x")?, req_count(args, 1, "y")?);
@@ -1765,23 +1771,22 @@ fn image_method(
             if rgb.len() != 3 {
                 return Err(crate::codes::err(Code::E0534, "set expects an [r, g, b] colour"));
             }
-            im.borrow_mut().set(x, y, [rgb[0], rgb[1], rgb[2]]);
+            im.borrow_mut().try_set(x, y, [rgb[0], rgb[1], rgb[2]]).map_err(bad)?;
             Ok(Value::Nil)
         }
         "get" => {
-            let p = im.borrow().get(req_count(args, 0, "x")?, req_count(args, 1, "y")?);
+            let p = im.borrow().try_get(req_count(args, 0, "x")?, req_count(args, 1, "y")?).map_err(bad)?;
             Ok(bytes_to_value(p.to_vec()))
         }
         "to_grayscale" => Ok(oimg(im.borrow().to_grayscale())),
         "resize_nearest" => {
-            Ok(oimg(im.borrow().resize_nearest(req_count(args, 0, "w")?, req_count(args, 1, "h")?)))
+            Ok(oimg(im.borrow().try_resize_nearest(req_count(args, 0, "w")?, req_count(args, 1, "h")?).map_err(bad)?))
         }
-        "crop" => Ok(oimg(im.borrow().crop(
-            req_count(args, 0, "x")?,
-            req_count(args, 1, "y")?,
-            req_count(args, 2, "w")?,
-            req_count(args, 3, "h")?,
-        ))),
+        "crop" => Ok(oimg(
+            im.borrow()
+                .try_crop(req_count(args, 0, "x")?, req_count(args, 1, "y")?, req_count(args, 2, "w")?, req_count(args, 3, "h")?)
+                .map_err(bad)?,
+        )),
         "to_tensor" => Ok(Value::List(Rc::new(std::cell::RefCell::new(
             im.borrow().to_tensor().into_iter().map(|f| Value::Float(f as f64)).collect(),
         )))),
@@ -1878,6 +1883,14 @@ fn rng_method(
         "range" => {
             let lo = as_int(args.first().ok_or_else(|| crate::codes::err(Code::E0533, "range expects lo"))?, "range")?;
             let hi = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "range expects hi"))?, "range")?;
+            // validado AQUI: `Rng::range` faz `assert!(hi > lo)` (pânico → E0500) e
+            // `hi - lo` transbordaria para intervalos maiores que i64.
+            if hi <= lo {
+                return Err(crate::codes::err(Code::E0534, format!("range({lo}, {hi}): hi must be greater than lo")));
+            }
+            if hi.checked_sub(lo).is_none() {
+                return Err(crate::codes::err(Code::E0534, format!("range({lo}, {hi}): the span does not fit in a 64-bit integer")));
+            }
             Ok(Value::Int(r.range(lo, hi)))
         }
         "shuffle" => match args.first() {
@@ -3206,7 +3219,8 @@ fn erf(x: f64) -> f64 {
 
 fn la_matrix(args: &[Value]) -> Result<Value, String> {
     let rows = need_count(args, "matrix")?;
-    let cols = as_int(args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "matrix expects cols"))?, "matrix")? as usize;
+    // `cols` negativo era convertido com `as usize` (−1 → usize::MAX): recusado antes do cast.
+    let cols = req_count(args, 1, "cols")?;
     let data = as_f64_list(args.get(2), "matrix data")?;
     Ok(match ayize_stdlib::linalg::Tensor::matrix(rows, cols, data) {
         Ok(t) => ok(obj("Tensor", t)),
@@ -3624,7 +3638,7 @@ fn cells_list(col: &[Cell]) -> Value {
 /// → `false`; "lenient" → `true`. Modo desconhecido → E0534 nomeando o opt-out.
 fn csv_mode(args: &[Value], what: &str) -> Result<bool, String> {
     let (pos, kw) = extract_kwargs(args);
-    kw_check(&kw, &["mode"], what)?;
+    kw_check(&kw, &["mode", "infer", "dtype", "na"], what)?;
     let mode = match kw.get("mode").or_else(|| pos.get(1)) {
         None => None,
         Some(Value::Str(s)) => Some((**s).clone()),
@@ -3648,26 +3662,71 @@ fn csv_mode(args: &[Value], what: &str) -> Result<bool, String> {
     }
 }
 
-/// Materializa linhas CSV num Frame respeitando o modo (estrito por default).
-fn csv_rows_to_frame(rows: Vec<Vec<String>>, lenient: bool) -> Result<Value, String> {
-    let f = if lenient { Frame::from_csv_rows_lenient(rows) } else { Frame::from_csv_rows(rows) }?;
-    Ok(obj("Frame", f))
+/// Opções CSV→Frame: `mode:` (ver `csv_mode`), `infer: false` (todas as colunas
+/// string), `dtype: {"col": "int"|"float"|"string"|"bool"}` (tipo explícito por coluna)
+/// e `na: ["NA", …]` (tokens extra de "em falta"; por omissão só o campo vazio).
+fn csv_opts(args: &[Value], what: &str) -> Result<ayize_stdlib::frame::CsvOptions, String> {
+    let lenient = csv_mode(args, what)?;
+    let (_, kw) = extract_kwargs(args);
+    let mut o = ayize_stdlib::frame::CsvOptions { lenient, ..Default::default() };
+    match kw.get("infer") {
+        None => {}
+        Some(Value::Bool(b)) => o.no_infer = !*b,
+        Some(_) => return Err(crate::codes::err(Code::E0531, format!("{what}: `infer` must be a bool"))),
+    }
+    match kw.get("dtype") {
+        None => {}
+        Some(Value::Map(m)) => {
+            for (k, v) in m.borrow().iter() {
+                match v {
+                    Value::Str(d) => o.dtypes.push((k.clone(), (**d).clone())),
+                    _ => {
+                        return Err(crate::codes::err(
+                            Code::E0531,
+                            format!("{what}: dtype for column `{k}` must be a string (int/float/string/bool)"),
+                        ))
+                    }
+                }
+            }
+        }
+        Some(_) => {
+            return Err(crate::codes::err(Code::E0531, format!("{what}: `dtype` must be a map of column → type name")))
+        }
+    }
+    match kw.get("na") {
+        None => {}
+        Some(Value::List(xs)) => {
+            for v in xs.borrow().iter() {
+                match v {
+                    Value::Str(t) => o.na.push((**t).clone()),
+                    _ => return Err(crate::codes::err(Code::E0531, format!("{what}: `na` must be a list of strings"))),
+                }
+            }
+        }
+        Some(_) => return Err(crate::codes::err(Code::E0531, format!("{what}: `na` must be a list of strings"))),
+    }
+    Ok(o)
+}
+
+/// Materializa linhas CSV num Frame respeitando as opções (estrito por default).
+fn csv_rows_to_frame(rows: Vec<Vec<String>>, opts: &ayize_stdlib::frame::CsvOptions) -> Result<Value, String> {
+    Ok(obj("Frame", Frame::from_csv_rows_opts(rows, opts)?))
 }
 
 fn data_read_csv(args: &[Value]) -> Result<Value, String> {
-    let lenient = csv_mode(args, "read_csv")?;
+    let opts = csv_opts(args, "read_csv")?;
     let path = arg_str(args, 0, "read_csv")?;
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
     let rows = ayize_stdlib::csv::parse(&text)?;
-    csv_rows_to_frame(rows, lenient)
+    csv_rows_to_frame(rows, &opts)
 }
 
 fn data_from_csv(args: &[Value]) -> Result<Value, String> {
-    let lenient = csv_mode(args, "from_csv")?;
+    let opts = csv_opts(args, "from_csv")?;
     let text = arg_str(args, 0, "from_csv")?;
     let rows = ayize_stdlib::csv::parse(&text)?;
-    csv_rows_to_frame(rows, lenient)
+    csv_rows_to_frame(rows, &opts)
 }
 
 /// `data.from_rows(rows)` onde `rows` é `list[map]` (cada mapa = uma linha,
@@ -5953,7 +6012,8 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
         "save" => Ok(as_result((|| -> Result<Value, String> {
             let path = arg_str(args, 0, "save")?;
             let bytes = ayize_stdlib::checkpoint::save_state(&m.state());
-            std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
+            ayize_stdlib::io::atomic_write(std::path::Path::new(&path), &bytes) // atómico: um crash não deixa um checkpoint truncado
+                .map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
             Ok(Value::Nil)
         })())),
         // .load(path) → carrega pesos safetensors PARA ESTE modelo (valida shapes).
@@ -6155,7 +6215,8 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             let mut state = g.state();
             state.extend(g.lora_state());
             let bytes = ayize_stdlib::checkpoint::save_state(&state);
-            std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
+            ayize_stdlib::io::atomic_write(std::path::Path::new(&path), &bytes) // atómico: um crash não deixa um checkpoint truncado
+                .map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
             Ok(Value::Nil)
         })())),
         // .load(path) → carrega pesos safetensors PARA ESTE modelo. A arquitetura tem
@@ -7142,7 +7203,8 @@ fn checkpoint_save(args: &[Value]) -> Result<Value, String> {
         let g = arg_gpt(args, 0, "checkpoint.save")?;
         let path = arg_str(args, 1, "checkpoint.save")?;
         let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
-        std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
+        ayize_stdlib::io::atomic_write(std::path::Path::new(&path), &bytes) // atómico: um crash não deixa um checkpoint truncado
+                .map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
         Ok(Value::Nil)
     })()))
 }

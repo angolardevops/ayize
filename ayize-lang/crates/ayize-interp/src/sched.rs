@@ -9,10 +9,9 @@
 //! "Share by communicating" (Pike): pelos canais só viajam **valores próprios**
 //! ([`OwnedValue`], que é `Send`), nunca `Rc` partilhado do interpretador.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::thread::JoinHandle;
 
 /// Subconjunto transferível de `Value` (sem `Rc`): atravessa canais/`spawn`.
 /// Tipos não-transferíveis (closures, objetos, tensores) ficam de fora na v1.
@@ -89,6 +88,10 @@ struct Channel {
     buf: VecDeque<OwnedValue>,
     cap: usize, // capacidade do buffer; 0 = unbuffered (rendezvous)
     closed: bool,
+    /// Nº de tarefas bloqueadas à espera de RECEBER deste canal (`<- c` ou um caso
+    /// recv de `select`). Num canal unbuffered, um caso *send* de `select` só está
+    /// pronto se houver um receptor à espera (semântica do Go) — ver `select_send_ready`.
+    recv_waiters: usize,
 }
 
 impl Channel {
@@ -109,21 +112,96 @@ impl Channel {
     fn send_ready(&self) -> bool {
         self.buf.len() < self.accept_cap() || self.closed
     }
+    /// Um caso *send* de `select` está pronto? Num canal com buffer, se houver espaço.
+    /// Num canal **unbuffered**, só se `receivers` > 0 tarefas estiverem À ESPERA de
+    /// receber (como no Go): antes, o `select` depositava a mensagem e bloqueava no
+    /// rendezvous — `select { case c <- 1: … default: … }` sem receptor fazia deadlock
+    /// em vez de correr o `default` (auditoria 2026-12).
+    fn select_send_ready(&self, receivers: usize) -> bool {
+        if self.closed {
+            return true; // falha (SendClosed), mas não bloqueia
+        }
+        if self.cap == 0 {
+            self.buf.is_empty() && receivers > 0
+        } else {
+            self.buf.len() < self.cap
+        }
+    }
 }
 
 struct Sched {
-    current: usize,      // id da tarefa que detém o token
-    waiting: Vec<Wait>,  // estado de bloqueio por tarefa
-    finished: Vec<bool>, // tarefas terminadas
+    current: usize, // id da tarefa que detém o token
+    /// Tarefas VIVAS (não terminadas) → em que estão bloqueadas. Ordenado por id (=
+    /// ordem de criação) para o round-robin determinista. Uma tarefa que termina SAI
+    /// do mapa: o custo de `pick_next` é O(tarefas vivas), não O(todas as que já
+    /// existiram) — antes, 60k `spawn` sequenciais eram O(n²) (auditoria 2026-12).
+    tasks: BTreeMap<usize, Wait>,
+    next_id: usize,
+    /// Nº de tarefas vivas em `Wait::External` (evita varrer `tasks` no detector).
+    externals: usize,
     chans: Vec<Channel>, // canais (id = índice)
-    shutdown: bool,      // aborta tudo (ex.: deadlock)
+    shutdown: bool,      // aborta tudo (ex.: deadlock, ou `main` terminou)
+    /// `main` já terminou: o processo vai sair (como no Go), as tarefas restantes
+    /// são abandonadas — os seus erros de "abortada" não são falhas a reportar.
+    main_exited: bool,
+}
+
+impl Sched {
+    /// Muda o estado de espera da tarefa `t`, mantendo os contadores derivados
+    /// (`externals`, `recv_waiters`) coerentes. TODA a escrita em `tasks` passa aqui.
+    fn set_wait(&mut self, t: usize, w: Wait) {
+        let old = match self.tasks.get_mut(&t) {
+            Some(slot) => std::mem::replace(slot, w.clone()),
+            None => return,
+        };
+        self.account(&old, false);
+        self.account(&w, true);
+    }
+
+    /// Remove a tarefa `t` (terminou), descontando a espera que tinha.
+    fn remove(&mut self, t: usize) {
+        if let Some(old) = self.tasks.remove(&t) {
+            self.account(&old, false);
+        }
+    }
+
+    fn account(&mut self, w: &Wait, add: bool) {
+        let bump = |n: &mut usize| {
+            if add {
+                *n += 1
+            } else {
+                *n = n.saturating_sub(1)
+            }
+        };
+        match w {
+            Wait::External => bump(&mut self.externals),
+            Wait::Recv(ch) => {
+                if let Some(c) = self.chans.get_mut(*ch) {
+                    bump(&mut c.recv_waiters)
+                }
+            }
+            Wait::Select(ops) => {
+                for o in ops {
+                    if let SelWait::Recv(ch) = o {
+                        if let Some(c) = self.chans.get_mut(*ch) {
+                            bump(&mut c.recv_waiters)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn external_exists(&self) -> bool {
+        self.externals > 0
+    }
 }
 
 /// O escalonador partilhado (via `Arc`) por todas as tarefas.
 pub struct Scheduler {
     inner: Mutex<Sched>,
     cv: Condvar,
-    handles: Mutex<Vec<JoinHandle<()>>>,
     /// Nº de tarefas filhas que terminaram em erro ou pânico. Antes um pânico numa
     /// `spawn` era totalmente silencioso e o processo saía com 0 (auditoria 2026-12);
     /// agora o programa termina com `E0583` (como o Go, que nunca engole a falha).
@@ -131,12 +209,23 @@ pub struct Scheduler {
 }
 
 /// Liberta o token no fim de uma tarefa — mesmo em caso de pânico (via `Drop`).
+/// Um pânico (bug do interpretador) é reportado e contado AQUI, antes de passar o
+/// token: as threads das tarefas não são `join`-adas (ficam *detached* — os recursos
+/// da thread, incl. a stack, libertam-se mal ela termina; antes ficavam retidos até
+/// ao fim do programa: 60k `spawn` = 1,4 GB).
 struct FinishGuard {
     sched: Arc<Scheduler>,
     id: usize,
 }
 impl Drop for FinishGuard {
     fn drop(&mut self) {
+        if std::thread::panicking() && !self.sched.lock().main_exited {
+            // o hook de pânico está silenciado (main.rs): reporta aqui, limpo.
+            eprintln!(
+                "error in spawned task: [E0500] internal interpreter error (this is a bug; please report)"
+            );
+            self.sched.record_failure();
+        }
         self.sched.finish(self.id);
     }
 }
@@ -166,8 +255,19 @@ impl Ctx {
     pub fn is_shutdown(&self) -> bool {
         self.sched.lock().shutdown
     }
+    /// `true` se `main` já terminou (o processo está a sair; esta tarefa foi
+    /// abandonada — como uma goroutine no Go).
+    pub fn main_exited(&self) -> bool {
+        self.sched.lock().main_exited
+    }
     pub fn select(&self, ops: Vec<SelOp>, has_default: bool) -> SelResult {
         self.sched.do_select(self.id, ops, has_default)
+    }
+    /// Cede o token à próxima tarefa executável (se houver) e espera voltar a tê-lo.
+    /// Preempção cooperativa: um laço sem operações de canal não pode monopolizar o
+    /// escalonador. `false` se o escalonador abortou (a tarefa deve desistir).
+    pub fn yield_now(&self) -> bool {
+        self.sched.yield_now(self.id)
     }
     /// Liberta o token ANTES de bloquear num recurso EXTERNO ao escalonador (o
     /// condvar de uma `queue` M:N). Ver [`Scheduler::begin_external_wait`].
@@ -199,8 +299,8 @@ pub enum ExternalWaitOutcome {
 
 impl Scheduler {
     /// Corre `main` como tarefa 0 **na thread atual** (por isso `main` não precisa
-    /// de ser `Send` e pode devolver um valor com `Rc`). Conduz as tarefas filhas
-    /// até ao fim. `Err` apenas se a **própria `main`** deadlockou.
+    /// de ser `Send` e pode devolver um valor com `Rc`). `Err` apenas se a **própria
+    /// `main`** deadlockou.
     pub fn run<F, R>(main: F) -> Result<R, String>
     where
         F: FnOnce(Ctx) -> R,
@@ -209,46 +309,48 @@ impl Scheduler {
     }
 
     /// Como [`run`], mas devolve também quantas tarefas filhas falharam (erro não
-    /// tratado ou pânico do interpretador) — para o chamador não sair com sucesso.
+    /// tratado ou pânico do interpretador) ATÉ `main` terminar — para o chamador não
+    /// sair com sucesso.
+    ///
+    /// Quando `main` termina, o programa termina (como no Go): as tarefas ainda vivas
+    /// são abandonadas, não esperadas. Antes, o escalonador passava-lhes o token e
+    /// fazia `join` de todas — uma tarefa com um laço infinito pendurava o processo
+    /// para sempre depois de `main` acabar (auditoria 2026-12). As tarefas paradas
+    /// acordam com `shutdown` e saem; uma que esteja numa chamada bloqueante externa
+    /// (sleep, I/O) sai ao voltar dela.
     pub fn run_checked<F, R>(main: F) -> Result<(R, usize), String>
     where
         F: FnOnce(Ctx) -> R,
     {
+        let mut tasks = BTreeMap::new();
+        tasks.insert(0, Wait::None);
         let sched = Arc::new(Scheduler {
             inner: Mutex::new(Sched {
                 current: 0,
-                waiting: vec![Wait::None],
-                finished: vec![false],
+                tasks,
+                next_id: 1,
+                externals: 0,
                 chans: Vec::new(),
                 shutdown: false,
+                main_exited: false,
             }),
             cv: Condvar::new(),
-            handles: Mutex::new(Vec::new()),
             failures: AtomicUsize::new(0),
         });
 
         // A tarefa 0 já detém o token (current == 0): corre já.
         let r = main(Ctx { sched: sched.clone(), id: 0 });
-        // deadlock que afetou a própria main (vs. limpeza das filhas após main sair)
-        let main_deadlocked = sched.lock().shutdown;
-        sched.finish(0);
-
-        // join de todas as filhas (incl. netas, em vagas sucessivas).
-        loop {
-            let hs = std::mem::take(&mut *sched.handles.lock().unwrap_or_else(|e| e.into_inner()));
-            if hs.is_empty() {
-                break;
-            }
-            for h in hs {
-                if h.join().is_err() {
-                    // o hook de pânico está silenciado (main.rs): reporta aqui, limpo.
-                    eprintln!(
-                        "error in spawned task: [E0500] internal interpreter error (this is a bug; please report)"
-                    );
-                    sched.record_failure();
-                }
-            }
-        }
+        let main_deadlocked = {
+            let mut g = sched.lock();
+            // deadlock que afetou a própria main (vs. abandono das filhas após main sair)
+            let dl = g.shutdown;
+            g.main_exited = true;
+            g.shutdown = true;
+            g.remove(0);
+            g.current = NOBODY;
+            sched.cv.notify_all();
+            dl
+        };
 
         if main_deadlocked {
             Err(crate::codes::err(
@@ -258,6 +360,11 @@ impl Scheduler {
         } else {
             Ok((r, sched.failures.load(Ordering::SeqCst)))
         }
+    }
+
+    /// `true` se `main` já terminou (ver [`Ctx::main_exited`]).
+    pub fn main_exited(&self) -> bool {
+        self.lock().main_exited
     }
 
     /// Regista que uma tarefa filha falhou (ver `failures`).
@@ -275,7 +382,7 @@ impl Scheduler {
     fn new_chan(&self, cap: usize) -> usize {
         let mut g = self.lock();
         // cap 0 = unbuffered (rendezvous); >0 = buffer dessa dimensão.
-        g.chans.push(Channel { buf: VecDeque::new(), cap, closed: false });
+        g.chans.push(Channel { buf: VecDeque::new(), cap, closed: false, recv_waiters: 0 });
         g.chans.len() - 1
     }
 
@@ -286,9 +393,10 @@ impl Scheduler {
     {
         let id = {
             let mut g = sched.lock();
-            g.waiting.push(Wait::None);
-            g.finished.push(false);
-            g.waiting.len() - 1
+            let id = g.next_id;
+            g.next_id += 1;
+            g.tasks.insert(id, Wait::None);
+            id
         };
         let s = sched.clone();
         // Stack GRANDE (como as workers do parallel.rs): a tarefa corre o avaliador
@@ -305,6 +413,8 @@ impl Scheduler {
                         g = s.cv.wait(g).unwrap_or_else(|e| e.into_inner());
                     }
                     if g.shutdown {
+                        // nunca chegou a correr: sai do mapa sem tocar no token.
+                        g.remove(id);
                         return;
                     }
                 }
@@ -314,17 +424,16 @@ impl Scheduler {
                 f(Ctx { sched: s.clone(), id });
             });
         match spawned {
-            Ok(handle) => {
-                sched.handles.lock().unwrap_or_else(|e| e.into_inner()).push(handle);
-                Ok(())
-            }
+            // O `JoinHandle` é largado já (thread *detached*): ver `FinishGuard`.
+            Ok(_detached) => Ok(()),
             Err(e) => {
                 // Falha do SO (ulimit -v, exaustão de threads): ERRO com a causa
                 // raiz — antes era um `.expect` que se apresentava como
                 // "[E0500] internal interpreter error", uma mentira sobre um
                 // limite de ambiente. Liberta o slot reservado (senão o
-                // escalonador esperaria para sempre por uma tarefa que não existe).
-                sched.finish(id);
+                // escalonador esperaria para sempre por uma tarefa que não existe)
+                // SEM mexer no token, que continua com quem chamou `spawn`.
+                sched.lock().remove(id);
                 Err(format!(
                     "{}: cannot create task thread: {e} — each spawn reserves {}MiB of stack (virtual); raise `ulimit -v` or reduce concurrent tasks",
                     crate::codes::Code::E0575.as_str(),
@@ -357,7 +466,7 @@ impl Scheduler {
                 }
                 return true;
             }
-            g.waiting[me] = Wait::Send(ch);
+            g.set_wait(me, Wait::Send(ch));
             let (ng, ok) = self.switch(g, me);
             g = ng;
             if !ok {
@@ -382,7 +491,7 @@ impl Scheduler {
             if g.chans[ch].closed {
                 return None;
             }
-            g.waiting[me] = Wait::Recv(ch);
+            g.set_wait(me, Wait::Recv(ch));
             let (ng, ok) = self.switch(g, me);
             g = ng;
             if !ok {
@@ -402,14 +511,19 @@ impl Scheduler {
 
     fn finish(&self, me: usize) {
         let mut g = self.lock();
-        g.finished[me] = true;
+        g.remove(me);
+        if g.shutdown {
+            // abandonada (main terminou) ou deadlock: ninguém espera o token.
+            self.cv.notify_all();
+            return;
+        }
         match Self::pick_next(&g, me) {
             Some(n) => g.current = n,
             None => {
                 // Nenhuma executável: se restam tarefas por terminar, é deadlock —
                 // EXCETO se alguma espera num recurso externo (`Wait::External`): um
                 // push de fora pode reanimá-la; o token fica NOBODY para ela o agarrar.
-                if g.finished.iter().any(|f| !f) && !Self::external_exists(&g) {
+                if !g.tasks.is_empty() && !g.external_exists() {
                     g.shutdown = true;
                 }
                 g.current = NOBODY;
@@ -435,7 +549,7 @@ impl Scheduler {
             if g.chans[ch].buf.is_empty() || g.chans[ch].closed {
                 return (g, true);
             }
-            g.waiting[me] = Wait::Rendezvous(ch);
+            g.set_wait(me, Wait::Rendezvous(ch));
             let (ng, ok) = self.switch(g, me);
             g = ng;
             if !ok {
@@ -459,7 +573,7 @@ impl Scheduler {
                 // (`Wait::External`), NÃO é deadlock: um push de fora pode reanimá-la
                 // e ela pode, por sua vez, desbloquear-nos (ex.: enviar no canal em
                 // que esperamos). Token fica NOBODY; esperamos como as outras.
-                if Self::external_exists(&g) {
+                if g.external_exists() {
                     g.current = NOBODY;
                 } else {
                     g.shutdown = true;
@@ -472,25 +586,49 @@ impl Scheduler {
         while g.current != me && !g.shutdown {
             g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
+        g.set_wait(me, Wait::None);
         if g.shutdown {
             return (g, false);
         }
-        g.waiting[me] = Wait::None;
         (g, true)
     }
 
+    /// Preempção cooperativa: se houver OUTRA tarefa executável, passa-lhe o token e
+    /// espera pela sua vez (round-robin determinista); se não houver, continua já.
+    /// Nunca declara deadlock (quem cede está executável). `false` se houve shutdown.
+    fn yield_now(&self, me: usize) -> bool {
+        let mut g = self.lock();
+        if g.shutdown {
+            return false;
+        }
+        if g.current != me {
+            // Não detém o token (ex.: voltou de uma espera externa depois de um
+            // shutdown) — nada a ceder.
+            return !g.shutdown;
+        }
+        let Some(n) = Self::pick_next(&g, me) else {
+            return true;
+        };
+        g.current = n;
+        self.cv.notify_all();
+        while g.current != me && !g.shutdown {
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        !g.shutdown
+    }
+
     /// Liberta o token ANTES de a tarefa bloquear num recurso EXTERNO (condvar de
-    /// uma `queue`). A tarefa fica `Wait::External` (não-executável: quem a acorda é
-    /// o recurso, não o escalonador) e o token passa à próxima executável — ou fica
-    /// NOBODY se não houver nenhuma (nunca shutdown aqui: o push externo que
-    /// esperamos é, por definição, um futuro possível). Bloquear a thread segurando
-    /// o token deixaria um produtor cooperativo sem nunca correr — um hang eterno.
+    /// uma `queue`, um `sleep`, I/O). A tarefa fica `Wait::External` (não-executável:
+    /// quem a acorda é o recurso, não o escalonador) e o token passa à próxima
+    /// executável — ou fica NOBODY se não houver nenhuma (nunca shutdown aqui: o
+    /// evento externo que esperamos é, por definição, um futuro possível). Bloquear a
+    /// thread segurando o token deixaria as outras tarefas sem nunca correr.
     pub fn begin_external_wait(&self, me: usize) -> ExternalWaitOutcome {
         let mut g = self.lock();
         if g.shutdown {
             return ExternalWaitOutcome::Shutdown;
         }
-        g.waiting[me] = Wait::External;
+        g.set_wait(me, Wait::External);
         match Self::pick_next(&g, me) {
             Some(n) => g.current = n,
             None => g.current = NOBODY,
@@ -507,7 +645,7 @@ impl Scheduler {
     /// própria fila; isto só ordena a retoma de execução).
     pub fn end_external_wait(&self, me: usize) -> ExternalWaitOutcome {
         let mut g = self.lock();
-        g.waiting[me] = Wait::None;
+        g.set_wait(me, Wait::None);
         loop {
             if g.shutdown {
                 return ExternalWaitOutcome::Shutdown;
@@ -524,31 +662,20 @@ impl Scheduler {
         }
     }
 
-    /// Há alguma tarefa por terminar bloqueada num recurso externo? (Se sim, um
-    /// `pick_next() == None` não é deadlock — ver `switch`/`finish`.)
-    fn external_exists(g: &Sched) -> bool {
-        (0..g.finished.len()).any(|t| !g.finished[t] && g.waiting[t] == Wait::External)
-    }
-
-    /// Próxima tarefa executável a partir de `me+1` (round-robin determinista).
+    /// Próxima tarefa executável depois de `me` (round-robin determinista por ordem
+    /// de criação), só sobre as tarefas VIVAS.
     fn pick_next(g: &Sched, me: usize) -> Option<usize> {
-        let n = g.finished.len();
-        for step in 1..=n {
-            let t = (me + step) % n;
-            if t == me || g.finished[t] {
-                continue;
-            }
-            if Self::runnable(g, t) {
-                return Some(t);
-            }
-        }
-        None
+        g.tasks
+            .range(me + 1..)
+            .chain(g.tasks.range(..me))
+            .find(|(_, w)| Self::runnable(g, w))
+            .map(|(t, _)| *t)
     }
 
-    fn runnable(g: &Sched, t: usize) -> bool {
+    fn runnable(g: &Sched, w: &Wait) -> bool {
         // Prontidão de recv/send está centralizada em `Channel::recv_ready`/`send_ready`
         // (uma só verdade, partilhada com `do_select`).
-        match &g.waiting[t] {
+        match w {
             Wait::None => true,
             Wait::Recv(ch) => g.chans[*ch].recv_ready(),
             Wait::Send(ch) => g.chans[*ch].send_ready(),
@@ -556,10 +683,15 @@ impl Scheduler {
             Wait::Rendezvous(ch) => g.chans[*ch].buf.is_empty() || g.chans[*ch].closed,
             Wait::Select(ops) => ops.iter().any(|o| match o {
                 SelWait::Recv(ch) => g.chans[*ch].recv_ready(),
-                SelWait::Send(ch) => g.chans[*ch].send_ready(),
+                SelWait::Send(ch) => {
+                    // receptores à espera, sem contar a própria tarefa (um `select`
+                    // com recv E send no mesmo canal não se emparelha consigo mesmo).
+                    let own = ops.iter().filter(|x| **x == SelWait::Recv(*ch)).count();
+                    g.chans[*ch].select_send_ready(g.chans[*ch].recv_waiters.saturating_sub(own))
+                }
             }),
-            // Acordada pelo condvar da FILA (recurso externo), nunca pelo round-robin:
-            // readquire o token via `end_external_wait`, não via `pick_next`.
+            // Acordada pelo recurso externo, nunca pelo round-robin: readquire o
+            // token via `end_external_wait`, não via `pick_next`.
             Wait::External => false,
         }
     }
@@ -600,12 +732,15 @@ impl Scheduler {
                         if g.chans[*ch].closed {
                             return SelResult::SendClosed(i);
                         }
-                        if g.chans[*ch].buf.len() < g.chans[*ch].accept_cap() {
+                        // (aqui a própria tarefa está em `Wait::None`: os receptores
+                        // contados são todos OUTRAS tarefas.)
+                        let receivers = g.chans[*ch].recv_waiters;
+                        if g.chans[*ch].select_send_ready(receivers) {
                             g.chans[*ch].buf.push_back(v.clone());
                             self.cv.notify_all();
-                            // Canal unbuffered: completa o **rendezvous** também dentro
-                            // do `select` (espera a receção), igual ao `c <- v` — mesma
-                            // função (`rendezvous_wait`), sem assimetria de semântica.
+                            // Canal unbuffered: há um receptor à espera, que fica
+                            // executável; completa o **rendezvous** (espera a receção),
+                            // igual ao `c <- v` — mesma função (`rendezvous_wait`).
                             if g.chans[*ch].cap == 0 {
                                 let (_g, ok) = self.rendezvous_wait(g, me, *ch);
                                 return if ok { SelResult::Sent(i) } else { SelResult::Aborted };
@@ -618,7 +753,7 @@ impl Scheduler {
             if has_default {
                 return SelResult::Default;
             }
-            g.waiting[me] = Wait::Select(
+            let w = Wait::Select(
                 ops.iter()
                     .map(|o| match o {
                         SelOp::Recv(ch) => SelWait::Recv(*ch),
@@ -626,6 +761,7 @@ impl Scheduler {
                     })
                     .collect(),
             );
+            g.set_wait(me, w);
             let (ng, ok) = self.switch(g, me);
             g = ng;
             if !ok {
@@ -790,5 +926,155 @@ mod tests {
             });
             assert_eq!(r.unwrap(), 99);
         }
+    }
+
+    /// Regressão (auditoria 2026-12, t03): `select` com `default` num canal
+    /// UNBUFFERED sem receptor depositava a mensagem e bloqueava no rendezvous →
+    /// deadlock (E0576). Como no Go: sem receptor à espera, o send não está pronto.
+    #[test]
+    fn select_send_unbuffered_sem_receptor_corre_default() {
+        let r = Scheduler::run(|ctx| {
+            let c = ctx.chan(0);
+            let a = matches!(ctx.select(vec![SelOp::Send(c, OwnedValue::Int(1))], true), SelResult::Default);
+            // e o canal continua vazio (nada ficou depositado)
+            let b = matches!(ctx.select(vec![SelOp::Recv(c)], true), SelResult::Default);
+            a && b
+        });
+        assert_eq!(r, Ok(true));
+    }
+
+    /// Com um receptor À ESPERA, o caso send do `select` (com ou sem `default`)
+    /// está pronto e entrega ao receptor (rendezvous completo).
+    #[test]
+    fn select_send_unbuffered_com_receptor_a_espera() {
+        let r = Scheduler::run(|ctx| {
+            let c = ctx.chan(0);
+            let ready = ctx.chan(1);
+            let out = ctx.chan(2);
+            for _ in 0..2 {
+                ctx.spawn(move |k| {
+                    k.send(ready, OwnedValue::Bool(true));
+                    let v = k.recv(c);
+                    k.send(out, v.unwrap_or(OwnedValue::Nil));
+                })
+                .expect("spawn de teste");
+            }
+            // 1) espera o receptor estar bloqueado em `<- c`, depois select+default.
+            ctx.recv(ready);
+            let a = matches!(ctx.select(vec![SelOp::Send(c, OwnedValue::Int(7))], true), SelResult::Sent(0));
+            // 2) select BLOQUEANTE: espera que o 2.º receptor chegue.
+            let b = matches!(ctx.select(vec![SelOp::Send(c, OwnedValue::Int(8))], false), SelResult::Sent(0));
+            let x = ctx.recv(out);
+            let y = ctx.recv(out);
+            (a, b, x, y)
+        });
+        assert_eq!(r, Ok((true, true, Some(OwnedValue::Int(7)), Some(OwnedValue::Int(8)))));
+    }
+
+    /// Dois `select` só de envio num canal unbuffered, sem receptor: deadlock
+    /// detetado (não um hang, nem um envio "fantasma" para o buffer).
+    #[test]
+    fn select_send_unbuffered_sem_receptor_e_deadlock() {
+        let r = Scheduler::run(|ctx| {
+            let c = ctx.chan(0);
+            ctx.spawn(move |k| {
+                k.select(vec![SelOp::Send(c, OwnedValue::Int(1))], false);
+            })
+            .expect("spawn de teste");
+            ctx.select(vec![SelOp::Send(c, OwnedValue::Int(2))], false);
+        });
+        assert!(r.is_err());
+    }
+
+    /// Regressão (auditoria 2026-12, t09): quando `main` termina, o programa termina
+    /// — mesmo com tarefas vivas (a ceder o token num laço, ou bloqueadas num canal).
+    /// Antes, o escalonador fazia `join` de todas: um laço infinito pendurava tudo.
+    #[test]
+    fn main_termina_com_tarefas_vivas() {
+        let t0 = std::time::Instant::now();
+        let r = Scheduler::run(|ctx| {
+            let c = ctx.chan(0);
+            ctx.spawn(move |k| while k.yield_now() {}).expect("spawn de teste");
+            ctx.spawn(move |k| {
+                k.recv(c);
+            })
+            .expect("spawn de teste");
+            ctx.yield_now(); // deixa as filhas correr (uma fica a girar, outra bloqueia)
+            ctx.yield_now();
+            42
+        });
+        assert_eq!(r, Ok(42));
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    /// Falhas (pânico) de tarefas que JÁ terminaram continuam a ser contadas, sem
+    /// `join` (as threads ficam detached).
+    #[test]
+    fn panico_de_tarefa_terminada_e_contado() {
+        let r = Scheduler::run_checked(|ctx| {
+            let done = ctx.chan(1);
+            ctx.spawn(|_k| panic!("bug simulado")).expect("spawn de teste");
+            ctx.spawn(move |k| {
+                k.send(done, OwnedValue::Nil);
+            })
+            .expect("spawn de teste");
+            ctx.recv(done);
+        });
+        assert_eq!(r.map(|(_, n)| n), Ok(1));
+    }
+
+    /// `yield_now` intercala de forma DETERMINISTA (round-robin por ordem de criação).
+    #[test]
+    fn yield_now_preempta_deterministicamente() {
+        fn once() -> Vec<i64> {
+            let out = Arc::new(Mutex::new(Vec::new()));
+            let o = out.clone();
+            Scheduler::run(move |ctx| {
+                let done = ctx.chan(2);
+                for p in 0..2i64 {
+                    let o2 = o.clone();
+                    ctx.spawn(move |k| {
+                        for i in 0..3 {
+                            o2.lock().unwrap().push(p * 10 + i);
+                            k.yield_now();
+                        }
+                        k.send(done, OwnedValue::Nil);
+                    })
+                    .expect("spawn de teste");
+                }
+                ctx.recv(done);
+                ctx.recv(done);
+            })
+            .unwrap();
+            let v = out.lock().unwrap().clone();
+            v
+        }
+        let base = once();
+        assert_eq!(base, vec![0, 10, 1, 11, 2, 12]);
+        for _ in 0..50 {
+            assert_eq!(once(), base);
+        }
+    }
+
+    /// Regressão (auditoria 2026-12, t35): o estado por tarefa crescia para sempre
+    /// (`pick_next` O(todas as tarefas que já existiram) → O(n²); threads nunca
+    /// libertadas até ao fim). Agora as tarefas terminadas saem do escalonador.
+    #[test]
+    fn spawns_sequenciais_nao_acumulam_estado() {
+        let r = Scheduler::run(|ctx| {
+            let done = ctx.chan(1);
+            let mut max_live = 0;
+            for i in 0..3000i64 {
+                ctx.spawn(move |k| {
+                    k.send(done, OwnedValue::Int(i));
+                })
+                .expect("spawn de teste");
+                ctx.recv(done);
+                max_live = max_live.max(ctx.sched.lock().tasks.len());
+            }
+            max_live
+        });
+        // main + no máximo a filha que acabou de enviar (ainda a sair).
+        assert!(r.unwrap() <= 2);
     }
 }

@@ -9,7 +9,10 @@ use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock};
 
-type Streams = Mutex<Vec<Option<Arc<Mutex<TcpStream>>>>>;
+// Sem `Mutex` por stream: `&TcpStream` implementa `Read`/`Write`, e o SO trata um socket
+// full-duplex. Antes, um `recv` bloqueado segurava o mutex e um `send` noutra tarefa para o
+// MESMO socket ficava preso atrás dele (deadlock num protocolo pedido/resposta concorrente).
+type Streams = Mutex<Vec<Option<Arc<TcpStream>>>>;
 type Listeners = Mutex<Vec<Option<Arc<TcpListener>>>>;
 type Udps = Mutex<Vec<Option<Arc<UdpSocket>>>>;
 
@@ -38,7 +41,7 @@ fn put<T>(reg: &Mutex<Vec<Option<T>>>, v: T) -> usize {
     g.push(Some(v));
     g.len() - 1
 }
-fn get_stream(id: usize) -> io::Result<Arc<Mutex<TcpStream>>> {
+fn get_stream(id: usize) -> io::Result<Arc<TcpStream>> {
     lock(streams()).get(id).and_then(|o| o.clone()).ok_or_else(nf)
 }
 fn get_listener(id: usize) -> io::Result<Arc<TcpListener>> {
@@ -50,9 +53,26 @@ fn get_udp(id: usize) -> io::Result<Arc<UdpSocket>> {
 
 // ── TCP ──────────────────────────────────────────────────────────────────
 
+/// Tempo máximo para estabelecer uma ligação TCP (por endereço resolvido). Sem isto, um
+/// `dial` a um host que descarta pacotes bloqueava durante o timeout do SO (minutos).
+pub const DIAL_TIMEOUT_MS: u64 = 10_000;
+
+/// Teto do buffer de um `recv` (TCP): `recv(id, max)` lê ATÉ `max` bytes, por isso ler menos
+/// é sempre correcto — mas `max` vinha do programa e era alocado inteiro (`recv(s, 2^40)` →
+/// OOM antes de ler um byte).
+pub const MAX_RECV_BUF: usize = 1024 * 1024;
+
 /// Liga-se a um endereço TCP (cliente) → handle do stream. Ex.: `dial("127.0.0.1:8080")`.
 pub fn dial(addr: &str) -> io::Result<usize> {
-    Ok(put(streams(), Arc::new(Mutex::new(TcpStream::connect(addr)?))))
+    use std::net::ToSocketAddrs;
+    let mut last = io::Error::new(io::ErrorKind::NotFound, format!("dial: `{addr}` resolved to no address"));
+    for sa in addr.to_socket_addrs()? {
+        match TcpStream::connect_timeout(&sa, std::time::Duration::from_millis(DIAL_TIMEOUT_MS)) {
+            Ok(s) => return Ok(put(streams(), Arc::new(s))),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
 }
 
 /// Escuta ligações TCP num endereço (servidor) → handle do listener. `addr:0` = porta efémera.
@@ -63,40 +83,32 @@ pub fn listen(addr: &str) -> io::Result<usize> {
 /// Aceita uma ligação → `(handle do novo stream, endereço do par)`. Bloqueante.
 pub fn accept(listener_id: usize) -> io::Result<(usize, String)> {
     let (stream, peer) = get_listener(listener_id)?.accept()?;
-    let id = put(streams(), Arc::new(Mutex::new(stream)));
+    let id = put(streams(), Arc::new(stream));
     Ok((id, peer.to_string()))
 }
 
 /// Envia TODOS os bytes (lida com escritas parciais).
 pub fn send(id: usize, data: &[u8]) -> io::Result<()> {
     let s = get_stream(id)?;
-    let mut g = lock(&s);
-    g.write_all(data)
+    (&*s).write_all(data)
 }
 
 /// Lê até `max` bytes. Vetor vazio = ligação fechada.
 pub fn recv(id: usize, max: usize) -> io::Result<Vec<u8>> {
     let s = get_stream(id)?;
-    let mut buf = vec![0u8; max];
-    let n = {
-        let mut g = lock(&s);
-        g.read(&mut buf)?
-    };
+    let mut buf = vec![0u8; max.min(MAX_RECV_BUF)];
+    let n = (&*s).read(&mut buf)?;
     buf.truncate(n);
     Ok(buf)
 }
 
 /// Endereço local de um stream (ex.: para saber a porta efémera atribuída).
 pub fn stream_local_addr(id: usize) -> io::Result<String> {
-    let s = get_stream(id)?;
-    let g = lock(&s);
-    Ok(g.local_addr()?.to_string())
+    Ok(get_stream(id)?.local_addr()?.to_string())
 }
 /// Endereço do par (o outro lado da ligação).
 pub fn peer_addr(id: usize) -> io::Result<String> {
-    let s = get_stream(id)?;
-    let g = lock(&s);
-    Ok(g.peer_addr()?.to_string())
+    Ok(get_stream(id)?.peer_addr()?.to_string())
 }
 /// Endereço onde o listener está à escuta (resolve a porta efémera de `:0`).
 pub fn listener_local_addr(id: usize) -> io::Result<String> {
@@ -105,16 +117,12 @@ pub fn listener_local_addr(id: usize) -> io::Result<String> {
 
 /// `TCP_NODELAY` (desliga o algoritmo de Nagle) — latência menor para mensagens pequenas.
 pub fn set_nodelay(id: usize, on: bool) -> io::Result<()> {
-    let s = get_stream(id)?;
-    let g = lock(&s);
-    g.set_nodelay(on)
+    get_stream(id)?.set_nodelay(on)
 }
 /// Timeout de leitura em ms (0 = sem timeout). Evita bloquear para sempre.
 pub fn set_read_timeout(id: usize, ms: u64) -> io::Result<()> {
     let to = if ms == 0 { None } else { Some(std::time::Duration::from_millis(ms)) };
-    let s = get_stream(id)?;
-    let g = lock(&s);
-    g.set_read_timeout(to)
+    get_stream(id)?.set_read_timeout(to)
 }
 
 /// Fecha e remove um stream do registo.
@@ -145,7 +153,8 @@ pub fn udp_send_to(id: usize, data: &[u8], addr: &str) -> io::Result<usize> {
 /// Recebe um datagrama (até `max` bytes) → `(dados, endereço de origem)`.
 pub fn udp_recv(id: usize, max: usize) -> io::Result<(Vec<u8>, String)> {
     let sock = get_udp(id)?;
-    let mut buf = vec![0u8; max];
+    // um datagrama UDP tem no máximo 65 507 bytes de payload: nunca alocar mais do que isso.
+    let mut buf = vec![0u8; max.min(65_536)];
     let (n, from) = sock.recv_from(&mut buf)?;
     buf.truncate(n);
     Ok((buf, from.to_string()))
@@ -198,6 +207,41 @@ mod tests {
         let l = listen("127.0.0.1:0").unwrap();
         close_listener(l);
         assert!(accept(l).is_err()); // listener fechado → Err
+    }
+
+    #[test]
+    fn recv_enorme_nao_aloca_o_pedido() {
+        // regressão (auditoria 2026-12): `recv(id, 2^40)` alocava 1 TiB antes de ler.
+        let l = listen("127.0.0.1:0").unwrap();
+        let addr = listener_local_addr(l).unwrap();
+        let server = std::thread::spawn(move || {
+            let (conn, _) = accept(l).unwrap();
+            send(conn, b"oi").unwrap();
+        });
+        let c = dial(&addr).unwrap();
+        assert_eq!(recv(c, 1 << 40).unwrap(), b"oi");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn send_nao_espera_por_um_recv_bloqueado_no_mesmo_socket() {
+        // regressão: o `recv` segurava o mutex do stream; um `send` concorrente ficava preso.
+        let l = listen("127.0.0.1:0").unwrap();
+        let addr = listener_local_addr(l).unwrap();
+        let server = std::thread::spawn(move || {
+            let (conn, _) = accept(l).unwrap();
+            let got = recv(conn, 16).unwrap(); // só responde depois de receber
+            send(conn, &got).unwrap();
+        });
+        let c = dial(&addr).unwrap();
+        set_read_timeout(c, 3000).unwrap();
+        let reader = std::thread::spawn(move || recv(c, 16));
+        std::thread::sleep(std::time::Duration::from_millis(100)); // o recv já está bloqueado
+        let t0 = std::time::Instant::now();
+        send(c, b"ping").unwrap();
+        assert!(t0.elapsed() < std::time::Duration::from_millis(500), "send ficou preso atrás do recv");
+        assert_eq!(reader.join().unwrap().unwrap(), b"ping");
+        server.join().unwrap();
     }
 
     #[test]

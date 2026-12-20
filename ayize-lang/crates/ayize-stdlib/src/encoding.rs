@@ -56,13 +56,18 @@ pub fn hex_encode(data: &[u8]) -> String {
 
 /// Hexadecimal → bytes. Erra em comprimento ímpar ou dígito inválido.
 pub fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
-    let s = s.trim();
-    if !s.len().is_multiple_of(2) {
+    let b = s.trim().as_bytes();
+    if !b.len().is_multiple_of(2) {
         return Err("hex: input has an odd number of characters".into());
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| format!("hex: invalid byte `{}`", &s[i..i + 2])))
+    // por BYTES (não por fatias de `&str`): um carácter não-ASCII fazia `&s[i..i+2]`
+    // cortar a meio de um code point e entrar em pânico.
+    let nib = |c: u8| (c as char).to_digit(16).filter(|_| c.is_ascii()).map(|d| d as u8);
+    b.chunks_exact(2)
+        .map(|p| match (nib(p[0]), nib(p[1])) {
+            (Some(h), Some(l)) => Ok(h << 4 | l),
+            _ => Err(format!("hex: invalid byte `{}`", String::from_utf8_lossy(p))),
+        })
         .collect()
 }
 
@@ -136,5 +141,19 @@ mod tests {
         assert_eq!(url_decode("a%20b%26c").unwrap(), "a b&c");
         assert_eq!(url_decode("a+b").unwrap(), "a b");
         assert!(url_decode("%2").is_err());
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn audit_hex_nao_ascii_e_err() {
+        // antes: "aéa" (4 bytes) cortava `&s[1..3]` a meio do 'é' → pânico (E0500).
+        assert!(hex_decode("aéa").unwrap_err().contains("invalid byte"));
+        assert!(hex_decode("éé").is_err());
+        assert!(hex_decode("+1").is_err()); // from_str_radix aceitaria "+1"
+        assert_eq!(hex_decode(" 0aFf "), Ok(vec![0x0a, 0xff]));
     }
 }

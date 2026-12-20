@@ -104,6 +104,10 @@ define_codes! {
     (E0597, "regex: unbalanced `[`"),
     (E0598, "regex: backreferences are not supported"),
     (E0599, "regex: negated shorthand class is not supported inside `[...]`"),
+    (E0554, "argument does not match the parameter's annotated type"),
+    (E0555, "returned value does not match the function's annotated return type"),
+    (E0556, "struct literal or field assignment does not match the struct declaration"),
+    (E0557, "a `_`-prefixed module member is private to its module"),
 }
 
 /// Constrói a string de erro de uma função nativa **com o código tipado na origem**:

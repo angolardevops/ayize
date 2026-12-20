@@ -235,6 +235,13 @@ impl Parser {
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern, ParseError> {
+        self.enter_nesting()?;
+        let r = self.parse_pattern_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_pattern_inner(&mut self) -> Result<Pattern, ParseError> {
         match self.peek().cloned() {
             Some(Token::Int(n)) => {
                 self.advance();
@@ -291,7 +298,24 @@ impl Parser {
         }
     }
 
+    /// Um statement. Conta um nível de aninhamento (ver [`crate::MAX_NESTING`]):
+    /// toda a recursão de statements — blocos aninhados, cadeias `else if` — passa aqui.
     pub fn parse_stmt(&mut self) -> Result<Stmt, ParseError> {
+        self.enter_nesting()?;
+        let saved = std::mem::replace(&mut self.height, 0);
+        let r = self.parse_stmt_inner();
+        self.depth -= 1;
+        // altura do statement = 1 + a do filho mais fundo (um `else if` não tem
+        // bloco próprio, por isso é aqui que a cadeia conta na altura).
+        let h = self.height + 1;
+        self.height = saved.max(h);
+        if r.is_ok() && h > crate::MAX_NESTING {
+            return Err(self.nesting_error());
+        }
+        r
+    }
+
+    fn parse_stmt_inner(&mut self) -> Result<Stmt, ParseError> {
         match self.peek() {
             Some(Token::If) => self.parse_if(),
             Some(Token::Match) => self.parse_match(),

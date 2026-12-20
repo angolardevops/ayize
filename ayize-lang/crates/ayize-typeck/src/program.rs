@@ -67,23 +67,29 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
     for n in &names {
         env.define(n, Ty::Dyn);
     }
+    // Assinaturas anotadas das funções de topo (verificação conservadora de
+    // primitivos nas chamadas diretas — ver `check::prim_conflict`).
+    for f in &prog.functions {
+        let ps = f.params.iter().map(|p| p.ty.as_ref().map(crate::check::ty_of_annotation)).collect();
+        env.define_fn(&f.name, ps, ret_of(f.ret.as_ref()));
+    }
 
     // 2) percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
     //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
     //    `a @ b` com formas anotadas incompatíveis falha em compile time.
     let mut out = Vec::new();
     for f in &prog.functions {
-        check_block(&f.body, &fn_env(&env, &f.params), &mut out);
+        check_block(&f.body, &fn_env(&env, &f.params), ret_of(f.ret.as_ref()).as_ref(), &mut out);
     }
     for t in &prog.types {
         for m in &t.methods {
-            check_block(&m.body, &fn_env(&env, &m.params), &mut out);
+            check_block(&m.body, &fn_env(&env, &m.params), ret_of(m.ret.as_ref()).as_ref(), &mut out);
         }
     }
     // v0.3: impl block methods
     for blk in &prog.impl_blocks {
         for m in &blk.methods {
-            check_block(&m.body, &fn_env(&env, &m.params), &mut out);
+            check_block(&m.body, &fn_env(&env, &m.params), ret_of(m.ret.as_ref()).as_ref(), &mut out);
         }
     }
     out
@@ -94,11 +100,40 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
 fn fn_env(global: &TypeEnv, params: &[ayize_parser::ast::Param]) -> TypeEnv {
     let mut env = global.clone();
     for p in params {
+        env.shadow_fn(&p.name);
         if let Some(t) = &p.ty {
             env.define(&p.name, crate::check::ty_of_annotation(t));
         }
     }
     env
+}
+
+/// O tipo de retorno anotado (se houver), no tipo interno.
+fn ret_of(t: Option<&ayize_parser::ast::Type>) -> Option<Ty> {
+    t.map(crate::check::ty_of_annotation)
+}
+
+/// `return e` numa função com retorno primitivo anotado: um `e` de primitivo
+/// CONHECIDO diferente (ou `nil`) é um erro demonstrável — o runtime falharia (E0555).
+fn check_return(e: Option<&Expr>, ret: Option<&Ty>, env: &TypeEnv) -> Result<Ty, TypeError> {
+    let mut inf = Infer::new();
+    let found = match e {
+        Some(e) => {
+            let t = inf.check_expr(e, env)?;
+            inf.resolve(&t)
+        }
+        None => Ty::Optional(Box::new(Ty::Dyn)), // `return` sem valor devolve nil
+    };
+    match ret {
+        Some(expected) if crate::check::prim_conflict(expected, &found) => Err(TypeError::Annotated {
+            msg: format!(
+                "return type mismatch: the function is declared to return {}, but this returns {}",
+                display_ty(expected),
+                if e.is_none() { "nothing (nil)".to_string() } else { display_ty(&found) }
+            ),
+        }),
+        _ => Ok(found),
+    }
 }
 
 fn collect_names_fn(f: &Function, names: &mut HashSet<String>) {
@@ -329,7 +364,7 @@ fn collect_names_expr(e: &Expr, names: &mut HashSet<String>) {
     }
 }
 
-fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
+fn check_block(b: &Block, env: &TypeEnv, ret: Option<&Ty>, out: &mut Vec<TypeDiag>) {
     // Escopo próprio do bloco: os `let` deste bloco ficam visíveis aos statements
     // SEGUINTES (o tipo flui entre linhas), sem vazar para o bloco exterior.
     let mut scope = env.clone();
@@ -340,6 +375,7 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
         match &s.node {
             // `let nome [: tipo] = valor` — usa check_let (apanha `let t: int = nil`).
             Stmt::Let { name, ty, value, .. } => {
+                scope.shadow_fn(name);
                 let mut inf = Infer::new();
                 record(inf.check_let(ty.as_ref(), value, &scope), sp, out);
                 // Propaga o tipo para os statements seguintes. Conservador (sem falsos
@@ -351,7 +387,12 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
             }
             // O valor de um destructuring é dinâmico (tuplo/lista) — sem anotação, só
             // se verifica a expressão (a aridade é validada em runtime).
-            Stmt::LetTuple { value, .. } => check_one(value, sp, &scope, out),
+            Stmt::LetTuple { names, value } => {
+                for n in names {
+                    scope.shadow_fn(n);
+                }
+                check_one(value, sp, &scope, out)
+            }
             Stmt::Assign { value, .. } => check_one(value, sp, &scope, out),
             Stmt::SetField { object, value, .. } => {
                 check_one(object, sp, &scope, out);
@@ -366,9 +407,8 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 check_one(target, sp, &scope, out);
                 check_one(value, sp, &scope, out);
             }
-            Stmt::Return(Some(e)) | Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => {
-                check_one(e, sp, &scope, out)
-            }
+            Stmt::Return(e) => record(check_return(e.as_ref(), ret, &scope), sp, out),
+            Stmt::Expr(e) | Stmt::Defer(e) | Stmt::Spawn(e) => check_one(e, sp, &scope, out),
             Stmt::Send { chan, value } => {
                 check_one(chan, sp, &scope, out);
                 check_one(value, sp, &scope, out);
@@ -382,22 +422,22 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                             check_one(value, sp, &scope, out);
                         }
                     }
-                    check_block(&c.body, &scope, out);
+                    check_block(&c.body, &scope, ret, out);
                 }
                 if let Some(b) = default {
-                    check_block(b, &scope, out);
+                    check_block(b, &scope, ret, out);
                 }
             }
-            Stmt::Return(None) | Stmt::Break | Stmt::Continue => {}
+            Stmt::Break | Stmt::Continue => {}
             Stmt::If {
                 cond,
                 then_block,
                 else_block,
             } => {
                 check_one(cond, sp, &scope, out);
-                check_block(then_block, &scope, out);
+                check_block(then_block, &scope, ret, out);
                 if let Some(eb) = else_block {
-                    check_block(eb, &scope, out);
+                    check_block(eb, &scope, ret, out);
                 }
             }
             Stmt::IfLet {
@@ -407,24 +447,24 @@ fn check_block(b: &Block, env: &TypeEnv, out: &mut Vec<TypeDiag>) {
                 ..
             } => {
                 check_one(expr, sp, &scope, out);
-                check_block(then_block, &scope, out);
+                check_block(then_block, &scope, ret, out);
                 if let Some(eb) = else_block {
-                    check_block(eb, &scope, out);
+                    check_block(eb, &scope, ret, out);
                 }
             }
             Stmt::For { iter, body, .. } => {
                 check_one(iter, sp, &scope, out);
-                check_block(body, &scope, out);
+                check_block(body, &scope, ret, out);
             }
             Stmt::While { cond, body } => {
                 check_one(cond, sp, &scope, out);
-                check_block(body, &scope, out);
+                check_block(body, &scope, ret, out);
             }
-            Stmt::Loop { body } => check_block(body, &scope, out),
+            Stmt::Loop { body } => check_block(body, &scope, ret, out),
             Stmt::Match { scrutinee, arms } => {
                 check_one(scrutinee, sp, &scope, out);
                 for arm in arms {
-                    check_block(&arm.body, &scope, out);
+                    check_block(&arm.body, &scope, ret, out);
                 }
             }
         }
@@ -454,6 +494,7 @@ fn record(r: Result<Ty, TypeError>, sp: &Span, out: &mut Vec<TypeDiag>) {
         }),
         Err(TypeError::ShapeMismatch { msg }) => out.push(TypeDiag { code: "E0513", msg, span }),
         Err(TypeError::Infinite { msg }) => out.push(TypeDiag { code: "E0514", msg, span }),
+        Err(TypeError::Annotated { msg }) => out.push(TypeDiag { code: "E0510", msg, span }),
         Err(TypeError::NotCallable(t)) => out.push(TypeDiag {
             code: "E0530",
             msg: format!("value of type {} is not callable", display_ty(&t)),

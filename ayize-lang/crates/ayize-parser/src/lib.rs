@@ -9,6 +9,15 @@ mod stmt;
 use ast::*;
 use ayize_lexer::{Span, Token};
 
+/// Profundidade máxima de aninhamento aceite pelo parser: níveis de expressões
+/// (`[[…]]`, `((…))`, `-(-(…))`, cadeias `a + b + …`, `x[0][0]…`), blocos/statements
+/// (`if … { if … { … } }`), tipos (`[[[int]]]`) e padrões. Acima disto o parse
+/// falha com um erro limpo em vez de abortar o processo com *stack overflow*
+/// (o parser, a análise, o avaliador e o formatter são recursivos sobre a AST).
+/// Como o `MAXSTACK` do parser do CPython (200 parêntesis) ou o `maxNestLev` do
+/// parser do Go: código real fica muito abaixo de 1000 níveis.
+pub const MAX_NESTING: usize = 256;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
     pub msg: String,
@@ -25,6 +34,11 @@ pub struct Parser {
     /// Offsets (em bytes) onde cada linha começa, para converter o `Span` de um
     /// token na sua linha 1-indexada (tracebacks). Vazio → linhas desconhecidas (0).
     line_starts: Vec<usize>,
+    /// Profundidade de recursão actual (expressões, statements, tipos, padrões).
+    depth: usize,
+    /// Altura (em nós) da sub-árvore parseada mais funda no contexto actual — ver
+    /// `parse_expr`. Junto com `depth`, limita a altura da AST a ~[`MAX_NESTING`].
+    height: usize,
 }
 
 impl Parser {
@@ -34,6 +48,8 @@ impl Parser {
             pos: 0,
             no_struct_literal: false,
             line_starts: Vec::new(),
+            depth: 0,
+            height: 0,
         }
     }
 
@@ -130,6 +146,25 @@ impl Parser {
         }
     }
 
+    /// Entra num nível de aninhamento; erro limpo acima de [`MAX_NESTING`]. Quem
+    /// chama decrementa `depth` ao sair (também no caminho de erro: o parse aborta
+    /// de qualquer forma, mas mantém o contador coerente para o REPL/LSP).
+    fn enter_nesting(&mut self) -> Result<(), ParseError> {
+        if self.depth >= MAX_NESTING {
+            return Err(self.nesting_error());
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    fn nesting_error(&self) -> ParseError {
+        // Sem parêntesis na mensagem: `improve_parse_msg` apaga os `)`.
+        self.error(&format!(
+            "too deeply nested — more than {MAX_NESTING} levels of nested expressions, \
+             blocks or types; split it into smaller expressions or functions"
+        ))
+    }
+
     /// Consome `///` consecutivos (um por linha) e junta-os num único doc-string.
     /// Devolve `None` se não houver doc-comment.
     fn collect_doc(&mut self) -> Option<String> {
@@ -206,6 +241,13 @@ impl Parser {
 
     /// Um tipo: `int`, `User`, `tensor<T>`, `chan<T>`, `list<T>`, `?T`, `dyn`.
     fn parse_type(&mut self) -> Result<Type, ParseError> {
+        self.enter_nesting()?;
+        let r = self.parse_type_inner();
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_type_inner(&mut self) -> Result<Type, ParseError> {
         match self.advance() {
             Some(Token::Tensor) => {
                 self.expect(Token::Lt)?;
@@ -681,5 +723,61 @@ mod tests {
         assert!(matches!(stmt("loop { break }"), Stmt::Loop { .. }));
         assert!(matches!(stmt("break"), Stmt::Break));
         assert!(matches!(stmt("continue"), Stmt::Continue));
+    }
+
+    /// Regressão (auditoria 2026-12): 2M de `[` aninhados abortavam `run`/`check` com
+    /// *stack overflow* (exit 134) e o `fmt` abortava já aos 10k. Agora acima de
+    /// `MAX_NESTING` o parse falha com um erro limpo — e abaixo continua a funcionar.
+    /// (Em release, `MAX_NESTING` níveis cabem em < 1 MiB de stack; em debug os
+    /// frames são ~10× maiores, por isso o teste corre numa thread de 32 MiB.)
+    #[test]
+    fn aninhamento_profundo_e_erro_limpo_nao_stack_overflow() {
+        std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn(aninhamento_profundo)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn aninhamento_profundo() {
+        fn parse(src: &str) -> Result<Program, ParseError> {
+            Parser::new(ayize_lexer::tokenize(src).unwrap()).parse_script()
+        }
+        let n = MAX_NESTING;
+        let deep: Vec<(&str, String)> = vec![
+            ("lista", format!("let y = {}1{}", "[".repeat(n), "]".repeat(n))),
+            ("parens", format!("let y = {}1{}", "(".repeat(n), ")".repeat(n))),
+            ("unário", format!("let y = {}1", "-".repeat(n))),
+            ("cadeia +", format!("let y = {}", vec!["1"; n + 1].join(" + "))),
+            ("potência", format!("let y = {}", vec!["2"; n + 1].join(" ** "))),
+            ("índices", format!("let y = x{}", "[0]".repeat(n))),
+            ("chamadas", format!("let y = f{}", "()".repeat(n))),
+            ("campos", format!("let y = x{}", ".a".repeat(n))),
+            ("blocos", format!("{}1{}", "if true { ".repeat(n), " }".repeat(n))),
+            ("else if", format!("if a {{ 1 }}{} else {{ 2 }}", " else if a { 1 }".repeat(n))),
+            ("lambdas", format!("let y = {}1", "fn() => ".repeat(n))),
+            ("tipos", format!("fn f(x: {}int{}) {{ }}", "[".repeat(n), "]".repeat(n))),
+        ];
+        for (what, src) in &deep {
+            let e = parse(src).expect_err(what);
+            assert!(e.msg.contains("too deeply nested"), "{what}: {}", e.msg);
+        }
+        // muito acima do limite (o caso da auditoria): erro, não abort.
+        let huge = format!("let y = {}1{}", "[".repeat(2_000_000), "]".repeat(2_000_000));
+        assert!(parse(&huge).unwrap_err().msg.contains("too deeply nested"));
+        // abaixo do limite: continua válido.
+        let m = MAX_NESTING - 10;
+        assert!(parse(&format!("let y = {}1{}", "[".repeat(m), "]".repeat(m))).is_ok());
+        assert!(parse(&format!("{}1{}", "if true { ".repeat(m), " }".repeat(m))).is_ok());
+        assert!(parse(&format!("let y = {}", vec!["1"; m].join(" + "))).is_ok());
+        assert!(parse(&format!("let y = x{}", ".a".repeat(m))).is_ok());
+        // muitos IRMÃOS não contam como aninhamento.
+        let wide = format!(
+            "let y = [{}]\n{}",
+            vec!["1 + 1"; 50_000].join(", "),
+            "let z = 1\n".repeat(5_000)
+        );
+        assert!(parse(&wide).is_ok());
     }
 }

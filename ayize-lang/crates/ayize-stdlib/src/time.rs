@@ -93,11 +93,16 @@ pub fn unix_millis() -> u128 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
 }
 
-/// Suspende a execução por `secs` segundos (fracionários).
-pub fn sleep(secs: f64) {
-    if secs > 0.0 {
-        std::thread::sleep(StdDuration::from_secs_f64(secs));
+/// Suspende a execução por `secs` segundos (fracionários). `Err` se `secs` for
+/// negativo, NaN, infinito ou grande demais para uma `Duration` (antes: pânico em
+/// `from_secs_f64`, e negativos eram ignorados em silêncio).
+pub fn sleep(secs: f64) -> Result<(), String> {
+    let d = StdDuration::try_from_secs_f64(secs)
+        .map_err(|_| format!("time.sleep: invalid duration {secs} (must be a finite number of seconds >= 0)"))?;
+    if !d.is_zero() {
+        std::thread::sleep(d);
     }
+    Ok(())
 }
 
 /// Decompõe um timestamp UNIX (segundos) em componentes de calendário **UTC**:
@@ -135,6 +140,35 @@ pub fn timestamp(year: i64, month: u32, day: u32, hour: u32, minute: u32, second
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     days * 86_400 + hour as i64 * 3600 + minute as i64 * 60 + second as i64
+}
+
+/// `timestamp` validado: `Err` se mês, dia (para esse mês/ano), hora, minuto ou
+/// segundo estiverem fora do intervalo, ou se o resultado não couber em i64. Antes
+/// `timestamp(2024, -1, 1)` dava o ano 359834188 (o `-1` virava u32 gigante).
+pub fn try_timestamp(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> Result<i64, String> {
+    let bad = |what: &str, v: i64| format!("time.timestamp: {what} {v} is out of range");
+    if !(1..=12).contains(&month) {
+        return Err(bad("month", month));
+    }
+    let leap = year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0);
+    let mdays = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month as usize - 1];
+    if !(1..=mdays).contains(&day) {
+        return Err(bad("day", day));
+    }
+    if !(0..=23).contains(&hour) {
+        return Err(bad("hour", hour));
+    }
+    if !(0..=59).contains(&minute) {
+        return Err(bad("minute", minute));
+    }
+    if !(0..=59).contains(&second) {
+        return Err(bad("second", second));
+    }
+    // ±2.9e11 anos cabe em i64 segundos; acima o cálculo transbordaria.
+    if year.unsigned_abs() > 292_000_000_000 {
+        return Err(bad("year", year));
+    }
+    Ok(timestamp(year, month as u32, day as u32, hour as u32, minute as u32, second as u32))
 }
 
 /// Formata um timestamp UNIX em ISO-8601 UTC: `YYYY-MM-DDTHH:MM:SSZ`.
@@ -185,5 +219,32 @@ mod tests {
     fn unix_secs_e_recente() {
         // depois de 2020-01-01 (1_577_836_800) — sanidade do relógio de calendário.
         assert!(unix_secs() > 1_577_836_800);
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn audit_sleep_invalido_e_err() {
+        // antes: from_secs_f64 entrava em pânico (E0500) com 1e30/inf/NaN.
+        for bad in [1.0e30, f64::INFINITY, f64::NAN, -1.0] {
+            assert!(sleep(bad).is_err(), "{bad}");
+        }
+        assert!(sleep(0.0).is_ok());
+        assert!(sleep(0.001).is_ok());
+    }
+
+    #[test]
+    fn audit_timestamp_validado() {
+        assert!(try_timestamp(2024, -1, 1, 0, 0, 0).is_err());
+        assert!(try_timestamp(2023, 2, 29, 0, 0, 0).is_err());
+        assert!(try_timestamp(2024, 1, 1, 24, 0, 0).is_err());
+        assert!(try_timestamp(i64::MAX, 1, 1, 0, 0, 0).is_err());
+        assert_eq!(try_timestamp(2024, 2, 29, 0, 0, 0), Ok(timestamp(2024, 2, 29, 0, 0, 0)));
+        assert_eq!(try_timestamp(1970, 1, 1, 0, 0, 0), Ok(0));
+        let big = try_timestamp(292_000_000_000, 12, 31, 23, 59, 59).unwrap();
+        assert_eq!(civil(big).0, 292_000_000_000);
     }
 }

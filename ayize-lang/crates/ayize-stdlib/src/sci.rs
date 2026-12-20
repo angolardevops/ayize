@@ -23,12 +23,11 @@ pub struct Matrix {
 impl Matrix {
     /// Constrói a partir de dados *row-major*; erra se o tamanho não bater certo.
     pub fn new(rows: usize, cols: usize, data: Vec<f64>) -> Result<Self, String> {
-        if data.len() != rows * cols {
-            return Err(format!(
-                "matrix {rows}x{cols} needs {} values, got {}",
-                rows * cols,
-                data.len()
-            ));
+        let Some(n) = rows.checked_mul(cols) else {
+            return Err(format!("matrix {rows}x{cols} overflows the element count"));
+        };
+        if data.len() != n {
+            return Err(format!("matrix {rows}x{cols} needs {n} values, got {}", data.len()));
         }
         Ok(Matrix { rows, cols, data })
     }

@@ -9,6 +9,7 @@ pub mod modules;
 pub mod parallel;
 pub mod queue;
 pub mod sched;
+pub(crate) mod typing;
 pub mod value;
 
 pub use env::{assign, child, global, lookup, Env};
@@ -40,10 +41,25 @@ fn ayize_is_err(args: &[Value]) -> Value {
     Value::Bool(matches!(args.first(), Some(Value::Result(false, _))))
 }
 /// `unwrap_or(r, default)` — o valor de `Ok`, ou `default` se for `Err`.
-fn ayize_unwrap_or(args: &[Value]) -> Value {
+/// Estrito (auditoria 2026-12): um 1.º argumento que NÃO é um Result era tratado
+/// como `Err` e devolvia o default em silêncio (`unwrap_or(5, 0)` → 0), e o default
+/// em falta virava `nil`. Agora ambos são erros explícitos.
+fn ayize_unwrap_or(args: &[Value]) -> Result<Value, String> {
+    let default = || {
+        args.get(1).cloned().ok_or_else(|| err(Code::E0533, "unwrap_or(r, default) is missing the default value"))
+    };
     match args.first() {
-        Some(Value::Result(true, v)) => (**v).clone(),
-        _ => args.get(1).cloned().unwrap_or(Value::Nil),
+        Some(Value::Result(true, v)) => {
+            default()?;
+            Ok((**v).clone())
+        }
+        Some(Value::Result(false, _)) => default(),
+        Some(other) => Err(format!(
+            "{}: unwrap_or expects a Result (Ok/Err) as its first argument, got {}",
+            Code::E0531.as_str(),
+            value::type_name(other)
+        )),
+        None => Err(err(Code::E0533, "unwrap_or(r, default) is missing its arguments")),
     }
 }
 
@@ -56,7 +72,7 @@ pub(crate) fn define_builtins(g: &Env) {
     b.define("Err", Value::Native(ayize_err));
     b.define("is_ok", Value::Native(ayize_is_ok));
     b.define("is_err", Value::Native(ayize_is_err));
-    b.define("unwrap_or", Value::Native(ayize_unwrap_or));
+    b.define("unwrap_or", Value::NativeFn(ayize_unwrap_or));
     b.define("assert", Value::NativeFn(ayize_assert)); // falha o teste/programa se falso
     b.define("len", Value::NativeFn(ayize_len)); // tamanho de lista/string/tuplo/mapa
     b.define("str", Value::NativeFn(ayize_str)); // qualquer valor → a sua string de display
@@ -252,12 +268,17 @@ pub(crate) fn define_program_into(
             ));
         }
     }
+    // Contexto de nomes de tipo DESTE módulo (structs/types/contratos/enums), para
+    // resolver as anotações uma só vez (ver `typing`).
+    let tctx = typing::NameCtx::from_program(prog);
     for f in &prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
+        let body = Rc::new(f.body.clone());
+        typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &tctx);
         let cl = Value::Closure {
             name: Rc::from(f.name.as_str()),
             params,
-            body: Rc::new(f.body.clone()),
+            body,
             env: env.clone(),
         };
         env.borrow_mut().define(&f.name, cl);
@@ -268,16 +289,19 @@ pub(crate) fn define_program_into(
     // chamadas estáticas `Tipo.metodo(args)` — o recv é o proxy, 1º param = self.
     for t in &prog.types {
         let proxy = Value::Struct {
-            type_name: Rc::new(t.name.clone()),
+            type_name: Rc::new(typing::qualify(&t.name)),
             fields: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
         };
         env.borrow_mut().define(&t.name, proxy);
         for m in &t.methods {
             let params = m.params.iter().map(|p| p.name.clone()).collect();
+            let mname = format!("{}.{}", t.name, m.name);
+            let body = Rc::new(m.body.clone());
+            typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
             let cl = Value::Closure {
-                name: Rc::from(format!("{}.{}", t.name, m.name).as_str()),
+                name: Rc::from(mname.as_str()),
                 params,
-                body: Rc::new(m.body.clone()),
+                body,
                 env: env.clone(),
             };
             env.borrow_mut()
@@ -308,7 +332,7 @@ pub(crate) fn define_program_into(
     // (o proxy só existia para `type`).
     for s in &prog.structs {
         let proxy = Value::Struct {
-            type_name: Rc::new(s.name.clone()),
+            type_name: Rc::new(typing::qualify(&s.name)),
             fields: Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
         };
         env.borrow_mut().define(&s.name, proxy);
@@ -318,13 +342,56 @@ pub(crate) fn define_program_into(
     for blk in &prog.impl_blocks {
         for m in &blk.methods {
             let params = m.params.iter().map(|p| p.name.clone()).collect();
+            let mname = format!("{}.{}", blk.for_type, m.name);
+            let body = Rc::new(m.body.clone());
+            typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
             let cl = Value::Closure {
-                name: Rc::from(format!("{}.{}", blk.for_type, m.name).as_str()),
+                name: Rc::from(mname.as_str()),
                 params,
-                body: Rc::new(m.body.clone()),
+                body,
                 env: env.clone(),
             };
             env.borrow_mut().define(&format!("{}#{}", blk.for_type, m.name), cl);
+        }
+    }
+
+    // Registo dos structs/types declarados: campos tipados + métodos + o env DESTE
+    // módulo. O despacho `v.metodo()` e a validação de literais usam-no pela
+    // identidade QUALIFICADA do valor (`lib.P`), por isso um `struct P` homónimo do
+    // chamador não pode sequestrar os métodos de um P importado.
+    {
+        let field_checks = |fields: &[ayize_parser::ast::Field]| -> Vec<(String, typing::Check)> {
+            fields
+                .iter()
+                .map(|f| {
+                    let c = f.ty.as_ref().map(|t| tctx.resolve(t)).unwrap_or(typing::Check::Any);
+                    (f.name.clone(), c)
+                })
+                .collect()
+        };
+        let methods_of = |name: &str, inline: &[ayize_parser::ast::Function]| {
+            let mut ms: std::collections::HashSet<String> =
+                inline.iter().map(|m| m.name.clone()).collect();
+            for blk in prog.impl_blocks.iter().filter(|b| b.for_type == name) {
+                ms.extend(blk.methods.iter().map(|m| m.name.clone()));
+            }
+            ms
+        };
+        for t in &prog.types {
+            typing::register_type(typing::qualify(&t.name), typing::TypeInfo {
+                bare: t.name.clone(),
+                env: env.clone(),
+                fields: field_checks(&t.fields),
+                methods: methods_of(&t.name, &t.methods),
+            });
+        }
+        for st in &prog.structs {
+            typing::register_type(typing::qualify(&st.name), typing::TypeInfo {
+                bare: st.name.clone(),
+                env: env.clone(),
+                fields: field_checks(&st.fields),
+                methods: methods_of(&st.name, &[]),
+            });
         }
     }
 
@@ -430,9 +497,21 @@ pub(crate) fn define_program_into(
             None => return Err(crate::codes::err(crate::codes::Code::E0533,
                 "reflect: expects a type or value")),
         };
-        match reg.get(&name) {
+        // Um tipo de módulo tem identidade qualificada (`lib.P`); o registo deste
+        // programa usa o nome declarado.
+        let bare = name.rsplit('.').next().unwrap_or(&name).to_string();
+        match reg.get(&name).or_else(|| reg.get(&bare)) {
             Some((fields, methods)) => Ok(type_info_value(&name, fields.clone(), methods.clone())),
-            None => Ok(type_info_value(&name, Vec::new(), Vec::new())),
+            // Tipo de OUTRO módulo (`lib.P`): o registo de tipos sabe os seus campos/métodos.
+            None => match typing::type_info(&name) {
+                Some(info) => {
+                    let mut methods: Vec<String> = info.methods.iter().cloned().collect();
+                    methods.sort();
+                    let fields = info.fields.iter().map(|(f, _)| f.clone()).collect();
+                    Ok(type_info_value(&name, fields, methods))
+                }
+                None => Ok(type_info_value(&name, Vec::new(), Vec::new())),
+            },
         }
     };
     let ncl = Rc::new(crate::value::NativeClosure {
@@ -537,13 +616,16 @@ fn load_user_module(
     let menv = global();
     define_builtins(&menv);
     let mod_base = canon.parent().map(|p| p.to_path_buf());
-    define_program_into(&prog, &menv, mod_base.as_deref(), visited)?;
+    // Os tipos declarados no módulo ficam com identidade qualificada (`name.P`).
+    typing::with_module(name, || define_program_into(&prog, &menv, mod_base.as_deref(), visited))?;
     visited.remove(&canon); // permite diamantes (mesmo módulo via dois caminhos)
 
     // expõe as funções de topo como itens do módulo.
     use std::collections::HashMap;
     let mut items: HashMap<String, Value> = HashMap::new();
-    for fname in fn_names {
+    // Visibilidade (mínima, estilo Python/Go): nomes de topo começados por `_` são
+    // PRIVADOS ao módulo — não são exportados (`lib._x` dá E0557).
+    for fname in fn_names.into_iter().filter(|n| !n.starts_with('_')) {
         if let Some(v) = lookup(&menv, &fname) {
             items.insert(fname, v);
         }
@@ -1755,5 +1837,147 @@ mod tests {
             Value::Float(x) => assert!(x.is_infinite()),
             other => panic!("esperava float inf, veio {other:?}"),
         }
+    }
+
+    // ─── Auditoria 2026-12 (achados ALTOS #4/#6/#9/#10) ───
+
+    fn err_of(src: &str) -> String {
+        try_run(src).unwrap_err()
+    }
+
+    #[test]
+    fn anotacao_de_parametro_e_verificada_na_chamada() {
+        let e = err_of(r#"fn add(a: int, b: int) -> int { return a + b } fn main() { return add("x", "y") }"#);
+        assert!(e.contains("E0554") && e.contains("parameter `a` expects int, got string"), "veio: {e}");
+        // int alarga para float; sem anotação continua gradual.
+        assert_eq!(try_run("fn f(x: float) -> float { return x } fn main() { return f(2) }").unwrap(), Value::Int(2));
+        assert_eq!(try_run(r#"fn g(x) { return x } fn main() { return g("s") }"#).unwrap(), Value::Str(Rc::new("s".into())));
+        // `?T` aceita nil; named args também são verificados.
+        assert_eq!(try_run("fn h(x: ?int) { return x } fn main() { return h(nil) }").unwrap(), Value::Nil);
+        let e = err_of(r#"fn k(n: int) { return n } fn main() { return k(n: "z") }"#);
+        assert!(e.contains("E0554"), "veio: {e}");
+    }
+
+    #[test]
+    fn anotacao_de_retorno_e_verificada() {
+        let e = err_of(r#"fn f() -> int { return "s" } fn main() { return f() }"#);
+        assert!(e.contains("E0555") && e.contains("declared to return int, but returned string"), "veio: {e}");
+        // cair do fim de uma função `-> int` devolve nil — também é apanhado.
+        let e = err_of("fn g() -> int { let _x = 1 } fn main() { return g() }");
+        assert!(e.contains("E0555"), "veio: {e}");
+        let e = err_of("fn r() -> Result { return 5 } fn main() { return r() }");
+        assert!(e.contains("E0555") && e.contains("Result"), "veio: {e}");
+        assert!(matches!(try_run("fn r() -> Result { return Ok(1) } fn main() { return r() }").unwrap(), Value::Result(true, _)));
+    }
+
+    #[test]
+    fn literal_de_struct_e_validado_contra_a_declaracao() {
+        let base = "struct P { x: int  y: string } ";
+        let e = err_of(&format!(r#"{base} fn main() {{ return P {{ x: 1, y: "a", bogus: 5 }} }}"#));
+        assert!(e.contains("E0556") && e.contains("no field `bogus`"), "veio: {e}");
+        let e = err_of(&format!("{base} fn main() {{ return P {{ x: 1 }} }}"));
+        assert!(e.contains("E0556") && e.contains("missing field(s): y"), "veio: {e}");
+        let e = err_of(&format!(r#"{base} fn main() {{ return P {{ x: "s", y: "a" }} }}"#));
+        assert!(e.contains("E0556") && e.contains("`P.x` expects int, got string"), "veio: {e}");
+        let e = err_of(&format!(r#"{base} fn main() {{ let p = P {{ x: 1, y: "a" }}  p.x = "s" }}"#));
+        assert!(e.contains("E0556"), "veio: {e}");
+        let e = err_of(&format!(r#"{base} fn main() {{ let p = P {{ x: 1, y: "a" }}  p.y += 1 }}"#));
+        assert!(e.contains("E0510") || e.contains("E0556"), "veio: {e}");
+    }
+
+    #[test]
+    fn parametro_de_contrato_rejeita_quem_nao_o_implementa() {
+        let src = r#"
+            contract Area { fn area(self) -> int }
+            struct R { w: int }
+            struct Q { w: int }
+            impl Area for R { fn area(self) -> int { return self.w } }
+            fn total(x: Area) -> int { return x.area() }
+        "#;
+        assert_eq!(try_run(&format!("{src} fn main() {{ return total(R {{ w: 3 }}) }}")).unwrap(), Value::Int(3));
+        for bad in ["Q { w: 1 }", "42"] {
+            let e = err_of(&format!("{src} fn main() {{ return total({bad}) }}"));
+            assert!(e.contains("E0554") && e.contains("contract Area"), "veio: {e}");
+        }
+    }
+
+    #[test]
+    fn callbacks_que_mutam_a_lista_nao_dao_panico() {
+        // Antes: double-borrow do RefCell → E0500 (bug interno).
+        for m in ["find(fn(x) { xs.push(9)  return false })",
+                  "position(fn(x) { xs.push(9)  return false })",
+                  "sort_by(fn(x) { xs.push(9)  return x })",
+                  "flat_map(fn(x) { xs.push(9)  return [x] })"] {
+            let r = try_run(&format!("fn main() {{ let xs = [1, 2, 3]  let _r = xs.{m}  return len(xs) }}"));
+            assert_eq!(r, Ok(Value::Int(6)), "{m}");
+        }
+    }
+
+    #[test]
+    fn atribuicao_composta_reverifica_o_lugar_depois_do_rhs() {
+        let e = err_of("fn main() { let xs = [1]  xs[0] += xs.pop()  return xs }");
+        assert!(e.contains("E0502") && e.contains("shrank"), "veio: {e}");
+        assert!(!e.contains("E0500"), "veio: {e}");
+        // a escrita no mapa não desaparece em silêncio: a chave é re-inserida.
+        let src = r#"fn main() { let m = {"a": 1}  m["a"] += m.remove("a")  return m["a"] }"#;
+        assert_eq!(try_run(src).unwrap(), Value::Int(2));
+    }
+
+    /// Escreve um módulo `lib.az` numa directoria temporária e corre `main_src` lá.
+    fn run_with_lib(tag: &str, lib_src: &str, main_src: &str) -> Result<Value, String> {
+        let dir = std::env::temp_dir().join(format!("ayize-modtest-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lib.az"), lib_src).unwrap();
+        let main = dir.join("main.az");
+        std::fs::write(&main, main_src).unwrap();
+        let r = try_run_file(&main);
+        let _ = std::fs::remove_dir_all(&dir);
+        r
+    }
+
+    const LIB: &str = r#"
+        struct P { x: int }
+        impl P { fn get(self) -> int { return self.x } }
+        fn mk() { return P { x: 7 } }
+        fn _secret() { return "s" }
+    "#;
+
+    #[test]
+    fn metodos_de_tipo_importado_resolvem_no_modulo_que_o_define() {
+        let r = run_with_lib("ok", LIB, "import lib\nfn main() { return lib.mk().get() }");
+        assert_eq!(r, Ok(Value::Int(7)));
+    }
+
+    #[test]
+    fn struct_homonimo_do_chamador_nao_sequestra_o_tipo_importado() {
+        let main = r#"import lib
+            struct P { x: int }
+            impl P { fn get(self) -> int { return 999 } }
+            fn main() { let mine = P { x: 1 }  return [lib.mk().get(), mine.get()] }"#;
+        let r = run_with_lib("hijack", LIB, main).unwrap();
+        assert_eq!(crate::value::display(&r), "[7, 999]");
+        // e o tipo importado tem identidade qualificada.
+        let r = run_with_lib("qual", LIB, "import lib\nfn main() { return str(lib.mk()) }").unwrap();
+        assert_eq!(crate::value::display(&r), "lib.P { x: 7 }");
+        // um parâmetro `p: P` do chamador NÃO aceita o `lib.P` (tipos distintos).
+        let main = "import lib\nstruct P { x: int }\nfn f(p: P) { return 1 }\nfn main() { return f(lib.mk()) }";
+        let e = run_with_lib("distinct", LIB, main).unwrap_err();
+        assert!(e.contains("E0554") && e.contains("lib.P"), "veio: {e}");
+    }
+
+    #[test]
+    fn unwrap_or_e_estrito() {
+        assert_eq!(try_run("fn main() { return unwrap_or(Ok(7), 0) }").unwrap(), Value::Int(7));
+        assert_eq!(try_run(r#"fn main() { return unwrap_or(Err("e"), 0) }"#).unwrap(), Value::Int(0));
+        let e = err_of("fn main() { return unwrap_or(5, 0) }");
+        assert!(e.contains("E0531") && e.contains("expects a Result"), "veio: {e}");
+        let e = err_of("fn main() { return Ok(1).unwrap_or() }");
+        assert!(e.contains("E0533"), "veio: {e}");
+    }
+
+    #[test]
+    fn membros_com_underscore_sao_privados_ao_modulo() {
+        let e = run_with_lib("priv", LIB, "import lib\nfn main() { return lib._secret() }").unwrap_err();
+        assert!(e.contains("E0557") && e.contains("private"), "veio: {e}");
     }
 }

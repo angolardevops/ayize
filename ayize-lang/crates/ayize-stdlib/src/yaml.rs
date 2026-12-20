@@ -167,6 +167,11 @@ fn parse_map(lines: &mut Vec<Line>, i: &mut usize, indent: usize, depth: usize) 
         } else {
             parse_scalar(&rest, ln)?
         };
+        // Chave duplicada é ERRO (YAML 1.2 §3.2.1.1 exige unicidade; go-yaml v3 e
+        // serde_yaml recusam): aceitá-la deixaria leitores diferentes ver valores diferentes.
+        if pairs.iter().any(|(k, _)| *k == key) {
+            return Err(e_at(ln, format!("duplicate key `{key}`")));
+        }
         pairs.push((key, val));
     }
     Ok(Json::Object(pairs))
@@ -359,6 +364,9 @@ impl Flow<'_> {
             }
             self.pos += 1;
             let v = self.value(depth + 1)?;
+            if pairs.iter().any(|(pk, _): &(String, Json)| *pk == k) {
+                return Err(e_at(self.line, format!("duplicate key `{k}` in flow map")));
+            }
             pairs.push((k, v));
             self.skip_ws();
             match self.b.get(self.pos) {
@@ -619,5 +627,20 @@ server:
         let ok = parse("a: 1\nb:\n  c: 2\n").unwrap();
         assert_eq!(ok.get("a"), Some(&Json::Int(1)));
         assert!(ok.get("b").is_some());
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn audit_chave_duplicada_e_erro() {
+        // antes: `a: 1\na: 2` → {a:1, a:2}.
+        let e = parse("a: 1\na: 2\n").unwrap_err();
+        assert!(e.contains("duplicate key"), "{e}");
+        assert!(parse("m:\n  k: 1\n  k: 2\n").unwrap_err().contains("duplicate key"));
+        assert!(parse("m: {k: 1, k: 2}\n").unwrap_err().contains("duplicate key"));
+        assert!(parse("a: 1\nb: 2\n").is_ok());
     }
 }

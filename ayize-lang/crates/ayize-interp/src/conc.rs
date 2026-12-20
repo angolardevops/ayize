@@ -40,6 +40,79 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
     })
 }
 
+// ── chamadas bloqueantes e preempção ──
+
+/// Corre `f` — uma chamada que BLOQUEIA a thread do SO (sleep, I/O de ficheiros,
+/// rede, stdin, `os.exec`, HTTP) — SEM segurar o token do escalonador cooperativo.
+///
+/// Antes, um `time.sleep(3.0)` numa tarefa parava TODAS as outras durante 3 s (só
+/// uma tarefa corre de cada vez e o token só passava em operações de canal —
+/// auditoria 2026-12). Agora a tarefa entra em `Wait::External` (como o `<- q` de
+/// uma `queue`): o token passa à próxima executável, `f` corre em paralelo com
+/// elas, e no fim a tarefa readquire o token e retoma. O detector de deadlock sabe
+/// que uma tarefa bloqueada fora do escalonador ainda pode voltar.
+///
+/// **Fora do escalonador** (REPL, workers `parallel.*`, `spawn go`, testes) é só
+/// `f()`. Regra para quem chama: `f` não deve tocar em estado do escalonador
+/// (canais, `spawn`); valores `Rc` da própria tarefa são seguros (nenhuma outra
+/// tarefa os vê — cada uma tem o seu env). Se o escalonador abortar enquanto `f`
+/// corre (ex.: `main` terminou), o resultado é devolvido na mesma e a tarefa
+/// desiste na próxima operação de canal ou [`maybe_yield`].
+pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    use crate::sched::ExternalWaitOutcome;
+    // Clona o `Ctx` (um `Arc`): não segura o `RefCell` do EXEC durante `f`.
+    let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
+    let Some(ctx) = ctx else {
+        return f();
+    };
+    let released = ctx.begin_external_wait() == ExternalWaitOutcome::Proceed;
+    let r = f();
+    if released {
+        let _ = ctx.end_external_wait();
+    }
+    r
+}
+
+/// De quantas em quantas chamadas a [`maybe_yield`] cede o token. Contagem (não
+/// tempo) → a preempção é DETERMINISTA: o mesmo programa intercala sempre igual.
+pub const YIELD_EVERY: u32 = 1024;
+
+thread_local! {
+    static YIELD_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Ponto de preempção barato para os *back-edges* dos laços do avaliador (`while`,
+/// `loop`, `for`) e para a entrada de chamadas de função: de [`YIELD_EVERY`] em
+/// [`YIELD_EVERY`] chamadas, se houver outra tarefa executável, cede-lhe o token.
+/// Sem isto, `while true {}` numa tarefa pendurava todas as outras (auditoria
+/// 2026-12). Custo no caminho comum: um incremento de um `Cell` thread-local.
+///
+/// `Err` se o escalonador abortou (deadlock, ou `main` terminou e esta tarefa foi
+/// abandonada) — a tarefa deve parar (`?`). Fora do escalonador, sempre `Ok`.
+#[inline]
+pub fn maybe_yield() -> Result<(), String> {
+    let tick = YIELD_TICKS.with(|c| {
+        let n = c.get().wrapping_add(1);
+        c.set(n);
+        n
+    });
+    if tick % YIELD_EVERY != 0 {
+        return Ok(());
+    }
+    yield_now()
+}
+
+/// Cede o token já (ver [`maybe_yield`]). No-op fora do escalonador.
+pub fn yield_now() -> Result<(), String> {
+    let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
+    match ctx {
+        None => Ok(()),
+        Some(ctx) if ctx.yield_now() => Ok(()),
+        Some(ctx) if ctx.main_exited() => Err(err(Code::E0576, "task abandoned: `main` has returned")),
+        Some(_) => Err(deadlock()),
+    }
+}
+
 // ── conversões: a fronteira onde só passam DADOS (não Rc partilhado) ──
 
 /// Converte um `Value` no seu equivalente transferível. Erro para tipos que não
@@ -316,49 +389,80 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
             set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
-            match build_env(&program, base.as_deref()) {
-                Ok(env) => match crate::lookup(&env, &name) {
-                    Some(f) => {
-                        let vals: Vec<Value> = owned.into_iter().map(from_owned).collect();
-                        match crate::call(f, vals) {
-                            // Erro de controlo directo.
-                            Err(e) => {
-                                let msg = e.into_message();
-                                eprintln!("error in spawned `{name}`: {msg}");
-                                // Uma tarefa que ficou bloqueada num canal quando `main` já
-                                // terminou (E0576 no shutdown) não é uma falha — no Go a
-                                // goroutine é simplesmente abandonada. Tudo o resto é.
-                                if !msg.contains(Code::E0576.as_str()) {
-                                    sched.record_failure();
-                                }
-                            }
-                            // Um `?` que se propagou até ao topo da tarefa volta como
-                            // `Result(false, e)`; não-tratado é também um erro a mostrar
-                            // (não pode cair em silêncio).
-                            Ok(Value::Result(false, inner)) => {
-                                eprintln!(
-                                    "error in spawned `{name}`: uncaught Err({})",
-                                    crate::value::display(&inner)
-                                );
-                                sched.record_failure();
-                            }
-                            Ok(_) => {}
-                        }
-                    }
-                    None => {
-                        eprintln!("error in spawned `{name}`: function not found at run");
-                        sched.record_failure();
-                    }
-                },
-                Err(e) => {
-                    eprintln!("error in spawned `{name}`: could not build env: {e}");
-                    sched.record_failure();
-                }
+            let env = build_env(&program, base.as_deref());
+            if let Ok(env) = &env {
+                run_task(&sched, env, &name, owned);
+                teardown_env(env, &program);
+            }
+            if let Err(e) = env {
+                eprintln!("error in spawned `{name}`: could not build env: {e}");
+                sched.record_failure();
             }
             clear_exec();
         })?;
         Ok(())
     })?
+}
+
+/// Parte os ciclos `Rc` do env de uma tarefa que terminou. As funções de topo são
+/// closures que capturam o env global onde estão definidas (env → closure → env):
+/// sem isto, CADA `spawn` vazava o env inteiro do programa (60k `spawn` sequenciais
+/// = centenas de MB, proporcional ao nº de funções — auditoria 2026-12). Substituir
+/// as entradas que fecham o ciclo por `nil` deixa o `Rc` libertar-se.
+fn teardown_env(env: &Env, program: &Program) {
+    let mut g = env.borrow_mut();
+    for f in &program.functions {
+        g.define(&f.name, Value::Nil);
+    }
+    for t in &program.types {
+        for m in &t.methods {
+            g.define(&format!("{}#{}", t.name, m.name), Value::Nil);
+        }
+    }
+    for blk in &program.impl_blocks {
+        for m in &blk.methods {
+            g.define(&format!("{}#{}", blk.for_type, m.name), Value::Nil);
+        }
+    }
+    for imp in &program.imports {
+        g.define(&imp.binding, Value::Nil);
+    }
+}
+
+/// Corre a função `name` de uma tarefa `spawn` e reporta (sem engolir) a falha.
+fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
+    let Some(f) = crate::lookup(env, name) else {
+        eprintln!("error in spawned `{name}`: function not found at run");
+        sched.record_failure();
+        return;
+    };
+    let vals: Vec<Value> = owned.into_iter().map(from_owned).collect();
+    let r = crate::call(f, vals);
+    // `main` já terminou: o processo está a sair e esta tarefa foi abandonada (como
+    // uma goroutine no Go) — o erro de "abortada" que a fez parar não é uma falha,
+    // nem deve sujar o stderr.
+    if sched.main_exited() {
+        return;
+    }
+    match r {
+        // Erro de controlo directo.
+        Err(e) => {
+            let msg = e.into_message();
+            eprintln!("error in spawned `{name}`: {msg}");
+            // Um deadlock (E0576) também derruba a `main`, que o reporta — não é
+            // contado duas vezes. Tudo o resto é uma falha da tarefa.
+            if !msg.contains(Code::E0576.as_str()) {
+                sched.record_failure();
+            }
+        }
+        // Um `?` que se propagou até ao topo da tarefa volta como `Result(false, e)`;
+        // não-tratado é também um erro a mostrar (não pode cair em silêncio).
+        Ok(Value::Result(false, inner)) => {
+            eprintln!("error in spawned `{name}`: uncaught Err({})", crate::value::display(&inner));
+            sched.record_failure();
+        }
+        Ok(_) => {}
+    }
 }
 
 // ── arranque ──
@@ -428,13 +532,17 @@ mod tests {
     fn falha_em_spawn_nao_sai_com_sucesso() {
         // regressão (auditoria 2026-12): um erro (ou pânico) numa tarefa `spawn` era só
         // impresso — ou nem isso — e o programa terminava com sucesso (exit 0).
-        let erro = "fn w() { let x = 9223372036854775807 + 1 }\nfn main() { spawn w()  1 }";
+        // (`main` espera num canal para a tarefa chegar a correr: quando `main` termina,
+        // o programa termina — as tarefas que nunca correram não falham.)
+        let erro = "fn w() { let x = 9223372036854775807 + 1 }\nfn ok(c) { c <- 1 }\n\
+                    fn main() { let c = chan()  spawn w()  spawn ok(c)  <- c }";
         let e = super::run_program(erro, None).unwrap_err();
         assert!(e.contains("E0583"), "veio: {e}");
         let e = super::run_program_diag(erro, None).unwrap_err();
         assert_eq!(e.code, "E0583");
         // pânico interno do interpretador dentro da tarefa (o E0500 que era silencioso).
-        let panico = "fn w() { let xs = [1]  xs[0] += xs.pop() }\nfn main() { spawn w()  1 }";
+        let panico = "fn w() { let xs = [1]  xs[0] += xs.pop() }\nfn ok(c) { c <- 1 }\n\
+                      fn main() { let c = chan()  spawn w()  spawn ok(c)  <- c }";
         assert!(super::run_program(panico, None).unwrap_err().contains("E0583"));
         // uma tarefa abandonada bloqueada num canal após `main` sair não é falha (como no Go).
         let abandonada = "fn w(c, v) { c <- v }\nfn main() { let c = chan()  spawn w(c, 1)  spawn w(c, 2)  <- c }";

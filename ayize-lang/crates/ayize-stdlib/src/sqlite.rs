@@ -106,6 +106,38 @@ pub(crate) struct SchemaDump {
 
 /// Metadados por coluna de um `CREATE TABLE`: `(defaults, not_null)`, alinhados com
 /// `parse_columns`.
+/// Afinidade de tipo de uma coluna (SQLite, "Datatypes In SQLite" §3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Affinity {
+    Integer,
+    Text,
+    Blob,
+    Real,
+    Numeric,
+}
+
+/// Regras §3.1, pela ordem: contém `INT` → INTEGER; `CHAR`/`CLOB`/`TEXT` → TEXT; `BLOB`
+/// ou vazio → BLOB; `REAL`/`FLOA`/`DOUB` → REAL; senão NUMERIC.
+pub(crate) fn affinity_of(decl: &str) -> Affinity {
+    let t = decl.to_ascii_uppercase();
+    if t.contains("INT") {
+        Affinity::Integer
+    } else if t.contains("CHAR") || t.contains("CLOB") || t.contains("TEXT") {
+        Affinity::Text
+    } else if t.contains("BLOB") || t.trim().is_empty() {
+        Affinity::Blob
+    } else if t.contains("REAL") || t.contains("FLOA") || t.contains("DOUB") {
+        Affinity::Real
+    } else {
+        Affinity::Numeric
+    }
+}
+
+/// Afinidade de cada coluna de um `CREATE TABLE`, pela ordem das colunas.
+pub(crate) fn column_affinities(sql: &str) -> Vec<Affinity> {
+    column_defs(sql).iter().map(|d| affinity_of(&decl_type(d))).collect()
+}
+
 pub(crate) fn column_meta(sql: &str) -> (Vec<ColDefault>, Vec<bool>) {
     let defs = column_defs(sql);
     let defaults = defs.iter().map(|d| parse_default(d)).collect();
@@ -169,6 +201,16 @@ impl Db {
     /// Os nomes das colunas de `table`.
     pub fn columns(&self, table: &str) -> Result<Vec<String>, String> {
         Ok(self.table_def(table)?.columns)
+    }
+
+    /// Afinidade de cada coluna de `table` (para comparações à maneira do SQLite).
+    pub(crate) fn affinities(&self, table: &str) -> Result<Vec<Affinity>, String> {
+        for (name, (typ, _, sql)) in self.master_full()? {
+            if typ == "table" && name == table {
+                return Ok(column_affinities(&sql));
+            }
+        }
+        Err(format!("sqlite: tabela `{table}` não existe"))
     }
 
     /// Todas as linhas de `table` (cada linha = vetor de células, por ordem de coluna).
