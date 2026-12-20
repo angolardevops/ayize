@@ -2618,9 +2618,8 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     /// Emite uma função C-ABI `int main()` que chama `ayize_main` e:
-    ///   - para um retorno ESCALAR (int/float/bool): formata o resultado como a `Debug` de
-    ///     `Value` (`Int(..)`/`Float(..)`/`Bool(..)`) e imprime-o via `printf` — comportamento
-    ///     da Fase 3, para um `main` que devolve um escalar;
+    ///   - para um retorno ESCALAR (int/float/bool): imprime o resultado pelas funções de
+    ///     `print` do runtime — o mesmo texto do `ayize run`;
     ///   - para um retorno UNIDADE (`fn main() { print(...) }`): apenas chama `ayize_main`
     ///     (os `print` já produziram a saída) e devolve 0 — sem formatar nada.
     ///
