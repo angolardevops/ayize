@@ -22,12 +22,6 @@ use ayize_parser::ast::{Block, Expr, InterpPart, Pattern, SelectOp, Stmt};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-/// Stack das threads-worker (`parallel.map`/`parallel.go`). Igual ao stack da thread
-/// principal do interpretador (ver `ayize-driver`): garante **paridade de profundidade
-/// de recursão** — o que corre na thread principal corre num worker. Em Linux é memória
-/// virtual (reservada, não comprometida), por isso é barato mesmo com muitos workers.
-const WORKER_STACK: usize = 512 * 1024 * 1024;
-
 /// Espelho `Send` do subconjunto seguro de `Value`. Tudo aqui é `Send` (sem `Rc`):
 /// dados por valor, ponteiros de função (que são `Send`) e closures com o corpo (AST,
 /// `Send`) + as suas capturas já em `SendValue`. Partilhado com o módulo `queue`
@@ -159,7 +153,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
         let mut handles = Vec::new();
         for chunk in elems.chunks(per) {
             let h = std::thread::Builder::new()
-                .stack_size(WORKER_STACK)
+                .stack_size(crate::eval::EVAL_STACK)
                 .spawn_scoped(scope, move || run_chunk(sf, chunk))
                 .expect("spawn parallel.map worker");
             handles.push(h);
@@ -502,7 +496,7 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
     }
     let sf = to_send(f).map_err(|e| format!("go: a função {e}"))?;
     let handle = std::thread::Builder::new()
-        .stack_size(WORKER_STACK)
+        .stack_size(crate::eval::EVAL_STACK)
         .spawn(move || -> Result<SendValue, String> {
             let func = from_send(&sf);
             match crate::eval::call(func, vec![]) {
