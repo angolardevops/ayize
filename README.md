@@ -225,7 +225,7 @@ ayize/
 | **Stack de IA** | autograd reverse-mode com *gradient checking*, GPT/Llama (RMSNorm, RoPE, SwiGLU, GQA), Adam, LoRA, KV-cache; pesos HF/safetensors/GGUF; tokenizers BPE e SentencePiece | núcleo tensorial em `f64` no host; modelos treinados até hoje na ordem de 10⁴ parâmetros |
 | **GPU** | wgpu (Vulkan/Metal/DX12) e CUDA (NVRTC, sem SDK); flash-attention fwd+bwd, int8 e f16/bf16 GEMM, treino residente — features `gpu` / `gpu-cuda` | kernels `f32` sem tiling afinado; sem treino em precisão mista |
 | **Escala** | colectivas TCP (estrela e ring), MPI, ZeRO-1 | sem NCCL nem ZeRO-2/3 |
-| **Energia** | `ayize bench train` mede J/token (IOReport em macOS, RAPL em Linux) — [linha de base](docs/BENCHMARKS.md) | sem NVML; só o CPU tem linha de base |
+| **Energia** | `ayize bench train` mede J/token (IOReport em macOS; RAPL e NVML em Linux) — [linha de base](docs/BENCHMARKS.md) | NVML (GPUs NVIDIA) implementado mas não validado em hardware; só o CPU tem linha de base |
 | **NPU, execução CPU+GPU conjunta** | — | não implementado |
 
 O que falta para treinar modelos de centenas de milhões a milhares de milhões de parâmetros — e
