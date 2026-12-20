@@ -907,8 +907,13 @@ GPT-2/Llama-3/…). `encode`/`decode` validados **bit-a-bit** contra a lib `toke
 |---|---|
 | `bpe.from_file(path) -> Result<Bpe>` | carrega de um `tokenizer.json` (modelo BPE byte-level) |
 
-**`Bpe` (HF)** — `encode(text: string) -> list[int]`, `decode(ids: list[int]) -> string`,
-`vocab_size() -> int`.
+**`Bpe` (HF)** — `encode(text: string) -> list[int]`, `encode_ordinary(text: string) -> list[int]`,
+`decode(ids: list[int]) -> string`, `vocab_size() -> int`.
+
+`encode` reconhece os tokens especiais do ficheiro (`added_tokens`, ex.: `<|endoftext|>` → 50256
+no GPT-2), como o `tokenizers`. `encode_ordinary` trata-os como texto comum: usa-o para texto de
+utilizadores, para que ninguém injecte um token de controlo. Validação contra o HuggingFace em
+[VALIDACAO.md](VALIDACAO.md#tokenizer-bpe-do-gpt-2-2026-12-21).
 
 ### `spm`
 Carrega um tokenizer **SentencePiece** (`tokenizer.model` — Llama-1/2, Mistral), modo

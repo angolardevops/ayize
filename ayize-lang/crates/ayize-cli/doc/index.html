@@ -2228,12 +2228,19 @@ fn main() {
   <tr><td><code>spm.from_file(path) -&gt; Result&lt;Spm&gt;</code></td><td>SentencePiece (<code>tokenizer.model</code> — Llama-1/2, Mistral)</td></tr>
 </table>
 <p>Ambos: <code>encode(text) -&gt; list[int]</code>, <code>decode(ids) -&gt; string</code>,
-<code>vocab_size() -&gt; int</code>.</p>
+<code>vocab_size() -&gt; int</code>. No <code>Bpe</code>, <code>encode</code> reconhece os tokens
+especiais do ficheiro (<code>&lt;|endoftext|&gt;</code> no GPT-2 vira o id 50256), como o
+<code>tokenizers</code> do HuggingFace. Para texto de utilizadores, usa
+<code>encode_ordinary(text)</code>: trata esses tokens como texto comum e impede a injecção de
+tokens de controlo. Validado contra o HuggingFace com o vocabulário do GPT-2: os mesmos ids em
+2104 textos (~208 mil tokens), ver <code>docs/VALIDACAO.md</code>.</p>
 <pre><code>import bpe
 fn main() {
     let tok = bpe.from_file("tokenizer.json")?     // GPT-2 / Llama-3
     let ids = tok.encode("Ayize is AI-native")
     print(tok.decode(ids))                          // round-trip bit-a-bit
+    print(tok.encode("<|endoftext|>"))              // [50256]: token especial
+    print(tok.encode_ordinary("<|endoftext|>"))     // 7 ids: texto comum
 }</code></pre>
 
 <h3 id="gguf" class="mod-h">gguf / onnx / dlpack <span class="badge">IA</span></h3>

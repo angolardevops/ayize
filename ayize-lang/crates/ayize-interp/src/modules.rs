@@ -6060,10 +6060,12 @@ fn hf_bpe_from_file(args: &[Value]) -> Result<Value, String> {
 
 fn hf_bpe_method(t: &ayize_stdlib::bpe::Bpe, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
-        // .encode(text) → list[int] (ids do tokenizer)
-        "encode" => {
-            let text = arg_str(args, 0, "encode")?;
-            let ids = t.encode(&text).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+        // .encode(text) → list[int] (ids do tokenizer; os tokens especiais do ficheiro contam)
+        // .encode_ordinary(text) → idem, mas `<|endoftext|>` & c. são texto comum
+        "encode" | "encode_ordinary" => {
+            let text = arg_str(args, 0, method)?;
+            let ids = if method == "encode" { t.encode(&text) } else { t.encode_ordinary(&text) }
+                .map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
             Ok(Value::List(Rc::new(std::cell::RefCell::new(ids.into_iter().map(|n| Value::Int(n as i64)).collect()))))
         }
         // .decode(ids) → string
@@ -6074,7 +6076,7 @@ fn hf_bpe_method(t: &ayize_stdlib::bpe::Bpe, method: &str, args: &[Value]) -> Re
             Ok(Value::Str(Rc::new(s)))
         }
         "vocab_size" => Ok(Value::Int(t.vocab_size() as i64)),
-        other => Err(format!("{}: Bpe has no method `{other}` (try encode/decode/vocab_size)", Code::E0542.as_str())),
+        other => Err(format!("{}: Bpe has no method `{other}` (try encode/encode_ordinary/decode/vocab_size)", Code::E0542.as_str())),
     }
 }
 
