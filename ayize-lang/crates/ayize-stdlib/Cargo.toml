@@ -41,5 +41,5 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-native-certs = "0.8"
 ayize-hal = { path = "../ayize-hal", optional = true }
 # Interop colunar (feature `parquet`). default-features=false p/ evitar arrastar tudo.
-arrow = { version = "53", optional = true, default-features = false }
-parquet = { version = "53", optional = true, default-features = false, features = ["arrow", "snap"] }
+arrow = { version = "60", optional = true, default-features = false }
+parquet = { version = "60", optional = true, default-features = false, features = ["arrow", "snap"] }

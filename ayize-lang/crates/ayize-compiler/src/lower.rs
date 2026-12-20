@@ -2777,7 +2777,7 @@ fn lower_expr_mir(ctx: &mut Ctx, e: &Expr) -> MVal {
 /// - `Text(s)` → `StrConst(s)`;
 /// - `Expr(e)` → baixa `e`; se já é `Str`, usa-se directamente; se é escalar
 ///   (`I64`/`F64`/`Bool`), insere-se um `ToStr` (formatação == `Display` do interpretador);
-///   qualquer outro tipo (lista/tuplo/struct/dynamic) → `poison` (a interpolação inteira
+///   `Dynamic` e listas rendem-se por `DynToStr`; qualquer outro tipo (tuplo/struct) → `poison` (a interpolação inteira
 ///   vira `Dynamic`: fallback no JIT, erro limpo no AOT).
 ///
 /// Concatena tudo por ordem. Uma interpolação vazia ou só-texto colapsa numa só `StrConst`
@@ -2805,7 +2805,15 @@ fn lower_interp(ctx: &mut Ctx, parts: &[InterpPart]) -> MVal {
                     ),
                     // valor dinâmico (`AyValue`) → `DynToStr` (Display idêntico ao interp).
                     Ty::Dynamic => ctx.b.emit(MInst::DynToStr { value: v }, Ty::Str),
-                    // tuplos/structs/listas escalares → a interpolação inteira é fallback.
+                    // listas (ex.: o resultado de `xs.map(f)`) → boxa-se e rende pelo mesmo Display.
+                    Ty::List(_) => {
+                        let boxed = list_to_dynamic(ctx, v, &ty);
+                        if ctx.poisoned {
+                            return boxed;
+                        }
+                        ctx.b.emit(MInst::DynToStr { value: boxed }, Ty::Str)
+                    }
+                    // tuplos/structs → a interpolação inteira é fallback.
                     _ => return ctx.poison(),
                 }
             }
@@ -3266,7 +3274,28 @@ fn lower_print(ctx: &mut Ctx, args: &[Expr]) -> MVal {
             }
             ctx.b.emit(MInst::DynPrint { value: bv }, Ty::Unit)
         }
+        // listas → o mesmo caminho da interpolação (`"${xs}"`).
+        Ty::List(_) => {
+            let bv = list_to_dynamic(ctx, v, &ty);
+            if ctx.poisoned {
+                return bv;
+            }
+            ctx.b.emit(MInst::DynPrint { value: bv }, Ty::Unit)
+        }
         _ => ctx.poison(),
+    }
+}
+
+/// Converte uma lista nativa num `AyValue` dinâmico, para a render com o `Display` do runtime
+/// (idêntico ao do interpretador). Uma lista escalar passa por `ScalarListToDyn` (não guarda o
+/// tipo por-slot); uma `List(Dynamic)` só embrulha o handle. Outros elementos → fallback.
+fn list_to_dynamic(ctx: &mut Ctx, v: MVal, ty: &Ty) -> MVal {
+    match ty {
+        Ty::List(e) if matches!(**e, Ty::I64 | Ty::F64) => {
+            let elem_is_float = matches!(**e, Ty::F64);
+            ctx.b.emit(MInst::ScalarListToDyn { list: v, elem_is_float }, Ty::Dynamic)
+        }
+        _ => ctx.box_to_dynamic(v),
     }
 }
 

@@ -133,7 +133,7 @@ O valor de retorno de `main` é impresso quando não é `nil` (útil para
 
 ```console
 $ ayize run examples/fib.az
-Int(55)
+55
 ```
 
 **`--jit`** tenta o backend compilado (JIT LLVM) para o subconjunto numérico e
@@ -143,7 +143,7 @@ por isso cai sempre no interpretador — mas o resultado é o mesmo:
 ```console
 $ ayize run --jit fib.az
 [jit: binário sem suporte JIT (rebuild com `--features jit`) — a interpretar]
-Int(55)
+55
 ```
 
 ### `check`
@@ -414,7 +414,7 @@ Usage: ayize build --native [FICHEIRO] [-o OUT]
 $ ayize build --native fib.az -o fib
 built native binary → fib
 $ ./fib
-Int(6765)
+6765
 ```
 
 Desde a **Fase 4** (1.ª fatia), `--native` também suporta **strings** e **`print`** — um

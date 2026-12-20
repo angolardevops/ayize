@@ -179,6 +179,15 @@ const CORPUS: &[(&str, &str)] = &[
         "fn echo(s: string) -> string { return s }\nfn main() -> string { return echo(\"x\" + \"y\") }\n",
     ),
     // ── interpolação de string (AEP-0019 Fase 4): fold de StrConcat + ToStr ──
+    // listas dentro de `${}` (escalar e o resultado de um HOF) rendem-se pelo Display dinâmico.
+    (
+        "interp_lista_escalar",
+        "fn main() -> string { let xs = [1, 2, 3]  return \"xs = ${xs}\" }\n",
+    ),
+    (
+        "interp_lista_hof",
+        "fn main() -> string { let xs = [1, 2, 3]  return \"r = ${xs.map(fn(x) => x * 2)}\" }\n",
+    ),
     (
         "interp: int",
         "fn main() -> string { let n = 3  return \"n = ${n}, sq = ${n * n}\" }\n",
@@ -480,13 +489,8 @@ fn fallback_programs_lower_to_unsupported_and_eval_refuses() {
     // NOTA (Fase 4, fatia AyValue): strings simples, interpolação de escalares/strings, listas
     // escalares homogéneas E AGORA os valores DINÂMICOS/HETEROGÉNEOS (listas mistas/de strings,
     // index/len/for/push sobre `List(Dynamic)`) JÁ NÃO são fallback — entram no subset. Estes
-    // casos cobrem o que CONTINUA genuinamente fora: interpolação de uma lista ESCALAR (sem
-    // tag de payload), lista vazia (tipo desconhecido), Result/`?` e um tipo nomeado desconhecido.
+    // casos cobrem o que CONTINUA genuinamente fora: lista vazia (tipo desconhecido), Result/`?` e um tipo nomeado desconhecido.
     let cases: &[(&str, &str)] = &[
-        (
-            "interpolação de uma lista escalar (List(I64), não-dinâmica)",
-            "fn main() -> string { let xs = [1, 2, 3]  return \"xs = ${xs}\" }\n",
-        ),
         (
             "lista vazia (tipo desconhecido)",
             "fn main() -> int { let xs = []  return xs.len() }\n",

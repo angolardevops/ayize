@@ -141,12 +141,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ayize-lang
-      - name: cargo test jit_equivalence --features jit
+      - name: cargo test jit_equivalence + aot_native --features jit
         env:
           LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
           # The LLVM JIT segfaults with thin-LTO; build it with LTO off (see CONTRIBUTING).
           CARGO_PROFILE_RELEASE_LTO: "off"
-        run: cargo test -p ayize-cli --test jit_equivalence --features jit
+        run: cargo test -p ayize-cli --test jit_equivalence --test aot_native --features jit --no-fail-fast
 
   # --- Fuzz smoke: hostile-input robustness ----------------------------------
   # The stdlib config/weight parsers (json/toml/yaml/gguf/onnx/safetensors/...)
