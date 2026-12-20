@@ -1,0 +1,22 @@
+import linalg
+
+// O limiar de despacho GPU (m·n·k) é configurável e consultável — nunca uma troca silenciosa.
+fn main() {
+    let omissao = linalg.gpu_threshold()
+    print("omissao:", omissao)
+
+    // set devolve o valor anterior; get vê o novo.
+    let antes = linalg.set_gpu_threshold(1073741824)
+    print("anterior:", antes == omissao, "activo:", linalg.gpu_threshold())
+
+    // Com o limiar alto, uma matmul 64³ (= limiar por omissão) fica no CPU (f64 exacto).
+    let a = linalg.full([64, 64], 0.5)
+    let b = linalg.full([64, 64], 2.0)
+    print("soma:", (a @ b).sum())
+
+    // 0 = tudo elegível para a GPU; repõe-se o valor original no fim.
+    linalg.set_gpu_threshold(0)
+    print("zero:", linalg.gpu_threshold())
+    linalg.set_gpu_threshold(omissao)
+    print("reposto:", linalg.gpu_threshold() == omissao)
+}

@@ -72,19 +72,27 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 
 ## O que ainda NÃO está coberto (honesto)
 
-- **Auditoria de 2026-12 — itens ainda abertos** (os críticos e os altos foram corrigidos):
-  - a preempção do `spawn` é cooperativa (pontos de cedência em ciclos e chamadas, e as
-    chamadas bloqueantes da stdlib libertam o escalonador); código nativo longo sem I/O
-    (p. ex. um `@` enorme) ainda segura o token. Os canais nunca são libertados, e cada módulo
-    `.az` importado mantém um ciclo de memória por `spawn`;
+- **Auditoria de 2026-12 — itens ainda abertos** (os críticos, altos e médios foram corrigidos):
+  - a preempção do `spawn` é cooperativa: código nativo longo sem I/O (p. ex. um `@` enorme)
+    ainda segura o token, e `gpt.train_distributed` não liberta o escalonador;
+  - os ids de canal nunca são reutilizados (um handle `Value::Channel` não tem contagem de
+    referências); o buffer de um canal fechado e drenado é libertado, ficam ~64 B por canal;
   - a verificação de tipos em runtime é superficial: `[int]` não percorre os elementos, e os
     nomes de tipos da stdlib (`Tensor`, `Frame`) não são verificados;
   - a privacidade entre módulos é por convenção de nome (`_x`), não por palavra-chave;
-  - no AOT, um overflow/divisão por zero/índice inválido não termina o programa no ponto do
-    erro: a execução continua até ao fim de `main` (os efeitos de stdlib ficam bloqueados);
-  - `e2e.shell`/`e2e.spawn`, os drivers postgres/mysql e o transporte TCP ainda não libertam o
-    escalonador enquanto esperam;
-  - o leitor `sql.sqlite(path)` não detecta uma BD com `-wal` pendente.
+  - CUDA: uma forma inválida é detectada antes da GPU mas ainda termina com pânico, e os erros
+    do driver (`ck`) também — a API pública devolve valores, não `Result`;
+  - o escritor SQLite reescreve a BD em cada chamada a `sqlite_exec` (usa `sqlite_exec_many`
+    para cargas em massa), e não interopera com os locks do `sqlite3`;
+  - `sql.sqlite_exec_many` ainda não existe no AOT.
+
+- **Backend nativo (auditoria 2026-12):** um overflow, divisão por zero ou índice inválido
+  PÁRA o código compilado no ponto do erro, como o interpretador: o binário AOT aborta logo
+  (exit 1) e, no JIT, cada função regressa até `main`, que re-executa no interpretador (sem
+  efeitos prévios) ou reporta. Nada do que viria depois corre — nem um `print`. O AOT só liga uma biblioteca de runtime com o
+  carimbo de ABI da versão compilada; o objecto intermédio é um temporário privado (0700,
+  `O_EXCL`); em Linux o binário é PIE com `relro`, `now` e `noexecstack`; o linker é `$CC` ou
+  `cc`, sem cadeia de alternativas.
 
 - **Fuzzing contínuo em CI / com cobertura guiada:** os testes de *fuzz* dos parsers são
   deterministas e **bounded** (poucos milhares de iterações, inputs pequenos, para o

@@ -16,12 +16,14 @@ pub fn mean(xs: &[f64]) -> Option<f64> {
     }
 }
 
-/// Mínimo / máximo (NaN-safe via `total`-less fold). `None` se vazio.
+/// Mínimo / máximo. `None` se vazio. Um NaN **propaga** (como `numpy.min`/`max`):
+/// antes `f64::min`/`max` ignoravam-no e `max([NaN, 1, 2])` dava 2 — um dado inválido
+/// desaparecia em silêncio.
 pub fn min(xs: &[f64]) -> Option<f64> {
-    xs.iter().copied().reduce(f64::min)
+    xs.iter().copied().reduce(|a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { a.min(b) })
 }
 pub fn max(xs: &[f64]) -> Option<f64> {
-    xs.iter().copied().reduce(f64::max)
+    xs.iter().copied().reduce(|a, b| if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) })
 }
 
 /// Variância populacional (`sample = false`, ÷N) ou amostral (`sample = true`, ÷N-1).
@@ -42,20 +44,25 @@ pub fn std(xs: &[f64], sample: bool) -> Option<f64> {
 }
 
 /// Quantil `q ∈ [0,1]` por interpolação linear (método "linear"/R-7). `None` se vazio
-/// ou `q` fora de [0,1].
+/// ou `q` fora de [0,1]. Com algum NaN o resultado é NaN (como `numpy.quantile`);
+/// antes o `sort_by(partial_cmp…unwrap_or(Equal))` deixava a ordem indefinida e a
+/// mediana de `[5, NaN, 1, 3, 2, NaN, 4]` saía 2.0.
 pub fn quantile(xs: &[f64], q: f64) -> Option<f64> {
     if xs.is_empty() || !(0.0..=1.0).contains(&q) {
         return None;
     }
+    if xs.iter().any(|x| x.is_nan()) {
+        return Some(f64::NAN);
+    }
     let mut s: Vec<f64> = xs.to_vec();
-    s.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    s.sort_by(f64::total_cmp);
     if s.len() == 1 {
         return Some(s[0]);
     }
     let pos = q * (s.len() - 1) as f64;
     let lo = pos.floor() as usize;
     let frac = pos - lo as f64;
-    if lo + 1 < s.len() {
+    if lo + 1 < s.len() && frac > 0.0 {
         Some(s[lo] + frac * (s[lo + 1] - s[lo]))
     } else {
         Some(s[lo])
@@ -93,6 +100,19 @@ pub fn correlation(xs: &[f64], ys: &[f64]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audit_nan_propaga() {
+        let n = f64::NAN;
+        assert!(max(&[n, 1.0, 2.0]).unwrap().is_nan());
+        assert!(max(&[1.0, n, 2.0]).unwrap().is_nan());
+        assert!(min(&[1.0, 2.0, n]).unwrap().is_nan());
+        assert!(median(&[5.0, n, 1.0, 3.0, 2.0, n, 4.0]).unwrap().is_nan());
+        assert!(quantile(&[3.0, n, 1.0], 0.0).unwrap().is_nan());
+        assert_eq!(max(&[1.0, 3.0, 2.0]), Some(3.0));
+        assert_eq!(median(&[3.0, -0.0, 1.0]), Some(1.0));
+        assert_eq!(quantile(&[f64::INFINITY, 1.0, f64::NEG_INFINITY], 0.0), Some(f64::NEG_INFINITY));
+    }
 
     fn approx(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-9

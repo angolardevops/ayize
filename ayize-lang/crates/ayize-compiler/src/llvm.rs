@@ -91,7 +91,7 @@ pub enum JitRun {
 pub fn jit_run(src: &str) -> JitRun {
     let Some(cg_src) = jit_prepare_mir(src) else { return JitRun::NotCompiled };
     let context = Context::create();
-    let Some(cg) = Codegen::new(&context, &cg_src) else { return JitRun::NotCompiled };
+    let Some(cg) = Codegen::new(&context, &cg_src, false) else { return JitRun::NotCompiled };
     cg.run_main()
 }
 
@@ -190,7 +190,8 @@ pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), St
     };
 
     let context = Context::create();
-    let cg = Codegen::new(&context, &mir)
+    // AOT: aborta no ponto do erro (ver `Codegen::trap_on_error`).
+    let cg = Codegen::new(&context, &mir, true)
         .ok_or_else(|| "native build: code generation failed".to_string())?;
     cg.emit_native(out_path, main_ret)
 }
@@ -215,10 +216,69 @@ struct Codegen<'ctx> {
     struct_tys: Vec<StructType<'ctx>>,
     /// Flag global `i32` de overflow/erro de divisão (ver `checked`/`checked_div`).
     overflow: PointerValue<'ctx>,
+    /// Depois de cada instrução que pode falhar, o código verifica os flags de erro e PÁRA logo ali,
+    /// como o interpretador. Antes continuava até ao fim de `main` com valores-substituto
+    /// (`0`/`nil`): um ciclo cuja condição dependesse deles nunca terminava (auditoria C2).
+    /// - AOT (`true`): aborta (`ayize_rt_abort_error`, noreturn).
+    /// - JIT (`false`): a função REGRESSA já (com `nil`/zero, sem os releases de fim — o programa
+    ///   está a falhar); o chamador verifica o flag a seguir ao `Call` e regressa também, até `main`,
+    ///   onde o `run_main` decide entre re-executar no interpretador e reportar (H1).
+    trap_on_error: bool,
+}
+
+/// Que flag de erro uma instrução pode acender — decide a verificação emitida a seguir a ela no
+/// AOT (`trap_on_error`). `Checked`: só o flag de aritmética/índice verificado (`ayize_overflow`,
+/// um `load` barato). `Dynamic`: o flag de erro dinâmico do runtime (`ayize_rt_dyn_error()`, uma
+/// chamada) — e também o verificado, porque a mesma instrução pode acender ambos. `None`:
+/// instruções que não falham (constantes, loads/stores, construtores, boxing, prints).
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum ErrorSite {
+    None,
+    Checked,
+    Dynamic,
+}
+
+fn error_site(inst: &Inst, aot: bool) -> ErrorSite {
+    match inst {
+        // `Call` de uma função Ayize: no AOT um erro lá dentro já abortou no próprio callee; no JIT
+        // o callee REGRESSOU cedo com o flag aceso — o chamador tem de parar também.
+        Inst::Call { .. } if aot => ErrorSite::None,
+        Inst::Call { .. } => ErrorSite::Dynamic,
+        Inst::Binary { .. } | Inst::Unary { .. } | Inst::ListGet { .. } | Inst::ListSet { .. } => {
+            ErrorSite::Checked
+        }
+        Inst::ConstInt(_)
+        | Inst::ConstFloat(_)
+        | Inst::ConstBool(_)
+        | Inst::Cmp { .. }
+        | Inst::IntToFloat(_)
+        | Inst::Load(_)
+        | Inst::Store { .. }
+        | Inst::StructMake { .. }
+        | Inst::StructGet { .. }
+        | Inst::StructSet { .. }
+        | Inst::TupleMake { .. }
+        | Inst::TupleExtract { .. }
+        | Inst::StrConst(_)
+        | Inst::StrConcat { .. }
+        | Inst::StrEq { .. }
+        | Inst::ToStr { .. }
+        | Inst::Print { .. }
+        | Inst::ListNew { .. }
+        | Inst::ListLen { .. }
+        | Inst::ListPush { .. }
+        | Inst::Box { .. }
+        | Inst::BoxNil
+        | Inst::Capture { .. }
+        | Inst::ClosureNew { .. } => ErrorSite::None,
+        // tudo o que passa pelo runtime dinâmico ou pela ponte da stdlib pode acender o flag
+        // dinâmico (tipo errado, chave inexistente, índice, aridade, Err da stdlib, …).
+        _ => ErrorSite::Dynamic,
+    }
 }
 
 impl<'ctx> Codegen<'ctx> {
-    fn new(ctx: &'ctx Context, mir: &'ctx MirProgram) -> Option<Self> {
+    fn new(ctx: &'ctx Context, mir: &'ctx MirProgram, trap_on_error: bool) -> Option<Self> {
         let module = ctx.create_module("ayize");
         let builder = ctx.create_builder();
         let i32t = ctx.i32_type();
@@ -287,6 +347,7 @@ impl<'ctx> Codegen<'ctx> {
             funcs,
             struct_tys,
             overflow,
+            trap_on_error,
         };
 
         // 2) gera os corpos.
@@ -374,6 +435,7 @@ impl<'ctx> Codegen<'ctx> {
             let mut owned_tmps: Vec<(BasicValueEnum, Ty)> = Vec::new();
             for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
                 let produced = self.gen_inst(f, inst, &mut values, &local_ptrs, env_ptr)?;
+                self.trap_if_error(error_site(inst, self.trap_on_error))?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
                     if inst_owns_ref(self.mir, inst) {
@@ -801,6 +863,10 @@ impl<'ctx> Codegen<'ctx> {
                 } else {
                     v.into()
                 };
+                // O `print` também é um efeito: o runtime suprime-o depois de um erro (overflow,
+                // divisão por zero, índice inválido), como a ponte da stdlib — antes imprimia o
+                // valor-substituto (`0`) de um acesso inválido.
+                self.note_checked_flag()?;
                 let pf = self.module.get_function(fname)?;
                 self.builder.build_call(pf, &[arg], "print").ok()?;
                 Some(None) // efeito; o valor SSA (Unit) nunca é lido
@@ -2267,6 +2333,70 @@ impl<'ctx> Codegen<'ctx> {
         Some(phi.as_basic_value().into_int_value())
     }
 
+    /// Se a instrução acabada de emitir acendeu um flag de erro, PÁRA já (ver `trap_on_error`):
+    /// no AOT um bloco frio chama `ayize_rt_abort_error` (noreturn) com o código E05xx dinâmico se
+    /// houver, senão `0` (aritmética/índice verificado); no JIT regressa da função. Deixa o builder
+    /// num bloco de continuação. Não emite nada para `ErrorSite::None`. Aceso o flag, a execução
+    /// pára — nunca há código depois dele a correr com o flag já aceso, por isso basta `!= 0`.
+    fn trap_if_error(&self, site: ErrorSite) -> Option<()> {
+        if site == ErrorSite::None {
+            return Some(());
+        }
+        let (i32t, i64t) = (self.ctx.i32_type(), self.ctx.i64_type());
+        let bd = &self.builder;
+        let flag = bd.build_load(i32t, self.overflow, "trap.ofl").ok()?.into_int_value();
+        let mut bad = bd.build_int_compare(IntPredicate::NE, flag, i32t.const_zero(), "trap.chk").ok()?;
+        let mut code = i64t.const_zero();
+        if site == ErrorSite::Dynamic {
+            let dynf = self.module.get_function("ayize_rt_dyn_error")?;
+            let dyn_code = bd
+                .build_call(dynf, &[], "trap.dyn")
+                .ok()?
+                .try_as_basic_value()
+                .left()?
+                .into_int_value();
+            let dyn_bad = bd.build_int_compare(IntPredicate::NE, dyn_code, i64t.const_zero(), "trap.dynchk").ok()?;
+            bad = bd.build_or(bad, dyn_bad, "trap.any").ok()?;
+            code = bd.build_select(dyn_bad, dyn_code, code, "trap.code").ok()?.into_int_value();
+        }
+        let func = bd.get_insert_block()?.get_parent()?;
+        let trap_bb = self.ctx.append_basic_block(func, "rt_trap");
+        let cont_bb = self.ctx.append_basic_block(func, "rt_cont");
+        bd.build_conditional_branch(bad, trap_bb, cont_bb).ok()?;
+        bd.position_at_end(trap_bb);
+        if self.trap_on_error {
+            let abort = self.module.get_function("ayize_rt_abort_error")?;
+            bd.build_call(abort, &[code.into()], "trap.abort").ok()?;
+            bd.build_unreachable().ok()?;
+        } else {
+            match func.get_type().get_return_type() {
+                None => bd.build_return(None).ok()?,
+                Some(t) => {
+                    let v = self.early_return_value(t);
+                    bd.build_return(Some(&v)).ok()?
+                }
+            };
+        }
+        bd.position_at_end(cont_bb);
+        Some(())
+    }
+
+    /// O valor devolvido por uma função que pára num erro (JIT): `nil` para um `AyValue`
+    /// (`{tag, payload}`), zero para o resto. Nunca é lido — o chamador também pára —, mas um
+    /// `nil` é o valor menos surpreendente se a ponte da stdlib (um callback) o vir.
+    fn early_return_value(&self, t: BasicTypeEnum<'ctx>) -> BasicValueEnum<'ctx> {
+        let i64t = self.ctx.i64_type();
+        if let BasicTypeEnum::StructType(st) = t {
+            let is_ayvalue = st.count_fields() == 2
+                && st.get_field_types().iter().all(|f| *f == BasicTypeEnum::IntType(i64t));
+            if is_ayvalue {
+                let nil_tag = i64t.const_int(ayize_rt::TAG_NIL as u64, false);
+                return st.const_named_struct(&[nil_tag.into(), i64t.const_zero().into()]).into();
+            }
+        }
+        t.const_zero()
+    }
+
     /// Copia o flag de operações verificadas deste módulo (`ayize_overflow`: overflow, div-por-zero,
     /// índice OOB) para o runtime (`ayize_rt_note_checked_flag`) ANTES de uma chamada à ponte da
     /// stdlib. A ponte (`ayize_rt_call`/`ayize_rt_method`) consulta `ayize_rt_error_pending` e recusa
@@ -2680,9 +2810,11 @@ impl<'ctx> Codegen<'ctx> {
         if std::env::var("AYIZE_DUMP_IR").is_ok() {
             eprintln!("{}", self.module.print_to_string().to_string());
         }
-        // Emite o ficheiro-objecto para um temporário irmão do binário.
-        let obj_path = out_path.with_extension("o");
-        tm.write_to_file(&self.module, FileType::Object, &obj_path)
+        // Emite o ficheiro-objecto para um temporário ÚNICO num directório privado (auditoria M3:
+        // antes era `<out>.o` ao lado do binário — apagava um ficheiro do utilizador com esse nome).
+        // Removido no `Drop` do `ObjTemp` (no fim desta função, com sucesso ou erro).
+        let obj = crate::native_link::ObjTemp::create()?;
+        tm.write_to_file(&self.module, FileType::Object, obj.path())
             .map_err(|e| format!("native build: object emission failed: {e}"))?;
 
         // Escolhe a staticlib do runtime a ligar:
@@ -2690,24 +2822,19 @@ impl<'ctx> Codegen<'ctx> {
         //     que embute interp+stdlib + reexporta TODOS os símbolos `ayize_rt_*` (puxa o `ayize-rt`);
         //   - senão → a `libayize_rt.a` "pura" (binário pequeno, core-only).
         let uses_std = mir_uses_stdlib(self.mir);
+        // A staticlib é fixada pelo CARIMBO de ABI (auditoria M2): só se liga uma que contenha o
+        // carimbo do `ayize-rt` (e, para a ponte, o do `ayize-rt-std`) do MESMO build deste compilador.
         let rt_lib = if uses_std {
-            locate_runtime_std_staticlib().ok_or_else(|| {
-                "native build: could not locate libayize_rt_std.a (the stdlib bridge staticlib). \
-                 Build the workspace with `--features jit` so cargo emits it under target/<profile>/."
-                    .to_string()
-            })?
+            crate::native_link::locate_staticlib(
+                "libayize_rt_std",
+                &[ayize_rt_std::ABI_STAMP.as_bytes(), ayize_rt::ABI_STAMP.as_bytes()],
+            )?
         } else {
-            locate_runtime_staticlib().ok_or_else(|| {
-                "native build: could not locate libayize_rt.a (the native runtime staticlib). \
-                 Build the workspace with `--features jit` so cargo emits it under target/<profile>/."
-                    .to_string()
-            })?
+            crate::native_link::locate_staticlib("libayize_rt", &[ayize_rt::ABI_STAMP.as_bytes()])?
         };
 
-        // Liga com o linker do sistema (cc → clang → gcc). Limpa o objecto no fim.
-        let link = link_object(&obj_path, out_path, &rt_lib);
-        let _ = std::fs::remove_file(&obj_path);
-        link
+        // Liga com `$CC` (ou `cc`), com flags de hardening (auditoria M1).
+        crate::native_link::link_object(obj.path(), out_path, &rt_lib)
     }
 
     /// Emite uma função C-ABI `int main()` que chama `ayize_main` e:
@@ -2893,93 +3020,6 @@ impl<'ctx> Codegen<'ctx> {
     }
 }
 
-/// Liga o ficheiro-objecto + a `libayize_rt.a` (runtime nativo) num executável via o linker
-/// C do sistema. Tenta `cc`, depois `clang`, depois `gcc`. A staticlib do runtime é uma
-/// staticlib de Rust — auto-contida exceto pelas libs de sistema que a `std` usa
-/// (libm/pthread/dl), por isso passamo-las explicitamente. Erro claro (com stderr) se
-/// nenhum linker existir ou a linkagem falhar.
-fn link_object(
-    obj_path: &std::path::Path,
-    out_path: &std::path::Path,
-    rt_lib: &std::path::Path,
-) -> Result<(), String> {
-    use std::process::Command;
-    let linkers = ["cc", "clang", "gcc"];
-    let mut last_err = String::new();
-    for linker in linkers {
-        let mut cmd = Command::new(linker);
-        cmd.arg(obj_path)
-            .arg(rt_lib)
-            // libs de sistema de que a staticlib de Rust depende.
-            .args(["-lpthread", "-ldl", "-lm"])
-            .args(platform_link_args())
-            // Remove secções não-alcançáveis e a tabela de símbolos (ver `size_link_args`).
-            .args(size_link_args())
-            .arg("-o")
-            .arg(out_path);
-        let result = cmd.output();
-        match result {
-            Ok(out) if out.status.success() => return Ok(()),
-            Ok(out) => {
-                last_err = format!(
-                    "linker `{linker}` failed:\n{}",
-                    String::from_utf8_lossy(&out.stderr)
-                );
-            }
-            Err(e) => {
-                last_err = format!("could not run linker `{linker}`: {e}");
-            }
-        }
-    }
-    Err(format!(
-        "native build: linking failed (tried cc/clang/gcc). {last_err}"
-    ))
-}
-
-/// Bibliotecas de sistema que só existem numa plataforma. Em macOS, a ponte da stdlib lê os
-/// certificados de confiança do sistema (`rustls-native-certs`) pelas frameworks `Security` e
-/// `CoreFoundation`; o `-dead_strip_dylibs` retira-as de um binário que não as use (core-only).
-fn platform_link_args() -> &'static [&'static str] {
-    if cfg!(target_os = "macos") {
-        &["-framework", "Security", "-framework", "CoreFoundation", "-Wl,-dead_strip_dylibs"]
-    } else {
-        &[]
-    }
-}
-
-/// Opções do linker para um binário pequeno (Fase 5: gestão de tamanho): remover as secções
-/// não-alcançáveis (a cola C + o que o DCE conseguir) e a tabela de símbolos. Um programa que usa a
-/// stdlib encolhe ~50% (~12,6 MB → ~5,8 MB), e os binários de produção são *stripped* por
-/// convenção (como `cargo build --release` com `strip=true`). O `ld64` da Apple não aceita as
-/// opções do GNU ld: `-dead_strip` faz o papel de `--gc-sections`, e `-x` (símbolos locais fora)
-/// o de `-s`, que lá é obsoleto.
-fn size_link_args() -> &'static [&'static str] {
-    if cfg!(target_os = "macos") {
-        &["-Wl,-dead_strip", "-Wl,-x"]
-    } else {
-        &["-Wl,--gc-sections", "-s"]
-    }
-}
-
-/// Localiza a staticlib do runtime nativo emitida pelo cargo. Como `ayize-rt` é uma
-/// DEPENDÊNCIA (não o crate de topo), o cargo emite a sua staticlib em
-/// `target/<profile>/deps/libayize_rt-<hash>.a` (nome com hash). Procuramos, por ordem:
-/// (1) um `libayize_rt.a` "limpo" no directório do executável e no seu pai; (2) o ficheiro
-/// `deps/libayize_rt-*.a` mais recente (o nome com hash do cargo).
-///
-/// A pesquisa parte do directório do executável corrente (`target/<profile>/[deps/]`) e,
-/// como fallback, de `target/{debug,release}` relativo ao manifesto do workspace.
-fn locate_runtime_staticlib() -> Option<std::path::PathBuf> {
-    locate_staticlib("libayize_rt")
-}
-
-/// Localiza a `libayize_rt_std.a` (a ponte da stdlib, AEP-0022) — mesma lógica de
-/// `locate_runtime_staticlib`, com o stem `libayize_rt_std`. Esta staticlib embute o interp+stdlib
-/// (é grande), por isso só se liga quando o programa chama a stdlib.
-fn locate_runtime_std_staticlib() -> Option<std::path::PathBuf> {
-    locate_staticlib("libayize_rt_std")
-}
-
 /// `true` se a MIR contém alguma chamada à stdlib pela ponte (`StdCall`/`StdMethod`, AEP-0022) —
 /// o que decide se o AOT liga `libayize_rt_std.a` (grande) em vez de `libayize_rt.a` (pequena).
 fn mir_uses_stdlib(mir: &MirProgram) -> bool {
@@ -2990,62 +3030,6 @@ fn mir_uses_stdlib(mir: &MirProgram) -> bool {
                 .any(|i| matches!(i, Inst::StdCall { .. } | Inst::StdMethod { .. }))
         })
     })
-}
-
-/// Implementação partilhada de `locate_*_staticlib`: procura `<stem>.a` (nome limpo) e, em
-/// fallback, `<stem>-<hash>.a` (o nome com hash do cargo) nos directórios de target conhecidos.
-fn locate_staticlib(stem: &str) -> Option<std::path::PathBuf> {
-    // Directórios onde procurar (target/<profile> e o seu deps/).
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            dirs.push(dir.to_path_buf());
-            dirs.push(dir.join("deps"));
-            if let Some(parent) = dir.parent() {
-                dirs.push(parent.to_path_buf()); // deps/<bin> → target/<profile>
-                dirs.push(parent.join("deps"));
-            }
-        }
-    }
-    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    if let Some(ws) = here.parent().and_then(|p| p.parent()) {
-        for prof in ["debug", "release"] {
-            dirs.push(ws.join("target").join(prof));
-            dirs.push(ws.join("target").join(prof).join("deps"));
-        }
-    }
-    dirs.dedup();
-
-    // 1) nome limpo.
-    let clean_name = format!("{stem}.a");
-    for d in &dirs {
-        let clean = d.join(&clean_name);
-        if clean.exists() {
-            return Some(clean);
-        }
-    }
-    // 2) nome com hash (`<stem>-<hash>.a`) — escolhe o mais recente.
-    let hash_prefix = format!("{stem}-");
-    let mut best: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    for d in &dirs {
-        let Ok(entries) = std::fs::read_dir(d) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if name.starts_with(&hash_prefix) && name.ends_with(".a") {
-                let mtime = e
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::UNIX_EPOCH);
-                if best.as_ref().is_none_or(|(t, _)| mtime >= *t) {
-                    best = Some((mtime, e.path()));
-                }
-            }
-        }
-    }
-    best.map(|(_, p)| p)
 }
 
 /// Liga, no JIT, cada símbolo `ayize_rt_*` declarado no módulo ao endereço da função Rust
@@ -3939,6 +3923,26 @@ mod tests {
         assert_eq!(jit_run("fn main() -> int { return 2 }"), JitRun::Ran(JitValue::Int(2)));
         // fora do subset: nada correu.
         assert_eq!(jit_run("fn main() -> int { return \"x\" }"), JitRun::NotCompiled);
+    }
+
+    #[test]
+    fn jit_para_no_ponto_do_erro() {
+        // auditoria C2: depois de um erro, o código compilado REGRESSA já (também através de
+        // chamadas) em vez de continuar com o valor-substituto. Cada programa tem um ciclo
+        // infinito a seguir ao erro: o teste só termina se o JIT parar no erro.
+        let _guard = LEAK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        for src in [
+            "fn main() -> int { let xs = [1, 2]  let k = xs[5]  let mut i = 0  while k == 0 { i = i + 1 }  return i }",
+            "fn f(a: int, b: int) -> int { return a / b }\nfn main() -> int { let r = f(1, 0)  let mut n = 0  while r == 0 { n = n + 1 }  return n }",
+            "fn g(x: int) -> int { return x + 1 }\nfn main() -> int { let r = g(9223372036854775807)  let mut n = 0  while r < 0 { n = n + 1 }  return n }",
+        ] {
+            ayize_rt::ayize_rt_dyn_error_clear();
+            assert!(
+                matches!(jit_run(src), JitRun::RuntimeError { effects: false, .. }),
+                "deve falhar sem efeitos: {src}"
+            );
+        }
+        ayize_rt::ayize_rt_dyn_error_clear();
     }
 
     /// Corre `src` por JIT e devolve a variação do contador de objectos vivos do runtime

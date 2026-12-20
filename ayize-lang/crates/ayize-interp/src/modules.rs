@@ -219,6 +219,8 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("randn", la_randn),
                 ("num_threads", la_num_threads),
                 ("device", la_device),
+                ("gpu_threshold", la_gpu_threshold),
+                ("set_gpu_threshold", la_set_gpu_threshold),
             ],
         )),
         "data" => Some(module(
@@ -398,6 +400,7 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[
                 ("sqlite", sql_sqlite),
                 ("sqlite_exec", sql_sqlite_exec),
+                ("sqlite_exec_many", sql_sqlite_exec_many),
                 ("sqlite_query", sql_sqlite_query),
                 ("sqlite_vacuum", sql_sqlite_vacuum),
                 ("postgres", sql_postgres),
@@ -1198,7 +1201,7 @@ fn time_civil(args: &[Value]) -> Result<Value, String> {
         ("second".to_string(), Value::Int(s as i64)),
         ("weekday".to_string(), Value::Int(wd as i64)),
     ];
-    Ok(Value::Map(Rc::new(std::cell::RefCell::new(entries))))
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(entries.into()))))
 }
 fn time_timestamp(args: &[Value]) -> Result<Value, String> {
     let g = |i: usize, what: &str| -> Result<i64, String> {
@@ -1960,8 +1963,15 @@ fn csv_parse(args: &[Value]) -> Result<Value, String> {
 }
 
 fn csv_parse_with_header(args: &[Value]) -> Result<Value, String> {
+    // estrito por omissão (nº de campos ≠ cabeçalho é Err); `"lenient"` é o opt-out.
+    let lenient = csv_mode(args, "parse_with_header")?;
     let text = arg_str(args, 0, "parse_with_header")?;
-    Ok(match ayize_stdlib::csv::parse_with_header(&text) {
+    let parsed = if lenient {
+        ayize_stdlib::csv::parse_with_header_lenient(&text)
+    } else {
+        ayize_stdlib::csv::parse_with_header(&text)
+    };
+    Ok(match parsed {
         Ok((_header, records)) => {
             // cada registo (Vec<(String,String)>) vira um mapa {coluna: valor}
             let list: Vec<Value> = records
@@ -1969,7 +1979,7 @@ fn csv_parse_with_header(args: &[Value]) -> Result<Value, String> {
                 .map(|rec| {
                     let pairs: Vec<(String, Value)> =
                         rec.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
-                    Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+                    Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
                 })
                 .collect();
             ok(Value::List(Rc::new(std::cell::RefCell::new(list))))
@@ -2033,20 +2043,20 @@ fn json_parse(args: &[Value]) -> Result<Value, String> {
 
 // ── set: conjunto nativo first-class (`Value::Set`), literal `set{...}` ───────
 fn make_set(items: Vec<Value>) -> Value {
-    Value::Set(Rc::new(std::cell::RefCell::new(items)))
+    Value::Set(Rc::new(std::cell::RefCell::new(items.into())))
 }
 
 /// Extrai os elementos de um argumento que tem de ser um conjunto.
 fn arg_set_elems(args: &[Value], i: usize, method: &str) -> Result<Vec<Value>, String> {
     match args.get(i) {
-        Some(Value::Set(s)) => Ok(s.borrow().clone()),
+        Some(Value::Set(s)) => Ok(s.borrow().to_vec()),
         _ => Err(crate::codes::err(Code::E0533, format!("{method} expects a set argument"))),
     }
 }
 
 /// Métodos do conjunto: add/contains/remove/clear/len/is_empty/to_list e as operações
 /// union/inter/diff. Pertença/igualdade usam a igualdade de valores.
-pub(crate) fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, args: &[Value]) -> Result<Value, String> {
+pub(crate) fn set_method(cell: &std::cell::RefCell<crate::value::OrderedSet>, method: &str, args: &[Value]) -> Result<Value, String> {
     let need = |m: &str| -> Result<Value, String> {
         args.first().cloned().ok_or_else(|| crate::codes::err(Code::E0546, format!("`{m}` is missing an argument")))
     };
@@ -2057,17 +2067,17 @@ pub(crate) fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, ar
         // cíclico), o que com o borrow exclusivo ativo seria um BorrowError (pânico).
         "add" => {
             let v = need("add")?;
-            let exists = cell.borrow().iter().any(|e| e == &v);
+            let exists = cell.borrow().contains(&v);
             if exists {
                 Ok(Value::Bool(false))
             } else {
-                cell.borrow_mut().push(v);
+                cell.borrow_mut().push_absent(v);
                 Ok(Value::Bool(true))
             }
         }
         "remove" => {
             let v = need(method)?;
-            let pos = cell.borrow().iter().position(|e| e == &v);
+            let pos = cell.borrow().position(&v);
             if let Some(i) = pos {
                 cell.borrow_mut().remove(i);
                 Ok(Value::Bool(true))
@@ -2082,31 +2092,27 @@ pub(crate) fn set_method(cell: &std::cell::RefCell<Vec<Value>>, method: &str, ar
         // consultas:
         "contains" => {
             let v = need(method)?;
-            Ok(Value::Bool(cell.borrow().iter().any(|e| e == &v)))
+            Ok(Value::Bool(cell.borrow().contains(&v)))
         }
         // `len` é tratado pelo builtin partilhado (como List/Map), não aqui.
         "is_empty" => Ok(Value::Bool(cell.borrow().is_empty())),
-        "to_list" => Ok(Value::List(Rc::new(std::cell::RefCell::new(cell.borrow().clone())))),
+        "to_list" => Ok(Value::List(Rc::new(std::cell::RefCell::new(cell.borrow().to_vec())))),
         // operações de conjunto (devolvem um NOVO conjunto):
         "union" => {
             let mut out = cell.borrow().clone();
             for v in arg_set_elems(args, 0, "union")? {
-                if !out.iter().any(|e| e == &v) {
-                    out.push(v);
-                }
+                out.insert(v);
             }
-            Ok(make_set(out))
+            Ok(Value::Set(Rc::new(std::cell::RefCell::new(out))))
         }
         "inter" => {
-            let other = arg_set_elems(args, 0, method)?;
-            let out: Vec<Value> =
-                cell.borrow().iter().filter(|e| other.iter().any(|o| o == *e)).cloned().collect();
+            let other: crate::value::OrderedSet = arg_set_elems(args, 0, method)?.into();
+            let out: Vec<Value> = cell.borrow().iter().filter(|e| other.contains(e)).cloned().collect();
             Ok(make_set(out))
         }
         "diff" => {
-            let other = arg_set_elems(args, 0, method)?;
-            let out: Vec<Value> =
-                cell.borrow().iter().filter(|e| !other.iter().any(|o| o == *e)).cloned().collect();
+            let other: crate::value::OrderedSet = arg_set_elems(args, 0, method)?.into();
+            let out: Vec<Value> = cell.borrow().iter().filter(|e| !other.contains(e)).cloned().collect();
             Ok(make_set(out))
         }
         other => Err(crate::codes::err(
@@ -2155,15 +2161,15 @@ fn gguf_info(args: &[Value]) -> Result<Value, String> {
                 ("shape".to_string(), Value::List(Rc::new(std::cell::RefCell::new(shape)))),
                 ("dtype".to_string(), Value::Str(Rc::new(ayize_stdlib::gguf::dtype_name(t.dtype)))),
             ];
-            Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+            Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
         })
         .collect();
     let out = vec![
         ("version".to_string(), Value::Int(h.version as i64)),
-        ("metadata".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(meta)))),
+        ("metadata".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(meta.into())))),
         ("tensors".to_string(), Value::List(Rc::new(std::cell::RefCell::new(tensors)))),
     ];
-    Ok(Value::Map(Rc::new(std::cell::RefCell::new(out))))
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(out.into()))))
   })()))
 }
 
@@ -2293,7 +2299,8 @@ fn dist_tcp(args: &[Value]) -> Result<Value, String> {
     let rank = req_count(args, 0, "tcp rank")?;
     let world = req_count(args, 1, "tcp world")?;
     let addr = arg_str(args, 2, "tcp addr")?;
-    let t = ayize_stdlib::transport::TcpTransport::connect(rank, world, &addr)?;
+    // A malha bloqueia até todos os ranks ligarem: fora do token do escalonador.
+    let t = crate::conc::blocking(|| ayize_stdlib::transport::TcpTransport::connect(rank, world, &addr))?;
     Ok(obj("TcpTransport", std::cell::RefCell::new(t)))
 }
 
@@ -2304,7 +2311,7 @@ fn dist_tcp_ring(args: &[Value]) -> Result<Value, String> {
     let rank = req_count(args, 0, "tcp_ring rank")?;
     let world = req_count(args, 1, "tcp_ring world")?;
     let addr = arg_str(args, 2, "tcp_ring addr")?;
-    let t = ayize_stdlib::transport::TcpTransport::connect_ring(rank, world, &addr)?;
+    let t = crate::conc::blocking(|| ayize_stdlib::transport::TcpTransport::connect_ring(rank, world, &addr))?;
     Ok(obj("TcpTransport", std::cell::RefCell::new(t)))
 }
 
@@ -2320,21 +2327,22 @@ fn transport_method<T: ayize_stdlib::transport::Transport>(
         "all_reduce" => {
             let mut buf = as_f64_list(args.first(), "all_reduce buffer")?;
             let op = ayize_stdlib::dist::Op::parse(&arg_str(args, 1, "all_reduce op")?)?;
-            cell.borrow_mut().all_reduce(&mut buf, op)?;
+            // Colectivas = rede bloqueante (recv dos outros ranks): fora do token.
+            crate::conc::blocking(|| cell.borrow_mut().all_reduce(&mut buf, op))?;
             Ok(f64_list_value(buf))
         }
         "all_gather" => {
             let local = as_f64_list(args.first(), "all_gather buffer")?;
-            Ok(f64_list_value(cell.borrow_mut().all_gather(&local)?))
+            Ok(f64_list_value(crate::conc::blocking(|| cell.borrow_mut().all_gather(&local))?))
         }
         "broadcast" => {
             let mut buf = as_f64_list(args.first(), "broadcast buffer")?;
             let root = req_count(args, 1, "broadcast root")?;
-            cell.borrow_mut().broadcast(&mut buf, root)?;
+            crate::conc::blocking(|| cell.borrow_mut().broadcast(&mut buf, root))?;
             Ok(f64_list_value(buf))
         }
         "barrier" => {
-            cell.borrow_mut().barrier()?;
+            crate::conc::blocking(|| cell.borrow_mut().barrier())?;
             Ok(Value::Nil)
         }
         "rank" => Ok(Value::Int(cell.borrow().rank() as i64)),
@@ -2367,7 +2375,7 @@ fn list_v(xs: Vec<Value>) -> Value {
     Value::List(Rc::new(std::cell::RefCell::new(xs)))
 }
 fn map_v(pairs: Vec<(String, Value)>) -> Value {
-    Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+    Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
 }
 
 /// `onnx.info(path)` → `{ir_version, producer, nodes:[…], initializers:[…]}`.
@@ -2466,7 +2474,7 @@ fn onnx_run(args: &[Value]) -> Result<Value, String> {
     }
     let out = ayize_stdlib::onnx::run(&m, &inputs)?;
     let pairs: Vec<(String, Value)> = out.into_iter().map(|(k, t)| (k, obj("Tensor", t))).collect();
-    Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs.into()))))
 }
 
 // ── dataset: carregar dados para treino (Parte 16) ───────────────────────────
@@ -2693,7 +2701,17 @@ fn fs_remove_dir_all(args: &[Value]) -> Result<Value, String> {
     Ok(unit_result(ayize_stdlib::fs::remove_dir_all(&arg_str(args, 0, "remove_dir_all")?), "remove_dir_all"))
 }
 fn fs_walk(args: &[Value]) -> Result<Value, String> {
-    Ok(match ayize_stdlib::fs::walk(&arg_str(args, 0, "walk")?) {
+    // por omissão NÃO segue symlinks; `follow_links: true` segue-os com deteção de ciclos.
+    let (_, kw) = extract_kwargs(args);
+    kw_check(&kw, &["follow_links"], "walk")?;
+    let follow = match kw.get("follow_links") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(crate::codes::err(Code::E0531, "walk: `follow_links` must be a bool")),
+    };
+    let root = arg_str(args, 0, "walk")?;
+    let res = if follow { ayize_stdlib::fs::walk_follow(&root) } else { ayize_stdlib::fs::walk(&root) };
+    Ok(match res {
         Ok(paths) => ok(str_list(paths)),
         Err(e) => err(format!("walk failed: {e}")),
     })
@@ -2807,7 +2825,7 @@ fn os_exec(args: &[Value]) -> Result<Value, String> {
                 ("stderr".to_string(), Value::Str(Rc::new(out.stderr))),
                 ("ok".to_string(), Value::Bool(out.code == 0)),
             ];
-            ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+            ok(Value::Map(Rc::new(std::cell::RefCell::new(map.into()))))
         }
         Err(e) => err(format!("exec failed to launch `{cmd}`: {e}")),
     })
@@ -2832,7 +2850,7 @@ fn http_response_value(status: u16, body: String) -> Value {
         ("body".to_string(), Value::Str(Rc::new(body))),
         ("ok".to_string(), Value::Bool((200..300).contains(&status))),
     ];
-    Value::Map(Rc::new(std::cell::RefCell::new(map)))
+    Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
 }
 
 fn http_get(args: &[Value]) -> Result<Value, String> {
@@ -2888,11 +2906,11 @@ fn http_response_full(status: u16, headers: Vec<(String, String)>, body: String)
     let hmap: Vec<(String, Value)> = headers.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
     let map = vec![
         ("status".to_string(), Value::Int(status as i64)),
-        ("headers".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(hmap)))),
+        ("headers".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(hmap.into())))),
         ("body".to_string(), Value::Str(Rc::new(body))),
         ("ok".to_string(), Value::Bool((200..300).contains(&status))),
     ];
-    Value::Map(Rc::new(std::cell::RefCell::new(map)))
+    Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
 }
 
 /// `http.request(method, url, opts?)` → `{status, headers, body, ok}`. Método arbitrário,
@@ -3095,7 +3113,7 @@ fn request_map(req: Option<&ayize_stdlib::http::Request>) -> Value {
         ("path".to_string(), Value::Str(Rc::new(p))),
         ("body".to_string(), Value::Str(Rc::new(b))),
     ];
-    Value::Map(Rc::new(std::cell::RefCell::new(map)))
+    Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
 }
 
 /// Extrai `(status, body)` do mapa de resposta do handler. Tolerante: aceita um
@@ -3248,6 +3266,18 @@ fn la_num_threads(_args: &[Value]) -> Result<Value, String> {
 /// Torna a presença da GPU um facto consultável, não uma troca de modo silenciosa.
 fn la_device(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Str(ayize_stdlib::linalg::device_name().into()))
+}
+
+/// `linalg.gpu_threshold() -> int`: limiar activo (`m·n·k`) de despacho para a GPU.
+fn la_gpu_threshold(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(i64::try_from(ayize_stdlib::linalg::gpu_threshold()).unwrap_or(i64::MAX)))
+}
+
+/// `linalg.set_gpu_threshold(n: int) -> int`: fixa o limiar e devolve o anterior. `n < 0` → E0534.
+fn la_set_gpu_threshold(args: &[Value]) -> Result<Value, String> {
+    let n = need_count(args, "set_gpu_threshold")?;
+    let prev = ayize_stdlib::linalg::set_gpu_threshold(n);
+    Ok(Value::Int(i64::try_from(prev).unwrap_or(i64::MAX)))
 }
 
 // ── math: funções numéricas (aceitam int ou float; devolvem float, exceto floor/ceil/
@@ -3845,7 +3875,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
         "schema" => {
             let pairs: Vec<(String, Value)> =
                 f.schema().into_iter().map(|(n, t)| (n, Value::Str(Rc::new(t)))).collect();
-            Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs.into()))))
         }
         "head" => Ok(frame_val(f.head(head_count(args)?))),
         // `df.shard(rank, world)` — partição por linhas para data-parallel (AEP-0023).
@@ -3958,7 +3988,7 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
                     .enumerate()
                     .map(|(c, name)| (name.clone(), cell_to_value(&f.cols[c][r])))
                     .collect();
-                rows.push(Value::Map(Rc::new(std::cell::RefCell::new(pairs))));
+                rows.push(Value::Map(Rc::new(std::cell::RefCell::new(pairs.into()))));
             }
             Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
         }
@@ -4478,6 +4508,8 @@ fn parallel_go(args: &[Value]) -> Result<Value, String> {
     let f = args.first().ok_or_else(|| crate::codes::err(Code::E0533, "go expects a function"))?;
     match crate::parallel::go(f) {
         Ok(id) => Ok(obj("Task", id)),
+        // Um erro já com código (ex.: E0558, mutação de captura) mantém-no.
+        Err(e) if e.split_once(": ").is_some_and(|(c, _)| Code::from_code(c).is_some()) => Err(e),
         Err(e) => Err(format!("{}: {e}", Code::E0531.as_str())),
     }
 }
@@ -4545,6 +4577,18 @@ mod sql_bindings {
 
 pub(super) fn sql_sqlite(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "sqlite")?;
+    // Mesma regra do escritor/`query`: um `-wal` NÃO-vazio tem commits que o ficheiro
+    // principal ainda não contém — ler só este devolveria dados desactualizados em
+    // silêncio (auditoria 2026-12). Erro como valor, a pedir um checkpoint.
+    if let Ok(m) = std::fs::metadata(format!("{path}-wal")) {
+        if m.len() > 0 {
+            return Ok(err(format!(
+                "{}: sql.sqlite: '{path}-wal' is not empty — the database has WAL commits this reader cannot see; \
+                 checkpoint it first (e.g. `sqlite3 {path} 'PRAGMA wal_checkpoint(TRUNCATE)'`)",
+                Code::E0536.as_str()
+            )));
+        }
+    }
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
     Ok(match ayize_stdlib::sqlite::Db::open(bytes) {
         Ok(db) => ok(obj("SqliteDb", db.with_path(path))),
@@ -4561,6 +4605,38 @@ pub(super) fn sql_sqlite_exec(args: &[Value]) -> Result<Value, String> {
     // params opcionais em args[2] (ligados aos `?` de forma segura).
     let params = sqlite_free_params_arg(args, 2)?;
     Ok(match ayize_stdlib::sqlite_write::exec_params(&path, &sql, &params) {
+        Ok(n) => ok(Value::Int(n as i64)),
+        Err(e) => err(e),
+    })
+}
+
+/// `sql.sqlite_exec_many(path, sql, rows) -> Result<int>` — `executemany`: o mesmo
+/// statement uma vez por lista de parâmetros, numa só transação e numa só reescrita do
+/// ficheiro (N `sqlite_exec` custam N reescritas completas).
+pub(super) fn sql_sqlite_exec_many(args: &[Value]) -> Result<Value, String> {
+    let path = arg_str(args, 0, "sqlite_exec_many")?;
+    let sql = arg_str(args, 1, "sqlite_exec_many")?;
+    let rows: Vec<Vec<ayize_stdlib::sqlite::Cell>> = match args.get(2) {
+        Some(Value::List(xs)) => {
+            let xs = xs.borrow();
+            let mut out = Vec::with_capacity(xs.len());
+            for (i, r) in xs.iter().enumerate() {
+                match r {
+                    Value::List(_) => out.push(sqlite_free_params_arg(std::slice::from_ref(r), 0)?),
+                    other => {
+                        return Err(format!(
+                            "{}: sqlite_exec_many row {i} must be a list of parameters, got {}",
+                            Code::E0531.as_str(),
+                            crate::value::type_name(other)
+                        ))
+                    }
+                }
+            }
+            out
+        }
+        _ => return Err(crate::codes::err(Code::E0533, "sqlite_exec_many expects (path, sql, rows: list of lists)")),
+    };
+    Ok(match ayize_stdlib::sqlite_write::exec_many(&path, &sql, &rows) {
         Ok(n) => ok(Value::Int(n as i64)),
         Err(e) => err(e),
     })
@@ -4609,7 +4685,7 @@ pub(super) fn sqlite_rows_to_maps(cols: &[String], rows: &[Vec<ayize_stdlib::sql
         .map(|r| {
             let pairs: Vec<(String, Value)> =
                 cols.iter().zip(r.iter()).map(|(c, v)| (c.clone(), sqlite_cell_to_value(v))).collect();
-            Value::Map(Rc::new(std::cell::RefCell::new(pairs)))
+            Value::Map(Rc::new(std::cell::RefCell::new(pairs.into())))
         })
         .collect();
     list_v(out)
@@ -4888,8 +4964,9 @@ pub(super) fn sql_postgres(args: &[Value]) -> Result<Value, String> {
         Ok(m) => m,
         Err(e) => return Ok(err(format!("{}: {e}", Code::E0533.as_str()))),
     };
+    // Ligação de rede (DNS/TCP/TLS/auth) fora do token do escalonador.
     Ok(
-        match ayize_stdlib::postgres::Conn::connect(
+        match crate::conc::blocking(|| ayize_stdlib::postgres::Conn::connect(
             &host,
             port,
             &user,
@@ -4898,7 +4975,7 @@ pub(super) fn sql_postgres(args: &[Value]) -> Result<Value, String> {
             conn_to,
             read_to,
             sslmode,
-        ) {
+        )) {
             Ok(c) => ok(obj("PgConn", c)),
             Err(e) => err(format!("{}: postgres connect failed: {e}", Code::E0536.as_str())),
         },
@@ -5297,12 +5374,14 @@ pub(super) fn pipeline_results_to_value(results: &[ayize_stdlib::postgres::Query
 pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args: &[Value]) -> Result<Value, String> {
     let io_err = |e: std::io::Error| err(format!("{}: {e}", Code::E0536.as_str()));
     // Executa `sql` com `params` (extended query) ou sem (simple query).
+    // Os params são extraídos ANTES (tocam em `Value`s); só a ida à rede corre fora do
+    // token do escalonador (`conc::blocking`) — as outras tarefas não congelam.
     let run = |sql: &str| -> std::io::Result<ayize_stdlib::postgres::QueryResult> {
-        match pg_params_arg(args) {
-            Ok(Some(params)) => c.query_params(sql, &params),
-            Ok(None) => c.simple_query(sql),
-            Err(_) => c.simple_query(sql), // erro de params tratado abaixo
-        }
+        let params = pg_params_arg(args).ok().flatten(); // erro de params tratado abaixo
+        crate::conc::blocking(|| match &params {
+            Some(params) => c.query_params(sql, params),
+            None => c.simple_query(sql),
+        })
     };
     match method {
         // .query(sql [, params]) → lista de mapas {coluna: valor}. Com params usa
@@ -5352,13 +5431,13 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
                 // coluna. Sem 3º arg, infere-se a partir dos valores (Int→int8, etc.).
                 let explicit = pg_oids_arg(args, 2)?;
                 let oids = if explicit.is_empty() { inferred } else { explicit };
-                Ok(match c.copy_in_binary(&sql, &rows, &oids) {
+                Ok(match crate::conc::blocking(|| c.copy_in_binary(&sql, &rows, &oids)) {
                     Ok(n) => ok(Value::Int(n as i64)),
                     Err(e) => io_err(e),
                 })
             } else {
                 let rows = copy_rows_arg(args, 1, pg_value_to_param)?;
-                Ok(match c.copy_in(&sql, &rows) {
+                Ok(match crate::conc::blocking(|| c.copy_in(&sql, &rows)) {
                     Ok(n) => ok(Value::Int(n as i64)),
                     Err(e) => io_err(e),
                 })
@@ -5372,12 +5451,12 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
             let sql = arg_str(args, 0, "copy_out")?;
             if copy_sql_is_binary(&sql) {
                 let oids = pg_oids_arg(args, 1)?;
-                Ok(match c.copy_out_binary(&sql, &oids) {
+                Ok(match crate::conc::blocking(|| c.copy_out_binary(&sql, &oids)) {
                     Ok(rows) => ok(copy_out_cells_to_value(rows)),
                     Err(e) => io_err(e),
                 })
             } else {
-                Ok(match c.copy_out(&sql) {
+                Ok(match crate::conc::blocking(|| c.copy_out(&sql)) {
                     Ok(rows) => ok(copy_out_to_value(rows)),
                     Err(e) => io_err(e),
                 })
@@ -5389,7 +5468,7 @@ pub(super) fn pgconn_method(c: &ayize_stdlib::postgres::Conn, method: &str, args
         // {ok, command_tag, affected, rows}.
         "pipeline" => {
             let stmts = pg_pipeline_arg(args)?;
-            Ok(match c.pipeline(&stmts) {
+            Ok(match crate::conc::blocking(|| c.pipeline(&stmts)) {
                 Ok(results) => ok(pipeline_results_to_value(&results)),
                 Err(e) => io_err(e),
             })
@@ -5505,9 +5584,10 @@ pub(super) fn sql_mysql(args: &[Value]) -> Result<Value, String> {
         Err(e) => return Ok(err(format!("{}: {e}", Code::E0533.as_str()))),
     };
     Ok(
-        match ayize_stdlib::mysql::Conn::connect(
+        // Ligação de rede fora do token do escalonador.
+        match crate::conc::blocking(|| ayize_stdlib::mysql::Conn::connect(
             &host, port, &user, &database, &password, conn_to, read_to, sslmode,
-        ) {
+        )) {
             Ok(c) => ok(obj("MyConn", c)),
             Err(e) => err(format!("{}: mysql connect failed: {e}", Code::E0536.as_str())),
         },
@@ -5615,7 +5695,7 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
         let table = arg_str(args, 0, "load_data")?;
         let rows = copy_rows_arg(args, 1, my_value_to_param)?;
         let opts = my_load_opts_arg(args, 2)?;
-        return Ok(match c.load_data(&table, &rows, &opts) {
+        return Ok(match crate::conc::blocking(|| c.load_data(&table, &rows, &opts)) {
             Ok(n) => ok(Value::Int(n)),
             Err(e) => io_err(e),
         });
@@ -5624,11 +5704,12 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
     // Parseia os params UMA vez (erro de params surge cedo). Com lista → prepared
     // statement (defesa contra injeção); sem → COM_QUERY.
     let params = my_params_arg(args)?;
+    // Só a ida à rede corre fora do token do escalonador (`conc::blocking`).
     let run = |sql: &str| -> std::io::Result<ayize_stdlib::mysql::QueryResult> {
-        match &params {
+        crate::conc::blocking(|| match &params {
             Some(p) => c.query_params(sql, p),
             None => c.query(sql),
-        }
+        })
     };
     match method {
         // .query(sql [, params]) → lista de mapas {coluna: valor}.
@@ -5678,7 +5759,7 @@ pub(super) fn myconn_method(c: &ayize_stdlib::mysql::Conn, method: &str, args: &
                 ));
             }
             let batch = batch.min(u32::MAX as usize) as u32;
-            Ok(match c.query_cursor(&sql, &p, batch) {
+            Ok(match crate::conc::blocking(|| c.query_cursor(&sql, &p, batch)) {
                 Ok(res) => ok(sql_result_maps(&res.columns, &res.rows)),
                 Err(e) => io_err(e),
             })
@@ -5719,7 +5800,7 @@ fn counts_of(args: &[Value], what: &str) -> Result<Vec<(String, i64)>, String> {
 fn coll_counter(args: &[Value]) -> Result<Value, String> {
     let counts = counts_of(args, "counter")?;
     let pairs: Vec<(String, Value)> = counts.into_iter().map(|(k, c)| (k, Value::Int(c))).collect();
-    Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs))))
+    Ok(Value::Map(Rc::new(std::cell::RefCell::new(pairs.into()))))
 }
 
 fn coll_most_common(args: &[Value]) -> Result<Value, String> {
@@ -5999,7 +6080,7 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
                 ("first".to_string(), Value::Float(first)),
                 ("last".to_string(), Value::Float(last)),
-            ]))))
+            ].into()))))
         }
         // .generate(prompt_ids, n_new, temperature, seed) → ids (prompt + gerados)
         "generate" => {
@@ -6027,7 +6108,7 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
         "load" => Ok(as_result((|| -> Result<Value, String> {
             let path = arg_str(args, 0, "load")?;
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
             for (name, expected) in m.state() {
                 match map.get(&name) {
                     Some(loaded) if loaded.shape != expected.shape => {
@@ -6168,7 +6249,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 ("first".to_string(), Value::Float(first)),
                 ("last".to_string(), Value::Float(last)),
             ];
-            Ok(Value::Map(Rc::new(std::cell::RefCell::new(map))))
+            Ok(Value::Map(Rc::new(std::cell::RefCell::new(map.into()))))
         }
         // .generate(...) — duas formas:
         //  (a) posicional `.generate(prompt_ids, n_new, temperature, seed)` → ids (List[int])
@@ -6231,7 +6312,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         "load" => Ok(as_result((|| -> Result<Value, String> {
             let path = arg_str(args, 0, "load")?;
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+            let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
             // valida nomes e formas contra a arquitetura ACTUAL antes de aplicar.
             for (name, expected) in g.state() {
                 match map.get(&name) {
@@ -6353,7 +6434,7 @@ fn loss_map(first: f64, last: f64) -> Value {
     Value::Map(Rc::new(std::cell::RefCell::new(vec![
         ("first".to_string(), Value::Float(first)),
         ("last".to_string(), Value::Float(last)),
-    ])))
+    ].into())))
 }
 
 /// Extrai uma lista de ids (`[Int, ...]`) de um único `Value`.
@@ -6467,7 +6548,7 @@ fn classifier_method(clf: &ayize_stdlib::gpt::Classifier, method: &str, args: &[
                 ("first".to_string(), Value::Float(first)),
                 ("last".to_string(), Value::Float(last)),
                 ("accuracy".to_string(), Value::Float(acc)),
-            ]))))
+            ].into()))))
         }
         // .train(data: ds|list, epochs: n, lr: x) → TrainResult tipado (.accuracy, .loss).
         // `data` aceita um Dataset (de `data.dataset`) ou uma lista de (ids, label).
@@ -6545,7 +6626,7 @@ fn gpt_load_file(args: &[Value]) -> Result<Value, String> {
     let mut rng = ayize_stdlib::random::Rng::new(0);
     let model = ayize_stdlib::gpt::Gpt::new(vocab, d, block, hidden, heads, layers, &mut rng);
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
     for (name, expected) in model.state() {
         match map.get(&name) {
             Some(loaded) if loaded.shape != expected.shape => {
@@ -7205,6 +7286,16 @@ fn arg_gpt<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a ayize_stdl
 }
 
 /// `checkpoint.save(model, path)` → grava os pesos safetensors. Devolve nil.
+/// Erro de leitura de checkpoint com o código E0563 UMA vez: os erros do `safetensors`
+/// já trazem `E0563:` (antes saía `E0563: E0563: …`).
+fn ckpt_err(e: String) -> String {
+    if e.starts_with("E0") {
+        e
+    } else {
+        format!("{}: {e}", Code::E0563.as_str())
+    }
+}
+
 fn checkpoint_save(args: &[Value]) -> Result<Value, String> {
     Ok(as_result((|| -> Result<Value, String> {
         let g = arg_gpt(args, 0, "checkpoint.save")?;
@@ -7222,7 +7313,7 @@ fn checkpoint_load(args: &[Value]) -> Result<Value, String> {
         let g = arg_gpt(args, 0, "checkpoint.load")?;
         let path = arg_str(args, 1, "checkpoint.load")?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-        let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+        let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
         for (name, expected) in g.state() {
             match map.get(&name) {
                 Some(loaded) if loaded.shape != expected.shape => {
@@ -7242,7 +7333,7 @@ fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
     Ok(as_result((|| -> Result<Value, String> {
         let path = arg_str(args, 0, "checkpoint.info")?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-        let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+        let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(ckpt_err)?;
         Ok(make_struct("CheckpointInfo", vec![
             ("tensors", Value::Int(map.len() as i64)),
             ("bytes", Value::Int(bytes.len() as i64)),
@@ -7672,7 +7763,9 @@ fn e2e_shell(args: &[Value]) -> Result<Value, String> {
         Some(m.borrow().iter().map(|(k, v)| (k.clone(), match v { Value::Str(s) => s.as_ref().clone(), other => crate::value::display(other) })).collect())
     } else { None }).unwrap_or_default();
 
-    match run_shell(&cmd, timeout, env) {
+    // Bloqueia até o processo terminar: larga o token do escalonador (outras tarefas
+    // `spawn` continuam a correr enquanto esperamos pelo SO).
+    match crate::conc::blocking(|| run_shell(&cmd, timeout, env)) {
         Ok(r) => Ok(make_struct("ShellResult", vec![
             ("stdout",      Value::Str(Rc::new(r.stdout))),
             ("stderr",      Value::Str(Rc::new(r.stderr))),
@@ -7711,8 +7804,9 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
         }
         "wait" => {
             // wait() não consome o Child (diferente de wait_with_output)
-            match p.child.lock() {
-                Ok(mut c) => match c.wait() {
+            // Espera pelo SO fora do token do escalonador (não congela as outras tarefas).
+            match crate::conc::blocking(|| p.child.lock().map(|mut c| c.wait())) {
+                Ok(w) => match w {
                     Ok(status) => Ok(make_struct("ShellResult", vec![
                         ("stdout",    Value::Str(Rc::new(String::new()))), // stdout lido fora
                         ("stderr",    Value::Str(Rc::new(String::new()))),

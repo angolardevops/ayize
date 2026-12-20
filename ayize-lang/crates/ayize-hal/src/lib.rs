@@ -7,6 +7,8 @@
 //! A selecção em runtime degrada elegantemente CUDA → wgpu → CPU.
 
 pub mod detect;
+/// Validação de formas antes dos kernels de device (auditoria M5) — Rust puro, sempre compilado.
+pub mod shape;
 pub use detect::{detect, Caps};
 
 #[cfg(feature = "gpu-wgpu")]

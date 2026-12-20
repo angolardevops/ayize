@@ -225,56 +225,142 @@ fn parse_scalar(s: &str, line: usize) -> Result<Json, String> {
             let v = f.value(0)?;
             Ok(v)
         }
-        Some(b'"') | Some(b'\'') => Ok(Json::Str(unquote(s))),
-        _ => Ok(plain_scalar(s)),
+        Some(b'"') | Some(b'\'') => {
+            let (v, used) = quoted_scalar(s).map_err(|e| e_at(line, e))?;
+            // texto depois das aspas de fecho (`'a' b`) é erro, não parte do valor.
+            if !s[used..].trim().is_empty() {
+                return Err(e_at(line, format!("unexpected text after quoted scalar: `{}`", s[used..].trim())));
+            }
+            Ok(Json::Str(v))
+        }
+        _ => plain_scalar(s).map_err(|e| e_at(line, e)),
     }
 }
 
-/// Classifica um escalar simples (sem aspas): null/bool/int/float ou string.
-fn plain_scalar(s: &str) -> Json {
-    match s {
+/// Classifica um escalar simples (sem aspas) pelo *core schema* do YAML 1.2:
+/// null/bool/int (decimal, `0x`, `0o`)/float (incl. `.inf`/`.nan`) ou string. Um inteiro
+/// que não cabe em i64 é `Err` (go-yaml e serde_yaml convertem-no para float com perda
+/// de precisão; aqui nunca se perde informação em silêncio — cita-o para ter string).
+fn plain_scalar(s: &str) -> Result<Json, String> {
+    Ok(match s {
         "" | "~" | "null" | "Null" | "NULL" => Json::Null,
         "true" | "True" | "TRUE" => Json::Bool(true),
         "false" | "False" | "FALSE" => Json::Bool(false),
+        ".inf" | ".Inf" | ".INF" | "+.inf" | "+.Inf" | "+.INF" => Json::Num(f64::INFINITY),
+        "-.inf" | "-.Inf" | "-.INF" => Json::Num(f64::NEG_INFINITY),
+        ".nan" | ".NaN" | ".NAN" => Json::Num(f64::NAN),
         _ => {
-            if let Ok(n) = s.parse::<i64>() {
-                Json::Int(n)
-            } else if let Ok(f) = s.parse::<f64>() {
-                Json::Num(f)
+            let digits = |t: &str, radix: u32| !t.is_empty() && t.chars().all(|c| c.is_digit(radix));
+            let unsigned = s.strip_prefix(['-', '+']).unwrap_or(s);
+            if let Some(h) = s.strip_prefix("0x") {
+                if digits(h, 16) {
+                    return i64::from_str_radix(h, 16).map(Json::Int).map_err(|_| format!("integer `{s}` is out of the 64-bit range"));
+                }
+                Json::Str(s.to_string())
+            } else if let Some(o) = s.strip_prefix("0o") {
+                if digits(o, 8) {
+                    return i64::from_str_radix(o, 8).map(Json::Int).map_err(|_| format!("integer `{s}` is out of the 64-bit range"));
+                }
+                Json::Str(s.to_string())
+            } else if digits(unsigned, 10) {
+                s.parse::<i64>().map(Json::Int).map_err(|_| {
+                    format!("integer `{s}` is out of the 64-bit range (quote it to keep it as a string)")
+                })?
+            } else if core_float(s) {
+                match s.parse::<f64>() {
+                    Ok(f) if f.is_finite() => Json::Num(f),
+                    _ => return Err(format!("float `{s}` is out of range")),
+                }
             } else {
                 Json::Str(s.to_string())
             }
         }
-    }
+    })
 }
 
-fn unquote(s: &str) -> String {
-    let b = s.as_bytes();
-    if b.len() >= 2 && b[0] == b'\'' && b[b.len() - 1] == b'\'' {
-        return s[1..s.len() - 1].replace("''", "'");
-    }
-    if b.len() >= 2 && b[0] == b'"' && b[b.len() - 1] == b'"' {
-        let inner = &s[1..s.len() - 1];
-        let mut out = String::new();
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-                    Some('r') => out.push('\r'),
-                    Some('"') => out.push('"'),
-                    Some('\\') => out.push('\\'),
-                    Some(other) => out.push(other),
-                    None => {}
+/// `[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?` (float do core schema).
+/// Recusa `inf`/`nan`/`infinity` sem ponto, que o `f64::from_str` do Rust aceitaria.
+fn core_float(s: &str) -> bool {
+    let d = s.strip_prefix(['-', '+']).unwrap_or(s);
+    let (mant, exp) = match d.find(['e', 'E']) {
+        Some(i) => (&d[..i], Some(&d[i + 1..])),
+        None => (d, None),
+    };
+    let (ip, fp) = match mant.find('.') {
+        Some(i) => (&mant[..i], Some(&mant[i + 1..])),
+        None => (mant, None),
+    };
+    let dig = |x: &str| x.bytes().all(|b| b.is_ascii_digit());
+    dig(ip)
+        && fp.is_none_or(dig)
+        && (!ip.is_empty() || fp.is_some_and(|f| !f.is_empty()))
+        && exp.is_none_or(|e| {
+            let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+            !e.is_empty() && dig(e)
+        })
+}
+
+/// Lê um escalar entre aspas no início de `s`; devolve `(valor, bytes consumidos)`.
+/// `Err` se as aspas não fecharem (antes `k: "unterminated` dava a string literal com a
+/// aspa) ou se um escape for inválido.
+fn quoted_scalar(s: &str) -> Result<(String, usize), String> {
+    let q = s.as_bytes()[0] as char;
+    let mut out = String::new();
+    let mut it = s.char_indices().skip(1).peekable();
+    while let Some((i, c)) = it.next() {
+        if q == '\'' {
+            if c == '\'' {
+                if matches!(it.peek(), Some((_, '\''))) {
+                    it.next();
+                    out.push('\'');
+                    continue;
                 }
-            } else {
-                out.push(c);
+                return Ok((out, i + 1));
             }
+            out.push(c);
+            continue;
         }
-        return out;
+        match c {
+            '"' => return Ok((out, i + 1)),
+            '\\' => {
+                let (_, e) = it.next().ok_or("unterminated escape in double-quoted scalar")?;
+                let mut hex = |n: usize| -> Result<char, String> {
+                    let h: String = (0..n).filter_map(|_| it.next().map(|(_, c)| c)).collect();
+                    u32::from_str_radix(&h, 16)
+                        .ok()
+                        .filter(|_| h.len() == n)
+                        .and_then(char::from_u32)
+                        .ok_or_else(|| format!("invalid escape `\\{e}{h}` in double-quoted scalar"))
+                };
+                let ch = match e {
+                    'n' => '\n',
+                    't' | '\t' => '\t',
+                    'r' => '\r',
+                    '"' => '"',
+                    '\\' => '\\',
+                    '/' => '/',
+                    ' ' => ' ',
+                    '0' => '\0',
+                    'a' => '\u{7}',
+                    'b' => '\u{8}',
+                    'e' => '\u{1b}',
+                    'f' => '\u{c}',
+                    'v' => '\u{b}',
+                    'N' => '\u{85}',
+                    '_' => '\u{a0}',
+                    'L' => '\u{2028}',
+                    'P' => '\u{2029}',
+                    'x' => hex(2)?,
+                    'u' => hex(4)?,
+                    'U' => hex(8)?,
+                    other => return Err(format!("invalid escape `\\{other}` in double-quoted scalar")),
+                };
+                out.push(ch);
+            }
+            _ => out.push(c),
+        }
     }
-    s.to_string()
+    Err(format!("unterminated {} scalar", if q == '"' { "double-quoted" } else { "single-quoted" }))
 }
 
 /// Parser do estilo *flow* (`[a, b]`, `{k: v}`) — recursivo, numa única linha.
@@ -298,7 +384,12 @@ impl Flow<'_> {
         match self.b.get(self.pos) {
             Some(b'[') => self.seq(depth),
             Some(b'{') => self.map(depth),
-            Some(b'"') | Some(b'\'') => Ok(Json::Str(self.quoted())),
+            Some(b'"') | Some(b'\'') => {
+                let rest = std::str::from_utf8(&self.b[self.pos..]).unwrap_or("");
+                let (v, used) = quoted_scalar(rest).map_err(|e| e_at(self.line, e))?;
+                self.pos += used;
+                Ok(Json::Str(v))
+            }
             _ => {
                 let start = self.pos;
                 while let Some(&c) = self.b.get(self.pos) {
@@ -308,21 +399,9 @@ impl Flow<'_> {
                     self.pos += 1;
                 }
                 let raw = std::str::from_utf8(&self.b[start..self.pos]).unwrap_or("").trim();
-                Ok(plain_scalar(raw))
+                plain_scalar(raw).map_err(|e| e_at(self.line, e))
             }
         }
-    }
-    fn quoted(&mut self) -> String {
-        let q = self.b[self.pos];
-        let start = self.pos;
-        self.pos += 1;
-        while let Some(&c) = self.b.get(self.pos) {
-            self.pos += 1;
-            if c == q {
-                break;
-            }
-        }
-        unquote(std::str::from_utf8(&self.b[start..self.pos]).unwrap_or(""))
     }
     fn seq(&mut self, depth: usize) -> Result<Json, String> {
         self.pos += 1; // [
@@ -485,10 +564,24 @@ fn scalar(v: &Json) -> String {
             // cita quando ambíguo (vazio, parece número/bool, ou tem caracteres especiais)
             let needs = s.is_empty()
                 || s != s.trim()
-                || matches!(plain_scalar(s), Json::Null | Json::Bool(_) | Json::Int(_) | Json::Num(_))
-                || s.contains([':', '#', '\n', '"', '\'', '[', ']', '{', '}', ',']);
+                || !matches!(plain_scalar(s), Ok(Json::Str(_)))
+                || s.contains([':', '#', '\n', '"', '\'', '[', ']', '{', '}', ','])
+                || s.chars().any(|c| c.is_control());
             if needs {
-                format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n"))
+                let mut q = String::from("\"");
+                for c in s.chars() {
+                    match c {
+                        '\\' => q.push_str("\\\\"),
+                        '"' => q.push_str("\\\""),
+                        '\n' => q.push_str("\\n"),
+                        '\t' => q.push_str("\\t"),
+                        '\r' => q.push_str("\\r"),
+                        c if c.is_control() => q.push_str(&format!("\\u{:04x}", c as u32)),
+                        c => q.push(c),
+                    }
+                }
+                q.push('"');
+                q
             } else {
                 s.clone()
             }
@@ -642,5 +735,32 @@ mod audit_tests {
         assert!(parse("m:\n  k: 1\n  k: 2\n").unwrap_err().contains("duplicate key"));
         assert!(parse("m: {k: 1, k: 2}\n").unwrap_err().contains("duplicate key"));
         assert!(parse("a: 1\nb: 2\n").is_ok());
+    }
+
+    #[test]
+    fn audit_aspas_por_fechar_e_inteiros_grandes() {
+        // antes: `k: "unterminated` → a string `"unterminated`; 2^63 → float 9.2e18.
+        assert!(parse("k: \"unterminated\n").unwrap_err().contains("unterminated"));
+        assert!(parse("k: 'x\n").is_err());
+        assert!(parse("k: 'a' b\n").unwrap_err().contains("after quoted"));
+        assert!(parse("k: [\"a, b]\n").is_err());
+        assert!(parse("k: \"\\q\"\n").unwrap_err().contains("invalid escape"));
+        assert!(parse("k: 9223372036854775808\n").unwrap_err().contains("64-bit"));
+        assert!(parse("k: [1, 99999999999999999999]\n").is_err());
+        let ok = |src: &str| parse(src).unwrap();
+        let obj = |k: &str, v: Json| Json::Object(vec![(k.to_string(), v)]);
+        assert_eq!(ok("k: \"9223372036854775808\"\n"), obj("k", Json::Str("9223372036854775808".into())));
+        assert_eq!(ok("k: 'it''s'\n"), obj("k", Json::Str("it's".into())));
+        assert_eq!(ok("k: \"caf\\u00e9\\t\" # c\n"), obj("k", Json::Str("café\t".into())));
+        assert_eq!(ok("k: 0x1F\n"), obj("k", Json::Int(31)));
+        assert_eq!(ok("k: 0o17\n"), obj("k", Json::Int(15)));
+        assert_eq!(ok("k: nan\n"), obj("k", Json::Str("nan".into())));
+        assert_eq!(ok("k: -.inf\n"), obj("k", Json::Num(f64::NEG_INFINITY)));
+        // ida e volta de controlo, NaN e strings que parecem números
+        let v = obj("k", Json::Array(vec![Json::Str("a\u{1}b".into()), Json::Str("12345678901234567890".into())]));
+        let back = parse(&to_string(&v).unwrap()).unwrap();
+        assert_eq!(back, v);
+        let n = parse(&to_string(&obj("k", Json::Num(f64::NAN))).unwrap()).unwrap();
+        assert!(matches!(&n, Json::Object(p) if matches!(p[0].1, Json::Num(f) if f.is_nan())));
     }
 }

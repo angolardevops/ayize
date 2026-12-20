@@ -18,6 +18,11 @@ use ayize_lexer::{Span, Token};
 /// parser do Go: código real fica muito abaixo de 1000 níveis.
 pub const MAX_NESTING: usize = 256;
 
+/// O literal `9223372036854775808` (2^63) só existe como `-9223372036854775808`.
+const INT_LITERAL_TOO_BIG: &str =
+    "integer literal 9223372036854775808 is out of range: the maximum is 9223372036854775807, \
+     and only `-9223372036854775808` = i64::MIN is valid";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParseError {
     pub msg: String,
@@ -132,6 +137,22 @@ impl Parser {
         } else {
             Err(self.error(&format!("expected {:?}", want)))
         }
+    }
+
+    /// `true` se o próximo token é o literal `9223372036854775808` (lexado como
+    /// `Int(i64::MIN)`) e o que vem a seguir NÃO se liga mais forte do que o `-`
+    /// unário (`**`, `.`, `[`, `(`) — só aí `-9223372036854775808` é `i64::MIN`.
+    fn at_min_int_literal(&self) -> bool {
+        matches!(self.toks.get(self.pos), Some((Token::Int(i64::MIN), _)))
+            && !matches!(
+                self.toks.get(self.pos + 1).map(|(t, _)| t),
+                Some(Token::Power | Token::Dot | Token::LBracket | Token::LParen)
+            )
+    }
+
+    /// Erro apontado ao token JÁ consumido (o literal fora de gama).
+    fn error_prev(&self, msg: &str) -> ParseError {
+        ParseError { msg: msg.to_string(), span: self.prev_span() }
     }
 
     fn error(&self, msg: &str) -> ParseError {
@@ -317,6 +338,7 @@ impl Parser {
     /// Uma dimensão de tensor: um inteiro literal (`512`) ou um nome simbólico (`d`).
     fn parse_dim(&mut self) -> Result<Dim, ParseError> {
         match self.advance() {
+            Some(Token::Int(i64::MIN)) => Err(self.error_prev(INT_LITERAL_TOO_BIG)),
             Some(Token::Int(n)) => Ok(Dim::Lit(n as usize)),
             Some(Token::Ident(s)) => Ok(Dim::Named(s)),
             _ => Err(self.error("expected a dimension (a name or an integer)")),

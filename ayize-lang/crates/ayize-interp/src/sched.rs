@@ -139,7 +139,14 @@ struct Sched {
     next_id: usize,
     /// Nº de tarefas vivas em `Wait::External` (evita varrer `tasks` no detector).
     externals: usize,
-    chans: Vec<Channel>, // canais (id = índice)
+    /// Canais (id = índice). NÃO são reciclados: um `Value::Channel(id)` é um `usize`
+    /// copiável, sem contagem de referências — o escalonador não consegue saber se um
+    /// canal fechado ainda é alcançável (num env, numa lista, numa mensagem em voo).
+    /// Reutilizar o id faria um handle antigo falar com um canal NOVO (corrupção
+    /// silenciosa). Mitigação: o buffer de um canal fechado e drenado é libertado
+    /// (fica só a entrada, ~64 B); um programa que cria milhões de canais deve
+    /// reutilizá-los.
+    chans: Vec<Channel>,
     shutdown: bool,      // aborta tudo (ex.: deadlock, ou `main` terminou)
     /// `main` já terminou: o processo vai sair (como no Go), as tarefas restantes
     /// são abandonadas — os seus erros de "abortada" não são falhas a reportar.
@@ -247,7 +254,8 @@ impl Ctx {
     pub fn recv(&self, ch: usize) -> Option<OwnedValue> {
         self.sched.recv(self.id, ch)
     }
-    pub fn close(&self, ch: usize) {
+    /// Fecha o canal; `false` se já estava fechado (o chamador reporta o erro).
+    pub fn close(&self, ch: usize) -> bool {
         self.sched.close(ch)
     }
     /// `true` se o escalonador abortou (deadlock) — distingue um `send`/`recv` que
@@ -485,6 +493,10 @@ impl Scheduler {
                 return None;
             }
             if let Some(v) = g.chans[ch].buf.pop_front() {
+                let c = &mut g.chans[ch];
+                if c.closed && c.buf.is_empty() {
+                    c.buf = VecDeque::new(); // fechado e drenado: devolve a memória do buffer
+                }
                 self.cv.notify_all();
                 return Some(v);
             }
@@ -500,13 +512,22 @@ impl Scheduler {
         }
     }
 
-    fn close(&self, ch: usize) {
+    /// Devolve `false` se o canal JÁ estava fechado — fechar duas vezes é um bug do
+    /// programa (no Go, `panic: close of closed channel`); aqui vira um erro-valor.
+    fn close(&self, ch: usize) -> bool {
         let mut g = self.lock();
         if ch >= g.chans.len() {
-            return; // canal inválido → no-op (defensivo, ver `send`)
+            return true; // canal inválido → no-op (defensivo, ver `send`)
+        }
+        if g.chans[ch].closed {
+            return false;
         }
         g.chans[ch].closed = true;
+        if g.chans[ch].buf.is_empty() {
+            g.chans[ch].buf = VecDeque::new(); // nada por ler: liberta já o buffer
+        }
         self.cv.notify_all();
+        true
     }
 
     fn finish(&self, me: usize) {

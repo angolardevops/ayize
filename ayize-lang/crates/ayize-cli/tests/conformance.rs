@@ -26,6 +26,8 @@ fn conformance_suite() {
         let out = Command::new(bin)
             .arg("run")
             .arg(az)
+            // O limiar GPU do ambiente do utilizador não pode mudar o resultado da suite.
+            .env_remove("AYIZE_GPU_THRESHOLD")
             .output()
             .unwrap_or_else(|e| panic!("failed to launch {}: {e}", az.display()));
         let stdout = String::from_utf8_lossy(&out.stdout);

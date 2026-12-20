@@ -6,13 +6,18 @@ use crate::codes::{err, Code};
 
 /// Faz o parse de um documento CSV em linhas de campos (`Vec<Vec<String>>`).
 /// Conforme o RFC 4180: campos entre aspas podem conter `,`, `\n` e `""` (aspas
-/// literais). `Err` (em EN) se umas aspas ficarem por fechar.
+/// literais). `Err` (em EN) se umas aspas ficarem por fechar, ou se houver texto
+/// depois das aspas de fecho (`"x"y` — o `ErrQuote` do `encoding/csv` do Go; antes
+/// virava `xy` em silêncio). Um `\r` isolado é dado (só o `\r` de um `\r\n` é
+/// terminador), dentro ou fora de aspas.
 pub fn parse(input: &str) -> Result<Vec<Vec<String>>, String> {
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
     let mut in_quotes = false;
     let mut field_started_quoted = false;
+    let mut after_quote = false; // acabou de fechar um campo com aspas
+    let mut line = 1usize;
     let mut any = false; // viu-se algum carácter/campo nesta linha?
 
     let bytes: Vec<char> = input.chars().collect();
@@ -27,11 +32,23 @@ pub fn parse(input: &str) -> Result<Vec<Vec<String>>, String> {
                     continue;
                 }
                 in_quotes = false; // fecha o campo com aspas
+                after_quote = true;
             } else {
+                if c == '\n' {
+                    line += 1;
+                }
                 field.push(c);
             }
             i += 1;
         } else {
+            let crlf = c == '\r' && bytes.get(i + 1) == Some(&'\n');
+            if after_quote && !matches!(c, ',' | '\n') && !crlf {
+                return Err(format!(
+                    "{}: text after a closing quote in CSV field at line {line} (quote the whole field, or escape inner quotes as \"\")",
+                    Code::E0563.as_str()
+                ));
+            }
+            after_quote = false;
             match c {
                 '"' if field.is_empty() && !field_started_quoted => {
                     in_quotes = true;
@@ -48,8 +65,9 @@ pub fn parse(input: &str) -> Result<Vec<Vec<String>>, String> {
                     rows.push(std::mem::take(&mut row));
                     field_started_quoted = false;
                     any = false;
+                    line += 1;
                 }
-                '\r' => {} // ignora o CR de um CRLF
+                '\r' if crlf => {} // o CR de um CRLF
                 _ => {
                     field.push(c);
                     any = true;
@@ -95,15 +113,40 @@ pub fn write(rows: &[Vec<String>]) -> String {
 
 /// Faz o parse de um CSV **com cabeçalho**: a primeira linha são os nomes das
 /// colunas; devolve `(cabeçalho, linhas mapeadas nome→valor)`. Conveniência para
-/// datasets. `Err` se o ficheiro estiver vazio.
+/// datasets. `Err` se o ficheiro estiver vazio ou se uma linha tiver um nº de campos
+/// diferente do cabeçalho (o `ErrFieldCount` do Go) — antes os campos a mais eram
+/// descartados e os em falta omitidos em silêncio. `parse_with_header_lenient` é o
+/// opt-out explícito.
 #[allow(clippy::type_complexity)]
 pub fn parse_with_header(input: &str) -> Result<(Vec<String>, Vec<Vec<(String, String)>>), String> {
+    parse_with_header_mode(input, false)
+}
+
+/// Como `parse_with_header`, mas tolera linhas esfarrapadas: campos a mais são
+/// descartados, campos em falta ficam ausentes do registo.
+#[allow(clippy::type_complexity)]
+pub fn parse_with_header_lenient(input: &str) -> Result<(Vec<String>, Vec<Vec<(String, String)>>), String> {
+    parse_with_header_mode(input, true)
+}
+
+#[allow(clippy::type_complexity)]
+fn parse_with_header_mode(input: &str, lenient: bool) -> Result<(Vec<String>, Vec<Vec<(String, String)>>), String> {
     let rows = parse(input)?;
     let mut it = rows.into_iter();
     let header = it.next().ok_or_else(|| err(Code::E0563, "empty CSV (no header)"))?;
-    let records = it
-        .map(|row| header.iter().cloned().zip(row).collect::<Vec<_>>())
-        .collect();
+    let mut records = Vec::new();
+    for (i, row) in it.enumerate() {
+        if !lenient && row.len() != header.len() {
+            return Err(format!(
+                "{}: record {} has {} fields, header has {} (use \"lenient\" mode to tolerate ragged rows)",
+                Code::E0563.as_str(),
+                i + 2,
+                row.len(),
+                header.len()
+            ));
+        }
+        records.push(header.iter().cloned().zip(row).collect::<Vec<_>>());
+    }
     Ok((header, records))
 }
 
@@ -166,6 +209,26 @@ mod tests {
         assert_eq!(header, vec!["name", "age"]);
         assert_eq!(recs[0], vec![("name".to_string(), "Ana".to_string()), ("age".to_string(), "30".to_string())]);
         assert_eq!(recs[1][1], ("age".to_string(), "25".to_string()));
+    }
+
+    #[test]
+    fn audit_texto_apos_aspas_e_cr_isolado() {
+        // antes: "x"y → xy; foo\rbar (sem aspas) → foobar.
+        assert!(parse("a,b\n\"x\"y,2\n").unwrap_err().contains("after a closing quote"));
+        assert!(parse("\"x\" ,1\n").is_err());
+        assert_eq!(parse("\"foo\rbar\",2\r\n").unwrap(), vec![vec!["foo\rbar", "2"]]);
+        assert_eq!(parse("foo\rbar,2\r\n").unwrap(), vec![vec!["foo\rbar", "2"]]);
+        assert_eq!(parse("\"x\",\"y\"\r\n\"z\"").unwrap(), vec![vec!["x", "y"], vec!["z"]]);
+    }
+
+    #[test]
+    fn audit_header_conta_campos() {
+        // antes: campos a mais descartados / em falta omitidos em silêncio.
+        assert!(parse_with_header("id,name\n1,ana,EXTRA\n").unwrap_err().contains("record 2 has 3 fields"));
+        assert!(parse_with_header("id,name\n1\n").is_err());
+        let (_h, r) = parse_with_header_lenient("id,name\n1\n2,bob,x\n").unwrap();
+        assert_eq!(r[0].len(), 1);
+        assert_eq!(r[1].len(), 2);
     }
 
     #[test]

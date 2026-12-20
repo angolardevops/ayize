@@ -538,7 +538,7 @@ fn attention_impl(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool, key_mask:
             // com `dO` não-trivial (`attention_backward_gpu_causal_do_nao_trivial_igual_ao_cpu`), ambos
             // `2e-2`. O backward CPU analítico (este, na rota por omissão) é gradient-checked (causal e não).
             #[cfg(feature = "gpu-resident")]
-            if key_mask.is_none() && s * s * d >= linalg::GPU_MATMUL_THRESHOLD {
+            if key_mask.is_none() && s * s * d >= linalg::gpu_threshold() {
                 if let Some(dev) = linalg::gpu_device() {
                     let to32 = |x: &[f64]| -> Vec<f32> { x.iter().map(|&y| y as f32).collect() };
                     let (gq, gk, gv) = dev.flash_attention_backward(
@@ -658,7 +658,7 @@ fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
         return None;
     }
     let (m, k, n) = (sa[0], sa[1], sb[1]);
-    if m * n * k < linalg::GPU_MATMUL_THRESHOLD {
+    if m * n * k < linalg::gpu_threshold() {
         return None;
     }
     ensure_resident(dev, a);
@@ -1846,7 +1846,7 @@ mod tests {
         // passo de Adam, repetido. Verifica (1) que a *head* corre residente, (2) que a loss
         // desce de facto. Sem GPU, o caminho cai para o CPU e só verificamos que treina.
         use crate::optim::Adam;
-        let n = 64usize; // 64×64×64 = 1<<18 = GPU_MATMUL_THRESHOLD → matmul residente
+        let n = 64usize; // 64×64×64 = 1<<18 = DEFAULT_GPU_MATMUL_THRESHOLD → matmul residente
         let mk = |seed: f64| {
             Tensor::matrix(n, n, (0..n * n).map(|i| ((i as f64 + seed) * 0.017).sin() * 0.1).collect())
                 .unwrap()
@@ -2551,7 +2551,7 @@ mod tests {
     #[cfg(feature = "gpu-resident")]
     #[test]
     fn attention_backward_gpu_grande_igual_ao_cpu() {
-        // Acima do GPU_MATMUL_THRESHOLD, ag::attention faz o BACKWARD no device (flash backward).
+        // A partir do gpu_threshold(), ag::attention faz o BACKWARD no device (flash backward).
         // Aqui s=64,d=64 (s·s·d=2^18 ≥ limiar) → dispara o caminho GPU; os gradientes têm de bater
         // com o backward analítico (referência CPU), dentro da tolerância f32. Salta sem GPU/adapter.
         if linalg::gpu_device().is_none() {

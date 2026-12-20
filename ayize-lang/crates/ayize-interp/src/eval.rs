@@ -309,6 +309,15 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             if *inclusive {
                 hi = hi.checked_add(1).ok_or_else(range_overflow)?;
             }
+            // Materializar `0..10^10` abortava o processo (OOM / capacity overflow) —
+            // um `for` sobre um range NÃO passa por aqui (é preguiçoso).
+            let n = (hi as i128 - lo as i128).max(0) as u128;
+            if n > MAX_RANGE_LEN as u128 {
+                return Err(rt(Code::E0559, format!(
+                    "range {lo}..{hi} would materialize {n} elements (limit {MAX_RANGE_LEN}); \
+                     iterate it with `for` (lazy) or use a smaller range"
+                )));
+            }
             let items: Vec<Value> = (lo..hi).map(Value::Int).collect();
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
@@ -398,12 +407,10 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         // `set{e1, e2, ...}` — conjunto: elementos únicos (por igualdade), ordem de
         // inserção. `Value::Set` first-class (métodos add/contains/union/… em modules).
         Expr::SetLit(items) => {
-            let mut values: Vec<Value> = Vec::new();
+            let mut values = crate::value::OrderedSet::new();
             for item in items {
                 let v = eval_expr(item, env)?;
-                if !values.iter().any(|e| e == &v) {
-                    values.push(v);
-                }
+                values.insert(v);
             }
             Ok(Value::Set(Rc::new(RefCell::new(values))))
         }
@@ -431,7 +438,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             Ok(Value::Tuple(Rc::new(values)))
         }
         Expr::Map(pairs) => {
-            let mut map: Vec<(String, Value)> = Vec::with_capacity(pairs.len());
+            let mut map = crate::value::OrderedMap::with_capacity(pairs.len());
             for (kexpr, vexpr) in pairs {
                 let key = match eval_expr(kexpr, env)? {
                     Value::Str(s) => (*s).clone(),
@@ -443,11 +450,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 };
                 let val = eval_expr(vexpr, env)?;
                 // chave repetida: a última prevalece (mantém a 1ª posição)
-                if let Some(slot) = map.iter_mut().find(|(k, _)| *k == key) {
-                    slot.1 = val;
-                } else {
-                    map.push((key, val));
-                }
+                map.insert(key, val);
             }
             Ok(Value::Map(Rc::new(RefCell::new(map))))
         }
@@ -473,18 +476,18 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 },
                 // indexar uma string → o carácter nessa posição (string de 1 char).
                 (Value::Str(s), Value::Int(idx)) => {
-                    let chars: Vec<char> = s.chars().collect();
-                    match norm_index(*idx, chars.len()) {
-                        Some(i) => Ok(Value::Str(Rc::new(chars[i].to_string()))),
+                    let (n, at) = str_char_at(s, *idx);
+                    match at {
+                        Some(c) => Ok(Value::Str(Rc::new(c.to_string()))),
                         None => Err(rt(Code::E0502,
-                            format!("index {idx} out of range: the string has {} characters", chars.len()),
+                            format!("index {idx} out of range: the string has {n} characters"),
                         )),
                     }
                 }
                 (Value::Map(m), Value::Str(key)) => {
                     let map = m.borrow();
-                    match map.iter().find(|(k, _)| k == key.as_str()) {
-                        Some((_, v)) => Ok(v.clone()),
+                    match map.get(key.as_str()) {
+                        Some(v) => Ok(v.clone()),
                         // Código próprio (E0553): chave em falta num mapa é um erro
                         // distinto de "nenhum braço de `match` casou" (E0547). Um código,
                         // uma causa — o tutor/IDE conseguem mapear cada um ao seu fix.
@@ -580,6 +583,67 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Infer { model, input }    => eval_ai_infer(model, input, env),
         Expr::Embed { model, input }    => eval_ai_embed(model, input, env),
     }
+}
+
+/// Limite de uma string construída por `repeat` (1 GiB). Acima disto o processo
+/// abortaria por falta de memória em vez de devolver um erro-valor (E0559).
+pub const MAX_STR_BYTES: usize = 1 << 30;
+
+/// Limite de elementos de um range MATERIALIZADO (`let xs = 0..n`) — 2^25 ≈ 33,5M
+/// inteiros (~1 GiB de `Value`s). Um `for i in 0..n` é preguiçoso e não tem limite.
+pub const MAX_RANGE_LEN: usize = 1 << 25;
+
+/// Índice de caracteres de uma string grande, em cache (ver [`str_char_at`]).
+struct StrIndex {
+    /// Mantém a string viva: o endereço do `Rc` é a chave, e assim não pode ser
+    /// reutilizado por outra string enquanto a entrada existir.
+    s: Rc<String>,
+    /// Offsets em bytes de cada carácter (vazio se a string for ASCII).
+    offsets: Vec<u32>,
+    chars: usize,
+}
+
+thread_local! {
+    /// Cache de UMA entrada: o padrão quente é `for i in 0..n { s[i] }` sobre a mesma
+    /// string. As strings são imutáveis (`Rc<String>` sem `RefCell`), por isso o
+    /// índice nunca fica desactualizado.
+    static STR_INDEX: RefCell<Option<StrIndex>> = const { RefCell::new(None) };
+}
+
+/// Strings abaixo deste tamanho (bytes) são indexadas directamente — mais barato
+/// que a cache.
+const STR_INDEX_MIN: usize = 64;
+
+/// `s[idx]` por CARÁCTER (code point), com negativos a contar do fim. Devolve
+/// `(nº de caracteres, carácter)`. Antes era O(n) por acesso (colectava todos os
+/// chars): um ciclo de 200k `s[i]` levava 13,5 s. Agora: ASCII → O(1) directo;
+/// não-ASCII grande → índice de offsets construído uma vez e reutilizado.
+fn str_char_at(s: &Rc<String>, idx: i64) -> (usize, Option<char>) {
+    if s.len() < STR_INDEX_MIN {
+        let n = s.chars().count();
+        return (n, norm_index(idx, n).and_then(|i| s.chars().nth(i)));
+    }
+    STR_INDEX.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let hit = matches!(&*slot, Some(e) if Rc::ptr_eq(&e.s, s));
+        if !hit {
+            let (offsets, chars) = if s.is_ascii() {
+                (Vec::new(), s.len())
+            } else {
+                let o: Vec<u32> = s.char_indices().map(|(b, _)| b as u32).collect();
+                let n = o.len();
+                (o, n)
+            };
+            *slot = Some(StrIndex { s: s.clone(), offsets, chars });
+        }
+        let e = slot.as_ref().expect("cache acabada de preencher");
+        let n = e.chars;
+        let c = norm_index(idx, n).and_then(|i| {
+            let b = if e.offsets.is_empty() { i } else { e.offsets[i] as usize };
+            s[b..].chars().next()
+        });
+        (n, c)
+    })
 }
 
 /// Membro de módulo inexistente — ou PRIVADO (`_`-prefixado: não exportado, E0557).
@@ -823,6 +887,25 @@ fn cmp_values(a: &Value, b: &Value) -> Option<std::cmp::Ordering> {
     }
 }
 
+/// Ordem TOTAL para `sort`/`sort_by`/`sort_desc`: `NaN` vai SEMPRE para o fim (em
+/// ambos os sentidos, como o `na_position="last"` do pandas). Antes, um `NaN` dava
+/// `Equal` contra tudo — uma relação não-transitiva que deixava a lista meio-ordenada
+/// conforme a posição do `NaN` (auditoria 2026-12). Pares não comparáveis (tipos
+/// mistos em `sort_by`) continuam `Equal` (o sort é estável: mantêm a ordem).
+fn sort_cmp(a: &Value, b: &Value, desc: bool) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let is_nan = |v: &Value| matches!(v, Value::Float(f) if f.is_nan());
+    match (is_nan(a), is_nan(b)) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            let o = cmp_values(a, b).unwrap_or(Ordering::Equal);
+            if desc { o.reverse() } else { o }
+        }
+    }
+}
+
 /// Métodos built-in de lista: `push`/`pop`/`contains`/`get`/`sort`/`reverse`/… (E0542 se
 /// desconhecido).
 /// Agregação numérica de uma lista (`min`/`max`/`mean`). Lista vazia → `nil`.
@@ -857,6 +940,11 @@ fn list_aggregate(xs: &Rc<RefCell<Vec<Value>>>, op: &str) -> EvalResult<Value> {
         if let Some(n) = r {
             return Ok(Value::Int(n));
         }
+    }
+    // `NaN` propaga (como `numpy.min`/`max`): o `f64::min` ignorava-o em silêncio e
+    // `[1.0, NaN].max()` dava `1.0` — um dado inválido passava por válido.
+    if op != "mean" && nums.iter().any(|f| f.is_nan()) {
+        return Ok(Value::Float(f64::NAN));
     }
     let r = match op {
         "min" => nums.iter().copied().fold(f64::INFINITY, f64::min),
@@ -910,7 +998,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
             if !all_num && !all_str {
                 return Err(rt(Code::E0546, "`sort` needs a list of all-numbers or all-strings"));
             }
-            items.sort_by(|a, b| cmp_values(a, b).unwrap_or(std::cmp::Ordering::Equal));
+            items.sort_by(|a, b| sort_cmp(a, b, false));
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
         // `index_of(v)` → índice da 1ª ocorrência, ou -1 se não existir.
@@ -1061,12 +1149,12 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
                 let k = call(f.clone(), vec![x.clone()])?;
                 keyed.push((k, x));
             }
-            keyed.sort_by(|a, b| cmp_values(&a.0, &b.0).unwrap_or(std::cmp::Ordering::Equal));
+            keyed.sort_by(|a, b| sort_cmp(&a.0, &b.0, false));
             Ok(Value::List(Rc::new(RefCell::new(keyed.into_iter().map(|(_, x)| x).collect()))))
         }
         "sort_desc" => {
             let mut items: Vec<Value> = xs.borrow().clone();
-            items.sort_by(|a, b| cmp_values(b, a).unwrap_or(std::cmp::Ordering::Equal));
+            items.sort_by(|a, b| sort_cmp(a, b, true));
             Ok(Value::List(Rc::new(RefCell::new(items))))
         }
         // `unique()` → remove duplicados preservando a ordem.
@@ -1200,7 +1288,7 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
 
 /// Métodos built-in de mapa: `keys`/`values`/`contains`/`get`. Erro (E0542) se desconhecido.
 fn map_method(
-    m: &Rc<RefCell<Vec<(String, Value)>>>,
+    m: &Rc<RefCell<crate::value::OrderedMap<Value>>>,
     name: &str,
     args: &[Value],
 ) -> EvalResult<Value> {
@@ -1227,25 +1315,17 @@ fn map_method(
         // consistente com `set.contains`.
         "contains" => {
             let k = key_arg(0)?;
-            Ok(Value::Bool(m.borrow().iter().any(|(kk, _)| *kk == k)))
+            Ok(Value::Bool(m.borrow().contains_key(&k)))
         }
         // `get` devolve nil se a chave não existir (acesso seguro, vs `m[k]`).
         "get" => {
             let k = key_arg(0)?;
-            Ok(m.borrow()
-                .iter()
-                .find(|(kk, _)| *kk == k)
-                .map(|(_, v)| v.clone())
-                .unwrap_or(Value::Nil))
+            Ok(m.borrow().get(&k).cloned().unwrap_or(Value::Nil))
         }
         // `remove(k)` → remove a chave e devolve o valor (ou nil se ausente).
         "remove" => {
             let k = key_arg(0)?;
-            let mut b = m.borrow_mut();
-            match b.iter().position(|(kk, _)| *kk == k) {
-                Some(pos) => Ok(b.remove(pos).1),
-                None => Ok(Value::Nil),
-            }
+            Ok(m.borrow_mut().remove_key(&k).unwrap_or(Value::Nil))
         }
         // `merge(other)` → copia as entradas de `other` (sobrescreve as existentes).
         "merge" => {
@@ -1255,10 +1335,7 @@ fn map_method(
             };
             let mut b = m.borrow_mut();
             for (k, v) in other {
-                match b.iter_mut().find(|(kk, _)| *kk == k) {
-                    Some(slot) => slot.1 = v,
-                    None => b.push((k, v)),
-                }
+                b.insert(k, v);
             }
             Ok(Value::Nil)
         }
@@ -1348,7 +1425,15 @@ fn str_method(s: &str, name: &str, args: &[Value]) -> EvalResult<Value> {
                 Some(Value::Int(k)) if *k >= 0 => *k as usize,
                 _ => return Err(rt(Code::E0546, "`repeat` expects a non-negative integer")),
             };
-            s_val(s.repeat(n))
+            // `s.repeat(n)` com `len * n` acima do limite abortava (capacity overflow /
+            // OOM) em vez de devolver um erro.
+            match s.len().checked_mul(n) {
+                Some(total) if total <= MAX_STR_BYTES => s_val(s.repeat(n)),
+                _ => Err(rt(Code::E0559, format!(
+                    "`repeat({n})` of a {}-byte string exceeds the string size limit ({MAX_STR_BYTES} bytes)",
+                    s.len()
+                ))),
+            }
         }
         // `slice(start, end)` → substring por caracteres `[start, end)` (índices saturados).
         "slice" => {
@@ -1794,20 +1879,15 @@ fn exec_compound_assign(
                 (Value::Map(m), Value::Str(key)) => {
                     let cur = m
                         .borrow()
-                        .iter()
-                        .find(|(k, _)| k.as_str() == key.as_str())
-                        .map(|(_, v)| v.clone())
+                        .get(key.as_str())
+                        .cloned()
                         .ok_or_else(|| rt(Code::E0553, format!("key `{key}` not found")))?;
                     let rhs = eval_expr(value, env)?;
                     let new = apply_binop(op, cur, rhs)?;
                     // O RHS pode ter removido a chave (`m["a"] += m.remove("a")`): a escrita
                     // NÃO pode desaparecer em silêncio. Semântica de `m[k] = v` (e do Python):
                     // re-insere a chave no fim, com o valor calculado.
-                    let mut map = m.borrow_mut();
-                    match map.iter_mut().find(|(k, _)| k.as_str() == key.as_str()) {
-                        Some((_, slot)) => *slot = new,
-                        None => map.push(((**key).clone(), new)),
-                    }
+                    m.borrow_mut().insert((**key).clone(), new);
                     Ok(None)
                 }
                 (b, i) => Err(rt(Code::E0540,
@@ -1842,8 +1922,7 @@ fn eval_in(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
         }
         // Struct do utilizador: método `Tipo#contains` com `self` ligado ao contentor.
         Value::Struct { type_name: tn, .. } => {
-            let key = format!("{tn}#contains");
-            match lookup(env, &key) {
+            match find_method(tn, "contains", env) {
                 Some(m) => call(m, vec![container.clone(), needle]),
                 None => Err(rt(Code::E0542, format!("type `{tn}` has no method `contains`"))),
             }
@@ -1950,11 +2029,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     }
                 }
                 (Value::Map(m), Value::Str(key)) => {
-                    let mut map = m.borrow_mut();
-                    match map.iter_mut().find(|(k, _)| k.as_str() == key.as_str()) {
-                        Some((_, slot)) => *slot = v,
-                        None => map.push(((*key).clone(), v)),
-                    }
+                    m.borrow_mut().insert((*key).clone(), v);
                     Ok(None)
                 }
                 (b, i) => Err(rt(Code::E0540,
@@ -2174,7 +2249,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                         }
                     })
                     .collect(),
-                Value::Set(s) => s.borrow().clone(),
+                Value::Set(s) => s.borrow().to_vec(),
                 other => {
                     return Err(rt(Code::E0504,
                         format!("`for` only iterates over lists, maps and sets, but this is {}", type_name(&other)),
@@ -2395,7 +2470,7 @@ fn comp_items(iter: &Expr, env: &Env) -> EvalResult<Vec<Value>> {
         Value::List(xs) => Ok(xs.borrow().clone()),
         Value::Map(m) => Ok(m.borrow().iter().map(|(k, _)| Value::Str(Rc::new(k.clone()))).collect()),
         Value::Str(s) => Ok(s.chars().map(|c| Value::Str(Rc::new(c.to_string()))).collect()),
-        Value::Set(s) => Ok(s.borrow().clone()),
+        Value::Set(s) => Ok(s.borrow().to_vec()),
         other => Err(rt(
             Code::E0504,
             format!("comprehension iterates lists, maps, strings, sets or ranges, not {}", type_name(&other)),

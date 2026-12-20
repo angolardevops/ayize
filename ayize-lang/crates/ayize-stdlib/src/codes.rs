@@ -108,6 +108,9 @@ define_codes! {
     (E0555, "returned value does not match the function's annotated return type"),
     (E0556, "struct literal or field assignment does not match the struct declaration"),
     (E0557, "a `_`-prefixed module member is private to its module"),
+    (E0558, "a `parallel.go`/`parallel.map` function mutates a captured value (the change would be lost)"),
+    (E0559, "allocation limit exceeded (string repeat / range too large)"),
+    (E0565, "channel already closed (`close` called twice)"),
 }
 
 /// Constrói a string de erro de uma função nativa **com o código tipado na origem**:

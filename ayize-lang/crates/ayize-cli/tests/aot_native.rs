@@ -511,3 +511,70 @@ fn native_list_oob_aborts_like_interpreter() {
     let _ = std::fs::remove_file(&src_path);
     let _ = std::fs::remove_file(&bin_path);
 }
+
+/// Auditoria C2: o binário nativo PÁRA no ponto do erro (overflow, divisão por zero, índice
+/// inválido — também num callee), como o interpretador. Antes corria até ao fim de `main` com o
+/// valor-substituto (`0`): um ciclo cuja condição dependesse dele nunca terminava. Cada programa
+/// imprime `antes`, falha, e depois tem um ciclo infinito — só passa se o binário parar já.
+#[test]
+fn native_stops_at_the_error_point() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let cases = [
+        (
+            "idx",
+            "fn main() {\n  let xs = [1, 2]\n  print(\"antes\")\n  let k = xs[5]\n  let mut i = 0\n  while k == 0 { i = i + 1 }\n  print(i)\n}\n",
+        ),
+        (
+            "ovf",
+            "fn main() {\n  let mut x = 9223372036854775807\n  print(\"antes\")\n  x = x + 1\n  let mut n = 0\n  while x < 0 { n = n + 1 }\n  print(n)\n}\n",
+        ),
+        (
+            "div",
+            "fn f(a: int, b: int) -> int { return a / b }\nfn main() {\n  print(\"antes\")\n  let r = f(1, 0)\n  let mut n = 0\n  while r == 0 { n = n + 1 }\n  print(n)\n}\n",
+        ),
+    ];
+    for (name, src) in cases {
+        let src_path = dir.join(format!("ayize_aot_stop_{name}_{}.az", std::process::id()));
+        let bin_path = dir.join(format!("ayize_aot_stop_{name}_{}.bin", std::process::id()));
+        std::fs::write(&src_path, src).unwrap();
+        let build = Command::new(bin)
+            .args(["build", "--native"])
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output()
+            .expect("failed to launch ayize build --native");
+        assert!(build.status.success(), "{name}: must build:\n{}", String::from_utf8_lossy(&build.stderr));
+
+        let mut child = Command::new(&bin_path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("failed to run native binary");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let status = loop {
+            if let Some(st) = child.try_wait().unwrap() {
+                break st;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("{name}: the native binary did not stop at the error (kept running)");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let out = child.wait_with_output().unwrap();
+        assert!(!status.success(), "{name}: must exit != 0");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "antes\n", "{name}: nothing may run after the error");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("runtime error"),
+            "{name}: must report the runtime error"
+        );
+        let _ = std::fs::remove_file(&src_path);
+        let _ = std::fs::remove_file(&bin_path);
+    }
+}

@@ -235,6 +235,7 @@ impl Parser {
 
     fn parse_prefix(&mut self) -> Result<Expr, ParseError> {
         match self.advance() {
+            Some(Token::Int(i64::MIN)) => Err(self.error_prev(crate::INT_LITERAL_TOO_BIG)),
             Some(Token::Int(n)) => Ok(Expr::Int(n)),
             Some(Token::Float(f)) => Ok(Expr::Float(f)),
             Some(Token::Str(s)) => self.parse_string(&s),
@@ -260,6 +261,12 @@ impl Parser {
             }
             // Função anónima: `fn(params) { ... }` ou `fn(params) => expr`.
             Some(Token::Fn) => self.parse_lambda(),
+            // `-9223372036854775808` = i64::MIN: o literal sozinho não cabe em i64, por
+            // isso a negação é dobrada aqui (antes nem lexava).
+            Some(Token::Minus) if self.at_min_int_literal() => {
+                self.advance();
+                Ok(Expr::Int(i64::MIN))
+            }
             Some(Token::Minus) => Ok(Expr::Unary {
                 op: UnOp::Neg,
                 expr: Box::new(self.parse_expr(13)?),

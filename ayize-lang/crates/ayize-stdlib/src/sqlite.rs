@@ -180,6 +180,20 @@ impl Db {
         }
         let reserved = bytes[20] as usize;
         let usable = page_size - reserved;
+        // Codificação do texto (offset 56): 1 = UTF-8; 2/3 = UTF-16le/be. O leitor só
+        // descodifica UTF-8 — antes um ficheiro UTF-16 dava nomes/texto em mojibake (ou
+        // "tabela não existe") em vez de um erro claro.
+        let enc = u32::from_be_bytes([bytes[56], bytes[57], bytes[58], bytes[59]]);
+        match enc {
+            0 | 1 => {}
+            2 | 3 => {
+                return Err(format!(
+                    "sqlite: UTF-16{} databases are not supported (only UTF-8); convert it, e.g. `sqlite3 old.db .dump | sqlite3 new.db`",
+                    if enc == 2 { "le" } else { "be" }
+                ))
+            }
+            other => return Err(format!("sqlite: invalid text encoding {other} in the database header")),
+        }
         Ok(Db { bytes, page_size, usable, path: None })
     }
 
@@ -1363,6 +1377,29 @@ pub(crate) fn parse_index_sql(sql: &str) -> (String, Vec<String>, bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audit_utf16_e_recusado_com_erro_claro() {
+        let mut b = vec![0u8; 512];
+        b[..16].copy_from_slice(b"SQLite format 3\0");
+        b[16] = 2; // page size 512
+        for (enc, tag) in [(2u8, "UTF-16le"), (3, "UTF-16be")] {
+            b[59] = enc;
+            let e = Db::open(b.clone()).err().unwrap();
+            assert!(e.contains(tag) && e.contains("not supported"), "{e}");
+        }
+        b[59] = 9;
+        assert!(Db::open(b.clone()).err().unwrap().contains("invalid text encoding"));
+        let p = std::env::temp_dir().join(format!("ayize_utf16_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        if let Ok(o) = std::process::Command::new("sqlite3").arg(&p).arg("PRAGMA encoding='UTF-16le'; CREATE TABLE t(x); INSERT INTO t VALUES ('é');").output() {
+            if o.status.success() {
+                let e = Db::open(std::fs::read(&p).unwrap()).err().unwrap();
+                assert!(e.contains("UTF-16le"), "{e}");
+            }
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+
     use super::*;
 
     fn db() -> Db {

@@ -1980,4 +1980,93 @@ mod tests {
         let e = run_with_lib("priv", LIB, "import lib\nfn main() { return lib._secret() }").unwrap_err();
         assert!(e.contains("E0557") && e.contains("private"), "veio: {e}");
     }
+
+    // ─── Auditoria 2026-12 (achados MÉDIOS do núcleo) ───
+
+    #[test]
+    fn parallel_rejeita_mutacao_por_metodo_de_captura() {
+        // #8: `xs.push(v)` sobre uma lista capturada corria numa CÓPIA no worker — a
+        // mutação perdia-se em silêncio. Agora é E0558 (com o caminho certo na mensagem).
+        for (src, nome) in [
+            ("import parallel\nfn main() { let seen = []  return parallel.map([1, 2], fn(x) { seen.push(x)  return x }) }", "seen"),
+            ("import parallel\nfn main() { let m = {}  let t = parallel.go(fn() { m.merge({\"a\": 1})  return 1 })  return t.wait() }", "m"),
+            ("import parallel\nfn main() { let s = set{}  return parallel.map([1], fn(x) { s.add(x)  return x }) }", "s"),
+            ("import parallel\nfn main() { let o = {\"xs\": []}  return parallel.map([1], fn(x) { o[\"xs\"].push(x)  return x }) }", "o"),
+        ] {
+            let e = err_of(src);
+            assert!(e.contains("E0558") && e.contains(nome) && e.contains("queue"), "veio: {e}");
+        }
+        // locais da função, métodos NÃO-mutantes e handles partilhados (queue) são OK.
+        let v = try_run("import parallel\nfn main() { let base = [3, 1]  return parallel.map([1, 2], fn(x) { let a = []  a.push(x)  return len(a) + base.sort()[0] }) }").unwrap();
+        assert_eq!(value::display(&v), "[2, 2]");
+        let v = try_run("import parallel\nimport queue\nfn main() { let q = queue.new()  let t = parallel.go(fn() { q.push(7)  return 0 })  t.wait()  return q.pop() }").unwrap();
+        assert_eq!(v, Value::Int(7));
+    }
+
+    #[test]
+    fn limites_de_alocacao_sao_erros_valor() {
+        let e = err_of(r#"fn main() { return "ab".repeat(9000000000000000000) }"#);
+        assert!(e.contains("E0559") && e.contains("limit"), "veio: {e}");
+        let e = err_of(r#"fn main() { return "ab".repeat(1073741824) }"#);
+        assert!(e.contains("E0559"), "veio: {e}");
+        let e = err_of("fn main() { return 0..10000000000 }");
+        assert!(e.contains("E0559") && e.contains("for"), "veio: {e}");
+        let e = err_of("fn main() { return -9223372036854775807..9223372036854775807 }");
+        assert!(e.contains("E0559"), "veio: {e}");
+        // um `for` sobre um range enorme é preguiçoso: não materializa.
+        assert_eq!(try_run("fn main() { let mut n = 0  for i in 0..10000000000 { n = n + 1  if i == 3 { break } }  return n }").unwrap(), Value::Int(4));
+    }
+
+    #[test]
+    fn nan_ordena_para_o_fim_e_propaga_em_min_max() {
+        let d = |s: &str| value::display(&try_run(s).unwrap());
+        assert_eq!(d("import math\nfn main() { return [3.0, math.nan, 1.0, math.nan, 2.0].sort() }"), "[1.0, 2.0, 3.0, NaN, NaN]");
+        assert_eq!(d("import math\nfn main() { return [math.nan, 3.0, 1.0].sort_desc() }"), "[3.0, 1.0, NaN]");
+        assert_eq!(d("import math\nfn main() { return [1.0, math.nan].max() }"), "NaN");
+        assert_eq!(d("import math\nfn main() { return [math.nan, 1.0].min() }"), "NaN");
+        assert_eq!(d("fn main() { return [1.0, 3, 2.5].max() }"), "3.0");
+    }
+
+    #[test]
+    fn literal_i64_min_e_valido() {
+        assert_eq!(try_run("fn main() { return -9223372036854775808 }").unwrap(), Value::Int(i64::MIN));
+        assert_eq!(try_run("fn main() { match -9223372036854775808 { -9223372036854775808 => { return 1 }, _ => { return 0 } } }").unwrap(), Value::Int(1));
+        // sem o `-` (ou com um `**` a ligar mais forte) continua fora de gama — erro claro.
+        for src in ["fn main() { return 9223372036854775808 }", "fn main() { return -9223372036854775808 ** 1 }"] {
+            let e = try_run(src).unwrap_err();
+            assert!(e.contains("out of range"), "veio: {e}");
+        }
+        assert!(try_run("fn main() { return 92233720368547758080 }").is_err());
+    }
+
+    #[test]
+    fn indexar_string_por_caracter() {
+        let d = |s: &str| value::display(&try_run(s).unwrap());
+        // ASCII grande (caminho rápido), não-ASCII grande (índice em cache), curta.
+        assert_eq!(d(r#"fn main() { let a = "x".repeat(100) + "yz"  return a[0] + a[100] + a[-1] }"#), "xyz");
+        assert_eq!(d(r#"fn main() { let u = "é".repeat(70) + "ñ"  let a = "x".repeat(80)  return u[70] + a[3] + u[-2] + u[0] }"#), "ñxéé");
+        assert_eq!(d(r#"fn main() { return "ação"[1] + "ação"[-1] }"#), "ço");
+        let e = err_of(r#"fn main() { let u = "é".repeat(70)  return u[70] }"#);
+        assert!(e.contains("E0502") && e.contains("70 characters"), "veio: {e}");
+    }
+
+    #[test]
+    #[cfg(feature = "sql")]
+    fn sqlite_leitor_recusa_wal_nao_vazio() {
+        let dir = std::env::temp_dir().join(format!("ayize-walread-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("x.db");
+        std::fs::write(&db, b"garbage").unwrap();
+        std::fs::write(dir.join("x.db-wal"), b"walframes").unwrap();
+        let src = format!("import sql\nfn main() {{ return sql.sqlite(\"{}\") }}", db.display());
+        let v = try_run(&src).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        match v {
+            Value::Result(false, e) => {
+                let e = value::display(&e);
+                assert!(e.contains("-wal") && e.contains("checkpoint"), "veio: {e}");
+            }
+            other => panic!("esperava Err, veio {}", value::display(&other)),
+        }
+    }
 }

@@ -118,7 +118,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // erro — evita abortar o AOT e dá o MESMO resultado (a ordem é preservada). Closures nativas
     // SNAPSHOTÁVEIS (puras / capturas-`Send`) e .az correm em paralelo como antes.
     let snapshot = (|| -> Result<(SendValue, Vec<SendValue>), String> {
-        let sf = to_send(f).map_err(|e| format!("parallel.map: a função {e}"))?;
+        let sf = to_send(f).map_err(|e| with_ctx("parallel.map: a função ", e))?;
         let borrow = xs.borrow();
         let mut v = Vec::with_capacity(borrow.len());
         for (i, e) in borrow.iter().enumerate() {
@@ -137,7 +137,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
                 }
                 return Ok(Value::List(Rc::new(std::cell::RefCell::new(out))));
             }
-            return Err(err(e));
+            return Err(coded_or_err(e));
         }
     };
     let n = elems.len();
@@ -202,6 +202,30 @@ fn err(m: String) -> String {
     format!("{}: {m}", crate::codes::Code::E0531.as_str())
 }
 
+/// Acrescenta um prefixo de contexto a um erro PRESERVANDO o seu código (`E0558: …`
+/// → `E0558: <prefixo>…`); sem código, fica sem código (os chamadores decidem).
+fn with_ctx(prefix: &str, e: String) -> String {
+    match e.split_once(": ") {
+        Some((code, rest)) if crate::codes::Code::from_code(code).is_some() => format!("{code}: {prefix}{rest}"),
+        _ => format!("{prefix}{e}"),
+    }
+}
+
+/// Um erro que já traz código (`E0558: …`) segue intacto; senão leva o E0531.
+fn coded_or_err(e: String) -> String {
+    match e.split_once(": ") {
+        Some((code, _)) if crate::codes::Code::from_code(code).is_some() => e,
+        _ => err(e),
+    }
+}
+
+/// Métodos built-in que MUTAM o receptor (lista/mapa/conjunto). Chamados sobre um
+/// valor CAPTURADO por uma função de `parallel.go`/`parallel.map`, a mutação aconteceria
+/// numa CÓPIA no worker e perder-se-ia em silêncio (auditoria 2026-12, #8).
+/// (`sort`/`reverse`/`map`/`filter` devolvem listas novas — não estão aqui.)
+const MUTATING_METHODS: &[&str] =
+    &["push", "pop", "insert", "remove", "remove_at", "extend", "clear", "add", "merge"];
+
 // ── Value → SendValue (snapshot na thread chamadora) ─────────────────────────
 
 pub(crate) fn to_send(v: &Value) -> Result<SendValue, String> {
@@ -218,7 +242,7 @@ fn to_send_guard(v: &Value, visiting: &mut Vec<usize>) -> Result<SendValue, Stri
         Value::Str(s) => SendValue::Str((**s).clone()),
         Value::Nil => SendValue::Nil,
         Value::List(xs) => SendValue::List(vec_to_send(&xs.borrow(), visiting)?),
-        Value::Set(xs) => SendValue::Set(vec_to_send(&xs.borrow(), visiting)?),
+        Value::Set(xs) => SendValue::Set(vec_to_send(xs.borrow().as_slice(), visiting)?),
         Value::Tuple(xs) => SendValue::Tuple(vec_to_send(xs, visiting)?),
         Value::Map(m) => {
             let mut out = Vec::with_capacity(m.borrow().len());
@@ -317,11 +341,11 @@ pub(crate) fn from_send(sv: &SendValue) -> Value {
         SendValue::Str(s) => Value::Str(Rc::new(s.clone())),
         SendValue::Nil => Value::Nil,
         SendValue::List(xs) => Value::List(rc_cell(xs.iter().map(from_send).collect())),
-        SendValue::Set(xs) => Value::Set(rc_cell(xs.iter().map(from_send).collect())),
+        SendValue::Set(xs) => Value::Set(Rc::new(std::cell::RefCell::new(xs.iter().map(from_send).collect()))),
         SendValue::Tuple(xs) => Value::Tuple(Rc::new(xs.iter().map(from_send).collect())),
         SendValue::Map(m) => {
             let v: Vec<(String, Value)> = m.iter().map(|(k, val)| (k.clone(), from_send(val))).collect();
-            Value::Map(Rc::new(std::cell::RefCell::new(v)))
+            Value::Map(Rc::new(std::cell::RefCell::new(v.into())))
         }
         SendValue::Native(f) => Value::Native(*f),
         SendValue::NativeFn(f) => Value::NativeFn(*f),
@@ -411,11 +435,23 @@ fn snapshot_closure(name: &str, params: &[String], body: &Block, env: &crate::en
     let mut work: Vec<(Vec<String>, Block, crate::env::Env)> = vec![(params.to_vec(), body.clone(), env.clone())];
     while let Some((ps, bd, ev)) = work.pop() {
         let fa = free_analysis(&bd, &ps);
-        if !fa.bad_mut.is_empty() {
-            let mut names: Vec<_> = fa.bad_mut.into_iter().collect();
+        // Mutação por método sobre um contentor capturado (copiado para o worker) → perdida.
+        let mut bad = fa.bad_mut;
+        for nm in &fa.method_mut {
+            if let Some(v) = env::lookup(&ev, nm) {
+                if matches!(v, Value::List(_) | Value::Map(_) | Value::Set(_) | Value::Struct { .. }) {
+                    bad.insert(nm.clone());
+                }
+            }
+        }
+        if !bad.is_empty() {
+            let mut names: Vec<_> = bad.into_iter().collect();
             names.sort();
             return Err(format!(
-                "muta a(s) variável(eis) capturada(s) {{{}}} — a mutação perder-se-ia no worker (a função tem de ser pura)",
+                "{}: muta a(s) variável(eis) capturada(s) {{{}}} — a mutação perder-se-ia no worker \
+                 (corre numa cópia). Devolve o resultado (o valor de retorno da tarefa / do `map`) \
+                 ou envia-o por uma `queue`",
+                crate::codes::Code::E0558.as_str(),
                 names.join(", ")
             ));
         }
@@ -497,7 +533,7 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
         Value::Closure { params, .. } => return Err(format!("go: a função tem de ter 0 argumentos, tem {}", params.len())),
         other => return Err(format!("go: o argumento tem de ser uma função, não {}", crate::value::type_name(other))),
     }
-    let sf = to_send(f).map_err(|e| format!("go: a função {e}"))?;
+    let sf = to_send(f).map_err(|e| with_ctx("go: a função ", e))?;
     let handle = std::thread::Builder::new()
         .stack_size(crate::eval::EVAL_STACK)
         .spawn(move || -> Result<SendValue, String> {
@@ -553,10 +589,14 @@ struct FreeAnalysis {
     free: HashSet<String>,
     /// Nomes capturados que o corpo MUTA (a mutação perder-se-ia no worker) → erro.
     bad_mut: HashSet<String>,
+    /// Nomes capturados sobre os quais se chama um método MUTANTE (`xs.push(v)`). Só é
+    /// erro se o valor capturado for um contentor COPIADO (lista/mapa/conjunto/struct);
+    /// um handle partilhado (`queue.push`) é o canal legítimo de volta.
+    method_mut: HashSet<String>,
 }
 
 fn free_analysis(body: &Block, params: &[String]) -> FreeAnalysis {
-    let mut fa = FreeAnalysis { free: HashSet::new(), bad_mut: HashSet::new() };
+    let mut fa = FreeAnalysis { free: HashSet::new(), bad_mut: HashSet::new(), method_mut: HashSet::new() };
     let bound: HashSet<String> = params.iter().cloned().collect();
     walk_block(body, &bound, &mut fa);
     fa
@@ -571,6 +611,15 @@ fn use_name(n: &str, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
 fn mutate_name(n: &str, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
     if !bound.contains(n) {
         fa.bad_mut.insert(n.to_string());
+    }
+}
+
+/// O nome na raiz de um lugar (`xs`, `obj.campo`, `m["k"][0]` → `xs`/`obj`/`m`).
+fn root_ident(e: &Expr) -> Option<&str> {
+    match e {
+        Expr::Ident(n, _) => Some(n),
+        Expr::Field { base, .. } | Expr::Index { base, .. } => root_ident(base),
+        _ => None,
     }
 }
 
@@ -728,6 +777,16 @@ fn walk_expr(e: &Expr, bound: &HashSet<String>, fa: &mut FreeAnalysis) {
             walk_expr(right, bound, fa);
         }
         Expr::Call { callee, args } => {
+            // `xs.push(v)` sobre um nome capturado: mutação por método (perder-se-ia).
+            if let Expr::Field { base, name } = callee.as_ref() {
+                if MUTATING_METHODS.contains(&name.as_str()) {
+                    if let Some(root) = root_ident(base) {
+                        if !bound.contains(root) {
+                            fa.method_mut.insert(root.to_string());
+                        }
+                    }
+                }
+            }
             walk_expr(callee, bound, fa);
             for a in args {
                 walk_expr(a.expr(), bound, fa);

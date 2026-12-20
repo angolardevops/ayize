@@ -708,6 +708,7 @@ impl CudaDevice {
         // O eixo z do grid (= batch) está limitado a 65535 (CUDA). Acima disso, o launch falhava;
         // falha-se LIMPO antes (painel Hugunin). Os offsets do kernel já usam `long`.
         assert!(batch <= 65535, "batched_matmul: batch {batch} exceeds the CUDA grid z-dim limit of 65535");
+        crate::shape::require(crate::shape::bmm("batched_matmul", a.len(), b.len(), batch, m, n, k)); // auditoria M5
         unsafe {
             self.bind();
             let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(batch * m * n));
@@ -768,12 +769,14 @@ impl CudaDevice {
     /// GEMM de PRECISÃO MISTA f16 (AEP-0024): `out_f32 = round_f16(a) @ round_f16(b)` com acumulação
     /// f32 — a semântica de treino/inferência mixed-precision. == matmul CPU dentro da tolerância f16.
     pub fn matmul_f16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        crate::shape::require(crate::shape::gemm("matmul_f16", a.len(), b.len(), m, n, k)); // auditoria M5
         unsafe { self.gemm_launch(self.mm_f16_fn, a, b, m, n, k) }
     }
 
     /// GEMM de PRECISÃO MISTA bf16 (AEP-0024): como `matmul_f16` mas com bfloat16 (mesma gama do f32,
     /// menos mantissa). Acumulação f32. == matmul CPU dentro da tolerância bf16.
     pub fn matmul_bf16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        crate::shape::require(crate::shape::gemm("matmul_bf16", a.len(), b.len(), m, n, k)); // auditoria M5
         unsafe { self.gemm_launch(self.mm_bf16_fn, a, b, m, n, k) }
     }
 
@@ -852,6 +855,8 @@ impl CudaDevice {
         k: usize,
         act: u32,
     ) -> Vec<f32> {
+        crate::shape::require(crate::shape::gemm("matmul_bias_act", a.len(), b.len(), m, n, k)); // auditoria M5
+        crate::shape::require(crate::shape::elementwise("matmul_bias_act (bias)", n, bias.len()));
         unsafe {
             self.bind();
             let (a_buf, b_buf, bias_buf, out_buf) =
@@ -889,6 +894,7 @@ impl CudaDevice {
         causal: bool,
     ) -> Vec<f32> {
         assert!(d <= 128, "flash_attention: head_dim {d} exceeds the kernel cap of 128 (acc[128])");
+        crate::shape::require(crate::shape::attention("flash_attention", &[("q", q.len()), ("k", k.len()), ("v", v.len())], s, d));
         unsafe {
             self.bind();
             let (q_buf, k_buf, v_buf, out_buf) =
@@ -931,6 +937,8 @@ impl CudaDevice {
         causal: bool,
     ) -> Vec<f32> {
         assert!(d <= 128, "flash_attention_paged: head_dim {d} exceeds the kernel cap of 128 (acc[128])");
+        // auditoria M5: o kernel lê `kc[(bt[j/bs]*bs + j%bs)*d]` sem verificar — ids/tamanhos validados aqui.
+        crate::shape::require(crate::shape::paged_attention("flash_attention_paged", q.len(), kc.len(), vc.len(), block_table, s, d, block_size));
         unsafe {
             self.bind();
             // a tabela de blocos viaja como i32 reinterpretado em f32 (a GPU lê-a como `int`).
@@ -981,6 +989,12 @@ impl CudaDevice {
         causal: bool,
     ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
         assert!(d <= 128, "flash_attention_backward: head_dim {d} exceeds the kernel cap of 128");
+        crate::shape::require(crate::shape::attention(
+            "flash_attention_backward",
+            &[("q", q.len()), ("k", k.len()), ("v", v.len()), ("o", o.len()), ("dout", dout.len())],
+            s,
+            d,
+        ));
         unsafe {
             self.bind();
             // Guardas RAII (free-on-unwind); os blocos abaixo usam os endereços `raw()` (Copy u64).
@@ -1069,9 +1083,8 @@ impl CudaDevice {
         // Um alvo fora de `[0, vocab)` lia fora dos limites no kernel (UB em CUDA) e produzia uma
         // loss/grad sem sentido em SILÊNCIO — viola o invariante "nunca um resultado errado em
         // silêncio" (painel Hugunin). Valida-se no host antes do dispatch.
-        if let Some((r, &t)) = targets.iter().enumerate().find(|&(_, &t)| t >= vocab) {
-            panic!("softmax_cross_entropy: target {t} at row {r} is out of range for vocab {vocab}");
-        }
+        // + auditoria M5: `logits.len() == rows*vocab` e um alvo por linha (o kernel lê por `rows`).
+        crate::shape::require(crate::shape::cross_entropy("softmax_cross_entropy", logits.len(), targets, rows, vocab));
         unsafe {
             self.bind();
             let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
@@ -1098,6 +1111,7 @@ impl CudaDevice {
     /// GEMM INT8 QUANTIZADO (AEP-20): `out_f32 = (a_i8 @ b_i8)·scale` — paridade CUDA. Os int8 são
     /// enviados como i32 (um por slot); o upload reinterpreta os bytes (a GPU lê-os como `int`).
     pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
+        crate::shape::require(crate::shape::gemm("int8_gemm", a.len(), b.len(), m, n, k)); // auditoria M5
         assert!(k <= INT8_GEMM_MAX_K, "int8_gemm: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)");
         unsafe {
             self.bind();
@@ -1130,6 +1144,7 @@ impl CudaDevice {
     /// que a definem); o dp4a por inline-PTX é otimização futura. Requer `k` múltiplo de 4. `a` é
     /// m×k, `b` é k×n (row-major); o empacotamento (A direto, B transposto) é no host. == `int8_gemm`/CPU.
     pub fn int8_gemm_packed(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
+        crate::shape::require(crate::shape::gemm("int8_gemm_packed", a.len(), b.len(), m, n, k)); // auditoria M5
         assert!(k.is_multiple_of(4), "int8_gemm_packed requires k divisible by 4 (got {k})");
         assert!(k <= INT8_GEMM_MAX_K, "int8_gemm_packed: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)");
         let kp = k / 4;
@@ -1176,6 +1191,7 @@ impl CudaDevice {
 
     /// Carrega `data` para a GPU como um tensor **residente** `rows×cols`.
     pub fn tensor(&self, data: &[f32], rows: usize, cols: usize) -> CudaTensor<'_> {
+        crate::shape::require(crate::shape::tensor("CudaDevice::tensor", data.len(), rows, cols)); // auditoria M5
         let buf = unsafe {
             self.bind();
             self.upload(data)
@@ -1236,6 +1252,12 @@ pub struct CudaTensor<'d> {
 impl<'d> CudaTensor<'d> {
     /// `self` (rows×cols) @ `other` (cols×other.cols) → novo tensor residente.
     pub fn matmul(&self, other: &CudaTensor<'d>) -> CudaTensor<'d> {
+        if self.cols != other.rows {
+            panic!(
+                "CudaTensor::matmul: inner dimensions differ ({}×{} @ {}×{})",
+                self.rows, self.cols, other.rows, other.cols
+            ); // auditoria M5: o kernel leria fora do buffer de `other`
+        }
         let buf = unsafe {
             self.dev
                 .matmul_into(self.buf, other.buf, self.rows, other.cols, self.cols)
@@ -1251,6 +1273,7 @@ impl<'d> CudaTensor<'d> {
     /// Soma elemento-a-elemento (mesma forma) → novo tensor residente.
     pub fn add(&self, other: &CudaTensor<'d>) -> CudaTensor<'d> {
         let n = self.rows * self.cols;
+        crate::shape::require(crate::shape::elementwise("CudaTensor::add", n, other.rows * other.cols)); // auditoria M5
         let buf = unsafe {
             self.dev.bind();
             let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
@@ -1288,9 +1311,13 @@ impl<'d> CudaTensor<'d> {
         // Valida o alvo ANTES do dispatch — esta é a variante RESIDENTE que o loop de treino usa; sem
         // o check, um alvo ≥ vocab lia fora dos limites no kernel (UB) com loss/grad em silêncio
         // (painel Hugunin, re-review v0.33.0 — a free-fn já validava, esta faltava).
-        if let Some((r, &t)) = targets.iter().enumerate().find(|&(_, &t)| t >= vocab) {
-            panic!("softmax_cross_entropy: target {t} at row {r} is out of range for vocab {vocab}");
-        }
+        crate::shape::require(crate::shape::cross_entropy(
+            "CudaTensor::softmax_cross_entropy",
+            rows * vocab,
+            targets,
+            rows,
+            vocab,
+        )); // + auditoria M5: um alvo por linha
         unsafe {
             self.dev.bind();
             let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
@@ -1414,6 +1441,8 @@ impl<'d> CudaTensor<'d> {
     /// `gamma`/`beta` são `[cols]`.
     pub fn layernorm_affine(&self, gamma: &[f32], beta: &[f32], eps: f32) -> CudaTensor<'d> {
         let (rows, cols) = (self.rows, self.cols);
+        crate::shape::require(crate::shape::elementwise("layernorm_affine (gamma)", cols, gamma.len())); // auditoria M5
+        crate::shape::require(crate::shape::elementwise("layernorm_affine (beta)", cols, beta.len()));
         let buf = unsafe {
             self.dev.bind();
             let (g_buf, b_buf) = (self.dev.upload_buf(gamma), self.dev.upload_buf(beta)); // temporários
@@ -1466,6 +1495,7 @@ impl<'d> CudaTensor<'d> {
     /// Op elementwise de 2 entradas (`out[i] = f(self[i], other[i])`) → residente.
     fn elementwise2(&self, f: CUfunction, other: &CudaTensor<'d>) -> CudaTensor<'d> {
         let n = self.rows * self.cols;
+        crate::shape::require(crate::shape::elementwise("CudaTensor (elementwise)", n, other.rows * other.cols)); // auditoria M5
         let buf = unsafe {
             self.dev.bind();
             let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
@@ -1557,6 +1587,8 @@ impl<'d> CudaTensor<'d> {
     /// Backward (dx) do LayerNorm. `self` = gradiente; `x` = entrada; `gamma` = `[cols]`.
     pub fn ln_grad_x(&self, x: &CudaTensor<'d>, gamma: &[f32], eps: f32) -> CudaTensor<'d> {
         let (rows, cols) = (self.rows, self.cols);
+        crate::shape::require(crate::shape::elementwise("ln_grad_x (gamma)", cols, gamma.len())); // auditoria M5
+        crate::shape::require(crate::shape::elementwise("ln_grad_x (x)", rows * cols, x.rows * x.cols));
         let buf = unsafe {
             self.dev.bind();
             let g_buf = self.dev.upload_buf(gamma); // temporário
@@ -1647,6 +1679,7 @@ impl Device for CudaDevice {
 
     fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32> {
         let n = a.len();
+        crate::shape::require(crate::shape::elementwise("add", n, b.len())); // auditoria M5
         unsafe {
             self.bind();
             let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(n));
@@ -1670,6 +1703,7 @@ impl Device for CudaDevice {
     }
 
     fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+        crate::shape::require(crate::shape::gemm("matmul", a.len(), b.len(), m, n, k)); // auditoria M5
         unsafe {
             self.bind();
             let (a_buf, b_buf) = (self.upload_buf(a), self.upload_buf(b));

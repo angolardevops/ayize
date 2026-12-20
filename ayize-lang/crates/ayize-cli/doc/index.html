@@ -227,6 +227,20 @@ ayize --version    # ayize 0.48.0</code></pre>
 ... | AYIZE_GPU=cuda sh
 # portável (wgpu: Vulkan/Metal/DX)
 ... | AYIZE_GPU=wgpu sh</code></pre>
+<p>Num build com GPU, só as operações com <code>m·n·k</code> ≥ limiar (por omissão
+<code>262144</code> = 64³) vão para o device; as outras ficam no CPU. Cada chamada paga a conversão
+f64→f32 e a cópia host↔device, por isso o ponto de equilíbrio depende da máquina — num Apple M5 Pro
+o CPU empata com a GPU por volta de 1024³ e ganha abaixo disso. Ajusta-o com a variável de ambiente
+<code>AYIZE_GPU_THRESHOLD</code> ou em código. Atenção: na GPU a conta é em <code>f32</code> e no CPU em
+<code>f64</code>, logo mudar o limiar muda a precisão dos resultados.</p>
+<pre><code class="shell">AYIZE_GPU_THRESHOLD=1073741824 ayize run treino.az   # só matmuls ≥ 1024³ na GPU</code></pre>
+<pre><code class="ayize">import linalg
+
+fn main() {
+    print(linalg.device())                       // ex.: gpu-wgpu(Apple M5 Pro)
+    let antes = linalg.set_gpu_threshold(1024 * 1024 * 1024)
+    print(antes, "→", linalg.gpu_threshold())    // 262144 → 1073741824
+}</code></pre>
 <p>A toolchain inteira é o comando <code>ayize</code>:</p>
 <table>
   <tr><th>Comando</th><th>O que faz</th></tr>
@@ -317,13 +331,13 @@ ligação (<code>p.x = ..</code>, <code>xs[0] = ..</code> — os contentores mut
 <p>O Ayize tem um conjunto pequeno de tipos; tudo o resto compõe-se a partir destes.</p>
 <table>
   <tr><th>Tipo</th><th>Exemplos</th><th>Notas</th></tr>
-  <tr><td><code>int</code></td><td><code>42</code>, <code>-7</code></td><td>inteiro de 64 bits, aritmética verificada (overflow → E0521)</td></tr>
+  <tr><td><code>int</code></td><td><code>42</code>, <code>-7</code></td><td>inteiro de 64 bits, aritmética verificada (overflow → E0521); <code>-9223372036854775808</code> é um literal válido</td></tr>
   <tr><td><code>float</code></td><td><code>3.14</code> · <code>2e-4</code> · <code>1.5E+10</code></td><td>vírgula flutuante de 64 bits (notação científica incluída)</td></tr>
   <tr><td><code>bool</code></td><td><code>true</code>, <code>false</code></td><td> </td></tr>
-  <tr><td><code>string</code></td><td><code>"olá"</code></td><td>interpolação <code>${...}</code> e escapes <code>\n \t \" \\</code></td></tr>
-  <tr><td>lista</td><td><code>[1, 2, 3]</code></td><td>homogénea, indexável, iterável</td></tr>
+  <tr><td><code>string</code></td><td><code>"olá"</code></td><td>interpolação <code>${...}</code> e escapes <code>\n \t \" \\</code>; <code>s[i]</code> é O(1); <code>s.repeat(n)</code> acima de 1 GiB é <code>E0559</code></td></tr>
+  <tr><td>lista</td><td><code>[1, 2, 3]</code></td><td>homogénea, indexável, iterável; <code>sort()</code> é uma ordem total (<code>NaN</code> fica no fim) e <code>min()</code>/<code>max()</code> devolvem <code>NaN</code> se algum elemento o for</td></tr>
   <tr><td>tuplo</td><td><code>(1, "a", true)</code></td><td>heterogéneo, tamanho fixo</td></tr>
-  <tr><td>mapa</td><td><code>{ "k": 1 }</code></td><td>chaves string, ordem de inserção preservada</td></tr>
+  <tr><td>mapa</td><td><code>{ "k": 1 }</code></td><td>chaves string, ordem de inserção preservada, acesso O(1) (os conjuntos também)</td></tr>
   <tr><td><code>nil</code></td><td><code>nil</code></td><td>opcional ausente (<code>?T</code>); só via <code>if let</code></td></tr>
   <tr><td><code>type</code></td><td><code>Conta { ... }</code></td><td>struct com campos e métodos</td></tr>
 </table>
@@ -509,7 +523,8 @@ partilhada — <em>"share by communicating"</em>.</p>
 <ul>
   <li><code>chan()</code> / <code>chan(n)</code> — cria um canal (opcionalmente com buffer).</li>
   <li><code>spawn f(args)</code> — corre <code>f</code> numa tarefa concorrente.</li>
-  <li><code>c &lt;- v</code> — envia; <code>&lt;- c</code> — recebe; <code>close(c)</code> — fecha.</li>
+  <li><code>c &lt;- v</code> — envia; <code>&lt;- c</code> — recebe; <code>close(c)</code> — fecha
+  (fechar duas vezes é <code>E0565</code>, como o pânico do Go).</li>
   <li><code>for v in c</code> — itera o canal como um stream, até fechar.</li>
 </ul>
 <pre><code>fn produtor(c, n) {
@@ -1328,6 +1343,9 @@ controlo de fluxo); a divisão <em>escalar</em> de ints continua a ser o erro E0
   <tr><td><code>linalg.vector</code></td><td><code>(data: list[number]) -&gt; Tensor</code></td><td>tensor 1-D</td></tr>
   <tr><td><code>linalg.zeros</code> / <code>ones</code></td><td><code>(shape: list[int]) -&gt; Tensor</code></td><td>preenchido com 0 / 1</td></tr>
   <tr><td><code>linalg.randn</code></td><td><code>(rows: int, cols: int, seed: int) -&gt; Tensor</code></td><td>~ N(0, 1/√cols), determinístico</td></tr>
+  <tr><td><code>linalg.device</code></td><td><code>() -&gt; str</code></td><td>device activo das operações grandes: <code>"gpu-wgpu(…)"</code>, <code>"gpu-cuda(…)"</code> ou <code>"cpu"</code></td></tr>
+  <tr><td><code>linalg.gpu_threshold</code></td><td><code>() -&gt; int</code></td><td>limiar activo (em <code>m·n·k</code>) a partir do qual <code>matmul</code>/<code>bmm</code>/<code>linear</code>/<code>attention</code> vão para a GPU</td></tr>
+  <tr><td><code>linalg.set_gpu_threshold</code></td><td><code>(n: int) -&gt; int</code></td><td>fixa o limiar e devolve o anterior; <code>n &lt; 0</code> → <code>E0534</code></td></tr>
 </table>
 <p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>,
 <code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>,
@@ -1608,9 +1626,12 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>csv.parse(text) -&gt; Result&lt;list[list[string]]&gt;</code></td><td>linhas de células-string</td></tr>
-  <tr><td><code>csv.parse_with_header(text) -&gt; Result&lt;list[map]&gt;</code></td><td>lista de mapas {coluna: valor}</td></tr>
+  <tr><td><code>csv.parse_with_header(text, mode?) -&gt; Result&lt;list[map]&gt;</code></td><td>lista de mapas {coluna: valor}. Uma linha com número de campos diferente do cabeçalho é <code>Err</code> (como o <code>ErrFieldCount</code> do Go); <code>mode = "lenient"</code> aceita-a</td></tr>
   <tr><td><code>csv.write(rows: list[list[string]]) -&gt; string</code></td><td>serializa linhas para CSV</td></tr>
 </table>
+<p class="note">O parser segue o RFC 4180: texto depois de fechar aspas (<code>"x"y</code>) é
+<code>Err</code>, com o número da linha, e um <code>\r</code> isolado dentro de um campo é preservado
+como dado.</p>
 <pre><code>import csv
 fn main() {
     print(csv.parse("a,b\n1,2")?)                  // [[a, b], [1, 2]]
@@ -1623,7 +1644,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>fs.exists(path) -&gt; bool · fs.is_dir / is_file(path) -&gt; bool</code></td><td>testes de existência/tipo</td></tr>
-  <tr><td><code>fs.read_dir(path) -&gt; Result&lt;list[string]&gt;</code> · <code>fs.walk(path)</code></td><td>lista / listagem recursiva</td></tr>
+  <tr><td><code>fs.read_dir(path) -&gt; Result&lt;list[string]&gt;</code> · <code>fs.walk(path, follow_links?: bool = false)</code></td><td>lista / listagem recursiva. Por omissão <strong>não segue symlinks</strong> (lista-os mas não entra, como o <code>WalkDir</code> do Go); com <code>follow_links: true</code> segue-os e um ciclo é <code>Err</code></td></tr>
   <tr><td><code>fs.create_dir_all(path) -&gt; Result&lt;nil&gt;</code></td><td>cria a árvore de directorias</td></tr>
   <tr><td><code>fs.remove_file / remove_dir_all(path) -&gt; Result&lt;nil&gt;</code></td><td>apaga ficheiro / árvore</td></tr>
 </table>
@@ -1821,7 +1842,10 @@ fn main() {
 
 <!-- ───── stats ───── -->
 <h3 id="stats" class="mod-h">stats <span class="badge util">util</span></h3>
-<p>Estatística descritiva sobre listas numéricas (devolvem <code>nil</code> se vazia).</p>
+<p>Estatística descritiva sobre listas numéricas (devolvem <code>nil</code> se vazia). Como no
+numpy, um <code>NaN</code> propaga-se: <code>min</code>, <code>max</code>, <code>median</code> e
+<code>quantile</code> devolvem <code>NaN</code> se algum elemento o for. Os agregados de
+<code>Frame</code> ignoram-no, como no pandas.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>stats.sum / mean / median(xs) -&gt; float?</code></td><td>soma, média, mediana</td></tr>
@@ -1921,6 +1945,14 @@ fn main() {
   escapes <code>\u</code>/<code>\U</code> funcionam. <code>toml.write</code>, <code>yaml.write</code>,
   <code>io.write</code> e <code>checkpoint.save</code> escrevem de forma <strong>atómica</strong>
   (ficheiro temporário + rename): uma falha a meio nunca deixa o ficheiro truncado.</td></tr>
+  <tr><td colspan="2"><strong>YAML</strong> segue o core schema 1.2: <code>0x</code>/<code>0o</code> são
+  inteiros, <code>.inf</code>/<code>.nan</code> são floats (um <code>nan</code> simples é texto). Aspas
+  por fechar, escapes desconhecidos e inteiros fora de i64 são <code>Err</code> (o go-yaml e o
+  serde_yaml passam-nos a float e perdem precisão; põe-nos entre aspas). <strong>TOML</strong> aceita
+  inteiros <code>0x</code>/<code>0o</code>/<code>0b</code>, chaves com ponto (<code>a.b = 1</code>) e
+  inf/nan; <code>07</code>, <code>1__2</code>, datas inválidas e redefinir uma tabela já criada por
+  chaves com ponto são <code>Err</code>. As datas válidas ficam como texto. Escrever <code>nil</code> em
+  TOML é <code>Err</code>, porque o TOML não tem null.</td></tr>
 </table>
 <pre><code>import toml
 fn main() {
@@ -1983,7 +2015,7 @@ fn main() {
 PostgreSQL (wire protocol v3) e MySQL/MariaDB. Os três clientes partilham os mesmos verbos.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>abre um ficheiro SQLite EXISTENTE (usa <code>sql.sqlite_exec</code> para criar)</td></tr>
+  <tr><td><code>sql.sqlite(path) -&gt; Result&lt;SqliteDb&gt;</code></td><td>abre um ficheiro SQLite EXISTENTE (usa <code>sql.sqlite_exec</code> para criar). Uma BD com um <code>-wal</code> não-vazio ao lado é recusada (<code>E0536</code>): faz primeiro <code>PRAGMA wal_checkpoint(TRUNCATE)</code></td></tr>
   <tr><td><code>sql.postgres(url) -&gt; Result&lt;PgConn&gt;</code></td><td>liga a postgres://...</td></tr>
   <tr><td><code>sql.mysql(url) -&gt; Result&lt;MyConn&gt;</code></td><td>liga a mysql://... (MySQL/MariaDB)</td></tr>
 </table>
@@ -2010,13 +2042,20 @@ serializados por um lock em <code>&lt;db&gt;-ayize.lock</code> (espera até 30 s
 <code>UNIQUE</code>, <code>NOT NULL</code> e <code>DEFAULT</code> literal. O que o writer não consegue
 reproduzir com exactidão devolve <code>Err</code> e deixa o ficheiro intacto: modo WAL, triggers,
 índices <code>DESC</code>/<code>COLLATE</code>/parciais/de expressão, <code>CHECK</code>, colunas
-geradas, <code>STRICT</code>, tabelas virtuais e encodings não-UTF-8. Cada escrita custa O(tamanho da
-BD): adequado a ficheiros pequenos e médios; para escrita intensa usa PostgreSQL.</p>
+geradas, <code>STRICT</code>, tabelas virtuais e encodings não-UTF-8. Cada chamada a
+<code>sqlite_exec</code> reescreve a BD (custo O(tamanho da BD)); todas as instruções de uma chamada,
+incluindo <code>BEGIN</code>/<code>COMMIT</code>/<code>ROLLBACK</code>, contam como uma só
+reescrita. Para cargas em massa usa <code>sql.sqlite_exec_many(path, sql, linhas)</code>: corre uma
+instrução sobre uma lista de parâmetros numa única reescrita, e uma linha inválida faz falhar o lote
+inteiro sem tocar no ficheiro. Para escrita intensa e concorrente usa PostgreSQL. O leitor
+<code>sql.sqlite</code> recusa uma BD em UTF-16 com uma mensagem clara.</p>
 <pre><code>import sql
 fn main() {
     sql.sqlite_exec("c.db", "CREATE TABLE c (id INTEGER PRIMARY KEY, nif TEXT UNIQUE NOT NULL)")?
     sql.sqlite_exec("c.db", "INSERT INTO c VALUES (1, '500')")?
     print(sql.sqlite_exec("c.db", "INSERT INTO c VALUES (2, '500')"))   // Err(... UNIQUE ...)
+    sql.sqlite_exec_many("c.db", "INSERT INTO c VALUES (?, ?)", [[3, "501"], [4, "502"]])?
+    print(sql.sqlite("c.db")?.query("SELECT count(*) AS n FROM c")?)       // [{n: 3}]
 }</code></pre>
 <p>Os mesmos verbos (<code>query</code>/<code>rows</code>/<code>exec</code>/<code>close</code>) funcionam
 em PostgreSQL e MySQL — só a sintaxe de placeholder muda por backend (<code>?</code> no SQLite/MySQL,
@@ -2037,7 +2076,7 @@ fn main() {
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>crypto.rand_bytes(n) -&gt; Result&lt;list[int]&gt;</code> · <code>crypto.token_hex(n)</code></td><td>bytes / token hex seguros</td></tr>
-  <tr><td><code>encoding.base64_encode(bytes) -&gt; string</code> · <code>base64_decode(s)</code></td><td>Base64 (RFC 4648)</td></tr>
+  <tr><td><code>encoding.base64_encode(bytes) -&gt; string</code> · <code>base64_decode(s)</code></td><td>Base64 (RFC 4648). A descodificação é <strong>estrita</strong>: lixo no fim, <code>=</code> fora do fim e bits de padding não-zero (<code>QR==</code>) são <code>Err</code></td></tr>
   <tr><td><code>encoding.hex_encode/hex_decode</code> · <code>url_encode/url_decode</code></td><td>hexadecimal / percent-encoding</td></tr>
 </table>
 <pre><code>import crypto
@@ -2084,6 +2123,10 @@ operadores CSP de um canal: <code>q &lt;- v</code>, <code>&lt;- q</code>, <code>
 <pre><code>import parallel
 fn quad(n) { return n * n }
 fn main() { print(parallel.map([1, 2, 3, 4, 5], quad)) }   // [1, 4, 9, 16, 25]</code></pre>
+<p class="note">Cada worker corre sobre uma <strong>cópia</strong> dos valores capturados. Por isso
+mutar uma lista, mapa, conjunto ou struct capturado (<code>vistos.push(x)</code>) dentro de
+<code>parallel.map</code>/<code>parallel.go</code> é <code>E0558</code>: a mutação perder-se-ia.
+Devolve o resultado pelo valor de retorno ou envia-o por uma <code>queue</code>.</p>
 <p>Produtor/consumidor com paralelismo real, via <code>queue</code> (mesmos operadores de um canal):</p>
 <pre><code>import queue
 
@@ -2305,6 +2348,9 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0555</code></td><td>valor devolvido não corresponde ao tipo de retorno anotado</td></tr>
   <tr><td><code>E0556</code></td><td>literal de <code>struct</code> ou atribuição de campo não corresponde à declaração</td></tr>
   <tr><td><code>E0557</code></td><td>membro <code>_</code>-prefixado de um módulo é privado</td></tr>
+  <tr><td><code>E0558</code></td><td><code>parallel.map</code>/<code>parallel.go</code> muta uma variável capturada (a mutação perder-se-ia na cópia do worker)</td></tr>
+  <tr><td><code>E0559</code></td><td>alocação acima do limite: <code>repeat</code> acima de 1 GiB, ou um range materializado com mais de 2<sup>25</sup> elementos (o <code>for i in 0..n</code> continua preguiçoso e sem limite)</td></tr>
+  <tr><td><code>E0565</code></td><td><code>close</code> de um canal já fechado</td></tr>
   <tr><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>

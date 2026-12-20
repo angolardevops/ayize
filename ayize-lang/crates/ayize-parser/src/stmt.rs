@@ -243,6 +243,7 @@ impl Parser {
 
     fn parse_pattern_inner(&mut self) -> Result<Pattern, ParseError> {
         match self.peek().cloned() {
+            Some(Token::Int(i64::MIN)) => Err(self.error(crate::INT_LITERAL_TOO_BIG)),
             Some(Token::Int(n)) => {
                 self.advance();
                 Ok(Pattern::Int(n))
@@ -250,7 +251,8 @@ impl Parser {
             Some(Token::Minus) => {
                 self.advance();
                 match self.advance() {
-                    Some(Token::Int(n)) => Ok(Pattern::Int(-n)),
+                    // `-9223372036854775808` → i64::MIN (`wrapping_neg` é exacto aqui).
+                    Some(Token::Int(n)) => Ok(Pattern::Int(n.wrapping_neg())),
                     _ => Err(self.error("expected an integer after '-' in a pattern")),
                 }
             }

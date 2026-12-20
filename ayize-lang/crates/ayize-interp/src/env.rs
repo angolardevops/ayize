@@ -29,6 +29,17 @@ impl Scope {
     pub fn define(&mut self, name: &str, v: Value) {
         self.vars.insert(name.to_string(), v);
     }
+
+    /// Esvazia o escopo e devolve os valores retirados (quem chama larga-os DEPOIS de
+    /// soltar o `borrow_mut`, para que um `Drop` nunca encontre esta célula emprestada).
+    ///
+    /// PORQUÊ: as funções de topo são closures que capturam o env onde vivem
+    /// (env → closure → env): um ciclo `Rc` que nunca se liberta. Uma tarefa `spawn`
+    /// que termina esvazia o seu env global — e o de cada módulo importado — para
+    /// partir esses ciclos (auditoria 2026-12: cada `spawn` vazava o env inteiro).
+    pub fn clear(&mut self) -> Vec<Value> {
+        self.vars.drain().map(|(_, v)| v).collect()
+    }
 }
 
 /// Procura um nome subindo a cadeia de environments.

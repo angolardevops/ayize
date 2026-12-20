@@ -20,6 +20,11 @@ pub fn base64_encode(data: &[u8]) -> String {
 
 /// Base64 → bytes. Ignora `\n`/`\r`; erra em caracteres inválidos.
 pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
+    // ESTRITO (como `base64.StdEncoding.Strict` do Go e o crate `base64` do Rust):
+    // comprimento múltiplo de 4, `=` só no fim (1 ou 2), nada depois do padding, e os
+    // bits de enchimento a zero (`QR==` é recusado — só `QQ==` é canónico). Antes o
+    // decoder parava no primeiro `=` e aceitava `QQ==!!!lixo` → "A" em silêncio.
+    // `\r`/`\n` (quebras MIME) continuam a ser ignorados.
     let val = |c: u8| -> Result<u32, String> {
         match c {
             b'A'..=b'Z' => Ok((c - b'A') as u32),
@@ -30,21 +35,27 @@ pub fn base64_decode(s: &str) -> Result<Vec<u8>, String> {
             _ => Err(format!("base64: invalid character `{}`", c as char)),
         }
     };
-    let mut out = Vec::new();
+    let data: Vec<u8> = s.bytes().filter(|&c| c != b'\n' && c != b'\r').collect();
+    if !data.len().is_multiple_of(4) {
+        return Err(format!("base64: input length {} is not a multiple of 4 (missing padding?)", data.len()));
+    }
+    let pad = data.iter().rev().take_while(|&&c| c == b'=').count();
+    if pad > 2 || data[..data.len() - pad].contains(&b'=') {
+        return Err("base64: `=` padding is only allowed at the end (at most two)".into());
+    }
+    let body = &data[..data.len() - pad];
+    let mut out = Vec::with_capacity(body.len() * 3 / 4);
     let (mut buf, mut bits) = (0u32, 0u32);
-    for &c in s.as_bytes() {
-        if c == b'\n' || c == b'\r' {
-            continue;
-        }
-        if c == b'=' {
-            break;
-        }
-        buf = (buf << 6) | val(c)?;
+    for &c in body {
+        buf = ((buf << 6) | val(c)?) & 0xFFFF;
         bits += 6;
         if bits >= 8 {
             bits -= 8;
             out.push((buf >> bits) as u8);
         }
+    }
+    if buf & ((1 << bits) - 1) != 0 {
+        return Err("base64: non-canonical encoding (trailing padding bits are not zero)".into());
     }
     Ok(out)
 }
@@ -147,6 +158,22 @@ mod tests {
 #[cfg(test)]
 mod audit_tests {
     use super::*;
+
+    #[test]
+    fn audit_base64_estrito() {
+        // antes: "QQ==!!!garbage" → "A"; "QR==" → "A".
+        assert!(base64_decode("QQ==!!!garbage").is_err());
+        assert!(base64_decode("QR==").unwrap_err().contains("non-canonical"));
+        assert!(base64_decode("QQ").is_err());
+        assert!(base64_decode("QQ===").is_err());
+        assert!(base64_decode("Q=Q=").is_err());
+        assert_eq!(base64_decode("QQ=="), Ok(b"A".to_vec()));
+        assert_eq!(base64_decode("QUJD\r\nREVG"), Ok(b"ABCDEF".to_vec()));
+        assert_eq!(base64_decode(""), Ok(vec![]));
+        for s in [&b""[..], b"a", b"ab", b"abc", &[0xff, 0, 0xfe, 7]] {
+            assert_eq!(base64_decode(&base64_encode(s)).unwrap(), s.to_vec());
+        }
+    }
 
     #[test]
     fn audit_hex_nao_ascii_e_err() {

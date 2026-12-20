@@ -6,6 +6,333 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+/// Mapa string → valor com **ordem de inserção** (invariante #2, determinismo) e
+/// acesso por chave **O(1) médio**.
+///
+/// PORQUÊ: o `Value::Map` era um `Vec<(String, Value)>` com pesquisa linear — 100k
+/// inserções levavam 7,7 s (quadrático; auditoria 2026-12). Aqui as entradas
+/// continuam num `Vec` (a ordem que o `display`/JSON/iteração vêem) e um índice
+/// `HashMap<chave, posição>` dá o lookup. A superfície imita a do `Vec` (`iter`,
+/// `len`, `push`, `remove(pos)`, `into_iter`, …) para a migração ser mecânica;
+/// os acessos por chave (`get`/`get_mut`/`insert`/`remove_key`) são os rápidos.
+///
+/// Invariante: chaves únicas. `push` de uma chave existente SUBSTITUI o valor na
+/// posição original (semântica de mapa). `remove` é O(n) (preserva a ordem).
+/// `iter_mut` expõe as entradas — quem chama NÃO pode alterar as chaves.
+#[derive(Clone, Default)]
+pub struct OrderedMap<V> {
+    entries: Vec<(String, V)>,
+    index: HashMap<String, usize>,
+}
+
+impl<V> OrderedMap<V> {
+    pub fn new() -> Self {
+        OrderedMap { entries: Vec::new(), index: HashMap::new() }
+    }
+    pub fn with_capacity(n: usize) -> Self {
+        OrderedMap { entries: Vec::with_capacity(n), index: HashMap::with_capacity(n) }
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    pub fn iter(&self) -> std::slice::Iter<'_, (String, V)> {
+        self.entries.iter()
+    }
+    /// As entradas por ordem; as CHAVES não podem ser alteradas (o índice ficaria errado).
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, (String, V)> {
+        self.entries.iter_mut()
+    }
+    pub fn as_slice(&self) -> &[(String, V)] {
+        &self.entries
+    }
+    pub fn first(&self) -> Option<&(String, V)> {
+        self.entries.first()
+    }
+    pub fn last(&self) -> Option<&(String, V)> {
+        self.entries.last()
+    }
+    pub fn get(&self, key: &str) -> Option<&V> {
+        self.index.get(key).map(|&i| &self.entries[i].1)
+    }
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        match self.index.get(key) {
+            Some(&i) => Some(&mut self.entries[i].1),
+            None => None,
+        }
+    }
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.index.contains_key(key)
+    }
+    pub fn position(&self, key: &str) -> Option<usize> {
+        self.index.get(key).copied()
+    }
+    /// Insere ou substitui (mantendo a posição original). Devolve o valor anterior.
+    pub fn insert(&mut self, key: String, v: V) -> Option<V> {
+        match self.index.get(&key) {
+            Some(&i) => Some(std::mem::replace(&mut self.entries[i].1, v)),
+            None => {
+                self.index.insert(key.clone(), self.entries.len());
+                self.entries.push((key, v));
+                None
+            }
+        }
+    }
+    /// Compatível com `Vec::push`, mas com semântica de mapa (ver o tipo).
+    pub fn push(&mut self, (key, v): (String, V)) {
+        self.insert(key, v);
+    }
+    /// Remove a entrada na posição `pos` (O(n): preserva a ordem). Panica fora dos
+    /// limites, como `Vec::remove` — quem chama valida a posição.
+    pub fn remove(&mut self, pos: usize) -> (String, V) {
+        let e = self.entries.remove(pos);
+        self.index.remove(&e.0);
+        for (i, (k, _)) in self.entries.iter().enumerate().skip(pos) {
+            if let Some(slot) = self.index.get_mut(k) {
+                *slot = i;
+            }
+        }
+        e
+    }
+    pub fn remove_key(&mut self, key: &str) -> Option<V> {
+        self.position(key).map(|p| self.remove(p).1)
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.index.clear();
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.entries.iter().map(|(k, _)| k)
+    }
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|(_, v)| v)
+    }
+    pub fn into_vec(self) -> Vec<(String, V)> {
+        self.entries
+    }
+}
+
+impl<V> std::ops::Index<usize> for OrderedMap<V> {
+    type Output = (String, V);
+    /// Entrada na posição `i` (ordem de inserção), como `vec[i]`. Só leitura.
+    fn index(&self, i: usize) -> &(String, V) {
+        &self.entries[i]
+    }
+}
+
+impl<V: PartialEq> PartialEq for OrderedMap<V> {
+    /// Igualdade ORDENADA (como o `Vec` anterior): mesmas entradas pela mesma ordem.
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+    }
+}
+
+impl<V: std::fmt::Debug> std::fmt::Debug for OrderedMap<V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.entries.fmt(f)
+    }
+}
+
+impl<V> FromIterator<(String, V)> for OrderedMap<V> {
+    fn from_iter<I: IntoIterator<Item = (String, V)>>(it: I) -> Self {
+        let mut m = OrderedMap::new();
+        m.extend(it);
+        m
+    }
+}
+
+impl<V> Extend<(String, V)> for OrderedMap<V> {
+    fn extend<I: IntoIterator<Item = (String, V)>>(&mut self, it: I) {
+        for kv in it {
+            self.push(kv);
+        }
+    }
+}
+
+impl<V> From<Vec<(String, V)>> for OrderedMap<V> {
+    fn from(v: Vec<(String, V)>) -> Self {
+        v.into_iter().collect()
+    }
+}
+
+impl<V> IntoIterator for OrderedMap<V> {
+    type Item = (String, V);
+    type IntoIter = std::vec::IntoIter<(String, V)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
+    }
+}
+
+impl<'a, V> IntoIterator for &'a OrderedMap<V> {
+    type Item = &'a (String, V);
+    type IntoIter = std::slice::Iter<'a, (String, V)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter()
+    }
+}
+
+/// Chave HASHÁVEL de um elemento de conjunto. Só os valores IMUTÁVEIS e com
+/// igualdade estrutural simples a têm (int/bool/nil/str/float-não-NaN/tuplo/enum
+/// destes); os restantes (listas, mapas, NaN, …) caem num caminho linear.
+/// Variantes diferentes nunca são iguais em `Value::eq` (`1 != 1.0`), e o
+/// discriminante da chave preserva isso.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum SetKey {
+    Int(i64),
+    Bool(bool),
+    Nil,
+    Str(Rc<String>),
+    /// Bits do float, com `-0.0` normalizado para `0.0` (`-0.0 == 0.0` em IEEE).
+    Float(u64),
+    Tuple(Vec<SetKey>),
+    Enum(Rc<String>, Rc<String>, Vec<SetKey>),
+    Channel(usize),
+}
+
+fn set_key(v: &Value) -> Option<SetKey> {
+    Some(match v {
+        Value::Int(i) => SetKey::Int(*i),
+        Value::Bool(b) => SetKey::Bool(*b),
+        Value::Nil => SetKey::Nil,
+        Value::Str(s) => SetKey::Str(s.clone()),
+        Value::Float(f) if f.is_nan() => return None,
+        Value::Float(f) => SetKey::Float(if *f == 0.0 { 0 } else { f.to_bits() }),
+        Value::Tuple(xs) => SetKey::Tuple(xs.iter().map(set_key).collect::<Option<_>>()?),
+        Value::Enum { enum_name, variant, payload } => SetKey::Enum(
+            enum_name.clone(),
+            variant.clone(),
+            payload.iter().map(set_key).collect::<Option<_>>()?,
+        ),
+        Value::Channel(c) => SetKey::Channel(*c),
+        _ => return None,
+    })
+}
+
+/// Conjunto com **ordem de inserção** (invariante #2) e pertença **O(1) médio**
+/// para os elementos hasháveis (ver `SetKey`). PORQUÊ: era um `Vec` com pesquisa
+/// linear — `add` em ciclo era quadrático (auditoria 2026-12, #12). Os elementos
+/// não-hasháveis (listas, mapas, NaN, …) continuam a ser comparados por `==`, mas
+/// só entre si (nunca são iguais a um hashável).
+///
+/// Invariante: elementos únicos. `push`/`insert` ignoram duplicados.
+#[derive(Clone, Default)]
+pub struct OrderedSet {
+    items: Vec<Value>,
+    index: HashMap<SetKey, usize>,
+    /// Posições dos elementos SEM chave (pesquisa linear).
+    unkeyed: Vec<usize>,
+}
+
+impl OrderedSet {
+    pub fn new() -> Self {
+        OrderedSet::default()
+    }
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+    pub fn iter(&self) -> std::slice::Iter<'_, Value> {
+        self.items.iter()
+    }
+    pub fn as_slice(&self) -> &[Value] {
+        &self.items
+    }
+    pub fn to_vec(&self) -> Vec<Value> {
+        self.items.clone()
+    }
+    pub fn position(&self, v: &Value) -> Option<usize> {
+        match set_key(v) {
+            Some(k) => self.index.get(&k).copied(),
+            None => self.unkeyed.iter().copied().find(|&i| self.items[i] == *v),
+        }
+    }
+    pub fn contains(&self, v: &Value) -> bool {
+        self.position(v).is_some()
+    }
+    /// Acrescenta `v` SEM testar pertença — quem chama garante que está ausente
+    /// (ex.: testou com `contains` sob um `borrow()` antes do `borrow_mut()`, para
+    /// não comparar um conjunto cíclico consigo próprio com a célula emprestada).
+    pub fn push_absent(&mut self, v: Value) {
+        let i = self.items.len();
+        match set_key(&v) {
+            Some(k) => {
+                self.index.insert(k, i);
+            }
+            None => self.unkeyed.push(i),
+        }
+        self.items.push(v);
+    }
+    /// Insere se ausente; devolve se inseriu.
+    pub fn insert(&mut self, v: Value) -> bool {
+        if self.contains(&v) {
+            return false;
+        }
+        self.push_absent(v);
+        true
+    }
+    /// Como `insert`, ignorando o resultado (superfície de `Vec::push`).
+    pub fn push(&mut self, v: Value) {
+        self.insert(v);
+    }
+    /// Remove o elemento na posição `pos` (O(n): preserva a ordem e re-indexa).
+    pub fn remove(&mut self, pos: usize) -> Value {
+        let v = self.items.remove(pos);
+        self.reindex();
+        v
+    }
+    pub fn clear(&mut self) {
+        self.items.clear();
+        self.index.clear();
+        self.unkeyed.clear();
+    }
+    fn reindex(&mut self) {
+        self.index.clear();
+        self.unkeyed.clear();
+        for (i, v) in self.items.iter().enumerate() {
+            match set_key(v) {
+                Some(k) => {
+                    self.index.insert(k, i);
+                }
+                None => self.unkeyed.push(i),
+            }
+        }
+    }
+}
+
+impl FromIterator<Value> for OrderedSet {
+    fn from_iter<I: IntoIterator<Item = Value>>(it: I) -> Self {
+        let mut s = OrderedSet::new();
+        for v in it {
+            s.insert(v);
+        }
+        s
+    }
+}
+
+impl From<Vec<Value>> for OrderedSet {
+    fn from(v: Vec<Value>) -> Self {
+        v.into_iter().collect()
+    }
+}
+
+impl<'a> IntoIterator for &'a OrderedSet {
+    type Item = &'a Value;
+    type IntoIter = std::slice::Iter<'a, Value>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.items.iter()
+    }
+}
+
+impl std::fmt::Debug for OrderedSet {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.items.fmt(f)
+    }
+}
+
 #[derive(Clone)]
 pub enum Value {
     Int(i64),
@@ -16,12 +343,12 @@ pub enum Value {
     List(Rc<RefCell<Vec<Value>>>),
     /// Conjunto de elementos únicos (por igualdade), ordem de inserção preservada.
     /// Literal `set{...}`; partilhado e mutável (interior mutability).
-    Set(Rc<RefCell<Vec<Value>>>),
+    Set(Rc<RefCell<OrderedSet>>),
     /// Tuplo imutável de tamanho fixo: `(a, b, ...)`. Heterogéneo.
     Tuple(Rc<Vec<Value>>),
     /// Mapa de chaves string → valores, com ordem de inserção preservada (como os
     /// objetos JSON). Partilhado e mutável.
-    Map(Rc<RefCell<Vec<(String, Value)>>>),
+    Map(Rc<RefCell<OrderedMap<Value>>>),
     /// Argumentos nomeados sintetizados por `eval_call_args` — distinto de `Map`
     /// para que `extract_kwargs` não confunda mapas passados pelo utilizador com
     /// o envelope de kwargs gerado internamente. Nunca visível ao código `.az`.
@@ -470,11 +797,52 @@ mod cycle_tests {
 
     #[test]
     fn display_de_mapa_e_struct_ciclicos_termina() {
-        let m = Value::Map(Rc::new(RefCell::new(vec![("k".to_string(), Value::Int(1))])));
+        let m = Value::Map(Rc::new(RefCell::new(vec![("k".to_string(), Value::Int(1))].into())));
         if let Value::Map(cell) = &m {
             let inner = m.clone();
             cell.borrow_mut().push(("self".to_string(), inner));
         }
         assert_eq!(display(&m), "{k: 1, self: <cycle>}");
+    }
+
+    #[test]
+    fn ordered_map_ordem_e_lookup() {
+        let mut m: OrderedMap<i32> = OrderedMap::new();
+        m.insert("b".into(), 1);
+        m.insert("a".into(), 2);
+        assert_eq!(m.insert("b".into(), 3), Some(1)); // substitui, mantém a posição
+        m.push(("c".into(), 4));
+        assert_eq!(m.keys().cloned().collect::<Vec<_>>(), ["b", "a", "c"]);
+        assert_eq!(m.remove_key("b"), Some(3));
+        assert_eq!(m.get("c"), Some(&4)); // o índice foi re-calculado após o remove
+        assert_eq!(m.position("c"), Some(1));
+        m.insert("b".into(), 5);
+        assert_eq!(m.keys().cloned().collect::<Vec<_>>(), ["a", "c", "b"]);
+        assert_eq!(m[2], ("b".to_string(), 5));
+        let n: OrderedMap<i32> = vec![("x".to_string(), 1), ("x".to_string(), 2)].into();
+        assert_eq!(n.len(), 1);
+        assert_eq!(n.get("x"), Some(&2));
+    }
+
+    #[test]
+    fn ordered_set_igualdade_de_valor() {
+        let mut s = OrderedSet::new();
+        assert!(s.insert(Value::Int(1)));
+        assert!(s.insert(Value::Float(1.0))); // 1 != 1.0 (variantes diferentes)
+        assert!(s.insert(Value::Float(-0.0)));
+        assert!(!s.insert(Value::Float(0.0))); // -0.0 == 0.0
+        assert!(s.insert(Value::Float(f64::NAN)));
+        assert!(s.insert(Value::Float(f64::NAN))); // NaN != NaN (como antes)
+        let l = || Value::List(Rc::new(RefCell::new(vec![Value::Int(1)])));
+        assert!(s.insert(l()));
+        assert!(!s.insert(l())); // listas por conteúdo (caminho linear)
+        let t = Value::Tuple(Rc::new(vec![Value::Str(Rc::new("a".into())), Value::Int(2)]));
+        assert!(s.insert(t.clone()));
+        assert!(!s.insert(t.clone()));
+        let p = s.position(&Value::Float(1.0)).unwrap();
+        s.remove(p);
+        assert!(!s.contains(&Value::Float(1.0)));
+        assert!(s.contains(&t) && s.contains(&l()) && s.contains(&Value::Int(1)));
+        assert_eq!(s.len(), 6);
     }
 }
