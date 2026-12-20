@@ -585,6 +585,47 @@ impl Transport for TcpTransport {
 /// TCP de loopback com vários threads-rank; corridos em paralelo com a suite inteira (centenas de
 /// testes a saturar a CPU), as ligações contendem e ficam *flaky*. Tomar este lock garante que só
 /// um teste de rede corre de cada vez — determinista. (Mesmo padrão do `LEAK_LOCK`.)
+/// Contagem de elementos para uma chamada MPI (`c_int`, 32 bits com sinal). Um buffer com mais de
+/// `i32::MAX` elementos é um ERRO explícito — antes, `len as c_int` truncava em silêncio e o MPI
+/// recebia um tamanho errado (dados cortados ou leitura fora do buffer). Auditoria 2026-12.
+pub fn mpi_count(n: usize, what: &str) -> Result<i32, String> {
+    i32::try_from(n).map_err(|_| {
+        format!("E0534: {what}: {n} elements exceed the MPI limit of {} per call", i32::MAX)
+    })
+}
+
+/// Deslocamentos (soma de prefixos) e total de um `Allgatherv` a partir dos comprimentos de cada
+/// rank. Verificado: um comprimento negativo (rank remoto corrompido) ou um total acima de
+/// `i32::MAX` é erro, em vez de dar a volta em `i32` (auditoria 2026-12).
+pub fn gather_displacements(counts: &[i32]) -> Result<(Vec<i32>, usize), String> {
+    let mut displs = Vec::with_capacity(counts.len());
+    let mut acc: i32 = 0;
+    for (rank, &c) in counts.iter().enumerate() {
+        if c < 0 {
+            return Err(format!("E0534: all_gather: rank {rank} reported a negative length ({c})"));
+        }
+        displs.push(acc);
+        acc = acc.checked_add(c).ok_or_else(|| {
+            format!("E0534: all_gather: the gathered total exceeds the MPI limit of {} elements", i32::MAX)
+        })?;
+    }
+    Ok((displs, acc as usize))
+}
+
+#[cfg(test)]
+mod mpi_count_tests {
+    use super::*;
+
+    #[test]
+    fn contagens_mpi_nao_truncam() {
+        assert_eq!(mpi_count(5, "x"), Ok(5));
+        assert!(mpi_count(i32::MAX as usize + 1, "x").is_err());
+        assert_eq!(gather_displacements(&[2, 3, 0, 4]), Ok((vec![0, 2, 5, 5], 9)));
+        assert!(gather_displacements(&[i32::MAX, 1]).is_err(), "soma dava a volta");
+        assert!(gather_displacements(&[3, -1]).is_err());
+    }
+}
+
 #[cfg(test)]
 pub(crate) static NET_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

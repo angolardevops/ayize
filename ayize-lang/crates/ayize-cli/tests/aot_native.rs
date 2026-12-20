@@ -528,17 +528,25 @@ fn native_stops_at_the_error_point() {
         (
             "idx",
             "fn main() {\n  let xs = [1, 2]\n  print(\"antes\")\n  let k = xs[5]\n  let mut i = 0\n  while k == 0 { i = i + 1 }\n  print(i)\n}\n",
+            "E0502",
         ),
         (
             "ovf",
             "fn main() {\n  let mut x = 9223372036854775807\n  print(\"antes\")\n  x = x + 1\n  let mut n = 0\n  while x < 0 { n = n + 1 }\n  print(n)\n}\n",
+            "E0521",
         ),
         (
             "div",
             "fn f(a: int, b: int) -> int { return a / b }\nfn main() {\n  print(\"antes\")\n  let r = f(1, 0)\n  let mut n = 0\n  while r == 0 { n = n + 1 }\n  print(n)\n}\n",
+            "E0501",
+        ),
+        (
+            "minneg",
+            "fn f(a: int, b: int) -> int { return a / b }\nfn main() {\n  print(\"antes\")\n  let m = -9223372036854775807 - 1\n  let r = f(m, -1)\n  let mut n = 0\n  while r == 0 { n = n + 1 }\n  print(n)\n}\n",
+            "E0521",
         ),
     ];
-    for (name, src) in cases {
+    for (name, src, code) in cases {
         let src_path = dir.join(format!("ayize_aot_stop_{name}_{}.az", std::process::id()));
         let bin_path = dir.join(format!("ayize_aot_stop_{name}_{}.bin", std::process::id()));
         std::fs::write(&src_path, src).unwrap();
@@ -570,10 +578,9 @@ fn native_stops_at_the_error_point() {
         let out = child.wait_with_output().unwrap();
         assert!(!status.success(), "{name}: must exit != 0");
         assert_eq!(String::from_utf8_lossy(&out.stdout), "antes\n", "{name}: nothing may run after the error");
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("runtime error"),
-            "{name}: must report the runtime error"
-        );
+        // o MESMO código E05xx que o interpretador reporta (antes: mensagem genérica sem código).
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("runtime error") && err.contains(code), "{name}: must report {code}, got: {err}");
         let _ = std::fs::remove_file(&src_path);
         let _ = std::fs::remove_file(&bin_path);
     }

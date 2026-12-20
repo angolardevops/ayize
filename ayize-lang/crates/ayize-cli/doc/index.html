@@ -2045,7 +2045,8 @@ reproduzir com exactidão devolve <code>Err</code> e deixa o ficheiro intacto: m
 geradas, <code>STRICT</code>, tabelas virtuais e encodings não-UTF-8. Cada chamada a
 <code>sqlite_exec</code> reescreve a BD (custo O(tamanho da BD)); todas as instruções de uma chamada,
 incluindo <code>BEGIN</code>/<code>COMMIT</code>/<code>ROLLBACK</code>, contam como uma só
-reescrita. Para cargas em massa usa <code>sql.sqlite_exec_many(path, sql, linhas)</code>: corre uma
+reescrita. Para cargas em massa usa <code>sql.sqlite_exec_many(path, sql, linhas)</code> (também no
+binário nativo de <code>ayize build --native</code>): corre uma
 instrução sobre uma lista de parâmetros numa única reescrita, e uma linha inválida faz falhar o lote
 inteiro sem tocar no ficheiro. Para escrita intensa e concorrente usa PostgreSQL. O leitor
 <code>sql.sqlite</code> recusa uma BD em UTF-16 com uma mensagem clara.</p>
