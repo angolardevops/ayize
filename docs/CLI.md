@@ -284,12 +284,12 @@ configuração e seed fixas e mede tokens/s, latência por passo, MFU, pico de m
 O JSON vai para o stdout; o resumo legível vai para o stderr.
 
 ```
-Usage: ayize bench train [--preset tiny|small] [--steps N] [--peak-tflops X] [--out FICHEIRO]
+Usage: ayize bench train [--preset tiny|small|gpt2-124m] [--steps N] [--peak-tflops X] [--out FICHEIRO]
 ```
 
 | Flag | Efeito |
 |---|---|
-| `--preset` | `tiny` (137 k parâmetros, para a CI; default) ou `small` (12,3 M parâmetros) |
+| `--preset` | `tiny` (137 k parâmetros, para a CI; default), `small` (12,3 M parâmetros) ou `gpt2-124m` (forma do GPT-2 small, 124 439 808 parâmetros com a cabeça partilhada; ~17 s e ~12 GiB por passo no CPU) |
 | `--steps N` | passos cronometrados (o passo de aquecimento não conta) |
 | `--peak-tflops X` | pico do device em TFLOP/s; sem ele, `mfu` é `null` |
 | `--out F` | grava também o JSON em `F` |

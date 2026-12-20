@@ -95,6 +95,11 @@ com D ≈ 20·N para treino *compute-optimal*).
 
 \* Ordem de grandeza: GPU de consumo moderna em bf16 com ~40–50 % de MFU. Não medido.
 
+**Medido (2026-12-20):** o preset `gpt2-124m` do `ayize bench train` corre a 60 tokens/s e
+0,60 J/token no CPU de um Apple M5 Pro. A esse ritmo, o treino do 124M levaria ~480 dias e
+~420 kWh: a coluna do CPU acima é optimista por um factor de ~2. Ver
+[BENCHMARKS.md](BENCHMARKS.md#gpt-2-124m-gpt2-124m).
+
 **Conclusão honesta:** nenhuma linguagem — nem com kernels perfeitos — pré-treina do zero um modelo
 de milhares de milhões de parâmetros num só computador pessoal em tempo útil. O que **é** alcançável
 sem datacenter, e é a promessa que a Ayize pode cumprir:

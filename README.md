@@ -94,7 +94,7 @@ como o `cargo` usa o `Cargo.toml`.
 | `ayize lint [ficheiro]` | avisos: imports/variáveis não usados, código morto, shadowing |
 | `ayize test [ficheiro]` | corre as funções `fn test_*()` (com `assert`); exit ≠ 0 em falha |
 | `ayize bench [ficheiro]` | corre as funções `fn bench_*()` e mede `ns/iter` |
-| `ayize bench train` | benchmark de treino de referência: tokens/s, MFU, memória e J/token em JSON ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)) |
+| `ayize bench train` | benchmark de treino de referência: tokens/s, MFU, memória e J/token em JSON; presets `tiny`, `small` e `gpt2-124m` ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |
 | `ayize install` | constrói e instala em `~/.ayize/bin/<nome>` (estilo `go install`) |
 | `ayize add <nome> …` | adiciona uma dependência local (`--path`) ou git (`--git …@<tag>`) |

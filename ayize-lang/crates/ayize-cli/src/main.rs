@@ -133,7 +133,7 @@ enum Cmd {
     Bench {
         /// Ficheiro `.az`, ou `train` para o benchmark de treino.
         ficheiro: Option<String>,
-        /// [train] preset da configuração: `tiny` (CI) ou `small` (~12 M parâmetros).
+        /// [train] preset da configuração: `tiny` (CI), `small` (~12 M parâmetros) ou `gpt2-124m`.
         #[arg(long)]
         preset: Option<String>,
         /// [train] número de passos cronometrados (substitui o do preset).
