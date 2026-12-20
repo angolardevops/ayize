@@ -48,6 +48,34 @@ no `small`, cerca de 102–110 J de CPU, 1,4–1,5 J de DRAM e 0,1 J de GPU por 
   tem mais ruído.
 - **Pico de RSS:** memória residente do processo no host, não memória do device.
 
+### GPT-2 124M (`gpt2-124m`)
+
+A forma do GPT-2 small: vocabulário 50 257, `d` 768, 12 camadas, 12 cabeças, contexto 1024,
+cabeça de saída partilhada com o embedding (`Gpt::new_tied`). Commit `8d3dd2e0ff92`, batch 1, um
+passo de aquecimento e um cronometrado. [JSON](benchmarks/2026-12-20-m5pro-gpt2-124m.json).
+
+| Parâmetros | Tokens/s | s/passo | GFLOP/s efectivos | Energia | Pico RSS |
+|---:|---:|---:|---:|---:|---:|
+| 124 439 808 | 60,4 | 17,0 | 51,6 | 0,60 J/token | 12,3 GiB |
+
+- **Contagem exacta.** 124 439 808 é o número do GPT-2 publicado. Há um teste que o verifica
+  analiticamente e outro que confirma que a contagem do modelo construído bate com a fórmula.
+  Sem a partilha seriam mais 38,6 M.
+- **Memória.** Com tensores `f64` e o autograd actual, um passo a contexto 1024 com batch 1 chega
+  aos 12–13 GiB residentes (numa corrida anterior, 10,7 GiB). Numa máquina de 24 GiB, batch 2 já é
+  arriscado. Mais de metade disto é actividade do autograd, não pesos: os pesos, gradientes e
+  estados do Adam ocupam cerca de 3,7 GiB em `f64`.
+- **O que isto implica.** Ao ritmo medido, os ~2,5 mil milhões de tokens de um treino
+  *compute-optimal* do 124M levariam cerca de **480 dias** e ~420 kWh neste CPU. A estimativa da
+  [avaliação de prontidão](PRONTIDAO-2026-12.md#4-a-conta-que-delimita-a-promessa) (~210 dias a
+  0,1 TFLOP/s) era optimista por um factor de ~2.
+- **A loss inicial (12,10) fica acima de ln 50 257 ≈ 10,82.** A inicialização não é a do GPT-2:
+  os embeddings são uniformes em ±0,1, e não N(0; 0,02). Com a cabeça partilhada, isso dá logits
+  com desvio-padrão ~1,6. A forma e a contagem são as do GPT-2; a inicialização não, e este preset
+  não serve para comparar curvas de loss.
+- **Não validado contra a referência.** Ainda falta o portão G2: carregar os pesos publicados e
+  comparar os logits com os da implementação de referência.
+
 ### Na CI
 
 Cada PR e cada push para `main` corre `ayize bench train --preset tiny` no job
@@ -62,4 +90,5 @@ números servem para ver tendências, não como resultado de benchmark nem como 
   o resto do passo continua no CPU.
 - Energia em GPU NVIDIA (NVML) e em Linux com RAPL: ambos implementados, nenhum ainda validado
   em hardware.
-- Preset GPT-2 124M (portão G2).
+- GPT-2 124M com os pesos publicados: logits iguais aos de referência (portão G2). Também a
+  inicialização N(0; 0,02) do GPT-2.
