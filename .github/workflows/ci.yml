@@ -182,6 +182,60 @@ jobs:
       - name: cargo bench --no-run
         run: cargo bench --no-run --workspace
 
+  # --- Training benchmark (ADR-0010, gate G0): run + schema check -------------
+  # Runs `ayize bench train --preset tiny` on a release build, checks the JSON
+  # contract and uploads it as an artifact (one data point per commit). NOT a
+  # performance gate: shared runners are too noisy for thresholds. Energy is
+  # expected to be null here (RAPL is root-only on the runners, no NVIDIA GPU);
+  # the check only requires that a null comes with its reason.
+  bench-train:
+    name: bench-train (tiny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang
+      - name: build (release)
+        run: cargo build --release -p ayize-cli --no-default-features
+      - name: ayize bench train --preset tiny
+        run: ./target/release/ayize bench train --preset tiny --out bench-train.json > /dev/null
+      - name: check JSON contract
+        run: |
+          jq -e '
+            .schema == "ayize.bench.train/1"
+            and .config.preset == "tiny"
+            and (.tokens_s | type == "number" and . > 0)
+            and (.step_ms_p50 | type == "number" and . > 0)
+            and (.loss_last | type == "number")
+            and (.commit | type == "string" and . != "unknown")
+            and (if .joules_per_token == null then (.energy_note | type == "string") else .joules_per_token >= 0 end)
+          ' bench-train.json
+      - name: summary
+        run: |
+          {
+            echo "### bench train (tiny) — \`$(jq -r .commit bench-train.json)\`"
+            echo ""
+            echo "| tokens/s | ms/step p50 | ms/step p95 | peak RSS (MiB) | energy/token | energy source |"
+            echo "|---:|---:|---:|---:|---:|---|"
+            jq -r '"| \(.tokens_s | floor) | \(.step_ms_p50 * 10 | round / 10) | \(.step_ms_p95 * 10 | round / 10) | \(.peak_rss_bytes / 1048576 | floor) | \(if .joules_per_token == null then "n/a" else ((.joules_per_token * 1e6 | round) / 1000 | tostring) + " mJ" end) | \(.energy.source // .energy_note) |"' bench-train.json
+            echo ""
+            echo "Shared GitHub runner: numbers are a trend signal, not a benchmark result (see docs/BENCHMARKS.md)."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: JSON in the log (source of truth if the artifact upload fails)
+        run: cat bench-train.json
+      # Convenience copy only: the JSON is already in the log above and the summary.
+      # Non-blocking so an account-level problem (e.g. artifact storage quota) does
+      # not turn a passing benchmark red; short retention keeps storage use low.
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: bench-train-tiny
+          path: ayize-lang/bench-train.json
+          if-no-files-found: error
+          retention-days: 7
+
   # --- Supply-chain: cargo-deny (licenses + advisories + bans + sources) ------
   deny:
     name: cargo-deny
