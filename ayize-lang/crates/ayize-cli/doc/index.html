@@ -521,6 +521,11 @@ fn main() {
     for v in c { soma += v }       // stream até fechar
     print(soma)                     // 30
 }</code></pre>
+<p class="note"><strong>Falhas nas tarefas não passam em silêncio.</strong> Se uma tarefa <code>spawn</code>
+termina com um erro não tratado (ou com um erro interno do interpretador), o erro é impresso em
+<em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
+<code>E0583</code>. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
+simplesmente abandonada (como uma goroutine no Go) e não conta como falha.</p>
 <p><code>select</code> espera pelo <strong>primeiro canal pronto</strong> (escolha determinista, pela
 ordem dos casos); com <code>default</code> não bloqueia (sondagem):</p>
 <pre><code>select {
@@ -1591,6 +1596,23 @@ fn main() {
 <!-- ───── http ───── -->
 <h3 id="http" class="mod-h">http <span class="badge util">util</span></h3>
 <p>Cliente e servidor HTTP, seguros por defeito (defesa SSRF, timeouts, TLS validado).</p>
+<ul>
+  <li><strong>Defesa SSRF</strong> (cliente): recusa loopback, redes privadas, link-local (incl. o IP
+  de metadata da cloud), CGNAT <code>100.64.0.0/10</code>, multicast e reservados — também quando o
+  IPv4 vem embutido num IPv6 (<code>[::ffff:127.0.0.1]</code>, NAT64 <code>64:ff9b::/96</code>,
+  6to4 <code>2002::/16</code>). Os sockets crus de <code>net</code> e os drivers SQL não passam por
+  esta guarda.</li>
+  <li><strong>Sem injecção de cabeçalhos</strong>: um método, nome ou valor de cabeçalho com CR/LF/NUL,
+  ou um URL com espaços/caracteres de controlo, devolve <code>Err</code> (<code>E0564</code>) antes de
+  qualquer ligação — codifica-os com <code>encoding.url_encode</code>.</li>
+  <li><strong>Sem corpos truncados</strong>: se a ligação fecha antes dos bytes prometidos pelo
+  <code>Content-Length</code>, o resultado é <code>Err</code> — nunca um <code>Ok</code> com dados a meio.</li>
+  <li><code>http.serve</code> lê o pedido inteiro (cabeçalhos + <code>Content-Length</code>, até 8 MiB →
+  <code>413</code>), com timeout de 10 s por leitura e 30 s por pedido (<code>408</code>); corpos
+  <code>chunked</code> não são suportados (<code>501</code>). É <strong>single-thread</strong>: um pedido de
+  cada vez, adequado a ferramentas internas, não a tráfego público de alto volume. Um
+  <code>status</code> fora de 100–599 responde <code>500</code>.</li>
+</ul>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>http.get(url) -&gt; Result&lt;map&gt;</code></td><td>GET → {status, body, ok}</td></tr>
@@ -1886,6 +1908,25 @@ fn main() {
     db.exec("INSERT INTO t VALUES (?, ?)", [1, "Ana"])?
     print(db.query("SELECT * FROM t WHERE id = ?", [1])?)   // [{id: 1, nome: Ana}]
 }</code></pre>
+<p class="note"><strong>Escrita SQLite: o que é garantido e o que é recusado.</strong>
+Cada escrita reescreve o ficheiro inteiro de forma atómica (temporário exclusivo 0600 → <code>fsync</code>
+→ <code>rename</code> → <code>fsync</code> do directório), preservando o modo, o alvo de um symlink e o
+cabeçalho (<code>user_version</code>, <code>application_id</code>). Escritores Ayize concorrentes são
+serializados por um lock em <code>&lt;db&gt;-ayize.lock</code> (espera até 30 s e depois
+<code>Err("database is locked")</code>). Esse lock <strong>não</strong> interopera com os locks do
+<code>sqlite3</code>: não escrevas com outra ferramenta SQLite ao mesmo tempo (um <code>-wal</code> ou
+<code>-journal</code> activo é detectado e a escrita é recusada). São aplicados <code>PRIMARY KEY</code>,
+<code>UNIQUE</code>, <code>NOT NULL</code> e <code>DEFAULT</code> literal. O que o writer não consegue
+reproduzir com exactidão devolve <code>Err</code> e deixa o ficheiro intacto: modo WAL, triggers,
+índices <code>DESC</code>/<code>COLLATE</code>/parciais/de expressão, <code>CHECK</code>, colunas
+geradas, <code>STRICT</code>, tabelas virtuais e encodings não-UTF-8. Cada escrita custa O(tamanho da
+BD): adequado a ficheiros pequenos e médios; para escrita intensa usa PostgreSQL.</p>
+<pre><code>import sql
+fn main() {
+    sql.sqlite_exec("c.db", "CREATE TABLE c (id INTEGER PRIMARY KEY, nif TEXT UNIQUE NOT NULL)")?
+    sql.sqlite_exec("c.db", "INSERT INTO c VALUES (1, '500')")?
+    print(sql.sqlite_exec("c.db", "INSERT INTO c VALUES (2, '500')"))   // Err(... UNIQUE ...)
+}</code></pre>
 <p>Os mesmos verbos (<code>query</code>/<code>rows</code>/<code>exec</code>/<code>close</code>) funcionam
 em PostgreSQL e MySQL — só a sintaxe de placeholder muda por backend (<code>?</code> no SQLite/MySQL,
 <code>$1</code> no Postgres):</p>
@@ -2167,6 +2208,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
+  <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
 da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio do <em>uso</em> para

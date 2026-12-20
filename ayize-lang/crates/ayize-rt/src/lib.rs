@@ -129,6 +129,10 @@ const ERR_NO_MATCH: i64 = 547;
 const ERR_FIELD_ON_NONSTRUCT: i64 = 540;
 /// `E0541` — o struct não tem o campo pedido (`s.f` com `f` inexistente no tipo).
 const ERR_NO_FIELD: i64 = 541;
+/// `E0502` — índice fora de limites (`xs[i]` com `i` inválido), igual ao interpretador. Acendido
+/// pelos acessores de lista do PRÓPRIO runtime (defesa em profundidade): um índice inválido NUNCA
+/// chega à memória, mesmo que o código gerado falhe a sua verificação in-line.
+const ERR_INDEX: i64 = 502;
 
 /// Acende o flag de erro dinâmico com o `code` dado (não sobrescreve um erro já presente —
 /// fica com o PRIMEIRO, que é o que o utilizador vê primeiro ao correr passo-a-passo).
@@ -152,6 +156,61 @@ pub extern "C" fn ayize_rt_dyn_error() -> i64 {
 #[no_mangle]
 pub extern "C" fn ayize_rt_dyn_error_clear() {
     DYN_ERROR.with(|e| e.set(0));
+    CHECKED_PENDING.with(|c| c.set(false));
+}
+
+// Flag "uma operação VERIFICADA do código gerado (overflow / div-por-zero / índice OOB) já falhou".
+// Esse erro vive num global `i32` POR-MÓDULO no código gerado (`ayize_overflow`, ver `llvm.rs`), que
+// o runtime não vê; o codegen copia-o para aqui (`ayize_rt_note_checked_flag`) imediatamente antes
+// de cada chamada à ponte da stdlib, para que a ponte RECUSE efeitos (fs/os/http/sql) depois de um
+// erro — sem alterar o código E05xx do `DYN_ERROR` (o abort/fallback continuam a reportar o mesmo).
+thread_local! {
+    static CHECKED_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Regista (do código gerado) o valor actual do flag de operações verificadas: `!= 0` → há um erro
+/// pendente. Nunca apaga um registo anterior (só `ayize_rt_dyn_error_clear` o limpa).
+#[no_mangle]
+pub extern "C" fn ayize_rt_note_checked_flag(flag: i32) {
+    if flag != 0 {
+        CHECKED_PENDING.with(|c| c.set(true));
+    }
+}
+
+// Contador de EFEITOS OBSERVÁVEIS (prints e chamadas à ponte da stdlib) desde o último
+// `ayize_rt_effects_reset`. O JIT usa-o para decidir se, após um erro de runtime, pode re-executar o
+// programa no interpretador (para o diagnóstico exacto) sem duplicar efeitos: só quando é ZERO.
+thread_local! {
+    static EFFECTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Regista um efeito observável (um `print`, uma chamada à stdlib). Ver `EFFECTS`.
+#[no_mangle]
+pub extern "C" fn ayize_rt_note_effect() {
+    EFFECTS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+/// Quantos efeitos observáveis correram desde o último `ayize_rt_effects_reset`.
+#[no_mangle]
+pub extern "C" fn ayize_rt_effects() -> u64 {
+    EFFECTS.with(|c| c.get())
+}
+
+/// Volta o contador de efeitos a zero (o JIT chama-o antes de correr `main`).
+#[no_mangle]
+pub extern "C" fn ayize_rt_effects_reset() {
+    EFFECTS.with(|c| c.set(0));
+}
+
+/// `1` se já há um erro de runtime pendente (dinâmico `DYN_ERROR` ou de operação verificada
+/// registado por `ayize_rt_note_checked_flag`). A ponte da stdlib (`ayize-rt-std`) consulta-o antes
+/// de executar QUALQUER chamada: depois de um erro, nenhum efeito (escrita de ficheiro, `os.exec`,
+/// HTTP, SQL) pode correr com valores errados — espelha o interpretador, que pára no erro.
+#[no_mangle]
+pub extern "C" fn ayize_rt_error_pending() -> i8 {
+    let dyn_err = DYN_ERROR.with(|e| e.get()) != 0;
+    let checked = CHECKED_PENDING.with(|c| c.get());
+    i8::from(dyn_err || checked)
 }
 
 /// Acende o flag de erro dinâmico com um `code` E05xx arbitrário, a partir de OUTRO crate (a
@@ -576,10 +635,23 @@ pub unsafe extern "C" fn ayize_rt_list_len(l: *const AyList) -> i64 {
 /// (o codegen verifica os limites in-line, como no `get`).
 ///
 /// # Safety
-/// `l` tem de apontar para uma `AyList` válida com `len > i`.
+/// `l` tem de apontar para uma `AyList` válida. Um `i` fora de `[0, len)` NÃO escreve nada e
+/// acende E0502 (defesa em profundidade — antes escrevia fora do buffer).
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_list_set_raw(l: *mut AyList, i: i64, bits: i64) {
+    if !slot_in_bounds(l, i) {
+        set_dyn_error(ERR_INDEX);
+        return;
+    }
     *(*l).buf.add(i as usize) = bits;
+}
+
+/// `true` se o slot `i` está dentro de `[0, len)` E de `[0, cap)` — a condição para tocar no buffer.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` válida.
+unsafe fn slot_in_bounds(l: *const AyList, i: i64) -> bool {
+    i >= 0 && i < (*l).len && i < (*l).cap
 }
 
 /// Lê o slot de 8 bytes `i` (os bits crus) do buffer SEM verificação de limites — o codegen
@@ -588,9 +660,14 @@ pub unsafe extern "C" fn ayize_rt_list_set_raw(l: *mut AyList, i: i64, bits: i64
 /// reinterpreta-os como i64 ou f64 conforme o tipo do elemento.
 ///
 /// # Safety
-/// `l` tem de apontar para uma `AyList` válida com `len > i` (garantido pelo codegen).
+/// `l` tem de apontar para uma `AyList` válida. Um `i` fora de `[0, len)` NÃO lê memória: acende
+/// E0502 e devolve 0 (defesa em profundidade — antes lia fora do buffer).
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_list_get_raw(l: *const AyList, i: i64) -> i64 {
+    if !slot_in_bounds(l, i) {
+        set_dyn_error(ERR_INDEX);
+        return 0;
+    }
     *(*l).buf.add(i as usize)
 }
 
@@ -1523,7 +1600,29 @@ pub unsafe extern "C" fn ayize_rt_dyn_list_new(n: i64) -> *mut AyList {
     let slots = elems * 2;
     let l = ayize_rt_list_new(slots as i64, 0);
     (*l).header.kind = KIND_DYNLIST;
+    if (*l).cap < 2 {
+        // `list_new(0)` aloca só 1 slot (8 bytes), mas um `AyValue` ocupa 2 (tag + payload). Garante
+        // capacidade para um elemento inteiro e inicializa-a a Nil — nunca há slots por inicializar
+        // nem um elemento "meio-alocado" (antes, `xs[0]` numa lista vazia lia/escrevia 8 bytes fora).
+        let old = (*l).buf as *mut u8;
+        let nb = std::alloc::realloc(old, buf_layout((*l).cap as usize), 2 * 8) as *mut i64;
+        if nb.is_null() {
+            std::process::abort();
+        }
+        (*l).buf = nb;
+        (*l).cap = 2;
+        *nb = TAG_NIL;
+        *nb.add(1) = 0;
+    }
     l
+}
+
+/// `true` se o ELEMENTO dinâmico `i` (slots `2i` e `2i+1`) está dentro de `len` e de `cap`.
+///
+/// # Safety
+/// `l` tem de apontar para uma `AyList` dinâmica válida.
+unsafe fn dyn_elem_in_bounds(l: *const AyList, i: i64) -> bool {
+    i >= 0 && i < (*l).len / 2 && 2 * i + 1 < (*l).cap
 }
 
 /// O número de ELEMENTOS de uma lista dinâmica (`len` em slots / 2).
@@ -1542,9 +1641,23 @@ pub unsafe extern "C" fn ayize_rt_dyn_list_len(l: *const AyList) -> i64 {
 /// `l` válida com `len > 2*i+1`.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_dyn_list_get(l: *const AyList, i: i64) -> AyValue {
-    let tag = ayize_rt_list_get_raw(l, 2 * i);
-    let payload = ayize_rt_list_get_raw(l, 2 * i + 1);
-    AyValue { tag, payload }
+    if !dyn_elem_in_bounds(l, i) {
+        // índice inválido: NUNCA toca na memória (nem no slot 0) — E0502 + Nil.
+        set_dyn_error(ERR_INDEX);
+        return AyValue::nil();
+    }
+    let i = i as usize;
+    AyValue { tag: *(*l).buf.add(2 * i), payload: *(*l).buf.add(2 * i + 1) }
+}
+
+/// Escreve os 2 slots crus do elemento `i` (sem refcount). Só com `dyn_elem_in_bounds(l, i)`.
+///
+/// # Safety
+/// `l` válida e `i` dentro dos limites (verificado pelo chamador).
+unsafe fn dyn_slot_write(l: *mut AyList, i: i64, v: AyValue) {
+    let i = i as usize;
+    *(*l).buf.add(2 * i) = v.tag;
+    *(*l).buf.add(2 * i + 1) = v.payload;
 }
 
 /// Escreve o elemento `i` de uma lista dinâmica (na construção de um literal). RETÉM o payload
@@ -1556,9 +1669,12 @@ pub unsafe extern "C" fn ayize_rt_dyn_list_get(l: *const AyList, i: i64) -> AyVa
 /// `l` válida com `len > 2*i+1`.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_dyn_list_init(l: *mut AyList, i: i64, v: AyValue) {
+    if !dyn_elem_in_bounds(l, i) {
+        set_dyn_error(ERR_INDEX);
+        return;
+    }
     ayize_rt_val_retain(v);
-    ayize_rt_list_set_raw(l, 2 * i, v.tag);
-    ayize_rt_list_set_raw(l, 2 * i + 1, v.payload);
+    dyn_slot_write(l, i, v);
 }
 
 /// `xs[i] = v` numa lista dinâmica: liberta o valor ANTIGO do slot e retém o novo (semântica
@@ -1568,10 +1684,15 @@ pub unsafe extern "C" fn ayize_rt_dyn_list_init(l: *mut AyList, i: i64, v: AyVal
 /// `l` válida com `len > 2*i+1`.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_dyn_list_set(l: *mut AyList, i: i64, v: AyValue) {
+    if !dyn_elem_in_bounds(l, i) {
+        // índice inválido: não escreve, não liberta nada (antes libertava o "antigo" do slot 0 —
+        // que podia ser um valor já devolvido por `pop` → use-after-free/double-free).
+        set_dyn_error(ERR_INDEX);
+        return;
+    }
     let old = ayize_rt_dyn_list_get(l, i);
     ayize_rt_val_retain(v);
-    ayize_rt_list_set_raw(l, 2 * i, v.tag);
-    ayize_rt_list_set_raw(l, 2 * i + 1, v.payload);
+    dyn_slot_write(l, i, v);
     ayize_rt_val_release(old);
 }
 
@@ -1602,6 +1723,9 @@ pub unsafe extern "C" fn ayize_rt_dyn_list_pop(l: *mut AyList) -> AyValue {
     }
     let last = (*l).len / 2 - 1;
     let v = ayize_rt_dyn_list_get(l, last); // (tag, payload) — borrow
+    // Apaga o slot (Nil): a posse passou ao chamador, por isso a lista não pode guardar uma cópia
+    // do ponteiro (defesa em profundidade contra um release posterior do mesmo slot).
+    dyn_slot_write(l, last, AyValue::nil());
     (*l).len -= 2; // a lista deixa de deter os 2 slots; o +1 do elemento passa ao chamador
     v
 }
@@ -3013,6 +3137,7 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
 /// `s` tem de apontar para uma `AyStr` válida.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_print_str(s: *const AyStr) {
+    ayize_rt_note_effect();
     let bytes = std::slice::from_raw_parts(str_bytes_ptr(s), (*s).len);
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(bytes);
@@ -3022,6 +3147,7 @@ pub unsafe extern "C" fn ayize_rt_print_str(s: *const AyStr) {
 /// `print(i)` — inteiro (Display = `to_string`, com `\n`).
 #[no_mangle]
 pub extern "C" fn ayize_rt_print_int(i: i64) {
+    ayize_rt_note_effect();
     println!("{i}");
 }
 
@@ -3031,6 +3157,7 @@ pub extern "C" fn ayize_rt_print_int(i: i64) {
 /// também a divergência do `%g` do AOT da Fase 3 para o caminho do `print`.
 #[no_mangle]
 pub extern "C" fn ayize_rt_print_float(x: f64) {
+    ayize_rt_note_effect();
     if x.is_finite() && x.fract() == 0.0 {
         println!("{x:.1}");
     } else {
@@ -3041,6 +3168,7 @@ pub extern "C" fn ayize_rt_print_float(x: f64) {
 /// `print(b)` — booleano (`true`/`false`, com `\n`). Recebe-se como `i8` (0/1).
 #[no_mangle]
 pub extern "C" fn ayize_rt_print_bool(b: i8) {
+    ayize_rt_note_effect();
     println!("{}", b != 0);
 }
 
@@ -4690,5 +4818,136 @@ mod tests {
                 }
             }
         });
+    }
+
+    // ── REGRESSÃO (auditoria C1): índices inválidos em listas NUNCA tocam na memória ─────────
+    // Antes, o código gerado "corrigia" um índice OOB para 0 e o runtime não verificava nada:
+    // numa lista dinâmica vazia (1 slot de 8 bytes) `xs[k] = v` escrevia 8 bytes fora do buffer e
+    // libertava um "antigo" lido de memória não inicializada; depois de `pop`, o slot 0 ainda
+    // guardava o valor devolvido → `xs[k] = v` libertava-o (use-after-free / double-free).
+
+    /// Box de uma string nova (+1, dono).
+    unsafe fn sval(x: &str) -> AyValue {
+        let p = mk(x);
+        let v = ayize_rt_box_str(p);
+        ayize_rt_release(p as *mut u8);
+        v
+    }
+
+    #[test]
+    fn dyn_list_vazia_tem_capacidade_para_um_elemento_inicializado() {
+        let _g = lock_state();
+        unsafe {
+            let l = ayize_rt_dyn_list_new(0);
+            assert!((*l).cap >= 2, "um AyValue ocupa 2 slots");
+            assert_eq!(*(*l).buf, TAG_NIL);
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn dyn_list_get_oob_nao_le_memoria() {
+        let _g = lock_state();
+        unsafe {
+            let l = ayize_rt_dyn_list_new(0);
+            for i in [0, 1, 5, -1, i64::MIN, i64::MAX] {
+                ayize_rt_dyn_error_clear();
+                let v = ayize_rt_dyn_list_get(l, i);
+                assert_eq!(v.tag, TAG_NIL);
+                assert_eq!(ayize_rt_dyn_error(), ERR_INDEX);
+            }
+            ayize_rt_dyn_error_clear();
+            ayize_rt_release(l as *mut u8);
+        }
+    }
+
+    #[test]
+    fn dyn_list_set_oob_nao_escreve_nem_liberta() {
+        assert_leak_free(|| unsafe {
+            // lista vazia: nada é escrito; o valor passado continua só do chamador.
+            let l = ayize_rt_dyn_list_new(0);
+            let v = sval("x");
+            ayize_rt_dyn_list_set(l, 3, v);
+            assert_eq!(ayize_rt_dyn_error(), ERR_INDEX);
+            assert_eq!((*(v.as_ptr() as *const AyHeader)).refcount, 1);
+            ayize_rt_dyn_error_clear();
+            // lista com elementos: `xs[99] = 777` NÃO corrompe xs[0].
+            ayize_rt_dyn_list_push(l, ayize_rt_box_int(1));
+            ayize_rt_dyn_list_set(l, 99, ayize_rt_box_int(777));
+            assert_eq!(ayize_rt_dyn_error(), ERR_INDEX);
+            assert_eq!(ayize_rt_dyn_list_get(l, 0).payload, 1);
+            ayize_rt_dyn_error_clear();
+            ayize_rt_val_release(v);
+            ayize_rt_release(l as *mut u8);
+        });
+    }
+
+    #[test]
+    fn dyn_list_pop_depois_set_oob_nao_liberta_o_valor_devolvido() {
+        assert_leak_free(|| unsafe {
+            let l = ayize_rt_dyn_list_new(1);
+            let a = sval("secret-token");
+            ayize_rt_dyn_list_init(l, 0, a);
+            ayize_rt_val_release(a);
+            let p = ayize_rt_dyn_list_pop(l); // o chamador detém +1
+            assert_eq!(*(*l).buf, TAG_NIL, "pop apaga o slot");
+            let y = sval("y");
+            ayize_rt_dyn_list_set(l, 5, y); // OOB → recusado
+            assert_eq!(ayize_rt_dyn_error(), ERR_INDEX);
+            assert_eq!((*(p.as_ptr() as *const AyHeader)).refcount, 1, "p continua vivo");
+            assert_eq!(ay_display(p), "secret-token");
+            ayize_rt_dyn_error_clear();
+            ayize_rt_val_release(y);
+            ayize_rt_val_release(p);
+            ayize_rt_release(l as *mut u8);
+        });
+    }
+
+    #[test]
+    fn scalar_list_raw_oob_nao_toca_memoria() {
+        let _g = lock_state();
+        unsafe {
+            let l = ayize_rt_list_new(0, 0);
+            assert_eq!(ayize_rt_list_get_raw(l, 0), 0);
+            assert_eq!(ayize_rt_dyn_error(), ERR_INDEX);
+            ayize_rt_dyn_error_clear();
+            let l2 = ayize_rt_list_new(1, 0);
+            ayize_rt_list_set_raw(l2, 0, 7);
+            ayize_rt_list_set_raw(l2, 1, 9); // OOB → não escreve
+            assert_eq!(ayize_rt_dyn_error(), ERR_INDEX);
+            assert_eq!(ayize_rt_list_get_raw(l2, 0), 7);
+            ayize_rt_dyn_error_clear();
+            ayize_rt_release(l.cast());
+            ayize_rt_release(l2.cast());
+        }
+    }
+
+    #[test]
+    fn effects_conta_prints_e_reinicia() {
+        // auditoria H1: o JIT só re-executa no interpretador se nenhum efeito correu.
+        let _g = lock_state();
+        ayize_rt_effects_reset();
+        assert_eq!(ayize_rt_effects(), 0);
+        ayize_rt_print_int(1);
+        ayize_rt_print_bool(1);
+        assert_eq!(ayize_rt_effects(), 2);
+        ayize_rt_effects_reset();
+        assert_eq!(ayize_rt_effects(), 0);
+    }
+
+    #[test]
+    fn error_pending_cobre_flag_dinamico_e_verificado() {
+        let _g = lock_state();
+        assert_eq!(ayize_rt_error_pending(), 0);
+        ayize_rt_note_checked_flag(0);
+        assert_eq!(ayize_rt_error_pending(), 0);
+        ayize_rt_note_checked_flag(1);
+        assert_eq!(ayize_rt_error_pending(), 1);
+        assert_eq!(ayize_rt_dyn_error(), 0, "não altera o código E05xx");
+        ayize_rt_dyn_error_clear();
+        assert_eq!(ayize_rt_error_pending(), 0);
+        ayize_rt_set_dyn_error(521);
+        assert_eq!(ayize_rt_error_pending(), 1);
+        ayize_rt_dyn_error_clear();
     }
 }

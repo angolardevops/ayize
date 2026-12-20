@@ -857,3 +857,64 @@ fn trampoline_reports_callback_error_without_losing_prior() {
         ayize_rt_dyn_error_clear();
     }
 }
+
+// ── REGRESSÃO (auditoria C2): a ponte NÃO executa efeitos depois de um erro de runtime ────────
+// Antes, o código nativo continuava depois de um overflow/div0/índice OOB (o flag só era lido no
+// fim do `main`) e a ponte corria `io.write`/`os.exec`/`http.post`/`sql` com valores errados.
+
+/// Chama `io.write(path, "x")` SEM limpar o flag (ao contrário de `call`) — simula o código gerado
+/// a chegar a uma chamada de efeito com um erro já pendente.
+unsafe fn write_without_clearing(path: &str) -> AyValue {
+    let (pa, ca) = (ay_str(path), ay_str("x"));
+    let (m, f) = ("io", "write");
+    let argv = [pa, ca];
+    let r = ayize_rt_call(m.as_ptr(), m.len() as i64, f.as_ptr(), f.len() as i64, argv.as_ptr(), 2);
+    ayize_rt_val_release(pa);
+    ayize_rt_val_release(ca);
+    r
+}
+
+#[test]
+fn ponte_recusa_efeito_com_erro_dinamico_pendente() {
+    unsafe {
+        let path = temp_path("blocked_dyn.txt");
+        ayize_rt_dyn_error_clear();
+        ayize_rt::ayize_rt_set_dyn_error(521); // ex.: overflow numa op dinâmica
+        let r = write_without_clearing(&path);
+        assert_eq!(ayize_rt_val_tag(r), TAG_NIL);
+        assert!(!std::path::Path::new(&path).exists(), "io.write must NOT run after an error");
+        assert_eq!(ayize_rt_dyn_error(), 521, "the original error code is preserved");
+        ayize_rt_dyn_error_clear();
+        // sem erro pendente, a mesma chamada corre (o bloqueio não é permanente).
+        let ok = write_without_clearing(&path);
+        assert!(std::path::Path::new(&path).exists());
+        ayize_rt_val_release(ok);
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[test]
+fn ponte_recusa_efeito_com_flag_verificado_pendente() {
+    unsafe {
+        let path = temp_path("blocked_chk.txt");
+        ayize_rt_dyn_error_clear();
+        // o código gerado copia o `ayize_overflow` (overflow/div0/OOB) antes da chamada à ponte.
+        ayize_rt::ayize_rt_note_checked_flag(1);
+        let r = write_without_clearing(&path);
+        assert_eq!(ayize_rt_val_tag(r), TAG_NIL);
+        assert!(!std::path::Path::new(&path).exists(), "io.write must NOT run after a checked-op error");
+        assert_eq!(ayize_rt_dyn_error(), 0, "the E05xx code is not rewritten");
+        // métodos também são recusados.
+        let s = ay_str("abc");
+        let (name, argv) = ("upper", [] as [AyValue; 0]);
+        let m = ayize_rt_method(s, name.as_ptr(), name.len() as i64, argv.as_ptr(), 0);
+        assert_eq!(ayize_rt_val_tag(m), TAG_NIL);
+        ayize_rt_val_release(s);
+        ayize_rt_dyn_error_clear();
+        let s2 = ay_str("abc");
+        let m2 = ayize_rt_method(s2, name.as_ptr(), name.len() as i64, argv.as_ptr(), 0);
+        assert_eq!(ayize_rt_val_tag(m2), TAG_STR, "without a pending error the method runs");
+        ayize_rt_val_release(m2);
+        ayize_rt_val_release(s2);
+    }
+}

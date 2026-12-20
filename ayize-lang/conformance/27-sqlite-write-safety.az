@@ -1,0 +1,19 @@
+// Writer SQLite (auditoria): o que não sabe fazer corretamente é Err — nunca Ok com
+// dados perdidos. Rowid/UNIQUE/NOT NULL duplicados são erro; CHECK é recusado; DEFAULT
+// literal é aplicado; um statement recusado não toca no ficheiro.
+import sql
+import fs
+
+fn main() {
+    let p = "/tmp/az_conf27_sqlite_safety.db"
+    let _ = fs.remove_file(p)
+    print(sql.sqlite_exec(p, "CREATE TABLE c (id INTEGER PRIMARY KEY, nif TEXT UNIQUE NOT NULL, pais TEXT DEFAULT 'AO')"))
+    print(sql.sqlite_exec(p, "INSERT INTO c (id, nif) VALUES (1, '007')"))
+    print(sql.sqlite_exec(p, "INSERT INTO c (id, nif) VALUES (1, '008')").is_err())
+    print(sql.sqlite_exec(p, "INSERT INTO c (id, nif) VALUES (2, '007')").is_err())
+    print(sql.sqlite_exec(p, "INSERT INTO c (id, nif) VALUES (3, NULL)").is_err())
+    print(sql.sqlite_exec(p, "CREATE TABLE k (id INTEGER PRIMARY KEY, s INT CHECK (s >= 0))").is_err())
+    print(sql.sqlite_query(p, "SELECT id, nif, pais FROM c"))
+    let _ = fs.remove_file(p)
+    let _ = fs.remove_file(p + "-ayize.lock")
+}

@@ -85,6 +85,7 @@ define_codes! {
     (E0580, "return/break/continue inside an expression branch of if/match"),
     (E0581, "wrong number of arguments to a function (arity)"),
     (E0582, "`recv_ok` expects a channel argument"),
+    (E0583, "one or more spawned tasks failed (unhandled error or internal panic)"),
     (E0600, "image: truncated PPM header"),
     (E0601, "image: not a P6 (binary RGB) PPM"),
     (E0602, "image: invalid width"),

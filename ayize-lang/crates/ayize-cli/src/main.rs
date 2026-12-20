@@ -633,21 +633,48 @@ enum JitOutcome {
     /// print(...) }`): os `print` já escreveram a saída durante a execução; não há valor
     /// para imprimir.
     RanUnit,
-    /// Fora do caminho compilado — cair no interpretador (com a razão).
+    /// Fora do caminho compilado — cair no interpretador (com a razão). NADA executou.
     Fallback(String),
+    /// O JIT EXECUTOU `main` e um erro de runtime disparou DEPOIS de efeitos observáveis
+    /// (prints, ficheiros, `os.exec`, HTTP, SQL). Re-executar no interpretador duplicaria esses
+    /// efeitos (auditoria H1) — reporta-se o erro e sai-se com falha. `code` é o E05xx, se conhecido.
+    FailedAfterEffects(i64),
 }
 
 #[cfg(feature = "jit")]
 fn try_jit(src: &str) -> JitOutcome {
-    match ayize_compiler::llvm::jit_main(src) {
-        Some(v) => v.display().map_or(JitOutcome::RanUnit, JitOutcome::Ran),
-        None => JitOutcome::Fallback("programa fora do subset compilável".to_string()),
+    use ayize_compiler::llvm::{jit_run, JitRun};
+    match jit_run(src) {
+        JitRun::Ran(v) => v.display().map_or(JitOutcome::RanUnit, JitOutcome::Ran),
+        JitRun::NotCompiled => JitOutcome::Fallback("programa fora do subset compilável".to_string()),
+        // Erro SEM efeitos antes: o programa é determinista até ao erro, por isso re-executar no
+        // interpretador é inofensivo e dá a mensagem/localização exactas.
+        JitRun::RuntimeError { effects: false, .. } => {
+            JitOutcome::Fallback("erro de runtime no código compilado, sem efeitos prévios".to_string())
+        }
+        JitRun::RuntimeError { code, effects: true } => JitOutcome::FailedAfterEffects(code),
     }
 }
 
 #[cfg(not(feature = "jit"))]
 fn try_jit(_src: &str) -> JitOutcome {
     JitOutcome::Fallback("binário sem suporte JIT (rebuild com `--features jit`)".to_string())
+}
+
+/// Mensagem de um erro de runtime do JIT depois de efeitos (sem re-execução no interpretador).
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
+fn jit_failed_msg(path: &str, code: i64) -> String {
+    let what = if code > 0 {
+        format!("[E{code:04}] runtime error")
+    } else {
+        "runtime error (integer overflow, division by zero or index out of bounds)".to_string()
+    };
+    format!(
+        "{path}: {what} in JIT-compiled code.\n\
+         The program had already produced effects (output, files, processes, network or SQL), so it \
+         was NOT re-run in the interpreter (that would repeat them). Run without `--jit` to see the \
+         exact location."
+    )
 }
 
 fn cmd_run(path: &str, jit: bool) -> ExitCode {
@@ -697,6 +724,10 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
             }
             JitOutcome::Fallback(reason) => {
                 eprintln!("[jit: {reason} — a interpretar]");
+            }
+            JitOutcome::FailedAfterEffects(code) => {
+                eprintln!("{}", jit_failed_msg(path, code));
+                return ExitCode::FAILURE;
             }
         }
     }
