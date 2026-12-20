@@ -403,8 +403,8 @@ HELLO, AYIZE!
 #### `build --native` (AOT)
 
 Com `--native`, compila um `.az` para um **binário nativo** (AOT, AEP-0019 Fase 3) via
-ficheiro-objecto LLVM + o linker do sistema (`cc`/`clang`/`gcc`) — um ELF que corre sem
-qualquer toolchain Ayize.
+ficheiro-objecto LLVM + o linker do sistema (`cc`/`clang`/`gcc`) — um executável (ELF em Linux, Mach-O em macOS)
+que corre sem qualquer toolchain Ayize.
 
 ```
 Usage: ayize build --native [FICHEIRO] [-o OUT]
@@ -419,7 +419,7 @@ $ ./fib
 
 Desde a **Fase 4** (1.ª fatia), `--native` também suporta **strings** e **`print`** — um
 hello-world compila para nativo. O binário liga contra um runtime mínimo (`libayize_rt.a`,
-refcount + alocador) que é embebido no ELF; corre standalone (só libc + runtime):
+refcount + alocador) que é embebido no executável; corre standalone (só libc + runtime):
 
 ```console
 $ cat hello.az
