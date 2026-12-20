@@ -3,6 +3,13 @@
 //! mapeamento byte→unicode, e aplica as *merges* por ordem de rank — o algoritmo exato
 //! do `tokenizers`/GPT-2. Sem dependências (parser JSON próprio).
 //!
+//! Os `added_tokens` do `tokenizer.json` (ex.: `<|endoftext|>` no GPT-2) são reconhecidos
+//! como unidades atómicas por [`Bpe::encode`], como faz o `tokenizers` por omissão. Para
+//! texto não confiável há [`Bpe::encode_ordinary`], que os trata como texto comum — sem ele,
+//! um utilizador podia escrever `<|endoftext|>` e injectar o token de controlo. As flags
+//! `lstrip`/`rstrip`/`single_word` dos `added_tokens` não são aplicadas (o GPT-2 e o
+//! Llama-3 não as usam); um `tokenizer.json` que as active é recusado no carregamento.
+//!
 //! É o último elo da interop: com o `gpt`/`llama` a inferir sobre *ids*, isto faz a
 //! ponte texto↔ids de um tokenizer real do ecossistema.
 
@@ -15,6 +22,8 @@ pub struct Bpe {
     ranks: HashMap<(String, String), usize>,
     byte_to_char: [char; 256],
     char_to_byte: HashMap<char, u8>,
+    /// `added_tokens` (conteúdo, id), do mais longo para o mais curto.
+    added: Vec<(String, u32)>,
 }
 
 impl Bpe {
@@ -59,13 +68,65 @@ impl Bpe {
             };
             ranks.entry((a, b)).or_insert(rank);
         }
+        let mut added = Vec::new();
+        if let Some(Json::Array(list)) = j.get("added_tokens") {
+            for t in list {
+                let content = match t.get("content") {
+                    Some(Json::Str(s)) if !s.is_empty() => s.clone(),
+                    _ => return Err("tokenizer.json: `added_tokens` entry without `content`".into()),
+                };
+                let id = match t.get("id") {
+                    Some(Json::Int(n)) if *n >= 0 => *n as u32,
+                    _ => return Err(format!("tokenizer.json: added token `{content}` without a valid `id`")),
+                };
+                for flag in ["lstrip", "rstrip", "single_word"] {
+                    if matches!(t.get(flag), Some(Json::Bool(true))) {
+                        return Err(format!(
+                            "tokenizer.json: added token `{content}` uses `{flag}`, which is not supported"
+                        ));
+                    }
+                }
+                decoder.entry(id).or_insert_with(|| content.clone());
+                added.push((content, id));
+            }
+        }
+        added.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         let (byte_to_char, char_to_byte) = byte_level_maps();
-        Ok(Bpe { vocab, decoder, ranks, byte_to_char, char_to_byte })
+        Ok(Bpe { vocab, decoder, ranks, byte_to_char, char_to_byte, added })
     }
 
-    /// Texto → ids. Pré-tokeniza (GPT-2), converte cada *piece* em chars byte-level,
-    /// aplica as *merges* e mapeia para ids.
+    /// Texto → ids, como o `tokenizers` por omissão: os `added_tokens` (ex.: `<|endoftext|>`)
+    /// que aparecem no texto viram o seu id; o resto passa pelo BPE. Para texto de utilizadores,
+    /// usa [`Bpe::encode_ordinary`].
     pub fn encode(&self, text: &str) -> Result<Vec<u32>, String> {
+        let mut ids = Vec::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            // A ocorrência mais à esquerda; em empate, o token mais longo (vêm ordenados).
+            let hit = self
+                .added
+                .iter()
+                .filter_map(|(c, id)| rest.find(c.as_str()).map(|at| (at, c.len(), *id)))
+                .min_by_key(|&(at, len, _)| (at, std::cmp::Reverse(len)));
+            match hit {
+                Some((at, len, id)) => {
+                    ids.extend(self.encode_ordinary(&rest[..at])?);
+                    ids.push(id);
+                    rest = &rest[at + len..];
+                }
+                None => {
+                    ids.extend(self.encode_ordinary(rest)?);
+                    break;
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Texto → ids **sem** reconhecer os `added_tokens`: `<|endoftext|>` escrito no texto é
+    /// tokenizado como texto comum. Pré-tokeniza (GPT-2), converte cada *piece* em chars
+    /// byte-level, aplica as *merges* e mapeia para ids.
+    pub fn encode_ordinary(&self, text: &str) -> Result<Vec<u32>, String> {
         let mut ids = Vec::new();
         for piece in gpt2_split(text) {
             let mut symbols: Vec<String> =
@@ -361,4 +422,36 @@ mod tests {
         std::panic::set_hook(prev);
         assert!(panics.is_empty(), "BPE tokenizer entrou em pânico para: {panics:?}");
     }
+
+    /// O fixture com um `added_tokens` injectado (o id fica acima do vocabulário).
+    fn fixture_with_added(entry: &str) -> String {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bpe");
+        let json = std::fs::read_to_string(format!("{dir}/tokenizer.json")).expect("tokenizer.json");
+        let at = json.find("\"added_tokens\"").expect("fixture has added_tokens");
+        let open = at + json[at..].find('[').unwrap();
+        format!("{}[{entry}]{}", &json[..open], &json[open + json[open..].find(']').unwrap() + 1..])
+    }
+
+    #[test]
+    fn added_tokens_sao_atomicos_no_encode_e_texto_no_encode_ordinary() {
+        let eot = r#"{"id": 5000, "content": "<|eot|>", "special": true, "lstrip": false, "rstrip": false, "single_word": false, "normalized": false}"#;
+        let tok = Bpe::from_json(&fixture_with_added(eot)).unwrap();
+        let (a, b) = (tok.encode_ordinary("hello ").unwrap(), tok.encode_ordinary(" world").unwrap());
+        let mut want = a.clone();
+        want.push(5000);
+        want.extend(&b);
+        assert_eq!(tok.encode("hello <|eot|> world").unwrap(), want);
+        assert_eq!(tok.encode("<|eot|><|eot|>").unwrap(), vec![5000, 5000]);
+        let ordinary = tok.encode_ordinary("<|eot|>").unwrap();
+        assert!(ordinary.len() > 1 && !ordinary.contains(&5000), "{ordinary:?}");
+        assert_eq!(tok.decode(&want).unwrap(), "hello <|eot|> world");
+    }
+
+    #[test]
+    fn added_token_com_lstrip_e_recusado_em_vez_de_ignorado() {
+        let e = r#"{"id": 5000, "content": "<|x|>", "lstrip": true}"#;
+        let err = Bpe::from_json(&fixture_with_added(e)).err().unwrap();
+        assert!(err.contains("lstrip"), "{err}");
+    }
+
 }
