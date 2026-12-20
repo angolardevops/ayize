@@ -3,9 +3,11 @@
 [![CI](https://github.com/angolardevops/ayize/actions/workflows/ci.yml/badge.svg)](https://github.com/angolardevops/ayize/actions/workflows/ci.yml)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#licença)
 
-**Ayize** é uma linguagem de programação *LLM-native* (`.az`) — desenhada para
-treinar e servir modelos de linguagem de forma legível, segura e determinística,
-com uma implementação de referência em Rust.
+**Ayize** (`.az`) é uma linguagem para escrever, treinar, afinar e servir modelos de
+linguagem — **legível como Python, segura como Rust, concorrente como Go**. O mesmo
+programa corre interpretado para iterar e compilado para distribuir, em CPU ou GPU,
+com resultados reprodutíveis e erros que nunca são silenciosos. Implementação de
+referência em Rust.
 
 > Estado: implementação de referência funcional (interpretador + toolchain + stdlib
 > com stack de IA). Ver [estado e roteiro](#estado).
@@ -36,8 +38,8 @@ quatro pilares não-negociáveis:
 - **Segurança por omissão** — aritmética inteira verificada (sem overflow
   silencioso), limite de recursão (anti-DoS), e rede com guarda anti-SSRF.
 - **Bateria de IA incluída** — tensores com autograd reverse-mode, atenção,
-  transformer, treino e geração — sem dependências de terceiros (a única é
-  `rustls`, para TLS).
+  transformer, treino e geração, num binário self-contained (sem Python, sem
+  runtime externo; as dependências Rust limitam-se a TLS, CLI e REPL).
 
 ## Instalar
 
@@ -62,8 +64,8 @@ $ cargo install --path crates/ayize-cli --force
 
 Isto instala o binário `ayize`. Confirma com `ayize --help`.
 
-> **Reinstalar:** usa sempre `--force`. Como a versão se mantém em `0.1.0`, sem `--force` o
-> `cargo install` considera-o "já instalado" e **mantém o binário antigo** (mesmo com código novo).
+> **Reinstalar:** usa sempre `--force`. Sem ele, o `cargo install` considera o pacote "já
+> instalado" enquanto a versão não mudar e **mantém o binário antigo** (mesmo com código novo).
 
 ## Primeiro projecto
 
@@ -153,6 +155,7 @@ completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
 | [docs/PAPER.md](docs/PAPER.md) | relatório técnico citável |
 | [GOVERNANCE.md](GOVERNANCE.md) · [docs/aep/](docs/aep/README.md) | governação (Ayize Steering Committee) e o processo AEP |
 | [docs/ERRORS.md](docs/ERRORS.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/BUILD-AN-LLM.md](docs/BUILD-AN-LLM.md) | códigos de erro · roadmap · construir um LLM |
+| [docs/PRONTIDAO-2026-12.md](docs/PRONTIDAO-2026-12.md) · [docs/adr/](docs/adr/README.md) | avaliação de prontidão face à visão · decisões de arquitectura (ADRs) |
 
 ## Biblioteca padrão
 
@@ -168,11 +171,10 @@ fn main() {
 }
 ```
 
-Módulos disponíveis a partir de `.az`: `log`, `crypto`, `hash`, `path`, `time`,
-`regex`, `random`, `math` (sqrt/exp/ln/sin/floor/abs/pow/min/max), `csv`, `json`,
-`fs`, `io`, `os`, `linalg` (tensores),
-`nn` (redes), `tokenizer` (char + BPE), `gpt` (nanoGPT), `http` (cliente/servidor
-com TLS real). Exemplos por módulo em [`ayize-lang/examples/stdlib/`](ayize-lang/examples/stdlib/).
+Há cerca de 60 módulos importáveis — utilitários (`json`, `csv`, `fs`, `regex`, `http`
+com TLS, `sql`, …), dados (`data`/Frame, Arrow) e IA (`linalg`, `nn`, `gpt`, `tokenizer`,
+`gguf`, …). Lista completa em [docs/MODULES.md](docs/MODULES.md); exemplos por módulo
+em [`ayize-lang/examples/stdlib/`](ayize-lang/examples/stdlib/).
 
 ## Construir um LLM
 
@@ -215,55 +217,33 @@ ayize/
 
 ## Estado
 
-- Interpretador *tree-walking*, toolchain
-  (`new/run/check/fmt/lint/test/bench/build/install/add/update/tree/publish/doc`),
-  análise estática (nomes, tipos graduais, retornos, dead-code) e stdlib com 17+
-  módulos chamáveis de `.az`.
-- Stack de IA: tensores + autograd, nn (Linear/Embedding/LayerNorm), atenção,
-  nanoGPT, tokenizer (char + BPE), Adam/SGD, safetensors (`save`/`load`), e
-  **finetuning** (classificação + instrução).
-- **GPU (experimental):** um device GPU portável via `wgpu` (matmul num shader de
-  compute) está no HAL (feature `gpu-wgpu`). O `linalg::matmul` despacha para a GPU em
-  matrizes grandes (feature `gpu` da stdlib) — e como o autograd passa por aí, o
-  **treino beneficia por arrasto**. Há **tensores residentes** (`linalg::matmul_chain` e
-  um `DeviceTensor` composável — `a.matmul(&b).matmul(&c)` fica na GPU). O **autograd já é
-  device-aware nas duas pontas do `matmul`**: o backward funde a transposta residente na GPU,
-  e cada `Var` pode reter o valor **só na GPU** (*lazy*): o resultado de um `matmul` grande
-  não volta ao CPU enquanto não for preciso, e entradas já residentes não são re-enviadas. O
-  `relu`, `add`, `gelu`, `softmax` e `layernorm` também correm residentes quando a entrada já
-  está na GPU, por isso **um bloco transformer inteiro** (`matmul → ln → atenção/MLP → add`)
-  faz o **forward e o backward** inteiramente na GPU **sem cópias por op** — todas as ops
-  (`matmul`, `relu`, `gelu`, `add`, `softmax`, `layernorm`) têm forward e backward residentes,
-  com o gradiente a fluir device→device. Há **dois backends GPU**: `wgpu` (portável,
-  Vulkan/Metal/DX — feature `gpu`) e **CUDA** (NVIDIA, kernels nativos via NVRTC, **sem
-  dependências de terceiros** — feature `gpu-cuda`). O autograd é **agnóstico ao backend**: o
-  mesmo treino corre em qualquer um (`cargo … --features gpu` ou `--features gpu-cuda`), com
-  CUDA a ter prioridade quando presente. Plano e detalhes em [docs/ROADMAP.md](docs/ROADMAP.md).
-  Treino end-to-end na GPU a partir de `.az` (matmuls grandes despacham para o device):
-  ```console
-  $ cargo install --path crates/ayize-cli --features gpu-cuda --force   # ou --features gpu (wgpu)
-  $ ayize run examples/stdlib/train_gpu.az                       # loss desce, treino na GPU
-  ```
-- **Backend compilado (experimental):** um **JIT LLVM** (via `inkwell`) compila um subset
-  numérico (`int` **e `float`**, **structs** com campos numéricos + métodos, aritmética
-  **verificada**, `if`/`else`, `while`/`loop`, mutação, recursão) para **código nativo** e
-  corre por JIT; o resto (strings, listas, overflow, …) cai no interpretador. Tipos vêm das
-  anotações, com a mesma coerção int×float. Validado: fib, factorial, `area(r: float)`,
-  `Conta.deposita` (struct+método), overflow → `E0521`.
-  Ligado ao CLI por `ayize run --jit ficheiro.az` (modo híbrido). Requer build com a
-  feature `jit` **e LTO desligado** (interação LLVM-JIT × thin-LTO):
-  ```console
-  $ LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 \
-      CARGO_PROFILE_RELEASE_LTO=off \
-      cargo install --path crates/ayize-cli --features jit --force
-  $ ayize run --jit examples/fib.az
-  [compilado e executado via LLVM JIT]
-  Int(55)
-  ```
-- **Em falta / roteiro:** carregar pesos de modelos externos (ex.: GPT-2 da HF, com
-  mapeamento de nomes); treino na GPU (autograd no device) + backend CUDA; backend
-  compilado (LLVM/Cranelift). Plano detalhado e honesto em
-  [docs/ROADMAP.md](docs/ROADMAP.md).
+| Área | Hoje | Limite actual |
+|---|---|---|
+| **Linguagem e toolchain** | interpretador de referência, REPL, tipos graduais, CSP, `new/run/check/fmt/lint/test/bench/build/install/add/doc` | — |
+| **Compilação** | JIT LLVM (`ayize run --jit`, subset numérico) e AOT (`ayize build --native`, núcleo da linguagem) com o contrato de equivalência do [AEP-5](docs/aep/AEP-0005.md) | chamadas à stdlib no nativo parciais ([AEP-22](docs/aep/AEP-0022.md)) |
+| **Stack de IA** | autograd reverse-mode com *gradient checking*, GPT/Llama (RMSNorm, RoPE, SwiGLU, GQA), Adam, LoRA, KV-cache; pesos HF/safetensors/GGUF; tokenizers BPE e SentencePiece | núcleo tensorial em `f64` no host; modelos treinados até hoje na ordem de 10⁴ parâmetros |
+| **GPU** | wgpu (Vulkan/Metal/DX12) e CUDA (NVRTC, sem SDK); flash-attention fwd+bwd, int8 e f16/bf16 GEMM, treino residente — features `gpu` / `gpu-cuda` | kernels `f32` sem tiling afinado; sem treino em precisão mista |
+| **Escala** | colectivas TCP (estrela e ring), MPI, ZeRO-1 | sem NCCL nem ZeRO-2/3 |
+| **NPU, execução CPU+GPU conjunta, energia** | — | não implementado nem medido |
+
+O que falta para treinar modelos de centenas de milhões a milhares de milhões de parâmetros — e
+porquê — está na [avaliação de prontidão](docs/PRONTIDAO-2026-12.md); as decisões para lá chegar
+estão nos [ADRs](docs/adr/README.md); o detalhe por backend em [docs/ROADMAP.md](docs/ROADMAP.md).
+
+Treino na GPU a partir de `.az`:
+
+```console
+$ cargo install --path crates/ayize-cli --features gpu-cuda --force   # ou --features gpu (wgpu)
+$ ayize run examples/stdlib/train_gpu.az
+```
+
+JIT LLVM (requer LLVM 18 e LTO desligado):
+
+```console
+$ LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 CARGO_PROFILE_RELEASE_LTO=off \
+    cargo install --path crates/ayize-cli --features jit --force
+$ ayize run --jit examples/fib.az
+```
 
 ## Contribuir
 
