@@ -48,6 +48,14 @@ no `small`, cerca de 102–110 J de CPU, 1,4–1,5 J de DRAM e 0,1 J de GPU por 
   tem mais ruído.
 - **Pico de RSS:** memória residente do processo no host, não memória do device.
 
+### Na CI
+
+Cada PR e cada push para `main` corre `ayize bench train --preset tiny` no job
+`bench-train (tiny)`: verifica o contrato do JSON, escreve uma tabela no resumo do job e guarda o
+JSON como artefacto `bench-train-tiny`. Os runners do GitHub são partilhados, por isso estes
+números servem para ver tendências, não como resultado de benchmark nem como portão. A energia sai
+`null` nesses runners (RAPL só para root, sem GPU NVIDIA), sempre com a razão.
+
 ### Ainda não medido
 
 - GPU (wgpu e CUDA): build com `--features gpu` / `gpu-cuda`. Os matmuls grandes passam pela GPU;
