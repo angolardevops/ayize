@@ -86,6 +86,7 @@ define_codes! {
     (E0581, "wrong number of arguments to a function (arity)"),
     (E0582, "`recv_ok` expects a channel argument"),
     (E0583, "one or more spawned tasks failed (unhandled error or internal panic)"),
+    (E0589, "GPU device error (out of GPU memory, kernel/driver failure, or device unusable after a fatal one)"),
     (E0600, "image: truncated PPM header"),
     (E0601, "image: not a P6 (binary RGB) PPM"),
     (E0602, "image: invalid width"),
@@ -111,6 +112,7 @@ define_codes! {
     (E0558, "a `parallel.go`/`parallel.map` function mutates a captured value (the change would be lost)"),
     (E0559, "allocation limit exceeded (string repeat / range too large)"),
     (E0565, "channel already closed (`close` called twice)"),
+    (E0566, "value does not match the variable's annotated type (`let x: T = …`)"),
 }
 
 /// Constrói a string de erro de uma função nativa **com o código tipado na origem**:

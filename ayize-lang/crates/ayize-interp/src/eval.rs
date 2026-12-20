@@ -715,7 +715,7 @@ fn eval_struct_lit(name: &str, fields: &[(String, Expr)], env: &Env) -> EvalResu
                     return Err(rt(Code::E0556, format!(
                         "field `{qual}.{fname}` expects {}, got {}",
                         check.describe(),
-                        crate::typing::describe_value(v)
+                        crate::typing::explain_mismatch(check, v)
                     )));
                 }
             }
@@ -734,7 +734,7 @@ fn check_field_assign(tn: &str, field: &str, v: &Value) -> EvalResult<()> {
                 return Err(rt(Code::E0556, format!(
                     "field `{tn}.{field}` expects {}, got {}",
                     check.describe(),
-                    crate::typing::describe_value(v)
+                    crate::typing::explain_mismatch(check, v)
                 )));
             }
         }
@@ -1665,9 +1665,26 @@ fn check_args(sig: &crate::typing::Sig, local: &Env) -> EvalResult<()> {
                     "`{}`: parameter `{pname}` expects {}, got {}",
                     sig.fn_name,
                     check.describe(),
-                    crate::typing::describe_value(&v)
+                    crate::typing::explain_mismatch(check, &v)
                 )));
             }
+        }
+    }
+    Ok(())
+}
+
+/// Verifica o valor de um `let x: T = …` contra a anotação (E0566). Antes, a anotação
+/// de um `let` só era verificada estaticamente (E0510, quando o typeck conseguia ver o
+/// tipo); um valor vindo de código gradual (`let x: int = f()`) passava sem verificação.
+#[inline(never)]
+fn check_let(stmt: &Stmt, ty: &ayize_parser::ast::Type, name: &str, v: &Value) -> EvalResult<()> {
+    if let Some(check) = crate::typing::let_check(stmt, ty) {
+        if !check.matches(v) {
+            return Err(rt(Code::E0566, format!(
+                "`let {name}` is annotated as {}, but the value is {}",
+                check.describe(),
+                crate::typing::explain_mismatch(&check, v)
+            )));
         }
     }
     Ok(())
@@ -1682,7 +1699,7 @@ fn check_ret(sig: &crate::typing::Sig, v: &Value) -> EvalResult<()> {
                 "`{}` is declared to return {}, but returned {}",
                 sig.fn_name,
                 check.describe(),
-                crate::typing::describe_value(v)
+                crate::typing::explain_mismatch(check, v)
             )));
         }
     }
@@ -1939,8 +1956,11 @@ fn eval_in(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
 
 fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
     match stmt {
-        Stmt::Let { name, value, .. } => {
+        Stmt::Let { name, value, ty, .. } => {
             let v = eval_expr(value, env)?;
+            if let Some(t) = ty {
+                check_let(stmt, t, name, &v)?;
+            }
             env.borrow_mut().define(name, v);
             Ok(None)
         }

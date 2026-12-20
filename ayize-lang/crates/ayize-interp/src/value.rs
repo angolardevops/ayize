@@ -205,7 +205,7 @@ fn set_key(v: &Value) -> Option<SetKey> {
             variant.clone(),
             payload.iter().map(set_key).collect::<Option<_>>()?,
         ),
-        Value::Channel(c) => SetKey::Channel(*c),
+        Value::Channel(c) => SetKey::Channel(c.id()),
         _ => return None,
     })
 }
@@ -394,9 +394,10 @@ pub enum Value {
         type_name: Rc<String>,
         data: Rc<dyn std::any::Any>,
     },
-    /// Um canal de concorrência: guarda o **id** no `Scheduler` partilhado. Criado
-    /// por `chan()`, usado com `c <- v` (send) e `<- c` (recv).
-    Channel(usize),
+    /// Um canal de concorrência: um handle **contado** ([`ChanRef`]) para o id no
+    /// `Scheduler` partilhado — o slot é reciclado quando o último handle morre.
+    /// Criado por `chan()`, usado com `c <- v` (send) e `<- c` (recv).
+    Channel(crate::sched::ChanRef),
     /// Um valor de um `enum` (tipo-soma): a variante + os seus campos.
     Enum {
         enum_name: Rc<String>,
@@ -595,7 +596,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             format!("set{{{}}}", items.join(", "))
         }
         Value::Object { type_name, .. } => format!("<{type_name}>"),
-        Value::Channel(id) => format!("<channel {id}>"),
+        Value::Channel(c) => format!("<channel {}>", c.id()),
         Value::Enum { variant, payload, .. } => {
             if payload.is_empty() {
                 variant.to_string()
@@ -731,7 +732,7 @@ impl std::fmt::Debug for Value {
             NativeClosure(_) => write!(f, "<native-closure>"),
             Module { name, .. } => write!(f, "<module {name}>"),
             Object { type_name, .. } => write!(f, "<{type_name}>"),
-            Channel(id) => write!(f, "<channel {id}>"),
+            Channel(c) => write!(f, "<channel {}>", c.id()),
             Enum { variant, payload, .. } => write!(f, "Enum({variant}, {payload:?})"),
             EnumCtor { variant, .. } => write!(f, "<ctor {variant}>"),
         }

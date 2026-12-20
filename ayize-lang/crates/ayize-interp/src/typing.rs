@@ -13,16 +13,24 @@
 //! - os tipos declarados num módulo importado têm identidade qualificada (`lib.P`).
 //!
 //! Gradual: código sem anotações não paga nada além de um lookup; nomes de tipo que
-//! não são primitivos nem tipos/contratos/enums declarados no módulo NÃO são verificados.
-//! Verificação SUPERFICIAL de contentores: `[int]` exige uma lista, não percorre os
-//! elementos (O(1) por chamada — percorrer seria O(n) em cada chamada).
+//! não são primitivos, nem tipos/contratos/enums declarados no módulo, nem tipos da
+//! stdlib ([`STDLIB_OBJECTS`]/[`STDLIB_STRUCTS`]) NÃO são verificados.
+//!
+//! Verificação PROFUNDA de contentores (auditoria 2026-12, item aberto): `[int]` exige
+//! uma lista E percorre os elementos (`[[int]]`, `set<string>`, `?[float]` aninham).
+//! Custo: O(n) por verificação (um teste de etiqueta por elemento, sem alocação) — é o
+//! preço de uma anotação que não mente; `[any]`/`list` continuam O(1). Não há
+//! amostragem: um único elemento errado é sempre apanhado. A recursão é limitada pela
+//! profundidade da ANOTAÇÃO (não do valor), por isso um valor cíclico não a faz
+//! divergir. `map`/`tuple`/`Result<…>`: o parser descarta os argumentos genéricos,
+//! por isso só a forma exterior é verificada.
 //!
 //! Os registos são por-thread (`thread_local`): o interpretador usa `Rc` e cada tarefa
 //! (`spawn`) reconstrói o seu env (e portanto os seus registos) na sua thread.
 
 use crate::env::Env;
 use crate::value::{type_name, Value};
-use ayize_parser::ast::{Block, Program, Type};
+use ayize_parser::ast::{Block, CallArg, Expr, InterpPart, Program, SelectOp, Stmt, Type};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -40,12 +48,21 @@ pub(crate) enum Check {
     Bool,
     Nil,
     List,
+    /// `[T]` / `list<T>` com `T` verificável: uma lista cujos elementos TODOS casam `T`.
+    ListOf(Box<Check>),
     Map,
     Set,
+    /// `set<T>` com `T` verificável.
+    SetOf(Box<Check>),
     Tuple,
     Fn,
     Result,
     Chan,
+    /// `tensor<T>[…]`: um `Tensor` ou um `Var` (a forma/dtype é verificada estaticamente
+    /// pelo typeck; em runtime verifica-se o KIND do objecto).
+    Tensor,
+    /// Um objecto opaco da stdlib pelo seu kind (`Frame`, `Tensor`, `Regex`, …).
+    Object(Rc<str>),
     /// Instância de um struct/type declarado: identidade QUALIFICADA (`P` ou `lib.P`).
     Struct(Rc<str>),
     /// Qualquer struct cujo tipo tenha TODOS os métodos do contrato (estrutural, como
@@ -68,12 +85,16 @@ impl Check {
             Check::Bool => "bool".into(),
             Check::Nil => "nil".into(),
             Check::List => "list".into(),
+            Check::ListOf(c) => format!("[{}]", c.describe()),
             Check::Map => "map".into(),
             Check::Set => "set".into(),
+            Check::SetOf(c) => format!("set<{}>", c.describe()),
             Check::Tuple => "tuple".into(),
             Check::Fn => "function".into(),
             Check::Result => "Result".into(),
             Check::Chan => "chan".into(),
+            Check::Tensor => "tensor".into(),
+            Check::Object(k) => k.to_string(),
             Check::Struct(q) => q.to_string(),
             Check::Contract { name, .. } => format!("contract {name}"),
             Check::Enum(n) => n.to_string(),
@@ -91,8 +112,16 @@ impl Check {
             Check::Bool => matches!(v, Value::Bool(_)),
             Check::Nil => matches!(v, Value::Nil),
             Check::List => matches!(v, Value::List(_)),
+            Check::ListOf(c) => match v {
+                Value::List(xs) => all_match(c, xs.borrow().iter()),
+                _ => false,
+            },
             Check::Map => matches!(v, Value::Map(_)),
             Check::Set => matches!(v, Value::Set(_)),
+            Check::SetOf(c) => match v {
+                Value::Set(xs) => all_match(c, xs.borrow().iter()),
+                _ => false,
+            },
             Check::Tuple => matches!(v, Value::Tuple(_)),
             Check::Fn => matches!(
                 v,
@@ -108,6 +137,10 @@ impl Check {
                 Value::Object { type_name, .. } => type_name.as_str() == "Queue",
                 _ => false,
             },
+            Check::Tensor => {
+                matches!(v, Value::Object { type_name, .. } if matches!(type_name.as_str(), "Tensor" | "Var"))
+            }
+            Check::Object(k) => matches!(v, Value::Object { type_name, .. } if type_name.as_str() == &**k),
             Check::Struct(q) => matches!(v, Value::Struct { type_name, .. } if type_name.as_str() == &**q),
             Check::Contract { methods, .. } => match v {
                 Value::Struct { type_name, .. } => match type_info(type_name) {
@@ -121,6 +154,68 @@ impl Check {
         }
     }
 }
+
+/// Todos os elementos casam `c`? Caminho quente: as verificações de folha mais comuns
+/// (`[int]`, `[float]`, `[string]`, `[bool]`) são um teste de etiqueta por elemento.
+#[inline]
+fn all_match<'a>(c: &Check, mut it: impl Iterator<Item = &'a Value>) -> bool {
+    match c {
+        Check::Any => true,
+        Check::Int => it.all(|x| matches!(x, Value::Int(_))),
+        Check::Float => it.all(|x| matches!(x, Value::Float(_) | Value::Int(_))),
+        Check::Str => it.all(|x| matches!(x, Value::Str(_))),
+        Check::Bool => it.all(|x| matches!(x, Value::Bool(_))),
+        _ => it.all(|x| c.matches(x)),
+    }
+}
+
+/// Explica PORQUE é que `v` não casa `c` (só no caminho de erro): para contentores,
+/// aponta o primeiro elemento errado — `list whose element [2] is string`.
+pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
+    fn first_bad<'a>(
+        mut items: impl Iterator<Item = (usize, &'a Value)>,
+        inner: &Check,
+        what: &str,
+    ) -> Option<String> {
+        items
+            .find(|(_, x)| !inner.matches(x))
+            .map(|(i, x)| format!("{what} whose element [{i}] is {}", explain_mismatch(inner, x)))
+    }
+    let inner_c = match c {
+        Check::Optional(inner) => inner.as_ref(),
+        other => other,
+    };
+    match (inner_c, v) {
+        (Check::ListOf(inner), Value::List(xs)) => {
+            let xs = xs.borrow();
+            first_bad(xs.iter().enumerate(), inner, "list").unwrap_or_else(|| describe_value(v))
+        }
+        (Check::SetOf(inner), Value::Set(xs)) => {
+            let xs = xs.borrow();
+            first_bad(xs.iter().enumerate(), inner, "set").unwrap_or_else(|| describe_value(v))
+        }
+        _ => describe_value(v),
+    }
+}
+
+/// Kinds dos objectos opacos da stdlib (`Value::Object`): um nome destes numa anotação
+/// (`fn f(df: Frame)`) é verificado pelo kind do objecto. Um `struct`/`type` homónimo
+/// declarado no módulo tem precedência (é resolvido primeiro). O teste
+/// `stdlib_objects_cobre_os_kinds_da_ponte` garante que a lista não fica para trás.
+pub(crate) const STDLIB_OBJECTS: &[&str] = &[
+    "Adam", "Agent", "AgentTool", "Args", "Bpe", "CharTokenizer", "ChatSession", "Classifier",
+    "Column", "Complex", "Context", "Dataset", "DlCapsule", "Duration", "Error", "Expectation",
+    "Frame", "Gen", "Gpt", "HfBpe", "Image", "Instant", "KnowledgeBase", "KvAttention", "Lazy",
+    "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
+    "QTensor", "Queue", "RagChat", "Regex", "Rng", "Sgd", "Spm", "SqliteDb", "Stopwatch", "Task",
+    "TcpListener", "TcpStream", "TcpTransport", "Tensor", "TypeInfo", "UdpSocket", "Var",
+];
+
+/// Structs devolvidos pela stdlib (`make_struct`): verificados pelo nome do tipo.
+pub(crate) const STDLIB_STRUCTS: &[&str] = &[
+    "CheckpointInfo", "Example", "GenerationResult", "LoRAConfig", "PackageInfo", "ServeConfig",
+    "ShellResult", "TrainResult",
+];
 
 /// Descrição curta de um valor para as mensagens (`string`, `struct P`, `enum Forma`).
 pub(crate) fn describe_value(v: &Value) -> String {
@@ -176,18 +271,39 @@ impl NameCtx {
                 "tuple" => Check::Tuple,
                 "fn" | "function" => Check::Fn,
                 "Result" => Check::Result,
-                other => self.names.get(other).cloned().unwrap_or(Check::Any),
+                other => match self.names.get(other) {
+                    Some(c) => c.clone(),
+                    None if STDLIB_OBJECTS.contains(&other) => Check::Object(Rc::from(other)),
+                    None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Rc::from(other)),
+                    None => Check::Any,
+                },
             },
-            Type::List(_) => Check::List,
-            Type::Set(_) => Check::Set,
+            Type::List(inner) => match self.resolve(inner) {
+                Check::Any => Check::List,
+                c => Check::ListOf(Box::new(c)),
+            },
+            Type::Set(inner) => match self.resolve(inner) {
+                Check::Any => Check::Set,
+                c => Check::SetOf(Box::new(c)),
+            },
+            // O conteúdo de um canal não é inspeccionável na fronteira (as mensagens
+            // vivem no escalonador): só o kind.
             Type::Chan(_) => Check::Chan,
             Type::Optional(inner) => match self.resolve(inner) {
                 Check::Any => Check::Any,
                 c => Check::Optional(Box::new(c)),
             },
-            // Tensores: a forma é verificada estaticamente (typeck); em runtime gradual.
-            Type::Tensor(..) | Type::Dyn => Check::Any,
+            // Tensores: a forma/dtype é verificada estaticamente (typeck); em runtime, o kind.
+            Type::Tensor(..) => Check::Tensor,
+            Type::Dyn => Check::Any,
         }
+    }
+
+    /// Sem nomes declarados (só primitivos, contentores e tipos da stdlib) — para os
+    /// `let` anotados que não foram pré-resolvidos (corpos de lambda, que são clonados
+    /// em cada avaliação): aí os nomes de tipos do UTILIZADOR ficam graduais.
+    pub(crate) fn empty() -> NameCtx {
+        NameCtx { names: HashMap::new() }
     }
 
     /// `None` se nada na anotação é verificável (evita registar assinaturas vazias).
@@ -221,7 +337,13 @@ pub(crate) struct TypeInfo {
     pub methods: HashSet<String>,
 }
 
+/// A verificação de um `let` + o corpo que o contém (mantido vivo: ver `LETS`).
+type LetEntry = (Rc<Check>, Rc<Block>);
+
 thread_local! {
+    /// `let x: T = …` anotados, pré-resolvidos por endereço do `Stmt` (dentro de um corpo
+    /// registado, que o `Rc<Block>` guardado mantém vivo — o endereço não é reutilizado).
+    static LETS: RefCell<HashMap<usize, LetEntry>> = RefCell::new(HashMap::new());
     static SIGS: RefCell<HashMap<usize, Rc<Sig>>> = RefCell::new(HashMap::new());
     static TYPES: RefCell<HashMap<String, Rc<TypeInfo>>> = RefCell::new(HashMap::new());
     /// Pilha de módulos em carregamento (`import lib` → "lib"): qualifica os tipos.
@@ -270,6 +392,210 @@ pub(crate) fn register_sig(
     }
     let sig = Sig { fn_name: Rc::from(fn_name), params: checks, ret, _body: body.clone() };
     SIGS.with(|s| s.borrow_mut().insert(Rc::as_ptr(body) as usize, Rc::new(sig)));
+}
+
+/// Pré-resolve as anotações dos `let` de um corpo de função/método (incl. blocos
+/// aninhados, `if`/`match` em expressão, `select`). Os corpos de lambda ficam de fora:
+/// são clonados a cada avaliação (endereços novos) e resolvem-se no momento (ver
+/// [`let_check`]).
+pub(crate) fn register_lets(body: &Rc<Block>, ctx: &NameCtx) {
+    let mut found: Vec<(usize, Check)> = Vec::new();
+    walk_block(body, ctx, &mut found);
+    if found.is_empty() {
+        return;
+    }
+    LETS.with(|l| {
+        let mut l = l.borrow_mut();
+        for (k, c) in found {
+            l.insert(k, (Rc::new(c), body.clone()));
+        }
+    });
+}
+
+/// A verificação de um `let` anotado: a pré-resolvida (pelo endereço do statement) ou,
+/// se não houver (lambda), resolvida agora sem os nomes do módulo. `None` = nada a
+/// verificar (`any`, nome desconhecido).
+pub(crate) fn let_check(stmt: &Stmt, ty: &Type) -> Option<Rc<Check>> {
+    let key = stmt as *const Stmt as usize;
+    let pre = LETS.with(|l| {
+        let l = l.borrow();
+        if l.is_empty() {
+            None
+        } else {
+            l.get(&key).map(|(c, _)| Rc::clone(c))
+        }
+    });
+    match pre {
+        Some(c) => Some(c),
+        None => NameCtx::empty().resolve_opt(Some(ty)).map(Rc::new),
+    }
+}
+
+fn walk_block(b: &Block, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
+    for st in b.iter() {
+        walk_stmt(&st.node, ctx, out);
+    }
+}
+
+fn walk_stmt(st: &Stmt, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
+    match st {
+        Stmt::Let { ty, value, .. } => {
+            if let Some(c) = ctx.resolve_opt(ty.as_ref()) {
+                out.push((st as *const Stmt as usize, c));
+            }
+            walk_expr(value, ctx, out);
+        }
+        Stmt::LetTuple { value, .. } | Stmt::Assign { value, .. } => walk_expr(value, ctx, out),
+        Stmt::CompoundAssign { target, value, .. } => {
+            walk_expr(target, ctx, out);
+            walk_expr(value, ctx, out);
+        }
+        Stmt::SetField { object, value, .. } => {
+            walk_expr(object, ctx, out);
+            walk_expr(value, ctx, out);
+        }
+        Stmt::SetIndex { base, index, value } => {
+            walk_expr(base, ctx, out);
+            walk_expr(index, ctx, out);
+            walk_expr(value, ctx, out);
+        }
+        Stmt::Return(e) => {
+            if let Some(e) = e {
+                walk_expr(e, ctx, out);
+            }
+        }
+        Stmt::If { cond, then_block, else_block } => {
+            walk_expr(cond, ctx, out);
+            walk_block(then_block, ctx, out);
+            if let Some(b) = else_block {
+                walk_block(b, ctx, out);
+            }
+        }
+        Stmt::IfLet { expr, then_block, else_block, .. } => {
+            walk_expr(expr, ctx, out);
+            walk_block(then_block, ctx, out);
+            if let Some(b) = else_block {
+                walk_block(b, ctx, out);
+            }
+        }
+        Stmt::For { iter, body, .. } => {
+            walk_expr(iter, ctx, out);
+            walk_block(body, ctx, out);
+        }
+        Stmt::While { cond, body } => {
+            walk_expr(cond, ctx, out);
+            walk_block(body, ctx, out);
+        }
+        Stmt::Loop { body } => walk_block(body, ctx, out),
+        Stmt::Match { scrutinee, arms } => {
+            walk_expr(scrutinee, ctx, out);
+            for a in arms {
+                walk_block(&a.body, ctx, out);
+            }
+        }
+        Stmt::Defer(e) | Stmt::Spawn(e) | Stmt::Expr(e) => walk_expr(e, ctx, out),
+        Stmt::Send { chan, value } => {
+            walk_expr(chan, ctx, out);
+            walk_expr(value, ctx, out);
+        }
+        Stmt::Select { cases, default } => {
+            for c in cases {
+                match &c.op {
+                    SelectOp::Recv { chan, .. } => walk_expr(chan, ctx, out),
+                    SelectOp::Send { chan, value } => {
+                        walk_expr(chan, ctx, out);
+                        walk_expr(value, ctx, out);
+                    }
+                }
+                walk_block(&c.body, ctx, out);
+            }
+            if let Some(b) = default {
+                walk_block(b, ctx, out);
+            }
+        }
+        Stmt::Break | Stmt::Continue => {}
+    }
+}
+
+/// Só interessa chegar aos BLOCOS dentro de expressões (`if`/`match` em expressão).
+fn walk_expr(e: &Expr, ctx: &NameCtx, out: &mut Vec<(usize, Check)>) {
+    let mut w = |x: &Expr| walk_expr(x, ctx, out);
+    match e {
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
+        // clonado em cada avaliação: resolvido no momento (ver `let_check`).
+        Expr::Lambda { .. } => {}
+        Expr::Range { start, end, .. } => {
+            w(start);
+            w(end);
+        }
+        Expr::Unary { expr, .. } | Expr::Try { expr } => w(expr),
+        Expr::Binary { left, right, .. } => {
+            w(left);
+            w(right);
+        }
+        Expr::Call { callee, args } => {
+            w(callee);
+            for a in args {
+                match a {
+                    CallArg::Positional(x) | CallArg::Named(_, x) => w(x),
+                }
+            }
+        }
+        Expr::Index { base, index } => {
+            w(base);
+            w(index);
+        }
+        Expr::List(xs) | Expr::SetLit(xs) | Expr::Tuple(xs) => xs.iter().for_each(w),
+        Expr::ListComp { expr, iter, cond, .. } => {
+            w(expr);
+            w(iter);
+            if let Some(c) = cond {
+                w(c);
+            }
+        }
+        Expr::Map(kv) => {
+            for (k, v) in kv {
+                w(k);
+                w(v);
+            }
+        }
+        Expr::Interp(parts) => {
+            for p in parts {
+                if let InterpPart::Expr(x) = p {
+                    w(x);
+                }
+            }
+        }
+        Expr::Field { base, .. } => w(base),
+        Expr::StructLit { fields, .. } => fields.iter().for_each(|(_, x)| w(x)),
+        Expr::MakeChan(c) => {
+            if let Some(c) = c {
+                w(c);
+            }
+        }
+        Expr::Recv(x) | Expr::Go(x) => w(x),
+        Expr::If { cond, then_block, else_block } => {
+            walk_expr(cond, ctx, out);
+            walk_block(then_block, ctx, out);
+            if let Some(b) = else_block {
+                walk_block(b, ctx, out);
+            }
+        }
+        Expr::Match { scrutinee, arms } => {
+            walk_expr(scrutinee, ctx, out);
+            for a in arms {
+                walk_block(&a.body, ctx, out);
+            }
+        }
+        Expr::Train { model, config } | Expr::Finetune { model, config } => {
+            w(model);
+            config.iter().for_each(|(_, x)| w(x));
+        }
+        Expr::Infer { model, input } | Expr::Embed { model, input } => {
+            w(model);
+            w(input);
+        }
+    }
 }
 
 pub(crate) fn sig_of(body: &Rc<Block>) -> Option<Rc<Sig>> {

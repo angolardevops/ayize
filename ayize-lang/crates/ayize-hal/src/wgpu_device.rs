@@ -4,7 +4,9 @@
 //! Frente B do roteiro (acelerar a stdlib na GPU). Portável: corre em qualquer GPU
 //! e até num adapter por software (Lavapipe), o que o torna testável sem hardware.
 
+use crate::error::{limit, shape, GpuError, Poison};
 use crate::Device;
+use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
 /// Limite de `k` para o GEMM int8: o acumulador do kernel é `i32` e cada termo é o produto de dois
@@ -618,6 +620,13 @@ pub struct WgpuDevice {
     mul_pipe: wgpu::ComputePipeline,
     ln_xhat_pipe: wgpu::ComputePipeline,
     ln_bwd_dx_pipe: wgpu::ComputePipeline,
+    /// Primeiro erro reportado pelo wgpu desde a última verificação (validação/OOM). Instalado como
+    /// `on_uncaptured_error` — o handler por omissão do wgpu faz `panic!`, o que deitava abaixo o
+    /// processo inteiro num erro de GPU. As operações públicas consomem-no em `check()` → `Err`.
+    pending: Arc<Mutex<Option<GpuError>>>,
+    /// Envenenamento: um device PERDIDO (driver reiniciado, GPU removida) é fatal — as operações
+    /// seguintes falham com `GpuError::Poisoned` (ver `crate::error`).
+    poison: Arc<Poison>,
 }
 
 /// Constrói um pipeline de compute a partir de um shader WGSL (entry `main`).
@@ -661,6 +670,33 @@ impl WgpuDevice {
         ))
         .ok()?;
 
+        // Erros do wgpu como VALORES (auditoria de segurança): sem isto, o handler por omissão faz
+        // `panic!` em qualquer erro de validação/OOM. Guarda-se o primeiro até à próxima `check()`.
+        let pending: Arc<Mutex<Option<GpuError>>> = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&pending);
+        device.on_uncaptured_error(Box::new(move |e: wgpu::Error| {
+            let mut g = slot.lock().unwrap_or_else(|p| p.into_inner());
+            if g.is_none() {
+                let msg = match &e {
+                    wgpu::Error::OutOfMemory { .. } => "out of GPU memory".to_string(),
+                    other => other.to_string(),
+                };
+                *g = Some(GpuError::Backend { backend: "wgpu", msg, fatal: false });
+            }
+        }));
+        let poison = Arc::new(Poison::new());
+        let lost = Arc::clone(&poison);
+        device.set_device_lost_callback(move |reason, msg| {
+            // `Destroyed` = o próprio device a ser libertado (Drop normal) — não é um erro.
+            if !matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+                lost.record(GpuError::Backend {
+                    backend: "wgpu",
+                    msg: format!("device lost ({reason:?}): {msg}"),
+                    fatal: true,
+                });
+            }
+        });
+
         let pipeline = make_pipe(&device, MATMUL_WGSL, "matmul");
         let bmm_pipe = make_pipe(&device, BMM_WGSL, "bmm");
         let mm_bias_act_pipe = make_pipe(&device, MATMUL_BIAS_ACT_WGSL, "matmul_bias_act");
@@ -684,6 +720,12 @@ impl WgpuDevice {
         let mul_pipe = make_pipe(&device, MUL_WGSL, "mul");
         let ln_xhat_pipe = make_pipe(&device, LN_XHAT_WGSL, "ln_xhat");
         let ln_bwd_dx_pipe = make_pipe(&device, LN_BWD_DX_WGSL, "ln_bwd_dx");
+        // Um shader que não compila já não faz `panic!` (o handler acima captura-o): um device com
+        // pipelines inválidos não serve — avisa ALTO e degrada para o CPU, como o backend CUDA.
+        if let Some(e) = pending.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            eprintln!("ayize: wgpu adapter presente mas os kernels não compilaram — {e}. A cair no backend CPU.");
+            return None;
+        }
 
         Some(WgpuDevice {
             name: format!("gpu-wgpu({})", info.name),
@@ -712,7 +754,21 @@ impl WgpuDevice {
             mul_pipe,
             ln_xhat_pipe,
             ln_bwd_dx_pipe,
+            pending,
+            poison,
         })
+    }
+
+    /// Consome o erro pendente do wgpu (se houver) e falha se o device estiver envenenado. Chamado no
+    /// fim de cada operação pública: o wgpu nativo reporta os erros de validação/OOM de forma síncrona
+    /// ao `on_uncaptured_error`, por isso um erro desta operação já está aqui quando ela retorna.
+    fn check(&self) -> Result<(), GpuError> {
+        self.poison.check()?;
+        let taken = self.pending.lock().unwrap_or_else(|p| p.into_inner()).take();
+        match taken {
+            Some(e) => Err(self.poison.record(e)),
+            None => Ok(()),
+        }
     }
 
     // ── Tensores RESIDENTES no device ────────────────────────────────────────────
@@ -739,7 +795,9 @@ impl WgpuDevice {
         m: usize,
         n: usize,
         k: usize,
-    ) -> wgpu::Buffer {
+    ) -> Result<wgpu::Buffer, GpuError> {
+        // auditoria M5: os buffers têm de ter os elementos que `m`/`n`/`k` dizem.
+        shape(crate::shape::gemm("matmul", buf_len(a), buf_len(b), m, n, k))?;
         let dev = &self.device;
         let out = dev.create_buffer(&wgpu::BufferDescriptor {
             label: Some("out"),
@@ -792,7 +850,8 @@ impl WgpuDevice {
             pass.dispatch_workgroups((n as u32).div_ceil(8), (m as u32).div_ceil(8), 1);
         }
         self.queue.submit(Some(enc.finish()));
-        out
+        self.check()?;
+        Ok(out)
     }
 
     /// Kernel FUNDIDO (AEP-20): `out = act(a (m×k) @ b (k×n) + bias (n))` num único launch, residente
@@ -808,7 +867,9 @@ impl WgpuDevice {
         n: usize,
         k: usize,
         act: u32,
-    ) -> wgpu::Buffer {
+    ) -> Result<wgpu::Buffer, GpuError> {
+        shape(crate::shape::gemm("matmul_bias_act", buf_len(a), buf_len(b), m, n, k))?;
+        shape(crate::shape::elementwise("matmul_bias_act (bias)", n, buf_len(bias)))?;
         let dev = &self.device;
         let out = dev.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mm_bias_act_out"),
@@ -846,7 +907,8 @@ impl WgpuDevice {
             pass.dispatch_workgroups((n as u32).div_ceil(8), (m as u32).div_ceil(8), 1);
         }
         self.queue.submit(Some(enc.finish()));
-        out
+        self.check()?;
+        Ok(out)
     }
 
     /// Conveniência (sobretudo para testes): `act(a@b + bias)` a partir de fatias no CPU, devolvendo
@@ -861,28 +923,31 @@ impl WgpuDevice {
         n: usize,
         k: usize,
         act: u32,
-    ) -> Vec<f32> {
+    ) -> Result<Vec<f32>, GpuError> {
         let ab = self.upload(a);
         let bb = self.upload(b);
         let biasb = self.upload(bias);
-        let out = self.matmul_bias_act_into(&ab, &bb, &biasb, m, n, k, act);
+        let out = self.matmul_bias_act_into(&ab, &bb, &biasb, m, n, k, act)?;
         self.read(&out, m * n)
     }
 
     /// BATCHED MATMUL (AEP-20, n-d): `out[bi] = a[bi] (m×k) @ b[bi] (k×n)` por lote (gid.z = batch).
     /// Leva o `bmm` n-d ao acelerador. == bmm CPU (testado). `a`/`b` row-major contíguos por lote.
-    pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Vec<f32> {
+    pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError> {
         // O kernel WGSL endereça em u32 (WGSL não tem inteiros de 64 bits no perfil base, ao
         // contrário do lado CUDA que usa `long`). Um offset `bi*m*k`/`bi*k*n`/`bi*m*n` que
         // transborde u32 leria o lote errado SEM erro (painel Hugunin). Falha-se LIMPO antes do
         // launch. E o eixo z do grid está limitado a 65535 em ambas as APIs.
-        assert!(batch <= 65535, "batched_matmul: batch {batch} exceeds the grid z-dim limit of 65535");
+        limit(batch <= 65535, || format!("batched_matmul: batch {batch} exceeds the grid z-dim limit of 65535"))?;
+        shape(crate::shape::bmm("batched_matmul", a.len(), b.len(), batch, m, n, k))?; // auditoria M5 (+ overflow)
         let u32_max = u32::MAX as usize;
-        assert!(
+        limit(
             batch * m * k <= u32_max && batch * k * n <= u32_max && batch * m * n <= u32_max,
-            "batched_matmul: an index (batch*m*k / k*n / m*n) overflows u32 addressing \
-             (batch={batch}, m={m}, n={n}, k={k}); split the batch"
-        );
+            || format!(
+                "batched_matmul: an index (batch*m*k / k*n / m*n) overflows u32 addressing \
+                 (batch={batch}, m={m}, n={n}, k={k}); split the batch"
+            ),
+        )?;
         let dev = &self.device;
         let (ab, bb) = (self.upload(a), self.upload(b));
         let out = dev.create_buffer(&wgpu::BufferDescriptor {
@@ -934,8 +999,14 @@ impl WgpuDevice {
         d: usize,
         scale: f32,
         causal: bool,
-    ) -> wgpu::Buffer {
-        assert!(d <= 128, "flash_attention: head_dim {d} exceeds the kernel cap of 128 (acc array<f32,128>)");
+    ) -> Result<wgpu::Buffer, GpuError> {
+        limit(d <= 128, || format!("flash_attention: head_dim {d} exceeds the kernel cap of 128 (acc array<f32,128>)"))?;
+        shape(crate::shape::attention(
+            "flash_attention",
+            &[("q", buf_len(q)), ("k", buf_len(k)), ("v", buf_len(v))],
+            s,
+            d,
+        ))?;
         let dev = &self.device;
         let out = dev.create_buffer(&wgpu::BufferDescriptor {
             label: Some("flash_out"),
@@ -972,7 +1043,8 @@ impl WgpuDevice {
             pass.dispatch_workgroups((s as u32).div_ceil(64), 1, 1);
         }
         self.queue.submit(Some(enc.finish()));
-        out
+        self.check()?;
+        Ok(out)
     }
 
     /// Conveniência (testes): flash-attention a partir de fatias no CPU, devolvendo `O` lido de volta.
@@ -986,9 +1058,9 @@ impl WgpuDevice {
         d: usize,
         scale: f32,
         causal: bool,
-    ) -> Vec<f32> {
+    ) -> Result<Vec<f32>, GpuError> {
         let (qb, kb, vb) = (self.upload(q), self.upload(k), self.upload(v));
-        let out = self.flash_attention_into(&qb, &kb, &vb, s, d, scale, causal);
+        let out = self.flash_attention_into(&qb, &kb, &vb, s, d, scale, causal)?;
         self.read(&out, s * d)
     }
 
@@ -1008,9 +1080,13 @@ impl WgpuDevice {
         block_size: usize,
         scale: f32,
         causal: bool,
-    ) -> Vec<f32> {
-        assert!(d <= 128, "flash_attention_paged: head_dim {d} exceeds the kernel cap of 128 (acc array<f32,128>)");
-        assert_eq!(kc.len(), vc.len(), "K and V caches must have the same length");
+    ) -> Result<Vec<f32>, GpuError> {
+        limit(d <= 128, || format!("flash_attention_paged: head_dim {d} exceeds the kernel cap of 128 (acc array<f32,128>)"))?;
+        // auditoria M5: mesmas regras do CUDA (ids de bloco dentro da cache, tabela completa).
+        let bt_i32: Vec<i32> = block_table.iter().map(|&x| i32::try_from(x).unwrap_or(-1)).collect();
+        shape(crate::shape::paged_attention(
+            "flash_attention_paged", q.len(), kc.len(), vc.len(), &bt_i32, s, d, block_size,
+        ))?;
         let dev = &self.device;
         let qb = self.upload(q);
         // K e V partilham um buffer (limite de 4 storage buffers/stage): [K..., V...].
@@ -1086,8 +1162,14 @@ impl WgpuDevice {
         d: usize,
         scale: f32,
         causal: bool,
-    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        assert!(d <= 128, "flash_attention_backward: head_dim {d} exceeds the kernel cap of 128");
+    ) -> Result<crate::AttnGrads, GpuError> {
+        limit(d <= 128, || format!("flash_attention_backward: head_dim {d} exceeds the kernel cap of 128"))?;
+        shape(crate::shape::attention(
+            "flash_attention_backward",
+            &[("q", q.len()), ("k", k.len()), ("v", v.len()), ("o", o.len()), ("dout", dout.len())],
+            s,
+            d,
+        ))?;
         let dev = &self.device;
         // Empacota entradas: [q | k | v | o | dout].
         let mut inb = Vec::with_capacity(5 * s * d);
@@ -1151,11 +1233,11 @@ impl WgpuDevice {
             wgpu::BindGroupEntry { binding: 2, resource: dkv.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: buf_dims.as_entire_binding() },
         ]);
-        let gq = self.read(&dq, s * d);
-        let kv = self.read(&dkv, 2 * s * d);
+        let gq = self.read(&dq, s * d)?;
+        let kv = self.read(&dkv, 2 * s * d)?;
         let gk = kv[..s * d].to_vec();
         let gv = kv[s * d..].to_vec();
-        (gq, gk, gv)
+        Ok((gq, gk, gv))
     }
 
     /// SOFTMAX + CROSS-ENTROPY FUNDIDO (AEP-20): dado `logits` (rows×vocab) e `targets` (rows, índice
@@ -1167,12 +1249,11 @@ impl WgpuDevice {
         targets: &[usize],
         rows: usize,
         vocab: usize,
-    ) -> (Vec<f32>, Vec<f32>) {
+    ) -> Result<(Vec<f32>, Vec<f32>), GpuError> {
         // Um alvo fora de `[0, vocab)` lia fora dos limites no kernel (clamp/lixo em wgpu) e produzia
         // uma loss/grad sem sentido em SILÊNCIO (painel Hugunin). Valida-se no host antes do dispatch.
-        if let Some((r, &t)) = targets.iter().enumerate().find(|&(_, &t)| t >= vocab) {
-            panic!("softmax_cross_entropy: target {t} at row {r} is out of range for vocab {vocab}");
-        }
+        // + auditoria M5: `logits.len() == rows*vocab` e um alvo por linha.
+        shape(crate::shape::cross_entropy("softmax_cross_entropy", logits.len(), targets, rows, vocab))?;
         let dev = &self.device;
         let lb = self.upload(logits);
         let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
@@ -1218,13 +1299,14 @@ impl WgpuDevice {
             pass.dispatch_workgroups((rows as u32).div_ceil(64), 1, 1);
         }
         self.queue.submit(Some(enc.finish()));
-        (self.read(&loss, rows), self.read(&grad, rows * vocab))
+        Ok((self.read(&loss, rows)?, self.read(&grad, rows * vocab)?))
     }
 
     /// GEMM INT8 QUANTIZADO (AEP-20): `out_f32 = (a_i8 (m×k) @ b_i8 (k×n)) · scale`, acumulação i32
     /// exacta + dequantização. Inferência quantizada. (Packing 4×int8/u32 = fatia de perf seguinte no wgpu.)
-    pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
-        assert!(k <= INT8_GEMM_MAX_K, "int8_gemm: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)");
+    pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Result<Vec<f32>, GpuError> {
+        shape(crate::shape::gemm("int8_gemm", a.len(), b.len(), m, n, k))?; // auditoria M5
+        limit(k <= INT8_GEMM_MAX_K, || format!("int8_gemm: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)"))?;
         let dev = &self.device;
         let a32: Vec<i32> = a.iter().map(|&x| i32::from(x)).collect();
         let b32: Vec<i32> = b.iter().map(|&x| i32::from(x)).collect();
@@ -1279,20 +1361,24 @@ impl WgpuDevice {
     /// RESIDENTES na GPU (só lê o resultado final). Cada matriz é `(dados row-major,
     /// linhas, colunas)`; as dimensões têm de encadear (`cols[i] == rows[i+1]`), o que o
     /// chamador valida. É o ganho da residência: um único round-trip para toda a cadeia.
-    pub fn matmul_chain(&self, mats: &[(&[f32], usize, usize)]) -> Vec<f32> {
-        let mut acc = self.upload(mats[0].0);
+    pub fn matmul_chain(&self, mats: &[(&[f32], usize, usize)]) -> Result<Vec<f32>, GpuError> {
+        let Some(first) = mats.first() else {
+            return Err(GpuError::Shape("matmul_chain requires at least one matrix".into()));
+        };
+        shape(crate::shape::tensor("matmul_chain", first.0.len(), first.1, first.2))?;
+        let mut acc = self.upload(first.0);
         let m = mats[0].1; // linhas do resultado (constantes ao longo da cadeia)
         let mut k = mats[0].2; // dimensão interna corrente (= colunas da matriz anterior)
         for &(data, _r, c) in &mats[1..] {
             let b = self.upload(data);
-            acc = self.matmul_into(&acc, &b, m, c, k); // (m×k) @ (k×c) = m×c, fica na GPU
+            acc = self.matmul_into(&acc, &b, m, c, k)?; // (m×k) @ (k×c) = m×c, fica na GPU (formas validadas)
             k = c;
         }
         self.read(&acc, m * k)
     }
 
     /// Lê `len` floats de um buffer residente de volta para o CPU.
-    pub fn read(&self, buf: &wgpu::Buffer, len: usize) -> Vec<f32> {
+    pub fn read(&self, buf: &wgpu::Buffer, len: usize) -> Result<Vec<f32>, GpuError> {
         let dev = &self.device;
         let staging = dev.create_buffer(&wgpu::BufferDescriptor {
             label: Some("staging"),
@@ -1309,22 +1395,46 @@ impl WgpuDevice {
             let _ = tx.send(r);
         });
         dev.poll(wgpu::Maintain::Wait);
-        rx.recv().ok();
+        // Antes: `rx.recv().ok()` ignorava a falha do mapeamento e o `get_mapped_range` seguinte
+        // fazia `panic!` num buffer não mapeado. Agora é um `Err` (e um erro de validação anterior
+        // desta operação — ex.: a cópia — também, via `check`).
+        let mapped = rx.recv();
+        self.check()?;
+        match mapped {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return Err(self.poison.record(GpuError::Backend {
+                    backend: "wgpu",
+                    msg: format!("reading a buffer back failed: {e}"),
+                    fatal: false,
+                }))
+            }
+            Err(_) => {
+                return Err(GpuError::Backend {
+                    backend: "wgpu",
+                    msg: "reading a buffer back failed: the map callback never ran".into(),
+                    fatal: false,
+                })
+            }
+        }
         let data = slice.get_mapped_range();
         let out: Vec<f32> = bytemuck::cast_slice(&data).to_vec();
         drop(data);
         staging.unmap();
-        out
+        Ok(out)
     }
 
     /// Cria um **tensor residente** `rows×cols` na GPU a partir de dados do CPU.
-    pub fn tensor(&self, data: &[f32], rows: usize, cols: usize) -> DeviceTensor<'_> {
-        DeviceTensor {
+    pub fn tensor(&self, data: &[f32], rows: usize, cols: usize) -> Result<DeviceTensor<'_>, GpuError> {
+        shape(crate::shape::tensor("WgpuDevice::tensor", data.len(), rows, cols))?;
+        let buffer = self.upload(data);
+        self.check()?;
+        Ok(DeviceTensor {
             dev: self,
-            buffer: self.upload(data),
+            buffer,
             rows,
             cols,
-        }
+        })
     }
 
     /// Despacho genérico: `inputs` nos bindings `0..k`, a saída (`out_len` floats) em `k`
@@ -1399,24 +1509,32 @@ pub struct DeviceTensor<'d> {
 
 impl<'d> DeviceTensor<'d> {
     /// `self` (rows×cols) @ `other` (cols×other.cols) → novo tensor residente rows×other.cols.
-    pub fn matmul(&self, other: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+    pub fn matmul(&self, other: &DeviceTensor<'d>) -> Result<DeviceTensor<'d>, GpuError> {
+        if self.cols != other.rows {
+            return Err(GpuError::Shape(format!(
+                "DeviceTensor::matmul: inner dimensions differ ({}×{} @ {}×{})",
+                self.rows, self.cols, other.rows, other.cols
+            )));
+        }
         let out = self.dev.matmul_into(
             &self.buffer,
             &other.buffer,
             self.rows,
             other.cols,
             self.cols,
-        );
-        DeviceTensor {
+        )?;
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: other.cols,
-        }
+        })
     }
 
     /// Soma elemento-a-elemento (mesma forma) → novo tensor residente.
-    pub fn add(&self, other: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+    pub fn add(&self, other: &DeviceTensor<'d>) -> Result<DeviceTensor<'d>, GpuError> {
+        shape(crate::shape::elementwise("DeviceTensor::add", self.rows * self.cols, other.rows * other.cols))?; // auditoria M5
         let n = self.rows * self.cols;
         let dims = Dims {
             m: n as u32,
@@ -1432,16 +1550,17 @@ impl<'d> DeviceTensor<'d> {
             (n as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// ReLU elemento-a-elemento → novo tensor residente.
-    pub fn relu(&self) -> DeviceTensor<'d> {
+    pub fn relu(&self) -> Result<DeviceTensor<'d>, GpuError> {
         let n = self.rows * self.cols;
         let dims = Dims {
             m: n as u32,
@@ -1457,16 +1576,17 @@ impl<'d> DeviceTensor<'d> {
             (n as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// GELU elemento-a-elemento (aprox. tanh) → novo tensor residente.
-    pub fn gelu(&self) -> DeviceTensor<'d> {
+    pub fn gelu(&self) -> Result<DeviceTensor<'d>, GpuError> {
         let n = self.rows * self.cols;
         let dims = Dims {
             m: n as u32,
@@ -1482,26 +1602,31 @@ impl<'d> DeviceTensor<'d> {
             (n as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// SOFTMAX + CROSS-ENTROPY FUNDIDO **RESIDENTE** (AEP-20): `self` são os logits (rows×vocab) já
     /// na GPU. Devolve `(loss_por_linha no host, grad = softmax − onehot RESIDENTE)`. É a *head* do
     /// treino mantida no device — os logits nunca descem ao host, e o gradiente fica residente para
     /// alimentar o backward sem round-trip. Fecha a última fronteira host↔device do ciclo de treino.
-    pub fn softmax_cross_entropy(&self, targets: &[usize]) -> (Vec<f32>, DeviceTensor<'d>) {
+    pub fn softmax_cross_entropy(&self, targets: &[usize]) -> Result<(Vec<f32>, DeviceTensor<'d>), GpuError> {
         let (rows, vocab) = (self.rows, self.cols);
         // Valida o alvo ANTES do dispatch — esta é a variante RESIDENTE que o loop de treino usa; sem
         // o check, um alvo ≥ vocab lia fora dos limites no kernel (lixo em silêncio) (painel Hugunin,
         // re-review v0.33.0 — a free-fn já validava, esta faltava).
-        if let Some((r, &t)) = targets.iter().enumerate().find(|&(_, &t)| t >= vocab) {
-            panic!("softmax_cross_entropy: target {t} at row {r} is out of range for vocab {vocab}");
-        }
+        shape(crate::shape::cross_entropy(
+            "DeviceTensor::softmax_cross_entropy",
+            rows * vocab,
+            targets,
+            rows,
+            vocab,
+        ))?; // + auditoria M5: um alvo por linha
         let dev = &self.dev.device;
         let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
         let tb = self.dev.upload(&tf);
@@ -1546,23 +1671,24 @@ impl<'d> DeviceTensor<'d> {
             pass.dispatch_workgroups((rows as u32).div_ceil(64), 1, 1);
         }
         self.dev.queue.submit(Some(enc.finish()));
-        let loss_host = self.dev.read(&loss, rows);
-        (loss_host, DeviceTensor { dev: self.dev, buffer: grad, rows, cols: vocab })
+        let loss_host = self.dev.read(&loss, rows)?;
+        Ok((loss_host, DeviceTensor { dev: self.dev, buffer: grad, rows, cols: vocab }))
     }
 
     /// Backward do ReLU: `self` (= gradiente) `· (x>0)` → residente. `x` é a entrada.
-    pub fn relu_grad(&self, x: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+    pub fn relu_grad(&self, x: &DeviceTensor<'d>) -> Result<DeviceTensor<'d>, GpuError> {
         self.elementwise_grad(&self.dev.relu_bwd_pipe, x)
     }
 
     /// Backward do GELU: `self` (= gradiente) `· gelu'(x)` → residente. `x` é a entrada.
-    pub fn gelu_grad(&self, x: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+    pub fn gelu_grad(&self, x: &DeviceTensor<'d>) -> Result<DeviceTensor<'d>, GpuError> {
         self.elementwise_grad(&self.dev.gelu_bwd_pipe, x)
     }
 
     /// Backward do softmax por linha: `self` (= gradiente) e `p` (= saída do softmax) →
     /// `out_j = p_j·(g_j − Σ_k g_k p_k)` residente.
-    pub fn softmax_grad(&self, p: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+    pub fn softmax_grad(&self, p: &DeviceTensor<'d>) -> Result<DeviceTensor<'d>, GpuError> {
+        shape(crate::shape::elementwise("DeviceTensor::softmax_grad", self.rows * self.cols, p.rows * p.cols))?; // auditoria M5
         let dims = Dims {
             m: self.rows as u32,
             n: self.cols as u32,
@@ -1577,16 +1703,18 @@ impl<'d> DeviceTensor<'d> {
             (self.rows as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Produto elemento-a-elemento (Hadamard) `self · other` (mesma forma) → residente.
-    pub fn mul(&self, other: &DeviceTensor<'d>) -> DeviceTensor<'d> {
+    pub fn mul(&self, other: &DeviceTensor<'d>) -> Result<DeviceTensor<'d>, GpuError> {
+        shape(crate::shape::elementwise("DeviceTensor::mul", self.rows * self.cols, other.rows * other.cols))?; // auditoria M5
         let n = self.rows * self.cols;
         let dims = Dims {
             m: n as u32,
@@ -1602,16 +1730,17 @@ impl<'d> DeviceTensor<'d> {
             (n as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// `x̂` por linha (normalizado, eps configurável) → residente. `self` é a entrada `x`.
-    pub fn ln_xhat(&self, eps: f32) -> DeviceTensor<'d> {
+    pub fn ln_xhat(&self, eps: f32) -> Result<DeviceTensor<'d>, GpuError> {
         let dims = Dims {
             m: self.rows as u32,
             n: self.cols as u32,
@@ -1626,17 +1755,20 @@ impl<'d> DeviceTensor<'d> {
             (self.rows as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Backward (dx) do LayerNorm por linha. `self` = gradiente `g`; `x` = entrada;
     /// `gamma` = escala `[cols]`; `eps` configurável → `dx` residente.
-    pub fn ln_grad_x(&self, x: &DeviceTensor<'d>, gamma: &[f32], eps: f32) -> DeviceTensor<'d> {
+    pub fn ln_grad_x(&self, x: &DeviceTensor<'d>, gamma: &[f32], eps: f32) -> Result<DeviceTensor<'d>, GpuError> {
+        shape(crate::shape::elementwise("ln_grad_x (gamma)", self.cols, gamma.len()))?; // auditoria M5
+        shape(crate::shape::elementwise("ln_grad_x (x)", self.rows * self.cols, x.rows * x.cols))?;
         let gbuf = self.dev.upload(gamma);
         let dims = Dims {
             m: self.rows as u32,
@@ -1652,17 +1784,18 @@ impl<'d> DeviceTensor<'d> {
             (self.rows as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Cópia residente do buffer (buffer-to-buffer na GPU, sem passar pelo CPU). Útil para
     /// dar o mesmo gradiente a dois pais (ex.: backward do `add`).
-    pub fn copy(&self) -> DeviceTensor<'d> {
+    pub fn copy(&self) -> Result<DeviceTensor<'d>, GpuError> {
         let bytes = (self.rows * self.cols * std::mem::size_of::<f32>()) as u64;
         let out = self.dev.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("copy"),
@@ -1678,12 +1811,13 @@ impl<'d> DeviceTensor<'d> {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         enc.copy_buffer_to_buffer(&self.buffer, 0, &out, 0, bytes);
         self.dev.queue.submit(Some(enc.finish()));
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Backward elementwise de 2 entradas (gradiente `self`, entrada `x`) → residente.
@@ -1691,8 +1825,9 @@ impl<'d> DeviceTensor<'d> {
         &self,
         pipe: &wgpu::ComputePipeline,
         x: &DeviceTensor<'d>,
-    ) -> DeviceTensor<'d> {
+    ) -> Result<DeviceTensor<'d>, GpuError> {
         let n = self.rows * self.cols;
+        shape(crate::shape::elementwise("DeviceTensor (elementwise)", self.rows * self.cols, x.rows * x.cols))?; // auditoria M5
         let dims = Dims {
             m: n as u32,
             n: 0,
@@ -1707,17 +1842,20 @@ impl<'d> DeviceTensor<'d> {
             (n as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// LayerNorm AFIM por linha: `y = gamma·x̂ + beta` (`x̂` normalizado, eps configurável).
     /// `gamma`/`beta` são `[cols]`. Tudo num shader → resultado residente.
-    pub fn layernorm_affine(&self, gamma: &[f32], beta: &[f32], eps: f32) -> DeviceTensor<'d> {
+    pub fn layernorm_affine(&self, gamma: &[f32], beta: &[f32], eps: f32) -> Result<DeviceTensor<'d>, GpuError> {
+        shape(crate::shape::elementwise("layernorm_affine (gamma)", self.cols, gamma.len()))?; // auditoria M5
+        shape(crate::shape::elementwise("layernorm_affine (beta)", self.cols, beta.len()))?;
         let gbuf = self.dev.upload(gamma);
         let bbuf = self.dev.upload(beta);
         let dims = Dims {
@@ -1734,16 +1872,17 @@ impl<'d> DeviceTensor<'d> {
             (self.rows as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Transposta (`rows×cols` → `cols×rows`) → novo tensor residente.
-    pub fn transpose(&self) -> DeviceTensor<'d> {
+    pub fn transpose(&self) -> Result<DeviceTensor<'d>, GpuError> {
         let dims = Dims {
             m: self.rows as u32,
             n: self.cols as u32,
@@ -1758,16 +1897,17 @@ impl<'d> DeviceTensor<'d> {
             (self.cols as u32).div_ceil(8),
             (self.rows as u32).div_ceil(8),
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.cols,
             cols: self.rows,
-        }
+        })
     }
 
     /// Softmax por linha → novo tensor residente (mesma forma).
-    pub fn softmax(&self) -> DeviceTensor<'d> {
+    pub fn softmax(&self) -> Result<DeviceTensor<'d>, GpuError> {
         let dims = Dims {
             m: self.rows as u32,
             n: self.cols as u32,
@@ -1782,16 +1922,17 @@ impl<'d> DeviceTensor<'d> {
             (self.rows as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// LayerNorm por linha (média 0 / variância 1, eps fixo; sem gamma/beta) → residente.
-    pub fn layernorm(&self) -> DeviceTensor<'d> {
+    pub fn layernorm(&self) -> Result<DeviceTensor<'d>, GpuError> {
         let dims = Dims {
             m: self.rows as u32,
             n: self.cols as u32,
@@ -1806,16 +1947,17 @@ impl<'d> DeviceTensor<'d> {
             (self.rows as u32).div_ceil(64),
             1,
         );
-        DeviceTensor {
+        self.dev.check()?;
+        Ok(DeviceTensor {
             dev: self.dev,
             buffer: out,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Traz os valores de volta para o CPU (row-major).
-    pub fn to_vec(&self) -> Vec<f32> {
+    pub fn to_vec(&self) -> Result<Vec<f32>, GpuError> {
         self.dev.read(&self.buffer, self.rows * self.cols)
     }
 }
@@ -1825,16 +1967,52 @@ impl Device for WgpuDevice {
         &self.name
     }
 
-    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32> {
+    fn add(&self, a: &[f32], b: &[f32]) -> Result<Vec<f32>, GpuError> {
         // `add` não é o caminho quente; fica no CPU (correto e simples).
-        a.iter().zip(b).map(|(x, y)| x + y).collect()
+        shape(crate::shape::elementwise("add", a.len(), b.len()))?;
+        Ok(a.iter().zip(b).map(|(x, y)| x + y).collect())
     }
 
-    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError> {
         // one-shot = upload + matmul residente + download (reutiliza os primitivos).
         let ba = self.upload(a);
         let bb = self.upload(b);
-        let out = self.matmul_into(&ba, &bb, m, n, k);
+        let out = self.matmul_into(&ba, &bb, m, n, k)?;
         self.read(&out, m * n)
+    }
+
+    fn is_poisoned(&self) -> bool {
+        self.poison.is_poisoned()
+    }
+}
+
+/// Nº de `f32` de um buffer (para validar as formas das APIs que recebem buffers residentes).
+fn buf_len(b: &wgpu::Buffer) -> usize {
+    (b.size() as usize) / std::mem::size_of::<f32>()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regressão (auditoria de segurança): um erro de validação do wgpu (aqui, um buffer acima do
+    /// limite do device) chegava ao handler por omissão, que faz `panic!`. Agora é capturado e
+    /// devolvido como `Err` pela próxima verificação — e não envenena o device.
+    #[test]
+    fn erro_de_validacao_do_wgpu_e_err_nao_panico() {
+        let Some(gpu) = WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        let _big = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("demasiado-grande"),
+            size: u64::MAX / 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        let e = gpu.check().unwrap_err();
+        assert!(matches!(e, GpuError::Backend { backend: "wgpu", fatal: false, .. }), "{e}");
+        assert!(!gpu.is_poisoned());
+        assert_eq!(gpu.matmul(&[1.0, 2.0, 3.0, 4.0], &[5.0, 6.0, 7.0, 8.0], 2, 2, 2).unwrap(), vec![19.0, 22.0, 43.0, 50.0]);
     }
 }

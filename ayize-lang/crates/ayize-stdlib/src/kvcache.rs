@@ -21,7 +21,8 @@ pub struct KvAttention {
 fn row_proj(x: &[f64], w: &Tensor) -> Vec<f64> {
     // x: [d] → x @ w : [d]
     let xt = Tensor::matrix(1, x.len(), x.to_vec()).expect("kv x");
-    linalg::matmul(&xt, w).expect("kv proj").data
+    // API infalível: um erro de device recomputa no CPU (ver `linalg::cpu_fallback`).
+    linalg::cpu_fallback(|| linalg::matmul(&xt, w)).expect("kv proj").data
 }
 
 impl KvAttention {

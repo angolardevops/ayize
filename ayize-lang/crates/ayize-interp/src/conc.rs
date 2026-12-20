@@ -73,6 +73,38 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// Limiar de trabalho (em multiplicações-acumulações, MACs) a partir do qual uma
+/// computação nativa da stdlib (matmul/`@`) corre FORA do token ([`heavy`]). 2²¹ ≈ um
+/// matmul 128³ — ~1–3 ms no CPU; abaixo disto o custo da troca de token (dois locks e
+/// um acordar de thread, dezenas de µs) não compensa, e o escalonamento de programas
+/// pequenos fica exactamente o de sempre.
+pub const HEAVY_MACS: usize = 1 << 21;
+
+/// Corre uma computação nativa PESADA (`work` ≥ [`HEAVY_MACS`]) sem segurar o token do
+/// escalonador — como [`blocking`], mas para CPU/GPU em vez de I/O. Antes, um `@`
+/// enorme ou um `gpt.train` numa tarefa pendurava TODAS as outras (só a contagem do
+/// avaliador, [`maybe_yield`], preemptava — auditoria 2026-12, item aberto).
+///
+/// Segurança (a regra de [`blocking`]): `f` só pode tocar em dados PRÓPRIOS da tarefa
+/// que a chama — tensores/modelos extraídos dos seus valores (os `Rc` de uma tarefa
+/// nunca são vistos por outra: cada uma tem o seu env, na sua thread, e só cópias
+/// `OwnedValue` atravessam canais) e estado global `Sync` (o device GPU num
+/// `OnceLock`). `f` NUNCA chama de volta o interpretador (closures `.az`, canais,
+/// `spawn`) — não há callbacks nas operações envolvidas.
+///
+/// Determinismo: o RESULTADO de `f` é o mesmo; o que passa a depender do tempo é só
+/// QUANTO as outras tarefas avançam enquanto `f` corre (como num `sleep`/I/O). O
+/// protocolo de passagem é determinista num ponto: as tarefas executáveis no instante
+/// em que `f` começa correm (pelo menos até ao seu próximo ponto de escalonamento)
+/// ANTES de esta tarefa retomar — o token é-lhes entregue já, por round-robin.
+pub fn heavy<T>(work: usize, f: impl FnOnce() -> T) -> T {
+    if work >= HEAVY_MACS {
+        blocking(f)
+    } else {
+        f()
+    }
+}
+
 /// De quantas em quantas chamadas a [`maybe_yield`] cede o token. Contagem (não
 /// tempo) → a preempção é DETERMINISTA: o mesmo programa intercala sempre igual.
 pub const YIELD_EVERY: u32 = 1024;
@@ -169,7 +201,7 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
             seen.pop();
             OwnedValue::Map(r?)
         }
-        Value::Channel(id) => OwnedValue::Chan(*id),
+        Value::Channel(c) => OwnedValue::Chan(c.clone()),
         // Handles por id (fila/sockets): atravessam por valor (registo global).
         Value::Object { type_name, data }
             if matches!(type_name.as_str(), "Queue" | "TcpStream" | "TcpListener" | "UdpSocket") =>
@@ -203,14 +235,14 @@ pub fn from_owned(o: OwnedValue) -> Value {
         OwnedValue::Map(m) => Value::Map(Rc::new(RefCell::new(
             m.into_iter().map(|(k, v)| (k, from_owned(v))).collect(),
         ))),
-        OwnedValue::Chan(id) => Value::Channel(id),
+        OwnedValue::Chan(c) => Value::Channel(c),
         OwnedValue::Handle(tag, id) => Value::Object { type_name: Rc::new(tag), data: Rc::new(id) },
     }
 }
 
 fn chan_id(v: &Value) -> Result<usize, String> {
     match v {
-        Value::Channel(id) => Ok(*id),
+        Value::Channel(c) => Ok(c.id()),
         other => Err(format!("{}: expected a channel, got {}", Code::E0573.as_str(), type_name(other))),
     }
 }
@@ -842,8 +874,8 @@ mod tests {
         use std::time::{Duration, Instant};
         let r = Scheduler::run(|ctx| {
             with_exec(ctx.clone());
-            let slow = ctx.chan(1);
-            let fast = ctx.chan(1);
+            let slow = ctx.chan(1).leak();
+            let fast = ctx.chan(1).leak();
             ctx.spawn(move |k| {
                 with_exec(k.clone());
                 super::blocking(|| std::thread::sleep(Duration::from_millis(400)));
@@ -886,7 +918,7 @@ mod tests {
         let s2 = stop.clone();
         let r = Scheduler::run(move |ctx| {
             with_exec(ctx.clone());
-            let c = ctx.chan(1);
+            let c = ctx.chan(1).leak();
             ctx.spawn(move |k| {
                 with_exec(k);
                 // `while true {}` com o ponto de preempção que o avaliador insere.

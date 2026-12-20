@@ -72,20 +72,28 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 
 ## O que ainda NÃO está coberto (honesto)
 
-- **Auditoria de 2026-12 — itens ainda abertos** (os críticos, altos e médios foram corrigidos):
-  - a preempção do `spawn` é cooperativa: código nativo longo sem I/O (p. ex. um `@` enorme)
-    ainda segura o token, e `gpt.train_distributed` não liberta o escalonador;
-  - os ids de canal nunca são reutilizados (um handle `Value::Channel` não tem contagem de
-    referências); o buffer de um canal fechado e drenado é libertado, ficam ~64 B por canal;
-  - a verificação de tipos em runtime é superficial: `[int]` não percorre os elementos, e os
-    nomes de tipos da stdlib (`Tensor`, `Frame`) não são verificados;
-  - a privacidade entre módulos é por convenção de nome (`_x`), não por palavra-chave;
-  - CUDA: uma forma inválida é detectada antes da GPU mas ainda termina com pânico, e os erros
-    do driver (`ck`) também — a API pública devolve valores, não `Result`;
+- **Auditoria de 2026-12 — limites que ficam** (todos os bugs encontrados foram corrigidos):
+  - `nn.backward` e as operações elemento-a-elemento enormes ainda seguram o escalonador (sem
+    estimativa barata do trabalho); matmuls grandes e o treino (`gpt.train*`, `llama.train`,
+    `gpt.train_distributed`) já não;
+  - a verificação de tipos em runtime percorre os elementos de `[T]`/`set<T>` e verifica os tipos
+    da stdlib, mas `map`, tuplos e `Result<…>` só a forma exterior (o parser descarta os
+    argumentos genéricos), e `chan<T>` só que é um canal;
+  - a privacidade entre módulos é por nome, como as maiúsculas do Go: `m._x` de fora dá E0557;
+    não há palavra-chave `pub`, por desenho;
+  - CUDA: com `AYIZE_REQUIRE_CUDA` definido, uma GPU que não inicializa ainda pára o processo no
+    arranque (o modo estrito pede-o); o contexto primário não é libertado nesse caminho;
   - o escritor SQLite reescreve a BD em cada chamada a `sqlite_exec` (usa `sqlite_exec_many`
     para cargas em massa), e não interopera com os locks do `sqlite3`;
   - o `let` imutável é só o aviso W0017 (a atribuição corre); passa a erro na v0.5, como o
     aviso já anuncia, para não partir programas existentes.
+
+- **GPU (auditoria 2026-12):** os erros do device (forma inválida, memória da GPU esgotada,
+  kernel, driver, device perdido) são `Err` (E0562/E0589), nunca pânico, em CUDA e wgpu. Um erro
+  fatal do driver envenena o device: daí em diante toda a operação falha com um E0589 que cita a
+  causa original, sem voltar a tocar no driver. Os caminhos CUDA só correm no job self-hosted.
+- **Canais:** o handle tem contagem de referências; um id só é reutilizado quando já não existe
+  nenhum handle para ele, por isso nenhum handle antigo fala com um canal novo.
 
 - **Backend nativo (auditoria 2026-12):** um overflow, divisão por zero ou índice inválido
   PÁRA o código compilado no ponto do erro, como o interpretador: o binário AOT aborta logo

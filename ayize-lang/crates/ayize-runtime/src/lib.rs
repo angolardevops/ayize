@@ -94,7 +94,7 @@ mod tests {
     fn runtime_corre_matmul_da_hal() {
         // o runtime orquestra; a HAL faz a conta. Integração real entre crates.
         let dev: Box<dyn Device> = best_device();
-        let r = dev.matmul(&[1.0, 2.0, 3.0, 4.0], &[5.0, 6.0, 7.0, 8.0], 2, 2, 2);
+        let r = dev.matmul(&[1.0, 2.0, 3.0, 4.0], &[5.0, 6.0, 7.0, 8.0], 2, 2, 2).unwrap();
         assert_eq!(r, vec![19.0, 22.0, 43.0, 50.0]);
     }
 
@@ -104,7 +104,7 @@ mod tests {
         let lotes: Vec<u32> = (0..8).collect();
         let dev = CpuDevice::new(&Caps::default());
         // cada "lote" multiplica a por a — testa paralelismo + HAL juntos
-        let res = parallel_map(&lotes, 4, |_| dev.matmul(&a, &a, 2, 2, 2));
+        let res = parallel_map(&lotes, 4, |_| dev.matmul(&a, &a, 2, 2, 2).unwrap());
         assert_eq!(res.len(), 8);
         assert_eq!(res[0], vec![7.0, 10.0, 15.0, 22.0]); // [[1,2],[3,4]]^2
     }
