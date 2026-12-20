@@ -14,14 +14,11 @@ pub enum DriverError {
     Parse(String),
 }
 
-/// Tamanho da stack da thread onde o pipeline corre. Grande o suficiente para que
-/// os limites de profundidade (interpretador `MAX_CALL_DEPTH`, parser JSON) disparem
-/// como erro limpo ANTES de a stack do SO transbordar e abortar o processo (H2).
-/// É uma RESERVA virtual (commit preguiçoso no Linux) — o custo real é só o que a
-/// recursão usa. 1 GiB dá folga sobre os ~50 KiB/nível dos frames do avaliador em
-/// debug × `MAX_CALL_DEPTH` (o teste `recursao_infinita_e_erro_limpo` guarda o
-/// invariante; se voltar a transbordar, é o frame do `eval` que cresceu).
-const BIG_STACK: usize = 1024 * 1024 * 1024;
+/// Stack da thread onde o pipeline corre: a mesma das tarefas e workers (ver
+/// `EVAL_STACK`), para os limites de profundidade (`MAX_CALL_DEPTH`, parser JSON)
+/// dispararem como erro limpo ANTES do overflow do SO (H2). O teste
+/// `recursao_infinita_e_erro_limpo` guarda o invariante.
+const BIG_STACK: usize = ayize_interp::eval::EVAL_STACK;
 
 /// Corre `f` numa thread com stack grande e devolve o seu resultado. Um panic
 /// interno é convertido em `Err` (sem abortar nem vazar internos — par do H1).
@@ -902,6 +899,23 @@ mod tests {
         let err = run_str_display(src).unwrap_err();
         assert!(err.contains("E0522"), "veio: {err}");
         assert!(err.contains("recursion limit"));
+    }
+
+    #[test]
+    fn recursao_infinita_em_spawn_e_parallel_nao_aborta_o_processo() {
+        // Paridade com main(): o limite dispara também nas threads de tarefa/worker.
+        // Um overflow do SO abortaria todo o binário de testes, por isso basta chegar
+        // ao fim; no parallel o erro propaga-se e verifica-se o código.
+        let _ = run_str_display(
+            "fn r(n) { return r(n) } fn w(c) { c <- r(0) } \
+             fn main() { let c = chan(1) spawn w(c) return <- c }",
+        );
+        let err = run_str_display(
+            "import parallel fn r(n) { return r(n) } \
+             fn main() { return parallel.map([1, 2], r) }",
+        )
+        .unwrap_err();
+        assert!(err.contains("E0522"), "veio: {err}");
     }
 
     #[test]

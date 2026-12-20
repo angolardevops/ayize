@@ -270,9 +270,8 @@ impl Scheduler {
         // com a stack default de ~2MiB, recursão legal em main() ABORTAVA o processo
         // dentro de um spawn (o E0522 nunca disparava; stack overflow não faz unwind).
         // É reserva virtual (commit preguiçoso) — o custo real é o que a recursão usar.
-        const TASK_STACK: usize = 512 * 1024 * 1024;
         let spawned = std::thread::Builder::new()
-            .stack_size(TASK_STACK)
+            .stack_size(crate::eval::EVAL_STACK)
             .spawn(move || {
                 {
                     let mut g = s.lock();
@@ -303,7 +302,7 @@ impl Scheduler {
                 Err(format!(
                     "{}: cannot create task thread: {e} — each spawn reserves {}MiB of stack (virtual); raise `ulimit -v` or reduce concurrent tasks",
                     crate::codes::Code::E0575.as_str(),
-                    TASK_STACK / (1024 * 1024)
+                    crate::eval::EVAL_STACK / (1024 * 1024)
                 ))
             }
         }

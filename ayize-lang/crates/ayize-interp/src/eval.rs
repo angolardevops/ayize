@@ -14,6 +14,14 @@ use std::rc::Rc;
 /// (ver `ayize-driver`) para que este limite dispare ANTES do overflow do SO.
 pub const MAX_CALL_DEPTH: usize = 10_000;
 
+/// Stack de TODAS as threads que correm o avaliador: principal (`ayize-driver`),
+/// tarefas `spawn` (`sched.rs`) e workers (`parallel.rs`). Constante única para
+/// garantir **paridade de recursão**: o que é legal em `main()` é legal numa tarefa,
+/// e o `MAX_CALL_DEPTH` dispara sempre ANTES do overflow do SO. Os frames em debug
+/// gastam ~60 KiB/nível, logo 10.000 níveis não cabem em 512 MiB. É uma RESERVA
+/// virtual (commit preguiçoso): o custo real é só o que a recursão usar.
+pub const EVAL_STACK: usize = 1024 * 1024 * 1024;
+
 thread_local! {
     static CALL_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
@@ -580,7 +588,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         // ── Expressões AI-nativas ─────────────────────────────────────────────
         // Extraídas para funções separadas para manter o stack frame de `eval_expr`
         // pequeno — essencial para suportar 10 000 frames de recursão dentro dos
-        // 512 MB do thread interpretador (hardening H2).
+        // `EVAL_STACK` do thread interpretador (hardening H2).
         Expr::Train { model, config } => eval_ai_train(model, config, "train", env),
         Expr::Finetune { model, config } => eval_ai_train(model, config, "finetune", env),
         Expr::Infer { model, input }    => eval_ai_infer(model, input, env),

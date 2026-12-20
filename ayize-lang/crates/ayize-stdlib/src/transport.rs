@@ -204,9 +204,11 @@ fn connect_deadline(addr: &str) -> Result<TcpStream, String> {
 
 /// Aceita UMA ligação com deadline (o listener é posto em não-bloqueante e sondado): se nenhum peer
 /// se ligar em `CONN_TIMEOUT`, falha com erro claro em vez de bloquear o `accept()` para sempre. A
-/// ligação aceite vem com nodelay + timeouts de I/O armados; o listener é reposto em bloqueante.
+/// ligação aceite vem em modo BLOQUEANTE (em macOS/BSD herda o não-bloqueante do listener, ao
+/// contrário do Linux — sem repor, a 1ª leitura falhava com EAGAIN), com nodelay + timeouts de
+/// I/O armados; o listener é reposto em bloqueante.
 fn accept_deadline(listener: &TcpListener) -> Result<TcpStream, String> {
-    listener.set_nonblocking(true).ok();
+    listener.set_nonblocking(true).map_err(|x| e(format!("transport accept: set non-blocking: {x}")))?;
     let deadline = std::time::Instant::now() + CONN_TIMEOUT;
     let mut backoff = 1u64;
     let res = loop {
@@ -227,6 +229,7 @@ fn accept_deadline(listener: &TcpListener) -> Result<TcpStream, String> {
     };
     listener.set_nonblocking(false).ok();
     let s = res?;
+    s.set_nonblocking(false).map_err(|x| e(format!("transport accept: set blocking: {x}")))?;
     arm_stream(&s);
     Ok(s)
 }
