@@ -10,9 +10,9 @@ fn main() {
     let m = gpt.new(tok.vocab_size(), 16, ids.len(), 32, 2, 3)
     m.train(ids, 80, 0.02)
 
-    m.save("/tmp/pesos.safetensors")               // escreve em safetensors
+    m.save("/tmp/pesos.safetensors")?              // escreve em safetensors (Result — I/O)
     let m2 = gpt.new(tok.vocab_size(), 16, ids.len(), 32, 2, 1)
-    m2.load("/tmp/pesos.safetensors")              // le de volta
+    m2.load("/tmp/pesos.safetensors")?             // le de volta
 
     let igual = m.generate(tok.encode("d"), 3, 0.0, 0) == m2.generate(tok.encode("d"), 3, 0.0, 0)
     print("safetensors round-trip preserva os pesos? ${igual}")

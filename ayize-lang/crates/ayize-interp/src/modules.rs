@@ -935,6 +935,15 @@ fn ok(v: Value) -> Value {
 fn err(msg: impl Into<String>) -> Value {
     Value::Result(false, Rc::new(Value::Str(Rc::new(msg.into()))))
 }
+/// Converte um `Result<Value, String>` interno num `Value::Result` da Ayize (`?`-ável).
+/// Usado nos loaders/savers de pesos externos (checkpoint/gguf/onnx/gpt.load): uma
+/// falha de I/O ou um ficheiro incompatível é um erro-como-valor, não um raise.
+fn as_result(r: Result<Value, String>) -> Value {
+    match r {
+        Ok(v) => ok(v),
+        Err(e) => err(e),
+    }
+}
 
 /// Extrai uma lista de campos `[(k, v), ...]` (tuplos de duas strings).
 fn as_fields(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
@@ -2116,6 +2125,7 @@ fn open_gguf(path: &str) -> Result<std::io::BufReader<std::fs::File>, String> {
 
 /// `gguf.info(path)` → `{version, metadata: {…}, tensors: [{name, shape, dtype}, …]}`.
 fn gguf_info(args: &[Value]) -> Result<Value, String> {
+  Ok(as_result((|| -> Result<Value, String> {
     let path = arg_str(args, 0, "info")?;
     let mut r = open_gguf(&path)?;
     let h = ayize_stdlib::gguf::read_header(&mut r)?;
@@ -2140,19 +2150,22 @@ fn gguf_info(args: &[Value]) -> Result<Value, String> {
         ("tensors".to_string(), Value::List(Rc::new(std::cell::RefCell::new(tensors)))),
     ];
     Ok(Value::Map(Rc::new(std::cell::RefCell::new(out))))
+  })()))
 }
 
 /// `gguf.tensor(path, name)` → o tensor (F32/F16) como `Tensor`.
 fn gguf_tensor(args: &[Value]) -> Result<Value, String> {
-    let path = arg_str(args, 0, "load")?;
-    let name = arg_str(args, 1, "load")?;
-    let mut r = open_gguf(&path)?;
-    let h = ayize_stdlib::gguf::read_header(&mut r)?;
-    let (shape, data) =
-        ayize_stdlib::gguf::read_tensor_f32(&mut r, &h, &name)?;
-    // GGUF guarda F32/F16 em disco; o Tensor da Ayize é f64 → amplia (sem perda).
-    let data: Vec<f64> = data.into_iter().map(|x| x as f64).collect();
-    Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape, data }))
+    Ok(as_result((|| -> Result<Value, String> {
+        let path = arg_str(args, 0, "load")?;
+        let name = arg_str(args, 1, "load")?;
+        let mut r = open_gguf(&path)?;
+        let h = ayize_stdlib::gguf::read_header(&mut r)?;
+        let (shape, data) =
+            ayize_stdlib::gguf::read_tensor_f32(&mut r, &h, &name)?;
+        // GGUF guarda F32/F16 em disco; o Tensor da Ayize é f64 → amplia (sem perda).
+        let data: Vec<f64> = data.into_iter().map(|x| x as f64).collect();
+        Ok(obj("Tensor", ayize_stdlib::linalg::Tensor { shape, data }))
+    })()))
 }
 
 // ── zero: sharding do optimizador estilo DeepSpeed/ZeRO (Parte 16) ───────────
@@ -2387,6 +2400,7 @@ fn onnx_info(args: &[Value]) -> Result<Value, String> {
 
 /// `onnx.load(path, name)` → o initializer FLOAT como `Tensor`.
 fn onnx_load(args: &[Value]) -> Result<Value, String> {
+  Ok(as_result((|| -> Result<Value, String> {
     let bytes = std::fs::read(arg_str(args, 0, "load")?)
         .map_err(|e| crate::codes::err(Code::E0536, format!("could not read: {e}")))?;
     let name = arg_str(args, 1, "load")?;
@@ -2412,6 +2426,7 @@ fn onnx_load(args: &[Value]) -> Result<Value, String> {
             format!("initializer `{name}` has unsupported dtype {} (only FLOAT/INT64 are decoded)", t.data_type),
         )),
     }
+  })()))
 }
 
 /// `onnx.run(path, inputs)` — executa o grafo (AEP-10 Fase-1). `inputs` é um mapa
@@ -5861,14 +5876,14 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
             Ok(Value::List(Rc::new(std::cell::RefCell::new(out.into_iter().map(|n| Value::Int(n as i64)).collect()))))
         }
         // .save(path) → grava os pesos em safetensors. Devolve nil.
-        "save" => {
+        "save" => Ok(as_result((|| -> Result<Value, String> {
             let path = arg_str(args, 0, "save")?;
             let bytes = ayize_stdlib::checkpoint::save_state(&m.state());
             std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
             Ok(Value::Nil)
-        }
+        })())),
         // .load(path) → carrega pesos safetensors PARA ESTE modelo (valida shapes).
-        "load" => {
+        "load" => Ok(as_result((|| -> Result<Value, String> {
             let path = arg_str(args, 0, "load")?;
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
             let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
@@ -5883,15 +5898,15 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
             }
             m.load_state(&map);
             Ok(Value::Nil)
-        }
+        })())),
         // .load_hf(path) → carrega um checkpoint Llama do HuggingFace (safetensors):
         // mapeia nomes HF, transpõe as Linear e converte o RoPE (rotate_half→interleaved).
-        "load_hf" => {
+        "load_hf" => Ok(as_result((|| -> Result<Value, String> {
             let path = arg_str(args, 0, "load_hf")?;
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
             m.load_hf(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
             Ok(Value::Nil)
-        }
+        })())),
         "block_size" => Ok(Value::Int(m.block_size as i64)),
         "vocab" => Ok(Value::Int(m.vocab as i64)),
         other => Err(format!("{}: Llama has no method `{other}` (try train/generate/save/load/load_hf/block_size/vocab)", Code::E0542.as_str())),
@@ -6061,17 +6076,17 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
         // .save(path) → grava os pesos no formato safetensors (HF). Devolve nil.
         // Com LoRA ativo grava TAMBÉM os adaptadores (lora.*) — gravar só a base
         // descartava o finetune inteiro em silêncio.
-        "save" => {
+        "save" => Ok(as_result((|| -> Result<Value, String> {
             let path = arg_str(args, 0, "save")?;
             let mut state = g.state();
             state.extend(g.lora_state());
             let bytes = ayize_stdlib::checkpoint::save_state(&state);
             std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
             Ok(Value::Nil)
-        }
+        })())),
         // .load(path) → carrega pesos safetensors PARA ESTE modelo. A arquitetura tem
         // de bater (validação de shape: mismatch → erro limpo, nunca corrupção silenciosa).
-        "load" => {
+        "load" => Ok(as_result((|| -> Result<Value, String> {
             let path = arg_str(args, 0, "load")?;
             let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
             let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
@@ -6100,7 +6115,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 g.load_lora_state(&map).map_err(|e| format!("{}: {e}", Code::E0562.as_str()))?;
             }
             Ok(Value::Nil)
-        }
+        })())),
         // .finetune_instructions([(prompt_ids, response_ids), ...], steps, lr) → {first, last}
         // Instruction-tuning (passo 9): treina só os tokens da resposta (loss mascarada).
         "finetune_instructions" => {
@@ -6372,6 +6387,7 @@ fn gpt_model_new(args: &[Value]) -> Result<Value, String> {
 /// `gpt.load(path, vocab_size:, seq_len:, embedding_dim:, hidden_dim:, heads:, layers:)`
 /// — cria um modelo com a arquitetura dada e carrega os pesos safetensors de `path`.
 fn gpt_load_file(args: &[Value]) -> Result<Value, String> {
+  Ok(as_result((|| -> Result<Value, String> {
     let (pos, kw) = extract_kwargs(args);
     kw_check(&kw, &["path", "vocab_size", "seq_len", "embedding_dim", "hidden_dim", "heads", "layers"], "gpt.load")?;
     let path = match kw.get("path").or_else(|| pos.first()) {
@@ -6399,6 +6415,7 @@ fn gpt_load_file(args: &[Value]) -> Result<Value, String> {
     }
     model.load_state(&map);
     Ok(obj("Gpt", model))
+  })()))
 }
 
 /// `gpt.lora(rank:, alpha:, dropout:)` → struct LoRAConfig (configuração declarativa).
@@ -7047,42 +7064,48 @@ fn arg_gpt<'a>(args: &'a [Value], i: usize, what: &str) -> Result<&'a ayize_stdl
 
 /// `checkpoint.save(model, path)` → grava os pesos safetensors. Devolve nil.
 fn checkpoint_save(args: &[Value]) -> Result<Value, String> {
-    let g = arg_gpt(args, 0, "checkpoint.save")?;
-    let path = arg_str(args, 1, "checkpoint.save")?;
-    let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
-    std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
-    Ok(Value::Nil)
+    Ok(as_result((|| -> Result<Value, String> {
+        let g = arg_gpt(args, 0, "checkpoint.save")?;
+        let path = arg_str(args, 1, "checkpoint.save")?;
+        let bytes = ayize_stdlib::checkpoint::save_state(&g.state());
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: could not write '{path}': {e}", Code::E0536.as_str()))?;
+        Ok(Value::Nil)
+    })()))
 }
 
 /// `checkpoint.load(model, path)` → carrega pesos PARA `model` (valida shapes). Devolve nil.
 fn checkpoint_load(args: &[Value]) -> Result<Value, String> {
-    let g = arg_gpt(args, 0, "checkpoint.load")?;
-    let path = arg_str(args, 1, "checkpoint.load")?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
-    for (name, expected) in g.state() {
-        match map.get(&name) {
-            Some(loaded) if loaded.shape != expected.shape => {
-                return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(), loaded.shape, expected.shape));
+    Ok(as_result((|| -> Result<Value, String> {
+        let g = arg_gpt(args, 0, "checkpoint.load")?;
+        let path = arg_str(args, 1, "checkpoint.load")?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+        let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+        for (name, expected) in g.state() {
+            match map.get(&name) {
+                Some(loaded) if loaded.shape != expected.shape => {
+                    return Err(format!("{}: shape mismatch for `{name}`: file has {:?}, model expects {:?}", Code::E0562.as_str(), loaded.shape, expected.shape));
+                }
+                Some(_) => {}
+                None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
             }
-            Some(_) => {}
-            None => return Err(format!("{}: weights file is missing tensor `{name}`", Code::E0562.as_str())),
         }
-    }
-    g.load_state(&map);
-    Ok(Value::Nil)
+        g.load_state(&map);
+        Ok(Value::Nil)
+    })()))
 }
 
 /// `checkpoint.info(path)` → struct com `tensors` (nº) e `bytes` (tamanho do ficheiro).
 fn checkpoint_info(args: &[Value]) -> Result<Value, String> {
-    let path = arg_str(args, 0, "checkpoint.info")?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
-    let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
-    Ok(make_struct("CheckpointInfo", vec![
-        ("tensors", Value::Int(map.len() as i64)),
-        ("bytes", Value::Int(bytes.len() as i64)),
-        ("path", Value::Str(Rc::new(path))),
-    ]))
+    Ok(as_result((|| -> Result<Value, String> {
+        let path = arg_str(args, 0, "checkpoint.info")?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: could not read '{path}': {e}", Code::E0536.as_str()))?;
+        let map = ayize_stdlib::checkpoint::load_state(&bytes).map_err(|e| format!("{}: {e}", Code::E0563.as_str()))?;
+        Ok(make_struct("CheckpointInfo", vec![
+            ("tensors", Value::Int(map.len() as i64)),
+            ("bytes", Value::Int(bytes.len() as i64)),
+            ("path", Value::Str(Rc::new(path))),
+        ]))
+    })()))
 }
 
 // ── Deploy / Serve (descritores declarativos, sem efeitos de rede) ────────────
