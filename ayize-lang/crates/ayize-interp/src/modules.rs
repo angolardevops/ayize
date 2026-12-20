@@ -219,6 +219,8 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("randn", la_randn),
                 ("num_threads", la_num_threads),
                 ("device", la_device),
+                ("gpu_threshold", la_gpu_threshold),
+                ("set_gpu_threshold", la_set_gpu_threshold),
             ],
         )),
         "data" => Some(module(
@@ -3264,6 +3266,18 @@ fn la_num_threads(_args: &[Value]) -> Result<Value, String> {
 /// Torna a presença da GPU um facto consultável, não uma troca de modo silenciosa.
 fn la_device(_args: &[Value]) -> Result<Value, String> {
     Ok(Value::Str(ayize_stdlib::linalg::device_name().into()))
+}
+
+/// `linalg.gpu_threshold() -> int`: limiar activo (`m·n·k`) de despacho para a GPU.
+fn la_gpu_threshold(_args: &[Value]) -> Result<Value, String> {
+    Ok(Value::Int(i64::try_from(ayize_stdlib::linalg::gpu_threshold()).unwrap_or(i64::MAX)))
+}
+
+/// `linalg.set_gpu_threshold(n: int) -> int`: fixa o limiar e devolve o anterior. `n < 0` → E0534.
+fn la_set_gpu_threshold(args: &[Value]) -> Result<Value, String> {
+    let n = need_count(args, "set_gpu_threshold")?;
+    let prev = ayize_stdlib::linalg::set_gpu_threshold(n);
+    Ok(Value::Int(i64::try_from(prev).unwrap_or(i64::MAX)))
 }
 
 // ── math: funções numéricas (aceitam int ou float; devolvem float, exceto floor/ceil/

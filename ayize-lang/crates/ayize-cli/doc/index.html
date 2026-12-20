@@ -227,6 +227,20 @@ ayize --version    # ayize 0.48.0</code></pre>
 ... | AYIZE_GPU=cuda sh
 # portável (wgpu: Vulkan/Metal/DX)
 ... | AYIZE_GPU=wgpu sh</code></pre>
+<p>Num build com GPU, só as operações com <code>m·n·k</code> ≥ limiar (por omissão
+<code>262144</code> = 64³) vão para o device; as outras ficam no CPU. Cada chamada paga a conversão
+f64→f32 e a cópia host↔device, por isso o ponto de equilíbrio depende da máquina — num Apple M5 Pro
+o CPU empata com a GPU por volta de 1024³ e ganha abaixo disso. Ajusta-o com a variável de ambiente
+<code>AYIZE_GPU_THRESHOLD</code> ou em código. Atenção: na GPU a conta é em <code>f32</code> e no CPU em
+<code>f64</code>, logo mudar o limiar muda a precisão dos resultados.</p>
+<pre><code class="shell">AYIZE_GPU_THRESHOLD=1073741824 ayize run treino.az   # só matmuls ≥ 1024³ na GPU</code></pre>
+<pre><code class="ayize">import linalg
+
+fn main() {
+    print(linalg.device())                       // ex.: gpu-wgpu(Apple M5 Pro)
+    let antes = linalg.set_gpu_threshold(1024 * 1024 * 1024)
+    print(antes, "→", linalg.gpu_threshold())    // 262144 → 1073741824
+}</code></pre>
 <p>A toolchain inteira é o comando <code>ayize</code>:</p>
 <table>
   <tr><th>Comando</th><th>O que faz</th></tr>
@@ -1329,6 +1343,9 @@ controlo de fluxo); a divisão <em>escalar</em> de ints continua a ser o erro E0
   <tr><td><code>linalg.vector</code></td><td><code>(data: list[number]) -&gt; Tensor</code></td><td>tensor 1-D</td></tr>
   <tr><td><code>linalg.zeros</code> / <code>ones</code></td><td><code>(shape: list[int]) -&gt; Tensor</code></td><td>preenchido com 0 / 1</td></tr>
   <tr><td><code>linalg.randn</code></td><td><code>(rows: int, cols: int, seed: int) -&gt; Tensor</code></td><td>~ N(0, 1/√cols), determinístico</td></tr>
+  <tr><td><code>linalg.device</code></td><td><code>() -&gt; str</code></td><td>device activo das operações grandes: <code>"gpu-wgpu(…)"</code>, <code>"gpu-cuda(…)"</code> ou <code>"cpu"</code></td></tr>
+  <tr><td><code>linalg.gpu_threshold</code></td><td><code>() -&gt; int</code></td><td>limiar activo (em <code>m·n·k</code>) a partir do qual <code>matmul</code>/<code>bmm</code>/<code>linear</code>/<code>attention</code> vão para a GPU</td></tr>
+  <tr><td><code>linalg.set_gpu_threshold</code></td><td><code>(n: int) -&gt; int</code></td><td>fixa o limiar e devolve o anterior; <code>n &lt; 0</code> → <code>E0534</code></td></tr>
 </table>
 <p><code>Tensor</code>: <code>shape()</code>, <code>ndim()</code>, <code>to_list()</code>, <code>reshape</code>,
 <code>matmul(o) → Result</code>, <code>bmm</code>, <code>add/sub/mul/div</code>,

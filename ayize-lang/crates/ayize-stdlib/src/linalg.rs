@@ -11,16 +11,62 @@
 //! por isso o determinismo é por-device (correr sempre na mesma classe de device).
 use crate::codes::{err, Code};
 
-/// A partir de quantas multiplicações-acumulações (`m·n·k`) vale a pena pagar o
-/// custo de transferência para a GPU. Abaixo disto, o CPU é mais rápido.
+/// Limiar **por omissão** de despacho para a GPU, em multiplicações-acumulações (`m·n·k`): a partir
+/// daqui (`>=`) a operação vai para o device; abaixo, fica no CPU.
 ///
-/// **CUIDADO — precisão depende do tamanho:** acima deste limiar a operação corre nos kernels GPU
+/// O ponto de equilíbrio real depende da máquina: cada chamada paga conversão f64→f32 e
+/// cópia host↔device, e um CPU multi-core forte (ex.: Apple M5 Pro) chega a ganhar até `1024³`.
+/// Por isso o limiar é CONFIGURÁVEL (ver [`gpu_threshold`]) em vez de uma constante mágica.
+/// O valor por omissão fica baixo (64³) para que os testes exercitem o caminho GPU.
+///
+/// **CUIDADO — precisão depende do tamanho:** a partir do limiar a operação corre nos kernels GPU
 /// (f32); abaixo, no CPU (f64). Logo o MESMO `matmul`/`linear`/`attention` muda de precisão à volta
-/// do limiar (64×64×64 = f64; 64×64×65 = f32). Resultados diferem ao nível do f32/ULP — esperado e
-/// documentado (ver ARCHITECTURE §10). Para validação f64 estrita, use matrizes abaixo do limiar
-/// ou um build sem features de GPU. O determinismo mantém-se POR CLASSE DE DEVICE.
-#[cfg(feature = "gpu-resident")]
-pub(crate) const GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
+/// do limiar (com o valor por omissão: 64×64×63 = f64; 64×64×64 = f32). Resultados diferem ao nível
+/// do f32/ULP — esperado e documentado (ver ARCHITECTURE §10). Para validação f64 estrita, suba o
+/// limiar (`linalg.set_gpu_threshold`) ou use um build sem features de GPU. O determinismo mantém-se
+/// POR CLASSE DE DEVICE **e por limiar**.
+pub const DEFAULT_GPU_MATMUL_THRESHOLD: usize = 1 << 18; // 262144 (ex.: 64×64×64)
+
+/// Variável de ambiente que fixa o limiar inicial (inteiro ≥ 0, em `m·n·k`).
+pub const GPU_THRESHOLD_ENV: &str = "AYIZE_GPU_THRESHOLD";
+
+fn threshold_cell() -> &'static std::sync::atomic::AtomicUsize {
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::OnceLock;
+    static CELL: OnceLock<AtomicUsize> = OnceLock::new();
+    CELL.get_or_init(|| AtomicUsize::new(threshold_from_env(std::env::var(GPU_THRESHOLD_ENV).ok().as_deref())))
+}
+
+/// Interpreta o valor de `AYIZE_GPU_THRESHOLD`. Um valor inválido NÃO é ignorado em silêncio:
+/// avisa no stderr (uma vez, na primeira consulta) e usa o valor por omissão.
+fn threshold_from_env(raw: Option<&str>) -> usize {
+    match raw.map(str::trim) {
+        None | Some("") => DEFAULT_GPU_MATMUL_THRESHOLD,
+        Some(s) => match s.replace('_', "").parse::<usize>() {
+            Ok(n) => n,
+            Err(_) => {
+                eprintln!(
+                    "aviso: {GPU_THRESHOLD_ENV}={s:?} não é um inteiro ≥ 0; a usar o limiar por omissão {DEFAULT_GPU_MATMUL_THRESHOLD}"
+                );
+                DEFAULT_GPU_MATMUL_THRESHOLD
+            }
+        },
+    }
+}
+
+/// Limiar ACTIVO de despacho para a GPU (`m·n·k`). Inicia em `AYIZE_GPU_THRESHOLD` (ou no valor
+/// por omissão) e muda com [`set_gpu_threshold`]. Num build sem GPU é consultável mas não tem efeito
+/// (tudo corre no CPU — ver [`device_name`]). Exposto em `.az` como `linalg.gpu_threshold()`.
+pub fn gpu_threshold() -> usize {
+    threshold_cell().load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Fixa o limiar de despacho para a GPU e devolve o anterior. `0` = tudo para a GPU (se houver);
+/// um valor muito alto desliga-a na prática. Global ao processo. Exposto em `.az` como
+/// `linalg.set_gpu_threshold(n)`.
+pub fn set_gpu_threshold(n: usize) -> usize {
+    threshold_cell().swap(n, std::sync::atomic::Ordering::Relaxed)
+}
 
 // Tipos do device/tensor residente, **escolhidos por backend** (CUDA tem prioridade se as
 // duas features estiverem ligadas). O resto do código residente (autograd incl.) usa estes
@@ -91,7 +137,7 @@ fn gpu_attention(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64
 /// device ou o lote for pequeno (→ caminho CPU). Os tensores são contíguos por lote (row-major).
 #[cfg(feature = "gpu-resident")]
 fn gpu_bmm(a: &[f64], b: &[f64], batch: usize, m: usize, n: usize, k: usize) -> Option<Vec<f64>> {
-    if batch * m * n * k < GPU_MATMUL_THRESHOLD {
+    if batch * m * n * k < gpu_threshold() {
         return None;
     }
     let dev = gpu_device()?;
@@ -129,7 +175,7 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -
         return Ok(Tensor { shape: q.shape.clone(), data: out });
     }
     #[cfg(feature = "gpu-resident")]
-    if s * s * d >= GPU_MATMUL_THRESHOLD {
+    if s * s * d >= gpu_threshold() {
         if let Some(data) = gpu_attention(&q.data, &k.data, &v.data, s, d, scale, causal) {
             return Ok(Tensor { shape: vec![s, d], data });
         }
@@ -220,7 +266,7 @@ pub fn linear(x: &Tensor, w: &Tensor, bias: &Tensor, act: u32) -> Result<Tensor,
         }
     };
     #[cfg(feature = "gpu-resident")]
-    if m * n * k >= GPU_MATMUL_THRESHOLD {
+    if m * n * k >= gpu_threshold() {
         if let Some(data) = gpu_linear(&x.data, &w.data, &bias.data, m, n, k, act) {
             return Ok(Tensor { shape: vec![m, n], data });
         }
@@ -344,7 +390,7 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     }
     // Caminho GPU (feature `gpu`): só para matrizes grandes e se houver device GPU.
     #[cfg(feature = "gpu-resident")]
-    if m * n * k >= GPU_MATMUL_THRESHOLD {
+    if m * n * k >= gpu_threshold() {
         if let Some(data) = gpu_matmul(&a.data, &b.data, m, n, k) {
             return Ok(Tensor { shape: vec![m, n], data });
         }
@@ -613,7 +659,7 @@ pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
         ));
     }
     #[cfg(feature = "gpu-resident")]
-    if m * bk * n >= GPU_MATMUL_THRESHOLD {
+    if m * bk * n >= gpu_threshold() {
         if let Some(dev) = gpu_device() {
             // Bᵀ ([n, bk]) fica residente; G @ Bᵀ = [m, bk]. Kernels GPU em f32.
             let to_f32 = |d: &[f64]| -> Vec<f32> { d.iter().map(|&x| x as f32).collect() };
@@ -640,7 +686,7 @@ pub fn matmul_tn(a: &Tensor, g: &Tensor) -> Result<Tensor, String> {
         ));
     }
     #[cfg(feature = "gpu-resident")]
-    if ak * gn * am >= GPU_MATMUL_THRESHOLD {
+    if ak * gn * am >= gpu_threshold() {
         if let Some(dev) = gpu_device() {
             // Aᵀ ([ak, am]) fica residente; Aᵀ @ G = [ak, gn]. Kernels GPU em f32.
             let to_f32 = |d: &[f64]| -> Vec<f32> { d.iter().map(|&x| x as f32).collect() };
@@ -1038,6 +1084,20 @@ mod tests {
 
     fn approx(a: &[f64], b: &[f64]) -> bool {
         a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5)
+    }
+
+    // Só a função pura: `set_gpu_threshold` é estado global do processo e mexer-lhe aqui
+    // mudaria o caminho (GPU/CPU) de outros testes a correr em paralelo.
+    #[test]
+    fn limiar_gpu_lido_do_ambiente() {
+        assert_eq!(threshold_from_env(None), DEFAULT_GPU_MATMUL_THRESHOLD);
+        assert_eq!(threshold_from_env(Some("")), DEFAULT_GPU_MATMUL_THRESHOLD);
+        assert_eq!(threshold_from_env(Some("0")), 0);
+        assert_eq!(threshold_from_env(Some(" 1073741824 ")), 1 << 30);
+        assert_eq!(threshold_from_env(Some("1_000_000")), 1_000_000);
+        // Inválidos: aviso no stderr + valor por omissão (nunca um valor inventado).
+        assert_eq!(threshold_from_env(Some("-5")), DEFAULT_GPU_MATMUL_THRESHOLD);
+        assert_eq!(threshold_from_env(Some("muito")), DEFAULT_GPU_MATMUL_THRESHOLD);
     }
 
     // ── n-d (R6) ──
