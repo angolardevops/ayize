@@ -73,8 +73,9 @@ passo de aquecimento e um cronometrado. [JSON](benchmarks/2026-12-20-m5pro-gpt2-
   os embeddings são uniformes em ±0,1, e não N(0; 0,02). Com a cabeça partilhada, isso dá logits
   com desvio-padrão ~1,6. A forma e a contagem são as do GPT-2; a inicialização não, e este preset
   não serve para comparar curvas de loss.
-- **Não validado contra a referência.** Ainda falta o portão G2: carregar os pesos publicados e
-  comparar os logits com os da implementação de referência.
+- **Validado contra a referência.** Com os pesos publicados (`Gpt::from_gpt2_hf`), os logits
+  coincidem com os do HuggingFace transformers: 3,8·10⁻¹³ contra a referência f64 e 3,6·10⁻⁴
+  contra a f32. Ver [VALIDACAO.md](VALIDACAO.md).
 
 ### Na CI
 
@@ -90,5 +91,5 @@ números servem para ver tendências, não como resultado de benchmark nem como 
   o resto do passo continua no CPU.
 - Energia em GPU NVIDIA (NVML) e em Linux com RAPL: ambos implementados, nenhum ainda validado
   em hardware.
-- GPT-2 124M com os pesos publicados: logits iguais aos de referência (portão G2). Também a
-  inicialização N(0; 0,02) do GPT-2.
+- A inicialização N(0; 0,02) do GPT-2 e o treino até à loss de referência (segunda parte do
+  portão G2).

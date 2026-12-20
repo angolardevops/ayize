@@ -133,7 +133,7 @@ Cada portão é medível e desbloqueia uma frase na declaração pública.
 |---|---|---|---|
 | **G0** | Benchmark de referência publicado: tokens/s, MFU, pico de memória, J/token (CPU, wgpu, CUDA) | 0010 | qualquer número de desempenho |
 | **G1** | Tensor com dtype/strides/device; autograd v2; testes `gradcheck` verdes em f32 e bf16 | 0003, 0004, 0005 | "treino em precisão mista" |
-| **G2** | GPT-2 124M: logits iguais aos de referência (HF) ±1e-3 em f32; treino numa GPU até à loss de referência publicada, ≥30 % MFU | 0003–0006 | "treina modelos de centenas de milhões de parâmetros" |
+| **G2** | GPT-2 124M: logits iguais aos de referência (HF) ±1e-3 em f32; treino numa GPU até à loss de referência publicada, ≥30 % MFU. *Logits: ✅ 3,6·10⁻⁴ contra a referência f32 e 3,8·10⁻¹³ contra a f64, com o núcleo `f64` ([VALIDACAO.md](VALIDACAO.md)). Treino: ⬜* | 0003–0006 | "treina modelos de centenas de milhões de parâmetros" |
 | **G3** | QLoRA de um modelo de 7–8 B numa GPU de 24 GB, com avaliação antes/depois | 0005, 0006, 0008 | "afina modelos de milhares de milhões de parâmetros numa GPU" |
 | **G4** | Export para um runtime NPU (Core ML ou ONNX → QNN/OpenVINO) com paridade de logits; J/token medido | 0007, 0010 | "infere em NPU" |
 | **G5** | Offload CPU↔GPU (estado do optimizador no CPU) com resultado bit-idêntico ao não-offload | 0008 | "CPU e GPU em conjunto" |
