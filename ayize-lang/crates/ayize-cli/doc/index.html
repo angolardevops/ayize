@@ -526,6 +526,25 @@ termina com um erro não tratado (ou com um erro interno do interpretador), o er
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
 <code>E0583</code>. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
 simplesmente abandonada (como uma goroutine no Go) e não conta como falha.</p>
+<p class="note"><strong>Quando <code>main</code> termina, o programa termina</strong> — as tarefas
+ainda vivas são abandonadas, mesmo que estejam num laço infinito. O escalonador é cooperativo mas
+<strong>não fica preso</strong>: os laços e as chamadas de função cedem a vez de forma determinista
+(por contagem, não por tempo), e uma chamada bloqueante — <code>time.sleep</code>, I/O de ficheiros,
+rede, <code>os.exec</code> — liberta o escalonador enquanto espera, por isso as outras tarefas
+continuam a correr.</p>
+<pre><code>import time
+
+fn trabalha(c) { c &lt;- 42 }
+
+fn main() {
+    let c = chan(1)
+    spawn trabalha(c)
+    time.sleep(0.1)                   // a tarefa corre durante o sleep
+    select {
+        case v = &lt;- c: { print("pronto: ${v}") }   // pronto: 42
+        default:       { print("ainda não") }
+    }
+}</code></pre>
 <p><code>select</code> espera pelo <strong>primeiro canal pronto</strong> (escolha determinista, pela
 ordem dos casos); com <code>default</code> não bloqueia (sondagem):</p>
 <pre><code>select {
@@ -578,6 +597,52 @@ alvo seja um parâmetro). A atribuição/anotação (<code>let t: tensor&lt;f32&
 continua <strong>exacta</strong> — o broadcasting é regra dos operadores, não da unificação.</p>
 <pre><code>fn sub_bias(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3]) -&gt; tensor&lt;f32&gt;[2, 3] {
     return a - b + 1                   // broadcast [2,3] ⊗ [3] + promoção escalar — ok
+}</code></pre>
+<h3>Anotações verificadas</h3>
+<p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
+conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
+<code>ayize check</code>); quando só se sabe em runtime, a chamada falha no ponto exacto:
+<code>E0554</code> (argumento), <code>E0555</code> (valor devolvido) e <code>E0556</code> (campo de
+<code>struct</code>, no literal <em>e</em> em cada atribuição <code>p.x = …</code>). Código sem
+anotações continua dinâmico e não paga nada.</p>
+<pre><code>contract Area { fn area(self) -&gt; int }
+struct Rect { w: int  h: int }
+impl Area for Rect { fn area(self) -&gt; int { return self.w * self.h } }
+
+fn total(x: Area) -&gt; int { return x.area() }       // aceita qualquer tipo que cumpra o contrato
+fn media(a: float, b: float) -&gt; float { return (a + b) / 2.0 }
+fn talvez(n: int) -&gt; ?int { if n &gt; 0 { return n } return nil }
+
+fn main() {
+    print(total(Rect { w: 6, h: 7 }))   // 42
+    print(media(1, 2))                  // 1.5 — int alarga para float
+    print(talvez(0))                    // nil — `?int` aceita nil
+}</code></pre>
+<p class="note">Regras: <code>int</code> alarga para <code>float</code>; <code>?T</code> aceita
+<code>nil</code>; um <code>contract</code> aceita qualquer valor que o implemente. A verificação de
+contentores é <strong>superficial</strong> — <code>[int]</code> exige uma lista mas não percorre os
+elementos (custo O(1) por chamada). Nomes de tipo que não são primitivos nem tipos, contratos ou
+enums declarados não são verificados.</p>
+<h3>Módulos: identidade de tipos e privacidade</h3>
+<p>Um tipo declarado num módulo importado tem identidade <strong>qualificada</strong>
+(<code>lib.P</code>) e os seus métodos resolvem-se no módulo que o define — um <code>struct P</code>
+homónimo no teu programa não o substitui. Nomes começados por <code>_</code> são
+<strong>privados</strong> ao módulo: usá-los de fora dá <code>E0557</code>.</p>
+<pre><code>// ayize_modules/lib/src/lib.az
+struct P { x: int }
+impl P { fn get(self) -&gt; int { return self.x } }
+fn mk(x: int) -&gt; P { return P { x: x } }
+fn _segredo() { return 42 }            // privado: não é exportado
+
+// src/main.az
+import lib
+struct P { x: int }
+impl P { fn get(_self) -&gt; int { return -1 } }
+
+fn main() {
+    let p = lib.mk(7)
+    print(p.get())                     // 7 — o método de lib.P, não o local
+    print(p)                           // lib.P { x: 7 }
 }</code></pre>
 <h3>Testes</h3>
 <p>Funções chamadas <code>test_*</code> com <code>assert</code> correm via <code>ayize test</code>:</p>
@@ -2204,6 +2269,10 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>)</td></tr>
   <tr><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
+  <tr><td><code>E0554</code></td><td>argumento não corresponde ao tipo anotado do parâmetro (runtime)</td></tr>
+  <tr><td><code>E0555</code></td><td>valor devolvido não corresponde ao tipo de retorno anotado</td></tr>
+  <tr><td><code>E0556</code></td><td>literal de <code>struct</code> ou atribuição de campo não corresponde à declaração</td></tr>
+  <tr><td><code>E0557</code></td><td>membro <code>_</code>-prefixado de um módulo é privado</td></tr>
   <tr><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>

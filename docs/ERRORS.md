@@ -297,6 +297,10 @@ Structs, mapas, métodos e módulos:
 | `E0551` | valor não é tuplo nem lista (destructuring) | desempacota só tuplos/listas |
 | `E0552` | aridade errada no destructuring | iguala nº de nomes ao tamanho |
 | `E0553` | chave/coluna ausente num mapa/frame | testa com `.contains(k)` / `.get(k)` |
+| `E0554` | argumento não corresponde ao tipo anotado do parâmetro (verificado em runtime quando a análise estática não o sabe) | passa um valor do tipo anotado, ou corrige a anotação |
+| `E0555` | o valor devolvido não corresponde ao tipo de retorno anotado | corrige o `return`, ou a anotação |
+| `E0556` | literal de `struct` ou atribuição `p.x = …` não corresponde à declaração (campo desconhecido, em falta ou de tipo errado) | usa os campos e tipos declarados |
+| `E0557` | membro `_`-prefixado de um módulo é privado (não exportado) | expõe uma função pública no módulo |
 
 Funções nativas, I/O e formatos:
 
