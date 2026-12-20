@@ -1,0 +1,71 @@
+// Achados médios da auditoria (dados): CSV/YAML/TOML estritos, NaN em stats, base64
+// estrito, erros de checkpoint com um só código e lotes SQLite numa só reescrita.
+import csv
+import yaml
+import toml
+import stats
+import math
+import encoding
+import checkpoint
+import gpt
+import io
+import fs
+import sql
+
+fn main() {
+    // CSV: texto depois das aspas é erro; um \r isolado é dado; nº de campos é verificado.
+    print(csv.parse("a,b\n\"x\"y,2\n").is_ok())
+    print(csv.parse("\"foo\rbar\",2\r\n"))
+    print(csv.parse_with_header("id,name\n1,ana,EXTRA\n").is_ok())
+    print(csv.parse_with_header("id,name\n1,ana,EXTRA\n2\n", "lenient"))
+
+    // YAML: aspas por fechar e inteiros acima de i64 são erro; 0x/0o e .nan do core schema.
+    print(yaml.parse("k: \"unterminated\n").is_ok())
+    print(yaml.parse("k: 9223372036854775808\n").is_ok())
+    print(yaml.parse("a: 0x1F\nb: 0o17\nc: nan\nd: \"9223372036854775808\"\n"))
+
+    // TOML: 07, 1__2 e datas inválidas são erro; hex/oct/bin e chaves pontuadas aceites.
+    print(toml.parse("a = 07\n").is_ok())
+    print(toml.parse("a = 1__2\n").is_ok())
+    print(toml.parse("d = 1979-05-27T99:99:99Zgarbage\n").is_ok())
+    print(toml.parse("h = 0xFF\no = 0o7\nb = 0b1\nd = 1979-05-27T07:32:00Z\nsite.name = \"x\"\n"))
+    print(toml.parse("a.b = 1\n[a]\nc = 2\n").is_ok())
+
+    // stats: NaN propaga (como o numpy).
+    let n = math.nan
+    print(stats.max([n, 1.0, 2.0]))
+    print(stats.min([1.0, n]))
+    print(stats.median([5.0, n, 1.0, 3.0, 2.0, n, 4.0]))
+    print(stats.max([1.0, 3.0, 2.0]))
+
+    // base64 estrito
+    print(encoding.base64_decode("QQ==!!!garbage").is_ok())
+    print(encoding.base64_decode("QR==").is_ok())
+    print(encoding.base64_decode("QQ=="))
+
+    // checkpoint truncado: o código de erro aparece UMA vez
+    let ck = "/tmp/az_conf30_bad.safetensors"
+    let hdr = "{\"tok.table\":{\"dtype\":\"F64\",\"shape\":[5,8],\"data_offsets\":[0,8]}}"
+    let bytes = [hdr.len(), 0, 0, 0, 0, 0, 0, 0]
+    for c in hdr.bytes() {
+        bytes.push(c)
+    }
+    for _i in 0..8 {
+        bytes.push(0)
+    }
+    let _ = io.write_bytes(ck, bytes)
+    let m = gpt.new(5, 8, 4, 16, 2, 7)
+    print(checkpoint.load(m, ck))
+    let _ = fs.remove_file(ck)
+
+    // SQLite: lote numa só transação/reescrita; um duplicado falha o lote inteiro.
+    let p = "/tmp/az_conf30_batch.db"
+    let _ = fs.remove_file(p)
+    print(sql.sqlite_exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT UNIQUE)"))
+    print(sql.sqlite_exec_many(p, "INSERT INTO t (email) VALUES (?)", [["a@x"], ["b@x"], ["c@x"]]))
+    print(sql.sqlite_exec_many(p, "INSERT INTO t (email) VALUES (?)", [["d@x"], ["a@x"]]).is_ok())
+    print(sql.sqlite_exec(p, "BEGIN; INSERT INTO t (email) VALUES ('e@x'); ROLLBACK"))
+    print(sql.sqlite_query(p, "SELECT id, email FROM t"))
+    let _ = fs.remove_file(p)
+    let _ = fs.remove_file(p + "-ayize.lock")
+}

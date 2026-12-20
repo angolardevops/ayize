@@ -31,3 +31,9 @@ inkwell = { version = "0.5", features = ["llvm18-0"], optional = true }
 # avaliar `StdCall`/`StdMethod` (AEP-0022) — mantendo `MIR ≡ interpretador`. NÃO cria ciclo:
 # `ayize-interp` não depende de `ayize-compiler`.
 ayize-interp = { path = "../ayize-interp" }
+
+[dev-dependencies]
+# Só para o teste de `native_link`: prova que a staticlib REAL do runtime (que o cargo emite ao
+# compilar estas dependências) contém os carimbos de ABI (`ABI_STAMP`) — sem precisar do LLVM.
+ayize-rt = { path = "../ayize-rt" }
+ayize-rt-std = { path = "../ayize-rt-std" }

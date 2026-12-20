@@ -240,7 +240,11 @@ pub fn close(chan: &Value) -> Result<(), String> {
         return Ok(());
     }
     let id = chan_id(chan)?;
-    with_ctx(|e| e.ctx.close(id))
+    if with_ctx(|e| e.ctx.close(id))? {
+        Ok(())
+    } else {
+        Err(err(Code::E0565, "close of an already-closed channel (`close` called twice)"))
+    }
 }
 
 pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
@@ -409,25 +413,35 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
 /// Parte os ciclos `Rc` do env de uma tarefa que terminou. As funções de topo são
 /// closures que capturam o env global onde estão definidas (env → closure → env):
 /// sem isto, CADA `spawn` vazava o env inteiro do programa (60k `spawn` sequenciais
-/// = centenas de MB, proporcional ao nº de funções — auditoria 2026-12). Substituir
-/// as entradas que fecham o ciclo por `nil` deixa o `Rc` libertar-se.
-fn teardown_env(env: &Env, program: &Program) {
-    let mut g = env.borrow_mut();
-    for f in &program.functions {
-        g.define(&f.name, Value::Nil);
-    }
-    for t in &program.types {
-        for m in &t.methods {
-            g.define(&format!("{}#{}", t.name, m.name), Value::Nil);
+/// = centenas de MB, proporcional ao nº de funções — auditoria 2026-12). O mesmo
+/// ciclo existe no env PRÓPRIO de cada módulo `.az` importado (as suas funções
+/// capturam-no): esses envs são alcançados pelas closures dos itens do módulo e
+/// esvaziados também ([`Scope::clear`](crate::env::Scope::clear)), recursivamente
+/// (imports de imports), cada um uma só vez.
+///
+/// Seguro: a tarefa terminou e os valores que dela saíram foram por canal como
+/// cópias (`OwnedValue`) — nada fora dela partilha estes `Rc`.
+fn teardown_env(env: &Env, _program: &Program) {
+    let mut seen: Vec<*const std::cell::RefCell<crate::env::Scope>> = Vec::new();
+    let mut work: Vec<Env> = vec![env.clone()];
+    while let Some(e) = work.pop() {
+        let p = Rc::as_ptr(&e);
+        if seen.contains(&p) {
+            continue;
         }
-    }
-    for blk in &program.impl_blocks {
-        for m in &blk.methods {
-            g.define(&format!("{}#{}", blk.for_type, m.name), Value::Nil);
+        seen.push(p);
+        // Retira os valores com o borrow curto; larga-os fora dele.
+        let vals = e.borrow_mut().clear();
+        for v in &vals {
+            if let Value::Module { items, .. } = v {
+                for it in items.values() {
+                    if let Value::Closure { env: menv, .. } = it {
+                        work.push(menv.clone());
+                    }
+                }
+            }
         }
-    }
-    for imp in &program.imports {
-        g.define(&imp.binding, Value::Nil);
+        drop(vals);
     }
 }
 
@@ -530,6 +544,41 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn teardown_parte_o_ciclo_do_env_dos_modulos_importados() {
+        // regressão (auditoria 2026-12): o env PRÓPRIO de um módulo `.az` importado
+        // (env → closure → env) sobrevivia ao fim de cada `spawn` — 20k spawns de uma
+        // função que usa um módulo = ~600 MB. O teardown tem de o libertar.
+        use crate::value::Value;
+        let dir = std::env::temp_dir().join(format!("ayize-teardown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("helper.az"), "fn dobro(x) { return x * 2 }\nfn tri(x) { return dobro(x) + x }\n").unwrap();
+        let prog = crate::parse_src("import helper\nfn main() { return helper.tri(1) }").unwrap();
+        let env = super::build_env(&prog, Some(&dir)).unwrap();
+        let menv = match crate::lookup(&env, "helper") {
+            Some(Value::Module { items, .. }) => match items.get("tri") {
+                Some(Value::Closure { env, .. }) => std::rc::Rc::downgrade(env),
+                _ => panic!("helper.tri não é closure"),
+            },
+            _ => panic!("helper não é módulo"),
+        };
+        let genv = std::rc::Rc::downgrade(&env);
+        super::teardown_env(&env, &prog);
+        drop(env);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(genv.upgrade().is_none(), "o env global da tarefa ficou vivo (ciclo Rc)");
+        assert!(menv.upgrade().is_none(), "o env do módulo importado ficou vivo (ciclo Rc)");
+    }
+
+    #[test]
+    fn close_duas_vezes_e_erro() {
+        let e = super::run_program("fn main() { let c = chan(1)  close(c)  close(c) }", None).unwrap_err();
+        assert!(e.contains("E0565") && e.contains("already-closed"), "veio: {e}");
+        // fechar uma vez e drenar continua a funcionar (recv de fechado → nil).
+        let v = super::run_program("fn main() { let c = chan(2)  c <- 1  close(c)  let a = <- c  let b = <- c  return [a, b] }", None).unwrap();
+        assert_eq!(crate::value::display(&v), "[1, nil]");
+    }
+
     #[test]
     fn falha_em_spawn_nao_sai_com_sucesso() {
         // regressão (auditoria 2026-12): um erro (ou pânico) numa tarefa `spawn` era só

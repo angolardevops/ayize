@@ -86,10 +86,40 @@ use std::alloc::{alloc, dealloc, Layout};
 use std::io::Write;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+/// Carimbo de ABI deste build do runtime (auditoria M2): versão + hash das fontes (`build.rs`).
+/// O compilador AOT, ligado ao rlib do MESMO build, só aceita ligar uma `libayize_rt.a` que contenha
+/// exactamente estes bytes — uma staticlib velha/de outro perfil é recusada com erro claro em vez de
+/// ser ligada em silêncio (antes: "o `deps/libayize_rt-*.a` mais recente").
+pub const ABI_STAMP: &str = concat!(
+    "AYIZE_RT_ABI_STAMP/v1/ayize-rt/",
+    env!("CARGO_PKG_VERSION"),
+    "/",
+    env!("AYIZE_RT_SRC_HASH"),
+    "\0"
+);
+
+/// Copia uma `&str` constante para um array de tamanho fixo (para o `static` exportado).
+pub const fn stamp_bytes<const N: usize>(s: &str) -> [u8; N] {
+    let b = s.as_bytes();
+    let mut out = [0u8; N];
+    let mut i = 0;
+    while i < N {
+        out[i] = b[i];
+        i += 1;
+    }
+    out
+}
+
+/// Os bytes de [`ABI_STAMP`] embutidos na staticlib (`#[used]` + `#[no_mangle]`: sobrevivem a DCE/LTO
+/// na staticlib, onde o AOT os procura antes de ligar).
+#[no_mangle]
+#[used]
+pub static AYIZE_RT_ABI_STAMP: [u8; ABI_STAMP.len()] = stamp_bytes(ABI_STAMP);
+
 /// Contador de objectos refcontados VIVOS (alocados menos libertados). Serve para PROVAR,
 /// sem valgrind, que o código gerado é leak-free: depois de um programa correr, o contador
-/// tem de regressar à linha de base. É incrementado em cada alocação (`ayize_rt_alloc`/
-/// `ayize_rt_str_from`/`ayize_rt_str_concat`) e decrementado no caminho de `free` do
+/// tem de regressar à linha de base. É incrementado em cada alocação (`ayize_rt_str_from`/
+/// `ayize_rt_str_concat` e os construtores de cada tipo) e decrementado no caminho de `free` do
 /// `ayize_rt_release`. `Relaxed` chega (o código gerado desta fatia é single-threaded).
 static LIVE: AtomicI64 = AtomicI64::new(0);
 
@@ -338,7 +368,7 @@ pub struct AyObject {
     pub header: AyHeader,
     /// Callback de destruição C-ABI: chamado UMA vez (em refcount 0) com o `payload` opaco. Do
     /// lado da ponte: reconstrói `Box::from_raw(payload as *mut Value)` e larga-o.
-    pub drop_fn: extern "C" fn(*mut ()),
+    pub drop_fn: unsafe extern "C" fn(*mut ()),
     /// Ponteiro opaco para o objecto (do lado da ponte: um `Box<Value>` tornado cru). O `ayize-rt`
     /// nunca o desreferencia — só o passa de volta ao `drop_fn`.
     pub payload: *mut (),
@@ -355,7 +385,7 @@ pub struct AyObject {
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_object_new(
     payload: *mut (),
-    drop_fn: extern "C" fn(*mut ()),
+    drop_fn: unsafe extern "C" fn(*mut ()),
 ) -> AyValue {
     let layout = Layout::new::<AyObject>();
     let p = alloc(layout) as *mut AyObject;
@@ -402,36 +432,9 @@ fn header_layout(payload: usize) -> Layout {
     Layout::from_size_align(header + payload, align).expect("layout")
 }
 
-/// Aloca `payload` bytes precedidos por um cabeçalho com `refcount = 1`. Devolve o
-/// ponteiro para o INÍCIO do cabeçalho (o "ponteiro do objecto"). O chamador escreve o
-/// seu payload a partir do offset `size_of::<AyHeader>()`.
-///
-/// # Safety
-/// `extern "C"`: chamada pelo código gerado. Não há panics em input não confiável —
-/// `payload` é um tamanho calculado internamente pelo runtime/codegen.
-#[no_mangle]
-pub extern "C" fn ayize_rt_alloc(payload: usize) -> *mut u8 {
-    // Guardamos o tamanho total imediatamente: precisamos dele no `free`. Para isso o
-    // `AyStr` guarda o `len`; para o cabeçalho cru, o `release` reconstrói o layout a
-    // partir do tipo concreto. Nesta fatia o ÚNICO objecto é a `AyStr`, cujo `len`
-    // permite recalcular o layout — por isso `ayize_rt_alloc` não guarda o total; o
-    // `release` usa `str_layout`. (Documentado: ver `ayize_rt_release`.)
-    let layout = header_layout(payload);
-    // SAFETY: layout não-zero (header >= 8 bytes).
-    let p = unsafe { alloc(layout) };
-    if p.is_null() {
-        std::process::abort();
-    }
-    // SAFETY: `p` aponta para `>= size_of::<AyHeader>()` bytes alinhados.
-    unsafe {
-        (*(p as *mut AyHeader)).refcount = 1;
-        // `ayize_rt_alloc` é o alocador cru de string (a única forma que reconstrói o
-        // layout a partir do `len`); marca-se como `KIND_STR`.
-        (*(p as *mut AyHeader)).kind = KIND_STR;
-    }
-    LIVE.fetch_add(1, Ordering::Relaxed);
-    p
-}
+// (O antigo `ayize_rt_alloc` exportado foi REMOVIDO — auditoria M4: marcava a célula como
+// `KIND_STR` sem escrever o `len`, por isso um `release` reconstruiria o `Layout` a partir de lixo.
+// Nenhum código gerado o chamava; as strings nascem sempre por `ayize_rt_str_from`/`_concat`.)
 
 /// O `Layout` exacto de uma `AyStr` com `len` bytes (cabeçalho + len + bytes).
 fn str_layout(len: usize) -> Layout {
@@ -944,20 +947,35 @@ pub extern "C" fn ayize_rt_unbox_list(v: AyValue) -> *mut AyList {
 
 // ── Refcount de AyValue ──────────────────────────────────────────────────────────────
 
+/// `true` se um `AyValue` com este `tag` carrega um ponteiro de objecto refcontado no payload.
+fn tag_is_heap(tag: i64) -> bool {
+    matches!(
+        tag,
+        TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT
+            | TAG_OBJECT | TAG_TUPLE
+    )
+}
+
 /// Retém o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
+///
+/// # Safety
+/// Se `v.tag` for um tag de heap, `v.payload` tem de ser o ponteiro de um objecto refcontado VIVO
+/// (ou nulo). Um `AyValue` forjado com um tag de heap e um payload arbitrário é UB — por isso a
+/// função é `unsafe` (antes era `extern "C" fn` "segura" a desreferenciar um ponteiro cru).
 #[no_mangle]
-pub extern "C" fn ayize_rt_val_retain(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT | TAG_OBJECT | TAG_TUPLE) {
-        // SAFETY: o payload de um Str/List/Result/…/Object é um ponteiro de objecto válido (ou NULL→Nil).
-        unsafe { ayize_rt_retain(v.as_ptr()) };
+pub unsafe extern "C" fn ayize_rt_val_retain(v: AyValue) {
+    if tag_is_heap(v.tag) {
+        ayize_rt_retain(v.as_ptr());
     }
 }
 /// Liberta o payload de heap de um `AyValue` (`Str`/`List`/`Result`); no-op para escalares/Nil.
+///
+/// # Safety
+/// Como `ayize_rt_val_retain`; além disso o chamador tem de deter a referência que está a largar.
 #[no_mangle]
-pub extern "C" fn ayize_rt_val_release(v: AyValue) {
-    if matches!(v.tag, TAG_STR | TAG_LIST | TAG_RESULT | TAG_MAP | TAG_SET | TAG_ENUM | TAG_CLOSURE | TAG_STRUCT | TAG_OBJECT | TAG_TUPLE) {
-        // SAFETY: idem; `release` a 0 reconstrói o layout pelo `kind` do cabeçalho.
-        unsafe { ayize_rt_release(v.as_ptr()) };
+pub unsafe extern "C" fn ayize_rt_val_release(v: AyValue) {
+    if tag_is_heap(v.tag) {
+        ayize_rt_release(v.as_ptr());
     }
 }
 
@@ -1092,7 +1110,7 @@ unsafe fn ay_display(v: AyValue) -> String {
                 "<object>".to_string()
             } else {
                 // SAFETY: `f` foi registado por `ayize_rt_set_object_display` com a assinatura certa.
-                let cb: extern "C" fn(AyValue) -> *mut AyStr = std::mem::transmute(f);
+                let cb: unsafe extern "C" fn(AyValue) -> *mut AyStr = std::mem::transmute(f);
                 let s = cb(v);
                 if s.is_null() {
                     "<object>".to_string()
@@ -1119,10 +1137,10 @@ static OBJECT_DISPLAY: std::sync::atomic::AtomicPtr<()> =
 /// um `AyValue::Object` e devolve uma `AyStr` (+1) com o `value::display` do objecto.
 ///
 /// # Safety
-/// `f` tem de ter a assinatura `extern "C" fn(AyValue) -> *mut AyStr` e devolver uma `AyStr` válida
+/// `f` tem de ter a assinatura `unsafe extern "C" fn(AyValue) -> *mut AyStr` e devolver uma `AyStr` válida
 /// (+1) ou NULL.
 #[no_mangle]
-pub unsafe extern "C" fn ayize_rt_set_object_display(f: extern "C" fn(AyValue) -> *mut AyStr) {
+pub unsafe extern "C" fn ayize_rt_set_object_display(f: unsafe extern "C" fn(AyValue) -> *mut AyStr) {
     OBJECT_DISPLAY.store(f as *mut (), Ordering::Relaxed);
 }
 
@@ -1761,10 +1779,10 @@ pub unsafe extern "C" fn ayize_rt_scalar_list_to_dyn(l: *const AyList, elem_is_f
 ///
 /// # Safety
 /// `l` tem de apontar para uma `AyList` dinâmica válida.
-unsafe fn dyn_list_release_elems(l: *mut AyList) {
+unsafe fn dyn_list_release_elems(l: *mut AyList, work: &mut Vec<*mut u8>) {
     let n = ayize_rt_dyn_list_len(l);
     for i in 0..n {
-        ayize_rt_val_release(ayize_rt_dyn_list_get(l, i));
+        push_child(work, ayize_rt_dyn_list_get(l, i));
     }
 }
 
@@ -1966,11 +1984,11 @@ pub unsafe extern "C" fn ayize_rt_map_remove(m: *mut AyMap, key: *mut AyStr) -> 
 ///
 /// # Safety
 /// `m` válido.
-unsafe fn map_release_contents(m: *mut AyMap) {
+unsafe fn map_release_contents(m: *mut AyMap, work: &mut Vec<*mut u8>) {
     let boxed = Box::from_raw((*m).entries);
     for e in boxed.iter() {
-        ayize_rt_release(e.key as *mut u8);
-        ayize_rt_val_release(e.val);
+        work.push(e.key as *mut u8);
+        push_child(work, e.val);
     }
     // `boxed` é largado aqui → liberta o buffer do Vec.
 }
@@ -2169,10 +2187,10 @@ pub unsafe extern "C" fn ayize_rt_map_values(m: *const AyMap) -> *mut AyList {
 ///
 /// # Safety
 /// `s` válido.
-unsafe fn set_release_contents(s: *mut AySet) {
+unsafe fn set_release_contents(s: *mut AySet, work: &mut Vec<*mut u8>) {
     let boxed = Box::from_raw((*s).elems);
     for e in boxed.iter() {
-        ayize_rt_val_release(*e);
+        push_child(work, *e);
     }
 }
 
@@ -2314,10 +2332,10 @@ pub unsafe extern "C" fn ayize_rt_enum_field(v: AyValue, i: i64) -> AyValue {
 ///
 /// # Safety
 /// `e` válido.
-unsafe fn enum_release_contents(e: *mut AyEnum) {
+unsafe fn enum_release_contents(e: *mut AyEnum, work: &mut Vec<*mut u8>) {
     let boxed = Box::from_raw((*e).fields);
     for f in boxed.iter() {
-        ayize_rt_val_release(*f);
+        push_child(work, *f);
     }
 }
 
@@ -2466,10 +2484,10 @@ pub unsafe extern "C" fn ayize_rt_tuple_get(v: AyValue, i: i64) -> AyValue {
 ///
 /// # Safety
 /// `t` válido.
-unsafe fn tuple_release_contents(t: *mut AyTuple) {
+unsafe fn tuple_release_contents(t: *mut AyTuple, work: &mut Vec<*mut u8>) {
     let boxed = Box::from_raw((*t).elems);
     for e in boxed.iter() {
-        ayize_rt_val_release(*e);
+        push_child(work, *e);
     }
 }
 
@@ -2637,10 +2655,10 @@ pub unsafe extern "C" fn ayize_rt_closure_capture(v: AyValue, i: i64) -> AyValue
 ///
 /// # Safety
 /// `c` válido.
-unsafe fn closure_release_contents(c: *mut AyClosure) {
+unsafe fn closure_release_contents(c: *mut AyClosure, work: &mut Vec<*mut u8>) {
     let boxed = Box::from_raw((*c).captures);
     for cap in boxed.iter() {
-        ayize_rt_val_release(*cap);
+        push_child(work, *cap);
     }
 }
 
@@ -2779,10 +2797,10 @@ pub unsafe extern "C" fn ayize_rt_struct_field(s: AyValue, i: i64) -> AyValue {
 ///
 /// # Safety
 /// `s` válido.
-unsafe fn struct_release_contents(s: *mut AyStruct) {
+unsafe fn struct_release_contents(s: *mut AyStruct, work: &mut Vec<*mut u8>) {
     let boxed = Box::from_raw((*s).fields);
     for f in boxed.iter() {
-        ayize_rt_val_release(*f);
+        push_child(work, *f);
     }
 }
 
@@ -3040,19 +3058,57 @@ pub unsafe extern "C" fn ayize_rt_retain(obj: *mut u8) {
 /// libertar, `obj` fica pendente — o chamador não o pode voltar a usar.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
-    if obj.is_null() {
-        return;
+    if obj.is_null() || !dec_ref(obj) {
+        return; // caminho comum: ainda há referências — sem alocar nada.
     }
+    // Chegou a 0: liberta ITERATIVAMENTE com uma lista de trabalho explícita. Os filhos (elementos,
+    // campos, capturas, chaves/valores) não são libertados por recursão — são empurrados para `work`
+    // e decrementados um a um no laço. Uma lista aninhada a 10⁶ níveis já não esgota a pilha nativa
+    // (antes: `release` → `*_release_contents` → `val_release` → `release` … recursivo; auditoria LOW).
+    let mut work: Vec<*mut u8> = Vec::new();
+    free_object(obj, &mut work);
+    while let Some(o) = work.pop() {
+        if !o.is_null() && dec_ref(o) {
+            free_object(o, &mut work);
+        }
+    }
+}
+
+/// Decrementa o refcount de `obj`; `true` se chegou a 0 (o chamador tem de o libertar).
+///
+/// # Safety
+/// `obj` tem de apontar para um objecto com cabeçalho válido.
+unsafe fn dec_ref(obj: *mut u8) -> bool {
     let h = obj as *mut AyHeader;
     (*h).refcount -= 1;
-    if (*h).refcount <= 0 {
+    (*h).refcount <= 0
+}
+
+/// Empurra o payload de heap de `v` (se o tiver) para a lista de trabalho do `release` — o
+/// equivalente iterativo de `ayize_rt_val_release(v)`.
+fn push_child(work: &mut Vec<*mut u8>, v: AyValue) {
+    if tag_is_heap(v.tag) {
+        work.push(v.as_ptr());
+    }
+}
+
+/// Liberta a célula `obj` (refcount já a 0): empurra os filhos de heap para `work` e devolve a
+/// memória da célula. NUNCA recursiva (ver `ayize_rt_release`). O `drop_fn` de um `Object` pode
+/// re-entrar em `ayize_rt_release` (ex.: largar uma closure nativa) — seguro, cada chamada tem a sua
+/// própria lista de trabalho.
+///
+/// # Safety
+/// `obj` tem de apontar para um objecto válido com refcount 0, que mais ninguém referencia.
+unsafe fn free_object(obj: *mut u8, work: &mut Vec<*mut u8>) {
+    let h = obj as *mut AyHeader;
+    {
         match (*h).kind {
             KIND_DYNLIST => {
                 // Lista DINÂMICA: liberta PRIMEIRO os payloads de heap de cada elemento
                 // (Str/List que os AyValue detinham), depois o buffer e o handle. Sem o
                 // release recursivo, os elementos de heap vazariam.
                 let l = obj as *mut AyList;
-                dyn_list_release_elems(l);
+                dyn_list_release_elems(l, work);
                 dealloc((*l).buf as *mut u8, buf_layout((*l).cap as usize));
                 dealloc(obj, Layout::new::<AyList>());
             }
@@ -3068,26 +3124,26 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 // Str/List/Result que o `Ok`/`Err` detinha), depois a célula. Sem o release
                 // recursivo, o payload de heap interior vazaria.
                 let r = obj as *mut AyResult;
-                ayize_rt_val_release((*r).payload);
+                push_child(work, (*r).payload);
                 dealloc(obj, Layout::new::<AyResult>());
             }
             KIND_MAP => {
                 // Mapa: liberta PRIMEIRO as chaves (AyStr) + os valores (recursivo) e o Vec,
                 // depois o handle. Sem isto, as chaves/valores de heap vazariam.
                 let m = obj as *mut AyMap;
-                map_release_contents(m);
+                map_release_contents(m, work);
                 dealloc(obj, Layout::new::<AyMap>());
             }
             KIND_SET => {
                 // Conjunto: liberta PRIMEIRO os elementos (recursivo) + o Vec, depois o handle.
                 let s = obj as *mut AySet;
-                set_release_contents(s);
+                set_release_contents(s, work);
                 dealloc(obj, Layout::new::<AySet>());
             }
             KIND_ENUM => {
                 // Enum: liberta PRIMEIRO os campos do payload (recursivo) + o Vec, depois a célula.
                 let e = obj as *mut AyEnum;
-                enum_release_contents(e);
+                enum_release_contents(e, work);
                 dealloc(obj, Layout::new::<AyEnum>());
             }
             KIND_CLOSURE => {
@@ -3095,14 +3151,14 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
                 // que cada captura detinha) + o Vec, depois a célula. Sem isto, as capturas de heap
                 // vazariam. O `fn_ptr` é código estático (içado), nada a libertar.
                 let c = obj as *mut AyClosure;
-                closure_release_contents(c);
+                closure_release_contents(c, work);
                 dealloc(obj, Layout::new::<AyClosure>());
             }
             KIND_STRUCT => {
                 // Struct: liberta PRIMEIRO os campos (recursivo — solta o Str/List/… que cada campo
                 // detinha) + o Vec, depois a célula. Sem isto, os campos de heap vazariam.
                 let s = obj as *mut AyStruct;
-                struct_release_contents(s);
+                struct_release_contents(s, work);
                 dealloc(obj, Layout::new::<AyStruct>());
             }
             KIND_OBJECT => {
@@ -3117,7 +3173,7 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
             KIND_TUPLE => {
                 // Tuplo: liberta PRIMEIRO os elementos (recursivo) + o Vec, depois a célula.
                 let t = obj as *mut AyTuple;
-                tuple_release_contents(t);
+                tuple_release_contents(t, work);
                 dealloc(obj, Layout::new::<AyTuple>());
             }
             // KIND_STR (e qualquer outro, defensivamente): reconstrói a partir do `len`.
@@ -3130,6 +3186,13 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
     }
 }
 
+/// Depois de um erro de runtime pendente, um `print` NÃO escreve nada (nem conta como efeito):
+/// o interpretador pára no erro, por isso nada do que viria depois pode aparecer — em especial o
+/// valor-substituto (`0`/`nil`) de uma operação que falhou. Mesma regra que a ponte da stdlib.
+fn print_suppressed() -> bool {
+    ayize_rt_error_pending() != 0
+}
+
 /// `print(s)` para uma string: escreve os bytes + `\n` no stdout (igual ao `println!`
 /// do interpretador). NÃO consome a referência (o codegen liberta `s` à parte).
 ///
@@ -3137,6 +3200,9 @@ pub unsafe extern "C" fn ayize_rt_release(obj: *mut u8) {
 /// `s` tem de apontar para uma `AyStr` válida.
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_print_str(s: *const AyStr) {
+    if print_suppressed() {
+        return;
+    }
     ayize_rt_note_effect();
     let bytes = std::slice::from_raw_parts(str_bytes_ptr(s), (*s).len);
     let mut out = std::io::stdout().lock();
@@ -3147,6 +3213,9 @@ pub unsafe extern "C" fn ayize_rt_print_str(s: *const AyStr) {
 /// `print(i)` — inteiro (Display = `to_string`, com `\n`).
 #[no_mangle]
 pub extern "C" fn ayize_rt_print_int(i: i64) {
+    if print_suppressed() {
+        return;
+    }
     ayize_rt_note_effect();
     println!("{i}");
 }
@@ -3157,6 +3226,9 @@ pub extern "C" fn ayize_rt_print_int(i: i64) {
 /// também a divergência do `%g` do AOT da Fase 3 para o caminho do `print`.
 #[no_mangle]
 pub extern "C" fn ayize_rt_print_float(x: f64) {
+    if print_suppressed() {
+        return;
+    }
     ayize_rt_note_effect();
     if x.is_finite() && x.fract() == 0.0 {
         println!("{x:.1}");
@@ -3168,6 +3240,9 @@ pub extern "C" fn ayize_rt_print_float(x: f64) {
 /// `print(b)` — booleano (`true`/`false`, com `\n`). Recebe-se como `i8` (0/1).
 #[no_mangle]
 pub extern "C" fn ayize_rt_print_bool(b: i8) {
+    if print_suppressed() {
+        return;
+    }
     ayize_rt_note_effect();
     println!("{}", b != 0);
 }
@@ -4508,10 +4583,63 @@ mod tests {
         // ponteiro nem entram em pânico). O efeito no contador LIVE é coberto pelo teste
         // serializado `dyn_list_leakfree` (aqui não lemos LIVE — corre em paralelo com os
         // outros testes, que o inflam transitoriamente).
-        ayize_rt_val_retain(ayize_rt_box_int(1));
-        ayize_rt_val_release(ayize_rt_box_int(1));
-        ayize_rt_val_retain(ayize_rt_box_nil());
-        ayize_rt_val_release(ayize_rt_box_nil());
+        // SAFETY: escalares/Nil não carregam ponteiro (o `unsafe` só cobre tags de heap).
+        unsafe {
+            ayize_rt_val_retain(ayize_rt_box_int(1));
+            ayize_rt_val_release(ayize_rt_box_int(1));
+            ayize_rt_val_retain(ayize_rt_box_nil());
+            ayize_rt_val_release(ayize_rt_box_nil());
+        }
+    }
+
+    /// REGRESSÃO (auditoria LOW): libertar uma estrutura aninhada a ~10⁶ níveis NÃO pode esgotar a
+    /// pilha. Antes, `release` → `*_release_contents` → `val_release` → `release` era recursivo (um
+    /// frame por nível → stack overflow muito antes de 10⁶). Corre numa thread com pilha PEQUENA
+    /// (256 KiB) para que uma regressão para recursão falhe de forma determinista. Cobre listas
+    /// dinâmicas, Result, tuplos e mapas encadeados.
+    #[test]
+    fn release_de_estrutura_profunda_e_iterativo() {
+        const DEPTH: usize = 1_000_000;
+        let _g = lock_state();
+        let base = ayize_rt_live_count();
+        let h = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(|| unsafe {
+                // v = [[[...[1]...]]] alternando lista / Ok(…) / tuplo / mapa {"k": …}.
+                let mut v = ayize_rt_box_int(1);
+                for i in 0..DEPTH {
+                    let next = match i % 4 {
+                        0 => {
+                            let l = ayize_rt_dyn_list_new(1);
+                            ayize_rt_dyn_list_init(l, 0, v);
+                            let b = ayize_rt_box_list(l);
+                            ayize_rt_release(l.cast());
+                            b
+                        }
+                        1 => ayize_rt_result_ok(v),
+                        2 => {
+                            let t = ayize_rt_tuple_new(1);
+                            ayize_rt_tuple_push(t, v);
+                            t
+                        }
+                        _ => {
+                            let m = ayize_rt_map_new();
+                            let k = mk("k");
+                            ayize_rt_map_insert(m, k, v);
+                            ayize_rt_release(k.cast());
+                            let b = ayize_rt_box_map(m);
+                            ayize_rt_release(m.cast());
+                            b
+                        }
+                    };
+                    ayize_rt_val_release(v); // o contentor detém agora o filho
+                    v = next;
+                }
+                ayize_rt_val_release(v); // liberta 10⁶ níveis — iterativamente
+            })
+            .expect("spawn");
+        h.join().expect("release de 10^6 níveis não pode esgotar a pilha");
+        assert_eq!(ayize_rt_live_count(), base, "tudo libertado (leak-free)");
     }
 
     // ── Mapas e conjuntos (AEP-0019 Fase 4) ─────────────────────────────────────────
@@ -4920,6 +5048,20 @@ mod tests {
             ayize_rt_release(l.cast());
             ayize_rt_release(l2.cast());
         }
+    }
+
+    #[test]
+    fn print_depois_de_erro_nao_escreve_nem_conta() {
+        ayize_rt_effects_reset();
+        ayize_rt_dyn_error_clear();
+        ayize_rt_print_int(1);
+        assert_eq!(ayize_rt_effects(), 1);
+        ayize_rt_note_checked_flag(1); // um overflow pendente
+        ayize_rt_print_int(2);
+        ayize_rt_print_bool(1);
+        assert_eq!(ayize_rt_effects(), 1, "um print depois do erro não pode correr");
+        ayize_rt_dyn_error_clear();
+        ayize_rt_effects_reset();
     }
 
     #[test]

@@ -85,6 +85,8 @@ jobs:
           workspaces: ayize-lang
       - name: cargo clippy --features jit
         env:
+          # o llvm-sys 180.x (inkwell llvm18-0) lê LLVM_SYS_180_PREFIX; o 181 fica para compatibilidade.
+          LLVM_SYS_180_PREFIX: /usr/lib/llvm-18
           LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
         run: cargo clippy -p ayize-cli --all-targets --features jit -- -D warnings
 
@@ -141,6 +143,8 @@ jobs:
           workspaces: ayize-lang
       - name: cargo test jit_equivalence + aot_native --features jit
         env:
+          # o llvm-sys 180.x (inkwell llvm18-0) lê LLVM_SYS_180_PREFIX; o 181 fica para compatibilidade.
+          LLVM_SYS_180_PREFIX: /usr/lib/llvm-18
           LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
           # The LLVM JIT segfaults with thin-LTO; build it with LTO off (see CONTRIBUTING).
           CARGO_PROFILE_RELEASE_LTO: "off"

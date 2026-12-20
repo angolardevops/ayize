@@ -83,7 +83,7 @@ fn marshal_list_and_map_roundtrip() {
         let m = Value::Map(Rc::new(RefCell::new(vec![
             ("a".to_string(), Value::Int(1)),
             ("b".to_string(), Value::Bool(true)),
-        ])));
+        ].into())));
         let mv = value_to_ayvalue(&m);
         let mback = ayvalue_to_value(mv).unwrap();
         match &mback {
@@ -176,7 +176,7 @@ fn call_json_parse_then_index() {
 #[test]
 fn call_json_to_string() {
     unsafe {
-        let m = Value::Map(Rc::new(RefCell::new(vec![("a".to_string(), Value::Int(1))])));
+        let m = Value::Map(Rc::new(RefCell::new(vec![("a".to_string(), Value::Int(1))].into())));
         let av = value_to_ayvalue(&m);
         let r = call("json", "to_string", &[av]);
         let val = ayvalue_to_value(r).unwrap();

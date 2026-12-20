@@ -53,29 +53,85 @@ pub fn remove_dir_all(p: &str) -> std::io::Result<()> {
 
 /// Travessia recursiva: todos os caminhos de FICHEIRO sob `root`, ordenados.
 /// Base de `glob`, indexadores e ferramentas de build.
+///
+/// **Não segue symlinks** (como `filepath.WalkDir` do Go e o crate `walkdir`): um symlink
+/// é listado como entrada mas não se desce por ele. Antes `walk` seguia-os — um link
+/// para `/` ou um ciclo (`a/loop -> ..`) percorria o disco inteiro ou recursava até
+/// rebentar a pilha. Ver `walk_follow` para o opt-in.
 pub fn walk(root: &str) -> std::io::Result<Vec<String>> {
-    let mut out = Vec::new();
-    walk_into(Path::new(root), &mut out)?;
-    out.sort();
-    Ok(out)
+    walk_opts(root, false)
 }
 
-fn walk_into(dir: &Path, out: &mut Vec<String>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            walk_into(&path, out)?;
-        } else {
-            out.push(path.to_string_lossy().into_owned());
+/// `walk` que SEGUE symlinks para diretórios, com deteção de ciclos: um link que aponta
+/// para um diretório ancestral (pelo caminho canónico) é um `Err` (como o `walkdir`).
+pub fn walk_follow(root: &str) -> std::io::Result<Vec<String>> {
+    walk_opts(root, true)
+}
+
+fn walk_opts(root: &str, follow: bool) -> std::io::Result<Vec<String>> {
+    let mut out = Vec::new();
+    let root_id = std::fs::canonicalize(root)?;
+    // pilha explícita (sem recursão: árvores muito fundas não esgotam a pilha nativa);
+    // cada diretório leva a cadeia de ancestrais canónicos para detetar ciclos.
+    let mut stack: Vec<(std::path::PathBuf, Vec<std::path::PathBuf>)> = vec![(Path::new(root).to_path_buf(), vec![root_id])];
+    while let Some((dir, ancestors)) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let ft = entry.file_type()?; // NÃO segue o link
+            let is_dir = if ft.is_symlink() {
+                follow && std::fs::metadata(&path).map(|m| m.is_dir()).unwrap_or(false)
+            } else {
+                ft.is_dir()
+            };
+            if is_dir {
+                let id = std::fs::canonicalize(&path)?;
+                if ancestors.contains(&id) {
+                    return Err(std::io::Error::other(format!(
+                        "filesystem loop: '{}' points to its ancestor '{}'",
+                        path.display(),
+                        id.display()
+                    )));
+                }
+                let mut a = ancestors.clone();
+                a.push(id);
+                stack.push((path, a));
+            } else {
+                out.push(path.to_string_lossy().into_owned());
+            }
         }
     }
-    Ok(())
+    out.sort();
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::path;
+
+    #[cfg(unix)]
+    #[test]
+    fn audit_walk_nao_segue_symlinks_e_deteta_ciclos() {
+        let root = tmp_root(&format!("links_{}", std::process::id()));
+        let _ = remove_dir_all(&root);
+        create_dir_all(&path::join(&root, "d/sub")).unwrap();
+        std::fs::write(path::join(&root, "d/sub/f.txt"), "x").unwrap();
+        std::os::unix::fs::symlink(&root, path::join(&root, "d/loop")).unwrap(); // ciclo
+        std::os::unix::fs::symlink("/", path::join(&root, "d/slash")).unwrap();
+        std::os::unix::fs::symlink(path::join(&root, "d/sub"), path::join(&root, "alias")).unwrap();
+        // antes: seguia `loop` até rebentar a pilha (ou percorria `/` inteiro).
+        let got = walk(&root).unwrap();
+        let rel: Vec<String> = got.iter().map(|p| p[root.len() + 1..].to_string()).collect();
+        assert_eq!(rel, vec!["alias", "d/loop", "d/slash", "d/sub/f.txt"]);
+        // opt-in: segue, mas um ciclo é Err
+        assert!(walk_follow(&root).unwrap_err().to_string().contains("filesystem loop"));
+        std::fs::remove_file(path::join(&root, "d/loop")).unwrap();
+        std::fs::remove_file(path::join(&root, "d/slash")).unwrap();
+        let rel: Vec<String> = walk_follow(&root).unwrap().iter().map(|p| p[root.len() + 1..].to_string()).collect();
+        assert_eq!(rel, vec!["alias/f.txt", "d/sub/f.txt"]);
+        remove_dir_all(&root).unwrap();
+    }
 
     fn tmp_root(name: &str) -> String {
         let mut p = std::env::temp_dir();

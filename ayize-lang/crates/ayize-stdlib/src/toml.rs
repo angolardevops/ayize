@@ -26,6 +26,11 @@ pub fn parse(src: &str) -> Result<Json, String> {
     // Cabeçalhos `[a.b]` já definidos EXPLICITAMENTE: redefinir uma tabela é erro (TOML
     // 1.0 §Table) — antes as chaves eram fundidas em silêncio.
     let mut defined: Vec<Vec<String>> = Vec::new();
+    // Tabelas criadas por chaves pontuadas (`a.b = 1` cria `a`): não podem ser reabertas
+    // por um cabeçalho `[a]` (TOML 1.0 §Keys/§Table).
+    let mut dotted: Vec<Vec<String>> = Vec::new();
+    // Valores fechados (tabelas inline e arrays estáticos): não podem ser estendidos.
+    let mut frozen: Vec<Vec<String>> = Vec::new();
 
     loop {
         p.skip_ws_nl();
@@ -50,6 +55,21 @@ pub fn parse(src: &str) -> Result<Json, String> {
             if keys.is_empty() {
                 return Err(p.err("empty table header"));
             }
+            let ident = header_identity(&root, &keys);
+            if let Some(j) = (1..=ident.len()).find(|&j| is_frozen(&frozen, &ident[..j])) {
+                return Err(format!(
+                    "{}: `{}` is an inline table or static array and cannot be extended at line {at}",
+                    Code::E0563.as_str(),
+                    keys[..j].join(".")
+                ));
+            }
+            if !is_aot && dotted.contains(&ident) {
+                return Err(format!(
+                    "{}: table `[{}]` was already defined by dotted keys at line {at}",
+                    Code::E0563.as_str(),
+                    keys.join(".")
+                ));
+            }
             if is_aot {
                 // garante o array no pai e empurra uma nova tabela vazia.
                 let (parent, last) = keys.split_at(keys.len() - 1);
@@ -62,7 +82,6 @@ pub fn parse(src: &str) -> Result<Json, String> {
             } else {
                 // dentro de um array de tabelas, `[aot.sub]` pertence ao ÚLTIMO elemento:
                 // a unicidade é por elemento, por isso a chave inclui o nº de elementos.
-                let ident = header_identity(&root, &keys);
                 if defined.contains(&ident) {
                     return Err(format!("{}: table `[{}]` defined more than once at line {at}", Code::E0563.as_str(), keys.join(".")));
                 }
@@ -73,18 +92,102 @@ pub fn parse(src: &str) -> Result<Json, String> {
             path = keys;
             aot = is_aot;
         } else {
-            // chave = valor
-            let key = p.key()?;
+            // chave = valor, com chave possivelmente pontuada (`a.b.c = 1`).
+            let keys = p.key_path()?;
             p.skip_inline_ws();
             p.expect(b'=')?;
             p.skip_inline_ws();
             let val = p.value(0)?;
             p.skip_to_eol()?;
+            let (prefix, last) = keys.split_at(keys.len() - 1);
+            let mut full: Vec<String> = path.clone();
+            for k in prefix {
+                full.push(k.clone());
+                let ident = header_identity(&root, &full);
+                if is_frozen(&frozen, &ident) {
+                    return Err(format!(
+                        "{}: `{}` is an inline table or static array and cannot be extended at line {at}",
+                        Code::E0563.as_str(),
+                        full.join(".")
+                    ));
+                }
+                if defined.contains(&ident) {
+                    return Err(format!(
+                        "{}: dotted key cannot extend table `[{}]` defined elsewhere at line {at}",
+                        Code::E0563.as_str(),
+                        full.join(".")
+                    ));
+                }
+                if !dotted.contains(&ident) {
+                    dotted.push(ident);
+                }
+            }
+            let closed = matches!(val, Json::Object(_) | Json::Array(_));
             let tbl = table_mut(&mut root, &path, aot, &at)?;
-            insert(tbl, key, val, &at)?;
+            let tbl = table_mut(tbl, prefix, false, &at)?;
+            insert(tbl, last[0].clone(), val, &at)?;
+            if closed {
+                full.push(last[0].clone());
+                frozen.push(header_identity(&root, &full));
+            }
         }
     }
     Ok(Json::Object(root))
+}
+
+/// Dígitos na base `radix` com `_` só ENTRE dígitos (`1_000` sim; `1__0`, `_1`, `1_` não).
+fn underscores_ok(d: &str, radix: u32) -> bool {
+    !d.is_empty()
+        && !d.starts_with('_')
+        && !d.ends_with('_')
+        && !d.contains("__")
+        && d.chars().all(|c| c == '_' || c.is_digit(radix))
+}
+
+/// Data/hora RFC 3339 do TOML: `YYYY-MM-DD`, `HH:MM:SS[.frac]`, ou data + `T`/`t`/espaço +
+/// hora + offset opcional (`Z`/`z`/`±HH:MM`). Valida intervalos (mês, dia do mês, 24h…).
+fn valid_datetime(s: &str) -> bool {
+    let num = |t: &str| -> Option<u32> { (t.bytes().all(|b| b.is_ascii_digit()) && !t.is_empty()).then(|| t.parse().ok()).flatten() };
+    let date = |d: &str| -> bool {
+        if d.len() != 10 || &d[4..5] != "-" || &d[7..8] != "-" {
+            return false;
+        }
+        let (Some(y), Some(m), Some(dd)) = (num(&d[..4]), num(&d[5..7]), num(&d[8..10])) else { return false };
+        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+        let md = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        (1..=12).contains(&m) && dd >= 1 && dd <= md[m as usize - 1]
+    };
+    let hm = |t: &str| -> bool {
+        t.len() == 5 && &t[2..3] == ":" && num(&t[..2]).is_some_and(|h| h < 24) && num(&t[3..]).is_some_and(|m| m < 60)
+    };
+    let time = |t: &str| -> bool {
+        if t.len() < 8 || !hm(&t[..5]) || &t[5..6] != ":" || num(&t[6..8]).is_none_or(|x| x > 60) {
+            return false;
+        }
+        match &t[8..] {
+            "" => true,
+            frac => frac.starts_with('.') && num(&frac[1..]).is_some(),
+        }
+    };
+    if s.len() == 10 {
+        return date(s);
+    }
+    if !s.is_char_boundary(10) || s.len() < 11 {
+        return time(s);
+    }
+    let (d, rest) = s.split_at(10);
+    if !date(d) || !matches!(rest.as_bytes()[0], b'T' | b't' | b' ') {
+        return false;
+    }
+    let rest = &rest[1..];
+    let (t, off) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
+        (t, "")
+    } else if rest.len() > 6 && matches!(rest.as_bytes()[rest.len() - 6], b'+' | b'-') {
+        rest.split_at(rest.len() - 6)
+    } else {
+        (rest, "")
+    };
+    time(t) && (off.is_empty() || hm(&off[1..]))
 }
 
 /// Identidade de um cabeçalho `[a.b.c]` para detetar redefinições: o caminho, com cada
@@ -113,6 +216,17 @@ fn header_identity(root: &[(String, Json)], keys: &[String]) -> Vec<String> {
         }
     }
     out
+}
+
+/// `ident` está (ou atravessa até ao fim) um valor fechado? O último componente é
+/// comparado sem o sufixo `#n` de array de tabelas.
+fn is_frozen(frozen: &[Vec<String>], ident: &[String]) -> bool {
+    let strip = |s: &str| s.split('#').next().unwrap_or("").to_string();
+    frozen.iter().any(|f| {
+        f.len() == ident.len()
+            && f[..f.len() - 1] == ident[..ident.len() - 1]
+            && strip(&f[f.len() - 1]) == strip(&ident[ident.len() - 1])
+    })
 }
 
 fn insert(tbl: &mut Vec<(String, Json)>, key: String, val: Json, at: &str) -> Result<(), String> {
@@ -337,7 +451,7 @@ impl P<'_> {
             Some(b'[') => self.array(depth),
             Some(b'{') => self.inline_table(depth),
             Some(b't') | Some(b'f') => self.boolean(),
-            Some(c) if c == b'-' || c == b'+' || c.is_ascii_digit() => self.number(),
+            Some(c) if c == b'-' || c == b'+' || c == b'i' || c == b'n' || c.is_ascii_digit() => self.number(),
             _ => Err(self.err("expected a value")),
         }
     }
@@ -354,43 +468,73 @@ impl P<'_> {
         }
     }
 
+    /// Número, data/hora ou `inf`/`nan` — com a gramática ESTRITA do TOML 1.0: sem zeros
+    /// à esquerda (`07`), `_` só entre dígitos (`1__2` é erro), `0x`/`0o`/`0b` sem sinal,
+    /// datas/horas RFC 3339 validadas (guardadas como string). Antes `07`, `1__2` e
+    /// `1979-05-27T99:99:99Zgarbage` eram aceites.
     fn number(&mut self) -> Result<Json, String> {
         let start = self.pos;
-        let mut is_float = false;
-        while let Some(c) = self.peek() {
-            match c {
-                b'0'..=b'9' | b'+' | b'-' | b'_' => self.pos += 1,
-                b'.' | b'e' | b'E' => {
-                    is_float = true;
-                    self.pos += 1;
-                }
-                // datas/horas (ex.: 1979-05-27T07:32:00) → guardar como string
-                b':' | b'T' | b'Z' => {
-                    while matches!(self.peek(), Some(c) if c != b'\n' && c != b',' && c != b']' && c != b'}' && c != b'#') {
-                        self.pos += 1;
-                    }
-                    let s = String::from_utf8_lossy(&self.b[start..self.pos]).trim().to_string();
-                    return Ok(Json::Str(s));
-                }
-                _ => break,
+        let tok = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'+' | b'-' | b'.' | b':');
+        while matches!(self.peek(), Some(c) if tok(c)) {
+            self.pos += 1;
+        }
+        // `1979-05-27 07:32:00`: o espaço separa data e hora.
+        let date_like = |t: &[u8]| t.len() == 10 && t[4] == b'-' && t[7] == b'-';
+        if date_like(&self.b[start..self.pos])
+            && self.peek() == Some(b' ')
+            && self.b.get(self.pos + 1).is_some_and(|c| c.is_ascii_digit())
+            && self.b.get(self.pos + 3) == Some(&b':')
+        {
+            self.pos += 1;
+            while matches!(self.peek(), Some(c) if tok(c)) {
+                self.pos += 1;
             }
         }
-        let raw: String = String::from_utf8_lossy(&self.b[start..self.pos]).replace('_', "");
-        if is_float {
-            raw.parse::<f64>().map(Json::Num).map_err(|_| self.err(format!("invalid float `{raw}`")))
-        } else {
-            // inteiro exacto (preserva i64 grande); só cai para float se transbordar i64.
-            // inteiro exacto; fora do alcance i64 é ERRO (spec TOML) — nunca um float
-            // com perda de precisão em silêncio.
-            raw.parse::<i64>().map(Json::Int).map_err(|_| {
-                let digits = raw.strip_prefix(['+', '-']).unwrap_or(&raw);
-                if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
-                    self.err(format!("integer `{raw}` is out of the 64-bit range"))
-                } else {
-                    self.err(format!("invalid number `{raw}`"))
-                }
-            })
+        let raw = String::from_utf8_lossy(&self.b[start..self.pos]).into_owned();
+        if raw.contains(':') || date_like(raw.as_bytes()) {
+            return if valid_datetime(&raw) {
+                Ok(Json::Str(raw))
+            } else {
+                Err(self.err(format!("invalid date/time `{raw}`")))
+            };
         }
+        let unsigned = raw.strip_prefix(['+', '-']).unwrap_or(&raw);
+        match unsigned {
+            "inf" => return Ok(Json::Num(if raw.starts_with('-') { f64::NEG_INFINITY } else { f64::INFINITY })),
+            "nan" => return Ok(Json::Num(f64::NAN)),
+            _ => {}
+        }
+        for (pre, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+            if let Some(d) = raw.strip_prefix(pre) {
+                if !underscores_ok(d, radix) {
+                    return Err(self.err(format!("invalid number `{raw}`")));
+                }
+                return i64::from_str_radix(&d.replace('_', ""), radix)
+                    .map(Json::Int)
+                    .map_err(|_| self.err(format!("integer `{raw}` is out of the 64-bit range")));
+            }
+        }
+        let (mant, exp) = match unsigned.find(['e', 'E']) {
+            Some(i) => (&unsigned[..i], Some(&unsigned[i + 1..])),
+            None => (unsigned, None),
+        };
+        let (ip, fp) = match mant.find('.') {
+            Some(i) => (&mant[..i], Some(&mant[i + 1..])),
+            None => (mant, None),
+        };
+        let ok_int = underscores_ok(ip, 10) && (ip == "0" || !ip.starts_with('0'));
+        let ok_frac = fp.is_none_or(|f| underscores_ok(f, 10));
+        let ok_exp = exp.is_none_or(|e| underscores_ok(e.strip_prefix(['+', '-']).unwrap_or(e), 10));
+        if !(ok_int && ok_frac && ok_exp) {
+            return Err(self.err(format!("invalid number `{raw}`")));
+        }
+        let clean = raw.replace('_', "");
+        if fp.is_some() || exp.is_some() {
+            return clean.parse::<f64>().map(Json::Num).map_err(|_| self.err(format!("invalid float `{raw}`")));
+        }
+        // inteiro exacto; fora do alcance i64 é ERRO (spec TOML) — nunca um float
+        // com perda de precisão em silêncio.
+        clean.parse::<i64>().map(Json::Int).map_err(|_| self.err(format!("integer `{raw}` is out of the 64-bit range")))
     }
 
     fn array(&mut self, depth: usize) -> Result<Json, String> {
@@ -513,12 +657,29 @@ fn scalar(v: &Json) -> Result<String, String> {
                 if s.contains(['.', 'e', 'E', 'n', 'i']) { s } else { format!("{s}.0") }
             }
         }
-        Json::Str(s) => format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n")),
+        Json::Str(s) => {
+            // basic string: todo o carácter de controlo é escapado (senão o TOML é inválido).
+            let mut q = String::from("\"");
+            for c in s.chars() {
+                match c {
+                    '\\' => q.push_str("\\\\"),
+                    '"' => q.push_str("\\\""),
+                    '\n' => q.push_str("\\n"),
+                    '\t' => q.push_str("\\t"),
+                    '\r' => q.push_str("\\r"),
+                    c if c.is_control() => q.push_str(&format!("\\u{:04X}", c as u32)),
+                    c => q.push(c),
+                }
+            }
+            q.push('"');
+            q
+        }
         Json::Array(items) => {
             let parts: Result<Vec<String>, String> = items.iter().map(scalar).collect();
             format!("[{}]", parts?.join(", "))
         }
-        Json::Null => "\"\"".to_string(), // TOML não tem null; emite string vazia
+        // TOML não tem null: antes emitia `""` (o valor mudava de tipo em silêncio).
+        Json::Null => return Err(e("TOML has no null value; remove the key or use a sentinel")),
         Json::Object(_) => return Err(e("inline object serialization not supported here")),
     })
 }
@@ -669,5 +830,57 @@ mod audit_tests {
         assert!(parse("n = 9223372036854775807\n").is_ok());
         assert!(parse("n = 1.5\n").is_ok());
         assert!(parse("n = +-1\n").unwrap_err().contains("invalid number"));
+    }
+
+    #[test]
+    fn audit_numeros_e_datas_estritos() {
+        // antes: 07 → 7, 1__2 → 12, `99:99:99Zgarbage` → string.
+        for bad in ["07", "1__2", "_1", "1_", "+0x1F", "0x", "1.", ".5", "1e", "00.5",
+                    "1979-05-27T99:99:99Zgarbage", "2023-02-29", "1979-05-27T07:32", "24:00:00", "1979-13-01"] {
+            assert!(parse(&format!("a = {bad}\n")).is_err(), "{bad}");
+        }
+        let one = |src: &str| match parse(&format!("a = {src}\n")).unwrap() {
+            Json::Object(p) => p[0].1.clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(one("0xFF"), Json::Int(255));
+        assert_eq!(one("0o7"), Json::Int(7));
+        assert_eq!(one("0b101"), Json::Int(5));
+        assert_eq!(one("1_000"), Json::Int(1000));
+        assert_eq!(one("-0"), Json::Int(0));
+        assert_eq!(one("6.626e-34"), Json::Num(6.626e-34));
+        assert_eq!(one("-inf"), Json::Num(f64::NEG_INFINITY));
+        assert!(matches!(one("nan"), Json::Num(f) if f.is_nan()));
+        for dt in ["1979-05-27T07:32:00Z", "1979-05-27 07:32:00.999-07:00", "1979-05-27", "07:32:00", "2024-02-29t00:00:00+01:00"] {
+            assert_eq!(one(dt), Json::Str(dt.into()), "{dt}");
+        }
+    }
+
+    #[test]
+    fn audit_chaves_pontuadas() {
+        let v = parse("a.b = 1\na.c.d = 2\n\"x.y\" = 3\n").unwrap();
+        assert_eq!(crate::json::to_string(&v), r#"{"a":{"b":1,"c":{"d":2}},"x.y":3}"#);
+        // tabela criada por chaves pontuadas não pode ser reaberta por cabeçalho…
+        assert!(parse("a.b = 1\n[a]\nc = 2\n").unwrap_err().contains("dotted"));
+        assert!(parse("[f]\napple.color = 1\n[f.apple]\n").is_err());
+        // …mas sub-tabelas novas são válidas (exemplo do spec)
+        assert!(parse("[f]\napple.color = 1\n[f.apple.texture]\nsmooth = true\n").is_ok());
+        // tabelas inline e arrays estáticos são fechados
+        assert!(parse("a = {x = 1}\na.y = 2\n").is_err());
+        assert!(parse("a = {x = 1}\n[a.b]\n").is_err());
+        assert!(parse("a = [1]\n[[a]]\n").is_err());
+        assert!(parse("[a.b]\nx = 1\n[a]\nb.y = 2\n").is_err());
+        assert!(parse("a.b = 1\na.b = 2\n").unwrap_err().contains("duplicate"));
+        assert!(parse("a = 1\na.b = 2\n").is_err());
+    }
+
+    #[test]
+    fn audit_writer_nil_e_controlo() {
+        // antes: nil → `""` em silêncio.
+        let v = Json::Object(vec![("k".into(), Json::Null)]);
+        assert!(to_string(&v).unwrap_err().contains("no null"));
+        let v = Json::Object(vec![("k".into(), Json::Str("a\u{1}\tb".into()))]);
+        let out = to_string(&v).unwrap();
+        assert_eq!(parse(&out).unwrap(), v);
     }
 }

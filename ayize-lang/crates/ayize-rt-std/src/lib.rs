@@ -41,6 +41,22 @@ use ayize_rt::{
     TAG_SET, TAG_STR, TAG_TUPLE,
 };
 use std::cell::RefCell;
+
+/// Carimbo de ABI deste build da ponte (auditoria M2) — cobre as fontes deste crate, do
+/// `ayize-interp` e do `ayize-stdlib` (que a staticlib embute) e as features. O AOT exige-o (e o
+/// [`ayize_rt::ABI_STAMP`]) dentro da `libayize_rt_std.a` antes de a ligar.
+pub const ABI_STAMP: &str = concat!(
+    "AYIZE_RT_STD_ABI_STAMP/v1/ayize-rt-std/",
+    env!("CARGO_PKG_VERSION"),
+    "/",
+    env!("AYIZE_RT_STD_SRC_HASH"),
+    "\0"
+);
+
+/// Os bytes de [`ABI_STAMP`] embutidos na staticlib (ver `ayize_rt::AYIZE_RT_ABI_STAMP`).
+#[no_mangle]
+#[used]
+pub static AYIZE_RT_STD_ABI_STAMP: [u8; ABI_STAMP.len()] = ayize_rt::stamp_bytes(ABI_STAMP);
 use std::rc::Rc;
 
 /// Código de erro genérico de tipo/op inválido (E0510), alinhado com `ayize-interp/src/codes.rs`
@@ -86,7 +102,7 @@ fn code_of(msg: &str) -> i64 {
 /// # Safety
 /// `payload` tem de ser um `Box<Value>` tornado cru por `value_to_ayvalue` (via `Box::into_raw`),
 /// largado no máximo uma vez (garantido pelo refcount da célula).
-extern "C" fn object_drop(payload: *mut ()) {
+unsafe extern "C" fn object_drop(payload: *mut ()) {
     if payload.is_null() {
         return;
     }
@@ -102,7 +118,7 @@ extern "C" fn object_drop(payload: *mut ()) {
 ///
 /// # Safety
 /// `v` tem de ser um `AyValue::Object` válido (a célula guarda um `Box<Value>`).
-extern "C" fn object_display(v: AyValue) -> *mut AyStr {
+unsafe extern "C" fn object_display(v: AyValue) -> *mut AyStr {
     if v.tag != TAG_OBJECT {
         return std::ptr::null_mut();
     }
@@ -157,7 +173,8 @@ impl Drop for NativeClosureGuard {
     fn drop(&mut self) {
         // `closure` é um `AyValue` Closure retido em `ayvalue_to_native_closure`; largá-lo uma vez
         // (governado pelo `Rc` do `NativeClosure`) equilibra exactamente o `retain`.
-        ayize_rt_val_release(self.closure);
+        // SAFETY: `closure` é uma célula `AyClosure` viva que este guarda reteve (+1) e larga uma vez.
+        unsafe { ayize_rt_val_release(self.closure) };
     }
 }
 
@@ -385,7 +402,7 @@ unsafe fn ayvalue_to_value(v: AyValue) -> Result<Value, i64> {
                 let val = ayvalue_to_value(ayize_rt_map_val_at(m, i))?;
                 out.push((key, val));
             }
-            Ok(Value::Map(Rc::new(RefCell::new(out))))
+            Ok(Value::Map(Rc::new(RefCell::new(out.into()))))
         }
         TAG_SET => {
             let s = v.payload as usize as *const ayize_rt::AySet;
@@ -397,7 +414,7 @@ unsafe fn ayvalue_to_value(v: AyValue) -> Result<Value, i64> {
                 ayize_rt_val_release(e);
                 out.push(val?);
             }
-            Ok(Value::Set(Rc::new(RefCell::new(out))))
+            Ok(Value::Set(Rc::new(RefCell::new(out.into()))))
         }
         TAG_RESULT => {
             let is_ok = ayize_rt_result_is_ok(v) != 0;

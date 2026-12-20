@@ -1147,19 +1147,98 @@ fn apply_sql(schema: &mut SchemaDump, sql: &str) -> Result<u64, String> {
 fn apply_sql_params(schema: &mut SchemaDump, sql: &str, params: &[Cell]) -> Result<u64, String> {
     let mut toks = tokenize(sql)?;
     bind_params(&mut toks, params)?;
+    apply_tokens(schema, toks)
+}
+
+thread_local! {
+    /// Modo lote (`exec_many`): `Some(maior rowid por tabela)`; `None` fora de um lote.
+    static BATCH: std::cell::RefCell<Option<std::collections::HashMap<String, i64>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn batch_active() -> bool {
+    BATCH.with(|b| b.borrow().is_some())
+}
+fn batch_max(table: &str) -> Option<i64> {
+    BATCH.with(|b| b.borrow().as_ref().and_then(|m| m.get(&table.to_ascii_lowercase()).copied()))
+}
+fn batch_set_max(table: &str, v: i64) {
+    BATCH.with(|b| {
+        if let Some(m) = b.borrow_mut().as_mut() {
+            m.insert(table.to_ascii_lowercase(), v);
+        }
+    })
+}
+/// Qualquer statement que não seja INSERT pode baixar o maior rowid: invalida a cache.
+fn batch_invalidate() {
+    BATCH.with(|b| {
+        if let Some(m) = b.borrow_mut().as_mut() {
+            m.clear();
+        }
+    })
+}
+
+/// Liga o modo lote durante `f` (e desliga-o sempre no fim, mesmo em erro).
+fn with_batch<R>(f: impl FnOnce() -> R) -> R {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            BATCH.with(|b| *b.borrow_mut() = None);
+        }
+    }
+    BATCH.with(|b| *b.borrow_mut() = Some(std::collections::HashMap::new()));
+    let _g = Guard;
+    f()
+}
+
+/// Aplica uma sequência de statements já tokenizada. Toda a chamada é UMA transação (um
+/// só reescrever do ficheiro, tudo-ou-nada); `BEGIN [TRANSACTION]` … `COMMIT`/`END` são
+/// aceites e `ROLLBACK` desfaz até ao `BEGIN`. Um `BEGIN` sem `COMMIT` é erro (o sqlite3
+/// faria rollback ao fechar — aqui não se escreve nada em silêncio).
+fn apply_tokens(schema: &mut SchemaDump, toks: Vec<Tok>) -> Result<u64, String> {
     let mut p = P { t: toks, i: 0 };
     let mut affected = 0u64;
+    let mut txn: Option<(SchemaDump, u64)> = None;
     while p.peek().is_some() {
         // ignora `;` vazios
         if matches!(p.peek(), Some(Tok::Punct(';'))) {
             p.i += 1;
             continue;
         }
-        affected += apply_one(schema, &mut p)?;
+        if p.eat_kw("begin") {
+            let _ = p.eat_kw("deferred") || p.eat_kw("immediate") || p.eat_kw("exclusive");
+            let _ = p.eat_kw("transaction");
+            if txn.is_some() {
+                return Err("sqlite write: cannot start a transaction within a transaction".to_string());
+            }
+            txn = Some((schema.clone(), affected));
+        } else if p.eat_kw("commit") || p.eat_kw("end") {
+            let _ = p.eat_kw("transaction");
+            if txn.take().is_none() {
+                return Err("sqlite write: cannot commit - no transaction is active".to_string());
+            }
+        } else if p.eat_kw("rollback") {
+            let _ = p.eat_kw("transaction");
+            match txn.take() {
+                Some((snap, a)) => {
+                    *schema = snap;
+                    affected = a;
+                    batch_invalidate();
+                }
+                None => return Err("sqlite write: cannot rollback - no transaction is active".to_string()),
+            }
+        } else {
+            if !matches!(p.peek(), Some(Tok::Word(w)) if w.eq_ignore_ascii_case("insert")) {
+                batch_invalidate();
+            }
+            affected += apply_one(schema, &mut p)?;
+        }
         // consome o `;` terminador, se houver.
         if matches!(p.peek(), Some(Tok::Punct(';'))) {
             p.i += 1;
         }
+    }
+    if txn.is_some() {
+        return Err("sqlite write: transaction was not committed (add COMMIT; nothing was written)".to_string());
     }
     Ok(affected)
 }
@@ -1237,7 +1316,8 @@ fn check_without_rowid_pk(schema: &SchemaDump, table: &str) -> Result<(), String
         Some(pk) => pk,
         None => return Ok(()),
     };
-    let mut seen: Vec<Vec<Cell>> = Vec::new();
+    // ordena e compara vizinhas: O(n log n) (antes O(n²) — `seen.iter().any` por linha).
+    let mut keys: Vec<Vec<Cell>> = Vec::with_capacity(t.rows.len());
     for (_k, row) in &t.rows {
         let key: Vec<Cell> = pk.iter().map(|&i| row.get(i).cloned().unwrap_or(Cell::Null)).collect();
         if key.iter().any(|c| matches!(c, Cell::Null)) {
@@ -1245,12 +1325,11 @@ fn check_without_rowid_pk(schema: &SchemaDump, table: &str) -> Result<(), String
                 "sqlite write: NOT NULL constraint failed: PRIMARY KEY column of WITHOUT ROWID table `{table}`"
             ));
         }
-        if seen.iter().any(|k| keys_equal(k, &key)) {
-            return Err(format!(
-                "sqlite write: UNIQUE constraint failed: PRIMARY KEY of WITHOUT ROWID table `{table}`"
-            ));
-        }
-        seen.push(key);
+        keys.push(key);
+    }
+    keys.sort_by(|a, b| cmp_index_key_cols(a, b));
+    if keys.windows(2).any(|w| keys_equal(&w[0], &w[1])) {
+        return Err(format!("sqlite write: UNIQUE constraint failed: PRIMARY KEY of WITHOUT ROWID table `{table}`"));
     }
     Ok(())
 }
@@ -1783,6 +1862,8 @@ fn cmp_affinity(c: Cell, aff: Option<Affinity>) -> Cell {
 fn val_affinity(ve: &ValExpr, ctx: &EvalCtx) -> Option<Affinity> {
     match ve {
         ValExpr::Col(name) => (ctx.aff)(name),
+        // `(SELECT y …)` escalar: a afinidade da coluna projetada.
+        ValExpr::Scalar(sub) => ctx.db.and_then(|db| select_affinities(db, sub).ok()).and_then(|a| a.first().copied().flatten()),
         _ => None,
     }
 }
@@ -2049,22 +2130,23 @@ fn eval_expr(expr: &Expr, ctx: &EvalCtx) -> Result<Tri, String> {
         }
         Expr::In(o, rhs, negated) => {
             // `x IN (…)`: a afinidade de `x` (se for coluna) aplica-se aos dois lados.
-            let aff = val_affinity(o, ctx);
-            let v = cmp_affinity(eval_val(o, ctx)?, aff);
+            let mut aff = val_affinity(o, ctx);
+            let v = eval_val(o, ctx)?;
             // recolhe os valores candidatos do lado direito.
             let candidates: Vec<Cell> = match rhs {
-                InRhs::List(items) => items
-                    .iter()
-                    .map(|e| eval_val(e, ctx).map(|c| cmp_affinity(c, aff)))
-                    .collect::<Result<_, _>>()?,
+                InRhs::List(items) => items.iter().map(|e| eval_val(e, ctx)).collect::<Result<_, _>>()?,
                 InRhs::Sub(sub) => {
                     let db = ctx
                         .db
                         .ok_or("sqlite write: IN (subquery) is only supported inside SELECT")?;
+                    // `x IN (SELECT y …)`: afinidade de comparação entre `x` e `y`.
+                    aff = compare_affinity(aff, select_affinities(db, sub)?.first().copied().flatten());
                     let (_c, rows) = query_db(db, sub)?;
                     rows.iter().map(|r| r.first().cloned().unwrap_or(Cell::Null)).collect()
                 }
             };
+            let v = cmp_affinity(v, aff);
+            let candidates: Vec<Cell> = candidates.into_iter().map(|c| cmp_affinity(c, aff)).collect();
             // semântica ternária do IN: NULL no lado esquerdo → unknown; senão procura
             // igualdade; se não houver match mas existir um NULL no conjunto → unknown.
             let tri = if matches!(v, Cell::Null) {
@@ -2376,6 +2458,12 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
         let ncols = t.columns.len();
         let affs = column_affinities(&t.sql);
         let rows_before = t.rows.len();
+        // maior rowid e conjunto de rowids calculados UMA vez por statement (antes cada
+        // linha do VALUES fazia dois varrimentos O(n): `max_rowid` e o teste de duplicado).
+        // Num lote (`exec_many`) o maior rowid vem da cache do lote.
+        let deferred = batch_active();
+        let mut cur_max = batch_max(&name).unwrap_or_else(|| max_rowid(t));
+        let mut ids: Option<std::collections::HashSet<i64>> = None;
         let mut count = 0;
         loop {
             p.expect_punct('(')?;
@@ -2437,8 +2525,8 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                 // WITHOUT ROWID: não há rowid nem alias da ipk — guarda a linha tal-e-qual
                 // (os valores da PK vêm do utilizador). A chave `i64` é só sintética: a
                 // ordem real é imposta pela PK na serialização. Unicidade validada abaixo.
-                let synthetic = max_rowid(t) + 1;
-                t.rows.push((synthetic, row));
+                cur_max = cur_max.saturating_add(1);
+                t.rows.push((cur_max, row));
             } else {
                 // determina o rowid (com a regra AUTOINCREMENT quando aplicável).
                 let explicit_rowid = match t.ipk {
@@ -2447,7 +2535,10 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                 };
                 let rowid = match explicit_rowid {
                     Some(n) => {
-                        if t.rows.iter().any(|(r, _)| *r == n) {
+                        // em lote, rowids duplicados são verificados no fim (validate_constraints).
+                        let dup = !deferred
+                            && !ids.get_or_insert_with(|| t.rows.iter().map(|(r, _)| *r).collect()).insert(n);
+                        if dup {
                             return Err(format!(
                                 "sqlite write: UNIQUE constraint failed: {}.{}",
                                 t.name,
@@ -2457,7 +2548,7 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                         n
                     }
                     None => {
-                        let base = if autoinc { max_rowid(t).max(new_seq) } else { max_rowid(t) };
+                        let base = if autoinc { cur_max.max(new_seq) } else { cur_max };
                         base.checked_add(1).ok_or_else(|| {
                             format!("sqlite write: cannot allocate a new rowid for `{}` (largest rowid is already i64::MAX)", t.name)
                         })?
@@ -2468,6 +2559,10 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                 }
                 if let Some(i) = t.ipk {
                     row[i] = Cell::Int(rowid); // a coluna ipk reflete o rowid
+                }
+                cur_max = cur_max.max(rowid);
+                if let Some(set) = ids.as_mut() {
+                    set.insert(rowid);
                 }
                 t.rows.push((rowid, row));
             }
@@ -2480,6 +2575,12 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
         }
         if autoinc {
             set_seq(schema, &name, new_seq);
+        }
+        if deferred {
+            // lote: UNIQUE/PK/rowids validados UMA vez no fim (validate_constraints) — por
+            // statement seria O(N·n log n) para N linhas sobre n existentes.
+            batch_set_max(&name, cur_max);
+            return Ok(count);
         }
         // valida UNIQUE (índices) + PK de WITHOUT ROWID; em conflito desfaz as linhas
         // adicionadas e o seq (a escrita é atómica, mas o estado em memória deve ficar limpo
@@ -3345,12 +3446,75 @@ fn query_db(db: &Db, stmt: &SelectStmt) -> Result<(Vec<String>, Vec<Vec<Cell>>),
     Ok((out_names, out_rows))
 }
 
+/// Colunas (com afinidade) de uma fonte, SEM carregar as linhas.
+fn source_cols(db: &Db, s: &Source) -> Result<Vec<JoinCol>, String> {
+    if let Some(sub) = &s.subquery {
+        let names = select_names_only(db, sub)?;
+        let affs = select_affinities(db, sub)?;
+        Ok(names
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| JoinCol { alias: s.alias.clone(), name: c, aff: affs.get(i).copied().flatten() })
+            .collect())
+    } else {
+        let names = db.columns(&s.table)?;
+        let affs = db.affinities(&s.table)?;
+        Ok(names
+            .iter()
+            .enumerate()
+            .map(|(i, c)| JoinCol { alias: s.alias.clone(), name: c.clone(), aff: affs.get(i).copied() })
+            .collect())
+    }
+}
+
+/// Nº/nomes das colunas de saída de um SELECT (só para alinhar as afinidades).
+fn select_names_only(db: &Db, stmt: &SelectStmt) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut all = source_cols(db, &stmt.from)?;
+    for j in &stmt.joins {
+        all.extend(source_cols(db, &j.src)?);
+    }
+    for it in &stmt.items {
+        match it {
+            SelItem::Star => out.extend(all.iter().map(|c| c.name.clone())),
+            SelItem::QualStar(a) => out.extend(all.iter().filter(|c| c.alias.eq_ignore_ascii_case(a)).map(|c| c.name.clone())),
+            SelItem::Expr { expr, out: o } => out.push(o.clone().unwrap_or_else(|| item_default_name(expr))),
+        }
+    }
+    Ok(out)
+}
+
+/// Afinidade de cada coluna de saída de um SELECT: `*`/`a.*` e referências simples a
+/// colunas herdam a da coluna de origem; outras expressões não têm afinidade.
+fn select_affinities(db: &Db, stmt: &SelectStmt) -> Result<Vec<Option<Affinity>>, String> {
+    let mut all = source_cols(db, &stmt.from)?;
+    for j in &stmt.joins {
+        all.extend(source_cols(db, &j.src)?);
+    }
+    let mut out = Vec::new();
+    for it in &stmt.items {
+        match it {
+            SelItem::Star => out.extend(all.iter().map(|c| c.aff)),
+            SelItem::QualStar(a) => out.extend(all.iter().filter(|c| c.alias.eq_ignore_ascii_case(a)).map(|c| c.aff)),
+            SelItem::Expr { expr: ValExpr::Col(name), .. } => out.push(resolve_col(&all, name).ok().and_then(|i| all[i].aff)),
+            SelItem::Expr { .. } => out.push(None),
+        }
+    }
+    Ok(out)
+}
+
 /// Carrega uma fonte (tabela real ou subconsulta `(SELECT…) AS s`) → (linhas, colunas com alias).
 fn load_source(db: &Db, s: &Source) -> Result<(Vec<Vec<Cell>>, Vec<JoinCol>), String> {
     if let Some(sub) = &s.subquery {
         let (sub_cols, sub_rows) = query_db(db, sub)?;
-        let cols: Vec<JoinCol> =
-            sub_cols.iter().map(|c| JoinCol { alias: s.alias.clone(), name: c.clone(), aff: None }).collect();
+        // afinidade das colunas da subconsulta = a da expressão projetada (uma coluna
+        // simples herda a da tabela de origem), como no SQLite.
+        let affs = select_affinities(db, sub)?;
+        let cols: Vec<JoinCol> = sub_cols
+            .iter()
+            .enumerate()
+            .map(|(i, c)| JoinCol { alias: s.alias.clone(), name: c.clone(), aff: affs.get(i).copied().flatten() })
+            .collect();
         Ok((sub_rows, cols))
     } else {
         let names = db.columns(&s.table)?;
@@ -3813,11 +3977,23 @@ fn compute_agg(
 }
 
 /// HAVING no caminho agrupado: avalia o predicado com agregados calculados sobre o grupo.
+/// Afinidade de uma expressão no contexto agrupado (HAVING): coluna real → a dela.
+fn grouped_affinity(e: &ValExpr, cols: &[JoinCol], db: &Db) -> Option<Affinity> {
+    match e {
+        ValExpr::Col(name) => resolve_col(cols, name).ok().and_then(|i| cols[i].aff),
+        ValExpr::Scalar(sub) => select_affinities(db, sub).ok().and_then(|a| a.first().copied().flatten()),
+        _ => None,
+    }
+}
+
 fn eval_having_grouped(expr: &Expr, grows: &[Vec<Cell>], cols: &[JoinCol], db: &Db, rep: &[Cell], named: &[(String, Cell)]) -> Result<Tri, String> {
     match expr {
         Expr::Cmp(l, op, r) => {
-            let a = eval_grouped_val(l, grows, cols, db, rep, named)?;
-            let b = eval_grouped_val(r, grows, cols, db, rep, named)?;
+            // afinidade como no WHERE: só uma referência simples a uma coluna REAL a tem
+            // (um alias de saída de um agregado não tem afinidade).
+            let aff = compare_affinity(grouped_affinity(l, cols, db), grouped_affinity(r, cols, db));
+            let a = cmp_affinity(eval_grouped_val(l, grows, cols, db, rep, named)?, aff);
+            let b = cmp_affinity(eval_grouped_val(r, grows, cols, db, rep, named)?, aff);
             Ok(cmp_to_tri(*op, &a, &b))
         }
         Expr::IsNull(o, negated) => {
@@ -3837,6 +4013,7 @@ fn eval_having_grouped(expr: &Expr, grows: &[Vec<Cell>], cols: &[JoinCol], db: &
             }
         }
         Expr::In(o, rhs, negated) => {
+            let mut aff = grouped_affinity(o, cols, db);
             let v = eval_grouped_val(o, grows, cols, db, rep, named)?;
             let candidates: Vec<Cell> = match rhs {
                 InRhs::List(items) => items
@@ -3844,10 +4021,13 @@ fn eval_having_grouped(expr: &Expr, grows: &[Vec<Cell>], cols: &[JoinCol], db: &
                     .map(|e| eval_grouped_val(e, grows, cols, db, rep, named))
                     .collect::<Result<_, _>>()?,
                 InRhs::Sub(sub) => {
+                    aff = compare_affinity(aff, select_affinities(db, sub)?.first().copied().flatten());
                     let (_c, rows) = query_db(db, sub)?;
                     rows.iter().map(|r| r.first().cloned().unwrap_or(Cell::Null)).collect()
                 }
             };
+            let v = cmp_affinity(v, aff);
+            let candidates: Vec<Cell> = candidates.into_iter().map(|c| cmp_affinity(c, aff)).collect();
             let tri = if matches!(v, Cell::Null) {
                 Tri::Unknown
             } else {
@@ -3993,6 +4173,31 @@ pub fn exec_params(path: &str, sql: &str, params: &[Cell]) -> Result<u64, String
         let affected = apply_sql_params(schema, sql, params)?;
         // Caminho rápido: se a mutação não alterou nada (UPDATE/DELETE sem linhas,
         // `CREATE … IF NOT EXISTS` existente), não reescreve o ficheiro.
+        if *schema == before {
+            return Ok((affected, false));
+        }
+        validate_constraints(schema)?;
+        check_modified_tables(&before, schema)?;
+        Ok((affected, true))
+    })
+}
+
+/// `executemany`: aplica o MESMO statement uma vez por linha de `rows` (cada uma ligada
+/// aos `?`), tudo numa só transação e num só reescrever do ficheiro. É o caminho para
+/// cargas em massa: N chamadas a `exec_params` custam N reescritas completas da BD.
+pub fn exec_many(path: &str, sql: &str, rows: &[Vec<Cell>]) -> Result<u64, String> {
+    let toks = tokenize(sql)?;
+    write_txn(path, true, false, |schema| {
+        let before = schema.clone();
+        let mut affected = 0u64;
+        with_batch(|| -> Result<(), String> {
+            for row in rows {
+                let mut t = toks.clone();
+                bind_params(&mut t, row)?;
+                affected += apply_tokens(schema, t)?;
+            }
+            Ok(())
+        })?;
         if *schema == before {
             return Ok((affected, false));
         }
@@ -5812,6 +6017,94 @@ mod tests {
             }
         }
         assert_integrity(&path);
+    }
+
+    #[test]
+    fn audit_having_and_subquery_affinity_match_sqlite3() {
+        let dir = audit_dir("aff2");
+        let path = dir.join("h.db");
+        let p = path.to_str().unwrap();
+        exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY, g TEXT, n INT)").unwrap();
+        exec(p, "INSERT INTO t VALUES (1, '1', 5), (2, '1', 6), (3, '2', 7)").unwrap();
+        let cases = [
+            ("SELECT g, SUM(n) FROM t GROUP BY g HAVING g = 1", "1|11"),
+            ("SELECT g FROM t GROUP BY g HAVING g IN (2)", "2"),
+            ("SELECT id FROM (SELECT id, g FROM t) AS s WHERE g = 2", "3"),
+            ("SELECT id FROM (SELECT * FROM t) AS s WHERE n = '6'", "2"),
+            ("SELECT id FROM t WHERE id IN (SELECT g FROM t) ORDER BY id", "1\n2"),
+            ("SELECT id FROM t WHERE id = (SELECT g FROM t WHERE id = 3)", "2"),
+        ];
+        for (q, want) in cases {
+            let (_c, rows) = query(p, q).unwrap_or_else(|e| panic!("{q}: {e}"));
+            assert_eq!(render_rows(&rows), want, "ayize: {q}");
+            if let Some(got) = sqlite3(&path, q) {
+                assert_eq!(got, want, "sqlite3 oracle disagrees for: {q}");
+            }
+        }
+    }
+
+    #[test]
+    fn audit_batches_are_one_rewrite_and_scale() {
+        let dir = audit_dir("batch");
+        let path = dir.join("b.db");
+        let p = path.to_str().unwrap();
+        exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY, email TEXT UNIQUE, n INT)").unwrap();
+        // 60k linhas num só exec_many (antes: 60k reescritas, ou um VALUES com O(k·n))
+        let rows: Vec<Vec<Cell>> = (1..=60_000).map(|i| vec![Cell::Text(format!("u{i}@x.ao")), Cell::Int(i)]).collect();
+        let t0 = std::time::Instant::now();
+        assert_eq!(exec_many(p, "INSERT INTO t (email, n) VALUES (?, ?)", &rows).unwrap(), 60_000);
+        let bulk = t0.elapsed();
+        assert!(bulk < std::time::Duration::from_secs(20), "bulk load took {bulk:?}");
+        // uma INSERT avulsa sobre 60k linhas com UNIQUE (antes 3.9 s com o teste O(n²))
+        let t0 = std::time::Instant::now();
+        exec(p, "INSERT INTO t (email, n) VALUES ('new@x.ao', 0)").unwrap();
+        let one = t0.elapsed();
+        assert!(one < std::time::Duration::from_secs(5), "single insert took {one:?}");
+        eprintln!("exec_many 60k rows: {bulk:?}; one INSERT at 60k rows: {one:?}");
+        // um lote com um duplicado falha INTEIRO e o ficheiro fica intacto
+        let before = std::fs::read(&path).unwrap();
+        let bad = vec![vec![Cell::Text("a@x".into()), Cell::Int(1)], vec![Cell::Text("u5@x.ao".into()), Cell::Int(2)]];
+        assert!(exec_many(p, "INSERT INTO t (email, n) VALUES (?, ?)", &bad).unwrap_err().contains("UNIQUE"));
+        let dup_id = vec![vec![Cell::Int(7), Cell::Text("z@x".into())]];
+        assert!(exec_many(p, "INSERT INTO t (id, email) VALUES (?, ?)", &dup_id).unwrap_err().contains("UNIQUE"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        // rowids alocados como no sqlite3 mesmo com DELETE no meio do lote
+        exec(p, "CREATE TABLE r (id INTEGER PRIMARY KEY, v INT)").unwrap();
+        let ops = vec![vec![Cell::Int(1)], vec![Cell::Int(2)], vec![Cell::Int(3)]];
+        exec_many(p, "INSERT INTO r (v) VALUES (?); DELETE FROM r WHERE v = 3", &ops).unwrap();
+        let (_c, got) = query(p, "SELECT id, v FROM r ORDER BY id").unwrap();
+        assert_eq!(got, vec![vec![Cell::Int(1), Cell::Int(1)], vec![Cell::Int(2), Cell::Int(2)]]);
+        // BEGIN/COMMIT/ROLLBACK dentro de um exec
+        exec(p, "BEGIN; INSERT INTO r (v) VALUES (10); ROLLBACK; BEGIN TRANSACTION; INSERT INTO r (v) VALUES (11); COMMIT").unwrap();
+        let (_c, got) = query(p, "SELECT v FROM r WHERE v >= 10").unwrap();
+        assert_eq!(got, vec![vec![Cell::Int(11)]]);
+        assert!(exec(p, "BEGIN; INSERT INTO r (v) VALUES (12)").unwrap_err().contains("not committed"));
+        assert!(exec(p, "COMMIT").is_err());
+        assert_integrity(&path);
+        if let Some(n) = sqlite3(&path, "SELECT count(*) FROM t") {
+            assert_eq!(n, "60001");
+        }
+    }
+
+    #[test]
+    fn audit_without_rowid_pk_check_is_not_quadratic() {
+        let mut t = TableDump {
+            name: "w".into(),
+            sql: "CREATE TABLE w (k INT PRIMARY KEY, v INT) WITHOUT ROWID".into(),
+            columns: vec!["k".into(), "v".into()],
+            ipk: None,
+            autoincrement: false,
+            without_rowid_pk: Some(vec![0]),
+            defaults: Vec::new(),
+            not_null: Vec::new(),
+            rows: (0..100_000).map(|i| (i, vec![Cell::Int(i), Cell::Int(0)])).collect(),
+        };
+        let schema = |t: &TableDump| SchemaDump { tables: vec![t.clone()], indexes: Vec::new(), extra: Vec::new(), sequences: Vec::new() };
+        let t0 = std::time::Instant::now();
+        assert!(check_without_rowid_pk(&schema(&t), "w").is_ok());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+        t.rows.push((100_000, vec![Cell::Int(5), Cell::Int(1)]));
+        assert!(check_without_rowid_pk(&schema(&t), "w").unwrap_err().contains("UNIQUE"));
     }
 
     #[test]

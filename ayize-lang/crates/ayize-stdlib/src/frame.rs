@@ -1145,7 +1145,12 @@ fn cmp_cell(a: &Cell, b: &Cell) -> std::cmp::Ordering {
         (Cell::Null, _) => Ordering::Greater, // nulos no fim
         (_, Cell::Null) => Ordering::Less,
         _ => match (a.as_f64(), b.as_f64()) {
-            (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
+            // ordem TOTAL: NaN depois dos números (antes de Null), como o pandas;
+            // `partial_cmp→Equal` tornava o sort inconsistente.
+            (Some(x), Some(y)) => match (x.is_nan(), y.is_nan()) {
+                (false, false) => x.total_cmp(&y),
+                (a, b) => a.cmp(&b),
+            },
             _ => match (a, b) {
                 (Cell::Str(x), Cell::Str(y)) => x.cmp(y),
                 _ => Ordering::Equal,
@@ -1357,7 +1362,9 @@ pub fn col_str_split_get(col: &[Cell], sep: &str, i: usize) -> Result<Vec<Cell>,
 /// Extrai as células numéricas não-nulas como `f64` — o MESMO filtro `as_f64` de
 /// `aggregate` (skip-Null coerente entre stats de coluna e group_by/pivot).
 pub fn col_numeric(col: &[Cell]) -> Vec<f64> {
-    col.iter().filter_map(Cell::as_f64).collect()
+    // NaN conta como "em falta" no Frame (skipna do pandas), como o Null — o módulo
+    // `stats` sobre listas, esse, propaga NaN (como o numpy).
+    col.iter().filter_map(Cell::as_f64).filter(|x| !x.is_nan()).collect()
 }
 
 /// Mediana skip-Null (kernel de `stats`). `None` = zero células numéricas.
@@ -1549,7 +1556,7 @@ fn aggregate(col: &[Cell], rows: &[usize], op: &str) -> Cell {
     if op == "count" {
         return Cell::Int(rows.iter().filter(|&&r| col[r] != Cell::Null).count() as i64);
     }
-    let nums: Vec<f64> = rows.iter().filter_map(|&r| col[r].as_f64()).collect();
+    let nums: Vec<f64> = rows.iter().filter_map(|&r| col[r].as_f64()).filter(|x| !x.is_nan()).collect();
     if nums.is_empty() {
         return Cell::Null;
     }
@@ -2518,6 +2525,19 @@ mod audit_csv_tests {
         // NaN aceite numa coluna numérica, mas um nome "Nan" sozinho continua string
         assert!(matches!(col(&["1.5", "NaN"])[1], Cell::Float(f) if f.is_nan()));
         assert_eq!(col(&["Nan", "Inf"]), strs(&["Nan", "Inf"]));
+    }
+
+    #[test]
+    fn audit_nan_no_frame_e_skipna() {
+        let c = vec![Cell::Float(f64::NAN), Cell::Float(1.0), Cell::Float(3.0), Cell::Null];
+        assert_eq!(agg_column(&c, "max").unwrap(), Cell::Float(3.0));
+        assert_eq!(agg_column(&c, "mean").unwrap(), Cell::Float(2.0));
+        assert_eq!(col_median(&c), Some(2.0));
+        let mut v = c.clone();
+        v.sort_by(cmp_cell);
+        assert_eq!(v[0], Cell::Float(1.0));
+        assert!(matches!(v[2], Cell::Float(f) if f.is_nan()));
+        assert_eq!(v[3], Cell::Null);
     }
 
     #[test]

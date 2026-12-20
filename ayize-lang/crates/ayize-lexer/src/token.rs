@@ -7,6 +7,16 @@
 
 use logos::{Lexer, Logos};
 
+/// Literal inteiro decimal. `2^63` (o módulo de `i64::MIN`) vira `i64::MIN` — ver o
+/// comentário em `Token::Int`; acima disso é erro de lexing (como antes).
+fn lex_int(lex: &mut Lexer<Token>) -> Option<i64> {
+    match lex.slice().parse::<u64>().ok()? {
+        n if n <= i64::MAX as u64 => Some(n as i64),
+        n if n == i64::MIN.unsigned_abs() => Some(i64::MIN),
+        _ => None,
+    }
+}
+
 /// Lê uma string `"..."` a partir da aspa de abertura (já consumida). Suporta
 /// interpolação `${...}` com aspas lá dentro: dentro de um `${...}` (chavetas
 /// balanceadas) uma `"` abre/fecha uma string ANINHADA e não termina a exterior.
@@ -147,7 +157,11 @@ pub enum Token {
     #[regex(r"[0-9]+\.[0-9]+([eE][+-]?[0-9]+)?", |lex| lex.slice().parse::<f64>().ok())]
     #[regex(r"[0-9]+[eE][+-]?[0-9]+", |lex| lex.slice().parse::<f64>().ok(), priority = 3)]
     Float(f64),
-    #[regex(r"[0-9]+", |lex| lex.slice().parse::<i64>().ok())]
+    // O literal é sempre NÃO-negativo (o `-` é um operador). `9223372036854775808`
+    // (= 2^63, só válido como `-9223372036854775808` = `i64::MIN`) é lexado como
+    // `Int(i64::MIN)` — um valor que nenhum outro literal produz — e o parser aceita-o
+    // SÓ logo a seguir a um `-` unário (erro claro em qualquer outro sítio).
+    #[regex(r"[0-9]+", lex_int)]
     Int(i64),
     // A string inteira, incl. interpolação ${...} — partida depois (ver interp.rs).
     // Um callback (não uma regex) porque dentro de `${...}` pode haver aspas: em

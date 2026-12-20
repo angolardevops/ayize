@@ -1,0 +1,25 @@
+false
+Ok([[foobar, 2]])
+false
+Ok([{id: 1, name: ana}, {id: 2}])
+false
+false
+Ok({a: 31, b: 15, c: nan, d: 9223372036854775808})
+false
+false
+false
+Ok({h: 255, o: 7, b: 1, d: 1979-05-27T07:32:00Z, site: {name: x}})
+false
+NaN
+NaN
+NaN
+3.0
+false
+false
+Ok([65])
+Err(E0563: 'tok.table': 8 data bytes do not match shape [5, 8] × F64 (320 bytes))
+Ok(0)
+Ok(3)
+false
+Ok(0)
+Ok([{id: 1, email: a@x}, {id: 2, email: b@x}, {id: 3, email: c@x}])
