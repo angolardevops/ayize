@@ -52,6 +52,6 @@ no `small`, cerca de 102–110 J de CPU, 1,4–1,5 J de DRAM e 0,1 J de GPU por 
 
 - GPU (wgpu e CUDA): build com `--features gpu` / `gpu-cuda`. Os matmuls grandes passam pela GPU;
   o resto do passo continua no CPU.
-- Energia em GPU NVIDIA (NVML, por implementar) e em Linux com RAPL (implementado, por validar em
-  hardware com contadores legíveis).
+- Energia em GPU NVIDIA (NVML) e em Linux com RAPL: ambos implementados, nenhum ainda validado
+  em hardware.
 - Preset GPT-2 124M (portão G2).

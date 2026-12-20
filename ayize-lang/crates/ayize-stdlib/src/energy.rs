@@ -3,15 +3,18 @@
 //! estimativa (TDP × tempo) nunca entra aqui, e um sensor ausente é um **erro com a causa**, não
 //! um zero.
 //!
-//! Fontes, carregadas em runtime e sem dependências:
+//! Fontes, carregadas em runtime e sem dependências — um medidor junta **todas** as que
+//! existirem na máquina (ex.: RAPL para o CPU + NVML para as GPUs NVIDIA):
 //! - **IOReport** (macOS, Apple Silicon): o grupo "Energy Model" do `libIOReport.dylib`, o mesmo
 //!   que alimenta o `powermetrics`, mas sem `sudo`. Domínios: CPU, GPU, ANE, DRAM.
 //! - **RAPL** (Linux, Intel/AMD): contadores `energy_uj` em `/sys/class/powercap`. Muitas
 //!   distribuições só os deixam ler a root; nesse caso o erro diz isso mesmo.
-//! - **NVML** (NVIDIA) fica para a fatia seguinte; até lá a energia da GPU NVIDIA não é medida.
+//! - **NVML** (GPUs NVIDIA, Linux): `nvmlDeviceGetTotalEnergyConsumption` do `libnvidia-ml`,
+//!   carregado por `dlopen` (vem com o driver; sem driver, a fonte simplesmente não existe).
+//!   Exige Volta ou mais recente; GPUs sem suporte são listadas como indisponíveis.
 //!
-//! Âmbito honesto: os contadores são do **pacote/SoC inteiro**, não do processo — incluem o que
-//! mais estiver a correr na máquina. Quem reporta deve dizê-lo (ver [`Meter::scope`]).
+//! Âmbito honesto: os contadores são do **pacote/SoC/GPU inteiros**, não do processo — incluem o
+//! que mais estiver a correr na máquina. Quem reporta deve dizê-lo (ver [`Meter::scope`]).
 
 use std::path::{Path, PathBuf};
 
@@ -27,96 +30,151 @@ pub fn total_joules(domains: &[Domain]) -> f64 {
     domains.iter().map(|d| d.joules).sum()
 }
 
-/// Um medidor de energia aberto sobre a melhor fonte disponível.
+/// Um medidor de energia sobre todas as fontes disponíveis nesta máquina.
 pub struct Meter {
-    inner: Inner,
+    sources: Vec<Source>,
+    unavailable: Vec<String>,
 }
 
 /// Uma amostra opaca dos contadores; só serve para [`Meter::delta`].
 pub struct Sample {
-    inner: SampleInner,
+    parts: Vec<SampleInner>,
 }
 
-enum Inner {
+enum Source {
     Rapl(Rapl),
     #[cfg(target_os = "macos")]
     IoReport(ioreport::IoReport),
+    #[cfg(target_os = "linux")]
+    Nvml(nvml::Nvml),
 }
 
 enum SampleInner {
     Rapl(Vec<u64>),
     #[cfg(target_os = "macos")]
     IoReport(ioreport::RawSample),
+    #[cfg(target_os = "linux")]
+    Nvml(Vec<u64>),
 }
 
 impl Meter {
-    /// Abre a primeira fonte disponível nesta máquina. `Err` explica porque não há medição
-    /// (plataforma sem fonte, permissões, contador ausente) — nunca devolve um medidor falso.
+    /// Abre todas as fontes disponíveis. `Err` só se não houver **nenhuma**, e explica porquê
+    /// para cada uma (plataforma, permissões, driver) — nunca devolve um medidor falso.
     pub fn open() -> Result<Meter, String> {
-        let mut razoes = Vec::new();
+        let mut sources = Vec::new();
+        let mut unavailable = Vec::new();
         #[cfg(target_os = "macos")]
         match ioreport::IoReport::open() {
-            Ok(m) => {
-                return Ok(Meter {
-                    inner: Inner::IoReport(m),
-                })
-            }
-            Err(e) => razoes.push(format!("IOReport: {e}")),
+            Ok(m) => sources.push(Source::IoReport(m)),
+            Err(e) => unavailable.push(format!("IOReport: {e}")),
         }
         match Rapl::open_at(Path::new(RAPL_ROOT)) {
-            Ok(r) => {
-                return Ok(Meter {
-                    inner: Inner::Rapl(r),
-                })
-            }
-            Err(e) => razoes.push(format!("RAPL: {e}")),
+            Ok(r) => sources.push(Source::Rapl(r)),
+            Err(e) => unavailable.push(format!("RAPL: {e}")),
         }
-        razoes.push("NVML: ainda não implementado (ADR-0010, fatia seguinte)".into());
-        Err(format!(
-            "no energy sensor available — {}",
-            razoes.join("; ")
-        ))
+        #[cfg(target_os = "linux")]
+        match nvml::Nvml::open() {
+            Ok((n, skipped)) => {
+                unavailable.extend(skipped.into_iter().map(|s| format!("NVML: {s}")));
+                sources.push(Source::Nvml(n));
+            }
+            Err(e) => unavailable.push(format!("NVML: {e}")),
+        }
+        #[cfg(not(target_os = "linux"))]
+        unavailable.push("NVML: only supported on Linux for now".into());
+        if sources.is_empty() {
+            return Err(format!(
+                "no energy sensor available — {}",
+                unavailable.join("; ")
+            ));
+        }
+        Ok(Meter {
+            sources,
+            unavailable,
+        })
     }
 
-    /// Nome da fonte (`"ioreport"`, `"rapl"`).
-    pub fn source(&self) -> &'static str {
-        match &self.inner {
-            Inner::Rapl(_) => "rapl",
-            #[cfg(target_os = "macos")]
-            Inner::IoReport(_) => "ioreport",
-        }
+    /// Nomes das fontes activas, juntos por `+` (ex.: `"rapl+nvml"`).
+    pub fn source(&self) -> String {
+        self.sources
+            .iter()
+            .map(|s| match s {
+                Source::Rapl(_) => "rapl",
+                #[cfg(target_os = "macos")]
+                Source::IoReport(_) => "ioreport",
+                #[cfg(target_os = "linux")]
+                Source::Nvml(_) => "nvml",
+            })
+            .collect::<Vec<_>>()
+            .join("+")
     }
 
     /// O que os contadores cobrem — para quem publica o número saber o que está a afirmar.
-    pub fn scope(&self) -> &'static str {
-        match &self.inner {
-            Inner::Rapl(_) => "package (RAPL): whole CPU package(s) and DRAM where exposed; includes other processes",
-            #[cfg(target_os = "macos")]
-            Inner::IoReport(_) => "SoC (IOReport Energy Model): CPU+GPU+ANE+DRAM; includes other processes",
-        }
+    pub fn scope(&self) -> String {
+        self.sources
+            .iter()
+            .map(|s| match s {
+                Source::Rapl(_) => {
+                    "package (RAPL): whole CPU package(s) and DRAM where exposed".to_string()
+                }
+                #[cfg(target_os = "macos")]
+                Source::IoReport(_) => "SoC (IOReport Energy Model): CPU+GPU+ANE+DRAM".to_string(),
+                #[cfg(target_os = "linux")]
+                Source::Nvml(n) => format!("GPU board (NVML): {}", n.describe()),
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+            + "; includes other processes"
     }
 
-    /// Lê os contadores agora.
+    /// Fontes ou dispositivos que existem mas não puderam ser medidos, com a razão (ex.: uma
+    /// GPU anterior a Volta, RAPL só para root). Não é um erro: só não entra na soma.
+    pub fn unavailable(&self) -> &[String] {
+        &self.unavailable
+    }
+
+    /// Lê os contadores de todas as fontes agora.
     pub fn sample(&self) -> Result<Sample, String> {
-        let inner = match &self.inner {
-            Inner::Rapl(r) => SampleInner::Rapl(r.read()?),
-            #[cfg(target_os = "macos")]
-            Inner::IoReport(m) => SampleInner::IoReport(m.sample()?),
-        };
-        Ok(Sample { inner })
+        let parts = self
+            .sources
+            .iter()
+            .map(|s| {
+                Ok(match s {
+                    Source::Rapl(r) => SampleInner::Rapl(r.read()?),
+                    #[cfg(target_os = "macos")]
+                    Source::IoReport(m) => SampleInner::IoReport(m.sample()?),
+                    #[cfg(target_os = "linux")]
+                    Source::Nvml(n) => SampleInner::Nvml(n.read()?),
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(Sample { parts })
     }
 
-    /// Energia por domínio entre `a` (antes) e `b` (depois).
+    /// Energia por domínio entre `a` (antes) e `b` (depois), de todas as fontes.
     pub fn delta(&self, a: &Sample, b: &Sample) -> Result<Vec<Domain>, String> {
-        match (&self.inner, &a.inner, &b.inner) {
-            (Inner::Rapl(r), SampleInner::Rapl(x), SampleInner::Rapl(y)) => Ok(r.delta(x, y)),
-            #[cfg(target_os = "macos")]
-            (Inner::IoReport(m), SampleInner::IoReport(x), SampleInner::IoReport(y)) => {
-                m.delta(x, y)
-            }
-            #[allow(unreachable_patterns)]
-            _ => Err("energy samples come from a different meter".into()),
+        if a.parts.len() != self.sources.len() || b.parts.len() != self.sources.len() {
+            return Err("energy samples come from a different meter".into());
         }
+        let mut out = Vec::new();
+        for (s, (x, y)) in self.sources.iter().zip(a.parts.iter().zip(&b.parts)) {
+            match (s, x, y) {
+                (Source::Rapl(r), SampleInner::Rapl(x), SampleInner::Rapl(y)) => {
+                    out.extend(r.delta(x, y))
+                }
+                #[cfg(target_os = "macos")]
+                (Source::IoReport(m), SampleInner::IoReport(x), SampleInner::IoReport(y)) => {
+                    out.extend(m.delta(x, y)?)
+                }
+                #[cfg(target_os = "linux")]
+                (Source::Nvml(n), SampleInner::Nvml(x), SampleInner::Nvml(y)) => {
+                    out.extend(n.delta(x, y)?)
+                }
+                #[allow(unreachable_patterns)]
+                _ => return Err("energy samples come from a different meter".into()),
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -507,6 +565,244 @@ mod ioreport {
     }
 }
 
+// ─── NVML (GPUs NVIDIA) ──────────────────────────────────────────────────────
+
+/// Joules por GPU entre duas leituras do contador NVML (milijoules acumulados desde que o
+/// driver carregou). Um contador que **desce** não é uma volta (o contador é de 64 bits): é um
+/// reload do driver ou um reset da GPU, e a medição desse troço é inválida — erro, não um zero.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn nvml_delta(indices: &[u32], a: &[u64], b: &[u64]) -> Result<Vec<Domain>, String> {
+    indices
+        .iter()
+        .zip(a.iter().zip(b))
+        .map(|(i, (&x, &y))| {
+            if y < x {
+                return Err(format!(
+                    "NVML energy counter of gpu{i} went backwards ({x} → {y} mJ): driver reload or GPU reset during the measurement"
+                ));
+            }
+            Ok(Domain { name: format!("gpu{i}"), joules: (y - x) as f64 / 1e3 })
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+mod nvml {
+    //! Ponte mínima ao `libnvidia-ml` por `dlopen`: só as 7 funções de que a medição de energia
+    //! precisa. A biblioteca vem com o driver NVIDIA; o binário da Ayize não depende dela.
+
+    use super::{nvml_delta, Domain};
+    use std::ffi::{c_char, c_int, c_uint, c_void, CStr};
+
+    type Ret = c_int;
+    type Device = *mut c_void;
+    const SUCCESS: Ret = 0;
+    const ERROR_NOT_SUPPORTED: Ret = 3;
+    const RTLD_LAZY: c_int = 1;
+
+    #[cfg_attr(target_env = "gnu", link(name = "dl"))]
+    extern "C" {
+        fn dlopen(path: *const c_char, flags: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, sym: *const c_char) -> *mut c_void;
+    }
+
+    type Init = unsafe extern "C" fn() -> Ret;
+    type Shutdown = unsafe extern "C" fn() -> Ret;
+    type GetCount = unsafe extern "C" fn(*mut c_uint) -> Ret;
+    type GetHandle = unsafe extern "C" fn(c_uint, *mut Device) -> Ret;
+    type GetName = unsafe extern "C" fn(Device, *mut c_char, c_uint) -> Ret;
+    type GetEnergy = unsafe extern "C" fn(Device, *mut u64) -> Ret;
+    type ErrorString = unsafe extern "C" fn(Ret) -> *const c_char;
+
+    struct Gpu {
+        index: u32,
+        name: String,
+        handle: Device,
+    }
+
+    pub struct Nvml {
+        gpus: Vec<Gpu>,
+        get_energy: GetEnergy,
+        error_string: ErrorString,
+        shutdown: Shutdown,
+    }
+
+    impl Drop for Nvml {
+        fn drop(&mut self) {
+            // SAFETY: só existe um `Nvml` depois de um `nvmlInit_v2` bem-sucedido; cada init
+            // é emparelhado com exactamente um shutdown (o NVML conta as referências).
+            unsafe { (self.shutdown)() };
+        }
+    }
+
+    impl Nvml {
+        /// Abre o NVML e as GPUs com contador de energia. Devolve também as GPUs que existem mas
+        /// não podem ser medidas (ex.: anteriores a Volta), com a razão.
+        pub fn open() -> Result<(Nvml, Vec<String>), String> {
+            let mut h = std::ptr::null_mut();
+            for lib in [c"libnvidia-ml.so.1", c"libnvidia-ml.so"] {
+                // SAFETY: nome C estático; `dlopen` devolve NULL em falha.
+                h = unsafe { dlopen(lib.as_ptr(), RTLD_LAZY) };
+                if !h.is_null() {
+                    break;
+                }
+            }
+            if h.is_null() {
+                return Err("libnvidia-ml not found (no NVIDIA driver)".into());
+            }
+            let sym = |name: &CStr| -> Result<*mut c_void, String> {
+                // SAFETY: `h` é um handle válido de `dlopen`; `name` termina em NUL.
+                let p = unsafe { dlsym(h, name.as_ptr()) };
+                if p.is_null() {
+                    Err(format!(
+                        "symbol {} missing (driver too old?)",
+                        name.to_string_lossy()
+                    ))
+                } else {
+                    Ok(p)
+                }
+            };
+            // SAFETY (todos os transmute): cada símbolo é a função do NVML com exactamente esta
+            // assinatura (nvml.h, API estável); o ponteiro foi verificado não-nulo.
+            let init = unsafe { std::mem::transmute::<*mut c_void, Init>(sym(c"nvmlInit_v2")?) };
+            let shutdown =
+                unsafe { std::mem::transmute::<*mut c_void, Shutdown>(sym(c"nvmlShutdown")?) };
+            let get_count = unsafe {
+                std::mem::transmute::<*mut c_void, GetCount>(sym(c"nvmlDeviceGetCount_v2")?)
+            };
+            let get_handle = unsafe {
+                std::mem::transmute::<*mut c_void, GetHandle>(sym(
+                    c"nvmlDeviceGetHandleByIndex_v2",
+                )?)
+            };
+            let get_name =
+                unsafe { std::mem::transmute::<*mut c_void, GetName>(sym(c"nvmlDeviceGetName")?) };
+            let get_energy = unsafe {
+                std::mem::transmute::<*mut c_void, GetEnergy>(sym(
+                    c"nvmlDeviceGetTotalEnergyConsumption",
+                )?)
+            };
+            let error_string = unsafe {
+                std::mem::transmute::<*mut c_void, ErrorString>(sym(c"nvmlErrorString")?)
+            };
+
+            // SAFETY: função sem argumentos; o resultado é verificado.
+            let r = unsafe { init() };
+            if r != SUCCESS {
+                return Err(format!("nvmlInit failed: {}", message(error_string, r)));
+            }
+            // A partir daqui o `Drop` emparelha o init com um shutdown, também nos erros.
+            let mut nvml = Nvml {
+                gpus: Vec::new(),
+                get_energy,
+                error_string,
+                shutdown,
+            };
+            let mut count: c_uint = 0;
+            // SAFETY: `count` é um ponteiro válido para a duração da chamada.
+            let r = unsafe { get_count(&mut count) };
+            if r != SUCCESS {
+                return Err(format!("nvmlDeviceGetCount failed: {}", nvml.msg(r)));
+            }
+            let mut skipped = Vec::new();
+            for i in 0..count {
+                let mut dev: Device = std::ptr::null_mut();
+                // SAFETY: `i < count`; `dev` recebe um handle que vive até ao shutdown.
+                let r = unsafe { get_handle(i, &mut dev) };
+                if r != SUCCESS {
+                    skipped.push(format!("gpu{i}: {}", nvml.msg(r)));
+                    continue;
+                }
+                let mut buf = [0 as c_char; 96];
+                // SAFETY: `buf` tem o tamanho declarado; o NVML escreve uma string terminada em NUL.
+                let name =
+                    if unsafe { get_name(dev, buf.as_mut_ptr(), buf.len() as c_uint) } == SUCCESS {
+                        // SAFETY: em sucesso, `buf` contém uma string C terminada em NUL.
+                        unsafe { CStr::from_ptr(buf.as_ptr()) }
+                            .to_string_lossy()
+                            .into_owned()
+                    } else {
+                        "unknown NVIDIA GPU".to_string()
+                    };
+                let mut mj = 0u64;
+                // SAFETY: `dev` é um handle válido; `mj` é um ponteiro válido.
+                match unsafe { get_energy(dev, &mut mj) } {
+                    SUCCESS => nvml.gpus.push(Gpu {
+                        index: i,
+                        name,
+                        handle: dev,
+                    }),
+                    ERROR_NOT_SUPPORTED => skipped.push(format!(
+                        "gpu{i} ({name}): no total-energy counter (needs Volta or newer)"
+                    )),
+                    r => skipped.push(format!("gpu{i} ({name}): {}", nvml.msg(r))),
+                }
+            }
+            if nvml.gpus.is_empty() {
+                let why = if skipped.is_empty() {
+                    "no NVIDIA GPU found".to_string()
+                } else {
+                    skipped.join("; ")
+                };
+                return Err(why);
+            }
+            Ok((nvml, skipped))
+        }
+
+        fn msg(&self, r: Ret) -> String {
+            message(self.error_string, r)
+        }
+
+        pub fn describe(&self) -> String {
+            self.gpus
+                .iter()
+                .map(|g| format!("gpu{}={}", g.index, g.name))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+
+        /// Milijoules acumulados por GPU.
+        pub fn read(&self) -> Result<Vec<u64>, String> {
+            self.gpus
+                .iter()
+                .map(|g| {
+                    let mut mj = 0u64;
+                    // SAFETY: `g.handle` é válido até ao shutdown (no `Drop` deste `Nvml`).
+                    let r = unsafe { (self.get_energy)(g.handle, &mut mj) };
+                    if r == SUCCESS {
+                        Ok(mj)
+                    } else {
+                        Err(format!(
+                            "NVML energy read failed on gpu{}: {}",
+                            g.index,
+                            self.msg(r)
+                        ))
+                    }
+                })
+                .collect()
+        }
+
+        pub fn delta(&self, a: &[u64], b: &[u64]) -> Result<Vec<Domain>, String> {
+            let idx: Vec<u32> = self.gpus.iter().map(|g| g.index).collect();
+            nvml_delta(&idx, a, b)
+        }
+    }
+
+    fn message(error_string: ErrorString, r: Ret) -> String {
+        // SAFETY: `nvmlErrorString` aceita qualquer código e devolve uma string estática do
+        // NVML (ou NULL, tratado).
+        let p = unsafe { error_string(r) };
+        if p.is_null() {
+            return format!("NVML error {r}");
+        }
+        // SAFETY: string C estática terminada em NUL, propriedade do NVML.
+        format!(
+            "{} (NVML error {r})",
+            unsafe { CStr::from_ptr(p) }.to_string_lossy()
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,6 +918,41 @@ mod tests {
                 );
             }
             Err(e) => assert!(e.contains("no energy sensor"), "{e}"),
+        }
+    }
+
+    #[test]
+    fn nvml_delta_em_milijoules_e_contador_que_desce_e_erro() {
+        let d = nvml_delta(&[0, 2], &[1_000, 50_000], &[3_500, 50_250]).unwrap();
+        assert_eq!(
+            d,
+            vec![
+                Domain {
+                    name: "gpu0".into(),
+                    joules: 2.5
+                },
+                Domain {
+                    name: "gpu2".into(),
+                    joules: 0.25
+                },
+            ]
+        );
+        let e = nvml_delta(&[1], &[10_000], &[9_000]).unwrap_err();
+        assert!(e.contains("gpu1") && e.contains("went backwards"), "{e}");
+    }
+
+    /// Sem driver NVIDIA (a CI, este Mac), o medidor diz que o NVML não existe em vez de
+    /// fingir uma GPU a 0 J.
+    #[test]
+    fn nvml_ausente_fica_nas_razoes() {
+        match Meter::open() {
+            Ok(m) => assert!(
+                m.source().contains("nvml")
+                    || m.unavailable().iter().any(|u| u.starts_with("NVML")),
+                "{:?}",
+                m.unavailable()
+            ),
+            Err(e) => assert!(e.contains("NVML"), "{e}"),
         }
     }
 }

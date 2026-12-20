@@ -79,6 +79,8 @@ pub struct Energy {
     pub source: String,
     pub scope: String,
     pub domains: Vec<energy::Domain>,
+    /// Fontes/dispositivos presentes mas não medidos, com a razão (não entram na soma).
+    pub unavailable: Vec<String>,
 }
 
 /// O resultado de uma corrida. Os `Option` são `null` no JSON, com a razão em `*_note`.
@@ -206,6 +208,8 @@ impl Report {
                     dom.num(&d.name, d.joules);
                 }
                 en.raw("domains_joules", &dom.finish());
+                let list: Vec<String> = e.unavailable.iter().map(|u| quote(u)).collect();
+                en.raw("unavailable", &format!("[{}]", list.join(", ")));
                 o.raw("energy", &en.finish());
             }
             Err(why) => {
@@ -306,8 +310,9 @@ pub fn run(
         let b = m.sample()?;
         let domains = m.delta(&a, &b)?;
         Ok(Energy {
-            source: m.source().to_string(),
-            scope: m.scope().to_string(),
+            source: m.source(),
+            scope: m.scope(),
+            unavailable: m.unavailable().to_vec(),
             domains,
         })
     });

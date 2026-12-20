@@ -304,11 +304,20 @@ Campos principais do JSON (schema `ayize.bench.train/1`): `commit`, `backend`, `
 `flops_formula`), `achieved_flops_s`, `mfu`, `peak_rss_bytes`, `joules`, `joules_per_token`,
 `energy` (fonte, âmbito e joules por domínio), `loss_first`/`loss_last`.
 
-**Energia.** Fontes: IOReport em macOS/Apple Silicon (sem `sudo`) e RAPL em Linux
-(`/sys/class/powercap`, que muitas distribuições só deixam ler a root). Sem sensor,
-`energy` e `joules_per_token` são `null` e `energy_note` diz porquê — nunca uma estimativa.
-Os contadores cobrem o pacote/SoC inteiro, por isso incluem outros processos. NVML (NVIDIA)
-ainda não está implementado. Resultados de referência: [BENCHMARKS.md](BENCHMARKS.md).
+**Energia.** O medidor junta todas as fontes que existirem na máquina:
+
+- **IOReport** (macOS/Apple Silicon, sem `sudo`): CPU, GPU, ANE e DRAM do SoC;
+- **RAPL** (Linux, `/sys/class/powercap`): pacotes de CPU e DRAM. Muitas distribuições só deixam
+  ler estes contadores a root;
+- **NVML** (Linux, GPUs NVIDIA Volta ou mais recentes): um domínio `gpuN` por placa, lido do
+  `libnvidia-ml` que vem com o driver.
+
+Numa máquina Linux com GPU NVIDIA, `energy.source` é `rapl+nvml` e a soma inclui CPU e GPUs.
+Fontes ou GPUs presentes mas não medíveis aparecem em `energy.unavailable` com a razão (ex.:
+"no total-energy counter (needs Volta or newer)"). Sem nenhum sensor, `energy` e
+`joules_per_token` são `null` e `energy_note` diz porquê — nunca uma estimativa. Os contadores
+cobrem o pacote, o SoC ou a placa inteiros, por isso incluem outros processos. Resultados de
+referência: [BENCHMARKS.md](BENCHMARKS.md).
 
 ### `repl`
 
