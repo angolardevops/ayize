@@ -151,7 +151,8 @@ pub fn is_effect_fn(module: &str, func: &str) -> bool {
         // `is_callback_fn` (callback síncrono na thread do chamador).
         "http" => &["get", "post", "request", "put", "delete"],
         // ── sql: SQLite (auto-contido, sem servidor) + Postgres/MySQL (Result<Object>) ───────
-        // sqlite → Result<SqliteDb>; sqlite_exec → Result<Int>; sqlite_query → Result<list[map]>;
+        // sqlite → Result<SqliteDb>; sqlite_exec/sqlite_exec_many → Result<Int>; sqlite_query →
+        // Result<list[map]>;
         // sqlite_vacuum → Result<nil>; postgres/mysql → Result<Conn>. Os métodos das conexões
         // (`db.query`/`conn.exec`/…) só despacham por `StdMethod` se o receptor for ESTATICAMENTE um
         // Object; como os construtores devolvem `Result<Object>` (não um Object nu), o `?`/`unwrap`
@@ -160,6 +161,8 @@ pub fn is_effect_fn(module: &str, func: &str) -> bool {
         "sql" => &[
             "sqlite",
             "sqlite_exec",
+            // carga em massa: uma instrução × uma lista de linhas de parâmetros, numa reescrita.
+            "sqlite_exec_many",
             "sqlite_query",
             "sqlite_vacuum",
             "postgres",

@@ -134,7 +134,7 @@ impl Transport for MpiTransport {
     }
 
     fn all_reduce(&mut self, buf: &mut [f64], op: Op) -> Result<(), String> {
-        let n = buf.len() as c_int;
+        let n: c_int = crate::transport::mpi_count(buf.len(), "all_reduce")?;
         let mut recv = vec![0.0f64; buf.len()];
         unsafe {
             check(
@@ -161,7 +161,7 @@ impl Transport for MpiTransport {
 
     fn all_gather(&mut self, local: &[f64]) -> Result<Vec<f64>, String> {
         // 1) troca os comprimentos (um int por rank) → counts.
-        let my_len = local.len() as c_int;
+        let my_len: c_int = crate::transport::mpi_count(local.len(), "all_gather")?;
         let mut counts = vec![0i32; self.size];
         unsafe {
             check(
@@ -177,14 +177,9 @@ impl Transport for MpiTransport {
                 "Allgather(counts)",
             )?;
         }
-        // 2) displs (prefix-sum) + total.
-        let mut displs = vec![0i32; self.size];
-        let mut acc = 0i32;
-        for i in 0..self.size {
-            displs[i] = acc;
-            acc += counts[i];
-        }
-        let total = acc as usize;
+        // 2) displs (prefix-sum) + total — verificados (um `i32` que desse a volta fazia o MPI
+        //    escrever fora de `recv`).
+        let (displs, total) = crate::transport::gather_displacements(&counts)?;
         let mut recv = vec![0.0f64; total];
         // 3) Allgatherv dos buffers de f64.
         unsafe {
@@ -209,7 +204,7 @@ impl Transport for MpiTransport {
         if root >= self.size {
             return Err(e(format!("broadcast root {root} out of range (world {})", self.size)));
         }
-        let n = buf.len() as c_int;
+        let n: c_int = crate::transport::mpi_count(buf.len(), "broadcast")?;
         unsafe {
             check(
                 MPI_Bcast(buf.as_mut_ptr() as *mut c_void, n, mpi_double(), root as c_int, comm_world()),

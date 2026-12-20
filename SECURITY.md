@@ -84,12 +84,16 @@ malicioso → pânico/leitura fora-de-limites/DoS).
     do driver (`ck`) também — a API pública devolve valores, não `Result`;
   - o escritor SQLite reescreve a BD em cada chamada a `sqlite_exec` (usa `sqlite_exec_many`
     para cargas em massa), e não interopera com os locks do `sqlite3`;
-  - `sql.sqlite_exec_many` ainda não existe no AOT.
+  - o `let` imutável é só o aviso W0017 (a atribuição corre); passa a erro na v0.5, como o
+    aviso já anuncia, para não partir programas existentes.
 
 - **Backend nativo (auditoria 2026-12):** um overflow, divisão por zero ou índice inválido
   PÁRA o código compilado no ponto do erro, como o interpretador: o binário AOT aborta logo
-  (exit 1) e, no JIT, cada função regressa até `main`, que re-executa no interpretador (sem
-  efeitos prévios) ou reporta. Nada do que viria depois corre — nem um `print`. O AOT só liga uma biblioteca de runtime com o
+  (exit 1, com o mesmo código E0501/E0502/E0521 do interpretador) e, no JIT, cada função
+  regressa até `main`, que re-executa no interpretador (sem
+  efeitos prévios) ou reporta. Nada do que viria depois corre — nem um `print`. As verificações custam ~6% num ciclo aritmético
+  com índices (medido em Apple M5 Pro). As contagens das colectivas MPI são verificadas (um
+  buffer acima de 2^31 elementos é erro, não truncagem). O AOT só liga uma biblioteca de runtime com o
   carimbo de ABI da versão compilada; o objecto intermédio é um temporário privado (0700,
   `O_EXCL`); em Linux o binário é PIE com `relro`, `now` e `noexecstack`; o linker é `$CC` ou
   `cc`, sem cadeia de alternativas.

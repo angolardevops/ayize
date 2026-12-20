@@ -277,6 +277,20 @@ fn error_site(inst: &Inst, aot: bool) -> ErrorSite {
     }
 }
 
+/// O código E05xx a reportar quando o flag de aritmética/índice VERIFICADO (`ayize_overflow`)
+/// disparou nesta instrução, se a causa é inequívoca: índice → E0502, `+ - * **`/negação → E0521.
+/// `-1` para `/` e `%`, cuja causa só se sabe em runtime (divisão por zero E0501 OU `MIN / -1`
+/// E0521): o `checked_div` grava esse código no próprio flag. `0` = sem código (mensagem genérica).
+fn checked_error_code(inst: &Inst) -> i64 {
+    match inst {
+        Inst::Binary { op: BinOp::Div | BinOp::Mod, .. } => -1,
+        Inst::ListGet { .. } | Inst::ListSet { .. } | Inst::DynListGet { .. } | Inst::DynListSet { .. } => 502,
+        Inst::Binary { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Pow, .. } => 521,
+        Inst::Unary { .. } => 521,
+        _ => 0,
+    }
+}
+
 impl<'ctx> Codegen<'ctx> {
     fn new(ctx: &'ctx Context, mir: &'ctx MirProgram, trap_on_error: bool) -> Option<Self> {
         let module = ctx.create_module("ayize");
@@ -435,7 +449,7 @@ impl<'ctx> Codegen<'ctx> {
             let mut owned_tmps: Vec<(BasicValueEnum, Ty)> = Vec::new();
             for (inst, &id) in block.insts.iter().zip(&block.inst_ids) {
                 let produced = self.gen_inst(f, inst, &mut values, &local_ptrs, env_ptr)?;
-                self.trap_if_error(error_site(inst, self.trap_on_error))?;
+                self.trap_if_error(error_site(inst, self.trap_on_error), checked_error_code(inst))?;
                 if let Some(v) = produced {
                     values[id.0 as usize] = Some(v);
                     if inst_owns_ref(self.mir, inst) {
@@ -2269,7 +2283,15 @@ impl<'ctx> Codegen<'ctx> {
         let ovf = bd.build_and(a_min, b_neg1, "divovf").ok()?;
         let bad = bd.build_or(is_zero, ovf, "divbad").ok()?; // i1
         let cur = bd.build_load(i32t, self.overflow, "ofl").ok()?.into_int_value();
-        let bad32 = bd.build_int_z_extend(bad, i32t, "bad32").ok()?;
+        // O flag guarda o CÓDIGO da causa (501 divisão por zero, 521 `MIN / -1`), para o abort
+        // do AOT reportar o código exacto (`checked_error_code` = -1 lê-o daqui). Continua a ser
+        // "≠ 0 = erro" para todos os outros leitores; a execução pára no primeiro erro, por isso o
+        // `or` nunca mistura dois códigos.
+        let cause = bd
+            .build_select(is_zero, i32t.const_int(501, false), i32t.const_int(521, false), "divcause")
+            .ok()?
+            .into_int_value();
+        let bad32 = bd.build_select(bad, cause, i32t.const_zero(), "bad32").ok()?.into_int_value();
         let merged = bd.build_or(cur, bad32, "ofl2").ok()?;
         bd.build_store(self.overflow, merged).ok()?;
         let one = i64t.const_int(1, false);
@@ -2338,7 +2360,7 @@ impl<'ctx> Codegen<'ctx> {
     /// houver, senão `0` (aritmética/índice verificado); no JIT regressa da função. Deixa o builder
     /// num bloco de continuação. Não emite nada para `ErrorSite::None`. Aceso o flag, a execução
     /// pára — nunca há código depois dele a correr com o flag já aceso, por isso basta `!= 0`.
-    fn trap_if_error(&self, site: ErrorSite) -> Option<()> {
+    fn trap_if_error(&self, site: ErrorSite, checked_code: i64) -> Option<()> {
         if site == ErrorSite::None {
             return Some(());
         }
@@ -2346,7 +2368,13 @@ impl<'ctx> Codegen<'ctx> {
         let bd = &self.builder;
         let flag = bd.build_load(i32t, self.overflow, "trap.ofl").ok()?.into_int_value();
         let mut bad = bd.build_int_compare(IntPredicate::NE, flag, i32t.const_zero(), "trap.chk").ok()?;
-        let mut code = i64t.const_zero();
+        // o código do flag VERIFICADO (estático, ver `checked_error_code`); o dinâmico, se aceso,
+        // tem prioridade (é o E05xx exacto capturado pelo runtime).
+        let mut code = if checked_code < 0 {
+            bd.build_int_z_extend(flag, i64t, "trap.flagcode").ok()?
+        } else {
+            i64t.const_int(checked_code as u64, false)
+        };
         if site == ErrorSite::Dynamic {
             let dynf = self.module.get_function("ayize_rt_dyn_error")?;
             let dyn_code = bd

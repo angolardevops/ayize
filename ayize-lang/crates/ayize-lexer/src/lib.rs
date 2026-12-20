@@ -162,10 +162,60 @@ mod context_tests {
     }
 
     #[test]
+    fn mensagem_com_parenteses_fica_intacta() {
+        // regressão (auditoria 2026-12): o fallback apagava TODOS os `)`.
+        assert_eq!(strip_token_debug("limit (i64::MIN) reached (see docs)"), "limit (i64::MIN) reached (see docs)");
+        assert_eq!(strip_token_debug("found Some(Token::Ident)"), "found Ident");
+        assert_eq!(strip_token_debug("found Some(Int(5)) here (x)"), "found Int(5) here (x)");
+        assert_eq!(improve_parse_msg_en("a value (got x)"), "a value (got x)");
+    }
+
+    #[test]
     fn contexto_curto_fica_igual() {
         let out = fmt_source_context("let x = 1 +\n", 10, 11, "f.az");
         assert_eq!(out, "  File \"f.az\", line 1\n    let x = 1 +\n              ^");
     }
+}
+
+/// Tira o ruído do `Debug` de um token de uma mensagem do parser: `Some(Token::Ident)` → `Ident`.
+/// Só remove o invólucro `Some(…)` e o SEU `)`. Antes apagava todos os `)` da mensagem, o que
+/// corrompia qualquer texto com parênteses (`… (i64::MIN)` aparecia como `… (i64::MIN`).
+fn strip_token_debug(raw: &str) -> String {
+    let s = raw.replace("Token::", "");
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s.as_str();
+    while let Some(i) = rest.find("Some(") {
+        out.push_str(&rest[..i]);
+        let inner = &rest[i + "Some(".len()..];
+        // fecha no `)` que equilibra este `Some(` (o token pode ter parênteses: `Int(5)`).
+        let mut depth = 1usize;
+        let mut end = None;
+        for (j, c) in inner.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(j);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match end {
+            Some(j) => {
+                out.push_str(&inner[..j]);
+                rest = &inner[j + 1..];
+            }
+            None => {
+                out.push_str(inner);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Converte mensagens técnicas do parser em frases humanas.
@@ -190,7 +240,7 @@ fn improve_parse_msg_en(raw: &str) -> String {
     }
     if raw.starts_with("expected an expression") {
         if let Some(found) = raw.split(", found ").nth(1) {
-            let tok = found.replace("Some(", "").replace(')', "").replace("Token::", "")
+            let tok = strip_token_debug(found)
                 .replace("RBrace", "`}`").replace("RParen", "`)`")
                 .replace("Comma", "`,`").replace("Colon", "`:`");
             return format!("unexpected token {tok} — missing a value or expression before this symbol");
@@ -211,7 +261,7 @@ fn improve_parse_msg_en(raw: &str) -> String {
         let what = raw.trim_start_matches("expected ").split(',').next().unwrap_or(raw);
         return format!("expected `{what}` here");
     }
-    raw.replace("Some(", "").replace("Token::", "").replace(')', "")
+    strip_token_debug(raw)
 }
 
 fn improve_parse_msg_pt(raw: &str) -> String {
@@ -224,7 +274,7 @@ fn improve_parse_msg_pt(raw: &str) -> String {
     }
     if raw.starts_with("expected an expression") {
         if let Some(found) = raw.split(", found ").nth(1) {
-            let tok = found.replace("Some(", "").replace(')', "").replace("Token::", "")
+            let tok = strip_token_debug(found)
                 .replace("RBrace", "`}`").replace("RParen", "`)`")
                 .replace("Comma", "`,`").replace("Colon", "`:`");
             return format!("token inesperado {tok} — falta um valor ou expressão antes deste símbolo");
@@ -245,7 +295,7 @@ fn improve_parse_msg_pt(raw: &str) -> String {
         let what = raw.trim_start_matches("expected ").split(',').next().unwrap_or(raw);
         return format!("esperava `{what}` aqui");
     }
-    raw.replace("Some(", "").replace("Token::", "").replace(')', "")
+    strip_token_debug(raw)
 }
 
 #[cfg(test)]
