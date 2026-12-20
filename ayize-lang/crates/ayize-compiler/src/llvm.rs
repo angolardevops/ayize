@@ -2819,13 +2819,9 @@ fn link_object(
             .arg(rt_lib)
             // libs de sistema de que a staticlib de Rust depende.
             .args(["-lpthread", "-ldl", "-lm"])
-            // `--gc-sections` deixa o linker remover secções não-alcançáveis (a cola C + o que o
-            // DCE conseguir). `-s` REMOVE a tabela de símbolos/debug do binário final — a stdlib
-            // embutida em AOT (Fase 5: gestão de tamanho) encolhe ~50% (ex.: um programa que usa
-            // a stdlib passa de ~12,6 MB para ~5,8 MB). Os binários nativos de produção são
-            // *stripped* por convenção (como `cargo build --release` com `strip=true`).
-            .arg("-Wl,--gc-sections")
-            .arg("-s")
+            .args(platform_link_args())
+            // Remove secções não-alcançáveis e a tabela de símbolos (ver `size_link_args`).
+            .args(size_link_args())
             .arg("-o")
             .arg(out_path);
         let result = cmd.output();
@@ -2845,6 +2841,31 @@ fn link_object(
     Err(format!(
         "native build: linking failed (tried cc/clang/gcc). {last_err}"
     ))
+}
+
+/// Bibliotecas de sistema que só existem numa plataforma. Em macOS, a ponte da stdlib lê os
+/// certificados de confiança do sistema (`rustls-native-certs`) pelas frameworks `Security` e
+/// `CoreFoundation`; o `-dead_strip_dylibs` retira-as de um binário que não as use (core-only).
+fn platform_link_args() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &["-framework", "Security", "-framework", "CoreFoundation", "-Wl,-dead_strip_dylibs"]
+    } else {
+        &[]
+    }
+}
+
+/// Opções do linker para um binário pequeno (Fase 5: gestão de tamanho): remover as secções
+/// não-alcançáveis (a cola C + o que o DCE conseguir) e a tabela de símbolos. Um programa que usa a
+/// stdlib encolhe ~50% (~12,6 MB → ~5,8 MB), e os binários de produção são *stripped* por
+/// convenção (como `cargo build --release` com `strip=true`). O `ld64` da Apple não aceita as
+/// opções do GNU ld: `-dead_strip` faz o papel de `--gc-sections`, e `-x` (símbolos locais fora)
+/// o de `-s`, que lá é obsoleto.
+fn size_link_args() -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        &["-Wl,-dead_strip", "-Wl,-x"]
+    } else {
+        &["-Wl,--gc-sections", "-s"]
+    }
 }
 
 /// Localiza a staticlib do runtime nativo emitida pelo cargo. Como `ayize-rt` é uma
