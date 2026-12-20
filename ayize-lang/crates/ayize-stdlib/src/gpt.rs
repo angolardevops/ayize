@@ -407,6 +407,36 @@ impl Gpt {
         p
     }
 
+    /// Constrói um GPT-2 a partir de um checkpoint **HuggingFace GPT-2** (safetensors). A forma
+    /// (vocab, `d`, contexto, camadas, `hidden`) vem dos próprios tensores; o número de cabeças
+    /// não está nos pesos e é dado (`config.json` → `n_head`; 12 no 124M). Todos os tensores do
+    /// modelo têm de existir no ficheiro com a forma certa — nada fica com a inicialização.
+    pub fn from_gpt2_hf(bytes: &[u8], heads: usize) -> Result<Gpt, String> {
+        let map = crate::checkpoint::load_gpt2_hf(bytes)?;
+        let shape = |k: &str| map.get(k).map(|t| t.shape.clone()).unwrap_or_default();
+        let (tok, pos, fc1) = (shape("tok.table"), shape("pos.table"), shape("blocks.0.fc1.w"));
+        if tok.len() != 2 || pos.len() != 2 || fc1.len() != 2 {
+            return Err("hf-gpt2: wte/wpe/c_fc must be matrices".into());
+        }
+        let (vocab, d, ctx, hidden) = (tok[0], tok[1], pos[0], fc1[1]);
+        if heads == 0 || !d.is_multiple_of(heads) {
+            return Err(format!("hf-gpt2: d_model ({d}) must be divisible by heads ({heads})"));
+        }
+        let layers = (0..).take_while(|i| map.contains_key(&format!("blocks.{i}.ln1.gamma"))).count();
+        let g = Gpt::new_tied(vocab, d, ctx, hidden, heads, layers, &mut Rng::new(0));
+        for (name, expected) in g.state() {
+            match map.get(&name) {
+                Some(t) if t.shape != expected.shape => {
+                    return Err(format!("hf-gpt2: shape mismatch for `{name}`: file→{:?}, model→{:?}", t.shape, expected.shape));
+                }
+                Some(_) => {}
+                None => return Err(format!("hf-gpt2: missing tensor for `{name}`")),
+            }
+        }
+        g.load_state(&map);
+        Ok(g)
+    }
+
     /// `true` se a cabeça de saída partilha os pesos com o embedding de tokens.
     pub fn is_tied(&self) -> bool {
         matches!(self.head, Head::Tied)

@@ -918,7 +918,7 @@ pub fn softmax_rows(a: &Var) -> Var {
 
 /// GELU (aproximação tanh do GPT). `0.5x(1 + tanh(√(2/π)(x + 0.044715x³)))`.
 pub fn gelu(a: &Var) -> Var {
-    const C: f64 = 0.7978846; // sqrt(2/pi)
+    const C: f64 = 0.797_884_560_802_865_4; // sqrt(2/pi)
     const A: f64 = 0.044715;
     // Se a entrada já está na GPU, faz o gelu lá e mantém o resultado lazy.
     #[cfg(feature = "gpu-resident")]
@@ -1086,7 +1086,7 @@ fn softmax_rows_grad_cpu(a: &Var, g: &Tensor, r: usize, c: usize) {
 /// Derivada da aprox. tanh do GELU.
 #[cfg(feature = "gpu-resident")]
 fn gelu_deriv(x: f64) -> f64 {
-    const C: f64 = 0.7978846; // sqrt(2/pi)
+    const C: f64 = 0.797_884_560_802_865_4; // sqrt(2/pi)
     const A: f64 = 0.044715;
     let inner = C * (x + A * x * x * x);
     let t = inner.tanh();

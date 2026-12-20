@@ -95,6 +95,62 @@ pub fn load_llama_hf(
     Ok(out)
 }
 
+/// Converte um checkpoint **HuggingFace GPT-2** (`model.safetensors` do `openai-community/gpt2`
+/// e afins) nos nomes do [`crate::gpt::Gpt`] com cabeça partilhada. O GPT-2 guarda as projecções
+/// como `Conv1D` em `[in, out]` — o mesmo layout da `Linear` da Ayize, por isso nada é transposto.
+/// O `c_attn` `[d, 3d]` é cortado em Q, K e V (colunas `[0,d)`, `[d,2d)`, `[2d,3d)`). O buffer
+/// `attn.bias` (a máscara causal) é ignorado: a atenção da Ayize já é causal.
+pub fn load_gpt2_hf(bytes: &[u8]) -> Result<HashMap<String, Tensor>, String> {
+    let hf = load_state(bytes)?;
+    // Os checkpoints `GPT2LMHeadModel` gravados pelo `save_pretrained` levam o prefixo
+    // `transformer.`; o do `openai-community/gpt2` não.
+    let prefix = if hf.contains_key("transformer.wte.weight") { "transformer." } else { "" };
+    let get = |name: &str| -> Result<Tensor, String> {
+        hf.get(&format!("{prefix}{name}"))
+            .cloned()
+            .ok_or_else(|| format!("hf-gpt2: missing tensor `{prefix}{name}`"))
+    };
+    let mut out = HashMap::new();
+    out.insert("tok.table".into(), get("wte.weight")?);
+    out.insert("pos.table".into(), get("wpe.weight")?);
+    out.insert("lnf.gamma".into(), get("ln_f.weight")?);
+    out.insert("lnf.beta".into(), get("ln_f.bias")?);
+    let mut i = 0;
+    while hf.contains_key(&format!("{prefix}h.{i}.ln_1.weight")) {
+        let (p, o) = (format!("h.{i}"), format!("blocks.{i}"));
+        out.insert(format!("{o}.ln1.gamma"), get(&format!("{p}.ln_1.weight"))?);
+        out.insert(format!("{o}.ln1.beta"), get(&format!("{p}.ln_1.bias"))?);
+        out.insert(format!("{o}.ln2.gamma"), get(&format!("{p}.ln_2.weight"))?);
+        out.insert(format!("{o}.ln2.beta"), get(&format!("{p}.ln_2.bias"))?);
+        let w = get(&format!("{p}.attn.c_attn.weight"))?;
+        let b = get(&format!("{p}.attn.c_attn.bias"))?;
+        if w.shape.len() != 2 || w.shape[1] % 3 != 0 || b.shape != [w.shape[1]] {
+            return Err(format!("hf-gpt2: `{p}.attn.c_attn` must be [d, 3d] with a [3d] bias, got {:?} / {:?}", w.shape, b.shape));
+        }
+        let d = w.shape[1] / 3;
+        for (j, name) in ["wq", "wk", "wv"].iter().enumerate() {
+            out.insert(format!("{o}.{name}.w"), cols(&w, j * d, d));
+            out.insert(format!("{o}.{name}.b"), Tensor { shape: vec![d], data: b.data[j * d..(j + 1) * d].to_vec() });
+        }
+        for (ours, theirs) in [("wo", "attn.c_proj"), ("fc1", "mlp.c_fc"), ("fc2", "mlp.c_proj")] {
+            out.insert(format!("{o}.{ours}.w"), get(&format!("{p}.{theirs}.weight"))?);
+            out.insert(format!("{o}.{ours}.b"), get(&format!("{p}.{theirs}.bias"))?);
+        }
+        i += 1;
+    }
+    if i == 0 {
+        return Err("hf-gpt2: no transformer blocks (`h.0.ln_1.weight`) found".into());
+    }
+    Ok(out)
+}
+
+/// Colunas `[start, start+n)` de uma matriz `[rows, cols]`.
+fn cols(w: &Tensor, start: usize, n: usize) -> Tensor {
+    let (rows, c) = (w.shape[0], w.shape[1]);
+    let data = (0..rows).flat_map(|r| w.data[r * c + start..r * c + start + n].iter().copied()).collect();
+    Tensor { shape: vec![rows, n], data }
+}
+
 /// Permuta as colunas de saída de `[in, n_heads·head_dim]` (já transposta) para converter
 /// o RoPE *rotate_half* (HF: par `(j, j+hd/2)`) no *interleaved* (Ayize: par `(2j, 2j+1)`):
 /// por cabeça, `nova[2j] = velha[j]` e `nova[2j+1] = velha[j+hd/2]`.
@@ -162,4 +218,67 @@ mod tests {
         }]);
         assert!(load_state(&bytes).is_err());
     }
+
+    /// Um checkpoint com os nomes do HF GPT-2 (d=4, 1 bloco, vocab 7, contexto 5, hidden 8).
+    fn hf_gpt2_tiny(skip: Option<&str>) -> Vec<u8> {
+        let (v, d, ctx, h) = (7usize, 4usize, 5usize, 8usize);
+        let mk = |shape: Vec<usize>, base: f64| {
+            let n: usize = shape.iter().product();
+            Tensor { shape, data: (0..n).map(|k| base + k as f64).collect() }
+        };
+        let named: Vec<(String, Tensor)> = [
+            ("wte.weight", mk(vec![v, d], 0.0)),
+            ("wpe.weight", mk(vec![ctx, d], 100.0)),
+            ("ln_f.weight", mk(vec![d], 200.0)),
+            ("ln_f.bias", mk(vec![d], 300.0)),
+            ("h.0.ln_1.weight", mk(vec![d], 400.0)),
+            ("h.0.ln_1.bias", mk(vec![d], 500.0)),
+            ("h.0.ln_2.weight", mk(vec![d], 600.0)),
+            ("h.0.ln_2.bias", mk(vec![d], 700.0)),
+            ("h.0.attn.bias", mk(vec![1, 1, ctx, ctx], 0.0)),
+            ("h.0.attn.c_attn.weight", mk(vec![d, 3 * d], 1000.0)),
+            ("h.0.attn.c_attn.bias", mk(vec![3 * d], 2000.0)),
+            ("h.0.attn.c_proj.weight", mk(vec![d, d], 3000.0)),
+            ("h.0.attn.c_proj.bias", mk(vec![d], 4000.0)),
+            ("h.0.mlp.c_fc.weight", mk(vec![d, h], 5000.0)),
+            ("h.0.mlp.c_fc.bias", mk(vec![h], 6000.0)),
+            ("h.0.mlp.c_proj.weight", mk(vec![h, d], 7000.0)),
+            ("h.0.mlp.c_proj.bias", mk(vec![d], 8000.0)),
+        ]
+        .into_iter()
+        .filter(|(k, _)| Some(*k) != skip)
+        .map(|(k, t)| (k.to_string(), t))
+        .collect();
+        save_state(&named)
+    }
+
+    #[test]
+    fn gpt2_hf_corta_c_attn_em_q_k_v_por_colunas() {
+        let m = load_gpt2_hf(&hf_gpt2_tiny(None)).unwrap();
+        // c_attn.weight [4, 12] com valores 1000 + linha*12 + coluna.
+        for (j, name) in ["wq", "wk", "wv"].iter().enumerate() {
+            let w = &m[&format!("blocks.0.{name}.w")];
+            assert_eq!(w.shape, vec![4, 4]);
+            for r in 0..4 {
+                for c in 0..4 {
+                    assert_eq!(w.data[r * 4 + c], 1000.0 + (r * 12 + j * 4 + c) as f64, "{name}[{r},{c}]");
+                }
+            }
+            assert_eq!(m[&format!("blocks.0.{name}.b")].data[0], 2000.0 + (j * 4) as f64);
+        }
+        assert_eq!(m["blocks.0.fc2.w"].shape, vec![8, 4]);
+        assert!(!m.keys().any(|k| k.contains("attn.bias")), "a máscara causal não é um peso");
+    }
+
+    #[test]
+    fn gpt2_hf_constroi_o_modelo_e_falha_com_tensor_em_falta() {
+        let g = crate::gpt::Gpt::from_gpt2_hf(&hf_gpt2_tiny(None), 2).unwrap();
+        assert!(g.is_tied());
+        assert_eq!((g.vocab, g.d, g.block_size, g.n_layers, g.hidden()), (7, 4, 5, 1, 8));
+        assert_eq!(g.forward(&[1, 2, 3]).shape(), vec![3, 7]);
+        let e = crate::gpt::Gpt::from_gpt2_hf(&hf_gpt2_tiny(Some("h.0.mlp.c_fc.bias")), 2).err().unwrap();
+        assert!(e.contains("c_fc.bias"), "{e}");
+        assert!(crate::gpt::Gpt::from_gpt2_hf(&hf_gpt2_tiny(None), 3).is_err(), "d=4 não divide por 3 cabeças");
+    }
+
 }
