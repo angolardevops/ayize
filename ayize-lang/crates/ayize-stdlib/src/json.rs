@@ -251,6 +251,42 @@ fn jq_impl(v: &Json, indent: usize, depth: usize, color: bool) -> String {
     }
 }
 
+/// `true` se `t` respeita a gramática de número do RFC 8259 §6.
+fn json_number_grammar(t: &str) -> bool {
+    let b = t.as_bytes();
+    let mut i = usize::from(b.first() == Some(&b'-'));
+    let digits = |i: &mut usize| {
+        let s = *i;
+        while *i < b.len() && b[*i].is_ascii_digit() {
+            *i += 1;
+        }
+        *i - s
+    };
+    match b.get(i) {
+        Some(b'0') => i += 1,
+        Some(c) if c.is_ascii_digit() => {
+            digits(&mut i);
+        }
+        _ => return false,
+    }
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    i == b.len()
+}
+
 fn write_escaped(s: &str, out: &mut String) {
     out.push('"');
     for c in s.chars() {
@@ -260,6 +296,14 @@ fn write_escaped(s: &str, out: &mut String) {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            // RFC 8259 §7: qualquer carácter de controlo < 0x20 TEM de ser escapado (senão o
+            // texto produzido não é JSON válido). U+2028/U+2029 também, por segurança ao
+            // embeber em JavaScript (são terminadores de linha em JS < ES2019).
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             _ => out.push(c),
         }
     }
@@ -346,7 +390,8 @@ impl Parser<'_> {
 
     fn object(&mut self) -> Result<Json, String> {
         self.pos += 1; // '{'
-        let mut pairs = Vec::new();
+        let mut pairs: Vec<(String, Json)> = Vec::new();
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
@@ -361,7 +406,16 @@ impl Parser<'_> {
             }
             self.pos += 1;
             let val = self.value()?;
-            pairs.push((key, val));
+            // Chave duplicada: a ÚLTIMA ganha (como `encoding/json` do Go e o `serde_json`),
+            // na posição da primeira. Nunca ficam duas entradas com a mesma chave — senão
+            // um proxy e um backend leriam valores diferentes do mesmo payload.
+            match index.get(&key) {
+                Some(&i) => pairs[i].1 = val,
+                None => {
+                    index.insert(key.clone(), pairs.len());
+                    pairs.push((key, val));
+                }
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
@@ -476,7 +530,13 @@ impl Parser<'_> {
                 break;
             }
         }
-        let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap();
+        let text = std::str::from_utf8(&self.bytes[start..self.pos]).unwrap_or("");
+        // Gramática ESTRITA do RFC 8259 §6 (como Go/serde_json):
+        // `-? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?` — recusa `007`, `1.`,
+        // `.5`, `+1`, `-`. Antes `007` dava 7 (um id/código perdia os zeros).
+        if !json_number_grammar(text) {
+            return Err(format!("invalid number: {text}"));
+        }
         // Sem ponto/expoente → inteiro exacto; senão float. Um inteiro fora do
         // alcance i64 é ERRO (não vira float com perda silenciosa de precisão).
         if !text.contains(['.', 'e', 'E']) {
@@ -485,9 +545,12 @@ impl Parser<'_> {
                 .map(Json::Int)
                 .map_err(|_| format!("integer out of i64 range (would lose precision): {text}"));
         }
-        text.parse::<f64>()
-            .map(Json::Num)
-            .map_err(|_| format!("invalid number: {text}"))
+        match text.parse::<f64>() {
+            Ok(f) if f.is_finite() => Ok(Json::Num(f)),
+            // `1e999` → inf: JSON não tem infinito (seria serializado como null).
+            Ok(_) => Err(format!("number out of range: {text}")),
+            Err(_) => Err(format!("invalid number: {text}")),
+        }
     }
 
     fn boolean(&mut self) -> Result<Json, String> {
@@ -773,5 +836,41 @@ mod tests {
 
         std::panic::set_hook(prev);
         assert!(panics.is_empty(), "JSON parse/repair entrou em pânico para: {panics:?}");
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn audit_chave_duplicada_ultima_ganha() {
+        // antes: {"role":"admin","role":"user"} → role=admin e len 2.
+        let v = parse(r#"{"role":"admin","x":1,"role":"user"}"#).unwrap();
+        let Json::Object(p) = v else { panic!() };
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0], ("role".to_string(), Json::Str("user".into())));
+        assert_eq!(p[1].0, "x");
+    }
+
+    #[test]
+    fn audit_numeros_estritos() {
+        // antes: "007" → Ok(7), "1e999" → Ok(inf), "[1.]" → Ok.
+        for bad in ["007", "-", "1.", "[1.]", ".5", "+1", "1e", "1e999", "-01", "0x10"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse("0").unwrap(), Json::Int(0));
+        assert_eq!(parse("-0.5e-3").unwrap(), Json::Num(-0.0005));
+        assert_eq!(parse("[10, 1E2]").unwrap(), Json::Array(vec![Json::Int(10), Json::Num(100.0)]));
+    }
+
+    #[test]
+    fn audit_escapa_caracteres_de_controlo() {
+        // antes: \u0001 e \u001b saíam em bruto (JSON inválido).
+        let s = to_string(&Json::Str("\u{1}\u{1b}\u{8}\u{c}\u{7f}\u{2028}\u{2029}é".into()));
+        assert_eq!(s, r#""\u0001\u001b\b\f"#.to_string() + "\u{7f}" + r#"\u2028\u2029é""#);
+        assert!(s.chars().all(|c| c as u32 >= 0x20));
+        // ida e volta
+        assert_eq!(parse(&s).unwrap(), Json::Str("\u{1}\u{1b}\u{8}\u{c}\u{7f}\u{2028}\u{2029}é".into()));
     }
 }

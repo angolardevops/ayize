@@ -1,0 +1,45 @@
+// Auditoria 2026-12 (achados #4/#6/#9/#10): as anotações são VERIFICADAS em runtime
+// (gradual), os tipos importados têm identidade qualificada e resolvem os métodos no
+// módulo que os define, os callbacks podem mutar a lista sem pânico, e a atribuição
+// composta não perde escritas. (Os casos de ERRO — E0554/E0555/E0556/E0557 — estão nos
+// testes unitários de ayize-interp: a suite exige programas que terminem com sucesso.)
+import conformod
+
+contract Area { fn area(self) -> int }
+struct Rect { w: int  h: int }
+impl Area for Rect { fn area(self) -> int { return self.w * self.h } }
+
+// Um `P` do programa principal: NÃO pode sequestrar o `conformod.P`.
+struct P { x: int }
+impl P { fn get(_self) -> int { return -1 } }
+
+fn total(x: Area) -> int { return x.area() }
+fn media(a: float, b: float) -> float { return (a + b) / 2.0 }
+fn talvez(n: int) -> ?int { if n > 0 { return n } return nil }
+
+fn main() {
+    // contrato: um struct que o implementa é aceite
+    print(total(Rect { w: 6, h: 7 }))
+    // int alarga para float nos parâmetros anotados
+    print(media(1, 2))
+    print(talvez(0))
+    print(talvez(5))
+
+    // tipo importado: métodos resolvidos no módulo de origem, identidade qualificada
+    let p = conformod.mk(7)
+    print(p.get())
+    print(p)
+    let mine = P { x: 1 }
+    print(mine.get())
+
+    // callbacks que mutam a lista: snapshot, sem double-borrow
+    let xs = [3, 1, 2]
+    print(xs.find(fn(x) { xs.push(0)  return x == 1 }))
+    print(xs.sort_by(fn(x) { return x }))
+    print(len(xs))
+
+    // atribuição composta: o RHS remove a chave → a escrita é re-inserida
+    let m = {"a": 1}
+    m["a"] += m.remove("a")
+    print(m)
+}

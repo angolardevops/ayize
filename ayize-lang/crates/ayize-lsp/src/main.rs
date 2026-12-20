@@ -51,11 +51,17 @@ impl J {
 struct P<'a> {
     b: &'a [u8],
     i: usize,
+    /// Profundidade de aninhamento actual — o parser é recursivo, por isso uma
+    /// mensagem `[[[[…` de um cliente não pode crescer a stack sem limite.
+    depth: usize,
 }
+
+/// Aninhamento máximo de uma mensagem JSON-RPC (o LSP real usa < 10 níveis).
+const MAX_JSON_DEPTH: usize = 256;
 
 impl<'a> P<'a> {
     fn new(s: &'a str) -> Self {
-        P { b: s.as_bytes(), i: 0 }
+        P { b: s.as_bytes(), i: 0, depth: 0 }
     }
     fn peek(&self) -> Option<u8> {
         self.b.get(self.i).copied()
@@ -71,8 +77,15 @@ impl<'a> P<'a> {
     fn value(&mut self) -> Option<J> {
         self.ws();
         match self.peek()? {
-            b'{' => self.object(),
-            b'[' => self.array(),
+            b'{' | b'[' => {
+                if self.depth >= MAX_JSON_DEPTH {
+                    return None; // mensagem malformada/hostil: descartada como inválida
+                }
+                self.depth += 1;
+                let r = if self.peek() == Some(b'{') { self.object() } else { self.array() };
+                self.depth -= 1;
+                r
+            }
             b'"' => self.string().map(J::Str),
             b't' => self.lit("true").map(|_| J::Bool(true)),
             b'f' => self.lit("false").map(|_| J::Bool(false)),
@@ -324,7 +337,28 @@ fn publish(uri: &str, text: &str) {
 
 // ─────────────────────────── loop principal ───────────────────────────
 
+/// Stack da thread do servidor: a análise (parser, sema, recolha de usos) é
+/// recursiva sobre a AST. O parser limita o aninhamento (`MAX_NESTING`), mas os
+/// frames em debug são grandes — corre numa thread larga (reserva virtual, como o
+/// `run` do driver) em vez da stack da thread principal.
+const SERVER_STACK: usize = 256 * 1024 * 1024;
+
 fn main() {
+    let server = std::thread::Builder::new().stack_size(SERVER_STACK).spawn(serve);
+    match server.map(|h| h.join()) {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => {
+            eprintln!("ayize-lsp: internal error (this is a bug; please report)");
+            std::process::exit(1);
+        }
+        Err(e) => {
+            eprintln!("ayize-lsp: cannot start the server thread: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn serve() {
     let stdin = std::io::stdin();
     let mut r = stdin.lock();
     let mut docs: HashMap<String, String> = HashMap::new();
@@ -422,6 +456,16 @@ mod tests {
 
     fn parse(s: &str) -> J {
         P::new(s).parse().unwrap()
+    }
+
+    /// Regressão (auditoria 2026-12): o parser JSON é recursivo; uma mensagem com
+    /// 1M de `[` aninhados rebentava a stack do servidor (abort). Agora é rejeitada.
+    #[test]
+    fn json_aninhado_demais_e_rejeitado_sem_abort() {
+        let deep = format!("{}1{}", "[".repeat(1_000_000), "]".repeat(1_000_000));
+        assert!(P::new(&deep).parse().is_none());
+        let ok = format!("{}1{}", "[".repeat(100), "]".repeat(100));
+        assert!(P::new(&ok).parse().is_some());
     }
 
     #[test]

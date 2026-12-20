@@ -302,11 +302,15 @@ impl Tensor {
 
     /// Uma matriz `rows × cols` (row-major). `Err` se os dados não baterem certo.
     pub fn matrix(rows: usize, cols: usize, data: Vec<f64>) -> Result<Self, String> {
-        if data.len() != rows * cols {
+        // `rows*cols` verificado: antes 2⁶²×4 dava a volta para 0, a matriz "vazia" era
+        // aceite e a operação seguinte (`@`) entrava em pânico.
+        let Some(n) = rows.checked_mul(cols) else {
+            return Err(format!("matrix: {rows}×{cols} overflows the element count"));
+        };
+        if data.len() != n {
             return Err(format!(
-                "matrix: {} values do not fit a {rows}×{cols} matrix ({} expected)",
+                "matrix: {} values do not fit a {rows}×{cols} matrix ({n} expected)",
                 data.len(),
-                rows * cols
             ));
         }
         Ok(Tensor { shape: vec![rows, cols], data })
@@ -1506,5 +1510,19 @@ mod tests {
         // estabilidade: valores grandes não dão NaN/inf (subtrai-se o máximo).
         let big = softmax(&Tensor::vector(vec![1000.0, 1000.0]));
         assert!(approx(&big.data, &[0.5, 0.5]));
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn audit_matrix_overflow_e_err() {
+        // antes: matrix(2^62, 4, []) → Ok (4·2^62 dá a volta para 0).
+        assert!(Tensor::matrix(1 << 62, 4, vec![]).unwrap_err().contains("overflow"));
+        assert!(Tensor::matrix(usize::MAX, usize::MAX, vec![]).is_err());
+        assert!(Tensor::matrix(2, 2, vec![1.0; 4]).is_ok());
+        assert!(Tensor::matrix(0, 5, vec![]).is_ok());
     }
 }

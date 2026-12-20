@@ -2,7 +2,7 @@
 
 use crate::infer::{Infer, TypeError};
 use crate::ty::Ty;
-use ayize_parser::ast::{BinOp, Expr, Type, UnOp};
+use ayize_parser::ast::{BinOp, CallArg, Expr, Type, UnOp};
 use std::collections::HashMap;
 
 /// Converte uma anotação de tipo da sintaxe (`ast::Type`) no tipo interno (`Ty`).
@@ -31,6 +31,10 @@ pub fn ty_of_annotation(t: &Type) -> Ty {
 #[derive(Default, Clone)]
 pub struct TypeEnv {
     vars: HashMap<String, Ty>,
+    /// Assinaturas anotadas das funções de topo: `nome → (tipos dos params, retorno)`.
+    /// Só alimentam a verificação CONSERVADORA de primitivos em chamadas diretas
+    /// `f(args)` (ver [`prim_conflict`]); um nome local que sombreia a função sai daqui.
+    fns: HashMap<String, (Vec<Option<Ty>>, Option<Ty>)>,
 }
 
 impl TypeEnv {
@@ -42,6 +46,37 @@ impl TypeEnv {
     }
     pub fn lookup(&self, name: &str) -> Option<Ty> {
         self.vars.get(name).cloned()
+    }
+    /// Regista a assinatura anotada de uma função de topo.
+    pub fn define_fn(&mut self, name: &str, params: Vec<Option<Ty>>, ret: Option<Ty>) {
+        self.fns.insert(name.into(), (params, ret));
+    }
+    /// Um nome local (parâmetro, `let`) sombreia a função de topo homónima.
+    pub fn shadow_fn(&mut self, name: &str) {
+        self.fns.remove(name);
+    }
+    pub fn fn_sig(&self, name: &str) -> Option<&(Vec<Option<Ty>>, Option<Ty>)> {
+        self.fns.get(name)
+    }
+}
+
+/// `true` se `found` (já resolvido) CONTRADIZ a anotação primitiva `expected` — só
+/// quando ambos são primitivos concretos (int/float/bool/string, ou `nil`). Conservador
+/// (sem falsos positivos no modo gradual): `int` serve onde se pede `float` (o runtime
+/// aceita o alargamento), e tudo o que não é primitivo conhecido fica de fora.
+pub fn prim_conflict(expected: &Ty, found: &Ty) -> bool {
+    let prim = |t: &Ty| matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str);
+    match expected {
+        Ty::Optional(inner) => match found {
+            Ty::Optional(_) => false,
+            f => prim(inner) && prim(f) && prim_conflict(inner, f),
+        },
+        e if prim(e) => match found {
+            Ty::Optional(_) => true, // `nil` onde se pede um primitivo não-opcional
+            f if prim(f) => !(e == f || (*e == Ty::Float && *f == Ty::Int)),
+            _ => false,
+        },
+        _ => false,
     }
 }
 
@@ -218,7 +253,52 @@ impl Infer {
                 Ok(self.resolve(&t))
             }
 
-            // Chamadas, índices e campos ficam dinâmicos nesta fase do tutor.
+            // Chamada DIRETA a uma função de topo com anotações: os argumentos
+            // posicionais cujo tipo é um primitivo conhecido têm de respeitar as
+            // anotações primitivas (o runtime verifica o resto: E0554). O resultado é
+            // o retorno anotado se for primitivo (o runtime garante-o: E0555).
+            Expr::Call { callee, args } => {
+                let sig = match callee.as_ref() {
+                    Expr::Ident(fname, _) => env.fn_sig(fname).cloned().map(|s| (fname.clone(), s)),
+                    _ => None,
+                };
+                let Some((fname, (params, ret))) = sig else {
+                    // Chamada sem assinatura conhecida (`print(...)`, métodos, closures):
+                    // continua dinâmica, mas os ARGUMENTOS são visitados para apanhar
+                    // chamadas anotadas aninhadas (`print(add("x", 1))`). Só os erros de
+                    // anotação sobem — os restantes ficam como antes (sem novos falsos +).
+                    for arg in args {
+                        let (CallArg::Positional(e) | CallArg::Named(_, e)) = arg;
+                        if let Err(err @ TypeError::Annotated { .. }) = self.check_expr(e, env) {
+                            return Err(err);
+                        }
+                    }
+                    return Ok(Ty::Dyn);
+                };
+                let positional = args.iter().take_while(|a| matches!(a, CallArg::Positional(_)));
+                for (i, arg) in positional.enumerate() {
+                    let CallArg::Positional(e) = arg else { break };
+                    let found = self.check_expr(e, env)?;
+                    let found = self.resolve(&found);
+                    if let Some(Some(expected)) = params.get(i) {
+                        if prim_conflict(expected, &found) {
+                            return Err(TypeError::Annotated {
+                                msg: format!(
+                                    "argument {} of `{fname}` expects {}, found {}",
+                                    i + 1,
+                                    crate::ty::display_ty(expected),
+                                    crate::ty::display_ty(&found)
+                                ),
+                            });
+                        }
+                    }
+                }
+                Ok(match ret {
+                    Some(t @ (Ty::Int | Ty::Float | Ty::Bool | Ty::Str)) => t,
+                    _ => Ty::Dyn,
+                })
+            }
+            // Índices e campos ficam dinâmicos nesta fase do tutor.
             _ => Ok(Ty::Dyn),
         }
     }

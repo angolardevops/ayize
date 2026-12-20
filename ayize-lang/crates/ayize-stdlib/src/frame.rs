@@ -165,35 +165,120 @@ pub struct Frame {
     pub dtypes: Vec<ColDtype>,
 }
 
-fn is_null_token(s: &str) -> bool {
+/// Só o campo VAZIO (ou só espaços) é "em falta" por omissão. `NA`/`null`/`None` são
+/// dados legítimos (o código ISO de país da Namíbia é `NA`); tokens extra de "em falta"
+/// são opt-in via `CsvOptions::na`.
+fn is_missing(s: &str, na: &[String]) -> bool {
     let t = s.trim();
-    t.is_empty()
-        || t.eq_ignore_ascii_case("na")
-        || t.eq_ignore_ascii_case("nan")
-        || t.eq_ignore_ascii_case("null")
+    t.is_empty() || na.iter().any(|n| n == t)
 }
 
-/// Infere o tipo de uma coluna de strings (do CSV): tudo-int → int; senão tudo-float
-/// → float; senão string. `""`/`NA`/`NaN`/`null` → `Null`. Falhas de parse não
-/// derrubam a linha — caem em string (tipagem por coluna, robusta a dados sujos).
+/// Forma lexical de um inteiro "seguro" de converter: `-?(0|[1-9][0-9]*)`. Recusa `+`
+/// inicial e zeros à esquerda (`007`, `0923`, `+244…` são códigos/telefones, não
+/// números — convertê-los apagava informação).
+fn int_lexeme(t: &str) -> bool {
+    let d = t.strip_prefix('-').unwrap_or(t);
+    !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) && (d == "0" || !d.starts_with('0'))
+}
+
+/// Forma lexical de um float decimal: `-?(0|[1-9]\d*)?(\.\d*)?([eE][+-]?\d+)?` com pelo
+/// menos um dígito na mantissa, sem `+` inicial nem zeros à esquerda na parte inteira.
+fn float_lexeme(t: &str) -> bool {
+    let d = t.strip_prefix('-').unwrap_or(t);
+    let (mant, exp) = match d.find(['e', 'E']) {
+        Some(i) => (&d[..i], Some(&d[i + 1..])),
+        None => (d, None),
+    };
+    let (ip, fp) = match mant.find('.') {
+        Some(i) => (&mant[..i], Some(&mant[i + 1..])),
+        None => (mant, None),
+    };
+    let digits = |x: &str| x.bytes().all(|b| b.is_ascii_digit());
+    let ok_int = digits(ip) && (ip.len() <= 1 || !ip.starts_with('0'));
+    let ok_frac = fp.is_none_or(digits);
+    let has_digit = !ip.is_empty() || fp.is_some_and(|f| !f.is_empty());
+    let ok_exp = exp.is_none_or(|e| {
+        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+        !e.is_empty() && digits(e)
+    });
+    ok_int && ok_frac && has_digit && ok_exp
+}
+
+/// `NaN`/`inf`/`-inf`/`infinity`: aceites numa coluna JÁ numérica, mas não decidem o tipo
+/// sozinhos (uma coluna só com o nome "Nan" continua string).
+fn float_special(t: &str) -> Option<f64> {
+    match t.to_ascii_lowercase().as_str() {
+        "nan" | "-nan" => Some(f64::NAN),
+        "inf" | "infinity" => Some(f64::INFINITY),
+        "-inf" | "-infinity" => Some(f64::NEG_INFINITY),
+        _ => None,
+    }
+}
+
+/// Infere o tipo de uma coluna de strings (do CSV), com as regras conservadoras:
+///   - **int** se todos os valores presentes têm a forma `-?(0|[1-9]\d*)` e cabem em i64;
+///   - senão **float** se todos são decimais (ou NaN/inf, com ≥ 1 decimal real), o
+///     valor é finito, e nenhum inteiro perderia precisão (|n| > 2⁵³);
+///   - senão **string** (a coluna INTEIRA, com o texto original).
+///
+/// Zeros à esquerda (`007`), `+` inicial, inteiros fora de i64 ou acima de 2⁵³ numa coluna
+/// float mantêm a coluna como string — nunca uma conversão com perda em silêncio. Só o
+/// campo vazio é `Null` (`NA`/`null` são texto), salvo tokens extra em `na`.
 pub fn infer_column(raw: &[String]) -> Vec<Cell> {
-    let non_null: Vec<&String> = raw.iter().filter(|s| !is_null_token(s)).collect();
-    let all_int = !non_null.is_empty() && non_null.iter().all(|s| s.trim().parse::<i64>().is_ok());
-    let all_float =
-        !non_null.is_empty() && non_null.iter().all(|s| s.trim().parse::<f64>().is_ok());
+    infer_column_na(raw, &[])
+}
+
+/// `infer_column` com tokens extra de "em falta" (`na`).
+pub fn infer_column_na(raw: &[String], na: &[String]) -> Vec<Cell> {
+    let present: Vec<&str> = raw.iter().map(|s| s.trim()).filter(|t| !is_missing(t, na)).collect();
+    let all_int = !present.is_empty() && present.iter().all(|t| int_lexeme(t) && t.parse::<i64>().is_ok());
+    const EXACT: u64 = 1 << 53; // inteiros até 2^53 são exactos em f64
+    let all_float = !all_int
+        && present.iter().any(|t| float_lexeme(t))
+        && present.iter().all(|t| {
+            if float_special(t).is_some() {
+                return true;
+            }
+            if !float_lexeme(t) {
+                return false;
+            }
+            match t.parse::<f64>() {
+                // inteiro lexical acima de 2^53 perde precisão como float → string.
+                Ok(f) if f.is_finite() => {
+                    !int_lexeme(t) || t.parse::<i64>().is_ok_and(|i| i.unsigned_abs() <= EXACT)
+                }
+                _ => false, // 1e999 → inf: perda de informação
+            }
+        });
     raw.iter()
         .map(|s| {
-            if is_null_token(s) {
+            let t = s.trim();
+            if is_missing(t, na) {
                 Cell::Null
             } else if all_int {
-                Cell::Int(s.trim().parse().unwrap())
+                t.parse().map(Cell::Int).unwrap_or_else(|_| Cell::Str(s.clone()))
             } else if all_float {
-                Cell::Float(s.trim().parse().unwrap())
+                float_special(t).or_else(|| t.parse().ok()).map(Cell::Float).unwrap_or_else(|| Cell::Str(s.clone()))
             } else {
                 Cell::Str(s.clone())
             }
         })
         .collect()
+}
+
+/// Opções de leitura CSV → Frame (`from_csv`/`read_csv`).
+#[derive(Clone, Debug, Default)]
+pub struct CsvOptions {
+    /// Linhas esfarrapadas: preenche/trunca em vez de erro.
+    pub lenient: bool,
+    /// `false` → todas as colunas sem `dtypes` ficam string (o texto original).
+    pub no_infer: bool,
+    /// Tipo explícito por coluna (`int`/`float`/`string`/`bool`): sem inferência, e um
+    /// valor inconvertível é erro com a linha e o texto.
+    pub dtypes: Vec<(String, String)>,
+    /// Tokens extra tratados como "em falta" (ex.: `["NA", "null"]`). Por omissão só o
+    /// campo vazio.
+    pub na: Vec<String>,
 }
 
 /// Promove uma coluna de células **já tipadas** para um tipo coerente, SEM
@@ -565,19 +650,20 @@ impl Frame {
     /// erro E0563 explícito (um CSV esfarrapado é quase sempre um bug de escrita, não
     /// dados) — usar `from_csv_rows_lenient` para o opt-out documentado.
     pub fn from_csv_rows(rows: Vec<Vec<String>>) -> Result<Frame, String> {
-        Self::from_csv_rows_mode(rows, false)
+        Self::from_csv_rows_opts(rows, &CsvOptions::default())
     }
 
     /// Variante LENIENTE (o comportamento pré-v0.3 explícito): campos a menos → `Null`;
     /// campos a mais → truncados. Para dados sujos assumidos como tal.
     pub fn from_csv_rows_lenient(rows: Vec<Vec<String>>) -> Result<Frame, String> {
-        Self::from_csv_rows_mode(rows, true)
+        Self::from_csv_rows_opts(rows, &CsvOptions { lenient: true, ..CsvOptions::default() })
     }
 
     /// Implementação partilhada dos dois modos. No erro estrito, `row {n}` é 1-based
     /// em numeração de FICHEIRO (o cabeçalho é a linha 1) — é a linha que o utilizador
     /// vê no editor.
-    fn from_csv_rows_mode(rows: Vec<Vec<String>>, lenient: bool) -> Result<Frame, String> {
+    pub fn from_csv_rows_opts(rows: Vec<Vec<String>>, opts: &CsvOptions) -> Result<Frame, String> {
+        let lenient = opts.lenient;
         let mut it = rows.into_iter();
         let header = it.next().ok_or_else(|| err(Code::E0563, "empty CSV (no header row)"))?;
         let body: Vec<Vec<String>> = it.collect();
@@ -601,8 +687,56 @@ impl Frame {
                 slot.push(row.get(c).cloned().unwrap_or_default());
             }
         }
-        let cols: Vec<Vec<Cell>> = raw.iter().map(|c| infer_column(c)).collect();
-        Ok(Frame::new(header, cols))
+        for (name, dt) in &opts.dtypes {
+            if !header.contains(name) {
+                return Err(format!("{}: dtype given for unknown column `{name}`", Code::E0533.as_str()));
+            }
+            if !matches!(dt.as_str(), "int" | "float" | "string" | "bool") {
+                return Err(format!(
+                    "{}: unknown dtype `{dt}` for column `{name}` (use int/float/string/bool)",
+                    Code::E0533.as_str()
+                ));
+            }
+        }
+        let mut cols: Vec<Vec<Cell>> = Vec::with_capacity(ncols);
+        let mut dtypes: Vec<ColDtype> = Vec::with_capacity(ncols);
+        for (name, col) in header.iter().zip(&raw) {
+            let declared = opts.dtypes.iter().rev().find(|(n, _)| n == name).map(|(_, d)| d.as_str());
+            let cells: Vec<Cell> = match declared {
+                Some(dt) => {
+                    let mut v = Vec::with_capacity(col.len());
+                    for (r, s) in col.iter().enumerate() {
+                        if is_missing(s, &opts.na) {
+                            v.push(Cell::Null);
+                        } else if dt == "string" {
+                            v.push(Cell::Str(s.clone()));
+                        } else {
+                            let c = cast_cell(&Cell::Str(s.clone()), dt).ok_or_else(|| {
+                                format!(
+                                    "{}: row {}: column `{name}` value `{s}` is not a valid {dt}",
+                                    Code::E0563.as_str(),
+                                    r + 2
+                                )
+                            })?;
+                            v.push(c);
+                        }
+                    }
+                    dtypes.push(ColDtype::from_name(dt).unwrap_or(ColDtype::Str));
+                    v
+                }
+                None if opts.no_infer => {
+                    dtypes.push(ColDtype::Str);
+                    col.iter().map(|s| if is_missing(s, &opts.na) { Cell::Null } else { Cell::Str(s.clone()) }).collect()
+                }
+                None => {
+                    let v = infer_column_na(col, &opts.na);
+                    dtypes.push(ColDtype::from_cells(&v));
+                    v
+                }
+            };
+            cols.push(cells);
+        }
+        Ok(Frame::with_dtypes(header, cols, dtypes))
     }
 
     /// Esquema: pares `(nome, tipo)`, do dtype PERSISTIDO (não re-inferido do conteúdo).
@@ -2353,5 +2487,68 @@ mod tests {
         let back = Frame::from_bytes(&vazio.to_bytes()).unwrap();
         assert_eq!(back.schema(), vazio.schema());
         assert_eq!(back.to_tensor(&[]).unwrap().shape, vec![0, 2]);
+    }
+}
+
+#[cfg(test)]
+mod audit_csv_tests {
+    use super::*;
+
+    fn col(vals: &[&str]) -> Vec<Cell> {
+        infer_column(&vals.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+    fn strs(vals: &[&str]) -> Vec<Cell> {
+        vals.iter().map(|s| if s.is_empty() { Cell::Null } else { Cell::Str(s.to_string()) }).collect()
+    }
+
+    #[test]
+    fn audit_inferencia_sem_perda() {
+        // antes: 007 → 7, +244923000000 → int, 0923 → 923.
+        assert_eq!(col(&["007", "12"]), strs(&["007", "12"]));
+        assert_eq!(col(&["+244923000000", "1"]), strs(&["+244923000000", "1"]));
+        assert_eq!(col(&["0923", "0.5"]), strs(&["0923", "0.5"]));
+        // antes: viravam floats arredondados (12345678901234567168.0, 9007199254740992.0).
+        assert_eq!(col(&["12345678901234567890", "1"]), strs(&["12345678901234567890", "1"]));
+        assert_eq!(col(&["9007199254740993", "1.5"]), strs(&["9007199254740993", "1.5"]));
+        assert_eq!(col(&["1e999", "1.5"]), strs(&["1e999", "1.5"]));
+        // continua a inferir o que é seguro
+        assert_eq!(col(&["0", "-3", "42", ""]), vec![Cell::Int(0), Cell::Int(-3), Cell::Int(42), Cell::Null]);
+        assert_eq!(col(&["0.5", "1", "-2e3", ".25"]), vec![Cell::Float(0.5), Cell::Float(1.0), Cell::Float(-2000.0), Cell::Float(0.25)]);
+        assert_eq!(col(&["9007199254740993", "1"]), vec![Cell::Int(9007199254740993), Cell::Int(1)]);
+        // NaN aceite numa coluna numérica, mas um nome "Nan" sozinho continua string
+        assert!(matches!(col(&["1.5", "NaN"])[1], Cell::Float(f) if f.is_nan()));
+        assert_eq!(col(&["Nan", "Inf"]), strs(&["Nan", "Inf"]));
+    }
+
+    #[test]
+    fn audit_na_e_null_sao_texto() {
+        // antes: NA (Namíbia) e null viravam Null.
+        assert_eq!(col(&["AO", "NA", "null", ""]), strs(&["AO", "NA", "null", ""]));
+        let na = vec!["NA".to_string()];
+        let v = infer_column_na(&["1".into(), "NA".into()], &na);
+        assert_eq!(v, vec![Cell::Int(1), Cell::Null]);
+    }
+
+    #[test]
+    fn audit_opcoes_infer_e_dtype() {
+        let rows = || vec![
+            vec!["id".to_string(), "zip".to_string(), "n".to_string()],
+            vec!["1".into(), "0101".into(), "3".into()],
+            vec!["2".into(), "".into(), "4".into()],
+        ];
+        let f = Frame::from_csv_rows_opts(rows(), &CsvOptions { no_infer: true, ..Default::default() }).unwrap();
+        assert_eq!(f.cols[0], strs(&["1", "2"]));
+        assert_eq!(f.schema()[0].1, "string");
+        let o = CsvOptions { dtypes: vec![("n".into(), "float".into()), ("id".into(), "string".into())], ..Default::default() };
+        let f = Frame::from_csv_rows_opts(rows(), &o).unwrap();
+        assert_eq!(f.cols[0], strs(&["1", "2"]));
+        assert_eq!(f.cols[1], strs(&["0101", ""]));
+        assert_eq!(f.cols[2], vec![Cell::Float(3.0), Cell::Float(4.0)]);
+        let o = CsvOptions { dtypes: vec![("zip".into(), "bool".into())], ..Default::default() };
+        assert!(Frame::from_csv_rows_opts(rows(), &o).unwrap_err().contains("row 2"));
+        let o = CsvOptions { dtypes: vec![("nope".into(), "int".into())], ..Default::default() };
+        assert!(Frame::from_csv_rows_opts(rows(), &o).unwrap_err().contains("unknown column"));
+        let o = CsvOptions { dtypes: vec![("n".into(), "decimal".into())], ..Default::default() };
+        assert!(Frame::from_csv_rows_opts(rows(), &o).unwrap_err().contains("unknown dtype"));
     }
 }

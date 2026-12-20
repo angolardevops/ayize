@@ -14,7 +14,67 @@ pub struct Image {
     pub pixels: Vec<[u8; 3]>,
 }
 
+/// Teto de píxeis de uma imagem (2²⁸ ≈ 268 M px ≈ 805 MB de RGB). Acima disto a
+/// criação é `Err` em vez de abortar o processo por falta de memória.
+pub const MAX_PIXELS: usize = 1 << 28;
+
+/// Nº de píxeis `w×h`, verificado (sem overflow, dentro de `MAX_PIXELS`).
+fn checked_pixels(w: usize, h: usize) -> Result<usize, String> {
+    match w.checked_mul(h) {
+        Some(n) if n <= MAX_PIXELS => Ok(n),
+        _ => Err(err(Code::E0602, format!("image dimensions {w}x{h} are too large (max {MAX_PIXELS} pixels)"))),
+    }
+}
+
 impl Image {
+    /// Cria uma imagem preta, verificando as dimensões (`Err` se `w×h` transbordar ou
+    /// exceder `MAX_PIXELS`).
+    pub fn try_new(width: usize, height: usize) -> Result<Self, String> {
+        let n = checked_pixels(width, height)?;
+        Ok(Image { width, height, pixels: vec![[0, 0, 0]; n] })
+    }
+
+    fn check_xy(&self, x: usize, y: usize) -> Result<usize, String> {
+        if x >= self.width || y >= self.height {
+            return Err(err(Code::E0602, format!("pixel ({x}, {y}) is outside the {}x{} image", self.width, self.height)));
+        }
+        Ok(y * self.width + x)
+    }
+
+    /// Lê o píxel em `(x, y)`; `Err` fora dos limites.
+    pub fn try_get(&self, x: usize, y: usize) -> Result<[u8; 3], String> {
+        Ok(self.pixels[self.check_xy(x, y)?])
+    }
+
+    /// Escreve o píxel em `(x, y)`; `Err` fora dos limites.
+    pub fn try_set(&mut self, x: usize, y: usize, rgb: [u8; 3]) -> Result<(), String> {
+        let i = self.check_xy(x, y)?;
+        self.pixels[i] = rgb;
+        Ok(())
+    }
+
+    /// `resize_nearest` verificado: `Err` se a origem estiver vazia e o destino não
+    /// (não há píxel a amostrar), ou se o destino for grande demais.
+    pub fn try_resize_nearest(&self, w: usize, h: usize) -> Result<Image, String> {
+        checked_pixels(w, h)?;
+        if (self.width == 0 || self.height == 0) && w * h > 0 {
+            return Err(err(Code::E0602, format!("cannot resize an empty {}x{} image to {w}x{h}", self.width, self.height)));
+        }
+        Ok(self.resize_nearest(w, h))
+    }
+
+    /// `crop` verificado: `Err` se a região sair da imagem.
+    pub fn try_crop(&self, x: usize, y: usize, w: usize, h: usize) -> Result<Image, String> {
+        let fits = x.checked_add(w).is_some_and(|r| r <= self.width) && y.checked_add(h).is_some_and(|b| b <= self.height);
+        if !fits {
+            return Err(err(
+                Code::E0602,
+                format!("crop region {w}x{h} at ({x}, {y}) is outside the {}x{} image", self.width, self.height),
+            ));
+        }
+        Ok(self.crop(x, y, w, h))
+    }
+
     /// Cria uma imagem preenchida a preto.
     pub fn new(width: usize, height: usize) -> Self {
         Image { width, height, pixels: vec![[0, 0, 0]; width * height] }
@@ -117,8 +177,9 @@ impl Image {
             return Err(err(Code::E0605, "only 8-bit PPM (maxval 255) is supported"));
         }
         pos += 1; // único whitespace a separar o cabeçalho dos dados binários
-        let need = width * height * 3;
-        if bytes.len() < pos + need {
+        // dimensões verificadas: `width*height*3` transbordava (4294967296² → Ok).
+        let need = checked_pixels(width, height).map_err(|e| err(Code::E0602, format!("invalid PPM size: {e}")))? * 3;
+        if bytes.len().saturating_sub(pos) < need {
             return Err(err(Code::E0606, "PPM pixel data truncated"));
         }
         let pixels = bytes[pos..pos + need].chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
@@ -281,5 +342,35 @@ mod tests {
             pos += 12 + len;
         }
         assert_eq!(&last_kind, b"IEND");
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn audit_limites_sao_err() {
+        let mut im = Image::try_new(2, 2).unwrap();
+        assert!(im.try_get(5, 5).is_err());
+        assert!(im.try_set(2, 0, [1, 2, 3]).is_err());
+        assert!(im.try_set(1, 1, [1, 2, 3]).is_ok());
+        assert_eq!(im.try_get(1, 1), Ok([1, 2, 3]));
+        assert!(im.try_crop(1, 1, 2, 1).is_err());
+        assert!(im.try_crop(usize::MAX, 0, 2, 1).is_err());
+        assert_eq!(im.try_crop(1, 1, 1, 1).unwrap().pixels, vec![[1, 2, 3]]);
+        let empty = Image::try_new(0, 0).unwrap();
+        assert!(empty.try_resize_nearest(2, 2).is_err());
+        assert!(empty.try_resize_nearest(0, 0).is_ok());
+        assert!(Image::try_new(usize::MAX, 2).is_err());
+        assert!(Image::try_new(1 << 20, 1 << 20).is_err());
+    }
+
+    #[test]
+    fn audit_ppm_dimensoes_transbordantes() {
+        // antes: 4294967296×4294967296 → width*height*3 transbordava e dava Ok.
+        let e = Image::from_ppm(b"P6 4294967296 4294967296 255\n").unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+        assert!(Image::from_ppm(b"P6 2 2 255\nabc").unwrap_err().contains("truncated"));
     }
 }

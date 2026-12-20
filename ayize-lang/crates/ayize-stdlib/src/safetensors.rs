@@ -81,26 +81,49 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
             Some(Json::Str(s)) => s.clone(),
             _ => return Err(format!("{}: '{name}': missing 'dtype'", Code::E0563.as_str())),
         };
-        // Aceita inteiros (Json::Int) e, por robustez, floats redondos (Json::Num).
+        // Aceita inteiros ≥ 0 (Json::Int) e, por robustez, floats inteiros exactos
+        // (Json::Num). Antes um `-1` virava usize::MAX e uma entrada inválida da shape
+        // era descartada em silêncio (`filter_map`).
         let as_usize = |j: &Json| -> Option<usize> {
             match j {
-                Json::Int(n) => Some(*n as usize),
-                Json::Num(n) => Some(*n as usize),
+                Json::Int(n) => usize::try_from(*n).ok(),
+                Json::Num(n) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n < 9.007_199_254_740_992e15 => {
+                    Some(*n as usize)
+                }
                 _ => None,
             }
         };
-        let shape = match info.get("shape") {
-            Some(Json::Array(a)) => a.iter().filter_map(&as_usize).collect(),
+        let shape: Vec<usize> = match info.get("shape") {
+            Some(Json::Array(a)) => a
+                .iter()
+                .map(&as_usize)
+                .collect::<Option<_>>()
+                .ok_or_else(|| format!("{}: '{name}': invalid 'shape' entry", Code::E0563.as_str()))?,
             _ => return Err(format!("{}: '{name}': missing 'shape'", Code::E0563.as_str())),
         };
         let (start, end) = match info.get("data_offsets") {
-            Some(Json::Array(a)) if a.len() == 2 => {
-                (as_usize(&a[0]).unwrap_or(0), as_usize(&a[1]).unwrap_or(0))
-            }
+            Some(Json::Array(a)) if a.len() == 2 => match (as_usize(&a[0]), as_usize(&a[1])) {
+                (Some(s), Some(e)) => (s, e),
+                _ => return Err(format!("{}: '{name}': invalid 'data_offsets'", Code::E0563.as_str())),
+            },
             _ => return Err(format!("{}: '{name}': invalid 'data_offsets'", Code::E0563.as_str())),
         };
         if start > end || end > data.len() {
             return Err(format!("{}: '{name}': offsets out of bounds", Code::E0563.as_str()));
+        }
+        // O nº de bytes TEM de ser produto(shape) × tamanho do dtype (como o crate
+        // `safetensors` do Rust). Antes um ficheiro truncado/forjado carregava com
+        // menos dados que a shape e o `infer` seguinte entrava em pânico (E0500).
+        if let Some(sz) = dtype_size(&dtype) {
+            let need = shape.iter().try_fold(sz, |acc, &d| acc.checked_mul(d));
+            if need != Some(end - start) {
+                return Err(format!(
+                    "{}: '{name}': {} data bytes do not match shape {shape:?} × {dtype} ({} bytes)",
+                    Code::E0563.as_str(),
+                    end - start,
+                    need.map_or("overflow".to_string(), |n| n.to_string())
+                ));
+            }
         }
         out.push(TensorInfo {
             name,
@@ -110,6 +133,18 @@ pub fn load(bytes: &[u8]) -> Result<Vec<TensorInfo>, String> {
         });
     }
     Ok(out)
+}
+
+/// Bytes por elemento de um dtype safetensors conhecido (`None` = desconhecido: o
+/// consumidor decide se o aceita).
+pub fn dtype_size(dtype: &str) -> Option<usize> {
+    Some(match dtype {
+        "F64" | "I64" | "U64" => 8,
+        "F32" | "I32" | "U32" => 4,
+        "F16" | "BF16" | "I16" | "U16" => 2,
+        "I8" | "U8" | "BOOL" | "F8_E4M3" | "F8_E5M2" => 1,
+        _ => return None,
+    })
 }
 
 /// Converte um tensor de `f32` para bytes little-endian (dtype "F32").
@@ -302,5 +337,34 @@ mod tests {
 
         std::panic::set_hook(prev);
         assert!(panics.is_empty(), "safetensors load entrou em pânico para: {panics:?}");
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    fn file(header: &str, data: &[u8]) -> Vec<u8> {
+        let mut b = (header.len() as u64).to_le_bytes().to_vec();
+        b.extend_from_slice(header.as_bytes());
+        b.extend_from_slice(data);
+        b
+    }
+
+    #[test]
+    fn audit_bytes_nao_batem_com_a_shape() {
+        // antes: 4 bytes para shape [2,2] F32 (precisa 16) → Ok; o `infer` crashava.
+        let bad = file(r#"{"w":{"dtype":"F32","shape":[2,2],"data_offsets":[0,4]}}"#, &[0; 4]);
+        assert!(load(&bad).unwrap_err().contains("do not match"));
+        let ok = file(r#"{"w":{"dtype":"F32","shape":[2,2],"data_offsets":[0,16]}}"#, &[0; 16]);
+        assert_eq!(load(&ok).unwrap()[0].shape, vec![2, 2]);
+        let neg = file(r#"{"w":{"dtype":"F32","shape":[-1],"data_offsets":[0,4]}}"#, &[0; 4]);
+        assert!(load(&neg).is_err());
+        let huge = file(r#"{"w":{"dtype":"F32","shape":[4611686018427387904,4],"data_offsets":[0,4]}}"#, &[0; 4]);
+        assert!(load(&huge).is_err());
+        let off = file(r#"{"w":{"dtype":"F32","shape":[1],"data_offsets":[-4,4]}}"#, &[0; 4]);
+        assert!(load(&off).is_err());
+        // checkpoint herda a verificação
+        assert!(crate::checkpoint::load_state(&bad).is_err());
     }
 }

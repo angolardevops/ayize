@@ -23,6 +23,9 @@ pub fn parse(src: &str) -> Result<Json, String> {
     let mut root: Vec<(String, Json)> = Vec::new();
     let mut path: Vec<String> = Vec::new(); // tabela atual
     let mut aot = false; // a tabela atual é o último elemento de um array de tabelas?
+    // Cabeçalhos `[a.b]` já definidos EXPLICITAMENTE: redefinir uma tabela é erro (TOML
+    // 1.0 §Table) — antes as chaves eram fundidas em silêncio.
+    let mut defined: Vec<Vec<String>> = Vec::new();
 
     loop {
         p.skip_ws_nl();
@@ -57,6 +60,13 @@ pub fn parse(src: &str) -> Result<Json, String> {
                     _ => return Err(p.err(format!("`{}` is not an array of tables", last[0]))),
                 }
             } else {
+                // dentro de um array de tabelas, `[aot.sub]` pertence ao ÚLTIMO elemento:
+                // a unicidade é por elemento, por isso a chave inclui o nº de elementos.
+                let ident = header_identity(&root, &keys);
+                if defined.contains(&ident) {
+                    return Err(format!("{}: table `[{}]` defined more than once at line {at}", Code::E0563.as_str(), keys.join(".")));
+                }
+                defined.push(ident);
                 // cria a tabela (e os pais) se não existir.
                 table_mut(&mut root, &keys, false, &at)?;
             }
@@ -75,6 +85,34 @@ pub fn parse(src: &str) -> Result<Json, String> {
         }
     }
     Ok(Json::Object(root))
+}
+
+/// Identidade de um cabeçalho `[a.b.c]` para detetar redefinições: o caminho, com cada
+/// componente que atravessa um array de tabelas anotado com o índice do último elemento.
+fn header_identity(root: &[(String, Json)], keys: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(keys.len());
+    let mut cur: Option<&[(String, Json)]> = Some(root);
+    for k in keys {
+        let next = cur.and_then(|t| t.iter().find(|(n, _)| n == k).map(|(_, v)| v));
+        match next {
+            Some(Json::Array(items)) => {
+                out.push(format!("{k}#{}", items.len()));
+                cur = match items.last() {
+                    Some(Json::Object(p)) => Some(p),
+                    _ => None,
+                };
+            }
+            Some(Json::Object(p)) => {
+                out.push(k.clone());
+                cur = Some(p);
+            }
+            _ => {
+                out.push(k.clone());
+                cur = None;
+            }
+        }
+    }
+    out
 }
 
 fn insert(tbl: &mut Vec<(String, Json)>, key: String, val: Json, at: &str) -> Result<(), String> {
@@ -264,7 +302,23 @@ impl P<'_> {
                         b'r' => out.push(b'\r'),
                         b'"' => out.push(b'"'),
                         b'\\' => out.push(b'\\'),
-                        other => out.push(other),
+                        b'b' => out.push(0x08),
+                        b'f' => out.push(0x0C),
+                        b'e' => out.push(0x1B),
+                        // \uXXXX / \UXXXXXXXX (obrigatórios no TOML) — antes viravam o
+                        // texto literal `u00e9` em silêncio.
+                        b'u' | b'U' => {
+                            let n = if esc == b'u' { 4 } else { 8 };
+                            let src: &[u8] = self.b;
+                            let hex = src.get(self.pos..self.pos + n).ok_or_else(|| self.err("truncated unicode escape"))?;
+                            let hex = std::str::from_utf8(hex).map_err(|_| self.err("invalid unicode escape"))?;
+                            let cp = u32::from_str_radix(hex, 16).map_err(|_| self.err(format!("invalid unicode escape `\\{}{hex}`", esc as char)))?;
+                            let ch = char::from_u32(cp).ok_or_else(|| self.err(format!("invalid unicode scalar U+{cp:04X}")))?;
+                            self.pos += n;
+                            let mut buf = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                        }
+                        other => return Err(self.err(format!("invalid escape `\\{}`", other as char))),
                     }
                 }
                 _ => out.push(c),
@@ -326,10 +380,16 @@ impl P<'_> {
             raw.parse::<f64>().map(Json::Num).map_err(|_| self.err(format!("invalid float `{raw}`")))
         } else {
             // inteiro exacto (preserva i64 grande); só cai para float se transbordar i64.
-            raw.parse::<i64>()
-                .map(Json::Int)
-                .or_else(|_| raw.parse::<f64>().map(Json::Num))
-                .map_err(|_| self.err(format!("invalid number `{raw}`")))
+            // inteiro exacto; fora do alcance i64 é ERRO (spec TOML) — nunca um float
+            // com perda de precisão em silêncio.
+            raw.parse::<i64>().map(Json::Int).map_err(|_| {
+                let digits = raw.strip_prefix(['+', '-']).unwrap_or(&raw);
+                if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
+                    self.err(format!("integer `{raw}` is out of the 64-bit range"))
+                } else {
+                    self.err(format!("invalid number `{raw}`"))
+                }
+            })
         }
     }
 
@@ -578,5 +638,36 @@ mod tests {
         let s = to_string(&j).unwrap();
         assert!(s.contains("port = 8080"), "saiu: {s}");
         assert!(!s.contains("8080.0"));
+    }
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+
+    #[test]
+    fn audit_tabela_redefinida_e_erro() {
+        // antes: o segundo [t] era fundido em silêncio.
+        let e = parse("[t]\na = 1\n[t]\nb = 2\n").unwrap_err();
+        assert!(e.contains("more than once"), "{e}");
+        assert!(parse("[a.b]\nx = 1\n[a.b]\ny = 1\n").is_err());
+        // legítimo: super-tabela implícita definida depois, e sub-tabelas de cada
+        // elemento de um array de tabelas.
+        assert!(parse("[a.b]\nx = 1\n[a]\ny = 1\n").is_ok());
+        assert!(parse("[[p]]\n[p.q]\nx = 1\n[[p]]\n[p.q]\nx = 2\n").is_ok());
+        assert!(parse("[[p]]\n[p.q]\nx = 1\n[p.q]\nx = 2\n").is_err());
+    }
+
+    #[test]
+    fn audit_escapes_unicode_e_inteiros_grandes() {
+        // antes: "\u00e9" → "u00e9"; 2^63 → float com perda de precisão.
+        let v = parse("s = \"caf\\u00e9 \\U0001F600\"\n").unwrap();
+        assert_eq!(v, Json::Object(vec![("s".into(), Json::Str("café 😀".into()))]));
+        assert!(parse("s = \"\\q\"\n").is_err());
+        assert!(parse("s = \"\\uD800\"\n").is_err());
+        assert!(parse("n = 9223372036854775808\n").unwrap_err().contains("64-bit"));
+        assert!(parse("n = 9223372036854775807\n").is_ok());
+        assert!(parse("n = 1.5\n").is_ok());
+        assert!(parse("n = +-1\n").unwrap_err().contains("invalid number"));
     }
 }

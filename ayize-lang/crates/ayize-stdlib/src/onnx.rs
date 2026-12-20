@@ -574,7 +574,7 @@ fn op_reshape(t: &Tensor, target: Vec<i64>) -> Result<Tensor, String> {
             // 0 = copia a dimensão correspondente da entrada (semântica ONNX).
             let dim = *t.shape.get(i).ok_or_else(|| "Reshape: 0 sem dimensão correspondente".to_string())?;
             dims[i] = dim;
-            known *= dim;
+            known = known.checked_mul(dim).ok_or_else(|| format!("Reshape: forma {target:?} transborda"))?;
         } else if d < 0 {
             // Só `-1` (inferir) é uma dimensão negativa legal em ONNX. Um `d < -1`
             // vindo de um modelo não-confiável faria `d as usize` dar a volta para um
@@ -582,7 +582,9 @@ fn op_reshape(t: &Tensor, target: Vec<i64>) -> Result<Tensor, String> {
             return Err(format!("Reshape: dimensão inválida {d} (só -1 é permitido para inferir)"));
         } else {
             dims[i] = d as usize;
-            known *= d as usize;
+            // verificado: um modelo não-confiável com dimensões enormes fazia `known`
+            // transbordar (pânico em debug, valor errado em release).
+            known = known.checked_mul(d as usize).ok_or_else(|| format!("Reshape: forma {target:?} transborda"))?;
         }
     }
     if let Some(i) = infer {
@@ -959,6 +961,15 @@ mod tests {
         assert!(err.contains("dimensão inválida"), "veio: {err}");
         // `-1` continua a funcionar (inferência normal).
         assert!(op_reshape(&t, vec![-1, 2]).is_ok());
+    }
+
+    #[test]
+    fn audit_reshape_overflow_e_err() {
+        // antes: `known *= d` transbordava (pânico em debug, aceitação errada em release).
+        let t = Tensor { shape: vec![2, 3], data: (0..6).map(|x| x as f64).collect() };
+        let e = op_reshape(&t, vec![i64::MAX, i64::MAX, 4]).unwrap_err();
+        assert!(e.contains("transborda"), "{e}");
+        assert!(op_reshape(&t, vec![-1, i64::MAX, i64::MAX]).is_err());
     }
 
     #[test]

@@ -234,7 +234,27 @@ fn fmt_import(imp: &ayize_parser::ast::Import) -> String {
 /// por uma linha em branco. Quando o `main` é sintético (modo script), o seu corpo é
 /// reimpresso ao nível de topo, sem o wrapper `fn main() { ... }`. Os comentários
 /// (trivia) são reanexados como leading/trailing — nenhum se perde (pilar: sem perdas).
+///
+/// Corre numa thread de stack larga (reserva virtual, como o `run`/`check` do driver):
+/// o parser e a impressão são recursivos sobre a AST, e na stack da thread principal
+/// um ficheiro com aninhamento fundo abortava o processo (`fmt` com 10k `[`). O
+/// parser limita o aninhamento (`MAX_NESTING`) e esta stack cobre esse limite.
 pub fn format_program(src: &str) -> Result<String, String> {
+    let s = src.to_string();
+    std::thread::Builder::new()
+        .stack_size(FMT_STACK)
+        .spawn(move || format_program_inner(&s))
+        .map_err(|e| format!("cannot start the formatter thread: {e}"))?
+        .join()
+        .unwrap_or_else(|_| {
+            Err("[E0500] internal formatter error (this is a bug; please report)".to_string())
+        })
+}
+
+/// Stack do formatter (virtual; o custo real é o que a recursão usar).
+const FMT_STACK: usize = 256 * 1024 * 1024;
+
+fn format_program_inner(src: &str) -> Result<String, String> {
     let (toks, comments) =
         ayize_lexer::tokenize_with_comments(src).map_err(|e| format!("lexing error: {e:?}"))?;
     // `with_src`: os statements ficam anotados com a sua linha — necessário para
@@ -1269,6 +1289,21 @@ mod lossless_props {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regressão (auditoria 2026-12): `ayize fmt` abortava (stack overflow, exit 134)
+    /// com 10k `[` aninhados. Agora: erro de parse limpo acima do limite, e o
+    /// aninhamento aceite pelo parser formata sem rebentar a stack.
+    #[test]
+    fn fmt_aninhamento_profundo_nao_aborta() {
+        let fundo = |n: usize| format!("let y = {}1{}\nprint(y)\n", "[".repeat(n), "]".repeat(n));
+        let e = format_program(&fundo(10_000)).unwrap_err();
+        assert!(e.contains("too deeply nested"), "{e}");
+        let n = ayize_parser::MAX_NESTING - 5;
+        let out = format_program(&fundo(n)).unwrap();
+        assert!(out.contains(&"[".repeat(n)));
+        let ifs = format!("{}print(1){}", "if true { ".repeat(n), " }".repeat(n));
+        assert!(format_program(&ifs).is_ok());
+    }
 
     #[test]
     fn formata_funcao_bagunçada() {

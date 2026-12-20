@@ -660,6 +660,22 @@ pub fn completions(src: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Regressão (auditoria 2026-12): um documento com 2M de `[` aninhados abortava o
+    /// servidor (stack overflow no parser). Agora é um diagnóstico PARSE normal.
+    #[test]
+    fn aninhamento_profundo_e_diagnostico_nao_abort() {
+        let src = format!("fn main() {{ let y = {}1{} }}", "[".repeat(2_000_000), "]".repeat(2_000_000));
+        let d = std::thread::Builder::new()
+            .stack_size(32 << 20)
+            .spawn(move || diagnostics(&src))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].code, "PARSE");
+        assert!(d[0].message.contains("too deeply nested"), "{}", d[0].message);
+    }
+
     #[test]
     fn programa_limpo_sem_diagnosticos() {
         assert!(diagnostics("fn add(a, b) { return a + b } fn main() { return add(1, 2) }").is_empty());

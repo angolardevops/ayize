@@ -379,4 +379,33 @@ mod tests {
         assert!(diags.is_empty(), "Named⊗Named tem de ficar gradual: {diags:?}");
     }
 
+    // ── auditoria 2026-12 (#4): anotações de função verificadas no `check` ──
+
+    fn msgs(src: &str) -> Vec<String> {
+        check_program(&parse_ok(src)).into_iter().map(|d| d.msg).collect()
+    }
+
+    #[test]
+    fn argumento_literal_contra_parametro_anotado() {
+        let m = msgs(r#"fn add(a: int, b: int) -> int { return a + b } fn main() { print(add("x", 2)) }"#);
+        assert!(m.iter().any(|d| d.contains("argument 1 of `add` expects int, found string")), "{m:?}");
+        // int serve onde se pede float; sem anotação é gradual; variáveis Dyn passam.
+        assert!(msgs("fn f(x: float) { return x } fn main() { f(1) }").is_empty());
+        assert!(msgs(r#"fn g(x) { return x } fn main() { g("s") }"#).is_empty());
+        assert!(msgs("fn f(x: int) { return x } fn main(y) { f(y) }").is_empty());
+        // um parâmetro local homónimo sombreia a função de topo.
+        assert!(msgs(r#"fn f(x: int) { return x } fn main(f) { f("s") }"#).is_empty());
+    }
+
+    #[test]
+    fn retorno_literal_contra_retorno_anotado() {
+        let m = msgs(r#"fn f() -> int { return "s" }"#);
+        assert!(m.iter().any(|d| d.contains("declared to return int")), "{m:?}");
+        assert!(!msgs("fn f() -> int { return nil }").is_empty());
+        assert!(msgs("fn f() -> ?int { return nil }").is_empty());
+        assert!(msgs("fn f() -> float { return 1 }").is_empty());
+        assert!(msgs("fn f(x) -> int { return x }").is_empty());
+        // retornos aninhados em if/for também contam.
+        assert!(!msgs(r#"fn f(c: bool) -> bool { if c { return "s" } return true }"#).is_empty());
+    }
 }

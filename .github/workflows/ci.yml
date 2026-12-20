@@ -68,10 +68,9 @@ jobs:
   clippy-jit:
     name: clippy (jit/llvm)
     runs-on: ubuntu-latest
-    # The runner must provide LLVM 18 for inkwell; gate softly so a runner image
-    # without it doesn't red-X the whole CI. The dedicated jit-equiv job is the
-    # real correctness gate when LLVM is present.
-    continue-on-error: true
+    # BLOCKING (audit 2026-12): the native backend is the `unsafe`-heavy code, and
+    # a soft gate let an out-of-bounds memory-corruption bug ship. LLVM 18 is
+    # installed below, so a failure here is real, not runner noise.
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -126,11 +125,10 @@ jobs:
 
   # --- JIT equivalence (AEP-5): compiled === interpreted ----------------------
   # Requires LLVM 18 to exercise the JIT for real; without --features jit the test
-  # no-ops (passes), so we install LLVM and gate softly.
+  # no-ops (passes), so we install LLVM. BLOCKING (audit 2026-12) — see clippy-jit.
   jit-equiv:
     name: jit-equiv
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -146,7 +144,9 @@ jobs:
           LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
           # The LLVM JIT segfaults with thin-LTO; build it with LTO off (see CONTRIBUTING).
           CARGO_PROFILE_RELEASE_LTO: "off"
-        run: cargo test -p ayize-cli --test jit_equivalence --test aot_native --features jit --no-fail-fast
+        run: |
+          cargo test -p ayize-cli --test jit_equivalence --test aot_native --features jit --no-fail-fast
+          cargo test -p ayize-compiler --features llvm --no-fail-fast
 
   # --- Fuzz smoke: hostile-input robustness ----------------------------------
   # The stdlib config/weight parsers (json/toml/yaml/gguf/onnx/safetensors/...)

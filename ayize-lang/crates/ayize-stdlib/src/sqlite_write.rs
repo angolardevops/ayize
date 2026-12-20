@@ -19,7 +19,7 @@
 //! **preservação** de triggers/views (copiados verbatim, rootpage 0). O `SELECT` (em
 //! memória) é rico: agregações, `GROUP BY`/`HAVING`, `JOIN` e `ORDER BY` multi-coluna.
 
-use crate::sqlite::{column_meta, derive_autoindexes, parse_columns, sql_words, Cell, ColDefault, Db, IndexDef, SchemaDump, TableDump};
+use crate::sqlite::{column_affinities, column_meta, derive_autoindexes, Affinity, parse_columns, sql_words, Cell, ColDefault, Db, IndexDef, SchemaDump, TableDump};
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 const DEFAULT_PAGE_SIZE: usize = 4096;
@@ -1647,34 +1647,149 @@ fn parse_primary(p: &mut P) -> Result<ValExpr, String> {
 /// `None` quando o resultado é "unknown" (algum lado é NULL ou os tipos não são
 /// comparáveis numericamente/textualmente).
 fn cmp_cells(a: &Cell, b: &Cell) -> Option<std::cmp::Ordering> {
-    use std::cmp::Ordering;
+    // classe de armazenamento: NULL < INTEGER/REAL < TEXT < BLOB (SQLite §4.1). Tipos
+    // mistos têm ordem DEFINIDA (`1 < 'a'` é verdadeiro no sqlite3) — antes davam
+    // "unknown" e a linha desaparecia do resultado.
+    let class = |c: &Cell| match c {
+        Cell::Null => 0,
+        Cell::Int(_) | Cell::Float(_) => 1,
+        Cell::Text(_) => 2,
+        Cell::Blob(_) => 3,
+    };
     match (a, b) {
         (Cell::Null, _) | (_, Cell::Null) => None,
-        // numérico vs numérico (int/float em qualquer combinação).
-        (Cell::Int(_) | Cell::Float(_), Cell::Int(_) | Cell::Float(_)) => {
-            let x = match a {
-                Cell::Int(n) => *n as f64,
-                Cell::Float(f) => *f,
-                _ => unreachable!(),
-            };
-            let y = match b {
-                Cell::Int(n) => *n as f64,
-                Cell::Float(f) => *f,
-                _ => unreachable!(),
-            };
-            x.partial_cmp(&y)
-        }
+        // numérico vs numérico, EXACTO (antes via f64: 2^53+1 == 2^53).
+        (Cell::Int(x), Cell::Int(y)) => Some(x.cmp(y)),
+        (Cell::Int(x), Cell::Float(y)) => Some(cmp_int_float(*x, *y)),
+        (Cell::Float(x), Cell::Int(y)) => Some(cmp_int_float(*y, *x).reverse()),
+        (Cell::Float(x), Cell::Float(y)) => x.partial_cmp(y),
         // texto vs texto (lexicográfico por bytes, como o BINARY collation por omissão).
         (Cell::Text(x), Cell::Text(y)) => Some(x.as_bytes().cmp(y.as_bytes())),
         // blob vs blob.
         (Cell::Blob(x), Cell::Blob(y)) => Some(x.cmp(y)),
-        // tipos mistos (número vs texto/blob, etc.): para filtragem tratamos como
-        // "unknown" → a linha é excluída (mantém a semântica simples e previsível).
-        _ => {
-            let _ = Ordering::Equal;
-            None
+        _ => Some(class(a).cmp(&class(b))),
+    }
+}
+
+/// Texto que o SQLite considera um número bem-formado (`sqlite3AtoF` estrito): espaços à
+/// volta, sinal opcional, dígitos com `.` e expoente opcionais. Inteiro que cabe em i64 →
+/// `Int`; caso contrário `Float`. `inf`/`nan`/hex NÃO são números para o SQLite.
+fn sqlite_numeric_text(s: &str) -> Option<Cell> {
+    let t = s.trim_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']);
+    let d = t.strip_prefix(['+', '-']).unwrap_or(t);
+    let (mant, exp) = match d.find(['e', 'E']) {
+        Some(i) => (&d[..i], Some(&d[i + 1..])),
+        None => (d, None),
+    };
+    let (ip, fp) = match mant.find('.') {
+        Some(i) => (&mant[..i], Some(&mant[i + 1..])),
+        None => (mant, None),
+    };
+    let digits = |x: &str| x.bytes().all(|b| b.is_ascii_digit());
+    let ok = digits(ip)
+        && fp.is_none_or(digits)
+        && (!ip.is_empty() || fp.is_some_and(|f| !f.is_empty()))
+        && exp.is_none_or(|e| {
+            let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+            !e.is_empty() && digits(e)
+        });
+    if !ok {
+        return None;
+    }
+    if fp.is_none() && exp.is_none() {
+        if let Ok(n) = t.trim_start_matches('+').parse::<i64>() {
+            return Some(Cell::Int(n));
         }
     }
+    t.trim_start_matches('+').parse::<f64>().ok().filter(|f| f.is_finite()).map(Cell::Float)
+}
+
+/// Real integral dentro de i64 → `Int` (a conversão "sem perda" da afinidade NUMERIC/INTEGER).
+fn int_if_exact(c: Cell) -> Cell {
+    match c {
+        Cell::Float(f) if f.fract() == 0.0 && f > -9_223_372_036_854_775_808.0 && f < 9_223_372_036_854_775_808.0 => {
+            Cell::Int(f as i64)
+        }
+        other => other,
+    }
+}
+
+/// Aplica a afinidade de coluna a um valor (SQLite §3): é o que o sqlite3 faz ao guardar
+/// (INSERT/UPDATE) e, para comparações, a ambos os operandos.
+///   - TEXT: números → texto;
+///   - NUMERIC/INTEGER: texto numérico → número (real integral → inteiro); real
+///     integral → inteiro;
+///   - REAL: texto numérico e inteiros → real;
+///   - BLOB: nada.
+fn apply_affinity(c: Cell, aff: Affinity) -> Cell {
+    match aff {
+        Affinity::Blob => c,
+        Affinity::Text => match c {
+            Cell::Int(n) => Cell::Text(n.to_string()),
+            Cell::Float(f) => Cell::Text(format_float_sqlite(f)),
+            o => o,
+        },
+        Affinity::Integer | Affinity::Numeric => match c {
+            Cell::Text(s) => match sqlite_numeric_text(&s) {
+                Some(n) => int_if_exact(n),
+                None => Cell::Text(s),
+            },
+            f @ Cell::Float(_) => int_if_exact(f),
+            o => o,
+        },
+        Affinity::Real => match c {
+            Cell::Text(s) => match sqlite_numeric_text(&s) {
+                Some(Cell::Int(n)) => Cell::Float(n as f64),
+                Some(n) => n,
+                None => Cell::Text(s),
+            },
+            Cell::Int(n) => Cell::Float(n as f64),
+            o => o,
+        },
+    }
+}
+
+/// Afinidade a aplicar numa comparação (`sqlite3CompareAffinity`): duas colunas → NUMERIC
+/// se alguma for numérica, senão nenhuma; uma coluna → a dela; nenhuma → nenhuma.
+fn compare_affinity(a: Option<Affinity>, b: Option<Affinity>) -> Option<Affinity> {
+    let numeric = |x: Affinity| matches!(x, Affinity::Integer | Affinity::Real | Affinity::Numeric);
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            if numeric(x) || numeric(y) {
+                Some(Affinity::Numeric)
+            } else {
+                None
+            }
+        }
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
+    }
+}
+
+/// Para comparações só se converte texto→número (NUMERIC) ou número→texto (TEXT); o
+/// valor do outro tipo fica como está (como o `OP_Lt` do sqlite3).
+fn cmp_affinity(c: Cell, aff: Option<Affinity>) -> Cell {
+    match aff {
+        Some(Affinity::Integer | Affinity::Real | Affinity::Numeric) => match c {
+            Cell::Text(s) => sqlite_numeric_text(&s).unwrap_or(Cell::Text(s)),
+            o => o,
+        },
+        Some(Affinity::Text) => apply_affinity(c, Affinity::Text),
+        _ => c,
+    }
+}
+
+/// Afinidade de uma expressão de valor: só a referência simples a coluna tem afinidade.
+fn val_affinity(ve: &ValExpr, ctx: &EvalCtx) -> Option<Affinity> {
+    match ve {
+        ValExpr::Col(name) => (ctx.aff)(name),
+        _ => None,
+    }
+}
+
+/// `EvalCtx::aff` para contextos sem informação de esquema (nenhuma afinidade).
+fn no_aff(_: &str) -> Option<Affinity> {
+    None
 }
 
 /// Contexto de avaliação de uma expressão: resolve nomes de coluna a valores e (quando
@@ -1685,6 +1800,8 @@ struct EvalCtx<'a> {
     lookup: &'a dyn Fn(&str) -> Result<Cell, String>,
     /// BD aberta para subconsultas (`None` → subconsultas não suportadas neste contexto).
     db: Option<&'a Db>,
+    /// Afinidade da coluna referida (para comparações à maneira do SQLite).
+    aff: &'a dyn Fn(&str) -> Option<Affinity>,
 }
 
 /// Constrói um `EvalCtx` para o caminho plano (UPDATE/DELETE): colunas + rowid, sem subconsultas.
@@ -1881,11 +1998,27 @@ fn cell_to_concat_str(c: &Cell) -> String {
 
 /// Formata um real como o SQLite faz na conversão para texto (ex.: `1.5`, `3.0`).
 fn format_float_sqlite(f: f64) -> String {
-    if f == f.trunc() && f.is_finite() && f.abs() < 1e15 {
-        format!("{f:.1}")
+    // `%!.15g` do SQLite: 15 algarismos significativos, zeros à direita cortados, sempre
+    // com `.0` se integral; notação científica (`1.0e+20`) se o expoente for < -4 ou ≥ 15.
+    if !f.is_finite() {
+        return if f.is_nan() { String::new() } else if f > 0.0 { "Inf".into() } else { "-Inf".into() };
+    }
+    if f == 0.0 {
+        return "0.0".into();
+    }
+    let sci = format!("{f:.14e}"); // d.ddddddddddddddde±x
+    let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let trim = |m: &str| -> String {
+        let m = if m.contains('.') { m.trim_end_matches('0') } else { m };
+        let m = m.strip_suffix('.').unwrap_or(m);
+        if m.contains('.') { m.to_string() } else { format!("{m}.0") }
+    };
+    if !(-4..15).contains(&exp) {
+        format!("{}e{}{:02}", trim(mant), if exp < 0 { '-' } else { '+' }, exp.abs())
     } else {
-        let s = format!("{f}");
-        s
+        let decimals = (14 - exp).max(0) as usize;
+        trim(&format!("{f:.decimals$}"))
     }
 }
 
@@ -1893,8 +2026,9 @@ fn format_float_sqlite(f: f64) -> String {
 fn eval_expr(expr: &Expr, ctx: &EvalCtx) -> Result<Tri, String> {
     match expr {
         Expr::Cmp(l, op, r) => {
-            let a = eval_val(l, ctx)?;
-            let b = eval_val(r, ctx)?;
+            let aff = compare_affinity(val_affinity(l, ctx), val_affinity(r, ctx));
+            let a = cmp_affinity(eval_val(l, ctx)?, aff);
+            let b = cmp_affinity(eval_val(r, ctx)?, aff);
             Ok(cmp_to_tri(*op, &a, &b))
         }
         Expr::IsNull(o, negated) => {
@@ -1914,10 +2048,15 @@ fn eval_expr(expr: &Expr, ctx: &EvalCtx) -> Result<Tri, String> {
             }
         }
         Expr::In(o, rhs, negated) => {
-            let v = eval_val(o, ctx)?;
+            // `x IN (…)`: a afinidade de `x` (se for coluna) aplica-se aos dois lados.
+            let aff = val_affinity(o, ctx);
+            let v = cmp_affinity(eval_val(o, ctx)?, aff);
             // recolhe os valores candidatos do lado direito.
             let candidates: Vec<Cell> = match rhs {
-                InRhs::List(items) => items.iter().map(|e| eval_val(e, ctx)).collect::<Result<_, _>>()?,
+                InRhs::List(items) => items
+                    .iter()
+                    .map(|e| eval_val(e, ctx).map(|c| cmp_affinity(c, aff)))
+                    .collect::<Result<_, _>>()?,
                 InRhs::Sub(sub) => {
                     let db = ctx
                         .db
@@ -2017,12 +2156,24 @@ fn cmp_to_tri(op: CmpOp, a: &Cell, b: &Cell) -> Tri {
 }
 
 /// Uma linha passa o filtro (caminho plano UPDATE/DELETE) só se a expressão for `True`.
-fn where_keeps(expr: &Option<Expr>, rowid: i64, row: &[Cell], columns: &[String]) -> Result<bool, String> {
+fn where_keeps(
+    expr: &Option<Expr>,
+    rowid: i64,
+    row: &[Cell],
+    columns: &[String],
+    affs: &[Affinity],
+) -> Result<bool, String> {
     match expr {
         None => Ok(true),
         Some(e) => {
             let lookup = flat_ctx(rowid, row, columns);
-            let ctx = EvalCtx { lookup: &lookup, db: None };
+            let aff = |name: &str| -> Option<Affinity> {
+                if name.eq_ignore_ascii_case("rowid") {
+                    return Some(Affinity::Integer);
+                }
+                columns.iter().position(|c| c.eq_ignore_ascii_case(name)).and_then(|i| affs.get(i).copied())
+            };
+            let ctx = EvalCtx { lookup: &lookup, db: None, aff: &aff };
             Ok(eval_expr(e, &ctx)? == Tri::True)
         }
     }
@@ -2223,6 +2374,7 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
         let mut new_seq = stored;
         let t = find_table(&mut schema.tables, &name)?;
         let ncols = t.columns.len();
+        let affs = column_affinities(&t.sql);
         let rows_before = t.rows.len();
         let mut count = 0;
         loop {
@@ -2275,6 +2427,11 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
                         };
                     }
                 }
+            }
+            // afinidade de coluna (como o sqlite3 ao guardar): '1' numa coluna INTEGER
+            // fica 1, 5 numa coluna TEXT fica '5'. Antes guardava-se o valor tal-e-qual.
+            for (c, a) in row.iter_mut().zip(&affs) {
+                *c = apply_affinity(std::mem::replace(c, Cell::Null), *a);
             }
             if t.without_rowid_pk.is_some() {
                 // WITHOUT ROWID: não há rowid nem alias da ipk — guarda a linha tal-e-qual
@@ -2345,6 +2502,7 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
         let wc = parse_where(p)?;
         let t = find_table(&mut schema.tables, &name)?;
         let cols = t.columns.clone();
+        let affs = column_affinities(&t.sql);
         // pré-valida as colunas referidas na primeira linha (erro claro sobre coluna).
         let mut err: Option<String> = None;
         let before = t.rows.len();
@@ -2352,7 +2510,7 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
             if err.is_some() {
                 return true;
             }
-            match where_keeps(&wc, *rid, row, &cols) {
+            match where_keeps(&wc, *rid, row, &cols, &affs) {
                 Ok(keep) => !keep, // apaga quando o filtro casa (keep == true)
                 Err(e) => {
                     err = Some(e);
@@ -2382,16 +2540,23 @@ fn apply_one(schema: &mut SchemaDump, p: &mut P) -> Result<u64, String> {
         let wc = parse_where(p)?;
         let t = find_table(&mut schema.tables, &name)?;
         let cols = t.columns.clone();
-        // pré-resolve índices das colunas a atualizar.
+        let affs = column_affinities(&t.sql);
+        // pré-resolve índices das colunas a atualizar; o valor recebe a afinidade da
+        // coluna (como o sqlite3 ao guardar).
         let mut set_idx = Vec::new();
         for (c, v) in &sets {
-            set_idx.push((col_index(t, c)?, v.clone()));
+            let i = col_index(t, c)?;
+            let v = match affs.get(i) {
+                Some(a) => apply_affinity(v.clone(), *a),
+                None => v.clone(),
+            };
+            set_idx.push((i, v));
         }
         // WITHOUT ROWID não tem alias da ipk (a `i64` é só sintética) → não sincroniza.
         let ipk = if t.without_rowid_pk.is_some() { None } else { t.ipk };
         let mut count = 0;
         for (rid, row) in t.rows.iter_mut() {
-            if where_keeps(&wc, *rid, row, &cols)? {
+            if where_keeps(&wc, *rid, row, &cols, &affs)? {
                 for (i, v) in &set_idx {
                     row[*i] = v.clone();
                 }
@@ -2897,6 +3062,8 @@ fn cmp_for_order(a: &Cell, b: &Cell) -> std::cmp::Ordering {
 struct JoinCol {
     alias: String,
     name: String,
+    /// afinidade da coluna de origem (`None` para colunas de subconsultas).
+    aff: Option<Affinity>,
 }
 
 /// Resolve uma referência de coluna (`alias.col` ou `col`) num índice na linha juntada.
@@ -2931,34 +3098,90 @@ fn join_lookup<'a>(row: &'a [Cell], cols: &'a [JoinCol]) -> impl Fn(&str) -> Res
     }
 }
 
+/// Afinidade de uma referência de coluna numa linha juntada (`None` se não resolver).
+fn join_aff(cols: &[JoinCol]) -> impl Fn(&str) -> Option<Affinity> + '_ {
+    move |name: &str| resolve_col(cols, name).ok().and_then(|i| cols[i].aff)
+}
+
 /// Avalia uma expressão booleana (WHERE) sobre uma linha juntada, com a BD aberta disponível
 /// para subconsultas.
 fn eval_join(expr: &Expr, row: &[Cell], cols: &[JoinCol], db: &Db) -> Result<Tri, String> {
     let lookup = join_lookup(row, cols);
-    let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+    let aff = join_aff(cols);
+    let ctx = EvalCtx { lookup: &lookup, db: Some(db), aff: &aff };
     eval_expr(expr, &ctx)
 }
 
 /// Acumulador de uma agregação sobre um grupo de linhas.
+/// Estado de uma agregação. A soma segue o `sumStep` do SQLite: acumulador **i64
+/// verificado** enquanto só houver inteiros (`approx == false`); ao primeiro valor não
+/// inteiro passa a f64 com soma compensada Kahan-Babuska-Neumaier. Um overflow do
+/// acumulador inteiro fica registado (`ovrfl`) e `SUM` devolve o erro "integer overflow"
+/// (como o sqlite3) — antes somava em f64 e devolvia 9223372036854775808.0 em silêncio.
 struct AggState {
-    count: i64,        // nº de valores não-NULL (ou nº de linhas para COUNT(*))
-    sum: f64,          // soma (para SUM/AVG/TOTAL)
-    saw_numeric: bool, // viu pelo menos um valor numérico (SUM devolve NULL se nunca)
+    count: i64, // nº de valores não-NULL (ou nº de linhas para COUNT(*))
+    isum: i64,
+    approx: bool,
+    ovrfl: bool,
+    rsum: f64,
+    rerr: f64,
     min: Option<Cell>,
     max: Option<Cell>,
 }
 impl AggState {
     fn new() -> Self {
-        AggState { count: 0, sum: 0.0, saw_numeric: false, min: None, max: None }
+        AggState { count: 0, isum: 0, approx: false, ovrfl: false, rsum: 0.0, rerr: 0.0, min: None, max: None }
+    }
+    /// Passo Kahan-Babuska-Neumaier (o mesmo algoritmo do SQLite ≥ 3.43).
+    fn kbn(&mut self, x: f64) {
+        let t = self.rsum + x;
+        if self.rsum.abs() >= x.abs() {
+            self.rerr += (self.rsum - t) + x;
+        } else {
+            self.rerr += (x - t) + self.rsum;
+        }
+        self.rsum = t;
+    }
+    /// Soma em f64 (para TOTAL/AVG e SUM aproximado).
+    fn fsum(&self) -> f64 {
+        if self.approx {
+            self.rsum + self.rerr
+        } else {
+            self.isum as f64
+        }
     }
     fn push(&mut self, v: &Cell) {
         if matches!(v, Cell::Null) {
             return;
         }
         self.count += 1;
-        if let Some(n) = numeric(v) {
-            self.sum += n;
-            self.saw_numeric = true;
+        match v {
+            Cell::Int(n) if !self.approx => match self.isum.checked_add(*n) {
+                Some(s) => self.isum = s,
+                None => {
+                    self.ovrfl = true;
+                    self.approx = true;
+                    self.rsum = self.isum as f64;
+                    self.rerr = 0.0;
+                    self.kbn(*n as f64);
+                }
+            },
+            Cell::Int(n) => self.kbn(*n as f64),
+            other => {
+                if !self.approx {
+                    self.approx = true;
+                    self.rsum = self.isum as f64;
+                    self.rerr = 0.0;
+                }
+                // REAL/TEXT/BLOB: `sqlite3_value_double` (texto → prefixo numérico, senão 0).
+                let x = match other {
+                    Cell::Float(f) => *f,
+                    Cell::Text(t) => text_prefix_f64(t),
+                    Cell::Blob(b) => text_prefix_f64(&String::from_utf8_lossy(b)),
+                    _ => 0.0,
+                };
+                self.kbn(x);
+            }
         }
         self.min = Some(match self.min.take() {
             None => v.clone(),
@@ -2971,13 +3194,48 @@ impl AggState {
     }
 }
 
-/// Valor numérico de uma célula (int/float → f64), `None` se não-numérica.
-fn numeric(c: &Cell) -> Option<f64> {
-    match c {
-        Cell::Int(n) => Some(*n as f64),
-        Cell::Float(f) => Some(*f),
-        _ => None,
+/// Conversão texto→real do SQLite (`sqlite3AtoF` em modo prefixo): espaços iniciais,
+/// sinal, dígitos, `.`, expoente; o maior prefixo válido, `0.0` se não houver nenhum.
+fn text_prefix_f64(s: &str) -> f64 {
+    let t = s.trim_start_matches([' ', '\t', '\n', '\r', '\u{b}', '\u{c}']);
+    let b = t.as_bytes();
+    let mut i = 0;
+    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
+        i += 1;
     }
+    let ds = i;
+    while i < b.len() && b[i].is_ascii_digit() {
+        i += 1;
+    }
+    let mut nd = i - ds;
+    if i < b.len() && b[i] == b'.' {
+        let f0 = i + 1;
+        let mut j = f0;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        nd += j - f0;
+        if nd > 0 {
+            i = j;
+        }
+    }
+    if nd == 0 {
+        return 0.0;
+    }
+    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
+        let mut j = i + 1;
+        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
+            j += 1;
+        }
+        let e0 = j;
+        while j < b.len() && b[j].is_ascii_digit() {
+            j += 1;
+        }
+        if j > e0 {
+            i = j;
+        }
+    }
+    t[..i].parse::<f64>().unwrap_or(0.0)
 }
 
 /// Executa um `SELECT` contra o ficheiro SQLite em `path`, **em memória**: lê as tabelas via
@@ -3032,9 +3290,10 @@ fn query_db(db: &Db, stmt: &SelectStmt) -> Result<(Vec<String>, Vec<Vec<Cell>>),
                 let keep = match on_idx {
                     None => true, // cross join
                     Some((li, ri)) => {
-                        let a = lrow.get(li).unwrap_or(&Cell::Null);
-                        let b = rrow.get(ri).unwrap_or(&Cell::Null);
-                        cmp_cells(a, b) == Some(std::cmp::Ordering::Equal)
+                        let aff = compare_affinity(cols.get(li).and_then(|c| c.aff), right_cols.get(ri).and_then(|c| c.aff));
+                        let a = cmp_affinity(lrow.get(li).cloned().unwrap_or(Cell::Null), aff);
+                        let b = cmp_affinity(rrow.get(ri).cloned().unwrap_or(Cell::Null), aff);
+                        cmp_cells(&a, &b) == Some(std::cmp::Ordering::Equal)
                     }
                 };
                 if keep {
@@ -3091,13 +3350,17 @@ fn load_source(db: &Db, s: &Source) -> Result<(Vec<Vec<Cell>>, Vec<JoinCol>), St
     if let Some(sub) = &s.subquery {
         let (sub_cols, sub_rows) = query_db(db, sub)?;
         let cols: Vec<JoinCol> =
-            sub_cols.iter().map(|c| JoinCol { alias: s.alias.clone(), name: c.clone() }).collect();
+            sub_cols.iter().map(|c| JoinCol { alias: s.alias.clone(), name: c.clone(), aff: None }).collect();
         Ok((sub_rows, cols))
     } else {
         let names = db.columns(&s.table)?;
         let rows = db.rows(&s.table)?;
-        let cols: Vec<JoinCol> =
-            names.iter().map(|c| JoinCol { alias: s.alias.clone(), name: c.clone() }).collect();
+        let affs = db.affinities(&s.table)?;
+        let cols: Vec<JoinCol> = names
+            .iter()
+            .enumerate()
+            .map(|(i, c)| JoinCol { alias: s.alias.clone(), name: c.clone(), aff: affs.get(i).copied() })
+            .collect();
         Ok((rows, cols))
     }
 }
@@ -3275,7 +3538,7 @@ fn projection_names(items: &[SelItem], cols: &[JoinCol]) -> Result<Vec<String>, 
 /// Projeta uma linha juntada → linha de saída (caminho simples), avaliando cada expressão.
 fn project_items(items: &[SelItem], row: &[Cell], cols: &[JoinCol], db: &Db) -> Result<Vec<Cell>, String> {
     let lookup = join_lookup(row, cols);
-    let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+    let ctx = EvalCtx { lookup: &lookup, db: Some(db), aff: &no_aff };
     let mut out = Vec::new();
     for it in items {
         match it {
@@ -3324,7 +3587,7 @@ fn order_simple(
     let mut idx_keys: Vec<(usize, Vec<Cell>)> = Vec::with_capacity(rows.len());
     for (i, row) in rows.iter().enumerate() {
         let lookup = join_lookup(row, cols);
-        let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+        let ctx = EvalCtx { lookup: &lookup, db: Some(db), aff: &no_aff };
         let mut k = Vec::with_capacity(keys.len());
         for (e, _) in &keys {
             k.push(eval_val(e, &ctx)?);
@@ -3392,7 +3655,7 @@ fn finish_grouped(
         for row in rows {
             let key: Vec<Cell> = {
                 let lookup = join_lookup(&row, cols);
-                let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+                let ctx = EvalCtx { lookup: &lookup, db: Some(db), aff: &no_aff };
                 stmt.group_by.iter().map(|e| eval_val(e, &ctx)).collect::<Result<_, _>>()?
             };
             match groups.iter_mut().find(|(k, _)| keys_equal(k, &key)) {
@@ -3541,12 +3804,12 @@ fn compute_agg(
     } else if let Some(a) = arg {
         for row in grows {
             let lookup = join_lookup(row, cols);
-            let ctx = EvalCtx { lookup: &lookup, db: Some(db) };
+            let ctx = EvalCtx { lookup: &lookup, db: Some(db), aff: &no_aff };
             let v = eval_val(a, &ctx)?;
             st.push(&v);
         }
     }
-    Ok(agg_result(func, &st))
+    agg_result(func, &st)
 }
 
 /// HAVING no caminho agrupado: avalia o predicado com agregados calculados sobre o grupo.
@@ -3653,31 +3916,34 @@ fn agg_name(f: AggFn) -> &'static str {
 }
 
 /// Resultado final de uma agregação a partir do seu estado acumulado (semântica do SQLite).
-fn agg_result(f: AggFn, st: &AggState) -> Cell {
-    match f {
+fn agg_result(f: AggFn, st: &AggState) -> Result<Cell, String> {
+    Ok(match f {
         AggFn::Count => Cell::Int(st.count),
-        // SUM: NULL se nenhum valor numérico; inteiro se a soma for exata e cabe; senão float.
+        // SUM (como o sqlite3): NULL sem valores; inteiro exacto se só houve inteiros;
+        // erro "integer overflow" se o acumulador i64 transbordou; senão real.
         AggFn::Sum => {
-            if !st.saw_numeric {
+            if st.count == 0 {
                 Cell::Null
-            } else if st.sum.fract() == 0.0 && st.sum.abs() < 9.007e15 {
-                Cell::Int(st.sum as i64)
+            } else if st.ovrfl {
+                return Err("sqlite query: integer overflow in SUM()".to_string());
+            } else if st.approx {
+                Cell::Float(st.fsum())
             } else {
-                Cell::Float(st.sum)
+                Cell::Int(st.isum)
             }
         }
-        // TOTAL: como SUM mas devolve 0.0 (float) quando não há valores.
-        AggFn::Total => Cell::Float(st.sum),
+        // TOTAL: sempre real, 0.0 sem valores, nunca dá overflow.
+        AggFn::Total => Cell::Float(st.fsum()),
         AggFn::Avg => {
             if st.count == 0 {
                 Cell::Null
             } else {
-                Cell::Float(st.sum / st.count as f64)
+                Cell::Float(st.fsum() / st.count as f64)
             }
         }
         AggFn::Min => st.min.clone().unwrap_or(Cell::Null),
         AggFn::Max => st.max.clone().unwrap_or(Cell::Null),
-    }
+    })
 }
 
 // ── entrada pública ──────────────────────────────────────────────────────────
@@ -4095,49 +4361,10 @@ fn check_reproducible(db: &Db, schema: &SchemaDump, allow_triggers: bool) -> Res
 /// 3. `rename` atómico sobre o alvo (que já é o caminho real, sem symlinks);
 /// 4. `fsync` do diretório (best-effort) — torna o próprio `rename` durável.
 fn atomic_write(real: &std::path::Path, data: &[u8], mode: u32) -> Result<(), String> {
-    use std::io::Write as _;
-    let dir = real.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
-    let fname = real
-        .file_name()
-        .ok_or_else(|| format!("sqlite write: '{}' is not a file path", real.display()))?
-        .to_string_lossy()
-        .into_owned();
-    let rnd = crate::crypto::rand_bytes(12).map_err(|e| format!("sqlite write: no entropy for temp file name: {e}"))?;
-    let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
-    let tmp = dir.join(format!("{fname}.ayize-tmp-{hex}"));
-
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    let mut f = opts.open(&tmp).map_err(|e| format!("sqlite write: could not create temp file: {e}"))?;
-    let cleanup = |e: std::io::Error, what: &str| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("sqlite write: could not {what} temp file: {e}")
-    };
-    f.write_all(data).map_err(|e| cleanup(e, "write"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(|e| cleanup(e, "set mode of"))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    f.sync_all().map_err(|e| cleanup(e, "fsync"))?;
-    drop(f);
-
-    std::fs::rename(&tmp, real).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("sqlite write: could not replace '{}': {e}", real.display())
-    })?;
-
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
-    Ok(())
+    // implementação partilhada em `io::atomic_replace` (também usada por io/toml/yaml/
+    // checkpoint): O_EXCL + 0600 enquanto escreve, modo original, fsync, rename, fsync dir.
+    crate::io::atomic_replace(real, data, Some(mode))
+        .map_err(|e| format!("sqlite write: could not replace '{}' atomically: {e}", real.display()))
 }
 
 #[cfg(test)]
@@ -4453,7 +4680,7 @@ mod tests {
         let expr = parse_where(&mut p).unwrap().unwrap();
         let cols: Vec<String> = cols.iter().map(|s| s.to_string()).collect();
         let lookup = flat_ctx(rowid, row, &cols);
-        let ctx = EvalCtx { lookup: &lookup, db: None };
+        let ctx = EvalCtx { lookup: &lookup, db: None, aff: &no_aff };
         eval_expr(&expr, &ctx).unwrap()
     }
 
@@ -4504,7 +4731,7 @@ mod tests {
             let mut p = P { t: toks, i: 0 };
             parse_where(&mut p).unwrap()
         };
-        assert!(!where_keeps(&e, 1, &row, &c).unwrap());
+        assert!(!where_keeps(&e, 1, &row, &c, &[]).unwrap());
     }
 
     #[test]
@@ -5484,6 +5711,107 @@ mod tests {
         if let Some(r) = sqlite3(db, "PRAGMA integrity_check") {
             assert_eq!(r, "ok", "integrity_check failed");
         }
+    }
+
+    /// Render de uma célula como o CLI `sqlite3` a imprime.
+    fn render(c: &Cell) -> String {
+        match c {
+            Cell::Null => String::new(),
+            Cell::Int(n) => n.to_string(),
+            Cell::Float(f) => format_float_sqlite(*f),
+            Cell::Text(t) => t.clone(),
+            Cell::Blob(b) => String::from_utf8_lossy(b).into_owned(),
+        }
+    }
+
+    fn render_rows(rows: &[Vec<Cell>]) -> String {
+        rows.iter().map(|r| r.iter().map(render).collect::<Vec<_>>().join("|")).collect::<Vec<_>>().join("\n")
+    }
+
+    #[test]
+    fn audit_sum_overflow_is_an_error_like_sqlite3() {
+        let dir = audit_dir("sum");
+        let path = dir.join("s.db");
+        let p = path.to_str().unwrap();
+        exec(p, "CREATE TABLE o (v INTEGER)").unwrap();
+        exec(p, "INSERT INTO o VALUES (9223372036854775807), (1)").unwrap();
+        // antes: 9223372036854775808.0 em silêncio.
+        assert!(query(p, "SELECT SUM(v) FROM o").unwrap_err().contains("integer overflow"));
+        // TOTAL/AVG nunca dão overflow (são reais), como no sqlite3.
+        let (_c, rows) = query(p, "SELECT TOTAL(v) FROM o").unwrap();
+        assert_eq!(rows[0][0], Cell::Float(9223372036854775808.0));
+        // soma exacta perto do limite continua inteira (antes passava por f64).
+        exec(p, "CREATE TABLE e (v INTEGER)").unwrap();
+        exec(p, "INSERT INTO e VALUES (9007199254740993), (1)").unwrap();
+        let (_c, rows) = query(p, "SELECT SUM(v) FROM e").unwrap();
+        assert_eq!(rows[0][0], Cell::Int(9007199254740994));
+        // um real presente → resultado real (como o sqlite3: 1.5+1.5 = 3.0, não 3).
+        exec(p, "CREATE TABLE f (v REAL)").unwrap();
+        exec(p, "INSERT INTO f VALUES (1.5), (1.5)").unwrap();
+        let (_c, rows) = query(p, "SELECT SUM(v) FROM f").unwrap();
+        assert_eq!(rows[0][0], Cell::Float(3.0));
+        if let Ok(out) = std::process::Command::new("sqlite3").arg(&path).arg("SELECT SUM(v) FROM o").output() {
+            assert!(String::from_utf8_lossy(&out.stderr).contains("integer overflow"));
+            assert_eq!(sqlite3(&path, "SELECT SUM(v) FROM e").unwrap(), "9007199254740994");
+            assert_eq!(sqlite3(&path, "SELECT SUM(v) FROM f").unwrap(), "3.0");
+        }
+    }
+
+    #[test]
+    fn audit_column_affinity_matches_sqlite3() {
+        let dir = audit_dir("aff");
+        let path = dir.join("a.db");
+        let p = path.to_str().unwrap();
+        exec(p, "CREATE TABLE t (id INTEGER PRIMARY KEY, n INT, s TEXT, r REAL, x NUMERIC, b BLOB)").unwrap();
+        exec(p, "INSERT INTO t VALUES (1, '1', 5, '2.5', '3.0', '7')").unwrap();
+        exec(p, "INSERT INTO t VALUES (2, 1, 'abc', 3, '1e3', 7)").unwrap();
+        exec(p, "INSERT INTO t VALUES ('3', ' 42 ', 6, 'x', '007', NULL)").unwrap();
+        // valores guardados com a afinidade da coluna
+        let (_c, rows) = query(p, "SELECT id, n, s, r, x, b FROM t ORDER BY id").unwrap();
+        assert_eq!(rows[0], vec![Cell::Int(1), Cell::Int(1), Cell::Text("5".into()), Cell::Float(2.5), Cell::Int(3), Cell::Text("7".into())]);
+        assert_eq!(rows[2][1], Cell::Int(42));
+        assert_eq!(rows[2][4], Cell::Int(7));
+        exec(p, "UPDATE t SET s = 9 WHERE id = 2").unwrap();
+        let queries = [
+            "SELECT id, n, s, r, x, b FROM t ORDER BY id",
+            "SELECT id FROM t WHERE n = '1' ORDER BY id",
+            "SELECT id FROM t WHERE s > 5 ORDER BY id",
+            "SELECT id FROM t WHERE n > 'a' ORDER BY id",
+            "SELECT id FROM t WHERE n <> 'zzz' ORDER BY id",
+            "SELECT id FROM t WHERE x = 3 ORDER BY id",
+            "SELECT id FROM t WHERE x = '1000' ORDER BY id",
+            "SELECT id FROM t WHERE x = '007' ORDER BY id",
+            "SELECT id FROM t WHERE b = 7 ORDER BY id",
+            "SELECT id FROM t WHERE b = '7' ORDER BY id",
+            "SELECT id FROM t WHERE s IN (5, 6) ORDER BY id",
+            "SELECT id FROM t WHERE id = '2'",
+            "SELECT id FROM t WHERE r < 'b' ORDER BY id",
+            "SELECT SUM(n), TOTAL(n), AVG(n), SUM(r) FROM t",
+        ];
+        let expected = [
+            "1|1|5|2.5|3|7\n2|1|9|3.0|1000|7\n3|42|6|x|7|",
+            "1\n2",
+            "2\n3",
+            "",
+            "1\n2\n3",
+            "1",
+            "2",
+            "3",
+            "2",
+            "1",
+            "1\n3",
+            "2",
+            "1\n2",
+            "44|44.0|14.6666666666667|5.5",
+        ];
+        for (q, want) in queries.iter().zip(expected) {
+            let (_c, rows) = query(p, q).unwrap_or_else(|e| panic!("{q}: {e}"));
+            assert_eq!(render_rows(&rows), want, "ayize: {q}");
+            if let Some(got) = sqlite3(&path, q) {
+                assert_eq!(got, want, "sqlite3 oracle disagrees with the expected value for: {q}");
+            }
+        }
+        assert_integrity(&path);
     }
 
     #[test]

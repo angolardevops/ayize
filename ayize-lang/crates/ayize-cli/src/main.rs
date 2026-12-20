@@ -690,16 +690,19 @@ fn cmd_run(path: &str, jit: bool) -> ExitCode {
         Ok(diags) => {
             let erros: Vec<_> = diags.iter().filter(|d| d.is_error()).collect();
             if !erros.is_empty() {
-                for d in &erros {
+                for d in erros.iter().take(MAX_SHOWN_DIAGS) {
                     eprintln!("{}", fmt_diag_python(path, &src, d));
                 }
+                note_hidden_diags(erros.len());
                 eprintln!("\n{path}: {} error(s) — cannot run the program (set AYIZE_LANG=pt for Portuguese messages).", erros.len());
                 return ExitCode::FAILURE;
             }
             // Mostrar avisos mas não bloquear
-            for d in diags.iter().filter(|d| d.is_warning()) {
+            let avisos: Vec<_> = diags.iter().filter(|d| d.is_warning()).collect();
+            for d in avisos.iter().take(MAX_SHOWN_DIAGS) {
                 eprintln!("{}", fmt_diag_python(path, &src, d));
             }
+            note_hidden_diags(avisos.len());
         }
         Err(e) => {
             // Erros de parse/lex já trazem contexto de linha (ver analyse_inner).
@@ -760,10 +763,13 @@ fn cmd_check(path: &str) -> ExitCode {
         }
         Ok(diags) => {
             let mut n_errors = 0;
-            for d in &diags {
-                eprintln!("{}", fmt_diag_python(path, &src, d));
+            for (i, d) in diags.iter().enumerate() {
+                if i < MAX_SHOWN_DIAGS {
+                    eprintln!("{}", fmt_diag_python(path, &src, d));
+                }
                 if d.is_error() { n_errors += 1; }
             }
+            note_hidden_diags(diags.len());
             if n_errors > 0 {
                 eprintln!("\n{path}: {n_errors} error(s) — static analysis failed.");
                 ExitCode::FAILURE
@@ -808,6 +814,16 @@ fn color(text: &str, code: &str) -> String {
         format!("\x1b[{code}m{text}\x1b[0m")
     } else {
         text.to_string()
+    }
+}
+
+/// Quantos diagnósticos se imprimem por ficheiro (o resto é contado, como no rustc/Go).
+/// Sem tecto, um ficheiro hostil gerava milhares de diagnósticos (auditoria 2026-12).
+const MAX_SHOWN_DIAGS: usize = 50;
+
+fn note_hidden_diags(total: usize) {
+    if total > MAX_SHOWN_DIAGS {
+        eprintln!("… and {} more diagnostic(s) not shown", total - MAX_SHOWN_DIAGS);
     }
 }
 
@@ -1590,15 +1606,17 @@ fn cmd_lint(path: &str) -> ExitCode {
     let mut warnings = 0;
     let mut errors = 0;
     // diagnósticos da sema (W0001 var não usada, W0002 código morto, erros).
-    for d in &diags {
+    for (i, d) in diags.iter().enumerate() {
+        let show = i < MAX_SHOWN_DIAGS;
         if d.severity == Severity::Error {
             errors += 1;
-            println!("[{}] error: {}", d.code, d.msg);
+            if show { println!("[{}] error: {}", d.code, d.msg); }
         } else {
             warnings += 1;
-            println!("[{}] warning: {}", d.code, d.msg);
+            if show { println!("[{}] warning: {}", d.code, d.msg); }
         }
     }
+    note_hidden_diags(diags.len());
     // Nota: imports não usados são agora reportados via `analyse` como erros E0432
     // (estilo Go), e já aparecem no laço acima — não há W0003 duplicado.
     if warnings == 0 && errors == 0 {

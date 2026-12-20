@@ -149,7 +149,10 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     let threads = std::thread::available_parallelism().map(|t| t.get()).unwrap_or(1).min(n);
     let per = n.div_ceil(threads).max(1);
     let sf = &sf;
-    let results: Vec<Result<SendValue, String>> = std::thread::scope(|scope| {
+    // Dentro de uma tarefa `spawn`, esperar pelas workers não pode segurar o token do
+    // escalonador cooperativo: as outras tarefas continuam a correr (`conc::blocking`).
+    // Os dados das workers são `SendValue` — nada do env da tarefa é partilhado.
+    let results: Vec<Result<SendValue, String>> = crate::conc::blocking(|| std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for chunk in elems.chunks(per) {
             let h = std::thread::Builder::new()
@@ -167,7 +170,7 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
             }
         }
         out
-    });
+    }));
 
     // Reconstrói os valores Ayize (na thread chamadora) pela ordem de entrada.
     let mut out = Vec::with_capacity(n);
@@ -520,7 +523,9 @@ pub(crate) fn wait(id: usize) -> Result<Value, String> {
     // tarefa demorada prenderia o registo a todas as outras (`go`/`done`/`wait`).
     let handle = tlock().tasks.remove(&(id as u64));
     match handle {
-        Some(h) => match h.join() {
+        // `join` bloqueante: liberta o token do escalonador cooperativo enquanto espera
+        // (um `t.wait()` numa tarefa `spawn` parava todas as outras).
+        Some(h) => match crate::conc::blocking(|| h.join()) {
             Ok(Ok(sv)) => Ok(from_send(&sv)),
             Ok(Err(e)) => Err(e),
             Err(_) => Err("go: a tarefa entrou em pânico".to_string()),

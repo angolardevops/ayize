@@ -127,12 +127,31 @@ fn to_binop(t: &Token) -> BinOp {
 
 impl Parser {
     /// Pratt: analisa uma expressão com força mínima `min_bp`.
+    ///
+    /// Limitada em profundidade (ver [`crate::MAX_NESTING`]): conta a recursão
+    /// (`[[[…]]]`, `((…))`, `- - -x`, `a ** b ** …`) **e** a altura da AST produzida
+    /// (`1 + 1 + … + 1`, `x[0][0]…`, `f()()…` não recursam aqui, mas geram uma árvore
+    /// tão funda como a recursão — que os passes seguintes percorrem recursivamente).
     pub fn parse_expr(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
+        self.enter_nesting()?;
+        // `height` passa a medir os filhos DESTA expressão; o pai vê o máximo.
+        let saved = std::mem::replace(&mut self.height, 0);
+        let r = self.parse_expr_inner(min_bp);
+        self.height = saved.max(self.height);
+        self.depth -= 1;
+        r
+    }
+
+    fn parse_expr_inner(&mut self, min_bp: u8) -> Result<Expr, ParseError> {
         let mut left = self.parse_prefix()?;
+        // altura do nó prefixo = 1 + a dos filhos que o prefixo parseou (itens de
+        // lista, operando de `-`, corpo de lambda, …).
+        let mut h = self.height + 1;
 
         while let Some(tok) = self.peek().cloned() {
             // Pós-fixos (mais fortes que qualquer infixo): () [] . ?
             if self.parse_postfix(&mut left, &tok)? {
+                h = self.wrap_height(h)?;
                 continue;
             }
 
@@ -165,8 +184,21 @@ impl Parser {
                     right: Box::new(right),
                 }
             };
+            h = self.wrap_height(h)?;
         }
+        self.height = h;
         Ok(left)
+    }
+
+    /// Um nó novo embrulha `left` (altura `h`) e os filhos parseados desde então
+    /// (já reflectidos em `self.height`): a nova altura é o máximo + 1.
+    fn wrap_height(&mut self, h: usize) -> Result<usize, ParseError> {
+        let h = h.max(self.height) + 1;
+        self.height = h;
+        if h > crate::MAX_NESTING {
+            return Err(self.nesting_error());
+        }
+        Ok(h)
     }
 
     /// `fn(params) { ... }` ou `fn(params) => expr` — função anónima. O `fn` já foi
@@ -459,7 +491,11 @@ impl Parser {
                     let toks = ayize_lexer::tokenize(&code)
                         .map_err(|e| self.error(&format!("invalid interpolation `${{{code}}}`: {e:?}")))?;
                     let mut sub = Parser::new(toks);
+                    // A sub-expressão herda a profundidade (senão `"${ "${ … }" }"`
+                    // contornaria o limite) e devolve a sua altura ao pai.
+                    sub.depth = self.depth;
                     let expr = sub.parse_expr(0)?;
+                    self.height = self.height.max(sub.height);
                     parts.push(InterpPart::Expr(expr));
                 }
             }
@@ -552,7 +588,7 @@ impl Parser {
                 self.no_struct_literal = saved;
                 self.expect(Token::RParen)?;
                 *left = Expr::Call {
-                    callee: Box::new(left.clone()),
+                    callee: Box::new(std::mem::replace(left, Expr::Nil)),
                     args,
                 };
                 Ok(true)
@@ -562,7 +598,7 @@ impl Parser {
                 let index = self.parse_expr(0)?;
                 self.expect(Token::RBracket)?;
                 *left = Expr::Index {
-                    base: Box::new(left.clone()),
+                    base: Box::new(std::mem::replace(left, Expr::Nil)),
                     index: Box::new(index),
                 };
                 Ok(true)
@@ -580,13 +616,13 @@ impl Parser {
                     },
                     None => return Err(self.error("expected a field name after '.'")),
                 };
-                *left = Expr::Field { base: Box::new(left.clone()), name };
+                *left = Expr::Field { base: Box::new(std::mem::replace(left, Expr::Nil)), name };
                 Ok(true)
             }
             Token::Question => {
                 self.advance();
                 *left = Expr::Try {
-                    expr: Box::new(left.clone()),
+                    expr: Box::new(std::mem::replace(left, Expr::Nil)),
                 };
                 Ok(true)
             }

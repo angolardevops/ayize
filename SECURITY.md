@@ -72,23 +72,19 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 
 ## O que ainda NÃO está coberto (honesto)
 
-- **Auditoria de 2026-12 — itens ainda abertos** (os críticos foram corrigidos):
-  - o scheduler `spawn` não é preemptivo: um ciclo sem operações de canal ou uma chamada
-    bloqueante (ficheiro/rede/`sleep`) parada numa tarefa pára TODAS as tarefas `spawn`;
-    cada `spawn` retém ~24 KB até `main` terminar (servidores de longa duração esgotam memória);
-  - anotações de tipo (`fn f(a: int)`, campos de struct) não são verificadas, nem pelo
-    `check` nem em runtime;
-  - o parser não limita a profundidade de aninhamento (um ficheiro hostil aborta o processo
-    por *stack overflow*; o `fmt` e o LSP com bastante menos);
-  - não há visibilidade (`pub`) entre módulos, e um tipo homónimo no chamador pode sequestrar
-    os métodos de um tipo importado;
-  - regex: tempo quadrático em padrões simples e padrões que compilam para GB de memória;
-  - JSON aceita chaves duplicadas (a primeira ganha — o contrário do Go/serde) e emite
-    caracteres de controlo sem escape; o CSV→Frame converte identificadores (`007`, `+244…`);
+- **Auditoria de 2026-12 — itens ainda abertos** (os críticos e os altos foram corrigidos):
+  - a preempção do `spawn` é cooperativa (pontos de cedência em ciclos e chamadas, e as
+    chamadas bloqueantes da stdlib libertam o escalonador); código nativo longo sem I/O
+    (p. ex. um `@` enorme) ainda segura o token. Os canais nunca são libertados, e cada módulo
+    `.az` importado mantém um ciclo de memória por `spawn`;
+  - a verificação de tipos em runtime é superficial: `[int]` não percorre os elementos, e os
+    nomes de tipos da stdlib (`Tensor`, `Frame`) não são verificados;
+  - a privacidade entre módulos é por convenção de nome (`_x`), não por palavra-chave;
   - no AOT, um overflow/divisão por zero/índice inválido não termina o programa no ponto do
     erro: a execução continua até ao fim de `main` (os efeitos de stdlib ficam bloqueados);
-  - as correcções no gerador LLVM (`llvm.rs`) não foram compiladas sem LLVM 18; o CI corre
-    `clippy-jit`/`jit-equiv` com `continue-on-error`.
+  - `e2e.shell`/`e2e.spawn`, os drivers postgres/mysql e o transporte TCP ainda não libertam o
+    escalonador enquanto esperam;
+  - o leitor `sql.sqlite(path)` não detecta uma BD com `-wal` pendente.
 
 - **Fuzzing contínuo em CI / com cobertura guiada:** os testes de *fuzz* dos parsers são
   deterministas e **bounded** (poucos milhares de iterações, inputs pequenos, para o

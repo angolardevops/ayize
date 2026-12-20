@@ -498,7 +498,9 @@ fn main() {
     defer print("fecho")               // corre no fim do bloco (LIFO, mesmo em erro)
 }</code></pre>
 <p>Builtins de erro: <code>Ok</code>, <code>Err</code>, <code>is_ok</code>, <code>is_err</code>,
-<code>unwrap_or</code>, <code>assert</code>.</p>
+<code>unwrap_or</code>, <code>assert</code>. <code>unwrap_or(r, d)</code> é estrito: se
+<code>r</code> não for um <code>Result</code> dá <code>E0531</code> (não devolve <code>d</code> em
+silêncio), e sem o valor por omissão dá <code>E0533</code>.</p>
 
 <h2 id="conc">Tour · Concorrência</h2>
 <p>A Ayize tem concorrência <strong>CSP</strong> (estilo Go) com um escalonador
@@ -526,6 +528,25 @@ termina com um erro não tratado (ou com um erro interno do interpretador), o er
 <em>stderr</em> e, quando <code>main</code> acaba, o programa sai com código ≠ 0 e
 <code>E0583</code>. Uma tarefa que ainda está bloqueada num canal quando <code>main</code> termina é
 simplesmente abandonada (como uma goroutine no Go) e não conta como falha.</p>
+<p class="note"><strong>Quando <code>main</code> termina, o programa termina</strong> — as tarefas
+ainda vivas são abandonadas, mesmo que estejam num laço infinito. O escalonador é cooperativo mas
+<strong>não fica preso</strong>: os laços e as chamadas de função cedem a vez de forma determinista
+(por contagem, não por tempo), e uma chamada bloqueante — <code>time.sleep</code>, I/O de ficheiros,
+rede, <code>os.exec</code> — liberta o escalonador enquanto espera, por isso as outras tarefas
+continuam a correr.</p>
+<pre><code>import time
+
+fn trabalha(c) { c &lt;- 42 }
+
+fn main() {
+    let c = chan(1)
+    spawn trabalha(c)
+    time.sleep(0.1)                   // a tarefa corre durante o sleep
+    select {
+        case v = &lt;- c: { print("pronto: ${v}") }   // pronto: 42
+        default:       { print("ainda não") }
+    }
+}</code></pre>
 <p><code>select</code> espera pelo <strong>primeiro canal pronto</strong> (escolha determinista, pela
 ordem dos casos); com <code>default</code> não bloqueia (sondagem):</p>
 <pre><code>select {
@@ -533,6 +554,9 @@ ordem dos casos); com <code>default</code> não bloqueia (sondagem):</p>
     case b &lt;- x:    { print("enviei para b") }
     default:        { print("nada pronto") }
 }</code></pre>
+<p class="note">Como no Go, um envio para um canal <strong>sem buffer</strong> (<code>chan()</code>)
+só está pronto se houver uma tarefa à espera de receber. Com <code>default</code> o
+<code>select</code> segue para o <code>default</code> em vez de ficar em deadlock.</p>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
 devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. A comunicação faz-se por
@@ -578,6 +602,52 @@ alvo seja um parâmetro). A atribuição/anotação (<code>let t: tensor&lt;f32&
 continua <strong>exacta</strong> — o broadcasting é regra dos operadores, não da unificação.</p>
 <pre><code>fn sub_bias(a: tensor&lt;f32&gt;[2, 3], b: tensor&lt;f32&gt;[3]) -&gt; tensor&lt;f32&gt;[2, 3] {
     return a - b + 1                   // broadcast [2,3] ⊗ [3] + promoção escalar — ok
+}</code></pre>
+<h3>Anotações verificadas</h3>
+<p>Uma anotação é uma <strong>promessa verificada</strong>, não documentação. Quando o tipo é
+conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
+<code>ayize check</code>); quando só se sabe em runtime, a chamada falha no ponto exacto:
+<code>E0554</code> (argumento), <code>E0555</code> (valor devolvido) e <code>E0556</code> (campo de
+<code>struct</code>, no literal <em>e</em> em cada atribuição <code>p.x = …</code>). Código sem
+anotações continua dinâmico e não paga nada.</p>
+<pre><code>contract Area { fn area(self) -&gt; int }
+struct Rect { w: int  h: int }
+impl Area for Rect { fn area(self) -&gt; int { return self.w * self.h } }
+
+fn total(x: Area) -&gt; int { return x.area() }       // aceita qualquer tipo que cumpra o contrato
+fn media(a: float, b: float) -&gt; float { return (a + b) / 2.0 }
+fn talvez(n: int) -&gt; ?int { if n &gt; 0 { return n } return nil }
+
+fn main() {
+    print(total(Rect { w: 6, h: 7 }))   // 42
+    print(media(1, 2))                  // 1.5 — int alarga para float
+    print(talvez(0))                    // nil — `?int` aceita nil
+}</code></pre>
+<p class="note">Regras: <code>int</code> alarga para <code>float</code>; <code>?T</code> aceita
+<code>nil</code>; um <code>contract</code> aceita qualquer valor que o implemente. A verificação de
+contentores é <strong>superficial</strong> — <code>[int]</code> exige uma lista mas não percorre os
+elementos (custo O(1) por chamada). Nomes de tipo que não são primitivos nem tipos, contratos ou
+enums declarados não são verificados.</p>
+<h3>Módulos: identidade de tipos e privacidade</h3>
+<p>Um tipo declarado num módulo importado tem identidade <strong>qualificada</strong>
+(<code>lib.P</code>) e os seus métodos resolvem-se no módulo que o define — um <code>struct P</code>
+homónimo no teu programa não o substitui. Nomes começados por <code>_</code> são
+<strong>privados</strong> ao módulo: usá-los de fora dá <code>E0557</code>.</p>
+<pre><code>// ayize_modules/lib/src/lib.az
+struct P { x: int }
+impl P { fn get(self) -&gt; int { return self.x } }
+fn mk(x: int) -&gt; P { return P { x: x } }
+fn _segredo() { return 42 }            // privado: não é exportado
+
+// src/main.az
+import lib
+struct P { x: int }
+impl P { fn get(_self) -&gt; int { return -1 } }
+
+fn main() {
+    let p = lib.mk(7)
+    print(p.get())                     // 7 — o método de lib.P, não o local
+    print(p)                           // lib.P { x: 7 }
 }</code></pre>
 <h3>Testes</h3>
 <p>Funções chamadas <code>test_*</code> com <code>assert</code> correm via <code>ayize test</code>:</p>
@@ -1061,7 +1131,12 @@ colunar (<code>Frame</code>) para dados tabulares.</p>
   <tr><td><code>data.csv</code></td><td><code>(path: string) → Dataset</code></td><td>lê CSV como Dataset de linhas (novo v0.3, corrigido)</td></tr>
   <tr><td><code>data.parquet</code></td><td><code>(path: string) → Dataset</code></td><td>lê Parquet como Dataset (feature <code>parquet</code>; ausente no binário estável, suporta Int32/Float32/Date)</td></tr>
   <tr><td><code>data.stream</code> / <code>data.from_jsonl</code></td><td><code>(path) → Dataset</code></td><td>lê JSONL linha a linha</td></tr>
-  <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text[, mode]) → Result&lt;Frame&gt;</code></td><td>lê CSV → Frame tabular colunar (modo <code>"strict"</code>/<code>"lenient"</code>)</td></tr>
+  <tr><td><code>data.read_csv</code> / <code>data.from_csv</code></td><td><code>(path / text[, mode]) → Result&lt;Frame&gt;</code></td><td>lê CSV → Frame tabular colunar (modo <code>"strict"</code>/<code>"lenient"</code>). Opções:
+<code>infer: false</code> (todas as colunas ficam texto), <code>dtype: {"col": "int"|"float"|"string"|"bool"}</code>
+(um valor que não converte é erro com o número da linha) e <code>na: ["NA", …]</code> (textos que contam
+como em falta). Por omissão só o campo vazio fica <code>nil</code>, e uma coluna com
+<code>007</code>, <code>+244…</code> ou inteiros fora de i64 fica <strong>texto</strong> — nunca se
+perdem zeros à esquerda nem dígitos.</td></tr>
   <tr><td><code>data.from_rows</code></td><td><code>(rows: list[map]) → Frame</code></td><td>ponte SQL→Frame</td></tr>
   <tr><td><code>data.from_cols</code></td><td><code>(cols: map[string, list]) → Frame</code></td><td>Frame a partir de colunas (construção colunar)</td></tr>
   <tr><td><code>data.read_parquet</code></td><td><code>(path) → Result&lt;Frame&gt;</code></td><td>lê Parquet → Frame (feature <code>parquet</code>)</td></tr>
@@ -1514,6 +1589,11 @@ fn main() {
   <tr><td><code>json.jq(v, indent?: int = 2) -&gt; string</code></td><td>pretty-print</td></tr>
   <tr><td><code>json.repair(s) -&gt; Result&lt;string&gt;</code></td><td>repara JSON quase-válido de um LLM</td></tr>
 </table>
+<p class="note"><code>json.parse</code> segue a gramática de números do RFC 8259: <code>007</code>,
+<code>1.</code> e <code>1e999</code> são <code>Err</code>. Numa chave repetida <strong>ganha a
+última</strong>, como no <code>encoding/json</code> do Go e no serde_json (<code>{"role": "admin",
+"role": "user"}</code> dá <code>role = "user"</code>). <code>json.to_string</code> escapa todos os
+caracteres de controlo e U+2028/U+2029.</p>
 <pre><code>import json
 fn main() {
     let d = json.parse("{\"n\": 1}")?
@@ -1670,7 +1750,13 @@ fn main() {
 
 <!-- ───── regex ───── -->
 <h3 id="regex" class="mod-h">regex <span class="badge util">util</span></h3>
-<p>Motor NFA (estilo Thompson, imune a ReDoS). <code>regex.new(pat) -&gt; Result&lt;Regex&gt;</code>.</p>
+<p>Motor NFA (Pike VM, imune a ReDoS): o tempo é <strong>linear no texto</strong> para
+<code>find</code>, <code>captures</code>, <code>replace_all</code>, <code>find_all</code> e
+<code>split</code>, que usam o mesmo motor e dão sempre o mesmo match. A semântica é
+<strong>leftmost-first</strong>, como em Perl, Go e RE2: numa alternativa ganha o primeiro ramo que
+casa (<code>a|ab</code> em <code>"ab"</code> dá <code>"a"</code>). Um padrão que compila para mais de
+100 000 instruções (p. ex. repetições <code>{n}</code> aninhadas) é recusado com <code>Err</code> em
+<code>regex.new</code>. <code>regex.new(pat) -&gt; Result&lt;Regex&gt;</code>.</p>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
   <tr><td><code>re.is_match(s) -&gt; bool</code></td><td>casa em qualquer posição</td></tr>
@@ -1830,6 +1916,11 @@ fn main() {
   <tr><td><code>yaml.parse(text) -&gt; Result&lt;any&gt;</code> · <code>yaml.to_string(v) -&gt; string</code></td><td>parse / serializa YAML</td></tr>
   <tr><td><code>toml.parse(text) -&gt; Result&lt;map&gt;</code> · <code>toml.to_string(table) -&gt; string</code></td><td>parse / serializa TOML</td></tr>
   <tr><td><code>toml.read(path)</code> / <code>yaml.read(path)</code></td><td>lê um ficheiro de config</td></tr>
+  <tr><td colspan="2">Uma chave repetida em YAML e uma tabela TOML definida duas vezes são <code>Err</code>
+  (como no go-yaml e na especificação TOML). Um inteiro TOML fora de i64 é <code>Err</code>; os
+  escapes <code>\u</code>/<code>\U</code> funcionam. <code>toml.write</code>, <code>yaml.write</code>,
+  <code>io.write</code> e <code>checkpoint.save</code> escrevem de forma <strong>atómica</strong>
+  (ficheiro temporário + rename): uma falha a meio nunca deixa o ficheiro truncado.</td></tr>
 </table>
 <pre><code>import toml
 fn main() {
@@ -2192,6 +2283,12 @@ em v0.3 como keywords com produções reais no parser.</p>
 <p class="note">Nota: o <code>model</code> <strong>não</strong> é deprecado — mantém-se como
 struct de configuração acessível por nome (o caminho para lhe dar semântica AI real fica para depois).</p>
 
+<p class="note"><strong>Limites do compilador.</strong> Um programa com mais de
+<strong>256 níveis</strong> de expressões, blocos ou tipos aninhados é recusado com
+<code>SyntaxError: too deeply nested</code> em <code>run</code>, <code>check</code>, <code>fmt</code> e
+no LSP. Antes, um ficheiro hostil esgotava a stack e abortava o processo. Cada diagnóstico mostra no
+máximo 120 caracteres da linha, à volta da coluna, e um ficheiro mostra no máximo 50 diagnósticos;
+os restantes são contados (<code>… and N more</code>).</p>
 <h3>Catálogo de erros (selecção E04xx/E05xx)</h3>
 <p>Os erros são <strong>verificados</strong> (compile-time quando possível) e nunca silenciosos. Uma
 selecção dos mais comuns:</p>
@@ -2204,6 +2301,10 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>)</td></tr>
   <tr><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
+  <tr><td><code>E0554</code></td><td>argumento não corresponde ao tipo anotado do parâmetro (runtime)</td></tr>
+  <tr><td><code>E0555</code></td><td>valor devolvido não corresponde ao tipo de retorno anotado</td></tr>
+  <tr><td><code>E0556</code></td><td>literal de <code>struct</code> ou atribuição de campo não corresponde à declaração</td></tr>
+  <tr><td><code>E0557</code></td><td>membro <code>_</code>-prefixado de um módulo é privado</td></tr>
   <tr><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>

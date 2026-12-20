@@ -12,6 +12,9 @@ pub enum TypeError {
     /// Tipo infinito: uma variável tentaria conter-se a si mesma (`T = List<T>`).
     /// O occurs-check apanha isto em vez de a substituição entrar em recursão sem fim.
     Infinite { msg: String },
+    /// Um literal/valor de tipo primitivo CONHECIDO contradiz uma anotação de função
+    /// (argumento ou retorno). `msg` já nomeia a função e o parâmetro.
+    Annotated { msg: String },
 }
 
 /// Estado da inferência: a tabela de substituições das variáveis de tipo.

@@ -353,9 +353,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                     let argv = eval_call_args(args, env)?;
                     return match items.get(name) {
                         Some(f) => call(f.clone(), argv),
-                        None => Err(rt(Code::E0544,
-                            format!("module `{mname}` has no member `{name}`"),
-                        )),
+                        None => Err(missing_member(mname, name)),
                     };
                 }
                 // Args do utilizador (sem o receptor).
@@ -376,13 +374,10 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 argv.push(recv.clone());
                 argv.extend(uargs);
                 return match &recv {
-                    Value::Struct { type_name: tn, .. } => {
-                        let key = format!("{tn}#{name}");
-                        match lookup(env, &key) {
-                            Some(m) => call(m, argv),
-                            None => Err(rt(Code::E0542, format!("type `{tn}` has no method `{name}`"))),
-                        }
-                    }
+                    Value::Struct { type_name: tn, .. } => match find_method(tn, name, env) {
+                        Some(m) => call(m, argv),
+                        None => Err(rt(Code::E0542, format!("type `{tn}` has no method `{name}`"))),
+                    },
                     other => Err(rt(Code::E0543,
                         format!("cannot call method `{name}` on {}", type_name(other)),
                     )),
@@ -392,16 +387,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
             let argv = eval_call_args(args, env)?;
             call(f, argv)
         }
-        Expr::StructLit { name, fields } => {
-            let mut map = HashMap::with_capacity(fields.len());
-            for (fname, fexpr) in fields {
-                map.insert(fname.clone(), eval_expr(fexpr, env)?);
-            }
-            Ok(Value::Struct {
-                type_name: Rc::new(name.clone()),
-                fields: Rc::new(RefCell::new(map)),
-            })
-        }
+        Expr::StructLit { name, fields } => eval_struct_lit(name, fields, env),
         Expr::List(items) => {
             let mut values = Vec::with_capacity(items.len());
             for item in items {
@@ -578,7 +564,7 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 Value::Module { name: mname, items } => items
                     .get(name)
                     .cloned()
-                    .ok_or_else(|| rt(Code::E0544, format!("module `{mname}` has no member `{name}`"))),
+                    .ok_or_else(|| missing_member(mname, name)),
                 other => Err(rt(Code::E0540,
                     format!("cannot access field `{name}` on {}", type_name(other)),
                 )),
@@ -594,6 +580,102 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
         Expr::Infer { model, input }    => eval_ai_infer(model, input, env),
         Expr::Embed { model, input }    => eval_ai_embed(model, input, env),
     }
+}
+
+/// Membro de módulo inexistente — ou PRIVADO (`_`-prefixado: não exportado, E0557).
+#[cold]
+#[inline(never)]
+fn missing_member(mname: &str, name: &str) -> Control {
+    if name.starts_with('_') {
+        rt(Code::E0557, format!(
+            "`{mname}.{name}` is private to module `{mname}` (names starting with `_` are not exported)"
+        ))
+    } else {
+        rt(Code::E0544, format!("module `{mname}` has no member `{name}`"))
+    }
+}
+
+/// Encontra o método `name` de um struct de tipo `tn`. Um tipo declarado resolve os
+/// métodos no env do módulo que o DEFINE (identidade qualificada, ver `typing`) — o
+/// `struct P` + `impl P` homónimo do chamador não pode sequestrar um `lib.P`. Tipos
+/// sem registo (models, proxies antigos) mantêm o lookup no env do chamador.
+#[inline(never)]
+fn find_method(tn: &str, name: &str, env: &Env) -> Option<Value> {
+    match crate::typing::type_info(tn) {
+        Some(info) => lookup(&info.env, &format!("{}#{name}", info.bare)),
+        None => lookup(env, &format!("{tn}#{name}")),
+    }
+}
+
+/// `Nome { campo: valor, ... }` — valida o literal contra a declaração (campos
+/// desconhecidos, em falta, ou do tipo errado → E0556) e cria a instância com a
+/// identidade QUALIFICADA do tipo (`lib.P` se declarado no módulo `lib`).
+#[inline(never)]
+fn eval_struct_lit(name: &str, fields: &[(String, Expr)], env: &Env) -> EvalResult<Value> {
+    let mut map = HashMap::with_capacity(fields.len());
+    for (fname, fexpr) in fields {
+        map.insert(fname.clone(), eval_expr(fexpr, env)?);
+    }
+    // O nome do tipo resolve-se pelo proxy ligado no env do módulo (`P` → `lib.P`).
+    let qual: Rc<String> = match lookup(env, name) {
+        Some(Value::Struct { type_name, .. })
+            if crate::typing::type_info(&type_name).is_some_and(|i| i.bare == name) =>
+        {
+            type_name
+        }
+        _ => Rc::new(name.to_string()),
+    };
+    if let Some(info) = crate::typing::type_info(&qual) {
+        for (fname, _) in fields {
+            if !info.fields.iter().any(|(f, _)| f == fname) {
+                let known: Vec<&str> = info.fields.iter().map(|(f, _)| f.as_str()).collect();
+                return Err(rt(Code::E0556, format!(
+                    "struct `{qual}` has no field `{fname}` (fields: {})", known.join(", ")
+                )));
+            }
+        }
+        let missing: Vec<&str> = info
+            .fields
+            .iter()
+            .filter(|(f, _)| !map.contains_key(f))
+            .map(|(f, _)| f.as_str())
+            .collect();
+        if !missing.is_empty() {
+            return Err(rt(Code::E0556, format!(
+                "struct `{qual}` literal is missing field(s): {}", missing.join(", ")
+            )));
+        }
+        for (fname, check) in &info.fields {
+            if let Some(v) = map.get(fname) {
+                if !check.matches(v) {
+                    return Err(rt(Code::E0556, format!(
+                        "field `{qual}.{fname}` expects {}, got {}",
+                        check.describe(),
+                        crate::typing::describe_value(v)
+                    )));
+                }
+            }
+        }
+    }
+    Ok(Value::Struct { type_name: qual, fields: Rc::new(RefCell::new(map)) })
+}
+
+/// Atribuição a um campo de um struct declarado: o valor tem de respeitar o tipo do
+/// campo (E0556) — sem isto, `p.x = "s"` desfazia a validação do literal.
+#[inline(never)]
+fn check_field_assign(tn: &str, field: &str, v: &Value) -> EvalResult<()> {
+    if let Some(info) = crate::typing::type_info(tn) {
+        if let Some((_, check)) = info.fields.iter().find(|(f, _)| f == field) {
+            if !check.matches(v) {
+                return Err(rt(Code::E0556, format!(
+                    "field `{tn}.{field}` expects {}, got {}",
+                    check.describe(),
+                    crate::typing::describe_value(v)
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 // ── Handlers das expressões AI-nativas (fora de eval_expr para não inflar o frame) ──
@@ -714,7 +796,10 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
     if let Value::Result(ok, inner) = recv {
         match name {
             "unwrap_or" => {
-                let default = args.first().cloned().unwrap_or(Value::Nil);
+                // O default é obrigatório (antes faltava em silêncio e virava `nil`).
+                let Some(default) = args.first().cloned() else {
+                    return Some(Err(rt(Code::E0533, "`unwrap_or` needs a default value: r.unwrap_or(d)")));
+                };
                 return Some(Ok(if *ok { (**inner).clone() } else { default }));
             }
             "is_ok" => return Some(Ok(Value::Bool(*ok))),
@@ -940,7 +1025,11 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         // `find(f)` → 1.º elemento onde `f(x)` é true, ou nil. `position(f)` → índice ou -1.
         "find" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`find` needs a function"))?;
-            for x in xs.borrow().clone() {
+            // Snapshot ANTES de chamar código do utilizador: um `for x in xs.borrow().clone()`
+            // mantém o `Ref` temporário vivo durante TODO o ciclo, e um callback que mutasse
+            // a lista (`xs.push(..)`) rebentava num pânico de double-borrow (E0500).
+            let snap: Vec<Value> = xs.borrow().clone();
+            for x in snap {
                 if matches!(call(f.clone(), vec![x.clone()])?, Value::Bool(true)) {
                     return Ok(x);
                 }
@@ -949,7 +1038,8 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         }
         "position" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`position` needs a function"))?;
-            for (i, x) in xs.borrow().clone().into_iter().enumerate() {
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            for (i, x) in snap.into_iter().enumerate() {
                 if matches!(call(f.clone(), vec![x])?, Value::Bool(true)) {
                     return Ok(Value::Int(i as i64));
                 }
@@ -966,7 +1056,8 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         "sort_by" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`sort_by` needs a key function"))?;
             let mut keyed: Vec<(Value, Value)> = Vec::new();
-            for x in xs.borrow().clone() {
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            for x in snap {
                 let k = call(f.clone(), vec![x.clone()])?;
                 keyed.push((k, x));
             }
@@ -1002,7 +1093,8 @@ fn list_method(xs: &Rc<RefCell<Vec<Value>>>, name: &str, args: &[Value]) -> Eval
         "flat_map" => {
             let f = args.first().cloned().ok_or_else(|| rt(Code::E0546, "`flat_map` needs a function"))?;
             let mut out = Vec::new();
-            for x in xs.borrow().clone() {
+            let snap: Vec<Value> = xs.borrow().clone(); // snapshot (ver `find`)
+            for x in snap {
                 match call(f.clone(), vec![x])? {
                     Value::List(inner) => out.extend(inner.borrow().iter().cloned()),
                     other => out.push(other),
@@ -1366,6 +1458,8 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             format!("recursion limit exceeded ({MAX_CALL_DEPTH}); possible infinite recursion"),
         ));
     }
+    // preempção cooperativa também na recursão (um `fn f() { f2() }` sem ciclos).
+    crate::conc::maybe_yield().map_err(native_err)?;
     match f {
         Value::Closure {
             name,
@@ -1424,9 +1518,15 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
                 ));
             }
             // Empilha o frame (para o traceback); desempilha sempre ao sair.
+            // Anotações verificadas (tipagem gradual, ver `typing`): os argumentos são
+            // verificados no ponto de chamada (antes de empilhar o frame do callee).
+            let sig = crate::typing::sig_of(&body);
+            if let Some(s) = &sig {
+                check_args(s, &local)?;
+            }
             FRAMES.with(|f| f.borrow_mut().push((name, 0, 0..0)));
             let _frame = FrameGuard;
-            match exec_block(&body, &local) {
+            let out = match exec_block(&body, &local) {
                 Ok(Flow::Return(v)) => Ok(v),
                 // Normal/Break/Continue no topo de uma função produzem `nil`.
                 // (`break`/`continue` fora de ciclo são apanhados pela sema, E0451.)
@@ -1434,6 +1534,13 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
                 // O `?` desenrolou até aqui: a função retorna `Err(e)` (re-embrulha).
                 Err(Control::Propagate(e)) => Ok(Value::Result(false, Rc::new(e))),
                 Err(err) => Err(err),
+            };
+            match (&sig, out) {
+                (Some(s), Ok(v)) => {
+                    check_ret(s, &v)?;
+                    Ok(v)
+                }
+                (_, out) => out,
             }
         }
         Value::Native(nf) => Ok(nf(&args)),
@@ -1460,6 +1567,41 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             format!("cannot call a value of type {}", type_name(&other)),
         )),
     }
+}
+
+/// Verifica os argumentos já ligados contra as anotações da assinatura (E0554).
+/// `#[inline(never)]`/`#[cold]`-ish: fora do frame quente de `call` (H2).
+#[inline(never)]
+fn check_args(sig: &crate::typing::Sig, local: &Env) -> EvalResult<()> {
+    for (pname, check) in &sig.params {
+        if let Some(v) = lookup(local, pname) {
+            if !check.matches(&v) {
+                return Err(rt(Code::E0554, format!(
+                    "`{}`: parameter `{pname}` expects {}, got {}",
+                    sig.fn_name,
+                    check.describe(),
+                    crate::typing::describe_value(&v)
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verifica o valor devolvido contra a anotação de retorno (E0555).
+#[inline(never)]
+fn check_ret(sig: &crate::typing::Sig, v: &Value) -> EvalResult<()> {
+    if let Some(check) = &sig.ret {
+        if !check.matches(v) {
+            return Err(rt(Code::E0555, format!(
+                "`{}` is declared to return {}, but returned {}",
+                sig.fn_name,
+                check.describe(),
+                crate::typing::describe_value(v)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Corre os defers acumulados em ordem LIFO. Correm SEMPRE ao sair do bloco —
@@ -1612,6 +1754,7 @@ fn exec_compound_assign(
                     })?;
                     let rhs = eval_expr(value, env)?;
                     let new = apply_binop(op, cur, rhs)?;
+                    check_field_assign(tn, field, &new)?;
                     fields.borrow_mut().insert(field.clone(), new);
                     Ok(None)
                 }
@@ -1633,7 +1776,19 @@ fn exec_compound_assign(
                     let cur = xs.borrow()[pos].clone();
                     let rhs = eval_expr(value, env)?;
                     let new = apply_binop(op, cur, rhs)?;
-                    xs.borrow_mut()[pos] = new;
+                    // O RHS pode ter encolhido a lista (`xs[0] += xs.pop()`): re-verifica o
+                    // índice ANTES de escrever — antes era um pânico de índice (E0500).
+                    let mut b = xs.borrow_mut();
+                    let now = b.len();
+                    match b.get_mut(pos) {
+                        Some(slot) => *slot = new,
+                        None => {
+                            return Err(rt(Code::E0502, format!(
+                                "index {idx} out of range: the list shrank to {now} elements \
+                                 while evaluating the right-hand side of the compound assignment"
+                            )))
+                        }
+                    }
                     Ok(None)
                 }
                 (Value::Map(m), Value::Str(key)) => {
@@ -1645,10 +1800,13 @@ fn exec_compound_assign(
                         .ok_or_else(|| rt(Code::E0553, format!("key `{key}` not found")))?;
                     let rhs = eval_expr(value, env)?;
                     let new = apply_binop(op, cur, rhs)?;
-                    if let Some((_, slot)) =
-                        m.borrow_mut().iter_mut().find(|(k, _)| k.as_str() == key.as_str())
-                    {
-                        *slot = new;
+                    // O RHS pode ter removido a chave (`m["a"] += m.remove("a")`): a escrita
+                    // NÃO pode desaparecer em silêncio. Semântica de `m[k] = v` (e do Python):
+                    // re-insere a chave no fim, com o valor calculado.
+                    let mut map = m.borrow_mut();
+                    match map.iter_mut().find(|(k, _)| k.as_str() == key.as_str()) {
+                        Some((_, slot)) => *slot = new,
+                        None => map.push(((**key).clone(), new)),
                     }
                     Ok(None)
                 }
@@ -1763,6 +1921,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     if !fields.borrow().contains_key(field) {
                         return Err(rt(Code::E0541, format!("struct `{tn}` has no field `{field}`")));
                     }
+                    check_field_assign(tn, field, &v)?;
                     fields.borrow_mut().insert(field.clone(), v);
                     Ok(None)
                 }
@@ -1970,6 +2129,8 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
                 let mut i = lo;
                 while i < hi {
+                    // preempção cooperativa: um ciclo longo cede o token periodicamente.
+                    crate::conc::maybe_yield().map_err(native_err)?;
                     let scope = child(env);
                     bind_vars(&scope, vars, Value::Int(i))?;
                     match exec_block(body, &scope)? {
@@ -2021,6 +2182,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                 }
             };
             for item in items {
+                crate::conc::maybe_yield().map_err(native_err)?;
                 let scope = child(env);
                 bind_vars(&scope, vars, item)?;
                 match exec_block(body, &scope)? {
@@ -2034,6 +2196,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::While { cond, body } => {
             // O `while` re-avalia a condição a cada volta; tem de ser booleana.
             while eval_cond(cond, env)? {
+                crate::conc::maybe_yield().map_err(native_err)?;
                 let scope = child(env);
                 match exec_block(body, &scope)? {
                     Flow::Return(v) => return Ok(Some(Flow::Return(v))),
@@ -2046,6 +2209,7 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
         Stmt::Loop { body } => {
             // Ciclo infinito: só sai com `break` (ou `return` a propagar).
             loop {
+                crate::conc::maybe_yield().map_err(native_err)?;
                 let scope = child(env);
                 match exec_block(body, &scope)? {
                     Flow::Return(v) => return Ok(Some(Flow::Return(v))),

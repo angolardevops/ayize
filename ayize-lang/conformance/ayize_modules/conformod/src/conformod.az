@@ -1,0 +1,5 @@
+// Módulo auxiliar da conformância 28 (não é um caso: o runner só lê conformance/*.az).
+struct P { x: int }
+impl P { fn get(self) -> int { return self.x } }
+fn mk(x: int) -> P { return P { x: x } }
+fn _privado() { return "nunca exportado" }
