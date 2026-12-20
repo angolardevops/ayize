@@ -219,11 +219,18 @@ jobs:
             echo ""
             echo "Shared GitHub runner: numbers are a trend signal, not a benchmark result (see docs/BENCHMARKS.md)."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: JSON in the log (source of truth if the artifact upload fails)
+        run: cat bench-train.json
+      # Convenience copy only: the JSON is already in the log above and the summary.
+      # Non-blocking so an account-level problem (e.g. artifact storage quota) does
+      # not turn a passing benchmark red; short retention keeps storage use low.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: bench-train-tiny
           path: ayize-lang/bench-train.json
           if-no-files-found: error
+          retention-days: 7
 
   # --- Supply-chain: cargo-deny (licenses + advisories + bans + sources) ------
   deny:
