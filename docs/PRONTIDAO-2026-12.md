@@ -30,7 +30,7 @@
 | V8 | GPU | wgpu (Vulkan/Metal/DX12) + CUDA/NVRTC; flash-attn fwd+bwd, int8 GEMM, f16/bf16 GEMM (CUDA), treino residente; kernels **f32** | 🟡 **Parcial** — kernels validados, sem tiling afinado nem armazenamento de baixa precisão |
 | V9 | NPU | `Device` diz "CPU, GPU ou NPU implementam isto"; **nenhuma** implementação, nenhum SDK | ❌ **Inexistente** |
 | V10 | CPU + GPU + NPU **em conjunto** | `best_device()` escolhe **um** device (CUDA → wgpu → CPU) | ❌ **Inexistente** |
-| V11 | Consumo de energia minimizado | Nenhuma medição (sem NVML, RAPL, IOReport); nenhum benchmark em J/token | ❌ **Não medido ⇒ não afirmável** |
+| V11 | Consumo de energia minimizado | Medição desde o ADR-0010: `ayize bench train` com IOReport/RAPL; linha de base em [BENCHMARKS.md](BENCHMARKS.md) (CPU: ~40–44 mJ/token num GPT de 12 M). Sem comparação ainda | 🟡 **Medido, não optimizado** |
 | V12 | Sem datacenter para modelos de milhares de milhões | Contradiz a física do problema para pré-treino do zero (ver §4) | ❌ **Reformular** |
 
 ## 2. O que já está sólido (não deitar fora)

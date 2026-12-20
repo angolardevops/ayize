@@ -94,6 +94,7 @@ como o `cargo` usa o `Cargo.toml`.
 | `ayize lint [ficheiro]` | avisos: imports/variáveis não usados, código morto, shadowing |
 | `ayize test [ficheiro]` | corre as funções `fn test_*()` (com `assert`); exit ≠ 0 em falha |
 | `ayize bench [ficheiro]` | corre as funções `fn bench_*()` e mede `ns/iter` |
+| `ayize bench train` | benchmark de treino de referência: tokens/s, MFU, memória e J/token em JSON ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |
 | `ayize install` | constrói e instala em `~/.ayize/bin/<nome>` (estilo `go install`) |
 | `ayize add <nome> …` | adiciona uma dependência local (`--path`) ou git (`--git …@<tag>`) |
@@ -155,7 +156,7 @@ completa: [docs/LANGUAGE.md](docs/LANGUAGE.md). Códigos de erro:
 | [docs/PAPER.md](docs/PAPER.md) | relatório técnico citável |
 | [GOVERNANCE.md](GOVERNANCE.md) · [docs/aep/](docs/aep/README.md) | governação (Ayize Steering Committee) e o processo AEP |
 | [docs/ERRORS.md](docs/ERRORS.md) · [docs/ROADMAP.md](docs/ROADMAP.md) · [docs/BUILD-AN-LLM.md](docs/BUILD-AN-LLM.md) | códigos de erro · roadmap · construir um LLM |
-| [docs/PRONTIDAO-2026-12.md](docs/PRONTIDAO-2026-12.md) · [docs/adr/](docs/adr/README.md) | avaliação de prontidão face à visão · decisões de arquitectura (ADRs) |
+| [docs/PRONTIDAO-2026-12.md](docs/PRONTIDAO-2026-12.md) · [docs/adr/](docs/adr/README.md) · [docs/BENCHMARKS.md](docs/BENCHMARKS.md) | avaliação de prontidão face à visão · decisões de arquitectura (ADRs) · benchmarks de treino medidos |
 
 ## Biblioteca padrão
 
@@ -224,7 +225,8 @@ ayize/
 | **Stack de IA** | autograd reverse-mode com *gradient checking*, GPT/Llama (RMSNorm, RoPE, SwiGLU, GQA), Adam, LoRA, KV-cache; pesos HF/safetensors/GGUF; tokenizers BPE e SentencePiece | núcleo tensorial em `f64` no host; modelos treinados até hoje na ordem de 10⁴ parâmetros |
 | **GPU** | wgpu (Vulkan/Metal/DX12) e CUDA (NVRTC, sem SDK); flash-attention fwd+bwd, int8 e f16/bf16 GEMM, treino residente — features `gpu` / `gpu-cuda` | kernels `f32` sem tiling afinado; sem treino em precisão mista |
 | **Escala** | colectivas TCP (estrela e ring), MPI, ZeRO-1 | sem NCCL nem ZeRO-2/3 |
-| **NPU, execução CPU+GPU conjunta, energia** | — | não implementado nem medido |
+| **Energia** | `ayize bench train` mede J/token (IOReport em macOS, RAPL em Linux) — [linha de base](docs/BENCHMARKS.md) | sem NVML; só o CPU tem linha de base |
+| **NPU, execução CPU+GPU conjunta** | — | não implementado |
 
 O que falta para treinar modelos de centenas de milhões a milhares de milhões de parâmetros — e
 porquê — está na [avaliação de prontidão](docs/PRONTIDAO-2026-12.md); as decisões para lá chegar

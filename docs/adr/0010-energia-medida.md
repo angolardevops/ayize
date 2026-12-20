@@ -32,6 +32,16 @@
    (ADR-0005), fusão de kernels e tiling (ADR-0006), recomputação vs memória (ADR-0004),
    inferência em NPU (ADR-0007).
 
+## Estado de implementação (2026-12-20)
+
+| Ponto | Estado |
+|---|---|
+| 1. `ayize bench train` + JSON | ✅ presets `tiny`/`small`, schema `ayize.bench.train/1` (`crates/ayize-stdlib/src/trainbench.rs`) |
+| 2. Telemetria de energia | ✅ IOReport (macOS) validado em hardware · 🟡 RAPL implementado e testado com sysfs simulado, por validar em hardware · ⬜ NVML |
+| 3. MFU | ✅ fórmula `6·N + 12·L·d·T`; ⬜ pico no `Caps` do HAL (ADR-0006): hoje é passado por `--peak-tflops` |
+| 4. Regra de documentação | ✅ [BENCHMARKS.md](../BENCHMARKS.md) com JSON e commit |
+| Critério G0 | 🟡 CPU medido com energia (Apple M5 Pro); faltam as corridas wgpu e CUDA e o preset 124M |
+
 ## Alternativas rejeitadas
 
 - **Estimar energia por TDP × tempo:** erro grande e enviesado; só aceitável rotulado como
