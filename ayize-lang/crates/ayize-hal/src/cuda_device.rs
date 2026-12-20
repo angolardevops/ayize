@@ -6,9 +6,18 @@
 //! É a contraparte do `WgpuDevice` para NVIDIA: implementa a trait `Device` (matmul/add). O
 //! contexto é o *primary context* do device, tornado corrente na thread chamadora a cada
 //! operação (`cuCtxSetCurrent`) — o que torna o device partilhável num singleton global.
+//!
+//! **Erros como valores**: toda a operação pública devolve `Result<_, GpuError>`. Formas e limites
+//! são validados no host antes de qualquer FFI (`Shape`/`Limit`); cada `CUresult` passa por
+//! `CudaDevice::ck` (`Driver`). Depois de um erro *sticky* do driver (ex.: `ILLEGAL_ADDRESS`), o
+//! contexto CUDA é inutilizável: o device fica ENVENENADO e todas as chamadas seguintes — incluindo
+//! `to_vec()` de tensores residentes, cujo conteúdo se perdeu — falham com `GpuError::Poisoned`
+//! (citando a causa original) sem voltar a tocar no driver. Recuperar exige reiniciar o processo.
+//! Ver `crate::error`.
 
 #![allow(non_camel_case_types)]
 
+use crate::error::{limit, shape, GpuError, Poison};
 use crate::Device;
 use std::ffi::{c_char, c_int, c_uint, c_void, CStr, CString};
 use std::ptr;
@@ -434,36 +443,15 @@ pub struct CudaDevice {
     sm_bwd_fn: CUfunction,
     ln_xhat_fn: CUfunction,
     ln_bwd_dx_fn: CUfunction,
+    /// Primeiro erro FATAL (sticky) do driver — depois dele o contexto é inutilizável e toda a
+    /// operação falha com `GpuError::Poisoned` sem voltar a tocar no driver (ver `crate::error`).
+    poison: Poison,
 }
 
 // O contexto é tornado corrente por-thread em cada operação (`with_ctx`), por isso é seguro
 // partilhar o device entre threads (ex.: singleton global), como no `WgpuDevice`.
 unsafe impl Send for CudaDevice {}
 unsafe impl Sync for CudaDevice {}
-
-/// Verifica um `CUresult` da driver API. Não-zero → **pânico com a causa raiz** (nunca um erro
-/// engolido em silêncio, pilar da Ayize): um OOM ou um kernel faltado tem de parar com mensagem, não
-/// devolver floats errados. Descodifica os códigos mais comuns. (Falar via pânico — e não `Result` —
-/// mantém a assinatura das ops; o ponto é não falhar em silêncio, e um pânico contextualizado cumpre-o.)
-fn ck(res: CUresult, what: &str) {
-    if res == 0 {
-        return;
-    }
-    let meaning = match res {
-        1 => "CUDA_ERROR_INVALID_VALUE",
-        2 => "CUDA_ERROR_OUT_OF_MEMORY",
-        4 => "CUDA_ERROR_DEINITIALIZED",
-        201 => "CUDA_ERROR_INVALID_CONTEXT",
-        218 => "CUDA_ERROR_INVALID_PTX",
-        400 => "CUDA_ERROR_INVALID_HANDLE",
-        700 => "CUDA_ERROR_ILLEGAL_ADDRESS",
-        701 => "CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES",
-        702 => "CUDA_ERROR_LAUNCH_TIMEOUT",
-        719 => "CUDA_ERROR_LAUNCH_FAILED",
-        _ => "CUDA_ERROR (unknown code)",
-    };
-    panic!("CUDA: {what} failed — {meaning} (code {res})");
-}
 
 /// Localiza um diretório de includes do CUDA toolkit que contenha `cuda_fp16.h`/`cuda_bf16.h`
 /// (necessários aos kernels de precisão mista). Procura por env (`CUDA_HOME`/`CUDA_PATH`/`CUDA_ROOT`)
@@ -586,7 +574,9 @@ impl CudaDevice {
             if cuDevicePrimaryCtxRetain(&mut ctx, dev) != 0 {
                 return None;
             }
-            cuCtxSetCurrent(ctx);
+            if cuCtxSetCurrent(ctx) != 0 {
+                return None;
+            }
 
             // O driver existe (cuInit/cuDeviceGet/ctx OK). A partir daqui, uma falha NÃO é "sem
             // hardware" — é um DEFEITO (tipicamente cuda_fp16.h/cuda_bf16.h não encontrados pelo NVRTC).
@@ -653,65 +643,70 @@ impl CudaDevice {
                 sm_bwd_fn,
                 ln_xhat_fn,
                 ln_bwd_dx_fn,
+                poison: Poison::new(),
             })
         }
     }
 
+    /// Verifica um `CUresult` da driver API: `0` ⇒ `Ok`; senão `Err(GpuError::Driver)` com a causa
+    /// descodificada (`crate::error::cuda_error_name`). Um erro **sticky** (ex.: `ILLEGAL_ADDRESS`,
+    /// `LAUNCH_FAILED`) envenena o device: o contexto CUDA fica inutilizável e as chamadas seguintes
+    /// falham com `GpuError::Poisoned` em vez de lançarem kernels num contexto corrompido. Um erro
+    /// não-sticky (OOM, valor inválido) falha só esta operação; os `DevBuf` já alocados são libertados
+    /// no `Drop` ao sair pelo `?`.
+    fn ck(&self, res: CUresult, what: &str) -> Result<(), GpuError> {
+        self.poison.cuda(res, what)
+    }
+
     /// Torna o contexto corrente nesta thread (necessário antes de qualquer operação CUDA
-    /// vinda de uma thread arbitrária).
-    unsafe fn bind(&self) {
-        ck(cuCtxSetCurrent(self.ctx), "cuCtxSetCurrent");
+    /// vinda de uma thread arbitrária). É a PRIMEIRA chamada de toda a operação pública, por isso é
+    /// também aqui que um device envenenado falha logo, sem tocar no driver.
+    unsafe fn bind(&self) -> Result<(), GpuError> {
+        self.poison.check()?;
+        self.ck(cuCtxSetCurrent(self.ctx), "cuCtxSetCurrent")
     }
 
-    /// Aloca `len` floats na GPU e copia `data` para lá.
-    unsafe fn upload(&self, data: &[f32]) -> CUdeviceptr {
-        let bytes = std::mem::size_of_val(data);
+    /// Aloca `len` floats na GPU (sem inicializar), num guarda RAII ([`DevBuf`]) que liberta o buffer
+    /// no `Drop` — incluindo quando uma operação seguinte falha e a função sai pelo `?`.
+    unsafe fn alloc_buf(&self, len: usize) -> Result<DevBuf, GpuError> {
+        let bytes = len
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| GpuError::Limit(format!("CUDA alloc: {len} floats overflow usize")))?;
         let mut dptr: CUdeviceptr = 0;
-        ck(cuMemAlloc_v2(&mut dptr, bytes), "cuMemAlloc_v2 (upload)");
-        ck(cuMemcpyHtoD_v2(dptr, data.as_ptr() as *const c_void, bytes), "cuMemcpyHtoD_v2");
-        dptr
+        self.ck(cuMemAlloc_v2(&mut dptr, bytes), "cuMemAlloc_v2")?;
+        Ok(DevBuf { ptr: dptr })
     }
 
-    /// Aloca `len` floats na GPU (sem inicializar).
-    unsafe fn alloc(&self, len: usize) -> CUdeviceptr {
-        let mut dptr: CUdeviceptr = 0;
-        ck(cuMemAlloc_v2(&mut dptr, len * std::mem::size_of::<f32>()), "cuMemAlloc_v2 (alloc)");
-        dptr
+    /// Aloca e copia `data` para a GPU ([`DevBuf`] RAII: se a cópia falhar, o buffer é libertado).
+    unsafe fn upload_buf(&self, data: &[f32]) -> Result<DevBuf, GpuError> {
+        let buf = self.alloc_buf(data.len())?;
+        self.ck(
+            cuMemcpyHtoD_v2(buf.raw(), data.as_ptr() as *const c_void, std::mem::size_of_val(data)),
+            "cuMemcpyHtoD_v2",
+        )?;
+        Ok(buf)
     }
 
     /// Traz `len` floats da GPU para um `Vec`.
-    unsafe fn download(&self, dptr: CUdeviceptr, len: usize) -> Vec<f32> {
+    unsafe fn download(&self, dptr: CUdeviceptr, len: usize) -> Result<Vec<f32>, GpuError> {
         let mut out = vec![0.0f32; len];
-        ck(
+        self.ck(
             cuMemcpyDtoH_v2(out.as_mut_ptr() as *mut c_void, dptr, len * std::mem::size_of::<f32>()),
             "cuMemcpyDtoH_v2",
-        );
-        out
-    }
-
-    /// [`upload`](Self::upload) embrulhado num guarda RAII ([`DevBuf`]): liberta o buffer no `Drop`
-    /// — incluindo em DESENROLAMENTO de pânico (ex.: um `ck()`/`launch` que falhe a meio). Os
-    /// `cuMemFree_v2` manuais no fim de cada função só corriam no caminho feliz; sob `catch_unwind`
-    /// (ex.: um futuro worker GPU paralelo) isso seria um leak de VRAM por lançamento falhado.
-    unsafe fn upload_buf(&self, data: &[f32]) -> DevBuf {
-        DevBuf { ptr: self.upload(data) }
-    }
-
-    /// [`alloc`](Self::alloc) embrulhado num guarda RAII ([`DevBuf`]). Ver [`upload_buf`](Self::upload_buf).
-    unsafe fn alloc_buf(&self, len: usize) -> DevBuf {
-        DevBuf { ptr: self.alloc(len) }
+        )?;
+        Ok(out)
     }
 
     /// BATCHED MATMUL (AEP-20, n-d): `out[bi] = a[bi] (m×k) @ b[bi] (k×n)` para `batch` lotes
     /// (grid z = batch). Leva o `bmm` n-d ao acelerador. == bmm CPU (testado).
-    pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Vec<f32> {
+    pub fn batched_matmul(&self, a: &[f32], b: &[f32], batch: usize, m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError> {
         // O eixo z do grid (= batch) está limitado a 65535 (CUDA). Acima disso, o launch falhava;
         // falha-se LIMPO antes (painel Hugunin). Os offsets do kernel já usam `long`.
-        assert!(batch <= 65535, "batched_matmul: batch {batch} exceeds the CUDA grid z-dim limit of 65535");
-        crate::shape::require(crate::shape::bmm("batched_matmul", a.len(), b.len(), batch, m, n, k)); // auditoria M5
+        limit(batch <= 65535, || format!("batched_matmul: batch {batch} exceeds the CUDA grid z-dim limit of 65535"))?;
+        shape(crate::shape::bmm("batched_matmul", a.len(), b.len(), batch, m, n, k))?; // auditoria M5
         unsafe {
-            self.bind();
-            let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(batch * m * n));
+            self.bind()?;
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(a)?, self.upload_buf(b)?, self.alloc_buf(batch * m * n)?);
             let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
             let (mut bi, mut mi, mut ni, mut ki) = (batch as c_int, m as c_int, n as c_int, k as c_int);
             let mut params = [
@@ -724,7 +719,7 @@ impl CudaDevice {
                 &mut ki as *mut _ as *mut c_void,
             ];
             let (bx, by) = (16u32, 16u32);
-            ck(
+            self.ck(
                 cuLaunchKernel(
                     self.bmm_fn,
                     (n as u32).div_ceil(bx),
@@ -739,19 +734,19 @@ impl CudaDevice {
                     ptr::null_mut(),
                 ),
                 "cuLaunchKernel (bmm)",
-            );
-            ck(cuCtxSynchronize(), "cuCtxSynchronize (bmm)");
+            )?;
+            self.ck(cuCtxSynchronize(), "cuCtxSynchronize (bmm)")?;
             
-            self.download(out_buf.raw(), batch * m * n) // a_buf/b_buf/out_buf libertados no `Drop` (caminho feliz e de pânico)
+            self.download(out_buf.raw(), batch * m * n) // a_buf/b_buf/out_buf libertados no `Drop` (caminho feliz e de erro)
         }
     }
 
     /// Núcleo partilhado de um GEMM `m×k @ k×n` (saída f32) por um kernel `f` com a assinatura
     /// `(a, b, out, m, n, k)` — usado pelos GEMMs de precisão mista (painel Pike: as variantes
-    /// f16/bf16 eram byte-a-byte idênticas a menos da função). DevBuf RAII (free-on-unwind).
-    unsafe fn gemm_launch(&self, f: CUfunction, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
-        self.bind();
-        let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(m * n));
+    /// f16/bf16 eram byte-a-byte idênticas a menos da função). DevBuf RAII (free-on-error).
+    unsafe fn gemm_launch(&self, f: CUfunction, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError> {
+        self.bind()?;
+        let (a_buf, b_buf, out_buf) = (self.upload_buf(a)?, self.upload_buf(b)?, self.alloc_buf(m * n)?);
         let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
         let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
         let mut params = [
@@ -762,21 +757,21 @@ impl CudaDevice {
             &mut ni as *mut _ as *mut c_void,
             &mut ki as *mut _ as *mut c_void,
         ];
-        self.launch(f, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+        self.launch(f, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16)?;
         self.download(out_buf.raw(), m * n)
     }
 
     /// GEMM de PRECISÃO MISTA f16 (AEP-0024): `out_f32 = round_f16(a) @ round_f16(b)` com acumulação
     /// f32 — a semântica de treino/inferência mixed-precision. == matmul CPU dentro da tolerância f16.
-    pub fn matmul_f16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
-        crate::shape::require(crate::shape::gemm("matmul_f16", a.len(), b.len(), m, n, k)); // auditoria M5
+    pub fn matmul_f16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError> {
+        shape(crate::shape::gemm("matmul_f16", a.len(), b.len(), m, n, k))?; // auditoria M5
         unsafe { self.gemm_launch(self.mm_f16_fn, a, b, m, n, k) }
     }
 
     /// GEMM de PRECISÃO MISTA bf16 (AEP-0024): como `matmul_f16` mas com bfloat16 (mesma gama do f32,
     /// menos mantissa). Acumulação f32. == matmul CPU dentro da tolerância bf16.
-    pub fn matmul_bf16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
-        crate::shape::require(crate::shape::gemm("matmul_bf16", a.len(), b.len(), m, n, k)); // auditoria M5
+    pub fn matmul_bf16(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError> {
+        shape(crate::shape::gemm("matmul_bf16", a.len(), b.len(), m, n, k))?; // auditoria M5
         unsafe { self.gemm_launch(self.mm_bf16_fn, a, b, m, n, k) }
     }
 
@@ -789,11 +784,11 @@ impl CudaDevice {
         m: usize,
         n: usize,
         k: usize,
-    ) -> CUdeviceptr {
-        self.bind();
+    ) -> Result<DevBuf, GpuError> {
+        self.bind()?;
         // `a`/`b` são RESIDENTES do chamador (não se libertam aqui). `dout` é novo: guardado por
-        // RAII até `into_raw()` transferir a posse ao tensor residente devolvido (free-on-unwind).
-        let out_buf = self.alloc_buf(m * n);
+        // RAII até `into_raw()` transferir a posse ao tensor residente devolvido (free-on-error).
+        let out_buf = self.alloc_buf(m * n)?;
         let (mut da, mut db, mut dout) = (a, b, out_buf.raw());
         let (mut mi, mut ni, mut ki) = (m as c_int, n as c_int, k as c_int);
         let mut params = [
@@ -805,7 +800,7 @@ impl CudaDevice {
             &mut ki as *mut _ as *mut c_void,
         ];
         let (bx, by) = (16u32, 16u32);
-        ck(
+        self.ck(
             cuLaunchKernel(
                 self.matmul_fn,
                 (n as u32).div_ceil(bx),
@@ -820,9 +815,9 @@ impl CudaDevice {
                 ptr::null_mut(),
             ),
             "cuLaunchKernel (matmul)",
-        );
-        ck(cuCtxSynchronize(), "cuCtxSynchronize (matmul)");
-        out_buf.into_raw() // posse transferida ao tensor residente devolvido
+        )?;
+        self.ck(cuCtxSynchronize(), "cuCtxSynchronize (matmul)")?;
+        Ok(out_buf) // o chamador decide: `into_raw()` (residente) ou guarda (one-shot)
     }
 
     /// Lança um kernel (grid `gx×gy`, blocos `bx×by`) e sincroniza. `params` são ponteiros
@@ -835,12 +830,13 @@ impl CudaDevice {
         gy: u32,
         bx: u32,
         by: u32,
-    ) {
-        ck(
+    ) -> Result<(), GpuError> {
+        self.ck(
             cuLaunchKernel(f, gx, gy, 1, bx, by, 1, 0, ptr::null_mut(), params.as_mut_ptr(), ptr::null_mut()),
             "cuLaunchKernel",
-        );
-        ck(cuCtxSynchronize(), "cuCtxSynchronize");
+        )?;
+        // Os erros de execução do kernel (ex.: ILLEGAL_ADDRESS) só aparecem na sincronização.
+        self.ck(cuCtxSynchronize(), "cuCtxSynchronize")
     }
 
     /// FUNDIDO (AEP-20): `act(a@b + bias)` num launch — paridade CUDA do `WgpuDevice::matmul_bias_act`.
@@ -854,13 +850,13 @@ impl CudaDevice {
         n: usize,
         k: usize,
         act: u32,
-    ) -> Vec<f32> {
-        crate::shape::require(crate::shape::gemm("matmul_bias_act", a.len(), b.len(), m, n, k)); // auditoria M5
-        crate::shape::require(crate::shape::elementwise("matmul_bias_act (bias)", n, bias.len()));
+    ) -> Result<Vec<f32>, GpuError> {
+        shape(crate::shape::gemm("matmul_bias_act", a.len(), b.len(), m, n, k))?; // auditoria M5
+        shape(crate::shape::elementwise("matmul_bias_act (bias)", n, bias.len()))?;
         unsafe {
-            self.bind();
+            self.bind()?;
             let (a_buf, b_buf, bias_buf, out_buf) =
-                (self.upload_buf(a), self.upload_buf(b), self.upload_buf(bias), self.alloc_buf(m * n));
+                (self.upload_buf(a)?, self.upload_buf(b)?, self.upload_buf(bias)?, self.alloc_buf(m * n)?);
             let (mut da, mut db, mut dbias, mut dout) =
                 (a_buf.raw(), b_buf.raw(), bias_buf.raw(), out_buf.raw());
             let (mut mi, mut ni, mut ki, mut ai) =
@@ -875,9 +871,9 @@ impl CudaDevice {
                 &mut ki as *mut _ as *mut c_void,
                 &mut ai as *mut _ as *mut c_void,
             ];
-            self.launch(self.mm_bias_act_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+            self.launch(self.mm_bias_act_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16)?;
             
-            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de pânico)
+            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de erro)
         }
     }
 
@@ -892,13 +888,13 @@ impl CudaDevice {
         d: usize,
         scale: f32,
         causal: bool,
-    ) -> Vec<f32> {
-        assert!(d <= 128, "flash_attention: head_dim {d} exceeds the kernel cap of 128 (acc[128])");
-        crate::shape::require(crate::shape::attention("flash_attention", &[("q", q.len()), ("k", k.len()), ("v", v.len())], s, d));
+    ) -> Result<Vec<f32>, GpuError> {
+        limit(d <= 128, || format!("flash_attention: head_dim {d} exceeds the kernel cap of 128 (acc[128])"))?;
+        shape(crate::shape::attention("flash_attention", &[("q", q.len()), ("k", k.len()), ("v", v.len())], s, d))?;
         unsafe {
-            self.bind();
+            self.bind()?;
             let (q_buf, k_buf, v_buf, out_buf) =
-                (self.upload_buf(q), self.upload_buf(k), self.upload_buf(v), self.alloc_buf(s * d));
+                (self.upload_buf(q)?, self.upload_buf(k)?, self.upload_buf(v)?, self.alloc_buf(s * d)?);
             let (mut dq, mut dk, mut dv, mut dout) =
                 (q_buf.raw(), k_buf.raw(), v_buf.raw(), out_buf.raw());
             let (mut si, mut di, mut sc, mut ca) =
@@ -913,9 +909,9 @@ impl CudaDevice {
                 &mut sc as *mut _ as *mut c_void,
                 &mut ca as *mut _ as *mut c_void,
             ];
-            self.launch(self.flash_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+            self.launch(self.flash_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1)?;
             
-            self.download(out_buf.raw(), s * d) // buffers libertados no `Drop` (caminho feliz e de pânico)
+            self.download(out_buf.raw(), s * d) // buffers libertados no `Drop` (caminho feliz e de erro)
         }
     }
 
@@ -935,20 +931,20 @@ impl CudaDevice {
         block_size: usize,
         scale: f32,
         causal: bool,
-    ) -> Vec<f32> {
-        assert!(d <= 128, "flash_attention_paged: head_dim {d} exceeds the kernel cap of 128 (acc[128])");
+    ) -> Result<Vec<f32>, GpuError> {
+        limit(d <= 128, || format!("flash_attention_paged: head_dim {d} exceeds the kernel cap of 128 (acc[128])"))?;
         // auditoria M5: o kernel lê `kc[(bt[j/bs]*bs + j%bs)*d]` sem verificar — ids/tamanhos validados aqui.
-        crate::shape::require(crate::shape::paged_attention("flash_attention_paged", q.len(), kc.len(), vc.len(), block_table, s, d, block_size));
+        shape(crate::shape::paged_attention("flash_attention_paged", q.len(), kc.len(), vc.len(), block_table, s, d, block_size))?;
         unsafe {
-            self.bind();
+            self.bind()?;
             // a tabela de blocos viaja como i32 reinterpretado em f32 (a GPU lê-a como `int`).
             let btf = std::slice::from_raw_parts(block_table.as_ptr() as *const f32, block_table.len());
             let (q_buf, k_buf, v_buf, bt_buf, out_buf) = (
-                self.upload_buf(q),
-                self.upload_buf(kc),
-                self.upload_buf(vc),
-                self.upload_buf(btf),
-                self.alloc_buf(s * d),
+                self.upload_buf(q)?,
+                self.upload_buf(kc)?,
+                self.upload_buf(vc)?,
+                self.upload_buf(btf)?,
+                self.alloc_buf(s * d)?,
             );
             let (mut dq, mut dk, mut dv, mut dbt, mut dout) =
                 (q_buf.raw(), k_buf.raw(), v_buf.raw(), bt_buf.raw(), out_buf.raw());
@@ -966,9 +962,9 @@ impl CudaDevice {
                 &mut sc as *mut _ as *mut c_void,
                 &mut ca as *mut _ as *mut c_void,
             ];
-            self.launch(self.flash_paged_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+            self.launch(self.flash_paged_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1)?;
             
-            self.download(out_buf.raw(), s * d) // buffers libertados no `Drop` (caminho feliz e de pânico)
+            self.download(out_buf.raw(), s * d) // buffers libertados no `Drop` (caminho feliz e de erro)
         }
     }
 
@@ -987,23 +983,23 @@ impl CudaDevice {
         d: usize,
         scale: f32,
         causal: bool,
-    ) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        assert!(d <= 128, "flash_attention_backward: head_dim {d} exceeds the kernel cap of 128");
-        crate::shape::require(crate::shape::attention(
+    ) -> Result<crate::AttnGrads, GpuError> {
+        limit(d <= 128, || format!("flash_attention_backward: head_dim {d} exceeds the kernel cap of 128"))?;
+        shape(crate::shape::attention(
             "flash_attention_backward",
             &[("q", q.len()), ("k", k.len()), ("v", v.len()), ("o", o.len()), ("dout", dout.len())],
             s,
             d,
-        ));
+        ))?;
         unsafe {
-            self.bind();
-            // Guardas RAII (free-on-unwind); os blocos abaixo usam os endereços `raw()` (Copy u64).
+            self.bind()?;
+            // Guardas RAII (free-on-error); os blocos abaixo usam os endereços `raw()` (Copy u64).
             let (q_buf, k_buf, v_buf, o_buf) =
-                (self.upload_buf(q), self.upload_buf(k), self.upload_buf(v), self.upload_buf(o));
-            let do_buf = self.upload_buf(dout);
-            let (l_buf, d_buf) = (self.alloc_buf(s), self.alloc_buf(s));
+                (self.upload_buf(q)?, self.upload_buf(k)?, self.upload_buf(v)?, self.upload_buf(o)?);
+            let do_buf = self.upload_buf(dout)?;
+            let (l_buf, d_buf) = (self.alloc_buf(s)?, self.alloc_buf(s)?);
             let (dq_buf, dk_buf, dv_buf) =
-                (self.alloc_buf(s * d), self.alloc_buf(s * d), self.alloc_buf(s * d));
+                (self.alloc_buf(s * d)?, self.alloc_buf(s * d)?, self.alloc_buf(s * d)?);
             let (dqb, dkb, dvb, dob, ddo, dl, dd, ddq, ddk, ddv) = (
                 q_buf.raw(), k_buf.raw(), v_buf.raw(), o_buf.raw(), do_buf.raw(),
                 l_buf.raw(), d_buf.raw(), dq_buf.raw(), dk_buf.raw(), dv_buf.raw(),
@@ -1024,7 +1020,7 @@ impl CudaDevice {
                     &mut sc as *mut _ as *mut c_void,
                     &mut ca as *mut _ as *mut c_void,
                 ];
-                self.launch(self.attn_bwd_stats_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+                self.launch(self.attn_bwd_stats_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1)?;
             }
             // (2) dQ (1 thread/query).
             {
@@ -1042,7 +1038,7 @@ impl CudaDevice {
                     &mut sc as *mut _ as *mut c_void,
                     &mut ca as *mut _ as *mut c_void,
                 ];
-                self.launch(self.attn_bwd_dq_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+                self.launch(self.attn_bwd_dq_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1)?;
             }
             // (3) dK, dV (1 thread/key).
             {
@@ -1062,13 +1058,13 @@ impl CudaDevice {
                     &mut sc as *mut _ as *mut c_void,
                     &mut ca as *mut _ as *mut c_void,
                 ];
-                self.launch(self.attn_bwd_dkv_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1);
+                self.launch(self.attn_bwd_dkv_fn, &mut params, (s as u32).div_ceil(64), 1, 64, 1)?;
             }
-            let gq = self.download(ddq, s * d);
-            let gk = self.download(ddk, s * d);
-            let gv = self.download(ddv, s * d);
-            // todos os buffers libertados no `Drop` dos guardas (caminho feliz e de pânico)
-            (gq, gk, gv)
+            let gq = self.download(ddq, s * d)?;
+            let gk = self.download(ddk, s * d)?;
+            let gv = self.download(ddv, s * d)?;
+            // todos os buffers libertados no `Drop` dos guardas (caminho feliz e de erro)
+            Ok((gq, gk, gv))
         }
     }
 
@@ -1079,17 +1075,17 @@ impl CudaDevice {
         targets: &[usize],
         rows: usize,
         vocab: usize,
-    ) -> (Vec<f32>, Vec<f32>) {
+    ) -> Result<(Vec<f32>, Vec<f32>), GpuError> {
         // Um alvo fora de `[0, vocab)` lia fora dos limites no kernel (UB em CUDA) e produzia uma
         // loss/grad sem sentido em SILÊNCIO — viola o invariante "nunca um resultado errado em
         // silêncio" (painel Hugunin). Valida-se no host antes do dispatch.
         // + auditoria M5: `logits.len() == rows*vocab` e um alvo por linha (o kernel lê por `rows`).
-        crate::shape::require(crate::shape::cross_entropy("softmax_cross_entropy", logits.len(), targets, rows, vocab));
+        shape(crate::shape::cross_entropy("softmax_cross_entropy", logits.len(), targets, rows, vocab))?;
         unsafe {
-            self.bind();
+            self.bind()?;
             let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
             let (l_buf, t_buf, grad_buf, loss_buf) =
-                (self.upload_buf(logits), self.upload_buf(&tf), self.alloc_buf(rows * vocab), self.alloc_buf(rows));
+                (self.upload_buf(logits)?, self.upload_buf(&tf)?, self.alloc_buf(rows * vocab)?, self.alloc_buf(rows)?);
             let (mut dl, mut dt, mut dgrad, mut dloss) =
                 (l_buf.raw(), t_buf.raw(), grad_buf.raw(), loss_buf.raw());
             let (mut ri, mut vi) = (rows as c_int, vocab as c_int);
@@ -1101,26 +1097,26 @@ impl CudaDevice {
                 &mut ri as *mut _ as *mut c_void,
                 &mut vi as *mut _ as *mut c_void,
             ];
-            self.launch(self.sm_ce_fn, &mut params, (rows as u32).div_ceil(64), 1, 64, 1);
-            let loss = self.download(loss_buf.raw(), rows);
-            let grad = self.download(grad_buf.raw(), rows * vocab);
-            (loss, grad) // buffers libertados no `Drop` (caminho feliz e de pânico)
+            self.launch(self.sm_ce_fn, &mut params, (rows as u32).div_ceil(64), 1, 64, 1)?;
+            let loss = self.download(loss_buf.raw(), rows)?;
+            let grad = self.download(grad_buf.raw(), rows * vocab)?;
+            Ok((loss, grad)) // buffers libertados no `Drop` (caminho feliz e de erro)
         }
     }
 
     /// GEMM INT8 QUANTIZADO (AEP-20): `out_f32 = (a_i8 @ b_i8)·scale` — paridade CUDA. Os int8 são
     /// enviados como i32 (um por slot); o upload reinterpreta os bytes (a GPU lê-os como `int`).
-    pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
-        crate::shape::require(crate::shape::gemm("int8_gemm", a.len(), b.len(), m, n, k)); // auditoria M5
-        assert!(k <= INT8_GEMM_MAX_K, "int8_gemm: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)");
+    pub fn int8_gemm(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Result<Vec<f32>, GpuError> {
+        shape(crate::shape::gemm("int8_gemm", a.len(), b.len(), m, n, k))?; // auditoria M5
+        limit(k <= INT8_GEMM_MAX_K, || format!("int8_gemm: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)"))?;
         unsafe {
-            self.bind();
+            self.bind()?;
             let a32: Vec<i32> = a.iter().map(|&x| i32::from(x)).collect();
             let b32: Vec<i32> = b.iter().map(|&x| i32::from(x)).collect();
             // upload por reinterpretação de bytes (i32 → f32 mesmo layout); a GPU lê como int.
             let af = std::slice::from_raw_parts(a32.as_ptr() as *const f32, a32.len());
             let bf = std::slice::from_raw_parts(b32.as_ptr() as *const f32, b32.len());
-            let (a_buf, b_buf, out_buf) = (self.upload_buf(af), self.upload_buf(bf), self.alloc_buf(m * n));
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(af)?, self.upload_buf(bf)?, self.alloc_buf(m * n)?);
             let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
             let (mut mi, mut ni, mut ki, mut sc) = (m as c_int, n as c_int, k as c_int, scale);
             let mut params = [
@@ -1132,9 +1128,9 @@ impl CudaDevice {
                 &mut ki as *mut _ as *mut c_void,
                 &mut sc as *mut _ as *mut c_void,
             ];
-            self.launch(self.int8_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+            self.launch(self.int8_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16)?;
             
-            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de pânico)
+            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de erro)
         }
     }
 
@@ -1143,10 +1139,10 @@ impl CudaDevice {
     /// extensão de sinal) — NÃO usa a intrínseca `__dp4a` (o NVRTC não inclui os headers de device
     /// que a definem); o dp4a por inline-PTX é otimização futura. Requer `k` múltiplo de 4. `a` é
     /// m×k, `b` é k×n (row-major); o empacotamento (A direto, B transposto) é no host. == `int8_gemm`/CPU.
-    pub fn int8_gemm_packed(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Vec<f32> {
-        crate::shape::require(crate::shape::gemm("int8_gemm_packed", a.len(), b.len(), m, n, k)); // auditoria M5
-        assert!(k.is_multiple_of(4), "int8_gemm_packed requires k divisible by 4 (got {k})");
-        assert!(k <= INT8_GEMM_MAX_K, "int8_gemm_packed: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)");
+    pub fn int8_gemm_packed(&self, a: &[i8], b: &[i8], m: usize, n: usize, k: usize, scale: f32) -> Result<Vec<f32>, GpuError> {
+        shape(crate::shape::gemm("int8_gemm_packed", a.len(), b.len(), m, n, k))?; // auditoria M5
+        limit(k.is_multiple_of(4), || format!("int8_gemm_packed requires k divisible by 4 (got {k})"))?;
+        limit(k <= INT8_GEMM_MAX_K, || format!("int8_gemm_packed: k {k} exceeds {INT8_GEMM_MAX_K} (i32 accumulator would overflow)"))?;
         let kp = k / 4;
         let pack = |x0: i8, x1: i8, x2: i8, x3: i8| -> i32 {
             (x0 as u8 as i32) | ((x1 as u8 as i32) << 8) | ((x2 as u8 as i32) << 16) | ((x3 as u8 as i32) << 24)
@@ -1168,10 +1164,10 @@ impl CudaDevice {
             }
         }
         unsafe {
-            self.bind();
+            self.bind()?;
             let af = std::slice::from_raw_parts(ap.as_ptr() as *const f32, ap.len());
             let bf = std::slice::from_raw_parts(bp.as_ptr() as *const f32, bp.len());
-            let (a_buf, b_buf, out_buf) = (self.upload_buf(af), self.upload_buf(bf), self.alloc_buf(m * n));
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(af)?, self.upload_buf(bf)?, self.alloc_buf(m * n)?);
             let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
             let (mut mi, mut ni, mut kpi, mut sc) = (m as c_int, n as c_int, kp as c_int, scale);
             let mut params = [
@@ -1183,34 +1179,33 @@ impl CudaDevice {
                 &mut kpi as *mut _ as *mut c_void,
                 &mut sc as *mut _ as *mut c_void,
             ];
-            self.launch(self.int8_packed_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16);
+            self.launch(self.int8_packed_fn, &mut params, (n as u32).div_ceil(16), (m as u32).div_ceil(16), 16, 16)?;
             
-            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de pânico)
+            self.download(out_buf.raw(), m * n) // buffers libertados no `Drop` (caminho feliz e de erro)
         }
     }
 
     /// Carrega `data` para a GPU como um tensor **residente** `rows×cols`.
-    pub fn tensor(&self, data: &[f32], rows: usize, cols: usize) -> CudaTensor<'_> {
-        crate::shape::require(crate::shape::tensor("CudaDevice::tensor", data.len(), rows, cols)); // auditoria M5
+    pub fn tensor(&self, data: &[f32], rows: usize, cols: usize) -> Result<CudaTensor<'_>, GpuError> {
+        shape(crate::shape::tensor("CudaDevice::tensor", data.len(), rows, cols))?; // auditoria M5
         let buf = unsafe {
-            self.bind();
-            self.upload(data)
+            self.bind()?;
+            self.upload_buf(data)?.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self,
             buf,
             rows,
             cols,
-        }
+        })
     }
 }
 
-/// Guarda RAII de um buffer de memória de device CUDA. Liberta-o com `cuMemFree_v2` no `Drop` —
-/// crucialmente, também em DESENROLAMENTO de pânico. Antes, cada kernel libertava com
-/// `cuMemFree_v2` manuais no fim da função; como `ck()` faz `panic!` num `CUresult` de erro, esses
-/// frees eram saltados → VRAM perdida em qualquer `catch_unwind` futuro. Com `DevBuf`, o free corre
-/// no `Drop`, no caminho feliz E no de pânico. `raw()` dá o endereço para o kernel (cópia
-/// throwaway, posse fica no guarda); `into_raw()` transfere a posse para um buffer residente.
+/// Guarda RAII de um buffer de memória de device CUDA. Liberta-o com `cuMemFree_v2` no `Drop` — no
+/// caminho feliz E quando uma operação sai mais cedo por `?` (erro do driver a meio de uma sequência
+/// upload → launch → download), sem `cuMemFree_v2` manuais que só correriam no caminho feliz. `raw()`
+/// dá o endereço para o kernel (a posse fica no guarda); `into_raw()` transfere a posse para um
+/// buffer residente. Num contexto envenenado o `cuMemFree_v2` devolve erro (ignorado): é definido.
 struct DevBuf {
     ptr: CUdeviceptr,
 }
@@ -1251,32 +1246,33 @@ pub struct CudaTensor<'d> {
 
 impl<'d> CudaTensor<'d> {
     /// `self` (rows×cols) @ `other` (cols×other.cols) → novo tensor residente.
-    pub fn matmul(&self, other: &CudaTensor<'d>) -> CudaTensor<'d> {
+    pub fn matmul(&self, other: &CudaTensor<'d>) -> Result<CudaTensor<'d>, GpuError> {
         if self.cols != other.rows {
-            panic!(
+            return Err(GpuError::Shape(format!(
                 "CudaTensor::matmul: inner dimensions differ ({}×{} @ {}×{})",
                 self.rows, self.cols, other.rows, other.cols
-            ); // auditoria M5: o kernel leria fora do buffer de `other`
+            ))); // auditoria M5: o kernel leria fora do buffer de `other`
         }
         let buf = unsafe {
             self.dev
-                .matmul_into(self.buf, other.buf, self.rows, other.cols, self.cols)
+                .matmul_into(self.buf, other.buf, self.rows, other.cols, self.cols)?
+                .into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows: self.rows,
             cols: other.cols,
-        }
+        })
     }
 
     /// Soma elemento-a-elemento (mesma forma) → novo tensor residente.
-    pub fn add(&self, other: &CudaTensor<'d>) -> CudaTensor<'d> {
+    pub fn add(&self, other: &CudaTensor<'d>) -> Result<CudaTensor<'d>, GpuError> {
         let n = self.rows * self.cols;
-        crate::shape::require(crate::shape::elementwise("CudaTensor::add", n, other.rows * other.cols)); // auditoria M5
+        shape(crate::shape::elementwise("CudaTensor::add", n, other.rows * other.cols))?; // auditoria M5
         let buf = unsafe {
-            self.dev.bind();
-            let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
+            self.dev.bind()?;
+            let out_buf = self.dev.alloc_buf(n)?; // residente; into_raw() transfere a posse (free-on-error)
             let (mut a, mut b, mut od, mut ni) = (self.buf, other.buf, out_buf.raw(), n as c_int);
             let mut params = [
                 &mut a as *mut _ as *mut c_void,
@@ -1291,39 +1287,39 @@ impl<'d> CudaTensor<'d> {
                 1,
                 256,
                 1,
-            );
+            )?;
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// SOFTMAX + CROSS-ENTROPY FUNDIDO **RESIDENTE** (AEP-20): `self` são os logits (rows×vocab) já
     /// na GPU. Devolve `(loss_por_linha no host, grad = softmax − onehot RESIDENTE)`. A *head* do
     /// treino fica no device — os logits nunca descem ao host e o gradiente fica residente para o
     /// backward. Paridade CUDA do `DeviceTensor::softmax_cross_entropy` do backend wgpu.
-    pub fn softmax_cross_entropy(&self, targets: &[usize]) -> (Vec<f32>, CudaTensor<'d>) {
+    pub fn softmax_cross_entropy(&self, targets: &[usize]) -> Result<(Vec<f32>, CudaTensor<'d>), GpuError> {
         let (rows, vocab) = (self.rows, self.cols);
         // Valida o alvo ANTES do dispatch — esta é a variante RESIDENTE que o loop de treino usa; sem
         // o check, um alvo ≥ vocab lia fora dos limites no kernel (UB) com loss/grad em silêncio
         // (painel Hugunin, re-review v0.33.0 — a free-fn já validava, esta faltava).
-        crate::shape::require(crate::shape::cross_entropy(
+        shape(crate::shape::cross_entropy(
             "CudaTensor::softmax_cross_entropy",
             rows * vocab,
             targets,
             rows,
             vocab,
-        )); // + auditoria M5: um alvo por linha
+        ))?; // + auditoria M5: um alvo por linha
         unsafe {
-            self.dev.bind();
+            self.dev.bind()?;
             let tf: Vec<f32> = targets.iter().map(|&t| t as f32).collect();
-            let t_buf = self.dev.upload_buf(&tf); // temporário
-            let grad_buf = self.dev.alloc_buf(rows * vocab); // residente (devolvido)
-            let loss_buf = self.dev.alloc_buf(rows); // temporário (descarregado)
+            let t_buf = self.dev.upload_buf(&tf)?; // temporário
+            let grad_buf = self.dev.alloc_buf(rows * vocab)?; // residente (devolvido)
+            let loss_buf = self.dev.alloc_buf(rows)?; // temporário (descarregado)
             let (mut dl, mut dtb, mut dg, mut dls, mut ri, mut vi) =
                 (self.buf, t_buf.raw(), grad_buf.raw(), loss_buf.raw(), rows as c_int, vocab as c_int);
             let mut params = [
@@ -1334,29 +1330,29 @@ impl<'d> CudaTensor<'d> {
                 &mut ri as *mut _ as *mut c_void,
                 &mut vi as *mut _ as *mut c_void,
             ];
-            self.dev.launch(self.dev.sm_ce_fn, &mut params, (rows as u32).div_ceil(64), 1, 64, 1);
-            let loss = self.dev.download(loss_buf.raw(), rows);
+            self.dev.launch(self.dev.sm_ce_fn, &mut params, (rows as u32).div_ceil(64), 1, 64, 1)?;
+            let loss = self.dev.download(loss_buf.raw(), rows)?;
             // t_buf/loss_buf libertados no `Drop`; grad_buf transfere posse ao tensor residente.
-            (loss, CudaTensor { dev: self.dev, buf: grad_buf.into_raw(), rows, cols: vocab })
+            Ok((loss, CudaTensor { dev: self.dev, buf: grad_buf.into_raw(), rows, cols: vocab }))
         }
     }
 
     /// ReLU elemento-a-elemento → residente.
-    pub fn relu(&self) -> CudaTensor<'d> {
+    pub fn relu(&self) -> Result<CudaTensor<'d>, GpuError> {
         self.elementwise(self.dev.relu_fn)
     }
 
     /// GELU (aprox. tanh) elemento-a-elemento → residente.
-    pub fn gelu(&self) -> CudaTensor<'d> {
+    pub fn gelu(&self) -> Result<CudaTensor<'d>, GpuError> {
         self.elementwise(self.dev.gelu_fn)
     }
 
     /// Op elementwise de 1 entrada (`out[i] = f(self[i])`) → residente.
-    fn elementwise(&self, f: CUfunction) -> CudaTensor<'d> {
+    fn elementwise(&self, f: CUfunction) -> Result<CudaTensor<'d>, GpuError> {
         let n = self.rows * self.cols;
         let buf = unsafe {
-            self.dev.bind();
-            let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
+            self.dev.bind()?;
+            let out_buf = self.dev.alloc_buf(n)?; // residente; into_raw() transfere a posse (free-on-error)
             let (mut a, mut od, mut ni) = (self.buf, out_buf.raw(), n as c_int);
             let mut params = [
                 &mut a as *mut _ as *mut c_void,
@@ -1364,23 +1360,23 @@ impl<'d> CudaTensor<'d> {
                 &mut ni as *mut _ as *mut c_void,
             ];
             self.dev
-                .launch(f, &mut params, (n as u32).div_ceil(256), 1, 256, 1);
+                .launch(f, &mut params, (n as u32).div_ceil(256), 1, 256, 1)?;
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Transposta (`rows×cols` → `cols×rows`) → residente.
-    pub fn transpose(&self) -> CudaTensor<'d> {
+    pub fn transpose(&self) -> Result<CudaTensor<'d>, GpuError> {
         let (m, n) = (self.rows, self.cols);
         let buf = unsafe {
-            self.dev.bind();
-            let out_buf = self.dev.alloc_buf(m * n); // residente; into_raw() transfere a posse (free-on-unwind)
+            self.dev.bind()?;
+            let out_buf = self.dev.alloc_buf(m * n)?; // residente; into_raw() transfere a posse (free-on-error)
             let (mut inp, mut od, mut mi, mut ni) = (self.buf, out_buf.raw(), m as c_int, n as c_int);
             let mut params = [
                 &mut inp as *mut _ as *mut c_void,
@@ -1395,23 +1391,23 @@ impl<'d> CudaTensor<'d> {
                 (m as u32).div_ceil(16),
                 16,
                 16,
-            );
+            )?;
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows: n,
             cols: m,
-        }
+        })
     }
 
     /// Softmax por linha (estável) → residente (mesma forma).
-    pub fn softmax(&self) -> CudaTensor<'d> {
+    pub fn softmax(&self) -> Result<CudaTensor<'d>, GpuError> {
         let (rows, cols) = (self.rows, self.cols);
         let buf = unsafe {
-            self.dev.bind();
-            let out_buf = self.dev.alloc_buf(rows * cols); // residente; into_raw() transfere a posse (free-on-unwind)
+            self.dev.bind()?;
+            let out_buf = self.dev.alloc_buf(rows * cols)?; // residente; into_raw() transfere a posse (free-on-error)
             let (mut a, mut od, mut ri, mut ci) = (self.buf, out_buf.raw(), rows as c_int, cols as c_int);
             let mut params = [
                 &mut a as *mut _ as *mut c_void,
@@ -1426,27 +1422,27 @@ impl<'d> CudaTensor<'d> {
                 1,
                 256,
                 1,
-            );
+            )?;
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows,
             cols,
-        }
+        })
     }
 
     /// LayerNorm afim por linha: `y = gamma·x̂ + beta` (eps configurável) → residente.
     /// `gamma`/`beta` são `[cols]`.
-    pub fn layernorm_affine(&self, gamma: &[f32], beta: &[f32], eps: f32) -> CudaTensor<'d> {
+    pub fn layernorm_affine(&self, gamma: &[f32], beta: &[f32], eps: f32) -> Result<CudaTensor<'d>, GpuError> {
         let (rows, cols) = (self.rows, self.cols);
-        crate::shape::require(crate::shape::elementwise("layernorm_affine (gamma)", cols, gamma.len())); // auditoria M5
-        crate::shape::require(crate::shape::elementwise("layernorm_affine (beta)", cols, beta.len()));
+        shape(crate::shape::elementwise("layernorm_affine (gamma)", cols, gamma.len()))?; // auditoria M5
+        shape(crate::shape::elementwise("layernorm_affine (beta)", cols, beta.len()))?;
         let buf = unsafe {
-            self.dev.bind();
-            let (g_buf, b_buf) = (self.dev.upload_buf(gamma), self.dev.upload_buf(beta)); // temporários
-            let out_buf = self.dev.alloc_buf(rows * cols); // residente (devolvido)
+            self.dev.bind()?;
+            let (g_buf, b_buf) = (self.dev.upload_buf(gamma)?, self.dev.upload_buf(beta)?); // temporários
+            let out_buf = self.dev.alloc_buf(rows * cols)?; // residente (devolvido)
             let (mut x, mut gd, mut bd, mut od) = (self.buf, g_buf.raw(), b_buf.raw(), out_buf.raw());
             let (mut ri, mut ci, mut e) = (rows as c_int, cols as c_int, eps);
             let mut params = [
@@ -1465,40 +1461,40 @@ impl<'d> CudaTensor<'d> {
                 1,
                 256,
                 1,
-            );
+            )?;
             // g_buf/b_buf libertados no `Drop`; out_buf transfere posse ao tensor residente.
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows,
             cols,
-        }
+        })
     }
 
     /// Produto elemento-a-elemento (Hadamard) → residente.
-    pub fn mul(&self, other: &CudaTensor<'d>) -> CudaTensor<'d> {
+    pub fn mul(&self, other: &CudaTensor<'d>) -> Result<CudaTensor<'d>, GpuError> {
         self.elementwise2(self.dev.mul_fn, other)
     }
 
     /// Backward do ReLU: `self` (= gradiente) `· (x>0)` → residente.
-    pub fn relu_grad(&self, x: &CudaTensor<'d>) -> CudaTensor<'d> {
+    pub fn relu_grad(&self, x: &CudaTensor<'d>) -> Result<CudaTensor<'d>, GpuError> {
         self.elementwise2(self.dev.relu_bwd_fn, x)
     }
 
     /// Backward do GELU: `self` (= gradiente) `· gelu'(x)` → residente.
-    pub fn gelu_grad(&self, x: &CudaTensor<'d>) -> CudaTensor<'d> {
+    pub fn gelu_grad(&self, x: &CudaTensor<'d>) -> Result<CudaTensor<'d>, GpuError> {
         self.elementwise2(self.dev.gelu_bwd_fn, x)
     }
 
     /// Op elementwise de 2 entradas (`out[i] = f(self[i], other[i])`) → residente.
-    fn elementwise2(&self, f: CUfunction, other: &CudaTensor<'d>) -> CudaTensor<'d> {
+    fn elementwise2(&self, f: CUfunction, other: &CudaTensor<'d>) -> Result<CudaTensor<'d>, GpuError> {
         let n = self.rows * self.cols;
-        crate::shape::require(crate::shape::elementwise("CudaTensor (elementwise)", n, other.rows * other.cols)); // auditoria M5
+        shape(crate::shape::elementwise("CudaTensor (elementwise)", n, other.rows * other.cols))?; // auditoria M5
         let buf = unsafe {
-            self.dev.bind();
-            let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
+            self.dev.bind()?;
+            let out_buf = self.dev.alloc_buf(n)?; // residente; into_raw() transfere a posse (free-on-error)
             let (mut a, mut b, mut od, mut ni) = (self.buf, other.buf, out_buf.raw(), n as c_int);
             let mut params = [
                 &mut a as *mut _ as *mut c_void,
@@ -1507,23 +1503,23 @@ impl<'d> CudaTensor<'d> {
                 &mut ni as *mut _ as *mut c_void,
             ];
             self.dev
-                .launch(f, &mut params, (n as u32).div_ceil(256), 1, 256, 1);
+                .launch(f, &mut params, (n as u32).div_ceil(256), 1, 256, 1)?;
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Backward do softmax por linha: `self` (= gradiente) e `p` (= saída) → residente.
-    pub fn softmax_grad(&self, p: &CudaTensor<'d>) -> CudaTensor<'d> {
+    pub fn softmax_grad(&self, p: &CudaTensor<'d>) -> Result<CudaTensor<'d>, GpuError> {
         let (rows, cols) = (self.rows, self.cols);
         let buf = unsafe {
-            self.dev.bind();
-            let out_buf = self.dev.alloc_buf(rows * cols); // residente; into_raw() transfere a posse (free-on-unwind)
+            self.dev.bind()?;
+            let out_buf = self.dev.alloc_buf(rows * cols)?; // residente; into_raw() transfere a posse (free-on-error)
             let (mut g, mut pp, mut od, mut ri, mut ci) =
                 (self.buf, p.buf, out_buf.raw(), rows as c_int, cols as c_int);
             let mut params = [
@@ -1540,23 +1536,23 @@ impl<'d> CudaTensor<'d> {
                 1,
                 256,
                 1,
-            );
+            )?;
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows,
             cols,
-        }
+        })
     }
 
     /// `x̂` por linha (normalizado, eps configurável). `self` é a entrada `x`.
-    pub fn ln_xhat(&self, eps: f32) -> CudaTensor<'d> {
+    pub fn ln_xhat(&self, eps: f32) -> Result<CudaTensor<'d>, GpuError> {
         let (rows, cols) = (self.rows, self.cols);
         let buf = unsafe {
-            self.dev.bind();
-            let out_buf = self.dev.alloc_buf(rows * cols); // residente; into_raw() transfere a posse (free-on-unwind)
+            self.dev.bind()?;
+            let out_buf = self.dev.alloc_buf(rows * cols)?; // residente; into_raw() transfere a posse (free-on-error)
             let (mut x, mut od, mut ri, mut ci, mut e) =
                 (self.buf, out_buf.raw(), rows as c_int, cols as c_int, eps);
             let mut params = [
@@ -1573,26 +1569,26 @@ impl<'d> CudaTensor<'d> {
                 1,
                 256,
                 1,
-            );
+            )?;
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows,
             cols,
-        }
+        })
     }
 
     /// Backward (dx) do LayerNorm. `self` = gradiente; `x` = entrada; `gamma` = `[cols]`.
-    pub fn ln_grad_x(&self, x: &CudaTensor<'d>, gamma: &[f32], eps: f32) -> CudaTensor<'d> {
+    pub fn ln_grad_x(&self, x: &CudaTensor<'d>, gamma: &[f32], eps: f32) -> Result<CudaTensor<'d>, GpuError> {
         let (rows, cols) = (self.rows, self.cols);
-        crate::shape::require(crate::shape::elementwise("ln_grad_x (gamma)", cols, gamma.len())); // auditoria M5
-        crate::shape::require(crate::shape::elementwise("ln_grad_x (x)", rows * cols, x.rows * x.cols));
+        shape(crate::shape::elementwise("ln_grad_x (gamma)", cols, gamma.len()))?; // auditoria M5
+        shape(crate::shape::elementwise("ln_grad_x (x)", rows * cols, x.rows * x.cols))?;
         let buf = unsafe {
-            self.dev.bind();
-            let g_buf = self.dev.upload_buf(gamma); // temporário
-            let out_buf = self.dev.alloc_buf(rows * cols); // residente (devolvido)
+            self.dev.bind()?;
+            let g_buf = self.dev.upload_buf(gamma)?; // temporário
+            let out_buf = self.dev.alloc_buf(rows * cols)?; // residente (devolvido)
             let (mut g, mut xx, mut gm, mut od) = (self.buf, x.buf, g_buf.raw(), out_buf.raw());
             let (mut ri, mut ci, mut e) = (rows as c_int, cols as c_int, eps);
             let mut params = [
@@ -1611,39 +1607,39 @@ impl<'d> CudaTensor<'d> {
                 1,
                 256,
                 1,
-            );
+            )?;
             // g_buf libertado no `Drop`; out_buf transfere posse ao tensor residente.
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows,
             cols,
-        }
+        })
     }
 
     /// Cópia residente do buffer (device-to-device, sem passar pelo CPU).
-    pub fn copy(&self) -> CudaTensor<'d> {
+    pub fn copy(&self) -> Result<CudaTensor<'d>, GpuError> {
         let n = self.rows * self.cols;
         let buf = unsafe {
-            self.dev.bind();
-            let out_buf = self.dev.alloc_buf(n); // residente; into_raw() transfere a posse (free-on-unwind)
-            ck(cuMemcpyDtoD_v2(out_buf.raw(), self.buf, n * std::mem::size_of::<f32>()), "cuMemcpyDtoD_v2");
+            self.dev.bind()?;
+            let out_buf = self.dev.alloc_buf(n)?; // residente; into_raw() transfere a posse (free-on-error)
+            self.dev.ck(cuMemcpyDtoD_v2(out_buf.raw(), self.buf, n * std::mem::size_of::<f32>()), "cuMemcpyDtoD_v2")?;
             out_buf.into_raw()
         };
-        CudaTensor {
+        Ok(CudaTensor {
             dev: self.dev,
             buf,
             rows: self.rows,
             cols: self.cols,
-        }
+        })
     }
 
     /// Traz os valores de volta para o CPU (row-major).
-    pub fn to_vec(&self) -> Vec<f32> {
+    pub fn to_vec(&self) -> Result<Vec<f32>, GpuError> {
         unsafe {
-            self.dev.bind();
+            self.dev.bind()?;
             self.dev.download(self.buf, self.rows * self.cols)
         }
     }
@@ -1651,9 +1647,13 @@ impl<'d> CudaTensor<'d> {
 
 impl Drop for CudaTensor<'_> {
     fn drop(&mut self) {
+        // Num device ENVENENADO (erro sticky anterior) o contexto já não é utilizável: não se volta a
+        // chamar o driver — a VRAM do contexto é recuperada quando o processo termina. Fora disso, o
+        // erro de um `cuMemFree` no `Drop` não tem para onde ir (e não deve virar pânico).
         unsafe {
-            self.dev.bind();
-            cuMemFree_v2(self.buf);
+            if self.dev.bind().is_ok() {
+                let _ = cuMemFree_v2(self.buf);
+            }
         }
     }
 }
@@ -1677,12 +1677,16 @@ impl Device for CudaDevice {
         &self.name
     }
 
-    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32> {
+    fn is_poisoned(&self) -> bool {
+        self.poison.is_poisoned()
+    }
+
+    fn add(&self, a: &[f32], b: &[f32]) -> Result<Vec<f32>, GpuError> {
         let n = a.len();
-        crate::shape::require(crate::shape::elementwise("add", n, b.len())); // auditoria M5
+        shape(crate::shape::elementwise("add", n, b.len()))?; // auditoria M5
         unsafe {
-            self.bind();
-            let (a_buf, b_buf, out_buf) = (self.upload_buf(a), self.upload_buf(b), self.alloc_buf(n));
+            self.bind()?;
+            let (a_buf, b_buf, out_buf) = (self.upload_buf(a)?, self.upload_buf(b)?, self.alloc_buf(n)?);
             let (mut da, mut db, mut dout) = (a_buf.raw(), b_buf.raw(), out_buf.raw());
             let mut ni = n as c_int;
             let mut params = [
@@ -1692,25 +1696,68 @@ impl Device for CudaDevice {
                 &mut ni as *mut _ as *mut c_void,
             ];
             let bx = 256u32;
-            ck(
+            self.ck(
                 cuLaunchKernel(self.add_fn, (n as u32).div_ceil(bx), 1, 1, bx, 1, 1, 0, ptr::null_mut(), params.as_mut_ptr(), ptr::null_mut()),
                 "cuLaunchKernel (add)",
-            );
-            ck(cuCtxSynchronize(), "cuCtxSynchronize (add)");
+            )?;
+            self.ck(cuCtxSynchronize(), "cuCtxSynchronize (add)")?;
             
-            self.download(out_buf.raw(), n) // buffers libertados no `Drop` (caminho feliz e de pânico)
+            self.download(out_buf.raw(), n) // buffers libertados no `Drop` (caminho feliz e de erro)
         }
     }
 
-    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
-        crate::shape::require(crate::shape::gemm("matmul", a.len(), b.len(), m, n, k)); // auditoria M5
+    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError> {
+        shape(crate::shape::gemm("matmul", a.len(), b.len(), m, n, k))?; // auditoria M5
         unsafe {
-            self.bind();
-            let (a_buf, b_buf) = (self.upload_buf(a), self.upload_buf(b));
-            // `matmul_into` aloca e devolve o buffer residente cru; embrulha-se num guarda para
-            // libertar no `Drop` (caminho feliz e de pânico) tal como os inputs.
-            let out_buf = DevBuf { ptr: self.matmul_into(a_buf.raw(), b_buf.raw(), m, n, k) };
+            self.bind()?;
+            let (a_buf, b_buf) = (self.upload_buf(a)?, self.upload_buf(b)?);
+            // `matmul_into` devolve o buffer de saída num guarda: liberta-se no `Drop` tal como os inputs.
+            let out_buf = self.matmul_into(a_buf.raw(), b_buf.raw(), m, n, k)?;
             self.download(out_buf.raw(), m * n) // buffers libertados no `Drop`
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regressão (auditoria de segurança): um OOM do driver é um `Err` com a causa descodificada —
+    /// antes era `panic!` e matava o processo — e NÃO envenena o device (não é sticky): a operação
+    /// seguinte corre normalmente. Só corre com GPU NVIDIA (job `gpu-cuda` do CI).
+    #[test]
+    fn oom_do_driver_e_err_e_o_device_continua() {
+        let Some(gpu) = CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        // ~4 EiB: nenhuma GPU tem isto — `cuMemAlloc_v2` devolve CUDA_ERROR_OUT_OF_MEMORY.
+        let e = unsafe {
+            gpu.bind().unwrap();
+            gpu.alloc_buf(usize::MAX / 8).err().expect("devia falhar")
+        };
+        assert!(matches!(e, GpuError::Driver { code: 2, sticky: false, .. }), "{e}");
+        assert!(e.to_string().contains("CUDA_ERROR_OUT_OF_MEMORY"));
+        assert!(!gpu.is_poisoned());
+        assert_eq!(gpu.matmul(&[1.0, 2.0, 3.0, 4.0], &[5.0, 6.0, 7.0, 8.0], 2, 2, 2).unwrap(), vec![19.0, 22.0, 43.0, 50.0]);
+    }
+
+    /// Depois de um erro sticky, o device fica envenenado: as chamadas seguintes falham com
+    /// `Poisoned` (citando a causa) SEM tocar no driver. Simula-se o erro sticky registando-o.
+    #[test]
+    fn device_envenenado_falha_todas_as_operacoes_seguintes() {
+        let Some(gpu) = CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        let t = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2).unwrap();
+        let _ = gpu.ck(700, "cuCtxSynchronize (simulado)");
+        assert!(gpu.is_poisoned());
+        for r in [gpu.matmul(&[1.0; 4], &[1.0; 4], 2, 2, 2).map(|_| ()), t.to_vec().map(|_| ()), t.relu().map(|_| ())] {
+            let e = r.unwrap_err();
+            assert!(matches!(e, GpuError::Poisoned { .. }), "{e}");
+            assert!(e.to_string().contains("CUDA_ERROR_ILLEGAL_ADDRESS"));
+        }
+        drop(t); // o Drop num device envenenado não toca no driver nem entra em pânico
     }
 }

@@ -9,9 +9,88 @@
 //! "Share by communicating" (Pike): pelos canais só viajam **valores próprios**
 //! ([`OwnedValue`], que é `Send`), nunca `Rc` partilhado do interpretador.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+
+/// Ids de canal cujo ÚLTIMO handle morreu, à espera de serem reciclados pelo próximo
+/// `new_chan`. É um `Mutex` SEPARADO do estado do escalonador (`Scheduler::inner`) de
+/// propósito: um handle pode morrer em qualquer ponto — inclusive com `inner` já
+/// trancado (um `OwnedValue` largado dentro de `send`/`select`) —, por isso o `Drop`
+/// só toca nesta lista, nunca em `inner` (sem re-entrada, sem deadlock). Ordem de
+/// locks: `inner` → `freed`; ninguém larga um `ChanRef` com `freed` trancado.
+type FreeList = Mutex<Vec<usize>>;
+
+fn lock_free(f: &FreeList) -> MutexGuard<'_, Vec<usize>> {
+    f.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Handle de um canal com **contagem de referências** (`Arc`): é o que vive dentro de
+/// `Value::Channel` e de `OwnedValue::Chan`. Clonar o valor clona o `Arc`; quando o
+/// último clone morre (em qualquer tarefa/thread — por isso `Arc` e não `Rc`: o handle
+/// atravessa canais e `spawn` dentro de `OwnedValue`, que tem de ser `Send`), o id é
+/// devolvido ao escalonador e o slot é reutilizado.
+///
+/// PORQUÊ: antes o handle era um `usize` copiável — o escalonador não sabia se um
+/// canal ainda era alcançável, por isso nunca reciclava o id: ~64 B por canal criado,
+/// para sempre (um servidor com um canal por pedido crescia sem limite — auditoria
+/// 2026-12). Agora a memória do registo é limitada pelo PICO de canais vivos.
+///
+/// Segurança da reutilização: um slot só é reciclado quando NÃO existe nenhum handle
+/// para ele (nem num env, nem numa lista, nem numa mensagem em voo dentro de outro
+/// canal) — logo, nenhum handle antigo pode falar com o canal novo que herdou o slot.
+/// Não há "handle obsoleto" possível; um `close`/`<-` num canal fechado continua a
+/// ter a semântica de sempre (E0565 / `nil`), porque o canal fechado vive enquanto
+/// houver quem o refira.
+#[derive(Clone)]
+pub struct ChanRef(Arc<ChanSlot>);
+
+struct ChanSlot {
+    id: usize,
+    /// `Weak`: um handle que sobreviva ao escalonador (ex.: o valor devolvido por
+    /// `main`) não o mantém vivo nem falha — só deixa de reciclar.
+    freed: Weak<FreeList>,
+}
+
+impl Drop for ChanSlot {
+    fn drop(&mut self) {
+        if let Some(f) = self.freed.upgrade() {
+            lock_free(&f).push(self.id);
+        }
+    }
+}
+
+impl ChanRef {
+    /// O id (índice no registo) — estável enquanto este handle existir.
+    pub fn id(&self) -> usize {
+        self.0.id
+    }
+    /// Testes: devolve o id e "esquece" o handle (o slot nunca é reciclado), para os
+    /// testes do escalonador que passam ids crus às tarefas.
+    /// Testes: um handle sem escalonador (nunca reciclado).
+    #[cfg(test)]
+    pub(crate) fn detached(id: usize) -> ChanRef {
+        ChanRef(Arc::new(ChanSlot { id, freed: Weak::new() }))
+    }
+    #[cfg(test)]
+    pub fn leak(self) -> usize {
+        let id = self.id();
+        std::mem::forget(self);
+        id
+    }
+}
+
+impl PartialEq for ChanRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.id() == other.id()
+    }
+}
+
+impl std::fmt::Debug for ChanRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ChanRef({})", self.id())
+    }
+}
 
 /// Subconjunto transferível de `Value` (sem `Rc`): atravessa canais/`spawn`.
 /// Tipos não-transferíveis (closures, objetos, tensores) ficam de fora na v1.
@@ -25,9 +104,10 @@ pub enum OwnedValue {
     List(Vec<OwnedValue>),
     Tuple(Vec<OwnedValue>),
     Map(Vec<(String, OwnedValue)>),
-    /// Um canal viaja como o seu **id** — o `Scheduler` é partilhado por todas as
-    /// tarefas, por isso o id continua válido na tarefa de destino.
-    Chan(usize),
+    /// Um canal viaja como o seu **handle** contado ([`ChanRef`]) — o `Scheduler` é
+    /// partilhado por todas as tarefas, por isso o id continua válido na tarefa de
+    /// destino, e a mensagem em voo mantém o canal vivo (não reciclável).
+    Chan(ChanRef),
     /// Um recurso por handle (fila `Queue`, sockets `TcpStream`/`TcpListener`/`UdpSocket`):
     /// `(tag, id)`. O registo é global, por isso o id continua válido na tarefa de destino.
     Handle(String, usize),
@@ -139,14 +219,13 @@ struct Sched {
     next_id: usize,
     /// Nº de tarefas vivas em `Wait::External` (evita varrer `tasks` no detector).
     externals: usize,
-    /// Canais (id = índice). NÃO são reciclados: um `Value::Channel(id)` é um `usize`
-    /// copiável, sem contagem de referências — o escalonador não consegue saber se um
-    /// canal fechado ainda é alcançável (num env, numa lista, numa mensagem em voo).
-    /// Reutilizar o id faria um handle antigo falar com um canal NOVO (corrupção
-    /// silenciosa). Mitigação: o buffer de um canal fechado e drenado é libertado
-    /// (fica só a entrada, ~64 B); um programa que cria milhões de canais deve
-    /// reutilizá-los.
+    /// Canais (id = índice). Um slot é RECICLADO quando o último [`ChanRef`] para ele
+    /// morre (ver `ChanRef`): `chans.len()` é limitado pelo pico de canais vivos.
     chans: Vec<Channel>,
+    /// Slots livres (já sem handles), reutilizados do MENOR id para cima — a ordem de
+    /// reutilização é determinista (as mortes de handles acontecem em pontos
+    /// deterministas do programa: só uma tarefa corre de cada vez).
+    free_slots: BTreeSet<usize>,
     shutdown: bool,      // aborta tudo (ex.: deadlock, ou `main` terminou)
     /// `main` já terminou: o processo vai sair (como no Go), as tarefas restantes
     /// são abandonadas — os seus erros de "abortada" não são falhas a reportar.
@@ -209,6 +288,8 @@ impl Sched {
 pub struct Scheduler {
     inner: Mutex<Sched>,
     cv: Condvar,
+    /// Ids devolvidos pelos `ChanRef` que morreram (ver [`FreeList`]).
+    freed: Arc<FreeList>,
     /// Nº de tarefas filhas que terminaram em erro ou pânico. Antes um pânico numa
     /// `spawn` era totalmente silencioso e o processo saía com 0 (auditoria 2026-12);
     /// agora o programa termina com `E0583` (como o Go, que nunca engole a falha).
@@ -245,7 +326,7 @@ pub struct Ctx {
 }
 
 impl Ctx {
-    pub fn chan(&self, cap: usize) -> usize {
+    pub fn chan(&self, cap: usize) -> ChanRef {
         self.sched.new_chan(cap)
     }
     pub fn send(&self, ch: usize, v: OwnedValue) -> bool {
@@ -339,10 +420,12 @@ impl Scheduler {
                 next_id: 1,
                 externals: 0,
                 chans: Vec::new(),
+                free_slots: BTreeSet::new(),
                 shutdown: false,
                 main_exited: false,
             }),
             cv: Condvar::new(),
+            freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
         });
 
@@ -387,11 +470,33 @@ impl Scheduler {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn new_chan(&self, cap: usize) -> usize {
-        let mut g = self.lock();
+    fn new_chan(&self, cap: usize) -> ChanRef {
         // cap 0 = unbuffered (rendezvous); >0 = buffer dessa dimensão.
-        g.chans.push(Channel { buf: VecDeque::new(), cap, closed: false, recv_waiters: 0 });
-        g.chans.len() - 1
+        let fresh = Channel { buf: VecDeque::new(), cap, closed: false, recv_waiters: 0 };
+        let (id, garbage) = {
+            let mut g = self.lock();
+            // Ordem de locks `inner` → `freed` (o `Drop` de um handle só toca em `freed`).
+            let died = std::mem::take(&mut *lock_free(&self.freed));
+            g.free_slots.extend(died);
+            match g.free_slots.pop_first() {
+                Some(id) => (id, Some(std::mem::replace(&mut g.chans[id], fresh))),
+                None => {
+                    g.chans.push(fresh);
+                    (g.chans.len() - 1, None)
+                }
+            }
+        };
+        // O canal antigo pode ainda ter mensagens no buffer (ninguém as podia ler) com
+        // OUTROS handles lá dentro: larga-o FORA do lock — esses handles devolvem os seus
+        // ids à `freed` (reciclados no próximo `new_chan`).
+        drop(garbage);
+        ChanRef(Arc::new(ChanSlot { id, freed: Arc::downgrade(&self.freed) }))
+    }
+
+    /// Nº de slots do registo de canais (vivos + livres) — para os testes de regressão
+    /// que verificam que o registo fica limitado pelo pico de canais vivos.
+    pub fn chan_slots(&self) -> usize {
+        self.lock().chans.len()
     }
 
     /// Cria uma tarefa (OS-thread que espera pelo token antes de correr).
@@ -802,8 +907,8 @@ mod tests {
         let out = Arc::new(Mutex::new(Vec::new()));
         let o = out.clone();
         Scheduler::run(move |ctx| {
-            let ch = ctx.chan(1);
-            let done = ctx.chan(1);
+            let ch = ctx.chan(1).leak();
+            let done = ctx.chan(1).leak();
             ctx.spawn(move |c| {
                 for i in 0..1000 {
                     c.send(ch, OwnedValue::Int(i));
@@ -830,8 +935,8 @@ mod tests {
         let out = Arc::new(Mutex::new(Vec::new()));
         let o = out.clone();
         Scheduler::run(move |ctx| {
-            let ch = ctx.chan(1);
-            let done = ctx.chan(1);
+            let ch = ctx.chan(1).leak();
+            let done = ctx.chan(1).leak();
             for p in 0..3i64 {
                 ctx.spawn(move |c| {
                     for k in 0..5 {
@@ -869,7 +974,7 @@ mod tests {
     #[test]
     fn deadlock_e_detectado() {
         let r = Scheduler::run(|ctx| {
-            let ch = ctx.chan(1);
+            let ch = ctx.chan(1).leak();
             ctx.recv(ch);
         });
         assert!(r.is_err());
@@ -917,7 +1022,7 @@ mod tests {
                 Arc::new((Mutex::new(false), Condvar::new()));
             let g2 = gate.clone();
             let r = Scheduler::run(move |ctx| {
-                let ch = ctx.chan(1);
+                let ch = ctx.chan(1).leak();
                 let g3 = g2.clone();
                 ctx.spawn(move |c| {
                     assert_eq!(c.begin_external_wait(), ExternalWaitOutcome::Proceed);
@@ -955,7 +1060,7 @@ mod tests {
     #[test]
     fn select_send_unbuffered_sem_receptor_corre_default() {
         let r = Scheduler::run(|ctx| {
-            let c = ctx.chan(0);
+            let c = ctx.chan(0).leak();
             let a = matches!(ctx.select(vec![SelOp::Send(c, OwnedValue::Int(1))], true), SelResult::Default);
             // e o canal continua vazio (nada ficou depositado)
             let b = matches!(ctx.select(vec![SelOp::Recv(c)], true), SelResult::Default);
@@ -969,9 +1074,9 @@ mod tests {
     #[test]
     fn select_send_unbuffered_com_receptor_a_espera() {
         let r = Scheduler::run(|ctx| {
-            let c = ctx.chan(0);
-            let ready = ctx.chan(1);
-            let out = ctx.chan(2);
+            let c = ctx.chan(0).leak();
+            let ready = ctx.chan(1).leak();
+            let out = ctx.chan(2).leak();
             for _ in 0..2 {
                 ctx.spawn(move |k| {
                     k.send(ready, OwnedValue::Bool(true));
@@ -997,7 +1102,7 @@ mod tests {
     #[test]
     fn select_send_unbuffered_sem_receptor_e_deadlock() {
         let r = Scheduler::run(|ctx| {
-            let c = ctx.chan(0);
+            let c = ctx.chan(0).leak();
             ctx.spawn(move |k| {
                 k.select(vec![SelOp::Send(c, OwnedValue::Int(1))], false);
             })
@@ -1014,7 +1119,7 @@ mod tests {
     fn main_termina_com_tarefas_vivas() {
         let t0 = std::time::Instant::now();
         let r = Scheduler::run(|ctx| {
-            let c = ctx.chan(0);
+            let c = ctx.chan(0).leak();
             ctx.spawn(move |k| while k.yield_now() {}).expect("spawn de teste");
             ctx.spawn(move |k| {
                 k.recv(c);
@@ -1033,7 +1138,7 @@ mod tests {
     #[test]
     fn panico_de_tarefa_terminada_e_contado() {
         let r = Scheduler::run_checked(|ctx| {
-            let done = ctx.chan(1);
+            let done = ctx.chan(1).leak();
             ctx.spawn(|_k| panic!("bug simulado")).expect("spawn de teste");
             ctx.spawn(move |k| {
                 k.send(done, OwnedValue::Nil);
@@ -1051,7 +1156,7 @@ mod tests {
             let out = Arc::new(Mutex::new(Vec::new()));
             let o = out.clone();
             Scheduler::run(move |ctx| {
-                let done = ctx.chan(2);
+                let done = ctx.chan(2).leak();
                 for p in 0..2i64 {
                     let o2 = o.clone();
                     ctx.spawn(move |k| {
@@ -1083,7 +1188,7 @@ mod tests {
     #[test]
     fn spawns_sequenciais_nao_acumulam_estado() {
         let r = Scheduler::run(|ctx| {
-            let done = ctx.chan(1);
+            let done = ctx.chan(1).leak();
             let mut max_live = 0;
             for i in 0..3000i64 {
                 ctx.spawn(move |k| {
@@ -1097,5 +1202,67 @@ mod tests {
         });
         // main + no máximo a filha que acabou de enviar (ainda a sair).
         assert!(r.unwrap() <= 2);
+    }
+
+    /// Regressão (auditoria 2026-12, item aberto): os ids de canal nunca eram
+    /// reutilizados — ~64 B por canal criado, para sempre. Com `ChanRef` contado, criar
+    /// e largar 200k canais mantém o registo do tamanho do pico de canais VIVOS.
+    #[test]
+    fn canais_largados_reciclam_o_slot() {
+        let r = Scheduler::run(|ctx| {
+            let keep = ctx.chan(1); // um canal vivo durante todo o teste
+            for i in 0..200_000i64 {
+                let c = ctx.chan(2);
+                ctx.send(c.id(), OwnedValue::Int(i));
+                // às vezes com uma mensagem por ler, com OUTRO handle lá dentro
+                if i % 3 == 0 {
+                    let inner = ctx.chan(0);
+                    ctx.send(c.id(), OwnedValue::Chan(inner));
+                }
+            }
+            (ctx.sched.chan_slots(), keep.id())
+        });
+        let (slots, keep) = r.unwrap();
+        assert_eq!(keep, 0);
+        assert!(slots <= 4, "o registo cresceu para {slots} slots");
+    }
+
+    /// Um slot só é reciclado quando NÃO há handles: um canal referido por uma mensagem
+    /// em voo (dentro de outro canal) continua vivo e com o seu estado (`closed`).
+    #[test]
+    fn slot_com_handle_vivo_nao_e_reciclado() {
+        let r = Scheduler::run(|ctx| {
+            let a = ctx.chan(1);
+            let carrier = ctx.chan(1);
+            let a_id = a.id();
+            ctx.close(a_id);
+            ctx.send(carrier.id(), OwnedValue::Chan(a)); // o único handle de `a` está em voo
+            let b = ctx.chan(1); // NÃO pode herdar o slot de `a`
+            let got = match ctx.recv(carrier.id()) {
+                Some(OwnedValue::Chan(h)) => h,
+                _ => panic!("esperava o handle"),
+            };
+            // o canal recebido continua o MESMO canal, fechado: `close` de novo falha.
+            (b.id() != a_id, got.id() == a_id, ctx.close(got.id()))
+        });
+        assert_eq!(r, Ok((true, true, false)));
+    }
+
+    /// A reutilização é determinista: o menor slot livre primeiro.
+    #[test]
+    fn reutilizacao_de_ids_e_determinista() {
+        let r = Scheduler::run(|ctx| {
+            let a = ctx.chan(1);
+            let b = ctx.chan(1);
+            let c = ctx.chan(1);
+            let ids = (a.id(), b.id(), c.id());
+            drop(c);
+            drop(a);
+            let d = ctx.chan(1);
+            let e = ctx.chan(1);
+            let f = ctx.chan(1);
+            (ids, d.id(), e.id(), f.id(), b.id())
+        });
+        assert_eq!(r, Ok(((0, 1, 2), 0, 2, 3, 1)));
     }
 }

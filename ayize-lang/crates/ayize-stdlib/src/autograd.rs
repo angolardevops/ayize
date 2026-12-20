@@ -42,13 +42,40 @@ fn host_to_f32(v: &[f64]) -> Vec<f32> {
 #[cfg(feature = "gpu-resident")]
 type DevBackward = Box<dyn Fn(&DevT)>;
 
+// ── Erros de GPU no autograd (auditoria de segurança) ─────────────────────────────────────────────
+// O API do autograd devolve VALORES (`value()`, `grad()`, `backward()`), e os tensores residentes
+// são uma optimização. Por isso: um erro de device numa op residente ⇒ `None`/fallback, e a op é
+// RECOMPUTADA no CPU a partir dos dados do host (mesmo resultado; aviso único no stderr). Só quando
+// o erro destruiu dados que viviam APENAS na GPU (device envenenado) não há recomputação: `download`
+// regista a falha irrecuperável (`linalg::note_gpu_fault` → `linalg::take_gpu_fault`, que a ponte
+// devolve como `Err` E0589) e devolve NaN — nunca um valor plausível em silêncio, nunca pânico.
+
+/// Resultado de uma op de device → `Option`; um `Err` avisa (uma vez) e devolve `None` (→ CPU).
+#[cfg(feature = "gpu-resident")]
+fn dev_ok<T>(r: Result<T, ayize_hal::GpuError>) -> Option<T> {
+    r.map_err(|e| linalg::warn_gpu_fallback(&linalg::gpu_err(e))).ok()
+}
+
+/// Descarrega um tensor residente para o host. Se falhar, o conteúdo perdeu-se (só existia na GPU):
+/// regista a falha irrecuperável e devolve um tensor NaN da mesma forma.
+#[cfg(feature = "gpu-resident")]
+fn download(d: &DevT) -> Tensor {
+    match d.to_vec() {
+        Ok(v) => Tensor { shape: vec![d.rows, d.cols], data: dev_to_f64(v) },
+        Err(e) => {
+            linalg::note_gpu_fault(&linalg::gpu_err(e));
+            Tensor { shape: vec![d.rows, d.cols], data: vec![f64::NAN; d.rows * d.cols] }
+        }
+    }
+}
+
 impl Grad {
     /// Materializa no CPU (descarrega se estiver na GPU).
     fn cpu(&self) -> Tensor {
         match self {
             Grad::Cpu(t) => t.clone(),
             #[cfg(feature = "gpu-resident")]
-            Grad::Dev(d) => Tensor { shape: vec![d.rows, d.cols], data: dev_to_f64(d.to_vec()) },
+            Grad::Dev(d) => download(d),
         }
     }
 }
@@ -114,7 +141,7 @@ impl Var {
             let t = {
                 let dt = node.dev.borrow();
                 let d = dt.as_ref().expect("Var sem valor no CPU nem na GPU");
-                Tensor { shape: vec![d.rows, d.cols], data: dev_to_f64(d.to_vec()) }
+                download(d)
             };
             *node.value.borrow_mut() = Some(t.clone());
             t
@@ -221,10 +248,7 @@ fn accumulate(v: &Var, contribution: Tensor) {
         None => Grad::Cpu(contribution),
         Some(Grad::Cpu(t)) => Grad::Cpu(ewise_add(&t, &contribution)),
         #[cfg(feature = "gpu-resident")]
-        Some(Grad::Dev(d)) => {
-            let dt = Tensor { shape: vec![d.rows, d.cols], data: dev_to_f64(d.to_vec()) };
-            Grad::Cpu(ewise_add(&dt, &contribution))
-        }
+        Some(Grad::Dev(d)) => Grad::Cpu(ewise_add(&download(&d), &contribution)),
     });
 }
 
@@ -235,11 +259,12 @@ fn accumulate_dev(v: &Var, contribution: linalg::GpuTensor) {
     let mut node = v.0.borrow_mut();
     node.grad = Some(match node.grad.take() {
         None => Grad::Dev(contribution),
-        Some(Grad::Dev(d)) => Grad::Dev(d.add(&contribution)),
-        Some(Grad::Cpu(t)) => {
-            let c = Tensor { shape: vec![contribution.rows, contribution.cols], data: dev_to_f64(contribution.to_vec()) };
-            Grad::Cpu(ewise_add(&t, &c))
-        }
+        // soma no device; se falhar, soma no host (ambos ainda legíveis salvo device envenenado).
+        Some(Grad::Dev(d)) => match dev_ok(d.add(&contribution)) {
+            Some(sum) => Grad::Dev(sum),
+            None => Grad::Cpu(ewise_add(&download(&d), &download(&contribution))),
+        },
+        Some(Grad::Cpu(t)) => Grad::Cpu(ewise_add(&t, &download(&contribution))),
     });
 }
 
@@ -372,12 +397,13 @@ fn add_resident(a: &Var, b: &Var) -> Option<Var> {
     if !resident || a.shape() != b.shape() {
         return None;
     }
-    ensure_resident(dev, a);
-    ensure_resident(dev, b);
+    if !ensure_resident(dev, a) || !ensure_resident(dev, b) {
+        return None;
+    }
     let cdt = {
         let (ab, bb) = (a.0.borrow(), b.0.borrow());
         let (adt, bdt) = (ab.dev.borrow(), bb.dev.borrow());
-        adt.as_ref().unwrap().add(bdt.as_ref().unwrap())
+        dev_ok(adt.as_ref()?.add(bdt.as_ref()?))?
     };
     let shape = vec![cdt.rows, cdt.cols];
     let (ac, bc) = (a.clone(), b.clone());
@@ -393,8 +419,12 @@ fn add_resident(a: &Var, b: &Var) -> Option<Var> {
     // backward no device: `add` propaga o gradiente identidade aos dois pais (cópia residente).
     let (ad, bd) = (a.clone(), b.clone());
     out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
-        accumulate_dev(&ad, gd.copy());
-        accumulate_dev(&bd, gd.copy());
+        for p in [&ad, &bd] {
+            match dev_ok(gd.copy()) {
+                Some(c) => accumulate_dev(p, c),
+                None => accumulate(p, download(gd)),
+            }
+        }
     }));
     Some(out)
 }
@@ -422,7 +452,8 @@ pub fn try_matmul(a: &Var, b: &Var) -> Result<Var, String> {
     }
     let av = a.value();
     let bv = b.value();
-    let value = linalg::matmul(&av, &bv)?;
+    // erro de GPU → recomputa no CPU (o `matmul` infalível do autograd não pode entrar em pânico).
+    let value = linalg::cpu_fallback(|| linalg::matmul(&av, &bv))?;
     let (ac, bc) = (a.clone(), b.clone());
     if av.shape.len() == 2 && bv.shape.len() == 2 {
         // Caminho 2-D otimizado: dA = G @ Bᵀ, dB = Aᵀ @ G — com a feature `gpu`, a
@@ -432,8 +463,8 @@ pub fn try_matmul(a: &Var, b: &Var) -> Result<Var, String> {
             value,
             vec![a.clone(), b.clone()],
             Box::new(move |g| {
-                accumulate(&ac, linalg::matmul_nt(g, &bv).expect("autograd dA (forward-validated 2-D)"));
-                accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB (forward-validated 2-D)"));
+                accumulate(&ac, linalg::cpu_fallback(|| linalg::matmul_nt(g, &bv)).expect("autograd dA (forward-validated 2-D)"));
+                accumulate(&bc, linalg::cpu_fallback(|| linalg::matmul_tn(&av, g)).expect("autograd dB (forward-validated 2-D)"));
             }),
         ));
     }
@@ -448,8 +479,8 @@ pub fn try_matmul(a: &Var, b: &Var) -> Result<Var, String> {
         Box::new(move |g| {
             let bt = swap_last_axes(&bv);
             let at = swap_last_axes(&av);
-            let da = linalg::bmm(g, &bt).expect("autograd n-d dA (forward-validated)");
-            let db = linalg::bmm(&at, g).expect("autograd n-d dB (forward-validated)");
+            let da = linalg::cpu_fallback(|| linalg::bmm(g, &bt)).expect("autograd n-d dA (forward-validated)");
+            let db = linalg::cpu_fallback(|| linalg::bmm(&at, g)).expect("autograd n-d dB (forward-validated)");
             accumulate(&ac, sum_to_shape(&da, &ashape));
             accumulate(&bc, sum_to_shape(&db, &bshape));
         }),
@@ -473,15 +504,16 @@ fn swap_last_axes(t: &Tensor) -> Tensor {
 pub fn linear(x: &Var, w: &Var, bias: &Var) -> Var {
     let xv = x.value();
     let wv = w.value();
-    let value = linalg::linear(&xv, &wv, &bias.value(), 0).expect("autograd linear shape invariant");
+    let bv = bias.value();
+    let value = linalg::cpu_fallback(|| linalg::linear(&xv, &wv, &bv, 0)).expect("autograd linear shape invariant");
     let (n, m) = (wv.shape[1], xv.shape[0]);
     let (xc, wc, bc) = (x.clone(), w.clone(), bias.clone());
     Var::from(
         value,
         vec![x.clone(), w.clone(), bias.clone()],
         Box::new(move |g| {
-            accumulate(&xc, linalg::matmul_nt(g, &wv).expect("autograd linear dx"));
-            accumulate(&wc, linalg::matmul_tn(&xv, g).expect("autograd linear dw"));
+            accumulate(&xc, linalg::cpu_fallback(|| linalg::matmul_nt(g, &wv)).expect("autograd linear dx"));
+            accumulate(&wc, linalg::cpu_fallback(|| linalg::matmul_tn(&xv, g)).expect("autograd linear dw"));
             // dbias[c] = Σ_r g[r,c] (soma por coluna).
             let mut db = vec![0.0f64; n];
             for r in 0..m {
@@ -519,7 +551,7 @@ fn attention_impl(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool, key_mask:
     let value = match &key_mask {
         Some(m) => linalg::attention_masked(&qv, &kv, &vv, scale, causal, m)
             .expect("attention shape invariant"),
-        None => linalg::attention(&qv, &kv, &vv, scale, causal).expect("attention shape invariant"),
+        None => linalg::cpu_fallback(|| linalg::attention(&qv, &kv, &vv, scale, causal)).expect("attention shape invariant"),
     };
     let (s, d) = (qv.shape[0], qv.shape[1]);
     let (qc, kc, vc) = (q.clone(), k.clone(), v.clone());
@@ -541,15 +573,17 @@ fn attention_impl(q: &Var, k: &Var, v: &Var, scale: f64, causal: bool, key_mask:
             if key_mask.is_none() && s * s * d >= linalg::gpu_threshold() {
                 if let Some(dev) = linalg::gpu_device() {
                     let to32 = |x: &[f64]| -> Vec<f32> { x.iter().map(|&y| y as f32).collect() };
-                    let (gq, gk, gv) = dev.flash_attention_backward(
+                    // erro de device → `None` → cai no backward CPU abaixo (dados no host).
+                    if let Some((gq, gk, gv)) = dev_ok(dev.flash_attention_backward(
                         &to32(&qv.data), &to32(&kv.data), &to32(&vv.data),
                         &to32(&out_data), &to32(&g.data), s, d, scale as f32, causal,
-                    );
+                    )) {
                     let to64 = |x: Vec<f32>| -> Vec<f64> { x.into_iter().map(|y| y as f64).collect() };
                     accumulate(&qc, Tensor { shape: vec![s, d], data: to64(gq) });
                     accumulate(&kc, Tensor { shape: vec![s, d], data: to64(gk) });
                     accumulate(&vc, Tensor { shape: vec![s, d], data: to64(gv) });
                     return;
+                    }
                 }
             }
             // recompute por linha: scores → softmax(p), depois os gradientes analíticos.
@@ -628,7 +662,13 @@ fn matmul_grads(a: &Var, b: &Var, gd: &linalg::GpuTensor) -> bool {
         let (Some(at), Some(bt)) = (adt.as_ref(), bdt.as_ref()) else {
             return false;
         };
-        (gd.matmul(&bt.transpose()), at.transpose().matmul(gd)) // dA, dB
+        // dA, dB; um erro de device → `false` (o chamador faz fallback CPU).
+        let da = bt.transpose().and_then(|btt| gd.matmul(&btt));
+        let db = at.transpose().and_then(|att| att.matmul(gd));
+        match (dev_ok(da), dev_ok(db)) {
+            (Some(da), Some(db)) => (da, db),
+            _ => return false,
+        }
     };
     accumulate_dev(a, da);
     accumulate_dev(b, db);
@@ -636,16 +676,19 @@ fn matmul_grads(a: &Var, b: &Var, gd: &linalg::GpuTensor) -> bool {
 }
 
 /// Garante que `v` tem o seu valor residente na GPU (upload uma só vez; se já estiver
-/// residente, não faz nada). 2-D apenas.
+/// residente, não faz nada). 2-D apenas. `false` se o upload falhar (→ o chamador usa o CPU).
 #[cfg(feature = "gpu-resident")]
-fn ensure_resident(dev: &'static linalg::GpuDev, v: &Var) {
+fn ensure_resident(dev: &'static linalg::GpuDev, v: &Var) -> bool {
     let node = v.0.borrow();
     if node.dev.borrow().is_none() {
         let vb = node.value.borrow();
         let t = vb.as_ref().expect("ensure_resident: nó sem valor no CPU nem na GPU");
-        let dt = dev.tensor(&host_to_f32(&t.data), t.shape[0], t.shape[1]);
-        *node.dev.borrow_mut() = Some(dt);
+        match dev_ok(dev.tensor(&host_to_f32(&t.data), t.shape[0], t.shape[1])) {
+            Some(dt) => *node.dev.borrow_mut() = Some(dt),
+            None => return false,
+        }
     }
+    true
 }
 
 /// Matmul com forward residente e lazy na GPU. `None` se não houver device ou a matriz
@@ -661,14 +704,15 @@ fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
     if m * n * k < linalg::gpu_threshold() {
         return None;
     }
-    ensure_resident(dev, a);
-    ensure_resident(dev, b);
+    if !ensure_resident(dev, a) || !ensure_resident(dev, b) {
+        return None;
+    }
     // multiplica os dois buffers residentes → resultado residente (não depende dos
-    // empréstimos das entradas: `matmul` devolve um DeviceTensor novo).
+    // empréstimos das entradas: `matmul` devolve um DeviceTensor novo). Erro → CPU.
     let cdt = {
         let (ab, bb) = (a.0.borrow(), b.0.borrow());
         let (adt, bdt) = (ab.dev.borrow(), bb.dev.borrow());
-        adt.as_ref().unwrap().matmul(bdt.as_ref().unwrap())
+        dev_ok(adt.as_ref()?.matmul(bdt.as_ref()?))?
     };
     let shape = vec![cdt.rows, cdt.cols];
     let (ac, bc) = (a.clone(), b.clone());
@@ -681,24 +725,25 @@ fn matmul_resident(a: &Var, b: &Var) -> Option<Var> {
         vec![a.clone(), b.clone()],
         Box::new(move |g| {
             if let Some(dev) = linalg::gpu_device() {
-                let gd = dev.tensor(&host_to_f32(&g.data), g.shape[0], g.shape[1]);
-                if matmul_grads(&ac, &bc, &gd) {
-                    return;
+                if let Some(gd) = dev_ok(dev.tensor(&host_to_f32(&g.data), g.shape[0], g.shape[1])) {
+                    if matmul_grads(&ac, &bc, &gd) {
+                        return;
+                    }
                 }
             }
             let (av, bv) = (ac.value(), bc.value());
-            accumulate(&ac, linalg::matmul_nt(g, &bv).expect("autograd dA"));
-            accumulate(&bc, linalg::matmul_tn(&av, g).expect("autograd dB"));
+            accumulate(&ac, linalg::cpu_fallback(|| linalg::matmul_nt(g, &bv)).expect("autograd dA"));
+            accumulate(&bc, linalg::cpu_fallback(|| linalg::matmul_tn(&av, g)).expect("autograd dB"));
         }),
     );
     let (ad, bd) = (a.clone(), b.clone());
     out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
         if !matmul_grads(&ad, &bd, gd) {
             // fallback: entradas já não residentes → trata o gradiente como CPU.
-            let g = Tensor { shape: vec![gd.rows, gd.cols], data: dev_to_f64(gd.to_vec()) };
+            let g = download(gd);
             let (av, bv) = (ad.value(), bd.value());
-            accumulate(&ad, linalg::matmul_nt(&g, &bv).expect("autograd dA"));
-            accumulate(&bd, linalg::matmul_tn(&av, &g).expect("autograd dB"));
+            accumulate(&ad, linalg::cpu_fallback(|| linalg::matmul_nt(&g, &bv)).expect("autograd dA"));
+            accumulate(&bd, linalg::cpu_fallback(|| linalg::matmul_tn(&av, &g)).expect("autograd dB"));
         }
     }));
     Some(out)
@@ -741,21 +786,22 @@ fn relu_deriv(x: f64) -> f64 {
 fn set_ewise_backward_dev(
     out: &Var,
     input: &Var,
-    dev_op: fn(&DevT, &DevT) -> DevT,
+    dev_op: fn(&DevT, &DevT) -> Result<DevT, ayize_hal::GpuError>,
     cpu_deriv: fn(f64) -> f64,
 ) {
     let xc = input.clone();
     out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
-        if xc.0.borrow().dev.borrow().is_some() {
-            let dx = {
-                let xb = xc.0.borrow();
-                let xdt = xb.dev.borrow();
-                dev_op(gd, xdt.as_ref().unwrap())
-            };
+        let dx = {
+            let xb = xc.0.borrow();
+            let xdt = xb.dev.borrow();
+            xdt.as_ref().and_then(|x| dev_ok(dev_op(gd, x)))
+        };
+        if let Some(dx) = dx {
             accumulate_dev(&xc, dx);
         } else {
+            // entrada já não residente, ou erro de device → CPU.
             let xv = xc.value();
-            let g = Tensor { shape: vec![gd.rows, gd.cols], data: dev_to_f64(gd.to_vec()) };
+            let g = download(gd);
             let deriv = Tensor {
                 shape: xv.shape.clone(),
                 data: xv.data.iter().map(|&x| cpu_deriv(x)).collect(),
@@ -772,7 +818,7 @@ fn relu_resident(a: &Var) -> Option<Var> {
     let rdt = {
         let ab = a.0.borrow();
         let adt = ab.dev.borrow();
-        adt.as_ref()?.relu()
+        dev_ok(adt.as_ref()?.relu())?
     };
     let shape = vec![rdt.rows, rdt.cols];
     let ac = a.clone();
@@ -1006,7 +1052,7 @@ fn softmax_rows_resident(a: &Var) -> Option<Var> {
     let sdt = {
         let ab = a.0.borrow();
         let adt = ab.dev.borrow();
-        adt.as_ref()?.softmax()
+        dev_ok(adt.as_ref()?.softmax())?
     };
     let (r, c) = (sdt.rows, sdt.cols);
     let ac = a.clone();
@@ -1039,22 +1085,16 @@ fn softmax_rows_resident(a: &Var) -> Option<Var> {
     // backward no device: recalcula p = softmax(x) residente e aplica o jacobiano-vetor.
     let ad = a.clone();
     out.0.borrow_mut().backward_dev = Some(Box::new(move |gd| {
-        let p = {
+        let dx = {
             let xb = ad.0.borrow();
             let xdt = xb.dev.borrow();
-            match xdt.as_ref() {
-                Some(xt) => xt.softmax(),
-                None => {
-                    // entrada já não residente → fallback CPU
-                    drop(xdt);
-                    drop(xb);
-                    let g = Tensor { shape: vec![gd.rows, gd.cols], data: dev_to_f64(gd.to_vec()) };
-                    softmax_rows_grad_cpu(&ad, &g, gd.rows, gd.cols);
-                    return;
-                }
-            }
+            xdt.as_ref().and_then(|xt| dev_ok(xt.softmax().and_then(|p| gd.softmax_grad(&p))))
         };
-        accumulate_dev(&ad, gd.softmax_grad(&p));
+        match dx {
+            Some(dx) => accumulate_dev(&ad, dx),
+            // entrada já não residente, ou erro de device → fallback CPU
+            None => softmax_rows_grad_cpu(&ad, &download(gd), gd.rows, gd.cols),
+        }
     }));
     Some(out)
 }
@@ -1101,7 +1141,7 @@ fn gelu_resident(a: &Var) -> Option<Var> {
     let gdt = {
         let ab = a.0.borrow();
         let adt = ab.dev.borrow();
-        adt.as_ref()?.gelu()
+        dev_ok(adt.as_ref()?.gelu())?
     };
     let shape = vec![gdt.rows, gdt.cols];
     let ac = a.clone();
@@ -1295,7 +1335,7 @@ fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f64) -> Option<Var>
     let ydt = {
         let xb = x.0.borrow();
         let xdt = xb.dev.borrow();
-        xdt.as_ref()?.layernorm_affine(&host_to_f32(&gv.data), &host_to_f32(&bv.data), eps as f32)
+        dev_ok(xdt.as_ref()?.layernorm_affine(&host_to_f32(&gv.data), &host_to_f32(&bv.data), eps as f32))?
     };
     let (n, d) = (ydt.rows, ydt.cols);
     let (xc, gc, bc) = (x.clone(), gamma.clone(), beta.clone());
@@ -1314,25 +1354,31 @@ fn layernorm_resident(x: &Var, gamma: &Var, beta: &Var, eps: f64) -> Option<Var>
     let (xd, gd2, bd2) = (x.clone(), gamma.clone(), beta.clone());
     let gv_dev = gv.data.clone();
     out.0.borrow_mut().backward_dev = Some(Box::new(move |g| {
-        if xd.0.borrow().dev.borrow().is_none() {
-            let gcpu = Tensor { shape: vec![g.rows, g.cols], data: dev_to_f64(g.to_vec()) };
-            layernorm_grads_cpu(&xd, &gd2, &bd2, &gv_dev, &gcpu, n, d, eps);
-            return;
-        }
-        let (dx, xhat) = {
+        // Tudo no device; se a entrada já não estiver residente, ou qualquer op de device falhar,
+        // o backward inteiro corre no CPU (nada foi acumulado ainda — sem contagem dupla).
+        let on_dev = || -> Option<(DevT, DevT, DevT)> {
             let xb = xd.0.borrow();
             let xres = xb.dev.borrow();
-            let xt = xres.as_ref().unwrap();
-            (g.ln_grad_x(xt, &host_to_f32(&gv_dev), eps as f32), xt.ln_xhat(eps as f32))
+            let xt = xres.as_ref()?;
+            let dev = linalg::gpu_device()?;
+            let step = || -> Result<(DevT, DevT, DevT), ayize_hal::GpuError> {
+                let dx = g.ln_grad_x(xt, &host_to_f32(&gv_dev), eps as f32)?;
+                let prod = g.mul(&xt.ln_xhat(eps as f32)?)?;
+                let ones = dev.tensor(&vec![1.0f32; n], 1, n)?;
+                let dgamma = ones.matmul(&prod)?; // [1,n] @ [n,d] = [1,d]
+                let dbeta = ones.matmul(g)?; // soma das linhas de g por coluna → [1,d]
+                Ok((dx, dgamma, dbeta))
+            };
+            dev_ok(step())
         };
-        let prod = g.mul(&xhat);
-        let dev = linalg::gpu_device().expect("device");
-        let ones = dev.tensor(&vec![1.0f32; n], 1, n);
-        let dgamma = ones.matmul(&prod); // [1,n] @ [n,d] = [1,d]
-        let dbeta = ones.matmul(g); // soma das linhas de g por coluna → [1,d]
-        accumulate_dev(&xd, dx);
-        accumulate_dev(&gd2, dgamma);
-        accumulate_dev(&bd2, dbeta);
+        match on_dev() {
+            Some((dx, dgamma, dbeta)) => {
+                accumulate_dev(&xd, dx);
+                accumulate_dev(&gd2, dgamma);
+                accumulate_dev(&bd2, dbeta);
+            }
+            None => layernorm_grads_cpu(&xd, &gd2, &bd2, &gv_dev, &download(g), n, d, eps),
+        }
     }));
     Some(out)
 }
@@ -1610,10 +1656,12 @@ fn cross_entropy_resident(logits: &Var, targets: &[usize]) -> Option<Var> {
     let (loss_rows, grad_host, n, c) = {
         let lb = logits.0.borrow();
         let ld = lb.dev.borrow();
-        let lt = ld.as_ref().expect("logits residentes");
+        let lt = ld.as_ref()?;
         let (n, c) = (lt.rows, lt.cols);
-        let (loss_rows, grad_res) = lt.softmax_cross_entropy(targets);
-        (loss_rows, grad_res.to_vec(), n, c)
+        // erro de device (ou alvo inválido, que o caminho CPU reporta) → `None` → caminho CPU.
+        let (loss_rows, grad_host) =
+            dev_ok(lt.softmax_cross_entropy(targets).and_then(|(l, gr)| Ok((l, gr.to_vec()?))))?;
+        (loss_rows, grad_host, n, c)
     };
     let mean = loss_rows.iter().map(|&x| x as f64).sum::<f64>() / n as f64;
     // grad do kernel = softmax − onehot (não escalado por 1/n nem pela seed).

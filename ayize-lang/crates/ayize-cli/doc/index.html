@@ -234,6 +234,15 @@ o CPU empata com a GPU por volta de 1024³ e ganha abaixo disso. Ajusta-o com a 
 <code>AYIZE_GPU_THRESHOLD</code> ou em código. Atenção: na GPU a conta é em <code>f32</code> e no CPU em
 <code>f64</code>, logo mudar o limiar muda a precisão dos resultados.</p>
 <pre><code class="shell">AYIZE_GPU_THRESHOLD=1073741824 ayize run treino.az   # só matmuls ≥ 1024³ na GPU</code></pre>
+<p><strong>Erros de GPU são valores.</strong> Um erro no device (memória da GPU esgotada, um kernel ou o
+driver que falha) chega ao programa como <code>Err</code> com <code>E0589</code> (forma inválida:
+<code>E0562</code>), nunca como uma paragem do processo. Uma operação que excede um limite do kernel
+(ex.: lote &gt; 65535, <code>head_dim</code> &gt; 128) é calculada no CPU, com o mesmo resultado. Alguns
+erros do driver CUDA (ex.: <code>CUDA_ERROR_ILLEGAL_ADDRESS</code>) deixam o contexto da GPU
+inutilizável: a partir daí, toda a operação na GPU devolve um <code>E0589</code> que cita a causa
+original e pede para reiniciar o processo, e os tensores que viviam só na GPU perdem-se. No treino
+(<code>nn.*</code>/autograd), uma falha recuperável é recalculada no CPU (com um aviso único no
+<em>stderr</em>) e uma irrecuperável é reportada como <code>E0589</code>.</p>
 <pre><code class="ayize">import linalg
 
 fn main() {
@@ -527,6 +536,10 @@ partilhada — <em>"share by communicating"</em>.</p>
   (fechar duas vezes é <code>E0565</code>, como o pânico do Go).</li>
   <li><code>for v in c</code> — itera o canal como um stream, até fechar.</li>
 </ul>
+<p>Um canal é libertado quando já ninguém o refere (numa variável, numa lista ou numa mensagem em
+voo), e o seu id é reutilizado: a memória depende dos canais <em>vivos</em>, não de quantos já se
+criaram. Por isso o id mostrado (<code>&lt;channel N&gt;</code>) pode repetir-se; a reutilização é
+determinista (o menor id livre primeiro).</p>
 <pre><code>fn produtor(c, n) {
     for i in 0..n { c &lt;- i * i }
     close(c)
@@ -548,7 +561,11 @@ ainda vivas são abandonadas, mesmo que estejam num laço infinito. O escalonado
 <strong>não fica preso</strong>: os laços e as chamadas de função cedem a vez de forma determinista
 (por contagem, não por tempo), e uma chamada bloqueante — <code>time.sleep</code>, I/O de ficheiros,
 rede, <code>os.exec</code> — liberta o escalonador enquanto espera, por isso as outras tarefas
-continuam a correr.</p>
+continuam a correr. O mesmo vale para a computação nativa longa: um <code>@</code>/matmul grande
+(≥ 2²¹ multiplicações, ≈ 128³), <code>gpt.train</code>/<code>finetune</code>, <code>llama.train</code> e
+<code>gpt.train_distributed</code>. O resultado não muda, mas o quanto as outras tarefas avançam durante
+a operação depende do tempo, como num <code>sleep</code>. Ainda seguram o escalonador
+<code>nn.backward</code> e as operações elemento a elemento, por muito grandes que sejam.</p>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }
@@ -623,8 +640,29 @@ continua <strong>exacta</strong> — o broadcasting é regra dos operadores, nã
 conhecido na análise estática, o erro sai antes de correr (<code>E0510</code>, também em
 <code>ayize check</code>); quando só se sabe em runtime, a chamada falha no ponto exacto:
 <code>E0554</code> (argumento), <code>E0555</code> (valor devolvido) e <code>E0556</code> (campo de
-<code>struct</code>, no literal <em>e</em> em cada atribuição <code>p.x = …</code>). Código sem
+<code>struct</code>, no literal <em>e</em> em cada atribuição <code>p.x = …</code>) e
+<code>E0566</code> (<code>let x: T = …</code>, quando o valor vem de código sem anotações). Código sem
 anotações continua dinâmico e não paga nada.</p>
+<p><strong>A verificação vai até aos elementos.</strong> <code>[T]</code>/<code>list&lt;T&gt;</code> e
+<code>set&lt;T&gt;</code> verificam todos os elementos, também aninhados (<code>[[int]]</code>,
+<code>?[float]</code>), e a mensagem aponta o primeiro elemento errado. Isso custa O(n) por
+verificação (~0,5 ns por elemento); numa chamada quente que não precise disso anota
+<code>list</code> ou <code>[any]</code>, que é O(1). Os tipos da stdlib (<code>Tensor</code>,
+<code>Frame</code>, <code>Var</code>, <code>Matrix</code>, <code>Regex</code>, …) são verificados pelo
+tipo do objecto; um <code>struct</code> com o mesmo nome declarado no módulo tem precedência.
+<code>tensor&lt;T&gt;[…]</code> aceita um <code>Tensor</code> ou um <code>Var</code>, e a forma e o dtype
+continuam a ser verificados só na análise estática. Limites: <code>map</code>, tuplos e
+<code>Result&lt;…&gt;</code> verificam só a forma exterior, e <code>chan&lt;T&gt;</code> só que é um canal.</p>
+<pre><code>fn soma(xs: [int]) -&gt; int {
+    let mut t = 0
+    for x in xs { t += x }
+    return t
+}
+
+fn main() {
+    print(soma([1, 2, 3]))      // 6
+    print(soma([1, "dois"]))    // E0554: expects [int], got list whose element [1] is string
+}</code></pre>
 <pre><code>contract Area { fn area(self) -&gt; int }
 struct Rect { w: int  h: int }
 impl Area for Rect { fn area(self) -&gt; int { return self.w * self.h } }
@@ -2352,11 +2390,13 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0558</code></td><td><code>parallel.map</code>/<code>parallel.go</code> muta uma variável capturada (a mutação perder-se-ia na cópia do worker)</td></tr>
   <tr><td><code>E0559</code></td><td>alocação acima do limite: <code>repeat</code> acima de 1 GiB, ou um range materializado com mais de 2<sup>25</sup> elementos (o <code>for i in 0..n</code> continua preguiçoso e sem limite)</td></tr>
   <tr><td><code>E0565</code></td><td><code>close</code> de um canal já fechado</td></tr>
+  <tr><td><code>E0566</code></td><td>valor não corresponde ao tipo anotado da variável (<code>let x: T</code>, runtime)</td></tr>
   <tr><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
+  <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
 da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio do <em>uso</em> para

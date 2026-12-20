@@ -664,7 +664,10 @@ pub fn tensor_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Resu
         let a = as_var(lt.as_str(), ld)?;
         let b = as_var(rt.as_str(), rd)?;
         let out = match op {
-            BinOp::MatMul => ag::try_matmul(&a, &b)?,
+            BinOp::MatMul => {
+                let work = matmul_macs(&a.shape(), &b.shape());
+                crate::conc::heavy(work, || ag::try_matmul(&a, &b))?
+            }
             BinOp::Add => ag::try_add(&a, &b)?,
             BinOp::Sub => ag::try_sub(&a, &b)?,
             BinOp::Mul => ag::try_mul(&a, &b)?,
@@ -683,7 +686,7 @@ pub fn tensor_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Resu
         return Err(crate::codes::err(Code::E0510, "tensor operator needs two tensors or Var"));
     };
     let out = match op {
-        BinOp::MatMul => linalg::matmul(a, b),
+        BinOp::MatMul => crate::conc::heavy(matmul_macs(&a.shape, &b.shape), || linalg::matmul(a, b)),
         BinOp::Add => linalg::ewise(a, b, |x, y| x + y),
         BinOp::Sub => linalg::ewise(a, b, |x, y| x - y),
         BinOp::Mul => linalg::ewise(a, b, |x, y| x * y),
@@ -697,6 +700,17 @@ pub fn tensor_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Resu
         }
     };
     out.map(|t| obj("Tensor", t))
+}
+
+/// Trabalho estimado (MACs) de `a @ b` com estas formas — só para decidir se o matmul
+/// corre fora do token do escalonador ([`crate::conc::heavy`]). `[m,k] @ [k,n]` = m·k·n;
+/// n-d: o maior dos dois lados (o lote difunde). Saturante: formas absurdas não
+/// fazem overflow (a validação das formas é do próprio matmul).
+fn matmul_macs(sa: &[usize], sb: &[usize]) -> usize {
+    let numel = |s: &[usize]| s.iter().fold(1usize, |acc, &d| acc.saturating_mul(d));
+    let n = sb.last().copied().unwrap_or(1);
+    let m = if sa.len() >= 2 { sa[sa.len() - 2] } else { 1 };
+    numel(sa).saturating_mul(n).max(numel(sb).saturating_mul(m))
 }
 
 /// Promoção escalar ⊗ tensor: o escalar (`Int`/`Float`) torna-se um tensor rank-0
@@ -1432,7 +1446,11 @@ fn sci_method(m: &Matrix, method: &str, args: &[Value]) -> Result<Value, String>
                 .collect();
             Ok(Value::List(Rc::new(std::cell::RefCell::new(rows))))
         }
-        "matmul" => Ok(mat_result(m.matmul(arg_matrix(args, 0, "matmul")?))),
+        "matmul" => {
+            let o = arg_matrix(args, 0, "matmul")?;
+            let work = matmul_macs(&[m.rows, m.cols], &[o.rows, o.cols]);
+            Ok(mat_result(crate::conc::heavy(work, || m.matmul(o))))
+        }
         "matvec" => Ok(match m.matvec(&as_f64_list(args.first(), "matvec x")?) {
             Ok(v) => ok(f64_list_value(v)),
             Err(e) => err(e),
@@ -3528,10 +3546,20 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
         "to_list" => {
             Ok(Value::List(Rc::new(std::cell::RefCell::new(t.data.iter().map(|x| Value::Float(*x)).collect()))))
         }
-        "matmul" => tensor(linalg::matmul(t, arg_tensor(args, 0, "matmul")?)),
+        // Matmuls grandes correm fora do token do escalonador (`conc::heavy`).
+        "matmul" => {
+            let o = arg_tensor(args, 0, "matmul")?;
+            tensor(crate::conc::heavy(matmul_macs(&t.shape, &o.shape), || linalg::matmul(t, o)))
+        }
         // GEMM de precisão mista (AEP-0024): f16/bf16 na GPU (CUDA), arredondado no CPU sem GPU.
-        "matmul_f16" => tensor(linalg::matmul_f16(t, arg_tensor(args, 0, "matmul_f16")?)),
-        "matmul_bf16" => tensor(linalg::matmul_bf16(t, arg_tensor(args, 0, "matmul_bf16")?)),
+        "matmul_f16" => {
+            let o = arg_tensor(args, 0, "matmul_f16")?;
+            tensor(crate::conc::heavy(matmul_macs(&t.shape, &o.shape), || linalg::matmul_f16(t, o)))
+        }
+        "matmul_bf16" => {
+            let o = arg_tensor(args, 0, "matmul_bf16")?;
+            tensor(crate::conc::heavy(matmul_macs(&t.shape, &o.shape), || linalg::matmul_bf16(t, o)))
+        }
         // Ponte de volta ao mundo tabular: Tensor 2-D → Frame com os nomes de coluna dados.
         "to_frame" => {
             let names = arg_str_list(args, 0, "to_frame")?;
@@ -3546,7 +3574,9 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
                 None => linalg::num_threads(),
                 _ => return Err(crate::codes::err(Code::E0534, "matmul_parallel threads must be a positive integer")),
             };
-            tensor(linalg::matmul_parallel(t, other, threads))
+            tensor(crate::conc::heavy(matmul_macs(&t.shape, &other.shape), || {
+                linalg::matmul_parallel(t, other, threads)
+            }))
         }
         // Elemento-a-elemento COM broadcasting (n-d) — `add`/`sub`/`mul`/`div`.
         "add" => tensor(linalg::ewise(t, arg_tensor(args, 0, "add")?, |x, y| x + y)),
@@ -3587,7 +3617,10 @@ fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value])
             }
             tensor(linalg::slice(t, axis as usize, start as usize, end as usize))
         }
-        "bmm" => tensor(linalg::bmm(t, arg_tensor(args, 0, "bmm")?)),
+        "bmm" => {
+            let o = arg_tensor(args, 0, "bmm")?;
+            tensor(crate::conc::heavy(matmul_macs(&t.shape, &o.shape), || linalg::bmm(t, o)))
+        }
         "var" => Ok(Value::Float(linalg::var_all(t) as f64)),
         "std" => Ok(Value::Float(linalg::var_all(t).sqrt() as f64)),
         "ndim" => Ok(Value::Int(t.shape.len() as i64)),
@@ -6076,7 +6109,8 @@ fn llama_method(m: &ayize_stdlib::gpt::Llama, method: &str, args: &[Value]) -> R
             check_vocab(&ids, m.vocab, "train")?;
             let steps = req_count(args, 1, "steps")?;
             let lr = as_float(args, 2, "train")?;
-            let (first, last) = ayize_stdlib::gpt::train_next_token_llama(m, &ids, steps, lr);
+            // Treino: sempre fora do token do escalonador (puro Rust, sem callbacks).
+            let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token_llama(m, &ids, steps, lr));
             Ok(Value::Map(Rc::new(std::cell::RefCell::new(vec![
                 ("first".to_string(), Value::Float(first)),
                 ("last".to_string(), Value::Float(last)),
@@ -6170,7 +6204,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 check_vocab(&ids, g.vocab, "train")?;
                 let steps = kw_int(&kw, "epochs", pos, 1, "gpt.train")?;
                 let lr = kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.train")?;
-                let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
+                let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
                 Ok(make_struct("TrainResult", vec![
                     ("loss", Value::Float(last)),
                     ("first_loss", Value::Float(first)),
@@ -6182,7 +6216,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                 check_vocab(&ids, g.vocab, "train")?;
                 let steps = req_count(pos, 1, "steps")?;
                 let lr = as_float(pos, 2, "train")?;
-                let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
+                let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
                 Ok(loss_map(first, last))
             }
         }
@@ -6197,7 +6231,7 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
             check_vocab(&ids, g.vocab, "finetune")?;
             let steps = kw_int(&kw, "epochs", pos, 1, "gpt.finetune")?;
             let lr = kw_float(&kw, "lr", pos, 2, Some(0.01), "gpt.finetune")?;
-            let (first, last) = ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr);
+            let (first, last) = crate::conc::blocking(|| ayize_stdlib::gpt::train_next_token(g, &ids, steps, lr));
             Ok(make_struct("TrainResult", vec![
                 ("loss", Value::Float(last)),
                 ("first_loss", Value::Float(first)),
@@ -6229,14 +6263,20 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
                     let cell = data
                         .downcast_ref::<std::cell::RefCell<ayize_stdlib::transport::TcpTransport>>()
                         .ok_or_else(|| format!("{}: bad TcpTransport", Code::E0531.as_str()))?;
-                    ayize_stdlib::gpt::train_batch_distributed(g, &batch, steps, lr, &mut *cell.borrow_mut())?
+                    // Fora do token: o treino e a rede (all-reduce) não seguram o escalonador.
+                    crate::conc::blocking(|| {
+                        ayize_stdlib::gpt::train_batch_distributed(g, &batch, steps, lr, &mut *cell.borrow_mut())
+                    })?
                 }
                 #[cfg(feature = "mpi")]
                 Some(Value::Object { type_name, data }) if type_name.as_str() == "MpiTransport" => {
                     let cell = data
                         .downcast_ref::<std::cell::RefCell<ayize_stdlib::mpi_transport::MpiTransport>>()
                         .ok_or_else(|| format!("{}: bad MpiTransport", Code::E0531.as_str()))?;
-                    ayize_stdlib::gpt::train_batch_distributed(g, &batch, steps, lr, &mut *cell.borrow_mut())?
+                    // Fora do token: o treino e a rede (all-reduce) não seguram o escalonador.
+                    crate::conc::blocking(|| {
+                        ayize_stdlib::gpt::train_batch_distributed(g, &batch, steps, lr, &mut *cell.borrow_mut())
+                    })?
                 }
                 _ => {
                     return Err(format!(
@@ -7858,7 +7898,9 @@ fn nn_param(args: &[Value]) -> Result<Value, String> {
 }
 fn nn_matmul(args: &[Value]) -> Result<Value, String> {
     // `try_matmul`: shape do utilizador — incompatível é Err (E0562), nunca pânico.
-    Ok(obj("Var", ag::try_matmul(arg_var(args, 0, "matmul")?, arg_var(args, 1, "matmul")?)?))
+    let (a, b) = (arg_var(args, 0, "matmul")?, arg_var(args, 1, "matmul")?);
+    let work = matmul_macs(&a.shape(), &b.shape());
+    Ok(obj("Var", crate::conc::heavy(work, || ag::try_matmul(a, b))?))
 }
 fn nn_add(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::try_add(arg_var(args, 0, "add")?, arg_var(args, 1, "add")?)?))
@@ -7993,6 +8035,16 @@ fn nn_dpo_loss(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", ag::dpo_loss(pc, pr, ref_c, ref_r, beta)))
 }
 
+/// Devolve como `Err` (E0589) uma falha de GPU IRRECUPERÁVEL que o autograd registou (os dados só
+/// existiam num device envenenado → o valor seria NaN). Sem isto, o programa via NaN — e o guarda de
+/// loss não-finita reportava um E0549 ("training diverged") enganador.
+fn gpu_fault_check() -> Result<(), String> {
+    match ayize_stdlib::linalg::take_gpu_fault() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 fn nn_backward(args: &[Value]) -> Result<Value, String> {
     let loss = arg_var(args, 0, "backward")?;
     // backward exige uma loss ESCALAR (convenção PyTorch): a semente d(loss)/d(loss)=1
@@ -8003,6 +8055,8 @@ fn nn_backward(args: &[Value]) -> Result<Value, String> {
             format!("backward expects a scalar loss, got shape {:?} — reduce first (nn.sum, nn.mse, nn.cross_entropy)",
                 loss.value().shape)));
     }
+    // uma falha de GPU irrecuperável ao calcular a loss vem ANTES do guarda de NaN (era a causa).
+    gpu_fault_check()?;
     // Guarda de correção (Graydon): uma loss NaN/Inf é divergência — FALHA aqui,
     // em vez de propagar gradientes corrompidos em silêncio por todo o modelo.
     if !loss.value().data.iter().all(|x| x.is_finite()) {
@@ -8011,6 +8065,7 @@ fn nn_backward(args: &[Value]) -> Result<Value, String> {
         );
     }
     ag::backward(loss);
+    gpu_fault_check()?;
     Ok(Value::Nil)
 }
 /// Extrai uma lista de parâmetros `Var` do primeiro argumento (para os optimizers).
@@ -8046,8 +8101,8 @@ fn nn_adam(args: &[Value]) -> Result<Value, String> {
 
 fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
-        "value" => Ok(obj("Tensor", v.value())),
-        "grad"  => Ok(obj("Tensor", v.grad())),
+        "value" => { let t = v.value(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
+        "grad"  => { let t = v.grad(); gpu_fault_check()?; Ok(obj("Tensor", t)) }
         "zero_grad" => { v.zero_grad(); Ok(Value::Nil) }
         // shape(), to_list() — delegam ao tensor de valores
         "shape" => {

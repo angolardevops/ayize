@@ -988,7 +988,7 @@ mod tests {
         // objeto opaco e canal não são Send → erro explícito (não silêncio).
         let obj = Value::Object { type_name: Rc::new("X".into()), data: Rc::new(5u8) };
         assert!(to_send(&obj).is_err());
-        assert!(to_send(&Value::Channel(0)).is_err());
+        assert!(to_send(&Value::Channel(crate::sched::ChanRef::detached(0))).is_err());
     }
 
     /// Constrói um callback nativo *snapshotável* (fn_ptr≠0) com a aridade declarada `arity`.

@@ -275,6 +275,7 @@ pub(crate) fn define_program_into(
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let body = Rc::new(f.body.clone());
         typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &tctx);
+        typing::register_lets(&body, &tctx);
         let cl = Value::Closure {
             name: Rc::from(f.name.as_str()),
             params,
@@ -298,6 +299,7 @@ pub(crate) fn define_program_into(
             let mname = format!("{}.{}", t.name, m.name);
             let body = Rc::new(m.body.clone());
             typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
+            typing::register_lets(&body, &tctx);
             let cl = Value::Closure {
                 name: Rc::from(mname.as_str()),
                 params,
@@ -345,6 +347,7 @@ pub(crate) fn define_program_into(
             let mname = format!("{}.{}", blk.for_type, m.name);
             let body = Rc::new(m.body.clone());
             typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
+            typing::register_lets(&body, &tctx);
             let cl = Value::Closure {
                 name: Rc::from(mname.as_str()),
                 params,
@@ -1856,6 +1859,131 @@ mod tests {
         assert_eq!(try_run("fn h(x: ?int) { return x } fn main() { return h(nil) }").unwrap(), Value::Nil);
         let e = err_of(r#"fn k(n: int) { return n } fn main() { return k(n: "z") }"#);
         assert!(e.contains("E0554"), "veio: {e}");
+    }
+
+    // ─── Auditoria 2026-12, item aberto: verificação de tipos PROFUNDA ───
+
+    #[test]
+    fn anotacao_de_lista_percorre_os_elementos() {
+        let id = "fn id(v) { return v } ";
+        // parâmetro: o 2.º elemento é string
+        let e = err_of(&format!(r#"{id} fn f(xs: [int]) {{ return 0 }} fn main() {{ return f([1, id("a")]) }}"#));
+        assert!(e.contains("E0554") && e.contains("expects [int], got list whose element [1] is string"), "veio: {e}");
+        // aninhado: aponta o caminho até ao elemento errado
+        let e = err_of(&format!("{id} fn f(xs: [[int]]) {{ return 0 }} fn main() {{ return f([[1], [2, id(2.5)]]) }}"));
+        assert!(e.contains("got list whose element [1] is list whose element [1] is float"), "veio: {e}");
+        // retorno
+        let e = err_of(&format!(r#"{id} fn f() -> [string] {{ return ["a", id(1)] }} fn main() {{ return f() }}"#));
+        assert!(e.contains("E0555") && e.contains("returned list whose element [1] is integer"), "veio: {e}");
+        // set<T> e ?[T]
+        let e = err_of(&format!(r#"{id} fn f(s: set<int>) {{ return 0 }} fn main() {{ return f(set{{1, id("x")}}) }}"#));
+        assert!(e.contains("E0554") && e.contains("set<int>"), "veio: {e}");
+        let e = err_of(&format!("{id} fn f(o: ?[int]) {{ return 0 }} fn main() {{ return f([id(nil)]) }}"));
+        assert!(e.contains("E0554") && e.contains("element [0] is nil"), "veio: {e}");
+        // o que casa continua a passar (int alarga para float; lista vazia; nil num ?[T])
+        assert_eq!(try_run("fn f(xs: [float]) -> int { return len(xs) } fn main() { return f([1, 2.5]) }").unwrap(), Value::Int(2));
+        assert_eq!(try_run("fn f(xs: [[int]]) -> int { return len(xs) } fn main() { return f([]) }").unwrap(), Value::Int(0));
+        assert_eq!(try_run("fn f(o: ?[int]) { return o } fn main() { return f(nil) }").unwrap(), Value::Nil);
+        // campo de struct anotado com [int] (E0556)
+        let e = err_of(&format!(r#"{id} struct P {{ xs: [int] }} fn main() {{ return P {{ xs: [1, id("z")] }} }}"#));
+        assert!(e.contains("E0556") && e.contains("element [1] is string"), "veio: {e}");
+    }
+
+    #[test]
+    fn anotacao_de_let_e_verificada_em_runtime() {
+        let id = "fn id(v) { return v } ";
+        let e = err_of(&format!(r#"{id} fn main() {{ let x: int = id("s")  return x }}"#));
+        assert!(e.contains("E0566") && e.contains("`let x` is annotated as int, but the value is string"), "veio: {e}");
+        let e = err_of(&format!(r#"{id} fn main() {{ let ys: [int] = [1, id("a")]  return ys }}"#));
+        assert!(e.contains("E0566") && e.contains("element [1] is string"), "veio: {e}");
+        // dentro de blocos aninhados e de lambdas (corpo clonado: resolvido no momento)
+        let e = err_of(&format!(r#"{id} fn main() {{ if true {{ for i in 0..1 {{ let z: bool = id(i) }} }} }}"#));
+        assert!(e.contains("E0566"), "veio: {e}");
+        let e = err_of(&format!(r#"{id} fn main() {{ let g = fn(x) {{ let z: [int] = x  return z }}  return g([id("q")]) }}"#));
+        assert!(e.contains("E0566"), "veio: {e}");
+        // tipo do utilizador num let
+        let e = err_of(&format!("{id} struct P {{ x: int }} fn main() {{ let p: P = id(3)  return p }}"));
+        assert!(e.contains("E0566") && e.contains("annotated as P"), "veio: {e}");
+        assert_eq!(try_run("fn main() { let x: ?int = nil  let ys: [int] = [1, 2]  return len(ys) }").unwrap(), Value::Int(2));
+    }
+
+    #[test]
+    fn nomes_de_tipos_da_stdlib_sao_verificados_pelo_kind() {
+        let id = "import linalg fn id(v) { return v } ";
+        let e = err_of(&format!("{id} fn f(t: Tensor) {{ return 1 }} fn main() {{ return f(id([1.0])) }}"));
+        assert!(e.contains("E0554") && e.contains("expects Tensor, got list"), "veio: {e}");
+        let e = err_of(&format!("{id} fn f(t: Frame) {{ return 1 }} fn main() {{ return f(linalg.zeros([2])) }}"));
+        assert!(e.contains("E0554") && e.contains("expects Frame, got Tensor"), "veio: {e}");
+        let e = err_of(&format!("{id} fn f(t: tensor<f32>) {{ return 1 }} fn main() {{ return f(id(3)) }}"));
+        assert!(e.contains("E0554") && e.contains("expects tensor"), "veio: {e}");
+        assert_eq!(try_run(&format!("{id} fn f(t: Tensor) {{ return 1 }} fn main() {{ return f(linalg.zeros([2])) }}")).unwrap(), Value::Int(1));
+        // um `struct` homónimo declarado no módulo tem precedência sobre o kind da stdlib
+        assert_eq!(try_run("struct Tensor { x: int } fn f(t: Tensor) { return t.x } fn main() { return f(Tensor { x: 4 }) }").unwrap(), Value::Int(4));
+    }
+
+    /// A lista de kinds da stdlib não fica para trás da ponte: todo o `obj("Kind", …)`
+    /// de `modules.rs` tem de estar em `STDLIB_OBJECTS`.
+    #[test]
+    fn stdlib_objects_cobre_os_kinds_da_ponte() {
+        let src = include_str!("modules.rs");
+        let mut missing = Vec::new();
+        for part in src.split("obj(\"").skip(1) {
+            if let Some(end) = part.find('"') {
+                let kind = &part[..end];
+                if kind.chars().all(|c| c.is_ascii_alphanumeric())
+                    && !typing::STDLIB_OBJECTS.contains(&kind)
+                    && !missing.contains(&kind)
+                {
+                    missing.push(kind);
+                }
+            }
+        }
+        assert!(missing.is_empty(), "kinds da stdlib em falta em typing::STDLIB_OBJECTS: {missing:?}");
+    }
+
+    // ─── Auditoria 2026-12, item aberto: computação nativa longa não segura o token ───
+
+    /// Uma tarefa pronta quando um `@` grande começa corre ANTES de `main` retomar
+    /// (o matmul corre fora do token). Determinista: o token é entregue por
+    /// round-robin no início do matmul — não depende do tempo que o matmul demora.
+    #[test]
+    fn matmul_grande_nao_segura_o_token() {
+        let src = "import linalg \
+                   fn vigia(go, feito) { let n = <- go  feito <- n + 1 } \
+                   fn main() { linalg.set_gpu_threshold(1073741824) \
+                     let go = chan(1)  let feito = chan(1)  spawn vigia(go, feito) \
+                     let a = linalg.full([256, 256], 1.0) \
+                     go <- 41  let _c = a @ a \
+                     let mut r = -1 \
+                     select { case v = <- feito: { r = v } default: { r = 0 } } \
+                     return r }";
+        for _ in 0..5 {
+            assert_eq!(try_run(src).unwrap(), Value::Int(42));
+        }
+        // abaixo do limiar, continua no token (a vigia ainda não correu)
+        let small = src.replace("[256, 256]", "[8, 8]");
+        assert_eq!(try_run(&small).unwrap(), Value::Int(0));
+    }
+
+    /// `gpt.train` (puro Rust, sem callbacks) também corre fora do token.
+    #[test]
+    fn treino_gpt_nao_segura_o_token() {
+        let src = "import gpt \
+                   fn vigia(go, feito) { let n = <- go  feito <- n + 1 } \
+                   fn main() { let go = chan(1)  let feito = chan(1)  spawn vigia(go, feito) \
+                     let g = gpt.new(8, 8, 8, 16, 2, 7) \
+                     go <- 1  let _t = g.train([1, 2, 3, 4, 1, 2, 3, 4], 2, 0.1) \
+                     let mut r = -1 \
+                     select { case v = <- feito: { r = v } default: { r = 0 } } \
+                     return r }";
+        assert_eq!(try_run(src).unwrap(), Value::Int(2));
+    }
+
+    /// Item aberto (canais): 100k canais criados e largados — o registo recicla.
+    #[test]
+    fn canais_largados_sao_reciclados_ao_nivel_da_linguagem() {
+        let src = "fn main() { for i in 0..100000 { let c = chan(1)  c <- i }  let d = chan(1)  return \"${d}\" }";
+        assert_eq!(try_run(src).unwrap(), Value::Str(Rc::new("<channel 0>".into())));
     }
 
     #[test]

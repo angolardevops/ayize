@@ -7,9 +7,15 @@
 //! A selecção em runtime degrada elegantemente CUDA → wgpu → CPU.
 
 pub mod detect;
+/// Erros de device como valores (`GpuError`), descodificação CUDA e envenenamento — sempre compilado.
+pub mod error;
 /// Validação de formas antes dos kernels de device (auditoria M5) — Rust puro, sempre compilado.
 pub mod shape;
 pub use detect::{detect, Caps};
+pub use error::GpuError;
+
+/// `(dQ, dK, dV)` devolvidos pelo backward da flash-attention (CUDA e wgpu).
+pub type AttnGrads = (Vec<f32>, Vec<f32>, Vec<f32>);
 
 #[cfg(feature = "gpu-wgpu")]
 pub mod wgpu_device;
@@ -25,12 +31,22 @@ pub use cuda_device::{CudaDevice, CudaTensor};
 /// `Send + Sync` para poder viver num singleton global (`OnceLock`) — o padrão para
 /// um contexto GPU partilhado, sem recriar o device a cada chamada nem correr o
 /// `Drop` do wgpu ao sair de uma thread (que tocaria em TLS já destruído).
+///
+/// **Falível de raiz** (auditoria de segurança): uma forma inválida, um OOM ou um erro do driver
+/// chegam ao chamador como `Err(GpuError)` — nunca como pânico. Ver [`error`] para a semântica de
+/// envenenamento depois de um erro fatal do device.
 pub trait Device: Send + Sync {
     fn name(&self) -> &str;
-    /// Soma elemento-a-elemento.
-    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32>;
-    /// Multiplicação de matrizes: `a` é m×k, `b` é k×n, resultado m×n (row-major).
-    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32>;
+    /// Soma elemento-a-elemento (`a.len() == b.len()`, senão `Err(GpuError::Shape)`).
+    fn add(&self, a: &[f32], b: &[f32]) -> Result<Vec<f32>, GpuError>;
+    /// Multiplicação de matrizes: `a` é m×k, `b` é k×n, resultado m×n (row-major). Comprimentos
+    /// que não batem com `m`/`n`/`k` ⇒ `Err(GpuError::Shape)`.
+    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError>;
+    /// `true` se o device ficou inutilizável depois de um erro fatal (ver [`error::Poison`]). O CPU
+    /// nunca fica.
+    fn is_poisoned(&self) -> bool {
+        false
+    }
 }
 
 /// O device de CPU — sempre disponível. Os kernels (`add`/`matmul`) são **escalares**,
@@ -60,11 +76,15 @@ impl Device for CpuDevice {
         &self.name
     }
 
-    fn add(&self, a: &[f32], b: &[f32]) -> Vec<f32> {
-        a.iter().zip(b).map(|(x, y)| x + y).collect()
+    fn add(&self, a: &[f32], b: &[f32]) -> Result<Vec<f32>, GpuError> {
+        // Antes, `zip` truncava em silêncio para o operando mais curto.
+        error::shape(shape::elementwise("add", a.len(), b.len()))?;
+        Ok(a.iter().zip(b).map(|(x, y)| x + y).collect())
     }
 
-    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Vec<f32> {
+    fn matmul(&self, a: &[f32], b: &[f32], m: usize, n: usize, k: usize) -> Result<Vec<f32>, GpuError> {
+        // Antes, comprimentos curtos davam pânico de índice; agora `Err` (mesmo contrato da GPU).
+        error::shape(shape::gemm("matmul", a.len(), b.len(), m, n, k))?;
         let mut out = vec![0.0f32; m * n];
         for i in 0..m {
             for j in 0..n {
@@ -75,7 +95,7 @@ impl Device for CpuDevice {
                 out[i * n + j] = acc;
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -106,7 +126,7 @@ mod tests {
         let a = [1.0, 2.0, 3.0, 4.0];
         let b = [5.0, 6.0, 7.0, 8.0];
         let dev = CpuDevice::new(&Caps::default());
-        assert_eq!(dev.matmul(&a, &b, 2, 2, 2), vec![19.0, 22.0, 43.0, 50.0]);
+        assert_eq!(dev.matmul(&a, &b, 2, 2, 2).unwrap(), vec![19.0, 22.0, 43.0, 50.0]);
     }
 
     #[test]
@@ -117,13 +137,13 @@ mod tests {
         let dev = CpuDevice::new(&Caps::default());
         // linha0: [1*7+2*9+3*11, 1*8+2*10+3*12] = [58, 64]
         // linha1: [4*7+5*9+6*11, 4*8+5*10+6*12] = [139, 154]
-        assert_eq!(dev.matmul(&a, &b, 2, 2, 3), vec![58.0, 64.0, 139.0, 154.0]);
+        assert_eq!(dev.matmul(&a, &b, 2, 2, 3).unwrap(), vec![58.0, 64.0, 139.0, 154.0]);
     }
 
     #[test]
     fn soma_elemento_a_elemento() {
         let dev = CpuDevice::new(&Caps::default());
-        assert_eq!(dev.add(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]), vec![11.0, 22.0, 33.0]);
+        assert_eq!(dev.add(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]).unwrap(), vec![11.0, 22.0, 33.0]);
     }
 
     #[cfg(not(any(feature = "gpu-wgpu", feature = "gpu-cuda")))]
@@ -148,8 +168,8 @@ mod tests {
         let (m, k, n) = (3usize, 4usize, 2usize);
         let a: Vec<f32> = (0..m * k).map(|i| i as f32 * 0.5 - 1.0).collect();
         let b: Vec<f32> = (0..k * n).map(|i| i as f32 * 0.25).collect();
-        let g = gpu.matmul(&a, &b, m, n, k);
-        let c = cpu.matmul(&a, &b, m, n, k);
+        let g = gpu.matmul(&a, &b, m, n, k).unwrap();
+        let c = cpu.matmul(&a, &b, m, n, k).unwrap();
         assert_eq!(g.len(), c.len());
         for (x, y) in g.iter().zip(&c) {
             assert!((x - y).abs() < 1e-4, "gpu {x} vs cpu {y}");
@@ -175,9 +195,9 @@ mod tests {
             0.5 * x * (1.0 + inner.tanh())
         };
         for act in 0u32..3 {
-            let got = gpu.matmul_bias_act(&a, &b, &bias, m, n, k, act);
+            let got = gpu.matmul_bias_act(&a, &b, &bias, m, n, k, act).unwrap();
             // referência CPU: matmul → +bias (por coluna) → activação.
-            let mm = cpu.matmul(&a, &b, m, n, k);
+            let mm = cpu.matmul(&a, &b, m, n, k).unwrap();
             let mut want = vec![0.0f32; m * n];
             for r in 0..m {
                 for c in 0..n {
@@ -223,7 +243,7 @@ mod tests {
         let (batch, m, n, k) = (3usize, 4usize, 5usize, 6usize);
         let a: Vec<f32> = (0..batch * m * k).map(|i| (i as f32 * 0.13).sin()).collect();
         let b: Vec<f32> = (0..batch * k * n).map(|i| (i as f32 * 0.07).cos()).collect();
-        let got = gpu.batched_matmul(&a, &b, batch, m, n, k);
+        let got = gpu.batched_matmul(&a, &b, batch, m, n, k).unwrap();
         let want = bmm_cpu_ref(&a, &b, batch, m, n, k);
         for (x, y) in got.iter().zip(&want) {
             assert!((x - y).abs() < 1e-4, "bmm {x} vs {y}");
@@ -240,7 +260,7 @@ mod tests {
         let (batch, m, n, k) = (3usize, 4usize, 5usize, 6usize);
         let a: Vec<f32> = (0..batch * m * k).map(|i| (i as f32 * 0.13).sin()).collect();
         let b: Vec<f32> = (0..batch * k * n).map(|i| (i as f32 * 0.07).cos()).collect();
-        let got = gpu.batched_matmul(&a, &b, batch, m, n, k);
+        let got = gpu.batched_matmul(&a, &b, batch, m, n, k).unwrap();
         let want = bmm_cpu_ref(&a, &b, batch, m, n, k);
         for (x, y) in got.iter().zip(&want) {
             assert!((x - y).abs() < 1e-4, "bmm {x} vs {y}");
@@ -288,7 +308,7 @@ mod tests {
             out
         };
         for causal in [false, true] {
-            let got = gpu.flash_attention(&q, &k, &v, s, d, scale, causal);
+            let got = gpu.flash_attention(&q, &k, &v, s, d, scale, causal).unwrap();
             let want = naive(causal);
             assert_eq!(got.len(), want.len());
             for (x, y) in got.iter().zip(&want) {
@@ -326,8 +346,8 @@ mod tests {
             }
         }
         for causal in [false, true] {
-            let contig = gpu.flash_attention(&q, &k, &v, s, d, scale, causal);
-            let paged = gpu.flash_attention_paged(&q, &kc, &vc, &phys, s, d, bs, scale, causal);
+            let contig = gpu.flash_attention(&q, &k, &v, s, d, scale, causal).unwrap();
+            let paged = gpu.flash_attention_paged(&q, &kc, &vc, &phys, s, d, bs, scale, causal).unwrap();
             assert_eq!(paged.len(), contig.len());
             for (x, y) in paged.iter().zip(&contig) {
                 assert!((x - y).abs() < 1e-4, "causal={causal}: paged {x} vs contígua {y}");
@@ -383,7 +403,7 @@ mod tests {
                     }
                 }
             }
-            let (gq, gk, gv) = gpu.flash_attention_backward(&q, &k, &v, &o, &dpo, s, d, scale, causal);
+            let (gq, gk, gv) = gpu.flash_attention_backward(&q, &k, &v, &o, &dpo, s, d, scale, causal).unwrap();
             for (got, want) in gq.iter().zip(&dq) {
                 assert!((got - want).abs() < 1e-3, "causal={causal}: dQ {got} vs {want}");
             }
@@ -410,16 +430,16 @@ mod tests {
         let a: Vec<f32> = (0..m * k).map(|i| (i as f32 * 0.13).sin()).collect();
         let b: Vec<f32> = (0..k * n).map(|i| (i as f32 * 0.09).cos()).collect();
         let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.2).collect();
-        assert_eq!(gpu.matmul(&a, &b, m, n, k), gpu.matmul(&a, &b, m, n, k));
+        assert_eq!(gpu.matmul(&a, &b, m, n, k).unwrap(), gpu.matmul(&a, &b, m, n, k).unwrap());
         assert_eq!(
-            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2),
-            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2)
+            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2).unwrap(),
+            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2).unwrap()
         );
         let scale = 1.0f32 / (k as f32).sqrt();
         let qa: Vec<f32> = (0..m * k).map(|i| (i as f32 * 0.05).sin()).collect();
         assert_eq!(
-            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true),
-            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true)
+            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true).unwrap(),
+            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true).unwrap()
         );
     }
 
@@ -435,14 +455,14 @@ mod tests {
         let b: Vec<f32> = (0..k * n).map(|i| (i as f32 * 0.09).cos()).collect();
         let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.2).collect();
         assert_eq!(
-            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2),
-            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2)
+            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2).unwrap(),
+            gpu.matmul_bias_act(&a, &b, &bias, m, n, k, 2).unwrap()
         );
         let scale = 1.0f32 / (k as f32).sqrt();
         let qa: Vec<f32> = (0..m * k).map(|i| (i as f32 * 0.05).sin()).collect();
         assert_eq!(
-            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true),
-            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true)
+            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true).unwrap(),
+            gpu.flash_attention(&qa, &qa, &qa, m, k, scale, true).unwrap()
         );
     }
 
@@ -459,7 +479,7 @@ mod tests {
         let a: Vec<i8> = (0..m * k).map(|i| (i as i8 % 7) - 3).collect();
         let b: Vec<i8> = (0..k * n).map(|i| (i as i8 % 5) - 2).collect();
         let scale = 0.25f32;
-        let got = gpu.int8_gemm(&a, &b, m, n, k, scale);
+        let got = gpu.int8_gemm(&a, &b, m, n, k, scale).unwrap();
         for r in 0..m {
             for c in 0..n {
                 let mut acc = 0i32;
@@ -485,7 +505,7 @@ mod tests {
         let a: Vec<i8> = (0..m * k).map(|i| (i as i8 % 7) - 3).collect();
         let b: Vec<i8> = (0..k * n).map(|i| (i as i8 % 5) - 2).collect();
         let scale = 0.5f32;
-        let got = gpu.int8_gemm_packed(&a, &b, m, n, k, scale);
+        let got = gpu.int8_gemm_packed(&a, &b, m, n, k, scale).unwrap();
         for r in 0..m {
             for c in 0..n {
                 let mut acc = 0i32;
@@ -496,7 +516,7 @@ mod tests {
             }
         }
         // e tem de bater o caminho int8 não-packed.
-        let plain = gpu.int8_gemm(&a, &b, m, n, k, scale);
+        let plain = gpu.int8_gemm(&a, &b, m, n, k, scale).unwrap();
         for (x, y) in got.iter().zip(&plain) {
             assert!((x - y).abs() < 1e-6, "packed vs plain int8");
         }
@@ -515,7 +535,7 @@ mod tests {
         let (m, k, n) = (4usize, 5usize, 3usize);
         let a: Vec<f32> = (0..m * k).map(|i| 0.1 + (i as f32) * 0.07).collect();
         let b: Vec<f32> = (0..k * n).map(|i| -0.3 + (i as f32) * 0.05).collect();
-        let got = gpu.matmul_f16(&a, &b, m, n, k);
+        let got = gpu.matmul_f16(&a, &b, m, n, k).unwrap();
         for r in 0..m {
             for c in 0..n {
                 let mut acc = 0.0f64; // referência f64
@@ -543,7 +563,7 @@ mod tests {
         let (m, k, n) = (4usize, 5usize, 3usize);
         let a: Vec<f32> = (0..m * k).map(|i| 0.1 + (i as f32) * 0.07).collect();
         let b: Vec<f32> = (0..k * n).map(|i| -0.3 + (i as f32) * 0.05).collect();
-        let got = gpu.matmul_bf16(&a, &b, m, n, k);
+        let got = gpu.matmul_bf16(&a, &b, m, n, k).unwrap();
         for r in 0..m {
             for c in 0..n {
                 let mut acc = 0.0f64;
@@ -567,7 +587,7 @@ mod tests {
         let a: Vec<i8> = (0..m * k).map(|i| (i as i8 % 7) - 3).collect();
         let b: Vec<i8> = (0..k * n).map(|i| (i as i8 % 5) - 2).collect();
         let scale = 0.25f32;
-        let got = gpu.int8_gemm(&a, &b, m, n, k, scale);
+        let got = gpu.int8_gemm(&a, &b, m, n, k, scale).unwrap();
         for r in 0..m {
             for c in 0..n {
                 let mut acc = 0i32;
@@ -590,7 +610,7 @@ mod tests {
         let (rows, vocab) = (3usize, 5usize);
         let logits: Vec<f32> = (0..rows * vocab).map(|i| (i as f32 * 0.21).sin() * 2.0).collect();
         let targets = [0usize, 4, 2];
-        let (loss, grad) = gpu.softmax_cross_entropy(&logits, &targets, rows, vocab);
+        let (loss, grad) = gpu.softmax_cross_entropy(&logits, &targets, rows, vocab).unwrap();
         // referência CPU.
         for r in 0..rows {
             let base = r * vocab;
@@ -621,9 +641,9 @@ mod tests {
         let ident = [1.0f32, 0.0, 0.0, 1.0];
         let (ba, bb, bc) = (gpu.upload(&a), gpu.upload(&b), gpu.upload(&ident));
         // B@C fica na GPU e é entrada directa da matmul seguinte (sem voltar ao CPU).
-        let bc_res = gpu.matmul_into(&bb, &bc, 2, 2, 2);
-        let abc = gpu.matmul_into(&ba, &bc_res, 2, 2, 2);
-        let got = gpu.read(&abc, 4);
+        let bc_res = gpu.matmul_into(&bb, &bc, 2, 2, 2).unwrap();
+        let abc = gpu.matmul_into(&ba, &bc_res, 2, 2, 2).unwrap();
+        let got = gpu.read(&abc, 4).unwrap();
         for (x, y) in got.iter().zip(&[19.0f32, 22.0, 43.0, 50.0]) {
             assert!((x - y).abs() < 1e-3, "{x} vs {y}");
         }
@@ -637,11 +657,11 @@ mod tests {
             eprintln!("sem adapter wgpu — teste saltado");
             return;
         };
-        let a = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2);
-        let b = gpu.tensor(&[5.0, 6.0, 7.0, 8.0], 2, 2);
-        let ident = gpu.tensor(&[1.0, 0.0, 0.0, 1.0], 2, 2);
-        // a.matmul(&b).matmul(&ident) — cada passo devolve um tensor residente.
-        let got = a.matmul(&b).matmul(&ident).to_vec();
+        let a = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2).unwrap();
+        let b = gpu.tensor(&[5.0, 6.0, 7.0, 8.0], 2, 2).unwrap();
+        let ident = gpu.tensor(&[1.0, 0.0, 0.0, 1.0], 2, 2).unwrap();
+        // a.matmul(&b).unwrap().matmul(&ident).unwrap() — cada passo devolve um tensor residente.
+        let got = a.matmul(&b).unwrap().matmul(&ident).unwrap().to_vec().unwrap();
         for (x, y) in got.iter().zip(&[19.0f32, 22.0, 43.0, 50.0]) {
             assert!((x - y).abs() < 1e-3, "{x} vs {y}");
         }
@@ -655,16 +675,16 @@ mod tests {
             return;
         };
         // forward de uma "camada": relu(x + b) no device, tudo residente.
-        let x = gpu.tensor(&[1.0, -2.0, 3.0, -4.0], 2, 2);
-        let bias = gpu.tensor(&[0.5, 0.5, 0.5, 0.5], 2, 2);
-        let y = x.add(&bias).relu().to_vec();
+        let x = gpu.tensor(&[1.0, -2.0, 3.0, -4.0], 2, 2).unwrap();
+        let bias = gpu.tensor(&[0.5, 0.5, 0.5, 0.5], 2, 2).unwrap();
+        let y = x.add(&bias).unwrap().relu().unwrap().to_vec().unwrap();
         // (1.5, -1.5, 3.5, -3.5) → relu → (1.5, 0, 3.5, 0)
         assert_eq!(y, vec![1.5, 0.0, 3.5, 0.0]);
         // transposta de uma matriz não-quadrada (2×3 → 3×2).
-        let m = gpu.tensor(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3);
-        let t = m.transpose();
+        let m = gpu.tensor(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3).unwrap();
+        let t = m.transpose().unwrap();
         assert_eq!((t.rows, t.cols), (3, 2));
-        assert_eq!(t.to_vec(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+        assert_eq!(t.to_vec().unwrap(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
     }
 
     #[cfg(feature = "gpu-wgpu")]
@@ -675,7 +695,7 @@ mod tests {
             return;
         };
         // softmax por linha: 2 linhas iguais [1,2,3] → cada → ~[0.0900, 0.2447, 0.6652].
-        let s = gpu.tensor(&[1.0, 2.0, 3.0, 1.0, 2.0, 3.0], 2, 3).softmax().to_vec();
+        let s = gpu.tensor(&[1.0, 2.0, 3.0, 1.0, 2.0, 3.0], 2, 3).unwrap().softmax().unwrap().to_vec().unwrap();
         let want = [0.09003057, 0.24472847, 0.66524096];
         for r in 0..2 {
             let mut sum = 0.0;
@@ -687,7 +707,7 @@ mod tests {
             assert!((sum - 1.0).abs() < 1e-4); // cada linha soma 1
         }
         // layernorm de [1,2,3]: média 2, var 2/3 → (x-2)/sqrt(2/3+eps) ≈ [-1.2247, 0, 1.2247].
-        let l = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).layernorm().to_vec();
+        let l = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).unwrap().layernorm().unwrap().to_vec().unwrap();
         for (v, w) in l.iter().zip(&[-1.2247356f32, 0.0, 1.2247356]) {
             assert!((v - w).abs() < 1e-3, "layernorm {v} vs {w}");
         }
@@ -702,7 +722,7 @@ mod tests {
         };
         // GELU (aprox. tanh): bate a fórmula no CPU. gelu(0)=0, gelu(grande)≈x, gelu(-grande)≈0.
         let xs = [-3.0f32, -1.0, 0.0, 0.5, 1.0, 3.0];
-        let g = gpu.tensor(&xs, 1, xs.len()).gelu().to_vec();
+        let g = gpu.tensor(&xs, 1, xs.len()).unwrap().gelu().unwrap().to_vec().unwrap();
         let cpu = |x: f32| {
             let inner = 0.7978846 * (x + 0.044715 * x * x * x);
             0.5 * x * (1.0 + inner.tanh())
@@ -721,15 +741,15 @@ mod tests {
         };
         let xs = [-2.0f32, -0.5, 0.0, 0.7, 3.0];
         let gs = [1.0f32, 2.0, -1.0, 0.5, -3.0]; // gradiente a montante
-        let (gt, xt) = (gpu.tensor(&gs, 1, 5), gpu.tensor(&xs, 1, 5));
+        let (gt, xt) = (gpu.tensor(&gs, 1, 5).unwrap(), gpu.tensor(&xs, 1, 5).unwrap());
         // relu_grad = g·(x>0)
-        let r = gt.relu_grad(&xt).to_vec();
+        let r = gt.relu_grad(&xt).unwrap().to_vec().unwrap();
         for i in 0..5 {
             let want = if xs[i] > 0.0 { gs[i] } else { 0.0 };
             assert!((r[i] - want).abs() < 1e-5, "relu_grad {} vs {want}", r[i]);
         }
         // gelu_grad = g·gelu'(x)
-        let gg = gt.gelu_grad(&xt).to_vec();
+        let gg = gt.gelu_grad(&xt).unwrap().to_vec().unwrap();
         let dgelu = |x: f32| {
             let inner = 0.7978846 * (x + 0.044715 * x * x * x);
             let t = inner.tanh();
@@ -752,15 +772,15 @@ mod tests {
         // softmax_grad por linha: out_j = p_j·(g_j − Σ g_k p_k).
         let p = [0.2f32, 0.3, 0.5]; // 1 linha (já normalizada)
         let g = [1.0f32, 0.0, -1.0];
-        let out = gpu.tensor(&g, 1, 3).softmax_grad(&gpu.tensor(&p, 1, 3)).to_vec();
+        let out = gpu.tensor(&g, 1, 3).unwrap().softmax_grad(&gpu.tensor(&p, 1, 3).unwrap()).unwrap().to_vec().unwrap();
         let dot: f32 = (0..3).map(|j| g[j] * p[j]).sum();
         for j in 0..3 {
             let want = p[j] * (g[j] - dot);
             assert!((out[j] - want).abs() < 1e-5, "softmax_grad {} vs {want}", out[j]);
         }
         // copy: duplica o buffer na GPU (mesmos valores, buffer independente).
-        let src = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2);
-        assert_eq!(src.copy().to_vec(), vec![1.0, 2.0, 3.0, 4.0]);
+        let src = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2).unwrap();
+        assert_eq!(src.copy().unwrap().to_vec().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
     }
 
     #[cfg(feature = "gpu-wgpu")]
@@ -771,7 +791,7 @@ mod tests {
             return;
         };
         // y = gamma·x̂ + beta. Linha [1,2,3]: x̂≈[-1.2247,0,1.2247]; gamma=[2,1,0.5], beta=[0.1,0,-0.1].
-        let y = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).layernorm_affine(&[2.0, 1.0, 0.5], &[0.1, 0.0, -0.1], 1e-5).to_vec();
+        let y = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).unwrap().layernorm_affine(&[2.0, 1.0, 0.5], &[0.1, 0.0, -0.1], 1e-5).unwrap().to_vec().unwrap();
         let xhat = [-1.2247356f32, 0.0, 1.2247356];
         let (gamma, beta) = ([2.0f32, 1.0, 0.5], [0.1f32, 0.0, -0.1]);
         for j in 0..3 {
@@ -799,8 +819,8 @@ mod tests {
             0.5 * x * (1.0 + inner.tanh())
         };
         for act in 0u32..3 {
-            let got = gpu.matmul_bias_act(&a, &b, &bias, m, n, k, act);
-            let mm = cpu.matmul(&a, &b, m, n, k);
+            let got = gpu.matmul_bias_act(&a, &b, &bias, m, n, k, act).unwrap();
+            let mm = cpu.matmul(&a, &b, m, n, k).unwrap();
             for r in 0..m {
                 for c in 0..n {
                     let v = mm[r * n + c] + bias[c];
@@ -820,7 +840,7 @@ mod tests {
         let kk: Vec<f32> = (0..s * d).map(|i| (i as f32 * 0.07).cos()).collect();
         let vv: Vec<f32> = (0..s * d).map(|i| i as f32 * 0.05 - 0.3).collect();
         for causal in [false, true] {
-            let got = gpu.flash_attention(&q, &kk, &vv, s, d, scale, causal);
+            let got = gpu.flash_attention(&q, &kk, &vv, s, d, scale, causal).unwrap();
             for i in 0..s {
                 let last = if causal { i + 1 } else { s };
                 let mut sco = vec![0.0f32; last];
@@ -847,7 +867,7 @@ mod tests {
         let (rows, vocab) = (3usize, 5usize);
         let logits: Vec<f32> = (0..rows * vocab).map(|i| (i as f32 * 0.21).sin() * 2.0).collect();
         let targets = [0usize, 4, 2];
-        let (loss, grad) = gpu.softmax_cross_entropy(&logits, &targets, rows, vocab);
+        let (loss, grad) = gpu.softmax_cross_entropy(&logits, &targets, rows, vocab).unwrap();
         for r in 0..rows {
             let base = r * vocab;
             let mx = (0..vocab).map(|c| logits[base + c]).fold(f32::MIN, f32::max);
@@ -888,8 +908,8 @@ mod tests {
             }
         }
         for causal in [false, true] {
-            let contig = gpu.flash_attention(&q, &k, &v, s, d, scale, causal);
-            let paged = gpu.flash_attention_paged(&q, &kc, &vc, &phys, s, d, bs, scale, causal);
+            let contig = gpu.flash_attention(&q, &k, &v, s, d, scale, causal).unwrap();
+            let paged = gpu.flash_attention_paged(&q, &kc, &vc, &phys, s, d, bs, scale, causal).unwrap();
             assert_eq!(paged.len(), contig.len());
             for (x, y) in paged.iter().zip(&contig) {
                 assert!((x - y).abs() < 1e-4, "causal={causal}: paged {x} vs contígua {y}");
@@ -949,7 +969,7 @@ mod tests {
         };
         for causal in [false, true] {
             let (o, dq, dk, dv) = cpu_bwd(causal);
-            let (gq, gk, gv) = gpu.flash_attention_backward(&q, &k, &v, &o, &dpo, s, d, scale, causal);
+            let (gq, gk, gv) = gpu.flash_attention_backward(&q, &k, &v, &o, &dpo, s, d, scale, causal).unwrap();
             for (got, want) in gq.iter().zip(&dq) {
                 assert!((got - want).abs() < 1e-3, "causal={causal}: dQ {got} vs {want}");
             }
@@ -975,8 +995,8 @@ mod tests {
         let (m, k, n) = (17usize, 23usize, 13usize); // não-múltiplos do bloco (testa as bordas)
         let a: Vec<f32> = (0..m * k).map(|i| (i % 9) as f32 * 0.3 - 1.0).collect();
         let b: Vec<f32> = (0..k * n).map(|i| (i % 7) as f32 * 0.2 - 0.5).collect();
-        let g = gpu.matmul(&a, &b, m, n, k);
-        let c = cpu.matmul(&a, &b, m, n, k);
+        let g = gpu.matmul(&a, &b, m, n, k).unwrap();
+        let c = cpu.matmul(&a, &b, m, n, k).unwrap();
         assert_eq!(g.len(), c.len());
         for (x, y) in g.iter().zip(&c) {
             assert!((x - y).abs() < 1e-3, "cuda matmul {x} vs cpu {y}");
@@ -984,7 +1004,7 @@ mod tests {
         // add elemento-a-elemento.
         let va: Vec<f32> = (0..100).map(|i| i as f32).collect();
         let vb: Vec<f32> = (0..100).map(|i| (i * 2) as f32).collect();
-        let s = gpu.add(&va, &vb);
+        let s = gpu.add(&va, &vb).unwrap();
         for i in 0..100 {
             assert!((s[i] - (va[i] + vb[i])).abs() < 1e-5);
         }
@@ -999,11 +1019,11 @@ mod tests {
             eprintln!("sem GPU CUDA — teste saltado");
             return;
         };
-        let a = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2);
-        let b = gpu.tensor(&[5.0, 6.0, 7.0, 8.0], 2, 2);
-        let ident = gpu.tensor(&[1.0, 0.0, 0.0, 1.0], 2, 2);
-        // a.matmul(&b).matmul(&ident) — cada passo devolve um tensor residente.
-        let got = a.matmul(&b).matmul(&ident).to_vec();
+        let a = gpu.tensor(&[1.0, 2.0, 3.0, 4.0], 2, 2).unwrap();
+        let b = gpu.tensor(&[5.0, 6.0, 7.0, 8.0], 2, 2).unwrap();
+        let ident = gpu.tensor(&[1.0, 0.0, 0.0, 1.0], 2, 2).unwrap();
+        // a.matmul(&b).unwrap().matmul(&ident).unwrap() — cada passo devolve um tensor residente.
+        let got = a.matmul(&b).unwrap().matmul(&ident).unwrap().to_vec().unwrap();
         // [[1,2],[3,4]] @ [[5,6],[7,8]] = [[19,22],[43,50]]; @ I mantém-se.
         for (x, y) in got.iter().zip(&[19.0f32, 22.0, 43.0, 50.0]) {
             assert!((x - y).abs() < 1e-3, "{x} vs {y}");
@@ -1018,21 +1038,21 @@ mod tests {
             return;
         };
         // add + relu residentes: relu((x)+(b)).
-        let x = gpu.tensor(&[1.0, -2.0, 3.0, -4.0], 2, 2);
-        let b = gpu.tensor(&[0.5, 0.5, 0.5, 0.5], 2, 2);
-        assert_eq!(x.add(&b).relu().to_vec(), vec![1.5, 0.0, 3.5, 0.0]);
+        let x = gpu.tensor(&[1.0, -2.0, 3.0, -4.0], 2, 2).unwrap();
+        let b = gpu.tensor(&[0.5, 0.5, 0.5, 0.5], 2, 2).unwrap();
+        assert_eq!(x.add(&b).unwrap().relu().unwrap().to_vec().unwrap(), vec![1.5, 0.0, 3.5, 0.0]);
         // transposta 2×3 → 3×2.
-        let t = gpu.tensor(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3).transpose();
+        let t = gpu.tensor(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3).unwrap().transpose().unwrap();
         assert_eq!((t.rows, t.cols), (3, 2));
-        assert_eq!(t.to_vec(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
+        assert_eq!(t.to_vec().unwrap(), vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]);
         // softmax por linha de [1,2,3].
-        let s = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).softmax().to_vec();
+        let s = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).unwrap().softmax().unwrap().to_vec().unwrap();
         for (v, w) in s.iter().zip(&[0.09003057f32, 0.24472847, 0.66524096]) {
             assert!((v - w).abs() < 1e-4, "softmax {v} vs {w}");
         }
         // gelu(0)=0; layernorm afim de [1,2,3] com gamma=1,beta=0 → x̂ ≈ [-1.2247,0,1.2247].
-        assert!(gpu.tensor(&[0.0], 1, 1).gelu().to_vec()[0].abs() < 1e-6);
-        let l = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).layernorm_affine(&[1.0, 1.0, 1.0], &[0.0, 0.0, 0.0], 1e-5).to_vec();
+        assert!(gpu.tensor(&[0.0], 1, 1).unwrap().gelu().unwrap().to_vec().unwrap()[0].abs() < 1e-6);
+        let l = gpu.tensor(&[1.0, 2.0, 3.0], 1, 3).unwrap().layernorm_affine(&[1.0, 1.0, 1.0], &[0.0, 0.0, 0.0], 1e-5).unwrap().to_vec().unwrap();
         for (v, w) in l.iter().zip(&[-1.2247356f32, 0.0, 1.2247356]) {
             assert!((v - w).abs() < 1e-3, "layernorm {v} vs {w}");
         }
@@ -1047,23 +1067,23 @@ mod tests {
         };
         let g = [1.0f32, -2.0, 3.0, -4.0];
         let x = [0.5f32, -0.5, 2.0, -1.0];
-        let (gt, xt) = (gpu.tensor(&g, 2, 2), gpu.tensor(&x, 2, 2));
+        let (gt, xt) = (gpu.tensor(&g, 2, 2).unwrap(), gpu.tensor(&x, 2, 2).unwrap());
         // relu_grad = g·(x>0)
-        let r = gt.relu_grad(&xt).to_vec();
+        let r = gt.relu_grad(&xt).unwrap().to_vec().unwrap();
         for i in 0..4 {
             assert!((r[i] - if x[i] > 0.0 { g[i] } else { 0.0 }).abs() < 1e-6);
         }
         // mul (Hadamard)
-        let m = gt.mul(&xt).to_vec();
+        let m = gt.mul(&xt).unwrap().to_vec().unwrap();
         for i in 0..4 {
             assert!((m[i] - g[i] * x[i]).abs() < 1e-6);
         }
         // copy
-        assert_eq!(gt.copy().to_vec(), g.to_vec());
+        assert_eq!(gt.copy().unwrap().to_vec().unwrap(), g.to_vec());
         // softmax_grad: p=[0.2,0.3,0.5], g=[1,0,-1] → p_j(g_j − Σ g p)
         let p = [0.2f32, 0.3, 0.5];
         let gg = [1.0f32, 0.0, -1.0];
-        let out = gpu.tensor(&gg, 1, 3).softmax_grad(&gpu.tensor(&p, 1, 3)).to_vec();
+        let out = gpu.tensor(&gg, 1, 3).unwrap().softmax_grad(&gpu.tensor(&p, 1, 3).unwrap()).unwrap().to_vec().unwrap();
         let dot: f32 = (0..3).map(|j| gg[j] * p[j]).sum();
         for j in 0..3 {
             assert!((out[j] - p[j] * (gg[j] - dot)).abs() < 1e-5);
@@ -1073,7 +1093,7 @@ mod tests {
         let gv = [0.1f32, -0.2, 0.3, 0.0, 0.5, -0.1];
         let gamma = [1.0f32, 0.5, 2.0];
         let eps = 1e-5f32;
-        let dx = gpu.tensor(&gv, 2, 3).ln_grad_x(&gpu.tensor(&xv, 2, 3), &gamma, eps).to_vec();
+        let dx = gpu.tensor(&gv, 2, 3).unwrap().ln_grad_x(&gpu.tensor(&xv, 2, 3).unwrap(), &gamma, eps).unwrap().to_vec().unwrap();
         // referência CPU
         let mut want = [0.0f32; 6];
         for i in 0..2 {
@@ -1104,5 +1124,57 @@ mod tests {
     #[test]
     fn detect_nao_entra_em_panico() {
         let _caps = detect(); // só tem de correr sem panic
+    }
+
+    // ── Regressão (auditoria de segurança): erros de device são VALORES, nunca pânico ──────────
+
+    #[test]
+    fn cpu_forma_invalida_e_err_nao_panico() {
+        let dev = CpuDevice::new(&Caps::default());
+        // antes: pânico de índice (a.len() < m*k) / truncagem silenciosa do `zip`.
+        let e = dev.matmul(&[1.0, 2.0, 3.0], &[1.0; 4], 2, 2, 2).unwrap_err();
+        assert!(matches!(e, GpuError::Shape(ref m) if m.contains("`a` has 3 elements, expected 4")), "{e}");
+        assert!(matches!(dev.add(&[1.0, 2.0], &[1.0]), Err(GpuError::Shape(_))));
+        assert!(!dev.is_poisoned());
+    }
+
+    #[cfg(feature = "gpu-wgpu")]
+    #[test]
+    fn wgpu_formas_e_limites_invalidos_sao_err_e_o_device_continua() {
+        let Some(gpu) = wgpu_device::WgpuDevice::try_new() else {
+            eprintln!("sem adapter wgpu — teste saltado");
+            return;
+        };
+        assert!(matches!(gpu.matmul(&[1.0; 3], &[1.0; 4], 2, 2, 2), Err(GpuError::Shape(_))));
+        let (a, b) = (gpu.tensor(&[1.0; 6], 2, 3).unwrap(), gpu.tensor(&[1.0; 4], 2, 2).unwrap());
+        assert!(matches!(a.matmul(&b), Err(GpuError::Shape(ref m)) if m.contains("inner dimensions")));
+        assert!(matches!(a.add(&b), Err(GpuError::Shape(_))));
+        assert!(matches!(gpu.tensor(&[1.0; 5], 2, 3), Err(GpuError::Shape(_))));
+        // alvo fora do vocabulário: antes `panic!`, agora `Err`.
+        assert!(matches!(a.softmax_cross_entropy(&[0, 3]), Err(GpuError::Shape(_))));
+        assert!(matches!(
+            gpu.flash_attention(&[0.0; 129], &[0.0; 129], &[0.0; 129], 1, 129, 1.0, false),
+            Err(GpuError::Limit(_))
+        ));
+        // nenhum destes erros envenena o device: a operação seguinte funciona.
+        assert!(!gpu.is_poisoned());
+        assert_eq!(gpu.matmul(&[1.0, 2.0, 3.0, 4.0], &[5.0, 6.0, 7.0, 8.0], 2, 2, 2).unwrap(), vec![19.0, 22.0, 43.0, 50.0]);
+    }
+
+    #[cfg(feature = "gpu-cuda")]
+    #[test]
+    fn cuda_formas_e_limites_invalidos_sao_err_e_o_device_continua() {
+        let Some(gpu) = cuda_device::CudaDevice::try_new() else {
+            eprintln!("sem GPU CUDA — teste saltado");
+            return;
+        };
+        assert!(matches!(gpu.matmul(&[1.0; 3], &[1.0; 4], 2, 2, 2), Err(GpuError::Shape(_))));
+        let (a, b) = (gpu.tensor(&[1.0; 6], 2, 3).unwrap(), gpu.tensor(&[1.0; 4], 2, 2).unwrap());
+        assert!(matches!(a.matmul(&b), Err(GpuError::Shape(ref m)) if m.contains("inner dimensions")));
+        assert!(matches!(a.softmax_cross_entropy(&[0, 3]), Err(GpuError::Shape(_))));
+        assert!(matches!(gpu.batched_matmul(&[], &[], 70_000, 0, 0, 0), Err(GpuError::Limit(_))));
+        assert!(matches!(gpu.int8_gemm_packed(&[0; 6], &[0; 6], 2, 2, 3, 1.0), Err(GpuError::Limit(_))));
+        assert!(!gpu.is_poisoned());
+        assert_eq!(gpu.matmul(&[1.0, 2.0, 3.0, 4.0], &[5.0, 6.0, 7.0, 8.0], 2, 2, 2).unwrap(), vec![19.0, 22.0, 43.0, 50.0]);
     }
 }

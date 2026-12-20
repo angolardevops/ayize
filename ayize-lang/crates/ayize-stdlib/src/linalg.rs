@@ -83,24 +83,136 @@ pub(crate) type GpuTensor = ayize_hal::DeviceTensor<'static>;
 /// O device GPU concreto, singleton global criado uma vez (`OnceLock`) — nunca corre
 /// `Drop` (statics não são destruídos), evitando o crash do `Drop` do wgpu ao sair de uma
 /// thread. `None` se não houver GPU/adapter (→ CPU). O tipo é o backend escolhido (`GpuDev`).
+///
+/// Depois de um erro FATAL do device (ex.: `CUDA_ERROR_ILLEGAL_ADDRESS`), o HAL envenena-o: o
+/// device continua a ser devolvido aqui, e toda a operação despachada para ele falha com um `Err`
+/// E0589 claro e persistente (citando a causa original) — nunca com comportamento indefinido.
+/// `None` também dentro de [`cpu_only`] (recomputação no CPU de um chamador interno infalível).
 #[cfg(feature = "gpu-resident")]
 pub(crate) fn gpu_device() -> Option<&'static GpuDev> {
     use std::sync::OnceLock;
     static GPU: OnceLock<Option<GpuDev>> = OnceLock::new();
+    if FORCE_CPU.with(|f| f.get()) {
+        return None;
+    }
     GPU.get_or_init(GpuDev::try_new).as_ref()
 }
 
+// ── Erros de GPU como VALORES (auditoria de segurança) ────────────────────────────────────────────
+//
+// O HAL devolve `Result<_, GpuError>` em toda a operação de device. Aqui:
+//  * as funções públicas (`matmul`, `linear`, `attention`, `bmm`, `matmul_chain`, …) PROPAGAM o erro
+//    ao programa Ayize como `Err` com código tipado (`gpu_err`: E0562 forma, E0534 limite do kernel,
+//    E0589 device/driver);
+//  * os chamadores INTERNOS infalíveis (o autograd, cujo API devolve valores) usam [`cpu_fallback`]:
+//    os dados estão no host, por isso um erro de device recomputa no CPU (mesmo resultado; a GPU é
+//    só uma optimização) e fica registado (aviso único no stderr). Se o erro DESTRUIU dados que só
+//    existiam na GPU (tensor residente num device envenenado), não há recomputação possível: o
+//    autograd regista a falha como irrecuperável ([`note_gpu_fault`]) e a ponte do interpretador
+//    deve convertê-la num `Err` via [`take_gpu_fault`].
+
 #[cfg(feature = "gpu-resident")]
-fn gpu_matmul(a: &[f64], b: &[f64], m: usize, n: usize, k: usize) -> Option<Vec<f64>> {
+thread_local! {
+    /// `true` enquanto corre uma recomputação [`cpu_only`]: `gpu_device()` devolve `None`.
+    static FORCE_CPU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Primeira falha de GPU IRRECUPERÁVEL (dados residentes perdidos) ainda não reportada ao programa.
+static GPU_FAULT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Converte um erro do HAL num erro da Ayize com código tipado.
+#[cfg(feature = "gpu-resident")]
+pub(crate) fn gpu_err(e: ayize_hal::GpuError) -> String {
+    use ayize_hal::GpuError as G;
+    let code = match e {
+        G::Shape(_) => Code::E0562,
+        G::Limit(_) => Code::E0534,
+        G::Driver { .. } | G::Backend { .. } | G::Poisoned { .. } => Code::E0589,
+    };
+    err(code, e.to_string())
+}
+
+/// Resultado de um kernel one-shot para as funções públicas: `GpuError::Limit` (ex.: `batch > 65535`,
+/// `head_dim > 128`) é um limite DO KERNEL, não do programa — `None` ⇒ o chamador calcula no CPU (antes
+/// era `assert!`/pânico). Qualquer outro erro ⇒ `Some(Err)` com código tipado, propagado ao programa.
+#[cfg(feature = "gpu-resident")]
+fn gpu_res(r: Result<Vec<f32>, ayize_hal::GpuError>) -> Option<Result<Vec<f64>, String>> {
+    match r {
+        Err(ayize_hal::GpuError::Limit(_)) => None,
+        r => Some(r.map(|v| v.into_iter().map(f64::from).collect()).map_err(gpu_err)),
+    }
+}
+
+/// `true` se `e` (uma string de erro da stdlib) é um erro de DEVICE (E0589) — os únicos que uma
+/// recomputação no CPU resolve (um erro de forma também falharia no CPU).
+#[cfg(feature = "gpu-resident")]
+pub(crate) fn is_gpu_device_error(e: &str) -> bool {
+    e.starts_with(Code::E0589.as_str())
+}
+
+/// Corre `f` com o despacho para a GPU DESLIGADO nesta thread (só CPU).
+#[cfg(feature = "gpu-resident")]
+pub(crate) fn cpu_only<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FORCE_CPU.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(FORCE_CPU.with(|c| c.replace(true)));
+    f()
+}
+
+/// Para chamadores internos infalíveis (autograd): corre `f`; se falhar por um erro de DEVICE,
+/// avisa (uma vez) e repete `f` só no CPU. Erros de forma passam inalterados.
+pub(crate) fn cpu_fallback<T>(f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    match f() {
+        #[cfg(feature = "gpu-resident")]
+        Err(e) if is_gpu_device_error(&e) => {
+            warn_gpu_fallback(&e);
+            cpu_only(f)
+        }
+        r => r,
+    }
+}
+
+/// Aviso ÚNICO (por processo) de que uma operação de GPU falhou e foi recomputada no CPU.
+#[cfg(feature = "gpu-resident")]
+pub(crate) fn warn_gpu_fallback(e: &str) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        eprintln!("ayize: GPU operation failed ({e}); recomputed on the CPU. Further GPU failures are not reported.");
+    }
+}
+
+/// Regista uma falha de GPU IRRECUPERÁVEL (o primeiro erro conta) para a ponte a reportar como `Err`.
+#[cfg(feature = "gpu-resident")]
+pub(crate) fn note_gpu_fault(e: &str) {
+    let mut g = GPU_FAULT.lock().unwrap_or_else(|p| p.into_inner());
+    if g.is_none() {
+        eprintln!("ayize: unrecoverable GPU error — {e}");
+        *g = Some(e.to_string());
+    }
+}
+
+/// Consome a falha de GPU irrecuperável pendente (se houver): a ponte do interpretador chama-a depois
+/// das operações de autograd/treino e devolve-a como `Err` (E0589) ao programa. `None` sem falha.
+pub fn take_gpu_fault() -> Option<String> {
+    GPU_FAULT.lock().unwrap_or_else(|p| p.into_inner()).take()
+}
+
+#[cfg(feature = "gpu-resident")]
+fn gpu_matmul(a: &[f64], b: &[f64], m: usize, n: usize, k: usize) -> Option<Result<Vec<f64>, String>> {
     use ayize_hal::Device;
     // Os kernels GPU operam em f32; converte na fronteira (o Tensor é f64).
     let af: Vec<f32> = a.iter().map(|&x| x as f32).collect();
     let bf: Vec<f32> = b.iter().map(|&x| x as f32).collect();
-    gpu_device().map(|d| d.matmul(&af, &bf, m, n, k).into_iter().map(|x| x as f64).collect())
+    gpu_res(gpu_device()?.matmul(&af, &bf, m, n, k))
 }
 
 /// Caminho GPU do `linear` (AEP-20): `act(a@b + bias)` no kernel FUNDIDO `matmul_bias_act` (um
-/// launch). `act`: 0=none, 1=relu, 2=gelu. `None` se não houver GPU.
+/// launch). `act`: 0=none, 1=relu, 2=gelu. `None` se não houver GPU; `Some(Err)` num erro de GPU.
 #[cfg(feature = "gpu-resident")]
 fn gpu_linear(
     a: &[f64],
@@ -110,40 +222,37 @@ fn gpu_linear(
     n: usize,
     k: usize,
     act: u32,
-) -> Option<Vec<f64>> {
+) -> Option<Result<Vec<f64>, String>> {
     let af: Vec<f32> = a.iter().map(|&x| x as f32).collect();
     let bf: Vec<f32> = b.iter().map(|&x| x as f32).collect();
     let bias_f: Vec<f32> = bias.iter().map(|&x| x as f32).collect();
-    gpu_device().map(|d| {
-        d.matmul_bias_act(&af, &bf, &bias_f, m, n, k, act).into_iter().map(|x| x as f64).collect()
-    })
+    gpu_res(gpu_device()?.matmul_bias_act(&af, &bf, &bias_f, m, n, k, act))
 }
 
 /// Caminho GPU da atenção (AEP-20): FLASH-ATTENTION `softmax(Q·Kᵀ·scale)·V` sem materializar S×S.
 /// `None` se não houver GPU. `head_dim` (d) ≤ 128 (limite do kernel).
 #[cfg(feature = "gpu-resident")]
-fn gpu_attention(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64, causal: bool) -> Option<Vec<f64>> {
+fn gpu_attention(q: &[f64], k: &[f64], v: &[f64], s: usize, d: usize, scale: f64, causal: bool) -> Option<Result<Vec<f64>, String>> {
     if d > 128 {
         return None;
     }
     let qf: Vec<f32> = q.iter().map(|&x| x as f32).collect();
     let kf: Vec<f32> = k.iter().map(|&x| x as f32).collect();
     let vf: Vec<f32> = v.iter().map(|&x| x as f32).collect();
-    gpu_device()
-        .map(|dev| dev.flash_attention(&qf, &kf, &vf, s, d, scale as f32, causal).into_iter().map(|x| x as f64).collect())
+    gpu_res(gpu_device()?.flash_attention(&qf, &kf, &vf, s, d, scale as f32, causal))
 }
 
 /// Despacha o `bmm` (batched matmul) para a GPU se o trabalho total justificar. `None` se não houver
 /// device ou o lote for pequeno (→ caminho CPU). Os tensores são contíguos por lote (row-major).
 #[cfg(feature = "gpu-resident")]
-fn gpu_bmm(a: &[f64], b: &[f64], batch: usize, m: usize, n: usize, k: usize) -> Option<Vec<f64>> {
+fn gpu_bmm(a: &[f64], b: &[f64], batch: usize, m: usize, n: usize, k: usize) -> Option<Result<Vec<f64>, String>> {
     if batch * m * n * k < gpu_threshold() {
         return None;
     }
     let dev = gpu_device()?;
     let af: Vec<f32> = a.iter().map(|&x| x as f32).collect();
     let bf: Vec<f32> = b.iter().map(|&x| x as f32).collect();
-    Some(dev.batched_matmul(&af, &bf, batch, m, n, k).into_iter().map(|x| x as f64).collect())
+    gpu_res(dev.batched_matmul(&af, &bf, batch, m, n, k))
 }
 
 /// **Atenção** (forward): `O = softmax(Q·Kᵀ·scale (+ máscara causal)) · V`, com `q`/`k`/`v` [s, d].
@@ -177,7 +286,7 @@ pub fn attention(q: &Tensor, k: &Tensor, v: &Tensor, scale: f64, causal: bool) -
     #[cfg(feature = "gpu-resident")]
     if s * s * d >= gpu_threshold() {
         if let Some(data) = gpu_attention(&q.data, &k.data, &v.data, s, d, scale, causal) {
-            return Ok(Tensor { shape: vec![s, d], data });
+            return Ok(Tensor { shape: vec![s, d], data: data? });
         }
     }
     Ok(Tensor { shape: vec![s, d], data: attention_2d(&q.data, &k.data, &v.data, s, d, scale, causal, None) })
@@ -268,7 +377,7 @@ pub fn linear(x: &Tensor, w: &Tensor, bias: &Tensor, act: u32) -> Result<Tensor,
     #[cfg(feature = "gpu-resident")]
     if m * n * k >= gpu_threshold() {
         if let Some(data) = gpu_linear(&x.data, &w.data, &bias.data, m, n, k, act) {
-            return Ok(Tensor { shape: vec![m, n], data });
+            return Ok(Tensor { shape: vec![m, n], data: data? });
         }
     }
     let mm = matmul(x, w)?;
@@ -312,14 +421,16 @@ pub fn matmul_chain(mats: &[Tensor]) -> Result<Tensor, String> {
             // ao backend: usa o `GpuTensor` (wgpu ou CUDA).
             // kernels GPU em f32: converte na fronteira (o Tensor é f64).
             let to_f32 = |d: &[f64]| -> Vec<f32> { d.iter().map(|&x| x as f32).collect() };
-            let mut acc: GpuTensor =
-                dev.tensor(&to_f32(&mats[0].data), mats[0].shape[0], mats[0].shape[1]);
+            let mut acc: GpuTensor = dev
+                .tensor(&to_f32(&mats[0].data), mats[0].shape[0], mats[0].shape[1])
+                .map_err(gpu_err)?;
             for t in &mats[1..] {
-                acc = acc.matmul(&dev.tensor(&to_f32(&t.data), t.shape[0], t.shape[1]));
+                let next = dev.tensor(&to_f32(&t.data), t.shape[0], t.shape[1]).map_err(gpu_err)?;
+                acc = acc.matmul(&next).map_err(gpu_err)?;
             }
             Ok(Tensor {
                 shape: vec![m, cols],
-                data: acc.to_vec().into_iter().map(|x| x as f64).collect(),
+                data: acc.to_vec().map_err(gpu_err)?.into_iter().map(|x| x as f64).collect(),
             })
         }
         None => {
@@ -392,7 +503,7 @@ pub fn matmul(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     #[cfg(feature = "gpu-resident")]
     if m * n * k >= gpu_threshold() {
         if let Some(data) = gpu_matmul(&a.data, &b.data, m, n, k) {
-            return Ok(Tensor { shape: vec![m, n], data });
+            return Ok(Tensor { shape: vec![m, n], data: data? });
         }
     }
     // Sem GPU: para matrizes grandes, reparte as linhas pelos cores (resultado
@@ -524,7 +635,8 @@ fn matmul_mixed(a: &Tensor, b: &Tensor, bf16: bool) -> Result<Tensor, String> {
     if let Some(dev) = gpu_device() {
         let af: Vec<f32> = a.data.iter().map(|&x| x as f32).collect();
         let bf: Vec<f32> = b.data.iter().map(|&x| x as f32).collect();
-        let r = if bf16 { dev.matmul_bf16(&af, &bf, m, n, k) } else { dev.matmul_f16(&af, &bf, m, n, k) };
+        let r = if bf16 { dev.matmul_bf16(&af, &bf, m, n, k) } else { dev.matmul_f16(&af, &bf, m, n, k) }
+            .map_err(gpu_err)?;
         return Ok(Tensor { shape: vec![m, n], data: r.into_iter().map(|x| x as f64).collect() });
     }
     // CPU 2-D: arredonda cada entrada à precisão escolhida, depois matmul (acumulação f64).
@@ -663,8 +775,9 @@ pub fn matmul_nt(g: &Tensor, b: &Tensor) -> Result<Tensor, String> {
         if let Some(dev) = gpu_device() {
             // Bᵀ ([n, bk]) fica residente; G @ Bᵀ = [m, bk]. Kernels GPU em f32.
             let to_f32 = |d: &[f64]| -> Vec<f32> { d.iter().map(|&x| x as f32).collect() };
-            let bt = dev.tensor(&to_f32(&b.data), bk, bn).transpose();
-            let out = dev.tensor(&to_f32(&g.data), m, n).matmul(&bt).to_vec();
+            let bt = dev.tensor(&to_f32(&b.data), bk, bn).and_then(|t| t.transpose()).map_err(gpu_err)?;
+            let gt = dev.tensor(&to_f32(&g.data), m, n).map_err(gpu_err)?;
+            let out = gt.matmul(&bt).and_then(|o| o.to_vec()).map_err(gpu_err)?;
             return Ok(Tensor { shape: vec![m, bk], data: out.into_iter().map(|x| x as f64).collect() });
         }
     }
@@ -690,8 +803,9 @@ pub fn matmul_tn(a: &Tensor, g: &Tensor) -> Result<Tensor, String> {
         if let Some(dev) = gpu_device() {
             // Aᵀ ([ak, am]) fica residente; Aᵀ @ G = [ak, gn]. Kernels GPU em f32.
             let to_f32 = |d: &[f64]| -> Vec<f32> { d.iter().map(|&x| x as f32).collect() };
-            let at = dev.tensor(&to_f32(&a.data), am, ak).transpose();
-            let out = at.matmul(&dev.tensor(&to_f32(&g.data), gm, gn)).to_vec();
+            let at = dev.tensor(&to_f32(&a.data), am, ak).and_then(|t| t.transpose()).map_err(gpu_err)?;
+            let gt = dev.tensor(&to_f32(&g.data), gm, gn).map_err(gpu_err)?;
+            let out = at.matmul(&gt).and_then(|o| o.to_vec()).map_err(gpu_err)?;
             return Ok(Tensor { shape: vec![ak, gn], data: out.into_iter().map(|x| x as f64).collect() });
         }
     }
@@ -989,7 +1103,7 @@ pub fn bmm(a: &Tensor, b: &Tensor) -> Result<Tensor, String> {
     if abatch == bbatch {
         #[cfg(feature = "gpu-resident")]
         if let Some(data) = gpu_bmm(&a.data, &b.data, batch, am, bn, ak) {
-            return Ok(Tensor { shape: out_shape, data });
+            return Ok(Tensor { shape: out_shape, data: data? });
         }
         let mut data = vec![0f64; batch * omat];
         for bi in 0..batch {
@@ -1584,5 +1698,58 @@ mod audit_tests {
         assert!(Tensor::matrix(usize::MAX, usize::MAX, vec![]).is_err());
         assert!(Tensor::matrix(2, 2, vec![1.0; 4]).is_ok());
         assert!(Tensor::matrix(0, 5, vec![]).is_ok());
+    }
+
+    // ── Regressão (auditoria de segurança): erros de GPU chegam como `Err`, nunca como pânico ──
+
+    #[cfg(feature = "gpu-resident")]
+    #[test]
+    fn gpu_err_mapeia_para_codigos_tipados() {
+        use ayize_hal::GpuError as G;
+        assert!(gpu_err(G::Shape("mm: bad".into())).starts_with("E0562: "));
+        assert!(gpu_err(G::Limit("too big".into())).starts_with("E0534: "));
+        let drv = ayize_hal::error::cuda_check(2, "cuMemAlloc_v2").unwrap_err();
+        let e = gpu_err(drv);
+        assert!(e.starts_with("E0589: ") && e.contains("CUDA_ERROR_OUT_OF_MEMORY"), "{e}");
+        assert!(is_gpu_device_error(&e));
+        let poisoned = G::Poisoned { first: Box::new(ayize_hal::error::cuda_check(700, "sync").unwrap_err()) };
+        assert!(gpu_err(poisoned).starts_with("E0589: "));
+    }
+
+    #[cfg(feature = "gpu-resident")]
+    #[test]
+    fn cpu_fallback_recomputa_so_erros_de_device() {
+        // erro de device → repete no CPU (aqui: com o despacho GPU desligado, a closure tem sucesso).
+        let r = cpu_fallback(|| {
+            if FORCE_CPU.with(|c| c.get()) { Ok(1) } else { Err(err(Code::E0589, "GPU (cuda): boom")) }
+        });
+        assert_eq!(r, Ok(1));
+        assert!(!FORCE_CPU.with(|c| c.get()), "o modo só-CPU é restaurado");
+        // erro de forma → passa inalterado (o CPU também falharia).
+        let r: Result<i32, String> = cpu_fallback(|| Err(err(Code::E0562, "shape")));
+        assert!(r.unwrap_err().starts_with("E0562"));
+        // dentro de cpu_only, não há device.
+        assert!(cpu_only(gpu_device).is_none());
+    }
+
+    #[cfg(feature = "gpu-resident")]
+    #[test]
+    fn bmm_acima_do_limite_do_grid_cai_no_cpu_em_vez_de_panico() {
+        // batch > 65535 excede o eixo z do grid: antes `assert!` → pânico (processo abaixo). Agora o
+        // HAL devolve `GpuError::Limit` e o `bmm` calcula no CPU — mesmo resultado, sem pânico.
+        if gpu_device().is_none() {
+            eprintln!("sem device GPU — teste saltado");
+            return;
+        }
+        let (batch, m, n, k) = (70_000usize, 2usize, 2usize, 2usize);
+        let a = Tensor { shape: vec![batch, m, k], data: (0..batch * m * k).map(|i| (i % 7) as f64).collect() };
+        let b = Tensor { shape: vec![batch, k, n], data: (0..batch * k * n).map(|i| (i % 5) as f64).collect() };
+        assert!(batch * m * n * k >= gpu_threshold(), "o teste tem de passar pelo caminho GPU");
+        let got = bmm(&a, &b).unwrap();
+        let mut want = vec![0.0f64; batch * m * n];
+        for bi in 0..batch {
+            bmm_one(&a.data, bi * m * k, &b.data, bi * k * n, &mut want, bi * m * n, m, n, k);
+        }
+        assert_eq!(got.data, want);
     }
 }

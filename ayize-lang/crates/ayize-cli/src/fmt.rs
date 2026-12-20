@@ -763,6 +763,16 @@ fn fmt_dim(d: &Dim) -> String {
 }
 
 /// Precedência para decidir parêntesis (igual à do parser).
+/// Envolve em parêntesis um prefixo (`<-`, `spawn go`) num contexto que liga mais forte do que ele.
+fn paren_prefix(inner: String, min_bp: u8) -> String {
+    const PREFIX_BP: u8 = 10; // como `UNARY_BP`: acima de `+`/comparações, abaixo de `*` e pós-fixos
+    if PREFIX_BP < min_bp {
+        format!("({inner})")
+    } else {
+        inner
+    }
+}
+
 fn op_bp(op: &BinOp) -> u8 {
     use BinOp::*;
     match op {
@@ -926,8 +936,12 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         }
         Expr::Field { base, name } => format!("{}.{name}", fmt_expr(base, 15)),
         Expr::Try { expr } => format!("{}?", fmt_expr(expr, 15)),
-        Expr::Recv(e) => format!("<- {}", fmt_expr(e, 13)),
-        Expr::Go(e) => format!("spawn go {}", fmt_expr(e, 13)),
+        // `<- x`/`spawn go x` são prefixos cujo operando o parser lê com bp 13 (nível de `*`/`@`,
+        // = 11 na escala do formatter). Como o unário, ficam ABAIXO de `*` e dos pós-fixos: se
+        // aparecerem num contexto mais forte, precisam de parêntesis — senão `(<- c)[0]` virava
+        // `<- c[0]` (= `<- (c[0])`) e `(<- c) * 2` virava `<- c * 2` (auditoria 2026-12).
+        Expr::Recv(e) => paren_prefix(format!("<- {}", fmt_expr(e, 13)), min_bp),
+        Expr::Go(e) => paren_prefix(format!("spawn go {}", fmt_expr(e, 13)), min_bp),
         Expr::Train { model, config } | Expr::Finetune { model, config } => {
             let kw = if matches!(e, Expr::Train { .. }) { "train" } else { "finetune" };
             let fields: Vec<String> = config.iter()
@@ -1134,6 +1148,21 @@ mod lossless_props {
     /// GATING desde a etapa 1: a impressão de `Expr::Unary` passou a respeitar `min_bp`
     /// (o parêntesis de `(-x).f()` é preservado) e os itens de topo são reemitidos pela
     /// ordem de fonte — a AST reparseada é idêntica.
+    #[test]
+    fn recv_mantem_parentesis_onde_mudam_o_sentido() {
+        // regressão (auditoria 2026-12): o fmt tirava os parêntesis à volta de `<-`.
+        for (src, want) in [
+            ("let b = (<- c)[0]\n", "(<- c)[0]"),
+            ("let b = (<- c) * 2\n", "(<- c) * 2"),
+            ("let b = (<- c).len()\n", "(<- c).len()"),
+            ("let b = (<- c) == 1\n", "<- c == 1"),
+        ] {
+            let out = format_program(src).expect("formata");
+            assert!(out.contains(want), "{src:?} → {out:?}, esperava {want:?}");
+            assert_eq!(structural_ast(&out).ok(), structural_ast(src).ok(), "AST mudou: {src:?} → {out:?}");
+        }
+    }
+
     #[test]
     fn prop_a_reparse_estrutural() {
         let mut fails = Vec::new();

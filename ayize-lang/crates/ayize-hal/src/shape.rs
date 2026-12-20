@@ -4,7 +4,8 @@
 //! confiam nelas. Uma API pública "segura" (`fn matmul(&self, a: &[f32], …)`) que aceite
 //! `a.len() != m*k` deixa o kernel ler/escrever FORA do buffer de device — UB que a linguagem não
 //! vê (a memória é da GPU). Estas funções são Rust puro, sem o gate das features GPU, por isso são
-//! testadas em qualquer máquina; os backends chamam-nas na fronteira pública, antes de qualquer FFI.
+//! testadas em qualquer máquina; os backends chamam-nas na fronteira pública, antes de qualquer FFI, e
+//! convertem a falha num `Err(GpuError::Shape)` (`crate::error::shape`) — nunca num pânico.
 //! Todas as multiplicações são verificadas (`checked_mul`) e as dimensões têm de caber num `c_int`
 //! (o tipo dos parâmetros dos kernels).
 
@@ -162,15 +163,6 @@ pub fn cross_entropy(
     Ok(())
 }
 
-/// Converte uma validação falhada num pânico com causa raiz ANTES de qualquer FFI — para as APIs
-/// públicas que devolvem `Vec` (sem `Result` na assinatura). Um pânico Rust é definido e
-/// recuperável (`catch_unwind`); um acesso fora do buffer de device não é.
-pub fn require(r: Result<(), String>) {
-    if let Err(e) = r {
-        panic!("{e}");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,11 +211,5 @@ mod tests {
         assert!(cross_entropy("ce", 6, &[0, 2], 2, 3).is_ok());
         assert!(cross_entropy("ce", 6, &[0, 3], 2, 3).is_err());
         assert!(cross_entropy("ce", 6, &[0], 2, 3).is_err());
-    }
-
-    #[test]
-    #[should_panic(expected = "`a` has 1 elements")]
-    fn require_entra_em_panico_com_a_causa() {
-        require(gemm("mm", 1, 1, 2, 2, 2));
     }
 }
