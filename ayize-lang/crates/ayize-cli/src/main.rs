@@ -128,8 +128,24 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
-    /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`.
-    Bench { ficheiro: Option<String> },
+    /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`, ou — com
+    /// `ayize bench train` — o benchmark de treino de referência (ADR-0010), em JSON.
+    Bench {
+        /// Ficheiro `.az`, ou `train` para o benchmark de treino.
+        ficheiro: Option<String>,
+        /// [train] preset da configuração: `tiny` (CI) ou `small` (~12 M parâmetros).
+        #[arg(long)]
+        preset: Option<String>,
+        /// [train] número de passos cronometrados (substitui o do preset).
+        #[arg(long)]
+        steps: Option<usize>,
+        /// [train] pico do device em TFLOP/s, para calcular o MFU (sem ele, `mfu` é null).
+        #[arg(long)]
+        peak_tflops: Option<f64>,
+        /// [train] grava também o JSON neste ficheiro.
+        #[arg(long)]
+        out: Option<String>,
+    },
     /// Linter estático: avisos de imports/variáveis não usados, código morto, shadowing.
     Lint { ficheiro: Option<String> },
     /// Gera a referência da API (stdlib + pacote actual) em markdown e HTML.
@@ -179,7 +195,25 @@ fn main() -> ExitCode {
         Cmd::Update => cmd_update(),
         Cmd::Tree => cmd_tree(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
-        Cmd::Bench { ficheiro } => with_entry(ficheiro, cmd_bench),
+        Cmd::Bench {
+            ficheiro,
+            preset,
+            steps,
+            peak_tflops,
+            out,
+        } => {
+            if ficheiro.as_deref() == Some("train") {
+                cmd_bench_train(preset.as_deref(), steps, peak_tflops, out.as_deref())
+            } else if preset.is_some() || steps.is_some() || peak_tflops.is_some() || out.is_some()
+            {
+                eprintln!(
+                    "error: --preset/--steps/--peak-tflops/--out only apply to `ayize bench train`"
+                );
+                ExitCode::FAILURE
+            } else {
+                with_entry(ficheiro, cmd_bench)
+            }
+        }
         Cmd::Lint { ficheiro } => with_entry(ficheiro, cmd_lint),
         Cmd::Doc { out } => cmd_doc(&out),
     }
@@ -1585,6 +1619,73 @@ fn cmd_bench(path: &str) -> ExitCode {
         }
     }
     if failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// `ayize bench train` — benchmark de treino de referência (ADR-0010). O JSON vai para o
+/// stdout (e para `--out`, se dado); o resumo legível vai para o stderr.
+fn cmd_bench_train(
+    preset: Option<&str>,
+    steps: Option<usize>,
+    peak_tflops: Option<f64>,
+    out: Option<&str>,
+) -> ExitCode {
+    use ayize_stdlib::trainbench;
+    let name = preset.unwrap_or("tiny");
+    let Some(mut cfg) = trainbench::preset(name) else {
+        eprintln!(
+            "error: unknown preset `{name}` (available: {})",
+            trainbench::PRESETS.join(", ")
+        );
+        return ExitCode::FAILURE;
+    };
+    if let Some(n) = steps {
+        cfg.steps = n;
+    }
+    let backend = if cfg!(feature = "gpu-cuda") {
+        "cpu+cuda (large matmuls)"
+    } else if cfg!(feature = "gpu") {
+        "cpu+wgpu (large matmuls)"
+    } else {
+        "cpu"
+    };
+    let meta = trainbench::Meta {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        commit: option_env!("AYIZE_COMMIT").unwrap_or("unknown").to_string(),
+        backend: backend.to_string(),
+    };
+    let meter = ayize_stdlib::energy::Meter::open();
+    let report = match trainbench::run(&cfg, meta, peak_tflops.map(|t| t * 1e12), meter) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: bench train failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let json = report.to_json();
+    if let Some(path) = out {
+        if let Err(e) = std::fs::write(path, format!("{json}\n")) {
+            eprintln!("error: cannot write '{path}': {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    println!("{json}");
+    let jpt = report
+        .joules_per_token()
+        .map_or_else(|| "n/a".to_string(), |j| format!("{:.3} mJ/token", j * 1e3));
+    let mfu = report
+        .mfu()
+        .map_or_else(|| "n/a".to_string(), |m| format!("{:.1}%", m * 100.0));
+    eprintln!(
+        "bench train [{}] {} params · {:.0} tokens/s · p50 {:.1} ms/step · MFU {mfu} · energy {jpt}",
+        cfg.preset,
+        report.params,
+        report.tokens_s(),
+        report.step_ms_percentile(50.0),
+    );
+    if let Err(why) = &report.energy {
+        eprintln!("  energy not measured: {why}");
+    }
+    ExitCode::SUCCESS
 }
 
 /// `ayize lint <ficheiro>` — análise estática + avisos extra (imports não usados).
