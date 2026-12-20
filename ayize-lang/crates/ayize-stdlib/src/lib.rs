@@ -22,6 +22,7 @@ pub mod flags;
 pub mod frame;
 pub mod fs;
 pub mod gguf;
+mod tls;
 pub mod toml;
 pub mod vllm;
 pub mod yaml;

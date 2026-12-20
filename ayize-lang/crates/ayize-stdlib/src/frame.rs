@@ -1953,9 +1953,9 @@ mod tests {
         ];
         for (i, a) in vals.iter().enumerate() {
             for (j, b) in vals.iter().enumerate() {
-                let and = col_and(&[a.clone()], &[b.clone()]).unwrap();
+                let and = col_and(std::slice::from_ref(a), std::slice::from_ref(b)).unwrap();
                 assert_eq!(and[0], esperado_and[i][j], "{a:?} AND {b:?}");
-                let or = col_or(&[a.clone()], &[b.clone()]).unwrap();
+                let or = col_or(std::slice::from_ref(a), std::slice::from_ref(b)).unwrap();
                 assert_eq!(or[0], esperado_or[i][j], "{a:?} OR {b:?}");
             }
         }

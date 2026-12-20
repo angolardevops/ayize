@@ -3663,6 +3663,8 @@ fn data_column(args: &[Value]) -> Result<Value, String> {
 /// erro claro a dizer como recompilar.
 fn data_read_parquet(args: &[Value]) -> Result<Value, String> {
     let path = arg_str(args, 0, "read_parquet")?;
+    // `return` é preciso: sem a feature, a cauda é o bloco `not(parquet)` a seguir.
+    #[allow(clippy::needless_return)]
     #[cfg(feature = "parquet")]
     {
         return Ok(obj("Frame", ayize_stdlib::arrow_io::read_parquet(&path)?));
@@ -3763,6 +3765,8 @@ fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String
         "dropna" => Ok(frame_val(f.dropna())),
         "write_parquet" => {
             let path = arg_str(args, 0, "write_parquet")?;
+            // `return` é preciso: sem a feature, a cauda é o bloco `not(parquet)` a seguir.
+            #[allow(clippy::needless_return)]
             #[cfg(feature = "parquet")]
             {
                 ayize_stdlib::arrow_io::write_parquet(f, &path)?;

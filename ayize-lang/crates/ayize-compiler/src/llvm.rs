@@ -58,6 +58,19 @@ pub enum JitValue {
     Unit,
 }
 
+impl JitValue {
+    /// O texto que o `ayize run` mostra para este resultado: a MESMA função do interpretador
+    /// (`value::display`), para `--jit` nunca divergir. `None` para `Unit` (nada a imprimir).
+    pub fn display(self) -> Option<String> {
+        use ayize_interp::value::{display, Value};
+        match self {
+            JitValue::Int(n) => Some(display(&Value::Int(n))),
+            JitValue::Float(x) => Some(display(&Value::Float(x))),
+            JitValue::Unit => None,
+        }
+    }
+}
+
 /// Compila o programa e corre `main()` por JIT. `None` se algo estiver fora do subset
 /// (a MIR contém `Dynamic`), ou se o programa não fizer *parse*/verify, ou se um erro de
 /// runtime verificado (overflow/divisão-por-zero) disparar.
@@ -87,8 +100,8 @@ pub fn jit_main(src: &str) -> Option<JitValue> {
 ///   - o programa inteiro tem de estar no subset compilável (sem `Dynamic`).
 ///
 /// Pipeline: parse → MIR → (gating) → módulo LLVM (reutiliza o `Codegen` do JIT) → entrada
-/// C-ABI `int main()` que formata o resultado de `main` e o imprime via `printf` (igual à
-/// `Debug` de `Value`: `Int(..)`/`Float(..)`/`Bool(..)`) → ficheiro-objecto
+/// C-ABI `int main()` que imprime o resultado de `main` pelas funções de `print` do runtime
+/// (o mesmo texto do `ayize run`) → ficheiro-objecto
 /// (`TargetMachine::write_to_file`) → linkagem com o `cc`/`clang`/`gcc` do sistema.
 pub fn compile_to_native(src: &str, out_path: &std::path::Path) -> Result<(), String> {
     let toks = ayize_lexer::tokenize(src).map_err(|e| format!("lex error: {e:?}"))?;
@@ -2605,9 +2618,8 @@ impl<'ctx> Codegen<'ctx> {
     }
 
     /// Emite uma função C-ABI `int main()` que chama `ayize_main` e:
-    ///   - para um retorno ESCALAR (int/float/bool): formata o resultado como a `Debug` de
-    ///     `Value` (`Int(..)`/`Float(..)`/`Bool(..)`) e imprime-o via `printf` — comportamento
-    ///     da Fase 3, para um `main` que devolve um escalar;
+    ///   - para um retorno ESCALAR (int/float/bool): imprime o resultado pelas funções de
+    ///     `print` do runtime — o mesmo texto do `ayize run`;
     ///   - para um retorno UNIDADE (`fn main() { print(...) }`): apenas chama `ayize_main`
     ///     (os `print` já produziram a saída) e devolve 0 — sem formatar nada.
     ///
@@ -2694,8 +2706,6 @@ impl<'ctx> Codegen<'ctx> {
 
     fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: MainRet) -> Option<()> {
         let i32t = self.ctx.i32_type();
-        let i8ptr = self.ctx.ptr_type(AddressSpace::default());
-
         // `int main()`.
         let main_fn = self.module.add_function("main", i32t.fn_type(&[], false), None);
         let entry = self.ctx.append_basic_block(main_fn, "entry");
@@ -2762,53 +2772,31 @@ impl<'ctx> Codegen<'ctx> {
         // bloco normal: continua com a formatação/impressão do resultado.
         self.builder.position_at_end(ok_bb);
 
-        if !matches!(main_ret, MainRet::Unit) {
-            // declara `int printf(const char*, ...)` (só preciso no caminho escalar).
-            let printf_ty = i32t.fn_type(&[i8ptr.into()], true);
-            let printf = self.module.add_function("printf", printf_ty, None);
+        // Imprime o resultado pelas MESMAS funções do `print` (runtime) — logo igual ao `ayize
+        // run`. (O `printf` com `%g` perdia precisão e mostrava o enum interno, `Int(42)`.)
+        let printer = match main_ret {
+            MainRet::Int => Some("ayize_rt_print_int"),
+            MainRet::Float => Some("ayize_rt_print_float"),
+            MainRet::Bool => Some("ayize_rt_print_bool"),
+            MainRet::Unit => None,
+        };
+        if let Some(fname) = printer {
             let ret = call.try_as_basic_value().left()?;
-            match main_ret {
-                MainRet::Int => {
-                    let fmt = self.global_cstr("Int(%lld)\n", "fmt_int")?;
-                    self.builder
-                        .build_call(printf, &[fmt.into(), ret.into()], "p")
-                        .ok()?;
-                }
-                MainRet::Float => {
-                    // `%g` espelha o `Display` de f64 do interpretador para resultados simples
-                    // (6 dígitos significativos / forma curta).
-                    let fmt = self.global_cstr("Float(%g)\n", "fmt_float")?;
-                    self.builder
-                        .build_call(printf, &[fmt.into(), ret.into()], "p")
-                        .ok()?;
-                }
-                MainRet::Bool => {
-                    // selecciona "true"/"false" e imprime `Bool(%s)\n`.
-                    let fmt = self.global_cstr("Bool(%s)\n", "fmt_bool")?;
-                    let t = self.global_cstr("true", "s_true")?;
-                    let fls = self.global_cstr("false", "s_false")?;
-                    let b = ret.into_int_value();
-                    let cond = self
-                        .builder
-                        .build_int_compare(IntPredicate::NE, b, self.ctx.bool_type().const_zero(), "tobool")
-                        .ok()?;
-                    let word = self.builder.build_select(cond, t, fls, "word").ok()?;
-                    self.builder
-                        .build_call(printf, &[fmt.into(), word.into()], "p")
-                        .ok()?;
-                }
-                MainRet::Unit => unreachable!("handled above"),
-            }
+            // bool chega como i1; o runtime espera i8 — estende.
+            let arg: inkwell::values::BasicMetadataValueEnum = if matches!(main_ret, MainRet::Bool) {
+                self.builder
+                    .build_int_z_extend(ret.into_int_value(), self.ctx.i8_type(), "b8")
+                    .ok()?
+                    .into()
+            } else {
+                ret.into()
+            };
+            let pf = self.module.get_function(fname)?;
+            self.builder.build_call(pf, &[arg], "print").ok()?;
         }
 
         self.builder.build_return(Some(&i32t.const_zero())).ok()?;
         Some(())
-    }
-
-    /// Cria uma string C global (NUL-terminada) e devolve um ponteiro para o seu início.
-    fn global_cstr(&self, s: &str, name: &str) -> Option<PointerValue<'ctx>> {
-        let gv = self.builder.build_global_string_ptr(s, name).ok()?;
-        Some(gv.as_pointer_value())
     }
 }
 

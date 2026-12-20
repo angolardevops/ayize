@@ -627,7 +627,7 @@ fn resolve_entry(explicit: Option<String>) -> Result<String, String> {
 #[cfg_attr(not(feature = "jit"), allow(dead_code))]
 enum JitOutcome {
     /// O JIT compilou e executou; o `main` devolveu este valor ESCALAR (já formatado,
-    /// ex.: `Int(55)` ou `Float(6)`), igual ao que o interpretador mostraria.
+    /// ex.: `55` ou `6.0`), igual ao que o interpretador mostraria.
     Ran(String),
     /// O JIT compilou e executou um `main` de retorno UNIDADE (ex.: `fn main() {
     /// print(...) }`): os `print` já escreveram a saída durante a execução; não há valor
@@ -639,11 +639,8 @@ enum JitOutcome {
 
 #[cfg(feature = "jit")]
 fn try_jit(src: &str) -> JitOutcome {
-    use ayize_compiler::llvm::JitValue;
     match ayize_compiler::llvm::jit_main(src) {
-        Some(JitValue::Int(n)) => JitOutcome::Ran(format!("Int({n})")),
-        Some(JitValue::Float(x)) => JitOutcome::Ran(format!("Float({x})")),
-        Some(JitValue::Unit) => JitOutcome::RanUnit,
+        Some(v) => v.display().map_or(JitOutcome::RanUnit, JitOutcome::Ran),
         None => JitOutcome::Fallback("programa fora do subset compilável".to_string()),
     }
 }

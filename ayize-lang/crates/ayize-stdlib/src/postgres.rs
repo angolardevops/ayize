@@ -1965,7 +1965,7 @@ fn tls_wrap(
     verify_hostname: bool,
 ) -> io::Result<TlsStream> {
     // Garante um provider de cripto instalado (idempotente).
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = crate::tls::provider().install_default();
 
     let config = if verify {
         let mut roots = rustls::RootCertStore::empty();
@@ -1974,20 +1974,20 @@ fn tls_wrap(
         }
         if verify_hostname {
             // verify-full: cadeia + hostname (verificador WebPKI default).
-            rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth()
+            crate::tls::client_builder().map_err(io::Error::other)?.with_root_certificates(roots).with_no_client_auth()
         } else {
             // verify-ca: cadeia sim, hostname não → verificador que salta o nome.
-            let inner = rustls::client::WebPkiServerVerifier::builder(Arc::new(roots))
+            let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), Arc::new(crate::tls::provider()))
                 .build()
                 .map_err(|e| io::Error::other(format!("TLS verifier setup failed: {e}")))?;
-            rustls::ClientConfig::builder()
+            crate::tls::client_builder().map_err(io::Error::other)?
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoHostnameVerifier { inner }))
                 .with_no_client_auth()
         }
     } else {
         // require/prefer: aceita qualquer certificado (só encriptação).
-        rustls::ClientConfig::builder()
+        crate::tls::client_builder().map_err(io::Error::other)?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert::new()))
             .with_no_client_auth()
@@ -2018,7 +2018,7 @@ struct AcceptAnyServerCert {
 
 impl AcceptAnyServerCert {
     fn new() -> Self {
-        let schemes = rustls::crypto::ring::default_provider()
+        let schemes = crate::tls::provider()
             .signature_verification_algorithms
             .supported_schemes();
         AcceptAnyServerCert { schemes }
@@ -2048,7 +2048,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &crate::tls::provider().signature_verification_algorithms,
         )
     }
 
@@ -2062,7 +2062,7 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &crate::tls::provider().signature_verification_algorithms,
         )
     }
 

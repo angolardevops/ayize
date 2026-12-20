@@ -180,12 +180,12 @@ fn tls_wrap(
     host: &str,
 ) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
     // Garante um provider de cripto instalado (idempotente).
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = crate::tls::provider().install_default();
     let mut roots = rustls::RootCertStore::empty();
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
     }
-    let config = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    let config = crate::tls::client_builder()?.with_root_certificates(roots).with_no_client_auth();
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|_| format!("invalid TLS server name: {host}"))?;
     let conn = rustls::ClientConnection::new(std::sync::Arc::new(config), server_name)
