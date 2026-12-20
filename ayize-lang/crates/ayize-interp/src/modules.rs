@@ -6332,7 +6332,11 @@ fn gpt_method(g: &ayize_stdlib::gpt::Gpt, method: &str, args: &[Value]) -> Resul
 /// Cria um novo `Gpt` com a MESMA arquitetura e pesos de `g` (deep-copy via state()).
 fn copy_gpt(g: &ayize_stdlib::gpt::Gpt) -> Result<ayize_stdlib::gpt::Gpt, String> {
     let mut rng = ayize_stdlib::random::Rng::new(0);
-    let copy = ayize_stdlib::gpt::Gpt::new(g.vocab, g.d, g.block_size, g.hidden(), g.heads, g.n_layers, &mut rng);
+    let copy = if g.is_tied() {
+        ayize_stdlib::gpt::Gpt::new_tied(g.vocab, g.d, g.block_size, g.hidden(), g.heads, g.n_layers, &mut rng)
+    } else {
+        ayize_stdlib::gpt::Gpt::new(g.vocab, g.d, g.block_size, g.hidden(), g.heads, g.n_layers, &mut rng)
+    };
     let map: std::collections::HashMap<String, ayize_stdlib::linalg::Tensor> = g.state().into_iter().collect();
     copy.load_state(&map);
     // Com LoRA ativo, a cópia leva os adaptadores — `.generator()`/`.chat()` de um

@@ -11,6 +11,11 @@
 //!     x   = x + wo(multi_head_attention(q, k, v))   // residual, pre-norm
 //!     x   = x + fc2(gelu(fc1(ln2(x))))              // MLP residual, pre-norm
 //!   logits = head(lnf(x))                           // norm final + [seq, vocab]
+//!
+//! A cabeça de saída pode ser uma `Linear` própria ([`Gpt::new`]) ou **partilhar os pesos**
+//! com o embedding de tokens, como o GPT-2 ([`Gpt::new_tied`]): `logits = lnf(x) · Eᵀ`, sem
+//! bias. Com a forma do GPT-2 small, só a versão partilhada dá os 124 439 808 parâmetros do
+//! modelo publicado; a outra soma mais `d·vocab + vocab` (~38,6 M).
 
 use crate::autograd::{self as ag, Var};
 use crate::model::{multi_head_attention, Embedding, LayerNorm, Linear, LoraAdapter};
@@ -117,6 +122,14 @@ struct GptLoraAll {
     head: LoraAdapter,
 }
 
+/// A cabeça de vocabulário: própria, ou a transposta da tabela de embedding de tokens.
+enum Head {
+    Own(Linear),
+    /// Partilha de pesos (GPT-2, Press & Wolf 2017): `logits = h · Eᵀ`, sem bias. O gradiente
+    /// da tabela soma o que vem do lookup e o que vem da cabeça.
+    Tied,
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Gpt — modelo multi-camada
 // ─────────────────────────────────────────────────────────────────────────────
@@ -126,7 +139,7 @@ pub struct Gpt {
     pos: Embedding,
     blocks: Vec<GptBlock>, // N blocos transformer
     lnf: LayerNorm,        // norm final
-    head: Linear,
+    head: Head,
     pub block_size: usize,
     pub vocab: usize,
     pub d: usize,
@@ -141,14 +154,30 @@ pub struct Gpt {
 
 impl Gpt {
     pub fn new(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, n_layers: usize, rng: &mut Rng) -> Self {
+        Self::build(vocab, d, block_size, hidden, heads, n_layers, false, rng)
+    }
+
+    /// Como [`Gpt::new`], mas a cabeça de saída **partilha os pesos** com o embedding de
+    /// tokens (GPT-2): menos `d·vocab + vocab` parâmetros, a mesma forma de logits.
+    pub fn new_tied(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, n_layers: usize, rng: &mut Rng) -> Self {
+        Self::build(vocab, d, block_size, hidden, heads, n_layers, true, rng)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(vocab: usize, d: usize, block_size: usize, hidden: usize, heads: usize, n_layers: usize, tied: bool, rng: &mut Rng) -> Self {
         let n = n_layers.max(1);
         let blocks = (0..n).map(|_| GptBlock::new(d, hidden, rng)).collect();
+        let tok = Embedding::new(vocab, d, rng);
+        let pos = Embedding::new(block_size, d, rng);
+        // A ordem de consumo do `rng` é a de sempre para o caso não partilhado: os pesos de um
+        // `Gpt::new` com a mesma seed não mudam.
+        let head = if tied { Head::Tied } else { Head::Own(Linear::new(d, vocab, rng)) };
         Gpt {
-            tok: Embedding::new(vocab, d, rng),
-            pos: Embedding::new(block_size, d, rng),
+            tok,
+            pos,
             blocks,
             lnf: LayerNorm::new(d),
-            head: Linear::new(d, vocab, rng),
+            head,
             block_size,
             vocab,
             d,
@@ -308,7 +337,7 @@ impl Gpt {
 
     fn forward_impl(&self, ids: &[usize], training: bool, rng: &mut Rng) -> Var {
         let features = self.features_impl(ids, training, rng);
-        let base_out = self.head.forward(&features);
+        let base_out = self.head_forward(&features);
         match &*self.lora.borrow() {
             Some(l) => ag::add(&base_out, &l.head.delta(&features)),
             None => base_out,
@@ -372,8 +401,22 @@ impl Gpt {
             p.extend(block.params());
         }
         p.extend(self.lnf.params());
-        p.extend(self.head.params());
+        if let Head::Own(h) = &self.head {
+            p.extend(h.params());
+        }
         p
+    }
+
+    /// `true` se a cabeça de saída partilha os pesos com o embedding de tokens.
+    pub fn is_tied(&self) -> bool {
+        matches!(self.head, Head::Tied)
+    }
+
+    fn head_forward(&self, features: &Var) -> Var {
+        match &self.head {
+            Head::Own(h) => h.forward(features),
+            Head::Tied => ag::matmul(features, &ag::transpose(&self.tok.table)),
+        }
     }
 
     /// O *state dict* completo (pesos nomeados) — para `checkpoint::save_state`.
@@ -384,7 +427,10 @@ impl Gpt {
             s.extend(block.state(&format!("blocks.{i}")));
         }
         s.extend(self.lnf.state("lnf"));
-        s.extend(self.head.state("head"));
+        // Partilhada, a cabeça não tem tensor próprio: `tok.table` já a guarda.
+        if let Head::Own(h) = &self.head {
+            s.extend(h.state("head"));
+        }
         s
     }
 
@@ -396,7 +442,9 @@ impl Gpt {
             block.load_state(map, &format!("blocks.{i}"));
         }
         self.lnf.load_state(map, "lnf");
-        self.head.load_state(map, "head");
+        if let Head::Own(h) = &self.head {
+            h.load_state(map, "head");
+        }
     }
 
     /// Dimensão oculta do MLP (fc1: `d → hidden`).
@@ -1427,4 +1475,78 @@ mod tests {
             }
         }
     }
+
+    fn n_params(g: &Gpt) -> usize {
+        g.params().iter().map(|p| p.shape().iter().product::<usize>()).sum()
+    }
+
+    #[test]
+    fn tied_tem_menos_d_vocab_mais_vocab_parametros_e_sem_head_no_state() {
+        let (v, d) = (11, 8);
+        let untied = Gpt::new(v, d, 6, 16, 2, 2, &mut Rng::new(3));
+        let tied = Gpt::new_tied(v, d, 6, 16, 2, 2, &mut Rng::new(3));
+        assert!(tied.is_tied() && !untied.is_tied());
+        assert_eq!(n_params(&untied) - n_params(&tied), d * v + v);
+        assert!(tied.state().iter().all(|(k, _)| !k.starts_with("head.")));
+        assert_eq!(tied.forward(&[1, 2, 3]).shape(), vec![3, v]);
+        // O caminho não partilhado mantém os pesos de sempre para a mesma seed.
+        assert_eq!(untied.state(), Gpt::new(v, d, 6, 16, 2, 2, &mut Rng::new(3)).state());
+    }
+
+    /// Com forma GPT-2 small, a contagem é a do modelo publicado: 124 439 808.
+    #[test]
+    fn gpt2_small_tied_tem_124_439_808_parametros() {
+        let (v, d, ctx, hidden, layers) = (50_257usize, 768usize, 1024usize, 3072usize, 12usize);
+        // Contagem analítica (construir o modelo real custaria ~1 GB de f64 num teste).
+        let block = 4 * (d * d + d) + (d * hidden + hidden) + (hidden * d + d) + 2 * (2 * d);
+        let total = v * d + ctx * d + layers * block + 2 * d;
+        assert_eq!(total, 124_439_808);
+        // E a contagem analítica casa com a do modelo construído, numa forma pequena.
+        let (v, d, ctx, hidden, layers) = (13, 8, 5, 32, 3);
+        let block = 4 * (d * d + d) + (d * hidden + hidden) + (hidden * d + d) + 2 * (2 * d);
+        let g = Gpt::new_tied(v, d, ctx, hidden, 2, layers, &mut Rng::new(0));
+        assert_eq!(n_params(&g), v * d + ctx * d + layers * block + 2 * d);
+    }
+
+    /// O gradiente da tabela partilhada soma o lookup e a cabeça: verificado por diferenças
+    /// finitas centrais sobre TODAS as entradas de `tok.table`. A tolerância (1e-4, 100× mais
+    /// apertada que a da suite) cobre o ruído do resto do bloco — o modelo não partilhado dá o
+    /// mesmo ~1e-5 —, mas faltar o caminho da cabeça daria um erro da ordem do próprio gradiente.
+    #[test]
+    fn gradcheck_gpt_tied_head() {
+        let worst = max_table_grad_error(&Gpt::new_tied(5, 4, 4, 8, 2, 1, &mut Rng::new(11)));
+        assert!(worst < 1e-4, "tied tok.table: worst relative error {worst:e}");
+    }
+
+    /// Maior erro relativo `|analítico − numérico| / (1 + |numérico|)` sobre `tok.table`.
+    fn max_table_grad_error(g: &Gpt) -> f64 {
+        let mut worst = 0.0f64;
+        let (ids, targets) = ([0usize, 3, 1, 4], [3usize, 1, 4, 2]);
+        let loss = |g: &Gpt| ag::cross_entropy(&g.forward(&ids), &targets);
+        for p in g.params() {
+            p.zero_grad();
+        }
+        let l = loss(g);
+        ag::backward(&l);
+        let table = g.tok.table.clone();
+        let analytic = table.grad();
+        let w0 = table.value();
+        let h = 1e-5;
+        for k in 0..w0.data.len() {
+            let mut wp = w0.clone();
+            wp.data[k] += h;
+            table.set_value(wp);
+            let lp = loss(g).value().data[0];
+            let mut wm = w0.clone();
+            wm.data[k] -= h;
+            table.set_value(wm);
+            let lm = loss(g).value().data[0];
+            let num = (lp - lm) / (2.0 * h);
+            let a = analytic.data[k];
+            worst = worst.max((a - num).abs() / (1.0 + num.abs()));
+        }
+        table.set_value(w0);
+        worst
+    }
+
 }
