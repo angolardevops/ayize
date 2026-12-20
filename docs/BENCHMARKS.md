@@ -69,10 +69,16 @@ passo de aquecimento e um cronometrado. [JSON](benchmarks/2026-12-20-m5pro-gpt2-
   *compute-optimal* do 124M levariam cerca de **480 dias** e ~420 kWh neste CPU. A estimativa da
   [avaliação de prontidão](PRONTIDAO-2026-12.md#4-a-conta-que-delimita-a-promessa) (~210 dias a
   0,1 TFLOP/s) era optimista por um factor de ~2.
-- **A loss inicial (12,10) fica acima de ln 50 257 ≈ 10,82.** A inicialização não é a do GPT-2:
-  os embeddings são uniformes em ±0,1, e não N(0; 0,02). Com a cabeça partilhada, isso dá logits
-  com desvio-padrão ~1,6. A forma e a contagem são as do GPT-2; a inicialização não, e este preset
-  não serve para comparar curvas de loss.
+- **Inicialização: a do GPT-2.** A tabela acima foi medida com a inicialização uniforme (±0,1)
+  que o preset usava; o tempo por passo não depende dela. O preset usa agora `Gpt::init_gpt2`
+  (`config.init: "gpt2"` no JSON):
+  - embeddings e projecções: N(0; 0,02);
+  - `wo` e `fc2`: N(0; 0,02/√24);
+  - bias a 0.
+
+  A loss do primeiro passo cronometrado (depois de um passo de aquecimento) desceu de 12,10 para
+  **10,97**, perto de ln 50 257 ≈ 10,82. A diferença é a variância dos logits à partida; o nanoGPT
+  reporta ~11,0 no mesmo ponto.
 - **Validado contra a referência.** Com os pesos publicados (`Gpt::from_gpt2_hf`), os logits
   coincidem com os do HuggingFace transformers: 3,8·10⁻¹³ contra a referência f64 e 3,6·10⁻⁴
   contra a f32. Ver [VALIDACAO.md](VALIDACAO.md).
@@ -91,5 +97,4 @@ números servem para ver tendências, não como resultado de benchmark nem como 
   o resto do passo continua no CPU.
 - Energia em GPU NVIDIA (NVML) e em Linux com RAPL: ambos implementados, nenhum ainda validado
   em hardware.
-- A inicialização N(0; 0,02) do GPT-2 e o treino até à loss de referência (segunda parte do
-  portão G2).
+- O treino até à loss de referência (segunda parte do portão G2).

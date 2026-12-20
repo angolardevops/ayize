@@ -437,6 +437,50 @@ impl Gpt {
         Ok(g)
     }
 
+    /// Re-inicializa todos os pesos com o esquema do **GPT-2** (Radford et al. 2019; o
+    /// `_init_weights` do HuggingFace e do nanoGPT):
+    /// - embeddings de tokens e de posições, e as projecções Q/K/V e `fc1`: N(0; 0,02);
+    /// - as projecções que voltam ao caminho residual (`wo` e `fc2`): N(0; 0,02/√(2·camadas)),
+    ///   para a variância do residual não crescer com a profundidade;
+    /// - todos os bias a 0; LayerNorm com γ = 1, β = 0.
+    ///
+    /// Com a cabeça partilhada, a loss inicial fica perto de ln(vocab), como no GPT-2. A
+    /// inicialização por omissão do [`Gpt::new`] (uniforme) não muda. O Q, K e V são amostrados
+    /// à parte; no GPT-2 são colunas de uma só matriz `c_attn`, com a mesma distribuição.
+    pub fn init_gpt2(&self, rng: &mut Rng) {
+        use crate::linalg::Tensor;
+        let normal = |shape: Vec<usize>, std: f64, rng: &mut Rng| {
+            let n = shape.iter().product();
+            Tensor { shape, data: (0..n).map(|_| rng.normal(0.0, std)).collect() }
+        };
+        let linear = |l: &Linear, std: f64, rng: &mut Rng| {
+            l.w.set_value(normal(l.w.shape(), std, rng));
+            l.b.set_value(Tensor::zeros(l.b.shape()));
+        };
+        let norm = |ln: &LayerNorm| {
+            let d = ln.gamma.shape();
+            ln.gamma.set_value(Tensor { data: vec![1.0; d.iter().product()], shape: d });
+            ln.beta.set_value(Tensor::zeros(ln.beta.shape()));
+        };
+        const STD: f64 = 0.02;
+        let residual = STD / ((2 * self.n_layers) as f64).sqrt();
+        self.tok.table.set_value(normal(self.tok.table.shape(), STD, rng));
+        self.pos.table.set_value(normal(self.pos.table.shape(), STD, rng));
+        for b in &self.blocks {
+            norm(&b.ln1);
+            norm(&b.ln2);
+            for l in [&b.wq, &b.wk, &b.wv, &b.fc1] {
+                linear(l, STD, rng);
+            }
+            linear(&b.wo, residual, rng);
+            linear(&b.fc2, residual, rng);
+        }
+        norm(&self.lnf);
+        if let Head::Own(h) = &self.head {
+            linear(h, STD, rng);
+        }
+    }
+
     /// `true` se a cabeça de saída partilha os pesos com o embedding de tokens.
     pub fn is_tied(&self) -> bool {
         matches!(self.head, Head::Tied)
@@ -1577,6 +1621,52 @@ mod tests {
         }
         table.set_value(w0);
         worst
+    }
+
+
+    fn mean_std(t: &crate::linalg::Tensor) -> (f64, f64) {
+        let n = t.data.len() as f64;
+        let m = t.data.iter().sum::<f64>() / n;
+        (m, (t.data.iter().map(|x| (x - m) * (x - m)).sum::<f64>() / n).sqrt())
+    }
+
+    #[test]
+    fn init_gpt2_tem_as_desvios_padrao_do_gpt2() {
+        let layers = 4;
+        let g = Gpt::new_tied(500, 64, 32, 256, 4, layers, &mut Rng::new(1));
+        g.init_gpt2(&mut Rng::new(2));
+        let st: std::collections::HashMap<_, _> = g.state().into_iter().collect();
+        let residual = 0.02 / ((2 * layers) as f64).sqrt();
+        for (k, want) in [
+            ("tok.table", 0.02),
+            ("pos.table", 0.02),
+            ("blocks.0.wq.w", 0.02),
+            ("blocks.3.fc1.w", 0.02),
+            ("blocks.0.wo.w", residual),
+            ("blocks.3.fc2.w", residual),
+        ] {
+            let (m, s) = mean_std(&st[k]);
+            assert!(m.abs() < 0.1 * want && (s / want - 1.0).abs() < 0.05, "{k}: mean {m}, std {s}, want {want}");
+        }
+        assert!(st["blocks.2.fc1.b"].data.iter().all(|&x| x == 0.0));
+        assert!(st["blocks.1.ln2.gamma"].data.iter().all(|&x| x == 1.0));
+        assert!(st["lnf.beta"].data.iter().all(|&x| x == 0.0));
+    }
+
+    /// A razão de ser: com a inicialização do GPT-2 e a cabeça partilhada, a loss inicial fica
+    /// perto de ln(vocab) (a previsão uniforme); com a uniforme ±0,1, fica bem acima.
+    #[test]
+    fn init_gpt2_da_loss_inicial_perto_de_ln_vocab() {
+        let v = 1000;
+        let ids: Vec<usize> = (0..33).map(|i| (i * 37) % v).collect();
+        let loss = |g: &Gpt| ag::cross_entropy(&g.forward(&ids[..32]), &ids[1..]).value().data[0];
+        let g = Gpt::new_tied(v, 64, 32, 256, 4, 2, &mut Rng::new(3));
+        let before = loss(&g);
+        g.init_gpt2(&mut Rng::new(4));
+        let after = loss(&g);
+        let ln_v = (v as f64).ln();
+        assert!((after - ln_v).abs() < 0.1, "gpt2 init: loss {after}, ln V {ln_v}");
+        assert!(before > after, "uniform init {before} should start above gpt2 init {after}");
     }
 
 }

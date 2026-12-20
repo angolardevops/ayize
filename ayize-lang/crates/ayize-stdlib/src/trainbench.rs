@@ -37,6 +37,8 @@ pub struct Config {
     pub seed: u64,
     /// Cabeça de saída partilhada com o embedding de tokens (como o GPT-2).
     pub tied: bool,
+    /// Inicialização do GPT-2 (N(0; 0,02), residuais escalados) em vez da uniforme por omissão.
+    pub gpt2_init: bool,
 }
 
 /// Os presets versionados. `tiny` é para a CI (segundos); `small` (~12 M parâmetros) é a linha
@@ -56,6 +58,7 @@ pub fn preset(name: &str) -> Option<Config> {
         lr: 1e-3,
         seed: 1234,
         tied: false,
+        gpt2_init: false,
     };
     match name {
         "tiny" => Some(base("tiny", 256, 64, 256, 4, 2, 64, 4, 10)),
@@ -66,6 +69,7 @@ pub fn preset(name: &str) -> Option<Config> {
         "gpt2-124m" => Some(Config {
             warmup: 1,
             tied: true,
+            gpt2_init: true,
             ..base("gpt2-124m", 50_257, 768, 3072, 12, 12, 1024, 1, 2)
         }),
         _ => None,
@@ -178,6 +182,7 @@ impl Report {
         cfg.num("lr", c.lr);
         cfg.num("seed", c.seed as f64);
         cfg.raw("tied_head", if c.tied { "true" } else { "false" });
+        cfg.str("init", if c.gpt2_init { "gpt2" } else { "uniform" });
         o.raw("config", &cfg.finish());
         o.num("params", self.params as f64);
         o.num("params_non_embedding", self.params_non_embedding as f64);
@@ -274,6 +279,9 @@ pub fn run(
             cfg.vocab, cfg.d, cfg.seq, cfg.hidden, cfg.heads, cfg.layers, &mut rng,
         )
     };
+    if cfg.gpt2_init {
+        gpt.init_gpt2(&mut rng);
+    }
     let params_vec = gpt.params();
     let params: usize = params_vec
         .iter()
@@ -570,8 +578,17 @@ mod tests {
     fn preset_gpt2_124m_tem_a_forma_do_gpt2_small() {
         let c = preset("gpt2-124m").unwrap();
         assert_eq!(
-            (c.vocab, c.d, c.hidden, c.heads, c.layers, c.seq, c.tied),
-            (50_257, 768, 3072, 12, 12, 1024, true)
+            (
+                c.vocab,
+                c.d,
+                c.hidden,
+                c.heads,
+                c.layers,
+                c.seq,
+                c.tied,
+                c.gpt2_init
+            ),
+            (50_257, 768, 3072, 12, 12, 1024, true, true)
         );
         assert!(PRESETS.contains(&"gpt2-124m"));
     }
