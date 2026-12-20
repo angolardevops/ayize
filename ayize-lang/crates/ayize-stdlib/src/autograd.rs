@@ -1798,6 +1798,19 @@ pub fn backward(loss: &Var) {
     }
 }
 
+/// Nº total de elementos dos nós do grafo de `loss` (cada nó contado uma vez) — uma medida
+/// barata do trabalho de [`backward`], usada pela ponte para decidir se o corre fora do
+/// escalonador. Saturada: nunca dá a volta.
+pub fn graph_numel(loss: &Var) -> usize {
+    let mut topo: Vec<Var> = Vec::new();
+    let mut seen: HashSet<*const RefCell<Node>> = HashSet::new();
+    build_topo(loss, &mut seen, &mut topo);
+    topo.iter().fold(0usize, |acc, v| {
+        let n = v.0.borrow().shape.iter().fold(1usize, |p, &d| p.saturating_mul(d));
+        acc.saturating_add(n)
+    })
+}
+
 fn build_topo(v: &Var, seen: &mut HashSet<*const RefCell<Node>>, out: &mut Vec<Var>) {
     let ptr = Rc::as_ptr(&v.0);
     if seen.insert(ptr) {

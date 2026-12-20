@@ -73,9 +73,10 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 ## O que ainda NÃO está coberto (honesto)
 
 - **Auditoria de 2026-12 — limites que ficam** (todos os bugs encontrados foram corrigidos):
-  - `nn.backward` e as operações elemento-a-elemento enormes ainda seguram o escalonador (sem
-    estimativa barata do trabalho); matmuls grandes e o treino (`gpt.train*`, `llama.train`,
-    `gpt.train_distributed`) já não;
+  - os métodos elemento-a-elemento (`t.exp()`, `nn.relu`, …) sobre tensores enormes ainda
+    seguram o escalonador; matmuls grandes, o treino (`gpt.train*`, `llama.train`,
+    `gpt.train_distributed`), `nn.backward` num grafo grande e os operadores `+ - * /` sobre
+    tensores grandes já não;
   - a verificação de tipos em runtime percorre os elementos de `[T]`/`set<T>` e verifica os tipos
     da stdlib, mas `map`, tuplos e `Result<…>` só a forma exterior (o parser descarta os
     argumentos genéricos), e `chan<T>` só que é um canal;

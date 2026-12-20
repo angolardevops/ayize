@@ -633,6 +633,13 @@ fn tensor_op_sym(op: &ayize_parser::ast::BinOp) -> &'static str {
 /// para o autograd (diferenciável, via `try_*` — shape incompatível é Err E0562,
 /// nunca pânico); `Tensor` para o linalg. Antes deste alargamento só `@` e `+`
 /// existiam — `t1 - t2` passava no typeck e morria com E0510 em runtime.
+/// Trabalho de uma operação elemento-a-elemento (para [`crate::conc::heavy`]): o nº de elementos
+/// do MAIOR operando (= o da saída, com broadcasting). Saturado: nunca dá a volta.
+fn ewise_work(a: &[usize], b: &[usize]) -> usize {
+    let n = |s: &[usize]| s.iter().fold(1usize, |acc, &d| acc.saturating_mul(d));
+    n(a).max(n(b))
+}
+
 pub fn tensor_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Result<Value, String> {
     use ayize_parser::ast::BinOp;
     use ayize_stdlib::{autograd as ag, linalg};
@@ -668,10 +675,12 @@ pub fn tensor_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Resu
                 let work = matmul_macs(&a.shape(), &b.shape());
                 crate::conc::heavy(work, || ag::try_matmul(&a, &b))?
             }
-            BinOp::Add => ag::try_add(&a, &b)?,
-            BinOp::Sub => ag::try_sub(&a, &b)?,
-            BinOp::Mul => ag::try_mul(&a, &b)?,
-            BinOp::Div => ag::try_div(&a, &b)?,
+            // elemento-a-elemento: trabalho ≈ nº de elementos da saída (o maior operando, com
+            // broadcasting); um tensor enorme também sai do token (`conc::heavy`).
+            BinOp::Add => crate::conc::heavy(ewise_work(&a.shape(), &b.shape()), || ag::try_add(&a, &b))?,
+            BinOp::Sub => crate::conc::heavy(ewise_work(&a.shape(), &b.shape()), || ag::try_sub(&a, &b))?,
+            BinOp::Mul => crate::conc::heavy(ewise_work(&a.shape(), &b.shape()), || ag::try_mul(&a, &b))?,
+            BinOp::Div => crate::conc::heavy(ewise_work(&a.shape(), &b.shape()), || ag::try_div(&a, &b))?,
             other => {
                 return Err(crate::codes::err(Code::E0510,
                     format!("operator `{}` is not defined for Var tensors", tensor_op_sym(other))))
@@ -687,13 +696,13 @@ pub fn tensor_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) -> Resu
     };
     let out = match op {
         BinOp::MatMul => crate::conc::heavy(matmul_macs(&a.shape, &b.shape), || linalg::matmul(a, b)),
-        BinOp::Add => linalg::ewise(a, b, |x, y| x + y),
-        BinOp::Sub => linalg::ewise(a, b, |x, y| x - y),
-        BinOp::Mul => linalg::ewise(a, b, |x, y| x * y),
+        BinOp::Add => crate::conc::heavy(ewise_work(&a.shape, &b.shape), || linalg::ewise(a, b, |x, y| x + y)),
+        BinOp::Sub => crate::conc::heavy(ewise_work(&a.shape, &b.shape), || linalg::ewise(a, b, |x, y| x - y)),
+        BinOp::Mul => crate::conc::heavy(ewise_work(&a.shape, &b.shape), || linalg::ewise(a, b, |x, y| x * y)),
         // Divisão elemento-a-elemento segue IEEE-754 (x/0 → ±inf/NaN, semântica
         // NumPy): num tensor a divisão é DADOS, não controlo de fluxo — ao
         // contrário da divisão escalar int, que continua E0501. Ver doc/index.html.
-        BinOp::Div => linalg::ewise(a, b, |x, y| x / y),
+        BinOp::Div => crate::conc::heavy(ewise_work(&a.shape, &b.shape), || linalg::ewise(a, b, |x, y| x / y)),
         other => {
             return Err(crate::codes::err(Code::E0510,
                 format!("operator `{}` is not defined for tensors", tensor_op_sym(other))))
@@ -743,10 +752,10 @@ pub fn tensor_scalar_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) 
             };
             let (a, b) = if scalar_left { (&s_t, t) } else { (t, &s_t) };
             let out = match op {
-                BinOp::Add => linalg::ewise(a, b, |x, y| x + y),
-                BinOp::Sub => linalg::ewise(a, b, |x, y| x - y),
-                BinOp::Mul => linalg::ewise(a, b, |x, y| x * y),
-                BinOp::Div => linalg::ewise(a, b, |x, y| x / y),
+                BinOp::Add => crate::conc::heavy(t.data.len(), || linalg::ewise(a, b, |x, y| x + y)),
+                BinOp::Sub => crate::conc::heavy(t.data.len(), || linalg::ewise(a, b, |x, y| x - y)),
+                BinOp::Mul => crate::conc::heavy(t.data.len(), || linalg::ewise(a, b, |x, y| x * y)),
+                BinOp::Div => crate::conc::heavy(t.data.len(), || linalg::ewise(a, b, |x, y| x / y)),
                 other => {
                     return Err(crate::codes::err(Code::E0510,
                         format!("operator `{}` is not defined for tensors", tensor_op_sym(other))))
@@ -761,10 +770,10 @@ pub fn tensor_scalar_binop(op: &ayize_parser::ast::BinOp, l: &Value, r: &Value) 
             let s_v = ag::Var::new(s_t);
             let (a, b) = if scalar_left { (&s_v, v) } else { (v, &s_v) };
             let out = match op {
-                BinOp::Add => ag::try_add(a, b)?,
-                BinOp::Sub => ag::try_sub(a, b)?,
-                BinOp::Mul => ag::try_mul(a, b)?,
-                BinOp::Div => ag::try_div(a, b)?,
+                BinOp::Add => crate::conc::heavy(ewise_work(&v.shape(), &[]), || ag::try_add(a, b))?,
+                BinOp::Sub => crate::conc::heavy(ewise_work(&v.shape(), &[]), || ag::try_sub(a, b))?,
+                BinOp::Mul => crate::conc::heavy(ewise_work(&v.shape(), &[]), || ag::try_mul(a, b))?,
+                BinOp::Div => crate::conc::heavy(ewise_work(&v.shape(), &[]), || ag::try_div(a, b))?,
                 other => {
                     return Err(crate::codes::err(Code::E0510,
                         format!("operator `{}` is not defined for Var tensors", tensor_op_sym(other))))
@@ -8074,7 +8083,12 @@ fn nn_backward(args: &[Value]) -> Result<Value, String> {
             crate::codes::err(Code::E0549, "non-finite loss (NaN/Inf) — training diverged (try a smaller learning rate)"),
         );
     }
-    ag::backward(loss);
+    // O backward percorre o grafo inteiro em Rust: num modelo grande segura o escalonador tanto
+    // como um matmul. Trabalho ≈ nº total de elementos no grafo (`ag::graph_numel`, uma passagem
+    // topológica barata); acima do limiar corre fora do token (`conc::heavy`). Seguro pela regra
+    // de `blocking`: os `Var` são `Rc` desta tarefa e os backward dos nós são closures Rust, que
+    // nunca chamam o interpretador.
+    crate::conc::heavy(ag::graph_numel(loss), || ag::backward(loss));
     gpu_fault_check()?;
     Ok(Value::Nil)
 }

@@ -564,8 +564,10 @@ rede, <code>os.exec</code> — liberta o escalonador enquanto espera, por isso a
 continuam a correr. O mesmo vale para a computação nativa longa: um <code>@</code>/matmul grande
 (≥ 2²¹ multiplicações, ≈ 128³), <code>gpt.train</code>/<code>finetune</code>, <code>llama.train</code> e
 <code>gpt.train_distributed</code>. O resultado não muda, mas o quanto as outras tarefas avançam durante
-a operação depende do tempo, como num <code>sleep</code>. Ainda seguram o escalonador
-<code>nn.backward</code> e as operações elemento a elemento, por muito grandes que sejam.</p>
+a operação depende do tempo, como num <code>sleep</code>. Também saem do escalonador
+<code>nn.backward</code> num grafo com ≥ 2²¹ elementos no total e os operadores elemento a elemento
+(<code>+ - * /</code>, também com um escalar) sobre tensores com ≥ 2²¹ elementos. Os métodos
+elemento a elemento (<code>t.exp()</code>, <code>nn.relu</code>, …) continuam a segurá-lo.</p>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }
@@ -757,7 +759,9 @@ preservados <strong>no seu escopo</strong> (leading, de fim-de-linha, ou na caud
 do <code>}</code>): a AST regista a posição da chaveta de fecho de cada bloco, por isso um comentário
 na última linha de um bloco fica <em>dentro</em> do bloco, o <code>} // ...</code> no fecho de uma
 função cola a esse fecho, e um comentário entre braços de um <code>match</code> fica ao nível do braço
-— sem migrar para o construto seguinte. A <strong>ordem de fonte</strong> das declarações de topo é mantida (deixou de
+— sem migrar para o construto seguinte. As <strong>linhas em branco</strong> entre statements de um
+bloco também ficam (várias seguidas colapsam numa, e nunca há uma logo a seguir a <code>{</code> nem
+antes de <code>}</code>, como no <code>gofmt</code>). A <strong>ordem de fonte</strong> das declarações de topo é mantida (deixou de
 reagrupar por categoria); um script mantém-se script (não é envolvido num <code>fn main()</code> que a
 fonte não tinha); e os operadores <code>+=</code>/<code>-=</code>/<code>*=</code>
 e <code>in</code> são impressos tal como foram escritos (deixaram de ser desugarados no parser).</p>
