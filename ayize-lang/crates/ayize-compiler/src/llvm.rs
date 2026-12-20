@@ -2707,8 +2707,6 @@ impl<'ctx> Codegen<'ctx> {
 
     fn build_c_entry(&self, ayize_main: FunctionValue<'ctx>, main_ret: MainRet) -> Option<()> {
         let i32t = self.ctx.i32_type();
-        let i8ptr = self.ctx.ptr_type(AddressSpace::default());
-
         // `int main()`.
         let main_fn = self.module.add_function("main", i32t.fn_type(&[], false), None);
         let entry = self.ctx.append_basic_block(main_fn, "entry");
@@ -2800,12 +2798,6 @@ impl<'ctx> Codegen<'ctx> {
 
         self.builder.build_return(Some(&i32t.const_zero())).ok()?;
         Some(())
-    }
-
-    /// Cria uma string C global (NUL-terminada) e devolve um ponteiro para o seu início.
-    fn global_cstr(&self, s: &str, name: &str) -> Option<PointerValue<'ctx>> {
-        let gv = self.builder.build_global_string_ptr(s, name).ok()?;
-        Some(gv.as_pointer_value())
     }
 }
 
