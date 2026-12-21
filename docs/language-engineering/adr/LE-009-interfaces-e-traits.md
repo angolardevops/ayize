@@ -1,6 +1,6 @@
 # LE-009 — Interfaces e traits: contratos estruturais como mecanismo único
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Pike (dono), Guido, Graydon
 - **Relacionados:** [ADR-0011](../../adr/0011-reducao-da-superficie.md), [AEP-28](../../aep/AEP-0028.md), [LE-002](LE-002-sistema-de-tipos.md)
