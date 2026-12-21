@@ -5,7 +5,7 @@ runtime, compilador, toolchain e especificação. Resultam da
 [auditoria de 2026-12-21](../AYIZE_CURRENT_STATE_AUDIT.md) e da
 [GAP analysis face a Rust e Go](../AYIZE_RUST_GO_GAP_ANALYSIS.md).
 
-**Estado:** `Aceite`: LE-001, LE-004, LE-008, LE-009, LE-013, LE-015, LE-018; LE-020 com ajuste. Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
+**Estado:** `Aceite`: LE-001, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018; LE-020 com ajuste. Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
 pelo mesmo processo dos [ADRs do projecto](../../adr/README.md): `Proposto` → `Aceite` →
 (`Substituído` | `Rejeitado`). Mudanças de superfície exigem AEPs *Standards Track*.
 
@@ -33,7 +33,7 @@ específico até o Steering Committee decidir.
 | [LE-002](LE-002-sistema-de-tipos.md) | Sistema de tipos | Gradual **real**: propagação local, exaustividade, anotação desconhecida = erro; genéricos DEFER | P1 | LE-015 |
 | [LE-003](LE-003-modelo-de-memoria.md) | Modelo de memória | RC + colector de ciclos síncrono + RAII de handles; **condicionado ao protótipo P-MEM-1** | P0 | — |
 | [LE-004](LE-004-ownership-e-referencias.md) | Ownership e referências **(Aceite)** | REJECT do borrow checker; isolamento por cópia; move-on-send; "a ligação é imutável, o valor não" | P0 (doc) / P2 | LE-003 |
-| [LE-005](LE-005-modelo-de-concorrencia.md) | Modelo de concorrência | Um só `spawn` M:N, estruturado (`scope`), timers, modo determinista; REJECT async e mutex | P1 | LE-006 |
+| [LE-005](LE-005-modelo-de-concorrencia.md) | Modelo de concorrência **(Aceite)** | Um só `spawn` M:N, estruturado (`scope`), timers, modo determinista; REJECT async e mutex | P1 | LE-006 |
 | [LE-006](LE-006-runtime-e-scheduler.md) | Runtime e scheduler | Acordar dirigido já; M:N stackful com reactor; pânico → erro; guarda de recursão no AOT; um só perfil | P0 / P1 | — |
 | [LE-007](LE-007-backend-do-compilador.md) | Backend do compilador | Manter LLVM; distribuível antes de mais largo; reprodutível; DWARF; Cranelift DEFER | P1 | LE-002 |
 | [LE-008](LE-008-tratamento-de-erros.md) | Tratamento de erros **(Aceite)** | `Result` + `?`; catálogo único gerado; paridade de erros AOT | P1 | LE-006 |

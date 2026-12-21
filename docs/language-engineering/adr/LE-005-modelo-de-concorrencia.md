@@ -1,6 +1,6 @@
 # LE-005 — Modelo de concorrência: um só CSP, M:N, estruturado e com modo determinista
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Pike (dono), Graydon, McKinney
 - **Relacionados:** [AEP-7](../../aep/AEP-0007.md) (paralelismo multi-núcleo), [AEP-17](../../aep/AEP-0017.md) (`queue`), [LE-004](LE-004-ownership-e-referencias.md), [LE-006](LE-006-runtime-e-scheduler.md), [modelo de concorrência](../AYIZE_CONCURRENCY_MODEL.md)
