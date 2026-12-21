@@ -1,6 +1,6 @@
 # LE-006 — Runtime e scheduler: uma semântica, dois tiers, um runtime M:N
 
-- **Estado:** Proposto
+- **Estado:** Aceite (direcção), condicionado à Estratégia de validação (2026-12-21, pelo mantenedor). Passa a Aceite pleno quando os critérios de validação passarem
 - **Data:** 2026-12-21
 - **Revisores:** Graydon (dono), Pike, Hugunin
 - **Relacionados:** [ADR-0002](../../adr/0002-modelo-de-execucao.md), [LE-003](LE-003-modelo-de-memoria.md), [LE-005](LE-005-modelo-de-concorrencia.md), [arquitectura do runtime](../AYIZE_RUNTIME_ARCHITECTURE.md)
