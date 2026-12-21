@@ -307,7 +307,8 @@ if $OPT_VSIX; then
     cd "$(dirname "$0")/tools/vscode-extension"
     npm ci --silent
     npm run compile 2>&1 | tail -3
-    npx vsce package --no-dependencies
+    # Sem --no-dependencies: o extension.js importa o vscode-languageclient em runtime.
+    npx vsce package
     VSIX=$(ls ayize-*.vsix | sort -V | tail -1)
     echo "VSIX: $VSIX"
 
