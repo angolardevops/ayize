@@ -1,0 +1,154 @@
+// `deque` e `heap` — estruturas de dados da stdlib (F1).
+//
+// deque: O(1) nas duas pontas; `maxlen` faz uma janela limitada que DEVOLVE o item
+// descartado (nada some em silêncio). heap: fila de prioridade determinística — nos
+// empates sai primeiro quem entrou primeiro, tanto em `heap.min` como em `heap.max`.
+// Os erros (NaN, prioridades de tipos misturados) estão nos testes do interpretador.
+import deque
+import heap
+
+struct Task { name: str, prio: int }
+
+// BFS numa grelha: a deque é a fronteira (push_back / pop_front).
+fn bfs(grid, start, goal) {
+    let rows = len(grid)
+    let cols = len(grid[0])
+    let seen = set{start}
+    let q = deque.new([(start, 0)])
+    while !q.is_empty() {
+        let (pos, dist) = q.pop_front()
+        if pos == goal {
+            return dist
+        }
+        let (r, c) = pos
+        for (dr, dc) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let nr = r + dr
+            let nc = c + dc
+            if nr >= 0 && nr < rows && nc >= 0 && nc < cols && grid[nr][nc] == "." && !((nr, nc) in seen) {
+                seen.add((nr, nc))
+                q.push_back(((nr, nc), dist + 1))
+            }
+        }
+    }
+    return -1
+}
+
+// Dijkstra: a heap guarda (distância, nó); `pop_with_priority` devolve os dois.
+fn dijkstra(graph, src) {
+    let dist = {src: 0}
+    let pq = heap.min()
+    pq.push(src, 0)
+    while !pq.is_empty() {
+        let (d, u) = pq.pop_with_priority()
+        if d > dist[u] {
+            continue
+        }
+        for (v, w) in graph[u] {
+            let nd = d + w
+            if !(v in dist) || nd < dist[v] {
+                dist[v] = nd
+                pq.push(v, nd)
+            }
+        }
+    }
+    return dist
+}
+
+fn main() {
+    // ── deque básica ──
+    let d = deque.new([1, 2, 3])
+    d.push_front(0)
+    d.push_back(4)
+    print(d, d.len())
+    print(d.pop_front(), d.pop_back(), d.front(), d.back())
+    print(d.get(0), d.get(-1), d.get(99))
+    d.rotate(1)
+    print(d.to_list())
+    d.rotate(-1)
+    print(2 in d, 9 in d)
+    let mut total = 0
+    for x in d {
+        total = total + x
+    }
+    print(total)
+    let vazia = deque.new()
+    print(vazia.pop_front(), vazia.front(), vazia.is_empty(), vazia.maxlen())
+
+    // ── janela limitada: média móvel das últimas 3 leituras ──
+    let janela = deque.new(maxlen: 3)
+    for leitura in [10, 20, 30, 40, 50] {
+        let saiu = janela.push_back(leitura)
+        let soma = janela.to_list().reduce(fn(a, b) => a + b, 0)
+        print(leitura, saiu, soma / janela.len())
+    }
+    print(janela, janela.maxlen())
+    print(deque.new([1, 2, 3, 4, 5], maxlen: 2))
+
+    // ── BFS ──
+    let grid = [
+        [".", ".", ".", "#"],
+        ["#", "#", ".", "#"],
+        [".", ".", ".", "."],
+        [".", "#", "#", "."],
+    ]
+    print(bfs(grid, (0, 0), (3, 3)))
+    print(bfs(grid, (0, 0), (3, 0)))
+
+    // ── heap mínima com prioridades explícitas; empates por ordem de inserção ──
+    let h = heap.min()
+    h.push("lavar", 2)
+    h.push("comer", 1)
+    h.push("dormir", 3)
+    h.push("ler", 1)
+    print(h, h.peek(), h.peek_priority())
+    print(h.to_list(), h.len())
+    let ordem = []
+    while !h.is_empty() {
+        ordem.push(h.pop())
+    }
+    print(ordem, h.pop())
+
+    // ── heap máxima com função de chave; empates continuam FIFO ──
+    let tarefas = heap.max(fn(t) => t.prio)
+    for (n, p) in [("a", 1), ("b", 3), ("c", 2), ("d", 3), ("e", 1)] {
+        tarefas.push(Task { name: n, prio: p })
+    }
+    let nomes = []
+    while !tarefas.is_empty() {
+        nomes.push(tarefas.pop().name)
+    }
+    print(nomes)
+
+    // ── sem prioridade: o item é a própria prioridade (heapsort estável) ──
+    let nums = heap.min()
+    for x in [5, 3.5, 9, 1, 3.5, -2] {
+        nums.push(x)
+    }
+    print(nums.to_list())
+
+    // ── prioridades em tuplo: ordem lexicográfica ──
+    let fila = heap.min()
+    fila.push("deploy", (1, "b"))
+    fila.push("hotfix", (0, "z"))
+    fila.push("docs", (1, "a"))
+    print(fila.pop(), fila.pop(), fila.pop())
+
+    // ── top-3 de um stream com uma heap mínima de tamanho fixo ──
+    let top = heap.min()
+    for x in [7, 2, 9, 4, 9, 1, 8] {
+        top.push(x)
+        if top.len() > 3 {
+            top.pop()
+        }
+    }
+    print(top.to_list())
+
+    // ── Dijkstra ──
+    let graph = {
+        "A": [("B", 4), ("C", 1)],
+        "B": [("D", 1)],
+        "C": [("B", 2), ("D", 5)],
+        "D": [],
+    }
+    print(dijkstra(graph, "A"))
+}

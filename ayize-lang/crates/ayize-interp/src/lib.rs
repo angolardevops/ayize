@@ -3,6 +3,7 @@ use crate::codes::{err, Code};
 
 pub mod codes;
 pub mod conc;
+pub(crate) mod ds;
 pub mod env;
 pub mod eval;
 pub(crate) mod http_serve;
@@ -2251,5 +2252,51 @@ mod tests {
         // O E0558 mantém o código e passa a inglês.
         let e = err_of("fn main() { let mut n = 0\nlet t = spawn go fn() { n = n + 1 }()\nreturn t.wait() }");
         assert!(e.contains("E0558") && e.contains("go: the task mutates captured variable(s) {n}"), "veio: {e}");
+    }
+
+    // ─── deque / heap (F1) ───
+
+    #[test]
+    fn heap_rejeita_prioridades_sem_ordem_total() {
+        for (src, code, frag) in [
+            ("import heap\nfn main() { let h = heap.min()  h.push(\"x\", 0.0 / 0.0) }", "E0534", "NaN"),
+            ("import heap\nfn main() { let h = heap.min()  h.push(\"a\", 1)  h.push(\"b\", \"z\") }", "E0546", "same type"),
+            ("import heap\nfn main() { let h = heap.min()  h.push(\"a\", (1, 2))  h.push(\"b\", (1, \"z\")) }", "E0546", "(number, number)"),
+            ("import heap\nfn main() { let h = heap.min()  h.push(\"a\", nil) }", "E0531", "nil"),
+            ("import heap\nfn main() { let h = heap.min(fn(x) => x)  h.push(1, 2) }", "E0546", "key function"),
+            ("import heap\nfn main() { heap.max(3) }", "E0531", "key function"),
+            ("import heap\nfn main() { heap.min().popp() }", "E0542", "pop_with_priority"),
+        ] {
+            let e = err_of(src);
+            assert!(e.contains(code) && e.contains(frag), "{src}\nveio: {e}");
+        }
+        // Esvaziada, a heap aceita outro tipo de prioridade (não há estado escondido).
+        let v = try_run("import heap\nfn main() { let h = heap.min()  h.push(1)  h.pop()  h.push(\"s\")  return h.pop() }").unwrap();
+        assert_eq!(value::display(&v), "s");
+    }
+
+    #[test]
+    fn heap_key_fn_pode_ler_a_propria_heap() {
+        // A função de chave corre sem a heap emprestada (senão: `already borrowed`).
+        let v = try_run("import heap\nfn main() { let mut h = nil  h = heap.min(fn(x) => x - h.len())  h.push(5)  h.push(5)  return h.pop_with_priority() }").unwrap();
+        assert_eq!(value::display(&v), "(4, 5)");
+    }
+
+    #[test]
+    fn deque_erros_de_argumentos() {
+        for (src, code) in [
+            ("import deque\nfn main() { deque.new(maxlen: -1) }", "E0534"),
+            ("import deque\nfn main() { deque.new(max: 2) }", "E0581"),
+            ("import deque\nfn main() { deque.new(5) }", "E0531"),
+            ("import deque\nfn main() { deque.new().get(\"0\") }", "E0531"),
+            ("import deque\nfn main() { deque.new().push_back() }", "E0533"),
+            ("import deque\nfn main() { deque.new().append(1) }", "E0542"),
+        ] {
+            let e = err_of(src);
+            assert!(e.contains(code), "{src}\nveio: {e}");
+        }
+        // Uma deque que se contém a si própria imprime `<cycle>` em vez de rebentar a stack.
+        let v = try_run("import deque\nfn main() { let d = deque.new()  d.push_back(d)  return str(d) }").unwrap();
+        assert_eq!(value::display(&v), "deque([<cycle>])");
     }
 }

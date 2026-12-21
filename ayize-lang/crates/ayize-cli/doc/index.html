@@ -129,6 +129,7 @@
     <a href="#regex">regex</a>
     <a href="#text">text</a>
     <a href="#collections">collections</a>
+    <a href="#deque">deque / heap</a>
     <a href="#hash">hash</a>
     <a href="#stats">stats</a>
     <a href="#sci">sci</a>
@@ -1993,6 +1994,61 @@ fn main() {
 fn main() {
     print(collections.counter(["a", "b", "a"]))        // {a: 2, b: 1}
     print(collections.most_common(["a", "b", "a"], 1)) // [("a", 2)]
+}</code></pre>
+
+<!-- ───── deque / heap ───── -->
+<h3 id="deque" class="mod-h">deque / heap <span class="badge util">util</span></h3>
+<p><code>deque</code> é uma fila de duas pontas: <code>push</code>/<code>pop</code> em O(1) na frente e atrás
+(uma lista só é O(1) no fim). Com <code>maxlen</code> fica uma janela limitada: empurrar numa deque cheia
+descarta a ponta oposta e <strong>devolve</strong> o item descartado (ou <code>nil</code>).
+<code>heap</code> é uma fila de prioridade: <code>push</code> em O(log n), <code>pop</code> em O(log n).
+É <strong>determinística</strong>: com prioridades iguais sai primeiro quem entrou primeiro, tanto em
+<code>heap.min</code> como em <code>heap.max</code>.</p>
+<p>As duas são contentores mutáveis partilhados por referência (como as listas: <code>let b = a</code> é a mesma deque)
+e não atravessam <code>spawn go</code>/<code>parallel</code>. Para comunicar entre tarefas, usa
+<code>queue</code>. As leituras numa posição que não existe dão <code>nil</code>, a mesma regra de
+<code>xs.pop()</code> e <code>xs.get(i)</code>.</p>
+<table>
+  <tr><th>Função / método</th><th>Descrição</th></tr>
+  <tr><td><code>deque.new(items?, maxlen: int?) -&gt; Deque</code></td><td>items: lista, tuplo, set ou deque; com <code>maxlen</code> ficam os últimos</td></tr>
+  <tr><td><code>d.push_back(x)</code> · <code>d.push_front(x)</code></td><td>junta numa ponta; devolve o item descartado por <code>maxlen</code>, ou <code>nil</code></td></tr>
+  <tr><td><code>d.pop_back()</code> · <code>d.pop_front()</code> · <code>d.front()</code> · <code>d.back()</code></td><td>retira / lê uma ponta; <code>nil</code> se vazia</td></tr>
+  <tr><td><code>d.get(i)</code></td><td>posição <code>i</code> (negativos contam do fim); <code>nil</code> fora dos limites</td></tr>
+  <tr><td><code>d.extend(items)</code> · <code>d.rotate(n = 1)</code> · <code>d.clear()</code></td><td>junta atrás · roda <code>n</code> passos para a direita (<code>n &lt; 0</code>: esquerda) · esvazia</td></tr>
+  <tr><td><code>d.len()</code> · <code>d.is_empty()</code> · <code>d.maxlen()</code> · <code>d.to_list()</code> · <code>x in d</code> · <code>for x in d</code></td><td>tamanho, capacidade (<code>nil</code> = sem limite), cópia em lista, pertença, iteração da frente para trás</td></tr>
+  <tr><td><code>heap.min(key?)</code> · <code>heap.max(key?)</code></td><td>heap mínima / máxima; <code>key</code> opcional: <code>fn(item) =&gt; prioridade</code></td></tr>
+  <tr><td><code>h.push(item)</code> · <code>h.push(item, prioridade)</code></td><td>a prioridade é <code>key(item)</code>, a dada explicitamente (só numa heap sem <code>key</code>) ou o próprio item</td></tr>
+  <tr><td><code>h.pop()</code> · <code>h.pop_with_priority()</code> · <code>h.peek()</code> · <code>h.peek_priority()</code></td><td>retira / lê o primeiro; <code>pop_with_priority</code> devolve <code>(prioridade, item)</code>; <code>nil</code> se vazia</td></tr>
+  <tr><td><code>h.len()</code> · <code>h.is_empty()</code> · <code>h.clear()</code> · <code>h.to_list()</code> · <code>x in h</code></td><td><code>to_list</code> dá os itens pela ordem de <code>pop</code>, sem esvaziar a heap</td></tr>
+</table>
+<p>Uma prioridade é um <code>int</code>, um <code>float</code>, uma <code>str</code> ou um tuplo destes (comparado
+lexicograficamente, como <code>(urgência, nome)</code>). Todas as prioridades de uma heap têm de ter o mesmo tipo
+(<code>int</code> e <code>float</code> contam como o mesmo): misturá-las dá erro <code>E0546</code> em vez de uma
+ordem arbitrária. <code>NaN</code> dá <code>E0534</code>, porque não tem ordem.</p>
+<pre><code>import deque
+import heap
+
+struct Task { name: str, prio: int }
+
+fn main() {
+    let janela = deque.new(maxlen: 3)
+    for x in [10, 20, 30, 40] {
+        janela.push_back(x)                    // o 4.º push devolve 10
+    }
+    print(janela)                              // deque([20, 30, 40])
+    print(janela.pop_front(), janela.back())   // 20 40
+
+    let h = heap.min()
+    h.push("lavar", 2)
+    h.push("comer", 1)
+    h.push("ler", 1)
+    print(h.pop(), h.pop(), h.pop())           // comer ler lavar  (empate: FIFO)
+
+    let t = heap.max(fn(t) =&gt; t.prio)
+    t.push(Task { name: "docs", prio: 1 })
+    t.push(Task { name: "hotfix", prio: 3 })
+    print(t.pop().name)                        // hotfix
+    print(t.pop_with_priority())               // (1, Task { name: docs, prio: 1 })
 }</code></pre>
 
 <!-- ───── hash ───── -->

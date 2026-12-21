@@ -17,8 +17,8 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
     "bpe", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
-    "data", "dataset", "deploy", "dist", "dlpack", "encoding", "error", "flags", "fs",
-    "gguf", "gpt", "hash", "http", "image", "io", "json", "kvcache", "linalg", "llama",
+    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs",
+    "gguf", "gpt", "hash", "heap", "http", "image", "io", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "onnx", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "sample", "sci", "serve", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
@@ -390,6 +390,8 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
+        "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
+        "heap" => Some(module("heap", &[("min", crate::ds::heap_min), ("max", crate::ds::heap_max)])),
         // O módulo `sql` só existe quando o crate é compilado com a feature `sql`.
         // Sem ela, o `load_module` devolve `None` para `"sql"`, mas o interpretador
         // dá um erro dedicado e legível em vez do genérico "unknown module" — ver
@@ -614,6 +616,8 @@ fn call_method_inner(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| crate::ds::deque_method(d, method, args)),
+        "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| crate::ds::heap_method(h, method, args)),
         "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
         #[cfg(feature = "sql")]
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
