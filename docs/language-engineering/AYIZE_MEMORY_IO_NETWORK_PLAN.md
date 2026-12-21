@@ -213,8 +213,9 @@ para tornar visível a transferência que a inferência já faz. Exigiria AEP.
    brutos ao lado (regra do ADR-0010).
 3. **Registo de afirmações verificado pela CI** (`docs/claims.toml`): cada afirmação pública
    (por exemplo "A3: HTTP keep-alive c=256 > Go net/http") aponta para um benchmark e um
-   limiar. A CI corre-o no hardware dedicado; **se a afirmação deixar de se verificar, a CI
-   falha** e a afirmação tem de sair da documentação. É o invariante 5 (doc honesta) aplicado
+   limiar. **Se a afirmação deixar de se verificar, a CI falha** e a afirmação tem de sair da
+   documentação. No arranque, as medições são manuais no M5 Pro antes de cada release e a CI
+   valida os JSON versionados ([ajuste aceite no LE-020](adr/LE-020-provas-publicas-de-desempenho.md#ajuste-aceite-runners-dedicados-adiados)). É o invariante 5 (doc honesta) aplicado
    ao desempenho.
 
 **Regras estatísticas** (mínimas):
@@ -248,7 +249,7 @@ Estimativas em semanas-pessoa (sp), ordem de grandeza.
 
 | Ordem | Trilho | Conteúdo | sp | Prova associada |
 |---|---|---|---|---|
-| 1 | P1 | Runner de provas (`bench compare` + rondas + IC) e o hardware dedicado | 2–4 | todas |
+| 1 | P1 | Runner de provas (`bench compare` + rondas + IC) e validação do `claims.toml` na CI; hardware dedicado adiado (LE-020) | 2–3 | todas |
 | 2 | M0 | B1/B3/B5/B6 (Fase 0.5): guarda de pilha AOT, `catch_unwind`, fecho de sockets | 2–3 | A1 |
 | 3 | M1 | Tipo `bytes` ([LE-021](adr/LE-021-tipo-bytes.md)) + `Rc<str>` + medição de `size_of::<Value>()` | 2–4 | A2, A7 |
 | 4 | M2 | Colector de ciclos (P-MEM-1) + RAII de handles | 4–8 | A1 |

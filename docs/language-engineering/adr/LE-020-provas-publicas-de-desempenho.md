@@ -1,6 +1,6 @@
 # LE-020 — Provas públicas de desempenho: `bench compare`, painel e registo de afirmações
 
-- **Estado:** Proposto
+- **Estado:** Aceite com ajuste (2026-12-21, pelo mantenedor): ver [Ajuste aceite](#ajuste-aceite-runners-dedicados-adiados)
 - **Data:** 2026-12-21
 - **Revisores:** Raschka (dono), Hugunin, Guido
 - **Relacionados:** [ADR-0010](../../adr/0010-energia-medida.md), [LE-016](LE-016-engenharia-de-desempenho.md), [metodologia](../AYIZE_BENCHMARK_METHODOLOGY.md), [plano](../AYIZE_MEMORY_IO_NETWORK_PLAN.md)
@@ -42,10 +42,32 @@ automaticamente** quando deixam de se verificar, qualquer "mais rápido do que G
 3. **Concorrentes honestos:** cada workload tem a versão idiomática da std **e** o tecto do
    ecossistema (Rust: tokio/hyper). O relatório diz contra qual se compara.
 4. **Hardware dedicado:** Linux x86_64 e macOS ARM64 (self-hosted), por release e nightly.
+   *Adiado no arranque*: ver [Ajuste aceite](#ajuste-aceite-runners-dedicados-adiados).
 5. **Painel:** página estática por release com JSON brutos, commit, hardware e versões.
 6. **`docs/claims.toml`:** cada afirmação pública de desempenho tem um id, um benchmark, um
    concorrente, uma plataforma e um limiar. A CI no hardware dedicado verifica-as; uma
    afirmação falsificada **falha a CI** até ser corrigida ou retirada da documentação.
+
+## Ajuste aceite: runners dedicados adiados
+
+Decidido pelo mantenedor ao aceitar. Até haver orçamento para os dois runners dedicados:
+
+- **Onde se mede:** o `ayize bench compare` corre **manualmente** numa máquina fixa (o MacBook M5
+  Pro do mantenedor), parada e ligada à corrente, **antes de cada release**. O JSON resultante
+  fica versionado em `docs/language-engineering/benchmarks/results/` com o commit da release, o
+  hardware e as versões dos compiladores.
+- **Como a CI verifica o `claims.toml`:** a CI (runners gratuitos) **não mede**. Valida que cada
+  afirmação aponta para um JSON existente, que esse JSON passa o limiar com a regra estatística e
+  que foi medido sobre o commit da release ou um commit posterior que não toque nos crates em
+  causa. Se faltar, estiver desactualizado ou falhar o limiar, a CI falha.
+- **Âmbito das afirmações:** só **macOS ARM64**. Não se publica nenhuma afirmação para Linux
+  x86_64 até haver medição nessa plataforma.
+- **Painel:** gerado a partir dos JSON versionados, igual ao previsto.
+- **Reprodução por terceiros:** inalterada. Qualquer pessoa corre o mesmo comando e pode
+  contestar um número com o seu JSON.
+
+**Fim do ajuste:** quando existirem os runners dedicados, vale o ponto 4 da Decisão, e as
+afirmações passam a ser re-medidas por release e nightly.
 
 ## Justificação
 
