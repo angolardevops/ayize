@@ -2723,15 +2723,35 @@ impl<'ctx> Codegen<'ctx> {
         self.module
             .run_passes("default<O2>", &tm, PassBuilderOptions::create())
             .ok()?;
-        let engine = self
-            .module
-            .create_jit_execution_engine(OptimizationLevel::None)
-            .ok()?;
+        // Liga o MCJIT EXPLICITAMENTE. O registo do MCJIT no LLVM é um construtor estático
+        // que nada referencia: com `lto = "thin"` (perfil release) o linker descartava-o e
+        // `LLVMCreateJITCompilerForModule` falhava ("JIT has not been linked in"). Chamar
+        // `LLVMLinkInMCJIT` cria a referência que o mantém no binário. É idempotente.
+        inkwell::execution_engine::ExecutionEngine::link_in_mc_jit();
+
+        // O engine é criado sobre uma CÓPIA do módulo, não sobre `self.module`. Motivo: o
+        // `LLVMCreateJITCompilerForModule` fica dono do módulo MESMO QUANDO FALHA (o
+        // `EngineBuilder` destrói-o), mas o inkwell 0.5 não o regista nesse caminho de erro —
+        // o `Drop` do `Module` voltava a destruí-lo (double free → SIGSEGV em
+        // `LLVMContext::removeModule`). Com a cópia, um erro só exige esquecer a cópia (já
+        // libertada pelo LLVM) e cair no interpretador; `self.module` fica intacto.
+        // O `Clone` do inkwell faz `assert!` sobre `verify()` — verificar antes para que um
+        // módulo inválido caia no interpretador em vez de entrar em pânico.
+        self.module.verify().ok()?;
+        let jit_module = self.module.clone();
+        let engine = match jit_module.create_jit_execution_engine(OptimizationLevel::None) {
+            Ok(e) => e,
+            Err(_) => {
+                // SAFETY-adjacent: o LLVM já libertou este módulo; dropá-lo seria double free.
+                std::mem::forget(jit_module);
+                return None;
+            }
+        };
 
         // Resolve os símbolos do runtime nativo (`ayize_rt_*`) para os endereços das fns
         // Rust do crate `ayize-rt` (strings/print). Sem isto, um `main` que use strings/
-        // `print` falharia a resolução no JIT.
-        bind_runtime(&engine, &self.module)?;
+        // `print` falharia a resolução no JIT. Usa o módulo de que o engine é dono.
+        bind_runtime(&engine, &jit_module)?;
 
         // Limpa o flag de erro DINÂMICO (estado global do runtime, partilhado in-process com
         // este teste/CLI) antes de correr `main` — para que um erro de uma execução anterior

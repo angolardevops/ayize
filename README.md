@@ -239,10 +239,10 @@ $ cargo install --path crates/ayize-cli --features gpu-cuda --force   # ou --fea
 $ ayize run examples/stdlib/train_gpu.az
 ```
 
-JIT LLVM (requer LLVM 18 e LTO desligado):
+JIT LLVM (requer LLVM 18):
 
 ```console
-$ LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 CARGO_PROFILE_RELEASE_LTO=off \
+$ LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 \
     cargo install --path crates/ayize-cli --features jit --force
 $ ayize run --jit examples/fib.az
 ```

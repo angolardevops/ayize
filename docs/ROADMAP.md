@@ -87,9 +87,9 @@ Milestones realistas (caminho híbrido, como o JVM/V8):
    `None` → cai no interpretador. Validado contra o interpretador (fib → 55,
    factorial → 720). Feature opcional `llvm`.
    - **Ligado ao CLI:** `ayize run --jit ficheiro.az` tenta o JIT e cai no
-     interpretador se fora do subset (modo híbrido). Build: feature `jit` **com LTO
-     desligado** (`CARGO_PROFILE_RELEASE_LTO=off`) — o JIT do LLVM segfaulta com
-     thin-LTO (interação conhecida; um `build.rs` avisa).
+     interpretador se fora do subset (modo híbrido). Build: feature `jit` (funciona com o
+     thin-LTO do perfil release: o `jit_engine` liga o MCJIT explicitamente — antes o LTO
+     descartava-o e o caminho de erro do inkwell dava double free/SIGSEGV).
 2. ✅ **Mais do subset** — `while`/`loop` (+`break`/`continue`), **mutação** (allocas),
    **aritmética verificada** (`+`/`-`/`*` overflow `E0521`; `/`/`%` divisão-por-zero
    e `MIN/-1` `E0501` — flag global → fallback fiel), e **`float`** (codegen tipado

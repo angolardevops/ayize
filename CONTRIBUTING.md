@@ -43,9 +43,8 @@ A matriz de CI tem ainda: `conformance` (AEP-2), `jit-equiv` (AEP-5, com LLVM 18
 
 > **Features opcionais (GPU/JIT):** `gpu-wgpu` (em `ayize-hal`) e `llvm`/`jit`
 > (backend compilado) são opcionais e fora do build base/CI. O backend JIT requer o
-> LLVM 18 e **LTO desligado** ao construir (o JIT do LLVM segfaulta com thin-LTO):
-> `LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 CARGO_PROFILE_RELEASE_LTO=off cargo install
-> --path crates/ayize-cli --features jit`.
+> LLVM 18:
+> `LLVM_SYS_181_PREFIX=/usr/lib/llvm-18 cargo install --path crates/ayize-cli --features jit`.
 
 > **Formatação:** o `cargo fmt` **não** está enforçado na CI por agora. Alguns
 > ficheiros têm alinhamento manual deliberado (ex.: o `enum Token` em
