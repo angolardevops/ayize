@@ -93,6 +93,23 @@ JIT inclui compilar o programa com LLVM em cada execução (≈ 18–25 ms fixos
 6. **Memória:** o interpretador custa ≈ 18 MiB de base. É ≈ 4× o Go e ≈ 11× o Rust, aceitável
    para uma ferramenta. O AOT fica igual ao Rust.
 
+## 7. Rede (HTTP "hello")
+
+3 rondas × 5 s, ordem rotativa, pausa de 35 s para o `TIME_WAIT`. Detalhe, tabela completa e
+discussão no [plano de memória, I/O e rede §1.3](AYIZE_MEMORY_IO_NETWORK_PLAN.md). Dados:
+[`results/2026-12-21-m5pro-net-3rounds.jsonl`](benchmarks/results/2026-12-21-m5pro-net-3rounds.jsonl).
+Reprodução: `benchmarks/net/run_net.sh` + `summarize.py`.
+
+| Modo | Ayize | Go `net/http` | Rust std |
+|---|---:|---:|---:|
+| close, c=32 (req/s, mediana) | 25 410 | 25 148 | 26 542 |
+| keep-alive, c=256 (req/s, mediana) | 26 998 (sem keep-alive) | 159 465 | 156 614 |
+| keep-alive, c=256 (p99) | 69 ms | 5,3 ms | 4,2 ms |
+| RSS do servidor | 18,5 MiB | até 32,5 MiB | até 8,2 MiB |
+
+Não há tokio/hyper nesta linha de base (dependências externas); entram no
+[LE-020](adr/LE-020-provas-publicas-de-desempenho.md) como tecto do Rust.
+
 ## 6. Reprodução
 
 ```console

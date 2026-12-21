@@ -23,7 +23,8 @@
 | [AYIZE_IMPLEMENTATION_ROADMAP.md](AYIZE_IMPLEMENTATION_ROADMAP.md) | Fases 0–7 reordenadas, esforço, critérios |
 | [AYIZE_PRODUCTION_READINESS.md](AYIZE_PRODUCTION_READINESS.md) | Veredicto e critérios mínimos |
 | [AYIZE_DIFFERENTIATION_REPORT.md](AYIZE_DIFFERENTIATION_REPORT.md) | Diferenciações classificadas |
-| [adr/](adr/README.md) | LE-001 … LE-018 |
+| [AYIZE_MEMORY_IO_NETWORK_PLAN.md](AYIZE_MEMORY_IO_NETWORK_PLAN.md) | Plano de implementação: segurança de memória ao nível do Rust, uso de memória, I/O e rede contra Go e Rust, com provas ao vivo |
+| [adr/](adr/README.md) | LE-001 … LE-021 |
 | [evidence/](evidence/) | Relatórios de auditoria por subsistema + sondas de concorrência |
 | [benchmarks/](benchmarks/) | Código, runner, resultados brutos |
 

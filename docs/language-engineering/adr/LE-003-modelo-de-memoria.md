@@ -100,3 +100,18 @@ A decisão só passa a **Aceite** depois de um protótipo no interpretador mostr
 - P-MEM-1 falha os limiares de pausa ou de regressão: reavaliar a opção B (GC tracing) com um
   protótipo comparável.
 - O AOT passa a partilhar memória entre threads: reavaliar o refcount atómico.
+
+## Adenda (2026-12-21): RC preciso com inferência de propriedade
+
+Pedido do mantenedor: *"a gestão de memória segura do Rust e optimização no uso de memória"*. A
+decisão B′ mantém-se (RC + colector de ciclos + RAII). Acrescenta, **no AOT**, as técnicas que
+aproximam o uso de memória do Rust sem ownership na superfície:
+
+- **RC preciso (Perceus)**, com `drop` na última utilização (Reinking et al., PLDI 2021);
+- **inferência de borrowing** nos parâmetros (Ullrich & de Moura, IFL 2019, Lean 4);
+- **reuse analysis**;
+- **mutação in-place por unicidade** e **move-on-send**, nos dois tiers.
+
+O colector de ciclos passa a ser o *backstop*. Critérios adicionais: pico de RSS do AOT ≤ 1,2× o
+do Rust no mesmo algoritmo, e número de `retain`/`release` executados medido antes e depois.
+Detalhe e sequência: [plano de memória, I/O e rede §2](../AYIZE_MEMORY_IO_NETWORK_PLAN.md).

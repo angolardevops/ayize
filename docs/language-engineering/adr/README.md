@@ -1,4 +1,4 @@
-# ADRs de engenharia de linguagem (LE-001 – LE-018)
+# ADRs de engenharia de linguagem (LE-001 – LE-021)
 
 Este conjunto regista as decisões **estruturais da linguagem**: tipos, memória, concorrência,
 runtime, compilador, toolchain e especificação. Resultam da
@@ -47,6 +47,9 @@ específico até o Steering Committee decidir.
 | [LE-016](LE-016-engenharia-de-desempenho.md) | Engenharia de desempenho | Perfilar; slots resolvidos; protótipo bytecode vs closures; alvo = paridade com CPython | P2 | — |
 | [LE-017](LE-017-developer-experience.md) | Developer Experience | LSP (hover, goto-def, rename); `test` sem `main`; `doctor`/`remove`/`clean`; sem duplicados | P1 / P2 | LE-007 |
 | [LE-018](LE-018-especificacao-da-linguagem.md) | Especificação da linguagem | SPEC v0.3 a partir do parser; EBNF testada; conformance normativa | P1 | — |
+| [LE-019](LE-019-runtime-de-rede.md) | Runtime de rede | Ligações como máquinas de estado em Rust, event loop por núcleo, keep-alive, handler `.az` por pedido num interpretador por worker | P1 | LE-021, LE-006 (RAII) |
+| [LE-020](LE-020-provas-publicas-de-desempenho.md) | Provas públicas de desempenho | `ayize bench compare` + hardware dedicado + painel + `claims.toml` verificado pela CI | P1 | LE-016 |
+| [LE-021](LE-021-tipo-bytes.md) | Tipo `bytes` | `Rc<[u8]>` com fatias sem cópia; substitui `list<int>` (≈ 54 B/byte medido) | P1 | LE-015 |
 
 ## Ordem sugerida de decisão
 
@@ -56,4 +59,5 @@ específico até o Steering Committee decidir.
 4. **LE-002** (tipos)
 5. **LE-005** / **LE-006** M:N
 6. **LE-007**
-7. restantes
+7. **LE-020** (provas) antes de qualquer afirmação comparativa; depois **LE-021** e **LE-019** ([plano de memória, I/O e rede](../AYIZE_MEMORY_IO_NETWORK_PLAN.md))
+8. restantes
