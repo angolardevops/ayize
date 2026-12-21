@@ -1,0 +1,110 @@
+# Fuzzing com cobertura guiada (cargo-fuzz / libFuzzer) dos parsers de input não-confiável.
+#
+# Crate só de dev/CI: NÃO é membro do workspace (o `[workspace]` vazio abaixo isola-o) e
+# nada do binário `ayize` depende dele — o utilizador final não recebe libFuzzer.
+# Precisa de nightly (`-Zsanitizer`):  cargo +nightly fuzz run <alvo>   (ver fuzz/README.md)
+[package]
+name = "ayize-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ayize-lexer = { path = "../crates/ayize-lexer" }
+ayize-parser = { path = "../crates/ayize-parser" }
+# `sql` liga o leitor SQLite (alvo `sqlite`).
+ayize-stdlib = { path = "../crates/ayize-stdlib", features = ["sql"] }
+
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "json"
+path = "fuzz_targets/json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "toml"
+path = "fuzz_targets/toml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "yaml"
+path = "fuzz_targets/yaml.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "csv"
+path = "fuzz_targets/csv.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gguf"
+path = "fuzz_targets/gguf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "onnx"
+path = "fuzz_targets/onnx.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "safetensors"
+path = "fuzz_targets/safetensors.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "checkpoint"
+path = "fuzz_targets/checkpoint.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "az_parse"
+path = "fuzz_targets/az_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "spm"
+path = "fuzz_targets/spm.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bpe"
+path = "fuzz_targets/bpe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sqlite"
+path = "fuzz_targets/sqlite.rs"
+test = false
+doc = false
+bench = false

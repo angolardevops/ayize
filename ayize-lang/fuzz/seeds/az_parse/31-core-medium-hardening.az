@@ -1,0 +1,134 @@
+// Auditoria 2026-12 (achados MÉDIOS do núcleo). Os casos de ERRO (E0558 mutação de
+// captura em parallel, E0559 limites de alocação, E0565 close duplo, sql.sqlite com
+// -wal) estão nos testes unitários de ayize-interp: a suite exige programas que
+// terminem com sucesso.
+import e2e
+import time
+import parallel
+import queue
+import math
+
+// #12 — Map: ordem de inserção preservada; reatribuir mantém a posição; remover e
+// voltar a inserir vai para o fim (lookup O(1) por baixo).
+fn mapas() {
+    let m = {"b": 1, "a": 2, "b": 3}
+    print(m)
+    m["c"] = 4
+    m["a"] = 20
+    print(m.keys())
+    print(m.remove("b"))
+    m["b"] = 5
+    print(m)
+    m["a"] += 1
+    print(m["a"])
+    print(m.get("zz"))
+    print("c" in m)
+    m.merge({"d": 6, "a": 0})
+    print(m)
+    let big = {}
+    for i in 0..50000 { big["k${i}"] = i }
+    print(len(big))
+    print(big["k49999"])
+}
+
+// #12 — Set: pertença por igualdade de valor (0.0 == -0.0; 1 != 1.0; listas por
+// conteúdo), ordem de inserção preservada.
+fn conjuntos() {
+    let s = set{3, 1, 3, 2}
+    print(s)
+    print(s.add(1.0))
+    print(s.add(-0.0))
+    print(s.add(0.0))
+    print(s.add([1, 2]))
+    print(s.add([1, 2]))
+    print(s.contains([1, 2]))
+    print(s.remove(3))
+    print(s.contains(3))
+    print(s.to_list())
+    let t = set{}
+    for i in 0..50000 { t.add(i % 1000) }
+    print(len(t))
+    print(set{1, 2, 3}.union(set{3, 4}))
+    print(set{1, 2, 3}.inter(set{2, 3, 4}))
+    print(set{1, 2, 3}.diff(set{2}))
+}
+
+// #12 — s[i] por carácter: ASCII directo, não-ASCII com índice em cache.
+fn strings() {
+    let a = "x".repeat(100) + "yz"
+    print(a[0] + a[100] + a[-1])
+    let u = "é".repeat(70) + "ñ"
+    print(u[0] + u[70] + u[-1] + u[-2])
+    print(a[101] + u[69])
+    let mut n = 0
+    for i in 0..20000 { if a[i % 102] == "x" { n = n + 1 } }
+    print(n)
+}
+
+// LOW — NaN ordena para o fim (nos dois sentidos); min/max propagam NaN.
+fn numeros() {
+    let nan = math.nan
+    print([3.0, nan, 1.0, 2.0].sort())
+    print([3.0, nan, 1.0, 2.0].sort_desc())
+    print([2.0, nan, 1.0].sort_by(fn(x) => x))
+    print([1.0, nan, 3.0].max())
+    print([1.0, nan, 3.0].min())
+    print([1.0, 2.5].max())
+    print([7, 2, 9].min())
+    // LOW — i64::MIN é um literal válido (antes nem lexava).
+    let lo = -9223372036854775808
+    print(lo)
+    print(lo == -9223372036854775807 - 1)
+    match lo {
+        -9223372036854775808 => print("padrão i64::MIN"),
+        _ => print("não"),
+    }
+    print("ab".repeat(3))
+    print(len(0..1000))
+}
+
+// #8 — parallel: mutar uma variável LOCAL da função é permitido; devolver por
+// uma `queue` (handle partilhado) é o caminho para fora.
+fn paralelo() {
+    let r = parallel.map([1, 2, 3], fn(x) {
+        let acc = []
+        acc.push(x)
+        acc.push(x * 10)
+        return acc
+    })
+    print(r)
+    let q = queue.new()
+    let t = parallel.go(fn() {
+        q.push(42)
+        return 1
+    })
+    print(t.wait())
+    print(q.pop())
+}
+
+// Scheduler — e2e.shell (espera pelo processo) liberta o token: as outras
+// tarefas correm enquanto o comando dura.
+fn lenta(c) {
+    let r = e2e.shell("sleep 1")
+    c <- r.exit_code
+}
+
+fn rapida(c) {
+    c <- "rápida"
+}
+
+fn main() {
+    mapas()
+    conjuntos()
+    strings()
+    numeros()
+    paralelo()
+    let t0 = time.unix_millis()
+    let a = chan(1)
+    let b = chan(1)
+    spawn lenta(a)
+    spawn rapida(b)
+    print(<- b)
+    print(time.unix_millis() - t0 < 500)
+    print(<- a)
+}
