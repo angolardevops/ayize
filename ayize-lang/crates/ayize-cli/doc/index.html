@@ -2239,7 +2239,7 @@ especiais do ficheiro (<code>&lt;|endoftext|&gt;</code> no GPT-2 vira o id 50256
 tokens de controlo. O pré-tokenizador vem do ficheiro: o do GPT-2 e o do Llama-3 são
 reconhecidos, e qualquer outro (ou um <code>normalizer</code>) dá erro ao carregar.
 <code>encode</code> não acrescenta o BOS (<code>&lt;|begin_of_text|&gt;</code> = 128000 no
-Llama-3): junta-o à mão. Validado contra o HuggingFace com o GPT-2, o Llama-3 e o Llama-3.1: os mesmos ids e os
+Llama-3): junta-o à mão. Validado contra o HuggingFace com o GPT-2 e o Llama-3, 3.1 e 3.2: os mesmos ids e os
 mesmos pedaços em todos os casos (132 620 textos no Llama-3, incluindo todo o Unicode até
 U+2FFFF e cada token do vocabulário), ver <code>docs/VALIDACAO.md</code>.</p>
 <pre><code>import bpe
