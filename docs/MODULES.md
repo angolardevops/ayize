@@ -900,8 +900,10 @@ Conversão texto ↔ ids de tokens (nível de caráter e BPE).
 
 ### `bpe`
 Carrega um tokenizer **BPE byte-level real** do HuggingFace (`tokenizer.json` —
-GPT-2/Llama-3/…). `encode`/`decode` validados **bit-a-bit** contra a lib `tokenizers`
-(AEP-14). É a ponte texto↔ids para usar um modelo do ecossistema de ponta a ponta.
+GPT-2 ou Llama-3). `encode`/`decode` validados **bit-a-bit** contra a lib `tokenizers`
+(AEP-14). É a ponte texto↔ids para usar um modelo do ecossistema de ponta a ponta. O
+pré-tokenizador vem do ficheiro: são reconhecidos o do GPT-2 e o do Llama-3. Um ficheiro com
+outro pré-tokenizador ou com `normalizer` (por exemplo, o do Qwen2) dá erro ao carregar.
 
 | Função | Descrição |
 |---|---|
@@ -912,8 +914,9 @@ GPT-2/Llama-3/…). `encode`/`decode` validados **bit-a-bit** contra a lib `toke
 
 `encode` reconhece os tokens especiais do ficheiro (`added_tokens`, ex.: `<|endoftext|>` → 50256
 no GPT-2), como o `tokenizers`. `encode_ordinary` trata-os como texto comum: usa-o para texto de
-utilizadores, para que ninguém injecte um token de controlo. Validação contra o HuggingFace em
-[VALIDACAO.md](VALIDACAO.md#tokenizer-bpe-do-gpt-2-2026-12-21).
+utilizadores, para que ninguém injecte um token de controlo. `encode` não acrescenta o BOS do
+`post_processor` (`<|begin_of_text|>` = 128000 no Llama-3): junta-o à mão. Validação contra o
+HuggingFace em [VALIDACAO.md](VALIDACAO.md#tokenizer-bpe-do-llama-3-2026-12-21).
 
 ### `spm`
 Carrega um tokenizer **SentencePiece** (`tokenizer.model` — Llama-1/2, Mistral), modo

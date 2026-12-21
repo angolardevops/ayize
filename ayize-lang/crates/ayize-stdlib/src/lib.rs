@@ -7,6 +7,7 @@
 
 pub mod autograd;
 pub mod bpe;
+pub mod unicode_tables;
 pub mod chat;
 pub mod checkpoint;
 #[cfg(feature = "parquet")]

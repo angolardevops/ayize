@@ -1,7 +1,10 @@
 //! Tokenizer **BPE byte-level** (o formato `tokenizer.json` do HuggingFace, usado por
-//! GPT-2/Llama-3/…). Lê o vocabulário e as *merges*, faz a pré-tokenização GPT-2, o
-//! mapeamento byte→unicode, e aplica as *merges* por ordem de rank — o algoritmo exato
-//! do `tokenizers`/GPT-2. Sem dependências (parser JSON próprio).
+//! GPT-2 e Llama-3). Lê o vocabulário e as *merges*, faz a pré-tokenização que o ficheiro
+//! declara (a do GPT-2 ou a do Llama-3; qualquer outra é recusada), o mapeamento
+//! byte→unicode, e aplica as *merges* por ordem de rank — o algoritmo exato do
+//! `tokenizers`/GPT-2, incluindo o `ignore_merges` do Llama-3. As classes `\p{L}`/`\p{N}`/`\s`
+//! das regexes vêm de [`crate::unicode_tables`], geradas a partir do Oniguruma do `tokenizers`.
+//! Sem dependências (parser JSON próprio). Não aplica o `post_processor` (o BOS do Llama-3).
 //!
 //! Os `added_tokens` do `tokenizer.json` (ex.: `<|endoftext|>` no GPT-2) são reconhecidos
 //! como unidades atómicas por [`Bpe::encode`], como faz o `tokenizers` por omissão. Para
@@ -14,6 +17,7 @@
 //! ponte texto↔ids de um tokenizer real do ecossistema.
 
 use crate::json::{self, Json};
+use crate::unicode_tables;
 use std::collections::HashMap;
 
 pub struct Bpe {
@@ -24,6 +28,67 @@ pub struct Bpe {
     char_to_byte: HashMap<char, u8>,
     /// `added_tokens` (conteúdo, id), do mais longo para o mais curto.
     added: Vec<(String, u32)>,
+    /// Que regex de pré-tokenização o `tokenizer.json` declara.
+    pretok: PreTok,
+    /// `model.ignore_merges` (Llama-3): uma *piece* que já está inteira no vocabulário vira
+    /// esse id sem passar pelas *merges* — o resultado pode diferir do BPE puro.
+    ignore_merges: bool,
+}
+
+/// Os pré-tokenizadores reconhecidos. Qualquer outro é recusado no carregamento: aplicar o
+/// do GPT-2 a um tokenizer que declara outra regex dava ids errados sem erro nenhum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreTok {
+    /// `ByteLevel` com `use_regex: true` (GPT-2, RoBERTa, …).
+    Gpt2,
+    /// `Split` com a regex do Llama-3 + `ByteLevel` sem regex.
+    Llama3,
+}
+
+/// A regex de pré-tokenização do Llama-3 (e 3.1/3.2/3.3), tal como vem no `tokenizer.json`.
+pub const LLAMA3_PATTERN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
+/// `ByteLevel` sem prefixo de espaço, com ou sem a regex do GPT-2.
+fn is_byte_level(p: &Json, use_regex: bool) -> bool {
+    matches!(p.get("type"), Some(Json::Str(t)) if t == "ByteLevel")
+        && !matches!(p.get("add_prefix_space"), Some(Json::Bool(true)))
+        && match p.get("use_regex") {
+            Some(Json::Bool(b)) => *b == use_regex,
+            None => use_regex, // o `tokenizers` assume `true`
+            _ => false,
+        }
+}
+
+fn parse_pretok(p: Option<&Json>) -> Result<PreTok, String> {
+    let unsupported = || {
+        "tokenizer.json: unsupported `pre_tokenizer` (only the GPT-2 ByteLevel and the Llama-3 Split+ByteLevel are)"
+            .to_string()
+    };
+    let p = match p {
+        None | Some(Json::Null) => return Ok(PreTok::Gpt2),
+        Some(p) => p,
+    };
+    if is_byte_level(p, true) {
+        return Ok(PreTok::Gpt2);
+    }
+    let seq = match (p.get("type"), p.get("pretokenizers")) {
+        (Some(Json::Str(t)), Some(Json::Array(v))) if t == "Sequence" && v.len() == 2 => v,
+        _ => return Err(unsupported()),
+    };
+    let split = &seq[0];
+    let pattern_ok = matches!(
+        split.get("pattern").and_then(|x| x.get("Regex")),
+        Some(Json::Str(r)) if r == LLAMA3_PATTERN
+    );
+    let split_ok = matches!(split.get("type"), Some(Json::Str(t)) if t == "Split")
+        && pattern_ok
+        && matches!(split.get("behavior"), Some(Json::Str(b)) if b == "Isolated")
+        && !matches!(split.get("invert"), Some(Json::Bool(true)));
+    if split_ok && is_byte_level(&seq[1], false) {
+        Ok(PreTok::Llama3)
+    } else {
+        Err(unsupported())
+    }
 }
 
 impl Bpe {
@@ -55,6 +120,17 @@ impl Bpe {
             Some(Json::Array(a)) => a,
             _ => return Err("tokenizer.json: falta `model.merges`".into()),
         };
+        for k in ["continuing_subword_prefix", "end_of_word_suffix", "dropout"] {
+            // `""` é o mesmo que ausente (o `save_pretrained` do GPT-2 grava assim).
+            if !matches!(model.get(k), None | Some(Json::Null)) && !matches!(model.get(k), Some(Json::Str(x)) if x.is_empty()) {
+                return Err(format!("tokenizer.json: `model.{k}` is not supported"));
+            }
+        }
+        let ignore_merges = matches!(model.get("ignore_merges"), Some(Json::Bool(true)));
+        if !matches!(j.get("normalizer"), None | Some(Json::Null)) {
+            return Err("tokenizer.json: a `normalizer` is not supported".into());
+        }
+        let pretok = parse_pretok(j.get("pre_tokenizer"))?;
         let mut ranks = HashMap::with_capacity(merges.len());
         for (rank, m) in merges.iter().enumerate() {
             let (a, b) = match m {
@@ -92,7 +168,7 @@ impl Bpe {
         }
         added.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         let (byte_to_char, char_to_byte) = byte_level_maps();
-        Ok(Bpe { vocab, decoder, ranks, byte_to_char, char_to_byte, added })
+        Ok(Bpe { vocab, decoder, ranks, byte_to_char, char_to_byte, added, pretok, ignore_merges })
     }
 
     /// Texto → ids, como o `tokenizers` por omissão: os `added_tokens` (ex.: `<|endoftext|>`)
@@ -124,13 +200,19 @@ impl Bpe {
     }
 
     /// Texto → ids **sem** reconhecer os `added_tokens`: `<|endoftext|>` escrito no texto é
-    /// tokenizado como texto comum. Pré-tokeniza (GPT-2), converte cada *piece* em chars
-    /// byte-level, aplica as *merges* e mapeia para ids.
+    /// tokenizado como texto comum. Pré-tokeniza (com a regex que o `tokenizer.json` declara),
+    /// converte cada *piece* em chars byte-level, aplica as *merges* e mapeia para ids.
     pub fn encode_ordinary(&self, text: &str) -> Result<Vec<u32>, String> {
         let mut ids = Vec::new();
-        for piece in gpt2_split(text) {
+        for piece in self.pre_tokenize(text) {
             let mut symbols: Vec<String> =
                 piece.bytes().map(|b| self.byte_to_char[b as usize].to_string()).collect();
+            if self.ignore_merges {
+                if let Some(&id) = self.vocab.get(&symbols.concat()) {
+                    ids.push(id);
+                    continue;
+                }
+            }
             self.merge(&mut symbols);
             for sym in symbols {
                 match self.vocab.get(&sym) {
@@ -155,6 +237,19 @@ impl Bpe {
         // Lossy: ids arbitrários (saída de um modelo) podem dar bytes não-UTF-8 — como
         // os tokenizers reais, decodifica com U+FFFD em vez de rebentar.
         Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// As *pieces* em que o texto é cortado antes do BPE (útil para validar contra o
+    /// `pre_tokenize_str` do `tokenizers`).
+    pub fn pre_tokenize(&self, text: &str) -> Vec<String> {
+        match self.pretok {
+            PreTok::Gpt2 => gpt2_split(text),
+            PreTok::Llama3 => llama3_split(text),
+        }
+    }
+
+    pub fn pre_tokenizer(&self) -> PreTok {
+        self.pretok
     }
 
     pub fn vocab_size(&self) -> usize {
@@ -237,9 +332,9 @@ fn byte_level_maps() -> ([char; 256], HashMap<char, u8>) {
 fn gpt2_split(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
-    let is_l = |c: char| c.is_alphabetic();
-    let is_n = |c: char| c.is_numeric();
-    let is_s = |c: char| c.is_whitespace();
+    let is_l = unicode_tables::is_letter;
+    let is_n = unicode_tables::is_number;
+    let is_s = unicode_tables::is_space;
     let other = |c: char| !is_s(c) && !is_l(c) && !is_n(c);
     let mut out = Vec::new();
     let mut i = 0;
@@ -296,6 +391,103 @@ fn gpt2_split(text: &str) -> Vec<String> {
         }
         out.push(chars[run_start..j].iter().collect());
         i = j;
+    }
+    out
+}
+
+/// Pré-tokenizador do Llama-3: um scanner que reproduz [`LLAMA3_PATTERN`] alternativa a
+/// alternativa, pela ordem da regex (a primeira que casa ganha, como no Oniguruma):
+///
+/// 1. `(?i:'s|'t|'re|'ve|'m|'ll|'d)`: contrações, sem distinguir maiúsculas;
+/// 2. `[^\r\n\p{L}\p{N}]?\p{L}+`: letras, com um carácter líder opcional (espaço, tab,
+///    pontuação) que não seja letra, número nem CR/LF;
+/// 3. `\p{N}{1,3}`: números em grupos de até 3 dígitos;
+/// 4. ` ?[^\s\p{L}\p{N}]+[\r\n]*`: pontuação, com espaço líder e as quebras de linha
+///    a seguir;
+/// 5. `\s*[\r\n]+`: espaços até à última quebra de linha do run;
+/// 6. `\s+(?!\S)`: espaços, deixando o último para a *piece* seguinte;
+/// 7. `\s+`.
+fn llama3_split(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let is_l = unicode_tables::is_letter;
+    let is_n = unicode_tables::is_number;
+    let is_s = unicode_tables::is_space;
+    let is_nl = |c: char| c == '\r' || c == '\n';
+    let other = |c: char| !is_s(c) && !is_l(c) && !is_n(c);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        let c = chars[i];
+        let at = |k: usize| chars.get(k).copied();
+        let end = 'm: {
+            // 1. contrações.
+            if c == '\'' {
+                let a = at(i + 1).map(|x| x.to_ascii_lowercase());
+                let b = at(i + 2).map(|x| x.to_ascii_lowercase());
+                match (a, b) {
+                    (Some('s' | 't' | 'm' | 'd'), _) => break 'm i + 2,
+                    (Some('r'), Some('e')) | (Some('v'), Some('e')) | (Some('l'), Some('l')) => break 'm i + 3,
+                    _ => {}
+                }
+            }
+            // 2. letras com líder opcional.
+            let letters_from = if is_l(c) {
+                Some(i)
+            } else if !is_nl(c) && !is_n(c) && at(i + 1).is_some_and(is_l) {
+                Some(i + 1)
+            } else {
+                None
+            };
+            if let Some(mut j) = letters_from {
+                while j < n && is_l(chars[j]) {
+                    j += 1;
+                }
+                break 'm j;
+            }
+            // 3. até 3 números.
+            if is_n(c) {
+                let mut j = i;
+                while j < n && j < i + 3 && is_n(chars[j]) {
+                    j += 1;
+                }
+                break 'm j;
+            }
+            // 4. pontuação (com espaço líder) e as quebras de linha que se lhe seguem.
+            let punct_from = if other(c) {
+                Some(i)
+            } else if c == ' ' && at(i + 1).is_some_and(other) {
+                Some(i + 1)
+            } else {
+                None
+            };
+            if let Some(mut j) = punct_from {
+                while j < n && other(chars[j]) {
+                    j += 1;
+                }
+                while j < n && is_nl(chars[j]) {
+                    j += 1;
+                }
+                break 'm j;
+            }
+            // Daqui em diante `c` é espaço: o run vai de `i` a `k`.
+            let mut k = i;
+            while k < n && is_s(chars[k]) {
+                k += 1;
+            }
+            // 5. até à última quebra de linha do run.
+            if let Some(p) = (i..k).rev().find(|&p| is_nl(chars[p])) {
+                break 'm p + 1;
+            }
+            // 6. `\s+(?!\S)`: o run todo no fim do texto; senão, menos o último.
+            if k == n || k - 1 > i {
+                break 'm if k == n { k } else { k - 1 };
+            }
+            // 7. `\s+`.
+            k
+        };
+        out.push(chars[i..end].iter().collect());
+        i = end;
     }
     out
 }
@@ -454,4 +646,70 @@ mod tests {
         assert!(err.contains("lstrip"), "{err}");
     }
 
+
+    /// Um tokenizer mínimo escrito à mão: `a b c` com uma só *merge* (`a b`) e `abc` no vocabulário.
+    fn tiny(ignore_merges: bool, pre_tokenizer: &str, normalizer: &str) -> String {
+        format!(
+            r#"{{"normalizer":{normalizer},"pre_tokenizer":{pre_tokenizer},"added_tokens":[],
+            "model":{{"type":"BPE","ignore_merges":{ignore_merges},
+            "vocab":{{"a":0,"b":1,"c":2,"ab":3,"abc":4}},"merges":["a b"]}}}}"#
+        )
+    }
+
+    fn llama3_pretok() -> String {
+        let pat = LLAMA3_PATTERN.replace('\\', "\\\\");
+        format!(
+            r#"{{"type":"Sequence","pretokenizers":[{{"type":"Split","pattern":{{"Regex":"{pat}"}},"behavior":"Isolated","invert":false}},{{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":true,"use_regex":false}}]}}"#
+        )
+    }
+
+    #[test]
+    fn ignore_merges_usa_a_piece_inteira_se_estiver_no_vocabulario() {
+        // Só com a merge `a b`, o BPE puro dá `ab` + `c`; com `ignore_merges` (Llama-3), `abc`.
+        let bpe = Bpe::from_json(&tiny(false, "null", "null")).unwrap();
+        assert_eq!(bpe.encode("abc").unwrap(), vec![3, 2]);
+        let bpe = Bpe::from_json(&tiny(true, "null", "null")).unwrap();
+        assert_eq!(bpe.encode("abc").unwrap(), vec![4]);
+    }
+
+    #[test]
+    fn pre_tokenizer_llama3_corta_como_o_huggingface() {
+        // Pieces de `pre_tokenize_str` do tokenizer.json do Llama-3 (tokenizers 0.22.2).
+        let bpe = Bpe::from_json(&tiny(true, &llama3_pretok(), "null")).unwrap();
+        assert_eq!(bpe.pre_tokenizer(), PreTok::Llama3);
+        let cases: [(&str, &[&str]); 3] = [
+            (
+                "I'M here's 1234567!\r\n\n  x",
+                &["I", "'M", " here", "'s", " ", "123", "456", "7", "!\r\n\n", " ", " x"],
+            ),
+            ("  hello\tworld?!\n\nfoo   ", &[" ", " hello", "\tworld", "?!\n\n", "foo", "   "]),
+            // As marcas combinantes do devanágari não são `\p{L}`; o numeral romano é `\p{N}`.
+            ("हिन्दी Ⅻ 3.14", &["ह", "िन", "्द", "ी", " ", "Ⅻ", " ", "3", ".", "14"]),
+        ];
+        for (text, want) in cases {
+            assert_eq!(bpe.pre_tokenize(text), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn pre_tokenizer_ou_normalizer_desconhecidos_sao_recusados() {
+        let other = r#"{"type":"Whitespace"}"#;
+        assert!(Bpe::from_json(&tiny(false, other, "null")).err().unwrap_or_default().contains("pre_tokenizer"));
+        let regex = llama3_pretok().replace("{1,3}", "+");
+        assert!(Bpe::from_json(&tiny(false, &regex, "null")).err().unwrap_or_default().contains("pre_tokenizer"));
+        let prefix = r#"{"type":"ByteLevel","add_prefix_space":true,"use_regex":true}"#;
+        assert!(Bpe::from_json(&tiny(false, prefix, "null")).is_err());
+        let nfc = r#"{"type":"NFC"}"#;
+        assert!(Bpe::from_json(&tiny(false, "null", nfc)).err().unwrap_or_default().contains("normalizer"));
+    }
+
+    #[test]
+    fn classes_unicode_sao_as_do_oniguruma_e_nao_as_do_rust() {
+        use crate::unicode_tables::{is_letter, is_number, is_space};
+        assert!(is_letter('ह') && is_letter('é') && is_letter('中'));
+        assert!(!is_letter('\u{93F}') && '\u{93F}'.is_alphabetic()); // vogal devanágari: Mc
+        assert!(is_number('Ⅻ') && !is_letter('Ⅻ') && 'Ⅻ'.is_alphabetic()); // Nl
+        assert!(is_number('7') && is_number('½') && !is_number('a'));
+        assert!(is_space(' ') && is_space('\u{3000}') && is_space('\u{85}') && !is_space('\u{200B}'));
+    }
 }
