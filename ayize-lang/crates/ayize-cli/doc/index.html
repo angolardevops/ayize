@@ -1857,6 +1857,23 @@ fn main() {
 casa (<code>a|ab</code> em <code>"ab"</code> dá <code>"a"</code>). Um padrão que compila para mais de
 100 000 instruções (p. ex. repetições <code>{n}</code> aninhadas) é recusado com <code>Err</code> em
 <code>regex.new</code>. <code>regex.new(pat) -&gt; Result&lt;Regex&gt;</code>.</p>
+<p>Cada operação tem um <strong>orçamento global de passos</strong>: 16 &times;
+(<code>len(texto)</code> + 1) &times; nº de instruções do padrão, com um piso de 10<sup>7</sup> passos.
+Uma só passagem do motor nunca o esgota, por isso <code>is_match</code>, <code>find</code> e
+<code>captures</code> nunca falham por ele. O orçamento trava o caso <em>quadrático</em> de
+<code>find_all</code>, <code>replace_all</code> e <code>split</code>, que repetem a procura: com
+<code>.*b|a</code> sobre 200 000 <code>"a"</code>, cada procura varre o texto até ao fim antes de devolver
+um <code>"a"</code>, ~10<sup>11</sup> passos. Esgotado o orçamento, o método falha com o erro de runtime
+<code>E0588</code>, nunca com uma lista truncada. Isto limita o trabalho de cada operação a ser linear no
+texto, mas não o anula: um padrão perto do teto de 100 000 instruções sobre um texto de vários MiB
+continua a custar texto &times; padrão. Para padrões não-confiáveis, limite também o tamanho do
+texto.</p>
+<pre><code>import regex
+fn main() {
+    let mau = regex.new(".*b|a")?
+    print(mau.find("a".repeat(200000)))      // "a" — uma passagem, linear
+    print(len(mau.find_all("a".repeat(500)))) // 500 — abaixo do piso, passa
+}</code></pre>
 <table>
   <tr><th>Método</th><th>Descrição</th></tr>
   <tr><td><code>re.is_match(s) -&gt; bool</code></td><td>casa em qualquer posição</td></tr>
@@ -2453,6 +2470,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>
+  <tr><td><code>E0588</code></td><td>regex: orçamento de passos esgotado (<code>find_all</code>/<code>replace_all</code>/<code>split</code> com um padrão que re-varre o texto quadraticamente)</td></tr>
   <tr><td><code>E0589</code></td><td>erro do device GPU (memória esgotada, falha de kernel/driver, ou device inutilizável depois de um erro fatal)</td></tr>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
