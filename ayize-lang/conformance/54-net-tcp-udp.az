@@ -1,0 +1,81 @@
+// Sockets crus (`net`) no loopback, em portas EFÉMERAS: um servidor TCP de eco com UMA
+// tarefa por ligação, vários clientes em simultâneo, UDP pedido/resposta, e os erros como
+// valores (um `recv` que expira é um `Err`, não um hang; um handle fechado também).
+import net
+
+fn atende(conn) {
+    let pedido = conn.recv(4096)?
+    conn.send("eco:".bytes())?
+    conn.send(pedido)?
+    conn.close()
+}
+
+fn aceita(listener, n) {
+    for _ in 0..n {
+        let (conn, _par) = listener.accept()?
+        spawn atende(conn)
+    }
+}
+
+fn cliente(addr, k, saida) {
+    let c = net.dial(addr)?
+    c.set_timeout(5000)?
+    c.send("cliente-${k}".bytes())?
+    let acc = []
+    while acc.len() < 4 + "cliente-${k}".len() {
+        for b in c.recv(4096)? {
+            acc.push(b)
+        }
+    }
+    c.close()
+    saida <- from_bytes(acc)?
+}
+
+fn eco_udp(sock) {
+    let (dados, de) = sock.recv(2048)?
+    sock.send_to(dados, de)?
+}
+
+fn main() {
+    // TCP: 20 clientes ao mesmo tempo; as respostas chegam por qualquer ordem — ordena-se.
+    let n = 20
+    let l = net.listen("127.0.0.1:0")?
+    let addr = l.local_addr()?
+    spawn aceita(l, n)
+    let saida = chan(n)
+    for k in 0..n {
+        spawn cliente(addr, k, saida)
+    }
+    let respostas = []
+    for _ in 0..n {
+        respostas.push(<- saida)
+    }
+    let ordenadas = respostas.sort()
+    print("tcp:", ordenadas.len(), "respostas;", ordenadas[0], "…", ordenadas[n - 1])
+
+    // UDP: pedido/resposta entre dois sockets.
+    let srv = net.udp_bind("127.0.0.1:0")?
+    let srv_addr = srv.local_addr()?
+    spawn eco_udp(srv)
+    let cli = net.udp_bind("127.0.0.1:0")?
+    cli.set_timeout(5000)?
+    cli.send_to("datagrama".bytes(), srv_addr)?
+    let (volta, _de) = cli.recv(2048)?
+    print("udp:", from_bytes(volta)?)
+
+    // Erros como valores: um recv sem dados expira em Err; ligar a uma porta fechada é Err.
+    let mudo = net.listen("127.0.0.1:0")?
+    let c = net.dial(mudo.local_addr()?)?
+    c.set_timeout(100)?
+    match c.recv(16) {
+        Ok(_) => print("recv: inesperado"),
+        Err(_) => print("recv sem dados → Err (timeout)"),
+    }
+    c.close()
+    let porta_fechada = mudo.local_addr()?
+    mudo.close()
+    match net.dial(porta_fechada) {
+        Ok(_) => print("dial: inesperado"),
+        Err(_) => print("dial a uma porta fechada → Err"),
+    }
+}

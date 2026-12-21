@@ -80,6 +80,12 @@ pub fn listen(addr: &str) -> io::Result<usize> {
     Ok(put(listeners(), Arc::new(TcpListener::bind(addr)?)))
 }
 
+/// O listener por trás de um handle — para quem serve um protocolo sobre ele (o `http.serve`
+/// aceita um `TcpListener` do `net.listen`, por exemplo numa porta efémera).
+pub fn listener(id: usize) -> io::Result<Arc<TcpListener>> {
+    get_listener(id)
+}
+
 /// Aceita uma ligação → `(handle do novo stream, endereço do par)`. Bloqueante.
 pub fn accept(listener_id: usize) -> io::Result<(usize, String)> {
     let (stream, peer) = get_listener(listener_id)?.accept()?;
