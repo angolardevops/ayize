@@ -1,6 +1,6 @@
 # LE-001 — Filosofia e propósito: o filtro de engenharia de linguagem
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Pike (dono), Guido, Raschka
 - **Relacionados:** [ADR-0001](../../adr/0001-ambito-e-declaracao.md) (âmbito e declaração), [ADR-0011](../../adr/0011-reducao-da-superficie.md), [GAP analysis](../AYIZE_RUST_GO_GAP_ANALYSIS.md)
