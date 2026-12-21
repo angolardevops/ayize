@@ -153,8 +153,8 @@ O corpus junta:
 - **Sem BOS.** `encode` não acrescenta o `<|begin_of_text|>` (id 128000) que o `post_processor`
   do Llama-3 põe no início. A comparação usa `add_special_tokens=False`. Para o modelo, junta-se
   esse id à mão.
-- **Versões.** O Llama-3.1, o 3.2 e o 3.3 usam a mesma regex e o mesmo vocabulário base, mas só
-  foi testado o ficheiro do Llama-3 8B.
+- **Versões.** Foram testados o Llama-3 8B e o Llama-3.1 8B (secção seguinte). O 3.2 e o 3.3
+  não foram testados.
 
 ### Reproduzir
 
@@ -171,6 +171,25 @@ pre-tokenizer: Llama3
 pre-tokenizer pieces: 132620 cases, 0 different
 BPE vs HF: PASS
 ```
+
+### Llama-3.1 (2026-12-21)
+
+**Resultado: passa.** O `tokenizer.json` do Llama-3.1 8B dá, também aqui, os mesmos ids e os mesmos
+pedaços que o HuggingFace em todos os casos.
+
+| | |
+|---|---|
+| Tokenizer | `tokenizer.json` do Llama-3.1 8B, descarregado de `unsloth/Meta-Llama-3.1-8B`, uma cópia aberta do repositório `meta-llama`, que exige aceitar a licença. SHA-256 `6b9e4e7f…bbe39537b`. Não está no repositório (licença Llama 3.1) |
+| Corpus | o da secção anterior, mais 2 casos com os tokens novos do 3.1: 132 633 textos, 3 664 815 tokens |
+| Resultado | 132 633 idênticos em ids e em *pieces*, 0 diferentes; `decode(ids) ≠ texto` em 0 casos |
+
+Em relação ao Llama-3, o ficheiro tem o mesmo vocabulário, as mesmas *merges* (guardadas no
+formato `["a", "b"]` em vez de `"a b"`), a mesma regex e as mesmas flags. Mudam os nomes de
+alguns dos 256 tokens especiais: por exemplo, o id 128010 passa a `<|python_tag|>` e o 128008 a
+`<|eom_id|>`, usados nas chamadas de ferramentas. Ficam reconhecidos como unidades atómicas por
+`encode`: `<|python_tag|>print(1)<|eom_id|>` dá 6 ids no 3.1 e 16 no 3.
+
+O Llama-3.2 e o 3.3 não foram testados.
 
 As tabelas Unicode regeneram-se com
 `ref/bin/python ayize-lang/tools/g2/unicode_tables.py > ayize-lang/crates/ayize-stdlib/src/unicode_tables.rs`.
