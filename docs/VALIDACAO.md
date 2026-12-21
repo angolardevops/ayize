@@ -154,7 +154,7 @@ O corpus junta:
   do Llama-3 põe no início. A comparação usa `add_special_tokens=False`. Para o modelo, junta-se
   esse id à mão.
 - **Versões.** Foram testados o Llama-3 8B, o Llama-3.1 8B e o Llama-3.2 1B (secções seguintes).
-  O 3.3 não foi testado.
+  O ficheiro do Llama-3.3 70B Instruct tem o mesmo hash que os do 3.1 e do 3.2.
 
 ### Reproduzir
 
@@ -201,8 +201,18 @@ nenhum caso novo ao tokenizer. O que acrescenta é confirmar que o 3.2 usa o mes
 
 **Limite:** não foi comparado com o ficheiro do repositório `meta-llama`, porque esse repositório
 exige aceitar a licença e a API do HuggingFace não mostra os metadados dele. As duas validações,
-3.1 e 3.2, dependem por isso de as cópias da `unsloth` serem fiéis ao original. O Llama-3.3 não
-foi testado.
+3.1 e 3.2, dependem por isso de as cópias da `unsloth` serem fiéis ao original.
+
+### Llama-3.3 (2026-12-21)
+
+**Resultado: o mesmo ficheiro já validado.** O `tokenizer.json` de
+`unsloth/Llama-3.3-70B-Instruct` tem, segundo a API do HuggingFace (`paths-info`), o SHA-256
+`6b9e4e7f…bbe39537b` e 17 209 920 bytes. São exactamente os do ficheiro do 3.1 e do 3.2 validado
+acima, por isso não foi descarregado nem corrido de novo. O `unsloth/Llama-3.1-8B-Instruct` tem
+também o mesmo hash: as versões Instruct não mudam o tokenizer.
+
+**Limite:** é o mesmo das secções anteriores. Não foi comparado com o ficheiro do repositório
+`meta-llama`, que exige aceitar a licença.
 
 As tabelas Unicode regeneram-se com
 `ref/bin/python ayize-lang/tools/g2/unicode_tables.py > ayize-lang/crates/ayize-stdlib/src/unicode_tables.rs`.
