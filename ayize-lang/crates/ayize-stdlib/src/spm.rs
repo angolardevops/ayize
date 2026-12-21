@@ -72,6 +72,10 @@ impl SpmTokenizer {
 
     /// Texto → ids (sem BOS/EOS — adiciona-os o chamador se precisar).
     pub fn encode(&self, text: &str) -> Vec<i32> {
+        // Como a `sentencepiece`: texto vazio → nenhum id (sem o `▁` do prefixo-fantasma).
+        if text.is_empty() {
+            return Vec::new();
+        }
         let norm = self.normalize(text);
         // símbolos iniciais: um por carácter.
         let mut syms: Vec<String> = norm.chars().map(|c| c.to_string()).collect();
@@ -286,6 +290,18 @@ mod tests {
             cases += 1;
         }
         assert!(cases >= 5, "deviam ser ≥5 casos, foram {cases}");
+    }
+
+    #[test]
+    fn texto_vazio_da_zero_ids_como_a_sentencepiece() {
+        // A `sentencepiece` devolve `[]` para "", não o `▁` do prefixo-fantasma; um espaço
+        // sozinho continua a dar um id.
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/spm");
+        let model = std::fs::read(format!("{dir}/tokenizer.model")).expect("tokenizer.model");
+        let tok = SpmTokenizer::from_model(&model).unwrap();
+        assert!(tok.encode("").is_empty());
+        assert!(!tok.encode(" ").is_empty());
+        assert_eq!(tok.decode(&[]).unwrap(), "");
     }
 
     /// PRNG determinista (SplitMix64) — sem deps, sem entropia do sistema.

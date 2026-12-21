@@ -930,6 +930,10 @@ BPE + `byte_fallback`. `encode`/`decode` validados **bit-a-bit** contra a lib
 **`Spm`** — `encode(text: string) -> list[int]`, `decode(ids: list[int]) -> string`,
 `vocab_size() -> int`.
 
+`encode` não acrescenta o BOS (`<s>` = 1 no Llama-2) e trata `<s>`, `</s>` e `<unk>` escritos no
+texto como texto comum, como a `sentencepiece`; o `tokenizers` do HF reconhece-os. Validação com o
+tokenizer do Llama-2 em [VALIDACAO.md](VALIDACAO.md#tokenizer-sentencepiece-do-llama-2-2026-12-21).
+
 ### `quant`
 Quantização Q8/Q4 de pesos + matmul quantizado.
 
