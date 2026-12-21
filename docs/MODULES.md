@@ -932,7 +932,7 @@ BPE + `byte_fallback`. `encode`/`decode` validados **bit-a-bit** contra a lib
 
 `encode` não acrescenta o BOS (`<s>` = 1 no Llama-2) e trata `<s>`, `</s>` e `<unk>` escritos no
 texto como texto comum, como a `sentencepiece`; o `tokenizers` do HF reconhece-os. Validação com o
-tokenizer do Llama-2 e do Mistral v0.1/v0.3 em
+tokenizer do Llama-2 (o mesmo ficheiro do Llama-1) e do Mistral v0.1/v0.3 em
 [VALIDACAO.md](VALIDACAO.md#tokenizer-sentencepiece-do-llama-2-2026-12-21). No Mistral, o HF também
 difere quando o texto começa por espaço: o `tokenizer.json` dele não põe o `▁` inicial nesse caso.
 

@@ -248,9 +248,10 @@ espaço, porque o formato usa esse carácter para representar os espaços. É o 
 
 **Âmbito:**
 - **Sem BOS.** `encode` não acrescenta o `<s>` (id 1); junta-se à mão para o modelo.
-- **Versões.** Foram testados o tokenizer do Llama-2 e os do Mistral v0.1 e v0.3 (secção
-  seguinte). O do Llama-1 não foi testado. O SHA-256 do ficheiro do Llama-2 é o que se conhece do
-  original da Meta, mas não foi comparado com o repositório `meta-llama`.
+- **Versões.** Foram testados o tokenizer do Llama-2 e os do Mistral v0.1 e v0.3. O do
+  Llama-1 é o mesmo ficheiro do Llama-2 (ver as secções seguintes). O SHA-256 do ficheiro do
+  Llama-2 é o que se conhece do original da Meta, mas não foi comparado com o repositório
+  `meta-llama`.
 
 ### Reproduzir
 
@@ -267,6 +268,18 @@ Saída desta corrida:
 vs HF tokenizers: 37753 cases, 2 different
 SPM vs sentencepiece: PASS
 ```
+
+### Llama-1 (2026-12-21)
+
+**Resultado: o mesmo ficheiro já validado.** Segundo a API do HuggingFace (`paths-info`), o
+`tokenizer.model` de `huggyllama/llama-7b`, `huggyllama/llama-13b` e `huggyllama/llama-65b` tem o
+SHA-256 `9e556afd…1818d347` e 499 723 bytes, os mesmos do ficheiro do Llama-2 validado acima.
+Uma quarta cópia, `baffo32/decapoda-research-llama-7B-hf`, também tem o mesmo hash. O ficheiro
+não foi descarregado nem corrido de novo: os bytes são os mesmos, por isso o resultado também
+é.
+
+**Limite:** são cópias de terceiros. A Meta distribuiu os pesos do Llama-1 só a pedido e não há
+um repositório oficial com que comparar.
 
 ### Mistral v0.1 e v0.3 (2026-12-21)
 
