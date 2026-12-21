@@ -154,19 +154,28 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // Os dados das workers são `SendValue` — nada do env da tarefa é partilhado.
     let results: Vec<Result<SendValue, String>> = crate::conc::blocking(|| std::thread::scope(|scope| {
         let mut handles = Vec::new();
+        let mut out = Vec::with_capacity(n);
         for chunk in elems.chunks(per) {
-            let h = std::thread::Builder::new()
+            // Sem `.expect`: o SO pode recusar a thread (limite de threads/memória). Vira
+            // erro-valor em vez de pânico (LE-006).
+            match std::thread::Builder::new()
                 .stack_size(crate::eval::EVAL_STACK)
                 .spawn_scoped(scope, move || run_chunk(sf, chunk))
-                .expect("spawn parallel.map worker");
-            handles.push(h);
+            {
+                Ok(h) => handles.push(h),
+                Err(e) => {
+                    out.push(Err(format!("[E0500] parallel.map: could not start a worker thread: {e}")));
+                    break;
+                }
+            }
         }
-        let mut out = Vec::with_capacity(n);
         for h in handles {
-            // Um panic do worker vira erro explícito (não fica silencioso).
+            // Um pânico do worker (bug do interpretador) vira erro com código (LE-006).
             match h.join() {
                 Ok(part) => out.extend(part),
-                Err(_) => out.push(Err("parallel.map: a worker thread panicked".to_string())),
+                Err(_) => out.push(Err(
+                    "[E0500] internal error in a parallel.map worker (this is a bug; please report)".to_string(),
+                )),
             }
         }
         out

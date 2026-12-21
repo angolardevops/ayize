@@ -2979,6 +2979,11 @@ impl<'ctx> Codegen<'ctx> {
         let entry = self.ctx.append_basic_block(main_fn, "entry");
         self.builder.position_at_end(entry);
 
+        // fronteira de pânico (LE-006): um pânico do runtime vira `[E0500]` + exit 1, em vez
+        // de SIGABRT. Primeira coisa a correr, antes de qualquer registo ou código `.az`.
+        let rt_init = self.module.get_function("ayize_rt_init")?;
+        self.builder.build_call(rt_init, &[], "rtinit").ok()?;
+
         // regista os nomes das variantes dos enums ANTES de correr `main` (o `Display` precisa
         // deles para imprimir `Circle(2.0)`/`Empty` igual ao interpretador).
         self.emit_enum_registration()?;
@@ -3267,6 +3272,8 @@ fn declare_runtime<'ctx>(ctx: &'ctx Context, module: &Module<'ctx>) {
     // ayize_rt_abort_error(code: i64) -> ! (noreturn) — usado SÓ pelo AOT no caminho de erro.
     // `code` é o código E05xx dinâmico capturado (ou 0 = aritmética/índice verificado).
     decl("ayize_rt_abort_error", void.fn_type(&[i64t.into()], false));
+    // ayize_rt_init() — fronteira de pânico do AOT (LE-006): instala o hook E0500. Só o AOT.
+    decl("ayize_rt_init", void.fn_type(&[], false));
 
     // ── Valores DINÂMICOS *tagged* `AyValue` (AEP-0019 Fase 4) ──
     // O `AyValue` é o agregado `{ i64, i64 }` passado/devolvido por valor.

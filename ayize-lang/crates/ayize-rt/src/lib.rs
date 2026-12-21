@@ -3258,6 +3258,31 @@ pub extern "C" fn ayize_rt_print_bool(b: i8) {
 /// aridade/tipo/rede surgia como "overflow"). Para evitar deriva do catálogo (que vive no
 /// `ayize-stdlib`, fora deste crate sem dependências), NÃO se duplica a mensagem aqui: aponta-se ao
 /// `ayize run` e a `docs/ERRORS.md` para o texto autoritativo. Ver AEP-0019 §erros.
+/// Mensagem do pânico interno no AOT (LE-006, B6). Igual em espírito ao E0500 do driver.
+pub const PANIC_MSG: &str =
+    "runtime error [E0500]: internal runtime error (this is a bug; please report). \
+     Run with `ayize run` to see whether the interpreter reports it as a regular error.";
+
+/// Fronteira de pânico do executável AOT (LE-006, ponto 3). Chamada pela `main` C gerada,
+/// antes de qualquer código `.az`.
+///
+/// PORQUÊ: as ~135 funções `extern "C"` do runtime são chamadas a partir de código LLVM. Um
+/// pânico de Rust não pode desenrolar através dessa fronteira: o processo abortava com SIGABRT
+/// (exit 134) e a mensagem interna do Rust. O hook corre ANTES do desenrolar, imprime um erro
+/// com código e sai com 1, como o interpretador (`[E0500] internal … error`). `catch_unwind`
+/// em cada função seria mais caro no caminho quente e não acrescenta nada: o AOT é
+/// single-threaded e não há nada a recuperar depois de um bug do runtime.
+#[no_mangle]
+pub extern "C" fn ayize_rt_init() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::panic::set_hook(Box::new(|_| {
+            eprintln!("{PANIC_MSG}");
+            std::process::exit(1);
+        }));
+    });
+}
+
 #[no_mangle]
 pub extern "C" fn ayize_rt_abort_error(code: i64) -> ! {
     if code > 0 {
@@ -3277,6 +3302,37 @@ pub extern "C" fn ayize_rt_abort_error(code: i64) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LE-006 (B6): um pânico depois de `ayize_rt_init` sai com `[E0500]` e exit 1, nunca
+    /// SIGABRT nem a mensagem interna do Rust. Corre num processo filho (o próprio binário de
+    /// testes, filtrado para `panic_boundary_child`), porque o hook termina o processo.
+    #[test]
+    fn panic_boundary_e0500_exit_1() {
+        let exe = std::env::current_exe().expect("test exe");
+        let out = std::process::Command::new(exe)
+            .args(["--exact", "tests::panic_boundary_child", "--nocapture", "--test-threads=1"])
+            .env("AYIZE_RT_PANIC_CHILD", "1")
+            .output()
+            .expect("run child");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "exit (não SIGABRT): {:?}\n{stderr}", out.status);
+        assert!(stderr.contains("[E0500]"), "stderr: {stderr}");
+        assert!(!stderr.contains("panicked at"), "vazou a mensagem interna: {stderr}");
+    }
+
+    /// Filho de `panic_boundary_e0500_exit_1`; sem a variável de ambiente não faz nada.
+    #[test]
+    fn panic_boundary_child() {
+        if std::env::var_os("AYIZE_RT_PANIC_CHILD").is_none() {
+            return;
+        }
+        ayize_rt_init();
+        // Simula um bug do runtime atrás da fronteira `extern "C"`.
+        extern "C" fn bug() {
+            panic!("bug simulado no runtime");
+        }
+        bug();
+    }
 
     /// Mutex que SERIALIZA os testes de leak. O contador `LIVE` é global ao processo; os
     /// testes de leak lêem `base`/`after` à volta de um bloco que aloca/liberta. Como o
