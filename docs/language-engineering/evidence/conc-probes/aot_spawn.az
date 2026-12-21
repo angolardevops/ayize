@@ -1,0 +1,6 @@
+fn w(c) { c <- 41 }
+fn main() {
+    let c = chan(1)
+    spawn w(c)
+    print(<- c)
+}

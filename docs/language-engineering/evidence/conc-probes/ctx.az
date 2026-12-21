@@ -1,0 +1,8 @@
+import context
+fn worker(ctx, c) { c <- ctx.is_done() }
+fn main() {
+    let ctx = context.with_timeout(0.05)
+    let c = chan(1)
+    spawn worker(ctx, c)
+    print(<- c)
+}

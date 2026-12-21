@@ -1,0 +1,80 @@
+# LE-016 — Engenharia de desempenho: medir, depois optimizar o interpretador
+
+- **Estado:** Proposto
+- **Data:** 2026-12-21
+- **Revisores:** Hugunin (dono), Pike, Raschka
+- **Relacionados:** [ADR-0010](../../adr/0010-energia-medida.md) (este ADR complementa-o), [ADR-0002](../../adr/0002-modelo-de-execucao.md), [LE-007](LE-007-backend-do-compilador.md), [metodologia](../AYIZE_BENCHMARK_METHODOLOGY.md), [resultados](../AYIZE_BENCHMARK_RESULTS.md)
+
+## Contexto
+
+O ADR-0010 tornou medidos o desempenho e a energia do treino. Faltava uma linha de base para a
+**linguagem**; a suite de [`benchmarks/`](../benchmarks/) fornece-a.
+
+## Problema
+
+O interpretador está muito abaixo das referências em código escalar:
+
+| Workload | vs Rust/Go | vs CPython 3.15 | Ayize | CPython |
+|---|---|---|---:|---:|
+| `fib` | 186× / 150× | **15×** | 820 ms | 54 ms |
+| `loop` | 77× | **3,6×** | 2 344 ms | 649 ms |
+
+A promessa "interpretada como Python" cumpre-se na ergonomia, não no desempenho. Cada variável é
+procurada por nome num `HashMap<String, Value>` por scope, subindo a cadeia de pais
+(`ayize-interp/src/env.rs:10-24`). A contribuição de cada factor não foi perfilada.
+
+## Alternativas
+
+| Opção | Ganho esperado | Custo | Avaliação |
+|---|---|---|---|
+| A. AOT para tudo | Grande (paridade com Rust) | O subset ainda exclui canais e tensores; não ajuda o REPL | Complementar (LE-007), não substituto |
+| B. Bytecode + VM | Grande | Reescrever o avaliador e manter dois contratos | Avaliar com protótipo |
+| C. *Closure compilation* (AST → closures Rust) | Médio-grande | Menor do que B; reutiliza o AST | Avaliar com protótipo |
+| **D. Primeiro, slots resolvidos; depois B vs C com protótipo** | Médio já, grande depois | Incremental | **Escolhida** |
+
+## Evidências
+
+Ver o Problema; dados brutos em `benchmarks/results/2026-12-21-m5pro-run1.json`.
+
+## Trade-offs
+
+Optimizar o interpretador compete por atenção com o núcleo tensorial (ADR-0002 §3). Justifica-se
+porque o laço de controlo de todo o programa `.az` corre aqui, e o REPL também.
+
+## Decisão
+
+1. **Perfilar primeiro** (`perf`/Instruments sobre `fib` e `loop`) e publicar a repartição.
+2. **Slots resolvidos:** o resolver atribui a cada variável um índice de frame; o avaliador deixa
+   de usar `HashMap` por nome.
+3. **Protótipo B vs C** sobre `fib`, `loop`, `floats` e `matmul`; escolher pelo ganho medido e
+   pelo custo de manutenção do contrato do AEP-5.
+4. **Objectivo mensurável:** paridade com CPython em `fib` e `loop` na mesma máquina (hoje 15× e
+   3,6× atrás).
+5. **A suite é a fonte de verdade.** Um número só entra na doc com o JSON e o commit.
+6. **Gates de regressão** só em hardware dedicado, nunca em runners partilhados
+   ([metodologia §6](../AYIZE_BENCHMARK_METHODOLOGY.md)).
+
+## Justificação
+
+É o caminho incremental com o maior ganho por esforço, e mede antes de escolher a arquitectura
+grande.
+
+## Consequências
+
+- A extensão da suite (rede, serialização, compilação) entra no roadmap Fase 7.
+
+## Riscos
+
+- Os slots partem a semântica de scopes dinâmicos (closures a capturar por referência).
+  Mitigação: a conformance, e o teste de fugas de [LE-003](LE-003-modelo-de-memoria.md).
+
+## Estratégia de validação
+
+- `fib` ≤ 2× CPython depois dos slots; paridade depois de B ou C.
+- Nenhuma regressão de > 5 % na mediana de nenhum workload.
+- Conformance e `gradcheck` verdes.
+
+## Condições para revisão
+
+- Se o perfil mostrar que a verificação de overflow ou o `RefCell` dominam, e não o lookup de
+  nomes.

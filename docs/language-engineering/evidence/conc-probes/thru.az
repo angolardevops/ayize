@@ -1,0 +1,11 @@
+fn prod(c, n) {
+    for i in 0..n { c <- i }
+    close(c)
+}
+fn main() {
+    let c = chan(1024)
+    spawn prod(c, 1000000)
+    let mut s = 0
+    for v in c { s += v }
+    print(s)
+}

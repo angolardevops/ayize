@@ -1,0 +1,10 @@
+import time
+fn bad() {
+    let xs = [1]
+    print(xs[5])
+}
+fn main() {
+    spawn bad()
+    time.sleep(0.1)
+    print("main done")
+}

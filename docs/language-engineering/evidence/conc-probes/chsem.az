@@ -1,0 +1,14 @@
+fn main() {
+    let c = chan(2)
+    c <- 1
+    close(c)
+    print(<- c)
+    print(<- c)
+    let u = chan()
+    select {
+        case u <- 5: { print("sent") }
+        default: { print("default: no receiver") }
+    }
+    c <- 9
+    print("unreachable")
+}

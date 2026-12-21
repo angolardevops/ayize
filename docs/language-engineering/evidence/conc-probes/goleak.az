@@ -1,0 +1,10 @@
+import time
+fn slow() {
+    time.sleep(1.0)
+    print("go child finished")
+    return 1
+}
+fn main() {
+    let _t = spawn go slow()
+    print("main exits")
+}
