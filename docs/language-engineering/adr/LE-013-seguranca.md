@@ -1,6 +1,6 @@
 # LE-013 — Segurança: garantias separadas por camada, verificadas por testes negativos
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Graydon (dono), Raschka
 - **Relacionados:** [LE-006](LE-006-runtime-e-scheduler.md), [LE-010](LE-010-biblioteca-padrao.md), [LE-012](LE-012-interoperabilidade-e-abi.md), [modelo de segurança](../AYIZE_SECURITY_MODEL.md)
