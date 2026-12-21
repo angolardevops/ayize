@@ -118,3 +118,16 @@ fn e0433_caret_na_expressao_descartada_e_dica() {
     );
     assert!(err.contains("`return <expr>`") && err.contains("`fn(x) => <expr>`"), "sem a dica:\n{err}");
 }
+
+#[test]
+fn e0425_dentro_de_interpolacao_aponta_a_linha_certa() {
+    // Um nome fora de scope dentro de `"${...}"` apontava à linha 1, coluna 0 (o span era
+    // relativo ao trecho interpolado) — parecia um erro duplicado sobre a 1.ª linha.
+    let src = "fn main() {\n    let n = 1\n    print(\"valor: ${n + contagm}\")\n}\n";
+    let p = scratch("e0425_interp.az", src);
+    let err = run_stderr(&p);
+    assert!(err.contains(", line 3\n"), "sem 'line 3' no stderr:\n{err}");
+    assert!(!err.contains(", line 1\n"), "ainda aponta à linha 1:\n{err}");
+    let block = caret_block("    print(\"valor: ${n + contagm}\")", "contagm");
+    assert!(err.contains(&block), "caret errado.\nesperava:\n{block}\nstderr:\n{err}");
+}
