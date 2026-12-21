@@ -1,0 +1,20 @@
+// Loaders de tokenizers como ERRO-COMO-VALOR (invariante #1): `bpe.from_file` e
+// `spm.from_file` devolvem Result. Um ficheiro em falta ou inválido é um Err que o
+// programa trata, não um erro que o termina.
+import bpe
+import spm
+import io
+
+fn main() {
+    let missing = bpe.from_file("/tmp/az_conf46_missing_qzx/tokenizer.json")
+    print("bpe missing is_err: ${missing.is_err()}")
+    print(missing.unwrap_or("bpe: erro tratado sem crash"))
+
+    io.write("/tmp/az_conf46_bad_tokenizer.json", "{\"model\": {\"type\": \"Unigram\"}}")?
+    let bad = bpe.from_file("/tmp/az_conf46_bad_tokenizer.json")
+    print("bpe invalid is_err: ${bad.is_err()}")
+
+    let spm_missing = spm.from_file("/tmp/az_conf46_missing_qzx/tokenizer.model")
+    print("spm missing is_err: ${spm_missing.is_err()}")
+    print(spm_missing.unwrap_or("spm: erro tratado sem crash"))
+}

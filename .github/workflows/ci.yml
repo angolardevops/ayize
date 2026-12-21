@@ -157,7 +157,8 @@ jobs:
   # --- Fuzz smoke: hostile-input robustness ----------------------------------
   # The stdlib config/weight parsers (json/toml/yaml/gguf/onnx/safetensors/...)
   # ship `fuzz_*` tests that feed arbitrary/truncated bytes and assert no panic.
-  # This runs them as a fast smoke (no corpus, no fuzzer binary).
+  # This runs them as a fast smoke (no corpus, no fuzzer binary). The coverage-guided
+  # cargo-fuzz campaign (nightly, per-target, corpus kept between runs) is fuzz.yml.
   fuzz-smoke:
     name: fuzz-smoke
     runs-on: ubuntu-latest

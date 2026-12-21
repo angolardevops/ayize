@@ -1,0 +1,58 @@
+// Os MÉTODOS elemento-a-elemento (`t.exp()`, `t.sum()`, …), as funções `nn.*` e o `step` dos
+// optimizers sobre tensores enormes também já não seguram o token do escalonador (auditoria
+// 2026-12), como o `@` (47) e os operadores (48): as tarefas executáveis avançam enquanto correm.
+import linalg
+import nn
+
+fn vigia(arranque, feito) {
+    let n = <- arranque
+    feito <- n + 1
+}
+
+fn espreita(feito, o_que) {
+    select {
+        case v = <- feito: {
+            print(o_que, "não bloqueou a vigia:", v)
+        }
+        default: {
+            print(o_que, "bloqueou a vigia")
+        }
+    }
+}
+
+// Põe uma vigia pronta e devolve o canal onde ela responde.
+fn prepara(n) {
+    let arranque = chan(1)
+    let feito = chan(1)
+    spawn vigia(arranque, feito)
+    arranque <- n
+    return feito
+}
+
+fn main() {
+    // 1500² = 2,25 M elementos ≥ conc::HEAVY_MACS (2^21)
+    let t = linalg.full([1500, 1500], 0.0)
+
+    let f1 = prepara(1)
+    let e = t.exp()
+    espreita(f1, "t.exp()")
+    print(e.sum())
+
+    let w = nn.param(linalg.full([1500, 1500], -1.0))
+    let f2 = prepara(2)
+    let r = nn.relu(w)
+    espreita(f2, "nn.relu")
+    print(r.value().sum())
+
+    let loss = nn.sum(w * w)
+    nn.backward(loss)
+    let opt = nn.sgd([w], 0.5)
+    let f3 = prepara(3)
+    opt.step()
+    espreita(f3, "sgd.step")
+    print(w.value().sum())
+
+    // pequeno: continua no token (sem custo de troca)
+    let p = linalg.full([4, 4], 0.0)
+    print(p.exp().sum())
+}

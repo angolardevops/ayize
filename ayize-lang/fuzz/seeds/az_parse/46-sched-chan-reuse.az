@@ -1,0 +1,44 @@
+// Os ids de canal são RECICLADOS quando o último handle morre (auditoria 2026-12):
+// o registo de canais é limitado pelo pico de canais VIVOS, não pelo nº de canais
+// já criados (antes, ~64 B por canal ficavam para sempre — um servidor com um canal
+// por pedido crescia sem limite). A reutilização é determinista: o menor id livre.
+fn eco(pedido) {
+    let resposta = <- pedido
+    resposta <- "ok"
+}
+
+fn main() {
+    let vivo = chan(1)
+    print(vivo)
+    // 100k canais criados e largados (um por "pedido"), com uma tarefa cada 1000.
+    let mut oks = 0
+    for i in 0..100000 {
+        let pedido = chan(1)
+        if i % 1000 == 0 {
+            let resposta = chan(1)
+            spawn eco(pedido)
+            pedido <- resposta
+            let r = <- resposta
+            if r == "ok" {
+                oks = oks + 1
+            }
+        } else {
+            pedido <- i
+        }
+    }
+    print(oks)
+    // o próximo canal reutiliza um slot baixo (o registo não cresceu para 100k).
+    let novo = chan(1)
+    print(novo)
+    // um canal só referido por uma mensagem em voo continua VIVO (não é reciclado):
+    // o handle recebido é o mesmo canal, ainda fechado.
+    let a = chan(1)
+    close(a)
+    let carteiro = chan(1)
+    carteiro <- [a]
+    let b = chan(1)
+    let envelope = <- carteiro
+    let recebido = envelope[0]
+    print(recebido == a, b == a)
+    print(<- recebido)
+}

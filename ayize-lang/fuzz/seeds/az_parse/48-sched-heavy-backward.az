@@ -1,0 +1,49 @@
+// `nn.backward` e as operações elemento-a-elemento sobre tensores enormes também já não
+// seguram o token do escalonador (auditoria 2026-12), como o `@` grande (ver 47): enquanto
+// correm fora do token, as tarefas executáveis avançam — e recebem o token LOGO.
+import linalg
+import nn
+
+fn vigia(arranque, feito) {
+    let n = <- arranque
+    feito <- n + 1
+}
+
+fn espreita(feito, o_que) {
+    select {
+        case v = <- feito: {
+            print(o_que, "não bloqueou a vigia:", v)
+        }
+        default: {
+            print(o_que, "bloqueou a vigia")
+        }
+    }
+}
+
+fn main() {
+    // 1) elemento-a-elemento: 1500² = 2,25 M elementos ≥ conc::HEAVY_MACS (2^21)
+    let a = linalg.full([1500, 1500], 0.5)
+    let b = linalg.full([1500, 1500], 2.0)
+    let arranque = chan(1)
+    let feito = chan(1)
+    spawn vigia(arranque, feito)
+    arranque <- 41
+    let c = a * b
+    espreita(feito, "a * b")
+    print(c.sum())
+
+    // 2) backward: o forward corre ANTES de a vigia estar pronta; só o backward a deixa correr
+    let w = nn.param(linalg.full([1500, 1500], 3.0))
+    let loss = nn.sum(w * w)
+    let arranque2 = chan(1)
+    let feito2 = chan(1)
+    spawn vigia(arranque2, feito2)
+    arranque2 <- 99
+    nn.backward(loss)
+    espreita(feito2, "nn.backward")
+    print(w.grad().sum())
+
+    // 3) pequeno: continua no token (sem custo de troca)
+    let p = linalg.full([4, 4], 1.0)
+    print((p * p).sum())
+}

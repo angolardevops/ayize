@@ -1,0 +1,24 @@
+// Uma chamada bloqueante (aqui `time.sleep`) numa tarefa liberta o token do
+// escalonador: as outras tarefas continuam a correr. Antes, `time.sleep(1.0)` numa
+// tarefa atrasava TODAS as outras 1 s.
+import time
+
+fn dorme(c) {
+    time.sleep(1.0)
+    c <- "acordei"
+}
+
+fn rapida(c) {
+    c <- "rápida"
+}
+
+fn main() {
+    let t0 = time.unix_millis()
+    let a = chan(1)
+    let b = chan(1)
+    spawn dorme(a)
+    spawn rapida(b)
+    print(<- b)
+    print(time.unix_millis() - t0 < 500)
+    print(<- a)
+}
