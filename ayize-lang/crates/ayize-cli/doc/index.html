@@ -427,6 +427,16 @@ fn dobro(n: int) -&gt; int { return n * 2 }</code></pre>
 <p>As funções anónimas (<em>closures</em>) são valores de primeira classe: capturam o ambiente,
 podem ser passadas, devolvidas e guardadas. Forma concisa <code>fn(x) =&gt; expr</code> ou com
 bloco <code>fn(x) { ... }</code>.</p>
+<p>Um corpo de bloco <strong>não devolve a sua última expressão</strong>: o valor sai com
+<code>return</code>. Uma expressão cujo valor se perde (<code>fn(x) { x * 2 }</code>, que devolveria
+<code>nil</code>) é um erro de compilação, <code>E0433</code>, à imagem do Go. A excepção são os ramos de
+um <code>if</code>/<code>match</code> usado como expressão, cujo valor é a última expressão de cada ramo.</p>
+<pre><code>let dobro = fn(x) =&gt; x * 2              // forma concisa: devolve x * 2
+let triplo = fn(x) { return x * 3 }     // bloco: return explícito
+let sinal = fn(n) { return if n &lt; 0 { "neg" } else { "pos" } }  // ramos = valores
+print(dobro(2))                        // 4
+print(triplo(2))                       // 6
+print(sinal(-1))                       // neg</code></pre>
 <pre><code>let base = 100
 let mais = fn(x) =&gt; x + base          // captura `base`
 print(mais(5))                         // 105
@@ -2422,6 +2432,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0426</code></td><td>reatribuir/usar um nome não declarado (ou módulo indisponível)</td></tr>
   <tr><td><code>E0431</code></td><td>variável local nunca usada (usa o prefixo <code>_</code>)</td></tr>
   <tr><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
+  <tr><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
   <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>)</td></tr>
   <tr><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>

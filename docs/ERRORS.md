@@ -35,6 +35,7 @@ execução.
 | `E0425` | nome não está em scope | declara-o com `let`/`fn`, ou corrige o typo |
 | `E0431` | variável local nunca usada (`let`/`for`/`match`) — estilo Go | usa-a, remove-a, ou prefixa com `_` (`let _x = ...`) |
 | `E0432` | módulo importado nunca usado — estilo Go | remove o `import`, ou usa-o (`mod.fn(...)`) |
+| `E0433` | valor de uma expressão calculado e nunca usado (ex.: `fn(x) { x * 2 }` devolvia `nil`) — estilo Go | `return <expr>`, a forma `fn(x) => <expr>`, ou `let` |
 | `E0451` | `break`/`continue` fora de um ciclo | só dentro de `for`/`while`/`loop` |
 | `E0510` | operação inválida entre tipos (ex.: `1 + "x"`), ou `let t: int = nil` | corrige os tipos dos operandos |
 | `E0513` | *shape mismatch* de tensores (formas incompatíveis em `@`, detetado em compile time) | anota/ajusta as dimensões |

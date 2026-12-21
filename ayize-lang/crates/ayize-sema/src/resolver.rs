@@ -8,7 +8,7 @@
 use crate::diag::Diagnostic;
 use ayize_lexer::Span;
 use ayize_parser::ast::{Block, Expr, Function, Pattern, Program, SelectOp, Spanned, Stmt};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Funções nativas embutidas (implementadas no interpretador) — conhecidas pela
 /// análise para não serem reportadas como "fora de scope".
@@ -68,6 +68,11 @@ pub struct Resolver {
     scopes: Vec<HashMap<String, Sym>>,
     /// Profundidade de ciclos a envolver o statement atual (para validar break/continue).
     loop_depth: usize,
+    /// Statements-expressão cujo valor É usado: a cauda de cada ramo de um `if`-expressão
+    /// e de cada braço de um `match`-expressão (o valor do bloco é o da sua última
+    /// expressão). Identidade por endereço — só para comparação, nunca desreferenciado.
+    /// Todos os outros `Stmt::Expr` descartam o valor (ver [`is_effect_free`], E0433).
+    value_tails: HashSet<*const Spanned<Stmt>>,
     pub diags: Vec<Diagnostic>,
 }
 
@@ -508,7 +513,53 @@ impl Resolver {
                     self.end();
                 }
             }
-            Stmt::Expr(e) => self.resolve_expr(e),
+            Stmt::Expr(e) => {
+                // E0433 — valor calculado e descartado (estilo Go: `x * 2 is not used`).
+                // O caso que isto apanha: `fn(x) { x * 2 }` — o corpo de bloco NÃO devolve
+                // a última expressão (o `return` é explícito), e a função devolvia `nil`
+                // em silêncio. Só expressões SEM efeitos: uma chamada, `<-`, `|>`, `&&`/`||`
+                // ou `?` podem estar lá pelos efeitos e nunca disparam.
+                if is_effect_free(e) && !self.value_tails.contains(&(stmt as *const _)) {
+                    self.diags.push(
+                        Diagnostic::error_span(
+                            "E0433",
+                            "expression value is computed but never used",
+                            span,
+                        )
+                        .with_hint(
+                            "a `{ ... }` body does not return its last expression: write \
+                             `return <expr>`, use the short form `fn(x) => <expr>`, or bind it \
+                             with `let`",
+                        ),
+                    );
+                }
+                self.resolve_expr(e)
+            }
+        }
+    }
+
+    /// Marca a cauda de um bloco cujo valor é usado (ramo de `if`/braço de `match`
+    /// em posição de expressão) — ver `value_tails`. Espelha o `eval_block_value` do
+    /// interpretador: um `if`/`match`-STATEMENT na cauda também produz o valor do ramo
+    /// escolhido (é assim que fica um `else if`), por isso desce aos ramos dele.
+    fn mark_value_tail(&mut self, block: &Block) {
+        let Some(last) = block.last() else { return };
+        match &last.node {
+            Stmt::Expr(_) => {
+                self.value_tails.insert(last as *const _);
+            }
+            Stmt::If { then_block, else_block, .. } => {
+                self.mark_value_tail(then_block);
+                if let Some(eb) = else_block {
+                    self.mark_value_tail(eb);
+                }
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    self.mark_value_tail(&arm.body);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -596,14 +647,17 @@ impl Resolver {
             }
             Expr::If { cond, then_block, else_block } => {
                 self.resolve_expr(cond);
+                self.mark_value_tail(then_block);
                 self.resolve_block(then_block);
                 if let Some(eb) = else_block {
+                    self.mark_value_tail(eb);
                     self.resolve_block(eb);
                 }
             }
             Expr::Match { scrutinee, arms } => {
                 self.resolve_expr(scrutinee);
                 for arm in arms {
+                    self.mark_value_tail(&arm.body);
                     self.begin();
                     self.declare_pattern(&arm.pattern, &(0..0));
                     for s in &arm.body {
@@ -659,6 +713,36 @@ fn damerau_levenshtein(a: &str, b: &str) -> usize {
         std::mem::swap(&mut prev, &mut cur);
     }
     prev[m]
+}
+
+/// Uma expressão cujo ÚNICO propósito é o seu valor — descartá-la é sempre um engano
+/// (E0433). Conservador de propósito: só os nós de topo que não podem ter efeitos
+/// observáveis pelos quais alguém os escreveria como statement. Ficam de FORA as
+/// chamadas, `<- c`, `spawn go`, `train`/`infer`/…, o `|>` (chama funções), o `&&`/`||`
+/// (idioma `ok || falha()`), o `?` (propaga) e a comprehension (o corpo pode chamar).
+fn is_effect_free(e: &Expr) -> bool {
+    use ayize_parser::ast::BinOp;
+    match e {
+        Expr::Int(_)
+        | Expr::Float(_)
+        | Expr::Str(_)
+        | Expr::Bool(_)
+        | Expr::Nil
+        | Expr::Ident(..)
+        | Expr::Unary { .. }
+        | Expr::Range { .. }
+        | Expr::Lambda { .. }
+        | Expr::Index { .. }
+        | Expr::Field { .. }
+        | Expr::List(_)
+        | Expr::SetLit(_)
+        | Expr::Tuple(_)
+        | Expr::Map(_)
+        | Expr::Interp(_)
+        | Expr::StructLit { .. } => true,
+        Expr::Binary { op, .. } => !matches!(op, BinOp::Pipe | BinOp::And | BinOp::Or),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -792,5 +876,64 @@ mod tests {
         assert_eq!(damerau_levenshtein("prnt", "print"), 1);
         assert_eq!(damerau_levenshtein("", "xyz"), 3);
         assert_eq!(damerau_levenshtein("café", "cafe"), 1); // unicode por chars
+    }
+
+    // ── E0433: valor calculado e descartado ──────────────────────────────
+
+    fn e0433(src: &str) -> usize {
+        diags(src).iter().filter(|d| d.code == "E0433").count()
+    }
+
+    #[test]
+    fn e0433_corpo_de_bloco_nao_devolve_a_ultima_expressao() {
+        // O bug: `fn(x) { x * 2 }` devolvia `nil` em silêncio — `[1,2].map(...)` dava
+        // `[nil, nil]`. O corpo de bloco não devolve a última expressão; é erro.
+        assert_eq!(e0433("fn dobro(x) { x * 2 }\nfn main() { print(dobro(1)) }"), 1);
+        assert_eq!(e0433("fn main() { let f = fn(x) { x * 2 }\nprint(f(1)) }"), 1);
+        assert_eq!(e0433("fn main() { print([1].map(fn(x) { x + 1 })) }"), 1);
+        let d = diags("fn main() { let f = fn(x) { x * 2 }\nprint(f(1)) }");
+        let e = d.iter().find(|d| d.code == "E0433").expect("E0433");
+        assert!(e.is_error());
+        assert!(e.hint.as_deref().is_some_and(|h| h.contains("return") && h.contains("=>")));
+    }
+
+    #[test]
+    fn e0433_if_statement_com_ramos_literais_descarta_os_dois() {
+        // `if` em posição de STATEMENT: os valores dos ramos perdem-se (a closure dá nil).
+        assert_eq!(e0433("fn main() { let h = fn(x) { if x > 0 { 1 } else { 2 } }\nprint(h(1)) }"), 2);
+    }
+
+    #[test]
+    fn e0433_formas_correctas_nao_disparam() {
+        // `=>` desugara para `return`; o `return` explícito; um `let` que usa o valor.
+        assert_eq!(e0433("fn main() { let f = fn(x) => x * 2\nprint(f(1)) }"), 0);
+        assert_eq!(e0433("fn d(x) { return x * 2 }\nfn main() { print(d(1)) }"), 0);
+    }
+
+    #[test]
+    fn e0433_caudas_de_if_e_match_expressao_sao_usadas() {
+        // O valor de cada ramo de um `if`/`match`-EXPRESSÃO é a sua última expressão —
+        // incluindo os ramos de uma cadeia `else if` e `if`/`match` aninhados na cauda
+        // (espelha o `eval_block_value` do interpretador).
+        let src = "fn s(n) { return if n < 0 { \"neg\" } else if n == 0 { \"zero\" } else { \"pos\" } }\n\
+                   fn g(n) { let y = match n { 1 => \"um\", _ => \"outro\" }\nreturn y }\n\
+                   fn h(c, d) { let z = if c { if d { 1 } else { 2 } } else { match d { true => 3, _ => 4 } }\nreturn z }\n\
+                   fn main() { print(s(1)) print(g(1)) print(h(true, false)) }";
+        assert_eq!(e0433(src), 0, "{:?}", diags(src));
+    }
+
+    #[test]
+    fn e0433_statements_com_efeitos_nao_disparam() {
+        // Chamadas, `|>`, `&&`/`||` (idioma `ok || falha()`), `<-` e `?` podem estar lá
+        // pelos efeitos — nunca são E0433.
+        let src = "fn f(x) { print(x) return x }\n\
+                   fn main() { f(1)\n1 |> f\ntrue && f(2) > 0\nfalse || f(3) > 0\nlet c = chan(1)\nc <- 1\n<- c }";
+        assert_eq!(e0433(src), 0, "{:?}", diags(src));
+    }
+
+    #[test]
+    fn e0433_valor_descartado_no_meio_do_bloco() {
+        // Não é só a cauda: `x + 1` sozinho a meio de um corpo também se perde.
+        assert_eq!(e0433("fn main() { let x = 1\nx + 1\nprint(x) }"), 1);
     }
 }
