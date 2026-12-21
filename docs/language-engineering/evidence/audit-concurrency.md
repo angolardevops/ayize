@@ -1,9 +1,9 @@
 # Auditoria — Concorrência e escalonamento de runtime
 
-- **Código lido:** worktree `/Users/walterangolar/Workspace/ayize-language-engineering` @ `bf392ab` (o `sched.rs` é byte-a-byte igual ao de `ac0fbf7`).
+- **Código lido:** worktree `<worktree>` @ `bf392ab` (o `sched.rs` é byte-a-byte igual ao de `ac0fbf7`).
 - **Binário:** `~/.ayize/bin/ayize` 0.51.0, **sem** a feature `jit` (por isso não há `--native` nem `--jit`).
 - **Máquina:** macOS (Darwin 25.5), 18 CPUs lógicos (`sysctl -n hw.ncpu`).
-- **Sondas:** `docs/language-engineering/evidence/conc-probes/*.az`. A cópia de trabalho e os ficheiros de saída brutos (`semantics_out.txt`, `cpu_det_out.txt`, `bench_out.txt`) estão em `/private/tmp/claude-501/s/873069006302/scratchpad/conc/`. Esta pasta é temporária e pode ser apagada.
+- **Sondas:** `docs/language-engineering/evidence/conc-probes/*.az`. A cópia de trabalho e os ficheiros de saída brutos (`semantics_out.txt`, `cpu_det_out.txt`, `bench_out.txt`) estão em `<scratch>/conc/`. Esta pasta é temporária e pode ser apagada.
 - **Comando base:** `cd conc-probes && ~/.ayize/bin/ayize run <f>.az`. Os tempos vêm de `/usr/bin/time -p` (CPU) ou `/usr/bin/time -l` (RSS).
 
 ## 1. Modelo de execução (resumo)

@@ -1,8 +1,8 @@
 # Auditoria — Backend do compilador, codegen, FFI e portabilidade
 
-- **Código lido:** worktree `/Users/walterangolar/Workspace/ayize-language-engineering`, commit `bf392ab` (o `ac0fbf7` só difere em `ayize-compiler/src/llvm.rs`: +26/−6 linhas, a correcção do segfault do JIT).
-- **Binários:** instalado `~/.ayize/bin/ayize` 0.51.0 (**sem** a feature `jit`). Build jit do coordenador: `/private/tmp/claude-501/s/873069006302/scratchpad/target-jit/release/ayize` (0.51.0, `--features jit`, release com thin-LTO).
-- **Sondas e saídas:** `/private/tmp/claude-501/s/873069006302/scratchpad/comp/` (`progs/*.az`, `native_matrix.txt`, `timings.txt`, `fib_O2.ll`, `test_base.log`). A pasta de scratch pode ser limpa (já foi limpa uma vez a meio desta auditoria).
+- **Código lido:** worktree `<worktree>`, commit `bf392ab` (o `ac0fbf7` só difere em `ayize-compiler/src/llvm.rs`: +26/−6 linhas, a correcção do segfault do JIT).
+- **Binários:** instalado `~/.ayize/bin/ayize` 0.51.0 (**sem** a feature `jit`). Build jit do coordenador: `<scratch>/target-jit/release/ayize` (0.51.0, `--features jit`, release com thin-LTO).
+- **Sondas e saídas:** `<scratch>/comp/` (`progs/*.az`, `native_matrix.txt`, `timings.txt`, `fib_O2.ll`, `test_base.log`). A pasta de scratch pode ser limpa (já foi limpa uma vez a meio desta auditoria).
 - **Máquina:** macOS arm64 (Darwin 25.5), LLVM 18.1.8 do Homebrew em `/opt/homebrew/opt/llvm@18`. Não há `llvm-config` no PATH.
 - **Data:** 2026-12-21.
 
@@ -86,7 +86,7 @@ Comandos-chave:
 
 ```
 otool -L ~/.ayize/bin/ayize                       # sem LLVM; só frameworks do sistema
-J=/private/tmp/claude-501/s/873069006302/scratchpad/target-jit/release/ayize
+J=<scratch>/target-jit/release/ayize
 otool -L $J                                       # libzstd + libunwind do Homebrew
 $J build --native fib.az -o bin/fib && ./bin/fib  # 832040
 env -i PATH=/nonexistent $J build --native fib.az -o x   # erro: C linker `cc` not found

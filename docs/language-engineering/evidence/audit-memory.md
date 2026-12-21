@@ -2,7 +2,7 @@
 
 - **Código lido:** commit `ac0fbf7` (checkout principal) e `bf392ab` (este worktree; entre os dois só muda `crates/ayize-compiler/src/llvm.rs`, +26/−6). Os números de linha são de `ac0fbf7`.
 - **Binários:** `~/.ayize/bin/ayize` 0.51.0 (**sem** a feature `jit`, por isso `build --native` falha: *"native build requires the 'jit' feature"*). Para o AOT compilei um binário à parte em scratch: `LLVM_SYS_180_PREFIX=/opt/homebrew/opt/llvm@18 CARGO_TARGET_DIR=<scratch>/tgt cargo build --release --locked -p ayize-cli --features jit` (LLVM 18.1.8, ~46 s incremental).
-- **Máquina:** macOS (Darwin 25.5), RSS medido como `maximum resident set size` de `/usr/bin/time -l`. Programas de teste em `/private/tmp/claude-501/s/873069006302/scratchpad/mem/` (área temporária; foi apagada uma vez durante a sessão).
+- **Máquina:** macOS (Darwin 25.5), RSS medido como `maximum resident set size` de `/usr/bin/time -l`. Programas de teste em `<scratch>/mem/` (área temporária; foi apagada uma vez durante a sessão).
 - **Linha de base de RSS do interpretador** (`fn main() { print(1) }`): **18,7 MB**.
 
 ## Tabela
