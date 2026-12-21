@@ -802,4 +802,38 @@ mod tests {
         );
         assert!(parse(&wide).is_ok());
     }
+
+    #[test]
+    fn nomes_dentro_de_interpolacao_tem_span_absoluto() {
+        // Antes, o trecho `${...}` era re-lexado à parte e os spans saíam relativos a ele:
+        // um E0425 sobre `zz` apontava à linha 1, coluna 0 do ficheiro.
+        let src = "let s = \"café ${n + zz} e ${\"in ${yy}\"}\"";
+        let e = match Parser::new(ayize_lexer::tokenize(src).unwrap()).parse_stmt().unwrap() {
+            Stmt::Let { value, .. } => value,
+            other => panic!("esperava let, veio {other:?}"),
+        };
+        let mut idents = Vec::new();
+        fn walk(e: &Expr, out: &mut Vec<(String, Span)>) {
+            match e {
+                Expr::Ident(n, sp) => out.push((n.clone(), sp.clone())),
+                Expr::Binary { left, right, .. } => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                Expr::Interp(parts) => {
+                    for p in parts {
+                        if let InterpPart::Expr(x) = p {
+                            walk(x, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk(&e, &mut idents);
+        assert_eq!(idents.len(), 3, "{idents:?}");
+        for (name, sp) in idents {
+            assert_eq!(&src[sp.clone()], name, "span de `{name}` não aponta ao nome: {sp:?}");
+        }
+    }
 }
