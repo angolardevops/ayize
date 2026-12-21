@@ -5,6 +5,7 @@
 use crate::codes::{err, Code};
 
 use crate::sched::{Ctx, OwnedValue, Scheduler, SelOp, SelResult};
+use crate::task_ctx;
 use crate::value::{type_name, Value};
 use crate::Env;
 use ayize_parser::ast::Program;
@@ -21,15 +22,23 @@ pub struct ExecCtx {
     pub base: Option<PathBuf>,
 }
 
-thread_local! {
-    static EXEC: RefCell<Option<ExecCtx>> = const { RefCell::new(None) };
-}
-
+// O `ExecCtx` da tarefa corrente vive no `TaskCtx` (AEP-0029 F1), não num thread-local.
 fn set_exec(e: ExecCtx) {
-    EXEC.with(|c| *c.borrow_mut() = Some(e));
+    task_ctx::with(|t| *t.exec.borrow_mut() = Some(Rc::new(e)));
 }
 fn clear_exec() {
-    EXEC.with(|c| *c.borrow_mut() = None);
+    task_ctx::with(|t| *t.exec.borrow_mut() = None);
+}
+
+/// O `ExecCtx` da tarefa corrente, SEM segurar o `borrow` (é um `Rc`): quem o usa pode
+/// fazer uma operação que passa o token. Antes, `with_ctx` corria a operação de canal
+/// DENTRO do `borrow`, e o `task_ctx::take` do escalonador não podia guardar o estado.
+fn current_exec() -> Option<Rc<ExecCtx>> {
+    task_ctx::with(|t| t.exec.borrow().clone())
+}
+
+fn outside_token() -> bool {
+    task_ctx::with(|t| t.outside_token.get())
 }
 
 fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
@@ -37,14 +46,13 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
     // fila) a partir de código que corre FORA do token ([`blocking`]) partia o protocolo — a
     // tarefa não tem o token que a operação pressupõe. As regras de [`native`] nunca deixam isso
     // acontecer; se algum dia acontecer, é um erro explícito, nunca um hang ou corrupção.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return Err("E0500: internal error: a channel/spawn/select operation ran outside the scheduler token (this is a bug; please report)".to_string());
     }
-    EXEC.with(|e| {
-        e.borrow().as_ref().map(f).ok_or_else(|| {
-            err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)")
-        })
-    })
+    current_exec()
+        .as_deref()
+        .map(f)
+        .ok_or_else(|| err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)"))
 }
 
 // ── chamadas bloqueantes e preempção ──
@@ -70,11 +78,11 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     // REENTRANTE: uma chamada aninhada (p.ex. um método pesado que use outro) já corre fora do
     // token — liberta-lo outra vez desfazia o protocolo do escalonador (a tarefa ficava marcada
     // como em espera externa sem ter o token). Corre `f` directamente.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return f();
     }
-    // Clona o `Ctx` (um `Arc`): não segura o `RefCell` do EXEC durante `f`.
-    let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
+    // Clona o `Ctx` (um `Arc`): não segura o `borrow` do `TaskCtx` durante `f`.
+    let ctx = current_exec().map(|x| x.ctx.clone());
     let Some(ctx) = ctx else {
         return f();
     };
@@ -83,10 +91,10 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            OUTSIDE_TOKEN.with(|o| o.set(false));
+            task_ctx::with(|t| t.outside_token.set(false));
         }
     }
-    OUTSIDE_TOKEN.with(|o| o.set(true));
+    task_ctx::with(|t| t.outside_token.set(true));
     let r = {
         let _reset = Reset;
         f()
@@ -97,10 +105,6 @@ pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
-thread_local! {
-    /// `true` enquanto esta thread corre uma secção de [`blocking`] (fora do token).
-    static OUTSIDE_TOKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
 
 
 /// Limiar de trabalho (em multiplicações-acumulações, MACs) a partir do qual uma
@@ -249,9 +253,6 @@ pub fn native<T>(inputs: &[&Value], f: impl FnOnce() -> T) -> T {
 pub const YIELD_EVERY: u32 = 1024;
 const _: () = assert!(YIELD_EVERY.is_power_of_two());
 
-thread_local! {
-    static YIELD_TICKS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
 
 /// Ponto de preempção barato para os *back-edges* dos laços do avaliador (`while`,
 /// `loop`, `for`) e para a entrada de chamadas de função: de [`YIELD_EVERY`] em
@@ -263,9 +264,9 @@ thread_local! {
 /// abandonada) — a tarefa deve parar (`?`). Fora do escalonador, sempre `Ok`.
 #[inline]
 pub fn maybe_yield() -> Result<(), String> {
-    let tick = YIELD_TICKS.with(|c| {
-        let n = c.get().wrapping_add(1);
-        c.set(n);
+    let tick = task_ctx::with(|t| {
+        let n = t.yield_ticks.get().wrapping_add(1);
+        t.yield_ticks.set(n);
         n
     });
     // YIELD_EVERY é potência de 2: máscara em vez de divisão no caminho quente.
@@ -278,10 +279,10 @@ pub fn maybe_yield() -> Result<(), String> {
 /// Cede o token já (ver [`maybe_yield`]). No-op fora do escalonador.
 pub fn yield_now() -> Result<(), String> {
     // Fora do token ([`blocking`]) não há nada para ceder: as outras tarefas já correm.
-    if OUTSIDE_TOKEN.with(|o| o.get()) {
+    if outside_token() {
         return Ok(());
     }
-    let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
+    let ctx = current_exec().map(|x| x.ctx.clone());
     match ctx {
         None => Ok(()),
         Some(ctx) if ctx.yield_now() => Ok(()),
@@ -456,7 +457,7 @@ pub fn send(chan: &Value, value: &Value) -> Result<(), String> {
 pub(crate) fn queue_recv(qid: usize) -> Result<Option<Value>, String> {
     use crate::queue::PopStatus;
     use crate::sched::ExternalWaitOutcome;
-    let in_sched = EXEC.with(|e| e.borrow().is_some());
+    let in_sched = current_exec().is_some();
     if !in_sched {
         return Ok(crate::queue::pop_blocking(qid).map(|sv| crate::parallel::from_send(&sv)));
     }
@@ -1055,10 +1056,10 @@ mod tests {
             ctx.spawn(move |k| {
                 with_exec(k.clone());
                 let v = super::blocking(|| {
-                    assert!(super::OUTSIDE_TOKEN.with(|o| o.get()), "dentro de blocking");
+                    assert!(super::outside_token(), "dentro de blocking");
                     super::blocking(|| 41) + 1
                 });
-                assert!(!super::OUTSIDE_TOKEN.with(|o| o.get()), "flag reposto");
+                assert!(!super::outside_token(), "flag reposto");
                 k.send(c, OwnedValue::Int(v));
                 super::clear_exec();
             })

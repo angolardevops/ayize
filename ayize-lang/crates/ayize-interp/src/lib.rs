@@ -9,6 +9,7 @@ pub mod modules;
 pub mod parallel;
 pub mod queue;
 pub mod sched;
+pub mod task_ctx;
 pub(crate) mod typing;
 pub mod value;
 
