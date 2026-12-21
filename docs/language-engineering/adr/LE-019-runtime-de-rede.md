@@ -1,6 +1,6 @@
 # LE-019 — Runtime de rede: ligações geridas pelo runtime, um event loop por núcleo
 
-- **Estado:** Proposto
+- **Estado:** Aceite com nota (2026-12-21, pelo mantenedor): ver [Passo intermédio](#passo-intermédio-opção-a-em-curso)
 - **Data:** 2026-12-21
 - **Revisores:** Pike (dono), Graydon, McKinney
 - **Relacionados:** [LE-005](LE-005-modelo-de-concorrencia.md), [LE-006](LE-006-runtime-e-scheduler.md), [LE-021](LE-021-tipo-bytes.md), [LE-020](LE-020-provas-publicas-de-desempenho.md), [plano](../AYIZE_MEMORY_IO_NETWORK_PLAN.md)
@@ -52,6 +52,25 @@ maneira do Go, não escala com o runtime actual nem com o proposto (alvo de ≤ 
 Adoptar C. Manter a assinatura `http.serve(addr, handler)`, com argumentos nomeados `workers:`
 (por omissão o número de núcleos), `max_conns:` e `keep_alive:`. Manter os limites anti-abuso
 actuais. Com `workers: 1`, o comportamento é determinista para testes.
+
+## Passo intermédio: opção A em curso
+
+Decidido pelo mantenedor ao aceitar. A branch `feat/http-serve-concorrente`, de outra sessão e
+ainda por commitar na data desta decisão, implementa keep-alive com **uma tarefa do escalonador
+por ligação**: a opção A, sobre OS-threads, com um limite de ligações (503 acima dele) e até 1000
+pedidos por ligação.
+
+- **Entra como passo intermédio.** Resolve já o défice medido de keep-alive e o bloqueio do
+  servidor inteiro por um cliente lento.
+- **A opção C substitui-a** quando o reactor existir, **sem mudar a API `.az`** (`http.serve`
+  com opções) nem a regra de semântica: o estado partilhado entre pedidos passa por canais e
+  não por globais. Esta regra é comum a A e C e é a que exige AEP e entrada na doc.
+- **Antes do merge da branch:** medi-la com `benchmarks/net/run_net.sh` (keep-alive com c=32 e
+  c=256, e RSS do servidor) e registar o resultado aqui. Fica assim conhecido até onde a opção A
+  chega e a base contra a qual a C se compara.
+- **Limite conhecido de A:** uma OS-thread por ligação, o que dá centenas de ligações e não
+  10k+. Os critérios de validação deste ADR (RSS com 10k ligações inactivas < Go) aplicam-se só
+  à opção C.
 
 ## Justificação
 
