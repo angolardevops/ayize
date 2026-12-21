@@ -1,6 +1,6 @@
 # LE-004 — Ownership e referências: isolamento por cópia, ligação imutável
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Graydon (dono), Guido, Pike
 - **Relacionados:** [LE-003](LE-003-modelo-de-memoria.md), [LE-005](LE-005-modelo-de-concorrencia.md), [GAP R01–R05, R24, R27](../AYIZE_RUST_GO_GAP_ANALYSIS.md)
