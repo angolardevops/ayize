@@ -248,9 +248,9 @@ espaço, porque o formato usa esse carácter para representar os espaços. É o 
 
 **Âmbito:**
 - **Sem BOS.** `encode` não acrescenta o `<s>` (id 1); junta-se à mão para o modelo.
-- **Versões.** Só foi testado o tokenizer do Llama-2; o do Mistral e o do Llama-1 não foram
-  testados. O SHA-256 do ficheiro é o que se conhece do original da Meta, mas não foi comparado
-  com o repositório `meta-llama`.
+- **Versões.** Foram testados o tokenizer do Llama-2 e os do Mistral v0.1 e v0.3 (secção
+  seguinte). O do Llama-1 não foi testado. O SHA-256 do ficheiro do Llama-2 é o que se conhece do
+  original da Meta, mas não foi comparado com o repositório `meta-llama`.
 
 ### Reproduzir
 
@@ -265,5 +265,47 @@ Saída desta corrida:
 ```text
 37753 cases, 4096039 reference tokens: 37753 identical to sentencepiece, 0 different; decode(ref ids) != sentencepiece decode in 0 (5.28 s)
 vs HF tokenizers: 37753 cases, 2 different
+SPM vs sentencepiece: PASS
+```
+
+### Mistral v0.1 e v0.3 (2026-12-21)
+
+**Resultado: passa.** Com os `tokenizer.model` do Mistral-7B v0.1 e v0.3, o `spm` da Ayize dá os
+mesmos ids e o mesmo `decode` que a `sentencepiece` em todos os casos. Não foi preciso mudar
+código.
+
+| | v0.1 | v0.3 |
+|---|---|---|
+| *Pieces* | 32 000 | 32 768 (acrescenta `[INST]`, `[TOOL_CALLS]`, … como tokens de controlo) |
+| SHA-256 do `tokenizer.model` | `dadfd56d…5e134055` | `37f00374…c6ca1f89` |
+| Casos (tokens) | 37 768 (4 087 497) | 37 768 (4 087 497) |
+| Iguais à `sentencepiece` | todos; `decode` igual em todos | todos; `decode` igual em todos |
+| Iguais ao HF | 37 676 (92 diferentes) | 37 674 (94 diferentes) |
+
+Os ficheiros vêm dos repositórios oficiais `mistralai/Mistral-7B-v0.1` e `mistralai/Mistral-7B-v0.3`,
+que são abertos e têm licença Apache-2.0. Os SHA-256 coincidem com os que a API do HuggingFace
+mostra para esses repositórios. O corpus é o do Llama-2, mais 2 casos com os tokens de controlo
+da v0.3.
+
+**As diferenças face ao HF são do `tokenizer.json`, não da Ayize.** O pré-tokenizador dele é um
+`Metaspace` com `prepend_scheme: "first"`, que não põe o `▁` inicial quando o texto já começa
+por espaço ou por `▁`. A `sentencepiece` põe-no sempre, e a Ayize segue-a. Por exemplo, `" "`
+dá `[259]` (`▁▁`) na `sentencepiece` e `[28705]` (`▁`) no HF. Isto explica 87 casos em cada
+versão. Os restantes (5 na v0.1, 7 na v0.3) são, como no Llama-2, tokens de controlo escritos no
+texto, que o HF reconhece e a `sentencepiece` não. O `tokenizer.json` do Llama-2 junta o prefixo
+com um `normalizer`, e por isso não tem esta diferença.
+
+### Reproduzir (Mistral)
+
+```console
+$ ref/bin/python ayize-lang/tools/g2/spm_reference.py mistral-v0.3 mistral-v0.3/ref.json docs/*.md README.md
+$ cd ayize-lang && cargo run --release -p ayize-stdlib --example spm_hf_check -- ../mistral-v0.3 ../mistral-v0.3/ref.json
+```
+
+Saída desta corrida (v0.3; a v0.1 é igual, com 92 diferenças face ao HF):
+
+```text
+37768 cases, 4087497 reference tokens: 37768 identical to sentencepiece, 0 different; decode(ref ids) != sentencepiece decode in 0 (5.51 s)
+vs HF tokenizers: 37768 cases, 94 different
 SPM vs sentencepiece: PASS
 ```
