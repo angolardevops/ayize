@@ -58,6 +58,7 @@ entry = "src/main.az"
 | `[package] entry` | *entrypoint* do binário (default `src/main.az`) |
 | `[package] lib` | ficheiro da API pública, se for biblioteca (`src/<nome>.az`) |
 | `[dependencies]` | uma linha por dependência (ver formas abaixo) |
+| `[workspace]` | **ainda não implementado** — a secção dá o aviso [`W0023`](ERRORS.md) e não faz nada; passa a erro na release seguinte |
 
 As três formas de uma dependência em `[dependencies]`:
 

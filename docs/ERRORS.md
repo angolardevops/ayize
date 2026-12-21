@@ -369,6 +369,7 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0017` | re-atribuição (`x = ..`, `x += ..`) de uma ligação `let` declarada **sem** `mut` — hoje o `mut` é advisory (o programa corre na mesma); **em v0.5 passa a erro** | declara a ligação com `let mut x` |
 | `W0021` | **`type` de registo deprecado** — um `type N { campos … métodos }` (com campos e/ou métodos inline). O `struct`+`impl` atingiu paridade total (contratos, proxy estático, JIT/AOT, LSP); **em v0.5 o `type` de registo passa a erro** | `ayize fix <ficheiro>` reescreve `type` em `struct N { campos }` + `impl N { métodos }` (+ um `impl C for N {}` por contrato) automaticamente |
 | `W0022` | **keyword AI inerte deprecada** — `graph`/`dataset`/`checkpoint` avaliam para structs `__kind__`-tagged sem semântica real (o `graph` até descarta os args dos nós); **removidas em v0.5**. (O `model` **não** é demovido — mantém-se como struct de configuração.) | compõe pipelines com `\|>`; usa `data.dataset(...)` e `checkpoint.save(model, path)`/`checkpoint.load(...)` da stdlib |
+| `W0023` | **`[workspace]` ignorado** — o `Ayize.toml` tem uma secção `[workspace]`, mas os workspaces **ainda não estão implementados**: os membros não são compilados, resolvidos nem trancados em conjunto. Antes era lida e ignorada em silêncio (LE-011); **na release seguinte passa a erro** até a funcionalidade existir | remove a secção `[workspace]` e compila cada membro a partir do seu directório |
 
 ### Lints estilo `go vet`
 
