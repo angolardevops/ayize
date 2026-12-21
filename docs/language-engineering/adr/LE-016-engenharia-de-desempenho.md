@@ -1,6 +1,6 @@
 # LE-016 — Engenharia de desempenho: medir, depois optimizar o interpretador
 
-- **Estado:** Proposto
+- **Estado:** Aceite (direcção) com ajuste, condicionado à Estratégia de validação (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Hugunin (dono), Pike, Raschka
 - **Relacionados:** [ADR-0010](../../adr/0010-energia-medida.md) (este ADR complementa-o), [ADR-0002](../../adr/0002-modelo-de-execucao.md), [LE-007](LE-007-backend-do-compilador.md), [metodologia](../AYIZE_BENCHMARK_METHODOLOGY.md), [resultados](../AYIZE_BENCHMARK_RESULTS.md)
@@ -53,6 +53,11 @@ porque o laço de controlo de todo o programa `.az` corre aqui, e o REPL também
 5. **A suite é a fonte de verdade.** Um número só entra na doc com o JSON e o commit.
 6. **Gates de regressão** só em hardware dedicado, nunca em runners partilhados
    ([metodologia §6](../AYIZE_BENCHMARK_METHODOLOGY.md)).
+   **Ajuste aceite:** enquanto os runners dedicados estiverem adiados
+   ([LE-020](LE-020-provas-publicas-de-desempenho.md#ajuste-aceite-runners-dedicados-adiados)),
+   o gate de regressão é a corrida manual de `ayize bench compare` no M5 Pro antes de cada
+   release, sobre os mesmos JSON versionados do LE-020. Os runners partilhados continuam
+   excluídos.
 
 ## Justificação
 

@@ -5,7 +5,7 @@ runtime, compilador, toolchain e especificação. Resultam da
 [auditoria de 2026-12-21](../AYIZE_CURRENT_STATE_AUDIT.md) e da
 [GAP analysis face a Rust e Go](../AYIZE_RUST_GO_GAP_ANALYSIS.md).
 
-**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006. Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
+**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006, LE-016 (com ajuste). Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
 pelo mesmo processo dos [ADRs do projecto](../../adr/README.md): `Proposto` → `Aceite` →
 (`Substituído` | `Rejeitado`). Mudanças de superfície exigem AEPs *Standards Track*.
 
@@ -44,7 +44,7 @@ específico até o Steering Committee decidir.
 | [LE-013](LE-013-seguranca.md) | Segurança **(Aceite)** | Garantias por camada; testes negativos; cargo-fuzz; `forbid(unsafe_code)` no front-end | P1 | — |
 | [LE-014](LE-014-portabilidade.md) | Portabilidade | Tier 1 linux-x86_64 + macos-arm64 com CI; `--target` só testado | P1 | LE-007, LE-010 |
 | [LE-015](LE-015-compatibilidade-retroactiva.md) | Compatibilidade retroactiva **(Aceite)** | Política v0.x escrita; `edition` efectiva; promessa estilo Go 1 na 1.0 | P1 | LE-018 |
-| [LE-016](LE-016-engenharia-de-desempenho.md) | Engenharia de desempenho | Perfilar; slots resolvidos; protótipo bytecode vs closures; alvo = paridade com CPython | P2 | — |
+| [LE-016](LE-016-engenharia-de-desempenho.md) | Engenharia de desempenho **(Aceite, condicionado, com ajuste)** | Perfilar; slots resolvidos; protótipo bytecode vs closures; alvo = paridade com CPython | P2 | — |
 | [LE-017](LE-017-developer-experience.md) | Developer Experience | LSP (hover, goto-def, rename); `test` sem `main`; `doctor`/`remove`/`clean`; sem duplicados | P1 / P2 | LE-007 |
 | [LE-018](LE-018-especificacao-da-linguagem.md) | Especificação da linguagem **(Aceite)** | SPEC v0.3 a partir do parser; EBNF testada; conformance normativa | P1 | — |
 | [LE-019](LE-019-runtime-de-rede.md) | Runtime de rede **(Aceite com nota)** | Ligações como máquinas de estado em Rust, event loop por núcleo, keep-alive, handler `.az` por pedido num interpretador por worker | P1 | LE-021, LE-006 (RAII) |
