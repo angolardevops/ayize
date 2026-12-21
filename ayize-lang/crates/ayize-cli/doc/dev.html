@@ -120,7 +120,7 @@
   <a href="#env" class="rs">Env — escopos</a>
   <a href="#eval" class="rs">Eval — avaliador</a>
   <h4>Concorrência (CSP)</h4>
-  <a href="#sched" class="rs">Scheduler M:N</a>
+  <a href="#sched" class="rs">Scheduler cooperativo</a>
   <a href="#conc" class="rs">Canais & select</a>
   <a href="#parallel" class="rs">spawn go (OS-threads)</a>
   <h4>Backend compilado</h4>
@@ -397,88 +397,73 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 </div>
 
 <!-- ══════════════════════════════════════════════════════ SCHEDULER ══ -->
-<h2 id="sched">Scheduler M:N — concorrência CSP <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/sched.rs</span></h2>
+<h2 id="sched">Scheduler cooperativo — concorrência CSP <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/sched.rs</span></h2>
 <p>
   O scheduler da Ayize implementa concorrência CSP estilo Go: cada <code>spawn</code> cria uma
-  OS-thread, mas um <strong>token</strong> (<code>Mutex + Condvar</code>) garante que <strong>só uma
-  tarefa corre de cada vez</strong>. O escalonamento é round-robin determinista — reprodutível com a
-  mesma seed.
+  OS-thread, mas um <strong>token</strong> (o <code>Mutex</code> do estado) garante que <strong>só uma
+  tarefa corre de cada vez</strong>. O escalonamento é round-robin determinista por ordem de criação —
+  reprodutível. É concorrência, não paralelismo: o paralelismo real é o <code>spawn go</code>.
+</p>
+<p>
+  <strong>Acordar dirigido.</strong> Cada tarefa espera no <em>seu</em> <code>Condvar</code>
+  (<code>Sched::cvs</code>), e passar o token (<code>Sched::hand_to</code>) acorda só a tarefa que o
+  recebe; só o <code>shutdown</code> acorda todas. Antes havia um único <code>Condvar</code> com
+  <code>notify_all</code> a cada passagem do token e a cada <code>send</code>/<code>recv</code>: as N
+  threads acordavam para disputar o mutex e voltar a dormir. 20 000 <code>spawn</code> passaram de
+  20,4 s (344 s de CPU no kernel) para 0,8 s.
 </p>
 
 <div class="dual">
   <div class="pane-rs">
     <div class="pane-hd">🦀 ayize-interp/src/sched.rs — estrutura central</div>
-<pre><code class="rs">/// Estado interno partilhado entre todas as tarefas.
+<pre><code class="rs">/// Estado interno partilhado entre todas as tarefas (protegido por `inner`).
 struct Sched {
-    current: usize,       // id da tarefa com o token
-    waiting: Vec&lt;Wait&gt;,   // bloqueio por tarefa
-    finished: Vec&lt;bool&gt;,  // tarefas terminadas
-    chans: Vec&lt;Channel&gt;,  // canais (id = índice)
-    shutdown: bool,       // aborta em deadlock
+    current: usize,                       // id da tarefa com o token (ou NOBODY)
+    tasks: BTreeMap&lt;usize, Wait&gt;,         // tarefas VIVAS → em que estão bloqueadas
+    chans: Vec&lt;Channel&gt;,                  // canais (id = índice, slots reciclados)
+    shutdown: bool,                       // aborta em deadlock / main terminou
+    cvs: BTreeMap&lt;usize, Arc&lt;Condvar&gt;&gt;,   // o Condvar de cada tarefa viva
+    nobody_waiters: BTreeSet&lt;usize&gt;,      // à espera de um token sem dono
+    // … next_id, externals, free_slots, main_exited
 }
 
-/// Um canal: buffer circular + capacidade + flag de fecho.
-struct Channel {
-    buf: VecDeque&lt;OwnedValue&gt;,
-    cap: usize,   // 0 = unbuffered (rendezvous)
-    closed: bool,
-}
-
-/// O scheduler partilhado via Arc entre todas as OS-threads.
-pub struct Scheduler {
-    inner: Mutex&lt;Sched&gt;,
-    cv: Condvar,
-    handles: Mutex&lt;Vec&lt;JoinHandle&lt;()&gt;&gt;&gt;,
+impl Sched {
+    /// Passa o token a `n` e acorda SÓ quem tem de acordar.
+    fn hand_to(&amp;mut self, n: usize) {
+        self.current = n;
+        if n == NOBODY {
+            for t in &amp;self.nobody_waiters { /* notify_one no cv de t */ }
+        } else if let Some(cv) = self.cvs.get(&amp;n) {
+            cv.notify_one();
+        }
+    }
 }
 
 /// Razão de bloqueio de uma tarefa.
-#[derive(Clone, PartialEq)]
 enum Wait {
     None,               // executável
     Recv(usize),        // à espera de receber no canal id
     Send(usize),        // à espera de espaço no canal id
     Rendezvous(usize),  // enviou num canal unbuffered; aguarda pickup
     Select(Vec&lt;SelWait&gt;), // select: pronto se QUALQUER caso estiver pronto
-    External,           // bloqueada num recurso externo (queue M:N); invisível ao round-robin
+    External,           // bloqueada fora do scheduler (queue, sleep, I/O); invisível ao round-robin
 }
 
 impl Scheduler {
-    /// Corre `main` como tarefa 0 NA thread atual.
-    /// As filhas correm em OS-threads separadas mas coordenadas.
-    pub fn run&lt;F, R&gt;(main: F) -&gt; Result&lt;R, String&gt;
-    where F: FnOnce(Ctx) -&gt; R {
-        let sched = Arc::new(Scheduler { /* … */ });
-        let r = main(Ctx { sched: sched.clone(), id: 0 });
-        sched.finish(0);
-        // join todas as filhas em vagas
-        loop {
-            let hs = std::mem::take(&amp;mut *sched.handles.lock().unwrap());
-            if hs.is_empty() { break; }
-            for h in hs { let _ = h.join(); }
+    /// Cede o token à próxima executável e espera voltar a tê-lo.
+    fn switch(&amp;self, mut g: MutexGuard&lt;Sched&gt;, me: usize) -&gt; (MutexGuard&lt;Sched&gt;, bool) {
+        match Self::pick_next(&amp;g, me) {      // round-robin determinista
+            Some(n) =&gt; g.hand_to(n),
+            None if g.external_exists() =&gt; g.hand_to(NOBODY),
+            None =&gt; { g.shut_down(); return (g, false) }   // deadlock → E0576
         }
-        Ok(r)
-    }
-
-    /// Cria uma nova tarefa (OS-thread) com o token RETIDO pelo pai.
-    fn spawn&lt;F&gt;(sched: &amp;Arc&lt;Self&gt;, f: F)
-    where F: FnOnce(Ctx) + Send + 'static {
-        let s = sched.clone();
-        let mut g = s.inner.lock().unwrap();
-        let id = g.waiting.len();
-        g.waiting.push(Wait::None);  // nasce bloqueada: o pai tem o token
-        g.finished.push(false);
-        let h = std::thread::spawn(move || {
-            let ctx = Ctx { sched: s.clone(), id };
-            // espera até ser ela a ter o token:
-            let mut g = s.inner.lock().unwrap();
-            while g.current != id &amp;&amp; !g.shutdown {
-                g = s.cv.wait(g).unwrap();
-            }
-            drop(g);
-            let _guard = FinishGuard { sched: s, id };  // liberta o token em Drop
-            f(ctx)
-        });
-        sched.handles.lock().unwrap().push(h);
+        let cv = g.cv_of(me);                // espera no SEU condvar
+        while g.current != me &amp;&amp; !g.shutdown {
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        g.set_wait(me, Wait::None);
+        let ok = !g.shutdown;
+        (g, ok)
     }
 }</code></pre>
   </div>
