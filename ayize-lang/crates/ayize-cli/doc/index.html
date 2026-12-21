@@ -2265,6 +2265,10 @@ reconhecidos, e qualquer outro (ou um <code>normalizer</code>) dá erro ao carre
 Llama-3): junta-o à mão. Validado contra o HuggingFace com o GPT-2 e o Llama-3, 3.1, 3.2 e 3.3: os mesmos ids e os
 mesmos pedaços em todos os casos (132 620 textos no Llama-3, incluindo todo o Unicode até
 U+2FFFF e cada token do vocabulário), ver <code>docs/VALIDACAO.md</code>.</p>
+<p>O <code>Spm</code> foi validado com o <code>tokenizer.model</code> do Llama-2 contra a
+biblioteca <code>sentencepiece</code> da Google: os mesmos ids e o mesmo <code>decode</code> em
+37 753 textos. Também não acrescenta o BOS (<code>&lt;s&gt;</code> = 1) e trata <code>&lt;s&gt;</code>,
+<code>&lt;/s&gt;</code> e <code>&lt;unk&gt;</code> escritos no texto como texto comum.</p>
 <pre><code>import bpe
 fn main() {
     let tok = bpe.from_file("tokenizer.json")?     // GPT-2 / Llama-3

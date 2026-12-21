@@ -216,3 +216,54 @@ também o mesmo hash: as versões Instruct não mudam o tokenizer.
 
 As tabelas Unicode regeneram-se com
 `ref/bin/python ayize-lang/tools/g2/unicode_tables.py > ayize-lang/crates/ayize-stdlib/src/unicode_tables.rs`.
+
+## Tokenizer SentencePiece do Llama-2 (2026-12-21)
+
+**Resultado: passa.** Com o `tokenizer.model` do Llama-2, o `spm` da Ayize dá os mesmos ids que a
+biblioteca `sentencepiece` da Google em todos os casos. O `decode` dos ids de referência também
+dá o mesmo texto que o `decode` dela.
+
+| | |
+|---|---|
+| Referência | sentencepiece 0.2.2 (`encode`, sem BOS/EOS) e, para comparar, tokenizers 0.22.2 com o `tokenizer.json` do mesmo repositório (`add_special_tokens=False`) |
+| Tokenizer | `tokenizer.model` do Llama-2 7B: 32 000 *pieces*, BPE com `byte_fallback`. Descarregado de `NousResearch/Llama-2-7b-hf`, uma cópia aberta do repositório `meta-llama`, que exige aceitar a licença. SHA-256 `9e556afd…1818d347`. Não está no repositório (licença Llama 2) |
+| Corpus | 37 753 textos, 4 096 039 tokens: os casos difíceis do BPE, 7 próprios do SentencePiece, a varredura Unicode até U+2FFFF, cada *piece* do vocabulário descodificada e cada parágrafo da documentação |
+| Resultado vs `sentencepiece` | 37 753 idênticos, 0 diferentes; `decode` diferente em 0 casos |
+| Resultado vs HF | 37 751 idênticos; os 2 restantes estão explicados abaixo |
+
+A varredura Unicode põe à prova sobretudo o `byte_fallback`: a maior parte dos pontos de código
+não tem *piece* própria e é codificada pelos seus bytes UTF-8, `<0xXX>`.
+
+**Encontrou e corrigiu um erro.** Com o texto vazio, a Ayize devolvia `[29871]`, o `▁` do
+prefixo-fantasma sozinho. A `sentencepiece` devolve `[]`, e agora a Ayize também.
+
+**As 2 diferenças face ao HF** são `<s>not a control token</s>` e `<unk>`. O `tokenizers` do HF
+converte `<s>`, `</s>` e `<unk>` escritos no texto nos tokens de controlo 1, 2 e 0. A
+`sentencepiece` e a Ayize tratam-nos como texto comum. A Ayize segue a referência do formato, e
+este comportamento é também o mais seguro para texto de utilizadores.
+
+**O `decode` não é sempre o inverso do `encode`.** Um `▁` (U+2581) escrito no texto volta como
+espaço, porque o formato usa esse carácter para representar os espaços. É o que faz a
+`sentencepiece`, por isso a comparação é com o `decode` dela e não com o texto original.
+
+**Âmbito:**
+- **Sem BOS.** `encode` não acrescenta o `<s>` (id 1); junta-se à mão para o modelo.
+- **Versões.** Só foi testado o tokenizer do Llama-2; o do Mistral e o do Llama-1 não foram
+  testados. O SHA-256 do ficheiro é o que se conhece do original da Meta, mas não foi comparado
+  com o repositório `meta-llama`.
+
+### Reproduzir
+
+```console
+$ ref/bin/pip install sentencepiece tokenizers
+$ ref/bin/python ayize-lang/tools/g2/spm_reference.py llama2 llama2/ref.json docs/*.md README.md
+$ cd ayize-lang && cargo run --release -p ayize-stdlib --example spm_hf_check -- ../llama2 ../llama2/ref.json
+```
+
+Saída desta corrida:
+
+```text
+37753 cases, 4096039 reference tokens: 37753 identical to sentencepiece, 0 different; decode(ref ids) != sentencepiece decode in 0 (5.28 s)
+vs HF tokenizers: 37753 cases, 2 different
+SPM vs sentencepiece: PASS
+```
