@@ -327,14 +327,27 @@ açúcar de parser (<code>a[i] = a[i] + 1</code>) que avaliava o índice/recepto
 <code>xs[f()] += 1</code> a função <code>f()</code> corria duas vezes. Agora corre exactamente
 uma. (<code>+=</code> e <code>in</code> passaram a nós próprios da AST, também para o formatter
 os imprimir tal como foram escritos.)</p>
-<p><strong>Honestidade sobre o <code>mut</code> hoje:</strong> nesta versão o <code>mut</code> é
-<em>advisory</em> — reatribuir uma ligação declarada sem <code>mut</code> emite o aviso
-<code>W0017</code> (<em>assignment to immutable binding</em>), mas o programa corre na mesma.
-<strong>Em v0.5 isto passa a erro.</strong> O aviso não dispara para mutação <em>através</em> da
-ligação (<code>p.x = ..</code>, <code>xs[0] = ..</code> — os contentores mutam por
-<code>Rc&lt;RefCell&gt;</code> sem exigir <code>mut</code>), nem para re-<code>let</code>
-(shadowing é uma ligação nova), variáveis de <code>for</code> ou parâmetros. O aviso simétrico
-<code>W0009</code> apanha o <code>mut</code> desnecessário (declarado mas nunca reatribuído).</p>
+<p><strong>Reatribuir sem <code>mut</code> é erro (<code>E0434</code>):</strong> até à v0.4 era só o aviso
+<code>W0017</code> e o programa corria na mesma; agora <code>ayize run</code> recusa-se a correr. O erro aponta
+à <em>declaração</em> (onde falta o <code>mut</code>), sai uma vez por ligação, e o LSP oferece a correcção
+"Declare <code>x</code> as <code>let mut x</code>". Uma closure que reatribui uma variável de fora também
+precisa de <code>let mut</code> na declaração dela. <strong>Não</strong> é preciso <code>mut</code> para mutar
+<em>através</em> da ligação (<code>xs.push(..)</code>, <code>xs[0] = ..</code>, <code>p.x = ..</code>: os contentores
+são partilhados por referência), nem para re-<code>let</code> (shadowing é uma ligação nova), variáveis de
+<code>for</code> ou parâmetros. O aviso simétrico <code>W0009</code> apanha o <code>mut</code> desnecessário
+(declarado mas nunca reatribuído).</p>
+<p class="note"><strong>Alcance honesto:</strong> o <code>E0434</code> vem da análise estática, que corre em
+<code>ayize run</code>, <code>check</code>, <code>lint</code>, <code>build --native</code> e no LSP, sobre o
+ficheiro que se corre. Ainda <strong>não</strong> corre no REPL, em <code>ayize test</code> nem nos módulos
+<code>.az</code> importados: aí a atribuição continua a funcionar, como acontece com os outros erros da análise
+(<code>E0425</code>, <code>E0431</code>). O interpretador em si não guarda a mutabilidade das ligações.</p>
+<pre><code>let mut n = 0                  // sem `mut`: E0434 em `n`, apontado aqui
+let inc = fn() { n = n + 1 }   // a closure reatribui o `n` de fora
+inc()
+inc()
+let xs = []
+xs.push(n)                     // muta a lista: `xs` não precisa de `mut`
+print(xs)                      // [2]</code></pre>
 
 <h2 id="types">Tour · Tipos</h2>
 <p>O Ayize tem um conjunto pequeno de tipos; tudo o resto compõe-se a partir destes.</p>
@@ -2454,6 +2467,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0431</code></td><td>variável local nunca usada (usa o prefixo <code>_</code>)</td></tr>
   <tr><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
   <tr><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
+  <tr><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
   <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>)</td></tr>
   <tr><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
@@ -2475,7 +2489,7 @@ selecção dos mais comuns:</p>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
 da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio do <em>uso</em> para
-<code>E0425</code>, no da <em>declaração</em> para <code>E0431</code>/<code>W0001</code>/<code>W0009</code>/<code>W0017</code>,
+<code>E0425</code>, no da <em>declaração</em> para <code>E0431</code>/<code>E0434</code>/<code>W0001</code>/<code>W0009</code>,
 no <code>import</code> para <code>E0432</code> — em vez de ser adivinhado por busca textual no fonte.
 O <code>E0425</code> traz ainda uma sugestão <em>did-you-mean</em>
 (<code>hint: did you mean `contagem`?</code>), calculada por distância de Damerau-Levenshtein sobre os
