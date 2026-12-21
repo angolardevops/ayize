@@ -376,6 +376,30 @@ impl Ctx {
     }
 }
 
+/// Explica porque é que o SO recusou criar uma OS-thread do avaliador (tarefa
+/// `spawn`, worker de `parallel.map`, `spawn go`), com a causa e o remédio.
+///
+/// Antes dizia sempre "raise `ulimit -v`", mas o caso comum é outro: o `EAGAIN`
+/// (`WouldBlock`) do tecto de threads por processo — no macOS
+/// `kern.num_taskthreads` (6144): 10 000 tarefas vivas falham, e subir a memória
+/// virtual não muda nada. Só o `ENOMEM` é falta de espaço para a stack.
+pub(crate) fn thread_spawn_failure(e: &std::io::Error) -> String {
+    let stack_mib = crate::eval::EVAL_STACK / (1024 * 1024);
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock => format!(
+            "the operating system refused another thread ({e}): the per-process thread \
+             limit was reached (macOS: `sysctl kern.num_taskthreads`; Linux: `ulimit -u`, \
+             `kernel.threads-max`). Each live task is one OS thread, so keep fewer alive \
+             at the same time, e.g. a fixed pool of workers reading from a channel"
+        ),
+        std::io::ErrorKind::OutOfMemory => format!(
+            "not enough address space for the thread's stack ({e}): each one reserves \
+             {stack_mib} MiB (virtual). Raise `ulimit -v`, or keep fewer tasks alive at the same time"
+        ),
+        _ => format!("the operating system refused another thread ({e})"),
+    }
+}
+
 /// Resultado do protocolo de espera externa (liberta-token / readquire-token).
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExternalWaitOutcome {
@@ -548,9 +572,9 @@ impl Scheduler {
                 // SEM mexer no token, que continua com quem chamou `spawn`.
                 sched.lock().remove(id);
                 Err(format!(
-                    "{}: cannot create task thread: {e} — each spawn reserves {}MiB of stack (virtual); raise `ulimit -v` or reduce concurrent tasks",
+                    "{}: cannot create the `spawn` task: {}",
                     crate::codes::Code::E0575.as_str(),
-                    crate::eval::EVAL_STACK / (1024 * 1024)
+                    thread_spawn_failure(&e)
                 ))
             }
         }
@@ -900,6 +924,24 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E0575: o `EAGAIN` (tecto de threads) não pode mandar subir o `ulimit -v` —
+    /// era o conselho errado (10 000 tarefas vivas no macOS batem em
+    /// `kern.num_taskthreads`, não na memória). Só o `ENOMEM` fala da stack.
+    #[test]
+    fn e0575_nomeia_a_causa_real_da_recusa_da_thread() {
+        let eagain = thread_spawn_failure(&std::io::Error::from(std::io::ErrorKind::WouldBlock));
+        assert!(eagain.contains("thread limit"), "{eagain}");
+        assert!(eagain.contains("kern.num_taskthreads") && eagain.contains("ulimit -u"), "{eagain}");
+        assert!(!eagain.contains("ulimit -v"), "conselho errado para EAGAIN: {eagain}");
+
+        let enomem = thread_spawn_failure(&std::io::Error::from(std::io::ErrorKind::OutOfMemory));
+        assert!(enomem.contains("ulimit -v") && enomem.contains("MiB"), "{enomem}");
+        assert!(!enomem.contains("thread limit"), "{enomem}");
+
+        let other = thread_spawn_failure(&std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!other.contains("ulimit"), "sem causa conhecida não se inventa remédio: {other}");
+    }
 
     /// producer→consumer: 1000 inteiros por um canal, ordem FIFO.
     #[test]
