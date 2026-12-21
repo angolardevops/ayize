@@ -25,6 +25,8 @@ from tokenizer_reference import LLAMA3_EDGE, unicode_sweep  # noqa: E402
 SPM_EDGE = [
     " leading space", "double  space", "trailing space ", "\u2581literal meta-space",
     "<s>not a control token</s>", "<unk>", "byte fallback: \u0000\u0001\u007f \U0001F9E0 \uFFFF",
+    # Mistral v0.3: tokens de controlo do formato de chat e das ferramentas.
+    "[INST] What is 2+2? [/INST]", "[AVAILABLE_TOOLS][TOOL_CALLS] [TOOL_RESULTS]x[/TOOL_RESULTS]",
 ]
 
 
