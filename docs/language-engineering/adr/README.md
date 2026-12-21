@@ -5,7 +5,7 @@ runtime, compilador, toolchain e especificação. Resultam da
 [auditoria de 2026-12-21](../AYIZE_CURRENT_STATE_AUDIT.md) e da
 [GAP analysis face a Rust e Go](../AYIZE_RUST_GO_GAP_ANALYSIS.md).
 
-**Estado:** `Aceite`: LE-001. Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
+**Estado:** `Aceite`: LE-001, LE-008. Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
 pelo mesmo processo dos [ADRs do projecto](../../adr/README.md): `Proposto` → `Aceite` →
 (`Substituído` | `Rejeitado`). Mudanças de superfície exigem AEPs *Standards Track*.
 
@@ -36,7 +36,7 @@ específico até o Steering Committee decidir.
 | [LE-005](LE-005-modelo-de-concorrencia.md) | Modelo de concorrência | Um só `spawn` M:N, estruturado (`scope`), timers, modo determinista; REJECT async e mutex | P1 | LE-006 |
 | [LE-006](LE-006-runtime-e-scheduler.md) | Runtime e scheduler | Acordar dirigido já; M:N stackful com reactor; pânico → erro; guarda de recursão no AOT; um só perfil | P0 / P1 | — |
 | [LE-007](LE-007-backend-do-compilador.md) | Backend do compilador | Manter LLVM; distribuível antes de mais largo; reprodutível; DWARF; Cranelift DEFER | P1 | LE-002 |
-| [LE-008](LE-008-tratamento-de-erros.md) | Tratamento de erros | `Result` + `?`; catálogo único gerado; paridade de erros AOT | P1 | LE-006 |
+| [LE-008](LE-008-tratamento-de-erros.md) | Tratamento de erros **(Aceite)** | `Result` + `?`; catálogo único gerado; paridade de erros AOT | P1 | LE-006 |
 | [LE-009](LE-009-interfaces-e-traits.md) | Interfaces e traits | Só contratos estruturais; `impl` opcional verificado; REJECT traits | — (manter) | LE-002 |
 | [LE-010](LE-010-biblioteca-padrao.md) | Biblioteca padrão | Criptografia via RustCrypto; `getrandom`; timers/DNS/trace; fronteiras escritas | P1 | LE-003, LE-005 |
 | [LE-011](LE-011-gestor-de-pacotes.md) | Gestor de pacotes | Git descentralizado + MVS + hash de conteúdo; workspaces reais ou erro | P0 (workspaces) / P2 | — |

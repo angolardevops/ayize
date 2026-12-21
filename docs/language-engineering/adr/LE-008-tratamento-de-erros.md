@@ -1,6 +1,6 @@
 # LE-008 — Tratamento de erros: `Result` + `?`, códigos únicos, pânico na fronteira
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Graydon (dono), Guido
 - **Relacionados:** invariante 1 (`AGENTS.md`), [LE-006](LE-006-runtime-e-scheduler.md), [LE-015](LE-015-compatibilidade-retroactiva.md)
