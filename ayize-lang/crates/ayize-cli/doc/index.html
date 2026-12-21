@@ -1849,8 +1849,7 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
 não sejam HTTP/1.0 ou 1.1 (<code>505</code>). <code>Expect: 100-continue</code> é respondido.</p>
 <p><strong>Limites honestos.</strong> Não há TLS do lado do servidor: para HTTPS, põe um proxy (nginx, Caddy)
 à frente. Cada ligação ocupa uma thread do SO, por isso o número de ligações abertas fica na casa das
-centenas, não dos milhares. Hoje cada troca entre tarefas acorda todas as threads do escalonador, por isso
-o débito com keep-alive desce à medida que há mais ligações activas ao mesmo tempo. Num handler nativo
+centenas, não dos milhares. Num handler nativo
 (código compilado) ou fora de <code>ayize run</code> (REPL), não há onde criar tarefas: o servidor atende
 uma ligação de cada vez e fecha-a depois de cada resposta.</p>
 <pre><code>import http
