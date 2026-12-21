@@ -1,0 +1,24 @@
+deque([0, 1, 2, 3, 4]) 5
+0 4 1 3
+1 3 nil
+[3, 1, 2]
+true false
+6
+nil nil true nil
+10 nil 10
+20 nil 15
+30 nil 20
+40 10 30
+50 20 40
+deque([30, 40, 50]) 3
+deque([4, 5])
+6
+7
+<Heap min len=4> comer 1
+[comer, ler, lavar, dormir] 4
+[comer, ler, lavar, dormir] nil
+[b, d, c, a, e]
+[-2, 1, 3.5, 3.5, 5, 9]
+hotfix docs deploy
+[8, 9, 9]
+{A: 0, B: 3, C: 1, D: 4}
