@@ -574,8 +574,9 @@ num modelo com ≥ 2²¹ parâmetros. O mesmo vale para os dados: os métodos de
 <code>Column</code> (<code>sort</code>, <code>group_by</code>, <code>join</code>, <code>filter</code>,
 agregados, …) e o <code>collect()</code> de um <code>Lazy</code> num frame com ≥ 2²¹ células, e as funções
 <code>stats.*</code> (<code>median</code>, <code>quantile</code>, <code>corr</code>, …) numa lista com ≥ 2²¹
-elementos. A excepção é <code>Column.map(fn)</code>: chama a tua função em cada célula, e por isso
-fica sempre no escalonador.</p>
+elementos. As callbacks — <code>Column.map(fn)</code>, <code>xs.map</code>/<code>filter</code>/<code>reduce</code>/<code>sort_by</code>
+— correm no escalonador, porque executam código Ayize, mas não o prendem: cada chamada de função
+(a tua ou uma nativa como <code>str</code>) cede a vez de 1024 em 1024, como os laços.</p>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }

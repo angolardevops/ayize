@@ -77,8 +77,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
     treino (`gpt.train*`, `llama.train`, `gpt.train_distributed`), `nn.backward`, os operadores
     `+ - * /`, os métodos elemento-a-elemento e reduções de `Tensor`, as funções `nn.*` e o
     `step()` dos optimizers, os métodos de `Frame`/`Column`/`Lazy` e as funções `stats.*`.
-    Fica no token o que chama código `.az` (`Column.map(fn)`, callbacks) e outras operações
-    nativas não listadas sobre dados enormes;
+    As callbacks `.az` (`Column.map(fn)`, `map`/`filter`/`reduce`/`sort_by`) correm no token
+    mas cedem a vez a cada 1024 chamadas, como os laços (conformance 51). Fica no token, sem
+    ceder, só uma operação nativa não listada sobre dados enormes;
   - a verificação de tipos em runtime percorre os elementos de `[T]`/`set<T>` e verifica os tipos
     da stdlib, mas `map`, tuplos e `Result<…>` só a forma exterior (o parser descarta os
     argumentos genéricos), e `chan<T>` só que é um canal;
