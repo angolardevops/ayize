@@ -5,7 +5,7 @@ runtime, compilador, toolchain e especificação. Resultam da
 [auditoria de 2026-12-21](../AYIZE_CURRENT_STATE_AUDIT.md) e da
 [GAP analysis face a Rust e Go](../AYIZE_RUST_GO_GAP_ANALYSIS.md).
 
-**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006, LE-007, LE-016 (com ajuste). Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
+**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 e LE-011 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006, LE-007, LE-016 (com ajuste). Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
 pelo mesmo processo dos [ADRs do projecto](../../adr/README.md): `Proposto` → `Aceite` →
 (`Substituído` | `Rejeitado`). Mudanças de superfície exigem AEPs *Standards Track*.
 
@@ -39,7 +39,7 @@ específico até o Steering Committee decidir.
 | [LE-008](LE-008-tratamento-de-erros.md) | Tratamento de erros **(Aceite)** | `Result` + `?`; catálogo único gerado; paridade de erros AOT | P1 | LE-006 |
 | [LE-009](LE-009-interfaces-e-traits.md) | Interfaces e traits **(Aceite)** | Só contratos estruturais; `impl` opcional verificado; REJECT traits | — (manter) | LE-002 |
 | [LE-010](LE-010-biblioteca-padrao.md) | Biblioteca padrão | Criptografia via RustCrypto; `getrandom`; timers/DNS/trace; fronteiras escritas | P1 | LE-003, LE-005 |
-| [LE-011](LE-011-gestor-de-pacotes.md) | Gestor de pacotes | Git descentralizado + MVS + hash de conteúdo; workspaces reais ou erro | P0 (workspaces) / P2 | — |
+| [LE-011](LE-011-gestor-de-pacotes.md) | Gestor de pacotes **(Aceite com ajuste)** | Git descentralizado + MVS + hash de conteúdo; workspaces reais ou erro | P0 (workspaces) / P2 | — |
 | [LE-012](LE-012-interoperabilidade-e-abi.md) | Interoperabilidade e ABI | FFI restrito sobre a C ABI como capacidade explícita; DEFER | P2 | LE-006, LE-013 |
 | [LE-013](LE-013-seguranca.md) | Segurança **(Aceite)** | Garantias por camada; testes negativos; cargo-fuzz; `forbid(unsafe_code)` no front-end | P1 | — |
 | [LE-014](LE-014-portabilidade.md) | Portabilidade | Tier 1 linux-x86_64 + macos-arm64 com CI; `--target` só testado | P1 | LE-007, LE-010 |

@@ -1,6 +1,6 @@
 # LE-011 — Gestor de pacotes: descentralizado, verificável, sem promessas silenciosas
 
-- **Estado:** Proposto
+- **Estado:** Aceite com ajuste no ponto 4 (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Pike (dono), Graydon
 - **Relacionados:** `docs/PACKAGES.md`, [LE-015](LE-015-compatibilidade-retroactiva.md), [plano da toolchain](../AYIZE_TOOLCHAIN_PLAN.md)
@@ -44,8 +44,11 @@ Sem registo não há descoberta centralizada nem nomes únicos; aceita-se, como 
 1. **Manter o modelo git/path** descentralizado.
 2. **MVS** (*minimal version selection*): reprodutível sem lockfile e determinista.
 3. **Hash de conteúdo** (SHA-256 da árvore) no `Ayize.lock`, verificado em cada checkout.
-4. **Workspaces:** implementar com um lockfile partilhado, ou **erro** se `[workspace]` aparecer
-   antes de estarem implementados. Nunca ignorar em silêncio.
+4. **Workspaces:** implementar com um lockfile partilhado. Até lá, `[workspace]` nunca é
+   ignorado em silêncio. **Ajuste aceite (P0), seguindo o [LE-015](LE-015-compatibilidade-retroactiva.md):**
+   - na próxima release, um **aviso com código** diz que `[workspace]` é ignorado e ainda não
+     está implementado;
+   - na release seguinte, esse aviso passa a **erro claro**, até os workspaces existirem.
 5. **`ayize remove`** e **`--offline`** (usa só a cache e falha se faltar algo).
 6. **Sem registo central agora.** Reabrir se o número de pacotes públicos o justificar.
 
@@ -66,7 +69,8 @@ O MVS e o hash de conteúdo dão as garantias do `go.sum` sem infra-estrutura ce
 
 - Um teste com um diamante de dependências que resolve igual em duas máquinas.
 - Uma árvore alterada no remoto com a mesma tag é detectada (hash diferente).
-- Um manifesto com `[workspace]` dá erro claro até a funcionalidade existir.
+- Um manifesto com `[workspace]` dá o aviso com código na próxima release e um erro claro na
+  seguinte, até a funcionalidade existir.
 
 ## Condições para revisão
 
