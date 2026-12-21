@@ -2077,7 +2077,7 @@ fn json_to_value(j: Json) -> Value {
 
 /// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err`
 /// para valores sem representação JSON (structs, funções, objetos opacos).
-fn value_to_json(v: &Value) -> Result<Json, String> {
+pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
     Ok(match v {
         Value::Nil => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
@@ -3065,140 +3065,11 @@ fn http_dispatch(args: &[Value]) -> Result<Value, String> {
     call_handler(handler, req)
 }
 
-/// `http.serve(addr, handler)` — servidor HTTP/1.1 REAL (bloqueante). Para cada
-/// pedido, corre o handler `.az` e devolve a resposta. Bloqueia (single-thread,
-/// por decisão): corre num programa dedicado e fala-lhe por `curl`.
+/// `http.serve(addr | listener, handler, opts?)` — servidor HTTP/1.1 real. Ver
+/// [`crate::http_serve`]: uma tarefa do escalonador por ligação, keep-alive, pedido e resposta
+/// completos.
 fn http_serve(args: &[Value]) -> Result<Value, String> {
-    use std::io::Write;
-    let addr = arg_str(args, 0, "serve")?;
-    let handler = args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "serve expects (addr, handler)"))?.clone();
-    let listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("serve bind failed: {e}"))?;
-    loop {
-        // accept/leitura do pedido libertam o token; o handler (código Ayize) não.
-        let stream = crate::conc::blocking(|| listener.accept().map(|(s, _)| s));
-        let mut s = match stream {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        // Single-thread: sem timeout, UMA ligação inactiva bloqueava o servidor inteiro
-        // (auditoria 2026-12). Timeouts curtos limitam quanto tempo um cliente o segura.
-        let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(SERVE_IO_TIMEOUT_MS)));
-        let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(SERVE_IO_TIMEOUT_MS)));
-        let out = match crate::conc::blocking(|| read_http_request(&mut s)) {
-            Ok(raw) => {
-                let raw = String::from_utf8_lossy(&raw);
-                let parsed = ayize_stdlib::http::parse_request(&raw);
-                let req = request_map(parsed.as_ref());
-                let (status, body) = match call_handler(&handler, req) {
-                    Ok(resp) => response_parts(&resp),
-                    Err(e) => (500, format!("handler error: {e}")),
-                };
-                ayize_stdlib::http::Response::text(status, body).to_http()
-            }
-            Err((status, why)) => ayize_stdlib::http::Response::text(status, why).to_http(),
-        };
-        let _ = s.write_all(out.as_bytes());
-    }
-}
-
-/// Tempo máximo (ms) de cada leitura/escrita de uma ligação do `http.serve`.
-const SERVE_IO_TIMEOUT_MS: u64 = 10_000;
-/// Tecto do pedido (cabeçalho + corpo) do `http.serve` — o mesmo do cliente.
-const SERVE_MAX_REQUEST: usize = 8 * 1024 * 1024;
-/// Tempo total máximo para receber um pedido (anti slow-loris: 1 byte a cada 9 s).
-const SERVE_REQUEST_DEADLINE_MS: u64 = 30_000;
-
-/// Lê um pedido HTTP/1.1 INTEIRO: cabeçalhos até `\r\n\r\n` e o corpo segundo o
-/// `Content-Length`. Antes lia-se um único `read()` de 64 KiB — corpos maiores (ou
-/// partidos em vários segmentos TCP) chegavam truncados ao handler, sem aviso.
-/// `Err((status, motivo))` para pedidos grandes demais, lentos demais ou malformados.
-fn read_http_request(s: &mut std::net::TcpStream) -> Result<Vec<u8>, (u16, String)> {
-    use std::io::Read;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(SERVE_REQUEST_DEADLINE_MS);
-    let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 16 * 1024];
-    let mut need: Option<usize> = None; // total esperado (cabeçalho + corpo)
-    loop {
-        if let Some(n) = need {
-            if buf.len() >= n {
-                buf.truncate(n);
-                return Ok(buf);
-            }
-        }
-        if std::time::Instant::now() > deadline {
-            return Err((408, "request timeout".to_string()));
-        }
-        let n = match s.read(&mut chunk) {
-            Ok(0) => {
-                return match need {
-                    None if buf.is_empty() => Err((400, "empty request".to_string())),
-                    None => Err((400, "incomplete request headers".to_string())),
-                    Some(_) => Err((400, "request body shorter than Content-Length".to_string())),
-                }
-            }
-            Ok(n) => n,
-            Err(_) => return Err((408, "request timeout".to_string())),
-        };
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > SERVE_MAX_REQUEST {
-            return Err((413, "request too large".to_string()));
-        }
-        if need.is_none() {
-            if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&buf[..p]);
-                let mut len = 0usize;
-                for l in head.lines().skip(1) {
-                    if let Some((k, v)) = l.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            len = v.trim().parse::<usize>().map_err(|_| (400, "invalid Content-Length".to_string()))?;
-                        } else if k.trim().eq_ignore_ascii_case("transfer-encoding") {
-                            return Err((501, "chunked request bodies are not supported".to_string()));
-                        }
-                    }
-                }
-                let total = (p + 4).checked_add(len).filter(|t| *t <= SERVE_MAX_REQUEST);
-                need = Some(total.ok_or((413, "request too large".to_string()))?);
-            }
-        }
-    }
-}
-
-/// Mapa `{method, path, body}` a partir de um pedido parseado.
-fn request_map(req: Option<&ayize_stdlib::http::Request>) -> Value {
-    let (m, p, b) = match req {
-        Some(r) => (r.method.clone(), r.path.clone(), r.body.clone()),
-        None => (String::new(), String::new(), String::new()),
-    };
-    let map = vec![
-        ("method".to_string(), Value::Str(Rc::new(m))),
-        ("path".to_string(), Value::Str(Rc::new(p))),
-        ("body".to_string(), Value::Str(Rc::new(b))),
-    ];
-    Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
-}
-
-/// Extrai `(status, body)` do mapa de resposta do handler. Tolerante: aceita um
-/// mapa `{status, body}` ou simplesmente uma string (→ 200).
-fn response_parts(resp: &Value) -> (u16, String) {
-    match resp {
-        Value::Str(s) => (200, (**s).clone()),
-        Value::Map(m) => {
-            let map = m.borrow();
-            let status = map
-                .iter()
-                .find(|(k, _)| k == "status")
-                .and_then(|(_, v)| if let Value::Int(n) = v { Some(*n) } else { None })
-                .map(|n| if (100..=599).contains(&n) { n as u16 } else { 500 }) // 70200 dava 4664 (`as u16`)
-                .unwrap_or(200);
-            let body = map
-                .iter()
-                .find(|(k, _)| k == "body")
-                .map(|(_, v)| crate::value::display(v))
-                .unwrap_or_default();
-            (status, body)
-        }
-        other => (200, crate::value::display(other)),
-    }
+    crate::http_serve::serve(args)
 }
 
 // ── linalg (tensores como objetos de 1ª classe — o coração do track de IA) ───

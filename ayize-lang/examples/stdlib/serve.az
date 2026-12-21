@@ -4,8 +4,7 @@
 // em crates/ayize-stdlib/src/serve.rs (Rust) e é testada por integração TCP.
 //
 // `serve.openai(model, port:)` devolve o DESCRITOR (não abre sockets); serví-lo de
-// verdade bloqueia, por isso — como em http_server.az — a chamada bloqueante fica
-// comentada e corre-se num programa dedicado.
+// verdade bloqueia, por isso corre-se num programa dedicado.
 //
 // CORRE: ayize run serve.az
 

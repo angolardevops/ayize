@@ -52,8 +52,12 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   reservados), também quando o IPv4 vem embutido num IPv6 (`::ffff:`, NAT64, 6to4). Os
   sockets crus (`net`) e os drivers SQL **não** passam por esta guarda.
 - **HTTP sem injecção nem truncagem:** CR/LF/NUL em método, cabeçalhos ou URL são recusados
-  antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` tem
-  timeouts por leitura/pedido e tecto de 8 MiB (é single-thread: não serve tráfego público).
+  antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` dá uma
+  tarefa a cada ligação (um cliente lento não pára os outros), com tecto de ligações (`503`),
+  timeouts de inactividade e por pedido (anti slow-loris), tectos de cabeçalho (64 KiB) e corpo
+  (8 MiB), `Content-Length` contraditório e `Transfer-Encoding` no pedido recusados (anti
+  request smuggling), cabeçalhos de resposta validados contra CR/LF, e os erros do handler
+  vão para o stderr — nunca para o cliente. Não tem TLS: em público, põe um proxy à frente.
 - **Dependências git:** URLs e refs (incluindo de dependências transitivas e tags do remoto)
   são validados antes de chegar ao `git` (nada começado por `-`, sem `..`, só esquemas
   conhecidos), com `--` antes do URL e os transportes `ext::`/`fd::` desligados.

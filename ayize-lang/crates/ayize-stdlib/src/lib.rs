@@ -31,6 +31,7 @@ pub mod zero;
 pub mod gpt;
 pub mod hash;
 pub mod http;
+pub mod http_server;
 pub mod image;
 pub mod io;
 pub mod json;
