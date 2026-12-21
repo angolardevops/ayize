@@ -1899,25 +1899,28 @@ fn regex_new(args: &[Value]) -> Result<Value, String> {
 }
 
 fn regex_method(re: &ayize_stdlib::regex::Regex, method: &str, args: &[Value]) -> Result<Value, String> {
+    // Cada operação devolve `Err(E0588)` se esgotar o orçamento global de passos do motor
+    // (um padrão que re-varre o texto quadraticamente): o `?` propaga-o como erro de
+    // runtime com código — nunca um resultado truncado.
     match method {
-        "is_match" => Ok(Value::Bool(re.is_match(&arg_str(args, 0, "is_match")?))),
-        "find" => Ok(opt_str(re.find(&arg_str(args, 0, "find")?).map(|s| s.to_string()))),
+        "is_match" => Ok(Value::Bool(re.is_match(&arg_str(args, 0, "is_match")?)?)),
+        "find" => Ok(opt_str(re.find(&arg_str(args, 0, "find")?)?.map(|s| s.to_string()))),
         "replace_all" => {
-            Ok(Value::Str(Rc::new(re.replace_all(&arg_str(args, 0, "replace_all")?, &arg_str(args, 1, "replace_all")?))))
+            Ok(Value::Str(Rc::new(re.replace_all(&arg_str(args, 0, "replace_all")?, &arg_str(args, 1, "replace_all")?)?)))
         }
         // `captures(s)` → lista dos grupos (0 = match inteiro), `nil` se não casar;
         // um grupo opcional não-correspondido é `nil` dentro da lista.
-        "captures" => Ok(match re.captures(&arg_str(args, 0, "captures")?) {
+        "captures" => Ok(match re.captures(&arg_str(args, 0, "captures")?)? {
             Some(groups) => Value::List(Rc::new(std::cell::RefCell::new(
                 groups.into_iter().map(|g| g.map(|s| Value::Str(Rc::new(s))).unwrap_or(Value::Nil)).collect(),
             ))),
             None => Value::Nil,
         }),
         "find_all" => Ok(str_list(
-            re.find_all(&arg_str(args, 0, "find_all")?).into_iter().map(|s| s.to_string()).collect(),
+            re.find_all(&arg_str(args, 0, "find_all")?)?.into_iter().map(|s| s.to_string()).collect(),
         )),
         "split" => Ok(str_list(
-            re.split(&arg_str(args, 0, "split")?).into_iter().map(|s| s.to_string()).collect(),
+            re.split(&arg_str(args, 0, "split")?)?.into_iter().map(|s| s.to_string()).collect(),
         )),
         other => Err(crate::codes::err(Code::E0542, format!("Regex has no method `{other}` (try is_match/find/find_all/captures/replace_all/split)"))),
     }

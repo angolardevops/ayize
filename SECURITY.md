@@ -44,8 +44,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   profundidade de aninhamento em JSON/YAML/TOML, tamanho máximo de corpo HTTP, limites de
   *overflow* e ciclos em B-trees/cadeias. No **regex**: teto de profundidade de grupos
   aninhados (`MAX_REGEX_DEPTH`, contra *stack overflow* na compilação e no motor), teto de
-  expansão dos quantificadores `{n,m}` (`MAX_REPEAT`, contra OOM ao desugar) e **orçamento
-  de passos** no *backtracker* de capturas (anti-ReDoS — devolve `None`, não bloqueia).
+  expansão dos quantificadores `{n,m}` (`MAX_REPEAT`, contra OOM ao desugar), teto do
+  programa compilado (`MAX_PROG` = 100 000 instruções) e um **orçamento global de passos**
+  por operação no motor de correspondência (Pike VM), que dá `E0588` em vez de bloquear.
 - **Defesa SSRF:** o cliente `http` recusa, por omissão, alvos internos (loopback, redes
   privadas, link-local incl. o IP de metadata da cloud, CGNAT `100.64.0.0/10`, multicast,
   reservados), também quando o IPv4 vem embutido num IPv6 (`::ffff:`, NAT64, 6to4). Os
@@ -138,14 +139,23 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   O fuzzer só detecta pânico, *abort*, erro de memória, *timeout* (>10 s) e OOM (>2 GiB);
   um resultado errado mas sem crash só é apanhado nas propriedades de *round-trip*
   verificadas (JSON, CSV, safetensors). Também não há auditoria de segurança formal.
-- **Regex e *hangs* (não-pânicos):** o motor principal de correspondência é baseado em
-  conjuntos (estilo Thompson) — **sem** *backtracking* catastrófico — e a captura de
-  grupos tem orçamento de passos; os caps de profundidade/repetição travam OOM e
-  *stack overflow*. Mas: (a) `catch_unwind` **não apanha hangs**, por isso o *fuzz* de
-  regex usa padrões e textos deliberadamente pequenos; (b) com padrão e texto ambos
-  grandes, a simulação de conjuntos é polinomial (não exponencial) mas pode ainda ser
-  pesada — não há, hoje, um limite de tempo/passos global no motor de conjuntos. Cabe ao
-  chamador não compilar padrões não-confiáveis contra textos enormes.
+- **Regex e *hangs* (não-pânicos):** o motor é uma Pike VM (simulação de Thompson numa
+  só passagem, a que `find`, `captures`, `find_all`, `replace_all` e `split` partilham) —
+  **sem** *backtracking*, por isso sem ReDoS exponencial; os caps de profundidade,
+  repetição e tamanho do programa travam OOM e *stack overflow* na compilação. Cada
+  operação tem ainda um **orçamento global de passos**: `16 × (len(texto) + 1) ×
+  len(programa)`, com um piso de 10⁷ passos. Uma só passagem nunca o esgota; o que ele
+  trava é o caso **quadrático** das operações que repetem a procura (`find_all`,
+  `replace_all`, `split` com, p.ex., `.*b|a` sobre `"aaaa…"`, em que cada procura varre o
+  texto até ao fim). Esgotado, a operação falha com o erro de runtime `E0588` — nunca um
+  resultado truncado em silêncio. Limites que ficam: (a) o orçamento é **proporcional**,
+  não absoluto: garante trabalho linear no texto por operação, mas `texto × padrão`
+  continua a ser o custo de uma passagem, e um padrão perto do teto de 100 000
+  instruções sobre um texto de vários MiB ainda demora; não há limite de **tempo** de
+  relógio. Para padrões não-confiáveis num servidor, limite também o tamanho do texto.
+  (b) `E0588` é um erro de runtime (termina a tarefa), não um `Result` que o programa
+  `.az` possa tratar. (c) `catch_unwind` **não apanha hangs**, por isso o *fuzz* de regex
+  usa padrões e textos deliberadamente pequenos.
 - **Sandbox de capacidades:** `os.exec`/`fs`/`net` dão acesso ao sistema; um programa
   `.az` confiável tem o poder do utilizador que o corre. Não há ainda um modo *sandbox*
   que restrinja capacidades por política.

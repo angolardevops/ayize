@@ -2142,6 +2142,22 @@ mod tests {
     }
 
     #[test]
+    fn regex_orcamento_de_passos_e_erro_com_codigo() {
+        // `.*b|a` sobre "aaaa…" re-varre o texto a cada procura de `find_all` (O(n²·m)):
+        // o orçamento global esgota e o método falha com E0588 — nunca uma lista truncada.
+        for metodo in ["find_all(t)", "replace_all(t, \"#\")", "split(t)"] {
+            let src = format!(
+                "import regex\nfn main() {{ let re = regex.new(\".*b|a\")?  let t = \"a\".repeat(200000)  return re.{metodo} }}"
+            );
+            let e = err_of(&src);
+            assert!(e.contains("E0588") && e.contains("budget"), "{metodo}: veio {e}");
+        }
+        // uma só procura é linear: o mesmo padrão e texto com `find` não esgota nada.
+        let v = try_run("import regex\nfn main() { let re = regex.new(\".*b|a\")?  return re.find(\"a\".repeat(200000)) }").unwrap();
+        assert_eq!(value::display(&v), "a");
+    }
+
+    #[test]
     fn limites_de_alocacao_sao_erros_valor() {
         let e = err_of(r#"fn main() { return "ab".repeat(9000000000000000000) }"#);
         assert!(e.contains("E0559") && e.contains("limit"), "veio: {e}");
