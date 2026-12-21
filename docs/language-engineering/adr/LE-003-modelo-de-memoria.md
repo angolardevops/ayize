@@ -1,6 +1,6 @@
 # LE-003 — Modelo de memória: RC gerida com colector de ciclos (B′)
 
-- **Estado:** Proposto — **condicionado ao protótipo P-MEM-1** (ver Validação)
+- **Estado:** Aceite (direcção, com a adenda), condicionado ao protótipo P-MEM-1 (2026-12-21, pelo mantenedor). Passa a Aceite pleno quando o P-MEM-1 cumprir os limiares de Evidências
 - **Data:** 2026-12-21
 - **Revisores:** Graydon (dono), Hugunin, Pike
 - **Relacionados:** [ADR-0004](../../adr/0004-autograd-v2.md) (tape em arena), [LE-004](LE-004-ownership-e-referencias.md), [LE-006](LE-006-runtime-e-scheduler.md), [modelo de memória](../AYIZE_MEMORY_MODEL.md)
