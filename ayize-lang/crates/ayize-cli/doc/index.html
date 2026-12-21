@@ -566,8 +566,11 @@ continuam a correr. O mesmo vale para a computação nativa longa: um <code>@</c
 <code>gpt.train_distributed</code>. O resultado não muda, mas o quanto as outras tarefas avançam durante
 a operação depende do tempo, como num <code>sleep</code>. Também saem do escalonador
 <code>nn.backward</code> num grafo com ≥ 2²¹ elementos no total e os operadores elemento a elemento
-(<code>+ - * /</code>, também com um escalar) sobre tensores com ≥ 2²¹ elementos. Os métodos
-elemento a elemento (<code>t.exp()</code>, <code>nn.relu</code>, …) continuam a segurá-lo.</p>
+(<code>+ - * /</code>, também com um escalar) sobre tensores com ≥ 2²¹ elementos, assim como os
+métodos elemento a elemento e as reduções dos tensores (<code>t.exp()</code>, <code>t.sum()</code>,
+<code>t.softmax()</code>, …), as funções <code>nn.*</code> (<code>nn.relu</code>, <code>nn.mse</code>,
+<code>nn.cross_entropy</code>, …) e o <code>step()</code> dos optimizers <code>nn.sgd</code>/<code>nn.adam</code>
+num modelo com ≥ 2²¹ parâmetros.</p>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }

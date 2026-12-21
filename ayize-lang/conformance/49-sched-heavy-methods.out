@@ -1,0 +1,7 @@
+t.exp() não bloqueou a vigia: 2
+2250000.0
+nn.relu não bloqueou a vigia: 3
+0.0
+sgd.step não bloqueou a vigia: 4
+0.0
+16.0
