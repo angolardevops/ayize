@@ -33,6 +33,13 @@ fn clear_exec() {
 }
 
 fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
+    // Rede de segurança: uma operação de escalonador (canal, `spawn`, `select`, espera numa
+    // fila) a partir de código que corre FORA do token ([`blocking`]) partia o protocolo — a
+    // tarefa não tem o token que a operação pressupõe. As regras de [`native`] nunca deixam isso
+    // acontecer; se algum dia acontecer, é um erro explícito, nunca um hang ou corrupção.
+    if OUTSIDE_TOKEN.with(|o| o.get()) {
+        return Err("E0500: internal error: a channel/spawn/select operation ran outside the scheduler token (this is a bug; please report)".to_string());
+    }
     EXEC.with(|e| {
         e.borrow().as_ref().map(f).ok_or_else(|| {
             err(Code::E0570, "spawn/chan/`<-` need a running program (use `ayize run`)")
@@ -128,6 +135,115 @@ pub fn heavy<T>(work: usize, f: impl FnOnce() -> T) -> T {
     }
 }
 
+// ── regra GERAL para as chamadas nativas ──
+
+/// Tamanho de um valor para efeitos de [`native`] — RASO (O(1)): o nº de elementos de uma
+/// lista/mapa/conjunto/tuplo, os bytes de uma string, os elementos de um `Tensor`/`Var`, as
+/// células de um `Frame`. Mede o volume de dados que a operação nativa vai percorrer.
+pub fn value_work(v: &Value) -> usize {
+    use ayize_stdlib::{autograd::Var, frame::Frame, linalg::Tensor};
+    let numel = |s: &[usize]| s.iter().fold(1usize, |a, &d| a.saturating_mul(d));
+    match v {
+        Value::List(xs) => xs.borrow().len(),
+        Value::Tuple(xs) => xs.len(),
+        Value::Map(m) => m.borrow().len(),
+        Value::Set(s) => s.borrow().len(),
+        Value::Str(s) => s.len(),
+        Value::Object { data, .. } => {
+            if let Some(t) = data.downcast_ref::<Tensor>() {
+                t.data.len()
+            } else if let Some(v) = data.downcast_ref::<Var>() {
+                numel(&v.shape())
+            } else if let Some(f) = data.downcast_ref::<Frame>() {
+                f.nrows().saturating_mul(f.ncols().max(1))
+            } else {
+                0
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// Objectos da stdlib que são SÓ DADOS (não guardam callbacks nem tocam no escalonador).
+/// Qualquer outro objecto nos argumentos de uma chamada nativa mantém-na no token.
+const PURE_DATA_OBJECTS: &[&str] = &[
+    "Tensor", "Var", "Frame", "Column", "Matrix", "Regex", "Complex", "Image", "QTensor",
+    "Q4Tensor", "Duration", "Instant", "Error",
+];
+
+/// `true` se algum argumento (em profundidade: listas, mapas, conjuntos, tuplos, `Result`,
+/// enums) pode fazer a operação nativa chamar código `.az` ou mexer no escalonador: uma
+/// função (closure, nativa, construtor), um módulo, um canal, um `struct` (pode ter métodos
+/// `.az`), ou um objecto que não seja só dados (fila, tarefa, dataset, servidor, …).
+/// Percorre cada contentor uma vez (sem ciclos).
+pub fn may_call_back(args: &[Value]) -> bool {
+    let mut seen: HashSet<usize> = HashSet::new();
+    let mut stack: Vec<Value> = args.to_vec();
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Closure { .. }
+            | Value::Native(_)
+            | Value::NativeFn(_)
+            | Value::NativeClosure(_)
+            | Value::EnumCtor { .. }
+            | Value::Module { .. }
+            | Value::Channel(_) => return true,
+            Value::Object { type_name, .. } => {
+                if !PURE_DATA_OBJECTS.contains(&type_name.as_str()) {
+                    return true;
+                }
+            }
+            Value::List(xs) => {
+                if seen.insert(Rc::as_ptr(&xs) as *const u8 as usize) {
+                    stack.extend(xs.borrow().iter().cloned());
+                }
+            }
+            Value::Map(m) => {
+                if seen.insert(Rc::as_ptr(&m) as *const u8 as usize) {
+                    stack.extend(m.borrow().iter().map(|(_, v)| v.clone()));
+                }
+            }
+            Value::Set(st) => {
+                if seen.insert(Rc::as_ptr(&st) as *const u8 as usize) {
+                    stack.extend(st.borrow().iter().cloned());
+                }
+            }
+            Value::Tuple(xs) => stack.extend(xs.iter().cloned()),
+            Value::Result(_, inner) => stack.push((*inner).clone()),
+            // Um `struct` pode ter métodos `.az` (`impl`) que uma operação use — p.ex. uma
+            // ordenação ou um `str` que chame um contrato. Por prudência, fica no token.
+            Value::Struct { .. } => return true,
+            Value::Enum { payload, .. } => stack.extend(payload.iter().cloned()),
+            Value::KwArgs(kw) => stack.extend(kw.iter().map(|(_, v)| v.clone())),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A regra GERAL para uma operação nativa (função de módulo, builtin O(n), método de um
+/// objecto de dados) sobre os dados `inputs`: se o volume (a soma de [`value_work`]) passar
+/// [`HEAVY_MACS`] e nenhum valor puder chamar código `.az` ou mexer no escalonador
+/// ([`may_call_back`]), `f` corre FORA do token ([`blocking`]) — as outras tarefas avançam.
+/// Senão corre no token, como antes. O custo no caminho comum (dados pequenos) é somar os
+/// tamanhos rasos dos argumentos; a verificação em profundidade só corre nos casos pesados,
+/// onde é proporcional ao trabalho que a operação já vai fazer.
+///
+/// Segurança: memória — os `Rc` desta tarefa nunca são vistos por outra (cada tarefa na sua
+/// thread, só cópias `OwnedValue` atravessam canais). Protocolo — o código fora do token não
+/// cede ([`yield_now`] é no-op) e uma operação de escalonador dá erro explícito (`with_ctx`).
+pub fn native<T>(inputs: &[&Value], f: impl FnOnce() -> T) -> T {
+    let work = inputs.iter().fold(0usize, |a, v| a.saturating_add(value_work(v)));
+    if work < HEAVY_MACS {
+        return f();
+    }
+    let owned: Vec<Value> = inputs.iter().map(|v| (*v).clone()).collect();
+    if may_call_back(&owned) {
+        return f();
+    }
+    blocking(f)
+}
+
 /// De quantas em quantas chamadas a [`maybe_yield`] cede o token. Contagem (não
 /// tempo) → a preempção é DETERMINISTA: o mesmo programa intercala sempre igual.
 pub const YIELD_EVERY: u32 = 1024;
@@ -161,6 +277,10 @@ pub fn maybe_yield() -> Result<(), String> {
 
 /// Cede o token já (ver [`maybe_yield`]). No-op fora do escalonador.
 pub fn yield_now() -> Result<(), String> {
+    // Fora do token ([`blocking`]) não há nada para ceder: as outras tarefas já correm.
+    if OUTSIDE_TOKEN.with(|o| o.get()) {
+        return Ok(());
+    }
     let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
     match ctx {
         None => Ok(()),
@@ -949,6 +1069,45 @@ mod tests {
         })
         .unwrap();
         assert_eq!(r, Some(OwnedValue::Int(42)));
+    }
+
+    /// Rede de segurança: DENTRO de `blocking` (fora do token), ceder é no-op e uma operação
+    /// de canal dá um erro explícito — nunca um hang nem um protocolo partido.
+    #[test]
+    fn fora_do_token_ceder_e_noop_e_canal_da_erro() {
+        use crate::sched::Scheduler;
+        let r = Scheduler::run(|ctx| {
+            with_exec(ctx.clone());
+            let out = super::blocking(|| {
+                let y = super::yield_now();
+                let c = super::make_chan(1);
+                (y.is_ok(), c.err().unwrap_or_default())
+            });
+            super::clear_exec();
+            out
+        })
+        .unwrap();
+        assert!(r.0, "ceder fora do token é no-op");
+        assert!(r.1.contains("E0500") && r.1.contains("outside the scheduler token"), "{}", r.1);
+    }
+
+    /// A regra geral: dados pequenos ficam no token; dados grandes com uma função lá dentro
+    /// também (a operação poderia chamar `.az`); dados grandes só com dados saem.
+    #[test]
+    fn regra_geral_mede_e_detecta_callbacks() {
+        use crate::value::Value;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let big = Value::List(Rc::new(RefCell::new(vec![Value::Int(1); super::HEAVY_MACS])));
+        assert_eq!(super::value_work(&big), super::HEAVY_MACS);
+        assert!(!super::may_call_back(std::slice::from_ref(&big)));
+        let with_fn = Value::List(Rc::new(RefCell::new(vec![Value::Int(1), Value::NativeFn(|_| Ok(Value::Nil))])));
+        assert!(super::may_call_back(&[Value::Tuple(Rc::new(vec![with_fn]))]));
+        // ciclo: uma lista que se contém não pendura a verificação
+        let cyc = Rc::new(RefCell::new(Vec::new()));
+        cyc.borrow_mut().push(Value::List(cyc.clone()));
+        assert!(!super::may_call_back(&[Value::List(cyc.clone())]));
+        cyc.borrow_mut().clear();
     }
 
     /// `blocking` fora do escalonador (REPL, workers) é só a chamada.

@@ -824,6 +824,19 @@ pub fn dispatch_builtin_method(recv: &Value, name: &str, args: &[Value]) -> Resu
 /// `None` se `name` não for um método built-in do tipo de `recv` (segue para o
 /// despacho de métodos de `type`). `Some(Err)` se for o método certo com aridade
 /// errada.
+/// Métodos O(n) (ou mais) de listas, conjuntos, strings e mapas — candidatos a correr fora do
+/// token sobre dados grandes ([`crate::conc::native`]). Os restantes são O(1)/O(k) pequenos.
+const LIST_HEAVY: &[&str] = &[
+    "contains", "reverse", "sort", "index_of", "sum", "join", "min", "max", "mean", "unique",
+    "flatten", "zip", "enumerate", "count", "sort_desc", "extend",
+];
+const SET_HEAVY: &[&str] = &["union", "inter", "diff", "to_list"];
+const STR_HEAVY: &[&str] = &[
+    "bytes", "upper", "lower", "trim", "contains", "replace", "split", "chars", "index_of",
+    "reverse", "lines", "count", "rfind", "capitalize", "trim_start", "trim_end", "repeat",
+];
+const MAP_HEAVY: &[&str] = &["keys", "values", "entries", "merge"];
+
 fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult<Value>> {
     // `.len()` — comum a listas, strings e tuplos.
     if name == "len" {
@@ -839,21 +852,44 @@ fn builtin_method(recv: &Value, name: &str, args: &[Value]) -> Option<EvalResult
             _ => None,
         };
     }
-    // Métodos de lista (mutam in-place, como o `Rc<RefCell>` permite).
-    if let Value::List(xs) = recv {
-        return Some(list_method(xs, name, args));
-    }
-    // Métodos de conjunto (add/contains/remove/union/inter/diff — ver modules::set_method).
-    if let Value::Set(s) = recv {
-        return Some(crate::modules::set_method(s, name, args).map_err(native_err));
-    }
-    // Métodos de string.
-    if let Value::Str(s) = recv {
-        return Some(str_method(s, name, args));
-    }
-    // Métodos de mapa.
-    if let Value::Map(m) = recv {
-        return Some(map_method(m, name, args));
+    // Os métodos O(n) dos contentores e strings seguem a regra GERAL (`conc::native`): sobre
+    // dados grandes e sem callbacks, correm fora do token do escalonador. Os O(1) (`push`,
+    // `get`, `first`, …) ficam sempre no token — senão cada chamada num ciclo seria um ponto de
+    // troca de tarefa. As formas com callback (`map(fn)`, `sort_by(fn)`, …) ficam no token
+    // (`may_call_back`) e cedem a vez nas chamadas (`maybe_yield`).
+    let heavy = match recv {
+        Value::List(_) => LIST_HEAVY.contains(&name),
+        Value::Set(_) => SET_HEAVY.contains(&name),
+        Value::Str(_) => STR_HEAVY.contains(&name),
+        Value::Map(_) => MAP_HEAVY.contains(&name),
+        _ => false,
+    };
+    let run = || -> Option<EvalResult<Value>> {
+        // Métodos de lista (mutam in-place, como o `Rc<RefCell>` permite).
+        if let Value::List(xs) = recv {
+            return Some(list_method(xs, name, args));
+        }
+        // Métodos de conjunto (add/contains/remove/union/inter/diff — ver modules::set_method).
+        if let Value::Set(s) = recv {
+            return Some(crate::modules::set_method(s, name, args).map_err(native_err));
+        }
+        // Métodos de string.
+        if let Value::Str(s) = recv {
+            return Some(str_method(s, name, args));
+        }
+        // Métodos de mapa.
+        if let Value::Map(m) = recv {
+            return Some(map_method(m, name, args));
+        }
+        None
+    };
+    if matches!(recv, Value::List(_) | Value::Set(_) | Value::Str(_) | Value::Map(_)) {
+        if heavy {
+            let mut inputs: Vec<&Value> = vec![recv];
+            inputs.extend(args.iter());
+            return crate::conc::native(&inputs, run);
+        }
+        return run();
     }
     // Métodos de Result: a forma fluente (`r.unwrap_or(x)`, `r.is_ok()`), a ler da
     // esquerda p/ a direita como o resto da linguagem (os builtins-livres mantêm-se).
@@ -1629,7 +1665,17 @@ pub fn call(f: Value, args: Vec<Value>) -> EvalResult<Value> {
             }
         }
         Value::Native(nf) => Ok(nf(&args)),
-        Value::NativeFn(nf) => nf(&args).map_err(native_err),
+        // Funções de módulo e builtins falíveis: a regra GERAL (`conc::native`) — sobre dados
+        // grandes, e sem nada que possa chamar código `.az`, correm fora do token do escalonador.
+        // Ficam sempre no token os builtins O(1) e os de concorrência (`len`, `close`, …).
+        Value::NativeFn(nf) => {
+            if crate::is_token_bound_builtin(nf) {
+                nf(&args).map_err(native_err)
+            } else {
+                let inputs: Vec<&Value> = args.iter().collect();
+                crate::conc::native(&inputs, || nf(&args)).map_err(native_err)
+            }
+        }
         // Callback nativo (trampolim, AEP-0022 Fase 3): invoca o thunk, que marshala os args
         // para o `fn_ptr` nativo (despachando pela aridade real, 1 ou 2) e de volta. A função
         // içada nativa usa só os params que declara; uma aridade não suportada → `Err` no thunk

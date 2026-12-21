@@ -78,8 +78,14 @@ malicioso → pânico/leitura fora-de-limites/DoS).
     `+ - * /`, os métodos elemento-a-elemento e reduções de `Tensor`, as funções `nn.*` e o
     `step()` dos optimizers, os métodos de `Frame`/`Column`/`Lazy` e as funções `stats.*`.
     As callbacks `.az` (`Column.map(fn)`, `map`/`filter`/`reduce`/`sort_by`) correm no token
-    mas cedem a vez a cada 1024 chamadas, como os laços (conformance 51). Fica no token, sem
-    ceder, só uma operação nativa não listada sobre dados enormes;
+    mas cedem a vez a cada 1024 chamadas, como os laços (conformance 51). Para o resto há uma
+    regra geral (`conc::native`, conformance 52): toda a função de módulo, método O(n) de
+    lista/string/conjunto/mapa ou método de um objecto de dados sobre ≥ 2^21 elementos/bytes
+    sai do token, desde que nada nos argumentos possa chamar `.az` ou o escalonador (funções,
+    canais, `struct`s, módulos, objectos que não sejam só dados). Fora do token, ceder é no-op e
+    uma operação de canal dá E0500 explícito em vez de partir o protocolo. O que ainda segura o
+    token: uma operação nativa LONGA com argumentos PEQUENOS fora dos casos tratados (o
+    `generate`/`chat` dos modelos já está), e as que recebem um objecto que não seja só dados;
   - a verificação de tipos em runtime percorre os elementos de `[T]`/`set<T>` e verifica os tipos
     da stdlib, mas `map`, tuplos e `Result<…>` só a forma exterior (o parser descarta os
     argumentos genéricos), e `chan<T>` só que é um canal;

@@ -506,7 +506,38 @@ pub fn call_method_opt(
     }
 }
 
+/// Objectos de dados cujos métodos seguem a regra GERAL ([`crate::conc::native`]): sobre
+/// argumentos grandes (p.ex. `re.find_all(texto)`, `bpe.encode(texto)`), e sem callbacks,
+/// correm fora do token do escalonador. Nenhum destes métodos chama código `.az`.
+const NATIVE_DATA_TYPES: &[&str] = &[
+    "Regex", "Complex", "Matrix", "QTensor", "Q4Tensor", "Image", "KvAttention", "CharTokenizer",
+    "Bpe", "HfBpe", "Spm",
+];
+
+/// Métodos dos modelos que fazem muito cálculo com argumentos PEQUENOS (um prompt): correm
+/// sempre fora do token (como `gpt.train`), excepto se os argumentos puderem chamar `.az`.
+const MODEL_HEAVY_METHODS: &[&str] = &["generate", "generate_text", "chat", "features"];
+
 pub fn call_method(
+    type_name: &str,
+    method: &str,
+    data: &Rc<dyn std::any::Any>,
+    args: &[Value],
+) -> Option<Result<Value, String>> {
+    if NATIVE_DATA_TYPES.contains(&type_name) {
+        let inputs: Vec<&Value> = args.iter().collect();
+        return crate::conc::native(&inputs, || call_method_inner(type_name, method, data, args));
+    }
+    if matches!(type_name, "Gpt" | "Llama")
+        && MODEL_HEAVY_METHODS.contains(&method)
+        && !crate::conc::may_call_back(args)
+    {
+        return crate::conc::blocking(|| call_method_inner(type_name, method, data, args));
+    }
+    call_method_inner(type_name, method, data, args)
+}
+
+fn call_method_inner(
     type_name: &str,
     method: &str,
     data: &Rc<dyn std::any::Any>,
