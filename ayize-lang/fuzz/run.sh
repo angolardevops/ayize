@@ -8,6 +8,10 @@ set -uo pipefail
 cd "$(dirname "$0")"
 SECS="${SECS:-60}"
 TOOLCHAIN="${TOOLCHAIN:-nightly}"
+# O triple do host do rustc, explícito: um `cargo-fuzz` pré-compilado para musl (é o que o
+# taiki-e/install-action instala no CI) usaria o seu próprio triple como alvo, e o ASan
+# não funciona com a libc estática do musl.
+HOST="$(rustc "+$TOOLCHAIN" -vV | sed -n 's/^host: //p')"
 TARGETS=("$@")
 if [ ${#TARGETS[@]} -eq 0 ]; then
   while IFS= read -r t; do TARGETS+=("$t"); done < <(cargo "+$TOOLCHAIN" fuzz list)
@@ -17,7 +21,7 @@ for t in "${TARGETS[@]}"; do
   mkdir -p "corpus/$t" "artifacts/$t"
   echo "::group::fuzz $t (${SECS}s)"
   # corpus/<alvo> primeiro: é aí que o libFuzzer grava os inputs novos; seeds/ só é lido.
-  if ! cargo "+$TOOLCHAIN" fuzz run "$t" "corpus/$t" "seeds/$t" -- \
+  if ! cargo "+$TOOLCHAIN" fuzz run --target "$HOST" "$t" "corpus/$t" "seeds/$t" -- \
       -max_total_time="$SECS" -timeout=10 -rss_limit_mb=2048 -max_len=262144 \
       -print_final_stats=1; then
     failed+=("$t")
