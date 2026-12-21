@@ -274,7 +274,10 @@ jobs:
             || { echo "::error title=vsix::out/extension.js em falta no VSIX"; exit 1; }
           unzip -l ayize-*.vsix | grep -q 'extension/node_modules/vscode-languageclient/package.json' \
             || { echo "::error title=vsix::vscode-languageclient em falta no VSIX (empacotado com --no-dependencies?)"; exit 1; }
+      # Não-bloqueante, como o do bench-train: a verificação é o passo anterior, e
+      # um problema da conta (quota de artefactos) não deve pôr o job a vermelho.
       - uses: actions/upload-artifact@v4
+        continue-on-error: true
         with:
           name: ayize-vsix
           path: ayize-lang/tools/vscode-extension/ayize-*.vsix
