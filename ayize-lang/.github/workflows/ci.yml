@@ -200,7 +200,6 @@ jobs:
       - run: cargo test -p ayize-cli --test jit_equivalence --features jit
         env:
           LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
-          CARGO_PROFILE_RELEASE_LTO: "off"
 
   # ── MIR equivalence — eval_mir === interpreter ────────────────────────────
   mir-equiv:

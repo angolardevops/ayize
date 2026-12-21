@@ -191,7 +191,6 @@ jit-equiv:
     - rustup component add clippy
   variables:
     LLVM_SYS_181_PREFIX: /usr/lib/llvm-18
-    CARGO_PROFILE_RELEASE_LTO: "off"
   script:
     - cargo test -p ayize-cli --test jit_equivalence --features jit
   needs: [conformance]

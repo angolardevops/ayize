@@ -1,14 +1,7 @@
-// Aviso de build: o backend JIT (feature `jit`, LLVM via inkwell) segfaulta quando
-// o binário é linkado com ThinLTO (o perfil release do workspace usa `lto = "thin"`).
-// É uma interação conhecida LLVM-JIT × LTO. Constrói a feature com o LTO desligado:
-//   CARGO_PROFILE_RELEASE_LTO=off cargo install --path crates/ayize-cli --features jit
+// (O antigo aviso "a feature `jit` precisa de LTO desligado" foi removido: o segfault do
+// JIT com thin-LTO era o MCJIT descartado pelo linker + um double free no caminho de erro
+// do inkwell — corrigido em `ayize-compiler/src/llvm.rs` (`jit_engine`).)
 fn main() {
-    if std::env::var_os("CARGO_FEATURE_JIT").is_some() {
-        println!(
-            "cargo:warning=a feature `jit` precisa de LTO desligado \
-             (build com CARGO_PROFILE_RELEASE_LTO=off) — o JIT do LLVM segfaulta com thin-LTO"
-        );
-    }
     // Commit do código, para o `ayize bench train` (ADR-0010) dizer de que versão vêm os
     // números. Sem git (tarball), o campo fica "unknown" — nunca inventado.
     let git = |args: &[&str]| {

@@ -205,8 +205,8 @@ cargo install --path crates/ayize-cli --force   # → ~/.cargo/bin/ayize</code><
 <h2 id="features" data-i18n="h-features"></h2>
 <p data-i18n="features-1"></p>
 <div data-i18n="features-table"></div>
-<pre><code class="shell"># JIT — note: requires LTO OFF (the LLVM JIT segfaults under thin-LTO)
-CARGO_PROFILE_RELEASE_LTO=off cargo build --release -p ayize-cli --features jit
+<pre><code class="shell"># JIT — requires LLVM 18
+cargo build --release -p ayize-cli --features jit
 
 # GPU — portable (wgpu) or NVIDIA (CUDA)
 cargo build --release -p ayize-cli --features gpu
@@ -279,7 +279,7 @@ const EN = {
 "build-note":"Before every PR: <code>cargo test --workspace</code> and <code>cargo clippy --workspace --all-targets</code> must be clean (CI runs clippy with <code>-D warnings</code>). Do <strong>not</strong> run a global <code>cargo fmt</code> — several stdlib files use deliberate manual alignment; format only the files you touched.",
 "h-features":"Optional features (Cargo)",
 "features-1":"The default build is portable (no LLVM/GPU). Opt into accelerators with Cargo features:",
-"features-table":"<table><tr><th>Feature</th><th>Needs</th><th>What it enables</th></tr><tr><td><code>jit</code></td><td>LLVM 18 + <code>CARGO_PROFILE_RELEASE_LTO=off</code></td><td><code>ayize run --jit</code>: LLVM JIT for the numeric subset (falls back to the interpreter).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td>Large <code>matmul</code> on the GPU, portable (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>CUDA toolkit + NVIDIA GPU</td><td>Large <code>matmul</code> on NVIDIA, native CUDA + NVRTC.</td></tr></table>",
+"features-table":"<table><tr><th>Feature</th><th>Needs</th><th>What it enables</th></tr><tr><td><code>jit</code></td><td>LLVM 18</td><td><code>ayize run --jit</code>: LLVM JIT for the numeric subset (falls back to the interpreter).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td>Large <code>matmul</code> on the GPU, portable (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>CUDA toolkit + NVIDIA GPU</td><td>Large <code>matmul</code> on NVIDIA, native CUDA + NVRTC.</td></tr></table>",
 "h-editor":"Editor extension",
 "editor-1":"The VS Code / Cursor / Antigravity extension (TextMate grammar + snippets + optional LSP client) lives in <code>tools/vscode-extension/</code>. Build the <code>.vsix</code>:",
 "editor-2":"Diagnostics need the <code>ayize-lsp</code> binary on the <code>PATH</code>; without it the extension still provides syntax highlighting and snippets.",
@@ -322,7 +322,7 @@ const AO = {
 "build-note":"Antes de cada PR: <code>cargo test --workspace</code> e <code>cargo clippy --workspace --all-targets</code> têm de estar limpos (o CI corre o clippy com <code>-D warnings</code>). <strong>Não</strong> corra um <code>cargo fmt</code> global — vários ficheiros da stdlib usam alinhamento manual deliberado; formate apenas os ficheiros que tocou.",
 "h-features":"Features opcionais (Cargo)",
 "features-1":"A compilação por omissão é portável (sem LLVM/GPU). Opte por aceleradores com features Cargo:",
-"features-table":"<table><tr><th>Feature</th><th>Precisa de</th><th>O que activa</th></tr><tr><td><code>jit</code></td><td>LLVM 18 + <code>CARGO_PROFILE_RELEASE_LTO=off</code></td><td><code>ayize run --jit</code>: JIT LLVM para o subconjunto numérico (recai no interpretador).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td><code>matmul</code> grande na GPU, portável (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>Toolkit CUDA + GPU NVIDIA</td><td><code>matmul</code> grande em NVIDIA, CUDA nativo + NVRTC.</td></tr></table>",
+"features-table":"<table><tr><th>Feature</th><th>Precisa de</th><th>O que activa</th></tr><tr><td><code>jit</code></td><td>LLVM 18</td><td><code>ayize run --jit</code>: JIT LLVM para o subconjunto numérico (recai no interpretador).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td><code>matmul</code> grande na GPU, portável (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>Toolkit CUDA + GPU NVIDIA</td><td><code>matmul</code> grande em NVIDIA, CUDA nativo + NVRTC.</td></tr></table>",
 "h-editor":"Extensão do editor",
 "editor-1":"A extensão para VS Code / Cursor / Antigravity (gramática TextMate + snippets + cliente LSP opcional) vive em <code>tools/vscode-extension/</code>. Compile o <code>.vsix</code>:",
 "editor-2":"Os diagnósticos precisam do binário <code>ayize-lsp</code> no <code>PATH</code>; sem ele a extensão continua a fornecer realce de sintaxe e snippets.",
@@ -365,7 +365,7 @@ const BR = {
 "build-note":"Antes de cada PR: <code>cargo test --workspace</code> e <code>cargo clippy --workspace --all-targets</code> devem estar limpos (a CI roda o clippy com <code>-D warnings</code>). <strong>Não</strong> rode um <code>cargo fmt</code> global — vários arquivos da stdlib usam alinhamento manual deliberado; formate apenas os arquivos que você tocou.",
 "h-features":"Features opcionais (Cargo)",
 "features-1":"A compilação padrão é portátil (sem LLVM/GPU). Habilite os aceleradores com features do Cargo:",
-"features-table":"<table><tr><th>Feature</th><th>Precisa de</th><th>O que habilita</th></tr><tr><td><code>jit</code></td><td>LLVM 18 + <code>CARGO_PROFILE_RELEASE_LTO=off</code></td><td><code>ayize run --jit</code>: JIT LLVM para o subconjunto numérico (faz fallback para o interpretador).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td><code>matmul</code> grande na GPU, portátil (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>Toolkit CUDA + GPU NVIDIA</td><td><code>matmul</code> grande em NVIDIA, CUDA nativo + NVRTC.</td></tr></table>",
+"features-table":"<table><tr><th>Feature</th><th>Precisa de</th><th>O que habilita</th></tr><tr><td><code>jit</code></td><td>LLVM 18</td><td><code>ayize run --jit</code>: JIT LLVM para o subconjunto numérico (faz fallback para o interpretador).</td></tr><tr><td><code>gpu</code></td><td>Vulkan (wgpu)</td><td><code>matmul</code> grande na GPU, portátil (Vulkan/Metal/DX).</td></tr><tr><td><code>gpu-cuda</code></td><td>Toolkit CUDA + GPU NVIDIA</td><td><code>matmul</code> grande em NVIDIA, CUDA nativo + NVRTC.</td></tr></table>",
 "h-editor":"Extensão do editor",
 "editor-1":"A extensão para VS Code / Cursor / Antigravity (gramática TextMate + snippets + cliente LSP opcional) fica em <code>tools/vscode-extension/</code>. Compile o <code>.vsix</code>:",
 "editor-2":"Os diagnósticos precisam do binário <code>ayize-lsp</code> no <code>PATH</code>; sem ele, a extensão ainda fornece realce de sintaxe e snippets.",
