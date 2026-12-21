@@ -153,8 +153,8 @@ O corpus junta:
 - **Sem BOS.** `encode` não acrescenta o `<|begin_of_text|>` (id 128000) que o `post_processor`
   do Llama-3 põe no início. A comparação usa `add_special_tokens=False`. Para o modelo, junta-se
   esse id à mão.
-- **Versões.** Foram testados o Llama-3 8B e o Llama-3.1 8B (secção seguinte). O 3.2 e o 3.3
-  não foram testados.
+- **Versões.** Foram testados o Llama-3 8B, o Llama-3.1 8B e o Llama-3.2 1B (secções seguintes).
+  O 3.3 não foi testado.
 
 ### Reproduzir
 
@@ -189,7 +189,20 @@ alguns dos 256 tokens especiais: por exemplo, o id 128010 passa a `<|python_tag|
 `<|eom_id|>`, usados nas chamadas de ferramentas. Ficam reconhecidos como unidades atómicas por
 `encode`: `<|python_tag|>print(1)<|eom_id|>` dá 6 ids no 3.1 e 16 no 3.
 
-O Llama-3.2 e o 3.3 não foram testados.
+### Llama-3.2 (2026-12-21)
+
+**Resultado: passa.** O `tokenizer.json` do Llama-3.2 1B dá os mesmos ids e os mesmos pedaços que o
+HuggingFace nos 132 638 casos do corpus (3 665 221 tokens). O corpus cresceu 5 casos desde a
+corrida do 3.1 porque entretanto a documentação mudou. `decode(ids) ≠ texto` em 0 casos.
+
+O ficheiro veio de `unsloth/Llama-3.2-1B` e é **byte a byte igual** ao do Llama-3.1 da mesma
+fonte: os dois têm o SHA-256 `6b9e4e7f…bbe39537b`. A validação do 3.2 não acrescenta, portanto,
+nenhum caso novo ao tokenizer. O que acrescenta é confirmar que o 3.2 usa o mesmo tokenizer do 3.1.
+
+**Limite:** não foi comparado com o ficheiro do repositório `meta-llama`, porque esse repositório
+exige aceitar a licença e a API do HuggingFace não mostra os metadados dele. As duas validações,
+3.1 e 3.2, dependem por isso de as cópias da `unsloth` serem fiéis ao original. O Llama-3.3 não
+foi testado.
 
 As tabelas Unicode regeneram-se com
 `ref/bin/python ayize-lang/tools/g2/unicode_tables.py > ayize-lang/crates/ayize-stdlib/src/unicode_tables.rs`.
