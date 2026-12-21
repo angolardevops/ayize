@@ -400,9 +400,18 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
 <h2 id="sched">Scheduler M:N — concorrência CSP <span style="font-size:.8rem;color:var(--rs)">ayize-interp/src/sched.rs</span></h2>
 <p>
   O scheduler da Ayize implementa concorrência CSP estilo Go: cada <code>spawn</code> cria uma
-  OS-thread, mas um <strong>token</strong> (<code>Mutex + Condvar</code>) garante que <strong>só uma
-  tarefa corre de cada vez</strong>. O escalonamento é round-robin determinista — reprodutível com a
-  mesma seed.
+  OS-thread, mas um <strong>token</strong> (o campo <code>current</code>, sob um <code>Mutex</code>) garante
+  que <strong>só uma tarefa corre de cada vez</strong>. O escalonamento é round-robin determinista —
+  reprodutível com a mesma seed.
+</p>
+<p>
+  Cada tarefa dorme no <strong>seu</strong> <code>Condvar</code>: passar o token (<code>give_token</code>)
+  acorda só a tarefa que o recebe. Antes havia um <code>Condvar</code> partilhado com
+  <code>notify_all</code>: cada troca acordava todas as threads vivas para uma só seguir, e o custo
+  crescia com o número de tarefas, mesmo paradas (um ping-pong com 1000 tarefas à espera levava
+  114 s; agora leva 0,19 s). Só um <code>shutdown</code> (deadlock, fim da <code>main</code>) acorda
+  todas; com o token livre (<code>NOBODY</code>) acorda-se uma das tarefas que voltam de uma espera
+  externa, que o agarra.
 </p>
 
 <div class="dual">
@@ -410,11 +419,13 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
     <div class="pane-hd">🦀 ayize-interp/src/sched.rs — estrutura central</div>
 <pre><code class="rs">/// Estado interno partilhado entre todas as tarefas.
 struct Sched {
-    current: usize,       // id da tarefa com o token
-    waiting: Vec&lt;Wait&gt;,   // bloqueio por tarefa
-    finished: Vec&lt;bool&gt;,  // tarefas terminadas
-    chans: Vec&lt;Channel&gt;,  // canais (id = índice)
-    shutdown: bool,       // aborta em deadlock
+    current: usize,                       // id da tarefa com o token (ou NOBODY)
+    tasks: BTreeMap&lt;usize, Wait&gt;,         // tarefas vivas → bloqueio (ordem = round-robin)
+    chans: Vec&lt;Channel&gt;,                  // canais (id = índice, slots reciclados)
+    cvs: BTreeMap&lt;usize, Arc&lt;Condvar&gt;&gt;,   // onde cada tarefa dorme à espera do token
+    returning: BTreeSet&lt;usize&gt;,           // a voltar de uma espera externa
+    shutdown: bool,                       // aborta em deadlock / fim da main
+    /* … */
 }
 
 /// Um canal: buffer circular + capacidade + flag de fecho.
@@ -427,8 +438,8 @@ struct Channel {
 /// O scheduler partilhado via Arc entre todas as OS-threads.
 pub struct Scheduler {
     inner: Mutex&lt;Sched&gt;,
-    cv: Condvar,
-    handles: Mutex&lt;Vec&lt;JoinHandle&lt;()&gt;&gt;&gt;,
+    freed: Arc&lt;FreeList&gt;,      // ids de canais cujo último handle morreu
+    failures: AtomicUsize,     // tarefas filhas que falharam (→ E0583)
 }
 
 /// Razão de bloqueio de uma tarefa.
