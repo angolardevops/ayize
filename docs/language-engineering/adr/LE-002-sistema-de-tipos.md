@@ -1,6 +1,6 @@
 # LE-002 — Sistema de tipos: gradual, mas real
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Guido (dono), Graydon, Pike
 - **Relacionados:** [ADR-0011](../../adr/0011-reducao-da-superficie.md), [LE-009](LE-009-interfaces-e-traits.md), [LE-007](LE-007-backend-do-compilador.md), [desenho do sistema de tipos](../AYIZE_TYPE_SYSTEM_DESIGN.md)
