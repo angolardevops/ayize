@@ -5,7 +5,7 @@ runtime, compilador, toolchain e especificação. Resultam da
 [auditoria de 2026-12-21](../AYIZE_CURRENT_STATE_AUDIT.md) e da
 [GAP analysis face a Rust e Go](../AYIZE_RUST_GO_GAP_ANALYSIS.md).
 
-**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018; LE-020 com ajuste. Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
+**Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 com ajuste. Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
 pelo mesmo processo dos [ADRs do projecto](../../adr/README.md): `Proposto` → `Aceite` →
 (`Substituído` | `Rejeitado`). Mudanças de superfície exigem AEPs *Standards Track*.
 
@@ -49,7 +49,7 @@ específico até o Steering Committee decidir.
 | [LE-018](LE-018-especificacao-da-linguagem.md) | Especificação da linguagem **(Aceite)** | SPEC v0.3 a partir do parser; EBNF testada; conformance normativa | P1 | — |
 | [LE-019](LE-019-runtime-de-rede.md) | Runtime de rede | Ligações como máquinas de estado em Rust, event loop por núcleo, keep-alive, handler `.az` por pedido num interpretador por worker | P1 | LE-021, LE-006 (RAII) |
 | [LE-020](LE-020-provas-publicas-de-desempenho.md) | Provas públicas de desempenho **(Aceite com ajuste)** | `ayize bench compare` + hardware dedicado + painel + `claims.toml` verificado pela CI | P1 | LE-016 |
-| [LE-021](LE-021-tipo-bytes.md) | Tipo `bytes` | `Rc<[u8]>` com fatias sem cópia; substitui `list<int>` (≈ 54 B/byte medido) | P1 | LE-015 |
+| [LE-021](LE-021-tipo-bytes.md) | Tipo `bytes` **(Aceite)** | `Rc<[u8]>` com fatias sem cópia; substitui `list<int>` (≈ 54 B/byte medido) | P1 | LE-015 |
 
 ## Ordem sugerida de decisão
 

@@ -1,6 +1,6 @@
 # LE-021 — Tipo `bytes`: buffers compactos com fatias sem cópia
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** McKinney (dono), Graydon, Pike
 - **Relacionados:** [LE-003](LE-003-modelo-de-memoria.md), [LE-019](LE-019-runtime-de-rede.md), [LE-010](LE-010-biblioteca-padrao.md), [plano](../AYIZE_MEMORY_IO_NETWORK_PLAN.md)
