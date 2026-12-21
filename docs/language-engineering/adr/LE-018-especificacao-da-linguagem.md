@@ -1,6 +1,6 @@
 # LE-018 — Especificação da linguagem: reescrever a partir do parser, testada
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Guido (dono), Pike, Graydon
 - **Relacionados:** [AEP-1](../../aep/AEP-0001.md) (spec-first), [AEP-2](../../aep/AEP-0002.md) (conformance), [LE-015](LE-015-compatibilidade-retroactiva.md), [especificação](../AYIZE_LANGUAGE_SPECIFICATION.md)
