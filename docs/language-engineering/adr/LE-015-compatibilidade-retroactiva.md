@@ -1,6 +1,6 @@
 # LE-015 — Compatibilidade retroactiva: editions efectivas e política escrita
 
-- **Estado:** Proposto
+- **Estado:** Aceite (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Guido (dono), Pike, Raschka
 - **Relacionados:** [AEP-1](../../aep/AEP-0001.md), [AEP-28](../../aep/AEP-0028.md) §"Compatibilidade retroactiva", [ADR-0011](../../adr/0011-reducao-da-superficie.md), [LE-018](LE-018-especificacao-da-linguagem.md)
