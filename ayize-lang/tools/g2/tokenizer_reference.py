@@ -27,6 +27,8 @@ LLAMA3_EDGE = [
     "1234567 12 123 1 0.001 3,141,592", "'S 'Re 'VE 'Ll 'D 'M 'T 'sup 'hello", "!!!\n\n", " ??\r\n",
     "\tword \u3000ideographic space", "a1b2c3 ab12cd345", "$100 #tag @user (paren)",
     "<|begin_of_text|>Hello<|eot_id|>", "<|start_header_id|>user<|end_header_id|>\n\nHi",
+    # Llama-3.1: chamadas de ferramentas e padding.
+    "<|python_tag|>print(1)<|eom_id|>", "x<|finetune_right_pad_id|><|finetune_right_pad_id|>",
 ]
 
 
