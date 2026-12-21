@@ -92,8 +92,8 @@ HuggingFace. O novo `encode_ordinary` trata-os como texto comum, para texto não
 flags `lstrip`/`rstrip`/`single_word` não são aplicadas: um ficheiro que as active é recusado
 no carregamento, em vez de dar ids diferentes sem aviso.
 
-**Âmbito:** só o vocabulário do GPT-2. O Llama-3 usa outra pré-tokenização e não foi validado
-aqui. O corpus é sobretudo português e inglês técnico.
+**Âmbito:** só o vocabulário do GPT-2, com este corpus (sobretudo português e inglês técnico).
+O Llama-3 e um corpus maior, com todo o Unicode, estão na secção seguinte.
 
 ### Reproduzir
 
@@ -108,3 +108,69 @@ Saída desta corrida:
 2104 cases, 207559 reference tokens: 2104 identical, 0 different; decode(hf ids) != text in 0 (0.11 s)
 BPE vs HF: PASS
 ```
+
+## Tokenizer BPE do Llama-3 (2026-12-21)
+
+**Resultado: passa.** Com o `tokenizer.json` do Llama-3, o `bpe` da Ayize dá os mesmos ids que o
+`tokenizers` do HuggingFace em todos os casos. O texto é cortado nos mesmos pedaços (as *pieces*
+do pré-tokenizador) e `decode` dos ids de referência devolve sempre o texto original. A mesma
+bateria passa também com o GPT-2.
+
+| | |
+|---|---|
+| Referência | tokenizers 0.22.2 (`Tokenizer.from_file`, `encode(text, add_special_tokens=False)` e `pre_tokenize_str`) |
+| Tokenizer | `tokenizer.json` do Llama-3 8B: 128 000 entradas de vocabulário e 256 tokens especiais. Descarregado de `NousResearch/Meta-Llama-3-8B`, uma cópia aberta do ficheiro do repositório `meta-llama`, que exige aceitar a licença. SHA-256 `e134af98…2d06cc7`. Não está no repositório (licença Llama 3) |
+| Corpus | 132 620 textos, 3 663 460 tokens (ver abaixo) |
+| Resultado Llama-3 | 132 620 idênticos em ids e em *pieces*, 0 diferentes; `decode(ids) ≠ texto` em 0 casos |
+| Resultado GPT-2 | 55 886 textos (o vocabulário é menor), 3 977 442 tokens: todos idênticos em ids e em *pieces* |
+
+O corpus junta:
+- os 31 casos difíceis do GPT-2 e 16 próprios do Llama-3 (`\r\n`, números de 1 a 7 dígitos,
+  contrações em maiúsculas, tokens especiais do formato de chat);
+- uma varredura Unicode: cada ponto de código atribuído até U+2FFFF, rodeado de letras, números,
+  espaços, quebras de linha e pontuação;
+- cada token do vocabulário, descodificado;
+- cada parágrafo da documentação do projecto.
+
+**O que foi preciso mudar:**
+- **A regex de pré-tokenização.** O `bpe` aplicava a do GPT-2 a qualquer `tokenizer.json`. O
+  Llama-3 usa outra: agrupa números de 3 em 3, as contrações não distinguem maiúsculas e as
+  quebras de linha separam-se do resto. Agora o `bpe` lê o `pre_tokenizer` do ficheiro e
+  reconhece as duas regexes, ambas reproduzidas por scanners dedicados.
+- **O `ignore_merges` do Llama-3.** Um pedaço que já está inteiro no vocabulário passa a dar esse
+  id directamente, sem passar pelas *merges*. Sem isto, 588 tokens do vocabulário saíam partidos.
+- **As classes Unicode.** O `is_alphabetic`/`is_numeric` do Rust não coincidem com o `\p{L}`/
+  `\p{N}` do Oniguruma, o motor de regex do `tokenizers`. Diferem, por exemplo, nas vogais
+  combinantes do devanágari e nos numerais romanos. As tabelas estão em `unicode_tables.rs`,
+  geradas perguntando ao próprio Oniguruma, que segue o Unicode 16. Com o GPT-2 os ids já
+  coincidiam antes desta correcção; os pedaços não eram comparados.
+- **Recusa do que não é suportado.** Outro `pre_tokenizer`, um `normalizer`, ou
+  `continuing_subword_prefix`, `end_of_word_suffix` e `dropout` dão erro ao carregar o ficheiro,
+  em vez de ids errados sem aviso. Ficam de fora, por exemplo, o Qwen2, que usa outra regex e o
+  normalizador NFC.
+
+**Âmbito:**
+- **Sem BOS.** `encode` não acrescenta o `<|begin_of_text|>` (id 128000) que o `post_processor`
+  do Llama-3 põe no início. A comparação usa `add_special_tokens=False`. Para o modelo, junta-se
+  esse id à mão.
+- **Versões.** O Llama-3.1, o 3.2 e o 3.3 usam a mesma regex e o mesmo vocabulário base, mas só
+  foi testado o ficheiro do Llama-3 8B.
+
+### Reproduzir
+
+```console
+$ ref/bin/python ayize-lang/tools/g2/tokenizer_reference.py llama3/tokenizer.json llama3/ref.json docs/*.md README.md
+$ cd ayize-lang && cargo run --release -p ayize-stdlib --example bpe_hf_check -- ../llama3 ../llama3/ref.json
+```
+
+Saída desta corrida:
+
+```text
+pre-tokenizer: Llama3
+132620 cases, 3663460 reference tokens: 132620 identical, 0 different; decode(hf ids) != text in 0 (4.39 s)
+pre-tokenizer pieces: 132620 cases, 0 different
+BPE vs HF: PASS
+```
+
+As tabelas Unicode regeneram-se com
+`ref/bin/python ayize-lang/tools/g2/unicode_tables.py > ayize-lang/crates/ayize-stdlib/src/unicode_tables.rs`.
