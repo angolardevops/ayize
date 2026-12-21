@@ -1,8 +1,10 @@
-//! Valida o tokenizer BPE da Ayize contra o do HuggingFace (`tokenizers`) com o vocabulário do
-//! GPT-2: os mesmos ids em todos os casos do corpus, e `decode(encode(t)) == t`.
+//! Valida o tokenizer BPE da Ayize contra o do HuggingFace (`tokenizers`): os mesmos ids em
+//! todos os casos do corpus, as mesmas *pieces* do pré-tokenizador (se a referência as tiver),
+//! e `decode(ids do HF) == texto`.
 //!
 //! ```text
-//! python tools/g2/bpe_reference.py <dir_tokenizer> <ref.json> [ficheiros...]   # com transformers
+//! python tools/g2/bpe_reference.py <dir_tokenizer> <ref.json> [ficheiros...]        # GPT-2
+//! python tools/g2/tokenizer_reference.py <dir>/tokenizer.json <ref.json> [ficheiros...]  # qualquer
 //! cargo run --release -p ayize-stdlib --example bpe_hf_check -- <dir_tokenizer> <ref.json>
 //! ```
 //! Sai com código ≠ 0 se algum caso divergir.
@@ -34,6 +36,13 @@ fn ids(j: &Json) -> Result<Vec<u32>, String> {
     }
 }
 
+fn pieces(j: &Json) -> Result<Vec<String>, String> {
+    match j {
+        Json::Array(v) => v.iter().map(text).collect(),
+        _ => Err("expected an array of pieces".into()),
+    }
+}
+
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 {
@@ -42,12 +51,14 @@ fn main() -> Result<(), String> {
     let tj = std::fs::read_to_string(format!("{}/tokenizer.json", args[1]))
         .map_err(|e| e.to_string())?;
     let bpe = Bpe::from_json(&tj)?;
+    println!("pre-tokenizer: {:?}", bpe.pre_tokenizer());
     let reference = json::parse(&std::fs::read_to_string(&args[2]).map_err(|e| e.to_string())?)?;
     let cases = match field(&reference, "cases")? {
         Json::Array(c) => c,
         _ => return Err("`cases` must be an array".into()),
     };
     let (mut ok, mut bad, mut tokens, mut roundtrip_bad) = (0usize, 0usize, 0usize, 0usize);
+    let (mut piece_cases, mut piece_bad) = (0usize, 0usize);
     let mut shown = 0;
     let t0 = std::time::Instant::now();
     for c in cases {
@@ -57,6 +68,22 @@ fn main() -> Result<(), String> {
             ids(field(c, "ids")?)?,
         );
         tokens += want.len();
+        if let Some(p) = c.get("pieces") {
+            piece_cases += 1;
+            let want_p = pieces(p)?;
+            let got_p = bpe.pre_tokenize(&t);
+            if got_p != want_p {
+                piece_bad += 1;
+                if piece_bad <= 15 {
+                    let at = got_p.iter().zip(&want_p).take_while(|(a, b)| a == b).count();
+                    println!(
+                        "PIECES [{src}] at piece {at}: ayize {:?} vs hf {:?}",
+                        &got_p[at..(at + 4).min(got_p.len())],
+                        &want_p[at..(at + 4).min(want_p.len())]
+                    );
+                }
+            }
+        }
         let got = bpe.encode(&t);
         match &got {
             Ok(g) if *g == want => ok += 1,
@@ -92,7 +119,10 @@ fn main() -> Result<(), String> {
         cases.len(),
         t0.elapsed().as_secs_f64()
     );
-    if bad > 0 || roundtrip_bad > 0 {
+    if piece_cases > 0 {
+        println!("pre-tokenizer pieces: {piece_cases} cases, {piece_bad} different");
+    }
+    if bad > 0 || roundtrip_bad > 0 || piece_bad > 0 {
         return Err("BPE validation FAILED".into());
     }
     println!("BPE vs HF: PASS");

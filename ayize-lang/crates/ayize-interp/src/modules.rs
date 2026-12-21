@@ -4503,7 +4503,8 @@ fn gpt_new(args: &[Value]) -> Result<Value, String> {
 }
 
 /// `bpe.from_file(path)` → carrega um tokenizer BPE byte-level de um `tokenizer.json`
-/// (HuggingFace). Devolve `Result<Bpe>`; o `Bpe` tem `.encode`/`.decode`/`.vocab_size`.
+/// (HuggingFace: pré-tokenizador do GPT-2 ou do Llama-3). Devolve `Result<Bpe>`; o `Bpe` tem
+/// `.encode`/`.encode_ordinary`/`.decode`/`.vocab_size`.
 /// `spm.from_file(path)` → carrega um tokenizer SentencePiece de um `tokenizer.model`
 /// (Llama-1/2, Mistral). Devolve `Result<Spm>`; o `Spm` tem `.encode`/`.decode`/`.vocab_size`.
 // ── text (normalização Unicode, UAX #15) ─────────────────────────────────────
