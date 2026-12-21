@@ -169,7 +169,8 @@ impl Manifest {
         let m = Manifest::parse(&content)?;
         // O mesmo manifesto é lido várias vezes por comando (resolução, build, run): avisa
         // uma só vez por ficheiro e por processo.
-        static WARNED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+        static WARNED: std::sync::Mutex<Vec<std::path::PathBuf>> =
+            std::sync::Mutex::new(Vec::new());
         let ws = m.warnings();
         if !ws.is_empty() {
             let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
