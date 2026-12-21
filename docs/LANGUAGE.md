@@ -101,6 +101,19 @@ let _y = 1    // ok: prefixo `_` = intencionalmente não usado
 
 Do mesmo modo, um `import` nunca usado é um erro (`E0432`) — ver Módulos/Erros.
 
+E uma **expressão cujo valor se perde** é um erro (`E0433`), como `x * 2 is not used`
+em Go. Um corpo `{ ... }` não devolve a sua última expressão (o `return` é explícito),
+por isso `fn(x) { x * 2 }` devolveria `nil` em silêncio. Só disparam expressões sem
+efeitos (literais, nomes, aritmética, comparações, campos, índices, literais de
+lista/mapa/struct); chamadas, `|>`, `&&`/`||`, `<-` e `?` nunca disparam. Os ramos de
+um `if`/`match` usado como **expressão** são valores e também não disparam.
+
+```ayize
+let f = fn(x) { x * 2 }        // erro E0433: o valor de `x * 2` nunca é usado
+let g = fn(x) => x * 2         // ok: a forma concisa devolve a expressão
+let h = fn(x) { return x * 2 } // ok
+```
+
 ## Operadores
 
 ```text
