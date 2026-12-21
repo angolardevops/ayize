@@ -86,6 +86,7 @@ define_codes! {
     (E0581, "wrong number of arguments to a function (arity)"),
     (E0582, "`recv_ok` expects a channel argument"),
     (E0583, "one or more spawned tasks failed (unhandled error or internal panic)"),
+    (E0588, "regex: match step budget exhausted (a pattern that re-scans the text quadratically)"),
     (E0589, "GPU device error (out of GPU memory, kernel/driver failure, or device unusable after a fatal one)"),
     (E0600, "image: truncated PPM header"),
     (E0601, "image: not a P6 (binary RGB) PPM"),
