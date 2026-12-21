@@ -1,6 +1,6 @@
 # LE-007 — Backend do compilador: LLVM, primeiro distribuível, depois mais largo
 
-- **Estado:** Proposto
+- **Estado:** Aceite (direcção), condicionado à Estratégia de validação (2026-12-21, pelo mantenedor)
 - **Data:** 2026-12-21
 - **Revisores:** Hugunin (dono), Graydon, Pike
 - **Relacionados:** [ADR-0002](../../adr/0002-modelo-de-execucao.md) (este ADR complementa-o), [AEP-5](../../aep/AEP-0005.md), [AEP-19](../../aep/AEP-0019.md), [AEP-22](../../aep/AEP-0022.md), [AEP-25](../../aep/AEP-0025.md), [LE-002](LE-002-sistema-de-tipos.md), [arquitectura do compilador](../AYIZE_COMPILER_ARCHITECTURE.md)
