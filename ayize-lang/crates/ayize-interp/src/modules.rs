@@ -274,16 +274,16 @@ pub fn load_module(name: &str) -> Option<Value> {
         "stats" => Some(module(
             "stats",
             &[
-                ("sum", st_sum),
-                ("mean", st_mean),
-                ("median", st_median),
-                ("min", st_min),
-                ("max", st_max),
-                ("var", st_var),
-                ("std", st_std),
-                ("quantile", st_quantile),
-                ("corr", st_corr),
-                ("mode", st_mode),
+                ("sum", heavy_stats::st_sum),
+                ("mean", heavy_stats::st_mean),
+                ("median", heavy_stats::st_median),
+                ("min", heavy_stats::st_min),
+                ("max", heavy_stats::st_max),
+                ("var", heavy_stats::st_var),
+                ("std", heavy_stats::st_std),
+                ("quantile", heavy_stats::st_quantile),
+                ("corr", heavy_stats::st_corr),
+                ("mode", heavy_stats::st_mode),
                 ("normal_pdf", st_normal_pdf),
                 ("normal_cdf", st_normal_cdf),
             ],
@@ -443,26 +443,26 @@ pub fn load_module(name: &str) -> Option<Value> {
             "nn",
             &[
                 ("param", nn_param),
-                ("sum", nn_sum),
+                ("sum", heavy_nn::nn_sum),
                 ("matmul", nn_matmul),
-                ("add", nn_add),
-                ("sub", nn_sub),
-                ("div", nn_div),
-                ("add_bias", nn_add_bias),
-                ("relu", nn_relu),
-                ("gelu", nn_gelu),
-                ("silu", nn_silu),
-                ("mul", nn_mul),
-                ("reshape", nn_reshape),
-                ("permute", nn_permute),
-                ("transpose", nn_transpose),
-                ("rms_norm", nn_rms_norm),
-                ("rope", nn_rope),
-                ("softmax_rows", nn_softmax_rows),
-                ("mse", nn_mse),
-                ("cross_entropy", nn_cross_entropy),
-                ("seq_logprob", nn_seq_logprob),
-                ("dpo_loss", nn_dpo_loss),
+                ("add", heavy_nn::nn_add),
+                ("sub", heavy_nn::nn_sub),
+                ("div", heavy_nn::nn_div),
+                ("add_bias", heavy_nn::nn_add_bias),
+                ("relu", heavy_nn::nn_relu),
+                ("gelu", heavy_nn::nn_gelu),
+                ("silu", heavy_nn::nn_silu),
+                ("mul", heavy_nn::nn_mul),
+                ("reshape", heavy_nn::nn_reshape),
+                ("permute", heavy_nn::nn_permute),
+                ("transpose", heavy_nn::nn_transpose),
+                ("rms_norm", heavy_nn::nn_rms_norm),
+                ("rope", heavy_nn::nn_rope),
+                ("softmax_rows", heavy_nn::nn_softmax_rows),
+                ("mse", heavy_nn::nn_mse),
+                ("cross_entropy", heavy_nn::nn_cross_entropy),
+                ("seq_logprob", heavy_nn::nn_seq_logprob),
+                ("dpo_loss", heavy_nn::nn_dpo_loss),
                 ("backward", nn_backward),
                 ("sgd", nn_sgd),
                 ("adam", nn_adam),
@@ -506,7 +506,38 @@ pub fn call_method_opt(
     }
 }
 
+/// Objectos de dados cujos métodos seguem a regra GERAL ([`crate::conc::native`]): sobre
+/// argumentos grandes (p.ex. `re.find_all(texto)`, `bpe.encode(texto)`), e sem callbacks,
+/// correm fora do token do escalonador. Nenhum destes métodos chama código `.az`.
+const NATIVE_DATA_TYPES: &[&str] = &[
+    "Regex", "Complex", "Matrix", "QTensor", "Q4Tensor", "Image", "KvAttention", "CharTokenizer",
+    "Bpe", "HfBpe", "Spm",
+];
+
+/// Métodos dos modelos que fazem muito cálculo com argumentos PEQUENOS (um prompt): correm
+/// sempre fora do token (como `gpt.train`), excepto se os argumentos puderem chamar `.az`.
+const MODEL_HEAVY_METHODS: &[&str] = &["generate", "generate_text", "chat", "features"];
+
 pub fn call_method(
+    type_name: &str,
+    method: &str,
+    data: &Rc<dyn std::any::Any>,
+    args: &[Value],
+) -> Option<Result<Value, String>> {
+    if NATIVE_DATA_TYPES.contains(&type_name) {
+        let inputs: Vec<&Value> = args.iter().collect();
+        return crate::conc::native(&inputs, || call_method_inner(type_name, method, data, args));
+    }
+    if matches!(type_name, "Gpt" | "Llama")
+        && MODEL_HEAVY_METHODS.contains(&method)
+        && !crate::conc::may_call_back(args)
+    {
+        return crate::conc::blocking(|| call_method_inner(type_name, method, data, args));
+    }
+    call_method_inner(type_name, method, data, args)
+}
+
+fn call_method_inner(
     type_name: &str,
     method: &str,
     data: &Rc<dyn std::any::Any>,
@@ -3194,6 +3225,31 @@ fn stat_val(o: Option<f64>) -> Value {
     o.map(Value::Float).unwrap_or(Value::Nil)
 }
 
+/// Versões das funções `stats.*` que, sobre uma lista grande (≥ 2^21 elementos), correm fora do
+/// token do escalonador ([`crate::conc::heavy`]) — a conversão para `f64` e o cálculo (a mediana
+/// e os quantis ordenam). Só tocam na lista desta tarefa, sem callbacks. Abaixo nada muda.
+mod heavy_stats {
+    use super::Value;
+    /// Maior comprimento entre as listas dos argumentos (`corr` recebe duas).
+    fn work(args: &[Value]) -> usize {
+        args.iter()
+            .filter_map(|a| match a {
+                Value::List(xs) => Some(xs.borrow().len()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+    macro_rules! heavy {
+        ($($f:ident),* $(,)?) => {$(
+            pub(super) fn $f(args: &[Value]) -> Result<Value, String> {
+                crate::conc::heavy(work(args), || super::$f(args))
+            }
+        )*};
+    }
+    heavy!(st_sum, st_mean, st_median, st_min, st_max, st_var, st_std, st_quantile, st_corr, st_mode);
+}
+
 fn st_sum(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Float(ayize_stdlib::stats::sum(&as_f64_list(args.first(), "sum")?)))
 }
@@ -3547,7 +3603,54 @@ fn arg_tensor<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a ayize
     }
 }
 
+/// Métodos de `Tensor` O(n) (ou mais) que só tocam nos dados do tensor e em argumentos
+/// numéricos/tensores — NUNCA chamam código `.az` — e por isso podem correr fora do token do
+/// escalonador num tensor grande ([`crate::conc::heavy`]). Os `matmul*`/`bmm` já tratam do seu
+/// trabalho (m·k·n) por dentro.
+const TENSOR_HEAVY_METHODS: &[&str] = &[
+    "add", "sub", "mul", "div", "scale", "exp", "log", "sqrt", "abs", "sin", "cos", "neg", "pow",
+    "sum", "mean", "max", "min", "var", "std", "relu", "softmax", "argmax", "is_finite", "dot",
+    "transpose", "permute", "slice", "reshape",
+];
+
+/// Maior nº de elementos entre os `Tensor`/`Var` de `args` (0 se não houver) — o trabalho de uma
+/// operação elemento-a-elemento sobre eles. Saturado.
+fn tensor_args_numel(args: &[Value]) -> usize {
+    let n = |s: &[usize]| s.iter().fold(1usize, |acc, &d| acc.saturating_mul(d));
+    args.iter()
+        .filter_map(|a| match a {
+            Value::Object { data, .. } => data
+                .downcast_ref::<ayize_stdlib::linalg::Tensor>()
+                .map(|t| t.data.len())
+                .or_else(|| data.downcast_ref::<ayize_stdlib::autograd::Var>().map(|v| n(&v.shape()))),
+            Value::List(xs) => Some(
+                xs.borrow()
+                    .iter()
+                    .filter_map(|x| match x {
+                        Value::Object { data, .. } => {
+                            data.downcast_ref::<ayize_stdlib::autograd::Var>().map(|v| n(&v.shape()))
+                        }
+                        _ => None,
+                    })
+                    .fold(0usize, usize::saturating_add),
+            ),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 fn tensor_method(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value]) -> Result<Value, String> {
+    // Um método elemento-a-elemento/redução num tensor enorme não segura o escalonador (como o
+    // `@` e os operadores — auditoria 2026-12). Abaixo do limiar nada muda.
+    if TENSOR_HEAVY_METHODS.contains(&method) {
+        let work = t.data.len().max(tensor_args_numel(args));
+        return crate::conc::heavy(work, || tensor_method_inner(t, method, args));
+    }
+    tensor_method_inner(t, method, args)
+}
+
+fn tensor_method_inner(t: &ayize_stdlib::linalg::Tensor, method: &str, args: &[Value]) -> Result<Value, String> {
     use ayize_stdlib::linalg;
     let tensor = |r: Result<linalg::Tensor, String>| r.map(|t| obj("Tensor", t));
     match method {
@@ -3902,7 +4005,30 @@ fn arg_str_list(args: &[Value], i: usize, what: &str) -> Result<Vec<String>, Str
     }
 }
 
+/// Trabalho de uma operação sobre um frame (para [`crate::conc::heavy`]): o nº de células,
+/// linhas × colunas. Saturado.
+fn frame_cells(f: &Frame) -> usize {
+    f.nrows().saturating_mul(f.ncols().max(1))
+}
+
+/// Um método de `Frame` num frame grande (≥ 2^21 células) corre fora do token do escalonador,
+/// como o `@` (auditoria 2026-12): `sort`, `group_by`, `join`, `filter`, `pivot`, agregados,
+/// escrita… Nenhum chama código `.az` (o único método com callback é `Column.map`, que fica
+/// no token — ver `column_method`), por isso é seguro pela regra de `conc::blocking`. O trabalho
+/// conta também o frame do outro lado de um `join`.
 fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
+    let other = args
+        .iter()
+        .filter_map(|a| match a {
+            Value::Object { data, .. } => data.downcast_ref::<Frame>().map(frame_cells),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    crate::conc::heavy(frame_cells(f).max(other), || frame_method_inner(f, method, args))
+}
+
+fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
     let frame_val = |fr: Frame| obj("Frame", fr);
     match method {
         "shape" => Ok(Value::List(Rc::new(std::cell::RefCell::new(vec![
@@ -4110,7 +4236,17 @@ fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
 
 /// Métodos de um `Lazy`: cada transformação acrescenta uma operação adiada e devolve
 /// um novo `Lazy`; `collect()` materializa o `Frame`.
+/// `Lazy`: só o `collect()` (e as saídas que o forçam) faz trabalho real — sobre o frame fonte;
+/// num frame grande corre fora do token do escalonador (ver [`frame_method`]). Construir o plano
+/// (`select`, `filter`, …) é O(1) e fica no token.
 fn lazy_method(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, String> {
+    if matches!(method, "collect" | "to_rows" | "to_csv" | "to_json" | "to_list") {
+        return crate::conc::heavy(frame_cells(&l.frame), || lazy_method_inner(l, method, args));
+    }
+    lazy_method_inner(l, method, args)
+}
+
+fn lazy_method_inner(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, String> {
     use frame::{LazyOp, WcArg};
     let lz = |op: LazyOp| obj("Lazy", l.with(op));
     match method {
@@ -4178,7 +4314,24 @@ fn column_dtype(data: &std::rc::Rc<dyn std::any::Any>) -> Option<ayize_stdlib::f
     data.downcast_ref::<ColumnPayload>().and_then(|(_, d)| *d)
 }
 
+/// Métodos de `Column` numa coluna grande correm fora do token (ver [`frame_method`]), EXCEPTO
+/// `map`, que chama uma closure `.az` por célula — o interpretador nunca corre fora do token.
 fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
+    if method == "map" {
+        return column_method_inner(c, method, args);
+    }
+    let other = args
+        .iter()
+        .filter_map(|a| match a {
+            Value::Object { data, .. } => column_cells(data).map(|v| v.len()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    crate::conc::heavy(c.len().max(other), || column_method_inner(c, method, args))
+}
+
+fn column_method_inner(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
     let column = |v: Vec<Cell>| column_obj(v, None);
     // Ordenação de um par de células: numérico via as_f64, Str lexicográfico.
     fn cell_ord(a: &Cell, b: &Cell) -> Option<std::cmp::Ordering> {
@@ -7913,6 +8066,23 @@ fn arg_var<'a>(args: &'a [Value], i: usize, method: &str) -> Result<&'a Var, Str
 }
 
 /// `nn.param(tensor)` — embrulha um tensor num nó diferenciável (folha treinável).
+/// Versões das funções `nn.*` (autograd: só `Var`/`Tensor`/números, sem callbacks `.az`) que,
+/// sobre tensores grandes, correm fora do token do escalonador ([`crate::conc::heavy`]) — como o
+/// `@`. O trabalho é o maior nº de elementos entre os argumentos. Abaixo do limiar nada muda.
+mod heavy_nn {
+    use super::Value;
+    macro_rules! heavy {
+        ($($f:ident),* $(,)?) => {$(
+            pub(super) fn $f(args: &[Value]) -> Result<Value, String> {
+                crate::conc::heavy(super::tensor_args_numel(args), || super::$f(args))
+            }
+        )*};
+    }
+    heavy!(nn_sum, nn_add, nn_sub, nn_div, nn_add_bias, nn_relu, nn_gelu, nn_silu, nn_mul,
+        nn_reshape, nn_permute, nn_transpose, nn_rms_norm, nn_rope, nn_softmax_rows, nn_mse,
+        nn_cross_entropy, nn_seq_logprob, nn_dpo_loss);
+}
+
 fn nn_param(args: &[Value]) -> Result<Value, String> {
     Ok(obj("Var", Var::new(arg_tensor(args, 0, "param")?.clone())))
 }
@@ -8149,7 +8319,8 @@ fn var_method(v: &Var, method: &str, _args: &[Value]) -> Result<Value, String> {
 fn sgd_method(o: &ayize_stdlib::optim::Sgd, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         "step" => {
-            o.step();
+            // O(parâmetros): fora do token do escalonador num modelo grande (`conc::heavy`).
+            crate::conc::heavy(o.numel(), || o.step());
             Ok(Value::Nil)
         }
         "zero_grad" => {
@@ -8167,7 +8338,10 @@ fn adam_method(
 ) -> Result<Value, String> {
     match method {
         "step" => {
-            cell.borrow_mut().step(); // Adam tem estado mutável (momentos)
+            // Adam tem estado mutável (momentos). Num modelo grande o step é O(parâmetros):
+            // fora do token do escalonador acima do limiar (`conc::heavy`).
+            let work = cell.borrow().numel();
+            crate::conc::heavy(work, || cell.borrow_mut().step());
             Ok(Value::Nil)
         }
         "zero_grad" => {

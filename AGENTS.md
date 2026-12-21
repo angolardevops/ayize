@@ -106,12 +106,19 @@ cargo test --workspace
 
 ### Fazer release
 ```bash
-cargo build --release -p ayize-cli
-cp target/release/ayize ~/.ayize/bin/ayize
-# bump version em vscode-extension/package.json
-cd tools/vscode-extension && npm run compile && npx vsce package --no-dependencies
+cd ayize-lang                      # o workspace Cargo está aqui, não na raiz do repo
+cargo build --release -p ayize-cli -p ayize-lsp   # + --features gpu (wgpu/Metal) ou gpu-cuda
+mkdir -p ~/.ayize/bin
+cp target/release/ayize target/release/ayize-lsp ~/.ayize/bin/   # a extensão usa os dois
+# bump version em tools/vscode-extension/package.json
+cd tools/vscode-extension && npm ci && npm run compile
+npx @vscode/vsce package           # SEM --no-dependencies: o extension.js importa o
+                                   # vscode-languageclient em runtime; sem node_modules no
+                                   # VSIX a extensão falha ao activar
 code --install-extension ayize-X.X.X.vsix --force
-~/.local/share/antigravity-ide/bin/antigravity-ide --install-extension ayize-X.X.X.vsix --force
+# Antigravity IDE (Linux): ~/.local/share/antigravity-ide/bin/antigravity-ide --install-extension ayize-X.X.X.vsix --force
+# macOS: a app Antigravity 2.42 (com.google.antigravity) não traz CLI de extensões nem pasta
+# extensions/ — não há onde instalar o VSIX (verificado a 2026-12-21).
 ```
 → usar a skill `/ayize-release`
 

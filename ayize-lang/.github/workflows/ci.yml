@@ -251,7 +251,10 @@ jobs:
           cache-dependency-path: tools/vscode-extension/package-lock.json
       - run: npm ci
       - run: npm run compile
-      - run: npx vsce package --no-dependencies
+      # Sem --no-dependencies: o extension.js importa o vscode-languageclient em runtime.
+      - run: npx @vscode/vsce package
+      # Guarda contra a regressão: um VSIX sem o languageclient falha ao activar.
+      - run: unzip -l ayize-*.vsix | grep -q 'extension/node_modules/vscode-languageclient/package.json'
       - uses: actions/upload-artifact@v4
         with:
           name: ayize-vsix

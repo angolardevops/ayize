@@ -1,0 +1,7 @@
+Column.map lambda não bloqueou a vigia: 2
+Column.map fn não bloqueou a vigia: 3
+list.map não bloqueou a vigia: 4
+list.filter não bloqueou a vigia: 5
+list.reduce não bloqueou a vigia: 6
+Column.map(str) não bloqueou a vigia: 8
+list.sort_by não bloqueou a vigia: 7

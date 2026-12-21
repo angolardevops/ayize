@@ -1,0 +1,11 @@
+list.sort não bloqueou a vigia: 2
+2097153
+str.upper não bloqueou a vigia: 3
+ABAB
+json.to_string não bloqueou a vigia: 4
+[1.0,1.0,
+Regex.find_all não bloqueou a vigia: 5
+1100000
+len/first ficou no token
+2097156
+6

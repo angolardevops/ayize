@@ -279,7 +279,8 @@ Optional — VSCode extension development
    # Build the extension
    cd tools/vscode-extension
    npm install && npm run compile
-   npx vsce package --no-dependencies
+   # No --no-dependencies: extension.js requires vscode-languageclient at runtime
+   npx vsce package
 
 **One-command setup (all of the above):** see ``bootstrap.sh`` in the project root.
 

@@ -566,8 +566,31 @@ continuam a correr. O mesmo vale para a computação nativa longa: um <code>@</c
 <code>gpt.train_distributed</code>. O resultado não muda, mas o quanto as outras tarefas avançam durante
 a operação depende do tempo, como num <code>sleep</code>. Também saem do escalonador
 <code>nn.backward</code> num grafo com ≥ 2²¹ elementos no total e os operadores elemento a elemento
-(<code>+ - * /</code>, também com um escalar) sobre tensores com ≥ 2²¹ elementos. Os métodos
-elemento a elemento (<code>t.exp()</code>, <code>nn.relu</code>, …) continuam a segurá-lo.</p>
+(<code>+ - * /</code>, também com um escalar) sobre tensores com ≥ 2²¹ elementos, assim como os
+métodos elemento a elemento e as reduções dos tensores (<code>t.exp()</code>, <code>t.sum()</code>,
+<code>t.softmax()</code>, …), as funções <code>nn.*</code> (<code>nn.relu</code>, <code>nn.mse</code>,
+<code>nn.cross_entropy</code>, …) e o <code>step()</code> dos optimizers <code>nn.sgd</code>/<code>nn.adam</code>
+num modelo com ≥ 2²¹ parâmetros. O mesmo vale para os dados: os métodos de <code>Frame</code> e
+<code>Column</code> (<code>sort</code>, <code>group_by</code>, <code>join</code>, <code>filter</code>,
+agregados, …) e o <code>collect()</code> de um <code>Lazy</code> num frame com ≥ 2²¹ células, e as funções
+<code>stats.*</code> (<code>median</code>, <code>quantile</code>, <code>corr</code>, …) numa lista com ≥ 2²¹
+elementos. As callbacks — <code>Column.map(fn)</code>, <code>xs.map</code>/<code>filter</code>/<code>reduce</code>/<code>sort_by</code>
+— correm no escalonador, porque executam código Ayize, mas não o prendem: cada chamada de função
+(a tua ou uma nativa como <code>str</code>) cede a vez de 1024 em 1024, como os laços.</p>
+<p><strong>A regra geral.</strong> Além dos casos acima, qualquer operação nativa sobre dados grandes
+(≥ 2²¹ elementos ou bytes) deixa as outras tarefas correr: as funções dos módulos
+(<code>json.to_string</code>, <code>hash.sha256</code>, <code>encoding.base64_encode</code>, …), os métodos O(n) de
+listas, strings, conjuntos e mapas (<code>sort</code>, <code>join</code>, <code>upper</code>, <code>split</code>,
+<code>replace</code>, <code>union</code>, <code>keys</code>, …), os métodos de <code>Regex</code>, <code>Matrix</code>,
+<code>Image</code> e dos tokenizers, e o <code>generate</code>/<code>chat</code> dos modelos. Ficam no escalonador:</p>
+<ul>
+  <li>as operações O(1), mesmo sobre dados enormes (<code>len</code>, <code>first</code>, <code>get</code>,
+  <code>push</code>, …), para não fazer de cada chamada num ciclo um ponto de troca de tarefa;</li>
+  <li>uma operação cujos argumentos incluam algo que possa chamar código Ayize ou mexer no
+  escalonador: uma função, um canal, um <code>struct</code>, um módulo, ou um objecto que não seja só
+  dados (uma fila, uma tarefa, um servidor, …).</li>
+</ul>
+<p>O resultado nunca muda; muda só o quanto as outras tarefas avançam durante a operação.</p>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }

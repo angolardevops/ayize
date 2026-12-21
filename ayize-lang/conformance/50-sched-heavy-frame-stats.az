@@ -1,0 +1,56 @@
+// As operações de `Frame`/`Column`/`Lazy` e as funções `stats.*` sobre dados enormes também
+// já não seguram o token do escalonador (auditoria 2026-12), como o `@` (47), os operadores
+// (48) e os métodos de tensores (49). `Column.map`, que chama código `.az`, fica no token.
+import data
+import linalg
+import stats
+
+fn vigia(arranque, feito) {
+    let n = <- arranque
+    feito <- n + 1
+}
+
+fn espreita(feito, o_que) {
+    select {
+        case v = <- feito: {
+            print(o_que, "não bloqueou a vigia:", v)
+        }
+        default: {
+            print(o_que, "bloqueou a vigia")
+        }
+    }
+}
+
+// Põe uma vigia pronta e devolve o canal onde ela responde.
+fn prepara(n) {
+    let arranque = chan(1)
+    let feito = chan(1)
+    spawn vigia(arranque, feito)
+    arranque <- n
+    return feito
+}
+
+fn main() {
+    // 2^21 + 1 valores → ≥ conc::HEAVY_MACS (2^21) células/elementos
+    let n = 2097153
+    let xs = linalg.full([n], 2.0).to_list()
+
+    let f1 = prepara(1)
+    let m = stats.median(xs)
+    espreita(f1, "stats.median")
+    print(m)
+
+    let df = data.from_cols({"x": xs})
+    let f2 = prepara(2)
+    let s = df.sort("x")
+    espreita(f2, "Frame.sort")
+    print(s.shape())
+
+    let f3 = prepara(3)
+    let total = df.col("x").sum()
+    espreita(f3, "Column.sum")
+    print(total)
+
+    // pequeno: continua no token (sem custo de troca)
+    print(stats.median([3.0, 1.0, 2.0]))
+}

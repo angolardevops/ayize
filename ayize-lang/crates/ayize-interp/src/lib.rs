@@ -65,6 +65,16 @@ fn ayize_unwrap_or(args: &[Value]) -> Result<Value, String> {
 
 /// Regista os nativos embutidos no environment global. Os nomes têm de constar
 /// dos BUILTINS do `ayize-sema` (senão a análise reporta-os como fora de scope).
+/// Builtins que ficam SEMPRE no token do escalonador, mesmo sobre dados grandes: os O(1)
+/// (`len` de uma lista, `unwrap_or`, `assert`) — que num ciclo seriam um ponto de troca de
+/// tarefa por chamada — e os de concorrência (`close`, `recv_ok`), que precisam do token.
+pub(crate) type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
+
+pub(crate) fn is_token_bound_builtin(f: NativeFnPtr) -> bool {
+    let bound: [NativeFnPtr; 5] = [ayize_len, ayize_unwrap_or, ayize_assert, ayize_close, ayize_recv_ok];
+    bound.iter().any(|b| std::ptr::fn_addr_eq(*b, f))
+}
+
 pub(crate) fn define_builtins(g: &Env) {
     let mut b = g.borrow_mut();
     b.define("print", Value::Native(ayize_print));

@@ -1,0 +1,63 @@
+// As callbacks `.az` (`Column.map(fn)`, `list.map`/`filter`/`reduce`/`sort_by`) correm NO token
+// do escalonador — o interpretador não pode correr fora dele —, mas cedem a vez de forma
+// cooperativa e determinista: cada chamada de função (closure `.az` ou nativa, p.ex. `str`)
+// passa por `conc::maybe_yield`, que cede o token de 1024 em 1024 chamadas. Uma callback longa
+// também cede nos seus laços. Por isso uma callback sobre muitos elementos não pendura as outras
+// tarefas (auditoria 2026-12).
+import data
+import linalg
+
+fn vigia(arranque, feito) {
+    let n = <- arranque
+    feito <- n + 1
+}
+
+fn espreita(feito, o_que) {
+    select {
+        case v = <- feito: { print(o_que, "não bloqueou a vigia:", v) }
+        default: { print(o_que, "bloqueou a vigia") }
+    }
+}
+
+fn prepara(n) {
+    let arranque = chan(1)
+    let feito = chan(1)
+    spawn vigia(arranque, feito)
+    arranque <- n
+    return feito
+}
+
+fn dobra(x) { return x * 2 }
+
+fn main() {
+    let xs = linalg.full([5000], 1.0).to_list()
+    let df = data.from_cols({"x": xs})
+
+    let f1 = prepara(1)
+    let _c = df.col("x").map(fn(x) => x * 2)
+    espreita(f1, "Column.map lambda")
+
+    let f2 = prepara(2)
+    let _c2 = df.col("x").map(dobra)
+    espreita(f2, "Column.map fn")
+
+    let f3 = prepara(3)
+    let _ys = xs.map(fn(x) => x + 1)
+    espreita(f3, "list.map")
+
+    let f4 = prepara(4)
+    let _zs = xs.filter(fn(x) => x > 0)
+    espreita(f4, "list.filter")
+
+    let f5 = prepara(5)
+    let _r = xs.reduce(fn(a, b) => a + b, 0)
+    espreita(f5, "list.reduce")
+
+    let f7 = prepara(7)
+    let _n = df.col("x").map(str)
+    espreita(f7, "Column.map(str)")
+
+    let f6 = prepara(6)
+    let _w = xs.sort_by(fn(x) => x)
+    espreita(f6, "list.sort_by")
+}

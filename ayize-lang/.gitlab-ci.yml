@@ -292,7 +292,8 @@ package:vsix:
     - cd tools/vscode-extension
     - npm ci
     - npm run compile
-    - npx vsce package --no-dependencies
+    # Sem --no-dependencies: o extension.js importa o vscode-languageclient em runtime.
+    - vsce package
     - mv ayize-*.vsix ../../
   needs:
     - job: conformance

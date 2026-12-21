@@ -22,6 +22,14 @@ pub struct Sgd {
 }
 
 impl Sgd {
+    /// Nº total de elementos dos parâmetros — o trabalho de um `step` (a ponte usa-o para correr
+    /// um `step` grande fora do escalonador). Saturado.
+    pub fn numel(&self) -> usize {
+        self.params.iter().fold(0usize, |acc, p| {
+            acc.saturating_add(p.shape().iter().fold(1usize, |n, &d| n.saturating_mul(d)))
+        })
+    }
+
     pub fn new(params: Vec<Var>, lr: f64) -> Self {
         Sgd { params, lr }
     }
@@ -52,6 +60,14 @@ pub struct Adam {
 }
 
 impl Adam {
+    /// Nº total de elementos dos parâmetros — o trabalho de um `step` (a ponte usa-o para correr
+    /// um `step` grande fora do escalonador). Saturado.
+    pub fn numel(&self) -> usize {
+        self.params.iter().fold(0usize, |acc, p| {
+            acc.saturating_add(p.shape().iter().fold(1usize, |n, &d| n.saturating_mul(d)))
+        })
+    }
+
     pub fn new(params: Vec<Var>, lr: f64) -> Self {
         let m = params.iter().map(|p| Tensor::zeros(p.value().shape)).collect();
         let v = params.iter().map(|p| Tensor::zeros(p.value().shape)).collect();
