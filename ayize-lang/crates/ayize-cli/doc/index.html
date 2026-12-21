@@ -629,7 +629,11 @@ fn main() {
 }</code></pre>
 <p class="note">O <code>chan</code> é cooperativo e determinista (uma tarefa de cada vez, reprodutível);
 a <code>queue</code> de <code>spawn go</code> é paralelismo real M:N. Só dados (não closures/structs)
-atravessam um canal — caso contrário é erro E0571.</p>
+atravessam um canal — caso contrário é erro E0571. Uma tarefa <code>spawn go</code> corre sobre uma
+cópia dos valores que usa: um <code>chan</code>, uma <code>Task</code> ou um <code>struct</code> não atravessam
+para ela, e o erro <code>E0531</code> diz qual (ex.: <code>go: the task uses `c`, which is a channel</code>)
+e aponta a alternativa — a <code>queue</code> para comunicar, <code>t.wait()</code> para passar o resultado
+de outra tarefa.</p>
 
 <h2 id="extras">Tour · Destructuring, tipagem gradual e testes</h2>
 <h3>Destructuring</h3>

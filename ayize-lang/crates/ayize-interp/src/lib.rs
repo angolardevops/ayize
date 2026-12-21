@@ -2207,4 +2207,32 @@ mod tests {
             other => panic!("esperava Err, veio {}", value::display(&other)),
         }
     }
+
+    #[test]
+    fn e0531_nomeia_o_valor_capturado_que_nao_atravessa() {
+        // Antes: `spawn go prod(c)` dava "go: a função é um canal" — errado (a função não é
+        // um canal: USA um), em português sem AYIZE_LANG=pt, e sem dizer QUAL variável.
+        let e = err_of("fn prod(c) { c <- 1 }\nfn main() { let c = chan(1)\nlet t = spawn go prod(c)\nreturn t.wait() }");
+        assert!(e.contains("E0531") && e.contains("go: the task uses `c`, which is a channel"), "veio: {e}");
+        assert!(e.contains("queue"), "a dica deve apontar a `queue`: {e}");
+        assert!(!e.contains("a função"), "mensagem ainda em português: {e}");
+
+        // Uma `Task` capturada: a dica aponta o `t.wait()`.
+        let e = err_of("fn f() { return 1 }\nfn main() { let t = spawn go f()\nlet r = spawn go fn() { return t.wait() }()\nreturn r.wait() }");
+        assert!(e.contains("uses `t`, which is a `Task`") && e.contains("t.wait()"), "veio: {e}");
+
+        // Dentro de um contentor: diz ONDE está o valor (índice / chave).
+        let e = err_of("fn main() { let xs = [1, chan(1)]\nlet t = spawn go fn() { return len(xs) }()\nreturn t.wait() }");
+        assert!(e.contains("uses `xs`, which contains an element [1] that is a channel"), "veio: {e}");
+        let e = err_of("fn main() { let m = {\"k\": chan(1)}\nlet t = spawn go fn() { return len(m) }()\nreturn t.wait() }");
+        assert!(e.contains("uses `m`, which contains key `k` whose value is a channel"), "veio: {e}");
+
+        // parallel.map: o elemento, pelo índice.
+        let e = err_of("import parallel\nfn main() { return parallel.map([1, chan(1)], fn(x) => x) }");
+        assert!(e.contains("E0531") && e.contains("parallel.map: element 1 is a channel"), "veio: {e}");
+
+        // O E0558 mantém o código e passa a inglês.
+        let e = err_of("fn main() { let mut n = 0\nlet t = spawn go fn() { n = n + 1 }()\nreturn t.wait() }");
+        assert!(e.contains("E0558") && e.contains("go: the task mutates captured variable(s) {n}"), "veio: {e}");
+    }
 }
