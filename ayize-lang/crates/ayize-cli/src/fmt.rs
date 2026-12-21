@@ -56,6 +56,10 @@ struct CommentTriv {
 struct CommentSink {
     pending: Vec<CommentTriv>,
     next: usize,
+    /// `blank[l]` = a linha 1-based `l` da fonte é só whitespace. Serve para preservar UMA linha
+    /// em branco entre statements de um bloco, como o `gofmt` (agrupamento intencional do autor);
+    /// várias seguidas colapsam numa, e nunca há uma logo a seguir a `{` nem antes de `}`.
+    blank: Vec<bool>,
 }
 
 thread_local! {
@@ -90,7 +94,9 @@ fn comments_init(src: &str, comments: Vec<(ayize_lexer::Span, String)>) {
             CommentTriv { line, own_line, text }
         })
         .collect();
-    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0 }));
+    let mut blank = vec![false];
+    blank.extend(src.split('\n').map(|l| l.trim().is_empty()));
+    COMMENTS.with(|c| *c.borrow_mut() = Some(CommentSink { pending, next: 0, blank }));
 }
 
 /// Limpa o sink no fim (o `thread_local` não deve vazar entre chamadas).
@@ -131,6 +137,37 @@ fn reindent_comment(text: &str, indent: &str) -> String {
         out.push_str(&l[common..]);
     }
     out
+}
+
+/// `true` se a linha imediatamente antes de `line` (1-based) é uma linha em branco na fonte.
+fn blank_before(line: u32) -> bool {
+    COMMENTS.with(|c| {
+        let guard = c.borrow();
+        let Some(sink) = guard.as_ref() else { return false };
+        line > 1 && sink.blank.get(line as usize - 1).copied().unwrap_or(false)
+    })
+}
+
+/// Como [`comments_leading`], mas dentro de um bloco: um comentário que na fonte tinha uma linha
+/// em branco antes dele mantém UMA (excepto o primeiro item do bloco, `*first`). Actualiza `first`.
+fn comments_leading_spaced(before_line: u32, indent: &str, first: &mut bool) -> String {
+    COMMENTS.with(|c| {
+        let mut guard = c.borrow_mut();
+        let Some(sink) = guard.as_mut() else { return String::new() };
+        let mut out = String::new();
+        while sink.next < sink.pending.len() && sink.pending[sink.next].line < before_line {
+            let line = sink.pending[sink.next].line;
+            let blank = line > 1 && sink.blank.get(line as usize - 1).copied().unwrap_or(false);
+            if blank && !*first {
+                out.push('\n');
+            }
+            out.push_str(&reindent_comment(&sink.pending[sink.next].text, indent));
+            out.push('\n');
+            sink.next += 1;
+            *first = false;
+        }
+        out
+    })
 }
 
 /// Emite e consome todos os comentários pendentes cuja linha `< before_line`, cada um na
@@ -546,9 +583,17 @@ fn fmt_function(f: &Function) -> String {
 fn fmt_block(b: &Block, depth: usize) -> String {
     let mut out = String::new();
     let indent = IND.repeat(depth);
+    // `first`: ainda nada emitido neste bloco — nunca uma linha em branco logo a seguir a `{`.
+    let mut first = true;
     for stmt in b {
         // Comentários de linha própria entre o statement anterior e este.
-        out.push_str(&comments_leading(stmt.line, &indent));
+        out.push_str(&comments_leading_spaced(stmt.line, &indent, &mut first));
+        // Uma linha em branco na fonte antes do statement (agrupamento do autor) é mantida —
+        // antes o fmt apagava-as todas e colava o bloco inteiro.
+        if !first && stmt.line > 0 && blank_before(stmt.line) {
+            out.push('\n');
+        }
+        first = false;
         out.push_str(&indent);
         out.push_str(&fmt_stmt(&stmt.node, depth));
         // Comentário de fim-de-linha na mesma linha do statement.
@@ -560,7 +605,7 @@ fn fmt_block(b: &Block, depth: usize) -> String {
     // seguinte. Emiti-los aqui, indentados ao nível dos statements e antes de o
     // chamador escrever o `}`, ancora-os ao bloco (pilar: sem perdas E sem migração).
     // `close_line == 0` (bloco sem chavetas: braço `=>`, `else if`) não dispara.
-    out.push_str(&comments_leading(b.close_line, &indent));
+    out.push_str(&comments_leading_spaced(b.close_line, &indent, &mut first));
     out
 }
 
@@ -1148,6 +1193,16 @@ mod lossless_props {
     /// GATING desde a etapa 1: a impressão de `Expr::Unary` passou a respeitar `min_bp`
     /// (o parêntesis de `(-x).f()` é preservado) e os itens de topo são reemitidos pela
     /// ordem de fonte — a AST reparseada é idêntica.
+    #[test]
+    fn mantem_uma_linha_em_branco_entre_statements() {
+        // regressão: o fmt apagava TODAS as linhas em branco dentro dos blocos.
+        let src = "fn main() {\n\n    let a = 1\n    let b = 2\n\n\n    // soma\n    print(a + b)\n\n    print(a)\n\n}\n";
+        let want = "fn main() {\n    let a = 1\n    let b = 2\n\n    // soma\n    print(a + b)\n\n    print(a)\n}\n";
+        let out = format_program(src).expect("formata");
+        assert_eq!(out, want);
+        assert_eq!(format_program(&out).expect("formata"), out, "idempotente");
+    }
+
     #[test]
     fn recv_mantem_parentesis_onde_mudam_o_sentido() {
         // regressão (auditoria 2026-12): o fmt tirava os parêntesis à volta de `<-`.
