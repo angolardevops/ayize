@@ -274,16 +274,16 @@ pub fn load_module(name: &str) -> Option<Value> {
         "stats" => Some(module(
             "stats",
             &[
-                ("sum", st_sum),
-                ("mean", st_mean),
-                ("median", st_median),
-                ("min", st_min),
-                ("max", st_max),
-                ("var", st_var),
-                ("std", st_std),
-                ("quantile", st_quantile),
-                ("corr", st_corr),
-                ("mode", st_mode),
+                ("sum", heavy_stats::st_sum),
+                ("mean", heavy_stats::st_mean),
+                ("median", heavy_stats::st_median),
+                ("min", heavy_stats::st_min),
+                ("max", heavy_stats::st_max),
+                ("var", heavy_stats::st_var),
+                ("std", heavy_stats::st_std),
+                ("quantile", heavy_stats::st_quantile),
+                ("corr", heavy_stats::st_corr),
+                ("mode", heavy_stats::st_mode),
                 ("normal_pdf", st_normal_pdf),
                 ("normal_cdf", st_normal_cdf),
             ],
@@ -3194,6 +3194,31 @@ fn stat_val(o: Option<f64>) -> Value {
     o.map(Value::Float).unwrap_or(Value::Nil)
 }
 
+/// Versões das funções `stats.*` que, sobre uma lista grande (≥ 2^21 elementos), correm fora do
+/// token do escalonador ([`crate::conc::heavy`]) — a conversão para `f64` e o cálculo (a mediana
+/// e os quantis ordenam). Só tocam na lista desta tarefa, sem callbacks. Abaixo nada muda.
+mod heavy_stats {
+    use super::Value;
+    /// Maior comprimento entre as listas dos argumentos (`corr` recebe duas).
+    fn work(args: &[Value]) -> usize {
+        args.iter()
+            .filter_map(|a| match a {
+                Value::List(xs) => Some(xs.borrow().len()),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+    macro_rules! heavy {
+        ($($f:ident),* $(,)?) => {$(
+            pub(super) fn $f(args: &[Value]) -> Result<Value, String> {
+                crate::conc::heavy(work(args), || super::$f(args))
+            }
+        )*};
+    }
+    heavy!(st_sum, st_mean, st_median, st_min, st_max, st_var, st_std, st_quantile, st_corr, st_mode);
+}
+
 fn st_sum(args: &[Value]) -> Result<Value, String> {
     Ok(Value::Float(ayize_stdlib::stats::sum(&as_f64_list(args.first(), "sum")?)))
 }
@@ -3949,7 +3974,30 @@ fn arg_str_list(args: &[Value], i: usize, what: &str) -> Result<Vec<String>, Str
     }
 }
 
+/// Trabalho de uma operação sobre um frame (para [`crate::conc::heavy`]): o nº de células,
+/// linhas × colunas. Saturado.
+fn frame_cells(f: &Frame) -> usize {
+    f.nrows().saturating_mul(f.ncols().max(1))
+}
+
+/// Um método de `Frame` num frame grande (≥ 2^21 células) corre fora do token do escalonador,
+/// como o `@` (auditoria 2026-12): `sort`, `group_by`, `join`, `filter`, `pivot`, agregados,
+/// escrita… Nenhum chama código `.az` (o único método com callback é `Column.map`, que fica
+/// no token — ver `column_method`), por isso é seguro pela regra de `conc::blocking`. O trabalho
+/// conta também o frame do outro lado de um `join`.
 fn frame_method(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
+    let other = args
+        .iter()
+        .filter_map(|a| match a {
+            Value::Object { data, .. } => data.downcast_ref::<Frame>().map(frame_cells),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    crate::conc::heavy(frame_cells(f).max(other), || frame_method_inner(f, method, args))
+}
+
+fn frame_method_inner(f: &Frame, method: &str, args: &[Value]) -> Result<Value, String> {
     let frame_val = |fr: Frame| obj("Frame", fr);
     match method {
         "shape" => Ok(Value::List(Rc::new(std::cell::RefCell::new(vec![
@@ -4157,7 +4205,17 @@ fn aggs_from(v: Option<&Value>) -> Result<Vec<(String, String)>, String> {
 
 /// Métodos de um `Lazy`: cada transformação acrescenta uma operação adiada e devolve
 /// um novo `Lazy`; `collect()` materializa o `Frame`.
+/// `Lazy`: só o `collect()` (e as saídas que o forçam) faz trabalho real — sobre o frame fonte;
+/// num frame grande corre fora do token do escalonador (ver [`frame_method`]). Construir o plano
+/// (`select`, `filter`, …) é O(1) e fica no token.
 fn lazy_method(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, String> {
+    if matches!(method, "collect" | "to_rows" | "to_csv" | "to_json" | "to_list") {
+        return crate::conc::heavy(frame_cells(&l.frame), || lazy_method_inner(l, method, args));
+    }
+    lazy_method_inner(l, method, args)
+}
+
+fn lazy_method_inner(l: &frame::Lazy, method: &str, args: &[Value]) -> Result<Value, String> {
     use frame::{LazyOp, WcArg};
     let lz = |op: LazyOp| obj("Lazy", l.with(op));
     match method {
@@ -4225,7 +4283,24 @@ fn column_dtype(data: &std::rc::Rc<dyn std::any::Any>) -> Option<ayize_stdlib::f
     data.downcast_ref::<ColumnPayload>().and_then(|(_, d)| *d)
 }
 
+/// Métodos de `Column` numa coluna grande correm fora do token (ver [`frame_method`]), EXCEPTO
+/// `map`, que chama uma closure `.az` por célula — o interpretador nunca corre fora do token.
 fn column_method(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
+    if method == "map" {
+        return column_method_inner(c, method, args);
+    }
+    let other = args
+        .iter()
+        .filter_map(|a| match a {
+            Value::Object { data, .. } => column_cells(data).map(|v| v.len()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0);
+    crate::conc::heavy(c.len().max(other), || column_method_inner(c, method, args))
+}
+
+fn column_method_inner(c: &[Cell], method: &str, args: &[Value]) -> Result<Value, String> {
     let column = |v: Vec<Cell>| column_obj(v, None);
     // Ordenação de um par de células: numérico via as_f64, Str lexicográfico.
     fn cell_ord(a: &Cell, b: &Cell) -> Option<std::cmp::Ordering> {

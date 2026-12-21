@@ -60,18 +60,41 @@ fn with_ctx<T>(f: impl FnOnce(&ExecCtx) -> T) -> Result<T, String> {
 /// desiste na próxima operação de canal ou [`maybe_yield`].
 pub fn blocking<T>(f: impl FnOnce() -> T) -> T {
     use crate::sched::ExternalWaitOutcome;
+    // REENTRANTE: uma chamada aninhada (p.ex. um método pesado que use outro) já corre fora do
+    // token — liberta-lo outra vez desfazia o protocolo do escalonador (a tarefa ficava marcada
+    // como em espera externa sem ter o token). Corre `f` directamente.
+    if OUTSIDE_TOKEN.with(|o| o.get()) {
+        return f();
+    }
     // Clona o `Ctx` (um `Arc`): não segura o `RefCell` do EXEC durante `f`.
     let ctx = EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.clone()));
     let Some(ctx) = ctx else {
         return f();
     };
     let released = ctx.begin_external_wait() == ExternalWaitOutcome::Proceed;
-    let r = f();
+    // O guarda repõe o flag mesmo se `f` entrar em pânico (o pânico continua a subir).
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OUTSIDE_TOKEN.with(|o| o.set(false));
+        }
+    }
+    OUTSIDE_TOKEN.with(|o| o.set(true));
+    let r = {
+        let _reset = Reset;
+        f()
+    };
     if released {
         let _ = ctx.end_external_wait();
     }
     r
 }
+
+thread_local! {
+    /// `true` enquanto esta thread corre uma secção de [`blocking`] (fora do token).
+    static OUTSIDE_TOKEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 
 /// Limiar de trabalho (em multiplicações-acumulações, MACs) a partir do qual uma
 /// computação nativa da stdlib (matmul/`@`) corre FORA do token ([`heavy`]). 2²¹ ≈ um
@@ -898,6 +921,34 @@ mod tests {
         assert_eq!(r.0, Some(OwnedValue::Int(2)));
         assert_eq!(r.1, Some(OwnedValue::Int(1)));
         assert!(r.2 < 300, "a tarefa rápida esperou {} ms pelo sleep da outra", r.2);
+    }
+
+    /// `blocking` ANINHADO numa tarefa (um nativo pesado que use outro): o interior corre
+    /// directo, sem voltar a libertar o token — senão a tarefa ficava em espera externa sem o
+    /// ter e o protocolo partia. A tarefa continua a trocar mensagens normalmente depois.
+    #[test]
+    fn blocking_aninhado_nao_volta_a_libertar_o_token() {
+        use crate::sched::{OwnedValue, Scheduler};
+        let r = Scheduler::run(|ctx| {
+            with_exec(ctx.clone());
+            let c = ctx.chan(1).leak();
+            ctx.spawn(move |k| {
+                with_exec(k.clone());
+                let v = super::blocking(|| {
+                    assert!(super::OUTSIDE_TOKEN.with(|o| o.get()), "dentro de blocking");
+                    super::blocking(|| 41) + 1
+                });
+                assert!(!super::OUTSIDE_TOKEN.with(|o| o.get()), "flag reposto");
+                k.send(c, OwnedValue::Int(v));
+                super::clear_exec();
+            })
+            .expect("spawn de teste");
+            let got = ctx.recv(c);
+            super::clear_exec();
+            got
+        })
+        .unwrap();
+        assert_eq!(r, Some(OwnedValue::Int(42)));
     }
 
     /// `blocking` fora do escalonador (REPL, workers) é só a chamada.

@@ -76,8 +76,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   - a computação nativa longa liberta o escalonador acima de 2^21 elementos/MACs: matmul, o
     treino (`gpt.train*`, `llama.train`, `gpt.train_distributed`), `nn.backward`, os operadores
     `+ - * /`, os métodos elemento-a-elemento e reduções de `Tensor`, as funções `nn.*` e o
-    `step()` dos optimizers. Fica no token: operações de outros módulos (p.ex. `Frame`,
-    `stats`) sobre dados enormes;
+    `step()` dos optimizers, os métodos de `Frame`/`Column`/`Lazy` e as funções `stats.*`.
+    Fica no token o que chama código `.az` (`Column.map(fn)`, callbacks) e outras operações
+    nativas não listadas sobre dados enormes;
   - a verificação de tipos em runtime percorre os elementos de `[T]`/`set<T>` e verifica os tipos
     da stdlib, mas `map`, tuplos e `Result<…>` só a forma exterior (o parser descarta os
     argumentos genéricos), e `chan<T>` só que é um canal;

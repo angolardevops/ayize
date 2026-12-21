@@ -570,7 +570,12 @@ a operação depende do tempo, como num <code>sleep</code>. Também saem do esca
 métodos elemento a elemento e as reduções dos tensores (<code>t.exp()</code>, <code>t.sum()</code>,
 <code>t.softmax()</code>, …), as funções <code>nn.*</code> (<code>nn.relu</code>, <code>nn.mse</code>,
 <code>nn.cross_entropy</code>, …) e o <code>step()</code> dos optimizers <code>nn.sgd</code>/<code>nn.adam</code>
-num modelo com ≥ 2²¹ parâmetros.</p>
+num modelo com ≥ 2²¹ parâmetros. O mesmo vale para os dados: os métodos de <code>Frame</code> e
+<code>Column</code> (<code>sort</code>, <code>group_by</code>, <code>join</code>, <code>filter</code>,
+agregados, …) e o <code>collect()</code> de um <code>Lazy</code> num frame com ≥ 2²¹ células, e as funções
+<code>stats.*</code> (<code>median</code>, <code>quantile</code>, <code>corr</code>, …) numa lista com ≥ 2²¹
+elementos. A excepção é <code>Column.map(fn)</code>: chama a tua função em cada célula, e por isso
+fica sempre no escalonador.</p>
 <pre><code>import time
 
 fn trabalha(c) { c &lt;- 42 }
