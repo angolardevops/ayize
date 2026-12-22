@@ -6,6 +6,7 @@ pub mod conc;
 pub(crate) mod ds;
 pub mod env;
 pub mod eval;
+pub(crate) mod fp;
 pub(crate) mod http_serve;
 pub mod modules;
 pub mod parallel;
@@ -2298,5 +2299,45 @@ mod tests {
         // Uma deque que se contém a si própria imprime `<cycle>` em vez de rebentar a stack.
         let v = try_run("import deque\nfn main() { let d = deque.new()  d.push_back(d)  return str(d) }").unwrap();
         assert_eq!(value::display(&v), "deque([<cycle>])");
+    }
+
+    // ─── iter / func (F3) ───
+
+    #[test]
+    fn iter_erros_sao_valores_com_codigo_e_nunca_panico() {
+        for (src, code, frag) in [
+            ("import iter\nfn main() { return iter.count().collect() }", "E0546", "never ends"),
+            ("import iter\nfn main() { return iter.repeat(1).map(fn(x) => x).count() }", "E0546", "take"),
+            ("import iter\nfn main() { return iter.count().chain([1]).reduce(fn(a, b) => a + b, 0) }", "E0546", "never ends"),
+            ("import iter\nfn main() { let mut m = nil  m = iter.range(3).map(fn(x) => m.next())  return m.collect() }", "E0546", "already being advanced"),
+            ("import iter\nfn main() { return iter.count(9223372036854775806).take(3).collect() }", "E0521", "overflow"),
+            ("import iter\nfn main() { return iter.count(0, 0) }", "E0534", "step"),
+            ("import iter\nfn main() { return iter.range(1, 5, 0) }", "E0534", "step"),
+            ("import iter\nfn main() { return iter.range(5).take(-1) }", "E0534", ">= 0"),
+            ("import iter\nfn main() { return iter.range(5).filter(fn(x) => x).collect() }", "E0531", "bool"),
+            ("import iter\nfn main() { return iter.range(0).reduce(fn(a, b) => a + b) }", "E0546", "initial value"),
+            ("import iter\nfn main() { return iter.from(5) }", "E0531", "list"),
+            ("import iter\nfn main() { return iter.range(3).map(3) }", "E0531", "function"),
+            ("import iter\nfn main() { return iter.range(3).sum() }", "E0542", "terminals"),
+            ("import func\nfn main() { return func.compose() }", "E0533", "at least one"),
+            ("import func\nfn main() { return func.compose(fn(x) => x, 2) }", "E0531", "function"),
+            ("import func\nfn main() { return func.partial(1, 2) }", "E0531", "function"),
+        ] {
+            let e = err_of(src);
+            assert!(e.contains(code) && e.contains(frag), "{src}\nveio: {e}");
+        }
+    }
+
+    #[test]
+    fn iter_e_preguicoso_e_de_passagem_unica() {
+        // Nada corre até ao terminal; depois de consumido, fica vazio.
+        let v = try_run("import iter\nfn main() { let mut n = 0  let it = iter.from([1, 2, 3]).map(fn(x) { n = n + 1  return x })  let a = n  let b = it.collect()  return (a, b, n, it.collect()) }").unwrap();
+        assert_eq!(value::display(&v), "(0, [1, 2, 3], 3, [])");
+        // Snapshot: mutar a lista depois de criar o iterador não muda o que ele produz.
+        let v = try_run("import iter\nfn main() { let xs = [1, 2]  let it = iter.from(xs)  xs.push(3)  return it.collect() }").unwrap();
+        assert_eq!(value::display(&v), "[1, 2]");
+        // `find`/`any` param cedo numa fonte infinita; `for` com `break` também.
+        let v = try_run("import iter\nfn main() { let mut s = 0  for x in iter.count() { if x > 4 { break }  s += x }  return (s, iter.count(1).find(fn(x) => x % 7 == 0)) }").unwrap();
+        assert_eq!(value::display(&v), "(10, 7)");
     }
 }
