@@ -3633,6 +3633,9 @@ fn inst_owns_ref(mir: &MirProgram, inst: &Inst) -> bool {
         | Inst::DynListNew { .. }
         | Inst::DynBinary { .. }
         | Inst::DynUnary { .. }
+        // `DynListPop` tira o elemento da lista e entrega a +1 que ela detinha (ao contrário do
+        // `DynListGet`, que só o empresta).
+        | Inst::DynListPop { .. }
         // Result (AEP-0019 Fase 4): `ResultOk`/`ResultErr` alocam uma célula Result (+1);
         // `ResultPayload` RETÉM o interior (+1, ver gen_inst). Todos são `Dynamic` → o release
         // de fim de bloco usa `val_release` (que liberta a célula/o payload de heap). `ResultIsOk`
@@ -4217,6 +4220,26 @@ mod tests {
                    while i < 500 { if is_ok(t(i % 3)) { k = k + 1 } i = i + 1 } return k }";
         assert_eq!(live_delta(src), 0);
         assert_eq!(int(src), Some(334));
+    }
+
+    #[test]
+    fn leakfree_pop_de_lista_dinamica() {
+        // o `pop` transfere a +1 da lista para o resultado: guardado, descartado, passado a uma
+        // função (com o mesmo elemento ainda emprestado por `xs[2]`), vivo através de um `?`, e
+        // sobre uma lista vazia (`nil`).
+        let src = "fn g(n: int) { if n > 1 { return Err(\"e\") } return Ok(n) } \
+                   fn mix(a, b) { return \"${a} ${b}\" } \
+                   fn t(n: int) { let xs = [\"z\", 1] xs.push(\"p\" + \"q\") return Ok(mix(xs.pop(), g(n)?)) } \
+                   fn main() -> int { let xs = [\"s\", 1] let mut i = 0 let mut k = 0 \
+                   while i < 300 { \
+                   xs.push(\"a\" + \"b\") let p = xs.pop() if p == \"ab\" { k = k + 1 } \
+                   xs.push(\"c\" + \"d\") xs.pop() \
+                   xs.push([\"e\" + \"f\", 1]) if mix(xs[2], xs.pop()) == \"[ef, 1] [ef, 1]\" { k = k + 1 } \
+                   if is_ok(t(i % 3)) { k = k + 1 } \
+                   i = i + 1 } \
+                   xs.pop() xs.pop() if \"${xs.pop()}\" == \"nil\" { k = k + 1 } return k }";
+        assert_eq!(live_delta(src), 0);
+        assert_eq!(int(src), Some(801));
     }
 
     #[test]

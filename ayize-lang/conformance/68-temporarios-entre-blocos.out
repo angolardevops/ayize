@@ -8,6 +8,8 @@ Ok(st 1)
 Ok(b"abz")
 Ok(abz1z)
 Ok([iz, 1] 1)
+pq pq
+Ok(rs 1)
 abz false
 abz true
 abz 1
@@ -23,6 +25,8 @@ Err(e2)
 Err(e2)
 Err(e2)
 Err(e2)
+Err(e2)
+pq pq
 Err(e2)
 abz true
 abz true
