@@ -3,6 +3,7 @@
 //! Comandos reais: `run`, `check`, `fmt`, `test`, `new`, `add`, `repl`, `serve`,
 //! `completions`. Assenta no `ayize-driver`.
 
+mod bench_compare;
 mod fix;
 mod fmt;
 mod pkg;
@@ -128,11 +129,31 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
-    /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`, ou — com
-    /// `ayize bench train` — o benchmark de treino de referência (ADR-0010), em JSON.
+    /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`; com
+    /// `ayize bench train`, o benchmark de treino de referência (ADR-0010); com
+    /// `ayize bench compare`, a suite contra Rust e Go (LE-020); com `ayize bench claims`,
+    /// verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
     Bench {
-        /// Ficheiro `.az`, ou `train` para o benchmark de treino.
+        /// Ficheiro `.az`, ou `train`, `compare` ou `claims`.
         ficheiro: Option<String>,
+        /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc` ou `all`.
+        #[arg(long, value_delimiter = ',')]
+        suite: Vec<String>,
+        /// [compare] referências: `rust`, `go` (por omissão as duas).
+        #[arg(long, value_delimiter = ',', default_value = "rust,go")]
+        against: Vec<String>,
+        /// [compare] só estes workloads (por nome).
+        #[arg(long, value_delimiter = ',')]
+        workloads: Vec<String>,
+        /// [compare] rondas por implementação (LE-020: pelo menos 10).
+        #[arg(long, default_value_t = 10)]
+        rounds: usize,
+        /// [compare] directório da suite (por omissão `docs/language-engineering/benchmarks`).
+        #[arg(long)]
+        dir: Option<String>,
+        /// [claims] ficheiro de afirmações (por omissão `docs/claims.toml`).
+        #[arg(long)]
+        file: Option<String>,
         /// [train] preset da configuração: `tiny` (CI), `small` (~12 M parâmetros) ou `gpt2-124m`.
         #[arg(long)]
         preset: Option<String>,
@@ -201,8 +222,25 @@ fn main() -> ExitCode {
             steps,
             peak_tflops,
             out,
+            suite,
+            against,
+            workloads,
+            rounds,
+            dir,
+            file,
         } => {
-            if ficheiro.as_deref() == Some("train") {
+            if ficheiro.as_deref() == Some("compare") {
+                bench_compare::cmd_compare(bench_compare::CompareOpts {
+                    dir,
+                    suites: suite,
+                    against,
+                    workloads,
+                    rounds,
+                    out,
+                })
+            } else if ficheiro.as_deref() == Some("claims") {
+                bench_compare::cmd_claims(file.as_deref())
+            } else if ficheiro.as_deref() == Some("train") {
                 cmd_bench_train(preset.as_deref(), steps, peak_tflops, out.as_deref())
             } else if preset.is_some() || steps.is_some() || peak_tflops.is_some() || out.is_some()
             {

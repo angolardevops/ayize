@@ -1,0 +1,87 @@
+# Suite de `ayize bench compare` (LE-020). Cada workload faz o mesmo trabalho em Rust, Go e
+# Ayize, e tem de imprimir o mesmo stdout em todas as implementações (o runner verifica).
+#
+#   rust   = fonte `.rs`, compilada com `rustc -C opt-level=3`
+#   go     = directório com `main.go`, compilado com `go build` (GO111MODULE=off)
+#   interp = `.az` corrido com `ayize run`
+#   aot    = `.az` (subset compilável) compilado com `ayize build --native` (só num build com jit)
+#   note   = ressalva que o relatório mostra ao lado do resultado
+#
+# Caminhos relativos a este ficheiro.
+
+[[workload]]
+name = "hello"
+suite = "cpu"
+rust = "rs/hello.rs"
+go = "go/hello"
+interp = "az/hello.az"
+note = "arranque do processo"
+
+[[workload]]
+name = "fib"
+suite = "cpu"
+rust = "rs/fib.rs"
+go = "go/fib"
+interp = "az/fib.az"
+aot = "naz/fib.az"
+
+[[workload]]
+name = "loop"
+suite = "cpu"
+rust = "rs/loop.rs"
+go = "go/loop"
+interp = "az/loop.az"
+aot = "naz/loop.az"
+
+[[workload]]
+name = "floats"
+suite = "cpu"
+rust = "rs/floats.rs"
+go = "go/floats"
+interp = "az/floats.az"
+aot = "naz/floats.az"
+
+[[workload]]
+name = "matmul"
+suite = "cpu"
+rust = "rs/matmul.rs"
+go = "go/matmul"
+interp = "az/matmul.az"
+note = "laços escalares; não usa o kernel tensorial"
+
+[[workload]]
+name = "tensor"
+suite = "cpu"
+rust = "rs/tensor.rs"
+go = "go/tensor"
+interp = "az/tensor.az"
+note = "ASSIMÉTRICO: a Ayize usa o kernel tensorial nativo, Rust e Go laços ingénuos; não é uma comparação de linguagens"
+
+[[workload]]
+name = "collections"
+suite = "cpu"
+rust = "rs/collections.rs"
+go = "go/collections"
+interp = "az/collections.az"
+
+[[workload]]
+name = "strings"
+suite = "cpu"
+rust = "rs/strings.rs"
+go = "go/strings"
+interp = "az/strings.az"
+
+[[workload]]
+name = "chan"
+suite = "conc"
+rust = "rs/chan.rs"
+go = "go/chan"
+interp = "az/chan.az"
+
+[[workload]]
+name = "spawn"
+suite = "conc"
+rust = "rs/spawn.rs"
+go = "go/spawn"
+interp = "az/spawn.az"
+note = "10k tarefas vivas; Rust usa OS-threads, Go goroutines"
