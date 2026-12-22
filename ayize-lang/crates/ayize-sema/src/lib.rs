@@ -3,6 +3,7 @@
 pub mod contracts;
 pub mod deadcode;
 pub mod diag;
+pub mod edition;
 pub mod lints;
 pub mod resolver;
 pub mod returns;

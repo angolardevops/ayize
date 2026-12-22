@@ -18,6 +18,10 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(name = "ayize", version, about = "A toolchain da linguagem Ayize")]
 struct Cli {
+    /// Edição da linguagem (AEP-0038). Omissa: a do `Ayize.toml` do projecto (sem campo, a
+    /// mais antiga suportada) ou, fora de um projecto, a mais recente.
+    #[arg(long, global = true, value_name = "EDITION")]
+    edition: Option<String>,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -206,7 +210,15 @@ fn main() -> ExitCode {
     if std::env::args().len() == 1 {
         return cmd_repl();
     }
-    match Cli::parse().cmd {
+    let cli = Cli::parse();
+    match resolve_edition(cli.edition.as_deref()) {
+        Ok(e) => ayize_sema::edition::set_current(e),
+        Err(e) => {
+            eprintln!("ayize: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    match cli.cmd {
         Cmd::New { nome, lib } => cmd_new(&nome, lib),
         Cmd::Add { nome, spec, path, git, tag, rev } => cmd_add(&nome, spec, path, git, tag, rev),
         Cmd::Run { ficheiro, jit } => with_project_run(ficheiro, jit),
@@ -684,6 +696,19 @@ fn cmd_test(path: &str) -> ExitCode {
 
 /// Resolve o ficheiro-alvo e despacha. Sem `ficheiro` explícito, descobre o
 /// entrypoint do projecto via `Ayize.toml` (como o `cargo` faz com o `Cargo.toml`).
+/// A edição do processo (AEP-0038): `--edition` > `edition` do `Ayize.toml` do projecto
+/// (sem campo: a mais antiga) > fora de um projecto, a mais recente.
+fn resolve_edition(flag: Option<&str>) -> Result<ayize_sema::edition::Edition, String> {
+    use ayize_sema::edition::Edition;
+    if let Some(f) = flag {
+        return Edition::parse(f);
+    }
+    match pkg::find_project_root() {
+        Some(root) => Ok(pkg::manifest::read_edition(&root.join("Ayize.toml"))?.unwrap_or(Edition::OLDEST)),
+        None => Ok(Edition::LATEST),
+    }
+}
+
 fn with_entry(ficheiro: Option<String>, run: impl FnOnce(&str) -> ExitCode) -> ExitCode {
     match resolve_entry(ficheiro) {
         Ok(path) => run(&path),
@@ -1158,8 +1183,9 @@ fn cmd_new(nome: &str, lib: bool) -> ExitCode {
     } else {
         "entry = \"src/main.az\"".to_string()
     };
+    let edition = ayize_sema::edition::Edition::LATEST;
     let manifest = format!(
-        "[package]\nname = \"{nome}\"\nversion = \"0.1.0\"\nedition = \"2026\"\n{kind}\n\n\
+        "[package]\nname = \"{nome}\"\nversion = \"0.1.0\"\nedition = \"{edition}\"\n{kind}\n\n\
          # Dependências locais: adiciona com `ayize add <nome> --path <dir>`.\n[dependencies]\n"
     );
     let _ = fs::write(format!("{nome}/Ayize.toml"), manifest);

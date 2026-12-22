@@ -40,9 +40,24 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help     Print help
-  -V, --version  Print version
+      --edition <EDITION>  Edição da linguagem (AEP-0038). Omissa: a do `Ayize.toml` do projecto (sem campo, a mais antiga suportada) ou, fora de um projecto, a mais recente
+  -h, --help               Print help
+  -V, --version            Print version
 ```
+
+**Edição** (`--edition`, [AEP-0038](aep/AEP-0038.md)). A flag é global (vale em qualquer
+subcomando, antes ou depois dele). Sem ela, um projecto usa o `edition` do seu
+`Ayize.toml` e, sem esse campo, a edição **mais antiga** suportada: actualizar a
+*toolchain* nunca muda o comportamento de um projecto. Um ficheiro solto, fora de um
+projecto, usa a **mais recente**. Uma edição desconhecida é um erro:
+
+```console
+$ ayize run --edition 2099 main.az
+ayize: unknown edition `2099` (supported: 2026)
+```
+
+Hoje só existe a edição `2026`; a flag e o campo preparam as quebras futuras, que só
+entram numa edição nova, com um aviso numa release anterior.
 
 **Descoberta do *entrypoint*.** Os comandos que aceitam um `[FICHEIRO]` opcional
 (`run`, `check`, `fmt`, `test`, `bench`, `lint`) descobrem o ficheiro a partir do
