@@ -125,6 +125,9 @@ enum Cmd {
     },
     /// Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`.
     Update,
+    /// Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do
+    /// conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede.
+    Vendor,
     /// Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`.
     Tree,
     /// "Publica" o pacote (modelo Go, sem registo central): valida build+testes+manifesto
@@ -210,6 +213,7 @@ fn main() -> ExitCode {
         }
         Cmd::Install { path } => cmd_install(path),
         Cmd::Update => cmd_update(),
+        Cmd::Vendor => cmd_vendor(),
         Cmd::Tree => cmd_tree(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
         Cmd::Bench {
@@ -459,7 +463,7 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new add run repl debug check fmt fix test bench lint doc build install update tree publish serve completions help"
+    local subs="new add run repl debug check fmt fix test bench lint doc build install update vendor tree publish serve completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
@@ -484,7 +488,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -521,6 +525,7 @@ complete -c ayize -n __fish_use_subcommand -a doc         -d 'gerar referência'
 complete -c ayize -n __fish_use_subcommand -a build       -d 'executável self-contained'
 complete -c ayize -n __fish_use_subcommand -a install     -d 'instalar binário'
 complete -c ayize -n __fish_use_subcommand -a update      -d 're-resolver deps'
+complete -c ayize -n __fish_use_subcommand -a vendor      -d 'copiar deps para vendor/'
 complete -c ayize -n __fish_use_subcommand -a tree        -d 'grafo de deps'
 complete -c ayize -n __fish_use_subcommand -a publish     -d 'criar tag git'
 complete -c ayize -n __fish_use_subcommand -a serve       -d 'servir doc'
@@ -1483,6 +1488,27 @@ fn cmd_update() -> ExitCode {
         }
         Err(e) => {
             eprintln!("ayize update: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `ayize vendor` — copia as deps git para `vendor/` (ver `pkg::vendor`).
+fn cmd_vendor() -> ExitCode {
+    let Some(root) = pkg::find_project_root() else {
+        eprintln!("ayize vendor: not inside a project (no Ayize.toml)");
+        return ExitCode::FAILURE;
+    };
+    match pkg::vendor(&root) {
+        Ok((n, skipped)) => {
+            println!("vendored {n} git dependency(ies) into vendor/ (content hashes verified)");
+            if !skipped.is_empty() {
+                println!("not copied (path dependencies, already on disk): {}", skipped.join(", "));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ayize vendor: {e}");
             ExitCode::FAILURE
         }
     }

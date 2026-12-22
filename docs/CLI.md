@@ -31,6 +31,7 @@ Commands:
   build        Constrói um executável self-contained em `./build/<name>` (ou, com --native, um binário nativo AOT)
   install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
   update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
+  vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
@@ -418,6 +419,29 @@ Usage: ayize update
 ```console
 $ ayize update
 updated 1 dependency(ies); wrote Ayize.lock
+```
+
+### `vendor`
+
+Copia as dependências git fixadas no `Ayize.lock` para `vendor/<nome>/`, verifica
+o hash do conteúdo (`checksum`) de cada cópia e escreve `vendor/modules.txt`. Com
+o lock presente, a resolução passa a usar as cópias sem chamar o `git`. As
+dependências `path` não são copiadas. Ver [`PACKAGES.md` §3.1](PACKAGES.md).
+
+```
+Usage: ayize vendor
+```
+
+```console
+$ ayize vendor
+vendored 1 git dependency(ies) into vendor/ (content hashes verified)
+```
+
+Se a cache ou uma cópia em `vendor/` mudar depois do lock:
+
+```console
+$ ayize run
+ayize: dependency resolution failed: checksum mismatch for dependency `greet`: Ayize.lock pins sha256:…, but the vendor/ copy at …/vendor/greet hashes to sha256:…. …
 ```
 
 ### `tree`
