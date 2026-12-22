@@ -70,6 +70,9 @@ pub(crate) struct TaskCtx {
     pub(crate) types: RefCell<FixedMap<String, Rc<TypeInfo>>>,
     /// Pilha de módulos em carregamento (qualifica os nomes dos tipos).
     pub(crate) module: RefCell<Vec<String>>,
+    /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
+    /// `spawn` começa com o caminho de quem a criou.
+    pub(crate) test_path: RefCell<Vec<String>>,
     /// Endereço do `Yielder` da corrotina desta tarefa (backend `green`, AEP-0029 F2);
     /// `0` se a tarefa não for uma corrotina (`main`, ou o backend `threads`).
     pub(crate) yielder: Cell<usize>,
@@ -88,6 +91,7 @@ impl TaskCtx {
             sigs: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
             module: RefCell::new(Vec::new()),
+            test_path: RefCell::new(Vec::new()),
             yielder: Cell::new(0),
         }
     }
@@ -147,6 +151,7 @@ pub struct TaskState {
     sigs: FixedMap<usize, Rc<Sig>>,
     types: FixedMap<String, Rc<TypeInfo>>,
     module: Vec<String>,
+    test_path: Vec<String>,
     yielder: usize,
     /// Campos que não foi possível trocar, porque alguém segurava um `borrow`. Ficaram
     /// na thread: [`install`] não os toca. Ver [`take`].
@@ -189,6 +194,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(sigs);
     refcell!(types);
     refcell!(module);
+    refcell!(test_path);
     s.outside_token = t.outside_token.replace(s.outside_token);
     s.yield_ticks = t.yield_ticks.replace(s.yield_ticks);
     s.call_depth = t.call_depth.replace(s.call_depth);
@@ -254,12 +260,6 @@ pub const THREAD_LOCAL_ALLOWLIST: &[(&str, &str, &str)] = &[
         "ayize-stdlib/src/sqlite_write.rs",
         "BATCH",
         "escopo de `with_batch`, dentro de um `sql.exec_many` nativo (sem código Ayize)",
-    ),
-    (
-        "ayize-stdlib/src/testkit.rs",
-        "TEST_STATE",
-        "POR DECIDIR NA F2: `describe`/`it` correm closures Ayize (passagens do token), e os \
-         resultados registados numa tarefa `spawn` ficam na thread dela",
     ),
     (
         "ayize-rt/src/lib.rs",

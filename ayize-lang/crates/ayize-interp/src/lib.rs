@@ -13,6 +13,7 @@ pub mod parallel;
 pub mod queue;
 pub mod sched;
 pub mod task_ctx;
+mod testrun;
 pub(crate) mod typing;
 pub mod value;
 
@@ -831,7 +832,8 @@ pub type TestOutcome = (String, Result<(), String>);
 /// Suporta dois estilos em simultâneo:
 /// - **Clássico**: `fn test_*()` descobertos pelo nome
 /// - **Moderno** (Ayize Test Suite 2.0): `test.describe(...)` / `test.it(...)`
-///   chamados como top-level statements que populam o `TestState` thread-local.
+///   chamados como top-level statements, ou dentro de `main()`/tarefas `spawn`; todos
+///   registam na mesma sessão da corrida.
 pub fn try_run_tests(path: &Path) -> Result<Vec<TestOutcome>, String> {
     let results = try_run_tests_v2(path)?;
     Ok(results.into_iter().map(|r| {
@@ -848,43 +850,73 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     let prog = parse_src(&src)?;
 
-    // Iniciar TestState (limpa resultados de sessões anteriores)
-    ayize_stdlib::testkit::TestState::begin();
+    // Uma sessão por corrida, partilhada pela `main` e pelas tarefas `spawn` (que herdam
+    // o caminho dos `describe` de quem as cria). Corre DENTRO do escalonador, como o
+    // `ayize run`: um `spawn` num teste funciona, e as tarefas registam na mesma sessão.
+    let session = std::sync::Arc::new(ayize_stdlib::testkit::TestSession::default());
+    let fail = |name: &str, error: String| ayize_stdlib::testkit::TestResult {
+        path: vec![name.to_string()],
+        passed: false,
+        error: Some(error),
+        duration_ms: 0,
+        kind: "unit",
+        fuzz_cases: None,
+    };
+    let src_owned = src.clone();
+    let base_buf = base.to_path_buf();
+    let run = conc::run_with_test_session(
+        std::sync::Arc::new(prog.clone()),
+        Some(base.to_path_buf()),
+        session.clone(),
+        move || -> Result<(), String> {
+            let base = base_buf.as_path();
+            let g = try_load_base(&src_owned, Some(base))?;
 
-    let g = try_load_base(&src, Some(base))?;
+            // 1. Correr o ficheiro completo em modo script — executa describe/it/fuzz/e2e
+            //    que estejam ao nível de topo (fora de fn test_*). Depois `main()`, se
+            //    existir. Um erro da `main` é uma falha visível (antes era descartado, e
+            //    os testes que ela ainda não tinha corrido sumiam sem aviso).
+            if prog.functions.iter().any(|f| f.name == "main") {
+                if let Err(e) = repl_eval(&g, "main()", Some(base)) {
+                    testrun::TestState::record("main()".to_string(), false, Some(e), 0, "unit");
+                }
+            }
 
-    // 1. Correr o ficheiro completo em modo script — executa describe/it/fuzz/e2e
-    //    que estejam ao nível de topo (fora de fn test_*).
-    let has_main = prog.functions.iter().any(|f| f.name == "main");
-    // Executar main() se existir (os statements de topo já correram via try_load_base)
-    if has_main {
-        let _ = repl_eval(&g, "main()", Some(base));
-    }
+            // 2. Descobrir e correr funções `fn test_*()` (estilo clássico)
+            let test_fns: Vec<String> = prog.functions.iter()
+                .map(|f| f.name.clone())
+                .filter(|n| n.starts_with("test_"))
+                .collect();
 
-    // 2. Descobrir e correr funções `fn test_*()` (estilo clássico)
-    let test_fns: Vec<String> = prog.functions.iter()
-        .map(|f| f.name.clone())
-        .filter(|n| n.starts_with("test_"))
-        .collect();
-
-    for name in test_fns {
-        let start = std::time::Instant::now();
-        let result = match lookup(&g, &name) {
-            Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
-            None => Err("test function vanished".to_string()),
-        };
-        let ms = start.elapsed().as_millis() as u64;
-        let (passed, error) = match result {
-            Ok(()) => (true, None),
-            Err(e) => (false, Some(e)),
-        };
-        ayize_stdlib::testkit::TestState::record(
-            name.clone(), passed, error, ms, "unit"
-        );
+            for name in test_fns {
+                let start = std::time::Instant::now();
+                let result = match lookup(&g, &name) {
+                    Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
+                    None => Err("test function vanished".to_string()),
+                };
+                let ms = start.elapsed().as_millis() as u64;
+                let (passed, error) = match result {
+                    Ok(()) => (true, None),
+                    Err(e) => (false, Some(e)),
+                };
+                testrun::TestState::record(name.clone(), passed, error, ms, "unit");
+            }
+            Ok(())
+        },
+    );
+    match run {
+        Ok((Ok(()), 0)) => {}
+        Ok((Ok(()), n)) => session.record(fail(
+            "spawn",
+            codes::err(Code::E0583, conc::failed_tasks_msg(n)),
+        )),
+        // O ficheiro nem carregou (erro de tipos, de topo, …): é o erro do comando.
+        Ok((Err(e), _)) => return Err(e),
+        Err(deadlock) => session.record(fail("main()", deadlock)),
     }
 
     // 3. Drenar todos os resultados (describe/it + fn test_*)
-    let raw = ayize_stdlib::testkit::TestState::drain();
+    let raw = session.drain();
     Ok(raw.into_iter().map(|r| TestOutcomeV2 {
         path: r.path,
         passed: r.passed,

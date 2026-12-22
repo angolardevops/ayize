@@ -20,6 +20,9 @@ pub struct ExecCtx {
     pub ctx: Ctx,
     pub program: Arc<Program>,
     pub base: Option<PathBuf>,
+    /// A sessão de `ayize test` desta corrida, partilhada com as tarefas `spawn`
+    /// (`None` fora de `ayize test`: os resultados de `test.it` não têm quem os leia).
+    pub test: Option<Arc<ayize_stdlib::testkit::TestSession>>,
 }
 
 // O `ExecCtx` da tarefa corrente vive no `TaskCtx` (AEP-0029 F1), não num thread-local.
@@ -35,6 +38,11 @@ fn clear_exec() {
 /// DENTRO do `borrow`, e o `task_ctx::take` do escalonador não podia guardar o estado.
 fn current_exec() -> Option<Rc<ExecCtx>> {
     task_ctx::with(|t| t.exec.borrow().clone())
+}
+
+/// A sessão de `ayize test` da tarefa corrente, se houver.
+pub(crate) fn current_test_session() -> Option<Arc<ayize_stdlib::testkit::TestSession>> {
+    current_exec().and_then(|e| e.test.clone())
 }
 
 fn outside_token() -> bool {
@@ -559,6 +567,7 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        let (test, test_path) = inherited_test(e);
         // Resolve o nome AGORA, no pai: `spawn engano(c)` falha de imediato e com a
         // causa certa, em vez de a tarefa não-correr e quem espera no canal bloquear
         // num deadlock genérico (que mascararia o nome errado).
@@ -568,7 +577,8 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test });
+            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             // Erro numa goroutine não derruba o processo, mas tem de ser VISÍVEL
             // (nunca mascarado por um deadlock a jusante — pilar).
             let env = build_env(&program, base.as_deref());
@@ -620,12 +630,14 @@ where
     with_ctx(|e| {
         let program = e.program.clone();
         let base = e.base.clone();
+        let (test, test_path) = inherited_test(e);
         if !program.functions.iter().any(|f| f.name == name) {
             return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
         }
         Scheduler::spawn(&e.ctx.sched, move |child| {
             let sched = child.sched.clone();
-            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone(), test });
+            task_ctx::with(|t| *t.test_path.borrow_mut() = test_path);
             match build_env(&program, base.as_deref()) {
                 Ok(env) => {
                     match crate::lookup(&env, &name) {
@@ -721,7 +733,7 @@ fn run_task(sched: &Scheduler, env: &Env, name: &str, owned: Vec<OwnedValue>) {
 // ── arranque ──
 
 /// Mensagem de saída quando `main` terminou bem mas `n` tarefas `spawn` falharam.
-fn failed_tasks_msg(n: usize) -> String {
+pub(crate) fn failed_tasks_msg(n: usize) -> String {
     let s = if n == 1 { "" } else { "s" };
     format!("{n} spawned task{s} failed (see the error{s} above)")
 }
@@ -734,6 +746,34 @@ fn build_env(program: &Program, base: Option<&Path>) -> Result<Env, String> {
     Ok(g)
 }
 
+/// O que uma tarefa `spawn` herda de `ayize test`: a sessão e o caminho dos `describe`
+/// activos de quem a cria (um `it` na tarefa nova fica sob o mesmo `describe`).
+fn inherited_test(e: &ExecCtx) -> (Option<Arc<ayize_stdlib::testkit::TestSession>>, Vec<String>) {
+    match &e.test {
+        Some(s) => (Some(s.clone()), task_ctx::with(|t| t.test_path.borrow().clone())),
+        None => (None, Vec::new()),
+    }
+}
+
+/// Corre `body` como `main` de um programa dentro do escalonador, com a sessão de
+/// testes `test` (para `ayize test`: um `spawn` num teste funciona como no `ayize run`,
+/// e os resultados das tarefas chegam à mesma sessão). Devolve o valor de `body` e o
+/// número de tarefas `spawn` que falharam; `Err` se a própria `main` ficou em deadlock.
+pub fn run_with_test_session<R>(
+    program: Arc<Program>,
+    base: Option<PathBuf>,
+    test: Arc<ayize_stdlib::testkit::TestSession>,
+    body: impl FnOnce() -> R,
+) -> Result<(R, usize), String> {
+    Scheduler::run_checked(move |ctx| {
+        set_exec(ExecCtx { ctx, program, base, test: Some(test) });
+        task_ctx::with(|t| t.test_path.borrow_mut().clear());
+        let r = body();
+        clear_exec();
+        r
+    })
+}
+
 /// Corre um programa (fonte) dentro do escalonador cooperativo — `main` é a tarefa
 /// 0, na thread atual. Devolve o valor de `main`, ou erro (parse/exec/deadlock).
 pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
@@ -741,7 +781,7 @@ pub fn run_program(src: &str, base: Option<&Path>) -> Result<Value, String> {
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None });
         let r = build_env(&prog, base_buf.as_deref()).and_then(crate::run_loaded);
         clear_exec();
         r
@@ -762,7 +802,7 @@ pub fn run_program_diag(src: &str, base: Option<&Path>) -> Result<Value, crate::
     let base_buf = base.map(Path::to_path_buf);
     let prog = program.clone();
     match Scheduler::run_checked(move |ctx| {
-        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone() });
+        set_exec(ExecCtx { ctx, program: prog.clone(), base: base_buf.clone(), test: None });
         let r = build_env(&prog, base_buf.as_deref())
             .map_err(|m| crate::RunError { code: "E0500".to_string(), msg: m, span: (0, 0), trace: Vec::new() })
             .and_then(crate::run_loaded_diag);
@@ -1067,6 +1107,7 @@ mod tests {
             ctx,
             program: std::sync::Arc::new(ayize_parser::ast::Program::default()),
             base: None,
+            test: None,
         });
     }
 

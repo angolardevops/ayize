@@ -7621,7 +7621,7 @@ fn expect_method(exp: &AyizeExpectation, method: &str, args: &[Value]) -> Result
 // ── test.describe / test.it / test.expect ────────────────────────────────────
 
 fn test_describe(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::TestState;
+    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.describe")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.describe: expects a function as second arg"))?;
     TestState::push_suite(name);
@@ -7631,7 +7631,8 @@ fn test_describe(args: &[Value]) -> Result<Value, String> {
 }
 
 fn test_it(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::{TestState, timed};
+    use crate::testrun::TestState;
+    use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "test.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "test.it: expects a function as second arg"))?;
     let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));
@@ -7643,14 +7644,14 @@ fn test_it(args: &[Value]) -> Result<Value, String> {
 }
 
 fn test_skip(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::TestState;
+    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.skip")?;
     TestState::record(format!("⟳ {name}"), true, None, 0, "skip");
     Ok(Value::Nil)
 }
 
 fn test_todo(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::TestState;
+    use crate::testrun::TestState;
     let name = arg_str(args, 0, "test.todo")?;
     TestState::record(format!("○ {name}"), true, None, 0, "todo");
     Ok(Value::Nil)
@@ -7678,7 +7679,8 @@ fn test_expect(args: &[Value]) -> Result<Value, String> {
 /// Executa a propriedade com inputs aleatórios do gerador.
 /// Ao encontrar uma falha, reporta o input que a causou.
 fn fuzz_run(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::{TestState, FuzzRng};
+    use crate::testrun::TestState;
+    use ayize_stdlib::testkit::FuzzRng;
 
     let (pos, kw) = extract_kwargs(args);
     kw_check(&kw, &["name", "runs", "seed"], "fuzz.run")?;
@@ -7918,7 +7920,8 @@ fn process_method(p: &AyizeProcess, method: &str, _args: &[Value]) -> Result<Val
 }
 
 fn e2e_it(args: &[Value]) -> Result<Value, String> {
-    use ayize_stdlib::testkit::{TestState, timed};
+    use crate::testrun::TestState;
+    use ayize_stdlib::testkit::timed;
     let name = arg_str(args, 0, "e2e.it")?;
     let cb = args.get(1).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "e2e.it: expects a function"))?;
     let (result, ms) = timed(|| crate::eval::call(cb, vec![]).map_err(|e| e.into_message()));

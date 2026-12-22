@@ -1,9 +1,9 @@
 //! Ayize Test Suite — framework nativo de testes: unit, fuzz e e2e.
 //!
-//! Arquitectura: estado thread-local `TEST_STATE` acumula resultados durante a
-//! execução de `describe`/`it`. No final, o driver lê o estado e formata o output.
+//! Arquitectura: uma [`TestSession`] por corrida acumula os resultados de
+//! `describe`/`it` de todas as tarefas. No final, o driver lê-os e formata o output.
 
-use std::cell::RefCell;
+use std::sync::Mutex;
 use std::time::Instant;
 
 /// Um resultado de teste individual.
@@ -20,81 +20,34 @@ pub struct TestResult {
     pub fuzz_cases: Option<u64>,
 }
 
-/// Estado global do test runner (thread-local, um por thread do interpretador).
+/// Os resultados de uma corrida de `ayize test`, partilhados por TODAS as tarefas dessa
+/// corrida (a `main` e as que ela cria com `spawn`).
+///
+/// PORQUÊ não um `thread_local!` (era assim antes): os resultados registados numa tarefa
+/// `spawn` ficavam na thread dela e nunca chegavam ao relatório, e no backend `green`
+/// (AEP-0029) uma tarefa pode mudar de thread a meio de um `describe`. Só uma tarefa corre
+/// de cada vez (o token do escalonador), por isso a ordem dos resultados é a ordem de
+/// execução, determinista; o `Mutex` só torna a partilha segura entre threads.
+/// O caminho dos `describe` activos é por tarefa e vive no interpretador.
 #[derive(Default)]
-pub struct TestState {
-    /// Stack de nomes de `describe()` activos.
-    pub suite_stack: Vec<String>,
-    /// Todos os resultados acumulados (passed + failed).
-    pub results: Vec<TestResult>,
-    /// Closures `before_each` por nível de describe.
-    pub before_each: Vec<Vec<crate::linalg::Tensor>>, // placeholder — handle via interp
-    /// Indica se o runner foi iniciado (para detectar `it()` fora de describe).
-    pub active: bool,
+pub struct TestSession {
+    results: Mutex<Vec<TestResult>>,
 }
 
-thread_local! {
-    pub static TEST_STATE: RefCell<TestState> = RefCell::new(TestState::default());
-}
-
-impl TestState {
-    /// Inicia uma sessão de testes.
-    pub fn begin() {
-        TEST_STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            s.results.clear();
-            s.suite_stack.clear();
-            s.active = true;
-        });
+impl TestSession {
+    fn results(&self) -> std::sync::MutexGuard<'_, Vec<TestResult>> {
+        // Um pânico noutra tarefa não pode perder os resultados já registados.
+        self.results.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Empurra um nível de describe.
-    pub fn push_suite(name: String) {
-        TEST_STATE.with(|s| s.borrow_mut().suite_stack.push(name));
+    /// Regista um resultado (`path` já inclui o nome do teste).
+    pub fn record(&self, r: TestResult) {
+        self.results().push(r);
     }
 
-    /// Remove o último nível de describe.
-    pub fn pop_suite() {
-        TEST_STATE.with(|s| { s.borrow_mut().suite_stack.pop(); });
-    }
-
-    /// Regista o resultado de um `it()`.
-    pub fn record(name: String, passed: bool, error: Option<String>, duration_ms: u64, kind: &'static str) {
-        TEST_STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            let mut path = s.suite_stack.clone();
-            path.push(name);
-            s.results.push(TestResult { path, passed, error, duration_ms, kind, fuzz_cases: None });
-        });
-    }
-
-    /// Regista resultado de fuzz com o número de casos testados.
-    pub fn record_fuzz(name: String, passed: bool, error: Option<String>, duration_ms: u64, cases: u64) {
-        TEST_STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            let mut path = s.suite_stack.clone();
-            path.push(name);
-            s.results.push(TestResult { path, passed, error, duration_ms, kind: "fuzz", fuzz_cases: Some(cases) });
-        });
-    }
-
-    /// Drena todos os resultados acumulados e termina a sessão.
-    pub fn drain() -> Vec<TestResult> {
-        TEST_STATE.with(|s| {
-            let mut s = s.borrow_mut();
-            s.active = false;
-            std::mem::take(&mut s.results)
-        })
-    }
-
-    /// Está dentro de um describe activo?
-    pub fn is_active() -> bool {
-        TEST_STATE.with(|s| s.borrow().active)
-    }
-
-    /// O caminho actual (para mensagens de erro contextuais).
-    pub fn current_path() -> Vec<String> {
-        TEST_STATE.with(|s| s.borrow().suite_stack.clone())
+    /// Todos os resultados registados, pela ordem em que correram.
+    pub fn drain(&self) -> Vec<TestResult> {
+        std::mem::take(&mut *self.results())
     }
 }
 

@@ -458,6 +458,16 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   dentro de uma corrotina é apanhado pelo driver e contado (E0583). Quando a <code>main</code>
   termina, as corrotinas suspensas são largadas numa thread à parte.
 </p>
+<p>
+  <strong>Testes com tarefas</strong> (<code>ayize-interp/src/testrun.rs</code>). O
+  <code>ayize test</code> corre o ficheiro dentro do escalonador
+  (<code>conc::run_with_test_session</code>), como o <code>ayize run</code>. Os resultados vão para uma
+  <code>testkit::TestSession</code> da corrida, que viaja no <code>ExecCtx</code> e é herdada pelas
+  tarefas <code>spawn</code>. O caminho dos <code>describe</code> activos é por tarefa
+  (<code>TaskCtx::test_path</code>), e uma tarefa nova começa com o de quem a cria. Antes era um
+  <code>thread_local!</code> da stdlib: os resultados de uma tarefa perdiam-se, e no backend
+  <code>green</code> uma tarefa pode mudar de thread a meio de um <code>describe</code>.
+</p>
 
 <div class="dual">
   <div class="pane-rs">

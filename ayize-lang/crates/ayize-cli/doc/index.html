@@ -762,6 +762,27 @@ fn test_dobro() {
   ok   test_dobro
 
 1 test(s): 1 passed, 0 failed</code></pre>
+<p>Os testes podem usar concorrência. Um <code>test.it</code> dentro de uma tarefa
+<code>spawn</code> conta no mesmo relatório, sob os <code>test.describe</code> de quem criou a
+tarefa. O relatório é o mesmo nos dois modos do escalonador (<code>AYIZE_SCHED</code>). Uma tarefa
+que falha conta como falha (<code>E0583</code>), e um erro da própria <code>main</code> também
+aparece no relatório, como <code>main()</code>. Os testes de uma tarefa que ainda não correu quando
+a <code>main</code> termina não entram: como no <code>ayize run</code>, a tarefa é abandonada.</p>
+<pre><code>import test
+
+fn verifica(done) {
+    test.it("na tarefa", fn() { test.expect(2 + 2).to_equal(4) })
+    done &lt;- 1
+}
+
+fn main() {
+    test.describe("concorrência", fn() {
+        let done = chan(1)
+        spawn verifica(done)
+        let _ok = &lt;- done             // espera que a tarefa acabe
+        test.it("na main", fn() { test.expect(1).to_equal(1) })
+    })
+}</code></pre>
 
 <!-- ═══════════════════════ SECÇÃO 3 · MODO SCRIPT ═══════════════════════ -->
 <h2 id="script-mode" class="ai">Modo Script <span class="pill ai">NOVO v0.2.0</span></h2>
