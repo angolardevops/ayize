@@ -29,8 +29,10 @@ pub fn methods_of<'a>(prog: &'a Program, name: &str) -> Vec<&'a Function> {
     if let Some(ty) = prog.types.iter().find(|t| t.name == name) {
         out.extend(ty.methods.iter());
     }
+    // Só os métodos normais: um getter `@property fn area(self)` lê-se com `x.area`, não
+    // se chama com `x.area()`, por isso não satisfaz um método `area` de um contrato.
     for blk in prog.impl_blocks.iter().filter(|b| b.for_type == name) {
-        out.extend(blk.methods.iter());
+        out.extend(blk.plain_methods());
     }
     out
 }
@@ -100,6 +102,89 @@ pub fn check_contracts(prog: &Program) -> Vec<Diagnostic> {
                     }
                 }
             }
+        }
+    }
+    diags
+}
+
+/// Nomes de tipo embutidos que um parâmetro de tipo não pode sombrear (`fn f<int>`
+/// tornaria `x: int` num genérico — ilegível, e quase sempre um engano).
+const BUILTIN_TYPES: &[&str] = &[
+    "int", "float", "string", "str", "char", "bool", "nil", "list", "map", "dict", "set", "tuple", "fn",
+    "function", "Result", "tensor", "chan",
+];
+
+/// Verifica os parâmetros de tipo das declarações genéricas (`fn f<T: C>`,
+/// `struct S<T>`, `enum E<T>`, `impl S<T>`):
+/// - cada bound é um contrato declarado no módulo (E0561);
+/// - um parâmetro não sombreia um tipo embutido (E0613);
+/// - `impl S<T, U>` repete os nomes de `struct S<T, U>`, pela mesma ordem (E0613).
+pub fn check_generics(prog: &Program) -> Vec<Diagnostic> {
+    use ayize_parser::ast::TypeParam;
+    let mut diags = Vec::new();
+    let check_list = |tps: &[TypeParam], owner: &str, diags: &mut Vec<Diagnostic>| {
+        for tp in tps {
+            if BUILTIN_TYPES.contains(&tp.name.as_str()) {
+                diags.push(
+                    Diagnostic::error_span(
+                        "E0613",
+                        format!("type parameter `{}` of {owner} shadows the built-in type `{}`", tp.name, tp.name),
+                        &tp.span,
+                    )
+                    .with_hint("name type parameters with a capital letter: `T`, `K`, `V`"),
+                );
+            }
+            for b in &tp.bounds {
+                if !prog.contracts.iter().any(|c| &c.name == b) {
+                    diags.push(
+                        Diagnostic::error_span(
+                            "E0561",
+                            format!("unknown contract `{b}` in the bound of type parameter `{}` of {owner}", tp.name),
+                            &tp.span,
+                        )
+                        .with_hint("a bound must be a `contract` declared in this module"),
+                    );
+                }
+            }
+        }
+    };
+    for f in &prog.functions {
+        check_list(&f.type_params, &format!("`{}`", f.name), &mut diags);
+    }
+    for s in &prog.structs {
+        check_list(&s.type_params, &format!("struct `{}`", s.name), &mut diags);
+    }
+    for e in &prog.enums {
+        check_list(&e.type_params, &format!("enum `{}`", e.name), &mut diags);
+    }
+    for t in &prog.types {
+        for m in &t.methods {
+            check_list(&m.type_params, &format!("`{}.{}`", t.name, m.name), &mut diags);
+        }
+    }
+    for blk in &prog.impl_blocks {
+        check_list(&blk.type_params, &format!("`impl {}`", blk.for_type), &mut diags);
+        for m in &blk.methods {
+            check_list(&m.type_params, &format!("`{}.{}`", blk.for_type, m.name), &mut diags);
+        }
+        let Some(decl) = prog.structs.iter().find(|s| s.name == blk.for_type) else { continue };
+        let want: Vec<&str> = decl.type_params.iter().map(|t| t.name.as_str()).collect();
+        let got: Vec<&str> = blk.type_params.iter().map(|t| t.name.as_str()).collect();
+        if !got.is_empty() && got != want {
+            let span = blk.type_params.first().map(|t| t.span.clone()).unwrap_or(0..0);
+            let decl_txt = if want.is_empty() {
+                format!("`struct {}` is not generic", decl.name)
+            } else {
+                format!("`struct {}<{}>` declares them", decl.name, want.join(", "))
+            };
+            diags.push(
+                Diagnostic::error_span(
+                    "E0613",
+                    format!("`impl {}<{}>` does not match its struct: {decl_txt}", blk.for_type, got.join(", ")),
+                    &span,
+                )
+                .with_hint("repeat the struct's type parameters, by the same names and order"),
+            );
         }
     }
     diags
@@ -181,6 +266,18 @@ mod tests {
     }
 
     #[test]
+    fn propriedade_nao_satisfaz_metodo_de_contrato() {
+        // `@property fn name(self)` lê-se com `u.name`: não é o método `u.name()`.
+        let p = prog(
+            "contract Named { fn name(self) -> string } \
+             struct U { n: string } \
+             impl Named for U { } \
+             impl U { @property fn name(self) -> string { return self.n } }",
+        );
+        assert!(!check_contracts(&p).is_empty(), "uma propriedade não é um método");
+    }
+
+    #[test]
     fn satisfacao_por_uniao_de_impl_blocks() {
         // O método exigido chega por um SEGUNDO bloco impl — a união é o que o
         // runtime despacha, logo satisfaz.
@@ -215,5 +312,20 @@ mod tests {
         );
         assert!(satisfies(&p.types[0], &p.contracts[0]));
         assert!(check_contracts(&p).is_empty());
+    }
+
+    #[test]
+    fn genericos_validam_bounds_e_impl() {
+        let p = prog("contract S { fn s(self) } fn f<T: S, U: Nada>(x: T, y: U) { return 1 }");
+        let d = check_generics(&p);
+        assert_eq!(d.len(), 1, "{d:?}");
+        assert_eq!(d[0].code, "E0561");
+        assert!(d[0].msg.contains("unknown contract `Nada`") && d[0].msg.contains("`U` of `f`"), "{}", d[0].msg);
+        let d = check_generics(&prog("fn f<int>(x: int) { return x }"));
+        assert_eq!(d[0].code, "E0613");
+        let d = check_generics(&prog("struct C<T, U> { a: T } impl C<U, T> { fn g(self) { return 1 } }"));
+        assert_eq!(d[0].code, "E0613");
+        assert!(d[0].msg.contains("`struct C<T, U>` declares them"), "{}", d[0].msg);
+        assert!(check_generics(&prog("struct C<T> { a: T } impl C<T> { fn g(self) { return 1 } } impl C { fn h(self) { return 2 } }")).is_empty());
     }
 }

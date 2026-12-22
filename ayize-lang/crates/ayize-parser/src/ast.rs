@@ -480,6 +480,11 @@ pub enum Dim {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Type {
     Named(String),
+    /// Um nome com argumentos de tipo: `Result<int, string>`, `Caixa<T>`, `Talvez<int>`.
+    /// Os argumentos são guardados (o formatter reimprime-os) mas, como os genéricos são
+    /// apagados, as verificações tratam-no como o `Named` do nome — os argumentos ainda
+    /// não são verificados.
+    Applied(String, Vec<Type>),
     /// `tensor<T>` ou `tensor<T>[d1, d2, ...]`. A forma (`shape`) é opcional
     /// (gradual): vazia = não especificada, comporta-se como um tensor sem forma.
     Tensor(Box<Type>, Vec<Dim>),
@@ -488,6 +493,22 @@ pub enum Type {
     Set(Box<Type>),
     Optional(Box<Type>),
     Dyn,
+}
+
+/// Um parâmetro de TIPO de uma declaração genérica: `T` ou `T: Contrato + Outro` em
+/// `fn f<T: Show>(..)`, `struct Caixa<T>`, `enum Opcao<T>` ou `impl Caixa<T>`.
+///
+/// Os tipos são APAGADOS em runtime (o interpretador não monomorfiza): uma anotação
+/// `x: T` verifica só os `bounds` (os contratos, estruturalmente), e sem bounds aceita
+/// tudo. O typeck verifica, nas chamadas directas, que os argumentos ligados ao mesmo
+/// `T` são consistentes entre si e com o retorno.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeParam {
+    pub name: String,
+    /// Contratos que o tipo tem de satisfazer (`T: A + B` → `["A", "B"]`).
+    pub bounds: Vec<String>,
+    /// Span (bytes) do nome na fonte.
+    pub span: Span,
 }
 
 /// Um parâmetro de função (nome + tipo opcional).
@@ -549,6 +570,8 @@ pub struct StructDecl {
     pub name: String,
     /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
     pub name_span: Span,
+    /// Parâmetros de tipo (`struct Caixa<T>`); vazio se não for genérico.
+    pub type_params: Vec<TypeParam>,
     pub fields: Vec<Field>,
     pub annotations: Vec<String>,
     pub doc: Option<String>,
@@ -562,13 +585,40 @@ pub struct ImplBlock {
     pub contract: Option<String>,
     /// Tipo que recebe os métodos.
     pub for_type: String,
+    /// Parâmetros de tipo em escopo nos métodos (`impl Caixa<T> { .. }`).
+    pub type_params: Vec<TypeParam>,
     pub methods: Vec<Function>,
+    /// O papel de cada método (mesmo comprimento e ordem que `methods`): um método
+    /// normal, ou o getter/setter de uma propriedade (`@property` / `@setter`).
+    pub kinds: Vec<MethodKind>,
     pub doc: Option<String>,
     /// Span (bytes) da keyword `impl` (`0..0` = desconhecido/sintético). Ao contrário
     /// dos outros itens de topo, um `impl` não tem `name_span` (não tem nome); este span
     /// dá ao formatter a linha do item, para ancorar os comentários *leading* que o
     /// precedem — sem ele, migrariam para o bloco seguinte (escopo perdido).
     pub span: Span,
+}
+
+/// O papel de um método de `impl`. Uma propriedade lê-se e escreve-se como um campo
+/// (`c.area`, `c.area = v`) mas é calculada por um método: `@property fn area(self)` é o
+/// getter e `@setter fn area(self, v)` o setter opcional (sem ele, é só de leitura).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodKind {
+    Plain,
+    Getter,
+    Setter,
+}
+
+impl ImplBlock {
+    /// O papel do método `i` (`Plain` se `kinds` não o cobrir: AST sintética).
+    pub fn kind(&self, i: usize) -> MethodKind {
+        self.kinds.get(i).copied().unwrap_or(MethodKind::Plain)
+    }
+
+    /// Só os métodos normais (os que se chamam com `x.m(...)`), sem getters/setters.
+    pub fn plain_methods(&self) -> impl Iterator<Item = &Function> {
+        self.methods.iter().enumerate().filter(|(i, _)| self.kind(*i) == MethodKind::Plain).map(|(_, m)| m)
+    }
 }
 
 /// `model Nome { campo: valor, ... }` — tipo AI de primeira classe.
@@ -685,6 +735,8 @@ pub struct EnumDecl {
     pub name: String,
     /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido).
     pub name_span: Span,
+    /// Parâmetros de tipo (`enum Opcao<T>`); vazio se não for genérico.
+    pub type_params: Vec<TypeParam>,
     pub variants: Vec<EnumVariant>,
     pub doc: Option<String>,
 }
@@ -709,6 +761,8 @@ pub struct Function {
     pub name: String,
     /// Span (bytes) do token do nome na fonte (`0..0` = desconhecido/sintético).
     pub name_span: Span,
+    /// Parâmetros de tipo (`fn f<T: Show>(..)`); vazio se não for genérica.
+    pub type_params: Vec<TypeParam>,
     pub params: Vec<Param>,
     pub ret: Option<Type>,
     pub body: Block,

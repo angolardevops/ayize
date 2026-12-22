@@ -368,6 +368,7 @@ dependencies = [
  "ayize-parser",
  "ayize-stdlib",
  "criterion",
+ "rustls",
 ]
 
 [[package]]

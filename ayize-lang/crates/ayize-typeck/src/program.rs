@@ -71,25 +71,40 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
     // primitivos nas chamadas diretas — ver `check::prim_conflict`).
     for f in &prog.functions {
         let ps = f.params.iter().map(|p| p.ty.as_ref().map(crate::check::ty_of_annotation)).collect();
-        env.define_fn(&f.name, ps, ret_of(f.ret.as_ref()));
+        if f.type_params.is_empty() {
+            env.define_fn(&f.name, ps, ret_of(f.ret.as_ref(), &[]));
+        } else {
+            let generics = f.type_params.iter().map(|tp| (tp.name.clone(), !tp.bounds.is_empty())).collect();
+            env.define_generic_fn(
+                &f.name,
+                crate::check::FnSig { params: ps, ret: f.ret.as_ref().map(crate::check::ty_of_annotation), generics },
+            );
+        }
     }
 
     // 2) percorre os corpos. Cada função vê os seus parâmetros com o TIPO ANOTADO
     //    (não Dyn) — é isto que torna o shape-check de tensores EXIGÍVEL: um
     //    `a @ b` com formas anotadas incompatíveis falha em compile time.
     let mut out = Vec::new();
+    // Os parâmetros de tipo em escopo (da função e, nos métodos, do `impl Caixa<T>`)
+    // ficam `Dyn` dentro do corpo: genéricos apagados.
+    let names = |tps: &[ayize_parser::ast::TypeParam]| tps.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
     for f in &prog.functions {
-        check_block(&f.body, &fn_env(&env, &f.params), ret_of(f.ret.as_ref()).as_ref(), &mut out);
+        let tps = names(&f.type_params);
+        check_block(&f.body, &fn_env(&env, &f.params, &tps), ret_of(f.ret.as_ref(), &tps).as_ref(), &mut out);
     }
     for t in &prog.types {
         for m in &t.methods {
-            check_block(&m.body, &fn_env(&env, &m.params), ret_of(m.ret.as_ref()).as_ref(), &mut out);
+            let tps = names(&m.type_params);
+            check_block(&m.body, &fn_env(&env, &m.params, &tps), ret_of(m.ret.as_ref(), &tps).as_ref(), &mut out);
         }
     }
     // v0.3: impl block methods
     for blk in &prog.impl_blocks {
         for m in &blk.methods {
-            check_block(&m.body, &fn_env(&env, &m.params), ret_of(m.ret.as_ref()).as_ref(), &mut out);
+            let mut tps = names(&blk.type_params);
+            tps.extend(names(&m.type_params));
+            check_block(&m.body, &fn_env(&env, &m.params, &tps), ret_of(m.ret.as_ref(), &tps).as_ref(), &mut out);
         }
     }
     out
@@ -97,20 +112,20 @@ pub fn check_program(prog: &Program) -> Vec<TypeDiag> {
 
 /// Ambiente de uma função: o global (tudo `Dyn`) + os parâmetros com o seu tipo
 /// anotado por cima. Params sem anotação ficam `Dyn` (gradual).
-fn fn_env(global: &TypeEnv, params: &[ayize_parser::ast::Param]) -> TypeEnv {
+fn fn_env(global: &TypeEnv, params: &[ayize_parser::ast::Param], tps: &[String]) -> TypeEnv {
     let mut env = global.clone();
     for p in params {
         env.shadow_fn(&p.name);
         if let Some(t) = &p.ty {
-            env.define(&p.name, crate::check::ty_of_annotation(t));
+            env.define(&p.name, crate::check::erase_generics(&crate::check::ty_of_annotation(t), tps));
         }
     }
     env
 }
 
 /// O tipo de retorno anotado (se houver), no tipo interno.
-fn ret_of(t: Option<&ayize_parser::ast::Type>) -> Option<Ty> {
-    t.map(crate::check::ty_of_annotation)
+fn ret_of(t: Option<&ayize_parser::ast::Type>, tps: &[String]) -> Option<Ty> {
+    t.map(|t| crate::check::erase_generics(&crate::check::ty_of_annotation(t), tps))
 }
 
 /// `return e` numa função com retorno primitivo anotado: um `e` de primitivo

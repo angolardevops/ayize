@@ -9,6 +9,8 @@ use std::collections::HashMap;
 /// Os nomes primitivos conhecidos viram tipos concretos; o resto fica `Named`.
 pub fn ty_of_annotation(t: &Type) -> Ty {
     match t {
+        // Genéricos apagados: os argumentos (`Result<int, string>`) não entram.
+        Type::Applied(n, _) => ty_of_annotation(&Type::Named(n.clone())),
         Type::Named(n) => match n.as_str() {
             "int" => Ty::Int,
             "float" => Ty::Float,
@@ -34,7 +36,94 @@ pub struct TypeEnv {
     /// Assinaturas anotadas das funções de topo: `nome → (tipos dos params, retorno)`.
     /// Só alimentam a verificação CONSERVADORA de primitivos em chamadas diretas
     /// `f(args)` (ver [`prim_conflict`]); um nome local que sombreia a função sai daqui.
-    fns: HashMap<String, (Vec<Option<Ty>>, Option<Ty>)>,
+    fns: HashMap<String, FnSig>,
+}
+
+/// Assinatura anotada de uma função de topo. Em `params`/`ret`, um parâmetro de tipo
+/// aparece como `Ty::Named("T")`, e o seu nome está em `generics` com os bounds.
+#[derive(Clone, Debug, Default)]
+pub struct FnSig {
+    pub params: Vec<Option<Ty>>,
+    pub ret: Option<Ty>,
+    /// `(nome, tem bounds?)` dos parâmetros de tipo (`fn f<T: Show, U>` → T com, U sem).
+    pub generics: Vec<(String, bool)>,
+}
+
+/// Troca os parâmetros de tipo `tps` por `Dyn` (o corpo de uma função genérica vê `T`
+/// como gradual: os tipos são apagados, não há monomorfização).
+pub fn erase_generics(t: &Ty, tps: &[String]) -> Ty {
+    if tps.is_empty() {
+        return t.clone();
+    }
+    let e = |x: &Ty| Box::new(erase_generics(x, tps));
+    match t {
+        Ty::Named(n) if tps.iter().any(|tp| tp == n) => Ty::Dyn,
+        Ty::Tensor(x, d) => Ty::Tensor(e(x), d.clone()),
+        Ty::Chan(x) => Ty::Chan(e(x)),
+        Ty::List(x) => Ty::List(e(x)),
+        Ty::Set(x) => Ty::Set(e(x)),
+        Ty::Optional(x) => Ty::Optional(e(x)),
+        Ty::Dict(k, v) => Ty::Dict(e(k), e(v)),
+        Ty::Result(a, b) => Ty::Result(e(a), e(b)),
+        Ty::Tuple(xs) => Ty::Tuple(xs.iter().map(|x| erase_generics(x, tps)).collect()),
+        Ty::Func(ps, r) => Ty::Func(ps.iter().map(|x| erase_generics(x, tps)).collect(), e(r)),
+        other => other.clone(),
+    }
+}
+
+/// Um primitivo concreto (o que a ligação conservadora de `T` aceita fixar).
+fn concrete_prim(t: &Ty) -> bool {
+    matches!(t, Ty::Int | Ty::Float | Ty::Bool | Ty::Str | Ty::Char)
+}
+
+/// Liga os parâmetros de tipo de `pat` (a anotação do parâmetro) ao tipo `found` do
+/// argumento, de forma CONSERVADORA: só primitivos concretos fixam um `T`, e só um
+/// primitivo concreto diferente o contradiz (`int` e `float` combinam em `float`, como
+/// o alargamento do runtime). Tudo o resto (dyn, structs, variáveis livres) passa.
+/// `Err((T, ligado, encontrado))` no conflito.
+fn bind_generics(
+    pat: &Ty,
+    found: &Ty,
+    generics: &[(String, bool)],
+    bound: &mut HashMap<String, Ty>,
+) -> Result<(), (String, Ty, Ty)> {
+    match (pat, found) {
+        (Ty::Named(n), f) if generics.iter().any(|(g, _)| g == n) => {
+            if !concrete_prim(f) {
+                return Ok(());
+            }
+            match bound.get(n).cloned() {
+                None => {
+                    bound.insert(n.clone(), f.clone());
+                }
+                Some(b) if b == *f => {}
+                Some(Ty::Int) if *f == Ty::Float => {
+                    bound.insert(n.clone(), Ty::Float);
+                }
+                Some(Ty::Float) if *f == Ty::Int => {}
+                Some(b) => return Err((n.clone(), b, f.clone())),
+            }
+            Ok(())
+        }
+        (Ty::List(p), Ty::List(f)) | (Ty::Optional(p), Ty::Optional(f)) | (Ty::Chan(p), Ty::Chan(f)) => {
+            bind_generics(p, f, generics, bound)
+        }
+        (Ty::Tuple(ps), Ty::Tuple(fs)) if ps.len() == fs.len() => {
+            ps.iter().zip(fs).try_for_each(|(p, f)| bind_generics(p, f, generics, bound))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// O retorno de uma chamada genérica com os `T` já ligados substituídos; `T` por ligar
+/// fica `Dyn`.
+fn instantiate(t: &Ty, bound: &HashMap<String, Ty>) -> Ty {
+    match t {
+        Ty::Named(n) => bound.get(n).cloned().unwrap_or(Ty::Dyn),
+        Ty::List(x) => Ty::List(Box::new(instantiate(x, bound))),
+        Ty::Optional(x) => Ty::Optional(Box::new(instantiate(x, bound))),
+        other => other.clone(),
+    }
 }
 
 impl TypeEnv {
@@ -49,13 +138,17 @@ impl TypeEnv {
     }
     /// Regista a assinatura anotada de uma função de topo.
     pub fn define_fn(&mut self, name: &str, params: Vec<Option<Ty>>, ret: Option<Ty>) {
-        self.fns.insert(name.into(), (params, ret));
+        self.fns.insert(name.into(), FnSig { params, ret, generics: Vec::new() });
+    }
+    /// Regista a assinatura de uma função GENÉRICA (`generics` = os seus `T`).
+    pub fn define_generic_fn(&mut self, name: &str, sig: FnSig) {
+        self.fns.insert(name.into(), sig);
     }
     /// Um nome local (parâmetro, `let`) sombreia a função de topo homónima.
     pub fn shadow_fn(&mut self, name: &str) {
         self.fns.remove(name);
     }
-    pub fn fn_sig(&self, name: &str) -> Option<&(Vec<Option<Ty>>, Option<Ty>)> {
+    pub fn fn_sig(&self, name: &str) -> Option<&FnSig> {
         self.fns.get(name)
     }
 }
@@ -262,7 +355,7 @@ impl Infer {
                     Expr::Ident(fname, _) => env.fn_sig(fname).cloned().map(|s| (fname.clone(), s)),
                     _ => None,
                 };
-                let Some((fname, (params, ret))) = sig else {
+                let Some((fname, FnSig { params, ret, generics })) = sig else {
                     // Chamada sem assinatura conhecida (`print(...)`, métodos, closures):
                     // continua dinâmica, mas os ARGUMENTOS são visitados para apanhar
                     // chamadas anotadas aninhadas (`print(add("x", 1))`). Só os erros de
@@ -276,10 +369,43 @@ impl Infer {
                     return Ok(Ty::Dyn);
                 };
                 let positional = args.iter().take_while(|a| matches!(a, CallArg::Positional(_)));
+                // Genéricos: cada chamada liga os seus `T` de novo (instanciação por
+                // chamada). `pair(1, "x")` com `fn pair<T>(a: T, b: T)` é demonstrável.
+                let mut bound: HashMap<String, Ty> = HashMap::new();
                 for (i, arg) in positional.enumerate() {
                     let CallArg::Positional(e) = arg else { break };
                     let found = self.check_expr(e, env)?;
                     let found = self.resolve(&found);
+                    if !generics.is_empty() {
+                        if let Some(Some(pat)) = params.get(i) {
+                            // Um primitivo nunca satisfaz um contrato (o runtime só
+                            // aceita structs com os métodos): `T: Show` com `3` falha.
+                            if let Ty::Named(n) = pat {
+                                if generics.iter().any(|(g, has_bounds)| g == n && *has_bounds)
+                                    && concrete_prim(&found)
+                                {
+                                    return Err(TypeError::Annotated {
+                                        msg: format!(
+                                            "argument {} of `{fname}`: {} does not satisfy the bounds of type parameter `{n}` (a contract is satisfied only by a struct with its methods)",
+                                            i + 1,
+                                            crate::ty::display_ty(&found)
+                                        ),
+                                    });
+                                }
+                            }
+                            if let Err((n, was, now)) = bind_generics(pat, &found, &generics, &mut bound) {
+                                return Err(TypeError::Annotated {
+                                    msg: format!(
+                                        "argument {} of `{fname}`: type parameter `{n}` is {} from an earlier argument, found {}",
+                                        i + 1,
+                                        crate::ty::display_ty(&was),
+                                        crate::ty::display_ty(&now)
+                                    ),
+                                });
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(Some(expected)) = params.get(i) {
                         if prim_conflict(expected, &found) {
                             return Err(TypeError::Annotated {
@@ -293,6 +419,10 @@ impl Infer {
                         }
                     }
                 }
+                let ret = match (&ret, generics.is_empty()) {
+                    (Some(r), false) => Some(instantiate(r, &bound)),
+                    _ => ret,
+                };
                 Ok(match ret {
                     Some(t @ (Ty::Int | Ty::Float | Ty::Bool | Ty::Str)) => t,
                     _ => Ty::Dyn,

@@ -562,3 +562,28 @@ fn runtime_errors_match() {
         );
     }
 }
+
+/// Genéricos (F5): apagados no interpretador, sem monomorfização no backend nativo —
+/// qualquer declaração genérica tem de forçar o fallback. Em particular, um `T` com o
+/// nome de um struct do utilizador NÃO pode ser baixado como esse struct.
+#[test]
+fn genericos_forcam_fallback_para_o_interpretador() {
+    let progs = [
+        "fn id<T>(x: T) -> T { return x }\nfn main() { print(id(41) + 1) }",
+        "struct T { a: int }\nfn id<T>(x: T) -> T { return x }\nfn main() { print(id(1)) }",
+        "struct Caixa<T> { v: T }\nimpl Caixa<T> { fn um(self) -> int { return 1 } }\nfn main() { let c = Caixa { v: 2 }\n print(c.um()) }",
+    ];
+    for src in progs {
+        assert!(to_mir(src).has_unsupported(), "devia cair no interpretador:\n{src}");
+    }
+}
+
+/// Getters/setters (`@property`) não têm caminho nativo: o programa inteiro tem de cair
+/// no interpretador, em vez de baixar `c.area` como um acesso a um campo que não existe.
+#[test]
+fn propriedades_forcam_fallback_para_o_interpretador() {
+    let src = "struct C { r: int }\nimpl C {\n@property\nfn d(self) -> int { return self.r * 2 }\n}\nfn main() -> int { let c = C { r: 3 }\nreturn c.d }\n";
+    assert!(to_mir(src).has_unsupported());
+    let plain = "struct C { r: int }\nimpl C {\nfn d(self) -> int { return self.r * 2 }\n}\nfn main() -> int { let c = C { r: 3 }\nreturn c.d() }\n";
+    assert!(!to_mir(plain).has_unsupported(), "sem propriedades, o mesmo programa compila");
+}

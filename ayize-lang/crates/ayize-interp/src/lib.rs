@@ -107,7 +107,7 @@ pub(crate) fn define_builtins(g: &Env) {
             None => return Err(crate::codes::err(crate::codes::Code::E0533,
                 "reflect: expects a type or value")),
         };
-        Ok(type_info_value(&type_name, Vec::new(), Vec::new()))
+        Ok(type_info_value(&type_name, Vec::new(), Vec::new(), Vec::new()))
     }
     b.define("reflect",    Value::NativeFn(reflect_builtin));
     b.define("__reflect__", Value::NativeFn(reflect_builtin));
@@ -116,7 +116,7 @@ pub(crate) fn define_builtins(g: &Env) {
 /// O valor `TypeInfo { name, fields, methods }` devolvido por `reflect(T)` —
 /// reflexão REAL sobre o programa (nada de strings-placebo: a doc promete
 /// introspecção e é isto que entrega).
-fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>) -> Value {
+fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>, properties: Vec<String>) -> Value {
     let list = |v: Vec<String>| {
         Value::List(Rc::new(std::cell::RefCell::new(
             v.into_iter().map(|s| Value::Str(Rc::new(s))).collect(),
@@ -126,10 +126,93 @@ fn type_info_value(name: &str, fields: Vec<String>, methods: Vec<String>) -> Val
     m.insert("name".to_string(), Value::Str(Rc::new(name.to_string())));
     m.insert("fields".to_string(), list(fields));
     m.insert("methods".to_string(), list(methods));
+    // As propriedades vêm à parte: não são campos (não estão no literal) nem métodos
+    // (não se chamam com `()`).
+    m.insert("properties".to_string(), list(properties));
     Value::Struct {
         type_name: Rc::new("TypeInfo".to_string()),
         fields: Rc::new(std::cell::RefCell::new(m)),
     }
+}
+
+/// Os nomes das propriedades (`@property`) de `ty`, pela ordem de declaração.
+fn property_names(prog: &ayize_parser::ast::Program, ty: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for blk in prog.impl_blocks.iter().filter(|b| b.for_type == ty) {
+        for (i, m) in blk.methods.iter().enumerate() {
+            if blk.kind(i) == ayize_parser::ast::MethodKind::Getter && !out.contains(&m.name) {
+                out.push(m.name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Valida as propriedades de cada tipo (E0611): um getter por nome, no máximo um
+/// setter e só com getter, e nenhum campo ou método normal com o mesmo nome (o acesso
+/// `x.nome` tem de ter um único significado).
+fn check_properties(prog: &ayize_parser::ast::Program) -> Result<(), String> {
+    use ayize_parser::ast::MethodKind;
+    let e = |msg: String| Err(err(Code::E0611, msg));
+    let mut types: Vec<&str> = Vec::new();
+    for b in &prog.impl_blocks {
+        if !types.contains(&b.for_type.as_str()) {
+            types.push(&b.for_type); // ordem de fonte: o 1.º erro é sempre o mesmo
+        }
+    }
+    for ty in types {
+        let mut getters: Vec<&str> = Vec::new();
+        let mut setters: Vec<&str> = Vec::new();
+        let mut plain: Vec<&str> = Vec::new();
+        for blk in prog.impl_blocks.iter().filter(|b| b.for_type == ty) {
+            for (i, m) in blk.methods.iter().enumerate() {
+                let (list, what) = match blk.kind(i) {
+                    MethodKind::Getter => (&mut getters, "@property"),
+                    MethodKind::Setter => (&mut setters, "@setter"),
+                    MethodKind::Plain => {
+                        plain.push(&m.name);
+                        continue;
+                    }
+                };
+                if list.contains(&m.name.as_str()) {
+                    return e(format!("`{ty}.{}` has two `{what}` declarations", m.name));
+                }
+                list.push(&m.name);
+            }
+        }
+        if getters.is_empty() && setters.is_empty() {
+            continue;
+        }
+        let inline: Vec<&str> = prog
+            .types
+            .iter()
+            .filter(|t| t.name == ty)
+            .flat_map(|t| t.methods.iter().map(|m| m.name.as_str()))
+            .collect();
+        let fields: Vec<&str> = prog
+            .structs
+            .iter()
+            .filter(|s| s.name == ty)
+            .flat_map(|s| s.fields.iter().map(|f| f.name.as_str()))
+            .chain(prog.types.iter().filter(|t| t.name == ty).flat_map(|t| t.fields.iter().map(|f| f.name.as_str())))
+            .collect();
+        for s in &setters {
+            if !getters.contains(s) {
+                return e(format!(
+                    "`@setter fn {s}` in `{ty}` has no matching `@property fn {s}(self)` — a property is read first"
+                ));
+            }
+        }
+        for g in &getters {
+            if fields.contains(g) {
+                return e(format!("`{ty}.{g}` is both a field and a `@property` — rename one of them"));
+            }
+            if plain.contains(g) || inline.contains(g) {
+                return e(format!("`{ty}.{g}` is both a method and a `@property` — rename one of them"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `close(c)` — fecha um canal: os `recv` pendentes/futuros devolvem `nil`; `send`
@@ -287,8 +370,9 @@ pub(crate) fn define_program_into(
     for f in &prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let body = Rc::new(f.body.clone());
-        typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &tctx);
-        typing::register_lets(&body, &tctx);
+        let fctx = tctx.with_type_params(&f.type_params);
+        typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &fctx);
+        typing::register_lets(&body, &fctx);
         let cl = Value::Closure {
             name: Rc::from(f.name.as_str()),
             params,
@@ -353,21 +437,45 @@ pub(crate) fn define_program_into(
         env.borrow_mut().define(&s.name, proxy);
     }
 
+    // Propriedades (`@property`/`@setter`): valida ANTES de registar, com a vista de
+    // TODOS os impl blocks do tipo (o getter e o setter podem estar em blocos diferentes).
+    check_properties(prog)?;
+
     // `impl [Contract for] Type { fn method() {} }` — regista métodos como `Type#method`.
+    // Um getter regista-se como `Type#@get:nome` e um setter como `Type#@set:nome`: não
+    // são métodos chamáveis com `x.nome()`, e o acesso a campos só os procura quando o
+    // campo NÃO existe (o caminho rápido de uma struct sem propriedades não muda).
     for blk in &prog.impl_blocks {
-        for m in &blk.methods {
+        // Os `T` de `impl Caixa<T>` herdam os bounds declarados no `struct Caixa<T: ..>`.
+        let decl_tps = prog.structs.iter().find(|s| s.name == blk.for_type).map(|s| &s.type_params);
+        let blk_tps: Vec<ayize_parser::ast::TypeParam> = blk
+            .type_params
+            .iter()
+            .map(|tp| match decl_tps.and_then(|d| d.iter().find(|d| d.name == tp.name)) {
+                Some(d) if tp.bounds.is_empty() => d.clone(),
+                _ => tp.clone(),
+            })
+            .collect();
+        let bctx = tctx.with_type_params(&blk_tps);
+        for (i, m) in blk.methods.iter().enumerate() {
+            let key = match blk.kind(i) {
+                ayize_parser::ast::MethodKind::Plain => m.name.clone(),
+                ayize_parser::ast::MethodKind::Getter => format!("@get:{}", m.name),
+                ayize_parser::ast::MethodKind::Setter => format!("@set:{}", m.name),
+            };
             let params = m.params.iter().map(|p| p.name.clone()).collect();
             let mname = format!("{}.{}", blk.for_type, m.name);
             let body = Rc::new(m.body.clone());
-            typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
-            typing::register_lets(&body, &tctx);
+            let mctx = bctx.with_type_params(&m.type_params);
+            typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &mctx);
+            typing::register_lets(&body, &mctx);
             let cl = Value::Closure {
                 name: Rc::from(mname.as_str()),
                 params,
                 body,
                 env: env.clone(),
             };
-            env.borrow_mut().define(&format!("{}#{}", blk.for_type, m.name), cl);
+            env.borrow_mut().define(&format!("{}#{}", blk.for_type, key), cl);
         }
     }
 
@@ -376,11 +484,14 @@ pub(crate) fn define_program_into(
     // identidade QUALIFICADA do valor (`lib.P`), por isso um `struct P` homónimo do
     // chamador não pode sequestrar os métodos de um P importado.
     {
-        let field_checks = |fields: &[ayize_parser::ast::Field]| -> Vec<(String, typing::Check)> {
+        let field_checks = |fields: &[ayize_parser::ast::Field],
+                            tps: &[ayize_parser::ast::TypeParam]|
+         -> Vec<(String, typing::Check)> {
+            let ctx = tctx.with_type_params(tps);
             fields
                 .iter()
                 .map(|f| {
-                    let c = f.ty.as_ref().map(|t| tctx.resolve(t)).unwrap_or(typing::Check::Any);
+                    let c = f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any);
                     (f.name.clone(), c)
                 })
                 .collect()
@@ -389,24 +500,27 @@ pub(crate) fn define_program_into(
             let mut ms: std::collections::HashSet<String> =
                 inline.iter().map(|m| m.name.clone()).collect();
             for blk in prog.impl_blocks.iter().filter(|b| b.for_type == name) {
-                ms.extend(blk.methods.iter().map(|m| m.name.clone()));
+                ms.extend(blk.plain_methods().map(|m| m.name.clone()));
             }
             ms
         };
+        let props_of = |name: &str| property_names(prog, name);
         for t in &prog.types {
             typing::register_type(typing::qualify(&t.name), typing::TypeInfo {
                 bare: t.name.clone(),
                 env: env.clone(),
-                fields: field_checks(&t.fields),
+                fields: field_checks(&t.fields, &[]),
                 methods: methods_of(&t.name, &t.methods),
+                properties: props_of(&t.name),
             });
         }
         for st in &prog.structs {
             typing::register_type(typing::qualify(&st.name), typing::TypeInfo {
                 bare: st.name.clone(),
                 env: env.clone(),
-                fields: field_checks(&st.fields),
+                fields: field_checks(&st.fields, &st.type_params),
                 methods: methods_of(&st.name, &[]),
+                properties: props_of(&st.name),
             });
         }
     }
@@ -484,7 +598,8 @@ pub(crate) fn define_program_into(
     // string-placebo `<reflect(Nome)>` — um overclaim vs a doc ("reflexão em tempo
     // de execução"). Aceita um type-proxy (Struct), um nome (string) ou qualquer
     // valor (dá o nome do tipo nativo, com listas vazias).
-    let mut registry: std::collections::HashMap<String, (Vec<String>, Vec<String>)> =
+    #[allow(clippy::type_complexity)]
+    let mut registry: std::collections::HashMap<String, (Vec<String>, Vec<String>, Vec<String>)> =
         std::collections::HashMap::new();
     for t in &prog.types {
         let e = registry.entry(t.name.clone()).or_default();
@@ -497,10 +612,13 @@ pub(crate) fn define_program_into(
     }
     for blk in &prog.impl_blocks {
         let e = registry.entry(blk.for_type.clone()).or_default();
-        for m in &blk.methods {
+        for m in blk.plain_methods() {
             if !e.1.contains(&m.name) {
                 e.1.push(m.name.clone());
             }
+        }
+        if e.2.is_empty() {
+            e.2 = property_names(prog, &blk.for_type);
         }
     }
     let registry = Rc::new(registry);
@@ -517,16 +635,18 @@ pub(crate) fn define_program_into(
         // programa usa o nome declarado.
         let bare = name.rsplit('.').next().unwrap_or(&name).to_string();
         match reg.get(&name).or_else(|| reg.get(&bare)) {
-            Some((fields, methods)) => Ok(type_info_value(&name, fields.clone(), methods.clone())),
+            Some((fields, methods, props)) => {
+                Ok(type_info_value(&name, fields.clone(), methods.clone(), props.clone()))
+            }
             // Tipo de OUTRO módulo (`lib.P`): o registo de tipos sabe os seus campos/métodos.
             None => match typing::type_info(&name) {
                 Some(info) => {
                     let mut methods: Vec<String> = info.methods.iter().cloned().collect();
                     methods.sort();
                     let fields = info.fields.iter().map(|(f, _)| f.clone()).collect();
-                    Ok(type_info_value(&name, fields, methods))
+                    Ok(type_info_value(&name, fields, methods, info.properties.clone()))
                 }
-                None => Ok(type_info_value(&name, Vec::new(), Vec::new())),
+                None => Ok(type_info_value(&name, Vec::new(), Vec::new(), Vec::new())),
             },
         }
     };
@@ -2339,5 +2459,82 @@ mod tests {
         // `find`/`any` param cedo numa fonte infinita; `for` com `break` também.
         let v = try_run("import iter\nfn main() { let mut s = 0  for x in iter.count() { if x > 4 { break }  s += x }  return (s, iter.count(1).find(fn(x) => x % 7 == 0)) }").unwrap();
         assert_eq!(value::display(&v), "(10, 7)");
+    }
+
+    // ─── F5: genéricos apagados em runtime ───
+
+    #[test]
+    fn genericos_sem_bound_aceitam_tudo_e_sombreiam_structs() {
+        // `T` sem bound aceita qualquer valor — mesmo com um `struct T` no módulo
+        // (o parâmetro de tipo sombreia o nome; sem isto, `x: T` exigia o struct).
+        let src = "struct T { a: int } fn id<T>(x: T) -> T { return x } fn main() { return (id(1), id(\"s\")) }";
+        assert_eq!(value::display(&try_run(src).unwrap()), "(1, s)");
+        let src = "struct Caixa<T> { v: T } impl Caixa<T> { fn get(self) -> T { return self.v } } \
+                   fn main() { return (Caixa { v: 1 }.get(), Caixa { v: [2] }.get()) }";
+        assert_eq!(value::display(&try_run(src).unwrap()), "(1, [2])");
+    }
+
+    #[test]
+    fn genericos_com_bound_exigem_o_contrato() {
+        let base = "contract Show { fn show(self) -> string } contract Eq2 { fn eq2(self, o) -> bool } \
+                    struct P { x: int } impl Show for P { fn show(self) -> string { return \"P\" } } ";
+        let ok = format!("{base} fn m<T: Show>(x: T) -> string {{ return x.show() }} fn main() {{ return m(P {{ x: 1 }}) }}");
+        assert_eq!(value::display(&try_run(&ok).unwrap()), "P");
+        let e = err_of(&format!("{base} fn m<T: Show>(x: T) {{ return 1 }} fn main() {{ return m(3) }}"));
+        assert!(e.contains("E0554") && e.contains("expects contract Show"), "veio: {e}");
+        // Vários bounds: o valor tem de satisfazer TODOS.
+        let e = err_of(&format!("{base} fn m<T: Show + Eq2>(x: T) {{ return 1 }} fn main() {{ return m(P {{ x: 1 }}) }}"));
+        assert!(e.contains("E0554") && e.contains("contract Show + contract Eq2"), "veio: {e}");
+        // O bound do struct chega aos métodos do `impl Caixa<T>`.
+        let e = err_of(&format!(
+            "{base} struct Caixa<T: Show> {{ v: T }} impl Caixa<T> {{ fn com(self, n: T) {{ return 1 }} }} \
+             fn main() {{ return Caixa {{ v: P {{ x: 1 }} }}.com(5) }}"
+        ));
+        assert!(e.contains("E0554") && e.contains("expects contract Show"), "veio: {e}");
+    }
+
+    // ─── @property / @setter (F4) ───
+
+    #[test]
+    fn property_declaracoes_invalidas_dao_e0611() {
+        for (src, frag) in [
+            ("struct C { r: int }\nimpl C { @property\nfn r(self) { return 1 } }\nfn main() { }", "both a field"),
+            ("struct C { r: int }\nimpl C { @property\nfn a(self) { return 1 }\nfn a(self) { return 2 } }\nfn main() { }", "both a method"),
+            ("struct C { r: int }\nimpl C { @setter\nfn a(self, v) { self.r = v } }\nfn main() { }", "no matching"),
+            ("struct C { r: int }\nimpl C { @property\nfn a(self) { return 1 } }\nimpl C { @property\nfn a(self) { return 2 } }\nfn main() { }", "two `@property`"),
+            ("struct C { r: int }\nimpl C { @property\nfn a(self, x) { return x } }\nfn main() { }", "takes only `self`"),
+            ("struct C { r: int }\nimpl C { @property\nfn a(self) { return 1 }\n@setter\nfn a(self) { } }\nfn main() { }", "new value"),
+            ("struct C { r: int }\nimpl C { @cached\nfn a(self) { return 1 } }\nfn main() { }", "unknown annotation"),
+            ("struct C { r: int }\nimpl C { @property @setter\nfn a(self) { return 1 } }\nfn main() { }", "at most one"),
+        ] {
+            let e = err_of(src);
+            assert!(e.contains("E0611") && e.contains(frag), "{src}\nveio: {e}");
+        }
+    }
+
+    #[test]
+    fn property_uso_errado_da_e0612() {
+        let base = "struct C { r: int }\nimpl C {\n@property\nfn dobro(self) { return self.r * 2 }\n@property\nfn pos(self) { return self.r }\n@setter\nfn pos(self, v) { if v < 0 { return Err(\"negativo\") }\nself.r = v\nreturn Ok(nil) }\n}\n";
+        for (main, frag) in [
+            ("fn main() { let c = C { r: 1 }  c.dobro = 3 }", "read-only"),
+            ("fn main() { let c = C { r: 1 }  c.dobro += 3 }", "read-only"),
+            ("fn main() { let c = C { r: 1 }  return c.dobro() }", "without parentheses"),
+            ("fn main() { let c = C { r: 1 }  c.pos = -5 }", "returned Err(negativo)"),
+        ] {
+            let e = err_of(&format!("{base}{main}"));
+            assert!(e.contains("E0612") && e.contains(frag), "{main}\nveio: {e}");
+        }
+        // O caminho feliz: leitura, escrita, composta; a propriedade não é um campo nem
+        // entra no literal.
+        let v = try_run(&format!("{base}fn main() {{ let c = C {{ r: 2 }}  c.pos = 5  c.pos += 1  return (c.dobro, c.r, c) }}")).unwrap();
+        assert_eq!(value::display(&v), "(12, 6, C { r: 6 })");
+        let e = err_of(&format!("{base}fn main() {{ return C {{ r: 1, dobro: 2 }} }}"));
+        assert!(e.contains("E0556"), "veio: {e}");
+    }
+
+    #[test]
+    fn property_aparece_no_reflect_e_nao_satisfaz_contratos() {
+        let v = try_run("struct C { r: int }\nimpl C {\n@property\nfn d(self) { return self.r * 2 }\nfn m(self) { return 1 }\n}\nfn main() { let t = reflect(C)  return (t.fields, t.methods, t.properties) }").unwrap();
+        assert_eq!(value::display(&v), "([r], [m], [d])");
     }
 }
