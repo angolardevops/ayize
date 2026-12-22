@@ -686,9 +686,23 @@ mod tests {
             "import http\nfn app(req) { return \"ok\" }\n\
              fn main() { http.serve(\"{addr}\", app, {\"workers\": 1, \"max_conns\": 1})? }",
         );
-        let mut a = ligar(addr);
-        a.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
-        assert_eq!(corpo(&a.resposta()), "ok"); // a ocupa o único lugar
+        // A ligação de sondagem do `servidor()` ocupa o único lugar até o worker dar pelo fecho
+        // dela; até lá, `a` também recebe 503. Tenta de novo até `a` ocupar o lugar.
+        let t0 = Instant::now();
+        let _a = loop {
+            let mut a = ligar(addr);
+            a.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+            let r = a.resposta();
+            if corpo(&r) == "ok" {
+                break a;
+            }
+            assert!(r.starts_with("HTTP/1.1 503"), "{r}");
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "o lugar da sondagem não foi libertado"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let mut b = ligar(addr);
         let r = b.resposta();
         assert!(
