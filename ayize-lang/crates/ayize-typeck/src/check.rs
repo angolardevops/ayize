@@ -333,7 +333,7 @@ impl TypeEnv {
     /// struct ou enum, um `let` já propagado, ou um operador sobre operandos conhecidos.
     pub fn is_known_expr(&self, e: &Expr) -> bool {
         match e {
-            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Interp(_) => true,
+            Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Interp(_) => true,
             Expr::Ident(n, _) => {
                 self.propagated.contains(n)
                     || self.ctor(n, 0).is_some()
@@ -445,6 +445,7 @@ impl Infer {
             Expr::Int(_) => Ok(Ty::Int),
             Expr::Float(_) => Ok(Ty::Float),
             Expr::Str(_) => Ok(Ty::Str),
+            Expr::Bytes(_) => Ok(Ty::Named("bytes".into())),
             Expr::Bool(_) => Ok(Ty::Bool),
             // `nil` é o valor de um opcional: tipo `?T` com T fresco. Como `Optional`
             // só unifica com `Optional`, `let t: int = nil` é REJEITADO (mismatch) —

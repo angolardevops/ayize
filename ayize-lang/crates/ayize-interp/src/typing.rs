@@ -43,6 +43,7 @@ pub(crate) enum Check {
     /// `float` aceita também `int` (alargamento numérico sem perda de sentido).
     Float,
     Str,
+    Bytes,
     /// `char`: uma string de exactamente 1 carácter.
     Char,
     Bool,
@@ -83,6 +84,7 @@ impl Check {
             Check::Int => "int".into(),
             Check::Float => "float".into(),
             Check::Str => "string".into(),
+            Check::Bytes => "bytes".into(),
             Check::Char => "char".into(),
             Check::Bool => "bool".into(),
             Check::Nil => "nil".into(),
@@ -111,6 +113,7 @@ impl Check {
             Check::Int => matches!(v, Value::Int(_)),
             Check::Float => matches!(v, Value::Float(_) | Value::Int(_)),
             Check::Str => matches!(v, Value::Str(_)),
+            Check::Bytes => matches!(v, Value::Bytes(_)),
             Check::Char => matches!(v, Value::Str(s) if s.chars().count() == 1),
             Check::Bool => matches!(v, Value::Bool(_)),
             Check::Nil => matches!(v, Value::Nil),
@@ -207,7 +210,7 @@ pub(crate) fn explain_mismatch(c: &Check, v: &Value) -> String {
 /// declarado no módulo tem precedência (é resolvido primeiro). O teste
 /// `stdlib_objects_cobre_os_kinds_da_ponte` garante que a lista não fica para trás.
 pub(crate) const STDLIB_OBJECTS: &[&str] = &[
-    "Adam", "Agent", "AgentTool", "Args", "Bpe", "CharTokenizer", "ChatSession", "Classifier",
+    "Adam", "Agent", "AgentTool", "Args", "Bpe", "BytesBuilder", "CharTokenizer", "ChatSession", "Classifier",
     "Column", "Complex", "Context", "Dataset", "DlCapsule", "Duration", "Error", "Expectation",
     "Frame", "Gen", "Gpt", "HfBpe", "Image", "Instant", "KnowledgeBase", "KvAttention", "Lazy",
     "Llama", "Matrix", "MpiTransport", "MyConn", "PgConn", "ProcessHandle", "Prompt", "Q4Tensor",
@@ -280,6 +283,7 @@ impl NameCtx {
                 "Result" => Check::Result,
                 other => match self.names.get(other) {
                     Some(c) => c.clone(),
+                    None if other == "bytes" => Check::Bytes,
                     None if STDLIB_OBJECTS.contains(&other) => Check::Object(Rc::from(other)),
                     None if STDLIB_STRUCTS.contains(&other) => Check::Struct(Rc::from(other)),
                     None => Check::Any,
@@ -588,7 +592,7 @@ fn walk_stmt<'a>(st: &'a Stmt, out: &mut Vec<(usize, &'a Type)>) {
 fn walk_expr<'a>(e: &'a Expr, out: &mut Vec<(usize, &'a Type)>) {
     let mut w = |x: &'a Expr| walk_expr(x, out);
     match e {
-        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
+        Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Bool(_) | Expr::Nil | Expr::Ident(..) => {}
         // clonado em cada avaliação: resolvido no momento (ver `let_check`).
         Expr::Lambda { .. } => {}
         Expr::Range { start, end, .. } => {

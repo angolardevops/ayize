@@ -146,6 +146,20 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 | `collections.counter(xs: list) -> map` | frequências por elemento (chave = texto do elemento) |
 | `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
+### `bytes`
+Ler e construir valores do tipo `bytes` (imutável, um byte por byte, fatias sem cópia; literal
+`b"..."`). Os métodos do tipo estão em [LANGUAGE.md](LANGUAGE.md).
+
+| Função | Descrição |
+|---|---|
+| `bytes.read(path: string) -> Result<bytes>` | um ficheiro inteiro |
+| `bytes.from(x: string \| list[int] \| bytes) -> bytes` | conversão (`E0534` se um inteiro não couber em 0–255) |
+| `bytes.builder() -> BytesBuilder` | `push(int)`, `extend(bytes \| string \| list)`, `len()`, `build() -> bytes` (esvazia-o) |
+
+As funções que recebem bytes aceitam `bytes` ou `list[int]`; as que os devolvem ainda devolvem
+`list[int]` ([AEP-0041](aep/AEP-0041.md)). Com `import bytes`, a função `bytes(s)` fica escondida
+pelo módulo nesse ficheiro.
+
 ### `deque` / `heap`
 Estruturas de dados mutáveis (partilhadas por referência, como as listas; não atravessam
 `spawn go`/`parallel`). Leituras numa posição que não existe dão `nil`.
@@ -408,7 +422,7 @@ por `seed` (reprodutíveis).
 | `sample.repetition_penalty(logits, prev_ids: list[int], penalty: float) -> list[float]` | penaliza tokens repetidos |
 
 ### `hash`
-Resumos e MAC sobre listas de bytes (usa `bytes(s)` para converter uma string).
+Resumos e MAC sobre `bytes` ou listas de inteiros (usa `s.to_bytes()` para converter uma string).
 
 | Função | Descrição |
 |---|---|

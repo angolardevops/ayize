@@ -174,7 +174,7 @@ impl<'a, V> IntoIterator for &'a OrderedMap<V> {
 }
 
 /// Chave HASHÁVEL de um elemento de conjunto. Só os valores IMUTÁVEIS e com
-/// igualdade estrutural simples a têm (int/bool/nil/str/float-não-NaN/tuplo/enum
+/// igualdade estrutural simples a têm (int/bool/nil/str/bytes/float-não-NaN/tuplo/enum
 /// destes); os restantes (listas, mapas, NaN, …) caem num caminho linear.
 /// Variantes diferentes nunca são iguais em `Value::eq` (`1 != 1.0`), e o
 /// discriminante da chave preserva isso.
@@ -184,6 +184,7 @@ enum SetKey {
     Bool(bool),
     Nil,
     Str(Rc<String>),
+    Bytes(crate::bytes::Bytes),
     /// Bits do float, com `-0.0` normalizado para `0.0` (`-0.0 == 0.0` em IEEE).
     Float(u64),
     Tuple(Vec<SetKey>),
@@ -197,6 +198,7 @@ fn set_key(v: &Value) -> Option<SetKey> {
         Value::Bool(b) => SetKey::Bool(*b),
         Value::Nil => SetKey::Nil,
         Value::Str(s) => SetKey::Str(s.clone()),
+        Value::Bytes(b) => SetKey::Bytes(b.clone()),
         Value::Float(f) if f.is_nan() => return None,
         Value::Float(f) => SetKey::Float(if *f == 0.0 { 0 } else { f.to_bits() }),
         Value::Tuple(xs) => SetKey::Tuple(xs.iter().map(set_key).collect::<Option<_>>()?),
@@ -339,6 +341,8 @@ pub enum Value {
     Float(f64),
     Bool(bool),
     Str(Rc<String>),
+    /// Bytes imutáveis, com fatias sem cópia (LE-021). Literal `b"..."`.
+    Bytes(crate::bytes::Bytes),
     Nil,
     List(Rc<RefCell<Vec<Value>>>),
     /// Conjunto de elementos únicos (por igualdade), ordem de inserção preservada.
@@ -479,6 +483,7 @@ pub fn type_name(v: &Value) -> &'static str {
         Value::Float(_) => "float",
         Value::Bool(_) => "boolean",
         Value::Str(_) => "string",
+        Value::Bytes(_) => "bytes",
         Value::Nil => "nil",
         Value::List(_) => "list",
         Value::Set(_) => "set",
@@ -537,6 +542,7 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
         }
         Value::Bool(b) => b.to_string(),
         Value::Str(s) => s.to_string(),
+        Value::Bytes(b) => b.to_string(),
         Value::Nil => "nil".to_string(),
         Value::List(xs) => {
             let Some(()) = enter(seen, Rc::as_ptr(xs) as *const ()) else {
@@ -675,6 +681,7 @@ impl PartialEq for Value {
             (Float(a), Float(b)) => a == b,
             (Bool(a), Bool(b)) => a == b,
             (Str(a), Str(b)) => a == b,
+            (Bytes(a), Bytes(b)) => a == b,
             (Nil, Nil) => true,
             (List(a), List(b)) => eq_shared(a, b, || *a.borrow() == *b.borrow()),
             (Tuple(a), Tuple(b)) => a == b,
@@ -733,6 +740,7 @@ impl std::fmt::Debug for Value {
             Float(x) => write!(f, "Float({x})"),
             Bool(b) => write!(f, "Bool({b})"),
             Str(s) => write!(f, "Str({s:?})"),
+            Bytes(b) => write!(f, "Bytes({b})"),
             Nil => write!(f, "Nil"),
             List(xs) => write!(f, "List({:?})", xs.borrow()),
             Set(xs) => write!(f, "Set({:?})", xs.borrow()),

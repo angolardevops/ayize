@@ -670,6 +670,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
             "body" => match val {
                 Value::Nil => {}
                 Value::Str(t) => body = Some((t.as_bytes().to_vec(), "text/plain; charset=utf-8")),
+                Value::Bytes(b) => body = Some((b.to_vec(), "application/octet-stream")),
                 other => {
                     let j = crate::modules::value_to_json(other)?;
                     body = Some((ayize_stdlib::json::to_string(&j).into_bytes(), "application/json"));
@@ -677,6 +678,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
             },
             "bytes" => match val {
                 Value::Nil => {}
+                Value::Bytes(b) => bytes = Some(b.to_vec()),
                 Value::List(xs) => {
                     let mut out = Vec::with_capacity(xs.borrow().len());
                     for b in xs.borrow().iter() {
@@ -687,7 +689,7 @@ fn response_parts(v: &Value) -> Result<Parts, String> {
                     }
                     bytes = Some(out);
                 }
-                other => return Err(format!("response bytes must be a list of integers, got {}", type_name(other))),
+                other => return Err(format!("response bytes must be bytes or a list of integers, got {}", type_name(other))),
             },
             other => {
                 return Err(format!(

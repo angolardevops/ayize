@@ -133,6 +133,7 @@
     <a href="#regex">regex</a>
     <a href="#text">text</a>
     <a href="#collections">collections</a>
+    <a href="#bytes">bytes</a>
     <a href="#deque">deque / heap</a>
     <a href="#iter">iter / func</a>
     <a href="#hash">hash</a>
@@ -2319,7 +2320,7 @@ partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handl
   <code>Transfer-Encoding</code> e <code>Date</code> são do servidor; CR/LF num valor é recusado</td></tr>
   <tr><td><code>{"body": string}</code></td><td>texto (<code>text/plain</code>, salvo outro <code>Content-Type</code>)</td></tr>
   <tr><td><code>{"body": mapa ou lista}</code></td><td>JSON (<code>application/json</code>)</td></tr>
-  <tr><td><code>{"bytes": [..]}</code></td><td>corpo binário (<code>application/octet-stream</code>)</td></tr>
+  <tr><td><code>{"bytes": b}</code> · <code>{"body": b}</code> com <code>b</code> do tipo <code>bytes</code> · <code>{"bytes": [..]}</code></td><td>corpo binário (<code>application/octet-stream</code>)</td></tr>
 </table>
 <p>Uma chave desconhecida (<code>"stauts"</code>), um tipo errado, um <code>nil</code> (esqueceste o
 <code>return</code>?) ou um <code>Err</code> não tratado respondem <code>500 internal server error</code> ao
@@ -2590,6 +2591,50 @@ fn main() {
     print(collections.most_common(["a", "b", "a"], 1)) // [("a", 2)]
 }</code></pre>
 
+<!-- ───── bytes ───── -->
+<h3 id="bytes" class="mod-h">bytes <span class="badge util">util</span></h3>
+<p><code>bytes</code> é um tipo da linguagem: uma sequência <strong>imutável</strong> e compacta (um byte ocupa
+um byte; numa lista de inteiros ocupa ≈ 54). O literal é <code>b"..."</code>, só com ASCII e os escapes
+<code>\n \t \r \0 \\ \" \' \xNN</code>, e sem interpolação. Não precisa de <code>import</code>; o módulo
+<code>bytes</code> serve para ler e construir.</p>
+<table>
+  <tr><th>Operação</th><th>Resultado</th></tr>
+  <tr><td><code>b[i]</code></td><td>o byte, como <code>int</code> (negativos contam do fim)</td></tr>
+  <tr><td><code>b[a..c]</code> · <code>b[a..=c]</code></td><td>uma fatia <strong>sem cópia</strong>; fora dos limites é <code>E0502</code></td></tr>
+  <tr><td><code>b.slice(a, c)</code></td><td>o mesmo, mas os limites a mais são cortados ao tamanho</td></tr>
+  <tr><td><code>b.copy()</code></td><td>uma cópia própria (uma fatia mantém vivo o buffer de onde veio)</td></tr>
+  <tr><td><code>+</code> · <code>==</code> · <code>&lt;</code> · <code>in</code> · <code>for x in b</code></td><td>concatenar, comparar, procurar, iterar (inteiros)</td></tr>
+  <tr><td><code>len</code> · <code>is_empty</code> · <code>contains</code> · <code>index_of</code> · <code>starts_with</code> · <code>ends_with</code></td><td>procuram <code>bytes</code> ou um inteiro 0–255; <code>index_of</code> dá <code>-1</code> se não houver</td></tr>
+  <tr><td><code>b.to_str() -&gt; Result&lt;string&gt;</code></td><td>UTF-8 estrito: bytes inválidos dão <code>Err</code>, nunca são substituídos</td></tr>
+  <tr><td><code>b.hex()</code> · <code>b.base64()</code> · <code>b.to_list()</code></td><td>texto hexadecimal, Base64, lista de inteiros</td></tr>
+  <tr><td><code>s.to_bytes() -&gt; bytes</code></td><td>os bytes UTF-8 de uma string</td></tr>
+  <tr><td><code>bytes.read(caminho) -&gt; Result&lt;bytes&gt;</code></td><td>um ficheiro inteiro</td></tr>
+  <tr><td><code>bytes.from(x) -&gt; bytes</code></td><td>de uma string, de uma lista de inteiros 0–255 ou de <code>bytes</code></td></tr>
+  <tr><td><code>bytes.builder()</code></td><td><code>push(int)</code>, <code>extend(bytes | string | list)</code>, <code>len()</code>, <code>build()</code> (entrega os bytes e esvazia-se)</td></tr>
+</table>
+<p>As funções da stdlib que recebem bytes (<code>hash</code>, <code>encoding</code>, <code>io.write_bytes</code>,
+<code>net</code>, <code>http</code>, parâmetros SQL) aceitam <code>bytes</code> ou uma lista de inteiros.
+<strong>As que devolvem bytes ainda devolvem uma lista</strong> (<code>s.bytes()</code>, <code>bytes(s)</code>,
+<code>io.read_bytes</code>, <code>recv</code>, <code>r["bytes"]</code>…): usa <code>bytes.from(lista)</code> para converter.
+Com <code>import bytes</code>, o nome passa a ser o módulo e a função <code>bytes(s)</code> deixa de estar acessível
+nesse ficheiro. <code>bytes</code> atravessa canais e workers sem copiar o buffer, e não se serializa em JSON
+(<code>E0535</code>: escolhe <code>hex</code>, <code>base64</code> ou <code>to_str</code>).</p>
+<pre><code>import bytes
+import hash
+
+fn main() {
+    let pedido = b"GET /x HTTP/1.1\r\n"
+    print(pedido[0..3], pedido[0])            // b"GET" 71
+    print(pedido[4..pedido.index_of(b" HTTP")].to_str()?)   // /x
+    print(b"\xff".to_str().is_err())          // true
+
+    let w = bytes.builder()
+    w.push(1)
+    w.extend("olá")
+    print(w.build())                          // b"\x01ol\xc3\xa1"
+    print(hash.sha256_hex(b"abc") == hash.sha256_hex("abc".to_bytes()))   // true
+}</code></pre>
+
 <!-- ───── deque / heap ───── -->
 <h3 id="deque" class="mod-h">deque / heap <span class="badge util">util</span></h3>
 <p><code>deque</code> é uma fila de duas pontas: <code>push</code>/<code>pop</code> em O(1) na frente e atrás
@@ -2705,7 +2750,7 @@ fn main() {
 
 <!-- ───── hash ───── -->
 <h3 id="hash" class="mod-h">hash <span class="badge util">util</span></h3>
-<p>Resumos e MAC sobre listas de bytes (usa <code>bytes(s)</code> para converter uma string).</p>
+<p>Resumos e MAC sobre <a href="#bytes"><code>bytes</code></a> ou listas de inteiros (usa <code>s.to_bytes()</code> para converter uma string).</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>hash.sha256_hex(bytes) -&gt; string</code> · <code>hash.sha256(bytes) -&gt; list[int]</code></td><td>SHA-256 (hex / 32 bytes)</td></tr>
@@ -3425,7 +3470,7 @@ const AI = /\b(?:train|infer|finetune|embed|on)\b/y;
 const KW = /\b(?:fn|let|mut|if|else|for|in|while|loop|match|return|break|continue|import|type|contract|enum|defer|spawn|select|chan|go|true|false|nil|self|and|or|not|struct|impl|model|graph|dataset|checkpoint)\b/y;
 const TOK = [
   ["comment", /\/\/[^\n]*/y],
-  ["string",  /"(?:[^"\\]|\\.)*"/y],
+  ["string",  /b?"(?:[^"\\]|\\.)*"/y],
   ["number",  /\b\d+(?:\.\d+)?\b/y],
   ["ai",      AI],
   ["kw",      KW]

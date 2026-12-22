@@ -63,6 +63,11 @@ crate `bytes` do Rust, `[]byte` em Go.
 | `hash.sha256` sobre 1 GB | ≥ 90 % do Rust com a mesma crate |
 | Conformance | verde, com casos novos para fatias e UTF-8 estrito |
 
+## Implementação
+
+[AEP-0041](../../aep/AEP-0041.md). A F1 só acrescenta: `"…".bytes()` continua a devolver uma lista, porque o
+AEP-0038 não deixa uma edição mudar o significado de um programa válido.
+
 ## Condições para revisão
 
 Se a especialização transparente (B) se mostrar suficiente e o AEP de C não for aceite.

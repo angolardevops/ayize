@@ -194,6 +194,7 @@ pub fn value_work(v: &Value) -> usize {
         Value::Map(m) => m.borrow().len(),
         Value::Set(s) => s.borrow().len(),
         Value::Str(s) => s.len(),
+        Value::Bytes(b) => b.len(),
         Value::Object { data, .. } => {
             if let Some(t) = data.downcast_ref::<Tensor>() {
                 t.data.len()
@@ -359,6 +360,7 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
         Value::Float(x) => OwnedValue::Float(*x),
         Value::Bool(b) => OwnedValue::Bool(*b),
         Value::Str(s) => OwnedValue::Str((**s).clone()),
+        Value::Bytes(b) => OwnedValue::Bytes(b.clone()), // sem cópia: o buffer é imutável
         Value::List(xs) => {
             let ptr = Rc::as_ptr(xs) as *const ();
             if seen.contains(&ptr) {
@@ -411,7 +413,7 @@ fn to_owned_guarded(v: &Value, seen: &mut Vec<*const ()>) -> Result<OwnedValue, 
         }
         other => {
             return Err(format!("{}: a value of type {} cannot cross a channel \
-                 (only int/float/bool/string/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
+                 (only int/float/bool/string/bytes/nil/list/tuple/map/channel/queue/socket/context)", Code::E0571.as_str(),
                 type_name(other)
             ))
         }
@@ -426,6 +428,7 @@ pub fn from_owned(o: OwnedValue) -> Value {
         OwnedValue::Float(x) => Value::Float(x),
         OwnedValue::Bool(b) => Value::Bool(b),
         OwnedValue::Str(s) => Value::Str(Rc::new(s)),
+        OwnedValue::Bytes(b) => Value::Bytes(b),
         OwnedValue::List(xs) => {
             Value::List(Rc::new(RefCell::new(xs.into_iter().map(from_owned).collect())))
         }

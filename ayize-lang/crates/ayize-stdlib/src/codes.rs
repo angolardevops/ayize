@@ -35,7 +35,7 @@ define_codes! {
     (E0426, "unknown module / cannot assign to an undeclared name"),
     (E0427, "circular import of a module"),
     (E0501, "division or modulo by zero"),
-    (E0502, "index out of range for a list, tuple or string"),
+    (E0502, "index out of range for a list, tuple, string or bytes"),
     (E0503, "a map index must be a string"),
     (E0504, "cannot destructure a value into the given number of names"),
     (E0505, "a condition must be a boolean"),

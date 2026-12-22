@@ -804,6 +804,7 @@ fn side_effect_free(e: &Expr) -> bool {
         Expr::Int(_)
         | Expr::Float(_)
         | Expr::Str(_)
+        | Expr::Bytes(_)
         | Expr::Bool(_)
         | Expr::Nil
         | Expr::Ident(..) => true,
@@ -894,6 +895,7 @@ fn render(e: &Expr) -> String {
         Expr::Int(i) => i.to_string(),
         Expr::Bool(b) => b.to_string(),
         Expr::Str(s) => format!("\"{s}\""),
+        Expr::Bytes(b) => format!("b\"{}\"", ayize_parser::ast::escape_bytes(b)),
         Expr::Field { base, name } => format!("{}.{name}", render(base)),
         Expr::Index { base, index } => format!("{}[{}]", render(base), render(index)),
         _ => "expr".to_string(),

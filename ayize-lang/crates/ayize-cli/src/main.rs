@@ -1083,6 +1083,8 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
     let pt = use_pt();
     match code {
         // "has no method" — o tipo do receptor está na mensagem; escolhe a lista.
+        // A mensagem do `bytes` já lista os métodos dele.
+        "E0542" if msg.contains("bytes has no method") => None,
         "E0542" | "E0543" => {
             if msg.contains("map") {
                 Some(if pt { "métodos de mapa disponíveis: get, keys, values, len, remove" }
@@ -1106,6 +1108,8 @@ fn runtime_hint_for_code(code: &str, msg: &str) -> Option<&'static str> {
             Some(if pt { "apenas funções e closures podem ser chamadas com `(...)` — verifica o tipo do valor" }
                  else   { "only functions and closures can be called with `(...)` — check the value's type" }),
         // Índice fora dos limites.
+        // (numa fatia `b[a..c]` os limites negativos não contam do fim)
+        "E0502" if msg.contains("slice ") => None,
         "E0502" =>
             Some(if pt { "índices de lista começam em 0; usa índices negativos para contar do fim (-1 = último)" }
                  else   { "list indices start at 0; use negative indices to count from the end (-1 = last)" }),

@@ -25,6 +25,7 @@ ident        = (letter | '_') { letter | digit | '_' } ;
 int_lit      = digit { digit | '_' } ;
 float_lit    = digit { digit } '.' digit { digit } [ exponent ] ;
 string_lit   = '"' { string_char | interpolation } '"' ;
+bytes_lit    = 'b"' { ascii_char | '\' ('n'|'t'|'r'|'0'|'\'|'"'|"'"|'x' hex hex) } '"' ;
 interpolation= '${' expr '}' ;               (* interpolação de expressões *)
 bool_lit     = 'true' | 'false' ;
 nil_lit      = 'nil' ;
@@ -116,7 +117,7 @@ entry       = expr ':' expr ;
 
 ```
 v ::= n            (inteiro i64)        | r  (float f64)   | b (bool)
-    | s (string)   | nil
+    | s (string)   | nil                | b"…" (bytes: imutável)
     | [v…]         (lista)              | (v…) (tuplo)     | {k:v…} (map)
     | set{v…}      | Ok(v) | Err(v)
     | ⟨λ, ρ⟩       (closure: corpo + ambiente)
@@ -180,7 +181,7 @@ um valor normal): mesmo programa + mesmas *seeds* ⇒ mesmo resultado. Ver
 
 ## 5. Sistema de tipos gradual
 
-Tipos: `τ ::= int | float | bool | string | nil | [τ] | (τ…) | ?τ | Nome | dyn`. O
+Tipos: `τ ::= int | float | bool | string | bytes | nil | [τ] | (τ…) | ?τ | Nome | dyn`. O
 tipo desconhecido `dyn` é **consistente** (`~`) com qualquer tipo:
 
 ```

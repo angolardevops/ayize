@@ -231,6 +231,16 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
             .chars()
             .map(|c| Value::Str(Rc::new(c.to_string())))
             .collect(),
+        // Um byte de cada vez: um snapshot em `Value`s gastava 50× o buffer.
+        Value::Bytes(b) => {
+            let (b, mut i) = (b.clone(), 0);
+            let next = move || {
+                let v = b.get(i).map(|x| Value::Int(*x as i64));
+                i += 1;
+                Ok(v)
+            };
+            return Ok(IterObj::new(Node::Source { pull: Box::new(next) }, false));
+        }
         Value::Object { type_name, data } if type_name.as_str() == "Deque" => {
             match data.downcast_ref::<crate::ds::DequeCell>() {
                 Some(d) => crate::ds::deque_items(d),
@@ -241,7 +251,7 @@ fn to_iter(v: &Value, what: &str) -> Result<IterRef, String> {
             return Err(err(
                 Code::E0531,
                 format!(
-                    "{what} expects a list, tuple, set, map, str, deque or Iter, got {}",
+                    "{what} expects a list, tuple, set, map, str, bytes, deque or Iter, got {}",
                     type_name(other)
                 ),
             ))

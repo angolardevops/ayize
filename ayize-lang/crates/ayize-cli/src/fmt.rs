@@ -916,6 +916,7 @@ fn fmt_expr(e: &Expr, min_bp: u8) -> String {
         // decimal (3.0 → "3.0", não "3"), preservando o tipo float (pilar: sem perdas).
         Expr::Float(x) => format!("{x:?}"),
         Expr::Str(s) => format!("\"{}\"", escape(s)),
+        Expr::Bytes(b) => format!("b\"{}\"", ayize_parser::ast::escape_bytes(b)),
         Expr::Interp(parts) => {
             use ayize_parser::ast::InterpPart;
             let mut out = String::from("\"");
