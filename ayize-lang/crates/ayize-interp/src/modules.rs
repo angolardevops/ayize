@@ -52,7 +52,7 @@ pub fn load_module(name: &str) -> Option<Value> {
         "error" => Some(module("error", &[("new", error_new), ("wrap", error_wrap)])),
         "context" => Some(module(
             "context",
-            &[("background", ctx_background), ("with_timeout", ctx_with_timeout)],
+            &[("background", ctx_background), ("with_timeout", ctx_with_timeout), ("with_signal", ctx_with_signal)],
         )),
         "net" => Some(module(
             "net",
@@ -208,6 +208,7 @@ pub fn load_module(name: &str) -> Option<Value> {
                 ("cwd", os_cwd),
                 ("exec", os_exec),
                 ("exit", os_exit),
+                ("signal", os_signal),
             ],
         )),
         "linalg" => Some(module(
@@ -1648,6 +1649,30 @@ fn ctx_with_timeout(args: &[Value]) -> Result<Value, String> {
     let dur = ayize_stdlib::time::Duration::from_millis((secs * 1000.0) as u64);
     Ok(obj("Context", AzCtx::with_timeout(dur)))
 }
+/// Os nomes de sinais de `os.signal`/`context.with_signal`: strings soltas (`"INT", "TERM"`)
+/// ou uma lista delas. Outra coisa é um erro com o que se esperava.
+fn signal_names(args: &[Value], what: &str) -> Result<Vec<String>, String> {
+    let items: Vec<Value> = match args {
+        [Value::List(l)] => l.borrow().clone(),
+        _ => args.to_vec(),
+    };
+    items
+        .iter()
+        .map(|v| match v {
+            Value::Str(s) => Ok(s.to_string()),
+            other => Err(crate::codes::err(
+                Code::E0531,
+                format!("{what}: signal names are strings (\"INT\", \"TERM\", \"HUP\"), got {}", crate::value::type_name(other)),
+            )),
+        })
+        .collect()
+}
+fn os_signal(args: &[Value]) -> Result<Value, String> {
+    crate::conc::os_signal(&signal_names(args, "os.signal")?)
+}
+fn ctx_with_signal(args: &[Value]) -> Result<Value, String> {
+    Ok(obj("Context", crate::conc::context_with_signal(&signal_names(args, "context.with_signal")?)?))
+}
 fn ctx_method(c: &AzCtx, method: &str, _args: &[Value]) -> Result<Value, String> {
     match method {
         "cancel" => {
@@ -1669,7 +1694,7 @@ fn bytes_list(b: Vec<u8>) -> Value {
 }
 /// Um argumento opcional `ctx`: `nil`/ausente → `None`; um `Context` → `Some`. Outra coisa é
 /// um erro (um número no lugar do contexto não pode ser ignorado em silêncio).
-fn ctx_arg(v: Option<&Value>, what: &str) -> Result<Option<AzCtx>, String> {
+pub(crate) fn ctx_arg(v: Option<&Value>, what: &str) -> Result<Option<AzCtx>, String> {
     match v {
         None | Some(Value::Nil) => Ok(None),
         Some(Value::Object { type_name, data }) if type_name.as_str() == "Context" => data
@@ -1710,7 +1735,8 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
     match method {
         "send" => {
             let data = as_bytes(args.first())?;
-            Ok(match crate::conc::blocking(|| ayize_stdlib::net::send(id, &data)) {
+            let ctx = ctx_arg(args.get(1), "TcpStream.send")?;
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::send_ctx(id, &data, ctx.as_ref())) {
                 Ok(()) => ok(Value::Nil),
                 Err(e) => err(format!("send: {e}")),
             })
@@ -1752,13 +1778,16 @@ fn tcp_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> 
         other => Err(crate::codes::err(Code::E0542, format!("TcpStream has no method `{other}` (try send/recv/local_addr/peer_addr/set_nodelay/set_timeout/close)"))),
     }
 }
-fn tcp_listener_method(id: usize, method: &str, _args: &[Value]) -> Result<Value, String> {
+fn tcp_listener_method(id: usize, method: &str, args: &[Value]) -> Result<Value, String> {
     match method {
         // accept → (stream, endereço_do_par)
-        "accept" => Ok(match crate::conc::blocking(|| ayize_stdlib::net::accept(id)) {
+        "accept" => {
+            let ctx = ctx_arg(args.first(), "TcpListener.accept")?;
+            Ok(match crate::conc::blocking(|| ayize_stdlib::net::accept_handle_ctx(id, ctx.as_ref())) {
             Ok((sid, peer)) => ok(Value::Tuple(Rc::new(vec![obj("TcpStream", sid), Value::Str(Rc::new(peer))]))),
             Err(e) => err(format!("accept: {e}")),
-        }),
+        })
+        }
         "local_addr" => Ok(match ayize_stdlib::net::listener_local_addr(id) {
             Ok(a) => ok(Value::Str(Rc::new(a))),
             Err(e) => err(format!("local_addr: {e}")),

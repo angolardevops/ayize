@@ -437,6 +437,10 @@ pub fn ctx_done(c: &ayize_stdlib::context::Context) -> Result<Value, String> {
     });
     if created {
         let id = ch.id();
+        if c.is_external() {
+            // Um sinal ainda o pode fechar: quem espera nele não está em deadlock.
+            sched.add_source((*ch).clone(), 0);
+        }
         if c.is_done() {
             sched.close_from_outside(id);
         } else {
@@ -454,6 +458,43 @@ pub fn ctx_done(c: &ayize_stdlib::context::Context) -> Result<Value, String> {
         }
     }
     Ok(Value::Channel((*ch).clone()))
+}
+
+/// `os.signal(names)`: um canal (buffer 8) que recebe o nome de cada sinal pedido que chega
+/// (`"INT"`, `"TERM"`, `"HUP"`). Enquanto alguém referir o canal, esses sinais deixam de
+/// terminar o processo; quando ninguém o referir, voltam a fazê-lo.
+pub fn os_signal(names: &[String]) -> Result<Value, String> {
+    use ayize_stdlib::signal::{self, Handled};
+    let mask = signal::mask_of(names).map_err(|e| crate::codes::err(Code::E0534, format!("os.signal: {e}")))?;
+    let (sched, ch) = with_ctx(|e| (e.ctx.sched.clone(), e.ctx.chan(8)))?;
+    sched.add_source(ch.clone(), mask);
+    let (ws, wc) = (Arc::downgrade(&sched), ch.downgrade());
+    signal::subscribe(mask, move |sig| match (ws.upgrade(), wc.upgrade()) {
+        (Some(s), Some(c)) if s.deliver_to(&c, signal::name(sig)) => Handled::Keep,
+        _ => Handled::Gone,
+    })
+    .map_err(|e| crate::codes::err(Code::E0534, format!("os.signal: {e}")))?;
+    Ok(Value::Channel(ch))
+}
+
+/// `context.with_signal(names)`: um contexto que se cancela no primeiro dos sinais pedidos
+/// (como o `signal.NotifyContext` do Go). Depois disso, o próximo sinal volta a terminar o
+/// processo — um servidor preso a drenar ainda pára com um segundo Ctrl-C.
+pub fn context_with_signal(names: &[String]) -> Result<ayize_stdlib::context::Context, String> {
+    use ayize_stdlib::signal::{self, Handled};
+    let mask = signal::mask_of(names).map_err(|e| crate::codes::err(Code::E0534, format!("context.with_signal: {e}")))?;
+    let ctx = ayize_stdlib::context::Context::background();
+    ctx.mark_external();
+    let c = ctx.clone();
+    signal::subscribe(mask, move |_| {
+        if c.is_done() {
+            return Handled::Gone; // já cancelado por outra via: não consome este sinal
+        }
+        c.cancel();
+        Handled::Done
+    })
+    .map_err(|e| crate::codes::err(Code::E0534, format!("context.with_signal: {e}")))?;
+    Ok(ctx)
 }
 
 pub fn close(chan: &Value) -> Result<(), String> {
@@ -1347,5 +1388,51 @@ mod tests {
     fn ctx_done_sem_prazo_nao_esconde_deadlock() {
         let e = crate::try_run("import context \n fn main(){ let c = context.background()  let _v = <- c.done()  return 0 }").unwrap_err();
         assert!(e.contains("E0576"), "{e}");
+    }
+
+    // ── sinais ──
+
+    /// `os.signal`: um sinal levantado no processo chega ao canal; esperar por ele não é
+    /// deadlock. HUP (não INT): um Ctrl-C a meio dos testes continua a parar o `cargo test`.
+    #[test]
+    #[cfg(unix)]
+    fn os_signal_entrega_o_nome_e_nao_e_deadlock() {
+        // Um subscritor permanente primeiro: um HUP que chegue antes de o programa subscrever
+        // não pode terminar o processo de testes.
+        ayize_stdlib::signal::subscribe(1 << 1, |_| ayize_stdlib::signal::Handled::Keep).unwrap();
+        let fim = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let f = fim.clone();
+        let raiser = std::thread::spawn(move || {
+            extern "C" {
+                fn raise(sig: i32) -> i32;
+            }
+            while !f.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                // SAFETY: há um handler do SIGHUP instalado (acima): o sinal não termina o processo.
+                unsafe {
+                    raise(1);
+                }
+            }
+        });
+        let r = crate::try_run("import os \n fn main(){ let s = os.signal(\"HUP\")  return <- s }");
+        fim.store(true, std::sync::atomic::Ordering::SeqCst);
+        raiser.join().unwrap();
+        assert_eq!(crate::value::display(&r.unwrap()), "HUP");
+    }
+
+    /// Esperar no `done()` de um contexto de sinais não é deadlock (o sinal ainda pode vir);
+    /// e os nomes inválidos são um erro com os válidos.
+    #[test]
+    fn with_signal_e_nomes_invalidos() {
+        let v = crate::try_run(
+            "import context \n fn main(){ let c = context.with_signal(\"TERM\") \
+             select { case _ = <- c.done(): { return 1 } default: { return [c.is_done(), c.err()] } } }",
+        )
+        .unwrap();
+        assert_eq!(crate::value::display(&v), "[false, nil]");
+        let e = crate::try_run("import os \n fn main(){ os.signal(\"KILL\") }").unwrap_err();
+        assert!(e.contains("unknown signal `KILL`") && e.contains("INT, TERM, HUP"), "{e}");
+        let e = crate::try_run("import os \n fn main(){ os.signal() }").unwrap_err();
+        assert!(e.contains("at least one signal"), "{e}");
     }
 }

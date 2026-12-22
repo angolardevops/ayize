@@ -2022,6 +2022,9 @@ fn main() {
   <tr><td><code>os.cwd() -&gt; Result&lt;string&gt;</code></td><td>directoria de trabalho</td></tr>
   <tr><td><code>os.exec(cmd, args?, timeout?) -&gt; Result&lt;map&gt;</code></td><td>subprocesso → {code, stdout, stderr, ok}</td></tr>
   <tr><td><code>os.exit(code?: int)</code></td><td>termina o processo</td></tr>
+  <tr><td><code>os.signal(names...) -&gt; chan</code></td><td>canal que recebe o nome de cada sinal pedido
+  (<code>"INT"</code>, <code>"TERM"</code>, <code>"HUP"</code>; só Unix). Enquanto alguém guardar o canal, esses
+  sinais já não terminam o processo; esperar por ele não é deadlock</td></tr>
 </table>
 <pre><code>import os
 fn main() {
@@ -2096,8 +2099,9 @@ fn main() {
 <code>net.listen</code> — útil para uma porta efémera <code>:0</code>) e <strong>cada ligação corre na sua
 própria tarefa</strong>, como um <code>spawn</code>: um cliente lento não atrasa os outros. As ligações
 HTTP/1.1 ficam abertas entre pedidos (keep-alive), até 1000 pedidos ou <code>idle_ms</code> sem actividade.
-Só volta se o bind falhar (<code>Err</code>); para fazer outra coisa ao mesmo tempo, chama-o dentro de um
-<code>spawn</code>.</p>
+Volta com <code>Err</code> se o bind falhar e com <code>Ok(nil)</code> depois de uma
+<a href="#http-shutdown">paragem limpa</a> (<code>opts.ctx</code>); sem <code>opts.ctx</code> serve para sempre.
+Para fazer outra coisa ao mesmo tempo, chama-o dentro de um <code>spawn</code>.</p>
 <p>O <strong>handler</strong> é uma função de topo (<code>fn</code>), porque cada tarefa reconstrói o programa
 e encontra-a pelo nome — como no <code>spawn</code>. Por isso cada ligação tem o seu próprio env: estado
 partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handler em <code>opts.args</code>.</p>
@@ -2132,7 +2136,30 @@ cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vã
   <tr><td><code>max_body</code></td><td>8 MiB</td><td>tecto do corpo (<code>413</code>)</td></tr>
   <tr><td><code>args</code></td><td><code>[]</code></td><td>valores extra passados ao handler depois do pedido (ex.: canais)</td></tr>
   <tr><td><code>tls</code></td><td>—</td><td><code>{"cert": "cadeia.pem", "key": "chave.pem"}</code>: serve HTTPS (ver abaixo)</td></tr>
+  <tr><td><code>ctx</code></td><td>—</td><td>um <a href="#context"><code>Context</code></a>: quando termina, o servidor pára com limpeza (ver abaixo)</td></tr>
+  <tr><td><code>drain_ms</code></td><td>10000</td><td>quanto esperar, depois de o <code>ctx</code> terminar, pelos pedidos a meio</td></tr>
 </table>
+<h4 id="http-shutdown">Paragem limpa: <code>opts.ctx</code></h4>
+<p>Quando o <code>opts.ctx</code> termina, o <code>http.serve</code> deixa de aceitar ligações; as ligações
+paradas entre pedidos fecham logo; um pedido a meio acaba, e a resposta leva <code>Connection: close</code>.
+O servidor espera até <code>drain_ms</code> que as ligações acabem e devolve <code>Ok(nil)</code>; as que
+ainda estiverem a meio ficam no stderr e são abandonadas quando <code>main</code> terminar. Com
+<code>context.with_signal("INT", "TERM")</code>, Ctrl-C ou o <code>SIGTERM</code> de um orquestrador param o
+servidor assim; um segundo Ctrl-C termina o processo de imediato. Para o handler ver o mesmo contexto
+(e parar trabalho longo), passa-o em <code>opts.args</code>.</p>
+<pre><code>import http
+import context
+
+fn ola(_req) {
+    return "olá"
+}
+
+fn main() {
+    let ctx = context.with_signal("INT", "TERM")
+    print("a servir em http://127.0.0.1:8080 (Ctrl-C para parar)")
+    let r = http.serve("127.0.0.1:8080", ola, {"ctx": ctx})
+    print("parado:", r)                 // parado: Ok(nil)
+}</code></pre>
 <p>Recusados pelo servidor, com a ligação fechada: cabeçalhos acima de 64 KiB (<code>431</code>), dois
 <code>Content-Length</code> diferentes, linhas de cabeçalho dobradas ou malformadas (<code>400</code>),
 <code>Transfer-Encoding</code> no pedido (<code>501</code>: envia <code>Content-Length</code>), versões que
@@ -2249,19 +2276,21 @@ fn main() {
 <h3 id="context" class="mod-h">context <span class="badge util">util</span></h3>
 <p>Um <code>Context</code> leva um <strong>prazo</strong> e um <strong>cancelamento</strong> a quem está à
 espera, como no Go. <code>context.background()</code> nunca expira por si; <code>context.with_timeout(secs)</code>
-termina ao fim de <code>secs</code>. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
+termina ao fim de <code>secs</code>; <code>context.with_signal("INT", "TERM")</code> cancela-se no primeiro
+desses sinais (só Unix), como o <code>signal.NotifyContext</code> do Go. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
 <code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> ou
 <code>"context cancelled"</code>) e <code>done() -&gt; chan</code>, um canal que <strong>fecha</strong> quando o
 contexto termina (quem recebe dele recebe <code>nil</code>). É sempre o mesmo canal, por isso pode ficar
 num <code>select</code> dentro de um ciclo. Um contexto atravessa <code>spawn</code> e canais: as cópias partilham o
 estado, e um <code>cancel()</code> numa tarefa acorda as que esperam noutra.</p>
 <p>O I/O de rede aceita um contexto como último argumento: <code>net.dial(addr, ctx)</code>,
-<code>TcpStream.recv(max, ctx)</code>, <code>UdpSocket.recv(max, ctx)</code>, e o cliente <code>http</code> com
-<code>opts.ctx</code>. Se o contexto já terminou, a operação nem começa; se termina a meio, a espera pára com
+<code>TcpListener.accept(ctx)</code>, <code>TcpStream.recv(max, ctx)</code>, <code>TcpStream.send(bytes, ctx)</code>,
+<code>UdpSocket.recv(max, ctx)</code>, o cliente <code>http</code> com <code>opts.ctx</code> e o
+<a href="#http-shutdown"><code>http.serve</code></a> com <code>opts.ctx</code>. Se o contexto já terminou, a operação nem começa; se termina a meio, a espera pára com
 <code>Err</code> e a mensagem do contexto. A ligação continua utilizável depois, e o timeout do próprio
 socket (<code>set_timeout</code>) continua a valer. A espera olha para o contexto em fatias de
-<strong>50 ms</strong>: é esse o atraso máximo com que um <code>cancel()</code> chega a uma leitura parada. O
-<code>accept()</code> e o <code>send</code> ainda não aceitam contexto.</p>
+<strong>50 ms</strong>: é esse o atraso máximo com que um <code>cancel()</code> chega a uma espera parada.
+Num <code>send</code> interrompido, os bytes já escritos ficam escritos.</p>
 <pre><code>import context
 import net
 import time
@@ -2782,9 +2811,9 @@ fn main() {
   <tr><td><code>net.listen(addr) -&gt; Result&lt;TcpListener&gt;</code></td><td>escuta TCP (<code>addr:0</code> = porta efémera)</td></tr>
   <tr><td><code>net.udp_bind(addr) -&gt; Result&lt;UdpSocket&gt;</code></td><td>cria um socket UDP</td></tr>
 </table>
-<p><code>TcpStream</code>: <code>send(bytes)</code>, <code>recv(max, ctx?)</code>, <code>local_addr()</code>,
+<p><code>TcpStream</code>: <code>send(bytes, ctx?)</code>, <code>recv(max, ctx?)</code>, <code>local_addr()</code>,
 <code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>set_nodelay(bool)</code>, <code>close()</code>.
-<code>TcpListener</code>: <code>accept() -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
+<code>TcpListener</code>: <code>accept(ctx?) -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
 (lê a porta efémera atribuída quando ligaste com <code>:0</code>), <code>close()</code>; também se passa
 ao <a href="#http-serve"><code>http.serve</code></a>. <code>UdpSocket</code>: <code>send_to(bytes, addr)</code>,
 <code>recv(max, ctx?) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,

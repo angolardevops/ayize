@@ -15,7 +15,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 ## Mitigações em vigor
 
 - **`unsafe` confinado:** o interpretador não tem `unsafe`; na stdlib só há FFI deliberada e
-  isolada (`dlpack`, `mpi_transport`, uma chamada em `os`). O **backend nativo** (`ayize-rt`,
+  isolada (`dlpack`, `mpi_transport`, uma chamada em `os`; em `signal`, o handler de sinais,
+  que só faz `write` num pipe — async-signal-safe; em `net`, um `poll` para o `accept` com
+  contexto). Os testes do interpretador levantam sinais com `raise` (só código de teste). O **backend nativo** (`ayize-rt`,
   `ayize-rt-std`, JIT/AOT LLVM) e o backend CUDA são `unsafe` por natureza: aí a segurança de
   memória depende de verificações explícitas (limites de listas no runtime, etc.), não do
   compilador Rust. O caminho por omissão (`ayize run`, interpretador) não usa esse código.

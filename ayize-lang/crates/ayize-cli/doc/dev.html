@@ -585,6 +585,21 @@ select {
   e TLS — e repõe no fim o timeout que o socket tinha. Ver <code>conformance/61-time-after-ctx.az</code>.
 </div>
 
+<div class="note">
+  <strong>Sinais e paragem limpa:</strong> <code>ayize_stdlib::signal</code> usa o "self-pipe trick": o
+  handler (instalado com <code>signal()</code>, semântica BSD) só faz <code>write</code> do número num pipe;
+  a thread <code>ayize-signals</code> lê-o e chama os subscritores. Um sinal sem subscritores vivos repõe
+  <code>SIG_DFL</code> e é levantado outra vez — por isso o segundo Ctrl-C depois de um
+  <code>context.with_signal</code> mata o processo. <code>os.signal</code> regista o canal em
+  <code>Sched::sources</code> (conta como espera externa enquanto alguém além do registo o referir e
+  estiver aberto) e um subscritor com <code>Weak</code> do escalonador e do canal que chama
+  <code>deliver_to</code>; o <code>done()</code> de um contexto de sinais entra nas <code>sources</code> com
+  máscara 0. No <code>http.serve</code>, o <code>accept</code> com contexto espera com <code>poll</code> em
+  fatias de 50 ms; <code>Watched</code> fecha uma ligação parada entre pedidos quando o contexto termina, sem
+  cortar um pedido a meio; <code>drain</code> espera pelas tarefas até <code>drain_ms</code>. Ver
+  <code>conformance/62-graceful-shutdown.az</code>.
+</div>
+
 <!-- ══════════════════════════════════════════════════════ MIR ══ -->
 <h2 id="mir">MIR — IR tipada de nível médio <span style="font-size:.8rem;color:var(--rs)">ayize-compiler/src/mir.rs</span></h2>
 <p>
