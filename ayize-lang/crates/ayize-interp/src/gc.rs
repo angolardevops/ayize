@@ -299,7 +299,7 @@ impl Node {
             Node::Fields(r) => Box::new(std::mem::take(&mut *r.try_borrow_mut().ok()?)),
             Node::Scope(r) => Box::new(r.try_borrow_mut().ok()?.gc_take()),
             Node::Deque(r) => Box::new(std::mem::take(&mut *r.try_borrow_mut().ok()?)),
-            Node::Heap(r) => Box::new(crate::ds::heap_gc_take(&mut r.try_borrow_mut().ok()?)),
+            Node::Heap(r) => Box::new(crate::ds::heap_gc_take(&mut *r.try_borrow_mut().ok()?)),
             _ => return None,
         })
     }
@@ -394,8 +394,11 @@ fn is_container_object(type_name: &str, data: &Rc<dyn std::any::Any>) -> bool {
 /// contentor cujos elementos são todos escalares também não (não alcança nada, logo não há
 /// caminho de volta). Se mais tarde receber um contentor, essa mutação regista-o. Um contentor
 /// emprestado agora, ou com mais de `SHALLOW_SCAN` elementos, conta como "pode" (conservador).
+#[inline]
 pub fn may_cycle(v: &Value) -> bool {
     match v {
+        // O caso quente (`i = i + 1`): resolvido sem descer ao `key_of`.
+        Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Str(_) | Value::Nil => false,
         Value::List(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.iter())),
         Value::Set(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.iter())),
         Value::Map(r) => r.try_borrow().map_or(true, |b| !all_leaves(b.values())),
