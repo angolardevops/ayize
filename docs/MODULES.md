@@ -156,8 +156,9 @@ Ler e construir valores do tipo `bytes` (imutável, um byte por byte, fatias sem
 | `bytes.from(x: string \| list[int] \| bytes) -> bytes` | conversão (`E0534` se um inteiro não couber em 0–255) |
 | `bytes.builder() -> BytesBuilder` | `push(int)`, `extend(bytes \| string \| list)`, `len()`, `build() -> bytes` (esvazia-o) |
 
-As funções que recebem bytes aceitam `bytes` ou `list[int]`; as que os devolvem ainda devolvem
-`list[int]` ([AEP-0041](aep/AEP-0041.md)). Com `import bytes`, a função `bytes(s)` fica escondida
+As funções que recebem bytes aceitam `bytes` ou `list[int]`. As que já devolviam `list[int]` não
+mudaram; devolvem `bytes`: `s.to_bytes()`, `bytes.read`, `recv_bytes`, `opts.raw` no `http` e
+`objstore.get` ([AEP-0041](aep/AEP-0041.md)). Com `import bytes`, a função `bytes(s)` fica escondida
 pelo módulo nesse ficheiro.
 
 ### `deque` / `heap`
@@ -703,12 +704,12 @@ filas (`queue`) e workers `parallel.map` por valor, para construir servidores e 
 de rede.
 
 **`TcpStream`** — `send(bytes) -> Result<nil>`, `recv(max, ctx?) -> Result<list[int]>` (vazio =
-fechado), `local_addr()`/`peer_addr() -> Result<string>`, `set_nodelay(on?: bool)`
+fechado), `recv_bytes(max, ctx?) -> Result<bytes>` (o mesmo, sem a lista), `local_addr()`/`peer_addr() -> Result<string>`, `set_nodelay(on?: bool)`
 (TCP_NODELAY, latência), `set_timeout(ms: int)` (0 = sem timeout), `close()`.
 **`TcpListener`** — `accept() -> Result<(TcpStream, string)>` (stream + endereço do par;
 bloqueante), `local_addr() -> Result<string>` (resolve a porta efémera de `:0`), `close()`.
 **`UdpSocket`** — `send_to(bytes, addr) -> Result<int>`, `recv(max, ctx?) -> Result<(list[int],
-string)>` (dados, origem), `local_addr()`, `set_timeout(ms)`, `close()`.
+string)>` (dados, origem), `recv_bytes(max, ctx?) -> Result<(bytes, string)>`, `local_addr()`, `set_timeout(ms)`, `close()`.
 
 > **Nota (concorrência cooperativa):** uma chamada **bloqueante** (`accept`/`recv`/`dial`)
 > liberta o escalonador enquanto espera: as outras tarefas continuam a correr, por isso um
@@ -722,7 +723,7 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 |---|---|
 | `http.get(url, opts?) -> Result<map>` | GET → `{status, headers, body, bytes, ok}` |
 | `http.post(url, body: string \| bytes, opts?) -> Result<map>` | POST (string → `application/json`, bytes → `application/octet-stream`) |
-| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string], ctx: Context}` (estrito: chave desconhecida = erro) |
+| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string], ctx: Context, raw: bool}` (estrito: chave desconhecida = erro) |
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
 
 > **Ligações reutilizadas:** o cliente guarda as ligações paradas (até 4 por esquema+host+porta,
@@ -732,12 +733,13 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 > idempotente repete-se uma vez se o servidor a tinha fechado, um `POST` não.
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
 | `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
-| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms}`, com `tls = {cert, key}` (PEM) para HTTPS; com `ctx`, quando o contexto termina deixa de aceitar, fecha as ligações paradas, deixa acabar os pedidos a meio (até `drain_ms`, 10 s) e devolve `Ok(nil)` |
+| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms, raw}`, com `tls = {cert, key}` (PEM) para HTTPS; com `ctx`, quando o contexto termina deixa de aceitar, fecha as ligações paradas, deixa acabar os pedidos a meio (até `drain_ms`, 10 s) e devolve `Ok(nil)` |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
 e tecto de corpo. A excepção à SSRF é explícita e por host: `opts.allow_hosts` (`"svc.internal"`,
 `"svc.internal:8080"`, `"[::1]"`; sem URLs nem wildcards). A resposta vem em `body` se for UTF-8
-e em `bytes` (lista 0–255) se for binária — nunca convertida com perdas.
+e em `bytes` (lista 0–255) se for binária — nunca convertida com perdas. Com `opts.raw = true`, no
+cliente ou no `http.serve`, o corpo vem só em `raw`, do tipo `bytes` (texto ou binário).
 
 ### `parallel`
 Paralelismo de dados real — corre uma função sobre os elementos de uma lista em
@@ -868,6 +870,8 @@ Objectos em armazenamento compatível com S3. Os `data.scan_*`/`data.sink_*` ace
 | Função | Descrição |
 |---|---|
 | `objstore.list("s3://bucket/prefixo") -> list[map]` | `{url, key, size}` de cada objecto, por ordem de chave |
+| `objstore.get("s3://bucket/chave") -> bytes` | o objecto inteiro em memória |
+| `objstore.put("s3://bucket/chave", dados: bytes \| string \| list[int]) -> int` | escreve num só `PUT`; devolve os bytes |
 | `objstore.download("s3://bucket/chave", caminho) -> int` | copia para um ficheiro, 8 MiB de cada vez; devolve os bytes |
 | `objstore.upload(caminho, "s3://bucket/chave") -> int` | envia num só `PUT` (até 5 GB, lido para memória); devolve os bytes |
 

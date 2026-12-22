@@ -306,6 +306,13 @@ impl Client {
         Ok(out)
     }
 
+    /// O objecto inteiro, aos pedaços e sempre da mesma versão.
+    pub fn get(&self, u: &S3Url) -> Result<Vec<u8>, String> {
+        let (size, etag) = self.stat(u)?;
+        let len = usize::try_from(size).map_err(|_| err(Code::E0536, format!("s3: '{u}' does not fit in memory")))?;
+        self.get_range(u, etag.as_deref(), 0, len)
+    }
+
     /// Escreve o objecto inteiro.
     pub fn put(&self, u: &S3Url, body: &[u8]) -> Result<(), String> {
         need_key(u)?;

@@ -20,15 +20,17 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     ];
 
     // Padding: 0x80, depois zeros, depois o comprimento em bits (big-endian, 64 bits).
+    // Só o fim se copia: os blocos inteiros lêem-se de `data` (uma cópia duplicava a memória de 1 GB).
     let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+    let blocks = data.chunks_exact(64);
+    let mut tail = blocks.remainder().to_vec();
+    tail.push(0x80);
+    while tail.len() % 64 != 56 {
+        tail.push(0);
     }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
+    tail.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in blocks.chain(tail.chunks_exact(64)) {
         let mut w = [0u32; 64];
         for (i, word) in w.iter_mut().take(16).enumerate() {
             *word = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
@@ -158,15 +160,16 @@ pub fn sha512(data: &[u8]) -> [u8; 64] {
         0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
     ];
     // padding: 0x80, zeros, comprimento em 128 bits big-endian.
-    let mut m = data.to_vec();
+    let blocks = data.chunks_exact(128);
+    let mut tail = blocks.remainder().to_vec();
     let bitlen = (data.len() as u128) * 8;
-    m.push(0x80);
-    while m.len() % 128 != 112 {
-        m.push(0);
+    tail.push(0x80);
+    while tail.len() % 128 != 112 {
+        tail.push(0);
     }
-    m.extend_from_slice(&bitlen.to_be_bytes());
+    tail.extend_from_slice(&bitlen.to_be_bytes());
 
-    for chunk in m.chunks_exact(128) {
+    for chunk in blocks.chain(tail.chunks_exact(128)) {
         let mut w = [0u64; 80];
         for (i, wi) in w.iter_mut().enumerate().take(16) {
             let o = i * 8;
@@ -363,6 +366,20 @@ mod tests {
         assert_eq!(
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    /// Todos os comprimentos de 0 a 300: cobre cada fronteira do *padding* (55/56/64, 111/112/128).
+    /// O valor esperado é o hash dos 301 resumos concatenados, calculado com o `hashlib` do Python.
+    #[test]
+    fn fronteiras_do_padding() {
+        let data: Vec<u8> = (0..300).map(|i| (i % 251) as u8).collect();
+        let all256: Vec<u8> = (0..=300).flat_map(|n| sha256(&data[..n])).collect();
+        assert_eq!(sha256_hex(&all256), "b90e35153500e9a471591550ee25a954527c6b4448afff95f7949a2ca93300ce");
+        let all512: Vec<u8> = (0..=300).flat_map(|n| sha512(&data[..n])).collect();
+        assert_eq!(
+            sha512_hex(&all512),
+            "da20b3b598f77f25e2e2d1941e345bfe16543f32378fbc8447fbb64f038964cea0808c9d450e5e83ac095f5656c102b2ff15a8e0501c7553a7afe1e0256b5e09"
         );
     }
 
