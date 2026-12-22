@@ -1,0 +1,10 @@
+// 10k tarefas verdes, cada uma envia um valor de volta
+fn worker(c, i) { c <- i * 2 }
+fn main() {
+    let n = 10000
+    let c = chan(n)
+    for i in 0..n { spawn worker(c, i) }
+    let mut s = 0
+    for _k in 0..n { s = s + <-c }
+    print(s)
+}

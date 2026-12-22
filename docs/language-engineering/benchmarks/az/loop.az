@@ -1,0 +1,10 @@
+// 10M iterações de aritmética inteira (despacho do interpretador)
+fn main() {
+    let mut acc = 0
+    let mut i = 0
+    while i < 10000000 {
+        acc = (acc + i * 7) % 1000003
+        i = i + 1
+    }
+    print(acc)
+}

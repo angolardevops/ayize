@@ -7,7 +7,7 @@ pub mod lints;
 pub mod resolver;
 pub mod returns;
 
-pub use contracts::{check_contracts, methods_of, missing_methods, satisfies, type_satisfies};
+pub use contracts::{check_contracts, check_generics, methods_of, missing_methods, satisfies, type_satisfies};
 pub use diag::{Diagnostic, Severity};
 pub use lints::{run_lints, run_source_lints};
 pub use resolver::Resolver;
@@ -189,93 +189,103 @@ mod tests {
         );
     }
 
-    // --- W0017 re-atribuição de ligação sem `mut` (erro em v0.5) -----------
+    // --- E0434 re-atribuição de ligação sem `mut` (era o aviso W0017) -------
     #[test]
-    fn w0017_reatribuir_sem_mut_avisa() {
-        // `let x = ..; x = ..` — o caso exacto do panel (Pike): hoje aviso, v0.5 erro.
+    fn e0434_reatribuir_sem_mut_e_erro() {
+        // `let x = ..; x = ..` — o caso exacto do panel (Pike): era aviso, agora erro.
         let d = resolve("fn f() { let total = 0  total = total + 1  return total }");
-        let w: Vec<_> = d.iter().filter(|x| x.code == "W0017").collect();
-        assert_eq!(w.len(), 1, "esperava exactamente 1 W0017, veio {d:?}");
-        assert_eq!(w[0].severity, Severity::Warning);
-        assert!(!w[0].is_error(), "W0017 é aviso, não erro (até v0.5)");
-        assert!(w[0].msg.contains("`total`") && w[0].msg.contains("let mut total"));
+        let w: Vec<_> = d.iter().filter(|x| x.code == "E0434").collect();
+        assert_eq!(w.len(), 1, "esperava exactamente 1 E0434, veio {d:?}");
+        assert_eq!(w[0].severity, Severity::Error);
+        assert!(w[0].is_error(), "E0434 bloqueia `ayize run`");
+        assert!(w[0].msg.contains("`total`"));
+        assert!(w[0].hint.as_deref().unwrap_or("").contains("let mut total"), "{:?}", w[0]);
+        assert!(!d.iter().any(|x| x.code == "W0017"), "o W0017 deixou de existir: {d:?}");
     }
 
     #[test]
-    fn w0017_reatribuir_com_mut_nao_dispara() {
+    fn e0434_closure_que_reatribui_captura_sem_mut() {
+        // A closure re-atribui a ligação de FORA: é a mesma ligação, precisa de `mut`.
+        let d = resolve("fn f() { let n = 0  let inc = fn() { n = n + 1 }  inc()  return n }");
+        assert!(d.iter().any(|x| x.code == "E0434" && x.msg.contains("`n`")), "{d:?}");
+        let ok = resolve("fn f() { let mut n = 0  let inc = fn() { n = n + 1 }  inc()  return n }");
+        assert!(!ok.iter().any(|x| x.code == "E0434"), "{ok:?}");
+    }
+
+    #[test]
+    fn e0434_reatribuir_com_mut_nao_dispara() {
         let d = resolve("fn f() { let mut total = 0  total = total + 1  return total }");
         assert!(
-            !d.iter().any(|x| x.code == "W0017"),
+            !d.iter().any(|x| x.code == "E0434"),
             "com `mut` não dispara: {d:?}"
         );
     }
 
     #[test]
-    fn w0017_compound_assign_conta() {
+    fn e0434_compound_assign_conta() {
         // `x += 1` desugara para `x = x + 1` → também dispara.
         let d = resolve("fn f() { let x = 1  x += 1  return x }");
         assert!(
-            d.iter().any(|x| x.code == "W0017"),
+            d.iter().any(|x| x.code == "E0434"),
             "compound assign é re-atribuição: {d:?}"
         );
     }
 
     #[test]
-    fn w0017_cada_atribuicao_dispara() {
-        // dispara em CADA Stmt::Assign cujo alvo é uma ligação sem `mut`.
+    fn e0434_um_erro_por_ligacao() {
+        // Várias re-atribuições da MESMA ligação → um só erro (o caret é o mesmo: a
+        // declaração). Ligações diferentes → um erro cada.
         let d = resolve("fn f() { let x = 1  x = 2  x = 3  return x }");
-        assert_eq!(
-            d.iter().filter(|x| x.code == "W0017").count(),
-            2,
-            "duas re-atribuições → dois avisos: {d:?}"
-        );
+        assert_eq!(d.iter().filter(|x| x.code == "E0434").count(), 1, "{d:?}");
+        let d = resolve("fn f() { let x = 1  let y = 1  x = 2  y = 2  return x + y }");
+        assert_eq!(d.iter().filter(|x| x.code == "E0434").count(), 2, "{d:?}");
     }
 
     #[test]
-    fn w0017_mutacao_de_campo_nao_dispara() {
-        // `p.x = ..` muta ATRAVÉS da ligação (SetField), não a ligação → sem W0017.
+    fn e0434_mutacao_de_campo_nao_dispara() {
+        // `p.x = ..` muta ATRAVÉS da ligação (SetField), não a ligação → sem E0434.
         let d = resolve("fn f() { let p = 1  p.x = 2  return p }");
         assert!(
-            !d.iter().any(|x| x.code == "W0017"),
+            !d.iter().any(|x| x.code == "E0434"),
             "mutação de campo não é re-atribuição da ligação: {d:?}"
         );
     }
 
     #[test]
-    fn w0017_mutacao_de_indice_nao_dispara() {
-        // `xs[0] = ..` muta o contentor (SetIndex), não a ligação → sem W0017.
+    fn e0434_mutacao_de_indice_nao_dispara() {
+        // `xs[0] = ..` muta o contentor (SetIndex), não a ligação → sem E0434.
         let d = resolve("fn f() { let xs = [1]  xs[0] = 2  return xs }");
         assert!(
-            !d.iter().any(|x| x.code == "W0017"),
+            !d.iter().any(|x| x.code == "E0434"),
             "mutação de índice não é re-atribuição da ligação: {d:?}"
         );
     }
 
     #[test]
-    fn w0017_shadowing_nao_dispara() {
+    fn e0434_shadowing_nao_dispara() {
         // `let x = 1  let x = 2` é uma NOVA ligação (shadowing), não re-atribuição.
         let d = resolve("fn f() { let x = 1  let x = 2  return x }");
         assert!(
-            !d.iter().any(|x| x.code == "W0017"),
+            !d.iter().any(|x| x.code == "E0434"),
             "re-`let` é shadowing, não re-atribuição: {d:?}"
         );
     }
 
     #[test]
-    fn w0017_variavel_de_for_nao_dispara() {
+    fn e0434_variavel_de_for_nao_dispara() {
         // variáveis de `for` são frescas a cada iteração e a gramática não admite
-        // `mut` aí — re-atribuí-las não dispara W0017.
+        // `mut` aí — re-atribuí-las não dispara E0434.
         let d = resolve("fn f() { for i in [1, 2] { i = i + 1  print(i) } return 0 }");
         assert!(
-            !d.iter().any(|x| x.code == "W0017"),
+            !d.iter().any(|x| x.code == "E0434"),
             "variável de `for` não dispara: {d:?}"
         );
     }
 
     #[test]
-    fn w0017_parametro_nao_dispara() {
+    fn e0434_parametro_nao_dispara() {
         // parâmetros não admitem `mut` na gramática → re-atribuí-los não dispara
-        // W0017 (o aviso mandaria o utilizador escrever algo impossível).
+        // E0434 (o erro mandaria o utilizador escrever algo impossível).
         let f = func("fn f(a) { a = a + 1  return a }");
         let mut r = Resolver::new();
         r.resolve_program(&ayize_parser::ast::Program {
@@ -283,7 +293,7 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            !r.diags.iter().any(|x| x.code == "W0017"),
+            !r.diags.iter().any(|x| x.code == "E0434"),
             "parâmetro não dispara: {:?}",
             r.diags
         );

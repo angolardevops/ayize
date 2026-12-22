@@ -17,8 +17,8 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
     "bpe", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
-    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs",
-    "gguf", "gpt", "hash", "heap", "http", "image", "io", "json", "kvcache", "linalg", "llama",
+    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs", "func",
+    "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "onnx", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "sample", "sci", "serve", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
@@ -391,6 +391,16 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
         "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
+        "iter" => Some(module(
+            "iter",
+            &[
+                ("from", crate::fp::iter_from),
+                ("count", crate::fp::iter_count),
+                ("range", crate::fp::iter_range),
+                ("repeat", crate::fp::iter_repeat),
+            ],
+        )),
+        "func" => Some(module("func", &[("compose", crate::fp::func_compose), ("partial", crate::fp::func_partial)])),
         "heap" => Some(module("heap", &[("min", crate::ds::heap_min), ("max", crate::ds::heap_max)])),
         // O módulo `sql` só existe quando o crate é compilado com a feature `sql`.
         // Sem ela, o `load_module` devolve `None` para `"sql"`, mas o interpretador
@@ -616,6 +626,7 @@ fn call_method_inner(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "Iter" => Some(crate::fp::iter_method(data, method, args)),
         "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| crate::ds::deque_method(d, method, args)),
         "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| crate::ds::heap_method(h, method, args)),
         "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),

@@ -155,6 +155,11 @@ impl Parser {
         ParseError { msg: msg.to_string(), span: self.prev_span() }
     }
 
+    /// Erro apontado a um span guardado antes (ex.: o `@` de uma anotação).
+    fn error_at(&self, span: &Span, msg: &str) -> ParseError {
+        ParseError { msg: msg.to_string(), span: span.clone() }
+    }
+
     fn error(&self, msg: &str) -> ParseError {
         let span = self
             .toks
@@ -319,15 +324,18 @@ impl Parser {
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => {
                 // Argumentos genéricos opcionais: `Result<int, string>`, `Option<T>`,
-                // `Foo<A, B>` — parseados e ignorados (tipagem gradual).
+                // `Foo<A, B>` — guardados em `Type::Applied` (para o formatter), mas
+                // verificados como o nome sozinho (genéricos apagados).
                 if self.eat(&Token::Lt) {
+                    let mut args = Vec::new();
                     loop {
-                        self.parse_type()?;
+                        args.push(self.parse_type()?);
                         if !self.eat(&Token::Comma) {
                             break;
                         }
                     }
                     self.expect(Token::Gt)?;
+                    return Ok(Type::Applied(s, args));
                 }
                 Ok(Type::Named(s))
             }

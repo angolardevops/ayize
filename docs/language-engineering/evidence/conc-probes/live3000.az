@@ -1,0 +1,13 @@
+fn w(gate, c) {
+    let _g = <- gate
+    c <- 1
+}
+fn main() {
+    let gate = chan()
+    let c = chan()
+    for _i in 0..3000 { spawn w(gate, c) }
+    close(gate)
+    let mut s = 0
+    for _i in 0..3000 { s += <- c }
+    print(s)
+}

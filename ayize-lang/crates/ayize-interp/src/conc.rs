@@ -586,6 +586,11 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
     })?
 }
 
+/// O id da tarefa que corre nesta thread (0 = `main`, e fora do escalonador).
+pub fn current_task_id() -> usize {
+    current_exec().map(|x| x.ctx.id).unwrap_or(0)
+}
+
 /// `true` se o código corre DENTRO do escalonador (com o token): é aí que [`spawn_native`] pode
 /// criar tarefas. Fora dele (REPL, workers `parallel.*`, dentro de [`blocking`]) é `false`.
 pub fn in_scheduler() -> bool {

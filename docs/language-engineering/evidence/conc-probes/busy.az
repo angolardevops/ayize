@@ -1,0 +1,13 @@
+fn gira() {
+    let mut i = 0
+    while true { i = i + 1 }
+}
+fn main() {
+    spawn gira()
+    spawn gira()
+    let mut s = 0
+    for i in 0..100 { s += i }
+    print(s)
+    let d = chan()
+    let _x = <- d
+}

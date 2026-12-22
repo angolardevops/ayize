@@ -118,6 +118,9 @@ desktop.ini
 *.pfx
 .secrets
 secrets/
+# Excepção: certificados e chaves de TESTE, públicos de propósito (ver o README da pasta).
+!ayize-lang/crates/ayize-stdlib/testdata/tls/*.pem
+!ayize-lang/crates/ayize-stdlib/testdata/tls/*.key
 credentials.json
 
 # ─── REPL e histórico ───────────────────────────────────────

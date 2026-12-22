@@ -1,21 +1,38 @@
 {
   "name": "ayize",
   "displayName": "Ayize Language",
-  "description": "Suporte para a linguagem Ayize (.az): syntax highlighting, language server (LSP), snippets, and Go-style organize-imports on save.",
-  "version": "0.2.10",
+  "description": "Suporte para a linguagem Ayize (.az): syntax highlighting, language server (LSP), debugger (DAP), snippets, and Go-style organize-imports on save.",
+  "version": "0.2.11",
   "publisher": "ayize",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/angolardevops/ayize" },
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Programming Languages"],
-  "activationEvents": ["onLanguage:ayize"],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/angolardevops/ayize"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers"
+  ],
+  "activationEvents": [
+    "onLanguage:ayize",
+    "onDebugResolve:ayize",
+    "onDebugDynamicConfigurations:ayize"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "languages": [
       {
         "id": "ayize",
-        "aliases": ["Ayize", "ayize"],
-        "extensions": [".az"],
+        "aliases": [
+          "Ayize",
+          "ayize"
+        ],
+        "extensions": [
+          ".az"
+        ],
         "configuration": "./language-configuration.json"
       }
     ],
@@ -27,7 +44,64 @@
       }
     ],
     "snippets": [
-      { "language": "ayize", "path": "./snippets/ayize.json" }
+      {
+        "language": "ayize",
+        "path": "./snippets/ayize.json"
+      }
+    ],
+    "breakpoints": [
+      {
+        "language": "ayize"
+      }
+    ],
+    "debuggers": [
+      {
+        "type": "ayize",
+        "label": "Ayize",
+        "languages": [
+          "ayize"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "O ficheiro .az a depurar (corre a sua `fn main`).",
+                "default": "${file}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Parar no primeiro statement.",
+                "default": false
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "ayize",
+            "request": "launch",
+            "name": "Ayize: depurar o ficheiro actual",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Ayize: Launch",
+            "description": "Depura um programa .az",
+            "body": {
+              "type": "ayize",
+              "request": "launch",
+              "name": "Ayize: depurar",
+              "program": "^\"\\${file}\"",
+              "stopOnEntry": false
+            }
+          }
+        ]
+      }
     ],
     "configuration": {
       "title": "Ayize",
