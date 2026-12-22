@@ -7,6 +7,7 @@
 
 pub mod eval_mir;
 pub mod ir;
+pub mod liveness;
 pub mod lower;
 pub mod mir;
 pub mod native_link;
