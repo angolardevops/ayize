@@ -43,7 +43,8 @@ execução.
 | `E0514` | tipo infinito / recursivo não resolúvel | quebra a recursão de tipos |
 | `E0530` | valor anotado como não chamável é chamado | confirma que é uma função |
 | `E0560` | o tipo não satisfaz um contrato: falta um método | implementa o método em falta |
-| `E0561` | contrato desconhecido referido num `type` | corrige o nome do contrato |
+| `E0561` | contrato desconhecido referido num `type`, num `impl C for T` ou no bound de um genérico (`fn f<T: C>`) | corrige o nome do contrato; um bound tem de ser um `contract` do mesmo módulo |
+| `E0613` | parâmetro de tipo inválido: sombreia um tipo embutido (`fn f<int>`) ou `impl S<…>` não repete os parâmetros do `struct S` | usa nomes como `T`/`K`/`V`; repete os parâmetros do struct pela mesma ordem |
 
 Exemplo (`E0317`):
 

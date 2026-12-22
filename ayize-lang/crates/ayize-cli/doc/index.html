@@ -86,6 +86,7 @@
   <a href="#fn">Funções e closures</a>
   <a href="#structs">Structs e métodos</a>
   <a href="#enums">Enums e pattern matching</a>
+  <a href="#generics">Genéricos</a>
   <a href="#errors">Erros como valores</a>
   <a href="#conc">Concorrência</a>
   <a href="#extras">Destructuring · tipos · testes</a>
@@ -718,6 +719,59 @@ cópia dos valores que usa: um <code>chan</code>, uma <code>Task</code> ou um <c
 para ela, e o erro <code>E0531</code> diz qual (ex.: <code>go: the task uses `c`, which is a channel</code>)
 e aponta a alternativa — a <code>queue</code> para comunicar, <code>t.wait()</code> para passar o resultado
 de outra tarefa.</p>
+
+<h2 id="generics">Tour · Genéricos</h2>
+<p>Uma <code>fn</code>, um <code>struct</code>, um <code>enum</code> ou um <code>impl</code> podem declarar
+<strong>parâmetros de tipo</strong> depois do nome: <code>fn id&lt;T&gt;(x: T) -&gt; T</code>,
+<code>struct Caixa&lt;T&gt;</code>, <code>enum Talvez&lt;T&gt;</code>, <code>impl Caixa&lt;T&gt;</code>.
+Um <em>bound</em> pede um ou mais contratos: <code>fn f&lt;T: Show + Eq&gt;(x: T)</code>.</p>
+<pre><code>contract Show {
+    fn show(self) -&gt; string
+}
+
+struct Ponto { x: int, y: int }
+
+impl Show for Ponto {
+    fn show(self) -&gt; string { return "(" + str(self.x) + ", " + str(self.y) + ")" }
+}
+
+fn par&lt;T&gt;(a: T, b: T) -&gt; [T] { return [a, b] }
+
+fn mostra_todos&lt;T: Show&gt;(xs: [T]) -&gt; string {
+    return xs.map(fn(x) =&gt; x.show()).join(" | ")
+}
+
+struct Caixa&lt;T&gt; { valor: T }
+
+impl Caixa&lt;T&gt; {
+    fn get(self) -&gt; T { return self.valor }
+}
+
+fn main() {
+    print(par(1, 2), par("a", "b"))                       // [1, 2] [a, b]
+    print(mostra_todos([Ponto { x: 1, y: 2 }]))          // (1, 2)
+    print(Caixa { valor: 10 }.get())                     // 10
+}</code></pre>
+<p><strong>O que é verificado, e quando.</strong> Os genéricos são <em>apagados</em>: o interpretador
+não gera uma cópia por tipo. Em runtime, uma anotação <code>x: T</code> sem bound aceita qualquer
+valor; com <code>T: Show</code>, o valor tem de satisfazer o contrato (senão <code>E0554</code>, como
+qualquer anotação de contrato); com <code>T: A + B</code>, todos. Os métodos de
+<code>impl Caixa&lt;T&gt;</code> herdam os bounds declarados em <code>struct Caixa&lt;T: …&gt;</code>.
+Antes de correr, o <code>typeck</code> liga cada <code>T</code> de novo em cada chamada directa e recusa o
+que é demonstrável (<code>E0510</code>): <code>par(1, "x")</code>
+(<code>type parameter `T` is int from an earlier argument, found string</code>), um primitivo num
+<code>T</code> com bound (<code>mostra_todos</code> espera structs) e o retorno instanciado
+(<code>let s: string = id(3)</code>). É conservador: só primitivos concretos fixam um <code>T</code>
+(<code>int</code> e <code>float</code> combinam em <code>float</code>); o resto fica gradual.</p>
+<p><strong>Limites de hoje.</strong> Os argumentos de tipo numa anotação (<code>Caixa&lt;int&gt;</code>,
+<code>Result&lt;int, string&gt;</code>) são aceites e o <code>ayize fmt</code> preserva-os, mas verificam-se
+como o nome sozinho: <code>Caixa&lt;int&gt;</code> aceita uma <code>Caixa</code> com qualquer valor. Também não
+se verifica o <code>T</code> das variantes de um <code>enum</code> genérico. Não há instanciação explícita
+(<code>id&lt;int&gt;(3)</code> lê-se como comparações). Um bound tem de ser um <code>contract</code> do
+mesmo módulo (senão <code>E0561</code>); um parâmetro não pode sombrear um tipo embutido, e
+<code>impl Caixa&lt;T&gt;</code> tem de repetir os nomes do <code>struct</code> pela mesma ordem
+(<code>E0613</code>). Um programa com declarações genéricas não compila para nativo:
+<code>--jit</code> cai no interpretador e <code>build --native</code> recusa-o.</p>
 
 <h2 id="extras">Tour · Destructuring, tipagem gradual e testes</h2>
 <h3>Destructuring</h3>
@@ -2734,6 +2788,8 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0566</code></td><td>valor não corresponde ao tipo anotado da variável (<code>let x: T</code>, runtime)</td></tr>
   <tr><td><code>E0547</code></td><td><code>match</code> sem braço a casar (e sem <code>_</code>)</td></tr>
   <tr><td><code>E0560</code></td><td>falta um método exigido por um <code>contract</code></td></tr>
+  <tr><td><code>E0561</code></td><td>contrato desconhecido num <code>impl C for T</code>, num <code>type T : C</code> ou no bound de um genérico (<code>fn f&lt;T: C&gt;</code>)</td></tr>
+  <tr><td><code>E0613</code></td><td>parâmetro de tipo inválido: sombreia um tipo embutido (<code>fn f&lt;int&gt;</code>), ou um <code>impl S&lt;…&gt;</code> não repete os parâmetros do <code>struct S</code></td></tr>
   <tr><td><code>E0571</code></td><td>enviar um valor não-dados (closure/struct) por um canal</td></tr>
   <tr><td><code>E0576</code></td><td>deadlock detetado (todas as tarefas bloqueadas)</td></tr>
   <tr><td><code>E0583</code></td><td>uma ou mais tarefas <code>spawn</code> falharam (erro não tratado ou erro interno)</td></tr>

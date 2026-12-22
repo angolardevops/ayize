@@ -370,8 +370,9 @@ pub(crate) fn define_program_into(
     for f in &prog.functions {
         let params = f.params.iter().map(|p| p.name.clone()).collect();
         let body = Rc::new(f.body.clone());
-        typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &tctx);
-        typing::register_lets(&body, &tctx);
+        let fctx = tctx.with_type_params(&f.type_params);
+        typing::register_sig(&f.name, &f.params, f.ret.as_ref(), &body, &fctx);
+        typing::register_lets(&body, &fctx);
         let cl = Value::Closure {
             name: Rc::from(f.name.as_str()),
             params,
@@ -445,6 +446,17 @@ pub(crate) fn define_program_into(
     // são métodos chamáveis com `x.nome()`, e o acesso a campos só os procura quando o
     // campo NÃO existe (o caminho rápido de uma struct sem propriedades não muda).
     for blk in &prog.impl_blocks {
+        // Os `T` de `impl Caixa<T>` herdam os bounds declarados no `struct Caixa<T: ..>`.
+        let decl_tps = prog.structs.iter().find(|s| s.name == blk.for_type).map(|s| &s.type_params);
+        let blk_tps: Vec<ayize_parser::ast::TypeParam> = blk
+            .type_params
+            .iter()
+            .map(|tp| match decl_tps.and_then(|d| d.iter().find(|d| d.name == tp.name)) {
+                Some(d) if tp.bounds.is_empty() => d.clone(),
+                _ => tp.clone(),
+            })
+            .collect();
+        let bctx = tctx.with_type_params(&blk_tps);
         for (i, m) in blk.methods.iter().enumerate() {
             let key = match blk.kind(i) {
                 ayize_parser::ast::MethodKind::Plain => m.name.clone(),
@@ -454,8 +466,9 @@ pub(crate) fn define_program_into(
             let params = m.params.iter().map(|p| p.name.clone()).collect();
             let mname = format!("{}.{}", blk.for_type, m.name);
             let body = Rc::new(m.body.clone());
-            typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &tctx);
-            typing::register_lets(&body, &tctx);
+            let mctx = bctx.with_type_params(&m.type_params);
+            typing::register_sig(&mname, &m.params, m.ret.as_ref(), &body, &mctx);
+            typing::register_lets(&body, &mctx);
             let cl = Value::Closure {
                 name: Rc::from(mname.as_str()),
                 params,
@@ -471,11 +484,14 @@ pub(crate) fn define_program_into(
     // identidade QUALIFICADA do valor (`lib.P`), por isso um `struct P` homónimo do
     // chamador não pode sequestrar os métodos de um P importado.
     {
-        let field_checks = |fields: &[ayize_parser::ast::Field]| -> Vec<(String, typing::Check)> {
+        let field_checks = |fields: &[ayize_parser::ast::Field],
+                            tps: &[ayize_parser::ast::TypeParam]|
+         -> Vec<(String, typing::Check)> {
+            let ctx = tctx.with_type_params(tps);
             fields
                 .iter()
                 .map(|f| {
-                    let c = f.ty.as_ref().map(|t| tctx.resolve(t)).unwrap_or(typing::Check::Any);
+                    let c = f.ty.as_ref().map(|t| ctx.resolve(t)).unwrap_or(typing::Check::Any);
                     (f.name.clone(), c)
                 })
                 .collect()
@@ -493,7 +509,7 @@ pub(crate) fn define_program_into(
             typing::register_type(typing::qualify(&t.name), typing::TypeInfo {
                 bare: t.name.clone(),
                 env: env.clone(),
-                fields: field_checks(&t.fields),
+                fields: field_checks(&t.fields, &[]),
                 methods: methods_of(&t.name, &t.methods),
                 properties: props_of(&t.name),
             });
@@ -502,7 +518,7 @@ pub(crate) fn define_program_into(
             typing::register_type(typing::qualify(&st.name), typing::TypeInfo {
                 bare: st.name.clone(),
                 env: env.clone(),
-                fields: field_checks(&st.fields),
+                fields: field_checks(&st.fields, &st.type_params),
                 methods: methods_of(&st.name, &[]),
                 properties: props_of(&st.name),
             });
@@ -2443,6 +2459,38 @@ mod tests {
         // `find`/`any` param cedo numa fonte infinita; `for` com `break` também.
         let v = try_run("import iter\nfn main() { let mut s = 0  for x in iter.count() { if x > 4 { break }  s += x }  return (s, iter.count(1).find(fn(x) => x % 7 == 0)) }").unwrap();
         assert_eq!(value::display(&v), "(10, 7)");
+    }
+
+    // ─── F5: genéricos apagados em runtime ───
+
+    #[test]
+    fn genericos_sem_bound_aceitam_tudo_e_sombreiam_structs() {
+        // `T` sem bound aceita qualquer valor — mesmo com um `struct T` no módulo
+        // (o parâmetro de tipo sombreia o nome; sem isto, `x: T` exigia o struct).
+        let src = "struct T { a: int } fn id<T>(x: T) -> T { return x } fn main() { return (id(1), id(\"s\")) }";
+        assert_eq!(value::display(&try_run(src).unwrap()), "(1, s)");
+        let src = "struct Caixa<T> { v: T } impl Caixa<T> { fn get(self) -> T { return self.v } } \
+                   fn main() { return (Caixa { v: 1 }.get(), Caixa { v: [2] }.get()) }";
+        assert_eq!(value::display(&try_run(src).unwrap()), "(1, [2])");
+    }
+
+    #[test]
+    fn genericos_com_bound_exigem_o_contrato() {
+        let base = "contract Show { fn show(self) -> string } contract Eq2 { fn eq2(self, o) -> bool } \
+                    struct P { x: int } impl Show for P { fn show(self) -> string { return \"P\" } } ";
+        let ok = format!("{base} fn m<T: Show>(x: T) -> string {{ return x.show() }} fn main() {{ return m(P {{ x: 1 }}) }}");
+        assert_eq!(value::display(&try_run(&ok).unwrap()), "P");
+        let e = err_of(&format!("{base} fn m<T: Show>(x: T) {{ return 1 }} fn main() {{ return m(3) }}"));
+        assert!(e.contains("E0554") && e.contains("expects contract Show"), "veio: {e}");
+        // Vários bounds: o valor tem de satisfazer TODOS.
+        let e = err_of(&format!("{base} fn m<T: Show + Eq2>(x: T) {{ return 1 }} fn main() {{ return m(P {{ x: 1 }}) }}"));
+        assert!(e.contains("E0554") && e.contains("contract Show + contract Eq2"), "veio: {e}");
+        // O bound do struct chega aos métodos do `impl Caixa<T>`.
+        let e = err_of(&format!(
+            "{base} struct Caixa<T: Show> {{ v: T }} impl Caixa<T> {{ fn com(self, n: T) {{ return 1 }} }} \
+             fn main() {{ return Caixa {{ v: P {{ x: 1 }} }}.com(5) }}"
+        ));
+        assert!(e.contains("E0554") && e.contains("expects contract Show"), "veio: {e}");
     }
 
     // ─── @property / @setter (F4) ───

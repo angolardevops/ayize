@@ -408,4 +408,22 @@ mod tests {
         // retornos aninhados em if/for também contam.
         assert!(!msgs(r#"fn f(c: bool) -> bool { if c { return "s" } return true }"#).is_empty());
     }
+
+    #[test]
+    fn genericos_ligam_t_por_chamada() {
+        let g = "fn par<T>(a: T, b: T) -> [T] { return [a, b] } fn id<T>(x: T) -> T { return x } ";
+        // O mesmo `T` com primitivos diferentes é demonstrável…
+        let m = msgs(&format!("{g} fn main() {{ par(1, \"x\") }}"));
+        assert!(m.iter().any(|e| e.contains("type parameter `T` is int from an earlier argument, found string")), "{m:?}");
+        // …mas int+float alarga, e cada chamada liga de novo (sem fuga entre chamadas).
+        assert!(msgs(&format!("{g} fn main() {{ par(1, 2.5) par(\"a\", \"b\") }}")).is_empty());
+        // O retorno é instanciado: `id(3)` é int.
+        assert!(!msgs(&format!("{g} fn main() {{ let s: string = id(3) print(s) }}")).is_empty());
+        assert!(msgs(&format!("{g} fn main() {{ let n: int = id(3) print(n) }}")).is_empty());
+        // Dentro do corpo, `T` é gradual (não confunde `return 1` com `-> T`).
+        assert!(msgs("fn f<T>(x: T) -> T { return 1 }").is_empty());
+        // Um primitivo nunca satisfaz um bound de contrato.
+        let m = msgs("contract S { fn s(self) } fn f<T: S>(x: T) { print(x) } fn main() { f(3) }");
+        assert!(m.iter().any(|e| e.contains("does not satisfy the bounds of type parameter `T`")), "{m:?}");
+    }
 }

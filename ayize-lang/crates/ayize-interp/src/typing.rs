@@ -72,6 +72,8 @@ pub(crate) enum Check {
     Enum(Rc<str>),
     /// `?T`: `nil` ou `T`.
     Optional(Box<Check>),
+    /// Parâmetro de tipo com vários bounds (`T: A + B`): o valor casa TODOS.
+    AllOf(Rc<Vec<Check>>),
 }
 
 impl Check {
@@ -99,6 +101,7 @@ impl Check {
             Check::Contract { name, .. } => format!("contract {name}"),
             Check::Enum(n) => n.to_string(),
             Check::Optional(c) => format!("?{}", c.describe()),
+            Check::AllOf(cs) => cs.iter().map(Check::describe).collect::<Vec<_>>().join(" + "),
         }
     }
 
@@ -151,6 +154,7 @@ impl Check {
             },
             Check::Enum(n) => matches!(v, Value::Enum { enum_name, .. } if enum_name.as_str() == &**n),
             Check::Optional(c) => matches!(v, Value::Nil) || c.matches(v),
+            Check::AllOf(cs) => cs.iter().all(|c| c.matches(v)),
         }
     }
 }
@@ -228,6 +232,7 @@ pub(crate) fn describe_value(v: &Value) -> String {
 }
 
 /// Resolve nomes de tipo no contexto de UM módulo (os seus structs/types/contratos/enums).
+#[derive(Clone)]
 pub(crate) struct NameCtx {
     names: HashMap<String, Check>,
 }
@@ -258,6 +263,8 @@ impl NameCtx {
 
     pub(crate) fn resolve(&self, t: &Type) -> Check {
         match t {
+            // Genéricos apagados: `Caixa<int>` verifica-se como `Caixa`.
+            Type::Applied(n, _) => self.resolve(&Type::Named(n.clone())),
             Type::Named(n) => match n.as_str() {
                 "int" => Check::Int,
                 "float" => Check::Float,
@@ -297,6 +304,38 @@ impl NameCtx {
             Type::Tensor(..) => Check::Tensor,
             Type::Dyn => Check::Any,
         }
+    }
+
+    /// O contexto com os parâmetros de tipo de uma declaração genérica em escopo: `T`
+    /// SOMBREIA um tipo homónimo do módulo e resolve para os seus bounds (os genéricos
+    /// são apagados em runtime — não há monomorfização). Sem bounds, `T` aceita tudo;
+    /// com `T: A + B`, o valor tem de satisfazer cada contrato. Um bound que não é um
+    /// contrato conhecido é recusado antes de correr (sema, E0613); aqui fica gradual.
+    pub(crate) fn with_type_params<'a>(
+        &'a self,
+        tps: &[ayize_parser::ast::TypeParam],
+    ) -> std::borrow::Cow<'a, NameCtx> {
+        if tps.is_empty() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut ctx = self.clone();
+        for tp in tps {
+            let mut bounds: Vec<Check> = tp
+                .bounds
+                .iter()
+                .filter_map(|b| match self.names.get(b) {
+                    Some(c @ Check::Contract { .. }) => Some(c.clone()),
+                    _ => None,
+                })
+                .collect();
+            let c = match bounds.len() {
+                0 => Check::Any,
+                1 => bounds.remove(0),
+                _ => Check::AllOf(Rc::new(bounds)),
+            };
+            ctx.names.insert(tp.name.clone(), c);
+        }
+        std::borrow::Cow::Owned(ctx)
     }
 
     /// Sem nomes declarados (só primitivos, contentores e tipos da stdlib) — para os

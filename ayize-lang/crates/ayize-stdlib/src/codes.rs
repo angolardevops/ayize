@@ -98,6 +98,7 @@ define_codes! {
     (E0610, "parquet/arrow interop error"),
     (E0611, "invalid `@property`/`@setter` declaration in an `impl` block"),
     (E0612, "misuse of a property: assigning a read-only one, calling it like a method, or its setter returned Err"),
+    (E0613, "invalid generic type parameter"),
     (E0590, "regex: unexpected character"),
     (E0591, "regex: unbalanced `(`"),
     (E0592, "regex: trailing `\\`"),
