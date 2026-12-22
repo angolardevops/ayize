@@ -121,9 +121,13 @@ pub enum OwnedValue {
     /// partilhado por todas as tarefas, por isso o id continua válido na tarefa de
     /// destino, e a mensagem em voo mantém o canal vivo (não reciclável).
     Chan(ChanRef),
-    /// Um recurso por handle (fila `Queue`, sockets `TcpStream`/`TcpListener`/`UdpSocket`):
-    /// `(tag, id)`. O registo é global, por isso o id continua válido na tarefa de destino.
+    /// Um recurso por handle (fila `Queue`): `(tag, id)`. O registo é global, por isso o id
+    /// continua válido na tarefa de destino.
     Handle(String, usize),
+    /// Um socket (`TcpStream`/`TcpListener`/`UdpSocket`): viaja como um clone do seu dono
+    /// ([`ayize_stdlib::net::Sock`]), para que o socket só feche quando a ÚLTIMA tarefa que o
+    /// tem o largar (AEP-0032 F3).
+    Sock(std::sync::Arc<ayize_stdlib::net::Sock>),
     /// Um `Context`: atravessa como uma CÓPIA que partilha o estado (`Arc`) — cancelar do
     /// lado de quem o passou é visto pela tarefa que o recebeu, como no Go.
     Ctx(ayize_stdlib::context::Context),

@@ -6,6 +6,7 @@ pub mod conc;
 pub(crate) mod ds;
 pub mod env;
 pub mod gc;
+pub mod mem;
 pub mod eval;
 pub(crate) mod fp;
 pub(crate) mod http_serve;
@@ -995,10 +996,11 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
 
     for name in test_fns {
         let start = std::time::Instant::now();
-        let result = match lookup(&g, &name) {
+        let run = || match lookup(&g, &name) {
             Some(f) => call(f, vec![]).map(|_| ()).map_err(|e| e.into_message()),
             None => Err("test function vanished".to_string()),
         };
+        let result = with_leak_check(run);
         let ms = start.elapsed().as_millis() as u64;
         let (passed, error) = match result {
             Ok(()) => (true, None),
@@ -1019,6 +1021,18 @@ pub fn try_run_tests_v2(path: &Path) -> Result<Vec<TestOutcomeV2>, String> {
         kind: r.kind.to_string(),
         fuzz_cases: r.fuzz_cases,
     }).collect())
+}
+
+/// Corre um teste; com `ayize test --leaks` (AEP-0032 F2), um teste que passou mas deixou
+/// contentores em ciclos falha com E0584.
+pub(crate) fn with_leak_check(run: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if !gc::leak_check() {
+        return run();
+    }
+    match gc::count_leaks(run) {
+        (Ok(()), n) if n > 0 => Err(gc::leak_message(n)),
+        (r, _) => r,
+    }
 }
 
 /// O resultado de um benchmark: `(nome, Ok(nanos_por_iteração) | Err(mensagem))`.

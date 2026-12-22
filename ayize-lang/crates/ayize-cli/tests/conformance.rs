@@ -29,6 +29,8 @@ fn conformance_suite() {
             .arg(az)
             // O limiar GPU do ambiente do utilizador não pode mudar o resultado da suite.
             .env_remove("AYIZE_GPU_THRESHOLD")
+            // Nem a saída de emergência do colector de ciclos: a suite testa a omissão.
+            .env_remove("AYIZE_GC")
             .output()
             .unwrap_or_else(|e| panic!("failed to launch {}: {e}", az.display()));
         let stdout = String::from_utf8_lossy(&out.stdout);

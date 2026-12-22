@@ -158,7 +158,10 @@ pub(crate) fn serve(args: &[Value]) -> Result<Value, String> {
             Err(e) => return Ok(err_val(format!("http.serve: bind {addr} failed: {e}"))),
         },
         Some(Value::Object { type_name, data }) if type_name.as_str() == "TcpListener" => {
-            let id = data.downcast_ref::<usize>().copied().ok_or_else(|| err(Code::E0531, USAGE))?;
+            let id = data
+                .downcast_ref::<std::sync::Arc<ayize_stdlib::net::Sock>>()
+                .map(|s| s.id())
+                .ok_or_else(|| err(Code::E0531, USAGE))?;
             match ayize_stdlib::net::listener(id) {
                 Ok(l) => l,
                 Err(e) => return Ok(err_val(format!("http.serve: {e}"))),

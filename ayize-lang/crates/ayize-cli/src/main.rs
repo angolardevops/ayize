@@ -80,7 +80,13 @@ enum Cmd {
         check: bool,
     },
     /// Corre as funções `fn test_*()` de um ficheiro .az.
-    Test { ficheiro: Option<String> },
+    Test {
+        ficheiro: Option<String>,
+        /// Falha um teste que deixe contentores vivos em ciclos (inalcançáveis) quando acaba
+        /// (AEP-0032; erro E0584). Liga o colector de ciclos mesmo com `AYIZE_GC=0`.
+        #[arg(long)]
+        leaks: bool,
+    },
     /// Serve documentação no browser.
     /// `ayize serve doc`         — documentação da linguagem (referência + stdlib).
     /// `ayize serve dev`         — internals Rust (como a Ayize é construída).
@@ -193,7 +199,12 @@ enum Cmd {
     },
 }
 
+/// Conta os bytes vivos do processo: `live_bytes`/`peak_bytes` de `runtime.stats()` (AEP-0032).
+#[global_allocator]
+static GLOBAL: ayize_interp::mem::Counting = ayize_interp::mem::Counting;
+
 fn main() -> ExitCode {
+    ayize_interp::mem::mark_installed();
     // Hardening (H1): silencia o printer de panic do Rust para que NENHUM detalhe
     // interno (`crates/...:linha`) vaze para o utilizador. Os erros do programa
     // Ayize chegam sempre por `RuntimeError` com código; um panic é um bug NOSSO
@@ -225,7 +236,10 @@ fn main() -> ExitCode {
         Cmd::Check { ficheiro } => with_entry(ficheiro, cmd_check),
         Cmd::Fmt { ficheiro, check } => with_entry(ficheiro, |p| cmd_fmt(p, check)),
         Cmd::Fix { ficheiro, check } => with_entry(ficheiro, |p| cmd_fix(p, check)),
-        Cmd::Test { ficheiro } => with_entry(ficheiro, cmd_test),
+        Cmd::Test { ficheiro, leaks } => {
+            ayize_interp::gc::set_leak_check(leaks);
+            with_entry(ficheiro, cmd_test)
+        }
         Cmd::Serve { what, port, az } => cmd_serve(&what, port, az),
         Cmd::Completions { shell } => cmd_completions(&shell),
         Cmd::Repl => cmd_repl(),
