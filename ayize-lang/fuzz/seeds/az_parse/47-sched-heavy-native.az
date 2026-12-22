@@ -1,0 +1,35 @@
+// Uma computação nativa PESADA (um `@` grande, `gpt.train`) já não segura o token do
+// escalonador (auditoria 2026-12): enquanto o matmul corre fora do token, as outras
+// tarefas executáveis avançam. É determinista: as tarefas prontas no instante em que
+// o matmul começa recebem o token LOGO (round-robin), antes de `main` retomar.
+import linalg
+
+fn vigia(arranque, feito) {
+    let n = <- arranque
+    feito <- n + 1
+}
+
+fn main() {
+    // CPU f64 exacto (o resultado não depende de haver GPU).
+    let limiar = linalg.set_gpu_threshold(1073741824)
+    let arranque = chan(1)
+    let feito = chan(1)
+    spawn vigia(arranque, feito)
+    let a = linalg.full([256, 256], 0.5)
+    let b = linalg.full([256, 256], 2.0)
+    arranque <- 41  // `vigia` fica executável; `main` não cede aqui
+    let c = a @ b  // 256³ MACs ≥ conc::HEAVY_MACS → corre fora do token
+    select {
+        case v = <- feito: {
+            print("vigia correu durante o matmul:", v)
+        }
+        default: {
+            print("vigia bloqueada pelo matmul")
+        }
+    }
+    print(c.sum())
+    // um matmul pequeno continua no token (sem custo de troca): nada muda.
+    let p = linalg.full([4, 4], 1.0)
+    print((p @ p).sum())
+    linalg.set_gpu_threshold(limiar)
+}

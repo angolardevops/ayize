@@ -37,19 +37,27 @@ malicioso → pânico/leitura fora-de-limites/DoS).
     (`tokenizer.json`, HuggingFace) — corrompendo as *fixtures* reais.
   - **JSON** (parse + `repair` de saída de LLM).
   - **regex** (compilação + correspondência) e os tokenizers internos (minbpe/char).
+- **Fuzzing com cobertura guiada (cargo-fuzz), todas as noites no CI:** além destes testes
+  deterministas, os parsers de ficheiro e o lexer+parser de `.az` têm alvos libFuzzer em
+  `ayize-lang/fuzz/` (lista e limites em "O que ainda NÃO está coberto", abaixo).
 - **Tetos de recurso (anti-DoS):** profundidade de recursão (`MAX_CALL_DEPTH`),
   profundidade de aninhamento em JSON/YAML/TOML, tamanho máximo de corpo HTTP, limites de
   *overflow* e ciclos em B-trees/cadeias. No **regex**: teto de profundidade de grupos
   aninhados (`MAX_REGEX_DEPTH`, contra *stack overflow* na compilação e no motor), teto de
-  expansão dos quantificadores `{n,m}` (`MAX_REPEAT`, contra OOM ao desugar) e **orçamento
-  de passos** no *backtracker* de capturas (anti-ReDoS — devolve `None`, não bloqueia).
+  expansão dos quantificadores `{n,m}` (`MAX_REPEAT`, contra OOM ao desugar), teto do
+  programa compilado (`MAX_PROG` = 100 000 instruções) e um **orçamento global de passos**
+  por operação no motor de correspondência (Pike VM), que dá `E0588` em vez de bloquear.
 - **Defesa SSRF:** o cliente `http` recusa, por omissão, alvos internos (loopback, redes
   privadas, link-local incl. o IP de metadata da cloud, CGNAT `100.64.0.0/10`, multicast,
   reservados), também quando o IPv4 vem embutido num IPv6 (`::ffff:`, NAT64, 6to4). Os
   sockets crus (`net`) e os drivers SQL **não** passam por esta guarda.
 - **HTTP sem injecção nem truncagem:** CR/LF/NUL em método, cabeçalhos ou URL são recusados
-  antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` tem
-  timeouts por leitura/pedido e tecto de 8 MiB (é single-thread: não serve tráfego público).
+  antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` dá uma
+  tarefa a cada ligação (um cliente lento não pára os outros), com tecto de ligações (`503`),
+  timeouts de inactividade e por pedido (anti slow-loris), tectos de cabeçalho (64 KiB) e corpo
+  (8 MiB), `Content-Length` contraditório e `Transfer-Encoding` no pedido recusados (anti
+  request smuggling), cabeçalhos de resposta validados contra CR/LF, e os erros do handler
+  vão para o stderr — nunca para o cliente. Não tem TLS: em público, põe um proxy à frente.
 - **Dependências git:** URLs e refs (incluindo de dependências transitivas e tags do remoto)
   são validados antes de chegar ao `git` (nada começado por `-`, sem `..`, só esquemas
   conhecidos), com `--` antes do URL e os transportes `ext::`/`fd::` desligados.
@@ -116,19 +124,42 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   `O_EXCL`); em Linux o binário é PIE com `relro`, `now` e `noexecstack`; o linker é `$CC` ou
   `cc`, sem cadeia de alternativas.
 
-- **Fuzzing contínuo em CI / com cobertura guiada:** os testes de *fuzz* dos parsers são
-  deterministas e **bounded** (poucos milhares de iterações, inputs pequenos, para o
-  `cargo test` ficar rápido) — não substituem uma campanha contínua estilo
-  cargo-fuzz/AFL com *coverage feedback* nem uma auditoria de segurança formal. É um
-  esforço em curso (ver AEP de hardening planeado).
-- **Regex e *hangs* (não-pânicos):** o motor principal de correspondência é baseado em
-  conjuntos (estilo Thompson) — **sem** *backtracking* catastrófico — e a captura de
-  grupos tem orçamento de passos; os caps de profundidade/repetição travam OOM e
-  *stack overflow*. Mas: (a) `catch_unwind` **não apanha hangs**, por isso o *fuzz* de
-  regex usa padrões e textos deliberadamente pequenos; (b) com padrão e texto ambos
-  grandes, a simulação de conjuntos é polinomial (não exponencial) mas pode ainda ser
-  pesada — não há, hoje, um limite de tempo/passos global no motor de conjuntos. Cabe ao
-  chamador não compilar padrões não-confiáveis contra textos enormes.
+- **Fuzzing com cobertura guiada — o que cobre e o que não cobre:** há alvos cargo-fuzz
+  (libFuzzer + AddressSanitizer, em `ayize-lang/fuzz/`) para JSON (incl. `repair`), TOML,
+  YAML, CSV, GGUF, ONNX (`parse` + `run`), safetensors, checkpoints (`load_state` e os
+  conversores HF Llama/GPT-2), o lexer+parser de `.az`, SentencePiece, BPE (`tokenizer.json`)
+  e o leitor SQLite. O workflow `fuzz.yml` corre cada alvo **15 min por noite** (e 60 s num
+  PR que mexa nos parsers), com o corpus guardado entre noites. Isto é fuzzing **periódico e
+  com tempo limitado**, não uma campanha contínua (sem OSS-Fuzz/ClusterFuzz, sem
+  máquinas dedicadas): erros raros que precisam de muitas horas de CPU podem ainda não ter
+  aparecido. A montagem (2026-12, ~6 min por alvo) encontrou dois bugs que os testes
+  deterministas não apanhavam, ambos corrigidos com teste de regressão: (1) o leitor SQLite
+  alocava o tamanho de payload declarado no ficheiro (≈5×10¹⁸ bytes → *abort*, que o
+  `catch_unwind` não apanha); (2) o conversor HF Llama indexava fora dos limites quando a
+  largura do `q_proj`/`k_proj` não era `n_heads·head_dim` (pânico), e com `head_dim` ímpar
+  deixava colunas a zero em silêncio. **Fora** dos alvos:
+  o resto do pipeline de `.az` (sema, typeck, interpretador — só lexer e parser são
+  fuzzados), os protocolos de rede (HTTP, TLS, Postgres/MySQL), regex, imagem, Arrow/Parquet.
+  O fuzzer só detecta pânico, *abort*, erro de memória, *timeout* (>10 s) e OOM (>2 GiB);
+  um resultado errado mas sem crash só é apanhado nas propriedades de *round-trip*
+  verificadas (JSON, CSV, safetensors). Também não há auditoria de segurança formal.
+- **Regex e *hangs* (não-pânicos):** o motor é uma Pike VM (simulação de Thompson numa
+  só passagem, a que `find`, `captures`, `find_all`, `replace_all` e `split` partilham) —
+  **sem** *backtracking*, por isso sem ReDoS exponencial; os caps de profundidade,
+  repetição e tamanho do programa travam OOM e *stack overflow* na compilação. Cada
+  operação tem ainda um **orçamento global de passos**: `16 × (len(texto) + 1) ×
+  len(programa)`, com um piso de 10⁷ passos. Uma só passagem nunca o esgota; o que ele
+  trava é o caso **quadrático** das operações que repetem a procura (`find_all`,
+  `replace_all`, `split` com, p.ex., `.*b|a` sobre `"aaaa…"`, em que cada procura varre o
+  texto até ao fim). Esgotado, a operação falha com o erro de runtime `E0588` — nunca um
+  resultado truncado em silêncio. Limites que ficam: (a) o orçamento é **proporcional**,
+  não absoluto: garante trabalho linear no texto por operação, mas `texto × padrão`
+  continua a ser o custo de uma passagem, e um padrão perto do teto de 100 000
+  instruções sobre um texto de vários MiB ainda demora; não há limite de **tempo** de
+  relógio. Para padrões não-confiáveis num servidor, limite também o tamanho do texto.
+  (b) `E0588` é um erro de runtime (termina a tarefa), não um `Result` que o programa
+  `.az` possa tratar. (c) `catch_unwind` **não apanha hangs**, por isso o *fuzz* de regex
+  usa padrões e textos deliberadamente pequenos.
 - **Sandbox de capacidades:** `os.exec`/`fs`/`net` dão acesso ao sistema; um programa
   `.az` confiável tem o poder do utilizador que o corre. Não há ainda um modo *sandbox*
   que restrinja capacidades por política.
@@ -137,7 +168,10 @@ malicioso → pânico/leitura fora-de-limites/DoS).
 
 ## Roteiro de hardening (planeado)
 
-1. *Fuzzing* sistemático de **todos** os parsers de formato (cargo-fuzz/AFL-style), em CI.
+1. *Fuzzing* com cobertura guiada: **feito** para os parsers de ficheiro e o lexer+parser
+   de `.az` (cargo-fuzz, nightly no CI — ver acima). Falta: alvos para os protocolos de rede
+   (HTTP, Postgres/MySQL), regex, sema/typeck/interpretador de `.az`, e uma campanha
+   contínua de verdade (p.ex. OSS-Fuzz) em vez de 15 min por alvo e por noite.
 2. Auditoria de **cobertura de testes por builtin** (cada módulo: caminho feliz + erros +
    limites + segurança).
 3. Painel `ayize-code-review` focado em segurança (perspetiva Graydon) a cada release.

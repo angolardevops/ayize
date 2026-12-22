@@ -2308,9 +2308,16 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     })
                     .collect(),
                 Value::Set(s) => s.borrow().to_vec(),
+                // Deque: snapshot da frente para trás (mutá-la no corpo não afecta a volta).
+                Value::Object { ref type_name, ref data } if type_name.as_str() == "Deque" => {
+                    match data.downcast_ref::<crate::ds::DequeCell>() {
+                        Some(d) => crate::ds::deque_items(d),
+                        None => return Err(rt(Code::E0504, "bad Deque")),
+                    }
+                }
                 other => {
                     return Err(rt(Code::E0504,
-                        format!("`for` only iterates over lists, maps and sets, but this is {}", type_name(&other)),
+                        format!("`for` only iterates over lists, maps, sets and deques, but this is {}", type_name(&other)),
                     ))
                 }
             };

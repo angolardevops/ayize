@@ -1,0 +1,17 @@
+# comentário
+title = "Ayize"
+version = 3
+pi = 3.14159
+ok = true
+when = 2026-12-21T10:00:00Z
+list = [1, 2, [3, "x"]]
+inline = { a = 1, b = "two" }
+
+[server]
+host = "localhost"
+ports = [8000, 8001]
+
+[[model.layers]]
+name = "attn"
+'''multi
+line''' = 'literal'

@@ -1,0 +1,97 @@
+name: fuzz
+
+# Fuzzing com cobertura guiada (cargo-fuzz / libFuzzer) dos parsers de input não-confiável.
+# Complementa o job `fuzz-smoke` do ci.yml (testes `fuzz_*` deterministas e bounded, a cada
+# PR): aqui o libFuzzer muta com *coverage feedback*, por tempo limitado, e o corpus
+# descoberto passa de uma noite para a seguinte (actions/cache).
+#
+# - Nightly (cron): cada alvo corre FUZZ_SECS segundos.
+# - PR que mexa em fuzz/, nos parsers ou neste ficheiro: corrida curta (60 s/alvo), só para
+#   garantir que os alvos compilam e não há crash óbvio.
+# - Manual (workflow_dispatch): duração à escolha.
+# Um crash faz o job falhar e o input fica no artefacto `fuzz-crashes-<alvo>`
+# (reproduzir com `cargo +nightly fuzz run <alvo> <ficheiro>` — ver ayize-lang/fuzz/README.md).
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # 03:17 UTC, todas as noites
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: "segundos por alvo"
+        required: false
+        default: "600"
+  pull_request:
+    branches: [main]
+    paths:
+      - "ayize-lang/fuzz/**"
+      - "ayize-lang/crates/ayize-lexer/**"
+      - "ayize-lang/crates/ayize-parser/**"
+      - "ayize-lang/crates/ayize-stdlib/src/**"
+      - ".github/workflows/fuzz.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    working-directory: ayize-lang/fuzz
+
+jobs:
+  fuzz:
+    name: fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - json
+          - toml
+          - yaml
+          - csv
+          - gguf
+          - onnx
+          - safetensors
+          - checkpoint
+          - az_parse
+          - spm
+          - bpe
+          - sqlite
+    env:
+      FUZZ_SECS: ${{ github.event_name == 'pull_request' && '60' || github.event.inputs.seconds || '900' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ayize-lang/fuzz
+          key: ${{ matrix.target }}
+      # Corpus acumulado entre corridas: restaura o mais recente deste alvo e grava um novo
+      # no fim (as chaves do actions/cache são imutáveis, daí o run_id).
+      - uses: actions/cache@v4
+        with:
+          path: ayize-lang/fuzz/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: cargo fuzz run ${{ matrix.target }} (${{ env.FUZZ_SECS }}s)
+        run: SECS="$FUZZ_SECS" ./run.sh "${{ matrix.target }}"
+      - name: guardar crashes
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes-${{ matrix.target }}
+          path: ayize-lang/fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+          retention-days: 30

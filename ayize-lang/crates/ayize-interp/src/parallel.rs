@@ -154,14 +154,29 @@ pub fn par_map(args: &[Value]) -> Result<Value, String> {
     // Os dados das workers são `SendValue` — nada do env da tarefa é partilhado.
     let results: Vec<Result<SendValue, String>> = crate::conc::blocking(|| std::thread::scope(|scope| {
         let mut handles = Vec::new();
+        // O SO pode recusar a thread (tecto de threads, memória): erro-valor com a
+        // causa, não um `.expect` que se apresentava como pânico do interpretador.
+        // As workers já criadas terminam normalmente (o `scope` junta-as).
+        let mut refused = None;
         for chunk in elems.chunks(per) {
-            let h = std::thread::Builder::new()
+            match std::thread::Builder::new()
                 .stack_size(crate::eval::EVAL_STACK)
                 .spawn_scoped(scope, move || run_chunk(sf, chunk))
-                .expect("spawn parallel.map worker");
-            handles.push(h);
+            {
+                Ok(h) => handles.push(h),
+                Err(e) => {
+                    refused = Some(format!(
+                        "parallel.map: cannot create a worker thread: {}",
+                        crate::sched::thread_spawn_failure(&e)
+                    ));
+                    break;
+                }
+            }
         }
         let mut out = Vec::with_capacity(n);
+        if let Some(msg) = refused {
+            out.push(Err(msg));
+        }
         for h in handles {
             // Um panic do worker vira erro explícito (não fica silencioso).
             match h.join() {
@@ -564,7 +579,7 @@ pub(crate) fn go(f: &Value) -> Result<usize, String> {
                 Err(c) => Err(c.into_message()),
             }
         })
-        .map_err(|e| format!("go: failed to create the task's thread: {e}"))?;
+        .map_err(|e| format!("go: cannot create the task's thread: {}", crate::sched::thread_spawn_failure(&e)))?;
     let mut t = tlock();
     let id = t.next_id;
     t.next_id += 1;
