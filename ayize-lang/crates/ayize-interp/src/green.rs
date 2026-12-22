@@ -67,7 +67,7 @@ unsafe impl Send for PooledStack {}
 
 /// Quantas stacks de tarefas terminadas se guardam para reutilizar: `spawn` em ciclo não
 /// faz `mmap`/`munmap` a cada tarefa. As páginas já tocadas de uma stack reciclada
-/// continuam residentes (não há `madvise`), por isso o pool é pequeno.
+/// continuam residentes (não se devolvem ao kernel), por isso o pool é pequeno.
 const STACK_POOL: usize = 64;
 
 /// Tamanho reservado (virtual) da stack de cada corrotina. Tem de caber o
@@ -102,7 +102,7 @@ impl GreenPool {
     pub(crate) fn stack(&mut self) -> std::io::Result<DefaultStack> {
         match self.stacks.pop() {
             Some(PooledStack(s)) => Ok(s),
-            None => DefaultStack::new(STACK_SIZE),
+            None => new_stack(),
         }
     }
 
@@ -111,6 +111,69 @@ impl GreenPool {
             self.stacks.push(PooledStack(s));
         }
     }
+}
+
+/// Reserva a stack de uma tarefa nova.
+///
+/// Em Linux, com o THP em `always` (o valor por omissão de muitas distribuições), o kernel
+/// promove a *huge pages* de 2 MiB stacks que só usam alguns KiB: com 100 000 tarefas, ~100
+/// stacks ficavam com 2 MiB residentes cada (~2 KiB por tarefa em média). `MADV_NOHUGEPAGE`
+/// mantém cada stack nas páginas que toca. Falhar o `madvise` não é erro: só se perde a
+/// poupança.
+fn new_stack() -> std::io::Result<DefaultStack> {
+    let stack = DefaultStack::new(STACK_SIZE)?;
+    #[cfg(target_os = "linux")]
+    {
+        use corosensei::stack::Stack;
+        let start = stack.limit().get();
+        let len = stack.base().get() - start;
+        // SAFETY: `[start, start + len)` é exactamente o `mmap` desta `DefaultStack` (o
+        // `limit` inclui a página de guarda), que ainda não tem nenhuma corrotina; o
+        // `madvise` só muda a política de huge pages, não o conteúdo nem as permissões.
+        unsafe {
+            libc::madvise(start as *mut libc::c_void, len, libc::MADV_NOHUGEPAGE);
+        }
+    }
+    Ok(stack)
+}
+
+/// Explica porque é que o sistema recusou a stack de uma tarefa `green`.
+///
+/// Em Linux, cada stack gasta dois mapeamentos (a stack e a página de guarda), e o kernel
+/// limita os mapeamentos por processo a `vm.max_map_count` (65 530 em várias
+/// distribuições, ~32 000 tarefas vivas). O `mmap` falha então com `ENOMEM`, que não se
+/// distingue de falta de espaço de endereços: compara-se o número de mapeamentos do
+/// processo com o limite.
+pub(crate) fn stack_refused_msg(e: &std::io::Error) -> String {
+    #[cfg(target_os = "linux")]
+    if let Some(msg) = max_map_count_msg(e) {
+        return msg;
+    }
+    format!(
+        "not enough address space for its stack ({e}): each green task reserves {} MiB (virtual). Raise `ulimit -v`, or keep fewer tasks alive at the same time",
+        STACK_SIZE / (1024 * 1024)
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn max_map_count_msg(e: &std::io::Error) -> Option<String> {
+    if e.raw_os_error() != Some(libc::ENOMEM) {
+        return None;
+    }
+    let limit: usize = std::fs::read_to_string("/proc/sys/vm/max_map_count")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let maps = std::fs::read_to_string("/proc/self/maps").ok()?.lines().count();
+    // Folga: o `mmap` falhado pode ter sido o primeiro de dois, e o glibc também mapeia.
+    if maps + 64 < limit {
+        return None;
+    }
+    Some(format!(
+        "the kernel's limit on memory mappings was reached ({e}): the process has {maps} mappings and `vm.max_map_count` is {limit}; each green task uses 2, so at most ~{} tasks can be alive at the same time. Raise the limit (`sudo sysctl -w vm.max_map_count=262144`), or keep fewer tasks alive",
+        limit / 2
+    ))
 }
 
 /// Cria a corrotina da tarefa `id`. Só começa a correr quando um driver a retomar, o
@@ -230,4 +293,43 @@ pub(crate) fn reap(parked: HashMap<usize, SendCoroutine>) {
     // Sem thread, as corrotinas ficam por largar: a memória volta ao SO quando o processo
     // sair, que é o que está a acontecer.
     drop(reaped);
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_recusada_sem_limite_de_mapeamentos_fala_de_espaco_de_enderecos() {
+        // Longe do `vm.max_map_count`, um ENOMEM é falta de espaço de endereços.
+        let e = std::io::Error::from_raw_os_error(libc::ENOMEM);
+        assert!(stack_refused_msg(&e).contains("address space"), "{}", stack_refused_msg(&e));
+        let e = std::io::Error::from_raw_os_error(libc::EAGAIN);
+        assert!(stack_refused_msg(&e).contains("address space"));
+    }
+
+    #[test]
+    fn stacks_sem_huge_pages() {
+        use corosensei::stack::Stack;
+        let s = new_stack().expect("stack");
+        let start = s.limit().get();
+        let maps = std::fs::read_to_string("/proc/self/smaps").expect("smaps");
+        let mut in_stack = false;
+        let mut seen = false;
+        for l in maps.lines() {
+            if let Some((range, _)) = l.split_once(' ') {
+                if let Some((a, _)) = range.split_once('-') {
+                    if let Ok(a) = usize::from_str_radix(a, 16) {
+                        in_stack = a == start || a == start + 4096;
+                        continue;
+                    }
+                }
+            }
+            if in_stack && l.starts_with("VmFlags:") {
+                assert!(l.contains(" nh"), "stack sem `nh` (MADV_NOHUGEPAGE): {l}");
+                seen = true;
+            }
+        }
+        assert!(seen, "stack não encontrada em /proc/self/smaps");
+    }
 }

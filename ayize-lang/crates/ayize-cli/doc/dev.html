@@ -449,7 +449,8 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   ~6 000, o tecto <code>kern.num_taskthreads</code>). Por tarefa parada: uma página de stack de
   16 KiB (usa 7,7 KiB), ~4 KiB de heap e, fora do RSS, uma tabela de páginas do kernel de 16 KiB,
   porque cada stack reserva 128 MiB num sítio próprio. Só a stack põe um piso de 1,6 GB em macOS
-  arm64, onde as páginas são de 16 KiB;</li>
+  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 1,0 s e 18,5 KiB de RSS
+  por tarefa (stack 12 KiB, heap ~6,4 KiB), mais 4,5 KiB de tabelas de páginas;</li>
   <li>ping-pong de 100 000 idas-e-voltas entre duas tarefas: 0,51 s → 0,06 s;</li>
   <li>ping-pong entre <code>main</code> e uma tarefa: igual (0,26 s), porque a <code>main</code> não é
   corrotina;</li>
@@ -462,7 +463,12 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   antes, cada tarefa copiava a AST de todas as funções do programa ao construir o seu env. Os
   builtins (<code>print</code>, <code>len</code>, …) vêm de uma tabela estática
   (<code>crate::builtin</code>), consultada depois do env global, e não de entradas no env de cada
-  tarefa. Um pânico
+  tarefa. Em Linux, cada stack leva <code>madvise(MADV_NOHUGEPAGE)</code>: com o THP em
+  <code>always</code>, o kernel promovia a huge pages de 2 MiB stacks que usam 12 KiB (~2 KiB por
+  tarefa em média, com 100 000). Cada stack gasta dois mapeamentos (stack e página de guarda);
+  quando o <code>mmap</code> falha perto do <code>vm.max_map_count</code>, o E0575 nomeia esse limite
+  (<code>green::stack_refused_msg</code>), porque o <code>ENOMEM</code> é o mesmo da falta de espaço de
+  endereços. Um pânico
   dentro de uma corrotina é apanhado pelo driver e contado (E0583). Quando a <code>main</code>
   termina, as corrotinas suspensas são largadas numa thread à parte.
 </p>

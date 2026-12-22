@@ -715,9 +715,9 @@ impl Scheduler {
             Err(e) => {
                 g.remove(id);
                 Err(format!(
-                    "{}: cannot create the `spawn` task: not enough address space for its stack ({e}): each green task reserves {} MiB (virtual). Raise `ulimit -v`, or keep fewer tasks alive at the same time",
+                    "{}: cannot create the `spawn` task: {}",
                     crate::codes::Code::E0575.as_str(),
-                    crate::green::STACK_SIZE / (1024 * 1024)
+                    crate::green::stack_refused_msg(&e)
                 ))
             }
         }

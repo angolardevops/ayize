@@ -369,6 +369,7 @@ dependencies = [
  "ayize-stdlib",
  "corosensei",
  "criterion",
+ "libc",
  "rustls",
 ]
 
