@@ -980,10 +980,7 @@ impl Scheduler {
                 }
             }
         }
-        let cv = g.cv_of(me);
-        while g.current != me && !g.shutdown {
-            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
+        g = self.park(g, me);
         g.set_wait(me, Wait::None);
         if g.shutdown {
             return (g, false);
@@ -1008,10 +1005,7 @@ impl Scheduler {
             return true;
         };
         g.give_token(n);
-        let cv = g.cv_of(me);
-        while g.current != me && !g.shutdown {
-            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
+        g = self.park(g, me);
         !g.shutdown
     }
 
@@ -1043,6 +1037,9 @@ impl Scheduler {
         g.set_wait(me, Wait::None);
         let cv = g.cv_of(me);
         g.returning.insert(me);
+        // A tarefa não corre enquanto espera pela vez: o seu estado sai da thread (ver
+        // `park`) e volta quando a retoma.
+        let saved = crate::task_ctx::take();
         let out = loop {
             if g.shutdown {
                 break ExternalWaitOutcome::Shutdown;
@@ -1057,7 +1054,28 @@ impl Scheduler {
             g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
         };
         g.returning.remove(&me);
+        drop(g);
+        drop(crate::task_ctx::install(saved));
         out
+    }
+
+    /// Espera até a tarefa `me` voltar a ter o token (ou haver `shutdown`).
+    ///
+    /// Enquanto espera, o seu estado de avaliador (`TaskCtx`) sai da thread e volta no
+    /// fim (AEP-0029 F1): é a troca de contexto que as green threads (F2) vão fazer, já
+    /// exercitada em cada passagem do token. Sobre OS-threads a tarefa volta à mesma
+    /// thread, por isso o resultado é o mesmo; o ganho é provar desde já que nenhum
+    /// `borrow` desse estado atravessa uma passagem do token (`task_ctx::take`).
+    fn park<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
+        let saved = crate::task_ctx::take();
+        let cv = g.cv_of(me);
+        while g.current != me && !g.shutdown {
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        // O estado que a thread tinha enquanto a tarefa esperou é o de uma tarefa nova
+        // (nada corre nesta thread entretanto): descartá-lo é largar valores vazios.
+        drop(crate::task_ctx::install(saved));
+        g
     }
 
     /// Próxima tarefa executável depois de `me` (round-robin determinista por ordem
