@@ -1,0 +1,11 @@
+// A aridade errada de um construtor de enum falha sempre em runtime (E0579); agora o
+// `ayize check` apanha-a antes de correr, com o mesmo código.
+enum Forma {
+    Circulo(float)
+    Vazio
+}
+
+fn main() {
+    let f = Circulo(1.0, 2.0)
+    print(f)
+}
