@@ -1,0 +1,9 @@
+import time
+fn slow() {
+    time.sleep(2.0)
+    print("child finished")
+}
+fn main() {
+    spawn slow()
+    print("main exits")
+}

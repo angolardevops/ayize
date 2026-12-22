@@ -76,6 +76,12 @@ pub(crate) struct TaskCtx {
     /// Endereço do `Yielder` da corrotina desta tarefa (backend `green`, AEP-0029 F2);
     /// `0` se a tarefa não for uma corrotina (`main`, ou o backend `threads`).
     pub(crate) yielder: Cell<usize>,
+    /// Depurador (`ayize debug`): a pilha desta tarefa, o ficheiro em carregamento, os
+    /// corpos que o env dela registou, e se o cliente está a avaliar uma expressão.
+    pub(crate) debug_frames: RefCell<Vec<crate::debug::LocalFrame>>,
+    pub(crate) debug_loading_file: RefCell<Option<Rc<str>>>,
+    pub(crate) debug_body_file: RefCell<FixedMap<usize, Rc<str>>>,
+    pub(crate) debug_in_eval: Cell<bool>,
 }
 
 impl TaskCtx {
@@ -93,6 +99,10 @@ impl TaskCtx {
             module: RefCell::new(Vec::new()),
             test_path: RefCell::new(Vec::new()),
             yielder: Cell::new(0),
+            debug_frames: RefCell::new(Vec::new()),
+            debug_loading_file: RefCell::new(None),
+            debug_body_file: RefCell::new(fixed_map()),
+            debug_in_eval: Cell::new(false),
         }
     }
 }
@@ -153,6 +163,10 @@ pub struct TaskState {
     module: Vec<String>,
     test_path: Vec<String>,
     yielder: usize,
+    debug_frames: Vec<crate::debug::LocalFrame>,
+    debug_loading_file: Option<Rc<str>>,
+    debug_body_file: FixedMap<usize, Rc<str>>,
+    debug_in_eval: bool,
     /// Campos que não foi possível trocar, porque alguém segurava um `borrow`. Ficaram
     /// na thread: [`install`] não os toca. Ver [`take`].
     held: Vec<&'static str>,
@@ -195,6 +209,10 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(types);
     refcell!(module);
     refcell!(test_path);
+    refcell!(debug_frames);
+    refcell!(debug_loading_file);
+    refcell!(debug_body_file);
+    s.debug_in_eval = t.debug_in_eval.replace(s.debug_in_eval);
     s.outside_token = t.outside_token.replace(s.outside_token);
     s.yield_ticks = t.yield_ticks.replace(s.yield_ticks);
     s.call_depth = t.call_depth.replace(s.call_depth);

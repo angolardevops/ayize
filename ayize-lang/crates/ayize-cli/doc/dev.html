@@ -196,11 +196,11 @@
   <tr><td><code>ayize-parser</code></td><td>Parser Pratt + recursive descent → AST</td><td><code>ast.rs</code>, <code>expr.rs</code>, <code>stmt.rs</code></td></tr>
   <tr><td><code>ayize-sema</code></td><td>Análise semântica: resolução de nomes, retornos, contratos, dead code</td><td><code>resolver.rs</code>, <code>returns.rs</code>, <code>contracts.rs</code>, <code>deadcode.rs</code></td></tr>
   <tr><td><code>ayize-typeck</code></td><td>Type-checker gradual + shape-check de tensores</td><td><code>check.rs</code>, <code>infer.rs</code>, <code>shape.rs</code>, <code>ty.rs</code></td></tr>
-  <tr><td><code>ayize-interp</code></td><td>Avaliador tree-walking + CSP scheduler</td><td><code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code> (≈ 7 kloc)</td></tr>
+  <tr><td><code>ayize-interp</code></td><td>Avaliador tree-walking + CSP scheduler</td><td><code>eval.rs</code>, <code>value.rs</code>, <code>env.rs</code>, <code>sched.rs</code>, <code>conc.rs</code>, <code>modules.rs</code>, <code>debug.rs</code> (motor do depurador: um hook por statement, desligado = um <code>load</code> atómico) (≈ 7 kloc)</td></tr>
   <tr><td><code>ayize-stdlib</code></td><td>Stdlib de IA e utilitários (autograd, GPT, linalg, …)</td><td><code>autograd.rs</code>, <code>gpt.rs</code>, <code>nn.rs</code>, <code>linalg.rs</code></td></tr>
   <tr><td><code>ayize-hal</code></td><td>Hardware Abstraction Layer: trait <code>Device</code> + CPU/wgpu/CUDA</td><td><code>lib.rs</code>, <code>wgpu_device.rs</code>, <code>cuda_device.rs</code>, <code>detect.rs</code></td></tr>
   <tr><td><code>ayize-compiler</code></td><td>MIR tipada + lowering AST→MIR + codegen LLVM (JIT/AOT)</td><td><code>mir.rs</code>, <code>lower.rs</code>, <code>llvm.rs</code>, <code>eval_mir.rs</code></td></tr>
-  <tr><td><code>ayize-cli</code></td><td>Toolchain: todos os subcomandos (<code>run</code>, <code>repl</code>, <code>serve</code>, …)</td><td><code>main.rs</code>, <code>fmt.rs</code>, <code>pkg/</code></td></tr>
+  <tr><td><code>ayize-cli</code></td><td>Toolchain: todos os subcomandos (<code>run</code>, <code>repl</code>, <code>serve</code>, …)</td><td><code>main.rs</code>, <code>fmt.rs</code>, <code>dap.rs</code> (adaptador DAP do <code>ayize debug --dap</code>), <code>pkg/</code></td></tr>
   <tr><td><code>ayize-lsp</code></td><td>Language Server Protocol (plugin VSCode)</td><td><code>lib.rs</code>, <code>main.rs</code></td></tr>
   <tr><td><code>ayize-rt</code> / <code>ayize-rt-std</code></td><td>Runtime nativo (AOT): ABI C entre .az e stdlib</td><td><code>lib.rs</code>, <code>tests.rs</code></td></tr>
   <tr><td><code>ayize-driver</code></td><td>Orquestra os passes (lex → parse → sema → interp/compile)</td><td><code>lib.rs</code></td></tr>
@@ -1227,7 +1227,7 @@ tower-lsp   = "0.20"   # LSP server (ayize-lsp)</code></pre>
 </table>
 
 <footer>
-  Ayize · documentação de desenvolvimento · v0.51.0 · servida por <code>ayize serve dev</code>.
+  Ayize · documentação de desenvolvimento · v0.52.0 · servida por <code>ayize serve dev</code>.
   Use <strong>⚡ .az</strong> para ver os exemplos Ayize lado a lado com o código Rust.
   Código canónico sempre nos crates — esta doc embebe os excertos pedagógicos chave.
 </footer>

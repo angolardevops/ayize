@@ -164,6 +164,20 @@ Estruturas de dados mutáveis (partilhadas por referência, como as listas; não
 Prioridades: `int`/`float`/`str` ou tuplos destes (lexicográfico), todas do mesmo tipo numa heap
 (`E0546` se misturadas); `NaN` → `E0534`.
 
+### `iter` / `func`
+Iteradores **preguiçosos** de passagem única (os métodos de lista continuam eager) e
+combinadores de funções. `iter.from` faz snapshot da fonte; `collect`/`reduce`/`count` num
+iterador que se sabe infinito dão `E0546`; uma função que puxa do próprio iterador dá `E0546`.
+
+| Função / método | Descrição |
+|---|---|
+| `iter.from(xs)` | lista, tuplo, set, mapa (chaves), str (caracteres), deque ou `Iter` |
+| `iter.count(start = 0, step = 1)` · `iter.repeat(x, n?)` · `iter.range(end)` · `iter.range(start, end, step = 1)` | fontes; `count`/`repeat` sem `n` não acabam |
+| `it.map(f)` · `filter(p)` · `take(n)` · `skip(n)` · `take_while(p)` · `enumerate()` · `zip(o)` · `chain(o)` | adaptadores (devolvem `Iter`) |
+| `it.collect()` · `count()` · `reduce(f, init?)` · `next()` · `first()` · `find(p)` · `any(p)` · `all(p)` · `for x in it` | terminais |
+| `func.compose(f, g, …)` | `f(g(x))`: a última aplica-se primeiro |
+| `func.partial(f, args…, nome: v…)` | fixa argumentos; os nomeados da chamada final substituem os fixados |
+
 ### `sql`
 Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQLite**,
 **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. AEP-18.
@@ -688,7 +702,7 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
 | `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
-| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args}`. Sem TLS no servidor |
+| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls}`, com `tls = {cert, key}` (PEM) para HTTPS |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
 e tecto de corpo. O `request`/`put`/`delete`/`stream` aceitam cabeçalhos personalizados.

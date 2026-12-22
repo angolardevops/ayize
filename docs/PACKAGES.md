@@ -14,7 +14,10 @@ e "publicar" é simplesmente **criar/empurrar uma tag git** que outros podem
 `ayize add`. O `ayize build` produz um **executável self-contained** que embebe o
 programa e as dependências resolvidas.
 
-> **Pré-requisito:** dependências git precisam do comando `git` no `PATH`.
+> **Pré-requisito:** dependências git precisam do comando `git` no `PATH` — o ayize
+> não traz um git embebido. É preciso para **resolver** (`ayize add`, `ayize update`,
+> e a primeira resolução de um lock numa máquina sem a cache). Depois de
+> `ayize vendor` (§3.1), `run`/`build`/`tree` correm sem `git` nem rede.
 
 A sintaxe e a saída de cada comando estão em [`CLI.md`](CLI.md); aqui está o
 **modelo** e um **exemplo completo, executado de ponta a ponta**.
@@ -89,12 +92,45 @@ name = "greet"
 source = "git+file:///tmp/ayize-pkg-demo/greet"
 tag = "v0.1.0"
 rev = "f15dcfc3482d9e2605c329ea64abfea170e7623b"
+checksum = "sha256:3c1e…"   # 64 dígitos hex
 ```
+
+O `checksum` é o hash do **conteúdo** da árvore fixada: o sha256 de uma listagem
+`<sha256 do ficheiro>  <caminho>` por ficheiro, ordenada pelo caminho, sem `.git/`.
+O `rev` prova o commit; o `checksum` prova os bytes que vão correr. Em cada
+resolução o ayize recalcula-o e, se não bater com o lock, **recusa** com a causa
+(`checksum mismatch for dependency …`) — é o que acontece se alguém editar a cache
+em `~/.ayize/cache/git/` ou uma cópia em `vendor/`. Um lock antigo, sem
+`checksum`, ganha-o na resolução seguinte. Se o conteúdo novo for intencional,
+`ayize update` re-resolve e reescreve o lock.
+
+O que o checksum **não** faz: não diz que o código é de confiança — só que é o
+mesmo que estava quando o lock foi escrito (como o `go.sum`, sem um servidor de
+checksums central). Também não cobre as dependências `path`, que mudam por desenho.
 
 O repositório é clonado uma vez para uma **cache** em
 `~/.ayize/cache/git/<host>/<path>/`. Voltar a resolver com o mesmo lock → mesmo
 SHA → mesmo build. O `ayize update` re-resolve para as tags compatíveis mais
 altas e reescreve o lock.
+
+### 3.1 `ayize vendor` — construir sem git nem rede
+
+```console
+$ ayize vendor
+vendored 1 git dependency(ies) into vendor/ (content hashes verified)
+```
+
+Copia cada dependência git fixada no lock (incluindo as transitivas, achatadas por
+nome) para `vendor/<nome>/`, verifica o checksum de cada cópia e escreve
+`vendor/modules.txt`. Daí em diante, com o lock presente, a resolução usa as
+cópias e **não chama o `git`**: comita `vendor/` e o projecto constrói numa máquina
+sem `git`, sem rede e sem a cache. Uma cópia editada é recusada como a cache.
+
+- As dependências `path` não são copiadas (já vivem no disco do projecto).
+- `ayize vendor` substitui a pasta inteira; recusa apagar um `vendor/` que não
+  tenha o `modules.txt` (não foi ele que o criou).
+- Para mudar de versão: `ayize update` (precisa de `git`, ignora o `vendor/`) e
+  depois `ayize vendor` outra vez.
 
 ## 4. Exemplo completo — executado de ponta a ponta
 
@@ -279,6 +315,7 @@ dois caminhos (diamante) é permitido.
 | `ayize add <nome> --git <url> [--tag vX.Y.Z\|--rev <sha>]` | dependência git (fixa no lock) |
 | `ayize add <nome> <url>@<tag>` | dependência git (forma curta) |
 | `ayize update` | re-resolve deps para as tags compatíveis mais altas; reescreve o lock |
+| `ayize vendor` | copia as deps git para `vendor/` (verificadas); depois resolve sem `git` |
 | `ayize tree` | imprime o grafo de dependências resolvidas |
 | `ayize run` | corre o `entry` do `Ayize.toml` (resolve deps via lock+cache) |
 | `ayize build` | constrói um executável self-contained em `./build/<nome>` |

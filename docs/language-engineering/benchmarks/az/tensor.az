@@ -1,0 +1,10 @@
+// matmul 512x512 com o kernel nativo da stdlib (`@`). NÃO é equivalente ao matmul.az:
+// mede o caminho "batch > loops" da Ayize (kernel Rust f64 multi-núcleo). A comparação com
+// Rust/Go ingénuos (rs/tensor.rs, go/tensor) é assimétrica e está documentada como tal.
+import linalg
+fn main() {
+    let a = linalg.ones([512, 512])
+    let b = linalg.ones([512, 512])
+    let c = a @ b
+    print(c.to_list()[0])
+}

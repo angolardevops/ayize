@@ -1,0 +1,97 @@
+// Genéricos (F5): parâmetros de tipo em `fn`, `struct`, `enum` e `impl`.
+//
+// Os tipos são APAGADOS em runtime: não há monomorfização. Um `T` sem bound aceita
+// qualquer valor; `T: Contrato` exige que o valor satisfaça o contrato (estrutural, como
+// as anotações de contrato); `T: A + B` exige todos. O typeck liga cada `T` de novo em
+// cada chamada directa e recusa o que é demonstrável antes de correr (`par(1, "x")`,
+// `mostra(3)` com `T: Show`). Esses erros estão nos testes do typeck e do interpretador.
+
+contract Show {
+    fn show(self) -> string
+}
+
+struct Ponto { x: int, y: int }
+
+impl Show for Ponto {
+    fn show(self) -> string {
+        return "(" + str(self.x) + ", " + str(self.y) + ")"
+    }
+}
+
+struct Nome { s: string }
+
+impl Show for Nome {
+    fn show(self) -> string {
+        return self.s
+    }
+}
+
+// ── funções genéricas ──
+fn id<T>(x: T) -> T {
+    return x
+}
+
+fn par<T>(a: T, b: T) -> [T] {
+    return [a, b]
+}
+
+fn primeiro<T>(xs: [T]) -> ?T {
+    if len(xs) == 0 {
+        return nil
+    }
+    return xs[0]
+}
+
+// Com bound: só aceita o que tem `show`.
+fn mostra_todos<T: Show>(xs: [T]) -> string {
+    return xs.map(fn(x) => x.show()).join(" | ")
+}
+
+// ── structs genéricos e os seus métodos ──
+struct Caixa<T> { valor: T }
+
+impl Caixa<T> {
+    fn get(self) -> T {
+        return self.valor
+    }
+
+    fn mapa(self, f) {
+        return Caixa { valor: f(self.valor) }
+    }
+}
+
+struct Par<K, V> { chave: K, valor: V }
+
+// ── enums genéricos ──
+enum Talvez<T> {
+    Algum(T)
+    Nada
+}
+
+fn ou<T>(t: Talvez<T>, omissao: T) -> T {
+    return match t {
+        Algum(v) => v,
+        Nada => omissao,
+    }
+}
+
+fn main() {
+    print(id(42), id("ola"), id([1, 2]))
+    print(par(1, 2), par("a", "b"))
+    print(primeiro([7, 8]), primeiro([]))
+    print(mostra_todos([Ponto { x: 1, y: 2 }, Ponto { x: 3, y: 4 }]))
+    // Um só `T` por chamada; cada chamada liga o seu.
+    print(mostra_todos([Nome { s: "Ana" }, Nome { s: "Rui" }]))
+
+    let c = Caixa { valor: 10 }
+    print(c.get(), c.mapa(fn(n) => n * 3).get())
+    print(Caixa { valor: "texto" }.get())
+
+    let p = Par { chave: "idade", valor: 30 }
+    print(p.chave, p.valor)
+
+    print(ou(Algum(5), 0), ou(Nada, 0))
+
+    // Apagados: o `reflect` de uma instância não guarda o `T`.
+    print(reflect(c).name)
+}

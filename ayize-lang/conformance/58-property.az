@@ -1,0 +1,81 @@
+// Propriedades (F4): `@property fn nome(self)` lê-se como um campo (`x.nome`) e
+// `@setter fn nome(self, v)` deixa atribuí-la (`x.nome = v`, `x.nome += v`). Sem setter,
+// é só de leitura. Não são campos (não entram no literal nem no `print`) nem métodos
+// (não se chamam com `()`); `reflect(T).properties` lista-as. Os erros (E0611 na
+// declaração, E0612 no uso) estão nos testes do interpretador.
+struct Temperatura { celsius: float }
+
+impl Temperatura {
+    /// Calculada: não há campo `fahrenheit`.
+    @property
+    fn fahrenheit(self) {
+        return self.celsius * 9.0 / 5.0 + 32.0
+    }
+
+    /// Escrever em °F actualiza o campo em °C.
+    @setter
+    fn fahrenheit(self, f) {
+        self.celsius = (f - 32.0) * 5.0 / 9.0
+    }
+
+    @property
+    fn estado(self) {
+        if self.celsius <= 0.0 {
+            return "gelo"
+        }
+        if self.celsius >= 100.0 {
+            return "vapor"
+        }
+        return "água"
+    }
+
+    fn aquecer(self, graus) {
+        self.celsius += graus
+    }
+}
+
+// Um setter que valida: devolver `Err` faz a atribuição falhar com E0612 (nunca é
+// ignorado em silêncio). Aqui só se mostra o caminho válido.
+struct Conta { saldo_cent: int }
+
+impl Conta {
+    @property
+    fn saldo(self) {
+        return self.saldo_cent / 100
+    }
+
+    @setter
+    fn saldo(self, euros) {
+        if euros < 0 {
+            return Err("saldo negativo")
+        }
+        self.saldo_cent = euros * 100
+        return Ok(nil)
+    }
+}
+
+fn main() {
+    let t = Temperatura { celsius: 25.0 }
+    print(t.fahrenheit, t.estado)
+    t.fahrenheit = 212.0
+    print(t.celsius, t.estado)
+    t.fahrenheit -= 180.0
+    print(t.celsius, t.estado)
+    t.aquecer(50.0)
+    print(t.fahrenheit)
+    print(t)
+
+    let info = reflect(Temperatura)
+    print(info.fields, info.methods, info.properties)
+
+    let c = Conta { saldo_cent: 1050 }
+    print(c.saldo)
+    c.saldo = 30
+    c.saldo += 5
+    print(c.saldo, c.saldo_cent)
+
+    // As propriedades compõem com o resto: listas, closures, `|>`.
+    let temps = [Temperatura { celsius: -5.0 }, Temperatura { celsius: 40.0 }, Temperatura { celsius: 120.0 }]
+    print(temps.map(fn(x) => x.estado))
+    print(temps.map(fn(x) => x.fahrenheit).filter(fn(f) => f > 100.0))
+}

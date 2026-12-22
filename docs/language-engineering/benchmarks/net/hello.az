@@ -1,0 +1,5 @@
+// Servidor HTTP "hello" — o http.serve actual (uma ligação de cada vez, sem keep-alive).
+import http
+fn main() {
+    http.serve("127.0.0.1:18081", fn(req) => "hello")
+}

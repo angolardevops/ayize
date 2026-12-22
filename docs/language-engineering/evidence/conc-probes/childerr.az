@@ -1,0 +1,11 @@
+fn bad() {
+    let xs = [1]
+    print(xs[5])
+}
+fn main() {
+    spawn bad()
+    let c = chan(1)
+    c <- 1
+    print(<- c)
+    print("main done")
+}

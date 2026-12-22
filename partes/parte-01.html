@@ -696,7 +696,7 @@ go build -o sum_go sum.go   && time ./sum_go
           </div>
 <pre><code class="language-ayize">fn main() {
     let nums = [1, 2, 3, 4, 5]
-    let total = 0
+    let mut total = 0
     for n in nums {
         total = total + n * n          // soma de quadrados
     }
