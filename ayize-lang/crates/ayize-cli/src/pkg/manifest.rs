@@ -56,10 +56,11 @@ pub struct Dependency {
 pub struct Manifest {
     pub name: String,
     pub version: String,
+    /// `edition = "2026"` (AEP-0038): validada no parse; `None` = a mais antiga suportada.
+    #[allow(dead_code)] // lida por `read_edition`, que não precisa do manifesto inteiro.
+    pub edition: Option<String>,
     // Metadados do pacote: parseados e validados, mas ainda não consumidos por todos
     // os comandos (ex.: `doc`/`publish` usarão description/authors no futuro).
-    #[allow(dead_code)]
-    pub edition: Option<String>,
     #[allow(dead_code)]
     pub license: Option<String>,
     #[allow(dead_code)]
@@ -103,6 +104,10 @@ impl Manifest {
 
         let entry = str_field(pkg, "entry");
         let lib = str_field(pkg, "lib");
+        let edition = str_field(pkg, "edition");
+        if let Some(e) = &edition {
+            ayize_sema::edition::Edition::parse(e).map_err(|m| format!("invalid Ayize.toml: {m}"))?;
+        }
 
         let authors = match pkg.get("authors") {
             Some(Json::Array(items)) => items
@@ -141,7 +146,7 @@ impl Manifest {
         Ok(Manifest {
             name,
             version,
-            edition: str_field(pkg, "edition"),
+            edition,
             license: str_field(pkg, "license"),
             description: str_field(pkg, "description"),
             authors,
@@ -205,6 +210,20 @@ impl Manifest {
     }
 }
 
+/// A edição declarada num `Ayize.toml` (AEP-0038), sem exigir o resto do manifesto.
+/// `Ok(None)`: sem campo, ou um manifesto ilegível — os outros comandos já reportam isso, e a
+/// edição não deve partir um `ayize run x.az` que antes corria. `Err`: uma edição desconhecida.
+pub fn read_edition(path: &std::path::Path) -> Result<Option<ayize_sema::edition::Edition>, String> {
+    let Ok(content) = std::fs::read_to_string(path) else { return Ok(None) };
+    let Ok(root) = ayize_stdlib::toml::parse(&content) else { return Ok(None) };
+    match root.get("package").and_then(|p| str_field(p, "edition")) {
+        None => Ok(None),
+        Some(e) => ayize_sema::edition::Edition::parse(&e)
+            .map(Some)
+            .map_err(|m| format!("{}: {m}", path.display())),
+    }
+}
+
 fn str_field(obj: &Json, key: &str) -> Option<String> {
     match obj.get(key) {
         Some(Json::Str(s)) => Some(s.clone()),
@@ -254,6 +273,15 @@ fn parse_dep(name: &str, val: &Json) -> Result<Dependency, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn edition_desconhecida_e_erro() {
+        let base = "[package]\nname = \"x\"\n";
+        assert!(Manifest::parse(&format!("{base}edition = \"2026\"\n")).is_ok());
+        assert_eq!(Manifest::parse(base).unwrap().edition, None);
+        let e = Manifest::parse(&format!("{base}edition = \"2099\"\n")).unwrap_err();
+        assert!(e.contains("unknown edition `2099`") && e.contains("supported: 2026"), "{e}");
+    }
+
     use super::*;
 
     #[test]

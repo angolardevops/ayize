@@ -1,0 +1,10 @@
+77.0 água
+100.0 vapor
+0.0 gelo
+122.0
+Temperatura { celsius: 50.0 }
+[celsius] [aquecer] [fahrenheit, estado]
+10
+35 3500
+[gelo, água, vapor]
+[104.0, 248.0]

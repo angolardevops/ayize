@@ -27,9 +27,11 @@ Commands:
   serve        Serve a documentação oficial num browser (`ayize serve doc`)
   completions  Imprime um script de auto-completar para o shell (`bash`, `zsh` ou `fish`)
   repl         Abre um REPL interativo (read-eval-print) com estado persistente
+  debug        Depurador nativo: `ayize debug --dap` fala DAP no stdio (lançado pelo editor)
   build        Constrói um executável self-contained em `./build/<name>` (ou, com --native, um binário nativo AOT)
   install      Constrói e instala o executável em `~/.ayize/bin/<name>` (estilo `go install`)
   update       Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`
+  vendor       Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede
   tree         Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`
   publish      "Publica" o pacote (modelo Go): valida build+testes+manifesto e cria uma tag git `vX.Y.Z`
   bench        Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`
@@ -38,9 +40,24 @@ Commands:
   help         Print this message or the help of the given subcommand(s)
 
 Options:
-  -h, --help     Print help
-  -V, --version  Print version
+      --edition <EDITION>  Edição da linguagem (AEP-0038). Omissa: a do `Ayize.toml` do projecto (sem campo, a mais antiga suportada) ou, fora de um projecto, a mais recente
+  -h, --help               Print help
+  -V, --version            Print version
 ```
+
+**Edição** (`--edition`, [AEP-0038](aep/AEP-0038.md)). A flag é global (vale em qualquer
+subcomando, antes ou depois dele). Sem ela, um projecto usa o `edition` do seu
+`Ayize.toml` e, sem esse campo, a edição **mais antiga** suportada: actualizar a
+*toolchain* nunca muda o comportamento de um projecto. Um ficheiro solto, fora de um
+projecto, usa a **mais recente**. Uma edição desconhecida é um erro:
+
+```console
+$ ayize run --edition 2099 main.az
+ayize: unknown edition `2099` (supported: 2026)
+```
+
+Hoje só existe a edição `2026`; a flag e o campo preparam as quebras futuras, que só
+entram numa edição nova, com um aviso numa release anterior.
 
 **Descoberta do *entrypoint*.** Os comandos que aceitam um `[FICHEIRO]` opcional
 (`run`, `check`, `fmt`, `test`, `bench`, `lint`) descobrem o ficheiro a partir do
@@ -56,7 +73,7 @@ comandos de pacote (`add`, `update`, `tree`, `build`, `install`, `publish`,
 Índice:
 
 - **Projecto:** [`new`](#new)
-- **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl)
+- **Desenvolver:** [`run`](#run) · [`check`](#check) · [`fmt`](#fmt) · [`lint`](#lint) · [`test`](#test) · [`bench`](#bench) · [`repl`](#repl) · [`debug`](#debug)
 - **Dependências:** [`add`](#add) · [`update`](#update) · [`tree`](#tree)
 - **Distribuir:** [`build`](#build) · [`install`](#install) · [`publish`](#publish)
 - **Documentação & shell:** [`doc`](#doc) · [`serve`](#serve) · [`completions`](#completions)
@@ -319,6 +336,61 @@ Fontes ou GPUs presentes mas não medíveis aparecem em `energy.unavailable` com
 cobrem o pacote, o SoC ou a placa inteiros, por isso incluem outros processos. Resultados de
 referência: [BENCHMARKS.md](BENCHMARKS.md).
 
+### `bench compare`
+
+Corre a suite de [`docs/language-engineering/benchmarks/suite.toml`](language-engineering/benchmarks/suite.toml)
+na Ayize e nas referências Rust e Go, compiladas a partir das fontes do repositório
+([LE-020](language-engineering/adr/LE-020-provas-publicas-de-desempenho.md)). É a prova que qualquer
+pessoa reproduz na sua máquina.
+
+```
+Usage: ayize bench compare [--suite cpu,conc,net|all] [--against rust,go] [--workloads a,b] [--rounds N] [--dir D] [--out F]
+```
+
+| Flag | Efeito |
+|---|---|
+| `--suite` | `cpu` (fib, loop, floats, matmul, tensor, collections, strings, hello), `conc` (chan, spawn), `net` (servidor HTTP `hello`) ou `all`; por omissão todas |
+| `--against` | referências a compilar: `rust` (`rustc -C opt-level=3`) e/ou `go` (`go build`); por omissão as duas |
+| `--workloads` | só estes workloads |
+| `--rounds N` | rondas por implementação (por omissão 10; mínimo 3) |
+| `--dir D` | directório da suite (por omissão encontra `docs/language-engineering/benchmarks` a subir a partir do directório actual) |
+| `--out F` | grava o JSON em `F` (sem ele, o JSON vai para o stdout) |
+
+Regras: uma corrida de aquecimento por implementação; em cada ronda a ordem das implementações
+roda; o tempo é o do processo inteiro e o RSS é o pico do processo filho; mediana com intervalo de
+confiança de 95 % por bootstrap (seed fixa). Uma comparação só diz `better` ou `worse` quando os
+dois intervalos não se sobrepõem; o resto é `tie`. As saídas têm de ser iguais entre implementações:
+se não forem, ou se um programa sair com erro, a medição é marcada inválida e o comando falha.
+
+A variante `ayize-aot` só existe num build com `--features jit`; sem ela, o relatório diz que a
+saltou e porquê. Falta `rustc` ou `go`: o comando diz o que instalar ou que referência retirar.
+
+**Suite `net`.** Em cada ronda, cada servidor arranca de novo numa porta livre e tem de responder
+`200 hello` antes de receber carga. Depois leva 1 s de aquecimento e os segundos definidos na
+`suite.toml` de carga medida, em cada modo `keepalive:<ligações>`. O gerador de carga é o mesmo
+para todos: Go, só com a biblioteca padrão, na mesma máquina. Mede pedidos por segundo (mais é
+melhor), p50 e p99 de latência e o pico de RSS do servidor. Uma ronda com erros (ligação, timeout
+ou estado ≠ 200) torna a medição inválida. A referência Rust é só a std, com uma thread por
+ligação, e não o tecto do Rust (tokio/hyper).
+
+### `bench claims`
+
+Verifica as afirmações de desempenho de [`docs/claims.toml`](claims.toml) contra os JSON de
+`bench compare` que cada uma cita. Uma afirmação falha se os resultados forem de outra plataforma
+ou de outra versão do `ayize`, se tiverem sido medidos com a árvore suja, se a medição for inválida
+ou se o limiar não se verificar. A CI corre este comando: uma afirmação que deixa de ser verdade
+faz a CI falhar até ser re-medida ou retirada da documentação.
+
+```console
+$ ayize bench claims
+PASS aot-fib-rss-vs-go — better: rss ayize-aot … vs go …
+```
+
+Relações: `better` (o IC da Ayize fica todo abaixo do da referência), `not_worse` (os IC
+sobrepõem-se ou a Ayize é melhor), `ratio_le` e `ratio_ge` (mediana da Ayize ÷ mediana da
+referência ≤ ou ≥ `ratio`). Métricas: `time` e `rss` (CPU), e `rps`, `p50_us`, `p99_us` e `rss`
+(rede). Em `rps` mais é melhor; nas outras, menos.
+
 ### `repl`
 
 REPL interativo (read-eval-print) com estado persistente entre linhas
@@ -340,6 +412,30 @@ ayize> dobro(x)
 42
 ayize> :quit
 ```
+
+### `debug`
+
+Depurador nativo sobre o *Debug Adapter Protocol*. `ayize debug --dap` fala DAP no
+stdin/stdout. Quem o lança é o editor: a extensão VSCode/Antigravity regista o tipo
+`ayize`, e F5 num `.az` depura o ficheiro actual. Tens breakpoints de linha (também em
+módulos importados), step in/over/out, pause, a pilha, as variáveis locais expansíveis e a
+avaliação de expressões. Cada tarefa `spawn` aparece como uma thread. O modelo é all-stop.
+O stdout/stderr do programa chega à Debug Console.
+
+```
+Usage: ayize debug --dap
+```
+
+Configuração (`launch.json`):
+
+```json
+{ "type": "ayize", "request": "launch", "name": "Ayize: depurar", "program": "${file}", "stopOnEntry": false }
+```
+
+Limites: só macOS/Linux, e o programa lê um stdin vazio. Só pára em statements, por isso
+um breakpoint numa linha sem statement nunca dispara. Não há breakpoints condicionais nem
+paragem em excepções. As variáveis e a avaliação só existem na tarefa parada. Os workers
+de `parallel.*` e o `spawn go` nunca param. Corre sempre no interpretador.
 
 ---
 
@@ -393,6 +489,29 @@ Usage: ayize update
 ```console
 $ ayize update
 updated 1 dependency(ies); wrote Ayize.lock
+```
+
+### `vendor`
+
+Copia as dependências git fixadas no `Ayize.lock` para `vendor/<nome>/`, verifica
+o hash do conteúdo (`checksum`) de cada cópia e escreve `vendor/modules.txt`. Com
+o lock presente, a resolução passa a usar as cópias sem chamar o `git`. As
+dependências `path` não são copiadas. Ver [`PACKAGES.md` §3.1](PACKAGES.md).
+
+```
+Usage: ayize vendor
+```
+
+```console
+$ ayize vendor
+vendored 1 git dependency(ies) into vendor/ (content hashes verified)
+```
+
+Se a cache ou uma cópia em `vendor/` mudar depois do lock:
+
+```console
+$ ayize run
+ayize: dependency resolution failed: checksum mismatch for dependency `greet`: Ayize.lock pins sha256:…, but the vendor/ copy at …/vendor/greet hashes to sha256:…. …
 ```
 
 ### `tree`

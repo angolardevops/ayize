@@ -42,6 +42,30 @@ impl Scope {
     }
 }
 
+/// As variáveis LOCAIS visíveis a partir de `env` (para o depurador): sobe a cadeia
+/// sem incluir o escopo global (as funções de topo e os builtins), o mais interno
+/// sombreia o externo, e cada escopo sai ordenado por nome (vista estável).
+pub fn locals(env: &Env) -> Vec<(String, Value)> {
+    let mut out: Vec<(String, Value)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cur = Some(env.clone());
+    while let Some(e) = cur {
+        let scope = e.borrow();
+        if scope.parent.is_none() {
+            break; // o global: funções de topo, imports e builtins
+        }
+        let mut vars: Vec<(&String, &Value)> = scope.vars.iter().collect();
+        vars.sort_by(|a, b| a.0.cmp(b.0));
+        for (k, v) in vars {
+            if seen.insert(k.clone()) {
+                out.push((k.clone(), v.clone()));
+            }
+        }
+        cur = scope.parent.clone();
+    }
+    out
+}
+
 /// Procura um nome subindo a cadeia de environments.
 pub fn lookup(env: &Env, name: &str) -> Option<Value> {
     let scope = env.borrow();

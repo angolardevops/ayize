@@ -1,0 +1,9 @@
+import context
+import time
+fn main() {
+    let ctx = context.with_timeout(0.05)
+    print(ctx.is_done())
+    time.sleep(0.1)
+    print(ctx.is_done())
+    print(ctx.err())
+}

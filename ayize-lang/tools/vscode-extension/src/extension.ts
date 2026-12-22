@@ -10,6 +10,9 @@
 // como diagnósticos com uma quick fix "Prefix with _" que o utilizador aplica à mão.
 import {
   workspace,
+  debug,
+  DebugAdapterExecutable,
+  DebugConfiguration,
   ExtensionContext,
   window,
   TextEdit,
@@ -27,7 +30,39 @@ import {
 
 let client: LanguageClient | undefined;
 
+// Depurador: o adaptador DAP é o próprio binário (`ayize debug --dap`), lançado pelo
+// editor com o protocolo no stdio. Sem launch.json, F5 num `.az` depura o ficheiro.
+function registerDebugger(context: ExtensionContext) {
+  context.subscriptions.push(
+    debug.registerDebugAdapterDescriptorFactory("ayize", {
+      createDebugAdapterDescriptor() {
+        const ayize = workspace.getConfiguration("ayize").get<string>("binary.path", "ayize");
+        return new DebugAdapterExecutable(ayize, ["debug", "--dap"]);
+      },
+    }),
+    debug.registerDebugConfigurationProvider("ayize", {
+      resolveDebugConfiguration(_folder, config: DebugConfiguration) {
+        if (!config.type && !config.request && !config.name) {
+          const editor = window.activeTextEditor;
+          if (editor && editor.document.languageId === "ayize") {
+            config.type = "ayize";
+            config.name = "Ayize: depurar o ficheiro actual";
+            config.request = "launch";
+            config.program = "${file}";
+          }
+        }
+        if (!config.program) {
+          window.showErrorMessage("Ayize: abre um ficheiro .az (ou define `program` no launch.json) para depurar.");
+          return undefined;
+        }
+        return config;
+      },
+    }),
+  );
+}
+
 export function activate(context: ExtensionContext) {
+  registerDebugger(context);
   // Caminho do servidor: configurável (ayize.lsp.path), por defeito "ayize-lsp" no PATH.
   const command = workspace.getConfiguration("ayize").get<string>("lsp.path", "ayize-lsp");
 

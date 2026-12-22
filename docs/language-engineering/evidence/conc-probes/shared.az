@@ -1,0 +1,17 @@
+fn inc(xs, c) {
+    xs.push(99)
+    c <- len(xs)
+}
+fn main() {
+    let xs = [1, 2]
+    let c = chan(1)
+    spawn inc(xs, c)
+    print(<- c)
+    print(len(xs))
+    let mut n = 0
+    let t = spawn go (fn() {
+        n = n + 1
+        return n
+    })()
+    print(t.wait())
+}

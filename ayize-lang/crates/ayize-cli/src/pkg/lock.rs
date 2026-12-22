@@ -10,6 +10,7 @@
 //! source = "git+file:///tmp/greet"
 //! tag = "v1.0.0"
 //! rev = "<40-hex-sha>"
+//! checksum = "sha256:<64-hex>"   # hash do conteúdo (ver `checksum.rs`)
 //!
 //! [[package]]
 //! name = "local"
@@ -29,6 +30,9 @@ pub struct LockedDep {
     pub tag: Option<String>,
     /// O SHA de commit exacto (só git).
     pub rev: Option<String>,
+    /// O hash do conteúdo da árvore fixada (só git): `sha256:<hex>`. Verificado em
+    /// cada resolução; um lock antigo sem ele ganha-o na resolução seguinte.
+    pub checksum: Option<String>,
 }
 
 /// O lockfile completo.
@@ -53,6 +57,7 @@ impl Lockfile {
                     source,
                     tag: str_field(it, "tag"),
                     rev: str_field(it, "rev"),
+                    checksum: str_field(it, "checksum"),
                 });
             }
         }
@@ -95,6 +100,9 @@ impl Lockfile {
             if let Some(rev) = &p.rev {
                 out.push_str(&format!("rev = \"{rev}\"\n"));
             }
+            if let Some(sum) = &p.checksum {
+                out.push_str(&format!("checksum = \"{sum}\"\n"));
+            }
         }
         out
     }
@@ -127,12 +135,14 @@ mod tests {
                     source: "git+file:///tmp/greet".into(),
                     tag: Some("v1.0.0".into()),
                     rev: Some("0123456789abcdef0123456789abcdef01234567".into()),
+                    checksum: Some(format!("sha256:{}", "ab".repeat(32))),
                 },
                 LockedDep {
                     name: "local".into(),
                     source: "path+../local".into(),
                     tag: None,
                     rev: None,
+                    checksum: None,
                 },
             ],
         };
@@ -142,6 +152,8 @@ mod tests {
         let g = parsed.get("greet").unwrap();
         assert_eq!(g.rev.as_deref(), Some("0123456789abcdef0123456789abcdef01234567"));
         assert_eq!(g.tag.as_deref(), Some("v1.0.0"));
+        assert_eq!(g.checksum.as_deref(), Some(format!("sha256:{}", "ab".repeat(32)).as_str()));
+        assert_eq!(parsed.get("local").unwrap().checksum, None);
         // determinismo: re-serializar dá exactamente o mesmo texto.
         assert_eq!(parsed.to_toml(), s);
     }
