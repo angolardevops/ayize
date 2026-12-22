@@ -1,9 +1,11 @@
-# ADRs de engenharia de linguagem (LE-001 – LE-021)
+# ADRs de engenharia de linguagem (LE-001 – LE-024)
 
 Este conjunto regista as decisões **estruturais da linguagem**: tipos, memória, concorrência,
 runtime, compilador, toolchain e especificação. Resultam da
 [auditoria de 2026-12-21](../AYIZE_CURRENT_STATE_AUDIT.md) e da
 [GAP analysis face a Rust e Go](../AYIZE_RUST_GO_GAP_ANALYSIS.md).
+
+LE-022 a LE-024 vêm do [plano de paridade de escala](../AYIZE_SCALE_PARITY_PLAN.md) e estão em `Proposto`.
 
 **Estado:** `Aceite`: LE-001, LE-002, LE-004, LE-005, LE-008, LE-009, LE-013, LE-015, LE-018, LE-021; LE-020 e LE-011 com ajuste; LE-019 com nota. `Aceite (direcção), condicionado`: LE-003, LE-006, LE-007, LE-016 (com ajuste). Os restantes estão em `Proposto`. Nenhum foi implementado. A decisão cabe ao Steering Committee,
 pelo mesmo processo dos [ADRs do projecto](../../adr/README.md): `Proposto` → `Aceite` →
@@ -50,6 +52,9 @@ específico até o Steering Committee decidir.
 | [LE-019](LE-019-runtime-de-rede.md) | Runtime de rede **(Aceite com nota)** | Ligações como máquinas de estado em Rust, event loop por núcleo, keep-alive, handler `.az` por pedido num interpretador por worker | P1 | LE-021, LE-006 (RAII) |
 | [LE-020](LE-020-provas-publicas-de-desempenho.md) | Provas públicas de desempenho **(Aceite com ajuste)** | `ayize bench compare` + hardware dedicado + painel + `claims.toml` verificado pela CI | P1 | LE-016 |
 | [LE-021](LE-021-tipo-bytes.md) | Tipo `bytes` **(Aceite)** | `Rc<[u8]>` com fatias sem cópia; substitui `list<int>` (≈ 54 B/byte medido) | P1 | LE-015 |
+| [LE-022](LE-022-observabilidade.md) | Observabilidade | Perfil por amostragem (folded/pprof), traço do escalonador (Perfetto), `runtime.stats()`; formatos abertos, sem UI própria | P2 | LE-006 |
+| [LE-023](LE-023-io-de-dados-em-escala.md) | I/O de dados em escala | Leitura/escrita em lotes e S3 por HTTP na stdlib; Kafka e gRPC em pacotes | P2 | LE-021, LE-012 |
+| [LE-024](LE-024-processamento-distribuido-de-dados.md) | Processamento distribuído de dados | Shuffle por hash fixo sobre `Transport` (SPMD); REJECT do motor estilo Spark | P3 | LE-023, ADR-0009 |
 
 ## Ordem sugerida de decisão
 

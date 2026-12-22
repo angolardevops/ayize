@@ -21,6 +21,7 @@
 | [AYIZE_SECURITY_MODEL.md](AYIZE_SECURITY_MODEL.md) | Garantias por camada; testes negativos; fuzzing |
 | [AYIZE_BENCHMARK_METHODOLOGY.md](AYIZE_BENCHMARK_METHODOLOGY.md) · [AYIZE_BENCHMARK_RESULTS.md](AYIZE_BENCHMARK_RESULTS.md) | Suite Ayize/Rust/Go(/CPython) e linha de base |
 | [AYIZE_IMPLEMENTATION_ROADMAP.md](AYIZE_IMPLEMENTATION_ROADMAP.md) | Fases 0–7 reordenadas, esforço, critérios |
+| [AYIZE_SCALE_PARITY_PLAN.md](AYIZE_SCALE_PARITY_PLAN.md) | Os 11 itens que faltam para a escala de Rust/Go: ADR, AEP (30–39), estado e ondas |
 | [AYIZE_PRODUCTION_READINESS.md](AYIZE_PRODUCTION_READINESS.md) | Veredicto e critérios mínimos |
 | [AYIZE_DIFFERENTIATION_REPORT.md](AYIZE_DIFFERENTIATION_REPORT.md) | Diferenciações classificadas |
 | [AYIZE_MEMORY_IO_NETWORK_PLAN.md](AYIZE_MEMORY_IO_NETWORK_PLAN.md) | Plano de implementação: segurança de memória ao nível do Rust, uso de memória, I/O e rede contra Go e Rust, com provas ao vivo |
