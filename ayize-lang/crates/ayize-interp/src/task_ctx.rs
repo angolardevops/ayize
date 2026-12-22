@@ -231,6 +231,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
 /// [`TaskState::held`]. Sobre OS-threads isso é inofensivo (a tarefa volta à mesma
 /// thread), mas na F2 seria estado partilhado entre tarefas: os testes de debug
 /// falham já com `debug_assert!`.
+#[inline(never)] // inlinado, trazia cópias do estado para o frame de quem suspende
 pub fn take() -> TaskState {
     let mut s = TaskState::default();
     with(|t| swap_all(t, &mut s, false));
@@ -242,8 +243,28 @@ pub fn take() -> TaskState {
     s
 }
 
+/// Como [`take`], mas para um `TaskState` que o chamador já tem (vazio), trocado no
+/// lugar: quem suspende guarda um só `TaskState` no seu frame, sem cópias do retorno
+/// (ver `Scheduler::park_green`).
+#[inline(never)]
+pub(crate) fn take_into(s: &mut TaskState) {
+    with(|t| swap_all(t, s, false));
+    debug_assert!(
+        s.held.is_empty(),
+        "task_ctx::take: borrowed across a token hand-off: {:?} (AEP-0029 F1: no TaskCtx borrow may span a switch)",
+        s.held
+    );
+}
+
+/// Como [`install`], no lugar: depois disto `s` tem o estado que a thread tinha.
+#[inline(never)]
+pub(crate) fn install_from(s: &mut TaskState) {
+    with(|t| swap_all(t, s, true));
+}
+
 /// Repõe na thread o estado `s` de uma tarefa (o de [`take`]). Devolve o estado que a
 /// thread tinha, que é descartado por quem não precisar dele.
+#[inline(never)]
 pub fn install(mut s: TaskState) -> TaskState {
     with(|t| swap_all(t, &mut s, true));
     s

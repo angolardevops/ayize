@@ -975,24 +975,49 @@ impl Scheduler {
     /// No backend `green`, uma corrotina não dorme na OS-thread: suspende-se e volta ao
     /// seu driver, que retoma logo quem tem o token. `main` dorme como no backend
     /// `threads`, mas antes acorda um driver se o token foi para uma corrotina.
-    fn park<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
+    fn park<'a>(&'a self, g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
         // O `Yielder` lê-se ANTES de o estado sair da thread (viaja nele).
         let yielder = crate::task_ctx::yielder();
-        let saved = crate::task_ctx::take();
         if yielder != 0 {
-            while g.current != me && !g.shutdown {
-                // O driver devolve esta corrotina a `parked` depois de ela se suspender,
-                // e retoma-a (ele ou outro) quando `current == me`.
-                drop(g);
-                crate::green::suspend(yielder);
-                g = self.lock();
-            }
+            self.park_green(g, me, yielder)
         } else {
-            self.wake_driver_for_current(&mut g);
-            let cv = g.cv_of(me);
-            while g.current != me && !g.shutdown {
-                g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
-            }
+            self.park_thread(g, me)
+        }
+    }
+
+    /// `park` de uma corrotina (backend `green`).
+    ///
+    /// PORQUÊ fora do `park`: este frame fica na stack da corrotina durante toda a
+    /// suspensão, e o `park` com os dois ramos inlinados tinha ~1 KiB (AEP-0029).
+    #[inline(never)]
+    fn park_green<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize, yielder: usize) -> MutexGuard<'a, Sched> {
+        let mut saved = crate::task_ctx::TaskState::default();
+        crate::task_ctx::take_into(&mut saved);
+        while g.current != me && !g.shutdown {
+            // O driver devolve esta corrotina a `parked` depois de ela se suspender,
+            // e retoma-a (ele ou outro) quando `current == me`.
+            drop(g);
+            crate::green::suspend(yielder);
+            g = self.lock();
+        }
+        // O estado que a thread tinha enquanto a tarefa esperou é o de outra tarefa que
+        // já se suspendeu ou terminou, ou o de uma tarefa nova: descartá-lo é largar
+        // valores vazios.
+        crate::task_ctx::install_from(&mut saved);
+        drop(saved);
+        g
+    }
+
+    /// `park` de uma tarefa com OS-thread própria (backend `threads`, e a `main`). Fora
+    /// do `park` pela mesma razão do [`Self::park_green`]: inlinado, o frame dele ficava na
+    /// stack das corrotinas.
+    #[inline(never)]
+    fn park_thread<'a>(&'a self, mut g: MutexGuard<'a, Sched>, me: usize) -> MutexGuard<'a, Sched> {
+        let saved = crate::task_ctx::take();
+        self.wake_driver_for_current(&mut g);
+        let cv = g.cv_of(me);
+        while g.current != me && !g.shutdown {
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         // O estado que a thread tinha enquanto a tarefa esperou é o de uma tarefa nova
         // (nada corre nesta thread entretanto): descartá-lo é largar valores vazios.

@@ -449,14 +449,24 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   ~6 000, o tecto <code>kern.num_taskthreads</code>). Por tarefa parada: uma página de stack de
   16 KiB (usa 7,7 KiB), ~2,5 KiB de heap e, fora do RSS, uma tabela de páginas do kernel de 16 KiB,
   porque cada stack reserva 128 MiB num sítio próprio. Só a stack põe um piso de 1,6 GB em macOS
-  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 0,76 s e 14,8 KiB de RSS
-  por tarefa (stack 12 KiB, heap ~2,7 KiB), mais 4,5 KiB de tabelas de páginas;</li>
+  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 10,8 KiB de RSS por tarefa
+  (stack de 8 KiB, duas páginas; heap ~2,7 KiB), mais 4,5 KiB de tabelas de páginas. Parada num
+  <code>recv</code> dentro de um <code>if</code>/<code>while</code>/<code>for</code>: 10,9–11,3 KiB;</li>
   <li>ping-pong de 100 000 idas-e-voltas entre duas tarefas: 0,51 s → 0,06 s;</li>
   <li>ping-pong entre <code>main</code> e uma tarefa: igual (0,26 s), porque a <code>main</code> não é
   corrotina;</li>
   <li>código sem <code>spawn</code>: sem diferença mensurável (fib −0,7%).</li>
 </ul>
 <p>
+  Uma tarefa parada num <code>recv</code> toca 4,9–6,7 KiB de stack (do corpo da função a um
+  <code>for</code>), por isso cabe em duas páginas de 4 KiB. Para isso, os ramos pesados do avaliador
+  ficam fora do caminho de quem espera: o <code>eval_expr</code> só resolve folhas e <code>&lt;-</code>
+  (frame de ~128 B) e manda o resto para o <code>eval_expr_rest</code>; o <code>exec_stmt</code> resolve
+  <code>let</code>/expressão/<code>return</code> e despacha cada bloco (<code>if</code>, <code>while</code>,
+  <code>for</code>, …) para a sua função; o <code>park</code> tem um ramo por backend, e troca o estado da
+  tarefa no lugar. Todos são <code>#[inline(never)]</code>: sem isso, o frame de um <code>match</code> é o
+  do seu ramo mais pesado (~1,5–2 KiB), e pagava-se em cada nível. As páginas que uma tarefa já
+  tocou continuam residentes: uma tarefa que correu código mais fundo antes de esperar fica com mais.
   Cada stack reserva 128 MiB de memória virtual (1 GiB em debug, como <code>EVAL_STACK</code>), com
   uma página de guarda. As stacks de tarefas terminadas são reutilizadas (até 64). Para o heap
   por tarefa ficar pequeno, o corpo de cada função é um <code>Arc&lt;Block&gt;</code> partilhado:

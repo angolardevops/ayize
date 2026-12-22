@@ -746,7 +746,7 @@ cada tarefa <code>spawn</code> é uma OS-thread, e o sistema limita quantas pode
 <code>AYIZE_SCHED=green</code> cada tarefa é uma corrotina leve, e 100 000 tarefas vivas cabem.
 Trocar entre duas tarefas fica também muito mais barato. O output, a ordem de execução e os erros
 são os mesmos nos dois modos. Cada tarefa reserva 128 MiB de memória <em>virtual</em> para a stack
-(só a que usa conta como memória real): uns 15 KiB de memória real por tarefa parada em Linux, 19 KiB
+(só a que usa conta como memória real): uns 11 KiB de memória real por tarefa parada em Linux, 19 KiB
 em macOS arm64 (páginas de 16 KiB). Se o espaço de
 endereços acabar, o <code>spawn</code> falha com <code>E0575</code>. Em Linux cada tarefa gasta também
 dois mapeamentos de memória, e o kernel limita-os por processo (<code>vm.max_map_count</code>, 65 530 em

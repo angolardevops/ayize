@@ -274,6 +274,41 @@ fn native_err(m: String) -> Control {
 pub type EvalResult<T> = Result<T, Control>;
 
 pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
+    // As folhas (literais e nomes) resolvem-se aqui, com um frame pequeno; o resto vai
+    // para `eval_expr_rest`. PORQUÊ: o frame de um `match` é o do seu ramo mais pesado
+    // (~1,5 KiB), e pagava-se em cada nível de expressão, também para avaliar `x` em
+    // `<- x` ou `f(x)`. Uma tarefa `green` parada num `recv` tocava assim 8,2 KiB de
+    // stack, três páginas de 4 KiB em vez de duas (AEP-0029).
+    match e {
+        Expr::Int(n) => Ok(Value::Int(*n)),
+        Expr::Float(f) => Ok(Value::Float(*f)),
+        Expr::Bool(b) => Ok(Value::Bool(*b)),
+        Expr::Nil => Ok(Value::Nil),
+        // Nome não encontrado é um ERRO, não `Nil` silencioso. A análise semântica
+        // (E0425) apanha isto antes; aqui é a rede de segurança em runtime.
+        Expr::Ident(n, _) => match lookup(env, n) {
+            Some(v) => Ok(v),
+            None => Err(ident_not_defined(n)),
+        },
+        // `<- c`: é onde uma tarefa costuma ficar parada, e o frame de quem espera fica
+        // na stack durante toda a espera.
+        Expr::Recv(e) => {
+            let ch = eval_expr(e, env)?;
+            crate::conc::recv(&ch).map_err(native_err)
+        }
+        _ => eval_expr_rest(e, env),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn ident_not_defined(n: &str) -> Control {
+    rt(Code::E0420, format!("name `{n}` is not defined at runtime"))
+}
+
+/// Os ramos de [`eval_expr`] que não são folhas.
+#[inline(never)]
+fn eval_expr_rest(e: &Expr, env: &Env) -> EvalResult<Value> {
     match e {
         Expr::Int(n) => Ok(Value::Int(*n)),
         Expr::Float(f) => Ok(Value::Float(*f)),
@@ -2050,7 +2085,41 @@ fn eval_in(left: &Expr, right: &Expr, env: &Env) -> EvalResult<Value> {
 }
 
 fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
+    // Os statements mais comuns (`let`, expressão, `return`) correm aqui, com um frame
+    // pequeno; o resto vai para `exec_stmt_rest`, pela mesma razão do `eval_expr`: o
+    // frame deste `match` inteiro tinha ~2 KiB, e ficava na stack enquanto a expressão
+    // do statement corria (AEP-0029).
     match stmt {
+        Stmt::Let { name, value, ty: None, .. } => {
+            let v = eval_expr(value, env)?;
+            env.borrow_mut().define(name, v);
+            Ok(None)
+        }
+        Stmt::Expr(e) => {
+            eval_expr(e, env)?;
+            Ok(None)
+        }
+        Stmt::Return(Some(e)) => Ok(Some(Flow::Return(eval_expr(e, env)?))),
+        // Os blocos: cada um no seu `#[inline(never)]`, para que um statement dentro de
+        // um `if`/`while`/`for` não pague também o frame do `exec_stmt_rest`.
+        Stmt::Select { cases, default } => exec_select(cases, default, env),
+        Stmt::If { cond, then_block, else_block } => exec_if(cond, then_block, else_block, env),
+        Stmt::Match { scrutinee, arms } => exec_match(scrutinee, arms, env),
+        Stmt::IfLet { name, expr, then_block, else_block } => exec_if_let(name, expr, then_block, else_block, env),
+        Stmt::For { vars, iter, body } => exec_for(vars, iter, body, env),
+        Stmt::While { cond, body } => exec_while(cond, body, env),
+        Stmt::Loop { body } => exec_loop(body, env),
+        _ => exec_stmt_rest(stmt, env),
+    }
+}
+
+/// Os ramos de [`exec_stmt`] que não estão no caminho rápido.
+#[inline(never)]
+fn exec_stmt_rest(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
+    match stmt {
+        // Despachados no `exec_stmt`; só chegam aqui se alguém chamar o `rest` directamente.
+        Stmt::If { .. } | Stmt::IfLet { .. } | Stmt::Match { .. } | Stmt::For { .. }
+        | Stmt::While { .. } | Stmt::Loop { .. } | Stmt::Select { .. } => exec_stmt(stmt, env),
         Stmt::Let { name, value, ty, .. } => {
             let v = eval_expr(value, env)?;
             if let Some(t) = ty {
@@ -2185,51 +2254,6 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             crate::conc::send(&c, &v).map_err(native_err)?;
             Ok(None)
         }
-        Stmt::Select { cases, default } => {
-            // Avalia canais + valores de envio UMA vez, em ordem de fonte (como em Go).
-            let mut inputs = Vec::with_capacity(cases.len());
-            for case in cases {
-                match &case.op {
-                    SelectOp::Recv { chan, .. } => {
-                        let c = eval_expr(chan, env)?;
-                        inputs.push(crate::conc::SelCaseInput { is_send: false, chan: c, value: None });
-                    }
-                    SelectOp::Send { chan, value } => {
-                        let c = eval_expr(chan, env)?;
-                        let v = eval_expr(value, env)?;
-                        inputs.push(crate::conc::SelCaseInput {
-                            is_send: true,
-                            chan: c,
-                            value: Some(v),
-                        });
-                    }
-                }
-            }
-            let (pick, binding) =
-                crate::conc::select(&inputs, default.is_some()).map_err(native_err)?;
-            let (body, recv_var) = match pick {
-                Some(i) => {
-                    let case = &cases[i];
-                    let var = match &case.op {
-                        SelectOp::Recv { var, .. } => var.as_ref(),
-                        SelectOp::Send { .. } => None,
-                    };
-                    (&case.body, var)
-                }
-                None => match default {
-                    Some(b) => (b, None),
-                    None => return Ok(None),
-                },
-            };
-            let scope = child(env);
-            if let Some(name) = recv_var {
-                scope.borrow_mut().define(name, binding.unwrap_or(Value::Nil));
-            }
-            match exec_block(body, &scope)? {
-                Flow::Normal => Ok(None),
-                flow => Ok(Some(flow)),
-            }
-        }
         Stmt::Return(opt) => {
             let v = match opt {
                 Some(e) => eval_expr(e, env)?,
@@ -2237,214 +2261,285 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
             };
             Ok(Some(Flow::Return(v)))
         }
-        Stmt::If {
-            cond,
-            then_block,
-            else_block,
-        } => {
-            let take = eval_cond(cond, env)?;
-            let branch = if take {
-                Some(then_block)
-            } else {
-                else_block.as_ref()
-            };
-            match branch {
-                Some(b) => {
-                    let scope = child(env);
-                    match exec_block(b, &scope)? {
-                        Flow::Normal => Ok(None),
-                        // Return/Break/Continue sobem (o `if` é transparente ao fluxo).
-                        flow => Ok(Some(flow)),
-                    }
-                }
-                None => Ok(None),
-            }
-        }
         // `match`: avalia o scrutinee e corre o 1º braço cujo padrão casa (num scope filho,
         // com a ligação se for um padrão de nome). Nenhum braço a casar é ERRO — nada de
         // falha silenciosa (pilar). Um padrão `_` ou de nome garante exaustividade.
-        Stmt::Match { scrutinee, arms } => {
-            let v = eval_expr(scrutinee, env)?;
-            for arm in arms {
-                if let Some(binds) = pattern_match(&arm.pattern, &v) {
-                    let scope = child(env);
-                    for (name, val) in binds {
-                        scope.borrow_mut().define(&name, val);
-                    }
-                    return match exec_block(&arm.body, &scope)? {
-                        Flow::Normal => Ok(None),
-                        flow => Ok(Some(flow)),
-                    };
-                }
-            }
-            Err(rt(Code::E0547, "no match arm matched the value (add a `_` arm)"))
-        }
-        Stmt::IfLet {
-            name,
-            expr,
-            then_block,
-            else_block,
-        } => {
-            // Desempacota um opcional: corre o then-block com `name` ligado ao valor
-            // só quando não é `nil`. Caso contrário, corre o else (se existir).
-            match eval_expr(expr, env)? {
-                Value::Nil => match else_block {
-                    Some(eb) => {
-                        let scope = child(env);
-                        match exec_block(eb, &scope)? {
-                            Flow::Normal => Ok(None),
-                            flow => Ok(Some(flow)),
-                        }
-                    }
-                    None => Ok(None),
-                },
-                v => {
-                    let scope = child(env);
-                    scope.borrow_mut().define(name, v); // `name` só existe no then-block
-                    match exec_block(then_block, &scope)? {
-                        Flow::Normal => Ok(None),
-                        flow => Ok(Some(flow)),
-                    }
-                }
-            }
-        }
-        Stmt::For { vars, iter, body } => {
-            // Caso 1 — intervalo literal `for i in a..b`: contador PREGUIÇOSO (não
-            // materializa a lista; permite `for i in 0..1000000` sem alocar).
-            if let Expr::Range { start, end, inclusive } = iter {
-                let lo = match eval_expr(start, env)? {
-                    Value::Int(n) => n,
-                    other => return Err(rt(Code::E0531, format!("range start must be an integer, got {}", type_name(&other)))),
-                };
-                let mut hi = match eval_expr(end, env)? {
-                    Value::Int(n) => n,
-                    other => return Err(rt(Code::E0531, format!("range end must be an integer, got {}", type_name(&other)))),
-                };
-                if *inclusive {
-                    hi = hi.checked_add(1).ok_or_else(range_overflow)?;
-                }
-                let mut i = lo;
-                while i < hi {
-                    // preempção cooperativa: um ciclo longo cede o token periodicamente.
-                    crate::conc::maybe_yield().map_err(native_err)?;
-                    let scope = child(env);
-                    bind_vars(&scope, vars, Value::Int(i))?;
-                    match exec_block(body, &scope)? {
-                        Flow::Return(v) => return Ok(Some(Flow::Return(v))),
-                        Flow::Break => break,
-                        Flow::Continue | Flow::Normal => {}
-                    }
-                    i += 1;
-                }
-                return Ok(None);
-            }
-            // Caso 2 — canal OU fila (`queue`) como STREAM: recebe até fechar. Ambos
-            // partilham o operador de stream `for v in c` (a fila é o backend M:N).
-            let iterable = eval_expr(iter, env)?;
-            let is_stream = matches!(&iterable, Value::Channel(_))
-                || matches!(&iterable, Value::Object { type_name, .. } if type_name.as_str() == "Queue");
-            // Caso 2b — `Iter` preguiçoso: puxa UM elemento por volta (pode ser infinito;
-            // o `break` pára de puxar).
-            if let Value::Object { type_name: tn, data } = &iterable {
-                if tn.as_str() == "Iter" {
-                    while let Some(v) = crate::fp::for_next(data).map_err(native_err)? {
-                        crate::conc::maybe_yield().map_err(native_err)?;
-                        let scope = child(env);
-                        bind_vars(&scope, vars, v)?;
-                        match exec_block(body, &scope)? {
-                            Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
-                            Flow::Break => break,
-                            Flow::Continue | Flow::Normal => {}
-                        }
-                    }
-                    return Ok(None);
-                }
-            }
-            if is_stream {
-                while let Some(v) = crate::conc::recv_opt(&iterable).map_err(native_err)? {
-                    let scope = child(env);
-                    bind_vars(&scope, vars, v)?;
-                    match exec_block(body, &scope)? {
-                        Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
-                        Flow::Break => break,
-                        Flow::Continue | Flow::Normal => {}
-                    }
-                }
-                return Ok(None);
-            }
-            // Caso 3 — lista → elementos; mapa → a chave (1 var) ou o par `(chave, valor)`.
-            let items: Vec<Value> = match iterable {
-                Value::List(xs) => xs.borrow().clone(),
-                Value::Map(m) => m
-                    .borrow()
-                    .iter()
-                    .map(|(k, v)| {
-                        let key = Value::Str(Rc::new(k.clone()));
-                        if vars.len() == 1 {
-                            key
-                        } else {
-                            Value::Tuple(Rc::new(vec![key, v.clone()]))
-                        }
-                    })
-                    .collect(),
-                Value::Set(s) => s.borrow().to_vec(),
-                // Deque: snapshot da frente para trás (mutá-la no corpo não afecta a volta).
-                Value::Object { ref type_name, ref data } if type_name.as_str() == "Deque" => {
-                    match data.downcast_ref::<crate::ds::DequeCell>() {
-                        Some(d) => crate::ds::deque_items(d),
-                        None => return Err(rt(Code::E0504, "bad Deque")),
-                    }
-                }
-                other => {
-                    return Err(rt(Code::E0504,
-                        format!("`for` only iterates over lists, maps, sets, deques and iterators, but this is {}", type_name(&other)),
-                    ))
-                }
-            };
-            for item in items {
-                crate::conc::maybe_yield().map_err(native_err)?;
-                let scope = child(env);
-                bind_vars(&scope, vars, item)?;
-                match exec_block(body, &scope)? {
-                    Flow::Return(v) => return Ok(Some(Flow::Return(v))),
-                    Flow::Break => break,
-                    Flow::Continue | Flow::Normal => {}
-                }
-            }
-            Ok(None)
-        }
-        Stmt::While { cond, body } => {
-            // O `while` re-avalia a condição a cada volta; tem de ser booleana.
-            while eval_cond(cond, env)? {
-                crate::conc::maybe_yield().map_err(native_err)?;
-                let scope = child(env);
-                match exec_block(body, &scope)? {
-                    Flow::Return(v) => return Ok(Some(Flow::Return(v))),
-                    Flow::Break => break,
-                    Flow::Continue | Flow::Normal => {}
-                }
-            }
-            Ok(None)
-        }
-        Stmt::Loop { body } => {
-            // Ciclo infinito: só sai com `break` (ou `return` a propagar).
-            loop {
-                crate::conc::maybe_yield().map_err(native_err)?;
-                let scope = child(env);
-                match exec_block(body, &scope)? {
-                    Flow::Return(v) => return Ok(Some(Flow::Return(v))),
-                    Flow::Break => break,
-                    Flow::Continue | Flow::Normal => {}
-                }
-            }
-            Ok(None)
-        }
         // `break`/`continue` sobem até ao ciclo mais interno (ver For/While/Loop).
         Stmt::Break => Ok(Some(Flow::Break)),
         Stmt::Continue => Ok(Some(Flow::Continue)),
         // `defer` é tratado no `exec_block` (precisa de empilhar para LIFO).
         Stmt::Defer(_) => Ok(None),
     }
+}
+
+/// `Select` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
+#[inline(never)]
+fn exec_select(cases: &[ayize_parser::ast::SelectCase], default: &Option<Block>, env: &Env) -> EvalResult<Option<Flow>> {
+    {
+    // Avalia canais + valores de envio UMA vez, em ordem de fonte (como em Go).
+    let mut inputs = Vec::with_capacity(cases.len());
+    for case in cases {
+        match &case.op {
+            SelectOp::Recv { chan, .. } => {
+                let c = eval_expr(chan, env)?;
+                inputs.push(crate::conc::SelCaseInput { is_send: false, chan: c, value: None });
+            }
+            SelectOp::Send { chan, value } => {
+                let c = eval_expr(chan, env)?;
+                let v = eval_expr(value, env)?;
+                inputs.push(crate::conc::SelCaseInput {
+                    is_send: true,
+                    chan: c,
+                    value: Some(v),
+                });
+            }
+        }
+    }
+    let (pick, binding) =
+        crate::conc::select(&inputs, default.is_some()).map_err(native_err)?;
+    let (body, recv_var) = match pick {
+        Some(i) => {
+            let case = &cases[i];
+            let var = match &case.op {
+                SelectOp::Recv { var, .. } => var.as_ref(),
+                SelectOp::Send { .. } => None,
+            };
+            (&case.body, var)
+        }
+        None => match default {
+            Some(b) => (b, None),
+            None => return Ok(None),
+        },
+    };
+    let scope = child(env);
+    if let Some(name) = recv_var {
+        scope.borrow_mut().define(name, binding.unwrap_or(Value::Nil));
+    }
+    match exec_block(body, &scope)? {
+        Flow::Normal => Ok(None),
+        flow => Ok(Some(flow)),
+    }
+}
+}
+
+/// `If` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
+#[inline(never)]
+fn exec_if(cond: &Expr, then_block: &Block, else_block: &Option<Block>, env: &Env) -> EvalResult<Option<Flow>> {
+    {
+    let take = eval_cond(cond, env)?;
+    let branch = if take {
+        Some(then_block)
+    } else {
+        else_block.as_ref()
+    };
+    match branch {
+        Some(b) => {
+            let scope = child(env);
+            match exec_block(b, &scope)? {
+                Flow::Normal => Ok(None),
+                // Return/Break/Continue sobem (o `if` é transparente ao fluxo).
+                flow => Ok(Some(flow)),
+            }
+        }
+        None => Ok(None),
+    }
+}
+}
+
+/// `Match` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
+#[inline(never)]
+fn exec_match(scrutinee: &Expr, arms: &[MatchArm], env: &Env) -> EvalResult<Option<Flow>> {
+    {
+    let v = eval_expr(scrutinee, env)?;
+    for arm in arms {
+        if let Some(binds) = pattern_match(&arm.pattern, &v) {
+            let scope = child(env);
+            for (name, val) in binds {
+                scope.borrow_mut().define(&name, val);
+            }
+            return match exec_block(&arm.body, &scope)? {
+                Flow::Normal => Ok(None),
+                flow => Ok(Some(flow)),
+            };
+        }
+    }
+    Err(rt(Code::E0547, "no match arm matched the value (add a `_` arm)"))
+}
+}
+
+/// `IfLet` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
+#[inline(never)]
+fn exec_if_let(name: &str, expr: &Expr, then_block: &Block, else_block: &Option<Block>, env: &Env) -> EvalResult<Option<Flow>> {
+    {
+    // Desempacota um opcional: corre o then-block com `name` ligado ao valor
+    // só quando não é `nil`. Caso contrário, corre o else (se existir).
+    match eval_expr(expr, env)? {
+        Value::Nil => match else_block {
+            Some(eb) => {
+                let scope = child(env);
+                match exec_block(eb, &scope)? {
+                    Flow::Normal => Ok(None),
+                    flow => Ok(Some(flow)),
+                }
+            }
+            None => Ok(None),
+        },
+        v => {
+            let scope = child(env);
+            scope.borrow_mut().define(name, v); // `name` só existe no then-block
+            match exec_block(then_block, &scope)? {
+                Flow::Normal => Ok(None),
+                flow => Ok(Some(flow)),
+            }
+        }
+    }
+}
+}
+
+/// `For` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
+#[inline(never)]
+fn exec_for(vars: &[String], iter: &Expr, body: &Block, env: &Env) -> EvalResult<Option<Flow>> {
+    {
+    // Caso 1 — intervalo literal `for i in a..b`: contador PREGUIÇOSO (não
+    // materializa a lista; permite `for i in 0..1000000` sem alocar).
+    if let Expr::Range { start, end, inclusive } = iter {
+        let lo = match eval_expr(start, env)? {
+            Value::Int(n) => n,
+            other => return Err(rt(Code::E0531, format!("range start must be an integer, got {}", type_name(&other)))),
+        };
+        let mut hi = match eval_expr(end, env)? {
+            Value::Int(n) => n,
+            other => return Err(rt(Code::E0531, format!("range end must be an integer, got {}", type_name(&other)))),
+        };
+        if *inclusive {
+            hi = hi.checked_add(1).ok_or_else(range_overflow)?;
+        }
+        let mut i = lo;
+        while i < hi {
+            // preempção cooperativa: um ciclo longo cede o token periodicamente.
+            crate::conc::maybe_yield().map_err(native_err)?;
+            let scope = child(env);
+            bind_vars(&scope, vars, Value::Int(i))?;
+            match exec_block(body, &scope)? {
+                Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+                Flow::Break => break,
+                Flow::Continue | Flow::Normal => {}
+            }
+            i += 1;
+        }
+        return Ok(None);
+    }
+    // Caso 2 — canal OU fila (`queue`) como STREAM: recebe até fechar. Ambos
+    // partilham o operador de stream `for v in c` (a fila é o backend M:N).
+    let iterable = eval_expr(iter, env)?;
+    let is_stream = matches!(&iterable, Value::Channel(_))
+        || matches!(&iterable, Value::Object { type_name, .. } if type_name.as_str() == "Queue");
+    // Caso 2b — `Iter` preguiçoso: puxa UM elemento por volta (pode ser infinito;
+    // o `break` pára de puxar).
+    if let Value::Object { type_name: tn, data } = &iterable {
+        if tn.as_str() == "Iter" {
+            while let Some(v) = crate::fp::for_next(data).map_err(native_err)? {
+                crate::conc::maybe_yield().map_err(native_err)?;
+                let scope = child(env);
+                bind_vars(&scope, vars, v)?;
+                match exec_block(body, &scope)? {
+                    Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
+                    Flow::Break => break,
+                    Flow::Continue | Flow::Normal => {}
+                }
+            }
+            return Ok(None);
+        }
+    }
+    if is_stream {
+        while let Some(v) = crate::conc::recv_opt(&iterable).map_err(native_err)? {
+            let scope = child(env);
+            bind_vars(&scope, vars, v)?;
+            match exec_block(body, &scope)? {
+                Flow::Return(rv) => return Ok(Some(Flow::Return(rv))),
+                Flow::Break => break,
+                Flow::Continue | Flow::Normal => {}
+            }
+        }
+        return Ok(None);
+    }
+    // Caso 3 — lista → elementos; mapa → a chave (1 var) ou o par `(chave, valor)`.
+    let items: Vec<Value> = match iterable {
+        Value::List(xs) => xs.borrow().clone(),
+        Value::Map(m) => m
+            .borrow()
+            .iter()
+            .map(|(k, v)| {
+                let key = Value::Str(Rc::new(k.clone()));
+                if vars.len() == 1 {
+                    key
+                } else {
+                    Value::Tuple(Rc::new(vec![key, v.clone()]))
+                }
+            })
+            .collect(),
+        Value::Set(s) => s.borrow().to_vec(),
+        // Deque: snapshot da frente para trás (mutá-la no corpo não afecta a volta).
+        Value::Object { ref type_name, ref data } if type_name.as_str() == "Deque" => {
+            match data.downcast_ref::<crate::ds::DequeCell>() {
+                Some(d) => crate::ds::deque_items(d),
+                None => return Err(rt(Code::E0504, "bad Deque")),
+            }
+        }
+        other => {
+            return Err(rt(Code::E0504,
+                format!("`for` only iterates over lists, maps, sets, deques and iterators, but this is {}", type_name(&other)),
+            ))
+        }
+    };
+    for item in items {
+        crate::conc::maybe_yield().map_err(native_err)?;
+        let scope = child(env);
+        bind_vars(&scope, vars, item)?;
+        match exec_block(body, &scope)? {
+            Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+            Flow::Break => break,
+            Flow::Continue | Flow::Normal => {}
+        }
+    }
+    Ok(None)
+}
+}
+
+/// `While` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
+#[inline(never)]
+fn exec_while(cond: &Expr, body: &Block, env: &Env) -> EvalResult<Option<Flow>> {
+    {
+    // O `while` re-avalia a condição a cada volta; tem de ser booleana.
+    while eval_cond(cond, env)? {
+        crate::conc::maybe_yield().map_err(native_err)?;
+        let scope = child(env);
+        match exec_block(body, &scope)? {
+            Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+            Flow::Break => break,
+            Flow::Continue | Flow::Normal => {}
+        }
+    }
+    Ok(None)
+}
+}
+
+/// `Loop` de [`exec_stmt`], fora do `match` para não engordar o frame dele (ver `exec_stmt`).
+#[inline(never)]
+fn exec_loop(body: &Block, env: &Env) -> EvalResult<Option<Flow>> {
+    {
+    // Ciclo infinito: só sai com `break` (ou `return` a propagar).
+    loop {
+        crate::conc::maybe_yield().map_err(native_err)?;
+        let scope = child(env);
+        match exec_block(body, &scope)? {
+            Flow::Return(v) => return Ok(Some(Flow::Return(v))),
+            Flow::Break => break,
+            Flow::Continue | Flow::Normal => {}
+        }
+    }
+    Ok(None)
+}
 }
 
 /// Avalia uma condição garantindo que é booleana — senão, erro com causa raiz.
