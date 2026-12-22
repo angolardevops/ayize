@@ -1,0 +1,17 @@
+fn work(n) {
+    let mut s = 0
+    let mut i = 0
+    while i < n {
+        s = s + i % 7
+        i = i + 1
+    }
+    return s
+}
+fn wk(c, n) { c <- work(n) }
+fn main() {
+    let c = chan(4)
+    for _k in 0..4 { spawn wk(c, 3000000) }
+    let mut t = 0
+    for _k in 0..4 { t += <- c }
+    print(t)
+}

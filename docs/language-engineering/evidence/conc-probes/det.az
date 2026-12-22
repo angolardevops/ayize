@@ -1,0 +1,18 @@
+fn w(id, c) { for i in 0..3000 { c <- id * 10000 + i } }
+fn main() {
+    let c = chan(3)
+    for k in 0..4 { spawn w(k, c) }
+    let mut prev = -1
+    let mut sw = 0
+    let mut h = 0
+    for i in 0..12000 {
+        let x = (<- c) / 10000
+        h = (h * 31 + x + 1) % 1000000007
+        if x != prev {
+            sw += 1
+            if sw < 8 { print("pos ${i} -> task ${x}") }
+            prev = x
+        }
+    }
+    print("switches=${sw} hash=${h}")
+}

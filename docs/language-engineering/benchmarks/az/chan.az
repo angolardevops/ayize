@@ -1,0 +1,12 @@
+// 100k inteiros por um canal sem buffer entre duas tarefas
+fn producer(c, n) {
+    for i in 0..n { c <- i }
+    close(c)
+}
+fn main() {
+    let c = chan()
+    spawn producer(c, 100000)
+    let mut s = 0
+    for v in c { s = s + v }
+    print(s)
+}

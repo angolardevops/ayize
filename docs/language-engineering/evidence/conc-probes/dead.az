@@ -1,0 +1,11 @@
+fn a(x, y) {
+    let _v = <- x
+    y <- 1
+}
+fn main() {
+    let x = chan()
+    let y = chan()
+    spawn a(x, y)
+    let _w = <- y
+    x <- 1
+}

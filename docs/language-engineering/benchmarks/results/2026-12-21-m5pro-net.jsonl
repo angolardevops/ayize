@@ -1,0 +1,12 @@
+{"server":"ayize","server_peak_rss_kib":18848,"load":{"conc":1,"dur_s":5,"errors":0,"max_us":34547,"mode":"close","p50_us":60,"p90_us":67,"p999_us":168,"p99_us":94,"requests":76342,"rps":15268.4}}
+{"server":"ayize","server_peak_rss_kib":18848,"load":{"conc":32,"dur_s":5,"errors":0,"max_us":86519,"mode":"close","p50_us":839,"p90_us":1186,"p999_us":4710,"p99_us":1514,"requests":166612,"rps":33322.4}}
+{"server":"ayize","server_peak_rss_kib":18848,"load":{"conc":32,"dur_s":5,"errors":142406,"max_us":192266,"mode":"keepalive","p50_us":948,"p90_us":1273,"p999_us":24927,"p99_us":1600,"requests":142438,"rps":28487.6}}
+{"server":"ayize","server_peak_rss_kib":18848,"load":{"conc":256,"dur_s":5,"errors":139776,"max_us":219082,"mode":"keepalive","p50_us":6604,"p90_us":8604,"p999_us":151309,"p99_us":67445,"requests":140031,"rps":28006.2}}
+{"server":"go","server_peak_rss_kib":19680,"load":{"conc":1,"dur_s":5,"errors":0,"max_us":37229,"mode":"close","p50_us":66,"p90_us":76,"p999_us":194,"p99_us":124,"requests":67221,"rps":13444.2}}
+{"server":"go","server_peak_rss_kib":23296,"load":{"conc":32,"dur_s":5,"errors":2006,"max_us":1610721,"mode":"close","p50_us":1005,"p90_us":1676,"p999_us":118723,"p99_us":3048,"requests":85372,"rps":17074.4}}
+{"server":"go","server_peak_rss_kib":25008,"load":{"conc":32,"dur_s":5,"errors":1369,"max_us":365062,"mode":"keepalive","p50_us":265,"p90_us":558,"p999_us":1980,"p99_us":1407,"requests":426071,"rps":85214.2}}
+{"server":"go","server_peak_rss_kib":32800,"load":{"conc":256,"dur_s":5,"errors":0,"max_us":39483,"mode":"keepalive","p50_us":1684,"p90_us":2369,"p999_us":10694,"p99_us":4008,"requests":724582,"rps":144916.4}}
+{"server":"rust","server_peak_rss_kib":1904,"load":{"conc":1,"dur_s":5,"errors":0,"max_us":40389,"mode":"close","p50_us":62,"p90_us":68,"p999_us":169,"p99_us":102,"requests":73161,"rps":14632.2}}
+{"server":"rust","server_peak_rss_kib":2464,"load":{"conc":32,"dur_s":5,"errors":0,"max_us":160609,"mode":"close","p50_us":1031,"p90_us":1639,"p999_us":9704,"p99_us":2378,"requests":129229,"rps":25845.8}}
+{"server":"rust","server_peak_rss_kib":2784,"load":{"conc":32,"dur_s":5,"errors":0,"max_us":41521,"mode":"keepalive","p50_us":228,"p90_us":315,"p999_us":961,"p99_us":435,"requests":668577,"rps":133715.4}}
+{"server":"rust","server_peak_rss_kib":8336,"load":{"conc":256,"dur_s":5,"errors":0,"max_us":38966,"mode":"keepalive","p50_us":1762,"p90_us":1927,"p999_us":7058,"p99_us":3000,"requests":713831,"rps":142766.2}}
