@@ -563,12 +563,37 @@ pub struct ImplBlock {
     /// Tipo que recebe os métodos.
     pub for_type: String,
     pub methods: Vec<Function>,
+    /// O papel de cada método (mesmo comprimento e ordem que `methods`): um método
+    /// normal, ou o getter/setter de uma propriedade (`@property` / `@setter`).
+    pub kinds: Vec<MethodKind>,
     pub doc: Option<String>,
     /// Span (bytes) da keyword `impl` (`0..0` = desconhecido/sintético). Ao contrário
     /// dos outros itens de topo, um `impl` não tem `name_span` (não tem nome); este span
     /// dá ao formatter a linha do item, para ancorar os comentários *leading* que o
     /// precedem — sem ele, migrariam para o bloco seguinte (escopo perdido).
     pub span: Span,
+}
+
+/// O papel de um método de `impl`. Uma propriedade lê-se e escreve-se como um campo
+/// (`c.area`, `c.area = v`) mas é calculada por um método: `@property fn area(self)` é o
+/// getter e `@setter fn area(self, v)` o setter opcional (sem ele, é só de leitura).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MethodKind {
+    Plain,
+    Getter,
+    Setter,
+}
+
+impl ImplBlock {
+    /// O papel do método `i` (`Plain` se `kinds` não o cobrir: AST sintética).
+    pub fn kind(&self, i: usize) -> MethodKind {
+        self.kinds.get(i).copied().unwrap_or(MethodKind::Plain)
+    }
+
+    /// Só os métodos normais (os que se chamam com `x.m(...)`), sem getters/setters.
+    pub fn plain_methods(&self) -> impl Iterator<Item = &Function> {
+        self.methods.iter().enumerate().filter(|(i, _)| self.kind(*i) == MethodKind::Plain).map(|(_, m)| m)
+    }
 }
 
 /// `model Nome { campo: valor, ... }` — tipo AI de primeira classe.

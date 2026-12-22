@@ -29,8 +29,10 @@ pub fn methods_of<'a>(prog: &'a Program, name: &str) -> Vec<&'a Function> {
     if let Some(ty) = prog.types.iter().find(|t| t.name == name) {
         out.extend(ty.methods.iter());
     }
+    // Só os métodos normais: um getter `@property fn area(self)` lê-se com `x.area`, não
+    // se chama com `x.area()`, por isso não satisfaz um método `area` de um contrato.
     for blk in prog.impl_blocks.iter().filter(|b| b.for_type == name) {
-        out.extend(blk.methods.iter());
+        out.extend(blk.plain_methods());
     }
     out
 }
@@ -178,6 +180,18 @@ mod tests {
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].code, "E0561");
         assert!(d[0].msg.contains("impl Nope for T"), "{}", d[0].msg);
+    }
+
+    #[test]
+    fn propriedade_nao_satisfaz_metodo_de_contrato() {
+        // `@property fn name(self)` lê-se com `u.name`: não é o método `u.name()`.
+        let p = prog(
+            "contract Named { fn name(self) -> string } \
+             struct U { n: string } \
+             impl Named for U { } \
+             impl U { @property fn name(self) -> string { return self.n } }",
+        );
+        assert!(!check_contracts(&p).is_empty(), "uma propriedade não é um método");
     }
 
     #[test]

@@ -653,8 +653,16 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     }
     for blk in &prog.impl_blocks {
         let self_ty = struct_idx.get(&blk.for_type).copied();
-        for m in &blk.methods {
-            let name = format!("{}.{}", blk.for_type, m.name);
+        for (i, m) in blk.methods.iter().enumerate() {
+            // Getters/setters de propriedades (`@property`/`@setter`) ainda não têm
+            // caminho nativo: o `x.prop` seria baixado como um acesso a campo. Ganham um
+            // nome próprio e a assinatura envenenada abaixo → o programa inteiro cai no
+            // interpretador (a verdade), em vez de compilar algo errado.
+            let name = match blk.kind(i) {
+                ayize_parser::ast::MethodKind::Plain => format!("{}.{}", blk.for_type, m.name),
+                ayize_parser::ast::MethodKind::Getter => format!("{}.@get:{}", blk.for_type, m.name),
+                ayize_parser::ast::MethodKind::Setter => format!("{}.@set:{}", blk.for_type, m.name),
+            };
             match method_pos.get(&name) {
                 Some(&i) => methods[i] = (name, m, self_ty), // impl vence (como no env)
                 None => {
@@ -667,7 +675,11 @@ pub fn lower_to_mir(prog: &Program) -> MirProgram {
     for (name, m, self_ty) in &methods {
         let idx = out.func_idx.len() as u32;
         out.func_idx.insert(name.clone(), idx);
-        sigs.push(fn_signature(&struct_idx, m, *self_ty));
+        if name.contains(".@") {
+            sigs.push((vec![Ty::Unsupported], Ty::Unsupported));
+        } else {
+            sigs.push(fn_signature(&struct_idx, m, *self_ty));
+        }
     }
 
     // 2) baixa os corpos (na MESMA ordem em que os índices foram atribuídos). As lambdas
