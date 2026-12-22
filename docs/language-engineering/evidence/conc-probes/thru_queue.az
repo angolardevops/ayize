@@ -1,0 +1,13 @@
+import queue
+fn prod(q, n) {
+    for i in 0..n { q <- i }
+    close(q)
+}
+fn main() {
+    let q = queue.new()
+    let t = spawn go prod(q, 1000000)
+    let mut s = 0
+    for v in q { s += v }
+    t.wait()
+    print(s)
+}

@@ -1,0 +1,9 @@
+fn bad() {
+    let xs = [1]
+    return xs[5]
+}
+fn main() {
+    let t = spawn go bad()
+    let r = t.wait()
+    print(r)
+}

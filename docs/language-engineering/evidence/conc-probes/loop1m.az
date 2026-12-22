@@ -1,0 +1,5 @@
+fn main() {
+    let mut s = 0
+    for i in 0..1000000 { s += i }
+    print(s)
+}

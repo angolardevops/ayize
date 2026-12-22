@@ -1,0 +1,8 @@
+// juntar 100k pedaços e voltar a partir
+fn main() {
+    let parts = []
+    for i in 0..100000 { parts.push("ab" + str(i % 10)) }
+    let s = parts.join(",")
+    print(len(s))
+    print(len(s.split(",")))
+}

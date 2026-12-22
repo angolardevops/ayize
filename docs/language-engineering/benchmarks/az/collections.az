@@ -1,0 +1,13 @@
+// 200k inserções num mapa (chaves string) + 200k lookups + push/sort de 200k ints
+fn main() {
+    let n = 200000
+    let m = {}
+    for i in 0..n { m["k" + str(i)] = i }
+    let mut s = 0
+    for i in 0..n { s = s + m["k" + str(i)] }
+    let xs = []
+    for i in 0..n { xs.push((i * 7919) % n) }
+    let ys = xs.sort()
+    print(s)
+    print(ys[n - 1])
+}
