@@ -496,9 +496,11 @@ print(mais(5))                  // → 105 (o Rc original ainda vive)</code></pr
   ~6 000, o tecto <code>kern.num_taskthreads</code>). Por tarefa parada: uma página de stack de
   16 KiB (usa 7,7 KiB), ~2,5 KiB de heap e, fora do RSS, uma tabela de páginas do kernel de 16 KiB,
   porque cada stack reserva 128 MiB num sítio próprio. Só a stack põe um piso de 1,6 GB em macOS
-  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 10,8 KiB de RSS por tarefa
-  (stack de 8 KiB, duas páginas; heap ~2,7 KiB), mais 4,5 KiB de tabelas de páginas. Parada num
-  <code>recv</code> dentro de um <code>if</code>/<code>while</code>/<code>for</code>: 10,9–11,3 KiB;</li>
+  arm64, onde as páginas são de 16 KiB. Em Linux arm64 (páginas de 4 KiB): 10,5 KiB de RSS por tarefa
+  (stack de 8 KiB, duas páginas; heap ~2,5 KiB), mais 4,5 KiB de tabelas de páginas. Parada num
+  <code>recv</code> dentro de um <code>if</code>/<code>while</code>/<code>for</code>: 10,6–10,9 KiB.
+  Medido com o colector de ciclos ligado; uma tarefa que guarde closures ou contentores aninhados
+  paga também o registo dele (não medido);</li>
   <li>ping-pong de 100 000 idas-e-voltas entre duas tarefas: 0,51 s → 0,06 s;</li>
   <li>criar tarefas: 100 000 <code>spawn</code> seguidos de tarefas curtas, 2,24 s → 0,14 s em
   macOS e 0,61 s → 0,11 s em Linux arm64 (~1,1–1,4 µs por tarefa, porque a partir da segunda fatia
