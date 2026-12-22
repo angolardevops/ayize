@@ -1197,9 +1197,6 @@ fn cmd_fix(path: &str, check: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     println!("fixed: {path} ({what})");
-    if bytes > 0 {
-        println!("note: `ayize build --native` does not compile `bytes` yet");
-    }
     ExitCode::SUCCESS
 }
 

@@ -23,7 +23,9 @@
 //! do valor-puro) acende E0539 (handles de objecto = Fase 2) e devolve `Nil`. O lowering evita
 //! isto à partida pela *allow-list* de funções valor-puro (ver `ayize-compiler`).
 
+use ayize_interp::bytes::Bytes;
 use ayize_interp::value::{set_native_dispatch, NativeClosure, Value};
+use ayize_parser::ast::BinOp;
 use ayize_rt::{
     ayize_rt_box_bool, ayize_rt_box_float, ayize_rt_box_int, ayize_rt_box_list, ayize_rt_box_map,
     ayize_rt_box_nil, ayize_rt_box_set, ayize_rt_box_str, ayize_rt_closure_arity,
@@ -34,9 +36,10 @@ use ayize_rt::{
     ayize_rt_map_new, ayize_rt_map_val_at, ayize_rt_object_new, ayize_rt_object_payload,
     ayize_rt_result_err, ayize_rt_result_is_ok, ayize_rt_result_ok, ayize_rt_result_payload,
     ayize_rt_set_add, ayize_rt_set_dyn_error, ayize_rt_set_elem_at, ayize_rt_set_len,
-    ayize_rt_set_new, ayize_rt_set_object_display, ayize_rt_str_bytes, ayize_rt_str_from,
+    ayize_rt_set_new, ayize_rt_set_object_binop, ayize_rt_set_object_display, ayize_rt_str_bytes, ayize_rt_str_from,
     ayize_rt_str_len, ayize_rt_tuple_get, ayize_rt_tuple_len, ayize_rt_tuple_new,
-    ayize_rt_tuple_push, ayize_rt_val_release, ayize_rt_val_retain, AyStr, AyValue, KIND_DYNLIST,
+    ayize_rt_tuple_push, ayize_rt_val_release, ayize_rt_val_retain, AyObject, AyStr, AyValue, KIND_DYNLIST,
+    OBJ_EQ, OBJ_ORDER,
     TAG_BOOL, TAG_CLOSURE, TAG_FLOAT, TAG_INT, TAG_LIST, TAG_MAP, TAG_NIL, TAG_OBJECT, TAG_RESULT,
     TAG_SET, TAG_STR, TAG_TUPLE,
 };
@@ -62,23 +65,21 @@ use std::rc::Rc;
 /// Código de erro genérico de tipo/op inválido (E0510), alinhado com `ayize-interp/src/codes.rs`
 /// e `ayize-rt`. Usado quando a fronteira encontra um valor que não consegue marshallar.
 const ERR_TYPE: i64 = 510;
+/// Índice ou fatia fora dos limites (E0502).
+const ERR_INDEX: i64 = 502;
 /// `E0539` — handle de objecto (Tensor/Var/Gpt/Frame/…) ou outro valor não-valor-puro a cruzar a
 /// fronteira nativa, ainda não suportado (AEP-0022 Fase 2). A ponte acende-o e devolve Nil; a
 /// *allow-list* do lowering evita-o à partida, por isso é um caminho defensivo. (Era 598 — que
 /// COLIDIA com "regex: backreferences not supported"; agora tem código próprio — painel Guido.)
 const ERR_OBJECT_UNSUPPORTED: i64 = 539;
 
-/// Extrai o código numérico `E05xx` de uma mensagem de erro da stdlib (que começa por `E05xx:`),
+/// Extrai o código numérico `E05xx` de uma mensagem de erro da stdlib (que começa por `E05xx:` ou `[E05xx]`),
 /// para reportá-lo via o flag global. Se a mensagem não tiver o prefixo, devolve `ERR_TYPE`.
 fn code_of(msg: &str) -> i64 {
-    // formato típico: "E0533: <mensagem>" (ver `crate::codes::err`).
-    let bytes = msg.as_bytes();
-    if bytes.len() >= 5 && bytes[0] == b'E' {
-        if let Ok(n) = msg[1..5].parse::<i64>() {
-            return n;
-        }
-    }
-    ERR_TYPE
+    // "E0533: <mensagem>" (ver `crate::codes::err`), ou "[E0533] <mensagem>" quando o erro passou pelo
+    // avaliador (`dispatch_builtin_method`, `dispatch_binop`).
+    let code = msg.strip_prefix('[').unwrap_or(msg).strip_prefix('E');
+    code.and_then(|c| c.get(..4)).and_then(|c| c.parse().ok()).unwrap_or(ERR_TYPE)
 }
 
 // ── Marshalling de handles OPACOS (`Value::Object ↔ AyValue::Object`) — AEP-0022 Fase 2 ─────
@@ -133,7 +134,123 @@ unsafe extern "C" fn object_display(v: AyValue) -> *mut AyStr {
     }
 }
 
-/// Regista os callbacks da ponte no `ayize-rt` (o `Display` de Objects). Idempotente; chamado pelo
+/// Um operador binário com um `Object` (`b1 == b2`, `b1 + b2`, `tensor * 2`): o `apply_binop` do
+/// interpretador. `op` segue os códigos de `ayize_rt::OBJ_EQ`.
+///
+/// # Safety
+/// `a` e `b` têm de ser `AyValue` válidos (emprestados).
+unsafe extern "C" fn object_binop(op: i64, a: AyValue, b: AyValue) -> AyValue {
+    const ARITH: [BinOp; 6] = [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::Div, BinOp::Mod, BinOp::Pow];
+    const ORDER: [BinOp; 4] = [BinOp::Lt, BinOp::Le, BinOp::Gt, BinOp::Ge];
+    let binop = match op {
+        OBJ_EQ => Some(&BinOp::Eq),
+        n if n >= OBJ_ORDER => ORDER.get((n - OBJ_ORDER) as usize),
+        n => usize::try_from(n).ok().and_then(|n| ARITH.get(n)),
+    };
+    let (Some(binop), Ok(l), Ok(r)) = (binop, ayvalue_to_value(a), ayvalue_to_value(b)) else {
+        ayize_rt_set_dyn_error(ERR_TYPE);
+        return ayize_rt_box_nil();
+    };
+    finish(ayize_interp::eval::dispatch_binop(binop, l, r))
+}
+
+// ── `bytes` (AEP-0041 F4) ───────────────────────────────────────────────────────────────────
+//
+// Um `bytes` nativo é a mesma célula `AyObject` dos handles opacos, com um `Value::Bytes` dentro:
+// atravessa a ponte sem copiar o buffer, e uma fatia continua a partilhá-lo. O tamanho, o índice e a
+// fatia têm uma função cada, para um ciclo sobre os bytes não passar pelo despacho por nome.
+
+/// O `Bytes` de uma célula. `None` se for nula ou de outro tipo.
+///
+/// # Safety
+/// `o` tem de ser nulo ou uma `AyObject` viva criada por esta ponte.
+unsafe fn bytes_ref<'a>(o: *const AyObject) -> Option<&'a Bytes> {
+    match (o.as_ref()?.payload as *const Value).as_ref()? {
+        Value::Bytes(b) => Some(b),
+        _ => None,
+    }
+}
+
+/// Uma célula nova (+1) com este `bytes`.
+unsafe fn new_bytes(b: Bytes) -> *mut AyObject {
+    value_to_ayvalue(&Value::Bytes(b)).payload as usize as *mut AyObject
+}
+
+/// O literal `b"..."`: copia `len` bytes para uma célula nova (+1).
+///
+/// # Safety
+/// `ptr` aponta para `len` bytes (ou `len <= 0`).
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_bytes_from(ptr: *const u8, len: i64) -> *mut AyObject {
+    let data = if len > 0 { std::slice::from_raw_parts(ptr, len as usize) } else { &[] };
+    new_bytes(Bytes::new(data.to_vec()))
+}
+
+/// Desembrulha um `bytes` (emprestado, como `ayize_rt_unbox_str`). Outro valor → E0510 e um `bytes`
+/// vazio.
+///
+/// # Safety
+/// `v` tem de ser um `AyValue` válido.
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_unbox_bytes(v: AyValue) -> *mut AyObject {
+    if v.tag == TAG_OBJECT {
+        let o = v.payload as usize as *mut AyObject;
+        if bytes_ref(o).is_some() {
+            return o;
+        }
+    }
+    ayize_rt_set_dyn_error(ERR_TYPE);
+    new_bytes(Bytes::new(Vec::new()))
+}
+
+/// `b.len()`.
+///
+/// # Safety
+/// Ver [`bytes_ref`].
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_bytes_len(o: *const AyObject) -> i64 {
+    bytes_ref(o).map_or(0, |b| b.len() as i64)
+}
+
+/// `b[i]`: negativos contam do fim; E0502 fora dos limites.
+///
+/// # Safety
+/// Ver [`bytes_ref`].
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_bytes_get(o: *const AyObject, i: i64) -> i64 {
+    let at = bytes_ref(o).and_then(|b| {
+        let i = if i < 0 { i.checked_add(b.len() as i64)? } else { i };
+        b.get(usize::try_from(i).ok()?)
+    });
+    match at {
+        Some(x) => i64::from(*x),
+        None => {
+            ayize_rt_set_dyn_error(ERR_INDEX);
+            0
+        }
+    }
+}
+
+/// `b[a..c]` / `b[a..=c]`: uma fatia (+1) que partilha o buffer; E0502 fora dos limites.
+///
+/// # Safety
+/// Ver [`bytes_ref`].
+#[no_mangle]
+pub unsafe extern "C" fn ayize_rt_bytes_slice(o: *const AyObject, a: i64, c: i64, inclusive: i8) -> *mut AyObject {
+    let r = match bytes_ref(o) {
+        Some(b) => ayize_interp::bytes::index_range(b, a, c, inclusive != 0),
+        None => Err(code_msg(ERR_TYPE, "not bytes")),
+    };
+    match r {
+        Ok(v) => value_to_ayvalue(&v).payload as usize as *mut AyObject,
+        Err(msg) => {
+            ayize_rt_set_dyn_error(code_of(&msg));
+            new_bytes(Bytes::new(Vec::new()))
+        }
+    }
+}
+
+/// Regista os callbacks da ponte no `ayize-rt` (o `Display` e os operadores de Objects). Idempotente; chamado pelo
 /// código gerado UMA vez no arranque do `main` (antes de correr o corpo), via `ayize_rt_std_init`.
 ///
 /// # Safety
@@ -141,6 +258,7 @@ unsafe extern "C" fn object_display(v: AyValue) -> *mut AyStr {
 #[no_mangle]
 pub unsafe extern "C" fn ayize_rt_std_init() {
     ayize_rt_set_object_display(object_display);
+    ayize_rt_set_object_binop(object_binop);
 }
 
 // ── O trampolim de closures (AyValue::Closure ↔ Value::NativeClosure) — AEP-0022 Fase 3 ─────
@@ -525,7 +643,8 @@ unsafe fn value_to_ayvalue(v: &Value) -> AyValue {
         // `Value::Object` (que `Rc::clone`a o `data` interior, dando UM dono partilhado) atrás de um
         // ponteiro opaco numa célula `AyObject` com `drop_fn = object_drop`. O `AyValue` resultante
         // detém a célula (+1); aliasá-lo partilha o MESMO objecto; `release` a 0 larga o `Box<Value>`.
-        Value::Object { .. } => {
+        // Um `bytes` vai na mesma célula: o clone partilha o buffer (`Arc`).
+        Value::Object { .. } | Value::Bytes(_) => {
             let boxed: Box<Value> = Box::new(v.clone());
             let payload = Box::into_raw(boxed) as *mut ();
             ayize_rt_object_new(payload, object_drop)
@@ -723,7 +842,7 @@ pub unsafe extern "C" fn ayize_rt_method(
     // `map`/`filter`/… chamando o callback por elemento — equivalência por construção.
     // Inclui `Value::Str` (AEP-0019 Fase 1: métodos de string no backend compilado — upper/lower/
     // len/trim/split/contains/… — pela MESMA `dispatch_builtin_method` → `str_method` do interp).
-    if matches!(recv_val, Value::List(_) | Value::Set(_) | Value::Map(_) | Value::Str(_)) {
+    if matches!(recv_val, Value::List(_) | Value::Set(_) | Value::Map(_) | Value::Str(_) | Value::Bytes(_)) {
         return finish(ayize_interp::eval::dispatch_builtin_method(&recv_val, _mname, &argv));
     }
     // Receptor de valor sem método via os despachos acima → defensivo.

@@ -1,0 +1,111 @@
+// `bytes` no código compilado (AEP-0041 F4). Este programa cabe todo no subset do JIT e do
+// `ayize build --native`: os três modos têm de dar esta saída (`jit_equivalence`, `aot_native`).
+import bytes
+import encoding
+import hash
+
+struct Pacote { tipo: int  corpo: bytes }
+
+fn soma(b: bytes) -> int {
+    let mut t = 0
+    for x in b {
+        if x == 0 { continue }
+        t = t + x
+    }
+    return t
+}
+
+// Um cabeçalho de 2 bytes (tipo, tamanho) e o corpo, que é uma fatia da entrada.
+fn le(b: bytes) -> Pacote {
+    let n = b[1]
+    return Pacote { tipo: b[0], corpo: b[2..2 + n] }
+}
+
+fn cauda(b: bytes) -> bytes {
+    return b[1..b.len()]
+}
+
+fn texto(b: bytes) {
+    let s = b.to_str()?
+    print("texto: ${s}")
+    return Ok(0)
+}
+
+fn ficheiro(p: string) {
+    let b = bytes.read(p)?
+    print(b.len())
+    print(b[0])
+    return Ok(b[0..1])
+}
+
+fn main() {
+    let b = b"GET /\r\n\x00\xff"
+    print(b)
+    print("${b.len()} ${b[0]} ${b[-1]} ${b"".is_empty()}")
+
+    // fatias
+    print(b[0..3])
+    print(b[4..=4])
+    print(b[0..5][4..5])
+    print(b.slice(5, 100))
+    print(cauda(cauda(b)).copy())
+
+    // operadores
+    print(b[0..3] == b"GET")
+    print(b"GET" == "GET")
+    print(b"GET" != "GET")
+    print(b"a" + b"\n" + b)
+    print(b"a" < b"b")
+    print(b"b" <= b"a")
+    print(71 in b)
+    print(b"T /" in b)
+
+    // procurar e converter
+    print(b.index_of(b"\r\n"))
+    print(b.index_of(b"zz"))
+    print(b.starts_with(b"GET") && !b.ends_with(b"GET"))
+    print(b.hex())
+    print(b.base64())
+    print("lista: ${"olá".to_bytes().to_list()}")
+    print("olá".to_bytes()[0..3].to_str())
+
+    // iterar, passar e guardar
+    print(soma(b"abc\x00"))
+    let p = le(b"\x07\x03abcde")
+    print(p)
+    print(p.corpo.len() + p.tipo)
+
+    // em contentores, os elementos são dinâmicos
+    let xs = [b"b", b"", b"ab"]
+    print("sort: ${xs.sort()}")
+    print(xs.contains(b"ab"))
+    for x in xs {
+        print("${x} ${x.len()} ${x.hex()} ${x.slice(0, 1)} ${x == b"b"}")
+    }
+    print("map: ${xs.map(fn(x) => x + b"!")}")
+    print(set{b"a", b"b"}.contains(b"ab"[0..1]))
+    let m = {"k": b"\x01"}
+    print(m["k"] == b"\x01")
+
+    // construir: o ciclo reatribui o mesmo local
+    let w = bytes.builder()
+    w.push(1)
+    w.extend(b"ab")
+    w.extend("ç")
+    w.extend([9, 8])
+    print(w.len())
+    let mut acc = w.build()
+    for _i in 0..3 {
+        acc = acc + b"-"
+    }
+    print(acc)
+    print(bytes.from([1, 2, 3]))
+
+    // stdlib e Result
+    print(hash.sha256_hex(b"abc") == hash.sha256_hex("abc".to_bytes()))
+    print(encoding.base64_encode(b"\x00\xff"))
+    print(texto(b"ok"))
+    print(texto(b"\xff"))
+    print(ficheiro("/nao/existe").is_err())
+    print(bytes.read("/nao/existe").unwrap_or(b"vazio")[0..2])
+}

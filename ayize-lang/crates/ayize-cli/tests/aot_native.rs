@@ -179,6 +179,10 @@ fn native_binary_matches_interpreter() {
         // `regex.new(p)?` devolve `Result<Regex>`; o `?` desempacota para um Object → `re.is_match(s)`
         // despacha por StdMethod (a ponte → call_method). native ≡ interp.
         "import regex\nfn run() {\n  let re = regex.new(\"a+\")?\n  print(re.is_match(\"aaa\"))\n  print(re.is_match(\"bbb\"))\n  return Ok(0)\n}\nfn main() { print(run()) }\n",
+        // `bytes` (AEP-0041 F4): o mesmo `.out` do interpretador, e um programa SEM stdlib, que tem na
+        // mesma de ligar a ponte.
+        include_str!("../../../conformance/67-bytes-nativo.az"),
+        "fn main() { let b = b\"ab\\xff\"  print(b)  print(b[1..3] == b\"b\\xff\") }\n",
     ];
 
     // sql (SQLite, auto-contido) só liga ao nativo com a feature `sql` (drivers de fio). Com ela:
@@ -539,6 +543,26 @@ fn native_stops_at_the_error_point() {
             "div",
             "fn f(a: int, b: int) -> int { return a / b }\nfn main() {\n  print(\"antes\")\n  let r = f(1, 0)\n  let mut n = 0\n  while r == 0 { n = n + 1 }\n  print(n)\n}\n",
             "E0501",
+        ),
+        (
+            "bytes_idx",
+            "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b[2]\n  while k == k { }\n}\n",
+            "E0502",
+        ),
+        (
+            "bytes_fatia",
+            "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b[1..3]\n  while k == k { }\n}\n",
+            "E0502",
+        ),
+        (
+            "bytes_metodo",
+            "fn main() {\n  let b = b\"ab\"\n  print(\"antes\")\n  let k = b.contains(256)\n  while k == k { }\n}\n",
+            "E0534",
+        ),
+        (
+            "bytes_param",
+            "fn f(b: bytes) -> int { return b.len() }\nfn main() {\n  print(\"antes\")\n  for x in [\"a\", 1] { let k = f(x)  while k == k { } }\n}\n",
+            "E0510",
         ),
         (
             "minneg",

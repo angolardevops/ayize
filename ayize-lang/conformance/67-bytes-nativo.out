@@ -1,0 +1,43 @@
+b"GET /\r\n\x00\xff"
+9 71 255 true
+b"GET"
+b"/"
+b"/"
+b"\r\n\x00\xff"
+b"T /\r\n\x00\xff"
+true
+false
+true
+b"a\nGET /\r\n\x00\xff"
+true
+false
+true
+true
+5
+-1
+true
+474554202f0d0a00ff
+R0VUIC8NCgD/
+lista: [111, 108, 195, 161]
+Err(not valid UTF-8: invalid byte at position 2)
+294
+Pacote { corpo: b"abc", tipo: 7 }
+10
+sort: [b"", b"ab", b"b"]
+true
+b"b" 1 62 b"b" true
+b"" 0  b"" false
+b"ab" 2 6162 b"a" false
+map: [b"b!", b"!", b"ab!"]
+true
+true
+7
+b"\x01ab\xc3\xa7\t\x08---"
+b"\x01\x02\x03"
+true
+AP8=
+texto: ok
+Ok(0)
+Err(not valid UTF-8: invalid byte at position 0)
+true
+b"va"
