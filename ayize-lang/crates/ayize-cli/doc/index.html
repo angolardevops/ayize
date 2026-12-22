@@ -129,6 +129,7 @@
     <a href="#http">http</a>
     <a href="#log">log</a>
     <a href="#time">time</a>
+    <a href="#context">context</a>
     <a href="#regex">regex</a>
     <a href="#text">text</a>
     <a href="#collections">collections</a>
@@ -801,6 +802,27 @@ ordem dos casos); com <code>default</code> não bloqueia (sondagem):</p>
 <p class="note">Como no Go, um envio para um canal <strong>sem buffer</strong> (<code>chan()</code>)
 só está pronto se houver uma tarefa à espera de receber. Com <code>default</code> o
 <code>select</code> segue para o <code>default</code> em vez de ficar em deadlock.</p>
+<p id="time-after"><strong>Timeouts no <code>select</code>:</strong> <code>time.after(secs)</code> devolve um canal
+que recebe <em>uma</em> vez, daqui a <code>secs</code>, os segundos que de facto passaram (um
+<code>float</code>). Num <code>select</code>, é o caso que ganha se mais nada ficar pronto a tempo. Uma
+tarefa à espera só de um temporizador não está em deadlock; um temporizador cujo canal já ninguém
+guarda não impede a detecção de um deadlock verdadeiro. Para cancelar uma espera de fora, usa
+<a href="#context"><code>ctx.done()</code></a>.</p>
+<pre><code>import time
+
+fn lento(c) {
+    time.sleep(2.0)
+    c &lt;- "resposta"
+}
+
+fn main() {
+    let c = chan(1)
+    spawn lento(c)
+    select {
+        case v = &lt;- c:                { print(v) }
+        case _ = &lt;- time.after(0.1): { print("desisti ao fim de 0.1 s") }   // é este
+    }
+}</code></pre>
 <p>Para <strong>paralelismo real</strong> (vários núcleos ao mesmo tempo, estilo Go), usa
 <code>spawn go f()</code> — corre <code>f</code> numa OS-thread real (M:N), isolada por snapshot, e
 devolve uma <code>Task</code> com <code>.wait()</code> e <code>.done()</code>. A comunicação faz-se por
@@ -2078,6 +2100,8 @@ servidor).</p>
   <tr><td><code>timeout_ms</code></td><td>prazo de ligação e de cada leitura (por omissão 10 s e 30 s)</td></tr>
   <tr><td><code>allow_hosts</code></td><td>hosts que <strong>podem</strong> ser internos: <code>"users.internal"</code>,
   <code>"users.internal:8080"</code> (só essa porta), <code>"127.0.0.1"</code>, <code>"[::1]:9000"</code></td></tr>
+  <tr><td><code>ctx</code></td><td>um <a href="#context"><code>Context</code></a>: o prazo encurta a ligação e as
+  leituras, e um <code>cancel()</code> pára o pedido a meio (até 50 ms depois)</td></tr>
 </table>
 <p>Uma chave desconhecida ou um tipo errado (<code>"timout_ms"</code>, <code>"timeout_ms": "5"</code>) é um
 erro com a causa, em vez de ser ignorado. O <code>allow_hosts</code> compara o host do URL, não o IP para
@@ -2236,6 +2260,8 @@ fn main() {
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>time.unix_secs() -&gt; int · time.unix_millis() -&gt; int</code></td><td>tempo UNIX (now)</td></tr>
   <tr><td><code>time.sleep(secs: number)</code></td><td>suspende a execução</td></tr>
+  <tr><td><code>time.after(secs: number | Duration) -&gt; chan</code></td><td>canal que recebe uma vez, ao fim de
+  <code>secs</code>, os segundos que passaram — o timeout de um <a href="#time-after"><code>select</code></a></td></tr>
   <tr><td><code>time.iso8601(unix: int) -&gt; string</code></td><td>formata como YYYY-MM-DDTHH:MM:SSZ</td></tr>
   <tr><td><code>time.civil(unix: int) -&gt; map</code></td><td>{year, month, day, hour, minute, second, weekday}</td></tr>
 </table>
@@ -2247,6 +2273,52 @@ fn main() {
     let sw = time.Stopwatch.start()
     time.sleep(0.01)
     print(sw.elapsed().millis())          // ≈ 10
+}</code></pre>
+
+<!-- ───── context ───── -->
+<h3 id="context" class="mod-h">context <span class="badge util">util</span></h3>
+<p>Um <code>Context</code> leva um <strong>prazo</strong> e um <strong>cancelamento</strong> a quem está à
+espera, como no Go. <code>context.background()</code> nunca expira por si; <code>context.with_timeout(secs)</code>
+termina ao fim de <code>secs</code>. Métodos: <code>cancel()</code>, <code>is_done() -&gt; bool</code>,
+<code>err() -&gt; string | nil</code> (<code>"context deadline exceeded"</code> ou
+<code>"context cancelled"</code>) e <code>done() -&gt; chan</code>, um canal que <strong>fecha</strong> quando o
+contexto termina (quem recebe dele recebe <code>nil</code>). É sempre o mesmo canal, por isso pode ficar
+num <code>select</code> dentro de um ciclo. Um contexto atravessa <code>spawn</code> e canais: as cópias partilham o
+estado, e um <code>cancel()</code> numa tarefa acorda as que esperam noutra.</p>
+<p>O I/O de rede aceita um contexto como último argumento: <code>net.dial(addr, ctx)</code>,
+<code>TcpStream.recv(max, ctx)</code>, <code>UdpSocket.recv(max, ctx)</code>, e o cliente <code>http</code> com
+<code>opts.ctx</code>. Se o contexto já terminou, a operação nem começa; se termina a meio, a espera pára com
+<code>Err</code> e a mensagem do contexto. A ligação continua utilizável depois, e o timeout do próprio
+socket (<code>set_timeout</code>) continua a valer. A espera olha para o contexto em fatias de
+<strong>50 ms</strong>: é esse o atraso máximo com que um <code>cancel()</code> chega a uma leitura parada. O
+<code>accept()</code> e o <code>send</code> ainda não aceitam contexto.</p>
+<pre><code>import context
+import net
+import time
+
+fn vigia(ctx, out) {
+    select {
+        case _ = &lt;- ctx.done():       { out &lt;- "parou: ${ctx.err()}" }
+        case _ = &lt;- time.after(5.0): { out &lt;- "continua" }
+    }
+}
+
+fn cala(l) {
+    let (_s, _p) = l.accept()?
+    time.sleep(1.0)                    // aceita mas não diz nada
+}
+
+fn main() {
+    let ctx = context.background()
+    let out = chan(1)
+    spawn vigia(ctx, out)
+    ctx.cancel()                       // de outra tarefa: acorda o vigia
+    print(&lt;- out)                     // parou: context cancelled
+
+    let l = net.listen("127.0.0.1:0")?
+    spawn cala(l)
+    let s = net.dial(l.local_addr()?)?
+    print(s.recv(64, context.with_timeout(0.1)))   // Err(recv: context deadline exceeded)
 }</code></pre>
 
 <!-- ───── regex ───── -->
@@ -2448,6 +2520,38 @@ fn main() {
 fn main() {
     print(hash.sha256_hex(bytes("ayize")))               // resumo hex
     print(hash.hmac_sha256_hex(bytes("chave"), bytes("msg")))   // MAC autenticado
+}</code></pre>
+
+<!-- ───── runtime (experimental) ───── -->
+<h3 id="runtime" class="mod-h">runtime <span class="badge util">experimental</span></h3>
+<p>A memória da Ayize é libertada por contagem de referências: um valor acíclico desaparece no
+instante em que deixa de ser usado. Um <strong>ciclo</strong> (uma lista que se contém, dois nós que
+se apontam, uma closure guardada com <code>let</code> no escopo que captura) nunca chega a zero e, sem
+mais nada, fica até ao fim do processo. O <strong>colector de ciclos</strong> do
+<a href="#aeps">AEP-0032</a> (fase F1, protótipo) encontra-os e liberta-os. Está desligado por
+omissão; liga-se com <code>AYIZE_GC=1</code>.</p>
+<table>
+  <tr><th>Função</th><th>Descrição</th></tr>
+  <tr><td><code>runtime.gc() -&gt; int</code></td><td>recolhe agora os ciclos inalcançáveis da tarefa actual; devolve quantos contentores (listas, mapas, conjuntos, structs, escopos) libertou. Só existe com <code>AYIZE_GC=1</code>: sem a flag, <code>import runtime</code> dá o erro de módulo desconhecido (<code>E0426</code>), como hoje</td></tr>
+</table>
+<p>Com a flag, o colector também corre sozinho: cada mutação que guarda um contentor ou uma closure
+noutro contentor regista-o como candidato, e passados 1000 candidatos novos (ou mais, se a última
+recolha teve muito trabalho) faz uma recolha. Fora dos ciclos nada muda: a libertação continua
+imediata e na mesma ordem. Dentro de um ciclo recolhido, a ordem em que os valores são largados não é
+especificada.</p>
+<pre><code>// AYIZE_GC=1 ayize run ciclos.az
+import runtime
+struct Node { next: any  v: int }
+fn main() {
+    let mut i = 0
+    while i &lt; 1000 {
+        let n = Node { next: nil, v: i }
+        n.next = n                 // ciclo: n → n
+        let f = fn(x) =&gt; x + i     // ciclo: escopo → f → escopo
+        f(1)
+        i = i + 1
+    }
+    print(runtime.gc() &gt;= 0)       // true; a memória do laço já foi devolvida
 }</code></pre>
 
 <!-- ───── stats ───── -->
@@ -2703,19 +2807,21 @@ fn main() {
 <p>Sockets TCP/UDP — a camada primitiva sob o <code>http</code>.</p>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
-  <tr><td><code>net.dial(addr) -&gt; Result&lt;TcpStream&gt;</code></td><td>liga-se a um endereço TCP (cliente)</td></tr>
+  <tr><td><code>net.dial(addr, ctx?) -&gt; Result&lt;TcpStream&gt;</code></td><td>liga-se a um endereço TCP (cliente);
+  com um <a href="#context"><code>Context</code></a>, o prazo dele limita a ligação</td></tr>
   <tr><td><code>net.listen(addr) -&gt; Result&lt;TcpListener&gt;</code></td><td>escuta TCP (<code>addr:0</code> = porta efémera)</td></tr>
   <tr><td><code>net.udp_bind(addr) -&gt; Result&lt;UdpSocket&gt;</code></td><td>cria um socket UDP</td></tr>
 </table>
-<p><code>TcpStream</code>: <code>send(bytes)</code>, <code>recv(max)</code>, <code>local_addr()</code>,
+<p><code>TcpStream</code>: <code>send(bytes)</code>, <code>recv(max, ctx?)</code>, <code>local_addr()</code>,
 <code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>set_nodelay(bool)</code>, <code>close()</code>.
 <code>TcpListener</code>: <code>accept() -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
 (lê a porta efémera atribuída quando ligaste com <code>:0</code>), <code>close()</code>; também se passa
 ao <a href="#http-serve"><code>http.serve</code></a>. <code>UdpSocket</code>: <code>send_to(bytes, addr)</code>,
-<code>recv(max) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,
+<code>recv(max, ctx?) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,
 <code>set_timeout(ms)</code>, <code>close()</code>. Os sockets atravessam <code>spawn</code> e canais: um
 servidor é um <code>accept()</code> em ciclo com um <code>spawn</code> por ligação. Um <code>recv</code> que
-expira é <code>Err</code>.</p>
+expira é <code>Err</code>; com um <a href="#context"><code>Context</code></a>, também pára quando o contexto
+termina.</p>
 <pre><code>import net
 fn main() {
     let s = net.dial("example.com:80")?

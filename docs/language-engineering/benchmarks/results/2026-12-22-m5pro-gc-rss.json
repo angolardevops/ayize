@@ -1,0 +1,344 @@
+{
+ "tool": "/usr/bin/time -l ayize run (RSS m\u00e1ximo)",
+ "iterations": 400000,
+ "worst_iterations": 300000,
+ "programs": "docs/language-engineering/benchmarks/gc/*.az",
+ "samples": [
+  {
+   "program": "list",
+   "gc": 0,
+   "run": 1,
+   "rss_bytes": 218349568,
+   "real_s": 0.16
+  },
+  {
+   "program": "list",
+   "gc": 0,
+   "run": 2,
+   "rss_bytes": 218398720,
+   "real_s": 0.17
+  },
+  {
+   "program": "list",
+   "gc": 0,
+   "run": 3,
+   "rss_bytes": 218398720,
+   "real_s": 0.16
+  },
+  {
+   "program": "list",
+   "gc": 1,
+   "run": 1,
+   "rss_bytes": 17235968,
+   "real_s": 0.17
+  },
+  {
+   "program": "list",
+   "gc": 1,
+   "run": 2,
+   "rss_bytes": 17301504,
+   "real_s": 0.16
+  },
+  {
+   "program": "list",
+   "gc": 1,
+   "run": 3,
+   "rss_bytes": 17383424,
+   "real_s": 0.18
+  },
+  {
+   "program": "map",
+   "gc": 0,
+   "run": 1,
+   "rss_bytes": 274235392,
+   "real_s": 0.22
+  },
+  {
+   "program": "map",
+   "gc": 0,
+   "run": 2,
+   "rss_bytes": 274235392,
+   "real_s": 0.23
+  },
+  {
+   "program": "map",
+   "gc": 0,
+   "run": 3,
+   "rss_bytes": 274251776,
+   "real_s": 0.22
+  },
+  {
+   "program": "map",
+   "gc": 1,
+   "run": 1,
+   "rss_bytes": 17563648,
+   "real_s": 0.24
+  },
+  {
+   "program": "map",
+   "gc": 1,
+   "run": 2,
+   "rss_bytes": 17498112,
+   "real_s": 0.24
+  },
+  {
+   "program": "map",
+   "gc": 1,
+   "run": 3,
+   "rss_bytes": 17629184,
+   "real_s": 0.25
+  },
+  {
+   "program": "struct",
+   "gc": 0,
+   "run": 1,
+   "rss_bytes": 218021888,
+   "real_s": 0.2
+  },
+  {
+   "program": "struct",
+   "gc": 0,
+   "run": 2,
+   "rss_bytes": 218021888,
+   "real_s": 0.22
+  },
+  {
+   "program": "struct",
+   "gc": 0,
+   "run": 3,
+   "rss_bytes": 218021888,
+   "real_s": 0.21
+  },
+  {
+   "program": "struct",
+   "gc": 1,
+   "run": 1,
+   "rss_bytes": 17219584,
+   "real_s": 0.21
+  },
+  {
+   "program": "struct",
+   "gc": 1,
+   "run": 2,
+   "rss_bytes": 17137664,
+   "real_s": 0.2
+  },
+  {
+   "program": "struct",
+   "gc": 1,
+   "run": 3,
+   "rss_bytes": 17219584,
+   "real_s": 0.21
+  },
+  {
+   "program": "recclosure",
+   "gc": 0,
+   "run": 1,
+   "rss_bytes": 823001088,
+   "real_s": 0.68
+  },
+  {
+   "program": "recclosure",
+   "gc": 0,
+   "run": 2,
+   "rss_bytes": 823001088,
+   "real_s": 0.7
+  },
+  {
+   "program": "recclosure",
+   "gc": 0,
+   "run": 3,
+   "rss_bytes": 823050240,
+   "real_s": 0.71
+  },
+  {
+   "program": "recclosure",
+   "gc": 1,
+   "run": 1,
+   "rss_bytes": 19185664,
+   "real_s": 0.78
+  },
+  {
+   "program": "recclosure",
+   "gc": 1,
+   "run": 2,
+   "rss_bytes": 19218432,
+   "real_s": 0.84
+  },
+  {
+   "program": "recclosure",
+   "gc": 1,
+   "run": 3,
+   "rss_bytes": 19218432,
+   "real_s": 0.84
+  },
+  {
+   "program": "letclosure",
+   "gc": 0,
+   "run": 1,
+   "rss_bytes": 443400192,
+   "real_s": 0.29
+  },
+  {
+   "program": "letclosure",
+   "gc": 0,
+   "run": 2,
+   "rss_bytes": 443318272,
+   "real_s": 0.3
+  },
+  {
+   "program": "letclosure",
+   "gc": 0,
+   "run": 3,
+   "rss_bytes": 443301888,
+   "real_s": 0.3
+  },
+  {
+   "program": "letclosure",
+   "gc": 1,
+   "run": 1,
+   "rss_bytes": 18137088,
+   "real_s": 0.31
+  },
+  {
+   "program": "letclosure",
+   "gc": 1,
+   "run": 2,
+   "rss_bytes": 18169856,
+   "real_s": 0.31
+  },
+  {
+   "program": "letclosure",
+   "gc": 1,
+   "run": 3,
+   "rss_bytes": 18219008,
+   "real_s": 0.3
+  },
+  {
+   "program": "holder",
+   "gc": 0,
+   "run": 1,
+   "rss_bytes": 593444864,
+   "real_s": 0.24
+  },
+  {
+   "program": "holder",
+   "gc": 0,
+   "run": 2,
+   "rss_bytes": 593510400,
+   "real_s": 0.26
+  },
+  {
+   "program": "holder",
+   "gc": 0,
+   "run": 3,
+   "rss_bytes": 593510400,
+   "real_s": 0.25
+  },
+  {
+   "program": "holder",
+   "gc": 1,
+   "run": 1,
+   "rss_bytes": 18874368,
+   "real_s": 0.36
+  },
+  {
+   "program": "holder",
+   "gc": 1,
+   "run": 2,
+   "rss_bytes": 18612224,
+   "real_s": 0.31
+  },
+  {
+   "program": "holder",
+   "gc": 1,
+   "run": 3,
+   "rss_bytes": 18579456,
+   "real_s": 0.31
+  },
+  {
+   "program": "worst",
+   "gc": 0,
+   "run": 1,
+   "rss_bytes": 20545536,
+   "real_s": 0.27
+  },
+  {
+   "program": "worst",
+   "gc": 0,
+   "run": 2,
+   "rss_bytes": 20578304,
+   "real_s": 0.27
+  },
+  {
+   "program": "worst",
+   "gc": 0,
+   "run": 3,
+   "rss_bytes": 20578304,
+   "real_s": 0.26
+  },
+  {
+   "program": "worst",
+   "gc": 1,
+   "run": 1,
+   "rss_bytes": 23461888,
+   "real_s": 0.33
+  },
+  {
+   "program": "worst",
+   "gc": 1,
+   "run": 2,
+   "rss_bytes": 24805376,
+   "real_s": 0.37
+  },
+  {
+   "program": "worst",
+   "gc": 1,
+   "run": 3,
+   "rss_bytes": 24576000,
+   "real_s": 0.38
+  },
+  {
+   "program": "acyclic",
+   "gc": 0,
+   "run": 1,
+   "rss_mib": 15.6,
+   "real_s": 0.37
+  },
+  {
+   "program": "acyclic",
+   "gc": 0,
+   "run": 2,
+   "rss_mib": 15.5,
+   "real_s": 0.37
+  },
+  {
+   "program": "acyclic",
+   "gc": 0,
+   "run": 3,
+   "rss_mib": 15.5,
+   "real_s": 0.38
+  },
+  {
+   "program": "acyclic",
+   "gc": 1,
+   "run": 1,
+   "rss_mib": 16.0,
+   "real_s": 0.39
+  },
+  {
+   "program": "acyclic",
+   "gc": 1,
+   "run": 2,
+   "rss_mib": 16.0,
+   "real_s": 0.39
+  },
+  {
+   "program": "acyclic",
+   "gc": 1,
+   "run": 3,
+   "rss_mib": 16.0,
+   "real_s": 0.4
+  }
+ ]
+}

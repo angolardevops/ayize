@@ -5,9 +5,11 @@
 //! `parallel.map` por valor, permitindo construir servidores (accept-loop + uma tarefa
 //! por ligação) e sistemas de rede em Ayize. Assenta no `std::net` (correto e portável).
 
+use crate::context::Context;
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 // Sem `Mutex` por stream: `&TcpStream` implementa `Read`/`Write`, e o SO trata um socket
 // full-duplex. Antes, um `recv` bloqueado segurava o mutex e um `send` noutra tarefa para o
@@ -62,12 +64,89 @@ pub const DIAL_TIMEOUT_MS: u64 = 10_000;
 /// OOM antes de ler um byte).
 pub const MAX_RECV_BUF: usize = 1024 * 1024;
 
+// ── contexto (prazo e cancelamento) nas operações bloqueantes ────────────
+
+/// O máximo que uma espera dura antes de voltar a olhar para o contexto: é o atraso máximo
+/// com que um `cancel()` chega a uma leitura parada. As esperas são em fatias (e não um
+/// `shutdown` do socket) porque assim o cancelamento funciona igual em TCP, UDP e TLS, e a
+/// ligação continua utilizável depois — como um prazo no Go.
+pub const CTX_SLICE: Duration = Duration::from_millis(50);
+
+/// O erro de um contexto que terminou: `TimedOut` (prazo) ou `Interrupted` (cancelamento),
+/// com a mensagem do próprio contexto.
+pub fn ctx_error(ctx: &Context) -> io::Error {
+    let why = ctx.err().unwrap_or("context done");
+    let kind = if why.contains("deadline") { io::ErrorKind::TimedOut } else { io::ErrorKind::Interrupted };
+    io::Error::new(kind, why)
+}
+
+/// `true` se `e` é o fim de uma fatia de espera (o timeout do socket), não um erro real.
+fn is_wait_timeout(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+}
+
+/// Corre `op` (uma leitura bloqueante) a respeitar `ctx`: pára com [`ctx_error`] quando o
+/// contexto termina, e mantém o timeout que o próprio socket já tinha (`base`, o de
+/// `set_timeout`): esse continua a dar o erro de sempre. Repõe `base` no fim. Sem `ctx`, é
+/// só `op()`.
+pub fn with_ctx<T>(
+    ctx: Option<&Context>,
+    base: Option<Duration>,
+    set_timeout: &dyn Fn(Option<Duration>) -> io::Result<()>,
+    mut op: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let Some(ctx) = ctx else { return op() };
+    let base_end = base.map(|b| Instant::now() + b);
+    let r = loop {
+        if ctx.is_done() {
+            break Err(ctx_error(ctx));
+        }
+        let now = Instant::now();
+        let mut slice = CTX_SLICE;
+        if let Some(d) = ctx.deadline() {
+            slice = slice.min(d.saturating_duration_since(now));
+        }
+        if let Some(end) = base_end {
+            let left = end.saturating_duration_since(now);
+            if left.is_zero() {
+                break Err(io::Error::new(io::ErrorKind::WouldBlock, "read timed out"));
+            }
+            slice = slice.min(left);
+        }
+        // Um timeout de zero no socket é "sem timeout": nunca menos de 1 ms.
+        if let Err(e) = set_timeout(Some(slice.max(Duration::from_millis(1)))) {
+            break Err(e);
+        }
+        match op() {
+            Err(e) if is_wait_timeout(&e) => continue,
+            other => break other,
+        }
+    };
+    let _ = set_timeout(base);
+    r
+}
+
 /// Liga-se a um endereço TCP (cliente) → handle do stream. Ex.: `dial("127.0.0.1:8080")`.
 pub fn dial(addr: &str) -> io::Result<usize> {
+    dial_ctx(addr, None)
+}
+
+/// Como [`dial`], com um contexto: não liga se já terminou, e o prazo dele limita a ligação.
+pub fn dial_ctx(addr: &str, ctx: Option<&Context>) -> io::Result<usize> {
     use std::net::ToSocketAddrs;
+    if let Some(c) = ctx.filter(|c| c.is_done()) {
+        return Err(ctx_error(c));
+    }
+    let mut timeout = Duration::from_millis(DIAL_TIMEOUT_MS);
+    if let Some(d) = ctx.and_then(Context::deadline) {
+        timeout = timeout.min(d.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
+    }
     let mut last = io::Error::new(io::ErrorKind::NotFound, format!("dial: `{addr}` resolved to no address"));
     for sa in addr.to_socket_addrs()? {
-        match TcpStream::connect_timeout(&sa, std::time::Duration::from_millis(DIAL_TIMEOUT_MS)) {
+        if let Some(c) = ctx.filter(|c| c.is_done()) {
+            return Err(ctx_error(c));
+        }
+        match TcpStream::connect_timeout(&sa, timeout) {
             Ok(s) => return Ok(put(streams(), Arc::new(s))),
             Err(e) => last = e,
         }
@@ -101,9 +180,15 @@ pub fn send(id: usize, data: &[u8]) -> io::Result<()> {
 
 /// Lê até `max` bytes. Vetor vazio = ligação fechada.
 pub fn recv(id: usize, max: usize) -> io::Result<Vec<u8>> {
+    recv_ctx(id, max, None)
+}
+
+/// Como [`recv`], a respeitar um contexto (ver [`with_ctx`]).
+pub fn recv_ctx(id: usize, max: usize, ctx: Option<&Context>) -> io::Result<Vec<u8>> {
     let s = get_stream(id)?;
     let mut buf = vec![0u8; max.min(MAX_RECV_BUF)];
-    let n = (&*s).read(&mut buf)?;
+    let base = s.read_timeout()?;
+    let n = with_ctx(ctx, base, &|t| s.set_read_timeout(t), || (&*s).read(&mut buf))?;
     buf.truncate(n);
     Ok(buf)
 }
@@ -127,7 +212,7 @@ pub fn set_nodelay(id: usize, on: bool) -> io::Result<()> {
 }
 /// Timeout de leitura em ms (0 = sem timeout). Evita bloquear para sempre.
 pub fn set_read_timeout(id: usize, ms: u64) -> io::Result<()> {
-    let to = if ms == 0 { None } else { Some(std::time::Duration::from_millis(ms)) };
+    let to = if ms == 0 { None } else { Some(Duration::from_millis(ms)) };
     get_stream(id)?.set_read_timeout(to)
 }
 
@@ -158,10 +243,16 @@ pub fn udp_send_to(id: usize, data: &[u8], addr: &str) -> io::Result<usize> {
 
 /// Recebe um datagrama (até `max` bytes) → `(dados, endereço de origem)`.
 pub fn udp_recv(id: usize, max: usize) -> io::Result<(Vec<u8>, String)> {
+    udp_recv_ctx(id, max, None)
+}
+
+/// Como [`udp_recv`], a respeitar um contexto (ver [`with_ctx`]).
+pub fn udp_recv_ctx(id: usize, max: usize, ctx: Option<&Context>) -> io::Result<(Vec<u8>, String)> {
     let sock = get_udp(id)?;
     // um datagrama UDP tem no máximo 65 507 bytes de payload: nunca alocar mais do que isso.
     let mut buf = vec![0u8; max.min(65_536)];
-    let (n, from) = sock.recv_from(&mut buf)?;
+    let base = sock.read_timeout()?;
+    let (n, from) = with_ctx(ctx, base, &|t| sock.set_read_timeout(t), || sock.recv_from(&mut buf))?;
     buf.truncate(n);
     Ok((buf, from.to_string()))
 }
@@ -172,7 +263,7 @@ pub fn udp_local_addr(id: usize) -> io::Result<String> {
 }
 /// Timeout de receção UDP em ms (0 = sem timeout).
 pub fn udp_set_read_timeout(id: usize, ms: u64) -> io::Result<()> {
-    let to = if ms == 0 { None } else { Some(std::time::Duration::from_millis(ms)) };
+    let to = if ms == 0 { None } else { Some(Duration::from_millis(ms)) };
     get_udp(id)?.set_read_timeout(to)
 }
 /// Fecha um socket UDP.
@@ -275,5 +366,75 @@ mod tests {
         set_read_timeout(c, 50).unwrap();
         assert!(recv(c, 16).is_err(), "recv devia expirar");
         server.join().unwrap();
+    }
+
+    /// Um par ligado no loopback: (cliente, servidor), por handles.
+    fn par() -> (usize, usize) {
+        let l = listen("127.0.0.1:0").unwrap();
+        let addr = listener_local_addr(l).unwrap();
+        let c = dial(&addr).unwrap();
+        let (s, _) = accept(l).unwrap();
+        (c, s)
+    }
+
+    #[test]
+    fn recv_ctx_prazo_num_socket_calado() {
+        let (c, _s) = par();
+        let ctx = Context::with_timeout(crate::time::Duration::from_millis(120));
+        let t0 = Instant::now();
+        let e = recv_ctx(c, 16, Some(&ctx)).unwrap_err();
+        let dt = t0.elapsed();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(e.to_string(), "context deadline exceeded");
+        assert!(dt >= Duration::from_millis(100) && dt < Duration::from_secs(2), "{dt:?}");
+        // o timeout do socket volta a ser o de antes (nenhum)
+        assert_eq!(get_stream(c).unwrap().read_timeout().unwrap(), None);
+    }
+
+    #[test]
+    fn recv_ctx_cancelado_de_outra_thread() {
+        let (c, _s) = par();
+        let ctx = Context::background();
+        let outro = ctx.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            outro.cancel();
+        });
+        let t0 = Instant::now();
+        let e = recv_ctx(c, 16, Some(&ctx)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        assert!(t0.elapsed() < Duration::from_millis(80) + CTX_SLICE * 4, "{:?}", t0.elapsed());
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn recv_ctx_mantem_o_timeout_do_socket() {
+        let (c, _s) = par();
+        set_read_timeout(c, 60).unwrap();
+        let ctx = Context::with_timeout(crate::time::Duration::from_secs(30));
+        let t0 = Instant::now();
+        let e = recv_ctx(c, 16, Some(&ctx)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::WouldBlock, "é o timeout do socket, não o do contexto: {e}");
+        assert!(t0.elapsed() < Duration::from_secs(2));
+        assert_eq!(get_stream(c).unwrap().read_timeout().unwrap(), Some(Duration::from_millis(60)));
+    }
+
+    #[test]
+    fn recv_ctx_dados_antes_do_prazo_passam() {
+        let (c, s) = par();
+        send(s, b"ola").unwrap();
+        let ctx = Context::with_timeout(crate::time::Duration::from_secs(5));
+        assert_eq!(recv_ctx(c, 16, Some(&ctx)).unwrap(), b"ola");
+    }
+
+    #[test]
+    fn udp_e_dial_com_contexto() {
+        let u = udp_bind("127.0.0.1:0").unwrap();
+        let ctx = Context::with_timeout(crate::time::Duration::from_millis(60));
+        assert_eq!(udp_recv_ctx(u, 64, Some(&ctx)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let morto = Context::background();
+        morto.cancel();
+        let e = dial_ctx("127.0.0.1:9", Some(&morto)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
     }
 }

@@ -1,0 +1,106 @@
+// `time.after` no `select` e o `Context` a chegar a quem espera.
+//
+// - `time.after(secs)` é um canal que recebe, uma vez, os segundos que passaram: é o
+//   temporizador do `select`. Uma tarefa à espera só dele não está em deadlock.
+// - `ctx.done()` é um canal que FECHA quando o contexto termina (prazo ou `cancel()`), e é
+//   sempre o mesmo canal. Um contexto atravessa `spawn` e canais a partilhar o estado.
+// - O I/O aceita um contexto: `net.dial(addr, ctx)`, `s.recv(max, ctx)`, `u.recv(max, ctx)` e
+//   `http.*` com `opts.ctx`. O prazo e o cancelamento param a espera; a ligação continua boa.
+//
+// Os tempos verificados têm margens largas (o lento demora 3 s, os prazos 0.1 s), para o
+// resultado não depender da carga da máquina.
+import net
+import http
+import time
+import context
+
+fn lento(c) {
+    time.sleep(3.0)
+    c <- "tarde"
+}
+
+fn rapido(c) {
+    c <- "já"
+}
+
+fn espera(ctx, out) {
+    let _v = <- ctx.done()
+    out <- ctx.err()
+}
+
+fn cancela(ctx) {
+    time.sleep(0.1)
+    ctx.cancel()
+}
+
+fn calado(l) {
+    let (s, _p) = l.accept()?
+    time.sleep(0.3)
+    s.send(bytes("tarde"))?
+    time.sleep(3.0)
+}
+
+fn devagar(_req) {
+    time.sleep(3.0)
+    return "tarde"
+}
+
+fn servidor(l) {
+    http.serve(l, devagar)?
+}
+
+fn depressa(t0) {
+    return time.unix_millis() - t0 < 2000
+}
+
+fn main() {
+    // ── time.after ──
+    let c = chan(1)
+    spawn lento(c)
+    let t0 = time.unix_millis()
+    select {
+        case v = <- c: { print("chegou", v) }
+        case t = <- time.after(0.1): { print("timeout:", t >= 0.1, depressa(t0)) }
+    }
+    let c2 = chan(1)
+    spawn rapido(c2)
+    select {
+        case v = <- c2: { print("chegou antes do prazo:", v) }
+        case _ = <- time.after(3.0): { print("não devia") }
+    }
+    let t = <- time.after(0.05)
+    print("só um temporizador, sem deadlock:", t >= 0.05)
+    print("aceita um Duration:", (<- time.after(time.Duration.from_millis(10))) >= 0.01)
+
+    // ── ctx.done() ──
+    let ctx = context.with_timeout(0.1)
+    select {
+        case v = <- ctx.done(): { print("prazo:", v, ctx.err()) }
+        case _ = <- time.after(3.0): { print("não devia") }
+    }
+    let ctx2 = context.background()
+    let out = chan(1)
+    spawn espera(ctx2, out)
+    spawn cancela(ctx2)
+    print("cancel noutra tarefa:", <- out)
+    print("o mesmo canal:", ctx2.done() == ctx2.done())
+
+    // ── I/O com contexto ──
+    let l = net.listen("127.0.0.1:0")?
+    spawn calado(l)
+    let s = net.dial(l.local_addr()?)?
+    let t1 = time.unix_millis()
+    print("recv com prazo:", s.recv(64, context.with_timeout(0.1)), depressa(t1))
+    print("a ligação continua boa:", from_bytes(s.recv(64)?)?)
+    let u = net.udp_bind("127.0.0.1:0")?
+    print("udp com prazo:", u.recv(64, context.with_timeout(0.05)))
+    let l2 = net.listen("127.0.0.1:0")?
+    let a2 = l2.local_addr()?
+    spawn servidor(l2)
+    let t2 = time.unix_millis()
+    let h = http.get("http://${a2}/", {"allow_hosts": ["127.0.0.1"], "ctx": context.with_timeout(0.1)})
+    print("http com prazo:", h, depressa(t2))
+    let morto = context.background()
+    morto.cancel()
+    print("dial com contexto cancelado:", net.dial(a2, morto))
+}

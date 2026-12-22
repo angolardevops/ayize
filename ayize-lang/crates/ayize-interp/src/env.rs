@@ -40,6 +40,20 @@ impl Scope {
     pub fn clear(&mut self) -> Vec<Value> {
         self.vars.drain().map(|(_, v)| v).collect()
     }
+
+    /// Para o colector de ciclos (`gc`): visita os valores (`f`) e o pai (`p`) deste escopo.
+    /// Devolve `false` no escopo global, que está vivo por definição e não se explora.
+    pub(crate) fn gc_visit(&self, f: &mut dyn FnMut(&Value), p: &mut dyn FnMut(&Env)) -> bool {
+        let Some(parent) = &self.parent else { return false };
+        self.vars.values().for_each(f);
+        p(parent);
+        true
+    }
+
+    /// Para o colector de ciclos: esvazia o escopo (variáveis e pai) de um ciclo recolhido.
+    pub(crate) fn gc_take(&mut self) -> (HashMap<String, Value>, Option<Env>) {
+        (std::mem::take(&mut self.vars), self.parent.take())
+    }
 }
 
 /// As variáveis LOCAIS visíveis a partir de `env` (para o depurador): sobe a cadeia
@@ -82,7 +96,11 @@ pub fn lookup(env: &Env, name: &str) -> Option<Value> {
 /// Devolve `false` se o nome não existir em lado nenhum.
 pub fn assign(env: &Env, name: &str, v: Value) -> bool {
     if env.borrow().vars.contains_key(name) {
+        let track = crate::gc::tracks(&v); // `x = <contentor>` pode fechar um ciclo
         env.borrow_mut().vars.insert(name.to_string(), v);
+        if track {
+            crate::gc::note_env(env);
+        }
         return true;
     }
     let parent = env.borrow().parent.clone();

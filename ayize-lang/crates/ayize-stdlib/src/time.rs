@@ -43,6 +43,10 @@ impl Duration {
     pub fn add(&self, other: Duration) -> Duration {
         Self(self.0 + other.0)
     }
+    /// O `std::time::Duration` (para timeouts de sockets e afins).
+    pub fn as_std(&self) -> StdDuration {
+        self.0
+    }
 }
 
 /// Um ponto no relógio **monotónico** — só serve para medir intervalos.
@@ -62,6 +66,10 @@ impl Instant {
     /// O intervalo entre `earlier` e este instante (este deve ser ≥ `earlier`).
     pub fn since(&self, earlier: Instant) -> Duration {
         Duration(self.0.saturating_duration_since(earlier.0))
+    }
+    /// O `std::time::Instant` (para prazos de sockets e afins).
+    pub fn as_std(&self) -> StdInstant {
+        self.0
     }
 }
 
