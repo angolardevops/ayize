@@ -381,13 +381,13 @@ pub fn code_actions(src: &str) -> Vec<CodeAction> {
     // funções e métodos). Um import cujo *binding* nunca aparece é removível.
     let mut used = std::collections::HashSet::new();
     for f in &prog.functions {
-        for s in &f.body {
+        for s in &*f.body {
             collect_uses_stmt(&s.node, &mut used);
         }
     }
     for t in &prog.types {
         for m in &t.methods {
-            for s in &m.body {
+            for s in &*m.body {
                 collect_uses_stmt(&s.node, &mut used);
             }
         }
@@ -395,7 +395,7 @@ pub fn code_actions(src: &str) -> Vec<CodeAction> {
     // paridade v0.3: os métodos de blocos `impl` também contam como uso
     for blk in &prog.impl_blocks {
         for m in &blk.methods {
-            for s in &m.body {
+            for s in &*m.body {
                 collect_uses_stmt(&s.node, &mut used);
             }
         }

@@ -45,6 +45,10 @@ const fn fixed_map<K, V>() -> FixedMap<K, V> {
     HashMap::with_hasher(BuildHasherDefault::new())
 }
 
+/// Um programa carregado num env preguiçoso e esse env (fraco), cujos tipos se registam
+/// no primeiro pedido (ver `typing::type_info`).
+pub(crate) type LazyTypes = (Rc<crate::env::LazyGlobal>, std::rc::Weak<RefCell<crate::env::Scope>>);
+
 /// O estado da tarefa que está a correr nesta thread.
 pub(crate) struct TaskCtx {
     /// Contexto de concorrência (escalonador, id, programa). `Rc`, para quem o usa
@@ -57,6 +61,9 @@ pub(crate) struct TaskCtx {
     pub(crate) yield_ticks: Cell<u32>,
     /// Profundidade de chamadas (o `MAX_CALL_DEPTH`, E0522).
     pub(crate) call_depth: Cell<usize>,
+    /// A maior profundidade que a tarefa atingiu (decide se a stack dela volta ao pool:
+    /// ver `green::recycle`).
+    pub(crate) max_call_depth: Cell<usize>,
     /// Pilha de frames activos, para o traceback.
     pub(crate) frames: RefCell<Vec<Frame>>,
     /// Cache de uma entrada do índice de caracteres (`s[i]`). Guarda um `Rc<String>`
@@ -67,15 +74,30 @@ pub(crate) struct TaskCtx {
     /// quando a tarefa constrói o seu env a partir do programa.
     pub(crate) lets: RefCell<FixedMap<usize, LetEntry>>,
     pub(crate) sigs: RefCell<FixedMap<usize, Rc<Sig>>>,
-    pub(crate) types: RefCell<FixedMap<String, Rc<TypeInfo>>>,
+    /// `None` = procurado e não declarado (não volta a procurar-se: ver `lazy_types`).
+    pub(crate) types: RefCell<FixedMap<String, Option<Rc<TypeInfo>>>>,
+    /// Os programas carregados num env preguiçoso, cujos tipos só se registam quando
+    /// alguém os pede (ver `typing::type_info`). O env é fraco: o registo não pode
+    /// segurar o env de uma tarefa (ou da `main` de uma corrida) depois do `teardown`.
+    pub(crate) lazy_types: RefCell<Vec<LazyTypes>>,
     /// Pilha de módulos em carregamento (qualifica os nomes dos tipos).
     pub(crate) module: RefCell<Vec<String>>,
+    /// Os `test.describe` activos nesta tarefa (o caminho de um `it`). Uma tarefa
+    /// `spawn` começa com o caminho de quem a criou.
+    pub(crate) test_path: RefCell<Vec<String>>,
+    /// Endereço do `Yielder` da corrotina desta tarefa (backend `green`, AEP-0029 F2);
+    /// `0` se a tarefa não for uma corrotina (`main`, ou o backend `threads`).
+    pub(crate) yielder: Cell<usize>,
     /// Depurador (`ayize debug`): a pilha desta tarefa, o ficheiro em carregamento, os
     /// corpos que o env dela registou, e se o cliente está a avaliar uma expressão.
     pub(crate) debug_frames: RefCell<Vec<crate::debug::LocalFrame>>,
     pub(crate) debug_loading_file: RefCell<Option<Rc<str>>>,
     pub(crate) debug_body_file: RefCell<FixedMap<usize, Rc<str>>>,
     pub(crate) debug_in_eval: Cell<bool>,
+    /// O colector de ciclos (`gc`): os candidatos são `Weak` de valores DESTA tarefa.
+    /// `None` até ao primeiro candidato, e numa `Box`, para uma tarefa parada não pagar
+    /// o registo na sua stack.
+    pub(crate) gc: RefCell<Option<Box<crate::gc::GcState>>>,
 }
 
 impl TaskCtx {
@@ -85,16 +107,21 @@ impl TaskCtx {
             outside_token: Cell::new(false),
             yield_ticks: Cell::new(0),
             call_depth: Cell::new(0),
+            max_call_depth: Cell::new(0),
             frames: RefCell::new(Vec::new()),
             str_index: RefCell::new(None),
             lets: RefCell::new(fixed_map()),
             sigs: RefCell::new(fixed_map()),
             types: RefCell::new(fixed_map()),
+            lazy_types: RefCell::new(Vec::new()),
             module: RefCell::new(Vec::new()),
+            test_path: RefCell::new(Vec::new()),
+            yielder: Cell::new(0),
             debug_frames: RefCell::new(Vec::new()),
             debug_loading_file: RefCell::new(None),
             debug_body_file: RefCell::new(fixed_map()),
             debug_in_eval: Cell::new(false),
+            gc: RefCell::new(None),
         }
     }
 }
@@ -103,10 +130,39 @@ thread_local! {
     static CURRENT: TaskCtx = const { TaskCtx::new() };
 }
 
+/// O endereço do `TaskCtx` desta thread, calculado de novo em cada chamada.
+///
+/// Com green threads (AEP-0029 F2), uma corrotina pode suspender-se numa OS-thread e ser
+/// retomada noutra. O LLVM trata o endereço de um thread-local como constante dentro de
+/// uma função, e podia reutilizar o que calculou antes de uma chamada que suspende: a
+/// tarefa escreveria depois no `TaskCtx` da thread antiga, que já é de outra tarefa. Por
+/// isso o endereço vem de uma função que não é inlined e que, por causa do `black_box`,
+/// o compilador não pode tratar como pura: cada acesso volta a perguntar à thread actual.
+#[inline(never)]
+fn current() -> *const TaskCtx {
+    CURRENT.with(|t| std::hint::black_box(t as *const TaskCtx))
+}
+
 /// Acesso ao estado da tarefa corrente.
+///
+/// Regra: `f` nunca passa o token nem se suspende (só lê ou escreve campos). Quem precisa
+/// de uma operação de escalonador tira primeiro o que precisa (ver `conc::current_exec`).
 #[inline]
 pub(crate) fn with<R>(f: impl FnOnce(&TaskCtx) -> R) -> R {
-    CURRENT.with(f)
+    // SAFETY: o thread-local vive enquanto a thread viver, e `f` corre já, nesta thread,
+    // sem se suspender (regra acima): a referência nunca é usada noutra thread nem depois
+    // de a thread terminar.
+    f(unsafe { &*current() })
+}
+
+/// O `Yielder` da corrotina corrente (`0` se a tarefa não for uma corrotina).
+pub(crate) fn yielder() -> usize {
+    with(|t| t.yielder.get())
+}
+
+/// Regista o `Yielder` da corrotina que começa a correr nesta thread.
+pub(crate) fn set_yielder(y: usize) {
+    with(|t| t.yielder.set(y));
 }
 
 /// O estado de uma tarefa parada, fora da thread: o que [`take`] devolve e
@@ -118,16 +174,21 @@ pub struct TaskState {
     outside_token: bool,
     yield_ticks: u32,
     call_depth: usize,
+    max_call_depth: usize,
     frames: Vec<Frame>,
     str_index: Option<StrIndex>,
     lets: FixedMap<usize, LetEntry>,
     sigs: FixedMap<usize, Rc<Sig>>,
-    types: FixedMap<String, Rc<TypeInfo>>,
+    types: FixedMap<String, Option<Rc<TypeInfo>>>,
+    lazy_types: Vec<LazyTypes>,
     module: Vec<String>,
+    test_path: Vec<String>,
+    yielder: usize,
     debug_frames: Vec<crate::debug::LocalFrame>,
     debug_loading_file: Option<Rc<str>>,
     debug_body_file: FixedMap<usize, Rc<str>>,
     debug_in_eval: bool,
+    gc: Option<Box<crate::gc::GcState>>,
     /// Campos que não foi possível trocar, porque alguém segurava um `borrow`. Ficaram
     /// na thread: [`install`] não os toca. Ver [`take`].
     held: Vec<&'static str>,
@@ -168,14 +229,19 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
     refcell!(lets);
     refcell!(sigs);
     refcell!(types);
+    refcell!(lazy_types);
     refcell!(module);
+    refcell!(test_path);
     refcell!(debug_frames);
     refcell!(debug_loading_file);
     refcell!(debug_body_file);
+    refcell!(gc);
     s.debug_in_eval = t.debug_in_eval.replace(s.debug_in_eval);
     s.outside_token = t.outside_token.replace(s.outside_token);
     s.yield_ticks = t.yield_ticks.replace(s.yield_ticks);
     s.call_depth = t.call_depth.replace(s.call_depth);
+    s.max_call_depth = t.max_call_depth.replace(s.max_call_depth);
+    s.yielder = t.yielder.replace(s.yielder);
     s.held = if restoring {
         now_held
     } else {
@@ -190,6 +256,7 @@ fn swap_all(t: &TaskCtx, s: &mut TaskState, restoring: bool) {
 /// [`TaskState::held`]. Sobre OS-threads isso é inofensivo (a tarefa volta à mesma
 /// thread), mas na F2 seria estado partilhado entre tarefas: os testes de debug
 /// falham já com `debug_assert!`.
+#[inline(never)] // inlinado, trazia cópias do estado para o frame de quem suspende
 pub fn take() -> TaskState {
     let mut s = TaskState::default();
     with(|t| swap_all(t, &mut s, false));
@@ -201,8 +268,28 @@ pub fn take() -> TaskState {
     s
 }
 
+/// Como [`take`], mas para um `TaskState` que o chamador já tem (vazio), trocado no
+/// lugar: quem suspende guarda um só `TaskState` no seu frame, sem cópias do retorno
+/// (ver `Scheduler::park_green`).
+#[inline(never)]
+pub(crate) fn take_into(s: &mut TaskState) {
+    with(|t| swap_all(t, s, false));
+    debug_assert!(
+        s.held.is_empty(),
+        "task_ctx::take: borrowed across a token hand-off: {:?} (AEP-0029 F1: no TaskCtx borrow may span a switch)",
+        s.held
+    );
+}
+
+/// Como [`install`], no lugar: depois disto `s` tem o estado que a thread tinha.
+#[inline(never)]
+pub(crate) fn install_from(s: &mut TaskState) {
+    with(|t| swap_all(t, s, true));
+}
+
 /// Repõe na thread o estado `s` de uma tarefa (o de [`take`]). Devolve o estado que a
 /// thread tinha, que é descartado por quem não precisar dele.
+#[inline(never)]
 pub fn install(mut s: TaskState) -> TaskState {
     with(|t| swap_all(t, &mut s, true));
     s
@@ -237,12 +324,6 @@ pub const THREAD_LOCAL_ALLOWLIST: &[(&str, &str, &str)] = &[
         "ayize-stdlib/src/sqlite_write.rs",
         "BATCH",
         "escopo de `with_batch`, dentro de um `sql.exec_many` nativo (sem código Ayize)",
-    ),
-    (
-        "ayize-stdlib/src/testkit.rs",
-        "TEST_STATE",
-        "POR DECIDIR NA F2: `describe`/`it` correm closures Ayize (passagens do token), e os \
-         resultados registados numa tarefa `spawn` ficam na thread dela",
     ),
     (
         "ayize-rt/src/lib.rs",
@@ -363,6 +444,22 @@ mod tests {
             stale.is_empty(),
             "entradas obsoletas em THREAD_LOCAL_ALLOWLIST: {stale:?}"
         );
+    }
+
+    /// Os candidatos do colector são da tarefa: outra tarefa na mesma thread não os vê, e
+    /// voltam com a tarefa (no `green`, com um registo por thread, uma tarefa recolhia
+    /// contentores de outra).
+    #[test]
+    fn candidatos_do_colector_viajam_com_a_tarefa() {
+        crate::gc::collect();
+        let antes = crate::gc::stats().candidates;
+        let xs = crate::value::Value::List(Rc::new(RefCell::new(Vec::new())));
+        crate::gc::note_container(&xs);
+        assert_eq!(crate::gc::stats().candidates, antes + 1);
+        let a = take();
+        assert_eq!(crate::gc::stats().candidates, 0, "a outra tarefa começa sem candidatos");
+        install(a);
+        assert_eq!(crate::gc::stats().candidates, antes + 1);
     }
 
     /// `take` deixa a thread com o estado de uma tarefa nova e `install` repõe tudo,

@@ -346,7 +346,7 @@ impl Resolver {
             // params: não-uso é só aviso (Go); o W0001 aponta ao nome do parâmetro.
             self.declare_kind(&p.name, SymKind::Param, p.name_span.clone());
         }
-        for s in &f.body {
+        for s in &*f.body {
             self.resolve_stmt(s);
         }
         self.end();

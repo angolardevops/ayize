@@ -51,7 +51,7 @@
 
 use crate::env::Env;
 use crate::value::{OrderedMap, OrderedSet, Value};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -123,10 +123,10 @@ pub fn leak_check() -> bool {
 /// (sem o valor de retorno), para que este não segure nada durante a contagem.
 pub fn count_leaks<R>(f: impl FnOnce() -> R) -> (R, u64) {
     collect();
-    let before = STATS.with(Cell::get).freed;
+    let before = with_state(|g| g.stats.freed);
     let r = f();
     collect();
-    let after = STATS.with(Cell::get).freed;
+    let after = with_state(|g| g.stats.freed);
     (r, after - before)
 }
 
@@ -441,7 +441,7 @@ struct Registry {
     threshold: usize,
 }
 
-/// Estatísticas acumuladas desta thread (para `runtime.gc_stats()` e para os testes).
+/// Estatísticas acumuladas desta tarefa (para `runtime.gc_stats()` e para os testes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GcStats {
     /// Recolhas feitas.
@@ -458,28 +458,47 @@ pub struct GcStats {
     pub max_ns: u64,
 }
 
-thread_local! {
-    static REG: RefCell<Registry> = RefCell::new(Registry {
-        entries: Vec::new(),
-        index: HashSet::default(),
-        since: 0,
-        threshold: BASE_THRESHOLD,
-    });
-    static STATS: Cell<GcStats> = const { Cell::new(GcStats {
-        runs: 0, freed: 0, candidates: 0, last_nodes: 0, last_ns: 0, max_ns: 0,
-    }) };
-    static COLLECTING: Cell<bool> = const { Cell::new(false) };
-    static PAUSES: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+/// O estado do colector de UMA tarefa. Vive no `TaskCtx` (AEP-0029) e viaja com a tarefa: os
+/// candidatos são `Weak` de valores dela, com contadores não atómicos. Num `thread_local!`, as
+/// corrotinas `green` que partilham uma thread misturavam os registos, e uma tarefa percorria e
+/// esvaziava contentores de outra.
+pub(crate) struct GcState {
+    reg: Registry,
+    stats: GcStats,
+    collecting: bool,
+    pauses: Vec<u64>,
+}
+
+impl Default for GcState {
+    fn default() -> Self {
+        GcState {
+            reg: Registry {
+                entries: Vec::new(),
+                index: HashSet::default(),
+                since: 0,
+                threshold: BASE_THRESHOLD,
+            },
+            stats: GcStats::default(),
+            collecting: false,
+            pauses: Vec::new(),
+        }
+    }
+}
+
+/// Acesso ao estado do colector da tarefa corrente (criado no primeiro uso). `f` só mexe nos
+/// campos: não larga valores nem recolhe, porque o estado está emprestado.
+fn with_state<R>(f: impl FnOnce(&mut GcState) -> R) -> R {
+    crate::task_ctx::with(|t| f(t.gc.borrow_mut().get_or_insert_with(Box::default)))
 }
 
 /// Quantas pausas se guardam para [`take_pauses`] (as mais antigas ficam; o resto conta só nas
 /// estatísticas).
 const MAX_PAUSES: usize = 1 << 16;
 
-/// As durações (ns) das recolhas desta thread desde a última chamada — para medir o p99 da
+/// As durações (ns) das recolhas desta tarefa desde a última chamada — para medir o p99 da
 /// pausa (critério do LE-003). Esvazia a lista.
 pub fn take_pauses() -> Vec<u64> {
-    PAUSES.with(|p| std::mem::take(&mut *p.borrow_mut()))
+    with_state(|g| std::mem::take(&mut g.pauses))
 }
 
 /// Regista `node` como candidato e recolhe se o limiar foi passado. Chamado depois da mutação,
@@ -488,8 +507,8 @@ fn note(node: Node) {
     let Some(w) = node.downgrade() else { return };
     let key = node.key();
     drop(node);
-    let due = REG.with(|r| {
-        let mut r = r.borrow_mut();
+    let due = with_state(|g| {
+        let r = &mut g.reg;
         if r.index.insert(key) {
             r.entries.push(w);
             r.since += 1;
@@ -541,26 +560,24 @@ pub fn note_env(env: &Env) {
     note(Node::Scope(env.clone()));
 }
 
-/// As estatísticas desta thread.
+/// As estatísticas desta tarefa.
 pub fn stats() -> GcStats {
-    let mut s = STATS.with(Cell::get);
-    s.candidates = REG.with(|r| r.borrow().entries.len() as u64);
-    s
+    with_state(|g| GcStats { candidates: g.reg.entries.len() as u64, ..g.stats })
 }
 
 // ───────────────────────────── recolha ─────────────────────────────
 
-/// Recolhe os ciclos inalcançáveis a partir dos candidatos desta thread. Devolve o número de
+/// Recolhe os ciclos inalcançáveis a partir dos candidatos desta tarefa. Devolve o número de
 /// contentores libertados. Síncrono; seguro em qualquer ponto em que o interpretador não tenha
 /// um `RefCell` de valor emprestado à espera de ser escrito (esses ficam vivos e são revistos na
 /// próxima recolha).
 pub fn collect() -> usize {
-    if COLLECTING.with(|c| c.replace(true)) {
+    if with_state(|g| std::mem::replace(&mut g.collecting, true)) {
         return 0; // reentrada (um `Drop` que corre código): a recolha de fora trata disso
     }
     let t0 = std::time::Instant::now();
-    let entries = REG.with(|r| {
-        let mut r = r.borrow_mut();
+    let entries = with_state(|g| {
+        let r = &mut g.reg;
         r.index.clear();
         r.since = 0;
         std::mem::take(&mut r.entries)
@@ -665,8 +682,8 @@ pub fn collect() -> usize {
     drop(index);
     // Largar o conteúdo primeiro (ainda seguramos cada nó), depois os nós: os `Drop` correm
     // com o registo já consistente e sem nenhum empréstimo nosso activo.
-    REG.with(|r| {
-        let mut r = r.borrow_mut();
+    with_state(|g| {
+        let r = &mut g.reg;
         for w in survivors {
             let k = match &w {
                 WeakNode::List(x) => x.as_ptr() as *const () as usize,
@@ -689,22 +706,18 @@ pub fn collect() -> usize {
     drop(nodes);
 
     let ns = t0.elapsed().as_nanos() as u64;
-    PAUSES.with(|p| {
-        let mut p = p.borrow_mut();
-        if p.len() < MAX_PAUSES {
-            p.push(ns);
+    with_state(|g| {
+        if g.pauses.len() < MAX_PAUSES {
+            g.pauses.push(ns);
         }
-    });
-    STATS.with(|s| {
-        let mut st = s.get();
+        let st = &mut g.stats;
         st.runs += 1;
         st.freed += freed as u64;
         st.last_nodes = n_nodes as u64;
         st.last_ns = ns;
         st.max_ns = st.max_ns.max(ns);
-        s.set(st);
+        g.collecting = false;
     });
-    COLLECTING.with(|c| c.set(false));
     freed
 }
 

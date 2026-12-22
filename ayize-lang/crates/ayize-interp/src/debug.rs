@@ -211,7 +211,7 @@ fn frames<R>(f: impl FnOnce(&RefCell<Vec<LocalFrame>>) -> R) -> R {
 fn loading_file<R>(f: impl FnOnce(&RefCell<Option<Rc<str>>>) -> R) -> R {
     crate::task_ctx::with(|t| f(&t.debug_loading_file))
 }
-/// Corpo (endereço do `Rc<Block>`) → ficheiro de origem, registado no carregamento.
+/// Corpo (endereço do `std::sync::Arc<Block>`) → ficheiro de origem, registado no carregamento.
 fn body_file<R>(f: impl FnOnce(&RefCell<crate::task_ctx::FixedMap<usize, Rc<str>>>) -> R) -> R {
     crate::task_ctx::with(|t| f(&t.debug_body_file))
 }
@@ -240,13 +240,13 @@ pub(crate) fn with_loading_file<T>(file: &std::path::Path, f: impl FnOnce() -> T
 }
 
 /// Regista o ficheiro de origem de um corpo de função/método no carregamento.
-pub(crate) fn register_body(body: &Rc<ayize_parser::ast::Block>) {
+pub(crate) fn register_body(body: &std::sync::Arc<ayize_parser::ast::Block>) {
     if !enabled() {
         return;
     }
     let file = loading_file(|l| l.borrow().clone())
         .unwrap_or_else(|| Rc::from(ENTRY_FILE.get().map(String::as_str).unwrap_or("")));
-    body_file(|m| m.borrow_mut().insert(Rc::as_ptr(body) as usize, file));
+    body_file(|m| m.borrow_mut().insert(std::sync::Arc::as_ptr(body) as usize, file));
 }
 
 fn task_id() -> usize {
@@ -274,11 +274,11 @@ fn publish() {
 /// empilhado) fora do token do escalonador: os workers de `parallel.*` e as tarefas
 /// `spawn go` correm EM PARALELO com as outras, por isso não podem parar sem partir o
 /// all-stop — correm sem paragens (limite documentado).
-pub(crate) fn push_frame(name: &Rc<str>, body: &Rc<ayize_parser::ast::Block>) -> bool {
+pub(crate) fn push_frame(name: &Rc<str>, body: &std::sync::Arc<ayize_parser::ast::Block>) -> bool {
     if !crate::conc::in_scheduler() {
         return false;
     }
-    let file = body_file(|m| m.borrow().get(&(Rc::as_ptr(body) as usize)).cloned())
+    let file = body_file(|m| m.borrow().get(&(std::sync::Arc::as_ptr(body) as usize)).cloned())
         // Lambdas (corpos clonados a cada avaliação): o ficheiro de quem as chama.
         .or_else(|| frames(|f| f.borrow().last().map(|t| t.file.clone())))
         .unwrap_or_else(|| Rc::from(ENTRY_FILE.get().map(String::as_str).unwrap_or("")));
