@@ -36,6 +36,7 @@ execução.
 | `E0431` | variável local nunca usada (`let`/`for`/`match`) — estilo Go | usa-a, remove-a, ou prefixa com `_` (`let _x = ...`) |
 | `E0432` | módulo importado nunca usado — estilo Go | remove o `import`, ou usa-o (`mod.fn(...)`) |
 | `E0433` | valor de uma expressão calculado e nunca usado (ex.: `fn(x) { x * 2 }` devolvia `nil`) — estilo Go | `return <expr>`, a forma `fn(x) => <expr>`, ou `let` |
+| `E0434` | re-atribuição (`x = ..`, `x += ..`) de uma ligação `let` declarada **sem** `mut` (até à v0.4 era o aviso `W0017`); inclui uma closure que re-atribui uma variável de fora. Sai uma vez por ligação, com o caret na declaração. Corre na análise estática (`run`/`check`/`lint`/`build --native`/LSP), ainda não no REPL, em `ayize test` nem em módulos importados | declara a ligação com `let mut x` (o LSP tem a correcção); mutar *através* da ligação (`xs.push(..)`, `p.x = ..`) não precisa de `mut` |
 | `E0451` | `break`/`continue` fora de um ciclo | só dentro de `for`/`while`/`loop` |
 | `E0510` | operação inválida entre tipos (ex.: `1 + "x"`), ou `let t: int = nil` | corrige os tipos dos operandos |
 | `E0513` | *shape mismatch* de tensores (formas incompatíveis em `@`, detetado em compile time) | anota/ajusta as dimensões |
@@ -342,7 +343,7 @@ Concorrência (ver [CONCURRENCY.md](CONCURRENCY.md)):
 | `E0572` | envio num canal já fechado | não envies depois de `close` |
 | `E0573` | esperava-se um canal | passa um canal |
 | `E0574` | capacidade de canal inválida | usa uma capacidade ≥ 0 |
-| `E0575` | função desconhecida num `spawn` | confirma o nome da função |
+| `E0575` | o `spawn` falhou: função desconhecida, ou o SO recusou a thread da tarefa (tecto de threads por processo; falta de memória virtual para a stack) | confirma o nome da função; com muitas tarefas, mantém menos vivas ao mesmo tempo (ex.: um pool fixo de workers a ler de um canal) |
 | `E0576` | deadlock: todas as tarefas bloqueadas | revê quem fecha/envia |
 | `E0577` | `close` espera um canal | passa um canal a `close` |
 | `E0578` | um caso de envio do `select` não tem valor | dá um valor ao envio |
@@ -371,14 +372,13 @@ Não bloqueiam a execução (alguns só aparecem com `ayize lint`).
 | `W0014` | `else` desnecessário após um ramo `if` que diverge (`return`/`break`/`continue`) | tira o corpo do `else` (segue direto a seguir ao `if`) |
 | `W0015` | operando booleano literal redundante (`x && true`, `x || false`, `!true`) | simplifica (`x`, ou o literal) |
 | `W0016` | chave duplicada num literal de mapa, ou elemento duplicado em `set{...}` | remove o duplicado (o último valor ganha / o elemento é ignorado) |
-| `W0017` | re-atribuição (`x = ..`, `x += ..`) de uma ligação `let` declarada **sem** `mut` — hoje o `mut` é advisory (o programa corre na mesma); **em v0.5 passa a erro** | declara a ligação com `let mut x` |
 | `W0021` | **`type` de registo deprecado** — um `type N { campos … métodos }` (com campos e/ou métodos inline). O `struct`+`impl` atingiu paridade total (contratos, proxy estático, JIT/AOT, LSP); **em v0.5 o `type` de registo passa a erro** | `ayize fix <ficheiro>` reescreve `type` em `struct N { campos }` + `impl N { métodos }` (+ um `impl C for N {}` por contrato) automaticamente |
 | `W0022` | **keyword AI inerte deprecada** — `graph`/`dataset`/`checkpoint` avaliam para structs `__kind__`-tagged sem semântica real (o `graph` até descarta os args dos nós); **removidas em v0.5**. (O `model` **não** é demovido — mantém-se como struct de configuração.) | compõe pipelines com `\|>`; usa `data.dataset(...)` e `checkpoint.save(model, path)`/`checkpoint.load(...)` da stdlib |
 | `W0023` | **`[workspace]` ignorado** — o `Ayize.toml` tem uma secção `[workspace]`, mas os workspaces **ainda não estão implementados**: os membros não são compilados, resolvidos nem trancados em conjunto. Antes era lida e ignorada em silêncio (LE-011); **na release seguinte passa a erro** até a funcionalidade existir | remove a secção `[workspace]` e compila cada membro a partir do seu directório |
 
 ### Lints estilo `go vet`
 
-`W0002`, `W0004`–`W0017` são *lints* avançados (estilo `go vet`): construções
+`W0002`, `W0004`–`W0016` são *lints* avançados (estilo `go vet`): construções
 legais mas suspeitas, reportadas como **avisos** — nunca bloqueiam `ayize run`;
 aparecem em `ayize lint` e `ayize check`. São computados sobre a AST (sem
 inferência de tipos completa), por isso são fiáveis e sem ruído.
@@ -544,26 +544,21 @@ $ ayize lint alias.az
 [W0013] warning: redundant import alias — `import math as math` is the same as `import math`
 ```
 
-`W0017` — re-atribuição de uma ligação sem `mut`: o espelho do `W0009`. Hoje o
-`mut` é **advisory** — o programa corre na mesma — mas **em v0.5 isto passa a
-erro** ("enforce it or delete it"; o caminho aprovado é aviso agora, erro depois).
-Dispara em cada re-atribuição (`x = ..`, ou compound `x += ..`) cujo alvo é uma
-ligação `let` sem `mut`. **Não** dispara para: mutação de campo (`p.x = ..`) ou
-de índice (`xs[0] = ..`) — mutam *através* da ligação, não a ligação; re-`let`
-(shadowing, é uma ligação nova); variáveis de `for` (frescas a cada iteração);
-parâmetros (a gramática não admite `mut` nesses sítios).
+`W0017` foi **promovido a erro**: é agora o `E0434` (ver a tabela acima); o
+código `W0017` deixou de ser emitido.
 
 ```ayize
 fn main() {
     let total = 0
-    total = total + 1     // re-atribuição sem `mut` → aviso (erro em v0.5)
+    total = total + 1     // re-atribuição sem `mut`
     print(total)
 }
 ```
 
 ```console
-$ ayize lint total.az
-[W0017] warning: assignment to immutable binding `total` — declare it with `let mut total` (this will become an error in v0.5)
+$ ayize run total.az
+[E0434] error: cannot assign to immutable binding `total`
+  hint: declare it with `let mut total`; containers still mutate without `mut` (`xs.push(..)`, `xs[0] = ..`, `p.x = ..`)
 ```
 
 ---

@@ -445,7 +445,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let mut s = stream.expect("servidor não arrancou");
-        s.write_all(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        s.write_all(b"GET /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
         let mut resp = String::new();
         s.read_to_string(&mut resp).unwrap();
         assert!(resp.contains("200"), "sem 200: {resp}");

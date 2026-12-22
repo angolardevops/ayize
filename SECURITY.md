@@ -52,8 +52,12 @@ malicioso → pânico/leitura fora-de-limites/DoS).
   reservados), também quando o IPv4 vem embutido num IPv6 (`::ffff:`, NAT64, 6to4). Os
   sockets crus (`net`) e os drivers SQL **não** passam por esta guarda.
 - **HTTP sem injecção nem truncagem:** CR/LF/NUL em método, cabeçalhos ou URL são recusados
-  antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` tem
-  timeouts por leitura/pedido e tecto de 8 MiB (é single-thread: não serve tráfego público).
+  antes de ligar; um corpo mais curto que o `Content-Length` é `Err`. O `http.serve` dá uma
+  tarefa a cada ligação (um cliente lento não pára os outros), com tecto de ligações (`503`),
+  timeouts de inactividade e por pedido (anti slow-loris), tectos de cabeçalho (64 KiB) e corpo
+  (8 MiB), `Content-Length` contraditório e `Transfer-Encoding` no pedido recusados (anti
+  request smuggling), cabeçalhos de resposta validados contra CR/LF, e os erros do handler
+  vão para o stderr — nunca para o cliente. Não tem TLS: em público, põe um proxy à frente.
 - **Dependências git:** URLs e refs (incluindo de dependências transitivas e tags do remoto)
   são validados antes de chegar ao `git` (nada começado por `-`, sem `..`, só esquemas
   conhecidos), com `--` antes do URL e os transportes `ext::`/`fd::` desligados.
@@ -99,8 +103,9 @@ malicioso → pânico/leitura fora-de-limites/DoS).
     arranque (o modo estrito pede-o); o contexto primário não é libertado nesse caminho;
   - o escritor SQLite reescreve a BD em cada chamada a `sqlite_exec` (usa `sqlite_exec_many`
     para cargas em massa), e não interopera com os locks do `sqlite3`;
-  - o `let` imutável é só o aviso W0017 (a atribuição corre); passa a erro na v0.5, como o
-    aviso já anuncia, para não partir programas existentes.
+  - reatribuir um `let` sem `mut` é o erro E0434 da análise estática (era o aviso W0017), mas
+    essa análise ainda não corre no REPL, em `ayize test` nem em módulos importados: aí a
+    atribuição continua a correr. O interpretador não guarda a mutabilidade das ligações.
 
 - **GPU (auditoria 2026-12):** os erros do device (forma inválida, memória da GPU esgotada,
   kernel, driver, device perdido) são `Err` (E0562/E0589), nunca pânico, em CUDA e wgpu. Um erro

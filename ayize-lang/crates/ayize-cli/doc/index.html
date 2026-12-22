@@ -129,6 +129,7 @@
     <a href="#regex">regex</a>
     <a href="#text">text</a>
     <a href="#collections">collections</a>
+    <a href="#deque">deque / heap</a>
     <a href="#hash">hash</a>
     <a href="#stats">stats</a>
     <a href="#sci">sci</a>
@@ -330,14 +331,27 @@ açúcar de parser (<code>a[i] = a[i] + 1</code>) que avaliava o índice/recepto
 <code>xs[f()] += 1</code> a função <code>f()</code> corria duas vezes. Agora corre exactamente
 uma. (<code>+=</code> e <code>in</code> passaram a nós próprios da AST, também para o formatter
 os imprimir tal como foram escritos.)</p>
-<p><strong>Honestidade sobre o <code>mut</code> hoje:</strong> nesta versão o <code>mut</code> é
-<em>advisory</em> — reatribuir uma ligação declarada sem <code>mut</code> emite o aviso
-<code>W0017</code> (<em>assignment to immutable binding</em>), mas o programa corre na mesma.
-<strong>Em v0.5 isto passa a erro.</strong> O aviso não dispara para mutação <em>através</em> da
-ligação (<code>p.x = ..</code>, <code>xs[0] = ..</code> — os contentores mutam por
-<code>Rc&lt;RefCell&gt;</code> sem exigir <code>mut</code>), nem para re-<code>let</code>
-(shadowing é uma ligação nova), variáveis de <code>for</code> ou parâmetros. O aviso simétrico
-<code>W0009</code> apanha o <code>mut</code> desnecessário (declarado mas nunca reatribuído).</p>
+<p><strong>Reatribuir sem <code>mut</code> é erro (<code>E0434</code>):</strong> até à v0.4 era só o aviso
+<code>W0017</code> e o programa corria na mesma; agora <code>ayize run</code> recusa-se a correr. O erro aponta
+à <em>declaração</em> (onde falta o <code>mut</code>), sai uma vez por ligação, e o LSP oferece a correcção
+"Declare <code>x</code> as <code>let mut x</code>". Uma closure que reatribui uma variável de fora também
+precisa de <code>let mut</code> na declaração dela. <strong>Não</strong> é preciso <code>mut</code> para mutar
+<em>através</em> da ligação (<code>xs.push(..)</code>, <code>xs[0] = ..</code>, <code>p.x = ..</code>: os contentores
+são partilhados por referência), nem para re-<code>let</code> (shadowing é uma ligação nova), variáveis de
+<code>for</code> ou parâmetros. O aviso simétrico <code>W0009</code> apanha o <code>mut</code> desnecessário
+(declarado mas nunca reatribuído).</p>
+<p class="note"><strong>Alcance honesto:</strong> o <code>E0434</code> vem da análise estática, que corre em
+<code>ayize run</code>, <code>check</code>, <code>lint</code>, <code>build --native</code> e no LSP, sobre o
+ficheiro que se corre. Ainda <strong>não</strong> corre no REPL, em <code>ayize test</code> nem nos módulos
+<code>.az</code> importados: aí a atribuição continua a funcionar, como acontece com os outros erros da análise
+(<code>E0425</code>, <code>E0431</code>). O interpretador em si não guarda a mutabilidade das ligações.</p>
+<pre><code>let mut n = 0                  // sem `mut`: E0434 em `n`, apontado aqui
+let inc = fn() { n = n + 1 }   // a closure reatribui o `n` de fora
+inc()
+inc()
+let xs = []
+xs.push(n)                     // muta a lista: `xs` não precisa de `mut`
+print(xs)                      // [2]</code></pre>
 
 <h2 id="types">Tour · Tipos</h2>
 <p>O Ayize tem um conjunto pequeno de tipos; tudo o resto compõe-se a partir destes.</p>
@@ -1790,33 +1804,107 @@ fn main() {
   qualquer ligação — codifica-os com <code>encoding.url_encode</code>.</li>
   <li><strong>Sem corpos truncados</strong>: se a ligação fecha antes dos bytes prometidos pelo
   <code>Content-Length</code>, o resultado é <code>Err</code> — nunca um <code>Ok</code> com dados a meio.</li>
-  <li><code>http.serve</code> lê o pedido inteiro (cabeçalhos + <code>Content-Length</code>, até 8 MiB →
-  <code>413</code>), com timeout de 10 s por leitura e 30 s por pedido (<code>408</code>); corpos
-  <code>chunked</code> não são suportados (<code>501</code>). É <strong>single-thread</strong>: um pedido de
-  cada vez, adequado a ferramentas internas, não a tráfego público de alto volume. Um
-  <code>status</code> fora de 100–599 responde <code>500</code>.</li>
 </ul>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>
   <tr><td><code>http.get(url) -&gt; Result&lt;map&gt;</code></td><td>GET → {status, body, ok}</td></tr>
   <tr><td><code>http.post(url, body) -&gt; Result&lt;map&gt;</code></td><td>POST de um corpo JSON</td></tr>
   <tr><td><code>http.request(method, url, opts?) -&gt; Result&lt;map&gt;</code></td><td>método arbitrário com headers/body/timeout</td></tr>
-  <tr><td><code>http.serve(addr, handler) -&gt; Result&lt;nil&gt;</code> · <code>http.dispatch(handler, req)</code></td><td>servidor HTTP/1.1 / corre um handler</td></tr>
+  <tr><td><code>http.serve(addr | listener, handler, opts?) -&gt; Result&lt;nil&gt;</code></td><td>servidor HTTP/1.1 concorrente (ver abaixo)</td></tr>
+  <tr><td><code>http.dispatch(handler, req)</code></td><td>corre um handler sobre um mapa de pedido, sem sockets (testes)</td></tr>
 </table>
 <pre><code>import http
-
-// servidor: o handler recebe {method, path, body} e devolve {status, body}
-fn handler(req) {
-    return { "status": 200, "body": "olá de Ayize, path=${req["path"]}" }
-}
 
 fn main() {
     let r = http.get("https://example.com")?
     print(r["status"])                          // 200
-    // http.serve("127.0.0.1:8099", handler)     // servidor bloqueante
-    let resp = http.dispatch(handler, { "method": "GET", "path": "/ping", "body": "" })?
-    print(resp["body"])
 }</code></pre>
+
+<h4 id="http-serve">Servidor: <code>http.serve</code></h4>
+<p><code>http.serve(addr, handler, opts?)</code> escuta em <code>addr</code> (ou num <code>TcpListener</code> do
+<code>net.listen</code> — útil para uma porta efémera <code>:0</code>) e <strong>cada ligação corre na sua
+própria tarefa</strong>, como um <code>spawn</code>: um cliente lento não atrasa os outros. As ligações
+HTTP/1.1 ficam abertas entre pedidos (keep-alive), até 1000 pedidos ou <code>idle_ms</code> sem actividade.
+Só volta se o bind falhar (<code>Err</code>); para fazer outra coisa ao mesmo tempo, chama-o dentro de um
+<code>spawn</code>.</p>
+<p>O <strong>handler</strong> é uma função de topo (<code>fn</code>), porque cada tarefa reconstrói o programa
+e encontra-a pelo nome — como no <code>spawn</code>. Por isso cada ligação tem o seu próprio env: estado
+partilhado vive numa tarefa dona e fala-se com ela por canais, passados ao handler em <code>opts.args</code>.</p>
+<table>
+  <tr><th>Pedido (<code>req</code>)</th><th>Conteúdo</th></tr>
+  <tr><td><code>method</code>, <code>path</code>, <code>query</code></td><td>o caminho vem sem a query e sem descodificar; <code>query</code> é a query crua</td></tr>
+  <tr><td><code>params</code></td><td>mapa da query descodificada (<code>%XX</code>, <code>+</code> → espaço)</td></tr>
+  <tr><td><code>headers</code></td><td>mapa com nomes em minúsculas (repetidos juntam-se com <code>", "</code>)</td></tr>
+  <tr><td><code>body</code> · <code>bytes</code></td><td>corpo UTF-8 em <code>body</code> (e <code>bytes</code> é <code>nil</code>); um corpo binário vem em <code>bytes</code> (lista 0–255) e <code>body</code> é <code>nil</code></td></tr>
+  <tr><td><code>version</code>, <code>remote</code></td><td><code>"HTTP/1.1"</code>/<code>"HTTP/1.0"</code>; endereço do cliente</td></tr>
+</table>
+<table>
+  <tr><th>Resposta (o que o handler devolve)</th><th>Efeito</th></tr>
+  <tr><td>uma string</td><td><code>200</code>, <code>text/plain; charset=utf-8</code></td></tr>
+  <tr><td><code>{"status": n}</code></td><td>estado 200–599 (por omissão 200)</td></tr>
+  <tr><td><code>{"headers": {...}}</code></td><td>cabeçalhos extra; <code>Content-Length</code>, <code>Connection</code>,
+  <code>Transfer-Encoding</code> e <code>Date</code> são do servidor; CR/LF num valor é recusado</td></tr>
+  <tr><td><code>{"body": string}</code></td><td>texto (<code>text/plain</code>, salvo outro <code>Content-Type</code>)</td></tr>
+  <tr><td><code>{"body": mapa ou lista}</code></td><td>JSON (<code>application/json</code>)</td></tr>
+  <tr><td><code>{"bytes": [..]}</code></td><td>corpo binário (<code>application/octet-stream</code>)</td></tr>
+</table>
+<p>Uma chave desconhecida (<code>"stauts"</code>), um tipo errado, um <code>nil</code> (esqueceste o
+<code>return</code>?) ou um <code>Err</code> não tratado respondem <code>500 internal server error</code> ao
+cliente e escrevem a causa no stderr do servidor (os detalhes internos nunca vão para o cliente). Num
+<code>HEAD</code> o servidor manda os cabeçalhos sem o corpo.</p>
+<table>
+  <tr><th><code>opts</code></th><th>Por omissão</th><th>Significado</th></tr>
+  <tr><td><code>max_conns</code></td><td>128</td><td>ligações em simultâneo (cada uma é uma thread do SO); acima disto, <code>503</code> com <code>Retry-After: 1</code></td></tr>
+  <tr><td><code>idle_ms</code></td><td>5000</td><td>inactividade máxima de uma leitura (entre pedidos, ou a meio de um)</td></tr>
+  <tr><td><code>request_ms</code></td><td>30000</td><td>prazo total para receber um pedido (anti slow-loris, <code>408</code>) e para escrever a resposta</td></tr>
+  <tr><td><code>max_body</code></td><td>8 MiB</td><td>tecto do corpo (<code>413</code>)</td></tr>
+  <tr><td><code>args</code></td><td><code>[]</code></td><td>valores extra passados ao handler depois do pedido (ex.: canais)</td></tr>
+</table>
+<p>Recusados pelo servidor, com a ligação fechada: cabeçalhos acima de 64 KiB (<code>431</code>), dois
+<code>Content-Length</code> diferentes, linhas de cabeçalho dobradas ou malformadas (<code>400</code>),
+<code>Transfer-Encoding</code> no pedido (<code>501</code>: envia <code>Content-Length</code>), versões que
+não sejam HTTP/1.0 ou 1.1 (<code>505</code>). <code>Expect: 100-continue</code> é respondido.</p>
+<p><strong>Limites honestos.</strong> Não há TLS do lado do servidor: para HTTPS, põe um proxy (nginx, Caddy)
+à frente. Cada ligação ocupa uma thread do SO, por isso o número de ligações abertas fica na casa das
+centenas, não dos milhares. Num handler nativo
+(código compilado) ou fora de <code>ayize run</code> (REPL), não há onde criar tarefas: o servidor atende
+uma ligação de cada vez e fecha-a depois de cada resposta.</p>
+<pre><code>import http
+
+// O estado (o contador) vive numa tarefa dona; os handlers falam com ela por canal.
+fn contador(pedidos) {
+    let mut n = 0
+    while true {
+        let resposta = &lt;- pedidos
+        n = n + 1
+        resposta &lt;- n
+    }
+}
+
+fn app(req, pedidos) {
+    if req["path"] == "/visitas" {
+        let r = chan(1)
+        pedidos &lt;- r
+        return {"body": {"visitas": &lt;- r}}             // JSON
+    }
+    if req["path"] == "/ola" {
+        let mut nome = req["params"].get("nome")        // nil se faltar
+        if nome == nil {
+            nome = "mundo"
+        }
+        return {"headers": {"Cache-Control": "no-store"}, "body": "olá, ${nome}"}
+    }
+    return {"status": 404, "body": "não há ${req["path"]}"}
+}
+
+fn main() {
+    let pedidos = chan(0)
+    spawn contador(pedidos)
+    print("a servir em http://127.0.0.1:8099")
+    http.serve("127.0.0.1:8099", app, {"args": [pedidos]})?   // serve até Ctrl-C
+}</code></pre>
+<p>Noutro terminal: <code>curl "http://127.0.0.1:8099/ola?nome=Ana"</code> e
+<code>curl http://127.0.0.1:8099/visitas</code>.</p>
 
 <!-- ───── log ───── -->
 <h3 id="log" class="mod-h">log <span class="badge util">util</span></h3>
@@ -1922,6 +2010,61 @@ fn main() {
 fn main() {
     print(collections.counter(["a", "b", "a"]))        // {a: 2, b: 1}
     print(collections.most_common(["a", "b", "a"], 1)) // [("a", 2)]
+}</code></pre>
+
+<!-- ───── deque / heap ───── -->
+<h3 id="deque" class="mod-h">deque / heap <span class="badge util">util</span></h3>
+<p><code>deque</code> é uma fila de duas pontas: <code>push</code>/<code>pop</code> em O(1) na frente e atrás
+(uma lista só é O(1) no fim). Com <code>maxlen</code> fica uma janela limitada: empurrar numa deque cheia
+descarta a ponta oposta e <strong>devolve</strong> o item descartado (ou <code>nil</code>).
+<code>heap</code> é uma fila de prioridade: <code>push</code> em O(log n), <code>pop</code> em O(log n).
+É <strong>determinística</strong>: com prioridades iguais sai primeiro quem entrou primeiro, tanto em
+<code>heap.min</code> como em <code>heap.max</code>.</p>
+<p>As duas são contentores mutáveis partilhados por referência (como as listas: <code>let b = a</code> é a mesma deque)
+e não atravessam <code>spawn go</code>/<code>parallel</code>. Para comunicar entre tarefas, usa
+<code>queue</code>. As leituras numa posição que não existe dão <code>nil</code>, a mesma regra de
+<code>xs.pop()</code> e <code>xs.get(i)</code>.</p>
+<table>
+  <tr><th>Função / método</th><th>Descrição</th></tr>
+  <tr><td><code>deque.new(items?, maxlen: int?) -&gt; Deque</code></td><td>items: lista, tuplo, set ou deque; com <code>maxlen</code> ficam os últimos</td></tr>
+  <tr><td><code>d.push_back(x)</code> · <code>d.push_front(x)</code></td><td>junta numa ponta; devolve o item descartado por <code>maxlen</code>, ou <code>nil</code></td></tr>
+  <tr><td><code>d.pop_back()</code> · <code>d.pop_front()</code> · <code>d.front()</code> · <code>d.back()</code></td><td>retira / lê uma ponta; <code>nil</code> se vazia</td></tr>
+  <tr><td><code>d.get(i)</code></td><td>posição <code>i</code> (negativos contam do fim); <code>nil</code> fora dos limites</td></tr>
+  <tr><td><code>d.extend(items)</code> · <code>d.rotate(n = 1)</code> · <code>d.clear()</code></td><td>junta atrás · roda <code>n</code> passos para a direita (<code>n &lt; 0</code>: esquerda) · esvazia</td></tr>
+  <tr><td><code>d.len()</code> · <code>d.is_empty()</code> · <code>d.maxlen()</code> · <code>d.to_list()</code> · <code>x in d</code> · <code>for x in d</code></td><td>tamanho, capacidade (<code>nil</code> = sem limite), cópia em lista, pertença, iteração da frente para trás</td></tr>
+  <tr><td><code>heap.min(key?)</code> · <code>heap.max(key?)</code></td><td>heap mínima / máxima; <code>key</code> opcional: <code>fn(item) =&gt; prioridade</code></td></tr>
+  <tr><td><code>h.push(item)</code> · <code>h.push(item, prioridade)</code></td><td>a prioridade é <code>key(item)</code>, a dada explicitamente (só numa heap sem <code>key</code>) ou o próprio item</td></tr>
+  <tr><td><code>h.pop()</code> · <code>h.pop_with_priority()</code> · <code>h.peek()</code> · <code>h.peek_priority()</code></td><td>retira / lê o primeiro; <code>pop_with_priority</code> devolve <code>(prioridade, item)</code>; <code>nil</code> se vazia</td></tr>
+  <tr><td><code>h.len()</code> · <code>h.is_empty()</code> · <code>h.clear()</code> · <code>h.to_list()</code> · <code>x in h</code></td><td><code>to_list</code> dá os itens pela ordem de <code>pop</code>, sem esvaziar a heap</td></tr>
+</table>
+<p>Uma prioridade é um <code>int</code>, um <code>float</code>, uma <code>str</code> ou um tuplo destes (comparado
+lexicograficamente, como <code>(urgência, nome)</code>). Todas as prioridades de uma heap têm de ter o mesmo tipo
+(<code>int</code> e <code>float</code> contam como o mesmo): misturá-las dá erro <code>E0546</code> em vez de uma
+ordem arbitrária. <code>NaN</code> dá <code>E0534</code>, porque não tem ordem.</p>
+<pre><code>import deque
+import heap
+
+struct Task { name: str, prio: int }
+
+fn main() {
+    let janela = deque.new(maxlen: 3)
+    for x in [10, 20, 30, 40] {
+        janela.push_back(x)                    // o 4.º push devolve 10
+    }
+    print(janela)                              // deque([20, 30, 40])
+    print(janela.pop_front(), janela.back())   // 20 40
+
+    let h = heap.min()
+    h.push("lavar", 2)
+    h.push("comer", 1)
+    h.push("ler", 1)
+    print(h.pop(), h.pop(), h.pop())           // comer ler lavar  (empate: FIFO)
+
+    let t = heap.max(fn(t) =&gt; t.prio)
+    t.push(Task { name: "docs", prio: 1 })
+    t.push(Task { name: "hotfix", prio: 3 })
+    print(t.pop().name)                        // hotfix
+    print(t.pop_with_priority())               // (1, Task { name: docs, prio: 1 })
 }</code></pre>
 
 <!-- ───── hash ───── -->
@@ -2197,14 +2340,19 @@ fn main() {
   <tr><td><code>net.udp_bind(addr) -&gt; Result&lt;UdpSocket&gt;</code></td><td>cria um socket UDP</td></tr>
 </table>
 <p><code>TcpStream</code>: <code>send(bytes)</code>, <code>recv(max)</code>, <code>local_addr()</code>,
-<code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>close()</code>. <code>TcpListener</code>:
-<code>accept() -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code> (lê a porta
-efémera atribuída quando ligaste com <code>:0</code>).</p>
+<code>peer_addr()</code>, <code>set_timeout(ms)</code>, <code>set_nodelay(bool)</code>, <code>close()</code>.
+<code>TcpListener</code>: <code>accept() -&gt; Result&lt;(TcpStream, string)&gt;</code>, <code>local_addr()</code>
+(lê a porta efémera atribuída quando ligaste com <code>:0</code>), <code>close()</code>; também se passa
+ao <a href="#http-serve"><code>http.serve</code></a>. <code>UdpSocket</code>: <code>send_to(bytes, addr)</code>,
+<code>recv(max) -&gt; Result&lt;(bytes, string)&gt;</code> (os dados e quem os mandou), <code>local_addr()</code>,
+<code>set_timeout(ms)</code>, <code>close()</code>. Os sockets atravessam <code>spawn</code> e canais: um
+servidor é um <code>accept()</code> em ciclo com um <code>spawn</code> por ligação. Um <code>recv</code> que
+expira é <code>Err</code>.</p>
 <pre><code>import net
 fn main() {
     let s = net.dial("example.com:80")?
     s.send(bytes("GET / HTTP/1.0\r\n\r\n"))?
-    print(from_bytes(s.recv(64)?))
+    print(from_bytes(s.recv(64)?)?)
     s.close()
 }</code></pre>
 
@@ -2457,6 +2605,7 @@ selecção dos mais comuns:</p>
   <tr><td><code>E0431</code></td><td>variável local nunca usada (usa o prefixo <code>_</code>)</td></tr>
   <tr><td><code>E0432</code></td><td><code>import</code> nunca usado</td></tr>
   <tr><td><code>E0433</code></td><td>valor de uma expressão calculado e nunca usado (ex.: <code>fn(x) { x * 2 }</code>, sem <code>return</code>)</td></tr>
+  <tr><td><code>E0434</code></td><td>reatribuir (<code>x = ..</code>, <code>x += ..</code>) uma ligação declarada sem <code>mut</code> (era o aviso <code>W0017</code>)</td></tr>
   <tr><td><code>E0510</code></td><td>conflito de tipos concretos (ex.: <code>1 + "x"</code>)</td></tr>
   <tr><td><code>E0513</code></td><td>shape mismatch num <code>@</code> com formas anotadas</td></tr>
   <tr><td><code>E0521</code></td><td>overflow em aritmética inteira verificada</td></tr>
@@ -2478,7 +2627,7 @@ selecção dos mais comuns:</p>
 </table>
 <p class="note">Os diagnósticos da análise estática carregam agora <strong>spans reais</strong> vindos
 da AST: o caret (<code>^^^</code>) aponta ao identificador exacto — no sítio do <em>uso</em> para
-<code>E0425</code>, no da <em>declaração</em> para <code>E0431</code>/<code>W0001</code>/<code>W0009</code>/<code>W0017</code>,
+<code>E0425</code>, no da <em>declaração</em> para <code>E0431</code>/<code>E0434</code>/<code>W0001</code>/<code>W0009</code>,
 no <code>import</code> para <code>E0432</code> — em vez de ser adivinhado por busca textual no fonte.
 O <code>E0425</code> traz ainda uma sugestão <em>did-you-mean</em>
 (<code>hint: did you mean `contagem`?</code>), calculada por distância de Damerau-Levenshtein sobre os

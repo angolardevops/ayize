@@ -146,6 +146,24 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 | `collections.counter(xs: list) -> map` | frequências por elemento (chave = texto do elemento) |
 | `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
+### `deque` / `heap`
+Estruturas de dados mutáveis (partilhadas por referência, como as listas; não atravessam
+`spawn go`/`parallel`). Leituras numa posição que não existe dão `nil`.
+
+| Função / método | Descrição |
+|---|---|
+| `deque.new(items?, maxlen: int?) -> Deque` | fila de duas pontas, O(1) nas duas; com `maxlen`, janela limitada |
+| `d.push_back(x)` · `d.push_front(x)` | devolve o item descartado por `maxlen`, ou `nil` |
+| `d.pop_back()` · `d.pop_front()` · `d.front()` · `d.back()` · `d.get(i)` | `nil` se não existir; `i < 0` conta do fim |
+| `d.extend(items)` · `d.rotate(n = 1)` · `d.clear()` · `d.len()` · `d.is_empty()` · `d.maxlen()` · `d.to_list()` | `x in d`, `for x in d` (da frente para trás) |
+| `heap.min(key?)` · `heap.max(key?) -> Heap` | fila de prioridade; empates saem por ordem de inserção (FIFO) em ambas |
+| `h.push(item)` · `h.push(item, prioridade)` | prioridade = `key(item)`, a explícita (heap sem `key`) ou o próprio item |
+| `h.pop()` · `h.pop_with_priority()` · `h.peek()` · `h.peek_priority()` | `pop_with_priority` → `(prioridade, item)`; `nil` se vazia |
+| `h.len()` · `h.is_empty()` · `h.clear()` · `h.to_list()` | `to_list` = ordem de `pop`, sem esvaziar |
+
+Prioridades: `int`/`float`/`str` ou tuplos destes (lexicográfico), todas do mesmo tipo numa heap
+(`E0546` se misturadas); `NaN` → `E0534`.
+
 ### `sql`
 Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQLite**,
 **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. AEP-18.
@@ -669,8 +687,8 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 | `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário → `{status, headers, body, ok}`; `opts = {headers: map, body: string, timeout_ms: int}` |
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
-| `http.dispatch(handler: fn, request: map) -> Result<any>` | corre um *handler* sobre `{method, path, body}` |
-| `http.serve(addr: string, handler: fn) -> Result<nil>` | servidor HTTP/1.1 bloqueante; despacha cada pedido ao *handler* |
+| `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
+| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args}`. Sem TLS no servidor |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
 e tecto de corpo. O `request`/`put`/`delete`/`stream` aceitam cabeçalhos personalizados.

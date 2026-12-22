@@ -332,7 +332,7 @@ pub enum Stmt {
     Let {
         name: String,
         /// Span (bytes) do token do nome na fonte (`0..0` = sintético). É o
-        /// alvo dos diagnósticos de declaração (E0431/W0009/W0017): o caret
+        /// alvo dos diagnósticos de declaração (E0431/E0434/W0009): o caret
         /// aponta ao identificador, não ao statement inteiro.
         name_span: Span,
         mutable: bool,
