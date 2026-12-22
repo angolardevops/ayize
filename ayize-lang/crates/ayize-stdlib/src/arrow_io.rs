@@ -241,7 +241,7 @@ pub fn read_parquet(path: &str) -> Result<Frame, String> {
 
 // ── Em lotes (AEP-0035): `data.scan_parquet`/`scan_ipc` e `data.sink_parquet` ──────────────────
 
-use crate::scan::{project, FrameSource, TempTarget};
+use crate::scan::{project, FrameSource, Loc, TempTarget};
 use std::path::Path;
 
 /// A fonte de lotes de um ficheiro Parquet ou Arrow IPC: puxa um `RecordBatch` de cada vez e
@@ -309,13 +309,139 @@ fn column_indices(schema: &Schema, columns: &[String], path: &Path) -> Result<Ve
 /// estatísticas min/max mostram que nenhuma linha satisfaz `preds` (o `where:`) não são lidos;
 /// as linhas dos que se lêem não são filtradas.
 pub fn open_parquet_scan(
-    path: &Path,
+    loc: impl Into<Loc>,
     columns: Option<Vec<String>>,
     batch_rows: usize,
     preds: &[crate::scan::Pred],
 ) -> Result<ArrowScan, String> {
-    let file = File::open(path).map_err(|e| io_err(format!("scan_parquet: '{}': {e}", path.display())))?;
-    parquet_scan_from(file, &path.display().to_string(), columns, batch_rows, preds).map(|(s, _)| s)
+    let loc = loc.into();
+    let label = loc.to_string();
+    match &loc {
+        Loc::Local(p) => {
+            let file = File::open(p).map_err(|e| io_err(format!("scan_parquet: '{label}': {e}")))?;
+            parquet_scan_from(file, &label, columns, batch_rows, preds)
+        }
+        Loc::S3(c, u) => {
+            let obj = crate::s3::S3Object::open(c.clone(), u.clone())?;
+            parquet_scan_from(S3Chunks::open(obj)?, &label, columns, batch_rows, preds)
+        }
+    }
+    .map(|(s, _)| s)
+}
+
+/// Bytes por pedido dentro de um *column chunk* remoto.
+const S3_WINDOW: u64 = 4 * 1024 * 1024;
+
+/// Um Parquet no S3. O leitor do `parquet` pede cada página em separado (o cabeçalho e depois os
+/// dados), o que seria um pedido HTTP por página. Aqui cada *column chunk* em leitura tem uma
+/// janela de até [`S3_WINDOW`] bytes, que nunca passa do fim do *chunk*: não se lê uma coluna nem
+/// um row group que não foram pedidos, e a memória é uma janela por coluna.
+#[derive(Clone)]
+struct S3Chunks {
+    obj: crate::s3::S3Object,
+    /// `(início, fim)` de cada column chunk do ficheiro, por ordem.
+    ranges: Arc<Vec<(u64, u64)>>,
+    /// As janelas, pela posição do chunk em `ranges`: `(início, bytes)`.
+    windows: Arc<std::sync::Mutex<std::collections::HashMap<usize, (u64, bytes::Bytes)>>>,
+}
+
+impl S3Chunks {
+    fn open(obj: crate::s3::S3Object) -> Result<S3Chunks, String> {
+        let mut s = S3Chunks { obj, ranges: Arc::default(), windows: Arc::default() };
+        let meta = parquet::file::metadata::ParquetMetaDataReader::new()
+            .parse_and_finish(&s)
+            .map_err(|e| map_err(format!("scan_parquet: '{}': {e}", s.obj.url)))?;
+        let mut r: Vec<(u64, u64)> = meta
+            .row_groups()
+            .iter()
+            .flat_map(|g| g.columns())
+            .map(|c| {
+                let (start, len) = c.byte_range();
+                (start, start.saturating_add(len))
+            })
+            .collect();
+        r.sort_unstable();
+        s.ranges = Arc::new(r);
+        Ok(s)
+    }
+
+    /// No máximo `want` bytes a partir de `start`; menos, só quando a janela ou o chunk acabam.
+    fn at(&self, start: u64, want: usize) -> Result<bytes::Bytes, String> {
+        let i = self.ranges.partition_point(|(s, _)| *s <= start);
+        let Some(i) = i.checked_sub(1).filter(|i| start < self.ranges[*i].1) else {
+            // Fora dos dados (o footer): pede-se exactamente isso.
+            let n = (want as u64).min(self.obj.len.saturating_sub(start)) as usize;
+            return self.obj.get_range(start, n).map(Into::into);
+        };
+        let end = self.ranges[i].1.min(self.obj.len);
+        let mut ws = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        let hit = ws.get(&i).is_some_and(|(s, b)| start >= *s && start < *s + b.len() as u64);
+        if !hit {
+            let n = (end.saturating_sub(start)).min(S3_WINDOW.max(want as u64)) as usize;
+            ws.insert(i, (start, self.obj.get_range(start, n)?.into()));
+        }
+        let Some((s, b)) = ws.get(&i) else { return Ok(bytes::Bytes::new()) };
+        let off = (start - s) as usize;
+        let out = b.slice(off..b.len().min(off + want));
+        if start + out.len() as u64 >= end {
+            ws.remove(&i); // o chunk acabou: liberta a janela
+        }
+        Ok(out)
+    }
+}
+
+impl parquet::file::reader::Length for S3Chunks {
+    fn len(&self) -> u64 {
+        self.obj.len
+    }
+}
+
+struct S3ChunkRead {
+    src: S3Chunks,
+    pos: u64,
+}
+
+impl std::io::Read for S3ChunkRead {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.src.obj.len {
+            return Ok(0);
+        }
+        let b = self.src.at(self.pos, buf.len()).map_err(std::io::Error::other)?;
+        buf[..b.len()].copy_from_slice(&b);
+        self.pos += b.len() as u64;
+        Ok(b.len())
+    }
+}
+
+impl parquet::file::reader::ChunkReader for S3Chunks {
+    type T = S3ChunkRead;
+
+    fn get_read(&self, start: u64) -> parquet::errors::Result<S3ChunkRead> {
+        Ok(S3ChunkRead { src: self.clone(), pos: start })
+    }
+
+    fn get_bytes(&self, start: u64, length: usize) -> parquet::errors::Result<bytes::Bytes> {
+        let ext = |e: String| parquet::errors::ParquetError::General(e);
+        if length == 0 {
+            return Ok(bytes::Bytes::new());
+        }
+        let first = self.at(start, length).map_err(ext)?;
+        if first.len() == length {
+            return Ok(first);
+        }
+        let mut out = first.to_vec();
+        while out.len() < length {
+            let b = self.at(start + out.len() as u64, length - out.len()).map_err(ext)?;
+            if b.is_empty() {
+                return Err(parquet::errors::ParquetError::EOF(format!(
+                    "expected {length} bytes at {start}, the object has {}",
+                    self.obj.len
+                )));
+            }
+            out.extend_from_slice(&b);
+        }
+        Ok(out.into())
+    }
 }
 
 /// Quantos row groups um `scan_parquet` lê, de quantos.
@@ -475,11 +601,31 @@ fn min_max(st: &parquet::file::statistics::Statistics) -> Option<(crate::scan::S
 
 /// Abre um ficheiro Arrow IPC (formato *file*, o `.arrow`/`.feather` v2) para ler em lotes.
 pub fn open_ipc_scan(
+    loc: impl Into<Loc>,
+    columns: Option<Vec<String>>,
+    batch_rows: usize,
+) -> Result<ArrowScan, String> {
+    match &loc.into() {
+        Loc::Local(p) => ipc_scan(
+            || File::open(p).map_err(|e| io_err(format!("scan_ipc: '{}': {e}", p.display()))),
+            p,
+            columns,
+            batch_rows,
+        ),
+        Loc::S3(c, u) => {
+            let obj = crate::s3::S3Object::open(c.clone(), u.clone())?;
+            ipc_scan(|| Ok(obj.reader(0)), Path::new(&u.to_string()), columns, batch_rows)
+        }
+    }
+}
+
+fn ipc_scan<R: std::io::Read + std::io::Seek + 'static>(
+    open: impl Fn() -> Result<R, String>,
     path: &Path,
     columns: Option<Vec<String>>,
     batch_rows: usize,
 ) -> Result<ArrowScan, String> {
-    let file = File::open(path).map_err(|e| io_err(format!("scan_ipc: '{}': {e}", path.display())))?;
+    let file = open()?;
     let probe = arrow::ipc::reader::FileReader::try_new_buffered(file, None)
         .map_err(|e| map_err(format!("scan_ipc: '{}': {e}", path.display())))?;
     let projection = match &columns {
@@ -487,7 +633,7 @@ pub fn open_ipc_scan(
         None => None,
     };
     drop(probe);
-    let file = File::open(path).map_err(|e| io_err(format!("scan_ipc: '{}': {e}", path.display())))?;
+    let file = open()?;
     let reader = arrow::ipc::reader::FileReader::try_new_buffered(file, projection)
         .map_err(|e| map_err(format!("scan_ipc: '{}': {e}", path.display())))?;
     Ok(ArrowScan {

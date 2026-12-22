@@ -19,7 +19,7 @@ pub const MODULE_NAMES: &[&str] = &[
     "bpe", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
     "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs", "func",
     "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
-    "log", "math", "metrics", "net", "nn", "onnx", "os", "parallel", "path", "quant",
+    "log", "math", "metrics", "net", "nn", "objstore", "onnx", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "runtime", "sample", "sci", "serve", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
     "agent",
@@ -416,6 +416,10 @@ pub fn load_module(name: &str) -> Option<Value> {
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
         "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
+        "objstore" => Some(module(
+            "objstore",
+            &[("list", objstore_list), ("download", objstore_download), ("upload", objstore_upload)],
+        )),
         "iter" => Some(module(
             "iter",
             &[
@@ -4132,7 +4136,20 @@ fn scan_common(
 /// Um `Iter` de `Frame`s sobre uma fonte de lotes. O ficheiro só é lido quando um terminal pede
 /// o próximo lote.
 fn frames_iter(mut src: impl ayize_stdlib::scan::FrameSource + 'static) -> Value {
-    crate::fp::iter_source(move || Ok(src.next_frame()?.map(|f| obj("Frame", f))))
+    crate::fp::iter_source(move || {
+        // Ler um lote pode esperar pelo disco ou pela rede: as outras tarefas continuam a correr.
+        let f = crate::conc::blocking(|| src.next_frame())?;
+        Ok(f.map(|f| obj("Frame", f)))
+    })
+}
+
+/// Abre um scan (o primeiro ficheiro abre já), fora do token do escalonador.
+fn open_scan(
+    path: &str,
+    open: impl FnMut(&ayize_stdlib::scan::Loc) -> Result<Box<dyn ayize_stdlib::scan::FrameSource>, String> + 'static,
+) -> Result<Value, String> {
+    let src = crate::conc::blocking(|| ayize_stdlib::scan::MultiFile::new(path, Box::new(open)))?;
+    Ok(frames_iter(src))
 }
 
 /// O `where:` do `scan_parquet`: `{"col": [op, valor]}` ou `{"col": [[op, valor], …]}`, com
@@ -4187,15 +4204,11 @@ fn arrow_scan(
     args: &[Value],
     what: &'static str,
     extra: &[&str],
-    open: impl Fn(&std::path::Path, Option<Vec<String>>, usize) -> Result<ayize_stdlib::arrow_io::ArrowScan, String>
+    open: impl Fn(&ayize_stdlib::scan::Loc, Option<Vec<String>>, usize) -> Result<ayize_stdlib::arrow_io::ArrowScan, String>
         + 'static,
 ) -> Result<Value, String> {
     let (path, columns, batch_rows) = scan_common(args, what, extra)?;
-    let src = ayize_stdlib::scan::MultiFile::new(
-        &path,
-        Box::new(move |p| Ok(Box::new(open(p, columns.clone(), batch_rows)?) as Box<dyn ayize_stdlib::scan::FrameSource>)),
-    )?;
-    Ok(frames_iter(src))
+    open_scan(&path, move |p| Ok(Box::new(open(p, columns.clone(), batch_rows)?)))
 }
 
 #[cfg(not(feature = "parquet"))]
@@ -4229,7 +4242,7 @@ fn data_scan_parquet(args: &[Value]) -> Result<Value, String> {
 fn data_scan_ipc(args: &[Value]) -> Result<Value, String> {
     #[cfg(feature = "parquet")]
     {
-        arrow_scan(args, "scan_ipc", &[], ayize_stdlib::arrow_io::open_ipc_scan)
+        arrow_scan(args, "scan_ipc", &[], |p, cols, n| ayize_stdlib::arrow_io::open_ipc_scan(p, cols, n))
     }
     #[cfg(not(feature = "parquet"))]
     {
@@ -4252,14 +4265,9 @@ fn data_scan_csv(args: &[Value]) -> Result<Value, String> {
     let mut csv_args: Vec<Value> = pos.iter().take(1).cloned().collect();
     csv_args.push(Value::KwArgs(Rc::new(csv_kw)));
     let opts = csv_opts(&csv_args, "scan_csv")?;
-    let src = ayize_stdlib::scan::MultiFile::new(
-        &path,
-        Box::new(move |p| {
-            Ok(Box::new(ayize_stdlib::scan::CsvScan::open(p, opts.clone(), columns.clone(), batch_rows)?)
-                as Box<dyn ayize_stdlib::scan::FrameSource>)
-        }),
-    )?;
-    Ok(frames_iter(src))
+    open_scan(&path, move |p| {
+        Ok(Box::new(ayize_stdlib::scan::CsvScan::open(p, opts.clone(), columns.clone(), batch_rows)?))
+    })
 }
 
 /// O `Frame` de um elemento de um iterador a escrever, ou um erro que diz o que veio.
@@ -4298,7 +4306,7 @@ fn data_sink_parquet(args: &[Value]) -> Result<Value, String> {
             let f = data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
             sink.write(f)
         })?;
-        Ok(Value::Int(sink.finish()? as i64))
+        Ok(Value::Int(crate::conc::blocking(|| sink.finish())? as i64))
     }
     #[cfg(not(feature = "parquet"))]
     {
@@ -4323,7 +4331,57 @@ fn data_sink_csv(args: &[Value]) -> Result<Value, String> {
         let f = data.downcast_ref::<Frame>().ok_or_else(|| crate::codes::err(Code::E0531, "bad Frame"))?;
         sink.write(f)
     })?;
-    Ok(Value::Int(sink.finish()? as i64))
+    Ok(Value::Int(crate::conc::blocking(|| sink.finish())? as i64))
+}
+
+// ── objstore (AEP-0035 F4): objectos em `s3://` ────────────────────────────────────────────────
+
+fn s3_arg(args: &[Value], i: usize, what: &str) -> Result<ayize_stdlib::s3::S3Url, String> {
+    ayize_stdlib::s3::parse_url(&arg_str(args, i, what)?)
+}
+
+fn objstore_args(args: &[Value], n: usize, what: &str) -> Result<(), String> {
+    if args.len() != n {
+        return Err(crate::codes::err(Code::E0581, format!("{what} expects {n} argument(s), got {}", args.len())));
+    }
+    Ok(())
+}
+
+/// `objstore.list("s3://bucket/prefixo")` → lista de `{key, size, url}`, por ordem de chave.
+fn objstore_list(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 1, "objstore.list")?;
+    let u = s3_arg(args, 0, "objstore.list")?;
+    let objs = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.list(&u))?;
+    let items = objs
+        .into_iter()
+        .map(|o| {
+            let mut m = crate::value::OrderedMap::new();
+            m.insert("url".into(), Value::Str(Rc::new(format!("s3://{}/{}", u.bucket, o.key))));
+            m.insert("key".into(), Value::Str(Rc::new(o.key)));
+            m.insert("size".into(), Value::Int(o.size as i64));
+            Value::Map(Rc::new(std::cell::RefCell::new(m)))
+        })
+        .collect();
+    Ok(Value::List(Rc::new(std::cell::RefCell::new(items))))
+}
+
+/// `objstore.download("s3://bucket/chave", caminho)` → bytes escritos (aos pedaços; o destino só
+/// aparece no fim).
+fn objstore_download(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 2, "objstore.download")?;
+    let u = s3_arg(args, 0, "objstore.download")?;
+    let path = arg_str(args, 1, "objstore.download")?;
+    let n = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.download(&u, &path))?;
+    Ok(Value::Int(n as i64))
+}
+
+/// `objstore.upload(caminho, "s3://bucket/chave")` → bytes enviados (um `PUT`, até 5 GB).
+fn objstore_upload(args: &[Value]) -> Result<Value, String> {
+    objstore_args(args, 2, "objstore.upload")?;
+    let path = arg_str(args, 0, "objstore.upload")?;
+    let u = s3_arg(args, 1, "objstore.upload")?;
+    let n = crate::conc::blocking(|| ayize_stdlib::s3::Client::from_env()?.upload(std::path::Path::new(&path), &u))?;
+    Ok(Value::Int(n as i64))
 }
 
 /// `data.read_parquet(path)` → Frame. Requer a feature `parquet` (Arrow); sem ela,
