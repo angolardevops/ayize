@@ -5,7 +5,7 @@
 
 use ayize_parser::ast::{
     BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Function,
-    GraphDecl, ImplBlock, ItemRef, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
+    GraphDecl, ImplBlock, ItemRef, MethodKind, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
     StructDecl, Type, TypeDecl, UnOp,
 };
 
@@ -395,8 +395,29 @@ fn fmt_impl_block(b: &ImplBlock) -> String {
         Some(c) => out.push_str(&format!("impl {} for {} {{\n", c, b.for_type)),
         None    => out.push_str(&format!("impl {} {{\n", b.for_type)),
     }
-    for m in &b.methods {
-        for line in fmt_function(m).lines() {
+    for (i, m) in b.methods.iter().enumerate() {
+        // As anotações de propriedade fazem parte do método: sem elas, o `fmt`
+        // transformaria um getter num método normal (perda silenciosa de semântica).
+        // Ordem canónica: `/// doc`, depois `@property`/`@setter`, depois o `fn`.
+        let ann = match b.kind(i) {
+            MethodKind::Getter => Some("@property"),
+            MethodKind::Setter => Some("@setter"),
+            MethodKind::Plain => None,
+        };
+        let text = match ann {
+            None => fmt_function(m),
+            Some(a) => {
+                let mut doc = String::new();
+                if let Some(d) = &m.doc {
+                    for line in d.lines() {
+                        doc.push_str(&format!("/// {line}\n"));
+                    }
+                }
+                let bare = Function { doc: None, ..m.clone() };
+                format!("{doc}{a}\n{}", fmt_function(&bare))
+            }
+        };
+        for line in text.lines() {
             out.push_str(&format!("{IND}{line}\n"));
         }
     }
@@ -1373,6 +1394,16 @@ mod lossless_props {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `@property`/`@setter` fazem parte do método: o `fmt` tem de os reimprimir (sem
+    /// eles, um getter passava a método normal) e o resultado tem de ser estável.
+    #[test]
+    fn fmt_preserva_property_e_setter() {
+        let src = "struct C { r: int }\nimpl C {\n    @property\n    /// o dobro\n    fn d(self) { return self.r * 2 }\n    @setter\n    fn d(self, v) { self.r = v / 2 }\n}\n";
+        let once = format_program(src).unwrap();
+        assert!(once.contains("/// o dobro\n    @property\n    fn d(self)") && once.contains("@setter\n"), "{once}");
+        assert_eq!(format_program(&once).unwrap(), once, "fmt não é idempotente");
+    }
 
     /// Regressão (auditoria 2026-12): `ayize fmt` abortava (stack overflow, exit 134)
     /// com 10k `[` aninhados. Agora: erro de parse limpo acima do limite, e o

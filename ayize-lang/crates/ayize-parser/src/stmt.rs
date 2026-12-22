@@ -755,10 +755,52 @@ impl Parser {
         };
         self.expect(Token::LBrace)?;
         let mut methods = Vec::new();
+        let mut kinds = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
-            let mdoc = self.collect_doc();
+            let mut mdoc = self.collect_doc();
+            // `@property` / `@setter` antes do `fn` (o doc-comment pode vir antes ou depois).
+            let ann_span = self.cur_span();
+            let anns = self.collect_annotations();
+            if mdoc.is_none() {
+                mdoc = self.collect_doc();
+            }
+            let kind = match anns.as_slice() {
+                [] => MethodKind::Plain,
+                [a] if a == "property" => MethodKind::Getter,
+                [a] if a == "setter" => MethodKind::Setter,
+                [a] => {
+                    return Err(self.error_at(
+                        &ann_span,
+                        &format!(
+                            "E0611: unknown annotation `@{a}` on a method — methods accept only `@property` or `@setter`"
+                        ),
+                    ))
+                }
+                _ => {
+                    return Err(self.error_at(
+                        &ann_span,
+                        "E0611: a method takes at most one annotation (`@property` or `@setter`)",
+                    ))
+                }
+            };
             if matches!(self.peek(), Some(Token::Fn)) {
-                methods.push(self.parse_function_with_doc(mdoc)?);
+                let fn_span = self.cur_span();
+                let f = self.parse_function_with_doc(mdoc)?;
+                let want = match kind {
+                    MethodKind::Plain => None,
+                    MethodKind::Getter => Some((1, "`@property fn name(self)` takes only `self`")),
+                    MethodKind::Setter => Some((2, "`@setter fn name(self, value)` takes `self` and the new value")),
+                };
+                if let Some((n, msg)) = want {
+                    let ok = f.params.len() == n && f.params.first().is_some_and(|p| p.name == "self");
+                    if !ok {
+                        return Err(self.error_at(&fn_span, &format!("E0611: property `{}`: {msg}", f.name)));
+                    }
+                }
+                methods.push(f);
+                kinds.push(kind);
+            } else if kind != MethodKind::Plain {
+                return Err(self.error("E0611: `@property`/`@setter` must be followed by a `fn`"));
             } else {
                 // Token inesperado dentro de impl — erro explícito (não silêncio).
                 // `impl Foo { let x = 1 }` não é válido: todos os membros devem ser fn.
@@ -768,7 +810,7 @@ impl Parser {
             }
         }
         self.expect(Token::RBrace)?;
-        Ok(ImplBlock { contract, for_type, methods, doc, span })
+        Ok(ImplBlock { contract, for_type, methods, kinds, doc, span })
     }
 
     /// `model Nome { campo: expr, ... }` — tipo AI de primeira classe.

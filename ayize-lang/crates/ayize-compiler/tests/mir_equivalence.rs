@@ -562,3 +562,13 @@ fn runtime_errors_match() {
         );
     }
 }
+
+/// Getters/setters (`@property`) não têm caminho nativo: o programa inteiro tem de cair
+/// no interpretador, em vez de baixar `c.area` como um acesso a um campo que não existe.
+#[test]
+fn propriedades_forcam_fallback_para_o_interpretador() {
+    let src = "struct C { r: int }\nimpl C {\n@property\nfn d(self) -> int { return self.r * 2 }\n}\nfn main() -> int { let c = C { r: 3 }\nreturn c.d }\n";
+    assert!(to_mir(src).has_unsupported());
+    let plain = "struct C { r: int }\nimpl C {\nfn d(self) -> int { return self.r * 2 }\n}\nfn main() -> int { let c = C { r: 3 }\nreturn c.d() }\n";
+    assert!(!to_mir(plain).has_unsupported(), "sem propriedades, o mesmo programa compila");
+}

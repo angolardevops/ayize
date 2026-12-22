@@ -385,6 +385,10 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 return match &recv {
                     Value::Struct { type_name: tn, .. } => match find_method(tn, name, env) {
                         Some(m) => call(m, argv),
+                        None if find_method(tn, &format!("@get:{name}"), env).is_some() => Err(rt(
+                            Code::E0612,
+                            format!("`{tn}.{name}` is a property, not a method — read it without parentheses: `x.{name}`"),
+                        )),
                         None => Err(rt(Code::E0542, format!("type `{tn}` has no method `{name}`"))),
                     },
                     other => Err(rt(Code::E0543,
@@ -559,11 +563,18 @@ pub fn eval_expr(e: &Expr, env: &Env) -> EvalResult<Value> {
                 Value::Struct {
                     type_name: tn,
                     fields,
-                } => fields
-                    .borrow()
-                    .get(name)
-                    .cloned()
-                    .ok_or_else(|| rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
+                } => {
+                    // Caminho rápido: um campo. Só se não existir é que se procura uma
+                    // propriedade (`@property`), por isso structs sem propriedades não
+                    // pagam nada a mais.
+                    if let Some(v) = fields.borrow().get(name) {
+                        return Ok(v.clone());
+                    }
+                    match find_method(tn, &format!("@get:{name}"), env) {
+                        Some(getter) => call(getter, vec![b.clone()]),
+                        None => Err(rt(Code::E0541, format!("struct `{tn}` has no field `{name}`"))),
+                    }
+                }
                 Value::Module { name: mname, items } => items
                     .get(name)
                     .cloned()
@@ -669,6 +680,33 @@ fn find_method(tn: &str, name: &str, env: &Env) -> Option<Value> {
         Some(info) => lookup(&info.env, &format!("{}#{name}", info.bare)),
         None => lookup(env, &format!("{tn}#{name}")),
     }
+}
+
+/// Corre um setter. Uma atribuição (`x.prop = v`) não tem onde pôr um valor de retorno,
+/// por isso um `Err(...)` devolvido pelo setter (ex.: validação) NÃO pode ser descartado
+/// em silêncio: vira um erro de runtime que o nomeia.
+fn call_setter(setter: Value, tn: &str, field: &str, obj: Value, v: Value) -> EvalResult<()> {
+    match call(setter, vec![obj, v])? {
+        Value::Result(false, e) => Err(rt(
+            Code::E0612,
+            format!(
+                "the setter of `{tn}.{field}` returned Err({}) — an assignment cannot return it; \
+                 use a method (e.g. `x.set_{field}(v)?`) when the caller should handle the error",
+                crate::value::display(&e)
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// O setter da propriedade `tn.field`, ou E0612 se ela for só de leitura.
+fn property_setter(tn: &str, field: &str, env: &Env) -> EvalResult<Value> {
+    find_method(tn, &format!("@set:{field}"), env).ok_or_else(|| {
+        rt(
+            Code::E0612,
+            format!("property `{tn}.{field}` is read-only — add `@setter fn {field}(self, value)` to assign it"),
+        )
+    })
 }
 
 /// `Nome { campo: valor, ... }` — valida o literal contra a declaração (campos
@@ -1897,9 +1935,19 @@ fn exec_compound_assign(
             let obj = eval_expr(base, env)?; // base avaliado UMA vez
             match &obj {
                 Value::Struct { type_name: tn, fields } => {
-                    let cur = fields.borrow().get(field).cloned().ok_or_else(|| {
-                        rt(Code::E0541, format!("struct `{tn}` has no field `{field}`"))
-                    })?;
+                    let cur = fields.borrow().get(field).cloned();
+                    let Some(cur) = cur else {
+                        // `x.prop += v` numa propriedade: lê pelo getter, escreve pelo setter.
+                        let getter = find_method(tn, &format!("@get:{field}"), env).ok_or_else(|| {
+                            rt(Code::E0541, format!("struct `{tn}` has no field `{field}`"))
+                        })?;
+                        let setter = property_setter(tn, field, env)?;
+                        let cur = call(getter, vec![obj.clone()])?;
+                        let rhs = eval_expr(value, env)?;
+                        let new = apply_binop(op, cur, rhs)?;
+                        call_setter(setter, tn, field, obj.clone(), new)?;
+                        return Ok(None);
+                    };
                     let rhs = eval_expr(value, env)?;
                     let new = apply_binop(op, cur, rhs)?;
                     check_field_assign(tn, field, &new)?;
@@ -2064,6 +2112,12 @@ fn exec_stmt(stmt: &Stmt, env: &Env) -> EvalResult<Option<Flow>> {
                     fields,
                 } => {
                     if !fields.borrow().contains_key(field) {
+                        // Não é um campo: pode ser uma propriedade com `@setter`.
+                        if find_method(tn, &format!("@get:{field}"), env).is_some() {
+                            let setter = property_setter(tn, field, env)?;
+                            call_setter(setter, tn, field, obj.clone(), v)?;
+                            return Ok(None);
+                        }
                         return Err(rt(Code::E0541, format!("struct `{tn}` has no field `{field}`")));
                     }
                     check_field_assign(tn, field, &v)?;
