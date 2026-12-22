@@ -3,8 +3,11 @@
 //! PORQUÊ: o servidor antigo atendia uma ligação de cada vez — um cliente lento (ou um
 //! atacante com uma só ligação aberta) parava todos os outros até ao timeout. Agora o
 //! `accept` corre na tarefa que chamou `http.serve` e cada ligação ganha a SUA tarefa (como um
-//! `spawn`): lê pedidos com keep-alive, chama o handler, escreve as respostas. Toda a I/O corre
-//! fora do token ([`conc::blocking`]); o handler corre com o token, como qualquer código `.az`.
+//! `spawn`): lê pedidos com keep-alive, chama o handler, escreve as respostas. Toda a I/O que
+//! pode bloquear corre fora do token ([`conc::blocking`]); o handler corre com o token, como
+//! qualquer código `.az`. Excepção medida: a escrita de uma resposta em HTTP simples tenta
+//! primeiro sem bloquear e com o token ([`try_write_now`]), e só o que não couber no socket vai
+//! para fora do token.
 //!
 //! O handler é uma função de TOPO: a tarefa nova reconstrói o env do programa e resolve-a pelo
 //! nome (é o mesmo contrato do `spawn` — closures `Rc` não atravessam threads). Por isso cada
@@ -391,6 +394,32 @@ impl Conn {
     }
 }
 
+/// Escreve o que conseguir SEM bloquear e SEM largar o token; devolve os bytes escritos.
+///
+/// PORQUÊ: largar e readquirir o token custa duas passagens pelo escalonador e acordar uma
+/// thread, ≈ 10 µs de CPU de sistema no macOS. Uma resposta pequena cabe quase sempre no buffer
+/// do socket, e a escrita volta logo. Só o resto (socket cheio, cliente lento) vai para o caminho
+/// fora do token. No TLS a escrita cifra e pode precisar de várias syscalls, por isso fica no
+/// caminho normal.
+fn try_write_now(s: &mut Conn, out: &[u8]) -> usize {
+    let Conn::Plain(t) = s else { return 0 };
+    if t.set_nonblocking(true).is_err() {
+        return 0;
+    }
+    let mut n = 0;
+    while n < out.len() {
+        match t.write(&out[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            // WouldBlock (socket cheio) ou um erro real: o caminho bloqueante trata do resto e
+            // reporta o erro, se houver.
+            Err(_) => break,
+        }
+    }
+    let _ = t.set_nonblocking(false);
+    n
+}
+
 /// Serve uma ligação: pedidos seguidos (keep-alive) até o cliente fechar, ficar inactivo,
 /// mandar `Connection: close`, ou um pedido ser recusado.
 fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_alive_ok: bool) {
@@ -443,7 +472,8 @@ fn serve_conn(tcp: TcpStream, peer: &str, handler: &Value, opts: &Opts, keep_ali
             }
         };
         let out = hs::encode_response(status, &headers, &body, req.method == "HEAD", keep, now());
-        if conc::blocking(|| s.write_all(&out)).is_err() {
+        let sent = try_write_now(&mut s, &out);
+        if sent < out.len() && conc::blocking(|| s.write_all(&out[sent..])).is_err() {
             return;
         }
         if !keep {
@@ -619,6 +649,40 @@ mod tests {
     fn tls_fixture(name: &str) -> String {
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ayize-stdlib/testdata/tls").join(name);
         p.to_string_lossy().into_owned()
+    }
+
+    /// Uma resposta muito maior do que o buffer do socket, com um cliente que só começa a ler
+    /// depois de o buffer encher: a escrita imediata (`try_write_now`) escreve uma parte e o
+    /// resto segue pelo caminho bloqueante fora do token. A resposta tem de chegar inteira, e a
+    /// ligação tem de continuar a servir (o socket volta a modo bloqueante).
+    #[test]
+    fn resposta_maior_que_o_buffer_chega_inteira() {
+        let addr = porta_livre();
+        let src = format!(
+            "import http\n\
+             fn app(req) {{ if req[\"path\"] == \"/grande\" {{ return \"x\".repeat(8388608) }}  return \"ok\" }}\n\
+             fn main() {{ http.serve(\"{addr}\", app, {{\"max_body\": 16}})? }}"
+        );
+        std::thread::spawn(move || {
+            let _ = crate::conc::run_program(&src, None);
+        });
+        let mut c = loop {
+            match TcpStream::connect(addr) {
+                Ok(c) => break c,
+                Err(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        c.write_all(b"GET /grande HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        std::thread::sleep(Duration::from_millis(300)); // deixa o buffer do socket encher
+        let r = ler_resposta(&mut c);
+        assert!(r.starts_with("HTTP/1.1 200 OK\r\n"), "{}", &r[..r.len().min(200)]);
+        let body = &r[r.find("\r\n\r\n").unwrap() + 4..];
+        assert_eq!(body.len(), 8_388_608);
+        assert!(body.bytes().all(|b| b == b'x'));
+        c.write_all(b"GET /pequeno HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
+        let r2 = ler_resposta(&mut c);
+        assert!(r2.starts_with("HTTP/1.1 200 OK\r\n") && r2.ends_with("\r\n\r\nok"), "{r2}");
     }
 
     fn porta_livre() -> std::net::SocketAddr {
