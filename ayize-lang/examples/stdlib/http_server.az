@@ -1,41 +1,63 @@
-// Servidor HTTP no .az: um handler é uma função Ayize que recebe um pedido
-// {method, path, body} e devolve {status, body}. O `http.dispatch` corre o handler
-// (callback nativo→interpretador) — a lógica pura de um servidor, runnable e
-// testável. CORRE: ayize run http_server.az
+// Servidor HTTP no .az: um handler é uma função de topo que recebe o pedido
+// {method, path, query, params, headers, body, …} e devolve uma string ou
+// {status, headers, body | bytes} (um `body` mapa/lista vai como JSON).
 //
-// Para servir de VERDADE sobre TCP: `http.serve("127.0.0.1:8080", responder)` —
-// bloqueia (single-thread, por decisão); corre num programa dedicado e fala-lhe
-// por curl. Aqui demonstramos a lógica com http.dispatch.
+// `http.serve` dá a cada ligação a sua própria tarefa (como um `spawn`): um cliente
+// lento não pára os outros. Aqui serve numa porta EFÉMERA, numa tarefa, e a `main`
+// faz dois pedidos por `net` e termina (o servidor é abandonado com ela).
+// `http.dispatch` corre o mesmo handler sem sockets (útil em testes).
+//
+// CORRE: ayize run http_server.az
+// Para um servidor que fica a correr: `http.serve("127.0.0.1:8080", responder)?`
+// e fala-lhe por `curl http://127.0.0.1:8080/ping`.
 
 import http
+import net
 
 fn responder(req) {
-    let _metodo = req["method"]
     let caminho = req["path"]
     if caminho == "/ping" {
-        return {"status": 200, "body": "pong"}
+        return "pong"
     }
-    if caminho == "/echo" {
-        return {"status": 200, "body": req["body"]}
+    if caminho == "/eco" {
+        return {"body": {"metodo": req["method"], "params": req["params"], "corpo": req["body"]}}
     }
     return {"status": 404, "body": "not found"}
 }
 
-fn main() {
-    let pedidos = [
-        {"method": "GET", "path": "/ping", "body": ""},
-        {"method": "POST", "path": "/echo", "body": "olá ayize"},
-        {"method": "GET", "path": "/desconhecido", "body": ""}
-    ]
-    for req in pedidos {
-        let resp = http.dispatch(responder, req)
-        let p = req["path"]
-        let s = resp["status"]
-        let b = resp["body"]
-        print("${p} → ${s} ${b}")
-    }
+fn servir(listener) {
+    http.serve(listener, responder)?
+}
 
-    // Servidor real (descomenta para servir; bloqueia e responde a curl):
-    //   http.serve("127.0.0.1:8080", responder)
-    print("(http.serve serve sobre TCP real — ver comentário)")
+// Um pedido HTTP/1.1 com `Connection: close`: o servidor fecha no fim, por isso lê-se
+// até ao fecho e corta-se pelos cabeçalhos.
+fn pedir(addr, cru) {
+    let c = net.dial(addr)?
+    c.set_timeout(5000)?
+    c.send(cru.bytes())?
+    let acc = []
+    let mut parte = c.recv(65536)?
+    while parte.len() > 0 {
+        for b in parte {
+            acc.push(b)
+        }
+        parte = c.recv(65536)?
+    }
+    c.close()
+    let texto = from_bytes(acc)?
+    let partes = texto.split("\r\n\r\n")
+    return Ok("${partes[0].split("\r\n")[0]} → ${partes[1]}")
+}
+
+fn main() {
+    // 1. Sem sockets: o handler é uma função como outra qualquer.
+    let r = http.dispatch(responder, {"method": "GET", "path": "/ping", "body": ""})
+    print("dispatch /ping →", r)
+
+    // 2. Sobre TCP real, numa porta efémera.
+    let listener = net.listen("127.0.0.1:0")?
+    let addr = listener.local_addr()?
+    spawn servir(listener)
+    print(pedir(addr, "GET /eco?x=1 HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")?)
+    print(pedir(addr, "GET /nada HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n")?)
 }

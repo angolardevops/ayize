@@ -2,7 +2,7 @@
 //!
 //! Fase 2 do plano de spans: cada símbolo guarda o span da sua DECLARAÇÃO e cada
 //! uso passa o span do sítio de USO — os diagnósticos apontam ao identificador
-//! exacto (E0425 no uso; E0431/W0001/W0009/W0017 na declaração). O E0425 traz
+//! exacto (E0425 no uso; E0431/E0434/W0001/W0009 na declaração). O E0425 traz
 //! ainda uma sugestão "did you mean" calculada sobre os escopos visíveis.
 
 use crate::diag::Diagnostic;
@@ -55,11 +55,13 @@ struct Sym {
     /// que desugara para `x = x + ...`)? Usado pelo W0009 (`mut` desnecessário).
     reassigned: bool,
     /// Nasceu de um `let` (e não de `for`/`match`/`if let`/`select`/tuple-destructuring,
-    /// onde a gramática não admite `mut`)? Só ligações `let` podem disparar o W0017
+    /// onde a gramática não admite `mut`)? Só ligações `let` podem disparar o E0434
     /// (re-atribuição sem `mut`) — as outras não têm forma de acrescentar o `mut`.
     let_binding: bool,
+    /// O E0434 desta ligação já foi emitido? (um erro por ligação, não por atribuição)
+    immut_reported: bool,
     /// Span (bytes) do sítio da DECLARAÇÃO — o alvo dos diagnósticos E0431/W0001/
-    /// W0009/W0017. `0..0` quando não há posição (builtins, AST sintética).
+    /// W0009/E0434. `0..0` quando não há posição (builtins, AST sintética).
     decl_span: Span,
 }
 
@@ -142,6 +144,7 @@ impl Resolver {
                 mutable: false,
                 reassigned: false,
                 let_binding: false,
+                immut_reported: false,
                 decl_span,
             },
         );
@@ -164,6 +167,7 @@ impl Resolver {
                 mutable,
                 reassigned: false,
                 let_binding: true,
+                immut_reported: false,
                 decl_span,
             },
         );
@@ -171,32 +175,38 @@ impl Resolver {
 
     /// Marca o nome como re-atribuído (alvo de um `x = ..`) no escopo onde está
     /// visível — informa o W0009 que o `mut` é, de facto, necessário — e emite o
-    /// W0017 se a ligação nasceu de um `let` SEM `mut`: hoje é um aviso (o `mut`
-    /// é advisory), em v0.5 passa a erro. O aviso aponta ao sítio da DECLARAÇÃO
-    /// (onde falta o `mut`), não ao da re-atribuição. Não dispara para variáveis
-    /// de `for` (frescas a cada iteração), padrões de `match`/`if let`/`select`,
-    /// nem parâmetros — a gramática não admite `mut` nesses sítios. Mutação
-    /// ATRAVÉS da ligação (`p.x = ..`, `xs[0] = ..`) é SetField/SetIndex e não
-    /// passa aqui.
+    /// ERRO E0434 se a ligação nasceu de um `let` SEM `mut` (até à v0.4 era o aviso
+    /// W0017 e a atribuição corria; "enforce it or delete it"). O erro aponta ao
+    /// sítio da DECLARAÇÃO (onde falta o `mut`) e sai UMA vez por ligação, mesmo com
+    /// várias re-atribuições: várias cópias do mesmo caret não ajudam ninguém. Não
+    /// dispara para variáveis de `for` (frescas a cada iteração), padrões de
+    /// `match`/`if let`/`select`, nem parâmetros — a gramática não admite `mut`
+    /// nesses sítios. Mutação ATRAVÉS da ligação (`p.x = ..`, `xs[0] = ..`) é
+    /// SetField/SetIndex e não passa aqui.
     fn mark_reassigned(&mut self, name: &str) {
         let mut immutable_let: Option<Span> = None;
         for scope in self.scopes.iter_mut().rev() {
             if let Some(sym) = scope.get_mut(name) {
                 sym.reassigned = true;
-                if sym.kind == SymKind::Local && sym.let_binding && !sym.mutable {
+                if sym.kind == SymKind::Local && sym.let_binding && !sym.mutable && !sym.immut_reported {
+                    sym.immut_reported = true;
                     immutable_let = Some(sym.decl_span.clone());
                 }
                 break;
             }
         }
         if let Some(decl_span) = immutable_let {
-            self.diags.push(Diagnostic::warn_span(
-                "W0017",
-                format!(
-                    "assignment to immutable binding `{name}` — declare it with `let mut {name}` (this will become an error in v0.5)"
-                ),
-                &decl_span,
-            ));
+            self.diags.push(
+                Diagnostic::error_span(
+                    "E0434",
+                    format!("cannot assign to immutable binding `{name}`"),
+                    &decl_span,
+                )
+                .with_hint(format!(
+                    "declare it with `let mut {name}`; containers still mutate without `mut` \
+                     (`xs.push(..)`, `xs[0] = ..`, `p.x = ..`)"
+                )),
+            );
         }
     }
 
@@ -377,7 +387,7 @@ impl Resolver {
                 // atribuir a um nome conta como usá-lo (tem de existir); o alvo
                 // não tem span próprio na AST — reporta-se no span do statement.
                 self.use_name(name, span);
-                self.mark_reassigned(name); // re-atribuição → o `mut` é necessário (W0009)
+                self.mark_reassigned(name); // re-atribuição → o `mut` é necessário (W0009/E0434)
             }
             Stmt::SetField { object, value, .. } => {
                 self.resolve_expr(object); // o campo não é um nome livre; o objecto é que tem de existir
@@ -797,10 +807,10 @@ mod tests {
     }
 
     #[test]
-    fn w0017_span_na_declaracao_sem_mut() {
+    fn e0434_span_na_declaracao_sem_mut() {
         let src = "fn main() { let x = 1  x = 2  return x }";
         let ds = diags(src);
-        let d = first(&ds, "W0017");
+        let d = first(&ds, "E0434");
         // aponta ao `x` do `let` (onde falta o `mut`), não ao `x = 2`.
         assert_eq!(span_text(src, d), "x");
         assert_eq!(d.span_start.unwrap(), src.find("x").unwrap());

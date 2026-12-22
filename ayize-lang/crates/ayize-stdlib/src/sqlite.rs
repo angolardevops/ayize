@@ -587,6 +587,19 @@ impl Db {
         Ok(cells)
     }
 
+    /// O tamanho do payload vem de um varint do ficheiro: um valor forjado (ou negativo,
+    /// lido como `usize`) pedia uma alocação de exabytes. Todo o payload tem de caber no
+    /// próprio ficheiro, por isso maior do que ele é corrupção (achado pelo cargo-fuzz).
+    fn check_payload_total(&self, total: usize) -> Result<(), String> {
+        if total > self.bytes.len() {
+            return Err(format!(
+                "sqlite: payload declara {total} bytes, mais do que o ficheiro ({} bytes) — ficheiro corrompido",
+                self.bytes.len()
+            ));
+        }
+        Ok(())
+    }
+
     /// Lê `total` bytes de payload de uma **folha/célula de índice**, seguindo overflow. A
     /// matemática do máximo local difere da folha de tabela: `X = (u-12)*64/255 - 23`.
     fn read_index_payload(&self, page: &[u8], start: usize, total: usize) -> Result<Vec<u8>, String> {
@@ -599,6 +612,7 @@ impl Db {
         let m = (u - 12) * 32 / 255 - 23;
         let k = m + (total - m) % (u - 4);
         let local = if k <= x { k } else { m };
+        self.check_payload_total(total)?;
         let mut data = Vec::with_capacity(total);
         let end = start.checked_add(local).filter(|&e| e + 4 <= page.len()).ok_or("sqlite: overflow truncado")?;
         data.extend_from_slice(&page[start..end]);
@@ -614,6 +628,9 @@ impl Db {
             let take = (total - data.len()).min(u - 4);
             let avail = opg.len().min(4 + take);
             data.extend_from_slice(&opg[4..avail]);
+        }
+        if data.len() < total {
+            return Err(format!("sqlite: cadeia de overflow acaba antes do fim do payload ({} de {total} bytes)", data.len()));
         }
         data.truncate(total);
         Ok(data)
@@ -768,6 +785,7 @@ impl Db {
         let m = ((u - 12) * 32 / 255) - 23;
         let k = m + (total - m) % (u - 4);
         let local = if k <= x { k } else { m };
+        self.check_payload_total(total)?;
         let mut data = Vec::with_capacity(total);
         let end = start.checked_add(local).filter(|&e| e + 4 <= page.len()).ok_or("sqlite: overflow truncado")?;
         data.extend_from_slice(&page[start..end]);
@@ -784,6 +802,9 @@ impl Db {
             let take = (total - data.len()).min(u - 4);
             let avail = opg.len().min(4 + take);
             data.extend_from_slice(&opg[4..avail]);
+        }
+        if data.len() < total {
+            return Err(format!("sqlite: cadeia de overflow acaba antes do fim do payload ({} de {total} bytes)", data.len()));
         }
         data.truncate(total);
         Ok(data)
@@ -1436,6 +1457,17 @@ mod tests {
             }
             other => panic!("esperado texto, veio {other:?}"),
         }
+    }
+
+    #[test]
+    fn payload_gigante_forjado_e_erro_nao_alocacao() {
+        // Regressão (cargo-fuzz, alvo `sqlite`): o varint do tamanho do payload de uma célula
+        // valia ~5e18 e o leitor fazia `Vec::with_capacity` disso — abort por alocação, que
+        // nem o `catch_unwind` apanha. Agora é `Err` com a causa.
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/sqlite/fuzz-huge-payload.db")).unwrap();
+        let db = Db::open(bytes).expect("o cabeçalho do input é válido");
+        let err = db.tables().expect_err("payload maior que o ficheiro tem de ser erro");
+        assert!(err.contains("payload"), "{err}");
     }
 
     #[test]

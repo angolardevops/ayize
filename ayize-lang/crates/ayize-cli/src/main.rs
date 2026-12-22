@@ -3,6 +3,8 @@
 //! Comandos reais: `run`, `check`, `fmt`, `test`, `new`, `add`, `repl`, `serve`,
 //! `completions`. Assenta no `ayize-driver`.
 
+mod bench_compare;
+mod dap;
 mod fix;
 mod fmt;
 mod pkg;
@@ -93,6 +95,14 @@ enum Cmd {
     Completions { shell: String },
     /// Abre um REPL interativo (read-eval-print) com estado persistente.
     Repl,
+    /// Depurador nativo. `ayize debug --dap` fala o Debug Adapter Protocol no
+    /// stdin/stdout (é o que o VSCode/Antigravity lança): breakpoints de linha,
+    /// step in/over/out, pilha, variáveis e as tarefas `spawn` como threads.
+    Debug {
+        /// Fala DAP no stdio (o único modo, por agora).
+        #[arg(long)]
+        dap: bool,
+    },
     /// Constrói um executável self-contained em `./build/<name>` (não precisa do
     /// código-fonte para correr — embebe o programa e as dependências resolvidas).
     /// Com `--native`, compila para um binário nativo (AOT, AEP-0019 Fase 3) via
@@ -116,6 +126,9 @@ enum Cmd {
     },
     /// Re-resolve as dependências para as tags compatíveis mais altas; reescreve `Ayize.lock`.
     Update,
+    /// Copia as dependências git (pelo `Ayize.lock`) para `vendor/` e verifica o hash do
+    /// conteúdo de cada cópia: a partir daí, `run`/`build` resolvem-nas sem `git` nem rede.
+    Vendor,
     /// Imprime o grafo de dependências resolvidas (indentado), estilo `cargo tree`.
     Tree,
     /// "Publica" o pacote (modelo Go, sem registo central): valida build+testes+manifesto
@@ -128,11 +141,31 @@ enum Cmd {
         #[arg(long)]
         push: bool,
     },
-    /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`, ou — com
-    /// `ayize bench train` — o benchmark de treino de referência (ADR-0010), em JSON.
+    /// Corre as funções de benchmark `fn bench_*()` de um ficheiro `.az`; com
+    /// `ayize bench train`, o benchmark de treino de referência (ADR-0010); com
+    /// `ayize bench compare`, a suite contra Rust e Go (LE-020); com `ayize bench claims`,
+    /// verifica as afirmações de `docs/claims.toml` contra os resultados versionados.
     Bench {
-        /// Ficheiro `.az`, ou `train` para o benchmark de treino.
+        /// Ficheiro `.az`, ou `train`, `compare` ou `claims`.
         ficheiro: Option<String>,
+        /// [compare] suites a correr, separadas por vírgulas: `cpu`, `conc`, `net` ou `all`.
+        #[arg(long, value_delimiter = ',')]
+        suite: Vec<String>,
+        /// [compare] referências: `rust`, `go` (por omissão as duas).
+        #[arg(long, value_delimiter = ',', default_value = "rust,go")]
+        against: Vec<String>,
+        /// [compare] só estes workloads (por nome).
+        #[arg(long, value_delimiter = ',')]
+        workloads: Vec<String>,
+        /// [compare] rondas por implementação (LE-020: pelo menos 10).
+        #[arg(long, default_value_t = 10)]
+        rounds: usize,
+        /// [compare] directório da suite (por omissão `docs/language-engineering/benchmarks`).
+        #[arg(long)]
+        dir: Option<String>,
+        /// [claims] ficheiro de afirmações (por omissão `docs/claims.toml`).
+        #[arg(long)]
+        file: Option<String>,
         /// [train] preset da configuração: `tiny` (CI), `small` (~12 M parâmetros) ou `gpt2-124m`.
         #[arg(long)]
         preset: Option<String>,
@@ -142,7 +175,7 @@ enum Cmd {
         /// [train] pico do device em TFLOP/s, para calcular o MFU (sem ele, `mfu` é null).
         #[arg(long)]
         peak_tflops: Option<f64>,
-        /// [train] grava também o JSON neste ficheiro.
+        /// [train, compare] grava o JSON neste ficheiro.
         #[arg(long)]
         out: Option<String>,
     },
@@ -184,6 +217,14 @@ fn main() -> ExitCode {
         Cmd::Serve { what, port, az } => cmd_serve(&what, port, az),
         Cmd::Completions { shell } => cmd_completions(&shell),
         Cmd::Repl => cmd_repl(),
+        Cmd::Debug { dap } => {
+            if dap {
+                dap::cmd_debug_dap(|p| cmd_run(p, false))
+            } else {
+                eprintln!("ayize debug: only the editor mode exists for now — run `ayize debug --dap` from a debugger (the VSCode extension does it)");
+                ExitCode::FAILURE
+            }
+        }
         Cmd::Build { native, ficheiro, output } => {
             if native {
                 cmd_build_native(ficheiro, output)
@@ -193,6 +234,7 @@ fn main() -> ExitCode {
         }
         Cmd::Install { path } => cmd_install(path),
         Cmd::Update => cmd_update(),
+        Cmd::Vendor => cmd_vendor(),
         Cmd::Tree => cmd_tree(),
         Cmd::Publish { tag, push } => cmd_publish(tag, push),
         Cmd::Bench {
@@ -201,8 +243,25 @@ fn main() -> ExitCode {
             steps,
             peak_tflops,
             out,
+            suite,
+            against,
+            workloads,
+            rounds,
+            dir,
+            file,
         } => {
-            if ficheiro.as_deref() == Some("train") {
+            if ficheiro.as_deref() == Some("compare") {
+                bench_compare::cmd_compare(bench_compare::CompareOpts {
+                    dir,
+                    suites: suite,
+                    against,
+                    workloads,
+                    rounds,
+                    out,
+                })
+            } else if ficheiro.as_deref() == Some("claims") {
+                bench_compare::cmd_claims(file.as_deref())
+            } else if ficheiro.as_deref() == Some("train") {
                 cmd_bench_train(preset.as_deref(), steps, peak_tflops, out.as_deref())
             } else if preset.is_some() || steps.is_some() || peak_tflops.is_some() || out.is_some()
             {
@@ -442,7 +501,7 @@ fn cmd_completions(shell: &str) -> ExitCode {
 const COMPLETIONS_BASH: &str = r#"# ayize bash completion.  Ativar:  source <(ayize completions bash)
 _ayize() {
     local cur="${COMP_WORDS[COMP_CWORD]}"
-    local subs="new add run repl check fmt fix test bench lint doc build install update tree publish serve completions help"
+    local subs="new add run repl debug check fmt fix test bench lint doc build install update vendor tree publish serve completions help"
     if [ "$COMP_CWORD" -eq 1 ]; then
         COMPREPLY=( $(compgen -W "$subs --help --version" -- "$cur") )
         return 0
@@ -467,7 +526,7 @@ complete -o default -F _ayize ayize
 const COMPLETIONS_ZSH: &str = r#"#compdef ayize
 # ayize zsh completion.  Ativar: guardar como _ayize num diretório do $fpath e recarregar.
 local -a subs
-subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
+subs=('new:criar projecto' 'add:adicionar dependência' 'run:correr .az' 'repl:REPL interativo' 'debug:depurador (DAP)' 'check:analisar' 'fmt:formatar' 'fix:migrar type→struct+impl' 'test:correr testes' 'bench:benchmarks' 'lint:linter' 'doc:gerar referência' 'build:executável self-contained' 'install:instalar' 'update:re-resolver deps' 'vendor:copiar deps para vendor/' 'tree:grafo de deps' 'publish:tag git' 'serve:servir doc' 'completions:gerar auto-completar')
 if (( CURRENT == 2 )); then
     _describe 'comando' subs
     return
@@ -493,6 +552,7 @@ complete -c ayize -n __fish_use_subcommand -a new         -d 'criar projecto'
 complete -c ayize -n __fish_use_subcommand -a add         -d 'adicionar dependência'
 complete -c ayize -n __fish_use_subcommand -a run         -d 'correr .az'
 complete -c ayize -n __fish_use_subcommand -a repl        -d 'REPL interativo'
+complete -c ayize -n __fish_use_subcommand -a debug       -d 'depurador (DAP)'
 complete -c ayize -n __fish_use_subcommand -a check       -d 'analisar'
 complete -c ayize -n __fish_use_subcommand -a fmt         -d 'formatar'
 complete -c ayize -n __fish_use_subcommand -a fix         -d 'migrar type→struct+impl'
@@ -503,6 +563,7 @@ complete -c ayize -n __fish_use_subcommand -a doc         -d 'gerar referência'
 complete -c ayize -n __fish_use_subcommand -a build       -d 'executável self-contained'
 complete -c ayize -n __fish_use_subcommand -a install     -d 'instalar binário'
 complete -c ayize -n __fish_use_subcommand -a update      -d 're-resolver deps'
+complete -c ayize -n __fish_use_subcommand -a vendor      -d 'copiar deps para vendor/'
 complete -c ayize -n __fish_use_subcommand -a tree        -d 'grafo de deps'
 complete -c ayize -n __fish_use_subcommand -a publish     -d 'criar tag git'
 complete -c ayize -n __fish_use_subcommand -a serve       -d 'servir doc'
@@ -1465,6 +1526,27 @@ fn cmd_update() -> ExitCode {
         }
         Err(e) => {
             eprintln!("ayize update: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `ayize vendor` — copia as deps git para `vendor/` (ver `pkg::vendor`).
+fn cmd_vendor() -> ExitCode {
+    let Some(root) = pkg::find_project_root() else {
+        eprintln!("ayize vendor: not inside a project (no Ayize.toml)");
+        return ExitCode::FAILURE;
+    };
+    match pkg::vendor(&root) {
+        Ok((n, skipped)) => {
+            println!("vendored {n} git dependency(ies) into vendor/ (content hashes verified)");
+            if !skipped.is_empty() {
+                println!("not copied (path dependencies, already on disk): {}", skipped.join(", "));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("ayize vendor: {e}");
             ExitCode::FAILURE
         }
     }

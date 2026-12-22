@@ -1,0 +1,5 @@
+# Estado de trabalho do libFuzzer — só as sementes (seeds/) são versionadas.
+target/
+corpus/
+artifacts/
+coverage/

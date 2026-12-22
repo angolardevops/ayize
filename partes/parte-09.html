@@ -84,7 +84,7 @@ flowchart LR
         <div class="code-compare">
           <div class="code-block">
             <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">código normal</span></div>
-<pre><code class="language-ayize">let x = 1
+<pre><code class="language-ayize">let mut x = 1
 x = x + 2
 x = x * 3
 return x</code></pre>
@@ -426,7 +426,7 @@ entry:
           <p>Reescreve em SSA (cada nome atribuído uma só vez):</p>
           <div class="code-block">
             <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">in.az</span></div>
-<pre><code class="language-ayize">let a = 10
+<pre><code class="language-ayize">let mut a = 10
 let b = a + 5
 a = b * 2
 return a</code></pre>
@@ -451,7 +451,7 @@ ret a2</code></pre>
           <p>Em que ponto deste código é necessário um nó phi, e o que ele escolhe?</p>
           <div class="code-block">
             <div class="cb-head"><span class="cb-lang">ayize</span><span class="cb-file">phi.az</span></div>
-<pre><code class="language-ayize">let x = 0
+<pre><code class="language-ayize">let mut x = 0
 if cond { x = 1 } else { x = 2 }
 return x</code></pre>
           </div>

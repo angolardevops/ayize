@@ -5,7 +5,7 @@
 
 use ayize_parser::ast::{
     BinOp, Block, CheckpointDecl, Contract, DatasetDecl, Dim, EnumDecl, Expr, Function,
-    GraphDecl, ImplBlock, ItemRef, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
+    GraphDecl, ImplBlock, ItemRef, MethodKind, MethodSig, ModelDecl, Pattern, SelectOp, Stmt,
     StructDecl, Type, TypeDecl, UnOp,
 };
 
@@ -373,11 +373,23 @@ fn format_program_inner(src: &str) -> Result<String, String> {
 
 // ── v0.3 formatters ──────────────────────────────────────────────────────────
 
+/// `<T, U: A + B>` (vazio se a declaração não for genérica).
+fn fmt_type_params(tps: &[ayize_parser::ast::TypeParam]) -> String {
+    if tps.is_empty() {
+        return String::new();
+    }
+    let items: Vec<String> = tps
+        .iter()
+        .map(|t| if t.bounds.is_empty() { t.name.clone() } else { format!("{}: {}", t.name, t.bounds.join(" + ")) })
+        .collect();
+    format!("<{}>", items.join(", "))
+}
+
 fn fmt_struct_decl(s: &StructDecl) -> String {
     let mut out = String::new();
     for ann in &s.annotations { out.push_str(&format!("@{ann}\n")); }
     if let Some(doc) = &s.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
-    out.push_str(&format!("struct {} {{\n", s.name));
+    out.push_str(&format!("struct {}{} {{\n", s.name, fmt_type_params(&s.type_params)));
     for f in &s.fields {
         match &f.ty {
             Some(ty) => out.push_str(&format!("{IND}{}: {}\n", f.name, fmt_type(ty))),
@@ -392,11 +404,32 @@ fn fmt_impl_block(b: &ImplBlock) -> String {
     let mut out = String::new();
     if let Some(doc) = &b.doc { for line in doc.lines() { out.push_str(&format!("/// {line}\n")); } }
     match &b.contract {
-        Some(c) => out.push_str(&format!("impl {} for {} {{\n", c, b.for_type)),
-        None    => out.push_str(&format!("impl {} {{\n", b.for_type)),
+        Some(c) => out.push_str(&format!("impl {} for {}{} {{\n", c, b.for_type, fmt_type_params(&b.type_params))),
+        None    => out.push_str(&format!("impl {}{} {{\n", b.for_type, fmt_type_params(&b.type_params))),
     }
-    for m in &b.methods {
-        for line in fmt_function(m).lines() {
+    for (i, m) in b.methods.iter().enumerate() {
+        // As anotações de propriedade fazem parte do método: sem elas, o `fmt`
+        // transformaria um getter num método normal (perda silenciosa de semântica).
+        // Ordem canónica: `/// doc`, depois `@property`/`@setter`, depois o `fn`.
+        let ann = match b.kind(i) {
+            MethodKind::Getter => Some("@property"),
+            MethodKind::Setter => Some("@setter"),
+            MethodKind::Plain => None,
+        };
+        let text = match ann {
+            None => fmt_function(m),
+            Some(a) => {
+                let mut doc = String::new();
+                if let Some(d) = &m.doc {
+                    for line in d.lines() {
+                        doc.push_str(&format!("/// {line}\n"));
+                    }
+                }
+                let bare = Function { doc: None, ..m.clone() };
+                format!("{doc}{a}\n{}", fmt_function(&bare))
+            }
+        };
+        for line in text.lines() {
             out.push_str(&format!("{IND}{line}\n"));
         }
     }
@@ -466,7 +499,7 @@ fn fmt_enum_decl(e: &EnumDecl) -> String {
             s.push('\n');
         }
     }
-    s.push_str(&format!("enum {} {{\n", e.name));
+    s.push_str(&format!("enum {}{} {{\n", e.name, fmt_type_params(&e.type_params)));
     for v in &e.variants {
         if v.fields.is_empty() {
             s.push_str(&format!("{IND}{}\n", v.name));
@@ -560,6 +593,7 @@ fn fmt_function(f: &Function) -> String {
     }
     s.push_str("fn ");
     s.push_str(&f.name);
+    s.push_str(&fmt_type_params(&f.type_params));
     s.push('(');
     let params: Vec<String> = f
         .params
@@ -783,6 +817,9 @@ fn fmt_stmt(s: &Stmt, depth: usize) -> String {
 fn fmt_type(t: &Type) -> String {
     match t {
         Type::Named(n) => n.clone(),
+        Type::Applied(n, args) => {
+            format!("{n}<{}>", args.iter().map(fmt_type).collect::<Vec<_>>().join(", "))
+        }
         Type::Tensor(inner, shape) => {
             let base = format!("tensor<{}>", fmt_type(inner));
             if shape.is_empty() {
@@ -1374,6 +1411,16 @@ mod lossless_props {
 mod tests {
     use super::*;
 
+    /// `@property`/`@setter` fazem parte do método: o `fmt` tem de os reimprimir (sem
+    /// eles, um getter passava a método normal) e o resultado tem de ser estável.
+    #[test]
+    fn fmt_preserva_property_e_setter() {
+        let src = "struct C { r: int }\nimpl C {\n    @property\n    /// o dobro\n    fn d(self) { return self.r * 2 }\n    @setter\n    fn d(self, v) { self.r = v / 2 }\n}\n";
+        let once = format_program(src).unwrap();
+        assert!(once.contains("/// o dobro\n    @property\n    fn d(self)") && once.contains("@setter\n"), "{once}");
+        assert_eq!(format_program(&once).unwrap(), once, "fmt não é idempotente");
+    }
+
     /// Regressão (auditoria 2026-12): `ayize fmt` abortava (stack overflow, exit 134)
     /// com 10k `[` aninhados. Agora: erro de parse limpo acima do limite, e o
     /// aninhamento aceite pelo parser formata sem rebentar a stack.
@@ -1495,5 +1542,15 @@ mod tests {
         let uma = format_program(src).unwrap();
         assert!(uma.contains(r#""a\nb\t\"c\"""#), "veio: {uma}");
         assert_eq!(uma, format_program(&uma).unwrap()); // idempotente
+    }
+
+    #[test]
+    fn fmt_preserva_parametros_de_tipo() {
+        let src = "contract A { fn a(self) }\nstruct Caixa<T: A, U> { v: T, w: U }\nimpl Caixa<T, U> { fn get(self) -> T { return self.v } }\nenum Op<T> { Algum(T), Nenhum }\nfn f<T: A + A, U>(x: T, y: U) -> U { return y }\n";
+        let out = format_program(src).unwrap();
+        for want in ["struct Caixa<T: A, U> {", "impl Caixa<T, U> {", "enum Op<T> {", "fn f<T: A + A, U>(x: T, y: U) -> U {"] {
+            assert!(out.contains(want), "falta `{want}` em:\n{out}");
+        }
+        assert_eq!(format_program(&out).unwrap(), out, "não idempotente");
     }
 }

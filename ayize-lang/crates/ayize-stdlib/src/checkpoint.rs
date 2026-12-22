@@ -82,8 +82,8 @@ pub fn load_llama_hf(
         out.insert(format!("layers.{i}.rms1.gamma"), get(&format!("{p}.input_layernorm.weight"))?);
         out.insert(format!("layers.{i}.rms2.gamma"), get(&format!("{p}.post_attention_layernorm.weight"))?);
         // q/k: transpor E permutar colunas por cabeça (rotate_half → interleaved).
-        out.insert(format!("layers.{i}.wq.w"), permute_qk_cols(&tr(&format!("{p}.self_attn.q_proj.weight"))?, n_heads, head_dim));
-        out.insert(format!("layers.{i}.wk.w"), permute_qk_cols(&tr(&format!("{p}.self_attn.k_proj.weight"))?, n_kv_heads, head_dim));
+        out.insert(format!("layers.{i}.wq.w"), permute_qk_cols(&tr(&format!("{p}.self_attn.q_proj.weight"))?, n_heads, head_dim, &format!("{p}.self_attn.q_proj"))?);
+        out.insert(format!("layers.{i}.wk.w"), permute_qk_cols(&tr(&format!("{p}.self_attn.k_proj.weight"))?, n_kv_heads, head_dim, &format!("{p}.self_attn.k_proj"))?);
         // v/o/mlp: só transpor.
         out.insert(format!("layers.{i}.wv.w"), tr(&format!("{p}.self_attn.v_proj.weight"))?);
         out.insert(format!("layers.{i}.wo.w"), tr(&format!("{p}.self_attn.o_proj.weight"))?);
@@ -154,7 +154,18 @@ fn cols(w: &Tensor, start: usize, n: usize) -> Tensor {
 /// Permuta as colunas de saída de `[in, n_heads·head_dim]` (já transposta) para converter
 /// o RoPE *rotate_half* (HF: par `(j, j+hd/2)`) no *interleaved* (Ayize: par `(2j, 2j+1)`):
 /// por cabeça, `nova[2j] = velha[j]` e `nova[2j+1] = velha[j+hd/2]`.
-fn permute_qk_cols(w: &Tensor, n_heads: usize, head_dim: usize) -> Tensor {
+///
+/// A forma vem do ficheiro e a geometria (`n_heads`, `head_dim`) do chamador: se não baterem
+/// certo é `Err` — antes indexava fora dos limites (pânico, achado pelo cargo-fuzz) e, com
+/// `head_dim` ímpar, deixava a última coluna de cada cabeça a zero em silêncio.
+fn permute_qk_cols(w: &Tensor, n_heads: usize, head_dim: usize, name: &str) -> Result<Tensor, String> {
+    let want = n_heads.checked_mul(head_dim);
+    if w.shape.len() != 2 || head_dim == 0 || !head_dim.is_multiple_of(2) || want != Some(w.shape[1]) || w.shape[0].checked_mul(w.shape[1]) != Some(w.data.len()) {
+        return Err(format!(
+            "hf-llama: `{name}` has shape {:?} (transposed) but the model expects [d, n_heads·head_dim] = [d, {n_heads}·{head_dim}] with an even, non-zero head_dim",
+            w.shape
+        ));
+    }
     let (rows, cols) = (w.shape[0], w.shape[1]);
     let half = head_dim / 2;
     let mut data = vec![0.0f64; rows * cols];
@@ -167,12 +178,36 @@ fn permute_qk_cols(w: &Tensor, n_heads: usize, head_dim: usize) -> Tensor {
             }
         }
     }
-    Tensor { shape: vec![rows, cols], data }
+    Ok(Tensor { shape: vec![rows, cols], data })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn llama_hf_com_geometria_errada_e_erro_nao_panico() {
+        // Regressão (cargo-fuzz, alvo `checkpoint`): um `q_proj` cuja largura não é
+        // `n_heads·head_dim` fazia o `permute_qk_cols` indexar fora dos limites (pânico).
+        let m = |r: usize, c: usize| Tensor::matrix(r, c, vec![0.5; r * c]).unwrap();
+        let v = |n: usize| Tensor { shape: vec![n], data: vec![1.0; n] };
+        let named = vec![
+            ("model.embed_tokens.weight".to_string(), m(3, 2)),
+            ("model.norm.weight".to_string(), v(2)),
+            ("model.layers.0.input_layernorm.weight".to_string(), v(2)),
+            ("model.layers.0.post_attention_layernorm.weight".to_string(), v(2)),
+            // HF guarda [out, in]: depois de transposto fica [2, 4].
+            ("model.layers.0.self_attn.q_proj.weight".to_string(), m(4, 2)),
+            ("model.layers.0.self_attn.k_proj.weight".to_string(), m(4, 2)),
+        ];
+        let bytes = save_state(&named);
+        // 4 cabeças × head_dim 2 = 8 colunas pedidas, o ficheiro só tem 4.
+        let err = load_llama_hf(&bytes, 4, 4, 2).expect_err("forma incompatível tem de ser Err");
+        assert!(err.contains("q_proj"), "{err}");
+        // head_dim ímpar: antes a última coluna de cada cabeça ficava a zero em silêncio.
+        let err = load_llama_hf(&bytes, 4, 4, 1).expect_err("head_dim ímpar tem de ser Err");
+        assert!(err.contains("even"), "{err}");
+    }
 
     #[test]
     fn round_trip_de_state_dict() {

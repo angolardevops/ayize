@@ -67,9 +67,10 @@ pub fn is_value_pure_fn(module: &str, func: &str) -> bool {
 /// marshala como um `Value::NativeClosure` (trampolim). Verificado contra `modules.rs`: `retry.run(
 /// attempts, base_ms, f)` chama `f()` (aridade 0) por tentativa via `eval::call`, na thread do
 /// chamador. Fase 4 (efeitosos, mas com callback SÍNCRONO na thread do chamador): `http.dispatch(
-/// handler, req)` chama `handler(req)` (aridade 1) sincronamente; `http.serve(addr, handler)` e
-/// `http.stream(url, opts, cb)` correm o handler/callback na MESMA thread (servidor/cliente
-/// single-thread, por decisão — ver os comentários em `http_serve`/`http_stream`). NÃO incluímos
+/// handler, req)` chama `handler(req)` (aridade 1) sincronamente; `http.stream(url, opts, cb)` corre
+/// o callback na MESMA thread; `http.serve(addr, handler)` com um handler NATIVO também (não há onde
+/// criar tarefas para código compilado: uma ligação de cada vez, sem keep-alive — no interpretador,
+/// com um `fn` `.az`, cada ligação tem a sua tarefa; ver `ayize-interp/src/http_serve.rs`). NÃO incluímos
 /// `parallel.map`/`parallel.go` (correm o callback em threads-worker → o `to_send` recusa um callback
 /// nativo, fallback honesto).
 pub fn is_callback_fn(module: &str, func: &str) -> bool {

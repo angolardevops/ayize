@@ -1,0 +1,154 @@
+// `http.serve` sobre TCP real, no loopback e numa porta EFÉMERA (`net.listen("127.0.0.1:0")`
+// → o `http.serve` aceita o listener): o servidor corre numa tarefa (`spawn`) e a `main` é o
+// cliente, a falar HTTP/1.1 cru por `net` — para se ver exactamente o que vai no fio.
+//
+// Cobre: query/params, cabeçalhos do pedido e da resposta, corpo JSON e binário, HEAD,
+// keep-alive (dois pedidos na MESMA ligação), pedido malformado → 400, erro do handler → 500
+// (a causa vai para o stderr, nunca para o cliente), estado partilhado por canal (`opts.args`)
+// e — o ponto do servidor concorrente — um cliente lento NÃO atrasa os outros.
+import net
+import http
+import time
+
+// Dono do contador: o estado partilhado vive numa tarefa, falada por canal (CSP).
+fn contador(pedidos) {
+    let mut n = 0
+    while true {
+        let resposta = <- pedidos
+        n = n + 1
+        resposta <- n
+    }
+}
+
+fn app(req, pedidos) {
+    let p = req["path"]
+    if p == "/eco" {
+        return {"status": 201, "headers": {"X-Metodo": req["method"]}, "body": {
+            "params": req["params"],
+            "query": req["query"],
+            "agente": req["headers"]["user-agent"],
+            "corpo": req["body"]
+        }}
+    }
+    if p == "/bin" {
+        return {"bytes": [0, 255, 10], "headers": {"Content-Type": "application/x-demo"}}
+    }
+    if p == "/conta" {
+        let r = chan(1)
+        pedidos <- r
+        let n = <- r
+        return "visita ${n}"
+    }
+    if p == "/rebenta" {
+        return {"stauts": 200}
+    }
+    return {"status": 404, "body": "não há ${p}"}
+}
+
+fn servidor(listener) {
+    let pedidos = chan(0)
+    spawn contador(pedidos)
+    http.serve(listener, app, {"args": [pedidos], "idle_ms": 2000})?
+}
+
+// Lê UMA resposta: cabeçalhos até à linha vazia e o corpo pelo Content-Length (a um HEAD
+// responde-se com o Content-Length do corpo que SERIA enviado, mas sem corpo).
+fn ler_resposta(conn, sem_corpo) {
+    let acc = []
+    let mut fim = -1
+    let mut falta = -1
+    while fim < 0 || acc.len() < fim + 4 + falta {
+        let parte = conn.recv(65536)?
+        if parte.len() == 0 {
+            return Err("ligação fechada a meio da resposta")
+        }
+        for b in parte {
+            acc.push(b)
+        }
+        if fim < 0 {
+            let mut i = 0
+            while i + 3 < acc.len() && fim < 0 {
+                if acc[i] == 13 && acc[i + 1] == 10 && acc[i + 2] == 13 && acc[i + 3] == 10 {
+                    fim = i
+                }
+                i = i + 1
+            }
+            if fim >= 0 {
+                falta = 0
+                let cab = from_bytes(acc.slice(0, fim))?
+                for linha in cab.split("\r\n") {
+                    if linha.lower().starts_with("content-length:") && !sem_corpo {
+                        falta = linha.split(":")[1].to_int()?
+                    }
+                }
+            }
+        }
+    }
+    let cab = from_bytes(acc.slice(0, fim))?
+    let linhas = cab.split("\r\n")
+    let hs = {}
+    for l in linhas.slice(1, linhas.len()) {
+        let i = l.index_of(":")
+        hs[l.slice(0, i).lower()] = l.slice(i + 1, l.len()).trim()
+    }
+    return Ok({"estado": linhas[0], "cab": hs, "corpo": acc.slice(fim + 4, fim + 4 + falta)})
+}
+
+fn pedir(conn, cru) {
+    conn.send(cru.bytes())?
+    return ler_resposta(conn, cru.starts_with("HEAD "))
+}
+
+fn main() {
+    let listener = net.listen("127.0.0.1:0")?
+    let addr = listener.local_addr()?
+    spawn servidor(listener)
+
+    // 1. Keep-alive: três pedidos na MESMA ligação.
+    let c = net.dial(addr)?
+    c.set_timeout(5000)?
+    let corpo = "olá"
+    let r1 = pedir(c, "POST /eco?a=1&b=x%20y+z HTTP/1.1\r\nHost: t\r\nUser-Agent: conf/1\r\nContent-Length: ${corpo.bytes().len()}\r\n\r\n${corpo}")?
+    print(r1["estado"])
+    print("content-type:", r1["cab"]["content-type"], "| x-metodo:", r1["cab"]["x-metodo"], "| connection:", r1["cab"]["connection"])
+    print(from_bytes(r1["corpo"])?)
+
+    let r2 = pedir(c, "GET /bin HTTP/1.1\r\nHost: t\r\n\r\n")?
+    print(r2["estado"], r2["cab"]["content-type"], r2["corpo"])
+
+    let r3 = pedir(c, "HEAD /nada HTTP/1.1\r\nHost: t\r\n\r\n")?
+    print(r3["estado"], "content-length:", r3["cab"]["content-length"], "corpo:", r3["corpo"].len(), "bytes")
+
+    // 2. Estado partilhado por canal: as visitas contam através de ligações diferentes.
+    for _ in [1, 2] {
+        let k = net.dial(addr)?
+        k.set_timeout(5000)?
+        let r4 = pedir(k, "GET /conta HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")?
+        print(from_bytes(r4["corpo"])?, "| connection:", r4["cab"]["connection"])
+        k.close()
+    }
+
+    // 3. Erro do handler → 500 genérico (a causa só no stderr do servidor).
+    let r5 = pedir(c, "GET /rebenta HTTP/1.1\r\nHost: t\r\n\r\n")?
+    print(r5["estado"], from_bytes(r5["corpo"])?)
+    c.close()
+
+    // 4. Pedido malformado → 400 e a ligação fecha.
+    let m = net.dial(addr)?
+    m.set_timeout(5000)?
+    let r6 = pedir(m, "POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")?
+    print(r6["estado"], from_bytes(r6["corpo"])?, "| connection:", r6["cab"]["connection"])
+    m.close()
+
+    // 5. Um cliente lento (pedido a meio) não atrasa um pedido normal noutra ligação.
+    let lento = net.dial(addr)?
+    lento.send("GET /eco HTTP/1.1\r\nHost:".bytes())?
+    let t0 = time.unix_millis()
+    let n = net.dial(addr)?
+    n.set_timeout(5000)?
+    let r7 = pedir(n, "GET /x HTTP/1.1\r\nHost: t\r\n\r\n")?
+    let ms = time.unix_millis() - t0
+    print(r7["estado"], from_bytes(r7["corpo"])?, "| atrás do cliente lento em menos de 1 s:", ms < 1000)
+    n.close()
+    lento.close()
+}

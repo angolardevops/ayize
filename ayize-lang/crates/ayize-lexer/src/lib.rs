@@ -6,7 +6,7 @@ mod token;
 mod interp;
 
 pub use token::Token;
-pub use interp::{StrPart, split_interpolation};
+pub use interp::{StrPart, split_interpolation, split_interpolation_spanned};
 
 use logos::Logos;
 

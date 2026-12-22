@@ -17,8 +17,8 @@ type NativeFnPtr = fn(&[Value]) -> Result<Value, String>;
 /// Mantido em sincronia com os ramos de `load_module`.
 pub const MODULE_NAMES: &[&str] = &[
     "bpe", "chat", "checkpoint", "collections", "complex", "context", "crypto", "csv",
-    "data", "dataset", "deploy", "dist", "dlpack", "encoding", "error", "flags", "fs",
-    "gguf", "gpt", "hash", "http", "image", "io", "json", "kvcache", "linalg", "llama",
+    "data", "dataset", "deploy", "deque", "dist", "dlpack", "encoding", "error", "flags", "fs", "func",
+    "gguf", "gpt", "hash", "heap", "http", "image", "io", "iter", "json", "kvcache", "linalg", "llama",
     "log", "math", "metrics", "net", "nn", "onnx", "os", "parallel", "path", "quant",
     "queue", "rag", "random", "regex", "retry", "sample", "sci", "serve", "spm", "sql",
     "stats", "text", "time", "tokenizer", "toml", "uuid", "vec", "vllm", "yaml", "zero",
@@ -390,6 +390,18 @@ pub fn load_module(name: &str) -> Option<Value> {
             &[("counter", coll_counter), ("most_common", coll_most_common)],
         )),
         "queue" => Some(module("queue", &[("new", queue_new)])),
+        "deque" => Some(module("deque", &[("new", crate::ds::deque_new)])),
+        "iter" => Some(module(
+            "iter",
+            &[
+                ("from", crate::fp::iter_from),
+                ("count", crate::fp::iter_count),
+                ("range", crate::fp::iter_range),
+                ("repeat", crate::fp::iter_repeat),
+            ],
+        )),
+        "func" => Some(module("func", &[("compose", crate::fp::func_compose), ("partial", crate::fp::func_partial)])),
+        "heap" => Some(module("heap", &[("min", crate::ds::heap_min), ("max", crate::ds::heap_max)])),
         // O módulo `sql` só existe quando o crate é compilado com a feature `sql`.
         // Sem ela, o `load_module` devolve `None` para `"sql"`, mas o interpretador
         // dá um erro dedicado e legível em vez do genérico "unknown module" — ver
@@ -614,6 +626,9 @@ fn call_method_inner(
         "Llama" => data.downcast_ref::<ayize_stdlib::gpt::Llama>().map(|m| llama_method(m, method, args)),
         "HfBpe" => data.downcast_ref::<ayize_stdlib::bpe::Bpe>().map(|t| hf_bpe_method(t, method, args)),
         "Queue" => data.downcast_ref::<usize>().map(|id| queue_method(*id, method, args)),
+        "Iter" => Some(crate::fp::iter_method(data, method, args)),
+        "Deque" => data.downcast_ref::<crate::ds::DequeCell>().map(|d| crate::ds::deque_method(d, method, args)),
+        "Heap" => data.downcast_ref::<crate::ds::HeapCell>().map(|h| crate::ds::heap_method(h, method, args)),
         "Task" => data.downcast_ref::<usize>().map(|id| task_method(*id, method, args)),
         #[cfg(feature = "sql")]
         "SqliteDb" => data.downcast_ref::<ayize_stdlib::sqlite::Db>().map(|db| sqlite_method(db, method, args)),
@@ -1899,25 +1914,28 @@ fn regex_new(args: &[Value]) -> Result<Value, String> {
 }
 
 fn regex_method(re: &ayize_stdlib::regex::Regex, method: &str, args: &[Value]) -> Result<Value, String> {
+    // Cada operação devolve `Err(E0588)` se esgotar o orçamento global de passos do motor
+    // (um padrão que re-varre o texto quadraticamente): o `?` propaga-o como erro de
+    // runtime com código — nunca um resultado truncado.
     match method {
-        "is_match" => Ok(Value::Bool(re.is_match(&arg_str(args, 0, "is_match")?))),
-        "find" => Ok(opt_str(re.find(&arg_str(args, 0, "find")?).map(|s| s.to_string()))),
+        "is_match" => Ok(Value::Bool(re.is_match(&arg_str(args, 0, "is_match")?)?)),
+        "find" => Ok(opt_str(re.find(&arg_str(args, 0, "find")?)?.map(|s| s.to_string()))),
         "replace_all" => {
-            Ok(Value::Str(Rc::new(re.replace_all(&arg_str(args, 0, "replace_all")?, &arg_str(args, 1, "replace_all")?))))
+            Ok(Value::Str(Rc::new(re.replace_all(&arg_str(args, 0, "replace_all")?, &arg_str(args, 1, "replace_all")?)?)))
         }
         // `captures(s)` → lista dos grupos (0 = match inteiro), `nil` se não casar;
         // um grupo opcional não-correspondido é `nil` dentro da lista.
-        "captures" => Ok(match re.captures(&arg_str(args, 0, "captures")?) {
+        "captures" => Ok(match re.captures(&arg_str(args, 0, "captures")?)? {
             Some(groups) => Value::List(Rc::new(std::cell::RefCell::new(
                 groups.into_iter().map(|g| g.map(|s| Value::Str(Rc::new(s))).unwrap_or(Value::Nil)).collect(),
             ))),
             None => Value::Nil,
         }),
         "find_all" => Ok(str_list(
-            re.find_all(&arg_str(args, 0, "find_all")?).into_iter().map(|s| s.to_string()).collect(),
+            re.find_all(&arg_str(args, 0, "find_all")?)?.into_iter().map(|s| s.to_string()).collect(),
         )),
         "split" => Ok(str_list(
-            re.split(&arg_str(args, 0, "split")?).into_iter().map(|s| s.to_string()).collect(),
+            re.split(&arg_str(args, 0, "split")?)?.into_iter().map(|s| s.to_string()).collect(),
         )),
         other => Err(crate::codes::err(Code::E0542, format!("Regex has no method `{other}` (try is_match/find/find_all/captures/replace_all/split)"))),
     }
@@ -2074,7 +2092,7 @@ fn json_to_value(j: Json) -> Value {
 
 /// Converte um `Value` numa árvore `Json` (List/Tuple→Array, Map→Object). `Err`
 /// para valores sem representação JSON (structs, funções, objetos opacos).
-fn value_to_json(v: &Value) -> Result<Json, String> {
+pub(crate) fn value_to_json(v: &Value) -> Result<Json, String> {
     Ok(match v {
         Value::Nil => Json::Null,
         Value::Bool(b) => Json::Bool(*b),
@@ -2901,115 +2919,202 @@ fn os_exit(args: &[Value]) -> Result<Value, String> {
 
 // ── http (cliente seguro por omissão — anti-SSRF + timeouts + limites) ───────
 
-/// Resposta HTTP → mapa `{status, body, ok}`.
-fn http_response_value(status: u16, body: String) -> Value {
-    let map = vec![
-        ("status".to_string(), Value::Int(status as i64)),
-        ("body".to_string(), Value::Str(Rc::new(body))),
-        ("ok".to_string(), Value::Bool((200..300).contains(&status))),
-    ];
-    Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
+/// Opções de um pedido do cliente HTTP.
+struct HttpOpts {
+    headers: Vec<(String, String)>,
+    /// `body` (texto) ou `bytes` (lista 0–255): os dois chegam ao fio como bytes.
+    body: Option<Vec<u8>>,
+    limits: ayize_stdlib::netsec::Limits,
 }
 
-fn http_get(args: &[Value]) -> Result<Value, String> {
-    let url = arg_str(args, 0, "get")?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::get(&url, &ayize_stdlib::netsec::Limits::default())) {
-        Ok((status, body)) => ok(http_response_value(status, body)),
-        Err(e) => err(format!("http.get failed: {e}")),
-    })
-}
+const HTTP_OPT_KEYS: &str = "headers, body, bytes, timeout_ms, allow_hosts";
 
-fn http_post(args: &[Value]) -> Result<Value, String> {
-    let url = arg_str(args, 0, "post")?;
-    let body = arg_str(args, 1, "post")?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::post(&url, "application/json", &body, &ayize_stdlib::netsec::Limits::default())) {
-        Ok((status, body)) => ok(http_response_value(status, body)),
-        Err(e) => err(format!("http.post failed: {e}")),
-    })
-}
-
-/// Extrai `(headers, body, limits)` de um mapa de opções `.az`:
-/// `{headers: map, body: string, timeout_ms: int}` (todos opcionais).
-#[allow(clippy::type_complexity)]
-fn http_opts(opt: Option<&Value>) -> Result<(Vec<(String, String)>, Option<String>, ayize_stdlib::netsec::Limits), String> {
-    let mut limits = ayize_stdlib::netsec::Limits::default();
-    let mut headers = Vec::new();
-    let mut body = None;
-    if let Some(Value::Map(m)) = opt {
-        for (k, v) in m.borrow().iter() {
-            match k.as_str() {
-                "headers" => {
-                    if let Value::Map(h) = v {
-                        for (hk, hv) in h.borrow().iter() {
-                            headers.push((hk.clone(), as_str(hv, "header value")?.to_string()));
+/// Lê o mapa `opts` do cliente: `{headers: map, body: string, bytes: [int],
+/// timeout_ms: int, allow_hosts: [string]}`, todos opcionais. Estrito: uma chave
+/// desconhecida (`"timout_ms"`) ou um tipo errado é um erro com a causa — antes eram
+/// ignorados em silêncio, e um timeout mal escrito simplesmente não se aplicava.
+fn http_opts(opt: Option<&Value>, fname: &str) -> Result<HttpOpts, String> {
+    use crate::codes::err as cerr;
+    let mut o = HttpOpts { headers: Vec::new(), body: None, limits: ayize_stdlib::netsec::Limits::default() };
+    let m = match opt {
+        None | Some(Value::Nil) => return Ok(o),
+        Some(Value::Map(m)) => m.borrow(),
+        Some(other) => {
+            return Err(cerr(Code::E0531, format!("http.{fname}: opts must be a map ({HTTP_OPT_KEYS}), got {}", crate::value::type_name(other))))
+        }
+    };
+    let mut text_body = false;
+    for (k, v) in m.iter() {
+        match k.as_str() {
+            "headers" => match v {
+                Value::Map(h) => {
+                    for (hk, hv) in h.borrow().iter() {
+                        match hv {
+                            Value::Str(s) => o.headers.push((hk.clone(), (**s).clone())),
+                            other => {
+                                return Err(cerr(
+                                    Code::E0531,
+                                    format!("http.{fname}: opts.headers.{hk} must be a string, got {}", crate::value::type_name(other)),
+                                ))
+                            }
                         }
                     }
                 }
-                "body" => body = Some(as_str(v, "body")?.to_string()),
-                "timeout_ms" => {
-                    if let Value::Int(ms) = v {
-                        limits.connect_timeout_ms = *ms as u64;
-                        limits.read_timeout_ms = *ms as u64;
+                other => return Err(cerr(Code::E0531, format!("http.{fname}: opts.headers must be a map, got {}", crate::value::type_name(other)))),
+            },
+            "body" => match v {
+                Value::Str(b) => {
+                    o.body = Some(b.as_bytes().to_vec());
+                    text_body = true;
+                }
+                other => {
+                    return Err(cerr(
+                        Code::E0531,
+                        format!("http.{fname}: opts.body must be a string (use opts.bytes for binary), got {}", crate::value::type_name(other)),
+                    ))
+                }
+            },
+            "bytes" => o.body = Some(as_bytes(Some(v)).map_err(|e| format!("http.{fname}: opts.bytes: {e}"))?),
+            "timeout_ms" => match v {
+                Value::Int(ms) if *ms >= 1 => {
+                    o.limits.connect_timeout_ms = *ms as u64;
+                    o.limits.read_timeout_ms = *ms as u64;
+                }
+                _ => return Err(cerr(Code::E0534, format!("http.{fname}: opts.timeout_ms must be an integer >= 1"))),
+            },
+            "allow_hosts" => match v {
+                Value::List(xs) => {
+                    for x in xs.borrow().iter() {
+                        let Value::Str(e) = x else {
+                            return Err(cerr(
+                                Code::E0531,
+                                format!("http.{fname}: opts.allow_hosts must be a list of host strings, got a {}", crate::value::type_name(x)),
+                            ));
+                        };
+                        let h = ayize_stdlib::netsec::parse_allow_host(e).map_err(|m| cerr(Code::E0534, format!("http.{fname}: {m}")))?;
+                        o.limits.allow_hosts.push(h);
                     }
                 }
-                _ => {}
-            }
+                other => {
+                    return Err(cerr(Code::E0531, format!("http.{fname}: opts.allow_hosts must be a list, got {}", crate::value::type_name(other))))
+                }
+            },
+            other => return Err(cerr(Code::E0534, format!("http.{fname}: unknown option `{other}` (valid: {HTTP_OPT_KEYS})"))),
         }
     }
-    Ok((headers, body, limits))
+    if text_body && m.contains_key("bytes") {
+        return Err(cerr(Code::E0534, format!("http.{fname}: give opts.body (text) or opts.bytes (binary), not both")));
+    }
+    Ok(o)
 }
 
-/// Resposta completa `{status, headers: map, body, ok}`.
-fn http_response_full(status: u16, headers: Vec<(String, String)>, body: String) -> Value {
+/// Resposta → `{status, headers, body, bytes, ok}`. Como no pedido do `http.serve`: um
+/// corpo UTF-8 vem em `body` (e `bytes` é `nil`); um corpo binário vem em `bytes` (lista
+/// 0–255) e `body` é `nil` — nunca uma conversão com perdas.
+fn http_response_full(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Value {
     let hmap: Vec<(String, Value)> = headers.into_iter().map(|(k, v)| (k, Value::Str(Rc::new(v)))).collect();
+    let (text, raw) = match String::from_utf8(body) {
+        Ok(t) => (Value::Str(Rc::new(t)), Value::Nil),
+        Err(e) => (Value::Nil, bytes_list(e.into_bytes())),
+    };
     let map = vec![
         ("status".to_string(), Value::Int(status as i64)),
         ("headers".to_string(), Value::Map(Rc::new(std::cell::RefCell::new(hmap.into())))),
-        ("body".to_string(), Value::Str(Rc::new(body))),
+        ("body".to_string(), text),
+        ("bytes".to_string(), raw),
         ("ok".to_string(), Value::Bool((200..300).contains(&status))),
     ];
     Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
 }
 
-/// `http.request(method, url, opts?)` → `{status, headers, body, ok}`. Método arbitrário,
-/// cabeçalhos personalizados, corpo e timeout via `opts`.
+/// O caminho comum de todos os pedidos do cliente: fora do token, com SSRF-guard.
+fn http_send(fname: &str, method: &str, url: &str, o: &HttpOpts) -> Value {
+    match crate::conc::blocking(|| ayize_stdlib::http::request_full(method, url, &o.headers, o.body.as_deref(), &o.limits)) {
+        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
+        Err(e) => err(format!("http.{fname} failed: {e}")),
+    }
+}
+
+/// Recusa `opts.body`/`opts.bytes` onde o corpo é um argumento (`post`, `put`) ou não
+/// existe (`get`): antes um deles era ignorado sem aviso.
+fn http_no_opts_body(o: &HttpOpts, fname: &str, why: &str) -> Result<(), String> {
+    if o.body.is_some() {
+        return Err(crate::codes::err(Code::E0534, format!("http.{fname}: {why}")));
+    }
+    Ok(())
+}
+
+fn with_content_type(o: &mut HttpOpts, ct: &str) {
+    if !o.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+        o.headers.push(("Content-Type".to_string(), ct.to_string()));
+    }
+}
+
+/// `http.get(url, opts?)` → `{status, headers, body, bytes, ok}`.
+fn http_get(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "get")?;
+    let o = http_opts(args.get(1), "get")?;
+    http_no_opts_body(&o, "get", "a GET has no body (use http.request to send one)")?;
+    Ok(http_send("get", "GET", &url, &o))
+}
+
+/// `http.post(url, body, opts?)`: `body` é texto (JSON por omissão) ou bytes.
+fn http_post(args: &[Value]) -> Result<Value, String> {
+    let url = arg_str(args, 0, "post")?;
+    let mut o = http_opts(args.get(2), "post")?;
+    http_no_opts_body(&o, "post", "the body is post's 2nd argument, not opts.body/opts.bytes")?;
+    match args.get(1) {
+        Some(Value::Str(b)) => {
+            o.body = Some(b.as_bytes().to_vec());
+            with_content_type(&mut o, "application/json");
+        }
+        Some(Value::List(_)) => {
+            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.post: {e}"))?);
+            with_content_type(&mut o, "application/octet-stream");
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "http.post expects (url, body: string or bytes, opts?)")),
+    }
+    Ok(http_send("post", "POST", &url, &o))
+}
+
+/// `http.request(method, url, opts?)` → `{status, headers, body, bytes, ok}`. Método
+/// arbitrário, cabeçalhos personalizados, corpo, timeout e `allow_hosts` via `opts`.
 fn http_request(args: &[Value]) -> Result<Value, String> {
     let method = arg_str(args, 0, "request")?;
     let url = arg_str(args, 1, "request")?;
-    let (headers, body, limits) = http_opts(args.get(2))?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full(&method, &url, &headers, body.as_deref(), &limits)) {
-        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
-        Err(e) => err(format!("http.request failed: {e}")),
-    })
+    let o = http_opts(args.get(2), "request")?;
+    Ok(http_send("request", &method, &url, &o))
 }
 
 fn http_put(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "put")?;
-    let (mut headers, _b, limits) = http_opts(args.get(2))?;
-    let body = arg_str(args, 1, "put")?;
-    if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
-        headers.push(("Content-Type".to_string(), "application/json".to_string()));
+    let mut o = http_opts(args.get(2), "put")?;
+    http_no_opts_body(&o, "put", "the body is put's 2nd argument, not opts.body/opts.bytes")?;
+    match args.get(1) {
+        Some(Value::Str(b)) => {
+            o.body = Some(b.as_bytes().to_vec());
+            with_content_type(&mut o, "application/json");
+        }
+        Some(Value::List(_)) => {
+            o.body = Some(as_bytes(args.get(1)).map_err(|e| format!("http.put: {e}"))?);
+            with_content_type(&mut o, "application/octet-stream");
+        }
+        _ => return Err(crate::codes::err(Code::E0531, "http.put expects (url, body: string or bytes, opts?)")),
     }
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full("PUT", &url, &headers, Some(&body), &limits)) {
-        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
-        Err(e) => err(format!("http.put failed: {e}")),
-    })
+    Ok(http_send("put", "PUT", &url, &o))
 }
 
 fn http_delete(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "delete")?;
-    let (headers, body, limits) = http_opts(args.get(1))?;
-    Ok(match crate::conc::blocking(|| ayize_stdlib::http::request_full("DELETE", &url, &headers, body.as_deref(), &limits)) {
-        Ok((s, h, b)) => ok(http_response_full(s, h, b)),
-        Err(e) => err(format!("http.delete failed: {e}")),
-    })
+    let o = http_opts(args.get(1), "delete")?;
+    Ok(http_send("delete", "DELETE", &url, &o))
 }
 
 /// `http.stream(url, opts, callback)` → streaming SSE: chama `callback(evento)` por cada
 /// evento. Se o callback devolver `false`, pára. Devolve o status (Result).
 fn http_stream(args: &[Value]) -> Result<Value, String> {
     let url = arg_str(args, 0, "stream")?;
-    let (headers, body, limits) = http_opts(args.get(1))?;
+    let HttpOpts { headers, body, limits } = http_opts(args.get(1), "stream")?;
     let callback = args.get(2).cloned().ok_or_else(|| crate::codes::err(Code::E0533, "stream expects a callback"))?;
     if !matches!(callback, Value::Closure { .. } | Value::Native(_) | Value::NativeFn(_) | Value::NativeClosure(_)) {
         return Err(crate::codes::err(Code::E0531, "stream callback must be a function"));
@@ -3062,140 +3167,11 @@ fn http_dispatch(args: &[Value]) -> Result<Value, String> {
     call_handler(handler, req)
 }
 
-/// `http.serve(addr, handler)` — servidor HTTP/1.1 REAL (bloqueante). Para cada
-/// pedido, corre o handler `.az` e devolve a resposta. Bloqueia (single-thread,
-/// por decisão): corre num programa dedicado e fala-lhe por `curl`.
+/// `http.serve(addr | listener, handler, opts?)` — servidor HTTP/1.1 real. Ver
+/// [`crate::http_serve`]: uma tarefa do escalonador por ligação, keep-alive, pedido e resposta
+/// completos.
 fn http_serve(args: &[Value]) -> Result<Value, String> {
-    use std::io::Write;
-    let addr = arg_str(args, 0, "serve")?;
-    let handler = args.get(1).ok_or_else(|| crate::codes::err(Code::E0533, "serve expects (addr, handler)"))?.clone();
-    let listener = std::net::TcpListener::bind(&addr).map_err(|e| format!("serve bind failed: {e}"))?;
-    loop {
-        // accept/leitura do pedido libertam o token; o handler (código Ayize) não.
-        let stream = crate::conc::blocking(|| listener.accept().map(|(s, _)| s));
-        let mut s = match stream {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        // Single-thread: sem timeout, UMA ligação inactiva bloqueava o servidor inteiro
-        // (auditoria 2026-12). Timeouts curtos limitam quanto tempo um cliente o segura.
-        let _ = s.set_read_timeout(Some(std::time::Duration::from_millis(SERVE_IO_TIMEOUT_MS)));
-        let _ = s.set_write_timeout(Some(std::time::Duration::from_millis(SERVE_IO_TIMEOUT_MS)));
-        let out = match crate::conc::blocking(|| read_http_request(&mut s)) {
-            Ok(raw) => {
-                let raw = String::from_utf8_lossy(&raw);
-                let parsed = ayize_stdlib::http::parse_request(&raw);
-                let req = request_map(parsed.as_ref());
-                let (status, body) = match call_handler(&handler, req) {
-                    Ok(resp) => response_parts(&resp),
-                    Err(e) => (500, format!("handler error: {e}")),
-                };
-                ayize_stdlib::http::Response::text(status, body).to_http()
-            }
-            Err((status, why)) => ayize_stdlib::http::Response::text(status, why).to_http(),
-        };
-        let _ = s.write_all(out.as_bytes());
-    }
-}
-
-/// Tempo máximo (ms) de cada leitura/escrita de uma ligação do `http.serve`.
-const SERVE_IO_TIMEOUT_MS: u64 = 10_000;
-/// Tecto do pedido (cabeçalho + corpo) do `http.serve` — o mesmo do cliente.
-const SERVE_MAX_REQUEST: usize = 8 * 1024 * 1024;
-/// Tempo total máximo para receber um pedido (anti slow-loris: 1 byte a cada 9 s).
-const SERVE_REQUEST_DEADLINE_MS: u64 = 30_000;
-
-/// Lê um pedido HTTP/1.1 INTEIRO: cabeçalhos até `\r\n\r\n` e o corpo segundo o
-/// `Content-Length`. Antes lia-se um único `read()` de 64 KiB — corpos maiores (ou
-/// partidos em vários segmentos TCP) chegavam truncados ao handler, sem aviso.
-/// `Err((status, motivo))` para pedidos grandes demais, lentos demais ou malformados.
-fn read_http_request(s: &mut std::net::TcpStream) -> Result<Vec<u8>, (u16, String)> {
-    use std::io::Read;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(SERVE_REQUEST_DEADLINE_MS);
-    let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 16 * 1024];
-    let mut need: Option<usize> = None; // total esperado (cabeçalho + corpo)
-    loop {
-        if let Some(n) = need {
-            if buf.len() >= n {
-                buf.truncate(n);
-                return Ok(buf);
-            }
-        }
-        if std::time::Instant::now() > deadline {
-            return Err((408, "request timeout".to_string()));
-        }
-        let n = match s.read(&mut chunk) {
-            Ok(0) => {
-                return match need {
-                    None if buf.is_empty() => Err((400, "empty request".to_string())),
-                    None => Err((400, "incomplete request headers".to_string())),
-                    Some(_) => Err((400, "request body shorter than Content-Length".to_string())),
-                }
-            }
-            Ok(n) => n,
-            Err(_) => return Err((408, "request timeout".to_string())),
-        };
-        buf.extend_from_slice(&chunk[..n]);
-        if buf.len() > SERVE_MAX_REQUEST {
-            return Err((413, "request too large".to_string()));
-        }
-        if need.is_none() {
-            if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&buf[..p]);
-                let mut len = 0usize;
-                for l in head.lines().skip(1) {
-                    if let Some((k, v)) = l.split_once(':') {
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            len = v.trim().parse::<usize>().map_err(|_| (400, "invalid Content-Length".to_string()))?;
-                        } else if k.trim().eq_ignore_ascii_case("transfer-encoding") {
-                            return Err((501, "chunked request bodies are not supported".to_string()));
-                        }
-                    }
-                }
-                let total = (p + 4).checked_add(len).filter(|t| *t <= SERVE_MAX_REQUEST);
-                need = Some(total.ok_or((413, "request too large".to_string()))?);
-            }
-        }
-    }
-}
-
-/// Mapa `{method, path, body}` a partir de um pedido parseado.
-fn request_map(req: Option<&ayize_stdlib::http::Request>) -> Value {
-    let (m, p, b) = match req {
-        Some(r) => (r.method.clone(), r.path.clone(), r.body.clone()),
-        None => (String::new(), String::new(), String::new()),
-    };
-    let map = vec![
-        ("method".to_string(), Value::Str(Rc::new(m))),
-        ("path".to_string(), Value::Str(Rc::new(p))),
-        ("body".to_string(), Value::Str(Rc::new(b))),
-    ];
-    Value::Map(Rc::new(std::cell::RefCell::new(map.into())))
-}
-
-/// Extrai `(status, body)` do mapa de resposta do handler. Tolerante: aceita um
-/// mapa `{status, body}` ou simplesmente uma string (→ 200).
-fn response_parts(resp: &Value) -> (u16, String) {
-    match resp {
-        Value::Str(s) => (200, (**s).clone()),
-        Value::Map(m) => {
-            let map = m.borrow();
-            let status = map
-                .iter()
-                .find(|(k, _)| k == "status")
-                .and_then(|(_, v)| if let Value::Int(n) = v { Some(*n) } else { None })
-                .map(|n| if (100..=599).contains(&n) { n as u16 } else { 500 }) // 70200 dava 4664 (`as u16`)
-                .unwrap_or(200);
-            let body = map
-                .iter()
-                .find(|(k, _)| k == "body")
-                .map(|(_, v)| crate::value::display(v))
-                .unwrap_or_default();
-            (status, body)
-        }
-        other => (200, crate::value::display(other)),
-    }
+    crate::http_serve::serve(args)
 }
 
 // ── linalg (tensores como objetos de 1ª classe — o coração do track de IA) ───
@@ -8349,5 +8325,54 @@ fn adam_method(
             Ok(Value::Nil)
         }
         _ => Err(format!("Adam has no method `{method}`")),
+    }
+}
+
+#[cfg(test)]
+mod http_client_tests {
+    /// Corre `main` com uma chamada ao cliente HTTP e devolve o erro (as opções inválidas
+    /// são erros de programação: abortam com a causa antes de qualquer ligação).
+    fn erro(chamada: &str) -> String {
+        let src = format!("import http\nfn main() {{\n    {chamada}\n}}\n");
+        match crate::conc::run_program(&src, None) {
+            Ok(v) => panic!("devia falhar: {chamada} → {}", crate::value::display(&v)),
+            Err(e) => e,
+        }
+    }
+
+    #[test]
+    fn opcoes_invalidas_dao_erro_com_causa() {
+        let u = "\"http://8.8.8.8/\"";
+        for (chamada, esperado) in [
+            (format!("http.get({u}, {{\"timout_ms\": 5}})"), "unknown option `timout_ms`"),
+            (format!("http.get({u}, {{\"alow_hosts\": [\"x\"]}})"), "unknown option `alow_hosts`"),
+            (format!("http.get({u}, {{\"timeout_ms\": \"5\"}})"), "timeout_ms must be an integer >= 1"),
+            (format!("http.get({u}, {{\"timeout_ms\": 0}})"), "timeout_ms must be an integer >= 1"),
+            (format!("http.get({u}, {{\"headers\": [1]}})"), "opts.headers must be a map"),
+            (format!("http.get({u}, {{\"headers\": {{\"X-N\": 1}}}})"), "opts.headers.X-N must be a string"),
+            (format!("http.get({u}, [1])"), "opts must be a map"),
+            (format!("http.request(\"PUT\", {u}, {{\"body\": \"a\", \"bytes\": [1]}})"), "not both"),
+            (format!("http.request(\"PUT\", {u}, {{\"bytes\": [256]}})"), "byte out of range"),
+            (format!("http.request(\"PUT\", {u}, {{\"body\": [1]}})"), "use opts.bytes for binary"),
+            (format!("http.get({u}, {{\"allow_hosts\": \"127.0.0.1\"}})"), "allow_hosts must be a list"),
+            (format!("http.get({u}, {{\"allow_hosts\": [1]}})"), "list of host strings"),
+            (format!("http.get({u}, {{\"allow_hosts\": [\"http://svc\"]}})"), "not a URL"),
+            (format!("http.get({u}, {{\"allow_hosts\": [\"*.internal\"]}})"), "wildcards are not allowed"),
+            (format!("http.get({u}, {{\"body\": \"x\"}})"), "a GET has no body"),
+            (format!("http.post({u}, \"x\", {{\"body\": \"y\"}})"), "the body is post's 2nd argument"),
+            (format!("http.post({u}, 3)"), "body: string or bytes"),
+        ] {
+            let e = erro(&chamada);
+            assert!(e.contains(esperado), "{chamada}\n  esperava `{esperado}`\n  veio: {e}");
+        }
+    }
+
+    /// Sem `allow_hosts`, a guarda recusa e a mensagem diz como abrir a excepção.
+    #[test]
+    fn ssrf_bloqueado_aponta_a_excepcao() {
+        let src = "import http\nfn main() { return http.get(\"http://127.0.0.1:9/\") }\n";
+        let v = crate::conc::run_program(src, None).unwrap();
+        let s = crate::value::display(&v);
+        assert!(s.starts_with("Err(") && s.contains("opts.allow_hosts"), "{s}");
     }
 }

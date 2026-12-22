@@ -595,6 +595,21 @@ fn display_guarded(v: &Value, seen: &mut Vec<*const ()>) -> String {
             seen.pop();
             format!("set{{{}}}", items.join(", "))
         }
+        Value::Object { type_name, data } if type_name.as_str() == "Deque" => {
+            let Some(d) = data.downcast_ref::<crate::ds::DequeCell>() else {
+                return "<Deque>".to_string();
+            };
+            let Some(()) = enter(seen, Rc::as_ptr(data) as *const ()) else {
+                return "<cycle>".to_string();
+            };
+            let items: Vec<String> = crate::ds::deque_items(d).iter().map(|x| display_guarded(x, seen)).collect();
+            seen.pop();
+            format!("deque([{}])", items.join(", "))
+        }
+        Value::Object { type_name, data } if type_name.as_str() == "Heap" => match data.downcast_ref::<crate::ds::HeapCell>() {
+            Some(h) => crate::ds::heap_display(h),
+            None => "<Heap>".to_string(),
+        },
         Value::Object { type_name, .. } => format!("<{type_name}>"),
         Value::Channel(c) => format!("<channel {}>", c.id()),
         Value::Enum { variant, payload, .. } => {

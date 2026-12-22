@@ -146,6 +146,38 @@ Estruturas de conveniência. (Para um *defaultdict*, os mapas já inserem com `m
 | `collections.counter(xs: list) -> map` | frequências por elemento (chave = texto do elemento) |
 | `collections.most_common(xs: list, n?: int) -> list[(string, int)]` | mais frequentes (desc; empate por chave) |
 
+### `deque` / `heap`
+Estruturas de dados mutáveis (partilhadas por referência, como as listas; não atravessam
+`spawn go`/`parallel`). Leituras numa posição que não existe dão `nil`.
+
+| Função / método | Descrição |
+|---|---|
+| `deque.new(items?, maxlen: int?) -> Deque` | fila de duas pontas, O(1) nas duas; com `maxlen`, janela limitada |
+| `d.push_back(x)` · `d.push_front(x)` | devolve o item descartado por `maxlen`, ou `nil` |
+| `d.pop_back()` · `d.pop_front()` · `d.front()` · `d.back()` · `d.get(i)` | `nil` se não existir; `i < 0` conta do fim |
+| `d.extend(items)` · `d.rotate(n = 1)` · `d.clear()` · `d.len()` · `d.is_empty()` · `d.maxlen()` · `d.to_list()` | `x in d`, `for x in d` (da frente para trás) |
+| `heap.min(key?)` · `heap.max(key?) -> Heap` | fila de prioridade; empates saem por ordem de inserção (FIFO) em ambas |
+| `h.push(item)` · `h.push(item, prioridade)` | prioridade = `key(item)`, a explícita (heap sem `key`) ou o próprio item |
+| `h.pop()` · `h.pop_with_priority()` · `h.peek()` · `h.peek_priority()` | `pop_with_priority` → `(prioridade, item)`; `nil` se vazia |
+| `h.len()` · `h.is_empty()` · `h.clear()` · `h.to_list()` | `to_list` = ordem de `pop`, sem esvaziar |
+
+Prioridades: `int`/`float`/`str` ou tuplos destes (lexicográfico), todas do mesmo tipo numa heap
+(`E0546` se misturadas); `NaN` → `E0534`.
+
+### `iter` / `func`
+Iteradores **preguiçosos** de passagem única (os métodos de lista continuam eager) e
+combinadores de funções. `iter.from` faz snapshot da fonte; `collect`/`reduce`/`count` num
+iterador que se sabe infinito dão `E0546`; uma função que puxa do próprio iterador dá `E0546`.
+
+| Função / método | Descrição |
+|---|---|
+| `iter.from(xs)` | lista, tuplo, set, mapa (chaves), str (caracteres), deque ou `Iter` |
+| `iter.count(start = 0, step = 1)` · `iter.repeat(x, n?)` · `iter.range(end)` · `iter.range(start, end, step = 1)` | fontes; `count`/`repeat` sem `n` não acabam |
+| `it.map(f)` · `filter(p)` · `take(n)` · `skip(n)` · `take_while(p)` · `enumerate()` · `zip(o)` · `chain(o)` | adaptadores (devolvem `Iter`) |
+| `it.collect()` · `count()` · `reduce(f, init?)` · `next()` · `first()` · `find(p)` · `any(p)` · `all(p)` · `for x in it` | terminais |
+| `func.compose(f, g, …)` | `f(g(x))`: a última aplica-se primeiro |
+| `func.partial(f, args…, nome: v…)` | fixa argumentos; os nomeados da chamada final substituem os fixados |
+
 ### `sql`
 Bases de dados **sem driver externo** (tudo de raiz): **leitura e escrita de SQLite**,
 **cliente PostgreSQL** (wire protocol v3) e **cliente MySQL/MariaDB**. AEP-18.
@@ -664,16 +696,18 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 
 | Função | Descrição |
 |---|---|
-| `http.get(url: string) -> Result<map>` | GET → `{status, body, ok}` |
-| `http.post(url: string, body: string) -> Result<map>` | POST de um corpo JSON → `{status, body, ok}` |
-| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário → `{status, headers, body, ok}`; `opts = {headers: map, body: string, timeout_ms: int}` |
+| `http.get(url, opts?) -> Result<map>` | GET → `{status, headers, body, bytes, ok}` |
+| `http.post(url, body: string \| bytes, opts?) -> Result<map>` | POST (string → `application/json`, bytes → `application/octet-stream`) |
+| `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string]}` (estrito: chave desconhecida = erro) |
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
-| `http.dispatch(handler: fn, request: map) -> Result<any>` | corre um *handler* sobre `{method, path, body}` |
-| `http.serve(addr: string, handler: fn) -> Result<nil>` | servidor HTTP/1.1 bloqueante; despacha cada pedido ao *handler* |
+| `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
+| `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls}`, com `tls = {cert, key}` (PEM) para HTTPS |
 
 Cliente seguro por omissão: defesa SSRF (recusa alvos internos), timeouts, TLS validado
-e tecto de corpo. O `request`/`put`/`delete`/`stream` aceitam cabeçalhos personalizados.
+e tecto de corpo. A excepção à SSRF é explícita e por host: `opts.allow_hosts` (`"svc.internal"`,
+`"svc.internal:8080"`, `"[::1]"`; sem URLs nem wildcards). A resposta vem em `body` se for UTF-8
+e em `bytes` (lista 0–255) se for binária — nunca convertida com perdas.
 
 ### `parallel`
 Paralelismo de dados real — corre uma função sobre os elementos de uma lista em

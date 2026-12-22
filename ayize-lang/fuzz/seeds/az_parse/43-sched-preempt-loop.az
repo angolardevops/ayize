@@ -1,0 +1,21 @@
+// Preempção cooperativa: um laço sem operações de canal numa tarefa não pode parar as
+// outras. O avaliador chama `conc::maybe_yield()` nos back-edges dos laços: de 1024 em
+// 1024 iterações a tarefa cede o token (de forma determinista). Antes, `while true {}`
+// numa tarefa pendurava o programa inteiro.
+fn gira() {
+    let mut i = 0
+    while true {
+        i = i + 1
+    }
+}
+
+fn produz(c) {
+    c <- 42
+}
+
+fn main() {
+    let c = chan(1)
+    spawn gira()
+    spawn produz(c)
+    print(<- c)
+}

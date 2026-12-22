@@ -1,8 +1,9 @@
 //! Escalonador cooperativo **determinista** + canais — núcleo do CSP da Ayize
 //! (Sprint 0: spike/prova de conceito; Sprint 1 liga-o ao avaliador).
 //!
-//! Modelo: cada `spawn` corre numa OS-thread, mas um *token* (um `Mutex` com
-//! `Condvar`) garante que **só uma tarefa corre de cada vez**. A escolha da
+//! Modelo: cada `spawn` corre numa OS-thread, mas um *token* (o campo `current`, sob um
+//! `Mutex`) garante que **só uma tarefa corre de cada vez**. Cada tarefa dorme no SEU
+//! `Condvar`: passar o token acorda só quem o recebe (ver [`Scheduler::give_token`]). A escolha da
 //! próxima tarefa é *round-robin* sobre os ids por ordem de criação → o
 //! escalonamento é **reprodutível** (alinhado com o determinismo da Ayize).
 //!
@@ -227,6 +228,18 @@ struct Sched {
     /// deterministas do programa: só uma tarefa corre de cada vez).
     free_slots: BTreeSet<usize>,
     shutdown: bool,      // aborta tudo (ex.: deadlock, ou `main` terminou)
+    /// O `Condvar` de cada tarefa viva — onde ela dorme à espera do token.
+    ///
+    /// PORQUÊ um por tarefa: antes havia UM `Condvar` partilhado e cada passagem do token
+    /// fazia `notify_all` — com N tarefas, acordavam N threads para uma só seguir (as outras
+    /// N-1 verificavam `current` e voltavam a dormir). O custo de cada troca crescia com o
+    /// número de tarefas VIVAS, mesmo paradas: um `http.serve` com keep-alive caía de 38k para
+    /// 6k pedidos/s de 4 para 50 ligações, e 2000 tarefas de eco gastavam 46 s de CPU de
+    /// sistema em 4,8 s (medido, 2026-12). Agora cada troca acorda UMA thread.
+    cvs: BTreeMap<usize, Arc<Condvar>>,
+    /// Tarefas dentro de `end_external_wait` à espera de readquirir o token. São as únicas
+    /// que podem agarrar um token livre (`NOBODY`), por isso é a elas que se acorda nesse caso.
+    returning: BTreeSet<usize>,
     /// `main` já terminou: o processo vai sair (como no Go), as tarefas restantes
     /// são abandonadas — os seus erros de "abortada" não são falhas a reportar.
     main_exited: bool,
@@ -248,6 +261,35 @@ impl Sched {
     fn remove(&mut self, t: usize) {
         if let Some(old) = self.tasks.remove(&t) {
             self.account(&old, false);
+        }
+        self.cvs.remove(&t);
+        self.returning.remove(&t);
+    }
+
+    /// O `Condvar` da tarefa `t` (criado se faltar — p.ex. a `main`, ou um teste que chame o
+    /// protocolo directamente). Quem espera clona o `Arc`: pode dormir sem segurar o mapa.
+    fn cv_of(&mut self, t: usize) -> Arc<Condvar> {
+        self.cvs.entry(t).or_insert_with(|| Arc::new(Condvar::new())).clone()
+    }
+
+    /// Passa o token a `n` (ou a ninguém, `NOBODY`) e acorda SÓ quem tem de o ver: a tarefa
+    /// `n`; ou, com o token livre, a primeira (menor id — determinista) das tarefas que voltam
+    /// de uma espera externa, que o agarra. Toda a escrita em `current` passa aqui (salvo a
+    /// tarefa que agarra ela própria um token livre, que não tem ninguém a avisar).
+    fn give_token(&mut self, n: usize) {
+        self.current = n;
+        let who = if n == NOBODY { self.returning.first().copied() } else { Some(n) };
+        if let Some(cv) = who.and_then(|t| self.cvs.get(&t)) {
+            cv.notify_all(); // só essa tarefa dorme neste `Condvar`
+        }
+    }
+
+    /// Aborta o escalonador e acorda TODAS as tarefas (cada uma vê `shutdown` e desiste).
+    /// É o único caso em que se acorda toda a gente — raro: deadlock, ou `main` terminou.
+    fn shut_down(&mut self) {
+        self.shutdown = true;
+        for cv in self.cvs.values() {
+            cv.notify_all();
         }
     }
 
@@ -287,7 +329,6 @@ impl Sched {
 /// O escalonador partilhado (via `Arc`) por todas as tarefas.
 pub struct Scheduler {
     inner: Mutex<Sched>,
-    cv: Condvar,
     /// Ids devolvidos pelos `ChanRef` que morreram (ver [`FreeList`]).
     freed: Arc<FreeList>,
     /// Nº de tarefas filhas que terminaram em erro ou pânico. Antes um pânico numa
@@ -376,6 +417,30 @@ impl Ctx {
     }
 }
 
+/// Explica porque é que o SO recusou criar uma OS-thread do avaliador (tarefa
+/// `spawn`, worker de `parallel.map`, `spawn go`), com a causa e o remédio.
+///
+/// Antes dizia sempre "raise `ulimit -v`", mas o caso comum é outro: o `EAGAIN`
+/// (`WouldBlock`) do tecto de threads por processo — no macOS
+/// `kern.num_taskthreads` (6144): 10 000 tarefas vivas falham, e subir a memória
+/// virtual não muda nada. Só o `ENOMEM` é falta de espaço para a stack.
+pub(crate) fn thread_spawn_failure(e: &std::io::Error) -> String {
+    let stack_mib = crate::eval::EVAL_STACK / (1024 * 1024);
+    match e.kind() {
+        std::io::ErrorKind::WouldBlock => format!(
+            "the operating system refused another thread ({e}): the per-process thread \
+             limit was reached (macOS: `sysctl kern.num_taskthreads`; Linux: `ulimit -u`, \
+             `kernel.threads-max`). Each live task is one OS thread, so keep fewer alive \
+             at the same time, e.g. a fixed pool of workers reading from a channel"
+        ),
+        std::io::ErrorKind::OutOfMemory => format!(
+            "not enough address space for the thread's stack ({e}): each one reserves \
+             {stack_mib} MiB (virtual). Raise `ulimit -v`, or keep fewer tasks alive at the same time"
+        ),
+        _ => format!("the operating system refused another thread ({e})"),
+    }
+}
+
 /// Resultado do protocolo de espera externa (liberta-token / readquire-token).
 #[derive(Debug, PartialEq, Eq)]
 pub enum ExternalWaitOutcome {
@@ -413,6 +478,8 @@ impl Scheduler {
     {
         let mut tasks = BTreeMap::new();
         tasks.insert(0, Wait::None);
+        let mut cvs = BTreeMap::new();
+        cvs.insert(0, Arc::new(Condvar::new()));
         let sched = Arc::new(Scheduler {
             inner: Mutex::new(Sched {
                 current: 0,
@@ -422,9 +489,10 @@ impl Scheduler {
                 chans: Vec::new(),
                 free_slots: BTreeSet::new(),
                 shutdown: false,
+                cvs,
+                returning: BTreeSet::new(),
                 main_exited: false,
             }),
-            cv: Condvar::new(),
             freed: Arc::new(Mutex::new(Vec::new())),
             failures: AtomicUsize::new(0),
         });
@@ -436,10 +504,9 @@ impl Scheduler {
             // deadlock que afetou a própria main (vs. abandono das filhas após main sair)
             let dl = g.shutdown;
             g.main_exited = true;
-            g.shutdown = true;
             g.remove(0);
             g.current = NOBODY;
-            sched.cv.notify_all();
+            g.shut_down();
             dl
         };
 
@@ -509,6 +576,9 @@ impl Scheduler {
             let id = g.next_id;
             g.next_id += 1;
             g.tasks.insert(id, Wait::None);
+            // O `Condvar` existe ANTES da thread: um `give_token(id)` que venha antes de ela
+            // chegar a dormir não se perde (ela verifica `current` sob o lock antes de esperar).
+            g.cvs.insert(id, Arc::new(Condvar::new()));
             id
         };
         let s = sched.clone();
@@ -522,8 +592,9 @@ impl Scheduler {
             .spawn(move || {
                 {
                     let mut g = s.lock();
+                    let cv = g.cv_of(id);
                     while g.current != id && !g.shutdown {
-                        g = s.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+                        g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
                     }
                     if g.shutdown {
                         // nunca chegou a correr: sai do mapa sem tocar no token.
@@ -548,9 +619,9 @@ impl Scheduler {
                 // SEM mexer no token, que continua com quem chamou `spawn`.
                 sched.lock().remove(id);
                 Err(format!(
-                    "{}: cannot create task thread: {e} — each spawn reserves {}MiB of stack (virtual); raise `ulimit -v` or reduce concurrent tasks",
+                    "{}: cannot create the `spawn` task: {}",
                     crate::codes::Code::E0575.as_str(),
-                    crate::eval::EVAL_STACK / (1024 * 1024)
+                    thread_spawn_failure(&e)
                 ))
             }
         }
@@ -570,7 +641,6 @@ impl Scheduler {
             }
             if g.chans[ch].buf.len() < g.chans[ch].accept_cap() {
                 g.chans[ch].buf.push_back(v);
-                self.cv.notify_all();
                 // Canal **unbuffered** (rendezvous): o `send` só conclui quando a
                 // mensagem é recebida — espera que o buffer esvazie (ou feche/aborte).
                 if g.chans[ch].cap == 0 {
@@ -602,7 +672,6 @@ impl Scheduler {
                 if c.closed && c.buf.is_empty() {
                     c.buf = VecDeque::new(); // fechado e drenado: devolve a memória do buffer
                 }
-                self.cv.notify_all();
                 return Some(v);
             }
             if g.chans[ch].closed {
@@ -631,7 +700,8 @@ impl Scheduler {
         if g.chans[ch].buf.is_empty() {
             g.chans[ch].buf = VecDeque::new(); // nada por ler: liberta já o buffer
         }
-        self.cv.notify_all();
+        // Sem notificação: quem espera neste canal só volta a correr quando o round-robin
+        // lhe passar o token (`give_token`) — mudar o canal não acorda ninguém.
         true
     }
 
@@ -639,23 +709,21 @@ impl Scheduler {
         let mut g = self.lock();
         g.remove(me);
         if g.shutdown {
-            // abandonada (main terminou) ou deadlock: ninguém espera o token.
-            self.cv.notify_all();
+            // abandonada (main terminou) ou deadlock: as outras já foram acordadas.
             return;
         }
         match Self::pick_next(&g, me) {
-            Some(n) => g.current = n,
+            Some(n) => g.give_token(n),
             None => {
                 // Nenhuma executável: se restam tarefas por terminar, é deadlock —
                 // EXCETO se alguma espera num recurso externo (`Wait::External`): um
                 // push de fora pode reanimá-la; o token fica NOBODY para ela o agarrar.
+                g.give_token(NOBODY);
                 if !g.tasks.is_empty() && !g.external_exists() {
-                    g.shutdown = true;
+                    g.shut_down();
                 }
-                g.current = NOBODY;
             }
         }
-        self.cv.notify_all();
     }
 
     /// Após depositar numa fila **unbuffered** (cap 0), completa o rendezvous:
@@ -693,24 +761,23 @@ impl Scheduler {
         me: usize,
     ) -> (MutexGuard<'a, Sched>, bool) {
         match Self::pick_next(&g, me) {
-            Some(n) => g.current = n,
+            Some(n) => g.give_token(n),
             None => {
                 // Ninguém executável. Se alguma tarefa espera num recurso externo
                 // (`Wait::External`), NÃO é deadlock: um push de fora pode reanimá-la
                 // e ela pode, por sua vez, desbloquear-nos (ex.: enviar no canal em
                 // que esperamos). Token fica NOBODY; esperamos como as outras.
                 if g.external_exists() {
-                    g.current = NOBODY;
+                    g.give_token(NOBODY);
                 } else {
-                    g.shutdown = true;
-                    self.cv.notify_all();
+                    g.shut_down();
                     return (g, false);
                 }
             }
         }
-        self.cv.notify_all();
+        let cv = g.cv_of(me);
         while g.current != me && !g.shutdown {
-            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         g.set_wait(me, Wait::None);
         if g.shutdown {
@@ -735,10 +802,10 @@ impl Scheduler {
         let Some(n) = Self::pick_next(&g, me) else {
             return true;
         };
-        g.current = n;
-        self.cv.notify_all();
+        g.give_token(n);
+        let cv = g.cv_of(me);
         while g.current != me && !g.shutdown {
-            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
         !g.shutdown
     }
@@ -755,11 +822,8 @@ impl Scheduler {
             return ExternalWaitOutcome::Shutdown;
         }
         g.set_wait(me, Wait::External);
-        match Self::pick_next(&g, me) {
-            Some(n) => g.current = n,
-            None => g.current = NOBODY,
-        }
-        self.cv.notify_all();
+        let next = Self::pick_next(&g, me).unwrap_or(NOBODY);
+        g.give_token(next);
         ExternalWaitOutcome::Proceed
     }
 
@@ -772,20 +836,23 @@ impl Scheduler {
     pub fn end_external_wait(&self, me: usize) -> ExternalWaitOutcome {
         let mut g = self.lock();
         g.set_wait(me, Wait::None);
-        loop {
+        let cv = g.cv_of(me);
+        g.returning.insert(me);
+        let out = loop {
             if g.shutdown {
-                return ExternalWaitOutcome::Shutdown;
+                break ExternalWaitOutcome::Shutdown;
             }
             if g.current == NOBODY {
-                g.current = me;
-                self.cv.notify_all();
-                return ExternalWaitOutcome::Proceed;
+                g.current = me; // agarra o token livre: ninguém mais o espera
+                break ExternalWaitOutcome::Proceed;
             }
             if g.current == me {
-                return ExternalWaitOutcome::Proceed;
+                break ExternalWaitOutcome::Proceed;
             }
-            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
+            g = cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        };
+        g.returning.remove(&me);
+        out
     }
 
     /// Próxima tarefa executável depois de `me` (round-robin determinista por ordem
@@ -847,7 +914,6 @@ impl Scheduler {
                 match op {
                     SelOp::Recv(ch) => {
                         if let Some(v) = g.chans[*ch].buf.pop_front() {
-                            self.cv.notify_all();
                             return SelResult::Recv(i, Some(v));
                         }
                         if g.chans[*ch].closed {
@@ -863,7 +929,6 @@ impl Scheduler {
                         let receivers = g.chans[*ch].recv_waiters;
                         if g.chans[*ch].select_send_ready(receivers) {
                             g.chans[*ch].buf.push_back(v.clone());
-                            self.cv.notify_all();
                             // Canal unbuffered: há um receptor à espera, que fica
                             // executável; completa o **rendezvous** (espera a receção),
                             // igual ao `c <- v` — mesma função (`rendezvous_wait`).
@@ -900,6 +965,24 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// E0575: o `EAGAIN` (tecto de threads) não pode mandar subir o `ulimit -v` —
+    /// era o conselho errado (10 000 tarefas vivas no macOS batem em
+    /// `kern.num_taskthreads`, não na memória). Só o `ENOMEM` fala da stack.
+    #[test]
+    fn e0575_nomeia_a_causa_real_da_recusa_da_thread() {
+        let eagain = thread_spawn_failure(&std::io::Error::from(std::io::ErrorKind::WouldBlock));
+        assert!(eagain.contains("thread limit"), "{eagain}");
+        assert!(eagain.contains("kern.num_taskthreads") && eagain.contains("ulimit -u"), "{eagain}");
+        assert!(!eagain.contains("ulimit -v"), "conselho errado para EAGAIN: {eagain}");
+
+        let enomem = thread_spawn_failure(&std::io::Error::from(std::io::ErrorKind::OutOfMemory));
+        assert!(enomem.contains("ulimit -v") && enomem.contains("MiB"), "{enomem}");
+        assert!(!enomem.contains("thread limit"), "{enomem}");
+
+        let other = thread_spawn_failure(&std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert!(!other.contains("ulimit"), "sem causa conhecida não se inventa remédio: {other}");
+    }
 
     /// producer→consumer: 1000 inteiros por um canal, ordem FIFO.
     #[test]

@@ -1,0 +1,36 @@
+// `select` com caso send num canal UNBUFFERED (`chan()`) segue o Go: o envio só está
+// pronto se houver um receptor À ESPERA. Antes, sem receptor, o `select` depositava a
+// mensagem e bloqueava no rendezvous — o `default` nunca corria (deadlock E0576).
+fn receptor(c, pronto, out) {
+    pronto <- true
+    let v = <- c
+    out <- v
+}
+
+fn main() {
+    let c = chan()
+
+    // 1) ninguém a receber: corre o `default` (e nada fica depositado no canal)
+    select {
+        case c <- 1: { print("enviou 1") }
+        default: { print("default: sem receptor") }
+    }
+
+    // 2) um receptor à espera: o caso send está pronto, mesmo com `default`
+    let pronto = chan(1)
+    let out = chan(2)
+    spawn receptor(c, pronto, out)
+    <- pronto
+    select {
+        case c <- 2: { print("enviou 2") }
+        default: { print("default") }
+    }
+    print(<- out)
+
+    // 3) sem `default`: o `select` espera que um receptor chegue
+    spawn receptor(c, pronto, out)
+    select {
+        case c <- 3: { print("enviou 3") }
+    }
+    print(<- out)
+}

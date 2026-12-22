@@ -1,0 +1,10 @@
+HTTP/1.1 201 Created
+content-type: application/json | x-metodo: POST | connection: keep-alive
+{"params":{"a":"1","b":"x y z"},"query":"a=1&b=x%20y+z","agente":"conf/1","corpo":"olá"}
+HTTP/1.1 200 OK application/x-demo [0, 255, 10]
+HTTP/1.1 404 Not Found content-length: 14 corpo: 0 bytes
+visita 1 | connection: close
+visita 2 | connection: close
+HTTP/1.1 500 Internal Server Error internal server error
+HTTP/1.1 400 Bad Request conflicting Content-Length headers | connection: close
+HTTP/1.1 404 Not Found não há /x | atrás do cliente lento em menos de 1 s: true

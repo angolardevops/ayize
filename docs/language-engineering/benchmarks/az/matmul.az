@@ -1,0 +1,23 @@
+// matmul ingénuo 120x120 sobre listas planas (o mesmo algoritmo em Rust e Go)
+fn main() {
+    let n = 120
+    let a = []
+    let b = []
+    for i in 0..n * n {
+        a.push((i % 13) * 1.0)
+        b.push((i % 7) * 1.0)
+    }
+    let c = []
+    for _i in 0..n * n { c.push(0.0) }
+    for i in 0..n {
+        for k in 0..n {
+            let aik = a[i * n + k]
+            for j in 0..n {
+                c[i * n + j] = c[i * n + j] + aik * b[k * n + j]
+            }
+        }
+    }
+    let mut s = 0.0
+    for v in c { s = s + v }
+    print(s)
+}

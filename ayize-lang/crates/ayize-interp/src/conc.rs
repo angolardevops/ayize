@@ -585,6 +585,72 @@ pub fn spawn(fn_name: &str, args: &[Value]) -> Result<(), String> {
     })?
 }
 
+/// O id da tarefa que corre nesta thread (0 = `main`, e fora do escalonador).
+pub fn current_task_id() -> usize {
+    EXEC.with(|e| e.borrow().as_ref().map(|x| x.ctx.id).unwrap_or(0))
+}
+
+/// `true` se o código corre DENTRO do escalonador (com o token): é aí que [`spawn_native`] pode
+/// criar tarefas. Fora dele (REPL, workers `parallel.*`, dentro de [`blocking`]) é `false`.
+pub fn in_scheduler() -> bool {
+    !OUTSIDE_TOKEN.with(|o| o.get()) && EXEC.with(|e| e.borrow().is_some())
+}
+
+/// `true` se `name` é uma função de TOPO do programa em execução — a única coisa que uma
+/// tarefa nova consegue resolver (constrói o seu próprio env a partir do programa).
+pub fn is_top_level_fn(name: &str) -> bool {
+    EXEC.with(|e| e.borrow().as_ref().is_some_and(|x| x.program.functions.iter().any(|f| f.name == name)))
+}
+
+/// `true` quando a `main` já terminou: o processo está a sair e as tarefas que restam são
+/// abandonadas (como goroutines) — um erro que venha daí não é para mostrar.
+pub fn main_exited() -> bool {
+    EXEC.with(|e| e.borrow().as_ref().is_some_and(|x| x.ctx.main_exited()))
+}
+
+/// O `spawn` para código NATIVO que chama de volta uma função `.az`: corre `body` numa tarefa
+/// nova do escalonador, com o env do programa construído nessa tarefa e a função de topo
+/// `fn_name` resolvida nele (é o `Value` que `body` recebe).
+///
+/// PORQUÊ: o `http.serve` precisa de uma tarefa por ligação, e o handler é uma closure `Rc` que
+/// não atravessa threads. Como o `spawn` normal, o que atravessa é o NOME; a tarefa refaz o env.
+/// `body` gere os seus próprios erros (uma ligação que falha não é uma tarefa falhada).
+/// Se o SO recusar a thread, `body` é largado sem correr e o erro (E0575) volta a quem chama.
+pub fn spawn_native<F>(fn_name: &str, body: F) -> Result<(), String>
+where
+    F: FnOnce(Value) + Send + 'static,
+{
+    let name = fn_name.to_string();
+    with_ctx(|e| {
+        let program = e.program.clone();
+        let base = e.base.clone();
+        if !program.functions.iter().any(|f| f.name == name) {
+            return Err(format!("{}: unknown top-level function `{name}`", Code::E0575.as_str()));
+        }
+        Scheduler::spawn(&e.ctx.sched, move |child| {
+            let sched = child.sched.clone();
+            set_exec(ExecCtx { ctx: child, program: program.clone(), base: base.clone() });
+            match build_env(&program, base.as_deref()) {
+                Ok(env) => {
+                    match crate::lookup(&env, &name) {
+                        Some(f) => body(f),
+                        None => {
+                            eprintln!("error in task for `{name}`: function not found at run");
+                            sched.record_failure();
+                        }
+                    }
+                    teardown_env(&env, &program);
+                }
+                Err(e) => {
+                    eprintln!("error in task for `{name}`: could not build env: {e}");
+                    sched.record_failure();
+                }
+            }
+            clear_exec();
+        })
+    })?
+}
+
 /// Parte os ciclos `Rc` do env de uma tarefa que terminou. As funções de topo são
 /// closures que capturam o env global onde estão definidas (env → closure → env):
 /// sem isto, CADA `spawn` vazava o env inteiro do programa (60k `spawn` sequenciais

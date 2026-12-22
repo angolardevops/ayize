@@ -155,6 +155,11 @@ impl Parser {
         ParseError { msg: msg.to_string(), span: self.prev_span() }
     }
 
+    /// Erro apontado a um span guardado antes (ex.: o `@` de uma anotação).
+    fn error_at(&self, span: &Span, msg: &str) -> ParseError {
+        ParseError { msg: msg.to_string(), span: span.clone() }
+    }
+
     fn error(&self, msg: &str) -> ParseError {
         let span = self
             .toks
@@ -319,15 +324,18 @@ impl Parser {
             Some(Token::Question) => Ok(Type::Optional(Box::new(self.parse_type()?))),
             Some(Token::Ident(s)) => {
                 // Argumentos genéricos opcionais: `Result<int, string>`, `Option<T>`,
-                // `Foo<A, B>` — parseados e ignorados (tipagem gradual).
+                // `Foo<A, B>` — guardados em `Type::Applied` (para o formatter), mas
+                // verificados como o nome sozinho (genéricos apagados).
                 if self.eat(&Token::Lt) {
+                    let mut args = Vec::new();
                     loop {
-                        self.parse_type()?;
+                        args.push(self.parse_type()?);
                         if !self.eat(&Token::Comma) {
                             break;
                         }
                     }
                     self.expect(Token::Gt)?;
+                    return Ok(Type::Applied(s, args));
                 }
                 Ok(Type::Named(s))
             }
@@ -801,5 +809,39 @@ mod tests {
             "let z = 1\n".repeat(5_000)
         );
         assert!(parse(&wide).is_ok());
+    }
+
+    #[test]
+    fn nomes_dentro_de_interpolacao_tem_span_absoluto() {
+        // Antes, o trecho `${...}` era re-lexado à parte e os spans saíam relativos a ele:
+        // um E0425 sobre `zz` apontava à linha 1, coluna 0 do ficheiro.
+        let src = "let s = \"café ${n + zz} e ${\"in ${yy}\"}\"";
+        let e = match Parser::new(ayize_lexer::tokenize(src).unwrap()).parse_stmt().unwrap() {
+            Stmt::Let { value, .. } => value,
+            other => panic!("esperava let, veio {other:?}"),
+        };
+        let mut idents = Vec::new();
+        fn walk(e: &Expr, out: &mut Vec<(String, Span)>) {
+            match e {
+                Expr::Ident(n, sp) => out.push((n.clone(), sp.clone())),
+                Expr::Binary { left, right, .. } => {
+                    walk(left, out);
+                    walk(right, out);
+                }
+                Expr::Interp(parts) => {
+                    for p in parts {
+                        if let InterpPart::Expr(x) = p {
+                            walk(x, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        walk(&e, &mut idents);
+        assert_eq!(idents.len(), 3, "{idents:?}");
+        for (name, sp) in idents {
+            assert_eq!(&src[sp.clone()], name, "span de `{name}` não aponta ao nome: {sp:?}");
+        }
     }
 }

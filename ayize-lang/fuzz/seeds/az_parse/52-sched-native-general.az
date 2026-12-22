@@ -1,0 +1,67 @@
+// A regra GERAL para as operações nativas (auditoria 2026-12): qualquer função de módulo,
+// método O(n) de lista/string/conjunto/mapa ou método de um objecto de dados sobre ≥ 2^21
+// elementos/bytes, sem nada que possa chamar código `.az`, corre fora do token do
+// escalonador — as outras tarefas avançam. As operações O(1) (`len`, `first`, …) ficam no
+// token mesmo sobre dados enormes: não são um ponto de troca de tarefa.
+import json
+import linalg
+import regex
+
+fn vigia(arranque, feito) {
+    let n = <- arranque
+    feito <- n + 1
+}
+
+fn espreita(feito, o_que) {
+    select {
+        case v = <- feito: {
+            print(o_que, "não bloqueou a vigia:", v)
+        }
+        default: {
+            print(o_que, "ficou no token")
+        }
+    }
+}
+
+// Põe uma vigia pronta e devolve o canal onde ela responde.
+fn prepara(n) {
+    let arranque = chan(1)
+    let feito = chan(1)
+    spawn vigia(arranque, feito)
+    arranque <- n
+    return feito
+}
+
+fn main() {
+    let n = 2097153
+    let xs = linalg.full([n], 1.0).to_list()
+    let texto = "ab".repeat(1100000)
+
+    let f1 = prepara(1)
+    let ordenada = xs.sort()
+    espreita(f1, "list.sort")
+    print(len(ordenada))
+
+    let f2 = prepara(2)
+    let maiusc = texto.upper()
+    espreita(f2, "str.upper")
+    print(maiusc.slice(0, 4))
+
+    let f3 = prepara(3)
+    let js = json.to_string(xs)
+    espreita(f3, "json.to_string")
+    print(js.slice(0, 9))
+
+    let re = regex.new("b")?
+    let f4 = prepara(4)
+    let achados = re.find_all(texto)
+    espreita(f4, "Regex.find_all")
+    print(len(achados))
+
+    // O(1) sobre dados enormes: fica no token (a vigia só corre no próximo ponto de troca).
+    let f5 = prepara(5)
+    let k = len(xs) + len(str(xs.first()))
+    espreita(f5, "len/first")
+    print(k)
+    print(<- f5)
+}

@@ -1,0 +1,33 @@
+// Orçamento global de passos do motor de regex (auditoria 2026-12).
+//
+// Cada operação (`is_match`, `find`, `captures`, `find_all`, `replace_all`, `split`) tem
+// um orçamento proporcional a (len(texto) + 1) × len(programa compilado), com um piso
+// fixo. Uma só passagem da Pike VM nunca o esgota; o que ele trava é a repetição de
+// procuras que re-varrem o texto: `.*b|a` sobre 200 000 "a" faria ~10¹¹ passos em
+// `find_all`. Aí a operação falha com o erro de runtime E0588 — nunca uma lista
+// truncada em silêncio (esse caminho está nos testes do interpretador, porque um erro
+// de runtime termina o programa). Aqui: os usos normais ficam exactamente iguais.
+import regex
+
+fn main() {
+    // Extracção e limpeza num log de ~260 KiB: os resultados são os de sempre.
+    let linha = "2026-12-21 GET /api/v1/items?id=12345 200 12ms user=ana@kaeso.co\n"
+    let log = linha.repeat(4000)
+    let num = regex.new("\\d+")?
+    print(len(num.find_all(log)))
+    let email = regex.new("[a-z]+@[a-z]+\\.[a-z]+")?
+    print(len(email.find_all(log)))
+    print(len(regex.new("\\s+")?.split(log)))
+    let datas = regex.new("\\d{4}-\\d{2}-\\d{2}")?.replace_all(log, "D")
+    print(len(datas))
+    print(len(regex.new("x*")?.replace_all(log, "")) == len(log))
+
+    // O padrão patológico: num texto curto o trabalho fica abaixo do piso e passa;
+    // uma só procura (find/captures/is_match) é linear mesmo num texto enorme.
+    let mau = regex.new(".*b|a")?
+    print(len(mau.find_all("a".repeat(500))))
+    let grande = "a".repeat(200000)
+    print(mau.find(grande))
+    print(mau.captures(grande))
+    print(mau.is_match(grande))
+}

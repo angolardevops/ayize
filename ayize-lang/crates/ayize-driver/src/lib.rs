@@ -101,6 +101,7 @@ fn analyse_inner(src: &str) -> Result<Vec<Diagnostic>, DriverError> {
     diags.extend(ayize_sema::run_source_lints(src));
     // Conformâncias declaradas (`type T : Contract`): contrato existe + é satisfeito.
     diags.extend(ayize_sema::check_contracts(&prog));
+    diags.extend(ayize_sema::check_generics(&prog));
     // Verificação de tipos (H4): gradual — só mismatches demonstráveis (1 + "x",
     // let t: int = nil). Identificadores são `Dyn`, por isso código dinâmico passa.
     // O span do TypeDiag (statement onde o mismatch foi provado) segue intacto:
@@ -432,7 +433,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let mut s = stream.expect("servidor não arrancou");
-        s.write_all(b"GET /x HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        s.write_all(b"GET /x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").unwrap();
         let mut resp = String::new();
         s.read_to_string(&mut resp).unwrap();
         assert!(resp.contains("200"), "sem 200: {resp}");

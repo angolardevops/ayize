@@ -1,0 +1,4 @@
+tcp: 20 respostas; eco:cliente-0 … eco:cliente-9
+udp: datagrama
+recv sem dados → Err (timeout)
+dial a uma porta fechada → Err

@@ -107,8 +107,10 @@ pub fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
 }
 
 /// Faz o parse de uma resposta HTTP crua → `(status, corpo)`. Descodifica
-/// `Transfer-Encoding: chunked` (antes era devolvido em bruto, corrompendo o corpo).
-pub fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
+/// `Transfer-Encoding: chunked` (antes era devolvido em bruto, corrompendo o corpo). O
+/// corpo vem em BYTES: uma conversão para texto com perdas estragava ficheiros binários
+/// (imagens, protobuf, gzip) sem erro nenhum.
+pub fn parse_response(raw: &[u8]) -> Result<(u16, Vec<u8>), String> {
     // Separa cabeçalho/corpo nos BYTES (o corpo pode não ser UTF-8 limpo).
     let sep = raw.windows(4).position(|w| w == b"\r\n\r\n");
     let (head_b, body_b): (&[u8], &[u8]) = match sep {
@@ -132,11 +134,11 @@ pub fn parse_response(raw: &[u8]) -> Result<(u16, String), String> {
     } else {
         body_b[..check_content_length(&head, body_b)?].to_vec()
     };
-    Ok((code, String::from_utf8_lossy(&body).to_string()))
+    Ok((code, body))
 }
 
-/// `(status, cabeçalhos, corpo)` de uma resposta HTTP.
-pub type FullResponse = (u16, Vec<(String, String)>, String);
+/// `(status, cabeçalhos, corpo em bytes)` de uma resposta HTTP.
+pub type FullResponse = (u16, Vec<(String, String)>, Vec<u8>);
 
 /// Como `parse_response`, mas devolve também os **cabeçalhos** da resposta
 /// `(status, headers, corpo)`. Nomes de cabeçalho preservados como vêm.
@@ -158,7 +160,7 @@ pub fn parse_response_full(raw: &[u8]) -> Result<FullResponse, String> {
     } else {
         body_b[..check_content_length(&head, body_b)?].to_vec()
     };
-    Ok((code, headers, String::from_utf8_lossy(&body).to_string()))
+    Ok((code, headers, body))
 }
 
 /// Descodifica um corpo `Transfer-Encoding: chunked`: sequência de
@@ -187,12 +189,12 @@ fn decode_chunked(mut b: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 /// `GET url` com defesa SSRF + timeouts + limite de corpo (defaults de `netsec`).
-pub fn get(url: &str, limits: &crate::netsec::Limits) -> Result<(u16, String), String> {
+pub fn get(url: &str, limits: &crate::netsec::Limits) -> Result<(u16, Vec<u8>), String> {
     request("GET", url, None, limits)
 }
 
 /// `POST url` com `body` (e `content_type`), seguro por omissão.
-pub fn post(url: &str, content_type: &str, body: &str, limits: &crate::netsec::Limits) -> Result<(u16, String), String> {
+pub fn post(url: &str, content_type: &str, body: &[u8], limits: &crate::netsec::Limits) -> Result<(u16, Vec<u8>), String> {
     request("POST", url, Some((content_type, body)), limits)
 }
 
@@ -224,9 +226,9 @@ fn tls_wrap(
 fn request(
     method: &str,
     url: &str,
-    body: Option<(&str, &str)>,
+    body: Option<(&str, &[u8])>,
     limits: &crate::netsec::Limits,
-) -> Result<(u16, String), String> {
+) -> Result<(u16, Vec<u8>), String> {
     let headers: Vec<(String, String)> = match body {
         Some((ct, _)) => vec![("Content-Type".to_string(), ct.to_string())],
         None => Vec::new(),
@@ -252,8 +254,8 @@ fn build_request(
     host: &str,
     path: &str,
     headers: &[(String, String)],
-    body: Option<&str>,
-) -> Result<String, String> {
+    body: Option<&[u8]>,
+) -> Result<Vec<u8>, String> {
     validate_request_parts(method, headers)?;
     let has = |name: &str| headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
     let mut req = format!("{method} {path} HTTP/1.1\r\n");
@@ -275,10 +277,11 @@ fn build_request(
         req.push_str(&format!("{k}: {v}\r\n"));
     }
     req.push_str("\r\n");
+    let mut out = req.into_bytes();
     if let Some(b) = body {
-        req.push_str(b);
+        out.extend_from_slice(b);
     }
-    Ok(req)
+    Ok(out)
 }
 
 /// `token` do RFC 9110 (nomes de método e de cabeçalho).
@@ -337,13 +340,13 @@ pub fn request_full(
     method: &str,
     url: &str,
     headers: &[(String, String)],
-    body: Option<&str>,
+    body: Option<&[u8]>,
     limits: &crate::netsec::Limits,
 ) -> Result<FullResponse, String> {
     validate_request_parts(method, headers)?;
     let (mut stream, host, path) = connect(url, limits)?;
     let req = build_request(method, &host, &path, headers, body)?;
-    stream.write_all(req.as_bytes()).map_err(|e| e.to_string())?;
+    stream.write_all(&req).map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -367,7 +370,7 @@ pub fn stream_sse(
     method: &str,
     url: &str,
     headers: &[(String, String)],
-    body: Option<&str>,
+    body: Option<&[u8]>,
     limits: &crate::netsec::Limits,
     on_event: &mut dyn FnMut(&str) -> Result<bool, String>,
 ) -> Result<u16, String> {
@@ -377,7 +380,7 @@ pub fn stream_sse(
     if !hdrs.iter().any(|(k, _)| k.eq_ignore_ascii_case("accept")) {
         hdrs.push(("Accept".to_string(), "text/event-stream".to_string()));
     }
-    stream.write_all(build_request(method, &host, &path, &hdrs, body)?.as_bytes()).map_err(|e| e.to_string())?;
+    stream.write_all(&build_request(method, &host, &path, &hdrs, body)?).map_err(|e| e.to_string())?;
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -568,21 +571,37 @@ mod tests {
         let raw = b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nX-Req-Id: abc\r\n\r\n{\"ok\":true}";
         let (status, headers, body) = parse_response_full(raw).unwrap();
         assert_eq!(status, 201);
-        assert_eq!(body, "{\"ok\":true}");
+        assert_eq!(body, b"{\"ok\":true}");
         assert!(headers.iter().any(|(k, v)| k == "Content-Type" && v == "application/json"));
         assert!(headers.iter().any(|(k, v)| k == "X-Req-Id" && v == "abc"));
+    }
+
+    /// Regressão: o corpo vinha por `from_utf8_lossy` e um byte inválido em UTF-8 virava
+    /// `U+FFFD` — um PNG ou um gzip chegavam estragados, sem erro.
+    #[test]
+    fn corpo_binario_chega_intacto() {
+        let binario: Vec<u8> = (0..=255u8).chain([0x89, b'P', b'N', b'G', 0xff, 0xfe]).collect();
+        let mut raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", binario.len()).into_bytes();
+        raw.extend_from_slice(&binario);
+        assert_eq!(parse_response(&raw).unwrap().1, binario);
+        assert_eq!(parse_response_full(&raw).unwrap().2, binario);
+        let pedido = build_request("POST", "h", "/up", &[], Some(&binario)).unwrap();
+        assert!(pedido.ends_with(&binario), "o corpo do pedido também vai em bytes");
+        let cabecalho = String::from_utf8_lossy(&pedido[..pedido.len() - binario.len()]).to_string();
+        assert!(cabecalho.contains(&format!("Content-Length: {}\r\n", binario.len())), "{cabecalho}");
     }
 
     #[test]
     fn build_request_sobrepoe_e_default() {
         // sem cabeçalhos → defaults (Host/Connection/User-Agent); com corpo → Content-Length.
-        let r = build_request("POST", "h", "/x", &[("Content-Type".into(), "application/json".into())], Some("ab")).unwrap();
+        let r = build_request("POST", "h", "/x", &[("Content-Type".into(), "application/json".into())], Some(b"ab")).unwrap();
+        let r = String::from_utf8(r).unwrap();
         assert!(r.starts_with("POST /x HTTP/1.1\r\n"));
         assert!(r.contains("Host: h\r\n") && r.contains("User-Agent: ayize\r\n"));
         assert!(r.contains("Content-Length: 2\r\n") && r.contains("Content-Type: application/json\r\n"));
         assert!(r.ends_with("\r\nab"));
         // User-Agent personalizado SUBSTITUI o default (não duplica).
-        let r2 = build_request("GET", "h", "/", &[("User-Agent".into(), "meu/1".into())], None).unwrap();
+        let r2 = String::from_utf8(build_request("GET", "h", "/", &[("User-Agent".into(), "meu/1".into())], None).unwrap()).unwrap();
         assert!(r2.contains("User-Agent: meu/1\r\n") && !r2.contains("User-Agent: ayize"));
     }
 
@@ -608,7 +627,7 @@ mod tests {
         assert!(parse_response_full(raw).is_err());
         // bytes a mais além do Content-Length são descartados.
         let (_, body) = parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokEXTRA").unwrap();
-        assert_eq!(body, "ok");
+        assert_eq!(body, b"ok");
         assert!(parse_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nokk").is_err());
     }
 
@@ -641,7 +660,7 @@ mod tests {
         let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nola mundo";
         let (status, body) = parse_response(raw).unwrap();
         assert_eq!(status, 200);
-        assert_eq!(body, "ola mundo");
+        assert_eq!(body, b"ola mundo");
         let (s404, _) = parse_response(b"HTTP/1.1 404 Not Found\r\n\r\n").unwrap();
         assert_eq!(s404, 404);
     }
@@ -653,7 +672,7 @@ mod tests {
                     4\r\nWiki\r\n5\r\npedia\r\ne\r\n in\r\n\r\nchunks.\r\n0\r\n\r\n";
         let (status, body) = parse_response(raw).unwrap();
         assert_eq!(status, 200);
-        assert_eq!(body, "Wikipedia in\r\n\r\nchunks.");
+        assert_eq!(body, b"Wikipedia in\r\n\r\nchunks.");
     }
 
     #[test]
