@@ -182,6 +182,8 @@ fn native_binary_matches_interpreter() {
         // `bytes` (AEP-0041 F4): o mesmo `.out` do interpretador, e um programa SEM stdlib, que tem na
         // mesma de ligar a ponte.
         include_str!("../../../conformance/67-bytes-nativo.az"),
+        // temporários vivos através dos blocos abertos a meio de uma expressão (ver o `.az`).
+        include_str!("../../../conformance/68-temporarios-entre-blocos.az"),
         "fn main() { let b = b\"ab\\xff\"  print(b)  print(b[1..3] == b\"b\\xff\") }\n",
     ];
 
@@ -303,6 +305,70 @@ fn native_string_loop_stress_no_crash_bounded_rss() {
                 eprintln!("native stress max RSS: {kb} KiB (bounded)");
             }
         }
+    }
+
+    let _ = std::fs::remove_file(&src_path);
+    let _ = std::fs::remove_file(&bin_path);
+}
+
+/// O RSS máximo de `bin` em KiB, ou `None` se não houver `/usr/bin/time`. O GNU (`-v`) reporta em
+/// KiB; o do macOS (`-l`) em bytes.
+fn max_rss_kib(bin: &std::path::Path) -> Option<u64> {
+    let mac = cfg!(target_os = "macos");
+    let out = Command::new("/usr/bin/time").arg(if mac { "-l" } else { "-v" }).arg(bin).output().ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let line = stderr.lines().find(|l| l.to_lowercase().contains("maximum resident set size"))?;
+    let n: u64 = line.split(|c: char| !c.is_ascii_digit()).find(|t| !t.is_empty())?.parse().ok()?;
+    Some(if mac { n / 1024 } else { n })
+}
+
+/// Um ciclo longo com temporários que atravessam blocos, no ramo de sucesso e no de erro: não
+/// crasha nem faz crescer a memória. Uma só string perdida por volta já passaria o tecto.
+#[test]
+fn native_temporaries_across_blocks_bounded_rss() {
+    if !cfg!(feature = "jit") {
+        eprintln!("feature `jit` desligada — a saltar");
+        return;
+    }
+    let bin = env!("CARGO_BIN_EXE_ayize");
+    let dir = std::env::temp_dir();
+    let src_path = dir.join("ayize_aot_xblk_stress.az");
+    let bin_path = dir.join("ayize_aot_xblk_stress.bin");
+    let src = r#"enum E { A(string), B }
+fn g(n: int) { if n % 2 == 0 { return Err("e") } return Ok(n) }
+fn h(a: string, n: int) -> int { return a.len() + n * 0 }
+fn flag(a: string, b: bool) -> int { if b { return a.len() } return 0 }
+fn cat(a: string, b: string) -> string { return a + b }
+fn attempt(q: string, n: int) { return Ok(h("a long enough prefix to be seen in the RSS: " + q, g(n)?)) }
+fn main() {
+  let q = "z"
+  let mut i = 0
+  let mut t = 0
+  while i < 600000 {
+    if is_ok(attempt(q, i)) { t = t + 1 }
+    t = t + flag("ab" + q, i > 5 && "a" + q == "az")
+    t = t + h("ab" + q, unwrap_or(g(i), 0))
+    t = t + cat("ab" + q, match A("k") { A(s) => s + q, B => "b" }).len()
+    i = i + 1
+  }
+  print(t)
+}
+"#;
+    std::fs::write(&src_path, src).unwrap();
+    let build = Command::new(bin)
+        .args(["build", "--native"])
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .expect("failed to launch ayize build --native");
+    assert!(build.status.success(), "native build failed:\n{}", String::from_utf8_lossy(&build.stderr));
+
+    let run = Command::new(&bin_path).output().expect("failed to run the native binary");
+    assert!(run.status.success(), "crashed ({:?}) — possible double-free/UAF", run.status);
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "6899982");
+    if let Some(kib) = max_rss_kib(&bin_path) {
+        assert!(kib < 24 * 1024, "RSS not bounded: {kib} KiB (expected < 24 MiB) — leak?");
     }
 
     let _ = std::fs::remove_file(&src_path);
