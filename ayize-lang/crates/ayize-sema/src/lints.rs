@@ -193,7 +193,10 @@ pub fn run_source_lints(src: &str) -> Vec<Diagnostic> {
 
 /// Uma função devolve `Result` se a sua anotação de retorno é `Result<...>`.
 fn returns_result(f: &Function) -> bool {
-    matches!(&f.ret, Some(ayize_parser::ast::Type::Named(n)) if n == "Result")
+    matches!(
+        &f.ret,
+        Some(ayize_parser::ast::Type::Named(n) | ayize_parser::ast::Type::Applied(n, _)) if n == "Result"
+    )
 }
 
 fn lint_function(f: &Function, result_fns: &HashSet<&str>, out: &mut Vec<Diagnostic>) {

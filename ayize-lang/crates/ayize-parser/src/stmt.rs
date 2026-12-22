@@ -42,10 +42,45 @@ impl Parser {
     }
 
     /// Como `parse_function`, mas com o doc-comment já recolhido pelo chamador.
+    /// `<T, U: Show + Eq>` opcional depois do nome de uma declaração. Vazio se não houver
+    /// `<`. Nomes repetidos são erro (dois `T` na mesma lista seriam ambíguos).
+    fn parse_type_params(&mut self) -> Result<Vec<TypeParam>, ParseError> {
+        let mut out: Vec<TypeParam> = Vec::new();
+        if !self.eat(&Token::Lt) {
+            return Ok(out);
+        }
+        while self.peek() != Some(&Token::Gt) {
+            let span = self.cur_span();
+            let name = self.ident()?;
+            if out.iter().any(|t| t.name == name) {
+                return Err(self.error_prev(&format!("type parameter `{name}` is declared twice")));
+            }
+            let mut bounds = Vec::new();
+            if self.eat(&Token::Colon) {
+                loop {
+                    bounds.push(self.ident()?);
+                    if !self.eat(&Token::Plus) {
+                        break;
+                    }
+                }
+            }
+            out.push(TypeParam { name, bounds, span });
+            if !self.eat(&Token::Comma) {
+                break;
+            }
+        }
+        self.expect(Token::Gt)?;
+        if out.is_empty() {
+            return Err(self.error_prev("empty type parameter list `<>` — remove it or name a parameter"));
+        }
+        Ok(out)
+    }
+
     pub fn parse_function_with_doc(&mut self, doc: Option<String>) -> Result<Function, ParseError> {
         self.expect(Token::Fn)?;
         let name_span = self.cur_span();
         let name = self.ident()?;
+        let type_params = self.parse_type_params()?;
         self.expect(Token::LParen)?;
 
         let mut params = Vec::new();
@@ -73,6 +108,7 @@ impl Parser {
         Ok(Function {
             name,
             name_span,
+            type_params,
             params,
             ret,
             body,
@@ -533,6 +569,7 @@ impl Parser {
             prog.functions.push(Function {
                 name: "main".to_string(),
                 name_span: 0..0, // sintético: não existe na fonte
+                type_params: Vec::new(),
                 params: Vec::new(),
                 ret: None,
                 // Corpo de topo (modo script), sem chavetas: `close_line = 0`. Os
@@ -646,6 +683,7 @@ impl Parser {
         self.expect(Token::Enum)?;
         let name_span = self.cur_span();
         let name = self.ident()?;
+        let type_params = self.parse_type_params()?;
         self.expect(Token::LBrace)?;
         let mut variants = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
@@ -664,7 +702,7 @@ impl Parser {
             self.eat(&Token::Comma); // separador opcional
         }
         self.expect(Token::RBrace)?;
-        Ok(EnumDecl { name, name_span, variants, doc })
+        Ok(EnumDecl { name, name_span, type_params, variants, doc })
     }
 
     /// `contract Nome { fn metodo(self, ...) [-> Tipo] ... }` (assinaturas, sem corpo).
@@ -722,6 +760,7 @@ impl Parser {
         self.expect(Token::Struct)?;
         let name_span = self.cur_span();
         let name = self.ident()?;
+        let type_params = self.parse_type_params()?;
         self.expect(Token::LBrace)?;
         let mut fields = Vec::new();
         while self.peek() != Some(&Token::RBrace) && self.peek().is_some() {
@@ -737,7 +776,7 @@ impl Parser {
             self.eat(&Token::Comma);
         }
         self.expect(Token::RBrace)?;
-        Ok(StructDecl { name, name_span, fields, annotations, doc })
+        Ok(StructDecl { name, name_span, type_params, fields, annotations, doc })
     }
 
     /// `impl [Contrato for] Tipo { fn metodo(self, ...) { ... } }`.
@@ -747,11 +786,14 @@ impl Parser {
         // Distinguir `impl Contrato for Tipo` de `impl Tipo { ... }`
         // Estratégia: parsear o primeiro ident; se o próximo for `for`, é um contrato.
         let first = self.ident()?;
-        let (contract, for_type) = if self.eat(&Token::For) {
+        // `impl Caixa<T> { .. }` / `impl Show for Caixa<T> { .. }`: os `T` ficam em
+        // escopo nos métodos (só nomes aqui; os bounds declaram-se no `struct`).
+        let (contract, for_type, type_params) = if self.eat(&Token::For) {
             let ty = self.ident()?;
-            (Some(first), ty)
+            (Some(first), ty, self.parse_type_params()?)
         } else {
-            (None, first)
+            let tps = self.parse_type_params()?;
+            (None, first, tps)
         };
         self.expect(Token::LBrace)?;
         let mut methods = Vec::new();
@@ -768,7 +810,7 @@ impl Parser {
             }
         }
         self.expect(Token::RBrace)?;
-        Ok(ImplBlock { contract, for_type, methods, doc, span })
+        Ok(ImplBlock { contract, for_type, type_params, methods, doc, span })
     }
 
     /// `model Nome { campo: expr, ... }` — tipo AI de primeira classe.
