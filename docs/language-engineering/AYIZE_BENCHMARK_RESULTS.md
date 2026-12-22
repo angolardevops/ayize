@@ -176,32 +176,36 @@ Não há afirmações sobre o interpretador nem sobre o `tensor`, que é uma com
 
 10 rondas × 5 s por servidor e modo, com um servidor fresco em cada ronda e 1 s de aquecimento.
 O gerador de carga é Go e corre na mesma máquina. Zero erros em todas as medições. O binário
-`ayize` é o release {nm['ayize_version']} sem jit, commit `{nm['commit'][:8]}`. Dados:
+`ayize` é o release 0.52.0 sem jit, commit `d91e05d1`: o `main` depois da
+[#509](https://github.com/angolardevops/ayize/pull/509), que escreve a resposta sem largar o token.
+Durante a corrida, a carga de fundo da máquina teve mediana de ≈ 60 % de CPU, mas passou de 300 % em
+7 das 74 amostras (até ≈ 810 %). Dados:
 [`results/2026-12-22-m5pro-net.json`](benchmarks/results/2026-12-22-m5pro-net.json).
-Durante esta corrida, outra tarefa na máquina usava ≈ 7 núcleos, e os IC do Go e do Rust também
-alargaram.
 
 | | Ayize `http.serve` | Go `net/http` | Rust std |
 |---|---:|---:|---:|
-| keep-alive, c=32: req/s (mediana [IC 95 %]) | 62 142 [49 705–71 795] | 109 220 [98 456–110 986] | 140 902 [136 098–143 295] |
-| keep-alive, c=32: p99 | 0,9 ms | 0,7 ms | 0,4 ms |
-| keep-alive, c=32: RSS do servidor | 17,9 MiB | 24,9 MiB | 2,7 MiB |
-| keep-alive, c=256: req/s (mediana [IC 95 %]) | 58 365 [44 390–60 304] | 139 709 [127 101–145 069] | 136 615 [123 059–150 126] |
-| keep-alive, c=256: p99 | 6,9 ms | 4,1 ms | 3,1 ms |
-| keep-alive, c=256: RSS do servidor | 27,9 MiB | 31,9 MiB | 8,2 MiB |
+| keep-alive, c=32: req/s (mediana [IC 95 %]) | 96 355 [95 271–98 144] | 111 127 [110 176–112 192] | 146 615 [142 536–147 090] |
+| keep-alive, c=32: p99 | 0,5 ms | 0,7 ms | 0,4 ms |
+| keep-alive, c=32: RSS do servidor | 17,8 MiB | 24,8 MiB | 2,7 MiB |
+| keep-alive, c=256: req/s (mediana [IC 95 %]) | 69 080 [52 553–80 841] | 145 844 [145 223–147 634] | 145 538 [141 017–148 981] |
+| keep-alive, c=256: p99 | 6,2 ms | 4,0 ms | 2,9 ms |
+| keep-alive, c=256: RSS do servidor | 27,9 MiB | 32,0 MiB | 8,2 MiB |
 
-- **Keep-alive duplicou o débito.** Depois da [#494](https://github.com/angolardevops/ayize/pull/494),
-  o `http.serve` passou de ≈ 27 000 req/s sem keep-alive ([§7](#7-rede-http-hello)) para ≈ 58 000 a
-  62 000 req/s. Numa corrida anterior, com a máquina calma, chegou a 72 700 req/s com c=32.
-- **Continua atrás.** Fica a ≈ 0,4–0,6× do Go e a ≈ 0,4× do Rust std. O p99 com c=256 é ≈ 1,7× o
-  do Go.
-- **Porque varia tanto** ([§8.2](#82-a-queda-de-débito-com-256-ligações)): cada pedido larga e retoma o
-  token do escalonador duas vezes, e só uma tarefa corre `.az` de cada vez.
-- **Memória.** O servidor usa menos memória do que o Go (≈ 0,72× com c=32 e ≈ 0,88× com c=256), mas
-  muito mais do que o Rust std (≈ 3,4–6,6×).
+- **Evolução do débito com c=32:** ≈ 27 000 req/s sem keep-alive ([§7](#7-rede-http-hello)) → ≈ 58 000
+  a 62 000 com keep-alive ([#494](https://github.com/angolardevops/ayize/pull/494)) → **≈ 96 000**
+  depois da #509.
+- **Com c=32, perto do Go:** 0,87× o débito do Go e 0,66× o do Rust std. O p99 (502 µs) é **menor**
+  do que o do Go (714 µs), sem sobreposição dos IC.
+- **Com c=256, continua atrás e variável:** 0,47× o Go e o Rust std, e as rondas vão de 28 600 a
+  88 300 req/s. Uma ronda teve p99 de 36 ms. Ver [§8.2](#82-a-queda-de-débito-com-256-ligações).
+- **Memória:** o servidor usa menos do que o Go (0,72× com c=32 e 0,87× com c=256), mas muito mais
+  do que o Rust std (≈ 3,4–6,6×).
 
-**Afirmações verificadas:** 4. O RSS é menor do que o do Go nos dois modos, e o débito é pelo menos
-0,3× o do Go. Esta segunda é um chão contra regressões, não uma vantagem.
+**Afirmações verificadas:** 5.
+- O RSS é menor do que o do Go nos dois modos.
+- O p99 com c=32 é menor do que o do Go.
+- O débito é pelo menos 0,6× o do Go com c=32 e 0,3× com c=256. São chãos contra regressões, não
+  vantagens.
 
 ### 8.2 A queda de débito com 256 ligações
 
@@ -218,7 +222,9 @@ Investigada a 2026-12-22, com rondas isoladas e o `wait4` do servidor:
 - **Uma experiência confirma o tecto:** escrever a resposta sem largar o token, quando o socket
   aceita os bytes de imediato, elimina uma das duas trocas por pedido. Com c=256 deu
   67 830 → 89 632 req/s (+32 %) e p99 7,6 → 3,5 ms; com c=32, 71 622 → 97 021 req/s (+35 %).
-  Ainda não está integrada. A troca na leitura só desaparece com um reactor (opção C do LE-019).
+  Entrou na [#509](https://github.com/angolardevops/ayize/pull/509); o §8.1 já a inclui.
+- **O que fica:** a troca na leitura, que só desaparece com um reactor (opção C do LE-019). Por
+  isso, com c=256, o débito continua variável e sensível à carga da máquina.
 
 ## 6. Reprodução
 
