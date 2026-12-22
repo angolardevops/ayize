@@ -78,6 +78,7 @@
   <a href="#first">Primeiro programa</a>
   <a href="#repl">REPL interativo</a>
   <a href="#debug">Depurador</a>
+  <a href="#pkgs">Pacotes</a>
   <h4>Tour da Linguagem</h4>
   <a href="#vars">Variáveis</a>
   <a href="#types">Tipos</a>
@@ -350,6 +351,30 @@ na consola (código de saída 1).</p>
   breakpoints.</li>
   <li>Corre sempre no interpretador (nunca pelo JIT).</li>
 </ul>
+
+<h2 id="pkgs">Pacotes (git + lock)</h2>
+<p>Não há registo central: uma dependência é um repositório git (ou um caminho local), e
+"publicar" é empurrar uma tag. <code>ayize add</code> fixa cada dependência git no
+<code>Ayize.lock</code> pelo commit (<code>rev</code>) e pelo hash do conteúdo
+(<code>checksum = "sha256:…"</code>):</p>
+<pre><code class="shell">ayize add greet --git https://github.com/u/greet --tag v1.0.0
+ayize run       # import greet — resolve pelo lock e verifica o checksum
+ayize vendor    # copia as deps git para vendor/ (verificadas)</code></pre>
+<p>Em cada resolução o checksum é recalculado; se a cache ou uma cópia em <code>vendor/</code>
+mudou depois do lock, o <code>run</code> recusa com <code>checksum mismatch for dependency …</code>.
+Depois de <code>ayize vendor</code>, com o lock presente, as dependências resolvem-se das cópias
+sem chamar o <code>git</code>.</p>
+<p><strong>Limites de hoje.</strong></p>
+<ul>
+  <li>O ayize não traz um git embebido: resolver (<code>add</code>, <code>update</code>, ou um
+  lock numa máquina sem cache nem <code>vendor/</code>) precisa do comando <code>git</code> no
+  <code>PATH</code>.</li>
+  <li>O checksum prova que o conteúdo é o que estava quando o lock foi escrito, não que é de
+  confiança; não há servidor de checksums central.</li>
+  <li>As dependências <code>path</code> não têm checksum nem vão para <code>vendor/</code>.</li>
+</ul>
+<p>O modelo completo está em <code>docs/PACKAGES.md</code> e a sintaxe dos comandos em
+<code>docs/CLI.md</code>.</p>
 
 <!-- ═══════════════════════ SECÇÃO 2 · TOUR DA LINGUAGEM ═══════════════════════ -->
 <h2 id="vars">Tour · Variáveis</h2>
