@@ -2085,6 +2085,16 @@ servidor).</p>
   qualquer ligação — codifica-os com <code>encoding.url_encode</code>.</li>
   <li><strong>Sem corpos truncados</strong>: se a ligação fecha antes dos bytes prometidos pelo
   <code>Content-Length</code>, o resultado é <code>Err</code> — nunca um <code>Ok</code> com dados a meio.</li>
+  <li><strong>Ligações reutilizadas</strong> (keep-alive): um pedido ao mesmo esquema, host e porta usa
+  uma ligação parada de um pedido anterior, em vez de voltar a fazer TCP e TLS. Ficam até 4 por destino,
+  no máximo 30 s paradas. Medido num pedido HTTPS a um site público (RTT ≈ 90 ms): o primeiro do processo
+  leva ≈ 500 ms (inclui ler o trust store do SO, uma vez por processo) e os seguintes ≈ 100 ms. Uma ligação
+  reutilizada volta a passar pela defesa SSRF: uma ligação interna aberta com <code>allow_hosts</code> não
+  serve um pedido sem essa excepção. Se o servidor fechou a ligação entretanto, um pedido idempotente
+  (<code>GET</code>, <code>HEAD</code>, <code>PUT</code>, <code>DELETE</code>, <code>OPTIONS</code>) é repetido
+  uma vez numa ligação nova; um <code>POST</code> não se repete às cegas e devolve <code>Err</code>. Com o
+  cabeçalho <code>Connection: close</code>, a ligação fecha depois do pedido. O <code>http.stream</code>
+  (SSE) usa sempre uma ligação só sua.</li>
 </ul>
 <table>
   <tr><th>Função</th><th>Descrição</th></tr>

@@ -710,6 +710,12 @@ Cliente HTTP e servidor mínimo, seguros por defeito.
 | `http.post(url, body: string \| bytes, opts?) -> Result<map>` | POST (string → `application/json`, bytes → `application/octet-stream`) |
 | `http.request(method, url, opts?: map) -> Result<map>` | método arbitrário; `opts = {headers: map, body: string, bytes: [int], timeout_ms: int, allow_hosts: [string], ctx: Context}` (estrito: chave desconhecida = erro) |
 | `http.put(url, body, opts?) -> Result<map>` · `http.delete(url, opts?) -> Result<map>` | conveniências de `request` |
+
+> **Ligações reutilizadas:** o cliente guarda as ligações paradas (até 4 por esquema+host+porta,
+> 30 s) e usa-as nos pedidos seguintes ao mesmo destino — num pedido HTTPS a um site público
+> (RTT ≈ 90 ms), ≈ 100 ms em vez de ≈ 500 ms. A configuração TLS (o trust store do SO) carrega
+> uma vez por processo. Uma ligação reutilizada volta a passar pela defesa SSRF; um pedido
+> idempotente repete-se uma vez se o servidor a tinha fechado, um `POST` não.
 | `http.stream(url, opts, callback: fn) -> Result<int>` | **streaming SSE** — chama `callback(evento)` por cada evento; devolve `false` no callback para parar |
 | `http.dispatch(handler: fn, request: map) -> any` | corre um *handler* sobre um mapa de pedido, sem sockets |
 | `http.serve(addr \| listener, handler: fn, opts?: map) -> Result<nil>` | servidor HTTP/1.1 **concorrente** (uma tarefa por ligação, keep-alive); `req = {method, path, query, params, headers, body, bytes, version, remote, tls}`; o handler devolve uma string ou `{status, headers, body \| bytes}` (`body` mapa/lista → JSON); `opts = {max_conns, idle_ms, request_ms, max_body, args, tls, ctx, drain_ms}`, com `tls = {cert, key}` (PEM) para HTTPS; com `ctx`, quando o contexto termina deixa de aceitar, fecha as ligações paradas, deixa acabar os pedidos a meio (até `drain_ms`, 10 s) e devolve `Ok(nil)` |

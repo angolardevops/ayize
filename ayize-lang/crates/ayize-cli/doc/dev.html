@@ -600,6 +600,21 @@ select {
   <code>conformance/62-graceful-shutdown.az</code>.
 </div>
 
+<div class="note">
+  <strong>Cliente HTTP — pool e fim de resposta:</strong> <code>ayize_stdlib::http::request_full</code> já
+  não lê até o servidor fechar: <code>Framing</code> acompanha a resposta aos poucos
+  (<code>Content-Length</code>, <code>chunked</code> com trailers, sem corpo em <code>HEAD</code>/1xx/204/304)
+  e pára no fim. Uma resposta HTTP/1.1 com fim marcado e sem <code>Connection: close</code> devolve a
+  ligação ao pool global (<code>(tls, host, porta)</code> → até 4, 30 s, 64 destinos). Ao tirar uma do pool:
+  a regra do SSRF volta a correr sobre o IP guardado, e um <code>peek</code> não-bloqueante deita fora as
+  que o servidor fechou. A corrida que sobra (o servidor fecha no instante do pedido) aparece como
+  "nenhum byte de resposta" e repete-se uma vez numa ligação nova, só para métodos idempotentes. O
+  <code>ClientConfig</code> do rustls (o trust store do SO, ≈ 80–170 ms a carregar no macOS) fica num
+  <code>OnceLock</code>; as ligações do cliente ligam o <code>TCP_NODELAY</code> (≈ 110 ms a menos por
+  handshake TLS). Ver <code>pool_tests</code> em <code>http.rs</code> e
+  <code>conformance/63-http-client-pool.az</code>.
+</div>
+
 <!-- ══════════════════════════════════════════════════════ MIR ══ -->
 <h2 id="mir">MIR — IR tipada de nível médio <span style="font-size:.8rem;color:var(--rs)">ayize-compiler/src/mir.rs</span></h2>
 <p>

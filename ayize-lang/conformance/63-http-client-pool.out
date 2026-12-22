@@ -1,0 +1,4 @@
+mesma ligação nos 3 pedidos: true
+Connection: close usa a ligação parada: true
+e fecha-a — o seguinte abre outra: true
+HEAD: 200 true true
