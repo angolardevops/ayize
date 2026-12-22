@@ -46,9 +46,12 @@ impl TypeDiag {
 /// As reatribuições do programa, por nome: os valores de `x = e` e os nomes alvo de
 /// uma atribuição composta (`x += e`, cujo tipo não se conhece aqui).
 #[derive(Default)]
-struct Assigns<'a> {
-    values: HashMap<String, Vec<&'a Expr>>,
-    compound: HashSet<String>,
+pub(crate) struct Assigns<'a> {
+    pub(crate) values: HashMap<String, Vec<&'a Expr>>,
+    pub(crate) compound: HashSet<String>,
+    /// Há algum `?` no corpo (também dentro de closures: conservador). Usado pela
+    /// `table`: um `?` faz a função devolver um `Err`, por isso o retorno não é um primitivo.
+    pub(crate) has_try: bool,
 }
 
 /// Contexto partilhado pelos blocos de uma verificação: o ambiente global (sem locais,
@@ -804,7 +807,7 @@ fn retyped(decl: &Ty, now: &Ty) -> bool {
 
 /// Recolhe as reatribuições de um bloco, incluindo as que estão dentro de closures e
 /// de expressões `if`/`match` (uma closure pode reatribuir uma variável de fora).
-fn collect_assigns<'a>(b: &'a Block, acc: &mut Assigns<'a>) {
+pub(crate) fn collect_assigns<'a>(b: &'a Block, acc: &mut Assigns<'a>) {
     for s in b {
         match &s.node {
             Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => assigns_expr(value, acc),
@@ -909,7 +912,11 @@ fn assigns_expr<'a>(e: &'a Expr, acc: &mut Assigns<'a>) {
             assigns_expr(model, acc);
             assigns_expr(input, acc);
         }
-        Expr::Unary { expr, .. } | Expr::Try { expr } | Expr::Recv(expr) | Expr::Go(expr) => assigns_expr(expr, acc),
+        Expr::Try { expr } => {
+            acc.has_try = true;
+            assigns_expr(expr, acc)
+        }
+        Expr::Unary { expr, .. } | Expr::Recv(expr) | Expr::Go(expr) => assigns_expr(expr, acc),
         Expr::MakeChan(Some(c)) => assigns_expr(c, acc),
         Expr::Binary { left, right, .. } => {
             assigns_expr(left, acc);

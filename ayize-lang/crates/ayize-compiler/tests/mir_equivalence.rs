@@ -26,6 +26,19 @@ fn to_mir(src: &str) -> ayize_compiler::MirProgram {
 /// Os programas do subset compilável. Cada um deve dar o MESMO resultado por MIR e
 /// por interpretador.
 const CORPUS: &[(&str, &str)] = &[
+    // AEP-0039 F4: o retorno destas funções sem anotação vem da side-table do typeck.
+    (
+        "retorno inferido int",
+        "fn dobro(x: int) { return x * 2 }\nfn main() -> int { return dobro(21) }\n",
+    ),
+    (
+        "retorno inferido recursivo",
+        "fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n - 1) }\nfn main() -> int { return fact(10) }\n",
+    ),
+    (
+        "retorno inferido float",
+        "fn metade(x: int) { return x / 2.0 }\nfn main() -> float { return metade(5) }\n",
+    ),
     (
         "aritmética + precedência",
         "fn main() -> int { return 2 + 3 * 4 - 10 / 2 }\n",
@@ -586,4 +599,57 @@ fn propriedades_forcam_fallback_para_o_interpretador() {
     assert!(to_mir(src).has_unsupported());
     let plain = "struct C { r: int }\nimpl C {\nfn d(self) -> int { return self.r * 2 }\n}\nfn main() -> int { let c = C { r: 3 }\nreturn c.d() }\n";
     assert!(!to_mir(plain).has_unsupported(), "sem propriedades, o mesmo programa compila");
+}
+
+/// AEP-0039 F4: uma função sem anotação de retorno cujos `return` o typeck provou baixa com
+/// esse primitivo (antes: `Dynamic`, um `AyValue` em caixa).
+#[test]
+fn side_table_da_o_retorno_das_funcoes_sem_anotacao() {
+    let src = "fn fact(n: int) { if n <= 1 { return 1 } return n * fact(n - 1) }\n\
+               fn eco(s: string) { return s + \"!\" }\n\
+               fn dyn_(x) { return x }\n\
+               fn main() -> int { return fact(5) }\n";
+    let mir = to_mir(src);
+    let ret = |n: &str| mir.functions[mir.func_idx[n] as usize].ret.clone();
+    assert_eq!(ret("fact"), ayize_compiler::mir::Ty::I64);
+    assert_eq!(ret("eco"), ayize_compiler::mir::Ty::Str);
+    assert_eq!(ret("dyn_"), ayize_compiler::mir::Ty::Dynamic);
+    assert!(!mir.has_unsupported());
+}
+
+/// AEP-0039 F4: em nenhum programa do repositório (conformance, exemplos, benchmarks) o tipo que o
+/// lowering dá a um `let` contradiz o facto certo da side-table do typeck.
+#[test]
+fn side_table_sem_divergencias_no_corpus() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for dir in [
+        "conformance",
+        "conformance/neg",
+        "examples",
+        "examples/stdlib",
+        "examples/tests",
+        "../docs/language-engineering/benchmarks/az",
+        "../docs/language-engineering/evidence/conc-probes",
+    ] {
+        if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "az") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    assert!(files.len() > 100, "corpus pequeno demais: {}", files.len());
+    let mut bad = Vec::new();
+    for p in &files {
+        let Ok(src) = std::fs::read_to_string(p) else { continue };
+        let Ok(toks) = tokenize(&src) else { continue };
+        let Ok(prog) = Parser::new(toks).with_src(&src).parse_program() else { continue };
+        for d in lower_to_mir(&prog).type_divergences {
+            bad.push(format!("{}: {d}", p.display()));
+        }
+    }
+    assert!(bad.is_empty(), "divergências typeck × lowering:\n{}", bad.join("\n"));
 }

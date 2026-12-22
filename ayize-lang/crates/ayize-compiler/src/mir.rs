@@ -640,6 +640,9 @@ pub struct MirProgram {
     pub functions: Vec<MirFunction>,
     /// nome (função de topo ou `"Tipo.metodo"`) → índice em `functions`.
     pub func_idx: HashMap<String, u32>,
+    /// Os `let` em que o tipo do lowering contradiz a side-table do typeck (AEP-0039 F4).
+    /// Cada um envenena a sua função (fallback); os testes exigem a lista vazia.
+    pub type_divergences: Vec<String>,
 }
 
 impl MirProgram {

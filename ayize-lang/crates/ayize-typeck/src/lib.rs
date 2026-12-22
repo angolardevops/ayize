@@ -5,8 +5,10 @@ pub mod infer;
 pub mod check;
 pub mod program;
 pub mod shape;
+pub mod table;
 
 pub use program::{check_program, TypeDiag};
+pub use table::{type_table, TypeTable};
 
 pub use check::TypeEnv;
 pub use infer::{Infer, TypeError};
