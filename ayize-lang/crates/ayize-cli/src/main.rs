@@ -163,7 +163,7 @@ enum Cmd {
         /// [train] pico do device em TFLOP/s, para calcular o MFU (sem ele, `mfu` é null).
         #[arg(long)]
         peak_tflops: Option<f64>,
-        /// [train] grava também o JSON neste ficheiro.
+        /// [train, compare] grava o JSON neste ficheiro.
         #[arg(long)]
         out: Option<String>,
     },
